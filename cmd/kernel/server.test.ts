@@ -1,6 +1,6 @@
 // @reads all
 // @reads-reason computed read at cmd/kernel/server.test.ts: execute: (input: { readonly path: string }) => Effect.promise(() => Bun.file(input.path).text()
-// The plugin seam: the composition root on a stand-in host, with the sessions
+// The plugin seam: the composition root on a stand-in host (host.fixture.ts), with the sessions
 // in memory, the stored bindings in OpenCode's storage format over the
 // stand-in's storage, and the workers live (the worker is this repo's own
 // program, run in a scratch directory). It checks what
@@ -8,12 +8,11 @@
 // runtime's description, the agents' rules and a deleted session's cleanup.
 // tests/kernel.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
 import { BunServices } from "@effect/platform-bun"
-import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Path, Queue, Record as Rec, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Option, Path, Queue, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
@@ -21,288 +20,14 @@ import { HOLD_MS } from "@dotfiles/opencode-kernel/hold"
 import { READY_MS } from "@dotfiles/opencode-kernel/limits"
 import { GRACE_MS } from "@dotfiles/opencode-kernel/waiting"
 import * as Handles from "@dotfiles/opencode-wake/handle"
-import { Children } from "@dotfiles/opencode-kernel/service"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
-import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/child-lifecycle"
-import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
-import type { Reached, Rule } from "@dotfiles/opencode-kernel/tools"
-import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
-import * as MemorySessions from "@dotfiles/opencode-kernel/memory/sessions"
-import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-times"
+import type { Reached } from "@dotfiles/opencode-kernel/tools"
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
 import { description, KernelInput, LuauKernelInput } from "@dotfiles/opencode-kernel/description"
-import Kernel, { make, Options, snapshotsOf, workersOf } from "./server.ts"
+import { Options } from "./server.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 
-/** The session's directory: a scratch directory of the scenario's own, removed when its scope closes. */
-const scratchWork = Effect.acquireRelease(
-  Effect.sync(() => mkdtempSync(join(tmpdir(), "kernel-plugin-"))),
-  (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
-)
-
-type Host = Parameters<(typeof Kernel)["effect"]>[0]
-
-/** The kernel tool as the host's editor receives it: only what the tests read. */
-interface Added {
-  readonly name: string
-  readonly execute: (input: { code: string; reset?: boolean }, context: unknown) => Effect.Effect<{ readonly content: string | ReadonlyArray<Tool.Content> }, Tool.Error>
-  readonly options?: {
-    readonly runtime?: { readonly describe: (tools: ReadonlyArray<Reached>) => string; readonly direct?: ReadonlyArray<string> }
-  }
-}
-
-/** The agent's other tools while the kernel is its runtime. */
-interface Runtime {
-  readonly tools: ReadonlyArray<Reached>
-  readonly call: (name: string, input: unknown) => Effect.Effect<{ readonly output?: unknown }, Tool.Error>
-}
-
-/** A registered tool, shaped as the registry lists it. */
-interface Listed {
-  readonly id: string
-  readonly description: string
-  readonly input: unknown
-  readonly execute: (input: never, context: { readonly progress: (update: Readonly<Record<string, string>>) => Effect.Effect<void> }) => Effect.Effect<{ readonly content: string }, Tool.Error>
-}
-
-/** The outside systems' state for one test. */
-/** How a call of the kernel tool is made: a reset, the runtime it is, and whether an automation makes it. */
-interface Extra {
-  readonly reset?: boolean
-  /** The session and agent that call: ses_1 under build when left out. */
-  readonly session?: string
-  readonly agent?: string
-  readonly runtime?: Runtime
-  readonly automation?: boolean
-}
-
-interface World {
-  readonly tools?: ReadonlyArray<Listed>
-  /** The host knows no session, so none can be read. */
-  readonly noSessions?: boolean
-  /** Sessions beside ses_1, each with its parent when it is a subagent's. */
-  readonly others?: Readonly<Record<string, { readonly parentID?: string }>>
-  /** ses_1's parent: ses_1 is a subagent's session, whose cell is held to its whole wait (hold.ts). */
-  readonly parentID?: string
-  /** The wakes' handle registry (HANDLES), stood in; without it no RPC answers. */
-  readonly registry?: Registry
-  /** The cache mod's clock of ses_1's newest request (its CACHE_LEDGER `clock`), stood in; without it none is known. */
-  readonly cache?: { readonly at: number; readonly ttlMs: number }
-  /** ses_1's subagents still at work, as the host's children say (cmd/kernel/children.ts), stood in. */
-  readonly children?: ReadonlyArray<RunningChild>
-  /** The cache mod's `sent` events, each a request as it goes out; without it none comes. */
-  readonly sent?: Queue.Queue<{ readonly sessionID: string; readonly at: number; readonly ttlMs: number }>
-}
-
-/** A handle's reading, as the wakes' registry answers `get` (mods/wake/handle.ts `Reading`). */
-type Reading = { readonly state: "open" } | { readonly state: "cancelled" } | { readonly state: "settled"; readonly disposition: string; readonly value?: Json }
-
-/** The wakes' handle registry stood in: what the kernel opened, settled and was told to cancel, as `get` reads it. */
-interface Registry {
-  readonly readings: Map<string, Reading>
-  readonly client: object
-}
-
-const standInRegistry = Effect.gen(function* () {
-  const readings = new Map<string, Reading>()
-  const cancels = yield* Queue.unbounded<{ readonly ids: ReadonlyArray<string> }>()
-  const reading = (id: string) => Option.fromUndefinedOr(readings.get(id))
-  const client = {
-    open: (ask: { readonly id: string }) => Effect.sync(() => void readings.set(ask.id, { state: "open" })).pipe(Effect.as({ opened: true })),
-    settle: (ask: { readonly id: string; readonly outcome: string; readonly value?: Json }) =>
-      Effect.sync(() => {
-        const value = Option.match(Option.fromUndefinedOr(ask.value), { onNone: () => ({}), onSome: (kept) => ({ value: kept }) })
-        if (Option.exists(reading(ask.id), (each) => each.state === "open")) readings.set(ask.id, { state: "settled", disposition: ask.outcome, ...value })
-        return { settled: true }
-      }),
-    get: (ask: { readonly id: string }) => Effect.sync(() => Option.getOrElse(reading(ask.id), () => ({ state: "unknown" }))),
-    list: () => Effect.sync(() => ({ handles: [...readings].map(([id, reading]) => ({ id, state: reading.state })) })),
-    cancel: (ask: { readonly id: string }) =>
-      Effect.sync(() => void readings.set(ask.id, { state: "cancelled" })).pipe(Effect.andThen(Queue.offer(cancels, { ids: [ask.id] })), Effect.as({ cancelled: true })),
-    events: { subscribe: () => Stream.fromQueue(cancels) },
-  }
-  return { readings, client } satisfies Registry
-})
-
-/**
- * The plugin started on a stand-in host: the kernel tool it added, a call of
- * it, the storage's entries, the build agent's rules, and a way to delete a
- * session.
- */
-const start = (options: Record<string, unknown> = {}, world: World = {}, stored: Map<string, Json> = new Map()) =>
-  Effect.gen(function* () {
-    const work = yield* scratchWork
-    const entries = new Map<string, Json>()
-    const times = new Map<string, Json>()
-    const hooks = new Map<string, Array<(event: RequestEvent) => Effect.Effect<void>>>()
-    const synthetics: Array<{ readonly sessionID: string; readonly text: string; readonly resume?: boolean }> = []
-    const announced = yield* Queue.unbounded<void>()
-    const dropped = yield* Queue.unbounded<string>()
-    const deletions = yield* Queue.unbounded<{ readonly type: "session.deleted"; readonly data: { readonly sessionID: string } }>()
-    const shellsCreated = yield* Queue.unbounded<{ readonly type: "shell.created"; readonly data: { readonly info: ShellInfo } }>()
-    const agentRules: Array<Rule> = []
-    let added: Added | undefined
-    const host = {
-      options,
-      location: { directory: work },
-      rpc: Object.assign(
-        (definition: { readonly id: string }) => {
-          if (definition.id === CACHE_LEDGER.id)
-            return {
-              clock: () => Effect.succeed(Option.getOrElse(Option.fromUndefinedOr(world.cache), () => ({}))),
-              events: { subscribe: () => Option.match(Option.fromUndefinedOr(world.sent), { onNone: () => Stream.never, onSome: (sent) => Stream.fromQueue(sent) }) },
-            }
-          return Option.getOrThrow(Option.map(Option.fromUndefinedOr(world.registry), (registry) => registry.client))
-        },
-        { register: () => Effect.succeed({ events: { emit: () => Effect.void }, dispose: Effect.void }) },
-      ),
-      tool: {
-        list: () => Effect.succeed([...(world.tools ?? []), { id: "kernel", description: "itself", input: {}, execute: () => Effect.die("not called") }]),
-        transform: (callback: (editor: { add: (tool: Added) => void }) => void) =>
-          Effect.sync(() => {
-            // The plugin adds the subagents tool beside the kernel; the tests call the kernel.
-            callback({ add: (tool) => void (tool.name === "kernel" && (added = tool)) })
-            return { dispose: Effect.void }
-          }),
-      },
-      agent: {
-        transform: (callback: (editor: unknown) => void) =>
-          Effect.sync(() => {
-            const agent = { id: "build", permissions: agentRules }
-            callback({ list: () => [agent], update: (_id: string, update: (item: typeof agent) => void) => update(agent) })
-            return { dispose: Effect.void }
-          }),
-      },
-      event: { subscribe: (input?: { types?: ReadonlyArray<string> }) => {
-        if (input?.types?.length === 1 && input.types[0] === "session.deleted") return Stream.fromQueue(deletions)
-        if (input?.types?.length === 1 && input.types[0] === "shell.created") return Stream.fromQueue(shellsCreated)
-        return Stream.never
-      } },
-      // The plugin's own storage, where the frozen descriptions live.
-      storage: {
-        get: (key: string) => Effect.sync(() => stored.get(key)),
-        set: (key: string, value: Json) => Effect.sync(() => void stored.set(key, JSON.parse(JSON.stringify(value)))),
-        remove: (key: string) => Effect.sync(() => void stored.delete(key)),
-      },
-      session: {
-        hook: (name: string, callback: (event: RequestEvent) => Effect.Effect<void>) =>
-          Effect.sync(() => {
-            hooks.set(name, [...(hooks.get(name) ?? []), callback])
-            return { dispose: Effect.void }
-          }),
-        synthetic: (input: { readonly sessionID: string; readonly text: string; readonly resume?: boolean }) =>
-          Effect.sync(() => void synthetics.push(input)).pipe(Effect.andThen(Queue.offer(announced, undefined))),
-      },
-    } as unknown as Host
-    // The host's storage: JSON in, JSON out; a removal is reported once it is done.
-    const snapshotStore: OpenCodeSnapshots.Store = {
-      get: (key) => Effect.sync(() => entries.get(key)),
-      set: (key, value) => Effect.sync(() => void entries.set(key, JSON.parse(JSON.stringify(value)))),
-      remove: (key) => Effect.sync(() => void entries.delete(key)).pipe(Effect.andThen(Queue.offer(dropped, key))),
-    }
-    yield* make((_ctx, decoded) =>
-      Layer.mergeAll(
-        // The plugin's own workers and stored bindings, each session's on its engine (the `engines` option).
-        workersOf(decoded),
-        snapshotsOf(snapshotStore, decoded),
-        MemorySessions.layer({ sessions: world.noSessions ? {} : { ses_1: { directory: work, ...Option.match(Option.fromUndefinedOr(world.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }) }, ...Rec.map(Option.getOrElse(Option.fromUndefinedOr(world.others), () => ({})), (other) => ({ directory: work, ...other })) }, agents: {} }),
-        FileStoreFiles.layer,
-        // The cells' times in a store of their own; cmd/kernel/cell-time.sim.test.ts checks them and their notice.
-        OpenCodeCellTimes.layer({
-          get: (key) => Effect.sync(() => times.get(key)),
-          set: (key, value) => Effect.sync(() => void times.set(key, value)),
-          remove: (key) => Effect.sync(() => void times.delete(key)),
-        }),
-        OpenCodeCellTimes.notices({ parentOf: () => Effect.succeedNone, tell: () => Effect.void }),
-        // The Luau workers spawn their processes through the platform's spawner, as the host gives it.
-      ).pipe(Layer.provide(BunServices.layer)),
-      OpenCodeChildLifecycle.eventsOf,
-      () => Layer.succeed(Children, Children.of({ running: (session) => Effect.succeed(Arr.filter(world.children ?? [], () => session === "ses_1")) })),
-    ).effect(host)
-    expect(added).toBeDefined()
-    const tool = added
-
-    /** The kernel tool's answer to `code` in session ses_1: its text, or the error's message. */
-    const run = (code: string, extra: Extra = {}) =>
-      Effect.suspend(() =>
-        tool === undefined
-          ? Effect.die("the kernel tool was not added")
-          : tool.execute(
-              { code, ...(extra.reset ? { reset: true } : {}) },
-              {
-                sessionID: Option.getOrElse(Option.fromUndefinedOr(extra.session), () => "ses_1"),
-                agent: Option.getOrElse(Option.fromUndefinedOr(extra.agent), () => "build"),
-                messageID: "msg_1",
-                id: "call_1",
-                progress: () => Effect.void,
-                ...(extra.runtime === undefined ? {} : { runtime: extra.runtime }),
-                ...Option.match(Option.liftPredicate(extra, (made) => made.automation === true), { onNone: () => ({}), onSome: () => ({ automation: { id: "aut_1" } }) }),
-              },
-            ),
-      )
-    /** The answer's content parts: a string answer is one text part. */
-    const parts = (code: string, extra: Extra = {}) =>
-      run(code, extra).pipe(
-        Effect.map((result): ReadonlyArray<Tool.Content> => (typeof result.content === "string" ? [{ type: "text", text: result.content }] : result.content)),
-      )
-    /** The answer's text: its text parts joined. */
-    const call = (code: string, extra: Extra = {}) =>
-      parts(code, extra).pipe(Effect.map((content) => content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")))
-    const fail = (code: string, extra: { readonly runtime?: Runtime } = {}) =>
-      Effect.flip(run(code, extra)).pipe(Effect.map((error) => error.message))
-    const deleteSession = (sessionID: string) =>
-      Queue.offer(deletions, { type: "session.deleted", data: { sessionID } }).pipe(Effect.andThen(Queue.take(dropped)))
-    /**
-     * One model request of `sessionID` (a primary one, or a compaction) as the fork makes it: the
-     * runtime describes `tools`, then the request hooks see the kernel's definition; the description
-     * the request offers.
-     */
-    const request = (sessionID: string, tools: ReadonlyArray<Reached>, hook: "context" | "compaction" = "context") =>
-      offer(sessionID, tools, hook).pipe(Effect.map((offered) => offered.kernel))
-    /** The messages a request carries, its conversation being one user prompt ("PROMPT"): the tools-changed notice of the request that finds a change goes before it. */
-    const carried = (sessionID: string, tools: ReadonlyArray<Reached>) => offer(sessionID, tools).pipe(Effect.map((offered) => offered.carried))
-    /**
-     * The same request, with the definitions the fork offers beside the kernel: each of `tools`
-     * the runtime names direct. The kernel's description and the names of every tool it offers.
-     */
-    const offer = (sessionID: string, tools: ReadonlyArray<Reached>, hook: "context" | "compaction" = "context", agent = "build") =>
-      Effect.gen(function* () {
-        const runtime = tool?.options?.runtime
-        const live = runtime?.describe(tools)
-        if (live === undefined) return yield* Effect.die("the kernel is not the runtime")
-        const direct = tools.filter((item) => runtime?.direct?.includes(item.name))
-        const event: RequestEvent = {
-          sessionID,
-          agent,
-          tools: { kernel: { description: live, input: Schema.toJsonSchemaDocument(KernelInput).schema }, ...Object.fromEntries(direct.map((item) => [item.name, { description: item.description, input: item.input }])) },
-          messages: [{ role: "user", content: [{ type: "text", text: "PROMPT" }] }],
-        }
-        for (const callback of hooks.get(hook) ?? []) yield* callback(event)
-        return { kernel: event.tools.kernel!.description, input: schemaText(event.tools.kernel!.input), tools: Object.keys(event.tools), carried: event.messages.map((message) => message.content.map((part) => part.text).join("")) }
-      })
-    /** The host creates a shell: its `shell.created`. */
-    const shellCreated = (info: ShellInfo) => Queue.offer(shellsCreated, { type: "shell.created", data: { info } })
-    return { call, parts, fail, entries, agentRules, tool, deleteSession, request, offer, carried, synthetics, announced, work, shellCreated }
-  })
-
-/** A shell as the host's `shell.created` carries it, as much as the kernel reads. */
-interface ShellInfo {
-  readonly id: string
-  readonly command: string
-  readonly file: string
-  readonly metadata: { readonly sessionID: string; readonly callID: string }
-  readonly time: { readonly started: number }
-}
-
-/** A request hook's event, as much of it as the kernel reads. */
-interface RequestEvent {
-  readonly sessionID: string
-  readonly agent: string
-  readonly tools: Record<string, { description: string; input: unknown }>
-  readonly messages: Array<{ readonly role: string; readonly content: ReadonlyArray<{ readonly type: string; readonly text: string }> }>
-}
-
-const schemaText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+import { type Listed, type Runtime, schemaText, standInRegistry, start } from "./host.fixture.ts"
 
 const scenario = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
 
