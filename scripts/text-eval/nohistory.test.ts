@@ -7,6 +7,7 @@
 import { describe, expect } from "bun:test"
 import { Duration, Effect, FileSystem, Option } from "effect"
 import { platformTest } from "../../sim-tui/effect-test.ts"
+import { gitInit } from "../../tests/git-repo.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { checkoutAt, exec, patchOf } from "./run.ts"
 
@@ -29,7 +30,7 @@ describe("a replicate's checkout (no history)", () => {
       // sibling branch with the secret in another file, and a dangling blob of the secret alone.
       const repo = `${root}/repo`
       yield* fs.makeDirectory(repo)
-      yield* git(repo, ["init", "-q", "-b", "base"])
+      yield* Effect.sync(() => gitInit(repo, ["-q", "-b", "base"], env))
       yield* fs.writeFileString(`${repo}/AGENTS.md`, `# fixture\n\n${SECRET}\nKeep each change small.\n`)
       yield* fs.writeFileString(`${repo}/value.txt`, "old\n")
       yield* fs.writeFileString(`${repo}/gone.txt`, "to be removed\n")
@@ -84,7 +85,7 @@ describe("a replicate's checkout (no history)", () => {
       // The same edit in a full-history clone (today's runner) and in the replicate's checkout: the scorer's patch is byte-equal.
       const full = `${root}/full`
       yield* fs.makeDirectory(full)
-      yield* git(full, ["init", "-q", "-b", "work"])
+      yield* Effect.sync(() => gitInit(full, ["-q", "-b", "work"], env))
       yield* git(full, ["fetch", "-q", "--no-tags", repo, "base"])
       yield* git(full, ["fetch", "-q", "--no-tags", repo, "cond"])
       yield* git(full, ["checkout", "-q", "-B", "work", "FETCH_HEAD"])

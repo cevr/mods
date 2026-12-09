@@ -535,8 +535,6 @@ const stageReceipt = Effect.fn("Receipts.stage")(function* (
   const commonDir = yield* commonDirOf(checkout, env)
   const dir = join(commonDir, STAGED_RECEIPT_DIR)
   const target = join(dir, `${snapshot.head}-${snapshot.tree}.json`)
-  const nonce = yield* Random.nextIntBetween(0, 2 ** 31)
-  const temp = join(dir, `${snapshot.head}-${snapshot.tree}.tmp-${pid}-${nonce}`)
   const payload = encodeStagedReceipt({
     v: 1,
     t: "gate.receipt",
@@ -559,14 +557,7 @@ const stageReceipt = Effect.fn("Receipts.stage")(function* (
     ),
     at: receipt.at,
   })
-  yield* Effect.try({
-    try: () => {
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(temp, `${payload}\n`, "utf8")
-      renameSync(temp, target)
-    },
-    catch: (cause) => new RiftFailed({ operation: "stage receipt", message: String(cause) }),
-  })
+  yield* publishReviewInput("stage receipt", target, siblingReviewInputLock(target), "owner-only", `${payload}\n`)
 })
 
 /** One unit lane whose staged bare-terminal receipt may be verified and ingested. */

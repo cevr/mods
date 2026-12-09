@@ -11,6 +11,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { okraLaws } from "../laws.ts"
 import { run } from "../model.ts"
 import { Okra } from "../service.ts"
+import { gitInit, withProcessEnv } from "../../../tests/git-repo.ts"
 import { layer } from "./okra.ts"
 
 /** okra's fetch prunes entries unused for this many days (okra ergo/cli/repo.ergo:25, autoPruneDays). */
@@ -32,7 +33,7 @@ const fixture = (remotes: string, spec: string) =>
     const fs = yield* FileSystem.FileSystem
     const dir = `${remotes}/${spec}.git`
     yield* fs.makeDirectory(dir, { recursive: true })
-    yield* git(dir, "init", "-q", "-b", "main")
+    yield* Effect.sync(() => gitInit(dir, ["-q", "-b", "main"], withProcessEnv(FIXTURE_GIT)))
     yield* fs.writeFileString(`${dir}/README`, `${spec}\n`)
     yield* git(dir, "add", "README")
     yield* git(dir, "commit", "-qm", "init")

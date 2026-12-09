@@ -8,6 +8,7 @@
 import { describe, expect } from "bun:test"
 import { Duration, Effect, FileSystem, Option, Path, Predicate, Schema } from "effect"
 import { platformTest } from "../sim-tui/effect-test.ts"
+import { gitInit } from "./git-repo.ts"
 import { holding, rollOf } from "../scripts/text-eval/lend.ts"
 import { exec } from "../scripts/text-eval/run.ts"
 import { Input, Record } from "../scripts/text-eval/spec.ts"
@@ -41,7 +42,7 @@ describe.skipIf(Option.isNone(fork))("a lent login through the text eval's run (
       const fixture = `${root}/fixture`
       yield* fs.makeDirectory(fixture)
       const git = (args: ReadonlyArray<string>) => exec(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@localhost", ...args], fixture, env, Duration.minutes(1))
-      yield* git(["init", "-q", "-b", "base"])
+      yield* Effect.sync(() => gitInit(fixture, ["-q", "-b", "base"], env))
       yield* fs.writeFileString(`${fixture}/value.txt`, "old\n")
       yield* git(["add", "-A"])
       yield* git(["commit", "-qm", "base"])
