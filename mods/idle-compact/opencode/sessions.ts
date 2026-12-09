@@ -37,6 +37,13 @@
 //   mods/anthropic-auth/request-body.ts). When the catalog, the provider or the agent cannot
 //   be read, or the catalog no longer has the model, the lifetime is
 //   unresolved (`LastRequest.unresolved`) and none is guessed.
+// - checkpoint: who writes the session's checkpoint when it compacts, as the host decides it: the orchestrate
+//   plugin's `checkpoint` option for the agent the compaction runs under (the session's `agent`, else the agent its
+//   last request ran under, which the host selected from the same unset choice; the fork's compaction hook gets
+//   `context.agent.id`, packages/core/src/session/context.ts), asked over that plugin's rpc
+//   (mods/orchestrate/checkpoint-way.ts, the same `wayFor` its compaction hook decides by). Read only for a session
+//   with a request to price, and after the pool said it moves (model.ts `beforeMoving`). No answer in
+//   `CHECKPOINT_BUDGET`, no orchestrate plugin, or a failed read: `unread`, priced as a model summary.
 // - price: the model's catalog entry's `cost` (schema model.ts:92-104,130),
 //   USD per million tokens, an entry per context tier.
 //
@@ -51,9 +58,10 @@
 // normalized, with no trailing separator, and the same workspace.
 import { posix } from "node:path"
 import { Agent, type Plugin } from "@opencode/plugin/effect"
-import { DateTime, Effect, Layer, Option, Schema } from "effect"
+import { Cause, DateTime, Duration, Effect, Layer, Option, Schema } from "effect"
 import { parseTTL, ttlOf } from "../cache.ts"
-import type { Facts, LastRequest } from "../idle.ts"
+import { CHECKPOINT_WAY, type Way, WayAnswer } from "../../orchestrate/checkpoint-way.ts"
+import type { Checkpoint, Facts, LastRequest } from "../idle.ts"
 import type { Rate } from "../price.ts"
 import { CatalogUnreadable, CompactionRefused, Sessions, SessionUnreadable } from "../service.ts"
 
@@ -78,6 +86,8 @@ export interface SessionView extends Place {
   readonly id: string
   readonly parentID?: string | undefined
   readonly title?: string | undefined
+  /** The agent the session runs under, when one was chosen for it; unset, the host selects its default. */
+  readonly agent?: string
   readonly busy?: number | undefined
   readonly idle?: number | undefined
 }
@@ -141,7 +151,12 @@ export interface Host {
   /** The recent main sessions, newest first; those of other locations may be among them. */
   readonly roots: Effect.Effect<ReadonlyArray<SessionView>, unknown>
   readonly compact: (sessionID: string) => Effect.Effect<void, unknown>
+  /** How a session of `agent` compacts, as the orchestrate plugin decides it; fails when it cannot be asked. */
+  readonly checkpoint: (agent: string) => Effect.Effect<Way, unknown>
 }
+
+/** How long the checkpoint's way may take to read before it stands unread: an in-process rpc answers at once. */
+export const CHECKPOINT_BUDGET = Duration.seconds(2)
 
 export const messageOf = (cause: unknown): string => {
   if (cause instanceof Error) return cause.message
@@ -255,6 +270,20 @@ export const layer = (host: Host) =>
               }),
             ),
         })
+        const checkpoint: Checkpoint = yield* Option.match(found.message, {
+          onNone: () => Effect.succeed<Checkpoint>({ way: "unread", why: "no request to compact" }),
+          onSome: (message) => {
+            const agent = Option.getOrElse(Option.fromUndefinedOr(session.agent), () => message.agent)
+            return host.checkpoint(agent).pipe(
+              Effect.timeoutOption(CHECKPOINT_BUDGET),
+              Effect.map(Option.match({
+                onNone: (): Checkpoint => ({ way: "unread", why: `no answer for ${agent} in ${Duration.format(CHECKPOINT_BUDGET)}` }),
+                onSome: (way): Checkpoint => ({ way }),
+              })),
+              Effect.catchCause((cause) => Effect.succeed<Checkpoint>({ way: "unread", why: `the way for ${agent} cannot be read: ${messageOf(Cause.squash(cause))}` })),
+            )
+          },
+        })
         return {
           child: isChild(session),
           running: running(session),
@@ -262,6 +291,7 @@ export const layer = (host: Host) =>
           last,
           compacted: found.compacted,
           onSummary: found.onSummary,
+          checkpoint,
         } satisfies Facts
       }),
       compact: (sessionID) =>
@@ -286,6 +316,7 @@ export interface SessionRecord {
   readonly id: string
   readonly parentID?: string
   readonly title?: string
+  readonly agent?: string
   readonly location: Place
   readonly time: { readonly busy?: DateTime.Utc; readonly idle?: DateTime.Utc }
 }
@@ -334,6 +365,8 @@ interface At {
  */
 export interface Reads {
   readonly location: Pick<Plugin.Context["location"], "directory" | "workspaceID">
+  /** The orchestrate plugin's checkpoint rpc, the one other plugin's answer the facts read. */
+  readonly rpc: (protocol: typeof CHECKPOINT_WAY) => { readonly way: (query: { readonly agent: string }) => Effect.Effect<unknown, unknown> }
   readonly session: Pick<Plugin.Context["session"], "get" | "context" | "compact"> & {
     readonly list: (
       input: Parameters<Plugin.Context["session"]["list"]>[0],
@@ -407,6 +440,7 @@ const sessionView = (session: SessionRecord): SessionView => ({
   id: session.id,
   parentID: session.parentID,
   title: session.title,
+  agent: session.agent,
   directory: session.location.directory,
   workspaceID: session.location.workspaceID,
   busy: millis(session.time.busy),
@@ -474,6 +508,11 @@ export const hostOf = (ctx: Reads): Host => {
       const host: CompactHost = ctx.session
       return host.compact({ sessionID: sessionID as SessionID, reason: "auto" })
     },
+    checkpoint: (agent) =>
+      Effect.suspend(() => ctx.rpc(CHECKPOINT_WAY).way({ agent })).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(WayAnswer)),
+        Effect.map((answer) => answer.way),
+      ),
   }
 }
 

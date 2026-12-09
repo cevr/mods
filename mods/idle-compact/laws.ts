@@ -27,6 +27,8 @@ export interface WorldSession {
   readonly parentID?: string
   readonly title?: string
   readonly running?: boolean
+  /** The agent chosen for it; unset, the host selects its default, as its last request ran under. */
+  readonly agent?: string
   readonly messages?: ReadonlyArray<WorldMessage>
 }
 
@@ -49,6 +51,8 @@ export interface World {
   readonly agents: Readonly<Record<string, { readonly cacheTTL?: string }>>
   /** Sessions whose compaction the host refuses. */
   readonly refuse?: ReadonlyArray<string>
+  /** How a session of each agent compacts, as the orchestrate plugin answers; for any other agent the answer fails. */
+  readonly checkpoint: Readonly<Record<string, "summary" | "derived">>
 }
 
 /** An implementation over a world, and the compactions it started. */
@@ -103,6 +107,8 @@ const WORLD: World = {
     trailing: { directory: "/work/", messages: [] },
     elsewhere: { directory: "/other", messages: [request(1_000, { input: 10, read: 90_000, write: 0 })] },
     workspace: { directory: "/work", workspaceID: "wrk_1", messages: [] },
+    // A root moved to the orchestrator after its last request ran under build: it compacts as the orchestrator.
+    orchestrating: { agent: "orchestrator", messages: [request(1_000, { input: 10, read: 150_000, write: 0 }, "anthropic", "claude-priced", "build")] },
   },
   models: [
     { providerID: "anthropic", modelID: "claude-x", window: 200_000 },
@@ -113,6 +119,7 @@ const WORLD: World = {
   ],
   agents: { build: {}, verifier: { cacheTTL: "5m" } },
   refuse: ["refused"],
+  checkpoint: { build: "summary", verifier: "summary", orchestrator: "derived" },
 }
 
 const check = <A, E>(
@@ -186,6 +193,16 @@ export const sessionsLaws = (name: string, bench: (world: World) => Effect.Effec
             Option.some({ rates: [{ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }], anthropic: true }),
           )
           expect(Option.map((yield* facts("idle")).last, (last) => last.price)).toEqual(Option.some(undefined))
+        }),
+      ))
+
+    test("who writes the checkpoint is the host's answer for the agent the compaction runs under: the session's, else its last request's; unread when it cannot be read", () =>
+      check(bench, () =>
+        Effect.gen(function* () {
+          expect((yield* facts("orchestrating")).checkpoint).toEqual({ way: "derived" })
+          expect((yield* facts("idle")).checkpoint).toEqual({ way: "summary" })
+          expect((yield* facts("ghost")).checkpoint.way).toBe("unread")
+          expect((yield* facts("fresh")).checkpoint).toEqual({ way: "unread", why: "no request to compact" })
         }),
       ))
 

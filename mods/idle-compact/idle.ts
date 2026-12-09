@@ -60,6 +60,29 @@ export interface LastRequest {
   readonly agent: string
 }
 
+/**
+ * Who writes the session's checkpoint when it compacts, as the host decides it: the orchestrate plugin's `checkpoint`
+ * option for the session's agent (mods/orchestrate/checkpoint-way.ts, asked over its rpc). `summary`: a model request
+ * reads the prompt and writes a summary. `derived`: the view of the session's log, with no model request at all
+ * (the host takes the compaction hook's result as the summary). `unread`: the way could not be read (no orchestrate
+ * plugin answers, or its answer failed), priced as a model summary, the host's own compaction, and logged as unread.
+ */
+export type Checkpoint = { readonly way: "summary" } | { readonly way: "derived" } | { readonly way: "unread"; readonly why: string }
+
+/** The checkpoint's way as a log line says it. */
+export const wayOf = (checkpoint: Checkpoint): string =>
+  Match.value(checkpoint).pipe(
+    Match.when({ way: "unread" }, ({ why }) => `unread (${why}), priced as a model summary`),
+    Match.orElse(({ way }) => way),
+  )
+
+/** Who writes the checkpoint, as `billOf` prices it: only a derived one is written with no model call. */
+const writerOf = (checkpoint: Checkpoint) =>
+  Match.value(checkpoint.way).pipe(
+    Match.when("derived", () => "derived" as const),
+    Match.orElse(() => "model" as const),
+  )
+
 /** What is known of a session when deciding. */
 export interface Facts {
   /** It is a subagent's session. */
@@ -74,6 +97,8 @@ export interface Facts {
   readonly compacted: boolean
   /** The last request is the first after a compaction: it loaded the summary, and no work came since. */
   readonly onSummary: boolean
+  /** Who writes its checkpoint when it compacts. */
+  readonly checkpoint: Checkpoint
 }
 
 /** The plugin's settings. */
@@ -133,8 +158,8 @@ const ttlOf = (last: LastRequest, policy: Pick<Policy, "ttl">) => Option.orElse(
  * lifetime is unknown or the catalog does not price the model. The write is
  * billed at the lifetime the request asked for, the policy's when it did not say.
  */
-export const billFor = (last: LastRequest, policy: Pick<Policy, "ttl">): Option.Option<Bill> =>
-  Option.flatMap(Option.orElse(last.ttl, () => policy.ttl), (ttl) => billOf(last.price, last.prompt, ttl))
+export const billFor = (last: LastRequest, policy: Pick<Policy, "ttl">, checkpoint: Checkpoint): Option.Option<Bill> =>
+  Option.flatMap(Option.orElse(last.ttl, () => policy.ttl), (ttl) => billOf(last.price, last.prompt, ttl, "cached", writerOf(checkpoint)))
 
 /**
  * Why the session does not compact, from its record alone (whose it is and whether it runs), before its context is
@@ -158,7 +183,7 @@ export interface Move {
 export type MoveReason = "compacted" | "no-request" | "no-new-work" | "too-small" | "costs-more"
 
 export type MoveDecision = Data.TaggedEnum<{
-  /** Compact first, the summary request on the old login (`old`, warm) or the new one (`new`, uncached). */
+  /** Compact first, the summary request on the old login (`old`, warm) or the new one (`new`, uncached); a derived checkpoint makes none. */
   Compact: { readonly on: "old" | "new"; readonly prompt: number; readonly threshold: number; readonly bill: Option.Option<Bill> }
   /** Let it move as it is. */
   Stay: { readonly reason: MoveReason; readonly bill: Option.Option<Bill> }
@@ -174,11 +199,12 @@ const SUMMARY_READ = { old: "cached", new: "uncached" } as const
  * compaction must be above the threshold (`thresholdOf`), be new work (not the first request on a summary: a
  * session compacted for a move that moves again soon stays), and its cache must not have compacted already (one
  * attempt per cache); and compacting must cost less than the moved request writing the whole prompt again
- * (`billOf`), read from the warm cache when the old login still serves, else uncached on the new one. An unpriced
+ * (`billOf`), read from the warm cache when the old login still serves, else uncached on the new one; a derived
+ * checkpoint (`facts.checkpoint`) reads nothing and costs only the next request writing its prompt. An unpriced
  * model compacts on the threshold alone. Whose session it is and whether it runs do not count: the move is the
  * session's next request, a subagent's too.
  */
-export const beforeMove = (facts: Pick<Facts, "last" | "compacted" | "onSummary">, move: Move, policy: Pick<Policy, "ttl" | "ratio" | "cap">): MoveDecision => {
+export const beforeMove = (facts: Pick<Facts, "last" | "compacted" | "onSummary" | "checkpoint">, move: Move, policy: Pick<Policy, "ttl" | "ratio" | "cap">): MoveDecision => {
   const on = Match.value(move.fromServes).pipe(
     Match.when(true, () => "old" as const),
     Match.orElse(() => "new" as const),
@@ -190,7 +216,7 @@ export const beforeMove = (facts: Pick<Facts, "last" | "compacted" | "onSummary"
   const last = facts.last.value
   const threshold = thresholdOf(last.window, policy)
   const bill = Option.flatMap(Option.orElse(last.ttl, () => policy.ttl), (ttl) =>
-    billOf(last.price, last.prompt, ttl, SUMMARY_READ[on]),
+    billOf(last.price, last.prompt, ttl, SUMMARY_READ[on], writerOf(facts.checkpoint)),
   )
   if (last.prompt <= threshold) return MoveDecision.Stay({ reason: "too-small", bill })
   if (Option.isSome(bill) && bill.value.cost >= bill.value.avoided) return MoveDecision.Stay({ reason: "costs-more", bill })
@@ -214,7 +240,7 @@ export const due = (facts: Facts, now: number, policy: Policy): Decision => {
   if (last.prompt <= threshold) return skip("too-small")
   const expiresAt = last.startedAt + ttl.value
   if (now >= expiresAt) return skip("expired")
-  const bill = billFor(last, policy)
+  const bill = billFor(last, policy, facts.checkpoint)
   if (Option.isSome(bill) && bill.value.cost >= bill.value.avoided) return skip("costs-more")
   const at = Math.max(last.startedAt, expiresAt - marginOf(ttl.value, policy.margins))
   return Decision.Due({ at, expiresAt, ttl: ttl.value, prompt: last.prompt, threshold })

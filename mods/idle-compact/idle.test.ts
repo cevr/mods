@@ -26,6 +26,7 @@ const facts = (fields: Partial<Facts> = {}, last: Partial<LastRequest> = {}): Fa
   last: Option.some(request(last)),
   compacted: false,
   onSummary: false,
+  checkpoint: { way: "summary" },
   ...fields,
 })
 
@@ -166,5 +167,48 @@ describe("whether a session the pool moves compacts first", () => {
     expect(decided(beforeMove({ ...owner(211_000), compacted: true }, served, POLICY))).toBe("compacted")
     expect(decided(beforeMove({ ...owner(211_000), onSummary: true }, served, POLICY))).toBe("no-new-work")
     expect(decided(beforeMove(facts({ last: Option.none() }), served, POLICY))).toBe("no-request")
+  })
+})
+
+describe("a session whose checkpoint is the view of its log (written with no model call)", () => {
+  const opus: Price = { rates: [{ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 }], anthropic: true }
+  const served: Move = { from: "cred_a", to: "cred_b", fromServes: true }
+  const held: Move = { ...served, fromServes: false }
+  const hour = { price: opus, ttl: Option.some(HOUR) }
+  const derived = (prompt: number) => facts({ checkpoint: { way: "derived" } }, { prompt, ...hour })
+  /** The whole cost of a derived compaction: the next request writing the checkpoint's prompt, 64k at the one-hour $8. */
+  const CHECKPOINT_WRITE = (64_000 * 8) / 1_000_000
+  const decided = MoveDecision.$match({
+    Compact: ({ on, bill }) => ({ decided: `compact on ${on}`, cost: Option.map(bill, (paid) => paid.cost) }),
+    Stay: ({ reason, bill }) => ({ decided: reason, cost: Option.map(bill, (paid) => paid.cost) }),
+  })
+
+  test("the owner's case: a 194k prompt about to move compacts first whether the old login serves or is held, paying only the checkpoint's write", () => {
+    for (const prompt of [194_000, 211_000])
+      for (const [move, on] of [[served, "old"], [held, "new"]] as const)
+        expect(decided(beforeMove(derived(prompt), move, POLICY))).toEqual({ decided: `compact on ${on}`, cost: Option.some(CHECKPOINT_WRITE) })
+  })
+
+  test("below the threshold it moves as it is; just above it, compacting pays once the prompt passes the checkpoint's own 64k", () => {
+    expect(decided(beforeMove(derived(60_000), held, POLICY)).decided).toBe("too-small")
+    expect(decided(beforeMove(derived(64_000), held, POLICY)).decided).toBe("costs-more")
+    expect(decided(beforeMove(derived(64_001), held, POLICY)).decided).toBe("compact on new")
+  })
+
+  test("a model summary, and a way that could not be read, answer exactly as before", () => {
+    const model = (prompt: number, checkpoint: Facts["checkpoint"]) => facts({ checkpoint }, { prompt, ...hour })
+    for (const checkpoint of [{ way: "summary" }, { way: "unread", why: "no orchestrate plugin" }] as const) {
+      expect(decided(beforeMove(model(211_000, checkpoint), served, POLICY)).decided).toBe("compact on old")
+      expect(decided(beforeMove(model(194_000, checkpoint), held, POLICY)).decided).toBe("costs-more")
+      expect(decided(beforeMove(model(211_000, checkpoint), held, POLICY)).decided).toBe("costs-more")
+      expect(decided(beforeMove(model(400_000, checkpoint), held, POLICY)).decided).toBe("compact on new")
+      expect(reason(due(model(147_692, checkpoint), 0, POLICY))).toBe("costs-more")
+    }
+  })
+
+  test("idle: a derived checkpoint compacts before its cache expires once the prompt passes the checkpoint's 64k", () => {
+    expect(reason(due(derived(64_000), 0, POLICY))).toBe("costs-more")
+    expect(at(due(derived(64_001), 0, POLICY))).toBe(55 * MINUTE)
+    expect(at(due(derived(147_692), 0, POLICY))).toBe(55 * MINUTE)
   })
 })

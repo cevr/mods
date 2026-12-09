@@ -64,7 +64,13 @@ const MODELS: ReadonlyArray<ModelView> = [
 const world = () => {
   const sessions = new Map<string, WorldSession>()
   /** The catalog as the host reads it now: a reload changes it. */
-  const catalog = { models: [...MODELS], agents: new Map<string, string | undefined>([["build", undefined]]), unreadable: false }
+  const catalog = {
+    models: [...MODELS],
+    agents: new Map<string, string | undefined>([["build", undefined]]),
+    unreadable: false,
+    /** How a session of each agent compacts, as the orchestrate plugin answers; any other agent's answer fails. */
+    checkpoint: new Map<string, "summary" | "derived">([["build", "summary"]]),
+  }
   const compactions: Array<string> = []
   /** The host's heavy reads, as the plugin made them: a session's whole context, its children, the recent main sessions. */
   const reads = { messages: new Array<string>(), children: new Array<{ readonly sessionID: string; readonly limit: number }>(), roots: 0 }
@@ -100,6 +106,11 @@ const world = () => {
       return [...sessions].filter(([, session]) => session.parentID === undefined).map(([id, session]) => view(id, session))
     }),
     compact: (id) => Effect.sync(() => void compactions.push(id)),
+    checkpoint: (agent) =>
+      Option.match(Option.fromUndefinedOr(catalog.checkpoint.get(agent)), {
+        onNone: () => Effect.fail(`no way for ${agent}`),
+        onSome: Effect.succeed,
+      }),
   }
   const session = (id: string, fields: Partial<WorldSession> = {}): WorldSession => {
     const made = { messages: [], ...fields }
@@ -889,6 +900,7 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
   /** The plugin context over `catalog`, keeping the session lists it is asked for; it answers no other session read. */
   const contextOver = (catalog: Catalog, listed: Array<unknown> = []): Reads => ({
     location: { directory: AbsolutePath.make("/work") },
+    rpc: () => ({ way: () => Effect.die("no checkpoint read") }),
     session: {
       get: () => Effect.die("no session read"),
       context: () => Effect.die("no context read"),

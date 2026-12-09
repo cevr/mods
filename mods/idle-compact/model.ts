@@ -40,7 +40,7 @@
 // dropped without a word, so a session's idle window gets one decision, one
 // line and at most one compaction, from the copy its hooks reach.
 import { Clock, Context, Effect, Fiber, Layer, Match, Option, Scope } from "effect"
-import { beforeMove, billFor, Decision, due, type Facts, MoveDecision, type Policy, type Reason, ruledOut, thresholdOf } from "./idle.ts"
+import { beforeMove, billFor, Decision, due, type Facts, MoveDecision, type Policy, type Reason, ruledOut, thresholdOf, wayOf } from "./idle.ts"
 import type { Bill } from "./price.ts"
 import { type MoveQuestion, Moves, Sessions } from "./service.ts"
 
@@ -240,7 +240,8 @@ export const layer = (policy: Policy) =>
             tokens: Option.match(facts.last, { onNone: () => 0, onSome: (request) => request.prompt }),
             cacheAgeSeconds: Option.match(facts.last, { onNone: () => undefined, onSome: (request) => seconds(now - request.startedAt) }),
             busy: facts.busy.length === 0 ? undefined : facts.busy.join("; "),
-            ...priced(Option.flatMap(facts.last, (last) => billFor(last, policy))),
+            ...priced(Option.flatMap(facts.last, (last) => billFor(last, policy, facts.checkpoint))),
+            checkpoint: wayOf(facts.checkpoint),
           }
           const unresolved = Option.match(facts.last, {
             onNone: () => ({}),
@@ -335,6 +336,7 @@ export const layer = (policy: Policy) =>
           from: move.value.from,
           to: move.value.to,
           tokens: Option.match(facts.last, { onNone: () => 0, onSome: (last) => last.prompt }),
+          checkpoint: wayOf(facts.checkpoint),
         }
         return yield* MoveDecision.$match(beforeMove(facts, move.value, policy), {
           Stay: ({ reason, bill }) =>
@@ -409,6 +411,7 @@ export const layer = (policy: Policy) =>
           from: move.value.from,
           to: move.value.to,
           tokens: Option.match(facts.last, { onNone: () => 0, onSome: (last) => last.prompt }),
+          checkpoint: wayOf(facts.checkpoint),
           // The login the summary would read the prompt on now: the old one while the quote says it still serves.
           summaryOn: Match.value(move.value.fromServes).pipe(Match.when(true, () => "old"), Match.orElse(() => "new")),
         }

@@ -2,7 +2,7 @@
 // views `fromContext` hands it, with the host's failures for an unknown
 // session and a refused compaction.
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { sessionsLaws, type World } from "../laws.ts"
 import { type Host, layer, lastRequest, type MessageView, running, type SessionView } from "./sessions.ts"
 
@@ -14,6 +14,7 @@ const host = (world: World, compacted: Array<string>): Host => {
       id,
       parentID: session.parentID,
       title: session.title,
+      agent: session.agent,
       directory: session.directory ?? "/work",
       workspaceID: session.workspaceID,
       busy: 2,
@@ -75,6 +76,11 @@ const host = (world: World, compacted: Array<string>): Host => {
     ),
     compact: (id) =>
       (world.refuse ?? []).includes(id) ? Effect.fail(new Error("busy")) : Effect.sync(() => void compacted.push(id)),
+    checkpoint: (agent) =>
+      Option.match(Option.fromUndefinedOr(world.checkpoint[agent]), {
+        onNone: () => Effect.fail(`no way for ${agent}`),
+        onSome: Effect.succeed,
+      }),
   }
 }
 

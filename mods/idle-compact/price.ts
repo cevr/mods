@@ -98,10 +98,12 @@ const priced = (rate: Rate) => rate.input > 0 || rate.output > 0
  *
  * Opus 5.5 (input $4, output $20, read $0.20, five-minute write $5) with a one-hour cache (written at $8): a
  * 211k-token prompt the pool moves writes $1.69 again; compacted on the old login first it costs $1.19, on the new
- * one $2.00. Cached, compacting pays above 147.7k tokens; uncached, above 288k.
+ * one $2.00. Cached, compacting pays above 147.7k tokens; uncached, above 288k. With a derived checkpoint it costs
+ * $0.51 on either login (64k written at $8), and pays above 64k.
  *
  * `summary` is who writes the checkpoint: `model`, a summary request as above; `derived`, the record (an agent the
- * orchestrate plugin's `checkpoint` option names, cmd/orchestrate/checkpoint-rows.ts), with no model call, so no
+ * orchestrate plugin's `checkpoint` option names, mods/orchestrate/checkpoint-way.ts; idle.ts `Checkpoint` carries it in
+ * the facts), with no model call, so no
  * prompt is read and no summary output is paid: compacting costs only the next request writing the checkpoint's prompt.
  */
 export const billOf = (
