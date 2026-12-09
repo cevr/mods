@@ -9,19 +9,17 @@
 // naming the real worker's binary, the same laws run against it, in Luau, and
 // report pass or fail per case; without it they are skipped by name.
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { BunServices } from "@effect/platform-bun"
-import { Effect, Layer, Option, Schema, Scope } from "effect"
+import { Context, Duration, Effect, Exit, FileSystem, Layer, Option, Path, Schema, type Scope } from "effect"
+import { it } from "effect-bun-test"
 import { description, kernelInputOf } from "../description.ts"
 import type { Json } from "../frame.ts"
 import { Workers, type Cell } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import * as LineJsonWorkers from "./line-json-workers.ts"
 
-const FAKE = join(import.meta.dir, "../contract/line-json-fake.ts")
-const PROXY = join(import.meta.dir, "line-json-proxy.fixture.ts")
+const FAKE = new URL("../contract/line-json-fake.ts", import.meta.url)
+const PROXY = new URL("line-json-proxy.fixture.ts", import.meta.url)
 const session = KernelSessionId.make("ses_luau_law")
 
 const encodeSteps = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
@@ -59,43 +57,53 @@ const luauCells: Cells = {
 }
 
 /** The fake's stand-in for the Luau prelude: a cell that is the word `attach` raises the refusal. */
-const fakeAttach = (source: string) => (source === "attach" ? steps({ throw: LineJsonWorkers.ATTACH_REFUSED }) : source)
+const fakeAttach = (source: string) => {
+  if (source === "attach") return steps({ throw: LineJsonWorkers.ATTACH_REFUSED })
+  return source
+}
 
 /** What a law runs against: the worker's command, its cells, and the host side's pieces a mutant may swap. */
 interface Target {
-  readonly command: ReadonlyArray<string>
+  /** The worker's argv, given the paths of the fake and the proxy. */
+  readonly command: (paths: Paths) => ReadonlyArray<string>
   readonly cells: Cells
   readonly prelude: (source: string) => string
   /** Wraps the workers (a mutant's change to the host side). */
   readonly wrap: (layer: Layer.Layer<Workers>) => Layer.Layer<Workers>
-  readonly engine: "luau" | undefined
+  /** The engine the description is asked for: none is the option left out. */
+  readonly engine: Option.Option<"luau">
   /** A worker that crashes under a cell: the crash is the host's to report, so every target uses the same stand-in (CRASH). */
-  readonly crash: ReadonlyArray<string>
+  readonly crash: (paths: Paths) => ReadonlyArray<string>
 }
 
+interface Paths {
+  readonly fake: string
+  readonly proxy: string
+}
+
+const pathsOf = Effect.gen(function* () {
+  const path = yield* Path.Path
+  return { fake: yield* path.fromFileUrl(FAKE), proxy: yield* path.fromFileUrl(PROXY) }
+}).pipe(Effect.orDie)
+
 /** A worker that answers open with ready, reads one more line, then exits 3: a crash under a cell. */
-const CRASH = ["/bin/sh", "-c", "read l; printf '%s\\n' '{\"type\":\"ready\",\"seq\":1,\"cell\":\"\",\"session\":\"s\"}'; read l; exit 3"]
+const CRASH: ReadonlyArray<string> = ["/bin/sh", "-c", "read l; printf '%s\\n' '{\"type\":\"ready\",\"seq\":1,\"cell\":\"\",\"session\":\"s\"}'; read l; exit 3"]
 
-const fake: Target = { command: ["bun", FAKE], cells: fakeCells, prelude: fakeAttach, wrap: (layer) => layer, engine: "luau", crash: CRASH }
-const behind = (target: Target, mutation: string): Target => ({ ...target, command: ["bun", PROXY, mutation, ...target.command] })
+const fake: Target = { command: (paths) => ["bun", paths.fake], cells: fakeCells, prelude: fakeAttach, wrap: (layer) => layer, engine: Option.some("luau"), crash: () => CRASH }
+const behind = (target: Target, mutation: string): Target => ({ ...target, command: (paths) => ["bun", paths.proxy, mutation, ...target.command(paths)] })
 
-const scratch = Effect.acquireRelease(
-  Effect.sync(() => mkdtempSync(join(tmpdir(), "kernel-luau-"))),
-  (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true })),
-)
+type Services = FileSystem.FileSystem | Path.Path | Scope.Scope
 
-const run = <A, E>(target: Target, body: (workers: Workers["Service"]) => Effect.Effect<A, E, Scope.Scope>, timeoutMs = 5_000) =>
-  Effect.runPromise(
-    Effect.scoped(
-      Effect.gen(function* () {
-        const workers = yield* Workers
-        yield* workers.start(session, yield* scratch)
-        return yield* body(workers)
-      }),
-    ).pipe(
-      Effect.provide(target.wrap(LineJsonWorkers.layer({ command: target.command, timeoutMs, prelude: target.prelude }).pipe(Layer.provide(BunServices.layer)))),
-    ),
-  )
+/** `body` on a started worker of `target` in a scratch directory; the scope ends the worker and removes the directory. */
+const run = <A, E>(target: Target, body: (workers: Workers["Service"], directory: string) => Effect.Effect<A, E, Services>, timeoutMs = 5_000) =>
+  Effect.gen(function* () {
+    const paths = yield* pathsOf
+    const directory = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({ prefix: "kernel-luau-" })
+    const layer = target.wrap(LineJsonWorkers.layer({ command: target.command(paths), timeoutMs, prelude: target.prelude }).pipe(Layer.provide(BunServices.layer)))
+    const workers = Context.get(yield* Layer.build(layer), Workers)
+    yield* workers.start(session, directory)
+    return yield* body(workers, directory)
+  }).pipe(Effect.orDie)
 
 const echo: Cell["call"] = (_name, input) => Effect.succeed(input)
 /** The input's `n`, or -1. */
@@ -105,7 +113,7 @@ const cell = (source: string, call: Cell["call"] = echo, extra: Partial<Cell> = 
 
 interface Law {
   readonly name: string
-  readonly check: (target: Target) => Promise<unknown>
+  readonly check: (target: Target) => Effect.Effect<void, never, Services>
   readonly mutant: (target: Target) => Target
 }
 
@@ -141,7 +149,7 @@ const LAWS: ReadonlyArray<Law> = [
       run(target, (workers) =>
         Effect.gen(function* () {
           for (const slow of [1, 2]) {
-            const call: Cell["call"] = (name, input, how) => echo(name, input, how).pipe(Effect.delay(nOf(input) === slow ? "80 millis" : "0 millis"))
+            const call: Cell["call"] = (name, input, how) => echo(name, input, how).pipe(Effect.delay(Duration.millis(Number(nOf(input) === slow) * 80)))
             const result = yield* workers.evaluate(session, cell(target.cells.twoCalls.source, call, { waitMs: 2_000 }))
             expect(result).toMatchObject({ ok: true, display: target.cells.twoCalls.display })
           }
@@ -156,10 +164,11 @@ const LAWS: ReadonlyArray<Law> = [
         Effect.gen(function* () {
           const result = yield* workers.evaluate(session, cell(target.cells.forever, () => Effect.never, { waitMs: 150 }))
           expect(result.ok).toBe(false)
-          expect(result.cut?.reason).toBe("waiting")
-          expect(result.cut?.detached.map((call) => call.name)).toEqual(["echo"])
-          expect(result.cut?.calls.map((call) => call.state)).toEqual(["pending"])
-          for (const call of result.cut?.detached ?? []) yield* call.interrupt
+          const cut = Option.fromUndefinedOr(result.cut)
+          expect(Option.map(cut, (each) => each.reason)).toEqual(Option.some("waiting"))
+          expect(Option.map(cut, (each) => each.detached.map((call) => call.name))).toEqual(Option.some(["echo"]))
+          expect(Option.map(cut, (each) => each.calls.map((call) => call.state))).toEqual(Option.some(["pending"]))
+          for (const each of Option.toArray(cut)) for (const call of each.detached) yield* call.interrupt
           expect(yield* workers.alive(session)).toBe(false)
         }),
       ),
@@ -179,18 +188,18 @@ const LAWS: ReadonlyArray<Law> = [
           }),
         1_500,
       ),
-    mutant: (target) => ({ ...target, crash: ["bun", PROXY, "swallow-exit", ...target.crash] }),
+    mutant: (target) => ({ ...target, crash: (paths) => ["bun", paths.proxy, "swallow-exit", ...target.crash(paths)] }),
   },
   {
     name: "reset gives an empty engine: a new worker defines nothing it held, and names each global lost",
     check: (target) =>
-      run(target, (workers) =>
+      run(target, (workers, directory) =>
         Effect.gen(function* () {
           expect((yield* workers.evaluate(session, cell(target.cells.bind))).bindings).toEqual(["answer"])
           const stored = yield* workers.snapshot(session)
           expect(stored.bindings.map((binding) => binding.name)).toEqual(["answer"])
           yield* workers.stop(session)
-          yield* workers.start(session, yield* scratch)
+          yield* workers.start(session, directory)
           expect(yield* workers.restore(session, stored.bindings)).toEqual([])
           expect((yield* workers.evaluate(session, cell(target.cells.readBind))).display).toBe("")
         }),
@@ -224,39 +233,45 @@ const LAWS: ReadonlyArray<Law> = [
   {
     name: "the description is the Luau one",
     check: (target) =>
-      Effect.runPromise(
-        Effect.sync(() => {
-          const words = { timeoutMs: 30_000, viewChars: 8_000, engine: target.engine }
-          const text = description(words, [{ name: "read", description: "Read a file. More.", input: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }])
+      Effect.sync(() => {
+          const limits = { timeoutMs: 30_000, viewChars: 8_000 }
+          const read = [{ name: "read", description: "Read a file. More.", input: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }]
+          const text = Option.match(target.engine, { onNone: () => description(limits, read), onSome: (engine) => description({ ...limits, engine }, read) })
           expect(text).toStartWith("Run Luau in a persistent kernel")
           expect(text).toContain("Not on this engine: attach")
           expect(text).toContain("tools.start.<id>(input)")
           expect(text).toContain("## Tools\n\n- tools.read({ path: string }): Read a file.")
           expect(text).not.toContain("TypeScript")
-          expect(Schema.toJsonSchemaDocument(kernelInputOf(target.engine)).schema).toMatchObject({ properties: { code: { description: "Luau to run at the kernel's top level" } } })
+          expect(Schema.toJsonSchemaDocument(kernelInputOf(Option.getOrElse(target.engine, (): "bun" | "luau" => "bun"))).schema).toMatchObject({ properties: { code: { description: "Luau to run at the kernel's top level" } } })
         }),
-      ),
-    mutant: (target) => ({ ...target, engine: undefined }),
+    mutant: (target) => ({ ...target, engine: Option.none() }),
   },
 ]
 
+const lawTest = it.scopedLive.layer(BunServices.layer)
+
 describe("law (b): the Luau engine's host side over the fake line-JSON worker", () => {
-  for (const law of LAWS) test(law.name, () => law.check(fake), 20_000)
+  for (const law of LAWS) lawTest(law.name, () => law.check(fake), 20_000)
 })
 
 describe("law (b)'s teeth: each law's mutant is red", () => {
-  for (const law of LAWS) test(`mutant of: ${law.name}`, () => expect(law.check(law.mutant(fake))).rejects.toThrow(), 20_000)
+  for (const law of LAWS)
+    lawTest(
+      `mutant of: ${law.name}`,
+      () => Effect.map(Effect.exit(law.check(law.mutant(fake))), (exit) => expect(Exit.isFailure(exit)).toBe(true)),
+      20_000,
+    )
 })
 
-const REAL = Option.filter(Option.fromUndefinedOr(process.env.KERNEL_LUAU_WORKER), (path) => path !== "")
+const REAL = Option.filter(Option.fromUndefinedOr(import.meta.env.KERNEL_LUAU_WORKER), (path) => path !== "")
+
+/** The real worker as a target: its binary, the Luau cells and the Luau prelude. */
+const real = (binary: string): Target => ({ command: () => [binary], cells: luauCells, prelude: LineJsonWorkers.withAttachRefused, wrap: (layer) => layer, engine: Option.some("luau"), crash: () => CRASH })
 
 describe("law (c): the same laws against the real Luau worker (KERNEL_LUAU_WORKER)", () => {
-  for (const law of LAWS) {
-    const name = `luau: ${law.name}`
+  for (const law of LAWS)
     Option.match(REAL, {
-      onNone: () => test.skip(`${name} (skipped: KERNEL_LUAU_WORKER names no binary)`, () => undefined),
-      onSome: (binary) =>
-        test(name, () => law.check({ command: [binary], cells: luauCells, prelude: LineJsonWorkers.withAttachRefused, wrap: (layer) => layer, engine: "luau", crash: CRASH }), 20_000),
+      onNone: () => test.skip(`luau: ${law.name} (skipped: KERNEL_LUAU_WORKER names no binary)`, () => {}),
+      onSome: (binary) => lawTest(`luau: ${law.name}`, () => law.check(real(binary)), 20_000),
     })
-  }
 })
