@@ -586,6 +586,39 @@ describe("the guard", () => {
 describe("the pace", () => {
   const now = Date.parse(WEDNESDAY)
 
+  test("a model the pool says no wait opens (unavailable from this host's region) refuses the start at once, in the pool's words: no latch, nothing runs", () =>
+    scenario(
+      Effect.gen(function* () {
+        const words = "anthropic refuses claude from this host's region; no login or wait changes that; use another model or another host"
+        const plugin = yield* start(
+          { now: WEDNESDAY },
+          {
+            model: { providerID: "anthropic", id: "claude" },
+            pool: { anthropic: { ok: false, measured: false, reason: words, reasonCode: "model-unavailable", retryAt: now + 86_400_000 } },
+          },
+        )
+        const refused = yield* plugin.call("subagent", "root", { agent: "explore" })
+        expect(refused.refused?.message).toBe(`orchestrate: ${words}. No agent starts on it and none waits for it; start it again on another model.`)
+        expect([plugin.kept, plugin.ran]).toEqual([[], []])
+      }),
+    ))
+
+  test("any other pool hold on a model still latches the start, as before", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* start(
+          { now: WEDNESDAY },
+          {
+            model: { providerID: "anthropic", id: "claude" },
+            pool: { anthropic: { ok: false, measured: true, reason: "all pool accounts are held", reasonCode: "account-held", retryAt: now + 300_000 } },
+          },
+        )
+        const held = yield* plugin.call("subagent", "root", { agent: "explore" })
+        expect(held.refused).toBeUndefined()
+        expect([plugin.kept.length, plugin.ran]).toEqual([1, []])
+      }),
+    ))
+
   test("the pool's hold refuses a new agent when no latch can be kept, with the time it opens", () =>
     scenario(
       Effect.gen(function* () {

@@ -2,6 +2,7 @@
 // session cache under the pool's integration id:
 // `<pool>/hold/<credentialID>`, `<pool>/model-hold/<credentialID>/<model>` (a
 // model the provider refused on that account alone; best-effort, as a reading),
+// `<pool>/region/<model>` (a model the provider refuses from this host's region, on every login),
 // `<pool>/reading/<credentialID>` and
 // `<pool>/cache/<sessionID>` (where the session last sent a request, and when,
 // with its agent's own cache lifetime when it has one and whether the session
@@ -12,7 +13,7 @@
 // those are read too, and folded into chunks. A ledger from before caches were
 // kept has no cache key and restores none.
 import { Clock, Deferred, Effect, Exit, Fiber, Function as Fn, Layer, Option, Predicate, Result, Schema, Semaphore } from "effect"
-import { cacheMark, type Event, type LedgerState, type PoolId } from "../account-pool.ts"
+import { cacheMark, type Event, type LedgerState, type PoolId, RegionMark } from "../account-pool.ts"
 import { Mark, Step, WINDOW_MS } from "../accounts.ts"
 import { HOLD_STORE_RETRY_MS } from "../handoff.ts"
 import { clampHoldEnd, Hold, HoldTime, recoveryDelay, UNREADABLE_HOLD_MS } from "../hold.ts"
@@ -40,6 +41,8 @@ const readingKey = (credentialID: string) => `reading/${credentialID}`
 const cacheKey = (sessionID: string) => `cache/${sessionID}`
 /** A model's own hold on an account (`ModelRefused`): `model-hold/<credentialID>/<model, URI-encoded>`. */
 const modelHoldKey = (credentialID: string, model: string) => `model-hold/${credentialID}/${encodeURIComponent(model)}`
+/** A model the provider refuses from this host's region, for every login (`RegionRefused`): `region/<model, URI-encoded>`. */
+const regionKey = (model: string) => `region/${encodeURIComponent(model)}`
 
 /** A step in a chunk: time, session, login, cost, and the message when the host named it. */
 const StepRow = Schema.Union([
@@ -116,9 +119,14 @@ const writesOf = (event: Event): ReadonlyArray<Write> => {
         ...event.holds.map((credentialID) => remove(holdKey(credentialID))),
         ...event.caches.map((cache) => removeExpiredMark(cache.sessionID, cache.at)),
         ...(event.models ?? []).map((entry) => remove(modelHoldKey(entry.credentialID, entry.model))),
+        ...Option.getOrElse(Option.fromUndefinedOr(event.regions), () => []).map((model) => remove(regionKey(model))),
       ]
     case "HoldCleared":
       return [remove(holdKey(event.credentialID))]
+    case "RegionRefused":
+      return [put(regionKey(event.model), event.mark)]
+    case "RegionLifted":
+      return [remove(regionKey(event.model))]
     case "HoldLifted":
       return [remove(Option.match(Option.fromUndefinedOr(event.model), { onNone: () => holdKey(event.credentialID), onSome: (model) => modelHoldKey(event.credentialID, model) }))]
     case "LoginsListed":
@@ -142,6 +150,7 @@ const stepsWrite = (store: Chunks.Store<Step>, event: Event): Effect.Effect<void
 }
 
 const decodeHold = Schema.decodeUnknownOption(Hold)
+const decodeRegion = Schema.decodeUnknownOption(RegionMark)
 const decodeReading = Fn.flow(asReading, Option.fromUndefinedOr)
 const decodeMark = Schema.decodeUnknownOption(Mark)
 const recoveryFields = Schema.decodeUnknownOption(Schema.Struct({
@@ -363,6 +372,7 @@ const ledgerOf = (entries: ReadonlyArray<{ readonly key: string; readonly value:
   const readings: Record<string, QuotaReading> = {}
   const recent: Record<string, Mark> = {}
   const modelHolds: Record<string, Record<string, Hold>> = {}
+  const regions: Record<string, RegionMark> = {}
   for (const { key, value } of entries) {
     const [kind, id, model] = key.split("/", 3)
     if (id === undefined) continue
@@ -372,6 +382,12 @@ const ledgerOf = (entries: ReadonlyArray<{ readonly key: string; readonly value:
       Option.match(Option.all([Option.fromUndefinedOr(model), hold]), {
         onNone: () => {},
         onSome: ([model, hold]) => { modelHolds[id] = { ...modelHolds[id], [decodeURIComponent(model)]: hold } },
+      })
+    } else if (kind === "region") {
+      // A region mark that does not decode, or has lapsed, marks nothing.
+      Option.match(Option.filter(decodeRegion(value), (mark) => mark.until > now), {
+        onNone: () => {},
+        onSome: (mark) => Object.defineProperty(regions, decodeURIComponent(id), { value: mark, configurable: true, enumerable: true, writable: true }),
       })
     } else if (kind === "hold") {
       Object.defineProperty(holds, id, { value: storedHold({ value }, now).hold, configurable: true, enumerable: true, writable: true })
@@ -386,6 +402,7 @@ const ledgerOf = (entries: ReadonlyArray<{ readonly key: string; readonly value:
   return {
     holds, readings, steps: [...steps], recent,
     ...Option.match(Option.liftPredicate(modelHolds, (held) => Object.keys(held).length > 0), { onNone: () => ({}), onSome: (modelHolds) => ({ modelHolds }) }),
+    ...Option.match(Option.liftPredicate(regions, (marked) => Object.keys(marked).length > 0), { onNone: () => ({}), onSome: (regions) => ({ regions }) }),
   }
 }
 
@@ -487,7 +504,7 @@ export const layer = (storage: Storage, steps: Steps = ownSteps(storage), author
     restore: Effect.fn("Ledger.restore")(
       function* (pool: PoolId) {
         const entries: Array<{ key: string; value: unknown }> = []
-        for (const kind of ["hold/", "model-hold/", "reading/", "cache/"]) {
+        for (const kind of ["hold/", "model-hold/", "region/", "reading/", "cache/"]) {
           const prefix = `${pool}/${kind}`
           let after: string | undefined
           do {

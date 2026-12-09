@@ -16,7 +16,7 @@ import type { RequestKind } from "./accounts.ts"
 import { futureRetryAt, holdRecheckAt, pendingRecoveryAt, type FutureRetryAt } from "./hold.ts"
 import { declaredModelWindows } from "./provider/domain.ts"
 import { PROVIDERS } from "./provider/catalog.ts"
-import { accountWindow, MONTH_WINDOW, limitsModel, type QuotaReading, type QuotaWindow, Reported, SCOPE_REPORT_SAMPLES, scopeOf, tracked, TRACKED_WINDOWS, windowReading, type WindowReading } from "./quota.ts"
+import { accountWindow, MONTH_WINDOW, regionWords, limitsModel, type QuotaReading, type QuotaWindow, Reported, SCOPE_REPORT_SAMPLES, scopeOf, tracked, TRACKED_WINDOWS, windowReading, type WindowReading } from "./quota.ts"
 import { lineOf, monthCatchUpAt, monthLineOf, ordinaryPlan, usedOf, weeklyPace, TARGET, WEEK, type PacePlan } from "./weekly-pace.ts"
 export { lineOf, usedOf, TARGET, type PacePlan } from "./weekly-pace.ts"
 import type { AccountStatus, Standing } from "./status.ts"
@@ -109,6 +109,8 @@ export const HoldReason = Schema.Literals([
   "store-unavailable", "logins-unavailable", "usage-unread", "model-unreported", "record-unreadable", "account-held", "model-limit", "quota-limit",
   "even-line", "reset-room", "auxiliary", "placement-changed",
   "fleet-busy", "fleet-unavailable",
+  /** The provider refuses the model from this host's region: no login or wait opens it, so a start is refused, not latched. */
+  "model-unavailable",
 ])
 export type HoldReason = typeof HoldReason.Type
 /** The holds a REPORTED window makes: a person is told of these before an unread login's. */
@@ -145,6 +147,13 @@ export const Pace = Schema.Union([
 export type WirePace = typeof Pace.Type
 type HeldPace = Omit<Extract<WirePace, { readonly ok: false }>, "retryAt"> & { readonly retryAt: FutureRetryAt }
 export type Pace = Extract<WirePace, { readonly ok: true }> | HeldPace
+
+/** A model the provider refuses from this host's region (account-pool.ts `regions`): its words, and when the mark lapses. */
+export const regionPace = (pool: string, model: string, mark: { readonly at: number; readonly until: number }, now: number): HeldPace => ({
+  ok: false, measured: false, admission: "held", eligible: [], reasonCode: "model-unavailable",
+  reason: regionWords(pool, model),
+  retryAt: nextRetryAt(now, [mark.until]),
+})
 
 export const storeHeld = (retryAt: number, now: number): HeldPace => ({
   ok: false, measured: false, admission: "held", eligible: [], reasonCode: "store-unavailable",

@@ -131,13 +131,26 @@ export type RefusalScope = typeof RefusalScope.Type
 export const MODEL_REFUSAL_MS = 24 * 60 * 60 * 1000
 
 /**
- * Whether a model request's answer is the account refusing the request's model, the same class for every provider:
- * a 4xx that is neither 401 (a sign-in) nor 429 (a limit), and either 403 or a body whose error type is
- * `permission_error` (a key whose organisation lacks the model's region was answered with a 400 so). Any
- * other 4xx is no class the pool knows: it holds nothing and the host's own error stands.
+ * A provider's refusal of a request, by what would change its answer: the pool's own model of it. Each provider turns
+ * its wire answer into one (its host side's `refusal`, cmd/pool/host.ts); the pool decides on this alone.
  */
-export const refusesModel = (status: number, errorType: Option.Option<string>): boolean =>
-  status >= 400 && status < 500 && status !== 401 && status !== 429 && (status === 403 || Option.contains(errorType, "permission_error"))
+export const Refusal = Schema.TaggedUnion({
+  /** Time changes it: a quota or rate limit, on the login or on the request's model alone. */
+  Limit: { scope: RefusalScope },
+  /** The login: its sign-in is no longer good; another login may serve. */
+  SignIn: {},
+  /** The login may not use the request's model; another login may. */
+  Forbidden: {},
+  /** The host's region: the model is unavailable from this host, on every login; no login or wait changes it. */
+  Region: {},
+  /** An answer the provider does not recognise: nothing is held, and its type is logged once. */
+  Unrecognised: {},
+})
+export type Refusal = typeof Refusal.Type
+
+/** A region refusal in the pool's words: whose it is, and that nothing a login or a wait does changes it. */
+export const regionWords = (pool: string, model: string) =>
+  `${pool} refuses ${model} from this host's region; no login or wait changes that; use another model or another host`
 
 /** The rate-limit headers a response carries, by NAME only (never a value): what a hold's log line says it read. */
 export const rateLimitHeaderNames = (names: Iterable<string>): ReadonlyArray<string> =>

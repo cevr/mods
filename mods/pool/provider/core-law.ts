@@ -226,7 +226,7 @@ export const fenceFlaws = (file: string, text: string): ReadonlyArray<Violation>
  * and of a plan that probes showed wrong (a second form of a fact the pool
  * already keeps in stored form). Where it stands, how it is spelled, and the
  * row that removes it. What STAYS the host's seam is not here (r8): the root's
- * `Side.meter`, `Side.stores`, `Side.refusalScope` and the host Logins'
+ * `Side.meter`, `Side.stores`, `Side.refusal` and the host Logins'
  * `sources` and `refreshes`.
  */
 export const RETIRED: ReadonlyArray<{ readonly what: string; readonly row: string; readonly file: Option.Option<string>; readonly pattern: RegExp }> = [

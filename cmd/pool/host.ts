@@ -13,7 +13,8 @@ import type { RefusedTokens, Source } from "@dotfiles/opencode-pool/provider/sou
 
 /** A login whose meter cannot be read, as its source tells the status. */
 export type Unreadable = Effect.Success<NonNullable<Source["unreadable"]>>[number]
-import type { QuotaReading, RefusalScope } from "@dotfiles/opencode-pool/quota"
+import type { QuotaReading, Refusal } from "@dotfiles/opencode-pool/quota"
+import type { WireAnswer } from "@dotfiles/opencode-pool/provider/refusal"
 
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
 /** A login as the host resolves it: an OAuth login's tokens and metadata, an API key, and the rest. */
@@ -139,8 +140,11 @@ export interface Side<Root, Store, Reach, R = never> extends Host<Ctx, ToolSpec,
   readonly meter?: Meter
   /** Its login stores. */
   readonly stores?: Stores<Store, Reach>
-  /** How far its refusal of a request reaches, from the response's status and headers. */
-  readonly refusalScope?: (status: number, header: (name: string) => Option.Option<string>) => RefusalScope
+  /**
+   * What its refusal of a request is, in the pool's terms (quota.ts `Refusal`), from the answer on the wire: its
+   * status, its body's error type and its headers. Total: an answer it does not know is `Unrecognised`.
+   */
+  readonly refusal: (answer: WireAnswer) => Refusal
   /** Signs an outgoing HTTP request in place with the chosen credential, for a provider placed directly without a separate auth plugin. */
   readonly sign?: (request: Request, credential: Credential) => boolean
 }

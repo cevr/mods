@@ -41,6 +41,15 @@ import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recove
 export const PoolId = Schema.String.pipe(Schema.brand("PoolId"))
 export type PoolId = typeof PoolId.Type
 
+/** A model the provider refuses from this host's region: when that was learned, and when the mark lapses by itself. */
+export const RegionMark = Schema.Struct({ at: Schema.Finite, until: Schema.Finite })
+export type RegionMark = typeof RegionMark.Type
+
+/** The live region mark of `model`, if any. */
+export const regionOf = (state: Pick<AccountPoolState, "regions">, model: string, now: number): Option.Option<RegionMark> =>
+  Option.filter(Option.fromUndefinedOr(state.regions[model]), (mark) => mark.until > now)
+
+
 export const AccountPoolState = Schema.Struct({
   /** Accounts in pool order: the provider's logins, as its integration lists them, then each outside store's. */
   credentials: Schema.Array(Schema.String),
@@ -58,13 +67,18 @@ export const AccountPoolState = Schema.Struct({
   recent: Schema.Record(Schema.String, Mark),
   /** The account each session's newest request of each kind went out on, by `sessionID:kind`. */
   placed: Schema.Record(Schema.String, Schema.String),
+  /**
+   * The models the provider refuses from this host's region, by model: on every login of the pool alike, so no login
+   * or wait changes it. Each lapses at its `until` (a model hold's length), and a lift by hand clears it sooner.
+   */
+  regions: Schema.Record(Schema.String, RegionMark),
 })
 export type AccountPoolState = typeof AccountPoolState.Type
 
 /** The part of the state the ledger keeps between processes. */
-export type LedgerState = Pick<AccountPoolState, "holds" | "readings" | "steps" | "recent"> & Partial<Pick<AccountPoolState, "modelHolds">>
+export type LedgerState = Pick<AccountPoolState, "holds" | "readings" | "steps" | "recent"> & Partial<Pick<AccountPoolState, "modelHolds" | "regions">>
 
-export const empty: AccountPoolState = { credentials: [], holds: {}, modelHolds: {}, readings: {}, usageReadFailures: {}, steps: [], runs: {}, recent: {}, placed: {} }
+export const empty: AccountPoolState = { credentials: [], holds: {}, modelHolds: {}, readings: {}, usageReadFailures: {}, steps: [], runs: {}, recent: {}, placed: {}, regions: {} }
 
 /**
  * A pool that starts from the ledger a previous process wrote, each session's
@@ -76,6 +90,7 @@ export const restored = (ledger: LedgerState): AccountPoolState => ({
   ...empty,
   holds: ledger.holds,
   modelHolds: ledger.modelHolds ?? {},
+  regions: Option.getOrElse(Option.fromUndefinedOr(ledger.regions), () => ({})),
   readings: ledger.readings,
   steps: [...ledger.steps].sort((left, right) => left.at - right.at),
   recent: ledger.recent,
@@ -215,6 +230,19 @@ const heldPool = (state: AccountPoolState, sessionID: string, kind: RequestKind,
 }
 
 /**
+ * The provider refuses the request's model from this host's region (`regions`): no login serves it and no wait opens
+ * it, so the request is refused at once, never held to wait. `learnedAt`: when the pool learned it; `until`: when the
+ * mark lapses by itself.
+ */
+export class ModelUnavailable extends Schema.TaggedError<ModelUnavailable>()("ModelUnavailable", {
+  sessionID: Schema.String,
+  kind: RequestKind,
+  model: Schema.String,
+  learnedAt: Schema.Finite,
+  until: Schema.Finite,
+}) {}
+
+/**
  * The pool's refusal when every account is held now for a request of `model`, as placing it would fail; none while
  * one is free. An account the provider refused that model on alone is held for it, and only for it.
  */
@@ -224,7 +252,7 @@ export const everyHeld = (state: AccountPoolState, sessionID: string, kind: Requ
   )
 
 export declare namespace PlaceRequest {
-  export type Rejections = NoAccount | AccountsHeld
+  export type Rejections = NoAccount | AccountsHeld | ModelUnavailable
 }
 
 const placeRequest = (
@@ -232,7 +260,10 @@ const placeRequest = (
   state: AccountPoolState,
   command: PlaceRequest,
   now: number,
-): Effect.Effect<ReadonlyArray<RequestPlaced>, NoAccount | AccountsHeld> => {
+): Effect.Effect<ReadonlyArray<RequestPlaced>, NoAccount | AccountsHeld | ModelUnavailable> => {
+  const region = Option.flatMap(Option.fromUndefinedOr(command.model), (model) => Option.map(regionOf(state, model, now), (mark) => ({ model, mark })))
+  if (Option.isSome(region))
+    return Effect.fail(new ModelUnavailable({ sessionID: command.sessionID, kind: command.kind, model: region.value.model, learnedAt: region.value.mark.at, until: region.value.mark.until }))
   const pin = state.runs[command.sessionID]
   const pinned =
     pin !== undefined &&
@@ -414,7 +445,7 @@ const reserveRecovery = (state: AccountPoolState, command: ReserveRecovery, now:
   )))
 
 // ── RefuseRequest ──
-// A request on an account was refused (401 or 429) and no reading said for
+// A request on an account was refused (the login's sign-in, or a limit) and no reading said for
 // how long: the account is held for the default time, unless it already is.
 // A refusal of the request's model alone (`scope: "model"`: a 429 that does not
 // report the account's own window rejected) holds that model on the account,
@@ -424,8 +455,8 @@ const reserveRecovery = (state: AccountPoolState, command: ReserveRecovery, now:
 
 export const RefuseRequest = Schema.TaggedStruct("RefuseRequest", {
   credentialID: Schema.String,
-  /** The response's HTTP status. */
-  status: Schema.Number,
+  /** What the refusal holds: the login's sign-in (`unauthorized`: also a model the login may not use), or a limit (`rate-limit`). */
+  kind: Schema.Literals(["unauthorized", "rate-limit"]),
   /** The request's model; a refusal of `scope` "model" holds it alone. */
   model: Schema.optionalKey(Schema.String),
   /** Absent: the account, as before. */
@@ -470,17 +501,16 @@ const refuseRequest = (
     if (Option.isNone(lasts) || held(state, command.credentialID, now) || Option.isSome(modelHold(state, command.credentialID, model, now)))
       return Effect.succeed([])
     const until = clampHoldEnd(now + Math.max(MIN_MODEL_HOLD_MS, lasts.value), now)
-    // A limit on the model (429) is a rate limit; any other refusal of it (a 403: the account may not use it) is not.
-    const kind = Match.value(command.status).pipe(Match.when(429, () => "rate-limit" as const), Match.orElse(() => "unauthorized" as const))
+    // A limit on the model is a rate limit; the login refused the model (it may not use it) is not.
     return Effect.succeed([ModelRefused.make({
       credentialID: command.credentialID, model,
-      hold: { kind, until, at: now, refusedUntil: until },
+      hold: { kind: command.kind, until, at: now, refusedUntil: until },
     })])
   }
   const current = Option.filter(Option.fromUndefinedOr(state.holds[command.credentialID]), (hold) => liveHold(hold, now))
   if (Option.isSome(current)) {
     const hold = current.value
-    if (command.status !== 429 || hold.kind !== "usage-limit" || refusalEnd(current) > now) return Effect.succeed([])
+    if (command.kind !== "rate-limit" || hold.kind !== "usage-limit" || refusalEnd(current) > now) return Effect.succeed([])
     // The response confirmed a hold inferred from a window, but its detailed
     // refusal was unavailable. Keep at least the default refusal independently.
     const refusedUntil = now + DEFAULT_HOLD_MS
@@ -489,12 +519,29 @@ const refuseRequest = (
       hold: { ...hold, until: Math.max(hold.until, refusedUntil), refusedUntil, at: now },
     })])
   }
-  const kind = command.status === 401 ? "unauthorized" : "rate-limit"
   const until = now + DEFAULT_HOLD_MS
   return Effect.succeed([
-    RequestRefused.make({ credentialID: command.credentialID, hold: { kind, until, at: now, refusedUntil: until } }),
+    RequestRefused.make({ credentialID: command.credentialID, hold: { kind: command.kind, until, at: now, refusedUntil: until } }),
   ])
 }
+
+// ── RefuseRegion ──
+// The provider refused the request's model from this host's region: every
+// login of the pool meets the same answer, so one refusal marks the model for
+// all of them, for a model hold's length (`lastsMs`, the caller's
+// MODEL_REFUSAL_MS), and no login is held. A live mark is never extended.
+
+export const RefuseRegion = Schema.TaggedStruct("RefuseRegion", { model: Schema.String, lastsMs: Schema.Finite })
+export interface RefuseRegion extends Schema.Schema.Type<typeof RefuseRegion> {}
+
+export const RegionRefused = Schema.TaggedStruct("RegionRefused", { model: Schema.String, mark: RegionMark })
+export interface RegionRefused extends Schema.Schema.Type<typeof RegionRefused> {}
+
+const refuseRegion = (state: AccountPoolState, command: RefuseRegion, now: number): Effect.Effect<ReadonlyArray<RegionRefused>> =>
+  Effect.succeed(Option.match(regionOf(state, command.model, now), {
+    onSome: () => [],
+    onNone: () => [RegionRefused.make({ model: command.model, mark: { at: now, until: clampHoldEnd(now + command.lastsMs, now) } })],
+  }))
 
 // ── RecordStep ──
 // A step of a session's run ended with its price: it counts on the account
@@ -585,6 +632,8 @@ export const LedgerPruned = Schema.TaggedStruct("LedgerPruned", {
   caches: Schema.Array(Schema.Struct({ sessionID: Schema.String, at: Schema.Number })),
   /** Models whose hold on an account has passed. */
   models: Schema.optionalKey(Schema.Array(Schema.Struct({ credentialID: Schema.String, model: Schema.String }))),
+  /** Models whose region mark has lapsed. */
+  regions: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export interface LedgerPruned extends Schema.Schema.Type<typeof LedgerPruned> {}
 
@@ -609,8 +658,13 @@ const pruneLedger = (
   const caches = Object.entries(state.recent).flatMap(([sessionID, mark]) => (markKept(rules, mark, now) ? [] : [{ sessionID, at: mark.at }]))
   const models = Object.entries(state.modelHolds).flatMap(([credentialID, byModel]) =>
     Object.entries(byModel).filter(([, hold]) => hold.until <= now).map(([model]) => ({ credentialID, model })))
-  if (steps.length + holds.length + runs.length + caches.length + models.length === 0) return Effect.succeed([])
-  return Effect.succeed([LedgerPruned.make({ steps, holds, runs, caches, ...Arr.match(models, { onEmpty: () => ({}), onNonEmpty: (models) => ({ models }) }) })])
+  const regions = Object.entries(state.regions).filter(([, mark]) => mark.until <= now).map(([model]) => model)
+  if (steps.length + holds.length + runs.length + caches.length + models.length + regions.length === 0) return Effect.succeed([])
+  return Effect.succeed([LedgerPruned.make({
+    steps, holds, runs, caches,
+    ...Arr.match(models, { onEmpty: () => ({}), onNonEmpty: (models) => ({ models }) }),
+    ...Arr.match(regions, { onEmpty: () => ({}), onNonEmpty: (regions) => ({ regions }) }),
+  })])
 }
 
 // ── ClearHold ──
@@ -689,6 +743,23 @@ const liftHold = (state: AccountPoolState, command: LiftHold, now: number): Effe
   return Effect.succeed([HoldLifted.make({ credentialID: command.credentialID, ...Option.match(model, { onNone: () => ({}), onSome: (id) => ({ model: id }) }), hold: current.value })])
 }
 
+/** The owner lifts a model's region mark by hand: the next start of it asks the provider again. */
+export const LiftRegion = Schema.TaggedStruct("LiftRegion", { model: Schema.String })
+export interface LiftRegion extends Schema.Schema.Type<typeof LiftRegion> {}
+
+export const RegionLifted = Schema.TaggedStruct("RegionLifted", { model: Schema.String, mark: RegionMark })
+export interface RegionLifted extends Schema.Schema.Type<typeof RegionLifted> {}
+
+export declare namespace LiftRegion {
+  export type Rejections = NotLifted
+}
+
+const liftRegion = (state: AccountPoolState, command: LiftRegion, now: number): Effect.Effect<ReadonlyArray<RegionLifted>, NotLifted> =>
+  Option.match(regionOf(state, command.model, now), {
+    onNone: () => Effect.fail(new NotLifted({ credentialID: "", model: command.model, reason: `the pool has no region mark on ${command.model}` })),
+    onSome: (mark) => Effect.succeed([RegionLifted.make({ model: command.model, mark })]),
+  })
+
 // ── FailUsageRead ──
 // A bounded usage read failed (endpoint unavailable, timed out, or a 200 whose
 // tracked fields did not read): record when it failed and when to try again so
@@ -720,9 +791,9 @@ const failUsageRead = (command: FailUsageRead, now: number): Effect.Effect<Reado
 
 // ── The aggregate ──
 
-export type Command = ListLogins | PlaceRequest | TakeReading | FailUsageRead | RefuseRequest | RecordStep | ReleaseRun | PruneLedger | ClearHold | ReserveRecovery | LiftHold
-export type Event = LoginsListed | RequestPlaced | ReadingTaken | UsageReadFailed | RequestRefused | ModelRefused | StepRecorded | RunReleased | LedgerPruned | HoldCleared | RecoveryScheduled | HoldLifted
-export type Rejection = NoAccount | AccountsHeld | NotLifted
+export type Command = ListLogins | PlaceRequest | TakeReading | FailUsageRead | RefuseRequest | RecordStep | ReleaseRun | PruneLedger | ClearHold | ReserveRecovery | LiftHold | RefuseRegion | LiftRegion
+export type Event = LoginsListed | RequestPlaced | ReadingTaken | UsageReadFailed | RequestRefused | ModelRefused | StepRecorded | RunReleased | LedgerPruned | HoldCleared | RecoveryScheduled | HoldLifted | RegionRefused | RegionLifted
+export type Rejection = NoAccount | AccountsHeld | NotLifted | ModelUnavailable
 
 const without = <A>(record: Readonly<Record<string, A>>, keys: ReadonlyArray<string>): Record<string, A> => {
   const drop = new Set(keys)
@@ -769,6 +840,10 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
         return reserveRecovery(state, command, now)
       case "LiftHold":
         return liftHold(state, command, now)
+      case "RefuseRegion":
+        return refuseRegion(state, command, now)
+      case "LiftRegion":
+        return liftRegion(state, command, now)
     }
   },
   evolve: (state, event) => {
@@ -831,6 +906,7 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
         return {
           ...state,
           modelHolds,
+          regions: without(state.regions, Option.getOrElse(Option.fromUndefinedOr(event.regions), () => [])),
           steps: state.steps.filter((step) => !pruned.has(stepIdentity(step))),
           holds: without(state.holds, event.holds),
           runs: without(state.runs, event.runs),
@@ -842,6 +918,10 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
       }
       case "HoldCleared":
         return { ...state, holds: without(state.holds, [event.credentialID]) }
+      case "RegionRefused":
+        return { ...state, regions: { ...state.regions, [event.model]: event.mark } }
+      case "RegionLifted":
+        return { ...state, regions: without(state.regions, [event.model]) }
       case "HoldLifted":
         return Option.match(Option.fromUndefinedOr(event.model), {
           onNone: () => ({ ...state, holds: without(state.holds, [event.credentialID]) }),

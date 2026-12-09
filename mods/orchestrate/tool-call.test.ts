@@ -14,6 +14,7 @@ import {
   FinishSubagent,
   Finished,
   Latched,
+  NeverStarts,
   OpenLatch,
   PACE_POLL_MS,
   routeOf,
@@ -269,6 +270,21 @@ describe("the Sabbath", () => {
 
 describe("the pace", () => {
   const now = Date.parse(WEDNESDAY)
+  const region = "go refuses glm-5 from this host's region; no login or wait changes that; use another model or another host"
+
+  test("a hold no wait opens (the model unavailable from this host's region) refuses a start at once, in the pool's words: no latch", () =>
+    run(
+      Story.clock(now),
+      Story.when(start("implementor", { model: "go/glm-5", hold: { whose: "pool", reason: region, retryAt: now + 86_400_000, never: true } })),
+      Story.rejected(new NeverStarts({ reason: region, model: "go/glm-5" })),
+    ))
+
+  test("a follow-up on such a model is refused too, not latched on its child", () =>
+    run(
+      Story.clock(now),
+      Story.when(start("general", { child: "child-1", childAgent: "worker", hold: { whose: "pool", reason: region, never: true } })),
+      Story.rejected(new NeverStarts({ reason: region })),
+    ))
 
   test("the pool's hold latches a new agent until the time it names, asked again every two minutes", () =>
     run(

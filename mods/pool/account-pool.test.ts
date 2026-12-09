@@ -734,11 +734,11 @@ describe("an account is held", () => {
     run(
       accounts("a", "b"),
       Story.clock(T0),
-      Story.when(RefuseRequest.make({ credentialID: "a", status: 429 })),
+      Story.when(RefuseRequest.make({ credentialID: "a", kind: "rate-limit" })),
       Story.then(RequestRefused.make({ credentialID: "a", hold: { kind: "rate-limit", until: T0 + DEFAULT_HOLD_MS, at: T0, refusedUntil: T0 + DEFAULT_HOLD_MS } })),
-      Story.when(RefuseRequest.make({ credentialID: "b", status: 401 })),
+      Story.when(RefuseRequest.make({ credentialID: "b", kind: "unauthorized" })),
       Story.then(RequestRefused.make({ credentialID: "b", hold: { kind: "unauthorized", until: T0 + DEFAULT_HOLD_MS, at: T0, refusedUntil: T0 + DEFAULT_HOLD_MS } })),
-      Story.when(RefuseRequest.make({ credentialID: "a", status: 429 })),
+      Story.when(RefuseRequest.make({ credentialID: "a", kind: "rate-limit" })),
       Story.then(),
     ))
 
@@ -831,9 +831,9 @@ describe("a roll-back reads what a model refusal writes", () => {
     run(
       accounts("a"),
       Story.clock(T0),
-      Story.when(RefuseRequest.make({ credentialID: "a", status: 403, model: "m", scope: "model", retryAfterMs: MODEL_REFUSAL_MS })),
+      Story.when(RefuseRequest.make({ credentialID: "a", kind: "unauthorized", model: "m", scope: "model", retryAfterMs: MODEL_REFUSAL_MS })),
       recorded(ModelRefused.make({ credentialID: "a", model: "m", hold: refusedHold("unauthorized") })),
-      Story.when(RefuseRequest.make({ credentialID: "a", status: 429, model: "n", scope: "model", retryAfterMs: MODEL_REFUSAL_MS })),
+      Story.when(RefuseRequest.make({ credentialID: "a", kind: "rate-limit", model: "n", scope: "model", retryAfterMs: MODEL_REFUSAL_MS })),
       recorded(ModelRefused.make({ credentialID: "a", model: "n", hold: refusedHold("rate-limit") })),
     ))
 

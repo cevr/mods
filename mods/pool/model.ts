@@ -16,6 +16,13 @@ import {
   ClearHold,
   FailUsageRead,
   type HoldLifted,
+  ModelUnavailable,
+  RefuseRegion,
+  type RegionRefused,
+  type RegionLifted,
+  regionOf,
+  type RegionMark,
+  LiftRegion,
   LiftHold,
   type NotLifted,
   ListLogins,
@@ -38,14 +45,14 @@ import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
 import * as LaunchCost from "./launch-cost.ts"
-import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, noFreshEvidence, poolPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace, type Standings } from "./pace.ts"
+import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, noFreshEvidence, poolPace, regionPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace, type Standings } from "./pace.ts"
 import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts"
 import * as LaunchQueue from "./launch-queue.ts"
 import * as Available from "./available.ts"
 import { lineOf, type PacePlan } from "./weekly-pace.ts"
-import { asReading, ClaimAnswer, MODEL_REFUSAL_MS, QuotaWindow, refusesModel, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, type RefusalScope, retryAfterMs, type UsageRead } from "./quota.ts"
+import { asReading, ClaimAnswer, MODEL_REFUSAL_MS, QuotaWindow, Refusal, regionWords, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
@@ -58,12 +65,30 @@ import { logAccount, scrubLogText, type LogAccountEntry } from "./log-account.ts
 import { used as usedOf } from "./usage-text.ts"
 import type { PushAnswer, PushRequest } from "./push.ts"
 
-/** A failure's type, as OpenCode names it, and the refusal's status it stands for. */
-const REFUSED_STATUS = new Map([
-  ["Authentication", 401],
-  ["RateLimit", 429],
-  ["QuotaExceeded", 429],
+/** A failure's type, as OpenCode names it, and the hold it stands for. */
+const REFUSED_KIND = new Map([
+  ["Authentication", "unauthorized" as const],
+  ["RateLimit", "rate-limit" as const],
+  ["QuotaExceeded", "rate-limit" as const],
 ])
+
+/** A refused answer of a request, as the pool takes it: classified by its provider, its wire facts only in words. */
+export interface RespondedInput {
+  readonly providerID: string
+  readonly sessionID: string
+  readonly kind: RequestKind
+  /** What the provider's refusal is (its host side's `refusal`). */
+  readonly refusal: Refusal
+  /** The answer in a few words for the log (`403 (permission_error)`): never its body. */
+  readonly answered: string
+  readonly credentialID?: string
+  /** The request's model: a refusal of it alone holds it alone on the login. */
+  readonly model?: string
+  /** The response's `retry-after` header, as it came. */
+  readonly retryAfter?: string
+  /** The NAMES of the response's rate-limit headers (`rateLimitHeaderNames`), never their values: the hold's log line. */
+  readonly rateLimitHeaders?: ReadonlyArray<string>
+}
 import type {
   Alerts,
   FleetStatus,
@@ -197,11 +222,15 @@ export interface HeldRow {
   readonly pool: string
   readonly account: string
   readonly model?: string
-  readonly kind: Hold["kind"]
+  /** "region": the provider refuses the model from this host's region, on every login (`account` "every login"). */
+  readonly kind: Hold["kind"] | "region"
   readonly until: number
-  /** "region": the provider refuses the model from this host's region; no sign-in or lift changes that. */
-  readonly cause?: "region"
+  /** A region mark's: when the pool learned it. */
+  readonly learned?: number
 }
+
+/** The account a region mark's row names: it is on no login alone. */
+export const EVERY_LOGIN = "every login"
 
 /** What the owner asks lifted: a pool, a login as the log names it (`acct:…`), a model; no account: the model on every login. */
 export const LiftRequest = Schema.Struct({ pool: Schema.String, account: Schema.optionalKey(Schema.String), model: Schema.optionalKey(Schema.String) })
@@ -259,14 +288,14 @@ export class Pool extends Context.Service<
       readonly cacheLifeMs?: number
       /** The session whose cache the request reads when the session has none of its own: a fork's source. */
       readonly cacheOf?: string
-    }) => Effect.Effect<Placed | undefined, AccountsHeld | RequestHeld>
+    }) => Effect.Effect<Placed | undefined, AccountsHeld | RequestHeld | ModelUnavailable>
     /**
      * The admission `place` would give this request now, asked and not taken: the same evidence step and the same
      * decision, failing with the same `AccountsHeld` or `RequestHeld`, but it records nothing a decision records (no
      * newest asker, no wait noted for the reset review, no review, no claim, no reservation, no placement). An
      * unpooled provider is admitted. The interim hold wake asks it for a held request on a host with no Step.
      */
-    readonly admissionQuote: (input: PlaceInput) => Effect.Effect<void, AccountsHeld | RequestHeld>
+    readonly admissionQuote: (input: PlaceInput) => Effect.Effect<void, AccountsHeld | RequestHeld | ModelUnavailable>
     /**
      * Whether the session's next primary request would move off the login its cache lives on, asked and not taken
      * (recording nothing, as `admissionQuote`); none when it stays, has no live cache, or would not go out at all.
@@ -283,23 +312,12 @@ export class Pool extends Context.Service<
      * held then, the pool's refusal of the request, which the response answers in place of the provider's: the host
      * may have no retry left to ask the pool (`retry`) and end the turn on its words.
      */
-    readonly responded: (input: {
-      readonly providerID: string
-      readonly sessionID: string
-      readonly kind: RequestKind
-      readonly status: number
-      readonly credentialID?: string
-      /** The request's model: a refusal of `scope` "model" holds it alone on the login. */
-      readonly model?: string
-      /** What the response refused (`refusalScope`); absent: the login. */
-      readonly scope?: RefusalScope
-      /** The response's `retry-after` header, as it came. */
-      readonly retryAfter?: string
-      /** The NAMES of the response's rate-limit headers (`rateLimitHeaderNames`), never their values: the hold's log line. */
-      readonly rateLimitHeaders?: ReadonlyArray<string>
-      /** The provider's error type in the refusal's body (`rate_limit_error`); never its message. */
-      readonly errorType?: string
-    }) => Effect.Effect<Option.Option<AccountsHeld>>
+    /**
+     * A request was refused, as its provider classified the answer (`refusal`): the hold it makes, and the pool's own
+     * refusal of the request when every login is now held for it (`AccountsHeld`) or its model is unavailable from
+     * this host's region (`ModelUnavailable`: refused at once, never held to wait).
+     */
+    readonly responded: (input: RespondedInput) => Effect.Effect<Option.Option<AccountsHeld | ModelUnavailable>>
     /**
      * A request of `kind` (a primary's when unnamed) failed: whether it should go again at once, on another login: the
      * one it went out on is now held for its model. `error` is the failure's type as OpenCode names it
@@ -473,7 +491,7 @@ export const layer = (config: Config) =>
       const changed = Ref.update(changeCount, (count) => count + 1)
       // What sets or lifts a hold (a refusal, a sign-in, a reading's hold, a hold cleared): a verdict may flip on it.
       const flipsHold = (event: { readonly _tag: string; readonly hold?: unknown }) =>
-        ["RequestRefused", "ModelRefused", "HoldCleared", "RecoveryScheduled", "HoldLifted"].includes(event._tag) ||
+        ["RequestRefused", "ModelRefused", "HoldCleared", "RecoveryScheduled", "HoldLifted", "RegionRefused", "RegionLifted"].includes(event._tag) ||
         (event._tag === "ReadingTaken" && Option.isSome(Option.fromUndefinedOr(event.hold)))
 
       /**
@@ -515,7 +533,7 @@ export const layer = (config: Config) =>
 
       /** `send`, for a command that declares no rejection: only PlaceRequest can be refused. */
       const apply = (pool: SynchronizedRef.SynchronizedRef<AccountPoolState>, id: PoolId, command: Exclude<Command, PlaceRequest | LiftHold>) =>
-        send(pool, id, command).pipe(Effect.catchTags({ NoAccount: Effect.die, AccountsHeld: Effect.die, NotLifted: Effect.die }))
+        send(pool, id, command).pipe(Effect.catchTags({ NoAccount: Effect.die, AccountsHeld: Effect.die, NotLifted: Effect.die, ModelUnavailable: Effect.die }))
 
       const pools = new Map<PoolId, SynchronizedRef.SynchronizedRef<AccountPoolState>>()
       for (const id of poolsOf(config)) {
@@ -663,6 +681,10 @@ export const layer = (config: Config) =>
       // (`dispatchPace`). Held, it goes out on no login; asked through `pace`, the review has heard of the held work,
       // asked through `quotePace` (`admissionQuote`), nothing is recorded. One body, so the two cannot answer apart.
       const admissionBy = (ask: typeof pace) => Effect.fnUntraced(function* (input: PlaceInput) {
+        // A model the provider refuses from this host's region is refused at once, on no login: no wait opens it.
+        const region = yield* regionHere(input.providerID, Option.fromUndefinedOr(input.model))
+        if (Option.isSome(region))
+          return yield* new ModelUnavailable({ sessionID: input.sessionID, kind: input.kind, model: region.value.model, learnedAt: region.value.mark.at, until: region.value.mark.until })
         const auxiliary = Option.filter(Option.some(input.kind), (kind) => kind !== "primary" && kind !== "compaction")
         const policy = Option.match(auxiliary, {
           onNone: () => ({ priority: input.priority === true }), onSome: (kind) => ({ auxiliary: kind }),
@@ -919,80 +941,79 @@ export const layer = (config: Config) =>
           return answeredOn(restored(yield* ledger.restore(where.id)), sessionID, kind)
         })
 
+      /** The unrecognised answers already logged, by pool and answer: each is logged once. */
+      const unrecognised = new Set<string>()
+
       /**
-       * A 4xx that is neither 401 nor 429. The account refusing the request's model (`refusesModel`) holds that model
-       * on that account alone, for `MODEL_REFUSAL_MS`: the request fails over to another account, and with none left
-       * for the model the pool answers in its own words, held until the first opens. Any other 4xx holds nothing and is
-       * logged with its status and error type, the account by its hashed id: never its body, label or token.
+       * The login refused the request's model (`Forbidden`): that model is held on that login alone, for
+       * `MODEL_REFUSAL_MS`: the request fails over to another login, and with none left for the model the pool answers
+       * in its own words, held until the first opens. An answer its provider does not recognise (`Unrecognised`) holds
+       * nothing and is logged once, with its status and error type, the login by its hashed id: never its body, label
+       * or token.
        */
-      const refusedOther = Effect.fn("Pool.refusedOther")(function* (input: {
-        readonly providerID: string
-        readonly sessionID: string
-        readonly kind: RequestKind
-        readonly status: number
-        readonly credentialID?: string
-        readonly model?: string
-        readonly errorType?: string
-      }) {
-        const found = Option.fromUndefinedOr(pooled(input.providerID))
-        if (Option.isNone(found)) return Option.none<AccountsHeld>()
-        const where = found.value
-        const answered = yield* Option.match(Option.fromUndefinedOr(input.credentialID), {
-          onNone: () => answeredHere(where, input.sessionID, input.kind),
-          onSome: (id) => Effect.succeed(Option.some(id)),
-        })
-        if (Option.isNone(answered)) return Option.none<AccountsHeld>()
-        const credentialID = answered.value
-        const errorType = Option.getOrElse(Option.fromUndefinedOr(input.errorType), () => "no error type")
+      const refusedOther = Effect.fn("Pool.refusedOther")(function* (where: Pooled, input: RespondedInput, credentialID: string, forbidden: boolean) {
         const model = Option.fromUndefinedOr(input.model)
-        const said = `a messages request of ${Option.getOrElse(model, () => "an unnamed model")} answered ${input.status} (${errorType})`
-        if (Option.isNone(model) || !refusesModel(input.status, Option.fromUndefinedOr(input.errorType))) {
-          yield* Effect.logWarning(`pool: ${logAccount(credentialID)} on ${where.id}: ${said}, no refusal the pool knows: nothing held`)
+        const said = `a messages request of ${Option.getOrElse(model, () => "an unnamed model")} answered ${input.answered}`
+        if (Option.isNone(model) || !forbidden) {
+          const key = `${where.id}:${input.answered}`
+          if (!unrecognised.has(key)) yield* Effect.logWarning(`pool: ${logAccount(credentialID)} on ${where.id}: ${said}, no refusal the pool knows: nothing held`)
+          unrecognised.add(key)
           return Option.none<AccountsHeld>()
         }
         const refused = yield* apply(where.pool, where.id, RefuseRequest.make({
-          credentialID, status: input.status, model: model.value, scope: "model", retryAfterMs: MODEL_REFUSAL_MS,
+          credentialID, kind: "unauthorized", model: model.value, scope: "model", retryAfterMs: MODEL_REFUSAL_MS,
         }))
         yield* logHolds(where, refused, `${said}: the account refuses the model`)
         return everyHeld(yield* SynchronizedRef.get(where.pool), input.sessionID, input.kind, yield* Clock.currentTimeMillis, model)
       })
 
-      const responded = Effect.fn("Pool.responded")(function* (input: {
-        readonly providerID: string
-        readonly sessionID: string
-        readonly kind: RequestKind
-        readonly status: number
-        readonly credentialID?: string
-        readonly model?: string
-        readonly scope?: RefusalScope
-        readonly retryAfter?: string
-        readonly rateLimitHeaders?: ReadonlyArray<string>
-        readonly errorType?: string
-      }) {
-        if (input.status >= 400 && input.status < 500 && input.status !== 401 && input.status !== 429) return yield* refusedOther(input)
-        if (input.status !== 401 && input.status !== 429) return Option.none<AccountsHeld>()
+      /**
+       * The provider refuses the request's model from this host's region: one refusal marks the model for every login of
+       * the pool (`RefuseRegion`), no login is held, and the request is refused at once in the pool's words, never held
+       * to wait: no login or wait changes it. The mark lapses after a model hold's length; a lift by hand clears it.
+       */
+      const refusedRegion = Effect.fn("Pool.refusedRegion")(function* (where: Pooled, input: RespondedInput) {
+        const model = Option.fromUndefinedOr(input.model)
+        if (Option.isNone(model)) return Option.none<ModelUnavailable>()
+        const marked = yield* apply(where.pool, where.id, RefuseRegion.make({ model: model.value, lastsMs: MODEL_REFUSAL_MS }))
+        yield* Effect.forEach(marked.filter((event): event is RegionRefused => event._tag === "RegionRefused"), (event) =>
+          Effect.logWarning(`pool: ${event.model} is unavailable from this host on ${where.id} (region), learned ${DateTime.formatIso(DateTime.makeUnsafe(event.mark.at))}, until ${DateTime.formatIso(DateTime.makeUnsafe(event.mark.until))}: a messages request answered ${input.answered}; ${regionWords(where.id, event.model)}`), { discard: true })
+        const now = yield* Clock.currentTimeMillis
+        return Option.map(regionOf(yield* SynchronizedRef.get(where.pool), model.value, now), (mark) =>
+          new ModelUnavailable({ sessionID: input.sessionID, kind: input.kind, model: model.value, learnedAt: mark.at, until: mark.until }))
+      })
+
+      const responded = Effect.fn("Pool.responded")(function* (input: RespondedInput) {
         const where = pooled(input.providerID)
-        if (where === undefined) return Option.none<AccountsHeld>()
+        if (where === undefined) return Option.none<AccountsHeld | ModelUnavailable>()
+        if (Refusal.guards.Region(input.refusal)) return yield* refusedRegion(where, input)
         const answered = yield* Option.match(Option.fromUndefinedOr(input.credentialID), {
           onNone: () => answeredHere(where, input.sessionID, input.kind),
           onSome: (id) => Effect.succeed(Option.some(id)),
         })
         if (Option.isNone(answered)) return Option.none<AccountsHeld>()
         const credentialID = answered.value
+        const limit = Refusal.match(input.refusal, {
+          Limit: ({ scope }) => Option.some({ kind: "rate-limit" as const, scope }),
+          SignIn: () => Option.some({ kind: "unauthorized" as const, scope: "account" as const }),
+          Forbidden: () => Option.none(),
+          Region: () => Option.none(),
+          Unrecognised: () => Option.none(),
+        })
+        if (Option.isNone(limit)) return yield* refusedOther(where, input, credentialID, Refusal.guards.Forbidden(input.refusal))
         // The reading says for how long; without one (or with one that holds
         // nothing) the refusal holds the login for the default time.
-        // What the line says of the refusal: the request, its model, the status, the scope decided, the headers' names.
+        // What the line says of the refusal: the request, its model, the answer, the scope decided, the headers' names.
         const cause = [
-          `a messages request of ${Option.getOrElse(Option.fromUndefinedOr(input.model), () => "an unnamed model")} answered ${input.status} (${Option.getOrElse(Option.fromUndefinedOr(input.errorType), () => "no error type")})`,
-          `scope ${Option.getOrElse(Option.fromUndefinedOr(input.scope), (): RefusalScope => "account")}`,
+          `a messages request of ${Option.getOrElse(Option.fromUndefinedOr(input.model), () => "an unnamed model")} answered ${input.answered}`,
+          `scope ${limit.value.scope}`,
           `rate-limit headers [${Option.getOrElse(Option.fromUndefinedOr(input.rateLimitHeaders), () => []).join(", ")}]`,
         ].join(", ")
         yield* pull(where, credentialID, cause)
         const lasts = retryAfterMs(Option.fromUndefinedOr(input.retryAfter), yield* Clock.currentTimeMillis)
         const refused = yield* apply(where.pool, where.id, RefuseRequest.make({
-          credentialID, status: input.status,
+          credentialID, kind: limit.value.kind, scope: limit.value.scope,
           ...Option.match(Option.fromUndefinedOr(input.model), { onNone: () => ({}), onSome: (model) => ({ model }) }),
-          ...Option.match(Option.fromUndefinedOr(input.scope), { onNone: () => ({}), onSome: (scope) => ({ scope }) }),
           ...Option.match(lasts, { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }),
         }))
         yield* logHolds(where, refused, cause)
@@ -1023,10 +1044,10 @@ export const layer = (config: Config) =>
         // A refusal whose response this copy never saw (it came back to the copy a restart closed) holds the login
         // here, as `responded` would have with no headers to scope it: the login. One `responded` saw is held
         // already, for its model or the login.
-        const status = Option.fromNullishOr(REFUSED_STATUS.get(input.error ?? ""))
+        const refusedKind = Option.fromNullishOr(REFUSED_KIND.get(input.error ?? ""))
         // A plain rate limit (`RateLimit`) with no headers marks no account window rejected: it holds nothing here.
-        if (Option.isSome(status) && input.error !== "RateLimit" && !(yield* heldNow)) {
-          const refused = yield* apply(where.pool, where.id, RefuseRequest.make({ credentialID, status: status.value }))
+        if (Option.isSome(refusedKind) && input.error !== "RateLimit" && !(yield* heldNow)) {
+          const refused = yield* apply(where.pool, where.id, RefuseRequest.make({ credentialID, kind: refusedKind.value }))
           yield* logHolds(where, refused, `the host reported ${input.error}`)
         }
         return yield* heldNow
@@ -1048,6 +1069,8 @@ export const layer = (config: Config) =>
           for (const [credentialID, byModel] of Object.entries(state.modelHolds))
             for (const [model, hold] of Object.entries(byModel))
               if (hold.until > now) rows.push({ pool: where.id, account: logAccount(credentialID), model, kind: hold.kind, until: hold.until })
+          for (const [model, mark] of Object.entries(state.regions))
+            if (mark.until > now) rows.push({ pool: where.id, account: EVERY_LOGIN, model, kind: "region", until: mark.until, learned: mark.at })
         }
         return rows
       })
@@ -1073,6 +1096,25 @@ export const layer = (config: Config) =>
           onNone: () => known.filter((credentialID) => Option.exists(model, (id) => Object.hasOwn(Option.getOrElse(Option.fromUndefinedOr(state.modelHolds[credentialID]), () => ({})), id))),
           onSome: (account) => known.filter((credentialID) => logAccount(credentialID) === account),
         })
+        // No account and a model: its region mark too, which is on every login at once.
+        const region = Option.filter(model, (id) => Option.isNone(Option.fromUndefinedOr(request.account)) && Object.hasOwn(state.regions, id))
+        for (const id of Option.toArray(region)) {
+          const outcome = yield* send(where.pool, where.id, LiftRegion.make({ model: id })).pipe(
+            Effect.map((events) => events.filter((event): event is RegionLifted => event._tag === "RegionLifted")),
+            Effect.catchTags({ NoAccount: Effect.die, AccountsHeld: Effect.die, ModelUnavailable: Effect.die }),
+            Effect.result,
+          )
+          if (outcome._tag === "Failure") {
+            refused.push({ pool: where.id, account: EVERY_LOGIN, model: id, reason: outcome.failure.reason })
+            continue
+          }
+          for (const event of outcome.success) {
+            lifted.push({ pool: where.id, account: EVERY_LOGIN, model: event.model, kind: "region", until: event.mark.until, learned: event.mark.at })
+            if (!quiet)
+              yield* Effect.logWarning(`pool: by hand: lifted the region mark on ${event.model} on ${where.id} (learned ${DateTime.formatIso(DateTime.makeUnsafe(event.mark.at))}, until ${DateTime.formatIso(DateTime.makeUnsafe(event.mark.until))}); the next request of it asks the provider again`)
+          }
+        }
+        if (targets.length === 0 && Option.isSome(region)) return { lifted, refused }
         if (targets.length === 0)
           return { lifted, refused: [{ pool: request.pool, account: asked, ...modelField, reason: Option.match(Option.fromUndefinedOr(request.account), { onNone: () => "no login of the pool holds that model", onSome: () => "no login of the pool is that account" }) }] }
         for (const credentialID of targets) {
@@ -1080,7 +1122,7 @@ export const layer = (config: Config) =>
           const account = logAccount(credentialID)
           const outcome = yield* send(where.pool, where.id, command).pipe(
             Effect.map((events) => events.filter((event): event is HoldLifted => event._tag === "HoldLifted")),
-            Effect.catchTags({ NoAccount: Effect.die, AccountsHeld: Effect.die }),
+            Effect.catchTags({ NoAccount: Effect.die, AccountsHeld: Effect.die, ModelUnavailable: Effect.die }),
             Effect.result,
           )
           if (outcome._tag === "Failure") {
@@ -1092,9 +1134,8 @@ export const layer = (config: Config) =>
             const row: HeldRow = { pool: where.id, account, ...Option.match(Option.fromUndefinedOr(event.model), { onNone: () => ({}), onSome: (id) => ({ model: id }) }), kind: event.hold.kind, until: event.hold.until }
             lifted.push(row)
             const whose = Option.getOrElse(Option.fromUndefinedOr(row.model), () => "own")
-            const why = [row.kind, ...Option.toArray(Option.fromUndefinedOr(row.cause))].join(", ")
             if (!quiet)
-              yield* Effect.logWarning(`pool: by hand: lifted ${account}'s ${whose} hold on ${where.id} (${why}, until ${DateTime.formatIso(DateTime.makeUnsafe(row.until))}); the login is not trusted: the next refusal or reading holds it again`)
+              yield* Effect.logWarning(`pool: by hand: lifted ${account}'s ${whose} hold on ${where.id} (${row.kind}, until ${DateTime.formatIso(DateTime.makeUnsafe(row.until))}); the login is not trusted: the next refusal or reading holds it again`)
           }
         }
         return { lifted, refused }
@@ -2086,6 +2127,20 @@ export const layer = (config: Config) =>
         }
       })
 
+      /** The live region mark on a model of the provider's pool (its `#variant` read as the model), if any. */
+      const regionHere = (providerID: string, model: Option.Option<string>) => Effect.gen(function* () {
+        const where = Option.fromUndefinedOr(poolOf(measuredBy(config, providerID)))
+        const bare = Option.map(model, (id) => id.replace(/#.*$/u, ""))
+        if (Option.isNone(where) || Option.isNone(bare)) return Option.none<{ readonly pool: PoolId; readonly model: string; readonly mark: RegionMark }>()
+        const now = yield* Clock.currentTimeMillis
+        return Option.map(regionOf(yield* SynchronizedRef.get(where.value.pool), bare.value, now), (mark) => ({ pool: where.value.id, model: bare.value, mark }))
+      })
+      /** A pace of a model the provider refuses from this host's region: refused, never a wait (`model-unavailable`). */
+      const regionPaceOf = (providerID: string, model: Option.Option<string>) => Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        return Option.map(yield* regionHere(providerID, model), (found): Pace => regionPace(found.pool, found.model, found.mark, now))
+      })
+
       /** The pace `pace` answers, asked and not taken: the same evidence and decision, and nothing recorded. */
       const quotePace = Effect.fn("Pool.quotePace")(function* (
         providerID: string, model?: string, sessionID?: string, dispatch?: boolean, policy: DispatchPolicy = {},
@@ -2094,6 +2149,8 @@ export const layer = (config: Config) =>
         evidence: Evidence = "read",
         shared?: PoolSnapshot,
       ) {
+        const region = yield* regionPaceOf(providerID, Option.fromUndefinedOr(model))
+        if (Option.isSome(region)) return region.value
         const question = { providerID, model, sessionID, dispatch, policy, work, authority, evidence, shared }
         return (yield* paceAnswered(yield* paceAsked(question), question)).answer
       })
@@ -2131,6 +2188,8 @@ export const layer = (config: Config) =>
         work: "new-work" | "existing-request" = "new-work",
         authority: Option.Option<FleetModel.FleetState> = Option.none(),
       ) {
+        const region = yield* regionPaceOf(providerID, Option.fromUndefinedOr(model))
+        if (Option.isSome(region)) return region.value
         const question = { providerID, model, sessionID, dispatch, policy, work, authority }
         const asked = yield* paceAsked(question)
         if (Option.isSome(asked.asker)) askers.set(asked.asker.value.pool, { at: asked.asker.value.at, sessionID: asked.asker.value.sessionID })
@@ -2362,6 +2421,9 @@ export const layer = (config: Config) =>
         liveFleet: Option.Option<FleetModel.FleetState>, shared: PoolSnapshot,
       ) {
         const now = yield* Clock.currentTimeMillis
+        const marks = yield* SynchronizedRef.get(where.pool)
+        const region = Option.flatMap(model, (id) => regionOf(marks, id, now))
+        if (Option.isSome(region)) return Available.Verdict.cases.Unavailable.make({ learned: region.value.at, until: region.value.until })
         if (!inventoried.has(where.id)) return Available.Verdict.cases.Unknown.make({ why: "its logins are not listed yet: a start lists them first" })
         const asked = Option.getOrUndefined(model)
         const due = yield* dueReads(where, yield* SynchronizedRef.get(where.pool), now, asked, Option.isSome(model))

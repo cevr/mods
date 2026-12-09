@@ -27,6 +27,7 @@ import type { Spend } from "@dotfiles/opencode-pool/provider/domain"
 import { SpendStore } from "@dotfiles/opencode-pool/provider/service"
 import type * as AgySource from "@dotfiles/opencode-pool/antigravity/source"
 import * as AgyWiring from "@dotfiles/opencode-pool/antigravity/wiring"
+import { byStatus, presentRefusal } from "@dotfiles/opencode-pool/provider/refusal"
 import type { Ctx, Side, Start, Started } from "../host.ts"
 import { flags, signIn } from "./signin.ts"
 
@@ -279,4 +280,6 @@ export const host = {
   tools: (ctx: Ctx) => ctx.own.tools ?? {},
   signIn: { ...signIn, flags },
   start,
+  // A 429 holds the request's model alone, any other refusal the login, as before the seam.
+  refusal: presentRefusal(byStatus),
 } satisfies Side<AntigravityRoot<AntigravityHost>, never, never, unknown>

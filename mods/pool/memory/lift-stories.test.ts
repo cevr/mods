@@ -1,7 +1,7 @@
 // Lifting a hold by hand (the aggregate's `LiftHold`): the stories.
 // The pool on memory layers is lift.test.ts beside it; the server's route, cmd/pool/pool-lift.sim.test.ts.
 import { describe, expect, it } from "effect-bun-test"
-import { Effect } from "effect"
+import { Effect, Match } from "effect"
 import * as Story from "@dotfiles/decider/story"
 import {
   AccountPool,
@@ -26,7 +26,7 @@ const story = Story.make(pool)
 const recorded = Story.then
 const accounts = (...credentials: ReadonlyArray<string>) => Story.given(LoginsListed.make({ credentials }))
 const refusedHold: Hold = { kind: "unauthorized", until: T0 + MODEL_REFUSAL_MS, at: T0, refusedUntil: T0 + MODEL_REFUSAL_MS }
-const refuseModel = (credentialID: string, model = "m") => RefuseRequest.make({ credentialID, status: 403, model, scope: "model", retryAfterMs: MODEL_REFUSAL_MS })
+const refuseModel = (credentialID: string, model = "m") => RefuseRequest.make({ credentialID, kind: "unauthorized", model, scope: "model", retryAfterMs: MODEL_REFUSAL_MS })
 const rateHold = (at: number): Hold => ({ kind: "rate-limit", until: at + DEFAULT_HOLD_MS, at, refusedUntil: at + DEFAULT_HOLD_MS })
 
 describe("a hold is lifted by hand", () => {
@@ -34,14 +34,14 @@ describe("a hold is lifted by hand", () => {
     story(
       accounts("a", "b"),
       Story.clock(T0),
-      Story.when(RefuseRequest.make({ credentialID: "a", status: 429 })),
+      Story.when(RefuseRequest.make({ credentialID: "a", kind: "rate-limit" })),
       recorded(RequestRefused.make({ credentialID: "a", hold: rateHold(T0) })),
       Story.clock(T0 + MINUTE),
       Story.when(LiftHold.make({ credentialID: "a" })),
       recorded(HoldLifted.make({ credentialID: "a", hold: rateHold(T0) })),
       Story.state<AccountPoolState>({ ...pool.initial, credentials: ["a", "b"] }),
       // Not trusted: the next refusal holds it again, as for a login never held.
-      Story.when(RefuseRequest.make({ credentialID: "a", status: 429 })),
+      Story.when(RefuseRequest.make({ credentialID: "a", kind: "rate-limit" })),
       recorded(RequestRefused.make({ credentialID: "a", hold: rateHold(T0 + MINUTE) })),
     ))
 
@@ -63,15 +63,15 @@ describe("a hold is lifted by hand", () => {
   it.effect("a sign-in or an unreadable record is never lifted, and the refusal says why; nor is a hold that is not there", () =>
     Effect.gen(function* () {
       const refusal = (holds: AccountPoolState["holds"], command: LiftHold) =>
-        Effect.flip(pool.decide({ ...pool.initial, credentials: ["a"], holds }, command, T0))
+        Effect.flip(pool.decide({ ...pool.initial, credentials: ["a"], holds }, command, T0)).pipe(
+          Effect.map((rejection) => Match.value(rejection).pipe(Match.tag("NotLifted", (notLifted) => notLifted.reason), Match.orElse((other) => other._tag))))
       const signin = yield* refusal({ a: { kind: "signin", until: T0 + HOUR, at: T0 } }, LiftHold.make({ credentialID: "a" }))
       const unreadable = yield* refusal({ a: { kind: "record-unreadable", until: T0 + MINUTE, at: T0 } }, LiftHold.make({ credentialID: "a" }))
       const none = yield* refusal({}, LiftHold.make({ credentialID: "a" }))
       const noModel = yield* refusal({}, LiftHold.make({ credentialID: "a", model: "m" }))
-      expect([signin, unreadable, none, noModel].map((rejection) => rejection._tag)).toEqual(["NotLifted", "NotLifted", "NotLifted", "NotLifted"])
-      expect(signin.reason).toContain("a lift proves nothing of a sign-in")
-      expect(signin.reason).toContain("signing in again")
-      expect(unreadable.reason).toContain("could not be read")
-      expect([none.reason, noModel.reason]).toEqual(["the login holds no hold of its own", "the login holds no hold of m"])
+      expect(signin).toContain("a lift proves nothing of a sign-in")
+      expect(signin).toContain("signing in again")
+      expect(unreadable).toContain("could not be read")
+      expect([none, noModel]).toEqual(["the login holds no hold of its own", "the login holds no hold of m"])
     }))
 })

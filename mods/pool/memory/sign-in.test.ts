@@ -161,7 +161,7 @@ describe("a dead sign-in's held letter names how to renew it, never a login", ()
         const pool = yield* made.pool
         yield* TestClock.adjust(1)
         const held = yield* Effect.flip(pool.place({ providerID: each.name, sessionID: "ses_dead", kind: "primary", model: "law-model" }))
-        const letter = Match.valueTags(held, { AccountsHeld: heldMessage, RequestHeld: requestHeldMessage })
+        const letter = Match.valueTags(held, { AccountsHeld: heldMessage, RequestHeld: requestHeldMessage, ModelUnavailable: (unavailable) => unavailable.model })
         expect(letter).toContain("sign-in")
         expect(LOGINS.filter((id) => letter.includes(id))).toEqual([])
       }))

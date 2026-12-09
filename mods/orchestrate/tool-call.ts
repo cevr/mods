@@ -149,12 +149,21 @@ export class CodexNeverImplements extends Schema.TaggedError<CodexNeverImplement
   model: Schema.String,
 }) {}
 
+/**
+ * The pace holds the start on a hold no wait opens (pace.ts `NeverOpens`: the provider refuses the model from this
+ * host's region): refused at once in the pool's words, never latched.
+ */
+export class NeverStarts extends Schema.TaggedError<NeverStarts>()("NeverStarts", {
+  reason: Schema.String,
+  model: Schema.optionalKey(Schema.String),
+}) {}
+
 export class VerificationRequiresOpus extends Schema.TaggedError<VerificationRequiresOpus>()("VerificationRequiresOpus", {
   requested: Schema.optionalKey(Schema.String),
 }) {}
 
 export declare namespace StartSubagent {
-  export type Rejections = SabbathRest | StillLatched | CodexNeverImplements | VerificationRequiresOpus
+  export type Rejections = SabbathRest | StillLatched | CodexNeverImplements | VerificationRequiresOpus | NeverStarts
 }
 
 /** A held agent asks again no sooner than this after now. */
@@ -227,6 +236,10 @@ const decideStart = (
   if (resumes !== undefined && command.child !== undefined) return Effect.fail(new SabbathRest({ resumesAt: resumes, place: command.place }))
   if (command.child !== undefined && command.childLatched !== undefined)
     return Effect.fail(new StillLatched({ child: command.child, opensAt: command.childLatched }))
+  // A hold no wait opens (the model is unavailable from this host's region): refused at once, never latched.
+  const never = Option.filter(Option.fromUndefinedOr(command.hold), (hold) => hold.never === true)
+  if (Option.isSome(never))
+    return Effect.fail(new NeverStarts({ reason: never.value.reason, ...Option.match(Option.fromUndefinedOr(command.model), { onNone: () => ({}), onSome: (model) => ({ model }) }) }))
   // A follow-up the pace holds on its model latches on its child, as a new start does: its round starts by itself at the opening.
   const { agent, reason: routed } = routeOf(command)
   const forbidden = forbiddenModel(agent, command.model)

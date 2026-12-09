@@ -601,6 +601,11 @@ const refusal = (tool: string, rejection: Model.StartRefusal, place: Place): Too
         : "Stop now: end your turn with one line on where you stopped. Make no more tool calls."
     return new Tool.Error({ message: `${rejection.why} ${then}`, error: rejection })
   }
+  if (rejection._tag === "NeverStarts")
+    return new Tool.Error({
+      message: `orchestrate: ${rejection.reason}. No agent starts on it and none waits for it; start it again on another model.`,
+      error: rejection,
+    })
   if (rejection._tag === "StillLatched")
     return new Tool.Error({
       message: `orchestrate: subagent ${rejection.child} is latched and has not started; it starts by itself at ${timeOf(rejection.opensAt, place)}, and its result wakes you. Send it nothing until then, or cancel its latch with wake_cancel and start a new one.`,

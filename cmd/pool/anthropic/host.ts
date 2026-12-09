@@ -14,7 +14,7 @@
 import { Option } from "effect"
 import { PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as Anthropic from "@dotfiles/opencode-pool/anthropic/provider"
-import { refusalScope } from "@dotfiles/opencode-pool/anthropic/limit"
+import { refusal } from "@dotfiles/opencode-pool/anthropic/refusal"
 import { StoreSource, type StoreSourceOptions, registerCredentialSource } from "@dotfiles/opencode-pool/anthropic/store/store"
 import type { Side, Stores } from "../host.ts"
 import { flags, signIn } from "./signin.ts"
@@ -35,5 +35,5 @@ export const host = {
   layerOf: (integration: string) => Anthropic.layerOf(PoolId.make(integration)),
   signIn: { ...signIn, flags },
   stores,
-  refusalScope,
+  refusal,
 } satisfies Side<unknown, StoreSource, StoreReach, unknown>

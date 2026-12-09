@@ -29,6 +29,8 @@ export const Verdict = Schema.TaggedUnion({
   Open: { unpaced: Schema.Boolean },
   Held: { reason: Schema.String, until: Schema.Finite },
   Unknown: { why: Schema.String },
+  /** The provider refuses the model from this host's region: no login or wait opens it; the mark lapses at `until`. */
+  Unavailable: { learned: Schema.Finite, until: Schema.Finite },
 })
 export type Verdict = typeof Verdict.Type
 
@@ -125,6 +127,7 @@ const verdictText = (verdict: Verdict): string =>
     Open: ({ unpaced }) => `runs${Match.value(unpaced).pipe(Match.when(true, () => " (unpaced)"), Match.orElse(() => ""))}`,
     Held: ({ reason, until }) => `held until ${timeText(until)}: ${reason}`,
     Unknown: ({ why }) => `unknown: ${why}`,
+    Unavailable: ({ learned }) => `unavailable from this host (region), learned ${timeText(learned)}; no login or wait changes that: use another model or another host`,
   })
 
 const paceText = (gap: number) =>
@@ -196,7 +199,7 @@ export const endsAt = (built: Built): Option.Option<number> =>
     ...Option.toArray(built.sabbath),
     ...built.moreEnds,
     ...built.pools.flatMap((pool) => pool.models.flatMap((model) =>
-      Verdict.match(model.verdict, { Open: () => [], Held: ({ until }) => [until], Unknown: () => [] }))),
+      Verdict.match(model.verdict, { Open: () => [], Held: ({ until }) => [until], Unknown: () => [], Unavailable: ({ until }) => [until] }))),
   ], { onEmpty: () => Option.none(), onNonEmpty: (ends) => Option.some(Math.min(...ends)) })
 
 /** Whether `cached` still answers `key` at `now`: within the minute, no change since, and no hold in it ended. */

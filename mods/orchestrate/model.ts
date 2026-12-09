@@ -39,7 +39,7 @@ import {
   ReportDraft,
   unitsOf,
 } from "./idle.ts"
-import { formatRef, namesModel, PaceHeld, paceOfReply, parseModel, type ModelRef, type PaceHold, type PaceReply } from "./pace.ts"
+import { formatRef, namesModel, neverOpens, PaceHeld, paceOfReply, parseModel, type ModelRef, type PaceHold, type PaceReply } from "./pace.ts"
 import { effort, IMPLEMENTOR, isCodexModel, isRole, Reason, roleModels, verificationModel, WORKER } from "./role.ts"
 import { resumesAt, SabbathRest, type Place } from "./sabbath.ts"
 import {
@@ -70,6 +70,7 @@ import { handedBack } from "./session-reports.ts"
 import { AGY, isStep } from "./described.ts"
 import {
   type CodexNeverImplements,
+  type NeverStarts,
   FinishSubagent,
   type Hold,
   OpenLatch,
@@ -123,7 +124,7 @@ interface OffCodex {
 }
 
 /** What `startSubagent` may refuse: the Sabbath or a still-latched child for a follow-up, a held start no latch could be kept for, and an implementor with no Opus to run on. */
-export type StartRefusal = SabbathRest | PaceHeld | StillLatched | CodexNeverImplements | VerificationRequiresOpus
+export type StartRefusal = SabbathRest | PaceHeld | StillLatched | CodexNeverImplements | VerificationRequiresOpus | NeverStarts
 
 export const verificationRefusal = (rejection: VerificationRequiresOpus): string => {
   const rule = "Verification runs on Claude Opus only, never Codex."
@@ -462,7 +463,11 @@ export const layer = (config: Config) =>
         // Every role is held by a measured hold, the spend-evenly target's too: the pool's own request boundary would hold
         // its requests anyway (pool `place`). One that never runs on Codex latches for its own model and opens when the
         // pace does, by the weekly line, a natural reset or a reset the pool claimed.
-        const hold: PaceHold = { whose, reason: pace.reason, ...(pace.retryAt === undefined ? {} : { retryAt: pace.retryAt }) }
+        const hold: PaceHold = {
+          whose, reason: pace.reason, ...(pace.retryAt === undefined ? {} : { retryAt: pace.retryAt }),
+          // The model is unavailable from this host's region: the start is refused, not latched (tool-call.ts `decideStart`).
+          ...Option.match(Option.liftPredicate(pace, neverOpens), { onNone: () => ({}), onSome: () => ({ never: true as const }) }),
+        }
         return { hold, replies }
       })
 
@@ -838,7 +843,7 @@ export const layer = (config: Config) =>
         const resting = resumesAt(now, config.place) !== undefined
         const inSubagent = resting ? Boolean(yield* sessions.parentOf(call.sessionID)) : false
         // Another tool is never paced.
-        yield* decide(UseTool.make({ call, tool, inSubagent, place: config.place }), now, tool).pipe(Effect.catchTags({ StillLatched: Effect.die, CodexNeverImplements: Effect.die, VerificationRequiresOpus: Effect.die }))
+        yield* decide(UseTool.make({ call, tool, inSubagent, place: config.place }), now, tool).pipe(Effect.catchTags({ StillLatched: Effect.die, CodexNeverImplements: Effect.die, VerificationRequiresOpus: Effect.die, NeverStarts: Effect.die }))
       })
 
       const finish = Effect.fn("Orchestrate.finishSubagent")(function* (input: {
@@ -1176,6 +1181,7 @@ const whyOf = (rejection: Rejection | PaceHeld): string =>
       PaceHeld: (held) => held.reason,
       CodexNeverImplements: (codex) => `an implementor that names no model never runs on Codex: the ${codex.agent} would run on ${codex.model} and no Opus is offered`,
       VerificationRequiresOpus: verificationRefusal,
+      NeverStarts: (never) => never.reason,
       StillLatched: (still) => `subagent ${still.child} is latched until ${new Date(still.opensAt).toISOString()}`,
     }),
   )

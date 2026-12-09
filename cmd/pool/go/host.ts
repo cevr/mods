@@ -8,6 +8,7 @@ import { Effect, Match, Option } from "effect"
 import { PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as Go from "@dotfiles/opencode-pool/go/provider"
 import * as Usage from "@dotfiles/opencode-pool/go/usage"
+import { refusal } from "@dotfiles/opencode-pool/go/refusal"
 import type { Credential, Meter, Side } from "../host.ts"
 
 /** An OpenCode Go key; another kind of login is none. */
@@ -50,4 +51,5 @@ export const host = {
   layerOf: (integration: string) => Go.layerOf(PoolId.make(integration)),
   meter,
   sign,
+  refusal,
 } satisfies Side<unknown, never, never, unknown>

@@ -4,9 +4,9 @@
 // session; the pool asks nothing, and withdraws any older question still
 // open. Nothing here reaches a provider: the claim is the memory quota's.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Cause, Clock, Context, Effect, Exit, Fiber, Layer, Option, Order, Result, Schema } from "effect"
+import { Array as Arr, Cause, Clock, Context, Effect, Exit, Fiber, Layer, Match, Option, Order, Result, Schema } from "effect"
 import { TestClock } from "effect/testing"
-import { AccountsHeld, PoolId } from "../account-pool.ts"
+import { AccountsHeld, type ModelUnavailable, PoolId } from "../account-pool.ts"
 import { CACHE_LIFE_MS } from "../accounts.ts"
 import type { RequestHeld } from "../pace.ts"
 import * as FleetTest from "./fleet.ts"
@@ -17,7 +17,7 @@ import * as PeersTest from "./peers.ts"
 import * as QuotaTest from "./quota.ts"
 import * as ResetsTest from "./resets.ts"
 import * as Model from "../model.ts"
-import type { ClaimAnswer, QuotaReading, ResetCredit } from "../quota.ts"
+import { type ClaimAnswer, type QuotaReading, Refusal, type ResetCredit } from "../quota.ts"
 import { SEEN } from "../resets.ts"
 import { stamp } from "../../../tests/hang-guard.ts"
 
@@ -147,7 +147,8 @@ test("dispatch starts every stale read together and ends a hung evidence round w
         onSuccess: (placed) => placed,
         onFailure: (error) => {
           if (error._tag === "RequestHeld") return [error._tag, error.retryAt, error.reasonCode]
-          return [error._tag, error.retryAt]
+          if (error._tag === "AccountsHeld") return [error._tag, error.retryAt]
+          return [error._tag, error.until]
         },
       })).toEqual(["RequestHeld", now + 80_000, "usage-unread"])
     }
@@ -177,10 +178,10 @@ test("an in-flight title's success cannot send a refused primary turn back to th
         ...reading(now, { sevenDay: 0.2 }),
         refusal: { kind: "usage-limit", until: now + 2 * HOUR },
       })
-      yield* pool.responded({ ...turn, status: 429 })
+      yield* pool.responded({ ...turn, refusal: Refusal.cases.Limit.make({ scope: "account" }), answered: "429 (no error type)" })
       yield* TestClock.adjust(1)
+      // The title's 200 is no refusal: the host hands the pool none (server.ts `refusedAnswer`).
       samples.set("alpha", { ...room, at: now + 1, status: "allowed" })
-      yield* pool.responded({ ...title, status: 200 })
       expect(yield* pool.retry({ ...turn, error: "provider.quota" })).toBe(true)
       const retry = yield* pool.place(turn)
       const replies = new Map([["alpha", 429], ["beta", 200]])
@@ -273,10 +274,10 @@ describe("Claude resets", () => {
         expect((yield* pool.place(title))?.credentialID).toBe("claude-a")
 
         samples.set("claude-a", { ...room, refusal: { kind: "usage-limit", until: refusedUntil } })
-        yield* pool.responded({ ...primary, status: 429 })
+        yield* pool.responded({ ...primary, refusal: Refusal.cases.Limit.make({ scope: "account" }), answered: "429 (no error type)" })
         yield* TestClock.adjust(1)
+        // The title's 200 is no refusal: the host hands the pool none (server.ts `refusedAnswer`).
         samples.set("claude-a", { ...room, at: now + 1, status: "allowed" })
-        yield* pool.responded({ ...title, status: 200 })
         expect(yield* pool.pace(primary.providerID, primary.model)).toMatchObject({
           ok: false, reasonCode: "account-held", retryAt: refusedUntil,
         })
@@ -485,14 +486,17 @@ describe("admissionQuote", () => {
   const snapshot = (store: Map<string, Schema.Json>, keep: (key: string) => boolean) =>
     encode(Arr.sort([...store.entries()].filter(([key]) => keep(key)), Order.mapInput(Order.String, ([key]: readonly [string, Schema.Json]) => key)))
   const reasonOf = Schema.decodeUnknownOption(Schema.Struct({ reasonCode: Schema.String }))
-  const outcome = <A>(exit: Exit.Exit<A, AccountsHeld | RequestHeld>) =>
+  const outcome = <A>(exit: Exit.Exit<A, AccountsHeld | RequestHeld | ModelUnavailable>) =>
     Exit.match(exit, {
       onSuccess: () => "admitted",
       onFailure: (cause) => {
         const failure = Cause.findErrorOption(cause)
         return Option.match(failure, {
           onNone: () => `defect ${Cause.pretty(cause)}`,
-          onSome: (held) => `${held._tag} ${Option.getOrElse(Option.map(reasonOf(held), ({ reasonCode }) => reasonCode), () => "")} until ${held.retryAt}`,
+          onSome: (held) => Match.value(held).pipe(
+            Match.tag("ModelUnavailable", (unavailable) => `${unavailable._tag} until ${unavailable.until}`),
+            Match.orElse((each) => `${each._tag} ${Option.getOrElse(Option.map(reasonOf(each), ({ reasonCode }) => reasonCode), () => "")} until ${each.retryAt}`),
+          ),
         })
       },
     })

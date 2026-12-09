@@ -135,7 +135,7 @@
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
 import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Match, Option, Queue, Record as Rec, Ref, Result, Schedule, Schema, Stream } from "effect"
-import { type AccountsHeld, heldMessage, PoolId } from "@dotfiles/opencode-pool/account-pool"
+import { type AccountsHeld, heldMessage, type ModelUnavailable, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld, nextRetryAt } from "@dotfiles/opencode-pool/pace"
 import { compactionRetry, deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
@@ -165,7 +165,8 @@ import * as Available from "@dotfiles/opencode-pool/available"
 import * as QuotaLive from "@dotfiles/opencode-pool/opencode/quota"
 import * as ResetsStoreLive from "@dotfiles/opencode-pool/opencode/resets"
 import * as Records from "@dotfiles/opencode-pool/opencode/records"
-import { quotaProtocol, type QuotaReading, rateLimitHeaderNames, type RefusalScope } from "@dotfiles/opencode-pool/quota"
+import { quotaProtocol, type QuotaReading, rateLimitHeaderNames, type Refusal, regionWords } from "@dotfiles/opencode-pool/quota"
+import { answeredText, byStatus, presentRefusal, type WireAnswer } from "@dotfiles/opencode-pool/provider/refusal"
 import { OPTION_FIELDS } from "@dotfiles/opencode-pool/provider/catalog"
 import { LeaseMessage } from "@dotfiles/opencode-pool/lease"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
@@ -271,6 +272,9 @@ const encodeRefusal = Schema.encodeSync(
 const REFUSAL_TYPE = new Map([[401, "authentication_error"]])
 // `retry`: whether the host sends the request again; one sent again on a host with a Step meets the pool before it goes
 // out, and the pool holds that Step until its hold ends.
+/** A region refusal in the pool's words, the provider by its id, with when the pool learned it. */
+const unavailableMessage = (providerID: string, unavailable: ModelUnavailable) =>
+  `${regionWords(providerID, unavailable.model)} (learned ${DateTime.formatIso(DateTime.makeUnsafe(unavailable.learnedAt))})`
 const heldResponse = (status: number, message: string, retry: boolean) =>
   new Response(encodeRefusal({ type: "error", error: { type: REFUSAL_TYPE.get(status) ?? "rate_limit_error", message } }), {
     status,
@@ -395,22 +399,22 @@ const readRefusedToken = Schema.decodeUnknownOption(RefusedToken)
 /** The parts of the host sides that are a provider's own, each with its provider's id, in the list's order. */
 const sidesOf = () => {
   const meters: Array<{ readonly id: string; readonly meter: Meter }> = []
-  const scopes: Array<{ readonly id: string; readonly scope: (status: number, header: (name: string) => Option.Option<string>) => RefusalScope }> = []
+  const refusals: Array<{ readonly id: string; readonly refusal: (answer: WireAnswer) => Refusal }> = []
   const signers: Array<{ readonly id: string; readonly sign: (request: Request, credential: Credential) => boolean }> = []
   const stores: Array<{ readonly stores: Stores<StoreSource, StoreReach>; readonly integration: string }> = []
   for (const side of HOSTS) {
     if ("stores" in side) stores.push({ stores: side.stores, integration: side.provider.integrations[0] })
     if ("meter" in side) meters.push({ id: side.provider.id, meter: side.meter })
-    if ("refusalScope" in side) scopes.push({ id: side.provider.id, scope: side.refusalScope })
+    refusals.push({ id: side.provider.id, refusal: side.refusal })
     if ("sign" in side) signers.push({ id: side.provider.id, sign: side.sign })
   }
-  return { meters, scopes, signers, stores }
+  return { meters, refusals, signers, stores }
 }
 const SIDES = sidesOf()
 /** The meters of the host sides that have one. */
 const METERS = SIDES.meters
-/** The refusal readers of the host sides that have one. */
-const SCOPES = SIDES.scopes
+/** Each host side's refusal reader: its wire answer in the pool's terms. */
+const REFUSALS = SIDES.refusals
 /** The direct request signers of the host sides that have one. */
 const SIGNERS = SIDES.signers
 
@@ -444,17 +448,17 @@ const firstReading = <F,>(readers: ReadonlyArray<Option.Option<F>>, read: (reade
   Option.getOrUndefined(Arr.findFirst(readers, (reader) => Option.flatMap(reader, read)))
 
 /**
- * How far a refusal of the provider's request reaches, as its host side reads the response (a route the catalog
- * does not know, as the first side that reads one): a refusal of a provider whose side tells nothing reaches its
- * whole account unless it is a 429, which holds the model alone.
+ * What a refusal of the provider's request is, as its host side reads the answer (a route the catalog does not know,
+ * as the first side reads it): the pool core reads no status code or error name. A provider no side serves maps as
+ * every provider did before the seam (`presentRefusal`), a 429 holding the model alone.
  */
-const refusalScopeOf = (providerID: string) =>
+const refusalOf = (providerID: string) =>
   Option.getOrElse(
     Option.match(registryProviderOf(PROVIDERS, providerID), {
-      onSome: (provider) => Arr.findFirst(SCOPES, (each) => each.id === provider.id),
-      onNone: () => Arr.head(SCOPES),
-    }).pipe(Option.map((each) => each.scope)),
-    () => (status: number): RefusalScope => Match.value(status).pipe(Match.when(429, (): RefusalScope => "model"), Match.orElse((): RefusalScope => "account")),
+      onSome: (provider) => Arr.findFirst(REFUSALS, (each) => each.id === provider.id),
+      onNone: () => Arr.head(REFUSALS),
+    }).pipe(Option.map((each) => each.refusal)),
+    () => presentRefusal(byStatus),
   )
 
 /** The meter a paced pool reads: its provider's (`pacedProviderOf`). */
@@ -974,7 +978,7 @@ export const make = <R = never,>(
           ...Option.match(Option.fromUndefinedOr(row.model), { onNone: () => ({}), onSome: (model) => ({ model }) }),
         }
         const asked = Option.match(Option.liftPredicate(row.providerID, placed), {
-          onSome: (): Effect.Effect<void, AccountsHeld | RequestHeld> =>
+          onSome: (): Effect.Effect<void, AccountsHeld | RequestHeld | ModelUnavailable> =>
             priorityOf(input).pipe(Effect.flatMap((priority) => withPool((pool) => pool.admissionQuote({ ...input, priority })))),
           onNone: () => activeGate(input, "known-hold", Effect.void).pipe(Effect.andThen(activeGate(input, "send", Effect.void))),
         })
@@ -983,6 +987,9 @@ export const make = <R = never,>(
           Effect.catchTags({
             AccountsHeld: (held) => Effect.succeed(HoldWake.Answer.cases.Held.make({ retryAt: held.retryAt })),
             RequestHeld: (held) => Effect.succeed(HoldWake.Answer.cases.Held.make({ retryAt: held.retryAt })),
+            // A row held before its model was marked unavailable from this host's region waits for the mark's lapse
+            // or a lift: no path ends a latched request yet.
+            ModelUnavailable: (unavailable) => Effect.succeed(HoldWake.Answer.cases.Held.make({ retryAt: unavailable.until })),
           }),
         )
       }
@@ -1327,6 +1334,10 @@ export const make = <R = never,>(
           Effect.orElseSucceed(() => undefined),
         )
 
+      // A request of a model the provider refuses from this host's region ends at once on the pool's words: no hold is
+      // recorded, so nothing waits for it (a hook declares no failure, so the refusal is its defect, as `failProposal`'s).
+      const refuseUnavailable = (providerID: string, unavailable: ModelUnavailable) =>
+        Effect.die(new Error(unavailableMessage(providerID, unavailable)))
       const failProposal = (scope: SendScope, reason: string, code: HoldReason, at: number) =>
         recordHeld(scope, reason, code, at).pipe(
           Effect.flatMap((hold) => Effect.die(new Error(hold.reason))),
@@ -1403,6 +1414,8 @@ export const make = <R = never,>(
               Effect.catchTag("AccountsHeld", (held) => onHeld(event,
                 failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, heldMessage(held), "account-held", held.retryAt),
                 { reason: heldMessage(held), until: held.retryAt }, withHandoff)),
+              // The provider refuses the model from this host's region: refused at once on the pool's words, never held.
+              Effect.catchTag("ModelUnavailable", (unavailable) => refuseUnavailable(event.model.providerID, unavailable)),
               // Held by the pace at its dispatch: nothing goes out now and no credential is set (`onHeld`).
               Effect.catchTag("RequestHeld", (held) => onHeld(event,
                 failProposal({ sessionID: event.sessionID, providerID: event.model.providerID, kind: event.kind, model: event.model.id }, requestHeldMessage(held), held.reasonCode, held.retryAt),
@@ -1551,6 +1564,8 @@ export const make = <R = never,>(
                       Effect.map((hold) => Option.some<SendHold>({ reason: hold.reason, until: hold.retryAt })),
                     ),
                   ),
+                  // The provider refuses the model from this host's region: refused at once on the pool's words, never held.
+                  Effect.catchTag("ModelUnavailable", (unavailable) => refuseUnavailable(event.model.providerID, unavailable)),
                 )
               return yield* attempt(false)
             })
@@ -1651,6 +1666,15 @@ export const make = <R = never,>(
             event.response = heldResponse(event.response.status, hold.reason, event.kind === "primary" && canDeferPrimary)
           }),
         )
+      // A model the provider refuses from this host's region: the answer says so in the pool's words, and the host does
+      // not send it again; no hold is recorded and nothing waits for it, since no login or wait changes it.
+      const answerUnavailable = (event: { readonly model: { readonly providerID: string }; response: Response }, unavailable: ModelUnavailable) =>
+        Option.match(Option.fromNullishOr(event.response.body), {
+          onNone: () => Effect.void,
+          onSome: (body) => Effect.promise(() => body.cancel()),
+        }).pipe(Effect.map(() => {
+          event.response = heldResponse(event.response.status, unavailableMessage(event.model.providerID, unavailable), false)
+        }))
       // The provider's error type of a refusal (`rate_limit_error`), read from a copy of its body: the type alone,
       // never its message. None for an answer that is not a 4xx or whose body does not read.
       const errorTypeOf = (response: Response): Effect.Effect<Option.Option<string>> =>
@@ -1661,25 +1685,39 @@ export const make = <R = never,>(
             Effect.orElseSucceed(() => Option.none<string>()),
           ),
         })
+      // A refused answer (a 4xx) as its provider classifies it (`refusalOf`): the pool takes the class, never the status.
+      const refusedAnswer = (event: { readonly model: { readonly providerID: string }; readonly response: Response }) =>
+        Effect.map(errorTypeOf(event.response), (errorType) => Option.map(Option.liftPredicate(event.response.status, (status) => status >= 400 && status < 500), (status) => {
+          const answer: WireAnswer = { status, errorType, header: (name) => Option.fromNullishOr(event.response.headers.get(name)) }
+          return { refusal: refusalOf(event.model.providerID)(answer), answered: answeredText(answer) }
+        }))
       yield* ctx.session.hook("http.response", (event) =>
-        Effect.flatMap(errorTypeOf(event.response), (errorType) => withPool((pool) =>
-          pool.responded({
-            providerID: event.model.providerID,
-            sessionID: event.sessionID,
-            kind: event.kind,
-            status: event.response.status,
-            credentialID: Option.getOrUndefined(Option.map(sentPlacementOf(event.request), (sent) => sent.credentialID)),
-            // A refusal of the request's model alone holds that model on the login, as long as the provider said.
-            model: event.model.id,
-            scope: refusalScopeOf(event.model.providerID)(event.response.status, (name) => Option.fromNullishOr(event.response.headers.get(name))),
-            ...Option.match(Option.fromNullishOr(event.response.headers.get("retry-after")), {
-              onNone: () => ({}), onSome: (retryAfter) => ({ retryAfter }),
+        Effect.flatMap(refusedAnswer(event), Option.match({
+          onNone: () => Effect.succeed(Option.none<AccountsHeld | ModelUnavailable>()),
+          onSome: ({ refusal, answered }) => withPool((pool) =>
+            pool.responded({
+              providerID: event.model.providerID,
+              sessionID: event.sessionID,
+              kind: event.kind,
+              refusal,
+              answered,
+              credentialID: Option.getOrUndefined(Option.map(sentPlacementOf(event.request), (sent) => sent.credentialID)),
+              // A refusal of the request's model alone holds that model on the login, as long as the provider said.
+              model: event.model.id,
+              ...Option.match(Option.fromNullishOr(event.response.headers.get("retry-after")), {
+                onNone: () => ({}), onSome: (retryAfter) => ({ retryAfter }),
+              }),
+              rateLimitHeaders: rateLimitHeaderNames(event.response.headers.keys()),
             }),
-            rateLimitHeaders: rateLimitHeaderNames(event.response.headers.keys()),
-            ...Option.match(errorType, { onNone: () => ({}), onSome: (errorType) => ({ errorType }) }),
-          }),
-        )).pipe(
-            Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (held) => answerHeld(event, held) })),
+          ),
+        })).pipe(
+            Effect.flatMap(Option.match({
+              onNone: () => Effect.void,
+              onSome: (refusal) => Match.valueTags(refusal, {
+                AccountsHeld: (held) => answerHeld(event, held),
+                ModelUnavailable: (unavailable) => answerUnavailable(event, unavailable),
+              }),
+            })),
             Effect.andThen(
               observe(
                 event.model.providerID,
@@ -1926,6 +1964,9 @@ export const make = <R = never,>(
           })
         })).pipe(Effect.catchTags({
           AccountsHeld: (held) => refused(heldMessage(held), "account-held", held.retryAt),
+          // Only a provider whose side reads a region refusal marks one (Go), and none of those hands off: a held answer
+          // in the pool's words, until the mark lapses.
+          ModelUnavailable: (unavailable) => refused(unavailableMessage(request.providerID, unavailable), "model-unavailable", unavailable.until),
           RequestHeld: (held) => refused(requestHeldMessage(held), held.reasonCode, held.retryAt),
         }))
         return decision

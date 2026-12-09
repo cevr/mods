@@ -9,6 +9,7 @@ import { Effect, Match, Option, Schema } from "effect"
 import { PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/provider"
 import * as Usage from "@dotfiles/opencode-pool/chatgpt/usage"
+import { byStatus, presentRefusal } from "@dotfiles/opencode-pool/provider/refusal"
 import type { Credential, Meter, Side } from "../host.ts"
 
 /** A ChatGPT login as its access token and account: another kind of login is none. */
@@ -64,4 +65,6 @@ export const host = {
   layerOf: (integration: string) => ChatGPT.layerOf(PoolId.make(integration)),
   meter,
   sign,
+  // A 429 holds the request's model alone, any other refusal the login, as before the seam.
+  refusal: presentRefusal(byStatus),
 } satisfies Side<unknown, never, never, unknown>
