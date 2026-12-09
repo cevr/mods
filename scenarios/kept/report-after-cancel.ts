@@ -12,10 +12,12 @@ import { reportsOf } from "./handback-once.ts"
 const blocked = (fifo: string) => `cat ${fifo}`
 const running = (fifo: string) => Effect.sync(() => table().filter((proc) => proc.args === blocked(fifo)).length > 0)
 const states = (text: string, child: string) =>
-  [...plain(text).matchAll(/<background-result kind="subagent" sessionID="([^"]+)" state="([a-z]+)"/g)].flatMap((found) => (found[1] === child ? [found[2]!] : []))
+  [...plain(text).matchAll(/<background-result kind="subagent" sessionID="([^"]+)" state="([a-z]+)"/g)].filter((found) => found[1] === child).map((found) => found[2] ?? "")
 const endNotices = (text: string, command: string) =>
   [...plain(text).matchAll(/<background-result kind="shell"[^>]*>/g)].filter((found) => found[0].includes(`command="${command}"`)).length
 const SERVICE = { ...DEFAULT_KNOBS, service: true }
+/** The states of the reports the parent is given, in order, by the order driven. */
+const WANT = { a3: ["cancelled", "completed"], a4: ["cancelled", "completed"], b: ["cancelled"] } as const
 
 const afterCancel = (order: "a3" | "a4" | "b"): Scenario => ({
   name: `report-after-cancel-${order}`,
@@ -60,7 +62,7 @@ const afterCancel = (order: "a3" | "a4" | "b"): Scenario => ({
       yield* write(fifo, "end the shell")
     }
     const told = yield* until(context(server, child), (text) => endNotices(text, command) > 0, 90_000)
-    const want = order === "b" ? ["cancelled"] : ["cancelled", "completed"]
+    const want = WANT[order]
     const after = yield* onceSettled(server, Effect.zip(context(server, child), context(server, parent)), ([, text]) => states(text, child).length === want.length)
     const [childText, parentText] = after.value
     const got = states(parentText, child)
@@ -68,7 +70,7 @@ const afterCancel = (order: "a3" | "a4" | "b"): Scenario => ({
       [child.startsWith("ses_") && held.held, "the child's background shell and its turn holder run"],
       [cancelled.held && first.held && shellLive, "the interrupt gives one cancelled report while the shell still runs"],
       [told.held && endNotices(childText, command) === 1, `the shell's end is told to the child once (${endNotices(childText, command)})`],
-      [JSON.stringify(got) === JSON.stringify(want), `the parent's reports are ${want.join(", ")} (${got.join(", ")})`],
+      [got.join(",") === want.join(","), `the parent's reports are ${want.join(", ")} (${got.join(", ")})`],
       [!plain(parentText).includes("Subagent completed without a text response"), "no report is empty"],
     ], [`note: the child's session ends: ${plain(childText).slice(-2000)}`, `note: the parent's session ends: ${plain(parentText).slice(-1500)}`])
   }),
