@@ -6,10 +6,14 @@
 // random numbers come from `open` alone, so a replay of the host's frames gives
 // the same frames back. It reacts to each host line fully before it reads the
 // next, exits 0 on `close` or when its stdin ends. Its one argument,
-// `no-ready`, makes it a mutant that never answers `open` (W1).
+// `no-ready`, makes it a mutant that never answers `open` (W1). It takes the
+// steps after the host's Luau prelude (line-json.ts ATTACH_PRELUDE), exactly
+// those words, as the Luau worker runs them: an `attach` step then fails with
+// the prelude's words, and without the prelude as calling an undefined
+// function does.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Ref, Schema, Semaphore, Stdio, Stream } from "effect"
-import { decodeHost, encodeWorker, type HostFrame, type WorkerFrame } from "../line-json.ts"
+import { ATTACH_PRELUDE, ATTACH_REFUSED, decodeHost, encodeWorker, type HostFrame, type WorkerFrame } from "../line-json.ts"
 
 const Json = Schema.Json
 const Step = Schema.Union([
@@ -26,6 +30,7 @@ const Step = Schema.Union([
   Schema.Struct({ gather: Schema.String, inputs: Schema.Array(Json) }),
   Schema.Struct({ now: Schema.String }),
   Schema.Struct({ random: Schema.String }),
+  Schema.Struct({ attach: Schema.Array(Schema.String) }),
 ])
 type Step = typeof Step.Type
 const decodeCell = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Array(Step)))
@@ -57,7 +62,7 @@ const main = Effect.gen(function* () {
     return [state / 2_147_483_648, { ...now, seed: state }] as const
   })
 
-  const runCell = (cell: string, steps: ReadonlyArray<Step>, listed: ReadonlySet<string>) =>
+  const runCell = (cell: string, steps: ReadonlyArray<Step>, listed: ReadonlySet<string>, refusesAttach: boolean) =>
     Effect.gen(function* () {
       const bound: Array<string> = []
       const output = (text: string) => Effect.flatMap(next, (at) => emit({ type: "output", seq: at, cell, text }))
@@ -106,7 +111,10 @@ const main = Effect.gen(function* () {
             const values = yield* Effect.forEach(Array.from({ length: each.count }, (_, i) => i), (i) => call(each.fanout, { i }), { concurrency: each.count })
             yield* bind(each.as, values.length)
           } else if ("gather" in each) return Option.some<Schema.Json>(yield* Effect.forEach(each.inputs, (input) => call(each.gather, input), { concurrency: each.inputs.length }))
-          else if ("now" in each) yield* bind(each.now, (yield* Ref.get(given)).clock)
+          else if ("attach" in each) {
+            if (refusesAttach) return yield* new CellFailed({ message: ATTACH_REFUSED })
+            return yield* new CellFailed({ message: "attempt to call a nil value" })
+          } else if ("now" in each) yield* bind(each.now, (yield* Ref.get(given)).clock)
           else yield* bind(each.random, yield* random)
           return Option.none()
         })
@@ -136,12 +144,13 @@ const main = Effect.gen(function* () {
           return true
         }
         case "eval": {
-          const steps = decodeCell(frame.code)
+          const refusesAttach = frame.code.startsWith(ATTACH_PRELUDE)
+          const steps = decodeCell(frame.code.slice(Number(refusesAttach) * ATTACH_PRELUDE.length))
           if (steps._tag === "Failure") {
             yield* emit({ type: "ended", seq: yield* next, cell: frame.cell, status: "error", value: "not a cell", bindings: [], lost: [] })
             return true
           }
-          const fiber = yield* Effect.forkDetach(runCell(frame.cell, steps.value, new Set(frame.tools.map((tool) => tool.id))))
+          const fiber = yield* Effect.forkDetach(runCell(frame.cell, steps.value, new Set(frame.tools.map((tool) => tool.id)), refusesAttach))
           yield* Ref.set(running, Option.some({ cell: frame.cell, fiber }))
           return true
         }

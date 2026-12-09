@@ -33,6 +33,8 @@ import { ABORTED } from "../model.ts"
 import { type CallState, CutReason, type Json, type SnapshotBinding } from "../frame.ts"
 import { unrestorable } from "../engine.ts"
 import { decodeWorker, encodeHost, type HostFrame, shown, type WorkerFrame } from "../line-json.ts"
+// The attach refusal's words and prelude live with the protocol, which the suite's fake reads too.
+export { ATTACH_REFUSED, withAttachRefused } from "../line-json.ts"
 import type { KernelSessionId } from "../session.ts"
 import { Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type Cut } from "../service.ts"
 import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
@@ -58,16 +60,6 @@ export interface Config {
   readonly prelude?: (source: string) => string
 }
 
-/** What a cell's `attach` answers on this engine. */
-export const ATTACH_REFUSED = "attach: images are not available on this engine (luau); nothing was attached"
-
-const luauString = Schema.encodeSync(Schema.fromJsonString(Schema.String))
-
-/**
- * Defines `attach` for the cell as a local that refuses with ATTACH_REFUSED, on the cell's first line, so the
- * cell's own line numbers stay as written. A JSON string is a Luau string literal.
- */
-export const withAttachRefused = (code: string) => `local function attach(...) error(${luauString(ATTACH_REFUSED)}, 2) end ${code}`
 
 /** What a call still running past its hold fails with in the cell: this engine has no call handles in a cell. */
 export const heldRefusal = (name: string, handle: string) =>

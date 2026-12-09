@@ -13,6 +13,22 @@
 // (contract/line-json.ts) both read it.
 import { Schema } from "effect"
 
+/** What a cell's `attach` answers on an engine of this protocol: the protocol has no attach. */
+export const ATTACH_REFUSED = "attach: images are not available on this engine (luau); nothing was attached"
+
+const luauString = Schema.encodeSync(Schema.fromJsonString(Schema.String))
+
+/**
+ * The words the host puts before each Luau cell: they define `attach` as a local that refuses with ATTACH_REFUSED,
+ * on the cell's first line, so the cell's own line numbers stay as written. A JSON string is a Luau string literal.
+ * The Luau worker takes no global from the host, and its error for a missing function names none, so the refusal
+ * rides with the cell; the suite's fake (contract/line-json-fake.ts) accepts exactly these words.
+ */
+export const ATTACH_PRELUDE = `local function attach(...) error(${luauString(ATTACH_REFUSED)}, 2) end `
+
+/** A Luau cell as the host sends it: ATTACH_PRELUDE, then the code as written. */
+export const withAttachRefused = (code: string) => `${ATTACH_PRELUDE}${code}`
+
 export const Limits = Schema.Struct({ computeMs: Schema.Number, outputChars: Schema.Number })
 
 /** Host to worker. */

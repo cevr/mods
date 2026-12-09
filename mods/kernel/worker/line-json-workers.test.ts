@@ -43,7 +43,7 @@ const fakeCells: Cells = {
   forever: steps({ call: "echo", input: { n: 0 }, as: "never" }),
   bind: steps({ let: "answer", value: 41 }),
   readBind: steps({ showVar: "answer" }),
-  attach: "attach",
+  attach: steps({ attach: ["a.png"] }),
 }
 
 const luauCells: Cells = {
@@ -54,12 +54,6 @@ const luauCells: Cells = {
   bind: "answer = 41",
   readBind: "return answer",
   attach: 'attach("a.png")',
-}
-
-/** The fake's stand-in for the Luau prelude: a cell that is the word `attach` raises the refusal. */
-const fakeAttach = (source: string) => {
-  if (source === "attach") return steps({ throw: LineJsonWorkers.ATTACH_REFUSED })
-  return source
 }
 
 /** What a law runs against: the worker's command, its cells, and the host side's pieces a mutant may swap. */
@@ -89,7 +83,7 @@ const pathsOf = Effect.gen(function* () {
 /** A worker that answers open with ready, reads one more line, then exits 3: a crash under a cell. */
 const CRASH: ReadonlyArray<string> = ["/bin/sh", "-c", "read l; printf '%s\\n' '{\"type\":\"ready\",\"seq\":1,\"cell\":\"\",\"session\":\"s\"}'; read l; exit 3"]
 
-const fake: Target = { command: (paths) => ["bun", paths.fake], cells: fakeCells, prelude: fakeAttach, wrap: (layer) => layer, engine: Option.some("luau"), crash: () => CRASH }
+const fake: Target = { command: (paths) => ["bun", paths.fake], cells: fakeCells, prelude: LineJsonWorkers.withAttachRefused, wrap: (layer) => layer, engine: Option.some("luau"), crash: () => CRASH }
 const behind = (target: Target, mutation: string): Target => ({ ...target, command: (paths) => ["bun", paths.proxy, mutation, ...target.command(paths)] })
 
 type Services = FileSystem.FileSystem | Path.Path | Scope.Scope
