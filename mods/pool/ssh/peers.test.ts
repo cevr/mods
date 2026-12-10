@@ -11,6 +11,7 @@ import { peersLaws } from "../laws.ts"
 import { Peers } from "../service.ts"
 import type { Report } from "../status.ts"
 import * as SshPeers from "./peers.ts"
+import { GO, sshThird, throughPoolPace } from "../memory/launch-world.ts"
 
 // The laws, with each peer a local command standing in for `ssh <peer> bun run -`:
 // one that prints its server's answer (the report under `output`, as report.ts
@@ -48,7 +49,7 @@ const report: Report = {
 const seen: Array<{ readonly path: string; readonly auth: string | null; readonly body: string }> = []
 const header = (password: string) => `Basic ${Schema.encodeSync(Schema.StringFromBase64)(`opencode:${password}`)}`
 /** The fork's RPC refusal body (probed on a real server: `{"_tag":"RpcError","type":…,"message":…}`), less its tag. */
-const refusal = (type: string, message: string) => () => Response.json({ type, message }, { status: 400 })
+const refusal = (type: string, message: string, status = 400) => () => Response.json({ type, message }, { status })
 const unavailable = refusal("rpc.unavailable", "RPC is unavailable: dotfiles-opencode.pool")
 const swaps = { count: 0 }
 /** Each password's answer: the report; a refusal while the pool's registration is replaced, once or for good; another RPC error. */
@@ -61,6 +62,8 @@ const answers = new Map<string, () => Response>([
     return Response.json({ output: report })
   }],
   [header("typed"), refusal("rpc.method_not_found", "Unknown RPC method: dotfiles-opencode.pool.report")],
+  [header("forbid"), refusal("rpc.forbidden", "the pool refuses this host", 403)],
+  [header("broken"), refusal("rpc.internal", "the pool failed", 500)],
 ])
 const server = Bun.serve({
   port: 0,
@@ -77,9 +80,9 @@ afterAll(() => {
   server.stop(true)
   rmSync(dir, { recursive: true, force: true })
 })
-const serviceFile = (name: string, password: string) => {
+const serviceFile = (name: string, password: string, url = server.url.origin) => {
   const path = join(dir, `${name}.json`)
-  writeFileSync(path, JSON.stringify({ id: name, url: server.url.origin, pid: process.pid, password }))
+  writeFileSync(path, JSON.stringify({ id: name, url, pid: process.pid, password }))
   return path
 }
 /** report.ts run as a peer runs it, on stdin, against the service file `file`. */
@@ -111,7 +114,9 @@ describe("report.ts, the program a peer runs", () => {
       }),
     )
     expect(refused[0].message).toBe("the pool's report answered 401")
+    expect(refused[0].answered).toBe(true)
     expect(refused[1].message).toContain("missing.json is missing")
+    expect(refused[1].answered).toBeUndefined()
   })
 
   it.live("a registration being replaced is asked once more; a refusal that stays names the host's RPC error", () =>
@@ -168,4 +173,40 @@ describe("report.ts, the program a peer runs", () => {
       'PATH="$HOME/.bun/bin:$PATH" bun run -',
     ])
   })
+})
+
+// A launch asked as the orchestrator asks it (PoolPace.reserveLaunch), the third peer reached through lease.ts and
+// report.ts as a peer runs them. A server that answers the lease ask with an HTTP refusal answered: it holds a Go
+// start as any provider's, quickly. A peer that does not answer (ssh cannot connect, no server answers on its host)
+// is silence: a Go start goes on past it, another provider's is held.
+describe("a launch past the third peer's server", () => {
+  const launches = (command: ReadonlyArray<string>) => Effect.gen(function* () {
+    const third = yield* sshThird(command)
+    return { go: yield* throughPoolPace(third, GO, "deepseek-v4-pro"), claude: yield* throughPoolPace(third, "anthropic", "claude-opus-5-5") }
+  })
+  const held = { pace: { ok: false, reasonCode: "fleet-unavailable", reason: "launch agreement unavailable: third" } }
+
+  for (const [password, status] of [["forbid", 403], ["broken", 500]] as const) {
+    it.live(`a lease ask its server refuses with ${status} holds a Go start and an anthropic one`, () =>
+      Effect.gen(function* () {
+        const { go, claude } = yield* launches(local("third", serviceFile(password, password)).command ?? [])
+        expect(go.reply).toMatchObject(held)
+        expect(claude.reply).toMatchObject(held)
+        expect(go.ms).toBeLessThan(5_000)
+      }).pipe(Effect.scoped), 30_000)
+  }
+
+  it.live("a peer ssh cannot connect to, or whose host has no server answering, is silence: a Go start passes it", () =>
+    Effect.gen(function* () {
+      // A service file whose server is gone: nothing listens on its port.
+      const closed = serviceFile("closed", "closed", "http://127.0.0.1:9")
+      for (const command of [
+        ["sh", "-c", "echo 'ssh: connect to host third port 22: Connection refused' >&2; exit 255"],
+        local("third", closed).command ?? [],
+      ]) {
+        const { go, claude } = yield* launches(command)
+        expect(go.reply).toMatchObject({ pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third") } })
+        expect(claude.reply).toMatchObject(held)
+      }
+    }).pipe(Effect.scoped), 30_000)
 })

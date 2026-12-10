@@ -4,7 +4,7 @@
 // tailnet, and no password or token crosses: only the report does. A peer that
 // does not answer in time, refuses, or answers something that is not a report
 // is unreachable; a refusal or an unreadable answer is marked `answered` (service.ts).
-import { Effect, Layer, Option, Schema } from "effect"
+import { Effect, Layer, Match, Option, Schema } from "effect"
 import { LeaseAnswer, type LeaseMessage } from "../lease.ts"
 import { PushAnswer, type PushRequest } from "../push.ts"
 import { Peers, PeerUnreachable } from "../service.ts"
@@ -32,6 +32,13 @@ export const sshCommand = (destination: string): ReadonlyArray<string> => [
   'PATH="$HOME/.bun/bin:$PATH" bun run -',
 ]
 
+/**
+ * The exit report.ts and lease.ts give when the peer's server answered and gave no report or lease answer (a refusal
+ * by HTTP status, a body with no output): the peer answered, so it is `answered`, not silent (service.ts). Any other
+ * failure (1 from the program, 255 from ssh) is no answer.
+ */
+export const ANSWERED_EXIT = 2
+
 /** How long a lease message's SSH run may take, the handshake included: past it the child is stopped (the asker stopped waiting earlier, model.ts). */
 export const LEASE_TIMEOUT_MS = 15_000
 
@@ -50,6 +57,13 @@ const decodeRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.St
 export const RETRY_MS = 1_000
 const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(LeaseAnswer))
 const decodePush = Schema.decodeUnknownOption(Schema.fromJsonString(PushAnswer))
+
+/** A failed run's peer: `answered` when its program says its server answered (ANSWERED_EXIT), else silent. */
+const unreachable = (peer: string, message: string, code: number) =>
+  Match.value(code).pipe(
+    Match.when(ANSWERED_EXIT, () => new PeerUnreachable({ peer, message, answered: true })),
+    Match.orElse(() => new PeerUnreachable({ peer, message })),
+  )
 
 /** The last line of what a failed command wrote, for the log and the pane. */
 const lastLine = (text: string) =>
@@ -102,7 +116,7 @@ export const layer = (peers: ReadonlyArray<Peer>, timeoutMs = TIMEOUT_MS) =>
             const why = lastLine(err) ?? `exited ${code}`
             // A refusal names the host's RPC error, so the log and the pane say which one.
             return yield* Option.match(refused({ out, code }), {
-              onNone: () => new PeerUnreachable({ peer: name, message: why }),
+              onNone: () => unreachable(name, why, code),
               onSome: (refusal) => new PeerUnreachable({ peer: name, message: `${why} (${refusal.type}: ${refusal.message})`, answered: true }),
             })
           }
@@ -118,7 +132,7 @@ export const layer = (peers: ReadonlyArray<Peer>, timeoutMs = TIMEOUT_MS) =>
           const text = `globalThis.POOL_LEASE = ${JSON.stringify(message)};\n${leaseProgram}`
           const { out, err, code, killed } = yield* run(peer, text, LEASE_TIMEOUT_MS)
           if (killed) return yield* new PeerUnreachable({ peer: name, message: `no answer in ${LEASE_TIMEOUT_MS / 1000}s` })
-          if (code !== 0) return yield* new PeerUnreachable({ peer: name, message: lastLine(err) ?? `exited ${code}` })
+          if (code !== 0) return yield* unreachable(name, lastLine(err) ?? `exited ${code}`, code)
           const answer = decodeAnswer(out)
           if (answer._tag === "None") return yield* new PeerUnreachable({ peer: name, message: "its answer is not a lease's", answered: true })
           return answer.value

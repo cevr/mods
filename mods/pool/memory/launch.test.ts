@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer, Match, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { PoolId } from "../account-pool.ts"
@@ -6,9 +6,7 @@ import * as Model from "../model.ts"
 import * as Lease from "../lease.ts"
 import { lineOf } from "../weekly-pace.ts"
 import { Peers, PeerUnreachable } from "../service.ts"
-import * as SshPeers from "../ssh/peers.ts"
-import * as PoolPaceLive from "../../orchestrate/opencode/pool-pace.ts"
-import { PoolPace } from "../../orchestrate/service.ts"
+import { silentPeerWorld, sshThird, throughPoolPace } from "./launch-world.ts"
 import * as Fleet from "./fleet.ts"
 import * as Ledger from "./ledger.ts"
 import * as Logins from "./logins.ts"
@@ -186,55 +184,6 @@ it.effect("an unpaced launch counts once on the peer across retries, restarts an
 
 // A peer's silence on a Go start (a provider whose `admission.silentPeer` passes): the start goes on the agreement of the peers that
 // answered and says whom it skipped; a refusal, an old or clock-skewed peer, and any other provider's start still hold.
-const GO = PoolId.make("opencode-go")
-type Third = "agrees" | "silent" | "refuses" | "skewed" | "legacy"
-const silentPeerWorld = (third: Third, now = NOW, via = Option.none<Peers["Service"]>()) => Effect.gen(function* () {
-  const pools = new Map<string, Model.Pool["Service"]>()
-  const boot = (host: string, names: ReadonlyArray<string>) => Effect.gen(function* () {
-    const unreachable = (name: string, message: string) => new PeerUnreachable({ peer: name, message })
-    const other = (name: string) => Option.match(Option.fromNullishOr(pools.get(name)), { onNone: () => Effect.fail(unreachable(name, "not a peer")), onSome: Effect.succeed })
-    // Only the launching host's view of "third" is altered; the other peer always answers as itself.
-    const altered = (name: string) => host === "mac" && name === "third"
-    const network = Layer.succeed(Peers, Peers.of({
-      names,
-      report: (name) => Effect.gen(function* () {
-        if (altered(name) && Option.isSome(via)) return yield* via.value.report(name)
-        if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
-        const report = yield* Effect.flatMap(other(name), (pool) => pool.report)
-        if (!altered(name)) return report
-        if (third === "skewed") return { ...report, at: report.at - 10 * 60_000 }
-        if (third === "legacy") { const { launchProtocol: _version, ...old } = report; return old }
-        return report
-      }),
-      lease: (name, message) => Effect.gen(function* () {
-        if (altered(name) && Option.isSome(via)) return yield* via.value.lease(name, message)
-        if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
-        if (altered(name) && third === "refuses" && message._tag === "Ask") return { granted: false, reason: "it lent the lease to another host" }
-        return yield* Effect.flatMap(other(name), (pool) => pool.lease(message))
-      }),
-      push: (name) => Effect.fail(unreachable(name, "takes no pushes")),
-    }))
-    const reading = { at: now, windows: [{ name: "5h", utilization: 0.1, resetAt: now + HOUR }, { name: "7d", utilization: 0.044, resetAt: now + WEEK }] }
-    const externals = Layer.mergeAll(
-      network, Layer.succeed(Lease.Leases, Lease.make({ quietMs: 0 })),
-      Logins.layer({ connections: new Map([
-        [ANTHROPIC, [{ type: "credential", method: "oauth", id: "a", label: "Claude" }]],
-        [GO, [{ type: "credential", method: "key", id: "g", label: "Go" }]],
-      ]), marks: [] }, () => [], (pool) => Match.value(pool).pipe(Match.when(GO, () => "key" as const), Match.orElse(() => "oauth" as const))),
-      Quota.layer(new Map([[ANTHROPIC, new Map([["a", reading]])], [GO, new Map([["g", reading]])]]), new Map()),
-      Ledger.layer(), Fleet.layer(new Map()), Resets.layer(), Owner.layer(Owner.empty()),
-    )
-    const services = yield* Layer.build(Model.layer({ cacheLifeMs: HOUR, providers: { anthropic: ANTHROPIC, "opencode-go": GO }, fleet: { ...Model.DEFAULT_FLEET, host } }).pipe(Layer.provide(externals)))
-    const pool = Context.get(services, Model.Pool)
-    pools.set(host, pool)
-    return pool
-  })
-  yield* boot("workbox", ["mac", "third"])
-  yield* boot("third", ["mac", "workbox"])
-  const mac = yield* boot("mac", ["workbox", "third"])
-  return (providerID: string, model: string) => mac.reserveLaunch({ providerID, model, sessionID: "parent", launchID: `${providerID}-one` })
-})
-
 it.effect("a Go start goes on past a peer that does not answer, and says which peer it skipped", () => Effect.gen(function* () {
   yield* TestClock.setTime(NOW)
   const launch = yield* silentPeerWorld("silent")
@@ -265,16 +214,6 @@ it.effect("a Go start is held by a peer that answers and refuses, an old peer an
 // through the SSH peers layer and runs, connected, and never writes a byte (as an ssh session whose host's pool hangs;
 // `sleep` past every timeout, killed by the layer's own). The silence costs the lease wait once; the report read does
 // not wait on that peer again.
-const sshThird = (command: ReadonlyArray<string>) => Layer.build(SshPeers.layer([{ name: "third", ssh: "unused", command }])).pipe(Effect.map((services) => Context.get(services, Peers)))
-const throughPoolPace = (third: Peers["Service"], providerID: string, model: string) => Effect.gen(function* () {
-  const launch = yield* silentPeerWorld("agrees", yield* Clock.currentTimeMillis, Option.some(third))
-  const reserve: PoolPaceLive.Reserve = (input) => launch(input.providerID, input.model)
-  const services = yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve)))
-  const started = yield* Clock.currentTimeMillis
-  const reply = yield* Context.get(services, PoolPace).reserveLaunch(providerID, `${providerID}/${model}`, "parent", "one")
-  return { reply, ms: (yield* Clock.currentTimeMillis) - started }
-})
-
 it.live("through the orchestrator's PoolPace, a Go start passes a peer that connects and never answers, well inside its deadline", () => Effect.gen(function* () {
   const third = yield* sshThird(["sleep", "60"])
   const go = yield* throughPoolPace(third, "opencode-go", "deepseek-v4-pro")
