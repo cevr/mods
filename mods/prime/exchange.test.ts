@@ -2,7 +2,7 @@
 // (a click, or All) into what was asked, the options, the assumption and whether the answer differs from it.
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { exchangeLines, exchangeRows as rowsOf, type ExchangeRow, type Same } from "./exchange.ts"
+import { askerName, exchangeLead, exchangeLines, exchangeRows as rowsOf, type ExchangeRow, type Same } from "./exchange.ts"
 import { groupEntries } from "./group.ts"
 import type { Fields, Message, ToolPart } from "./session.ts"
 
@@ -49,6 +49,23 @@ const only = (rows: ReadonlyArray<ExchangeRow>, kind: ExchangeRow["kind"]) => {
   return found[0]!
 }
 
+describe("who asks, as the question row names it", () => {
+  test("the asker's description without its lane and without a clause after a dash: short, on one line", () => {
+    expect(askerName("implementor exit-code (lane: /some/where/exit-code)")).toBe("implementor exit-code")
+    expect(askerName("implementor exit-code — map exit codes above 125 (lane: /some/where/exit-code)")).toBe("implementor exit-code")
+    expect(askerName("reviewer docs-pass")).toBe("reviewer docs-pass")
+  })
+
+  test("a question letter's row: the asker line holds no lane and no path, and the question is a line apart", () => {
+    const letter = synthetic("m1", { source: "questions", asked: { sessionID: "ses_child", asker: `${ASKER} — fix the fallback (lane: /some/where/exit-code)`, questions: [{ ref: REF, id: "q1", question: QUESTION, options: OPTIONS, assume: ASSUME }] } })
+    const [asks, ...rest] = text(exchangeLines(only(exchangeRows([letter]), "question"), "details"))
+    expect(asks).toBe(`${ASKER} asks  ▸`)
+    expect(asks).not.toContain("(lane:")
+    expect(asks).not.toContain("/")
+    expect(rest).toEqual([QUESTION])
+  })
+})
+
 describe("a subagent's question and its answer", () => {
   for (const [side, messages, who, answeredBy] of [
     ["the asker's", asker({ text: DIFFERS, matches: false }), "asked the orchestrator", "the orchestrator answered q1"],
@@ -58,15 +75,14 @@ describe("a subagent's question and its answer", () => {
       const rows = exchangeRows(messages)
       const question = only(rows, "question")
       const answer = only(rows, "answer")
-      // One line each, the whole question and the whole answer on it.
-      const [questionLine, ...questionRest] = text(exchangeLines(question, "details"))
-      expect(questionRest).toEqual([])
-      expect(questionLine).toStartWith(`? ${who}  ${QUESTION}`)
-      expect(questionLine).toEndWith("▸")
-      const [answerLine, ...answerRest] = text(exchangeLines(answer, "details"))
-      expect(answerRest).toEqual([])
-      expect(answerLine).toStartWith(`↳ ${answeredBy}  ${DIFFERS}`)
-      expect(answerLine).toContain("≠ assumed")
+      // Who asks on a line of its own, muted as a row's title, then the whole question in the text colour.
+      expect(exchangeLead(question)).toBe("? ")
+      expect(text(exchangeLines(question, "details"))).toEqual([`${who}  ▸`, QUESTION])
+      expect(exchangeLines(question, "details").map((line) => line[0]?.tone)).toEqual(["muted", "base"])
+      // The answer the same shape: who answered, then the whole answer and its mark.
+      expect(exchangeLead(answer)).toBe("↳ ")
+      expect(text(exchangeLines(answer, "details"))).toEqual([`${answeredBy}  ▸`, `${DIFFERS}  ≠ assumed`])
+      expect(exchangeLines(answer, "details").map((line) => line[0]?.tone)).toEqual(["muted", "base"])
       // Opened (All, or a click): B's body.
       const opened = text(exchangeLines(answer, "all"))
       expect(opened[0]).toEndWith("▾")
@@ -83,7 +99,7 @@ describe("a subagent's question and its answer", () => {
   test("an answer that is the assumption reads as assumed, in both transcripts", () => {
     for (const messages of [asker({ text: "map it to 1", matches: true }), answerer("map it to 1")]) {
       const answer = only(exchangeRows(messages), "answer")
-      expect(text(exchangeLines(answer, "details"))[0]).toContain("= as assumed")
+      expect(text(exchangeLines(answer, "details"))[1]).toBe("map it to 1  = as assumed")
       expect(text(exchangeLines(answer, "all"))).toContain("│ = as assumed")
     }
   })

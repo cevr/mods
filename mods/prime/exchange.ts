@@ -2,13 +2,14 @@
 // both transcripts draw them, without rendering. The asker's transcript holds
 // its `ask_orchestrator` call and the answer letter (a notice); the
 // answerer's holds the question letter (a notice) and its `answer_subagent`
-// call. Each question and each answer is one row, its words whole:
-// `? implementor asks  <question>  ▸`, `↳ answered implementor's q1  <answer>
-// ≠ assumed  ▸`. Opened (a click, or All) a row shows what was asked under
-// it: the question, its options, the assumption the asker goes on, and
-// either that it waits and goes on as assumed or whether the answer differs
-// from the assumption. Muted throughout; only a differing answer's mark takes
-// the transcript's warning tone.
+// call. Each question and each answer is one row, its words whole, hung
+// from its glyph: who asks or answers on its first line, muted as a row's
+// title (`? implementor asks  ▸`, `↳ answered implementor's q1  ▸`), then
+// the question or the answer in the text colour (`<answer>  ≠ assumed`).
+// Opened (a click, or All) a row shows what was asked under it: the
+// question, its options, the assumption the asker goes on, and either that
+// it waits and goes on as assumed or whether the answer differs from the
+// assumption. Only a differing answer's mark takes the warning tone.
 import { Array as Arr, Equivalence, Match, Option, Schema } from "effect"
 import { canonical, toolInput, toolOutput } from "./call.ts"
 import type { Detail } from "./detail.ts"
@@ -156,7 +157,7 @@ export function exchangeRows(messages: ReadonlyArray<Message>, same: Same): Exch
             kind: "question",
             messageID: message.id,
             partID: Option.none(),
-            who: `${letter.asked.asker} asks`,
+            who: `${askerName(letter.asked.asker)} asks`,
             ask: Option.some(askFrom(question.id, question)),
             answer: answerOf(question.ref),
           })),
@@ -194,6 +195,19 @@ export function exchangeRowsOf(messages: ReadonlyArray<Message>, same: Same, mes
   return exchangeRows(messages, same).filter((row) => row.messageID === messageID && Option.makeEquivalence(Equivalence.String)(row.partID, partID))
 }
 
+/**
+ * Who asks, as a question row names them: the asker's description without its `(lane: …)` tail and without a
+ * clause after a dash (` — …`), so the row's title is short and holds no path.
+ */
+export const askerName = (asker: string): string => {
+  const bare = asker.replace(/\s*\(lane:[^)]*\)\s*$/, "")
+  return (bare.split(/\s+[—–]\s+/)[0] ?? bare).trim()
+}
+
+/** The glyph a row hangs its lines from: `? ` a question, `↳ ` an answer. */
+export const exchangeLead = (row: ExchangeRow): string =>
+  Match.value(row.kind).pipe(Match.when("question", () => "? "), Match.orElse(() => "↳ "))
+
 const SAME = "= as assumed"
 const DIFFERS = "≠ differs from the assumption"
 const DIFFERS_SHORT = "≠ assumed"
@@ -221,10 +235,11 @@ const askLines = (ask: Ask): Run[][] => [
 ]
 
 /**
- * A row's lines at a level: its one line, its words whole (a question its
+ * A row's lines at a level, hung from its glyph (`exchangeLead`): who asks
+ * or answers and the fold mark, then its words whole (a question its
  * question, an answer its answer and, when the question is known, a short
  * mark of whether it is what the asker assumed), and opened (at All, or by a
- * click) its body under it. A question's body: its options, the assumption,
+ * click) its body under them. A question's body: its options, the assumption,
  * then the answer and its mark, or that it waits and the asker goes on as
  * assumed. An answer's: the question, its options, the assumption and the
  * mark.
@@ -234,24 +249,25 @@ export function exchangeLines(row: ExchangeRow, detail: Detail, clicked = false)
   const fold: Run = { text: Match.value(open).pipe(Match.when(true, () => "  ▾"), Match.orElse(() => "  ▸")), tone: "faint" }
   const asks = Option.toArray(row.ask)
   const known = Option.flatMap(row.answer, (given) => Option.as(row.ask, given))
+  // Who asks or answers on a line of its own, muted as a row's title, with the fold mark.
+  const title: Run[] = [{ text: row.who, tone: "muted" }, fold]
   if (row.kind === "question") {
-    const line: Run[] = [{ text: `? ${row.who}  `, tone: "muted" }, ...asks.map((ask): Run => ({ text: ask.question, tone: "muted" })), fold]
-    if (!open) return [line]
+    const said = asks.map((ask): Run[] => [{ text: ask.question, tone: "base" }])
+    if (!open) return [title, ...said]
     const outcome = Option.match(row.answer, {
       onNone: () => [RAIL, { text: WAITING, tone: "muted" } satisfies Run],
       onSome: (given) => [...bodyLine("answered", given.text), { text: "  ", tone: "faint" } satisfies Run, mark(given, false)],
     })
-    return [line, ...asks.flatMap(askLines), outcome]
+    return [title, ...said, ...asks.flatMap(askLines), outcome]
   }
-  const line: Run[] = [
-    { text: `↳ ${row.who}  ` , tone: "muted" },
-    ...Option.toArray(row.answer).map((given): Run => ({ text: given.text, tone: "muted" })),
-    ...Option.toArray(known).flatMap((given): Run[] => [{ text: "  ", tone: "faint" }, mark(given, true)]),
-    fold,
-  ]
-  if (!open) return [line]
+  const said = Option.toArray(row.answer).map((given): Run[] => [
+    { text: given.text, tone: "base" },
+    ...Option.toArray(known).flatMap((each): Run[] => [{ text: "  ", tone: "faint" }, mark(each, true)]),
+  ])
+  if (!open) return [title, ...said]
   return [
-    line,
+    title,
+    ...said,
     ...asks.flatMap((ask) => [bodyLine("Q", ask.question), ...askLines(ask)]),
     ...Option.toArray(known).map((given) => [RAIL, mark(given, false)]),
   ]

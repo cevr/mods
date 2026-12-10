@@ -131,10 +131,11 @@ const play = (seed: number) =>
   )
 
 const QUESTION_ROW = [
-  "  ? asked the orchestrator  May an exit code outside 1..125 fall back",
-  "  to 1, or must the run reject it before it starts?  ▸",
+  "  ? asked the orchestrator  ▸",
+  "    May an exit code outside 1..125 fall back to 1, or must the run",
+  "    reject it before it starts?",
 ]
-const ANSWER_ROW = ["  ↳ answered ses_child:q1  Yes, only above 125; a negative code is a", "  bug: throw.  ▸"]
+const ANSWER_ROW = ["  ↳ answered ses_child:q1  ▸", "    Yes, only above 125; a negative code is a bug: throw."]
 
 seeded("the question and the answer are one row each, whole, opened at All or by a click; each thought stands between its calls", ({ seed, expect }) =>
   Effect.gen(function* () {
@@ -162,20 +163,21 @@ seeded("the question and the answer are one row each, whole, opened at All or by
       "",
       `  ${DONE}`,
     ])
-    expect(frames.all.slice(0, 10)).toEqual([
+    expect(frames.all.slice(0, 11)).toEqual([
       ` ┃ ${ASK}`,
       "",
-      "  ? asked the orchestrator  May an exit code outside 1..125 fall back",
-      "  to 1, or must the run reject it before it starts?  ▾",
-      "  │ options  map it to 1 · reject the run",
-      "  │ assumes  map it to 1",
-      "  │ waiting · going on as assumed",
-      "  ↳ answered ses_child:q1  Yes, only above 125; a negative code is a",
-      "  bug: throw.  ▾",
+      "  ? asked the orchestrator  ▾",
+      "    May an exit code outside 1..125 fall back to 1, or must the run",
+      "    reject it before it starts?",
+      "    │ options  map it to 1 · reject the run",
+      "    │ assumes  map it to 1",
+      "    │ waiting · going on as assumed",
+      "  ↳ answered ses_child:q1  ▾",
+      "    Yes, only above 125; a negative code is a bug: throw.",
       "",
     ])
     // At All each thought is whole.
-    expect(frames.all.filter((line) => /^ {2}[∴ ] {1,3}\S/.test(line) && !line.includes("─"))).toEqual([
+    expect(frames.all.slice(frames.all.findIndex((line) => line.includes("exit.ts"))).filter((line) => /^ {2}[∴ ] {1,3}\S/.test(line) && !line.includes("─"))).toEqual([
       "  ∴ The exit code maps through exitOf; 126 and 127 are the shell's",
       "    own, so they stay as they are and never reach the guard, which",
       "    only sees what the run itself returns.",
@@ -225,32 +227,32 @@ seeded("the question and the answer a notice carries are one row each, opened at
       yield* tui.until("answer opened", has("│ ≠ differs from the assumption"))
       const answer = tui.text().slice(row, row + 6).map((line) => line.trimEnd())
       expect(answerer).toEqual([
-        "  ? implementor exit-code asks  May an exit code above 125 pass through",
-        "  as is?  ▸",
+        "  ? implementor exit-code asks  ▸",
+        "    May an exit code above 125 pass through as is?",
         "",
         ` ┃ ${ANSWERER}`,
         "",
-        "  ↳ answered implementor exit-code's q1  No: above 125 it is a bug,",
-        "  throw before the run starts.  ≠ assumed  ▸",
+        "  ↳ answered implementor exit-code's q1  ▸",
+        "    No: above 125 it is a bug, throw before the run starts.  ≠ assumed",
         "",
         `  ${ANSWERED}`,
       ])
       expect(opened.slice(0, 6)).toEqual([
-        "  ? implementor exit-code asks  May an exit code above 125 pass through",
-        "  as is?  ▾",
-        "  │ options  map it to 1 · pass it through",
-        "  │ assumes  map it to 1",
-        "  │ answered  No: above 125 it is a bug, throw before the run starts.",
-        "  ≠ differs from the assumption",
+        "  ? implementor exit-code asks  ▾",
+        "    May an exit code above 125 pass through as is?",
+        "    │ options  map it to 1 · pass it through",
+        "    │ assumes  map it to 1",
+        "    │ answered  No: above 125 it is a bug, throw before the run starts.",
+        "    ≠ differs from the assumption",
       ])
-      expect(asker).toEqual(["  ↳ the orchestrator answered q1  No: above 125 it is a bug, throw", "  before the run starts.  ≠ assumed  ▸"])
+      expect(asker).toEqual(["  ↳ the orchestrator answered q1  ▸", "    No: above 125 it is a bug, throw before the run starts.  ≠ assumed"])
       expect(answer).toEqual([
-        "  ↳ the orchestrator answered q1  No: above 125 it is a bug, throw",
-        "  before the run starts.  ≠ assumed  ▾",
-        "  │ Q  May an exit code above 125 pass through as is?",
-        "  │ options  map it to 1 · pass it through",
-        "  │ assumes  map it to 1",
-        "  │ ≠ differs from the assumption",
+        "  ↳ the orchestrator answered q1  ▾",
+        "    No: above 125 it is a bug, throw before the run starts.  ≠ assumed",
+        "    │ Q  May an exit code above 125 pass through as is?",
+        "    │ options  map it to 1 · pass it through",
+        "    │ assumes  map it to 1",
+        "    │ ≠ differs from the assumption",
       ])
     }),
   ),

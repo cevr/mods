@@ -66,8 +66,10 @@ seeded("the owner's question is a call's line; the orchestrator's and a subagent
     expect(yield* play(seed)).toEqual([
       ` ┃ ${ASK}`,
       "  ● Asked the owner Which port should the dev server use?",
-      "  ? asked the orchestrator  Which port should the dev server use?  ▸",
-      "  ↳ answered ses_child:q1  3000  ▸",
+      "  ? asked the orchestrator  ▸",
+      "    Which port should the dev server use?",
+      "  ↳ answered ses_child:q1  ▸",
+      "    3000",
       "  Asked and answered.",
     ])
   }),
