@@ -11,7 +11,7 @@ import { peersLaws } from "../laws.ts"
 import { Peers } from "../service.ts"
 import type { Report } from "../status.ts"
 import * as SshPeers from "./peers.ts"
-import { GO, sshThird, throughPoolPace } from "../memory/launch-world.ts"
+import { GO, sshThird, throughPoolPace } from "../memory/launch-world.fixture.ts"
 
 // The laws, with each peer a local command standing in for `ssh <peer> bun run -`:
 // one that prints its server's answer (the report under `output`, as report.ts
