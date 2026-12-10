@@ -10,7 +10,6 @@
 // its share: the run's first call draws the header, and every call draws the
 // rows it owns. A group of one row of calls is that row alone, behind the
 // group's glyph. Ctrl+O picks how much shows:
-// - overview: the header, and a row per failure; a thought's first two lines;
 // - details: a thought's first two lines, a row per run of one tool, an
 //   edit's diff, and the head of a failure's or the last command's output;
 // - all: a thought whole, a row per call with its counts and time, whole
@@ -46,7 +45,6 @@ import {
   edits,
   entryCalls,
   entryKey,
-  failureRuns,
   followsGroup,
   groupEntries,
   groupHeader,
@@ -126,7 +124,6 @@ function CallGroup(props: PartProps & { detail: Accessor<Detail> }) {
   const apart = createMemo(
     () =>
       first() &&
-      props.detail() !== "overview" &&
       followsGroup(props.host.messages(props.sessionID), props.messageID, props.partID),
   )
   // The rows the tree shows at this level, in order; the connector depends on the whole list.
@@ -135,7 +132,7 @@ function CallGroup(props: PartProps & { detail: Accessor<Detail> }) {
   const running = createMemo(() => run().some((call) => outcome(call.part) === "running"))
   const now = useNow(running)
   // One row needs no header, the row is the group's line, unless a cell's description heads it.
-  const single = createMemo(() => alone(run(), shown(), props.detail()))
+  const single = createMemo(() => alone(run(), shown()))
   const glyph = createMemo((): Lead => {
     const lead = groupLead(run(), now())
     return { char: lead.char, color: toneColor(props.host.theme(), lead.tone) }
@@ -184,8 +181,8 @@ function ThoughtBlock(props: PartProps & { detail: Accessor<Detail> }) {
   })
   // The block's lines take the lead's columns too: `∴ ` leads them.
   const lines = createMemo(() => thoughtBlock(text(), props.detail(), width() + 2))
-  // Below the overview a blank row sets it apart from the calls above it; the calls it led to follow it close.
-  const apart = createMemo(() => props.detail() !== "overview" && followsGroup(props.host.messages(props.sessionID), props.messageID, props.partID))
+  // A blank row sets it apart from the calls above it; the calls it led to follow it close.
+  const apart = createMemo(() => followsGroup(props.host.messages(props.sessionID), props.messageID, props.partID))
   return (
     <box flexDirection="column" flexShrink={0} paddingLeft={GUTTER} paddingTop={apart() ? 1 : 0}>
       <For each={lines()}>
@@ -256,13 +253,6 @@ function TreeRow(props: {
           tool={props.row.tool}
           part={part()}
         />
-      </Match>
-      <Match when={props.detail === "overview"}>
-        <box paddingLeft={GUTTER} {...link.handlers}>
-          <text wrapMode="none" truncate fg={theme().text.muted}>
-            {lead()} <Runs host={props.host} runs={failureRuns(props.row, width())} />
-          </text>
-        </box>
       </Match>
       <Match when={true}>
         <box flexDirection="column" flexShrink={0}>

@@ -63,7 +63,7 @@ export default Plugin.define({
       // A subagent's view opens on its prompt, as a session's does: the family's rows under it already list what the
       // Subagents picker would (the fork's layout `composer.subagentPicker`; Down gives the dock the keys).
       composer: { chrome: "rail", subagentPicker: "closed" },
-      rowGap: (row) => (hidden(row.messageID) ? 0 : rowGap(detail(), row)),
+      rowGap: (row) => (hidden(row.messageID) ? 0 : rowGap(row)),
       // Prime shows every tool call and thought on its own row.
       transcript: { grouping: "none", thinking: "show" },
     })

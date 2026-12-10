@@ -60,7 +60,7 @@ export function Notice(props: { host: Host; sessionID: string; messageID: string
 export function Completion(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
   const group = createMemo(() => noticeGroup(props.host.messages(props.sessionID), props.messageID))
   const apart = createMemo(
-    () => props.detail() !== "overview" && noticeApart(props.host.messages(props.sessionID), props.messageID),
+    () => noticeApart(props.host.messages(props.sessionID), props.messageID),
   )
   // A failed or cancelled worker opens its session from its header.
   const link = useSessionLink(props.host, () => group()?.child)

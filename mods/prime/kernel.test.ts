@@ -134,9 +134,9 @@ describe("a kernel call's description", () => {
     const one = [op("shell", { command: "git merge skill-dollar" })]
     const described = drawn(kernel("completed", one, "x", "Merge the skill-dollar worker"))
     const nodes = (calls: Call[]) => levelNodes(calls.map((call) => ({ type: "call" as const, call })), "details")
-    expect(alone(described, nodes(described), "details")).toBe(false)
+    expect(alone(described, nodes(described))).toBe(false)
     const plain = drawn(kernel("completed", one))
-    expect(alone(plain, nodes(plain), "details")).toBe(true)
+    expect(alone(plain, nodes(plain))).toBe(true)
     // A cell that recorded nothing still has its description over its own row.
     const bare = drawn(kernel("completed", undefined, "const x = 1", "Count the lines"))
     expect(header(bare)).toBe("Count the lines")

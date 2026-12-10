@@ -51,7 +51,7 @@ const model: Model = ({ step, users }) => {
   return steps[step] ?? []
 }
 
-const NAMES = ["runs-running", "runs", "runs-all", "runs-overview"] as const
+const NAMES = ["runs-running", "runs", "runs-all"] as const
 type Name = (typeof NAMES)[number]
 
 /** The hint line's index: the row right above the composer's rail, the frame's last run of ` ┃` rows. */
@@ -103,22 +103,20 @@ const play = (seed: number) =>
       yield* tui.until("runs", (frame) => has("the notes say ship it")(frame) && !has("Executing")(frame))
       yield* tui.advance(500)
       yield* save("runs")
-      for (const mode of ["runs-all", "runs-overview"] as const) {
-        yield* tui.press({ name: "o", ctrl: true })
-        yield* tui.advance(300)
-        yield* save(mode)
-      }
+      yield* tui.press({ name: "o", ctrl: true })
+      yield* tui.advance(300)
+      yield* save("runs-all")
       // The view mode outlives the seed in this app (the real run's TUI ends here): one more Ctrl+O comes back to Details.
       yield* tui.press({ name: "o", ctrl: true })
       yield* tui.until("details again", has("● Ran printf 'build a ok\\n', printf 'build b ok\\n'"))
       const shown = (name: Name) => frames.get(name) ?? []
-      const all: Record<Name, ReadonlyArray<string>> = { "runs-running": shown("runs-running"), runs: shown("runs"), "runs-all": shown("runs-all"), "runs-overview": shown("runs-overview") }
+      const all: Record<Name, ReadonlyArray<string>> = { "runs-running": shown("runs-running"), runs: shown("runs"), "runs-all": shown("runs-all") }
       const golden = yield* Effect.forEach(NAMES, (name) => Effect.map(Golden.check("prime-runs", name, all[name]), (lines) => lines.map((line) => `${name} ${line}`)))
       return { frames: all, golden: golden.flat() } satisfies Played
     }),
   )
 
-/** The scenario at `seed`, played once a seed (the four tests read the same run). */
+/** The scenario at `seed`, played once a seed (the three tests read the same run). */
 const played = new Map<number, Played>()
 const scenario = (seed: number) =>
   Option.match(Option.fromUndefinedOr(played.get(seed)), {
@@ -175,22 +173,6 @@ seeded("All: the first group keeps its header and tree; each call after a messag
     const at = lines.map((line) => shown.findIndex((item) => row(line).test(item)))
     expect(at.every((index) => index >= 0)).toBe(true)
     expect(at).toEqual([...at].sort((a, b) => a - b))
-  }),
-)
-
-seeded("Overview: a header per group, between the messages that end them", ({ seed, expect }) =>
-  Effect.gen(function* () {
-    expect(transcript((yield* scenario(seed)).frames["runs-overview"])).toEqual([
-      " ┃ Check the build, then run the long suite.",
-      "  ● Ran 2 commands",
-      "  ● Ran 1 command",
-      "  Both builds pass. Running the long suite.",
-      "  ● Ran 1 command",
-      " ┃ Also read the notes file.",
-      "  ● Read 1 file",
-      "  Suite passed; the notes say ship it.",
-      "<turn-time>",
-    ])
   }),
 )
 

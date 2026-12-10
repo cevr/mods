@@ -11,7 +11,6 @@ import {
   background,
   canonical,
   editedFiles,
-  errorText,
   latched,
   movedToBackground,
   outcome,
@@ -408,20 +407,9 @@ export function rows(calls: ReadonlyArray<Call>): Row[] {
   return result
 }
 
-/** Whether a row ended badly: the collapsed level draws a line for each. */
-export function ended(row: Row) {
-  return row.outcome === "failed" || row.outcome === "warning" || row.outcome === "cancelled"
-}
-
-/**
- * The tree rows a group's calls show at a level, in order: a row per call
- * at All, a row per run of one tool at Details, and only the rows that ended
- * badly at the overview.
- */
+/** The tree rows a group's calls show at a level, in order: a row per call at All, a row per run of one tool at Details. */
 export function levelRows(calls: ReadonlyArray<Call>, detail: Detail): Row[] {
-  if (detail === "all") return calls.map(single)
-  const all = rows(calls)
-  return detail === "overview" ? all.filter(ended) : all
+  return detail === "all" ? calls.map(single) : rows(calls)
 }
 
 /** One node of a group's tree as a level draws it: a row of calls. */
@@ -449,11 +437,11 @@ export function lastCommand(shown: ReadonlyArray<Row>, running: boolean): Row | 
 
 /**
  * Whether a group's one node stands alone as its line, with no header: a
- * group of one row of calls below the overview, unless a kernel cell in it
- * described itself, whose description heads the row.
+ * group of one row of calls, unless a kernel cell in it described itself,
+ * whose description heads the row.
  */
-export function alone(calls: ReadonlyArray<Call>, shown: ReadonlyArray<Node>, detail: Detail) {
-  return detail !== "overview" && shown.length === 1 && !cellWords(calls)
+export function alone(calls: ReadonlyArray<Call>, shown: ReadonlyArray<Node>) {
+  return shown.length === 1 && !cellWords(calls)
 }
 
 /** The header's words for a group's entries: the calls' header (`headerRuns`). */
@@ -628,31 +616,6 @@ export function rowEnding(row: Row): Run | undefined {
 export function subjectRoom(row: Row, width: number, timer: string) {
   const tail = [timer, rowEnding(row)?.text ?? ""].filter(Boolean).reduce((sum, text) => sum + 3 + text.length, 0)
   return width - verb(row).length - 1 - tail
-}
-
-/** The narrowest reason a failure line still draws: a word's start and the ellipsis. */
-const MIN_REASON = 4
-
-/**
- * A failure as the collapsed level's one line under the header:
- * `Read a.ts · failed · File not found: a.ts`, `Ran pytest
- * · exit 1`. Narrow, the reason is cut, then dropped; the verb and the ending
- * always show. `width` counts the columns after the connector.
- */
-export function failureRuns(row: Row, width = Number.POSITIVE_INFINITY): Run[] {
-  const ending = rowEnding(row)
-  const head = `${verb(row)} ${subject(row)}`.trim()
-  if (!ending) return [{ text: truncate(head, width), tone: "muted" }]
-  const tail = ` · ${ending.text}`
-  const reason = (errorText(row.calls[0]).split("\n")[0] ?? "").trim()
-  const room = width - head.length - tail.length - 3
-  const shown: Run[] = [
-    { text: truncate(head, Math.max(verb(row).length, width - tail.length)), tone: "muted" },
-    { text: " · ", tone: "muted" },
-    ending,
-  ]
-  if (reason && room >= Math.min(MIN_REASON, reason.length)) shown.push({ text: ` · ${truncate(reason, room)}`, tone: "muted" })
-  return shown
 }
 
 /** The row's verb, in the tense of its outcome; empty for a tool with no verb. */

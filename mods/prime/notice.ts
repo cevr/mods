@@ -53,8 +53,6 @@ export type NoticeGroup = {
   readonly glyph: { readonly char: string; readonly tone: LeadTone }
   readonly header: ReadonlyArray<Run>
   readonly nodes: ReadonlyArray<NoticeNode>
-  /** Whether a failure or a cancel ended it: the overview keeps its reason. */
-  readonly bad: boolean
   /**
    * Whether it is workers that finished well: its tree shows at All, and
    * below All only opened by a click (`noticeLines`); a click opens no session.
@@ -94,7 +92,6 @@ export function noticeGroup(messages: ReadonlyArray<Message>, messageID: string)
       // Counted as agents, as the launch group's header counts them.
       header: [{ text: `${burst.length} agents finished`, tone: "muted" }],
       nodes: burst.map((item) => ({ label: task(item), lines: result(item) })),
-      bad: false,
       folds: true,
     }
   const actor =
@@ -117,7 +114,6 @@ export function noticeGroup(messages: ReadonlyArray<Message>, messageID: string)
       ...(described ? [{ text: ` · ${described}`, tone: "muted" as const }] : []),
     ],
     nodes: [{ lines: result(message) }],
-    bad: state === "error" || state === "cancelled",
     folds,
     ...(child === undefined ? {} : { child }),
   }
@@ -139,8 +135,7 @@ export type NoticeLine = {
  * every line at All, whatever was clicked; below All, every line while the
  * notice is `opened` (its own clicks flip it, a level change leaves it) and
  * none otherwise. Any other lone notice shows the head of its answer below All and counts
- * the rest (`… +N lines (ctrl+o)`); All shows every line. The overview shows
- * only a failure's or a cancel's first line.
+ * the rest (`… +N lines (ctrl+o)`); All shows every line.
  */
 export function noticeLines(group: NoticeGroup, detail: Detail, opened = false): NoticeLine[] {
   if (group.folds) return detail === "all" || opened ? tree(group, "all") : []
@@ -148,7 +143,6 @@ export function noticeLines(group: NoticeGroup, detail: Detail, opened = false):
 }
 
 function tree(group: NoticeGroup, detail: Detail): NoticeLine[] {
-  if (detail === "overview" && !group.bad) return []
   const count = group.nodes.length
   return group.nodes.flatMap((node, index): NoticeLine[] => {
     const last = index === count - 1
@@ -162,7 +156,6 @@ function tree(group: NoticeGroup, detail: Detail): NoticeLine[] {
           ? [{ text: first, tone: "muted" }]
           : [{ text: node.label, tone: "muted" }, ...(first ? [{ text: ` · ${first}`, tone: "faint" as const }] : [])],
     }
-    if (detail === "overview") return [head]
     // Below All a lone notice's answer shows its head (a burst, named nodes, draws only at All).
     const room = detail === "all" ? rest.length : NOTICE_HEAD - 1
     const shown = rest.slice(0, room)

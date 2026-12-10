@@ -116,10 +116,7 @@ const play = (seed: number) =>
       }
       const all = transcript(tui.text())
       yield* tui.press(ctrlO)
-      yield* tui.until("overview", (frame) => !has("▾")(frame) && has("Read 1 file")(frame))
-      const overview = transcript(tui.text())
-      yield* tui.press(ctrlO)
-      yield* tui.until("details", has("Read exit.ts"))
+      yield* tui.until("details", (frame) => !has("▾")(frame) && has("Read exit.ts")(frame))
       const details = transcript(tui.text())
       // A click on the question's row opens it in place at Details; a second closes it.
       const at = tui.text().findIndex((line) => line.includes("? asked the orchestrator"))
@@ -129,7 +126,7 @@ const play = (seed: number) =>
       yield* tui.mouse({ action: "down", x: 6, y: at })
       yield* tui.mouse({ action: "up", x: 6, y: at })
       yield* tui.until("closed", (frame) => !has("waiting · going on as assumed")(frame))
-      return { all, overview, details }
+      return { all, details }
     }),
   )
 
@@ -185,21 +182,6 @@ seeded("the question and the answer are one row each, whole, opened at All or by
       `  ∴ ${SECOND}`,
       "  ∴ The test for the guard path is missing: add it before the change,",
       "    then run the suite once more.",
-    ])
-    expect(frames.overview).toEqual([
-      ` ┃ ${ASK}`,
-      ...QUESTION_ROW,
-      ...ANSWER_ROW,
-      "  ● Read 1 file",
-      "  ∴ The exit code maps through exitOf; 126 and 127 are the shell's",
-      "    own, so they stay as they are and never reach the guard, which…",
-      "  ● Read 1 file",
-      `  ∴ ${SECOND}`,
-      "  ● Ran 1 command",
-      "  ∴ The test for the guard path is missing: add it before the change,",
-      "    then run the suite once more.",
-      "  ● Ran 1 command",
-      `  ${DONE}`,
     ])
   }),
 )

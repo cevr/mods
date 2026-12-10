@@ -58,8 +58,8 @@ describe("a subagent's question and its answer", () => {
       const rows = exchangeRows(messages)
       const question = only(rows, "question")
       const answer = only(rows, "answer")
-      // The overview: one line each, the whole question and the whole answer on it.
-      const [questionLine, ...questionRest] = text(exchangeLines(question, "overview"))
+      // One line each, the whole question and the whole answer on it.
+      const [questionLine, ...questionRest] = text(exchangeLines(question, "details"))
       expect(questionRest).toEqual([])
       expect(questionLine).toStartWith(`? ${who}  ${QUESTION}`)
       expect(questionLine).toEndWith("▸")
@@ -83,7 +83,7 @@ describe("a subagent's question and its answer", () => {
   test("an answer that is the assumption reads as assumed, in both transcripts", () => {
     for (const messages of [asker({ text: "map it to 1", matches: true }), answerer("map it to 1")]) {
       const answer = only(exchangeRows(messages), "answer")
-      expect(text(exchangeLines(answer, "overview"))[0]).toContain("= as assumed")
+      expect(text(exchangeLines(answer, "details"))[0]).toContain("= as assumed")
       expect(text(exchangeLines(answer, "all"))).toContain("│ = as assumed")
     }
   })

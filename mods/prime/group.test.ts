@@ -7,13 +7,11 @@ import {
   branch,
   callBody,
   entryKey,
-  failureRuns,
   followsGroup,
   groupEntries,
   groupRun,
   hasBody,
   headerRuns,
-  levelRows,
   listed,
   rowEnding,
   rows,
@@ -215,8 +213,6 @@ describe("cancels and width, as the header's words", () => {
     // An explicit background start is no move; nor is an ordinary run.
     const [started] = rows(calls(call("shell", { command: "bun dev", background: true }, "completed", { background: true })))
     expect(started && rowEnding(started)).toBeUndefined()
-    // It is no failure: the overview leaves it out.
-    expect(levelRows(calls(moved), "overview")).toEqual([])
   })
 
   test("narrow, kinds drop from the right; the first kind and the failures stay", () => {
@@ -242,18 +238,6 @@ describe("cancels and width, as the header's words", () => {
     expect(first && subject(first, 13)).toBe("a.ts, b.ts +1")
   })
 
-  test("a failure's collapsed line: verb and subject, its ending, then the reason while it fits", () => {
-    const [failed] = rows(calls(call("read", { path: "x.md" }, "error")))
-    expect(failed).toBeDefined()
-    if (!failed) return
-    const line = (width?: number) => failureRuns(failed, width).map((run) => run.text).join("")
-    expect(line()).toBe("Read x.md · failed · File not found: x.md")
-    expect(line(28)).toBe("Read x.md · failed · File n…")
-    expect(line(18)).toBe("Read x.md · failed")
-    expect(failureRuns(failed).find((run) => run.text === "failed")?.tone).toBe("error")
-    const [exited] = rows(calls(call("bash", { command: "pytest" }, "completed", { exit: 1 })))
-    expect(exited && failureRuns(exited).map((run) => run.text).join("")).toBe("Ran pytest · exit 1")
-  })
 })
 
 describe("the tree rows", () => {
@@ -585,7 +569,6 @@ describe("a notice as a tool-call group", () => {
     // Below All it is its header alone; All hangs the answer under it.
     expect(group.folds).toBe(true)
     expect(noticeLines(group, "details")).toEqual([])
-    expect(noticeLines(group, "overview")).toEqual([])
     expect(drawn(noticeLines(group, "all"))).toEqual(["└ Fixed money parsing.", "  All green."])
     // A click opens its answer in place: it opens no session.
     expect(group.child).toBeUndefined()
@@ -596,7 +579,6 @@ describe("a notice as a tool-call group", () => {
     const group = noticeGroup([worker("completed", body)], "n1")!
     const whole = ["└ line 1", ...Array.from({ length: 8 }, (_, index) => `  line ${index + 2}`)]
     expect(drawn(noticeLines(group, "details", true))).toEqual(whole)
-    expect(drawn(noticeLines(group, "overview", true))).toEqual(whole)
     expect(drawn(noticeLines(group, "all"))).toEqual(whole)
     // Ctrl+O to All shows every body (spec goal 2): a notice clicked open, or clicked shut, is no exception.
     expect(drawn(noticeLines(group, "all", true))).toEqual(whole)
@@ -629,7 +611,7 @@ describe("a notice as a tool-call group", () => {
         // The reference model, from counts alone.
         const presses = events.filter((event) => event === "ctrl+o").length
         const clicks = events.length - presses
-        const level = (["details", "all", "overview"] as const)[presses % 3]
+        const level = (["details", "all"] as const)[presses % 2]
         const shown = level === "all" || clicks % 2 === 1
         const lines = noticeLines(group, detail, opened)
         if (shown) expect(drawn(lines)).toEqual(whole)
@@ -655,12 +637,12 @@ describe("a notice as a tool-call group", () => {
     expect(drawn(noticeLines(shell, "details"))).toEqual(["└ a", "  b"])
   })
 
-  test("a failure and a cancel say so in their tone, the glyph too, and keep their reason at the overview", () => {
+  test("a failure and a cancel say so in their tone, the glyph too, and keep their reason", () => {
     const failed = noticeGroup([worker("error", "Subagent failed")], "n1")!
     expect(failed.glyph).toEqual({ char: "✗", tone: "error" })
     expect(header(failed)).toBe("Worker failed · Fix money parsing")
     expect(failed.header[1]).toEqual({ text: "failed", tone: "error" })
-    expect(drawn(noticeLines(failed, "overview"))).toEqual(["└ Subagent failed"])
+    expect(drawn(noticeLines(failed, "details"))).toEqual(["└ Subagent failed"])
     const cancelled = noticeGroup([worker("cancelled", "Subagent cancelled")], "n1")!
     expect(cancelled.glyph).toEqual({ char: "●", tone: "warning" })
     expect(cancelled.header[1]).toEqual({ text: "cancelled", tone: "warning" })
@@ -737,8 +719,7 @@ describe("thoughts between the calls they came between", () => {
       "∴ The test for the guard path is\n  missing: add it before the change,…",
       `calls ${d.id}`,
     ])
-    // The overview keeps the thoughts, as short; All shows each whole.
-    expect(layout(messages, "overview", 40)).toEqual(layout(messages, "details", 40))
+    // All shows each whole.
     expect(layout(messages, "all", 40)).toEqual([
       `calls ${a.id}`,
       "∴ The exit code maps through exitOf; 126\n  and 127 are the shell's own, so they\n  stay as they are.",
