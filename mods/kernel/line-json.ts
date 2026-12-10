@@ -88,9 +88,21 @@ export const shown = (value: Schema.Json): string => {
   return jsonText(value)
 }
 
-/** What a cell's `ended` shows after its output: its values separated by a tab (as print), else its one value; no value shows nothing. */
+/** A returned value as the display shows it: nil as `nil`, an empty string as `""`, so neither looks like nothing. */
+const shownReturned = (value: Schema.Json): string => {
+  if (value === null) return "nil"
+  if (value === "") return '""'
+  return shown(value)
+}
+
+/**
+ * What a cell's `ended` shows after its output: its values separated by a tab (as print), else its one value;
+ * no value shows nothing. An error's message shows as it is.
+ */
 export const shownEnd = (frame: { readonly status: "ok" | "error"; readonly value: Schema.Json; readonly values?: ReadonlyArray<Schema.Json> }): string => {
-  if (frame.status === "ok" && frame.values !== undefined) return frame.values.map(shown).join("\t")
+  if (frame.status === "error") return shown(frame.value)
+  if (frame.values !== undefined) return frame.values.map(shownReturned).join("\t")
+  // A worker without `values` sends null for nil and for no value alike: it shows nothing.
   if (frame.value === null) return ""
-  return shown(frame.value)
+  return shownReturned(frame.value)
 }

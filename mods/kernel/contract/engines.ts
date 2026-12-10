@@ -47,6 +47,8 @@ export interface Cells {
   readonly json: { readonly source: string; readonly display: string }
   /** Returns 1, "two" and a table `{ three = 3 }` at once, where the language returns several values: each shows, in order. */
   readonly multiValue: Option.Option<{ readonly source: string; readonly display: string }>
+  /** Ends on a table's missing field (`nil`), and in another cell on an empty string (`empty`): the two displays differ. */
+  readonly nilAndEmpty: Option.Option<{ readonly nil: { readonly source: string; readonly display: string }; readonly empty: { readonly source: string; readonly display: string } }>
 }
 
 /** How a cell's several returned values show: each as a single value shows, separated by a tab, as print separates them. */
@@ -89,6 +91,8 @@ const bunCells: Cells = {
   json: { source: `JSON.stringify(JSON.parse(${JSON.stringify(JSON_TEXT)}))`, display: JSON_SHOWN },
   // A JavaScript cell ends on one value.
   multiValue: Option.none(),
+  // Bun's display is not this unit's: a missing field (undefined) shows nothing there (measured), see the follow-ups.
+  nilAndEmpty: Option.none(),
 }
 
 const encodeSteps = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
@@ -114,6 +118,7 @@ const fakeCells: Cells = {
   held: Option.none(),
   json: { source: steps({ decode: JSON_TEXT, as: "t" }, { encode: "t", as: "text" }, { showVar: "text" }), display: JSON_SHOWN },
   multiValue: Option.some({ source: steps({ showMany: [1, "two", { three: 3 }] }), display: MULTI_SHOWN }),
+  nilAndEmpty: Option.some({ nil: { source: steps({ let: "t", value: {} }, { showField: ["t", "missing"] }), display: "nil" }, empty: { source: steps({ show: "" }), display: '""' } }),
 }
 
 /**
@@ -148,6 +153,7 @@ const luauCells: Cells = {
   // A JSON string is a Luau string literal: json.decode reads the text, json.encode writes keys in byte order.
   json: { source: `return json.encode(json.decode(${JSON.stringify(JSON_TEXT)}))`, display: JSON_SHOWN },
   multiValue: Option.some({ source: 'return 1, "two", { three = 3 }', display: MULTI_SHOWN }),
+  nilAndEmpty: Option.some({ nil: { source: "local t = {} return t.missing", display: "nil" }, empty: { source: 'return ""', display: '""' } }),
 }
 
 /** The engines. `bun` is today's worker; `fake` the line-JSON stand-in (line-json-fake.ts). */

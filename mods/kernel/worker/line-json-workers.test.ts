@@ -36,6 +36,10 @@ interface Cells {
   readonly attach: string
   /** Returns 1, "two" and `{ three = 3 }`. */
   readonly threeValues: string
+  /** Ends on a table's missing field. */
+  readonly missingField: string
+  /** Ends on an empty string. */
+  readonly emptyString: string
 }
 
 const fakeCells: Cells = {
@@ -47,6 +51,8 @@ const fakeCells: Cells = {
   readBind: steps({ showVar: "answer" }),
   attach: steps({ attach: ["a.png"] }),
   threeValues: steps({ showMany: [1, "two", { three: 3 }] }),
+  missingField: steps({ let: "t", value: {} }, { showField: ["t", "missing"] }),
+  emptyString: steps({ show: "" }),
 }
 
 const luauCells: Cells = {
@@ -58,6 +64,8 @@ const luauCells: Cells = {
   readBind: "return answer",
   attach: 'attach("a.png")',
   threeValues: 'return 1, "two", { three = 3 }',
+  missingField: "local t = {} return t.missing",
+  emptyString: 'return ""',
 }
 
 /** What a law runs against: the worker's command, its cells, and the host side's pieces a mutant may swap. */
@@ -202,7 +210,7 @@ const LAWS: ReadonlyArray<Law> = [
           yield* workers.stop(session)
           yield* workers.start(session, directory)
           expect(yield* workers.restore(session, stored.bindings)).toEqual([])
-          expect((yield* workers.evaluate(session, cell(target.cells.readBind))).display).toBe("")
+          expect((yield* workers.evaluate(session, cell(target.cells.readBind))).display).toBe("nil")
         }),
       ),
     // The host side claiming the stored names back, as a snapshot engine would.
@@ -225,6 +233,17 @@ const LAWS: ReadonlyArray<Law> = [
         Effect.gen(function* () {
           const result = yield* workers.evaluate(session, cell(target.cells.threeValues))
           expect(result).toMatchObject({ ok: true, display: '1\ttwo\t{"three":3}' })
+        }),
+      ),
+    mutant: old,
+  },
+  {
+    name: "a missing field shows as nil and an empty string as \"\", so the two differ",
+    check: (target) =>
+      run(target, (workers) =>
+        Effect.gen(function* () {
+          expect(yield* workers.evaluate(session, cell(target.cells.missingField))).toMatchObject({ ok: true, display: "nil" })
+          expect(yield* workers.evaluate(session, cell(target.cells.emptyString))).toMatchObject({ ok: true, display: '""' })
         }),
       ),
     mutant: old,

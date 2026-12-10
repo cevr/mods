@@ -481,6 +481,23 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
         )(context),
       ),
   },
+  {
+    id: "W24",
+    title: "a missing value and an empty string show differently (line-json: nil as nil, an empty string as \"\")",
+    needs: [],
+    check: (context) =>
+      Effect.forEach(Option.toArray(context.cells.nilAndEmpty), (cells) =>
+        onWorker((_, worker) =>
+          Effect.gen(function* () {
+            const nil = (yield* runCell(worker, cells.nil.source)).ended
+            const empty = (yield* runCell(worker, cells.empty.source)).ended
+            yield* ensure(nil.ok && nil.display === cells.nil.display, `the missing value shows ${JSON.stringify(nil.display)}`)
+            yield* ensure(empty.ok && empty.display === cells.empty.display, `the empty string shows ${JSON.stringify(empty.display)}`)
+            yield* ensure(nil.display !== empty.display, "the two show alike")
+          }),
+        )(context),
+      ),
+  },
 ]
 
 const onWorkerValue = <A>(context: Context, body: (worker: Worker) => Effect.Effect<A, Breach | Missing>) => scoped(Effect.flatMap(started(context), body))

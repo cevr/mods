@@ -87,7 +87,7 @@ const main = Effect.gen(function* () {
           yield* Ref.update(env, (all) => new Map(all).set(name, value))
           if (!bound.includes(name)) bound.push(name)
         })
-      const read = (name: string) => Effect.map(Ref.get(env), (all) => Option.getOrElse(Option.fromNullishOr(all.get(name)), (): Schema.Json => ""))
+      const read = (name: string) => Effect.map(Ref.get(env), (all) => Option.getOrElse(Option.fromNullishOr(all.get(name)), (): Schema.Json => null))
       const call = (name: string, args: Schema.Json) =>
         Effect.gen(function* () {
           if (!listed.has(name)) return yield* new CellFailed({ message: `tools.${name} is not a tool here` })
@@ -112,7 +112,7 @@ const main = Effect.gen(function* () {
           else if ("showVars" in each) return Option.some([yield* Effect.forEach(each.showVars, read)])
           else if ("showField" in each) {
             const record = yield* read(each.showField[0])
-            if (Schema.is(Schema.Record(Schema.String, Json))(record)) return Option.map(Option.fromNullishOr(record[each.showField[1]]), (value) => [value])
+            if (Schema.is(Schema.Record(Schema.String, Json))(record)) return Option.some([record[each.showField[1]] ?? null])
           } else if ("throw" in each) return yield* new CellFailed({ message: each.throw })
           else if ("call" in each) {
             const target = each
@@ -147,7 +147,7 @@ const main = Effect.gen(function* () {
       const lost: Array<string> = []
       if (Exit.isSuccess(outcome)) {
         const values = Option.getOrElse(outcome.value, (): ReadonlyArray<Schema.Json> => [])
-        const value = values[0] ?? ""
+        const value = values[0] ?? null
         // `old`: a worker from before `ended.values`, which sends its first value alone.
         if (mutation === "old") yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, bindings: bound, lost })
         else yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, values, bindings: bound, lost })

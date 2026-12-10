@@ -187,6 +187,9 @@ What a cell has, on every engine:
   cycles with an error naming what it refused.
 - **W23** A cell that returns several values shows each, in order, separated by a tab as `print` separates them
   (line-json: `ended.values`, below). A JavaScript cell ends on one value, so `bun` has no such cell.
+- **W24** A missing value and an empty string show differently: on line-json a returned nil shows as `nil` and an
+  empty string as `""` (`line-json.ts` `shownEnd`, which the host and the suite both use). `bun` has no
+  such cell: its display is Bun's own (a missing field, `undefined`, shows nothing).
 
 On `bun`, W20 and W21 are expected-difference records, naming what differs: W20 `[]` (measured: each replay gave
 the same frames and stdout), W21 `["display"]` (`Date.now` and `Math.random` are the process's own). On `fake`,
@@ -318,7 +321,8 @@ each; `line-json-fake.ts old` is a worker from before them, the mutant of the ho
 
 **`ended.values`** (W23): every value the cell returned, in order, nil as `null`, `[]` when it returned none.
 `value` stays, the first value (`null` for none), for a host that reads it alone. The host reads `values` on
-`status: "ok"` and shows the values separated by a tab; without it, `value` (`null` shows nothing).
+`status: "ok"` and shows the values separated by a tab, nil as `nil` and an empty string as `""` (W24); without
+it, `value`, where `null` (nil or no value, which it cannot tell apart) shows nothing.
 
 ```
 cell:  return 1, "two", { three = 3 }
