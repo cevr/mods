@@ -120,7 +120,7 @@ const LUAU_KEPT = [
   'local bytes = {} for i = 0, 255 do bytes[#bytes + 1] = string.char(i) end',
   'local shared = { "same" }',
   'kept = { text = table.concat(bytes), integer = 42, fraction = -1.5, negzero = -0, nan = 0 / 0, inf = math.huge, ninf = -math.huge, yes = true, no = false,',
-  '  list = { 1, "two", { 3 } }, keys = { [1] = "a", [2.5] = "b", [true] = "c", x = { y = {} } }, buf = buffer.fromstring("raw\0"), v = vector.create(1, 2, 3), a = shared, b = shared }',
+  '  list = { 1, "two", { 3 } }, keys = { [1] = "a", [2.5] = "b", [true] = "c", x = { y = {} } }, buf = buffer.fromstring("raw\\0"), v = vector.create(1, 2, 3), a = shared, b = shared }',
   'kept.self = kept',
   'live = function() end',
 ].join("\n")
@@ -130,7 +130,7 @@ const LUAU_READ_KEPT = [
   'return kept.text == table.concat(bytes) and kept.integer == 42 and kept.fraction == -1.5 and 1 / kept.negzero == -math.huge',
   '  and kept.nan ~= kept.nan and kept.inf == math.huge and kept.ninf == -math.huge and kept.yes == true and kept.no == false',
   '  and #kept.list == 3 and kept.list[2] == "two" and kept.list[3][1] == 3 and kept.keys[1] == "a" and kept.keys[2.5] == "b"',
-  '  and kept.keys[true] == "c" and type(kept.keys.x.y) == "table" and buffer.tostring(kept.buf) == "raw\0"',
+  '  and kept.keys[true] == "c" and type(kept.keys.x.y) == "table" and buffer.tostring(kept.buf) == "raw\\0"',
   '  and kept.v == vector.create(1, 2, 3) and kept.a == kept.b and kept.a[1] == "same" and kept.self == kept',
 ].join("\n")
 
