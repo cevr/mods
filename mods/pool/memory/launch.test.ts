@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Match, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { PoolId } from "../account-pool.ts"
@@ -194,19 +194,19 @@ const silentPeerWorld = (third: Third) => Effect.gen(function* () {
     const altered = (name: string) => host === "mac" && name === "third"
     const network = Layer.succeed(Peers, Peers.of({
       names,
-      report: (name) => altered(name) && third === "silent"
-        ? Effect.fail(unreachable(name, "no answer in 15s"))
-        : Effect.flatMap(other(name), (pool) => pool.report.pipe(Effect.map((report) => {
-          if (!altered(name)) return report
-          if (third === "skewed") return { ...report, at: report.at - 10 * 60_000 }
-          if (third === "legacy") { const { launchProtocol: _version, ...old } = report; return old }
-          return report
-        }))),
-      lease: (name, message) => altered(name) && third === "silent"
-        ? Effect.fail(unreachable(name, "no answer in 15s"))
-        : altered(name) && third === "refuses" && message._tag === "Ask"
-          ? Effect.succeed({ granted: false, reason: "it lent the lease to another host" })
-          : Effect.flatMap(other(name), (pool) => pool.lease(message)),
+      report: (name) => Effect.gen(function* () {
+        if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
+        const report = yield* Effect.flatMap(other(name), (pool) => pool.report)
+        if (!altered(name)) return report
+        if (third === "skewed") return { ...report, at: report.at - 10 * 60_000 }
+        if (third === "legacy") { const { launchProtocol: _version, ...old } = report; return old }
+        return report
+      }),
+      lease: (name, message) => Effect.gen(function* () {
+        if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
+        if (altered(name) && third === "refuses" && message._tag === "Ask") return { granted: false, reason: "it lent the lease to another host" }
+        return yield* Effect.flatMap(other(name), (pool) => pool.lease(message))
+      }),
       push: (name) => Effect.fail(unreachable(name, "takes no pushes")),
     }))
     const reading = { at: NOW, windows: [{ name: "5h", utilization: 0.1, resetAt: NOW + HOUR }, { name: "7d", utilization: 0.044, resetAt: NOW + WEEK }] }
@@ -215,7 +215,7 @@ const silentPeerWorld = (third: Third) => Effect.gen(function* () {
       Logins.layer({ connections: new Map([
         [ANTHROPIC, [{ type: "credential", method: "oauth", id: "a", label: "Claude" }]],
         [GO, [{ type: "credential", method: "key", id: "g", label: "Go" }]],
-      ]), marks: [] }, () => [], (pool) => (pool === GO ? "key" : "oauth")),
+      ]), marks: [] }, () => [], (pool) => Match.value(pool).pipe(Match.when(GO, () => "key" as const), Match.orElse(() => "oauth" as const))),
       Quota.layer(new Map([[ANTHROPIC, new Map([["a", reading]])], [GO, new Map([["g", reading]])]]), new Map()),
       Ledger.layer(), Fleet.layer(new Map()), Resets.layer(), Owner.layer(Owner.empty()),
     )
