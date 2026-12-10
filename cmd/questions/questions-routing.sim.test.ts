@@ -15,7 +15,9 @@
 //   the owner (only R's own), and as `held` exactly the open ones put to a
 //   session, each naming it (`to`): a subagent's question is never the owner's;
 // - each session holds exactly one question letter per question put to it
-//   (C's go to R, G's to C: one level, never further), and each woke it;
+//   (C's go to R, G's to C: one level, never further), and each woke it,
+//   naming its asker as `childID` (the host drops that child's held "still
+//   waiting" notice on it);
 // - each answered question has exactly one answer letter in the session that
 //   asked, with the answer given and whether it differs from the assumption;
 // - a call by a session a question is not put to, and a call of the other
@@ -209,6 +211,8 @@ const QuestionLetter = Schema.Struct({
   id: Schema.String,
   metadata: Schema.Struct({
     source: Schema.Literal("questions"),
+    /** The asking child, as the host reads a child's news by it: its held "still waiting" notice drops on this letter. */
+    childID: Schema.String,
     asked: Schema.Struct({ sessionID: Schema.String, questions: Schema.Array(Schema.Struct({ ref: Schema.String, assume: Schema.String })) }),
   }),
 })
@@ -238,6 +242,8 @@ const brokenIn = (world: World.World, state: State, sessionID: string, woke: Rea
   const letters = read(world, sessionID, QuestionLetter)
   differ(`the question letters in ${sessionID}`, letters.flatMap((letter) => letter.metadata.asked.questions.map((question) => question.ref)), state.entries.filter((entry) => Option.contains(entry.to, sessionID)).map((entry) => entry.ref))
   for (const letter of letters) if (!woke.has(letter.id)) failures.push(`the question letter ${letter.id} did not wake ${sessionID}`)
+  for (const letter of letters)
+    if (letter.metadata.childID !== letter.metadata.asked.sessionID) failures.push(`the question letter ${letter.id} names child ${letter.metadata.childID}, not its asker ${letter.metadata.asked.sessionID}`)
   const answers = read(world, sessionID, AnswerLetter).flatMap((letter) => letter.metadata.answers)
   differ(
     `the answers ${sessionID} was given`,

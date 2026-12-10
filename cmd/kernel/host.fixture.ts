@@ -174,6 +174,8 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
             callback({ add: (tool) => void (tool.name === "kernel" && (added = Option.some(tool))) })
             return { dispose: Effect.void }
           }),
+        // The second look's `execute.after`: the tests call the kernel itself, never the shell.
+        hook: () => Effect.succeed({ dispose: Effect.void }),
       },
       agent: {
         transform: (callback: (editor: AgentEditor) => void) =>

@@ -38,6 +38,11 @@ export interface Letter {
     readonly dismissed?: ReadonlyArray<string>
     /** On a question letter, to the session the questions are put to: who asked, and each question by its ref. */
     readonly asked?: Asking
+    /**
+     * On a question letter: the asking session, as the host reads a child's news by it. A parent holding that child's
+     * "still waiting" notice drops it when this letter is admitted (the fork's session/inbox.ts `held`).
+     */
+    readonly childID?: string
     /** On the notice that a question put to the session closed unanswered: who asked, its ref and why. */
     readonly withdrawn?: { readonly sessionID: string; readonly asker: string; readonly ref: string; readonly reason: string }
     /** On the line that a question work waits on was put to the owner again: which, how many times, since when. */
@@ -277,7 +282,7 @@ const textOfAskedMany = (asker: Asker, rows: ReadonlyArray<Row>): string =>
  * asker's: which documents to answer from, and whom to ask when they do not settle it).
  */
 export const askedLetterOf = (asker: Asker, rows: ReadonlyArray<Row>, nudge: string): Letter => {
-  const metadata = { source: "questions" as const, asked: { sessionID: asker.sessionID, asker: asker.name, questions: rows.map(askedOf) } }
+  const metadata = { source: "questions" as const, childID: asker.sessionID, asked: { sessionID: asker.sessionID, asker: asker.name, questions: rows.map(askedOf) } }
   const [only] = rows
   if (rows.length === 1 && Predicate.isNotUndefined(only))
     return {
