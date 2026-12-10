@@ -20,6 +20,7 @@ import type { Json, Listing } from "../frame.ts"
 import { silent, type Journal } from "../operations.ts"
 import { Toolbox, type CellTools, type How } from "../service.ts"
 import type { Follow } from "./shell-output.ts"
+import { TURN_ENDS_KEY } from "../second-look.ts"
 import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, reasonFor, withheldOf, type ContentPart, type Reached, type Registered, type Rule, type Withheld } from "../tools.ts"
 
 /** A tool result as the host gives it. */
@@ -180,6 +181,17 @@ const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, withheld: Readon
   },
 })
 
+/**
+ * A runtime call's value for the cell; a second look at running work (../second-look.ts, its answer in the result's
+ * metadata) throws that answer instead, so a cell that polls stops there.
+ */
+const decodeTurnEnds = Schema.decodeUnknownOption(Schema.Struct({ [TURN_ENDS_KEY]: Schema.String }))
+const valueOrTurnEnds = (result: ToolResult) =>
+  Option.match(decodeTurnEnds(result.metadata), {
+    onNone: () => cellValue(result),
+    onSome: (ends) => Effect.fail(new CallFailed({ message: ends[TURN_ENDS_KEY] })),
+  })
+
 /** A cell's tools while the kernel is the runtime: every other tool, run by the registry with its hooks. */
 const fromRuntime = (runtime: Runtime, all: ReadonlyArray<Registered & { readonly description: string }>, rules: ReadonlyArray<Rule>, journal: Journal, follow: Follow): CellTools => {
   const tools = reachable(runtime.tools)
@@ -195,7 +207,7 @@ const fromRuntime = (runtime: Runtime, all: ReadonlyArray<Registered & { readonl
     call: (id, input, how) => {
       if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names, reasonFor(withheld, id)) }))
       return asCallFailed(
-        followed(follow, id, input, Option.fromUndefinedOr(how)).pipe(Effect.andThen(journal.around(id, input, runtime.call(id, input), how?.handle)), Effect.flatMap(cellValue)),
+        followed(follow, id, input, Option.fromUndefinedOr(how)).pipe(Effect.andThen(journal.around(id, input, runtime.call(id, input), how?.handle)), Effect.flatMap(valueOrTurnEnds)),
       )
     },
   }

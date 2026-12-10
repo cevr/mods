@@ -77,6 +77,7 @@ import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/chil
 import * as OpenCodeShared from "@dotfiles/opencode-kernel/opencode/shared"
 import * as OpenCodeSubagents from "@dotfiles/opencode-kernel/opencode/subagents"
 import * as OpenCodeToolbox from "@dotfiles/opencode-kernel/opencode/toolbox"
+import * as OpenCodeSecondLook from "@dotfiles/opencode-kernel/opencode/second-look"
 import * as ShellOutput from "@dotfiles/opencode-kernel/opencode/shell-output"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
 import * as LineJsonWorkers from "@dotfiles/opencode-kernel/worker/line-json-workers"
@@ -396,12 +397,18 @@ export const make = (
         ),
       )
 
-      // A deleted session's worker stops and its stored bindings go, and its frozen description.
+      // A second look at a running shell's state with nothing new ends the turn (../../mods/kernel/second-look.ts).
+      const looks = yield* OpenCodeSecondLook.install(ctx)
+
+      // A deleted session's worker stops and its stored bindings go, and its frozen description and its looks.
       yield* Effect.forkScoped(
         ctx.event.subscribe({ types: ["session.deleted"] }).pipe(
           Stream.runForEach((event) =>
             Effect.all([...[...frozen.values()].map((each) => each.forget(event.data.sessionID)), kernel.deleted(KernelSessionId.make(event.data.sessionID))], { discard: true }).pipe(
-              Effect.ensuring(Effect.sync(() => engines.forget(event.data.sessionID))),
+              Effect.ensuring(Effect.sync(() => {
+                engines.forget(event.data.sessionID)
+                looks.forget(event.data.sessionID)
+              })),
               Effect.ignoreCause,
             ),
           ),
