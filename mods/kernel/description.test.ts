@@ -82,3 +82,24 @@ describe("the description", () => {
     }
   })
 })
+describe("the Luau words", () => {
+  const limits = { timeoutMs: 30_000, viewChars: 8_000, engine: "luau" as const }
+  const read = [{ name: "read", description: "Read a file.", input: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }]
+  /** The paragraph with the call example: from `tools.<id>(input)` to "Permissions apply". */
+  const calling = (text: string) => text.slice(text.indexOf("`tools.<id>(input)`"), text.indexOf("Permissions apply"))
+
+  // The slips the 2026-12-09 eval's model made on Luau (its report, "What to change" 2), and the JSON it took to a
+  // shell for: each idiom is named beside the call example, with and without a tool list.
+  for (const [label, text] of [["no tools", description(limits)], ["a tool list", description(limits, read)]] as const)
+    test(`name, beside the call example, the idioms the model reached for and missed (${label})`, () => {
+      const words = calling(text)
+      expect(words).toContain("a `local` from an earlier call is nil here")
+      expect(words).toContain("`(s:gsub(\"\\r$\", \"\"))`")
+      expect(words).toContain("`json.decode(text)`")
+      expect(words).toContain("`json.encode(value)`")
+      expect(words).toContain("`~=`")
+      expect(words).toContain("`table.concat(list, sep)`")
+      expect(words).toContain("`string.split(s, sep)`")
+      expect(words).toContain("`#t` counts the array part")
+    })
+})
