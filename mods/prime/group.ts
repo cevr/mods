@@ -1,8 +1,10 @@
 // The fx-style tool-call group, without rendering: a step's run of calls
 // reads as one header (`Read 3 files · ran 2 commands · 1 failed`) with one
-// tree row per run of one tool under it, and each of the step's thoughts as
-// a `thinking` node in its place in the tree.
+// tree row per run of one tool under it. A thought stands between the runs of
+// calls it came between, as a short block of its own (`thoughtBlock`), and a
+// subagent's question or its answer as a row of its own (exchange.ts).
 import { shellAction } from "@dotfiles/opencode-subagents/shell"
+import { Array as Arr, Match, Option } from "effect"
 import { close, stretch } from "./burst.ts"
 import {
   agentReplySlot,
@@ -23,18 +25,43 @@ import {
   type Outcome,
 } from "./call.ts"
 import { blink } from "./clock.ts"
+import { exchanges } from "./exchange.ts"
 import type { Detail } from "./detail.ts"
 import { cellCalls, expand, operations, toolsInCode } from "./kernel.ts"
-import { words, type AssistantMessage, type Fields, type Message, type Part, type ToolPart, type WordsPart } from "./session.ts"
+import { words, type AssistantMessage, type Fields, type Message, type Part, type ToolPart } from "./session.ts"
 
 /** Whether a part draws a transcript row: a call, or text or reasoning with words in it. */
 function drawn(part: Part) {
   return part.type === "tool" || words(part.text) !== ""
 }
 
-/** Whether a part ends a run: answer text with words in it. Reasoning and blank text do not. */
-function answer(part: Part | undefined) {
-  return part?.type === "text" && words(part.text) !== ""
+/**
+ * Whether a part ends a run of calls: answer text or a thought with words in
+ * it, or a call that asks the orchestrator or answers a subagent
+ * (exchange.ts `exchanges`), each drawn apart. Blank text does not.
+ */
+function bounds(part: Part | undefined) {
+  if (!part) return false
+  if (part.type === "tool") return exchanges(part)
+  return words(part.text) !== ""
+}
+
+/** What a part of a step draws: its share of a group of calls, a thought's block, a question or answer row, or nothing. */
+export type PartDraw = "group" | "thought" | "exchange" | "none"
+
+/** What a part draws (`PartDraw`): `none` for blank words and answer text. */
+function drawOf(part: Part): PartDraw {
+  if (part.type === "tool" && exchanges(part)) return "exchange"
+  if (part.type === "tool") return "group"
+  if (part.type === "reasoning" && words(part.text) !== "") return "thought"
+  return "none"
+}
+
+/** What part `key` of message `messageID` draws (`PartDraw`); `none` for a part the message does not hold. */
+export function partDraws(messages: ReadonlyArray<Message>, messageID: string, key: string): PartDraw {
+  const message = messages.find((item) => item.id === messageID)
+  if (message?.type !== "assistant") return "none"
+  return Option.match(Arr.get(message.content, indexOfKey(message.content, key)), { onNone: () => "none", onSome: drawOf })
 }
 
 /**
@@ -55,10 +82,12 @@ function indexOfKey(content: ReadonlyArray<Part>, key: string) {
 }
 
 /**
- * Whether the transcript row just above a group, whose first node is part
- * `firstKey`, is a node of another group: a call or a thought. The host gives
- * each part its own row, so row gaps cannot tell two steps' groups apart; the
- * group's header adds the blank row between them itself.
+ * Whether the transcript row just above part `firstKey` (a group's first
+ * call, or a thought) is a call: another group's, or a question or answer
+ * row. The host gives each part its own row, so row gaps cannot tell two
+ * steps' groups apart, nor a thought from the calls around it; the group's
+ * header, and a thought's block, add the blank row above themselves. A
+ * thought just above introduces the group, which follows it with no blank row.
  */
 export function followsGroup(messages: ReadonlyArray<Message>, messageID: string, firstKey: string): boolean {
   const at = messages.findIndex((message) => message.id === messageID)
@@ -66,53 +95,47 @@ export function followsGroup(messages: ReadonlyArray<Message>, messageID: string
   if (message?.type !== "assistant") return false
   const start = indexOfKey(message.content, firstKey)
   const before = message.content.slice(0, Math.max(0, start)).filter(drawn).at(-1)
-  if (before) return before.type !== "text"
+  if (before) return before.type === "tool"
   const previous = messages[at - 1]
   if (previous?.type !== "assistant") return false
-  const last = previous.content.filter(drawn).at(-1)
-  return last !== undefined && last.type !== "text"
+  return previous.content.filter(drawn).at(-1)?.type === "tool"
 }
 
-/** A thought of a step, as its group's `thinking` node: the host's id for it, its words, and whether it still streams. */
-export type Thought = { readonly id: string; readonly text: string; readonly streaming: boolean }
-
-/** One node of a group's tree, in the order the step made them: a call, or a thought. */
-export type Entry = { readonly type: "call"; readonly call: Call } | { readonly type: "thought"; readonly thought: Thought }
+/** One call of a group, in the order the step made them. */
+export type Entry = { readonly type: "call"; readonly call: Call }
 
 /** The calls among a group's entries. */
 export function entryCalls(entries: ReadonlyArray<Entry>): Call[] {
-  return entries.flatMap((entry) => (entry.type === "call" ? [entry.call] : []))
+  return entries.map((entry) => entry.call)
 }
 
 /** The host's id for the part an entry draws under. */
 export function entryKey(entry: Entry) {
-  return entry.type === "call" ? entry.call.part.id : entry.thought.id
-}
-
-/** A thought streams while its step does and the host has not ended it. */
-function streams(message: AssistantMessage, part: WordsPart) {
-  return message.time.completed === undefined && part.time?.completed === undefined
-}
-
-/** The entries of a step's content: each call (a kernel call as its cell's calls), and each thought with words in it. */
-function entriesOf(message: AssistantMessage, from = 0, to = message.content.length - 1): Entry[] {
-  return message.content.slice(from, to + 1).flatMap((part, offset): Entry[] => {
-    if (part.type === "tool") return expand({ tool: canonical(part.name), part }, canonical).map((call) => ({ type: "call", call }))
-    if (part.type !== "reasoning" || words(part.text) === "") return []
-    const thought = { id: partKey(message.content, from + offset), text: part.text, streaming: streams(message, part) }
-    return [{ type: "thought", thought }]
-  })
+  return entry.call.part.id
 }
 
 /**
- * The run around part `key` (a call, or a thought with words in it): one
- * step's calls and thoughts, never across steps, so
+ * The entries of a step's content: each call (a kernel call as its cell's
+ * calls) but one that asks the orchestrator or answers a subagent, which
+ * draws its own rows (exchange.ts).
+ */
+function entriesOf(message: AssistantMessage, from = 0, to = message.content.length - 1): Entry[] {
+  return message.content
+    .slice(from, to + 1)
+    .filter((part): part is ToolPart => part.type === "tool")
+    .flatMap((part) => expand({ tool: canonical(part.name), part }, canonical))
+    .filter((call) => !exchanges(call.part))
+    .map((call): Entry => ({ type: "call", call }))
+}
+
+/**
+ * The run around call `key`: one step's calls, never across steps, so
  * each model step (a kernel cell, a batch of parallel calls) is a group of
  * its own and the newest call is always a line at the transcript's end.
- * Within the step, thoughts and blank text between calls do not end the run;
- * answer text does. Each kernel call stands as the calls its cell made
- * (kernel.ts). Empty when `key` is no call or thought with words of message
- * `at`.
+ * Within the step, blank text between calls does not end the run; answer
+ * text, a thought and a question or answer call do (`bounds`). Each kernel
+ * call stands as the calls its cell made (kernel.ts). Empty when `key` is no
+ * call of message `at`, or a question or answer call.
  */
 export function stepEntries(messages: ReadonlyArray<Message>, at: number, key: string): Entry[] {
   const message = messages[at]
@@ -120,16 +143,16 @@ export function stepEntries(messages: ReadonlyArray<Message>, at: number, key: s
   const content = message.content
   const index = indexOfKey(content, key)
   const part = content[index]
-  if (!part || part.type === "text" || (part.type === "reasoning" && words(part.text) === "")) return []
+  if (!part || part.type !== "tool" || exchanges(part)) return []
   // Back to the start of the run, then forward to its end, both within the step.
   let start = index
-  while (start > 0 && !answer(content[start - 1])) start--
+  while (start > 0 && !bounds(content[start - 1])) start--
   let end = index
-  while (end < content.length - 1 && !answer(content[end + 1])) end++
+  while (end < content.length - 1 && !bounds(content[end + 1])) end++
   return entriesOf(message, start, end)
 }
 
-/** The calls of the run around call `partID` of message `at` (`stepEntries`, less its thoughts). */
+/** The calls of the run around call `partID` of message `at` (`stepEntries`). */
 export function toolRun(messages: ReadonlyArray<Message>, at: number, partID: string): Call[] {
   return entryCalls(stepEntries(messages, at, partID))
 }
@@ -160,7 +183,7 @@ export function groupEntries(messages: ReadonlyArray<Message>, messageID: string
   )
 }
 
-/** The calls a call's group draws (`groupEntries`, less its thoughts). */
+/** The calls a call's group draws (`groupEntries`). */
 export function groupRun(messages: ReadonlyArray<Message>, messageID: string, partID: string): Call[] {
   return entryCalls(groupEntries(messages, messageID, partID))
 }
@@ -401,36 +424,17 @@ export function levelRows(calls: ReadonlyArray<Call>, detail: Detail): Row[] {
   return detail === "overview" ? all.filter(ended) : all
 }
 
-/** One node of a group's tree as a level draws it: a row of calls, or a thought. */
-export type Node = { readonly type: "row"; readonly row: Row } | { readonly type: "thought"; readonly thought: Thought }
+/** One node of a group's tree as a level draws it: a row of calls. */
+export type Node = { readonly type: "row"; readonly row: Row }
 
-/**
- * The nodes a group shows at a level, in the order the step made them: each
- * thought where it came, with the rows of the calls between (`levelRows`; a
- * thought ends a fold of calls to one tool). The overview shows no thought.
- */
+/** The nodes a group shows at a level, in the order the step made them (`levelRows`). */
 export function levelNodes(entries: ReadonlyArray<Entry>, detail: Detail): Node[] {
-  if (detail === "overview") return levelRows(entryCalls(entries), detail).map((row) => ({ type: "row", row }))
-  const nodes: Node[] = []
-  let calls: Call[] = []
-  const flush = () => {
-    nodes.push(...levelRows(calls, detail).map((row): Node => ({ type: "row", row })))
-    calls = []
-  }
-  for (const entry of entries) {
-    if (entry.type === "call") calls.push(entry.call)
-    else {
-      flush()
-      nodes.push({ type: "thought", thought: entry.thought })
-    }
-  }
-  flush()
-  return nodes
+  return levelRows(entryCalls(entries), detail).map((row) => ({ type: "row", row }))
 }
 
-/** The host's id for the part a node draws under: a row's first call, a thought's own. */
+/** The host's id for the part a node draws under: its row's first call. */
 export function nodeOwner(node: Node) {
-  return node.type === "row" ? node.row.owner : node.thought.id
+  return node.row.owner
 }
 
 /** The rows among a group's nodes. */
@@ -446,54 +450,62 @@ export function lastCommand(shown: ReadonlyArray<Row>, running: boolean): Row | 
 /**
  * Whether a group's one node stands alone as its line, with no header: a
  * group of one row of calls below the overview, unless a kernel cell in it
- * described itself, whose description heads the row. A thought never stands
- * alone: a group of one thought keeps its header over a `└ thinking` node,
- * so a thought always reads as a node of a tree.
+ * described itself, whose description heads the row.
  */
 export function alone(calls: ReadonlyArray<Call>, shown: ReadonlyArray<Node>, detail: Detail) {
-  return detail !== "overview" && shown.length === 1 && shown[0]?.type === "row" && !cellWords(calls)
+  return detail !== "overview" && shown.length === 1 && !cellWords(calls)
 }
 
-/**
- * The header's words for a group's entries: the calls' header
- * (`headerRuns`), as before thoughts were drawn, for a thought is no action
- * the header counts. A group of thoughts alone (a step that thought, then
- * answered, or whose calls have not arrived yet) reads `Thinking` while one
- * streams, then `Thought`: what the step did, in the tense the call verbs
- * use.
- */
+/** The header's words for a group's entries: the calls' header (`headerRuns`). */
 export function groupHeader(entries: ReadonlyArray<Entry>, width = Number.POSITIVE_INFINITY): Run[] {
-  const calls = entryCalls(entries)
-  if (calls.length > 0) return headerRuns(calls, width)
-  return [{ text: thinking(entries) ? "Thinking" : "Thought", tone: "muted" }]
+  return headerRuns(entryCalls(entries), width)
 }
 
-/** Whether one of a group's thoughts still streams. */
-export function thinking(entries: ReadonlyArray<Entry>) {
-  return entries.some((entry) => entry.type === "thought" && entry.thought.streaming)
+/** What leads a thought's block, on its first line. */
+export const THOUGHT_MARK = "∴"
+/** The lines a thought's block keeps below All. */
+export const THOUGHT_LINES = 2
+
+/** `line` broken at spaces into lines of at most `width` columns; a word longer than that is broken where it reaches it. */
+function wrapped(line: string, width: number): string[] {
+  const lines: string[] = []
+  let current = ""
+  for (const word of line.split(/\s+/).filter((item) => item !== "")) {
+    let rest = word
+    while (rest.length > width) {
+      if (current !== "") lines.push(current)
+      lines.push(rest.slice(0, width))
+      rest = rest.slice(width)
+      current = ""
+    }
+    if (current === "") current = rest
+    else if (current.length + 1 + rest.length <= width) current = `${current} ${rest}`
+    else {
+      lines.push(current)
+      current = rest
+    }
+  }
+  if (current !== "") lines.push(current)
+  return lines
 }
 
 /**
- * Whether a group draws at a level: always below the overview; at the
- * overview, which shows no thought, only a group with calls.
+ * A thought as the short block that stands between the calls it came
+ * between: its paragraphs' words (the markdown emphasis dropped) wrapped to
+ * `width` columns behind `∴ `, the rest of the lines indented as far.
+ * Below All it keeps its first two lines, an ellipsis where it was cut; at
+ * All it is whole.
  */
-export function groupShows(entries: ReadonlyArray<Entry>, detail: Detail) {
-  return entries.length > 0 && (detail !== "overview" || entries.some((entry) => entry.type === "call"))
-}
-
-/** The label a thought node shows, as a call row shows its verb. */
-export const THOUGHT_LABEL = "thinking"
-
-/**
- * A thought folded to the one line its node shows below All: its first line
- * with words, the markdown emphasis it opens with dropped.
- */
-export function thoughtLine(text: string) {
-  const first = words(text)
+export function thoughtBlock(text: string, detail: Detail, width: number): string[] {
+  const room = Math.max(1, width - 2)
+  const lines = words(text)
+    .replace(/\*\*|__/g, "")
     .split("\n")
-    .map((line) => line.replace(/\*\*|__/g, "").trim())
-    .find((line) => line !== "")
-  return first ?? ""
+    .flatMap((line) => wrapped(line.trim(), room))
+  const marked = (shown: ReadonlyArray<string>) =>
+    shown.map((line, index) => `${Match.value(index).pipe(Match.when(0, () => THOUGHT_MARK), Match.orElse(() => " "))} ${line}`)
+  if (detail === "all" || lines.length <= THOUGHT_LINES) return marked(lines)
+  return marked([...lines.slice(0, THOUGHT_LINES - 1), truncate(`${lines.slice(THOUGHT_LINES - 1, THOUGHT_LINES).join("")}…`, room)])
 }
 
 /** A tree row's place: its connector (none for a row alone) and whether its body keeps the rail. */
@@ -517,17 +529,13 @@ export type LeadTone = "error" | "accent" | "warning" | "muted"
 
 /**
  * The group's glyph: `✗` when a call failed, a blinking `○`/`●` while one
- * runs or a thought streams (`streaming`), else `●`, warning-coloured after a nonzero exit or a cancel (a cut
+ * runs, else `●`, warning-coloured after a nonzero exit or a cancel (a cut
  * call is no failure).
  */
-export function groupLead(
-  calls: ReadonlyArray<Call>,
-  now: number,
-  streaming = false,
-): { readonly char: string; readonly tone: LeadTone } {
+export function groupLead(calls: ReadonlyArray<Call>, now: number): { readonly char: string; readonly tone: LeadTone } {
   const states = calls.map((call) => outcome(call.part))
   if (states.includes("failed")) return { char: "✗", tone: "error" }
-  if (states.includes("running") || streaming) return { char: blink(now) ? "○" : "●", tone: "accent" }
+  if (states.includes("running")) return { char: blink(now) ? "○" : "●", tone: "accent" }
   if (states.includes("warning") || states.includes("cancelled")) return { char: "●", tone: "warning" }
   return { char: "●", tone: "muted" }
 }
