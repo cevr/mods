@@ -12,7 +12,7 @@ import { realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
 import { BunServices } from "@effect/platform-bun"
-import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Option, Path, Queue, Schema, Scope } from "effect"
+import { Array as Arr, Cause, Clock, Deferred, Duration, Effect, Exit, Fiber, Option, Path, Queue, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
@@ -920,6 +920,35 @@ describe("the engine per session, by its agent", () => {
         entries.set("kernel:ses_1", { engine: "luau", bindings: [{ name: "kept", value: { unrestorable: "luau" } }] })
         expect(yield* call(schemaText([{ show: "next" }]), { session: "ses_luau", agent: "luau" })).toBe("[new kernel; 0 bindings restored, 1 lost: kept]\nnext")
         expect(yield* call("'next'")).toBe("[new kernel; 0 bindings restored, 1 lost: kept; kernel.bindings() lists what it holds]\nnext")
+      }),
+    ))
+
+  test("a Luau worker stopped while idle: one that hands its values over gets them back; one without snapshots (old) names each lost", () =>
+    scenario(
+      Effect.gen(function* () {
+        const options = yield* luauOptions
+        for (const [worker, after] of [
+          [options.worker, "5"],
+          // A worker without `ended.values` sends nil as no value: the read shows nothing after the notice.
+          [[...options.worker, "old"], "[new kernel; 0 bindings restored, 1 lost: kept]"],
+        ] as const) {
+          const { call } = yield* start({ ...options, worker, idleMs: 100 }, { others })
+          yield* call(schemaText([{ let: "kept", value: 5 }]), { session: "ses_luau", agent: "luau" })
+          // The worker's graceful stop waits on its exit in real time, so the idle timer runs on the real clock.
+          yield* Effect.sleep(Duration.millis(600))
+          expect(yield* call(schemaText([{ showVar: "kept" }]), { session: "ses_luau", agent: "luau" })).toBe(after)
+        }
+      }),
+    ))
+
+  test("a Luau session's stored data comes back in its new worker; a value stored by name alone is named lost", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call, entries } = yield* start(yield* luauOptions, { others })
+        entries.set("kernel:ses_luau", { engine: "luau", bindings: [{ name: "kept", value: { data: { list: [1, "two"] } } }] })
+        expect(yield* call(schemaText([{ showVar: "kept" }]), { session: "ses_luau", agent: "luau" })).toBe('{"list":[1,"two"]}')
+        entries.set("kernel:ses_child", { engine: "luau", bindings: [{ name: "kept", value: { unrestorable: "luau" } }] })
+        expect(yield* call(schemaText([{ showVar: "kept" }]), { session: "ses_child", agent: "luau" })).toBe("[new kernel; 0 bindings restored, 1 lost: kept]\nnil")
       }),
     ))
 
