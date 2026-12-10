@@ -1,8 +1,8 @@
 // The kernel on engine "luau", end to end on the scratch server with the contract's line-JSON fake as its worker
 // (Knobs.kernel): the model reads the Luau description; a cell prints and returns; a tool call goes out and back; an
 // attach is refused with the words; reset empties the kernel; a worker killed under a cell is reported, and the next
-// cell starts a new one naming the global it lost. With engine "luau" and no worker the plugin refuses its options, and
-// the server runs on without the kernel. A cell's code is the fake's JSON steps (contract/line-json-fake.ts).
+// cell starts a new one that has the data global back (the fake hands its values over: ready.snapshot). With engine
+// "luau" and no worker the plugin refuses its options, and the server runs on without the kernel. A cell's code is the fake's JSON steps (contract/line-json-fake.ts).
 import { Array as Arr, Effect, FileSystem, Match, Option, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ATTACH_REFUSED } from "../../mods/kernel/line-json.ts"
@@ -97,7 +97,7 @@ export const luauEngine: Scenario = {
       const lost = yield* until(context(server, id), (text) => endedCalls(text).length >= 7, 60_000)
       const killed = Option.getOrElse(Arr.get(endedCalls(lost.value), 6), () => ({ ok: true, text: "(no answer)" }))
       yield* until(server.get("/api/session/active"), (text) => !text.includes(id), 60_000)
-      const after = yield* run(server, id, [{ show: "next" }])
+      const after = yield* run(server, id, [{ showVar: "kept" }])
       // No worker: the plugin refuses its options; the server runs on without the kernel.
       yield* server.restart({ ...DEFAULT_KNOBS, kernel: "luau-none" })
       const plugins = yield* Effect.flatMap(server.get("/api/plugin"), (text) => Schema.decodeUnknownEffect(Plugins)(text)).pipe(Effect.orDie)
@@ -113,9 +113,9 @@ export const luauEngine: Scenario = {
         [printed.ok && printed.text === "hello from luau\n42", `a cell prints and returns (${encode(printed)})`],
         [called.ok && called.text.includes("the notes say ship it"), `a tool call goes out and its result comes back into the cell (${encode(called)})`],
         [!attach.ok && attach.text.includes(ATTACH_REFUSED), `an attach is refused with the words (${encode(attach)})`],
-        [reset.ok && reset.text === "[kernel reset]", `reset empties the kernel: the global set before reads nothing (${encode(reset)})`],
+        [reset.ok && reset.text === "[kernel reset]\nnil", `reset empties the kernel: the global set before reads nil (${encode(reset)})`],
         [!killed.ok && killed.text.includes("The kernel worker exited"), `a worker killed under a cell is reported (${encode(killed)})`],
-        [after.ok && after.text.startsWith("[new kernel; 0 bindings restored, 1 lost: kept]") && after.text.endsWith("next"), `the next cell starts a new worker and names the global it lost (${encode(after)})`],
+        [after.ok && after.text === "5", `the next cell starts a new worker with the data global back (${encode(after)})`],
         [kernel !== "absent" && kernel !== "active" && refused, `engine "luau" with no worker: the kernel plugin is refused with the words (${kernel})`],
         [others.length === 0 && answered.held, `the server runs on without it: every other plugin active, a session answers (${others.map((each) => each.id).join(", ") || "none failed"})`],
       ])
