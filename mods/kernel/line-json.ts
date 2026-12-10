@@ -11,7 +11,7 @@
 // seed travel as `open.clock` and `open.seed`. The one definition: the
 // plugin's host side (worker/line-json-workers.ts) and the contract suite
 // (contract/line-json.ts) both read it.
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { OmissionReason } from "./frame.ts"
 
 /** What a cell's `attach` answers on an engine of this protocol: the protocol has no attach. */
@@ -102,9 +102,13 @@ export const shown = (value: Schema.Json): string => {
   return jsonText(value)
 }
 
+/** Nil as the protocol writes it: JSON's null. */
+export const NIL: Schema.Json = Schema.decodeSync(Schema.fromJsonString(Schema.Json))("null")
+const isNil = Schema.is(Schema.Null)
+
 /** A returned value as the display shows it: nil as `nil`, an empty string as `""`, so neither looks like nothing. */
 const shownReturned = (value: Schema.Json): string => {
-  if (value === null) return "nil"
+  if (isNil(value)) return "nil"
   if (value === "") return '""'
   return shown(value)
 }
@@ -115,8 +119,9 @@ const shownReturned = (value: Schema.Json): string => {
  */
 export const shownEnd = (frame: { readonly status: "ok" | "error"; readonly value: Schema.Json; readonly values?: ReadonlyArray<Schema.Json> }): string => {
   if (frame.status === "error") return shown(frame.value)
-  if (frame.values !== undefined) return frame.values.map(shownReturned).join("\t")
-  // A worker without `values` sends null for nil and for no value alike: it shows nothing.
-  if (frame.value === null) return ""
-  return shownReturned(frame.value)
+  return Option.match(Option.fromUndefinedOr(frame.values), {
+    onSome: (values) => values.map(shownReturned).join("\t"),
+    // A worker without `values` sends null for nil and for no value alike: it shows nothing.
+    onNone: () => Option.match(Option.filter(Option.some(frame.value), (value) => !isNil(value)), { onNone: () => "", onSome: shownReturned }),
+  })
 }

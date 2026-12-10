@@ -477,7 +477,7 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
         onWorker((_, worker) =>
           Effect.gen(function* () {
             const { ended } = yield* runCell(worker, cell.source)
-            yield* ensure(ended.ok && ended.display === cell.display, `display ${JSON.stringify(ended.display)}`)
+            yield* ensure(ended.ok && ended.display === cell.display, `display ${jsonText(ended.display)}`)
           }),
         )(context),
       ),
@@ -492,8 +492,8 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
           Effect.gen(function* () {
             const nil = (yield* runCell(worker, cells.nil.source)).ended
             const empty = (yield* runCell(worker, cells.empty.source)).ended
-            yield* ensure(nil.ok && nil.display === cells.nil.display, `the missing value shows ${JSON.stringify(nil.display)}`)
-            yield* ensure(empty.ok && empty.display === cells.empty.display, `the empty string shows ${JSON.stringify(empty.display)}`)
+            yield* ensure(nil.ok && nil.display === cells.nil.display, `the missing value shows ${jsonText(nil.display)}`)
+            yield* ensure(empty.ok && empty.display === cells.empty.display, `the empty string shows ${jsonText(empty.display)}`)
             yield* ensure(nil.display !== empty.display, "the two show alike")
           }),
         )(context),

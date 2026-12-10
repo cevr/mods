@@ -184,10 +184,16 @@ const bytesOf = (text: string) => new TextEncoder().encode(text).byteLength
 
 /** A stored value of a worker with snapshots: its own JSON, as `{ data }`, so it never reads as engine.ts `unrestorable`. */
 const Data = Schema.Struct({ data: Schema.Json })
-const isData = Schema.is(Data)
+const decodeData = Schema.decodeUnknownOption(Data)
 const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 
 /** The worker's `stored` within Bun's bounds (worker/codec.ts `encodeSnapshot`): each value at most MAX_BINDING_BYTES of JSON text, all of them MAX_SNAPSHOT_BYTES; past them "too-large". */
+/** The snapshot a worker's answer gives: a `stored`'s, bounded; nothing from any other answer. */
+const storedOf = (answer: Kept): Option.Option<Snapshot> => {
+  if (answer.type === "stored") return Option.some(boundedOf(answer))
+  return Option.none()
+}
+
 const boundedOf = (frame: Extract<WorkerFrame, { readonly type: "stored" }>): Snapshot => {
   const bindings: Array<SnapshotBinding> = []
   const omitted: Array<Omission> = [...frame.omitted]
@@ -478,9 +484,8 @@ export const layer = (config: Config) =>
             return yield* new WorkerLost({ message: why })
           }
           // As Bun's cut stores the bindings: asked for within the grace, before the worker is retired; none when it does not answer.
-          const stored = handle.snapshots
-            ? Option.flatMap(yield* Effect.option(ask(handle, { type: "snapshot" }, graceMs)), (answer) => (answer.type === "stored" ? Option.some(boundedOf(answer)) : Option.none()))
-            : Option.none<Snapshot>()
+          const asked = yield* Effect.option(ask(handle, { type: "snapshot" }, graceMs)).pipe(Effect.when(Effect.succeed(handle.snapshots)))
+          const stored = Option.flatMap(Option.flatten(asked), storedOf)
           yield* kill(handle, RETIRED)
           const cut: Cut = { reason, ...calls, maps: [], sleeps: 0 }
           // A cut cell did not throw: as on Bun (worker/program.ts `cut`), its answer is no error, and its cut lines tell it.
@@ -710,7 +715,7 @@ export const layer = (config: Config) =>
       /** Gives a worker with snapshots its stored values (`{ data }` alone) and names what it defined; one without defines nothing. */
       const restore = Effect.fn("LineJsonWorkers.restore")(function* (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>) {
         const handle = yield* live(session)
-        const given = bindings.flatMap(({ name, value }) => (isData(value) ? [{ name, value: value.data }] : []))
+        const given = bindings.flatMap(({ name, value }) => Option.toArray(Option.map(decodeData(value), (stored) => ({ name, value: stored.data }))))
         if (!handle.snapshots || given.length === 0) return []
         const answer = yield* ask(handle, { type: "restore", bindings: given }, config.timeoutMs)
         if (answer.type === "restored") return answer.names.filter((name) => given.some((each) => each.name === name))
