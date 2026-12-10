@@ -154,10 +154,10 @@ export function heldWait(latch: Latch): Held {
  */
 export function heldOf(latch: Latch, timeZone?: string): string {
   const held = heldWait(latch)
-  if (held.until === undefined) return held.what
-  const sameDay = day(held.until, timeZone) === day(latch.at, timeZone)
-  const until = ["until", weekday(held.until, timeZone), clock(held.until, timeZone)].filter((_, at) => at !== 1 || !sameDay).join(" ")
-  return `${held.what} ${until}`
+  const sameDay = day(latch.opensAt, timeZone) === day(latch.at, timeZone)
+  const until = ["until", weekday(latch.opensAt, timeZone), clock(latch.opensAt, timeZone)].filter((_, at) => at !== 1 || !sameDay).join(" ")
+  // The clock words only for a hold a time opens (`until` set to the latch's `opensAt`).
+  return [held.what, until].filter((_, at) => at === 0 || "until" in held).join(" ")
 }
 
 /** What its first background work makes it wait on: its shell, a subagent under it, else the host's wake. */

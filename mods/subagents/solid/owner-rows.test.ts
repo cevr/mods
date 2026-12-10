@@ -149,7 +149,7 @@ describe("a subagent the pool holds on its Step, in the dock", () => {
     return subagents({ root: "root", sessions: [root, child] }, "root", { timeZone: "UTC" }).map((row) => [row.state, row.wait])
   }
   for (const [reason, wait] of POOL_HOLDS)
-    test(`reads held: ${wait.on === "held" ? wait.what : wait.on} for: ${reason.slice(0, 70)}…`, () => {
+    test(`reads its hold, what and until, for: ${reason.slice(0, 70)}…`, () => {
       expect(dock(reason)).toEqual([["latched", wait]])
     })
 })
