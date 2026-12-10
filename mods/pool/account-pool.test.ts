@@ -795,7 +795,7 @@ describe("a step is recorded", () => {
       ...released("s1"),
       Story.clock(T0 + 54 * MINUTE),
       Story.when(RecordStep.make({ sessionID: "s1", cost: 0.05, keepWarm: true, credentialID: "a" })),
-      Story.then(StepRecorded.make({ step: { at: T0 + 54 * MINUTE, sessionID: "s1", credentialID: "a", cost: 0.05, keepWarm: true } })),
+      recorded(StepRecorded.make({ step: { at: T0 + 54 * MINUTE, sessionID: "s1", credentialID: "a", cost: 0.05, keepWarm: true } })),
     ))
 })
 

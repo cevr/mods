@@ -16,6 +16,7 @@
 //   a ski-rental rule, never worse than twice the best choice in hindsight.
 // - At most one ping a lifetime window: the ping is due at the window's end
 //   less the margin, and a ping starts a new window.
+import { Option, Schema } from "effect"
 
 const MINUTE = 60_000
 
@@ -53,13 +54,15 @@ export const rewriteCostUsd = (cachedTokens: number, prices: Prices): number =>
   (cachedTokens * Math.max(0, prices.cacheWrite - prices.cacheRead)) / 1_000_000
 
 /** What the session waits on. */
-export type WaitingOn =
+export const WaitingOn = Schema.TaggedUnion({
   /** A turn of the session runs: its own requests keep the cache. */
-  | { readonly _tag: "Turn" }
+  Turn: {},
   /** Nothing pending will resume it. */
-  | { readonly _tag: "Nothing" }
+  Nothing: {},
   /** Work that will resume it runs (a subagent, a kept call): `count` of them. */
-  | { readonly _tag: "Work"; readonly count: number }
+  Work: { count: Schema.Number },
+})
+export type WaitingOn = typeof WaitingOn.Type
 
 export interface Window {
   readonly now: number
@@ -73,19 +76,25 @@ export interface Window {
   /** Pings sent since the session's newest real request: what this wait spent already. */
   readonly pings: number
   /** When the session is expected to resume, when anything says so. */
-  readonly expectedResumeAt?: number
+  readonly expectedResumeAt: Option.Option<number>
 }
 
-export type Decision =
-  /** Nothing to do now: a turn renews the cache, or the resume comes before it lapses. */
-  | { readonly _tag: "None" }
-  /** Ping at `at` (now or later); decide again then. */
-  | { readonly _tag: "PingAt"; readonly at: number }
-  /** Let the cache lapse, and why. */
-  | { readonly _tag: "LetLapse"; readonly reason: "cold" | "nothing-pending" | "nothing-cached" | "costlier" }
+/** Why a cache is let lapse. */
+export const LapseReason = Schema.Literals(["cold", "nothing-pending", "nothing-cached", "costlier"])
+export type LapseReason = typeof LapseReason.Type
 
-const NONE: Decision = { _tag: "None" }
-const lapse = (reason: Extract<Decision, { _tag: "LetLapse" }>["reason"]): Decision => ({ _tag: "LetLapse", reason })
+export const Decision = Schema.TaggedUnion({
+  /** Nothing to do now: a turn renews the cache, or the resume comes before it lapses. */
+  None: {},
+  /** Ping at `at` (now or later); decide again then. */
+  PingAt: { at: Schema.Number },
+  /** Let the cache lapse, and why. */
+  LetLapse: { reason: LapseReason },
+})
+export type Decision = typeof Decision.Type
+
+const NONE: Decision = Decision.cases.None.make({})
+const lapse = (reason: LapseReason): Decision => Decision.cases.LetLapse.make({ reason })
 
 /** How many pings keep the cache from `lastRequestAt` until `resumeAt`: one each window that would lapse before it. */
 export const pingsUntil = (lastRequestAt: number, lifetimeMs: number, resumeAt: number): number => {
@@ -93,6 +102,12 @@ export const pingsUntil = (lastRequestAt: number, lifetimeMs: number, resumeAt: 
   let count = 0
   for (let start = lastRequestAt; start + lifetimeMs < resumeAt; start += step) count++
   return count
+}
+
+/** Ping at `at` unless the pings it takes cost more than one rewrite. */
+const pingUnless = (costlier: boolean, at: number): Decision => {
+  if (costlier) return lapse("costlier")
+  return Decision.cases.PingAt.make({ at })
 }
 
 export const keepWarm = (window: Window): Decision => {
@@ -104,11 +119,14 @@ export const keepWarm = (window: Window): Decision => {
   const ping = pingCostUsd(cachedTokens, prices)
   const rewrite = rewriteCostUsd(cachedTokens, prices)
   const at = dueAt(lastRequestAt, lifetimeMs)
-  if (window.expectedResumeAt !== undefined) {
-    if (window.expectedResumeAt <= lastRequestAt + lifetimeMs) return NONE
-    return pingsUntil(lastRequestAt, lifetimeMs, window.expectedResumeAt) * ping > rewrite ? lapse("costlier") : { _tag: "PingAt", at }
-  }
-  return (window.pings + 1) * ping > rewrite ? lapse("costlier") : { _tag: "PingAt", at }
+  return Option.match(window.expectedResumeAt, {
+    // With no known resume, this wait's pings so far and the next stay within one rewrite.
+    onNone: () => pingUnless((window.pings + 1) * ping > rewrite, at),
+    onSome: (resumeAt) => {
+      if (resumeAt <= lastRequestAt + lifetimeMs) return NONE
+      return pingUnless(pingsUntil(lastRequestAt, lifetimeMs, resumeAt) * ping > rewrite, at)
+    },
+  })
 }
 
 /** Minutes, for reading numbers in tests and the measure. */

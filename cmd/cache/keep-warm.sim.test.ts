@@ -17,8 +17,9 @@
 //   them, every 4 minutes (at 4m through 44m), then the cache lapses. With
 //   the 3-hour end known, 44 pings ($2.23) would outweigh it from the start
 //   (mods/cache/keep-warm.test.ts).
-import { Effect, Option } from "effect"
+import { Effect, Option, Schema } from "effect"
 import * as Memory from "@dotfiles/opencode-cache/memory/request-log"
+import type { RequestInfo } from "../../sim/provider.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
 import { make } from "./server.ts"
@@ -30,6 +31,11 @@ const WORK = "/scratch/work"
 const TASK = "Run the long check."
 const USAGE = { input: 100, read: 90_000, write: 10_000 }
 
+const Body = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json))
+const decodeBody = Schema.decodeUnknownOption(Body)
+const encodeBody = Schema.encodeSync(Body)
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+
 const catalog = (ttl: string): World.CatalogModel => ({
   ...World.ANTHROPIC_MODEL,
   modelID: World.ANTHROPIC_MODEL.id,
@@ -39,13 +45,13 @@ const catalog = (ttl: string): World.CatalogModel => ({
 })
 
 /** The subagent's first request calls a 3-hour shell; every other answer is a line. */
-const script = (request: { readonly body: { readonly [key: string]: unknown } }) => {
-  const text = JSON.stringify(request.body["messages"] ?? [])
+const script = (request: RequestInfo) => {
+  const text = jsonText(request.body["messages"] ?? [])
   if (text.includes(TASK) && !text.includes("tool_result")) return { kind: "ok" as const, tool: { name: "shell", input: { command: "sleep 10800", background: false } }, usage: USAGE }
   return { kind: "ok" as const, text: "done", usage: USAGE }
 }
 
-const run = (seed: number, ttl: string, restartAt?: number) =>
+const run = (seed: number, ttl: string, restartAt: Option.Option<number>) =>
   Effect.gen(function* () {
     const world = World.make({ seed, script: () => World.say("done"), models: [catalog(ttl)], anthropic: { accounts: {}, anonymous: true, script } })
     const pings: Array<number> = []
@@ -60,17 +66,20 @@ const run = (seed: number, ttl: string, restartAt?: number) =>
         Effect.all([
           ctx.session.hook("http.request", (event) =>
             Effect.promise(() => event.request.clone().text()).pipe(
-              Effect.map((text) => {
-                const marked = JSON.stringify({ ...(JSON.parse(text) as Record<string, unknown>), cache_control: { type: "ephemeral", ttl } })
-                sentBodies.set(event.sessionID, marked)
-                event.request = new Request(event.request.url, { method: "POST", headers: event.request.headers, body: marked })
-              }),
+              Effect.map((text) =>
+                Option.map(decodeBody(text), (body) => {
+                  const marked = encodeBody({ ...body, cache_control: { type: "ephemeral", ttl } })
+                  sentBodies.set(event.sessionID, marked)
+                  Object.assign(event, { request: new Request(event.request.url, { method: "POST", headers: event.request.headers, body: marked }) })
+                }),
+              ),
             ),
           ),
           ctx.session.hook("http.response", (event) =>
             Effect.sync(() => {
-              const marked = sentBodies.get(event.sessionID)
-              if (marked !== undefined) event.request = new Request(event.request.url, { method: "POST", headers: event.request.headers, body: marked })
+              Option.map(Option.fromNullishOr(sentBodies.get(event.sessionID)), (marked) =>
+                Object.assign(event, { request: new Request(event.request.url, { method: "POST", headers: event.request.headers, body: marked }) }),
+              )
             }),
           ),
         ]).pipe(Effect.asVoid),
@@ -94,8 +103,8 @@ const run = (seed: number, ttl: string, restartAt?: number) =>
     const asked = world.now()
     const child = yield* world.session(WORK, { parentID: parent })
     yield* world.prompt(child, TASK)
-    if (restartAt !== undefined) {
-      yield* world.advance(restartAt - (world.now() - start))
+    if (Option.isSome(restartAt)) {
+      yield* world.advance(restartAt.value - (world.now() - start))
       yield* world.restart
     }
     yield* world.advance(3 * 60 * MINUTE + 10 * MINUTE - (world.now() - start))
@@ -107,7 +116,7 @@ const minutes = (ms: ReadonlyArray<number>) => ms.map((at) => Math.round(at / 1_
 
 seeded("a parent waiting 3 hours on a subagent with an hour's cache is pinged near 55, 110 and 165 minutes, and never else", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const { pings, spent } = yield* run(seed, "1h")
+    const { pings, spent } = yield* run(seed, "1h", Option.none())
     expect(pings).toHaveLength(3)
     const [first = 0, second = 0, third = 0] = pings
     // Each 54m25s after the request before it (lifetime less its margin, 5m35s): the first after the parent's own.
@@ -123,7 +132,7 @@ seeded("a parent waiting 3 hours on a subagent with an hour's cache is pinged ne
 
 seeded("a restart between two pings loses no schedule and doubles no ping", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const { pings } = yield* run(seed, "1h", 80 * MINUTE)
+    const { pings } = yield* run(seed, "1h", Option.some(80 * MINUTE))
     expect(pings).toHaveLength(3)
     const [first = 0, second = 0, third = 0] = pings
     expect(second - first).toBe(54 * MINUTE + 25_000)
@@ -133,7 +142,7 @@ seeded("a restart between two pings loses no schedule and doubles no ping", ({ s
 
 seeded("with a 5-minute cache and no known end, pings stay within one rewrite: 11, every 4 minutes, then it lapses", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const { pings } = yield* run(seed, "5m")
+    const { pings } = yield* run(seed, "5m", Option.none())
     expect(pings).toHaveLength(11)
     for (let index = 1; index < pings.length; index++) expect((pings[index] ?? 0) - (pings[index - 1] ?? 0)).toBe(4 * MINUTE)
     // 11 x $0.0507 = $0.557 <= $0.575, a twelfth would pass it.

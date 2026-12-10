@@ -42,9 +42,9 @@ export const WarmSchedule = Schema.Struct({
   /** `providerID/modelID` of the newest real request. */
   model: Schema.String,
   /** The agent it ran as: its own lifetime is part of where the pool keeps the cache. */
-  agent: Schema.optionalKey(Schema.String),
+  agent: Schema.OptionFromOptionalKey(Schema.String),
   /** The pool's login the cache was written on, when the pool named one. */
-  login: Schema.optionalKey(Schema.String),
+  login: Schema.OptionFromOptionalKey(Schema.String),
   /** The prefix the cache holds: the newest step's cache reads and writes; 0 before the first step ends. */
   cachedTokens: Schema.Number,
   /** Pings sent since the newest real request. */
@@ -78,7 +78,7 @@ export class WarmHost extends Context.Service<
     /** One minimal request that reads the session's cached prefix and writes no history: its usage, none when it failed. */
     readonly ping: (sessionID: string) => Effect.Effect<Option.Option<PingUsage>>
     /** The ping's cost, told to the pool as a keep-warm request of the session (never a turn). */
-    readonly spent: (sessionID: string, usage: PingUsage, login?: string) => Effect.Effect<void>
+    readonly spent: (sessionID: string, usage: PingUsage, login: Option.Option<string>) => Effect.Effect<void>
   }
 >()("dotfiles-opencode/cache/WarmHost") {}
 

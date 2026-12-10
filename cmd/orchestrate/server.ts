@@ -1588,8 +1588,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             item.permissions.push(...definition.permissions.map((rule) => ({ ...rule })))
             item.request.settings.compactionWindow = WINDOW
             // The role's default lifetime is the lifetime table's: a role works in one burst, so five minutes.
-            const lifetime = roleLifetime(role)
-            if (lifetime !== undefined) item.request.settings.cacheTTL = lifetime
+            for (const lifetime of Option.toArray(roleLifetime(role))) item.request.settings.cacheTTL = lifetime
           })
         }
       })

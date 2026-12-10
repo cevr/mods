@@ -1329,17 +1329,14 @@ export const make = <R = never,>(
       // through CACHE_TTL_HEADER. An agent the host cannot name keeps the provider's lifetime.
       // A session that chose its own lifetime (the subagent tool's `cacheLifetime`, kept in its metadata,
       // mods/pool/lifetimes.ts) holds that one instead of its agent's.
-      const agentCacheLife = (agentID: string, sessionID?: string) =>
+      const agentCacheLife = (agentID: string, sessionID: string) =>
         Effect.gen(function* () {
-          const chosen = yield* Option.match(Schema.decodeUnknownOption(HostSessionID)(sessionID), {
-            onNone: () => Effect.succeed(undefined),
-            onSome: (session) =>
-              ctx.session.get({ sessionID: session }).pipe(
-                Effect.map((info) => ttlMs(chosenLifetime(info.metadata))),
-                Effect.orElseSucceed(() => undefined),
-              ),
-          })
-          if (chosen !== undefined) return chosen
+          const chosen = yield* Schema.decodeUnknownEffect(HostSessionID)(sessionID).pipe(
+            Effect.flatMap((session) => ctx.session.get({ sessionID: session })),
+            Effect.map((info) => Option.flatMap(chosenLifetime(info.metadata), (lifetime) => Option.fromUndefinedOr(ttlMs(lifetime)))),
+            Effect.orElseSucceed(() => Option.none()),
+          )
+          if (Option.isSome(chosen)) return chosen.value
           return yield* ctx.agent.get({ agentID: Agent.ID.make(agentID) }).pipe(
             Effect.map((agent) => ttlMs(agent.data.request.settings?.["cacheTTL"])),
             Effect.orElseSucceed(() => undefined),
@@ -2123,7 +2120,7 @@ export const make = <R = never,>(
           // placement its next primary request would get now, with its agent's lifetime, its fork's source and its
           // priority, recorded nowhere. A pool that cannot answer says it stays.
           // The cache mod's keep-warm ping, priced: a keep-warm step on the session's login (Step.keepWarm), never a turn's.
-          keepWarm: (spent) => withPool((pool) => pool.keepWarmSpent(spent.sessionID, spent.cost, spent.login)).pipe(Effect.as({})),
+          keepWarm: (spent) => withPool((pool) => pool.keepWarmSpent(spent.sessionID, spent.cost, Option.fromUndefinedOr(spent.login))).pipe(Effect.as({})),
           move: (query) => Effect.gen(function* () {
             const cacheLife = yield* Option.match(Option.fromUndefinedOr(query.agent), {
               onNone: () => Effect.succeed(Option.none<number>()),

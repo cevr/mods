@@ -1,7 +1,7 @@
 // A Messages request body as Claude Code sends it: the billing stamp, Claude
 // Code's identity and the sanitized system prompt, and every tool under its alias,
 // its cache breakpoints written for the lifetime the request was given.
-import { Result } from "effect"
+import { flow, Option, Result, Schema } from "effect"
 import { buildBillingHeaderValue } from "./billing.ts"
 import { isRecord, parseJson } from "./json.ts"
 import { CLAUDE_CODE_IDENTITY, prependClaudeCodeIdentity } from "./system-prompt.ts"
@@ -26,9 +26,6 @@ function hasRewriteMarker(parsed: Record<string, unknown>): boolean {
   if (!hasIdentity) return false
   return !hasUserMessage(parsed) || parsed.system.some(isBillingBlock)
 }
-
-/** A session's chosen lifetime from its metadata (the lifetime table's, mods/pool/lifetimes.ts). */
-export { chosenLifetime } from "@dotfiles/opencode-pool/lifetimes"
 
 /** The cache lifetimes Anthropic accepts on a breakpoint. */
 export type CacheTTL = "5m" | "1h"
@@ -100,11 +97,10 @@ export interface CacheLifetimes {
  * it would miss the messages' cache), so a budgeted thinking asks for one
  * token past its budget; otherwise one token.
  */
-export const minimalOutput = (parsed: Record<string, unknown>): number => {
-  const thinking = parsed.thinking
-  if (isRecord(thinking) && thinking.type === "enabled" && typeof thinking.budget_tokens === "number") return thinking.budget_tokens + 1
-  return 1
-}
+export const minimalOutput = flow(
+  Schema.decodeUnknownOption(Schema.Struct({ thinking: Schema.Struct({ type: Schema.Literal("enabled"), budget_tokens: Schema.Number }) })),
+  Option.match({ onNone: () => 1, onSome: (budgeted) => budgeted.thinking.budget_tokens + 1 }),
+)
 
 /**
  * Rewrite the full request body: sanitize system prompt and prefix tool names,

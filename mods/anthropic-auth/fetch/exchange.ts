@@ -99,7 +99,7 @@ export interface Exchange {
    * The lifetime the session itself chose (the subagent tool's `cacheLifetime`, kept in its metadata,
    * mods/pool/lifetimes.ts): written on every breakpoint unless the pool named one. None when it chose none.
    */
-  readonly chosenCacheTTL?: (sessionID: string) => Effect.Effect<CacheTTL | undefined>
+  readonly chosenCacheTTL: (sessionID: string) => Effect.Effect<Option.Option<CacheTTL>>
   /** Whether the setup still runs; a disposed one leaves requests as they are. */
   readonly active: () => boolean
 }
@@ -314,10 +314,16 @@ export const onRequest =
       if (!exchange.active()) return
       // Another plugin's lifetime for this request wins over the agent's own.
       const own = cache.ttl === undefined && event.agent !== undefined ? yield* exchange.ownCacheTTL(event.agent) : undefined
-      const chosen = cache.ttl === undefined && exchange.chosenCacheTTL !== undefined ? yield* exchange.chosenCacheTTL(event.sessionID) : undefined
+      // The pool's lifetime for this request wins over the one the session chose.
+      const named = Option.getOrUndefined(
+        yield* Option.match(Option.fromUndefinedOr(cache.ttl), {
+          onSome: (ttl) => Effect.succeed(Option.some(ttl)),
+          onNone: () => exchange.chosenCacheTTL(event.sessionID),
+        }),
+      )
       if (!exchange.active()) return
       const aliases = new ToolNameAliasTable({ maxEntries: MAX_REQUEST_ALIAS_ENTRIES, maxBytes: MAX_REQUEST_ALIAS_BYTES })
-      const rewrittenBody = bodyText === undefined ? undefined : rewriteRequestBody(bodyText, version, aliases, { named: cache.ttl ?? chosen, own }, keepWarm.ping)
+      const rewrittenBody = bodyText === undefined ? undefined : rewriteRequestBody(bodyText, version, aliases, { named, own }, keepWarm.ping)
       if (rewrittenBody !== undefined && Result.isFailure(rewrittenBody)) {
         aliases.dispose()
         return yield* rewrittenBody.failure

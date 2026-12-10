@@ -25,7 +25,7 @@ import { WarmHost, type WarmSchedule, WarmSchedules } from "./service.ts"
 export class KeepWarm extends Context.Service<
   KeepWarm,
   {
-    readonly requested: (request: { readonly sessionID: string; readonly at: number; readonly ttlMs: number; readonly model: string; readonly agent?: string; readonly login?: string }) => Effect.Effect<void>
+    readonly requested: (request: Pick<WarmSchedule, "sessionID" | "at" | "ttlMs" | "model" | "agent" | "login">) => Effect.Effect<void>
     readonly stepEnded: (sessionID: string, cachedTokens: number) => Effect.Effect<void>
     readonly began: (sessionID: string) => Effect.Effect<void>
     readonly ended: (sessionID: string) => Effect.Effect<void>
@@ -79,6 +79,8 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
           prices: prices.value,
           waitingOn: yield* host.waiting(sessionID),
           pings: schedule.pings,
+          // Nothing tells keep-warm yet when a running subagent ends.
+          expectedResumeAt: Option.none(),
         })
         if (decision._tag !== "PingAt") return
         if (decision.at > now) {
@@ -103,15 +105,16 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
             at: request.at,
             ttlMs: request.ttlMs,
             model: request.model,
-            ...(request.agent === undefined ? {} : { agent: request.agent }),
-            ...(request.login === undefined ? {} : { login: request.login }),
+            agent: request.agent,
+            login: request.login,
             cachedTokens: Option.match(before, { onNone: () => 0, onSome: (kept) => kept.cachedTokens }),
             pings: 0,
           })
         }),
       stepEnded: (sessionID, cachedTokens) =>
         schedules.get(sessionID).pipe(
-          Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (kept) => kept.location === here ? schedules.put({ ...kept, cachedTokens }) : Effect.void })),
+          Effect.map(Option.filter((kept) => kept.location === here)),
+          Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (kept) => schedules.put({ ...kept, cachedTokens }) })),
         ),
       began: (sessionID) => FiberMap.remove(timers, sessionID).pipe(Effect.andThen(armParent(sessionID))),
       ended: (sessionID) => arm(sessionID).pipe(Effect.andThen(armParent(sessionID))),

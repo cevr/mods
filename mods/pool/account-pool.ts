@@ -587,7 +587,7 @@ const recordStep = (
   const recent = state.recent[sessionID]
   return Effect.succeed([
     StepRecorded.make({
-      step: { at: now, sessionID, credentialID, cost, ...(messageID === undefined ? {} : { messageID }), ...(command.keepWarm === true ? { keepWarm: true as const } : {}) },
+      step: { at: now, sessionID, credentialID, cost, ...(messageID === undefined ? {} : { messageID }), ...Option.match(Option.fromUndefinedOr(command.keepWarm), { onNone: () => ({}), onSome: (keepWarm) => ({ keepWarm }) }) },
       ...(recent === undefined ? {} : cacheFields(recent)),
     }),
   ])

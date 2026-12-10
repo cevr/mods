@@ -45,7 +45,8 @@ import { INTEGRATION_ID, METHOD_ID, METHOD_LABEL, type OAuthCredential } from "@
 import * as IntegrationLive from "@dotfiles/opencode-anthropic-auth/opencode/integration"
 import * as QuotaLive from "@dotfiles/opencode-anthropic-auth/opencode/quota"
 import { quotaProtocol } from "@dotfiles/opencode-anthropic-auth/quota"
-import { chosenLifetime, isCacheTTL } from "@dotfiles/opencode-anthropic-auth/request-body"
+import { isCacheTTL } from "@dotfiles/opencode-anthropic-auth/request-body"
+import { chosenCacheTTL } from "@dotfiles/opencode-anthropic-auth/opencode/lifetime"
 import { makeRefreshes, type Refreshes } from "@dotfiles/opencode-anthropic-auth/refresh"
 import * as SourcesLive from "@dotfiles/opencode-anthropic-auth/registry/credential-sources"
 import { Entropy, type RefreshFailed } from "@dotfiles/opencode-anthropic-auth/service"
@@ -246,11 +247,7 @@ export const make = (options: Options) =>
             }),
             Effect.orElseSucceed(() => undefined),
           ),
-        chosenCacheTTL: (sessionID: string) =>
-          ctx.session.get({ sessionID: sessionID as Parameters<typeof ctx.session.get>[0]["sessionID"] }).pipe(
-            Effect.map((session) => chosenLifetime(session.metadata)),
-            Effect.orElseSucceed(() => undefined),
-          ),
+        chosenCacheTTL: chosenCacheTTL(ctx),
         active: () => active,
       }
       const { directory, workspaceID } = ctx.location

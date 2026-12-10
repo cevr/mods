@@ -1,0 +1,119 @@
+// The cache plugin's keep-warm (mods/cache/keep-warm.ts decides, keep-warm-model.ts runs it) wired to the host: a
+// session whose Anthropic cache is about to lapse while it waits on a running subagent gets one ping
+// (`session.generate`: its own context and a short prompt, no history), only while the pings until its resume cost
+// less than one rewrite.
+//
+// - `model.request` marks the ping for the auth plugin (`x-opencode-keep-warm`: the smallest output, stripped there)
+//   and keeps the lifetime the pool named for it and for each primary request.
+// - `http.request` keeps what each primary request reads (its footprint, read off the request's path, never
+//   blocking it) and refuses a ping that would not read it: another model, another lifetime, a changed prefix
+//   (mods/cache/ping-guard.ts).
+// - Turns beginning and ending, each step's cached prefix and a deleted session reach the runner; at the start it
+//   arms every schedule kept across the stop.
+import type { Plugin } from "@opencode/plugin/effect"
+import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { segments } from "@dotfiles/opencode-cache/fingerprint"
+import { hostFrom, schedulesFrom } from "@dotfiles/opencode-cache/host/keep-warm"
+import * as KeepWarmModel from "@dotfiles/opencode-cache/keep-warm-model"
+import { type Footprint, markerLifetimes, pingMismatch } from "@dotfiles/opencode-cache/ping-guard"
+import type { WarmHost } from "@dotfiles/opencode-cache/service"
+
+/** The header marking the keep-warm ping for the auth plugin, which asks for the smallest output and strips it. */
+export const KEEP_WARM_HEADER = "x-opencode-keep-warm"
+
+/** The ping and its report to the pool, when a test puts its own in (the simulated host offers no `session.generate`). */
+export type Pinging = (ctx: Plugin.Context) => Partial<Pick<WarmHost["Service"], "ping" | "spent">>
+
+const WARM_EVENTS = [
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.step.ended",
+  "session.deleted",
+] as const
+
+const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+/** A request's body text, from a copy; none when it has none or was read already. */
+const textOf = (request: Request) => Effect.tryPromise(() => request.clone().text()).pipe(Effect.option)
+
+/** What a request whose body text is `text` reads from the cache. */
+const footprintOf = (text: string, model: string, named: Option.Option<string>): Footprint => ({
+  segments: segments(Option.getOrUndefined(decodeBody(text))),
+  lifetimes: markerLifetimes(text),
+  model,
+  named,
+})
+
+/** The lifetime the pool named in a request's headers (`ttlHeader`), trimmed; none when it named none. */
+const namedIn = (headers: Readonly<Record<string, string>>, ttlHeader: string): Option.Option<string> =>
+  Option.filter(
+    Option.map(Option.fromUndefinedOr(headers[ttlHeader]), (value) => value.trim()),
+    (value) => value !== "",
+  )
+
+/**
+ * Keep-warm for this plugin copy, its hooks registered: the copy keeps warm the sessions whose requests its own hooks
+ * saw (every copy hears every session's events). `ttlHeader` is the pool's lifetime header.
+ */
+export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: string) =>
+  Effect.gen(function* () {
+    const here = `${Option.getOrElse(Option.fromUndefinedOr(ctx.location.workspaceID), () => "")}:${ctx.location.directory}`
+    const warm = yield* Layer.build(KeepWarmModel.layer(here).pipe(Layer.provide(Layer.merge(schedulesFrom(ctx), hostFrom(ctx, pinging(ctx))))))
+    const keepWarm = Context.get(warm, KeepWarmModel.KeepWarm)
+    const scope = yield* Effect.scope
+    // What the session's newest primary request reads; the pool's lifetime for it, and for a ping under way.
+    const footprints = new Map<string, Footprint>()
+    const named = new Map<string, Option.Option<string>>()
+    const pingKey = (sessionID: string) => `ping:${sessionID}`
+    const namedFor = (key: string) => Option.flatten(Option.fromUndefinedOr(named.get(key)))
+
+    yield* ctx.session.hook("model.request", (event) =>
+      Effect.sync(() => {
+        if (event.kind === "generate" && keepWarm.pinging(event.sessionID)) {
+          event.headers[KEEP_WARM_HEADER] = "1"
+          named.set(pingKey(event.sessionID), namedIn(event.headers, ttlHeader))
+          return
+        }
+        if (event.kind === "primary") named.set(event.sessionID, namedIn(event.headers, ttlHeader))
+      }),
+    )
+
+    yield* ctx.session.hook("http.request", (event) => {
+      const model = `${event.model.providerID}/${event.model.id}`
+      if (event.kind === "primary") {
+        const pool = namedFor(event.sessionID)
+        return textOf(event.request).pipe(
+          Effect.tap(Option.match({ onNone: () => Effect.void, onSome: (text) => Effect.sync(() => void footprints.set(event.sessionID, footprintOf(text, model, pool))) })),
+          Effect.forkIn(scope),
+          Effect.asVoid,
+        )
+      }
+      if (event.kind !== "generate" || !keepWarm.pinging(event.sessionID)) return Effect.void
+      return Effect.gen(function* () {
+        const text = Option.getOrElse(yield* textOf(event.request), () => "")
+        const why = pingMismatch(Option.fromUndefinedOr(footprints.get(event.sessionID)), footprintOf(text, model, namedFor(pingKey(event.sessionID))))
+        if (Option.isNone(why)) return
+        const now = yield* Clock.currentTimeMillis
+        yield* Effect.logWarning("keep-warm: the ping would write a new cache, not read it; refused", { sessionID: event.sessionID, why: why.value })
+        event.refuse = { reason: `keep-warm ping refused: ${why.value}`, until: now }
+      })
+    })
+
+    yield* Effect.forkScoped(
+      ctx.event.subscribe({ types: [...WARM_EVENTS] }).pipe(
+        Stream.runForEach((event) => {
+          const sessionID = event.data.sessionID
+          if (event.type === "session.execution.started") return keepWarm.began(sessionID)
+          if (event.type === "session.deleted") return keepWarm.removed(sessionID)
+          if (event.type === "session.step.ended") return keepWarm.stepEnded(sessionID, event.data.tokens.cache.read + event.data.tokens.cache.write)
+          return keepWarm.ended(sessionID)
+        }),
+        Effect.ignoreCause,
+      ),
+      { startImmediately: true },
+    )
+    yield* keepWarm.start
+    return keepWarm
+  })

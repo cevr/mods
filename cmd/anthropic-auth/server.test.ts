@@ -215,7 +215,7 @@ function makeMockContext(directory = '/scratch/anthropic-auth-seam') {
   const connections: Array<{ type: 'credential'; id: string; label: string }> = []
   const agentSettings = new Map<string, Record<string, unknown>>()
   // Each session's metadata, by id: a subagent's chosen cache lifetime (cmd/cache's lever).
-  const sessionMetadata = new Map<string, Record<string, unknown>>()
+  const sessionMetadata = new Map<string, { readonly cacheTTL: string }>()
   const handoffs: Array<unknown> = []
   // What the pool answers the next handoffs, in order; once none is left, Send.
   const handoffAnswers: Array<Handoff> = []
@@ -3823,11 +3823,12 @@ describe('credential choice, wire extras and quota readings', () => {
   describe('the cache-lifetime header', () => {
     const fiveMinutes = { type: 'ephemeral', ttl: '5m' }
     /** A role's request: its breakpoints at five minutes, and a tool input that only looks like one. */
-    const roleRequest = (headers: Record<string, string>) =>
+    const roleRequest = (headers: Record<string, string>, extra: { readonly max_tokens?: number; readonly thinking?: object } = {}) =>
       new Request('https://api.anthropic.com/v1/messages', {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...headers },
         body: JSON.stringify({
+          ...extra,
           model: model.id,
           tools: [{ name: 'bash', input_schema: { type: 'object' }, cache_control: fiveMinutes }],
           system: [{ type: 'text', text: 'You are a role.', cache_control: fiveMinutes }],
@@ -3852,6 +3853,12 @@ describe('credential choice, wire extras and quota readings', () => {
       const sent = event.request as Request
       return { sent, body: await sent.clone().json() }
     }
+    /** The request the hook let out, and its body as the provider reads it. */
+    const sent = (sessionHooks: SessionHooks, event: RequestEvent) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => sessionHooks.get('http.request')(event))
+        return { request: event.request, body: yield* Effect.promise(() => event.request.clone().json()) }
+      })
     const breakpoints = (body: any) => [
       body.tools[0].cache_control,
       body.system.at(-1).cache_control,
@@ -3925,64 +3932,63 @@ describe('credential choice, wire extras and quota readings', () => {
     })
 
     describe("a session's chosen lifetime (the subagent tool's cacheLifetime, cmd/cache)", () => {
-      test('is written on every breakpoint over its agent\'s own, and the pool\'s named one still wins', async () => {
+      effectTest('is written on every breakpoint over its agent\'s own, and the pool\'s named one still wins', Effect.gen(function* () {
         const { ctx, sessionHooks, agentSettings, sessionMetadata } = twoAccounts()
         agentSettings.set('planner', { cacheTTL: '5m' })
         sessionMetadata.set('ses_one', { cacheTTL: '1h' })
-        await plugin.setup(ctx)
-        const send = async (headers: Record<string, string>) => {
-          const event: RequestEvent = { sessionID: 'ses_one', agent: 'planner', model, kind: 'primary', request: roleRequest(headers) }
-          await sessionHooks.get('http.request')(event)
-          return (event.request as Request).clone().json()
-        }
+        yield* Effect.promise(() => plugin.setup(ctx))
+        const send = (headers: { readonly [name: string]: string }) =>
+          Effect.map(sent(sessionHooks, { sessionID: 'ses_one', agent: 'planner', model, kind: 'primary', request: roleRequest(headers) }), ({ body }) => breakpoints(body))
 
-        expect(breakpoints(await send({}))).toEqual(Array(4).fill({ type: 'ephemeral', ttl: '1h' }))
-        expect(breakpoints(await send({ 'x-opencode-cache-ttl': '5m' }))).toEqual(Array(4).fill(fiveMinutes))
+        expect(yield* send({})).toEqual(Array(4).fill({ type: 'ephemeral', ttl: '1h' }))
+        expect(yield* send({ 'x-opencode-cache-ttl': '5m' })).toEqual(Array(4).fill(fiveMinutes))
         // A session that chose none keeps its agent's.
         sessionMetadata.delete('ses_one')
-        expect(breakpoints(await send({}))).toEqual(Array(4).fill(fiveMinutes))
-      })
+        expect(yield* send({})).toEqual(Array(4).fill(fiveMinutes))
+      }), hangGuard("unit-law"))
     })
 
     describe("the cache plugin's keep-warm ping", () => {
-      const ping = async (sessionHooks: SessionHooks, extra: Record<string, unknown>) => {
-        const request = roleRequest({ 'x-opencode-keep-warm': '1', 'x-opencode-cache-ttl': '5m' })
-        const body = { ...(await request.json()), max_tokens: 32_000, ...extra }
-        const event: RequestEvent = { sessionID: 'ses_one', model, kind: 'generate', request: new Request(request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(body) }) }
-        await sessionHooks.get('http.request')(event)
-        const sent = event.request as Request
-        return { sent, body: await sent.clone().json() }
-      }
+      const ping = (sessionHooks: SessionHooks, thinking: Option.Option<{ readonly type: string; readonly budget_tokens: number }>) =>
+        sent(sessionHooks, {
+          sessionID: 'ses_one',
+          model,
+          kind: 'generate',
+          request: roleRequest(
+            { 'x-opencode-keep-warm': '1', 'x-opencode-cache-ttl': '5m' },
+            { max_tokens: 32_000, ...Option.match(thinking, { onNone: () => ({}), onSome: (value) => ({ thinking: value }) }) },
+          ),
+        })
 
-      test('asks for one output token, keeps thinking and every breakpoint as they came, and is stripped', async () => {
+      effectTest('asks for one output token, keeps thinking and every breakpoint as they came, and is stripped', Effect.gen(function* () {
         const { ctx, sessionHooks } = twoAccounts()
-        await plugin.setup(ctx)
+        yield* Effect.promise(() => plugin.setup(ctx))
 
-        const { sent, body } = await ping(sessionHooks, {})
+        const { request, body } = yield* ping(sessionHooks, Option.none())
 
-        expect(sent.headers.has('x-opencode-keep-warm')).toBe(false)
+        expect(request.headers.has('x-opencode-keep-warm')).toBe(false)
         expect(body.max_tokens).toBe(1)
         expect(breakpoints(body)).toEqual(Array(4).fill(fiveMinutes))
-      })
+      }), hangGuard("unit-law"))
 
-      test('with budgeted thinking, one token past the budget: the thinking is the cached request\'s', async () => {
+      effectTest('with budgeted thinking, one token past the budget: the thinking is the cached request\'s', Effect.gen(function* () {
         const { ctx, sessionHooks } = twoAccounts()
-        await plugin.setup(ctx)
+        yield* Effect.promise(() => plugin.setup(ctx))
 
-        const { body } = await ping(sessionHooks, { thinking: { type: 'enabled', budget_tokens: 1024 } })
+        const { body } = yield* ping(sessionHooks, Option.some({ type: 'enabled', budget_tokens: 1024 }))
 
         expect(body.max_tokens).toBe(1025)
         expect(body.thinking).toEqual({ type: 'enabled', budget_tokens: 1024 })
-      })
+      }), hangGuard("unit-law"))
 
-      test('a request without the header keeps its output budget', async () => {
+      effectTest('a request without the header keeps its output budget', Effect.gen(function* () {
         const { ctx, sessionHooks } = twoAccounts()
-        await plugin.setup(ctx)
-        const request = roleRequest({})
-        const event: RequestEvent = { sessionID: 'ses_one', model, kind: 'generate', request: new Request(request.url, { method: 'POST', headers: request.headers, body: JSON.stringify({ ...(await request.json()), max_tokens: 32_000 }) }) }
-        await sessionHooks.get('http.request')(event)
-        expect((await (event.request as Request).clone().json()).max_tokens).toBe(32_000)
-      })
+        yield* Effect.promise(() => plugin.setup(ctx))
+
+        const { body } = yield* sent(sessionHooks, { sessionID: 'ses_one', model, kind: 'generate', request: roleRequest({}, { max_tokens: 32_000 }) })
+
+        expect(body.max_tokens).toBe(32_000)
+      }), hangGuard("unit-law"))
     })
 
     test('leaves the breakpoints as they came without it, or with a lifetime Anthropic does not take', async () => {

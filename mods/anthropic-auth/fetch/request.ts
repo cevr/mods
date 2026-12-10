@@ -41,8 +41,14 @@ export function takeCacheTTL(request: Request): {
  */
 export const KEEP_WARM_HEADER = "x-opencode-keep-warm"
 
+/** A request without the keep-warm header, and whether it carried it. */
+export interface KeepWarmTaken {
+  readonly request: Request
+  readonly ping: boolean
+}
+
 /** The request without the keep-warm header, and whether it carried it. */
-export function takeKeepWarm(request: Request): { readonly request: Request; readonly ping: boolean } {
+export function takeKeepWarm(request: Request): KeepWarmTaken {
   if (!request.headers.has(KEEP_WARM_HEADER)) return { request, ping: false }
   const headers = new Headers(request.headers)
   headers.delete(KEEP_WARM_HEADER)

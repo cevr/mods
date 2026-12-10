@@ -4,7 +4,8 @@
 // a window, and a ping starts a new window. The generator is seeded, so a
 // failure prints a window that replays it.
 import { describe, expect, test } from "bun:test"
-import { dueAt, keepWarm, marginOf, pingCostUsd, pingsUntil, type Prices, rewriteCostUsd, type WaitingOn, type Window } from "./keep-warm.ts"
+import { Array as Arr, Option } from "effect"
+import { Decision, dueAt, keepWarm, marginOf, pingCostUsd, pingsUntil, type Prices, rewriteCostUsd, WaitingOn, type Window } from "./keep-warm.ts"
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -20,20 +21,21 @@ const generator = (seed: number) => {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
   const int = (low: number, high: number) => low + Math.floor(next() * (high - low + 1))
-  const pick = <A>(items: ReadonlyArray<A>): A => items[int(0, items.length - 1)] as A
+  const pick = <A>(items: Arr.NonEmptyReadonlyArray<A>): A => Option.getOrElse(Arr.get(items, int(0, items.length - 1)), () => Arr.headNonEmpty(items))
   return { next, int, pick }
 }
 
 /** Opus-like prices, USD per million tokens: write at the 5 minute or the hour rate. */
-const prices = (hour: boolean): Prices => ({ input: 5, cacheRead: 0.5, cacheWrite: hour ? 10 : 6.25, output: 25 })
+const prices = (hour: boolean): Prices => ({ input: 5, cacheRead: 0.5, cacheWrite: Option.match(Option.liftPredicate(hour, Boolean), { onNone: () => 6.25, onSome: () => 10 }), output: 25 })
+const WORK = WaitingOn.cases.Work.make({ count: 1 })
 
 const windows = (seed: number, count: number): ReadonlyArray<Window> => {
   const g = generator(seed)
   return Array.from({ length: count }, () => {
     const lifetimeMs = g.pick([20_000, 5 * MINUTE, 30 * MINUTE, HOUR, g.int(1_000, 2 * HOUR)])
     const lastRequestAt = g.int(0, 10 * HOUR)
-    const waitingOn = g.pick<WaitingOn>([{ _tag: "Turn" }, { _tag: "Nothing" }, { _tag: "Work", count: g.int(0, 3) }])
-    const resume = g.next() < 0.5 ? undefined : lastRequestAt + g.int(0, 30 * HOUR)
+    const waitingOn = g.pick<WaitingOn>([WaitingOn.cases.Turn.make({}), WaitingOn.cases.Nothing.make({}), WaitingOn.cases.Work.make({ count: g.int(0, 3) })])
+    const expectedResumeAt = Option.liftPredicate(lastRequestAt + g.int(0, 30 * HOUR), () => g.next() >= 0.5)
     return {
       now: lastRequestAt + g.int(0, lifetimeMs * 2),
       lastRequestAt,
@@ -42,7 +44,7 @@ const windows = (seed: number, count: number): ReadonlyArray<Window> => {
       prices: prices(g.next() < 0.5),
       waitingOn,
       pings: g.int(0, 40),
-      ...(resume === undefined ? {} : { expectedResumeAt: resume }),
+      expectedResumeAt,
     }
   })
 }
@@ -51,7 +53,7 @@ const SEED = 20261210
 const CASES = windows(SEED, 20_000)
 const pings = CASES.flatMap((window) => {
   const decision = keepWarm(window)
-  return decision._tag === "PingAt" ? [{ window, at: decision.at }] : []
+  return Decision.match(decision, { None: () => [], LetLapse: () => [], PingAt: ({ at }) => [{ window, at }] })
 })
 
 describe("keepWarm", () => {
@@ -77,8 +79,7 @@ describe("keepWarm", () => {
     const lifetimes = Array.from({ length: 200 }, (_, index) => (index + 1) * 30_000)
     for (const [index, lifetime] of lifetimes.entries()) {
       expect(marginOf(lifetime)).toBeLessThanOrEqual(lifetime / 2)
-      const before = lifetimes[index - 1]
-      if (before !== undefined) expect(marginOf(lifetime)).toBeGreaterThanOrEqual(marginOf(before))
+      for (const before of Option.toArray(Arr.get(lifetimes, index - 1))) expect(marginOf(lifetime)).toBeGreaterThanOrEqual(marginOf(before))
     }
   })
 
@@ -91,9 +92,10 @@ describe("keepWarm", () => {
   test("never when the pings until the resume cost more than one rewrite", () => {
     const over = pings.filter(({ window }) => {
       const each = pingCostUsd(window.cachedTokens, window.prices)
-      const spend = window.expectedResumeAt === undefined
-        ? (window.pings + 1) * each
-        : pingsUntil(window.lastRequestAt, window.lifetimeMs, window.expectedResumeAt) * each
+      const spend = Option.match(window.expectedResumeAt, {
+        onNone: () => (window.pings + 1) * each,
+        onSome: (resumeAt) => pingsUntil(window.lastRequestAt, window.lifetimeMs, resumeAt) * each,
+      })
       return spend > rewriteCostUsd(window.cachedTokens, window.prices)
     })
     expect(over).toEqual([])
@@ -106,14 +108,13 @@ describe("keepWarm", () => {
       const cachedTokens = g.int(1, 400_000)
       const price = prices(lifetimeMs >= HOUR)
       const resumeAt = g.int(0, 12 * HOUR)
-      const known = g.next() < 0.5
+      const expectedResumeAt = Option.liftPredicate(resumeAt, () => g.next() < 0.5)
       let last = 0
       let now = 0
       const sent: Array<number> = []
       while (now < resumeAt) {
         const decision = keepWarm({
-          now, lastRequestAt: last, lifetimeMs, cachedTokens, prices: price, waitingOn: { _tag: "Work", count: 1 }, pings: sent.length,
-          ...(known ? { expectedResumeAt: resumeAt } : {}),
+          now, lastRequestAt: last, lifetimeMs, cachedTokens, prices: price, waitingOn: WORK, pings: sent.length, expectedResumeAt,
         })
         if (decision._tag !== "PingAt" || decision.at >= resumeAt) break
         now = Math.max(now, decision.at)
@@ -124,7 +125,7 @@ describe("keepWarm", () => {
         last = now
       }
       expect(sent.length * pingCostUsd(cachedTokens, price)).toBeLessThanOrEqual(rewriteCostUsd(cachedTokens, price) + 1e-12)
-      for (let index = 1; index < sent.length; index++) expect((sent[index] ?? 0) - (sent[index - 1] ?? 0)).toBeGreaterThanOrEqual(lifetimeMs / 2)
+      for (const [before, after] of Arr.zip(sent, Arr.drop(sent, 1))) expect(after - before).toBeGreaterThanOrEqual(lifetimeMs / 2)
     }
   })
 
@@ -138,11 +139,11 @@ describe("keepWarm", () => {
     // Five minutes: 44 pings at $0.0506 ($2.23) against a $0.575 rewrite: with the resume known, it lapses at once.
     expect(pingsUntil(0, 5 * MINUTE, 3 * HOUR)).toBe(44)
     expect(rewriteCostUsd(100_000, short)).toBeCloseTo(0.575, 4)
-    const at = (expectedResumeAt?: number) =>
-      keepWarm({ now: 0, lastRequestAt: 0, lifetimeMs: 5 * MINUTE, cachedTokens: 100_000, prices: short, waitingOn: { _tag: "Work", count: 1 }, pings: 0, ...(expectedResumeAt === undefined ? {} : { expectedResumeAt }) })
-    expect(at(3 * HOUR)).toEqual({ _tag: "LetLapse", reason: "costlier" })
+    const at = (expectedResumeAt: Option.Option<number>) =>
+      keepWarm({ now: 0, lastRequestAt: 0, lifetimeMs: 5 * MINUTE, cachedTokens: 100_000, prices: short, waitingOn: WORK, pings: 0, expectedResumeAt })
+    expect(at(Option.some(3 * HOUR))).toEqual(Decision.cases.LetLapse.make({ reason: "costlier" }))
     // Unknown resume: pings while they stay within one rewrite, 11 of them (about 44 minutes), then lapse.
     expect(Math.floor(rewriteCostUsd(100_000, short) / pingCostUsd(100_000, short))).toBe(11)
-    expect(at()).toEqual({ _tag: "PingAt", at: 4 * MINUTE })
+    expect(at(Option.none())).toEqual(Decision.cases.PingAt.make({ at: 4 * MINUTE }))
   })
 })
