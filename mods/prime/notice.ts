@@ -7,6 +7,7 @@
 // nothing. A worker that finished well shows its header alone below All; a
 // click opens its whole answer in place and a second closes it.
 import { answered } from "@dotfiles/opencode-subagents/envelope"
+import { Match, Option, Predicate } from "effect"
 import { close, stretch } from "./burst.ts"
 import type { Detail } from "./detail.ts"
 import type { LeadTone, Run } from "./group.ts"
@@ -188,4 +189,30 @@ export function noticeApart(messages: ReadonlyArray<Message>, messageID: string)
   const first = folded[0]?.id ?? messageID
   const at = messages.findIndex((message) => message.id === first)
   return at > 0 && stopNotice(messages[at - 1])
+}
+
+/** A notice that is no stop notice, as its row reads: the glyph of its source and its words. */
+export type NoticeRow = { readonly glyph: string; readonly text: string }
+
+/** The glyph of a notice's source: `◎` a goal's, `✉` mail, `◈` any other. */
+const glyphOf = (source: string) =>
+  Match.value(source).pipe(
+    Match.when("goal", () => "◎"),
+    Match.when("mail", () => "✉"),
+    Match.orElse(() => "◈"),
+  )
+
+/**
+ * The row of a notice the completion slot does not draw, as the host draws
+ * it: a program's notice by its source's glyph and its description, the
+ * host's note that the instructions changed by `◈` and its words. None for
+ * any other message.
+ */
+export function noticeRow(message: Message): Option.Option<NoticeRow> {
+  if (message.type === "system") return Option.some({ glyph: "◈", text: Option.getOrElse(Option.fromUndefinedOr(message.description), () => "Instructions updated") })
+  if (message.type !== "synthetic") return Option.none()
+  const source = message.metadata?.source
+  // A worker's, a shell's or a script's stop notice is the completion slot's.
+  if (source === "subagent" || source === "shell" || source === "codemode") return Option.none()
+  return Option.some({ glyph: glyphOf(Option.getOrElse(Option.liftPredicate(source, Predicate.isString), () => "")), text: Option.getOrElse(Option.fromUndefinedOr(message.description), () => "") })
 }

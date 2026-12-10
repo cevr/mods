@@ -48,7 +48,7 @@ const mix = (seed: number): ReadonlyArray<Row> => {
       base,
       { ...base, state: "waiting", wait: { on: "shell" } },
       { ...base, state: "waiting", wait: { on: "child", id: `s${at + 1}` } },
-      { ...base, state: "latched", wait: { on: "held", what: "rate limit until 14:20" } },
+      { ...base, state: "latched", wait: { on: "held", what: "rate limit", until: NOW + 7 * 60_000 } },
     ]
     return Option.getOrElse(Arr.get(waits, kind), () => base)
   })

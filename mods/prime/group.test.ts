@@ -1,36 +1,31 @@
 // The fx-style tool group's words, from calls as OpenCode stores them.
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import { BURST_MS } from "./burst.ts"
 import { canonical, toolInput, type Call } from "./call.ts"
 import {
-  alone,
   branch,
   callBody,
-  entryCalls,
   entryKey,
   failureRuns,
   followsGroup,
   groupEntries,
-  groupHeader,
-  groupLead,
   groupRun,
-  groupShows,
   hasBody,
   headerRuns,
-  levelNodes,
   levelRows,
   listed,
-  nodeOwner,
   rowEnding,
   rows,
   subject,
-  thinking,
-  thoughtLine,
+  partDraws,
+  partKey,
+  thoughtBlock,
   toolRun,
   verb,
 } from "./group.ts"
 import { nextDetail, type Detail } from "./detail.ts"
-import { noticeApart, noticeBurst, noticeGroup, noticeLines, noticeResult } from "./notice.ts"
+import { noticeApart, noticeBurst, noticeGroup, noticeLines, noticeResult, noticeRow } from "./notice.ts"
 import type { AssistantMessage, Fields, Message, Part, SyntheticMessage, ToolPart, ToolState } from "./session.ts"
 
 let ids = 0
@@ -366,10 +361,10 @@ describe("what hangs under a call at the all level", () => {
 describe("a run, as one step's group", () => {
   const ids = (run: Call[]) => run.map((item) => item.part.id)
 
-  test("is one step's calls: reasoning and blank text between them do not end it, the step's edge does", () => {
+  test("is one step's calls: blank text between them does not end it; a thought and the step's edge do", () => {
     const [a, b, c, d] = [call("read", { path: "a" }), call("bash", { command: "ls" }), call("read", { path: "c" }), call("read", { path: "d" })]
     const messages = [
-      step("m1", [{ type: "text", text: "Looking." }, a, { type: "reasoning", text: "Next the tests." }, { type: "text", text: " " }, b]),
+      step("m1", [{ type: "text", text: "Looking." }, a, { type: "text", text: " " }, b, { type: "reasoning", text: "Next the tests." }]),
       step("m2", [{ type: "reasoning", text: "Run them." }, c, d]),
     ]
     for (const [at, part] of [[0, a], [0, b]] as const) expect(ids(toolRun(messages, at, part.id))).toEqual([a.id, b.id])
@@ -706,79 +701,91 @@ describe("a notice as a tool-call group", () => {
   })
 })
 
-describe("thoughts as nodes of their step's tree", () => {
+describe("thoughts between the calls they came between", () => {
   const thought = (text: string, completed?: number): Part => ({
     type: "reasoning",
     text,
     time: { created: 0, ...(completed === undefined ? {} : { completed }) },
   })
-  /** Each node as a line: `thinking <first line>` or `<verb> <subject>`. */
-  const tree = (entries: ReturnType<typeof groupEntries>, detail: "overview" | "details" | "all" = "details") => {
-    const nodes = levelNodes(entries, detail)
-    return nodes.map((node, index) => {
-      const lead = branch(index, nodes.length, alone(entryCalls(entries), nodes, detail)).connector ?? "●"
-      return node.type === "thought" ? `${lead} thinking ${thoughtLine(node.thought.text)}` : `${lead} ${verb(node.row)} ${subject(node.row)}`
+  const FIRST = "The exit code maps through exitOf; 126 and 127 are the shell's own, so they stay as they are."
+  const SECOND = "So a code above 125 must not pass."
+  const THIRD = "The test for the guard path is missing: add it before the change, then run the suite once more."
+  /** What each part of step `m1` draws, in order: a group by its first call (the calls it holds), or a thought's block. */
+  const layout = (messages: ReadonlyArray<Message>, detail: Detail, width: number) => {
+    const message = messages.find((item) => item.id === "m1")
+    if (message?.type !== "assistant") return []
+    return message.content.flatMap((part, index): string[] => {
+      const key = partKey(message.content, index)
+      const draws = partDraws(messages, "m1", key)
+      if (draws === "thought" && part.type === "reasoning") return [thoughtBlock(part.text, detail, width).join("\n")]
+      if (draws !== "group") return []
+      const entries = groupEntries(messages, "m1", key)
+      return entryKey(entries[0]!) === key ? [`calls ${entries.map(entryKey).join(" ")}`] : []
     })
   }
 
-  test("a step that thought, then made two calls, is one tree: the thought first, the calls down it", () => {
-    const [a, b] = [call("read", { path: "a.ts" }), call("bash", { command: "bun test" })]
-    const messages = [step("m1", [thought("**Plan**\nRead a.ts, then test.", 1), a, b], { created: 0, completed: 2 })]
-    // Every part of the run draws through the same group: the thought by the host's `reasoning:0`.
-    for (const key of ["reasoning:0", a.id, b.id]) expect(groupEntries(messages, "m1", key).map(entryKey)).toEqual(["reasoning:0", a.id, b.id])
-    const entries = groupEntries(messages, "m1", "reasoning:0")
-    expect(tree(entries)).toEqual(["├ thinking Plan", "├ Read a.ts", "└ Ran bun test"])
-    // The header stays the calls' header: a thought is no action it counts.
-    expect(groupHeader(entries).map((run) => run.text).join("")).toBe("Read 1 file · ran 1 command")
-    expect(levelNodes(entries, "details").map(nodeOwner)).toEqual(["reasoning:0", a.id, b.id])
+  test("three thoughts between four calls stand where they came, each its own block that ends the run of calls before it", () => {
+    const [a, b, c, d] = [call("read", { path: "a.ts" }), call("read", { path: "b.ts" }), call("bash", { command: "bun test" }), call("bash", { command: "bun lint" })]
+    const messages = [step("m1", [a, thought(FIRST, 1), b, thought(SECOND, 1), c, thought(THIRD, 1), d], { created: 0, completed: 2 })]
+    // The default level: each thought cut at two lines, an ellipsis where it was cut; one that fits is whole.
+    expect(layout(messages, "details", 40)).toEqual([
+      `calls ${a.id}`,
+      "∴ The exit code maps through exitOf; 126\n  and 127 are the shell's own, so they…",
+      `calls ${b.id}`,
+      `∴ ${SECOND}`,
+      `calls ${c.id}`,
+      "∴ The test for the guard path is\n  missing: add it before the change,…",
+      `calls ${d.id}`,
+    ])
+    // The overview keeps the thoughts, as short; All shows each whole.
+    expect(layout(messages, "overview", 40)).toEqual(layout(messages, "details", 40))
+    expect(layout(messages, "all", 40)).toEqual([
+      `calls ${a.id}`,
+      "∴ The exit code maps through exitOf; 126\n  and 127 are the shell's own, so they\n  stay as they are.",
+      `calls ${b.id}`,
+      `∴ ${SECOND}`,
+      `calls ${c.id}`,
+      "∴ The test for the guard path is\n  missing: add it before the change,\n  then run the suite once more.",
+      `calls ${d.id}`,
+    ])
   })
 
-  test("a step that thought, then answered, is a one-node tree under `Thought`, ending in └; `Thinking` while it streams", () => {
-    const done = [step("m1", [thought("Check the test first.", 1), { type: "text", text: "Reading it." }], { created: 0, completed: 2 })]
-    const entries = groupEntries(done, "m1", "reasoning:0")
-    expect(tree(entries)).toEqual(["└ thinking Check the test first."])
-    expect(groupHeader(entries)).toEqual([{ text: "Thought", tone: "muted" }])
-    expect(alone([], levelNodes(entries, "details"), "details")).toBe(false)
-    const live = [step("m1", [thought("Check the")], { created: 0 })]
-    const streaming = groupEntries(live, "m1", "reasoning:0")
-    expect(groupHeader(streaming)).toEqual([{ text: "Thinking", tone: "muted" }])
-    expect(thinking(streaming)).toBe(true)
-    expect(groupLead([], 0, thinking(streaming)).tone).toBe("accent")
-    // Answer text ends the run: the text and the thought before it do not join a later call's group.
-    const [c] = [call("read", { path: "c" })]
-    const after = [step("m1", [thought("Think.", 1), { type: "text", text: "Now reading." }, c], { created: 0, completed: 2 })]
-    expect(groupEntries(after, "m1", c.id).map(entryKey)).toEqual([c.id])
+  test("calls with no thought between them stay one run; answer text ends it too", () => {
+    const [a, b, c] = [call("read", { path: "a" }), call("read", { path: "b" }), call("read", { path: "c" })]
+    const messages = [step("m1", [a, b, { type: "text", text: "Now c." }, c], { created: 0, completed: 2 })]
+    expect(groupEntries(messages, "m1", b.id).map(entryKey)).toEqual([a.id, b.id])
+    expect(groupEntries(messages, "m1", c.id).map(entryKey)).toEqual([c.id])
   })
 
-  test("a redacted or empty thought draws no node and joins no group", () => {
-    const a = call("read", { path: "a" })
-    const messages = [step("m1", [thought("[REDACTED]", 1), thought("  ", 1), a], { created: 0, completed: 2 })]
-    expect(groupEntries(messages, "m1", "reasoning:0")).toEqual([])
-    expect(groupEntries(messages, "m1", "reasoning:1")).toEqual([])
-    expect(groupEntries(messages, "m1", a.id).map(entryKey)).toEqual([a.id])
-  })
-
-  test("a thought between calls to one tool keeps them apart; the overview shows no thought, and a thought alone not at all", () => {
+  test("a redacted or empty thought draws nothing and does not split the run", () => {
     const [a, b] = [call("read", { path: "a" }), call("read", { path: "b" })]
-    const entries = groupEntries([step("m1", [a, thought("Then b.", 1), b], { created: 0, completed: 2 })], "m1", a.id)
-    expect(tree(entries)).toEqual(["├ Read a", "├ thinking Then b.", "└ Read b"])
-    expect(tree(entries, "overview")).toEqual([])
-    expect(groupShows(entries, "overview")).toBe(true)
-    const lone = groupEntries([step("m1", [thought("Hm.", 1)], { created: 0, completed: 2 })], "m1", "reasoning:0")
-    expect(groupShows(lone, "overview")).toBe(false)
-    expect(groupShows(lone, "details")).toBe(true)
+    const messages = [step("m1", [a, thought("[REDACTED]", 1), thought("  ", 1), b], { created: 0, completed: 2 })]
+    expect(partDraws(messages, "m1", "reasoning:0")).toBe("none")
+    expect(groupEntries(messages, "m1", a.id).map(entryKey)).toEqual([a.id, b.id])
   })
 
-  test("a group after another step's thought opens with a blank row, as after its calls", () => {
-    const a = call("read", { path: "a" })
-    const messages = [step("m1", [thought("Hm.", 1)]), step("m2", [thought("Next.", 1), a])]
-    expect(followsGroup(messages, "m2", "reasoning:0")).toBe(true)
-    expect(followsGroup([user("u1", "go"), messages[1]!], "m2", "reasoning:0")).toBe(false)
+  test("a thought's markdown emphasis is dropped and its paragraphs are its lines", () => {
+    expect(thoughtBlock("\n\n**Weighing it**\n\nThe loop exits early.", "all", 80)).toEqual(["∴ Weighing it", "  The loop exits early."])
+    expect(thoughtBlock("**Weighing it**\n\nThe loop exits early.\nThen the guard.", "details", 80)).toEqual(["∴ Weighing it", "  The loop exits early.…"])
   })
 
-  test("the folded line is the thought's first line with words", () => {
-    expect(thoughtLine("\n\n**Weighing it**\n\nThe loop exits early.")).toBe("Weighing it")
-    expect(thoughtLine("[REDACTED]")).toBe("")
+  test("a thought right after calls opens with a blank row, and the group right after a thought with none", () => {
+    const [a, b] = [call("read", { path: "a" }), call("read", { path: "b" })]
+    const messages = [step("m1", [b, thought("Next.", 1), a])]
+    expect(followsGroup(messages, "m1", "reasoning:0")).toBe(true)
+    expect(followsGroup(messages, "m1", a.id)).toBe(false)
+    expect(followsGroup([step("m0", [b]), step("m1", [a])], "m1", a.id)).toBe(true)
+  })
+})
+
+describe("a notice that is no stop notice", () => {
+  const synthetic = (metadata: Fields, description: string): Message => ({ type: "synthetic", id: "n1", time: { created: 0 }, text: "", metadata, description })
+  test("reads as the host draws it: its source's glyph and its words; a stop notice is the completion slot's", () => {
+    expect(Option.getOrThrow(noticeRow(synthetic({ source: "goal" }, "Goal updated")))).toEqual({ glyph: "◎", text: "Goal updated" })
+    expect(Option.getOrThrow(noticeRow(synthetic({ source: "mail" }, "From the lead")))).toEqual({ glyph: "✉", text: "From the lead" })
+    expect(Option.getOrThrow(noticeRow(synthetic({ source: "questions" }, "answered q1 · 3000")))).toEqual({ glyph: "◈", text: "answered q1 · 3000" })
+    expect(Option.getOrThrow(noticeRow({ type: "system", id: "s1", time: { created: 0 } }))).toEqual({ glyph: "◈", text: "Instructions updated" })
+    for (const source of ["subagent", "shell", "codemode"]) expect(Option.isNone(noticeRow(synthetic({ source }, "done")))).toBe(true)
   })
 })
 

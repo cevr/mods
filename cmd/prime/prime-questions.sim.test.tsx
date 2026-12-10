@@ -4,9 +4,10 @@
 // (sim-tui/) with Prime loaded by path, each at its first SEEDS seeds: a
 // session asks the owner (`ask_user_async`), asks its orchestrator
 // (`ask_orchestrator`) and answers a subagent (`answer_subagent`), one model
-// step each, so each call is a group of its own. The three read alike, side by
-// side: one family, each line naming whom (mods/prime/group.ts
-// BACKGROUND_QUESTIONS) and showing the first question or the answered ref.
+// step each. The owner's question is a group of its own, its line naming whom
+// (mods/prime/group.ts BACKGROUND_QUESTIONS); the orchestrator's question and
+// a subagent's answer are a question row and an answer row
+// (mods/prime/exchange.ts), each naming whom, its words whole.
 import { Effect } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, type Model, text } from "../../sim-tui/server.ts"
@@ -60,13 +61,13 @@ const play = (seed: number) =>
     }),
   )
 
-seeded("the owner's question, the orchestrator's and a subagent's answer read alike, each naming whom", ({ seed, expect }) =>
+seeded("the owner's question is a call's line; the orchestrator's and a subagent's answer are a question and an answer row, each naming whom", ({ seed, expect }) =>
   Effect.gen(function* () {
     expect(yield* play(seed)).toEqual([
       ` ┃ ${ASK}`,
       "  ● Asked the owner Which port should the dev server use?",
-      "  ● Asked the orchestrator Which port should the dev server use?",
-      "  ● Answered a subagent ses_child:q1: 3000",
+      "  ? asked the orchestrator  Which port should the dev server use?  ▸",
+      "  ↳ answered ses_child:q1  3000  ▸",
       "  Asked and answered.",
     ])
   }),

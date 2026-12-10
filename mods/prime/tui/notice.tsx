@@ -12,14 +12,50 @@ import { Option } from "effect"
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import type { Detail } from "../detail.ts"
 import type { Run } from "../group.ts"
-import { noticeApart, noticeGroup, noticeLines } from "../notice.ts"
+import { exchangeRowsOf, type Same } from "../exchange.ts"
+import { noticeApart, noticeGroup, noticeLines, noticeRow } from "../notice.ts"
 import { stepEndRow } from "../step-end.ts"
 import { hostZone, turnEnd } from "../turn-time.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
+import { ExchangeRows } from "./exchange.tsx"
 import { useSessionLink } from "./link.ts"
 import { toneColor } from "./tone.ts"
 import { GUTTER } from "./transcript.tsx"
+
+/**
+ * A notice that is no stop notice, in the notice slot: a subagent's question
+ * or its answer as its question or answer rows (exchange.ts), any other as the
+ * host draws it, its source's glyph and its words.
+ */
+export function Notice(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail>; same: Same }) {
+  const theme = () => props.host.theme()
+  const exchange = createMemo(() => exchangeRowsOf(props.host.messages(props.sessionID), props.same, props.messageID, Option.none()).length > 0)
+  const row = createMemo(() =>
+    Option.getOrUndefined(Option.flatMap(Option.fromUndefinedOr(props.host.messages(props.sessionID).find((message) => message.id === props.messageID)), noticeRow)),
+  )
+  return (
+    <Show
+      when={exchange()}
+      fallback={
+        <Show when={row()}>
+          {(line) => (
+            <box paddingLeft={GUTTER} flexDirection="row">
+              <text width={2} fg={theme().text.muted}>
+                {line().glyph}
+              </text>
+              <text flexGrow={1} fg={theme().text.muted}>
+                {line().text}
+              </text>
+            </box>
+          )}
+        </Show>
+      }
+    >
+      <ExchangeRows host={props.host} sessionID={props.sessionID} messageID={props.messageID} partID={Option.none()} detail={props.detail} same={props.same} />
+    </Show>
+  )
+}
 
 export function Completion(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
   const group = createMemo(() => noticeGroup(props.host.messages(props.sessionID), props.messageID))

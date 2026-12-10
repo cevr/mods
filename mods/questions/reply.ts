@@ -5,8 +5,8 @@
 // line at the end says what to revise. One answer reads as it always has. A
 // question dismissed in the same submit is named after the answers as
 // `q3 dismissed: your assumption stands`. The
-// transcript draws the description as one notice line,
-// `answered · <question> → <answer>`. The metadata names the source and keeps
+// transcript draws the description as one notice line, the answer whole:
+// `answered q1 · <answer> · ≠ differs from the assumption`. The metadata names the source and keeps
 // the answers' fields for anything that reads the transcript.
 //
 // A subagent's questions put to its orchestrator go to it as a question
@@ -16,7 +16,7 @@
 // to a session that closes unanswered is a one-line notice to it
 // (`withdrawnOf`), which does not wake it.
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
-import { Array as Arr, Option, Predicate, type Schema } from "effect"
+import { Array as Arr, Match, Option, Predicate, type Schema } from "effect"
 import { asksOf, type Choice, MAX_OPEN, matches, type Question, type Reason, refOf, type Row } from "./question.ts"
 
 /** A question and the answer the owner gave it. */
@@ -69,6 +69,19 @@ export const excerpt = (text: string, max: number): string => {
   const chars = [...flat]
   return chars.length <= max ? flat : `${chars.slice(0, Math.max(0, max - 1)).join("").trimEnd()}…`
 }
+
+/** The text on one line, whole: a question's or an answer's sense is never cut from its notice line. */
+export const whole = (text: string): string => excerpt(text, Number.POSITIVE_INFINITY)
+
+/** Whether an answer is what the asker assumed, as its notice line marks it. */
+export const markOf = (same: boolean): string =>
+  Match.value(same).pipe(
+    Match.when(true, () => "= as assumed"),
+    Match.orElse(() => "≠ differs from the assumption"),
+  )
+
+/** The mark of each of several answers on the notice line: `=` when it is what the asker assumed, else `≠`. */
+const shortMarkOf = (same: boolean): string => markOf(same).slice(0, 1)
 
 /** How much of the question the transcript's line keeps. */
 export const LINE_QUESTION = 60
@@ -189,9 +202,9 @@ export const letterOf = (given: ReadonlyArray<Answered>): Letter => {
     text: [body, named].filter((part) => part !== "").join("\n\n"),
     description:
       (only !== undefined
-        ? `answered · ${excerpt(only.question.question, LINE_QUESTION)} → ${excerpt(only.answer, LINE_ANSWER)}`
+        ? `answered ${only.question.id} · ${whole(only.answer)} · ${markOf(same[0] === true)}`
         : `answered ${answered.length} · ${answered
-            .map(({ question, answer }) => `${excerpt(question.question, LINE_QUESTION_OF_MANY)} → ${excerpt(answer, LINE_ANSWER_OF_MANY)}`)
+            .map(({ question, answer }, at) => `${question.id} ${whole(answer)} ${shortMarkOf(same[at] === true)}`)
             .join(" · ")}`) + lineOfDismissed,
     metadata: {
       source: "questions",
@@ -242,9 +255,6 @@ const askedLines = (row: Row): ReadonlyArray<string> => [
   `It assumes: ${row.assume}, and continues on it.`,
 ]
 
-/** How much of the assumption the transcript's line keeps. */
-export const LINE_ASSUME = 40
-
 /** The block of each question when a letter carries several. */
 const askedBlock = (row: Row): string => [`${refOf(row)} (asked ${asked(row)}):`, ...askedLines(row)].join("\n")
 
@@ -277,12 +287,12 @@ export const askedLetterOf = (asker: Asker, rows: ReadonlyArray<Row>, nudge: str
   if (rows.length === 1 && Predicate.isNotUndefined(only))
     return {
       text: [textOfAsked(asker, only), nudge].join("\n"),
-      description: `question · ${asker.name} · ${excerpt(only.question, LINE_QUESTION)} · assuming ${excerpt(only.assume, LINE_ASSUME)}`,
+      description: `${asker.name} asks · ${whole(only.question)}`,
       metadata,
     }
   return {
     text: [textOfAskedMany(asker, rows), nudge].join("\n"),
-    description: `questions ${rows.length} · ${asker.name} · ${rows.map((row) => excerpt(row.question, LINE_QUESTION_OF_MANY)).join(" · ")}`,
+    description: `${asker.name} asks ${rows.length} · ${rows.map((row) => `${row.id} ${whole(row.question)}`).join(" · ")}`,
     metadata,
   }
 }

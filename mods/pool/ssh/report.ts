@@ -9,9 +9,12 @@
 const SERVICE_FILE = process.env.OPENCODE_SERVICE_FILE ?? `${process.env.HOME ?? ""}/.local/state/opencode/service.json`
 const ROUTE = "/api/rpc/dotfiles-opencode.pool/report"
 
-const fail = (message: string) => {
+/** The exit of a run whose server answered and refused: not silence (peers.ts `ANSWERED_EXIT`); any other failure exits 1. */
+const ANSWERED = 2
+
+const fail = (message: string, code = 1) => {
   process.stderr.write(`${message}\n`)
-  process.exit(1)
+  process.exit(code)
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -34,7 +37,7 @@ const main = async () => {
   if (response === undefined) return
   const body: unknown = await response.json().catch(() => null)
   process.stdout.write(JSON.stringify(body))
-  if (!response.ok) return fail(`the pool's report answered ${response.status}`)
+  if (!response.ok) return fail(`the pool's report answered ${response.status}`, ANSWERED)
 }
 
 await main()
