@@ -78,6 +78,7 @@ import * as OpenCodeShared from "@dotfiles/opencode-kernel/opencode/shared"
 import * as OpenCodeSubagents from "@dotfiles/opencode-kernel/opencode/subagents"
 import * as OpenCodeToolbox from "@dotfiles/opencode-kernel/opencode/toolbox"
 import * as OpenCodeSecondLook from "@dotfiles/opencode-kernel/opencode/second-look"
+import { TURN_ENDS_KEY, turnMark, type TurnMark } from "@dotfiles/opencode-kernel/second-look"
 import * as ShellOutput from "@dotfiles/opencode-kernel/opencode/shell-output"
 import * as ProcessWorkers from "@dotfiles/opencode-kernel/worker/workers"
 import * as LineJsonWorkers from "@dotfiles/opencode-kernel/worker/line-json-workers"
@@ -199,6 +200,21 @@ export const contentOf = (reply: Reply): ReadonlyArray<Tool.Content> => [
   ),
 ]
 
+/**
+ * The kernel call's result: the reply, its metadata the journal's; a cell that met a second look (`mark`) answers its
+ * text, failed or not, marked `turnEnds: true`, so the host ends the turn on it; any other failed reply is an error.
+ */
+export interface KernelResult {
+  readonly content: ReadonlyArray<Tool.Content>
+  readonly metadata: Operations.Metadata & { readonly [TURN_ENDS_KEY]?: true }
+}
+
+export const resultOf = (reply: Reply, metadata: Operations.Metadata, mark: TurnMark): Effect.Effect<KernelResult, Tool.Error> => {
+  if (mark.ended) return Effect.succeed({ content: contentOf(reply), metadata: { ...metadata, [TURN_ENDS_KEY]: true } })
+  if (reply.ok) return Effect.succeed({ content: contentOf(reply), metadata })
+  return Effect.fail(new Tool.Error({ message: reply.text }))
+}
+
 /** The plugin on `externals`: OpenCode and Bun in production, memory and test Layers in the seam test. */
 export const make = (
   externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Contracts, never, SessionEngines>,
@@ -275,6 +291,8 @@ export const make = (
             // transcript draws what the cell did (../../mods/kernel/operations.ts). The journal closes
             // before the call settles: the host refuses progress after that.
             const journal = Operations.journal((metadata) => context.progress(metadata))
+            // Set when the cell met a second look at running work: the kernel's result then ends the turn as well.
+            const mark = turnMark()
             // The session's engine is fixed by now (its first request), or here by the agent of its first call.
             return Effect.sync(() => engines.pick(context.sessionID, context.agent)).pipe(Effect.andThen(kernel
               .run({
@@ -291,14 +309,10 @@ export const make = (
                 ),
               })
               .pipe(
-                Effect.provide(OpenCodeToolbox.forCall(ctx, context, journal, shells.follow(context.sessionID, context.id))),
+                Effect.provide(OpenCodeToolbox.forCall(ctx, context, journal, shells.follow(context.sessionID, context.id), mark)),
                 Effect.ensuring(journal.close),
                 Effect.mapError((unreadable) => new Tool.Error({ message: unreadable.message, error: unreadable })),
-                Effect.flatMap((reply) =>
-                  reply.ok
-                    ? Effect.succeed({ content: contentOf(reply), metadata: journal.metadata() })
-                    : Effect.fail(new Tool.Error({ message: reply.text })),
-                ),
+                Effect.flatMap((reply) => resultOf(reply, journal.metadata(), mark)),
               )))
           },
         })

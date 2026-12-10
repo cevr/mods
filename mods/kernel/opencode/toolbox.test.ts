@@ -8,7 +8,8 @@ import { toolboxLaws, type LawTool } from "../laws.ts"
 import { Toolbox } from "../service.ts"
 import { CallFailed, notATool, WITHHELD } from "../tools.ts"
 import * as OpenCodeToolbox from "./toolbox.ts"
-import { TURN_ENDS_KEY } from "../second-look.ts"
+import { TURN_ENDS_KEY, turnMark } from "../second-look.ts"
+import { silent } from "../operations.ts"
 
 const registryTool = (tool: LawTool): OpenCodeToolbox.RegistryTool => ({
   id: tool.id,
@@ -50,9 +51,11 @@ describe("the runtime's bridge and a second look", () => {
   const handle = { id: "sh_1", state: "running", output: "" }
   const ends = "still running; this turn ends here and its end wakes you"
   const results = new Map<string, OpenCodeToolbox.ToolResult>([
-    ["shell", { output: handle, metadata: { [TURN_ENDS_KEY]: ends } }],
-    ["other", { output: handle, metadata: {} }],
+    ["shell", { output: handle, content: [{ type: "text", text: ends }], metadata: { [TURN_ENDS_KEY]: true } }],
+    // Only `true` ends the turn, as the host reads it: any other value is no mark.
+    ["other", { output: handle, metadata: { [TURN_ENDS_KEY]: ends } }],
   ])
+  const mark = turnMark()
   const runtime = OpenCodeToolbox.layer(
     OpenCodeToolbox.Source.Runtime({
       runtime: {
@@ -61,13 +64,18 @@ describe("the runtime's bridge and a second look", () => {
       },
       list: Effect.succeed([]),
     }),
+    silent,
+    () => Effect.succeedNone,
+    mark,
   )
-  it.effect("a call whose result carries the second look's answer throws it; any other answers its value", () =>
+  it.effect("a call whose result is marked turnEnds: true throws its answer; any other answers its value", () =>
     Effect.gen(function* () {
       const reached = yield* Toolbox.use((toolbox) => toolbox.reach([]))
       const ended = yield* Effect.flip(reached.call("shell", { action: "check", id: "sh_1" }))
       expect(ended).toBeInstanceOf(CallFailed)
       expect(ended.message).toBe(ends)
+      // The kernel call that made it is marked, so its own result ends the turn (cmd/kernel/server.ts `resultOf`).
+      expect(mark.ended).toBe(true)
       expect(yield* reached.call("other", { action: "check", id: "sh_1" })).toEqual(handle)
     }).pipe(Effect.provide(runtime)),
   )

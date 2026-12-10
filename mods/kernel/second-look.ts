@@ -11,8 +11,15 @@ export const LOOK_WINDOW_MS = 60_000
 /** The words a second look answers with. */
 export const TURN_ENDS = "still running; this turn ends here and its end wakes you"
 
-/** The tool result's metadata key that carries TURN_ENDS's answer, for a cell's call to throw it. */
+/** The tool result's metadata key a second look sets to `true`: the host ends the turn on it, and a cell's call throws the answer. */
 export const TURN_ENDS_KEY = "turnEnds"
+
+/** Whether a kernel call's cell met a second look: the kernel's own result then ends the turn too. */
+export interface TurnMark {
+  ended: boolean
+}
+
+export const turnMark = (): TurnMark => ({ ended: false })
 
 /** The last answered look at one shell: when, and in which turn of its session. */
 export interface Look {
