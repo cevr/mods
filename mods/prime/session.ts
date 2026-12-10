@@ -118,15 +118,23 @@ export type CompactionMessage = {
   | { readonly status: "failed"; readonly error: { readonly type: string; readonly message: string } }
 )
 
+/** The host's note that the session's instructions changed: a notice row, its words when it gives them. */
+export type SystemMessage = {
+  readonly id: string
+  readonly type: "system"
+  readonly time: MessageTime
+  readonly description?: string
+}
+
 /** Every other message: the look draws none of them itself. */
 export type OtherMessage = {
   readonly id: string
-  readonly type: "agent-switched" | "model-switched" | "location-switched" | "system" | "skill" | "shell" | "idle"
+  readonly type: "agent-switched" | "model-switched" | "location-switched" | "skill" | "shell" | "idle"
   readonly time: MessageTime
 }
 
 /** One message of a session's transcript, in transcript order. */
-export type Message = AssistantMessage | UserMessage | SyntheticMessage | CompactionMessage | OtherMessage
+export type Message = AssistantMessage | UserMessage | SyntheticMessage | CompactionMessage | SystemMessage | OtherMessage
 
 /** A session as the frame reads it: its place in its family, its title and what it runs. */
 export type Session = {

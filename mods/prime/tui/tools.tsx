@@ -1,20 +1,22 @@
-// Tool calls as fx draws them, in Prime's colours: a step's run of calls and
-// thoughts is one group, a `●` header naming what it did (`Read 3 files ·
-// ran 2 commands · 1 failed`, `Thought` for thoughts alone) and a `├`/`└`
-// tree under it: a `thinking` node per thought where it came, and a row per
-// run of one tool. Steps that only start background agents, close in time,
-// share one group.
+// Tool calls as fx draws them, in Prime's colours: a step's run of calls is
+// one group, a `●` header naming what it did (`Read 3 files · ran 2 commands
+// · 1 failed`) and a `├`/`└` tree under it, a row per run of one tool.
+// Steps that only start background agents, close in time, share one group.
+// A thought stands between the runs of calls it came between, a short faint
+// block of its own (`∴ …`); a subagent's question or its answer is a row of
+// its own (exchange.ts).
 //
 // The host renders each call and thought in its own slot, so each part draws
-// its share: the run's first part draws the header, and every part draws the
-// nodes it owns. A group of one row of calls is that row alone, behind the
-// group's glyph. Ctrl+O picks how much of the tree shows:
-// - overview: the header, and a row per failure; no thought;
-// - details: a thought's first line, a row per run of one tool, an edit's
-//   diff, and the head of a failure's or the last command's output;
+// its share: the run's first call draws the header, and every call draws the
+// rows it owns. A group of one row of calls is that row alone, behind the
+// group's glyph. Ctrl+O picks how much shows:
+// - overview: the header, and a row per failure; a thought's first two lines;
+// - details: a thought's first two lines, a row per run of one tool, an
+//   edit's diff, and the head of a failure's or the last command's output;
 // - all: a thought whole, a row per call with its counts and time, whole
-//   diffs and output.
-import type { RGBA } from "@opentui/core"
+//   diffs and output, and each question and answer opened.
+import { TextAttributes, type RGBA } from "@opentui/core"
+import { Option } from "effect"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createMemo, For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
 import {
@@ -49,19 +51,17 @@ import {
   groupEntries,
   groupHeader,
   groupLead,
-  groupShows,
   hasBody,
   lastCommand,
   levelNodes,
   nodeOwner,
   nodeRows,
+  partDraws,
   rowEnding,
   rowFiles,
   subject,
   subjectRoom,
-  thinking,
-  THOUGHT_LABEL,
-  thoughtLine,
+  thoughtBlock,
   verb,
   type Branch,
   type Entry,
@@ -69,13 +69,15 @@ import {
   type Row,
   type Run,
 } from "../group.ts"
-import { words, type ToolPart } from "../session.ts"
+import type { ToolPart } from "../session.ts"
 import { subagentSession } from "../subagent.ts"
+import type { Same } from "../exchange.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
 import { toneColor } from "./tone.ts"
-import { GUTTER, type PartProps } from "./transcript.tsx"
+import { ExchangeRows } from "./exchange.tsx"
+import { GUTTER, usePart, type PartProps } from "./transcript.tsx"
 
 /** Lines of output under a row before the rest is counted. */
 const HEAD_LINES = 5
@@ -89,11 +91,31 @@ function useLineWidth() {
 }
 
 /**
- * A part's share of its group: a call's rows, or a thought's `thinking`
- * node, and, for the group's first part, its header. The host draws calls
- * and thoughts in slots of their own; both draw through this.
+ * What a part draws (`partDraws`): a call its share of its group, a thought
+ * its block, a question or answer call its rows (a kernel cell both: its
+ * other calls' share, then the rows of the questions or answers it made). The host draws calls and
+ * thoughts in slots of their own; both draw through this.
  */
-export function GroupRow(props: PartProps & { detail: Accessor<Detail> }) {
+export function GroupRow(props: PartProps & { detail: Accessor<Detail>; same: Same }) {
+  const draws = createMemo(() => partDraws(props.host.messages(props.sessionID), props.messageID, props.partID))
+  return (
+    <Switch>
+      <Match when={draws() === "group"}>
+        <CallGroup {...props} />
+        <ExchangeRows {...props} partID={Option.some(props.partID)} />
+      </Match>
+      <Match when={draws() === "thought"}>
+        <ThoughtBlock {...props} />
+      </Match>
+      <Match when={draws() === "exchange"}>
+        <ExchangeRows {...props} partID={Option.some(props.partID)} />
+      </Match>
+    </Switch>
+  )
+}
+
+/** A call's share of its group: its rows and, for the group's first call, its header. */
+function CallGroup(props: PartProps & { detail: Accessor<Detail> }) {
   const entries = createMemo((): Entry[] => groupEntries(props.host.messages(props.sessionID), props.messageID, props.partID))
   const run = createMemo((): Call[] => entryCalls(entries()))
   const first = createMemo(() => {
@@ -107,19 +129,19 @@ export function GroupRow(props: PartProps & { detail: Accessor<Detail> }) {
       props.detail() !== "overview" &&
       followsGroup(props.host.messages(props.sessionID), props.messageID, props.partID),
   )
-  // The nodes the tree shows at this level, in order; the connector depends on the whole list.
+  // The rows the tree shows at this level, in order; the connector depends on the whole list.
   const shown = createMemo((): Node[] => levelNodes(entries(), props.detail()))
   const rowsShown = createMemo(() => nodeRows(shown()))
-  const running = createMemo(() => run().some((call) => outcome(call.part) === "running") || thinking(entries()))
+  const running = createMemo(() => run().some((call) => outcome(call.part) === "running"))
   const now = useNow(running)
   // One row needs no header, the row is the group's line, unless a cell's description heads it.
   const single = createMemo(() => alone(run(), shown(), props.detail()))
   const glyph = createMemo((): Lead => {
-    const lead = groupLead(run(), now(), thinking(entries()))
+    const lead = groupLead(run(), now())
     return { char: lead.char, color: toneColor(props.host.theme(), lead.tone) }
   })
   return (
-    <Show when={groupShows(entries(), props.detail())}>
+    <Show when={entries().length > 0}>
       <box flexDirection="column" flexShrink={0} paddingTop={apart() ? 1 : 0}>
         <Show when={first() && !single()}>
           <Header host={props.host} runs={(width) => groupHeader(entries(), width)} glyph={glyph()} />
@@ -127,31 +149,15 @@ export function GroupRow(props: PartProps & { detail: Accessor<Detail> }) {
         <For each={shown()}>
           {(node, index) => (
             <Show when={nodeOwner(node) === props.partID}>
-              <Switch>
-                <Match when={node.type === "thought" ? node.thought : undefined}>
-                  {(thought) => (
-                    <ThoughtNode
-                      host={props.host}
-                      text={thought().text}
-                      branch={branch(index(), shown().length, false)}
-                      detail={props.detail()}
-                    />
-                  )}
-                </Match>
-                <Match when={node.type === "row" ? node.row : undefined}>
-                  {(row) => (
-                    <TreeRow
-                      host={props.host}
-                      row={row()}
-                      branch={branch(index(), shown().length, single())}
-                      glyph={glyph()}
-                      detail={props.detail()}
-                      lastCommand={row() === lastCommand(rowsShown(), running())}
-                      now={now}
-                    />
-                  )}
-                </Match>
-              </Switch>
+              <TreeRow
+                host={props.host}
+                row={node.row}
+                branch={branch(index(), shown().length, single())}
+                glyph={glyph()}
+                detail={props.detail()}
+                lastCommand={node.row === lastCommand(rowsShown(), running())}
+                now={now}
+              />
             </Show>
           )}
         </For>
@@ -164,30 +170,31 @@ export function GroupRow(props: PartProps & { detail: Accessor<Detail> }) {
 export const ToolRow = GroupRow
 
 /**
- * A thought as a node of its step's tree: `├ thinking  <first line>` below
- * All, the label in the call rows' colour and the words faint; at All the
- * label alone, with the whole thought hung under it as a call's body hangs.
+ * A thought between the calls it came between: `∴` and its words, faint and
+ * italic, cut at two lines below All and whole at All (group.ts
+ * `thoughtBlock`).
  */
-function ThoughtNode(props: { host: Host; text: string; branch: Branch; detail: Detail }) {
+function ThoughtBlock(props: PartProps & { detail: Accessor<Detail> }) {
   const theme = () => props.host.theme()
+  const width = useLineWidth()
+  const part = usePart(props)
+  const text = createMemo(() => {
+    const words = part()
+    return words?.type === "reasoning" ? words.text : ""
+  })
+  // The block's lines take the lead's columns too: `∴ ` leads them.
+  const lines = createMemo(() => thoughtBlock(text(), props.detail(), width() + 2))
+  // Below the overview a blank row sets it apart from the calls above it; the calls it led to follow it close.
+  const apart = createMemo(() => props.detail() !== "overview" && followsGroup(props.host.messages(props.sessionID), props.messageID, props.partID))
   return (
-    <box flexDirection="column" flexShrink={0}>
-      <box paddingLeft={GUTTER}>
-        <text wrapMode="none" truncate fg={theme().text.muted}>
-          {props.branch.connector ?? ""} {THOUGHT_LABEL}
-          <Show when={props.detail !== "all"}>
-            {"  "}
-            <span style={{ fg: theme().text.faint }}>{thoughtLine(props.text)}</span>
-          </Show>
-        </text>
-      </box>
-      <Show when={props.detail === "all"}>
-        <Hang host={props.host} rail={props.branch.rail}>
-          <text fg={theme().text.faint} wrapMode="word">
-            {words(props.text)}
+    <box flexDirection="column" flexShrink={0} paddingLeft={GUTTER} paddingTop={apart() ? 1 : 0}>
+      <For each={lines()}>
+        {(line) => (
+          <text wrapMode="none" fg={theme().text.faint} attributes={TextAttributes.ITALIC}>
+            {line}
           </text>
-        </Hang>
-      </Show>
+        )}
+      </For>
     </box>
   )
 }

@@ -24,7 +24,7 @@ test("one answer that differs tells the agent to revise, naming question, assump
       "This differs from your assumption: revise the work that rests on it, and say what you changed.",
     ].join("\n"),
   )
-  expect(letter.description).toBe("answered · Which port should the dev server use? → 3000")
+  expect(letter.description).toBe("answered q1 · 3000 · ≠ differs from the assumption")
   expect(letter.metadata).toEqual({
     source: "questions",
     answers: [{ id: "q1", question: "Which port should the dev server use?", header: "Port", assume: "8080", answer: "3000", matches: false }],
@@ -74,7 +74,7 @@ test("three answers are one letter: each question, assumption and answer, and on
       "Revise the work that rests on q1 and q4, and say what you changed; the rest are what you assumed.",
     ].join("\n"),
   )
-  expect(letter.description).toBe("answered 3 · Which port should the dev ser… → 3000 · Keep the --legacy flag? → Yes · Which test runner? → vitest")
+  expect(letter.description).toBe("answered 3 · q1 3000 ≠ · q2 Yes = · q4 vitest ≠")
   expect(letter.metadata.answers?.map((answer) => [answer.id, answer.matches])).toEqual([
     ["q1", false],
     ["q2", true],
@@ -105,7 +105,7 @@ test("a question dismissed beside an answer is named after it, in the same messa
       "q4 dismissed: your assumption stands (Which test runner? You assumed: bun test)",
     ].join("\n"),
   )
-  expect(letter.description).toBe("answered · Which port should the dev server use? → 3000 · q4 dismissed")
+  expect(letter.description).toBe("answered q1 · 3000 · ≠ differs from the assumption · q4 dismissed")
   expect(letter.metadata.dismissed).toEqual(["q4"])
   expect(letter.metadata.answers?.map((answer) => answer.id)).toEqual(["q1"])
 })
@@ -123,12 +123,11 @@ test("with several answers, the dismissed ones follow the line naming what to re
   expect(letter.description).toEndWith("· q2 dismissed")
 })
 
-test("the notice line keeps each side to one line and sixty characters", () => {
-  const letter = letterOf([{ question: { ...port, question: `Which${" very".repeat(30)} long question?` }, answer: "line one\nline two" }])
-  const [question = "", answer = ""] = letter.description.replace("answered · ", "").split(" → ")
-  expect([...question].length).toBe(60)
-  expect(question.endsWith("…")).toBe(true)
-  expect(answer).toBe("line one line two")
+test("the notice line keeps the answer on one line and whole, and marks it as the assumption when it is", () => {
+  const long = `line one${" and more".repeat(30)}\nline two`
+  const letter = letterOf([{ question: port, answer: long }])
+  expect(letter.description).toBe(`answered q1 · ${long.replace("\n", " ")} · ≠ differs from the assumption`)
+  expect(letterOf([{ question: port, answer: "8080" }]).description).toBe("answered q1 · 8080 · = as assumed")
 })
 
 test("excerpt cuts on code points and leaves short text alone; listed joins with and", () => {
