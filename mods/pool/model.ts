@@ -172,6 +172,14 @@ export interface FleetConfig {
  */
 export const DEFAULT_FLEET: FleetConfig = { host: "this host", settleMs: 10 * 60_000, startCost: 0.005, pollMs: 30_000 }
 
+/**
+ * The providers whose worker start goes on past a peer that does not answer the launch agreement in time
+ * (launch-admission.md): it is admitted on the peers that answered and this host's reservation, and says whom it
+ * skipped. A peer that answers and refuses, an old peer and a clock-skewed peer still hold it; every other provider's
+ * start still waits for every peer.
+ */
+export const SILENT_PEER_PASSES: ReadonlySet<string> = new Set(["opencode-go"])
+
 /** The pool whose quota paces a provider: the one it is placed through, else the one it is only measured through. */
 const measuredBy = (config: Config, providerID: string): PoolId | undefined =>
   Object.hasOwn(config.providers, providerID)
@@ -2549,6 +2557,9 @@ export const layer = (config: Config) =>
 
       const reserveLaunch = Effect.fn("Pool.reserveLaunch")(function* (input: LaunchRequest) {
         const id = launchKey(input.launchID)
+        // A silent peer this start goes on past, with why (SILENT_PEER_PASSES): said in the admitted answer and the log.
+        const passesSilence = SILENT_PEER_PASSES.has(input.providerID)
+        const skipped = new Map<string, string>()
         const held = (reason: string, reasonCode: "fleet-busy" | "fleet-unavailable" = "fleet-busy") =>
           Clock.currentTimeMillis.pipe(Effect.map((now): Pace => ({
             ok: false, measured: true, reason, reasonCode, retryAt: nextRetryAt(now, [now + UNREAD_RETRY_MS]), admission: "held", eligible: [],
@@ -2579,14 +2590,19 @@ export const layer = (config: Config) =>
             launchQueues.set(poolID.value, LaunchQueue.take(queue, turn.value, now))
             return turnHeld(turn.value, now)
           }
-          const replies = yield* Effect.forEach(peers.names, (peer) => Effect.gen(function* () {
-            const report = yield* peers.report(peer)
+          const replies = (yield* Effect.forEach(peers.names, (peer) => Effect.gen(function* () {
+            const answered = yield* peers.report(peer).pipe(
+              Effect.map(Option.some),
+              Effect.catchTag("PeerUnreachable", (error) => passesSilence ? Effect.sync(() => { skipped.set(peer, error.message); return Option.none() }) : Effect.fail(error)),
+            )
+            if (Option.isNone(answered)) return Option.none()
+            const report = answered.value
             if (report.launchProtocol !== 1) return yield* new PeerUnreachable({ peer, message: "has not installed negotiated launch admission" })
             const received = yield* Clock.currentTimeMillis
             if (Math.abs(report.at - received) > FleetModel.SKEW_MS) return yield* new PeerUnreachable({ peer, message: "clock is outside the launch agreement's tolerance" })
             yield* sendFleet(FleetModel.TakeReport.make({ peer, report }))
-            return [peer, { report, seenAt: received }] as const
-          }), { concurrency: Math.max(1, peers.names.length) })
+            return Option.some([peer, { report, seenAt: received }] as const)
+          }), { concurrency: Math.max(1, peers.names.length) })).flatMap(Option.toArray)
           const live = { starts: yield* fleetStore.starts, peers: Object.fromEntries(replies) } satisfies FleetModel.FleetState
           const paced = yield* pace(input.providerID, input.model, input.sessionID, true, {}, "new-work", Option.some(live))
           const [answer, queued] = LaunchQueue.settle(launchQueues.get(poolID.value) ?? LaunchQueue.EMPTY, paced, yield* Clock.currentTimeMillis)
@@ -2599,7 +2615,10 @@ export const layer = (config: Config) =>
           }
           yield* changed
           yield* fleetStore.record(events.filter((event) => event._tag !== "StartRecorded"), live)
-          return answer
+          if (skipped.size === 0) return answer
+          const passed = `launch agreement skipped ${[...skipped].map(([peer, why]) => `${peer}: ${why}`).join("; ")}`
+          yield* Effect.logWarning(`dotfiles-opencode.pool: ${input.providerID} ${input.model}: ${passed}`)
+          return { ...answer, reason: `${answer.reason}; ${passed}` }
         })
         return yield* leases.lock(provider).withPermits(1)(Effect.gen(function* () {
           if (peers.names.length === 0) return yield* admission
@@ -2616,13 +2635,17 @@ export const layer = (config: Config) =>
           })
           return yield* Effect.gen(function* () {
             const answers = yield* Effect.forEach(peers.names, (peer) => peers.lease(peer, Lease.LeaseAsk.make(ask)).pipe(
-              Effect.timeout(leaseWaitMs), Effect.option,
-              Effect.map((answer) => {
-                if (Option.exists(answer, (value) => value.granted)) granted.push(peer)
-                return { peer, answer: Option.getOrUndefined(answer) }
+              Effect.timeout(leaseWaitMs),
+              Effect.match({
+                onFailure: (error) => ({ peer, answer: undefined, silence: Predicate.isTagged(error, "PeerUnreachable") ? error.message : `no answer in ${leaseWaitMs / 1000}s` }),
+                onSuccess: (answer) => {
+                  if (answer.granted) granted.push(peer)
+                  return { peer, answer, silence: "" }
+                },
               }),
             ), { concurrency: Math.max(1, peers.names.length) })
-            const decision = Lease.verdict(answers, false)
+            const decision = Lease.verdict(answers, passesSilence)
+            if (decision._tag === "send") for (const peer of decision.passedOver) skipped.set(peer, answers.find((item) => item.peer === peer)?.silence ?? "no answer")
             if (decision._tag === "unreachable") return yield* held(`launch agreement unavailable: ${decision.peers.join(", ")}`, "fleet-unavailable")
             if (decision._tag === "refused") return yield* held(`launch agreement held: ${decision.reasons.join("; ")}`)
             if (!(yield* leases.hold(id))) return yield* held("another host won the launch agreement; decide again")

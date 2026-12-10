@@ -179,3 +179,79 @@ it.effect("an unpaced launch counts once on the peer across retries, restarts an
     if (launched.size > 0) expect({ seed, quoted }).toMatchObject({ seed, quoted: expect.stringContaining(`counted for ${launched.size} agent`) })
   }
 }).pipe(Effect.scoped))
+
+
+// A peer's silence on a Go start (the providers SILENT_PEER_PASSES names): the start goes on the agreement of the peers that
+// answered and says whom it skipped; a refusal, an old or clock-skewed peer, and any other provider's start still hold.
+const GO = PoolId.make("opencode-go")
+type Third = "agrees" | "silent" | "refuses" | "skewed" | "legacy"
+const silentPeerWorld = (third: Third) => Effect.gen(function* () {
+  const pools = new Map<string, Model.Pool["Service"]>()
+  const boot = (host: string, names: ReadonlyArray<string>) => Effect.gen(function* () {
+    const unreachable = (name: string, message: string) => new PeerUnreachable({ peer: name, message })
+    const other = (name: string) => Option.match(Option.fromNullishOr(pools.get(name)), { onNone: () => Effect.fail(unreachable(name, "not a peer")), onSome: Effect.succeed })
+    // Only the launching host's view of "third" is altered; the other peer always answers as itself.
+    const altered = (name: string) => host === "mac" && name === "third"
+    const network = Layer.succeed(Peers, Peers.of({
+      names,
+      report: (name) => altered(name) && third === "silent"
+        ? Effect.fail(unreachable(name, "no answer in 15s"))
+        : Effect.flatMap(other(name), (pool) => pool.report.pipe(Effect.map((report) => {
+          if (!altered(name)) return report
+          if (third === "skewed") return { ...report, at: report.at - 10 * 60_000 }
+          if (third === "legacy") { const { launchProtocol: _version, ...old } = report; return old }
+          return report
+        }))),
+      lease: (name, message) => altered(name) && third === "silent"
+        ? Effect.fail(unreachable(name, "no answer in 15s"))
+        : altered(name) && third === "refuses" && message._tag === "Ask"
+          ? Effect.succeed({ granted: false, reason: "it lent the lease to another host" })
+          : Effect.flatMap(other(name), (pool) => pool.lease(message)),
+      push: (name) => Effect.fail(unreachable(name, "takes no pushes")),
+    }))
+    const reading = { at: NOW, windows: [{ name: "5h", utilization: 0.1, resetAt: NOW + HOUR }, { name: "7d", utilization: 0.044, resetAt: NOW + WEEK }] }
+    const externals = Layer.mergeAll(
+      network, Layer.succeed(Lease.Leases, Lease.make({ quietMs: 0 })),
+      Logins.layer({ connections: new Map([
+        [ANTHROPIC, [{ type: "credential", method: "oauth", id: "a", label: "Claude" }]],
+        [GO, [{ type: "credential", method: "key", id: "g", label: "Go" }]],
+      ]), marks: [] }, () => [], (pool) => (pool === GO ? "key" : "oauth")),
+      Quota.layer(new Map([[ANTHROPIC, new Map([["a", reading]])], [GO, new Map([["g", reading]])]]), new Map()),
+      Ledger.layer(), Fleet.layer(new Map()), Resets.layer(), Owner.layer(Owner.empty()),
+    )
+    const services = yield* Layer.build(Model.layer({ cacheLifeMs: HOUR, providers: { anthropic: ANTHROPIC, "opencode-go": GO }, fleet: { ...Model.DEFAULT_FLEET, host } }).pipe(Layer.provide(externals)))
+    const pool = Context.get(services, Model.Pool)
+    pools.set(host, pool)
+    return pool
+  })
+  yield* boot("workbox", ["mac", "third"])
+  yield* boot("third", ["mac", "workbox"])
+  const mac = yield* boot("mac", ["workbox", "third"])
+  return (providerID: string, model: string) => mac.reserveLaunch({ providerID, model, sessionID: "parent", launchID: `${providerID}-one` })
+})
+
+it.effect("a Go start goes on past a peer that does not answer, and says which peer it skipped", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const launch = yield* silentPeerWorld("silent")
+  const answer = yield* launch("opencode-go", "deepseek-v4-pro")
+  expect(answer).toMatchObject({ ok: true })
+  expect(answer.reason).toContain("launch agreement skipped third: no answer in 15s")
+}).pipe(Effect.scoped))
+
+it.effect("any other provider's start is held by a peer that does not answer, as before", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const launch = yield* silentPeerWorld("silent")
+  const answer = yield* launch("anthropic", "claude-opus-5-5")
+  expect(answer).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
+  expect(answer.reason).toContain("launch agreement unavailable: third")
+}).pipe(Effect.scoped))
+
+it.effect("a Go start is held by a peer that answers and refuses, an old peer and a clock-skewed peer", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const agreed = yield* (yield* silentPeerWorld("agrees"))("opencode-go", "deepseek-v4-pro")
+  expect(agreed).toMatchObject({ ok: true })
+  expect(agreed.reason).not.toContain("skipped")
+  expect(yield* (yield* silentPeerWorld("refuses"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-busy", reason: expect.stringContaining("launch agreement held: third") })
+  expect(yield* (yield* silentPeerWorld("legacy"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
+  expect(yield* (yield* silentPeerWorld("skewed"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
+}).pipe(Effect.scoped))
