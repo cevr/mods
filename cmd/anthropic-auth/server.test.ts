@@ -214,6 +214,8 @@ function makeMockContext(directory = '/scratch/anthropic-auth-seam') {
   const rpcEvents: Array<{ id: string; name: string; payload: Tree }> = []
   const connections: Array<{ type: 'credential'; id: string; label: string }> = []
   const agentSettings = new Map<string, Record<string, unknown>>()
+  // Each session's metadata, by id: a subagent's chosen cache lifetime (cmd/cache's lever).
+  const sessionMetadata = new Map<string, Record<string, unknown>>()
   const handoffs: Array<unknown> = []
   // What the pool answers the next handoffs, in order; once none is left, Send.
   const handoffAnswers: Array<Handoff> = []
@@ -307,6 +309,7 @@ function makeMockContext(directory = '/scratch/anthropic-auth-seam') {
           hooks.set(name, callback)
           return { dispose: Effect.void }
         }),
+      get: (input: { sessionID: string }) => Effect.succeed({ id: input.sessionID, metadata: sessionMetadata.get(input.sessionID) }),
     },
     // Each agent's request settings, by id; an agent not listed sets none.
     agent: {
@@ -317,6 +320,7 @@ function makeMockContext(directory = '/scratch/anthropic-auth-seam') {
   return {
     ctx,
     agentSettings,
+    sessionMetadata,
     host: host as unknown as Host,
     run,
     advance,
@@ -3917,6 +3921,67 @@ describe('credential choice, wire extras and quota readings', () => {
           agentSettings.set('planner', settings)
           expect(breakpoints((await sendAs(sessionHooks, oneHour)).body)).toEqual(Array(4).fill(oneHour))
         }
+      })
+    })
+
+    describe("a session's chosen lifetime (the subagent tool's cacheLifetime, cmd/cache)", () => {
+      test('is written on every breakpoint over its agent\'s own, and the pool\'s named one still wins', async () => {
+        const { ctx, sessionHooks, agentSettings, sessionMetadata } = twoAccounts()
+        agentSettings.set('planner', { cacheTTL: '5m' })
+        sessionMetadata.set('ses_one', { cacheTTL: '1h' })
+        await plugin.setup(ctx)
+        const send = async (headers: Record<string, string>) => {
+          const event: RequestEvent = { sessionID: 'ses_one', agent: 'planner', model, kind: 'primary', request: roleRequest(headers) }
+          await sessionHooks.get('http.request')(event)
+          return (event.request as Request).clone().json()
+        }
+
+        expect(breakpoints(await send({}))).toEqual(Array(4).fill({ type: 'ephemeral', ttl: '1h' }))
+        expect(breakpoints(await send({ 'x-opencode-cache-ttl': '5m' }))).toEqual(Array(4).fill(fiveMinutes))
+        // A session that chose none keeps its agent's.
+        sessionMetadata.delete('ses_one')
+        expect(breakpoints(await send({}))).toEqual(Array(4).fill(fiveMinutes))
+      })
+    })
+
+    describe("the cache plugin's keep-warm ping", () => {
+      const ping = async (sessionHooks: SessionHooks, extra: Record<string, unknown>) => {
+        const request = roleRequest({ 'x-opencode-keep-warm': '1', 'x-opencode-cache-ttl': '5m' })
+        const body = { ...(await request.json()), max_tokens: 32_000, ...extra }
+        const event: RequestEvent = { sessionID: 'ses_one', model, kind: 'generate', request: new Request(request.url, { method: 'POST', headers: request.headers, body: JSON.stringify(body) }) }
+        await sessionHooks.get('http.request')(event)
+        const sent = event.request as Request
+        return { sent, body: await sent.clone().json() }
+      }
+
+      test('asks for one output token, keeps thinking and every breakpoint as they came, and is stripped', async () => {
+        const { ctx, sessionHooks } = twoAccounts()
+        await plugin.setup(ctx)
+
+        const { sent, body } = await ping(sessionHooks, {})
+
+        expect(sent.headers.has('x-opencode-keep-warm')).toBe(false)
+        expect(body.max_tokens).toBe(1)
+        expect(breakpoints(body)).toEqual(Array(4).fill(fiveMinutes))
+      })
+
+      test('with budgeted thinking, one token past the budget: the thinking is the cached request\'s', async () => {
+        const { ctx, sessionHooks } = twoAccounts()
+        await plugin.setup(ctx)
+
+        const { body } = await ping(sessionHooks, { thinking: { type: 'enabled', budget_tokens: 1024 } })
+
+        expect(body.max_tokens).toBe(1025)
+        expect(body.thinking).toEqual({ type: 'enabled', budget_tokens: 1024 })
+      })
+
+      test('a request without the header keeps its output budget', async () => {
+        const { ctx, sessionHooks } = twoAccounts()
+        await plugin.setup(ctx)
+        const request = roleRequest({})
+        const event: RequestEvent = { sessionID: 'ses_one', model, kind: 'generate', request: new Request(request.url, { method: 'POST', headers: request.headers, body: JSON.stringify({ ...(await request.json()), max_tokens: 32_000 }) }) }
+        await sessionHooks.get('http.request')(event)
+        expect((await (event.request as Request).clone().json()).max_tokens).toBe(32_000)
       })
     })
 

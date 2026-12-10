@@ -29,7 +29,7 @@ export const fromContext = (ctx: Plugin.Context) =>
         sent: Stream.suspend(() => ctx.rpc(CACHE_LEDGER).events.subscribe("sent")).pipe(
           // Its data, whether the host hands the event that carries it or the data alone.
           Stream.flatMap((event) => Stream.fromIterable(Option.toArray(Option.orElse(decodeSent(event.data), () => decodeSent(event))))),
-          Stream.map(({ sessionID, at, ttlMs }) => ({ session: sessionID, at, ttlMs })),
+          Stream.map(({ sessionID, at, ttlMs, kept }) => ({ session: sessionID, at, ttlMs, ...(kept === undefined ? {} : { kept }) })),
           // With no cache mod there is no clock: no status is due. No retry: an idle kernel polls nothing.
           Stream.catchCause(() => Stream.empty),
         ),

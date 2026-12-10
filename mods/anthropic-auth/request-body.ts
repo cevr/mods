@@ -27,6 +27,9 @@ function hasRewriteMarker(parsed: Record<string, unknown>): boolean {
   return !hasUserMessage(parsed) || parsed.system.some(isBillingBlock)
 }
 
+/** A session's chosen lifetime from its metadata (the lifetime table's, mods/pool/lifetimes.ts). */
+export { chosenLifetime } from "@dotfiles/opencode-pool/lifetimes"
+
 /** The cache lifetimes Anthropic accepts on a breakpoint. */
 export type CacheTTL = "5m" | "1h"
 
@@ -92,6 +95,18 @@ export interface CacheLifetimes {
 }
 
 /**
+ * The fewest output tokens a keep-warm ping may ask for without changing what
+ * it reads: its thinking stays as the session's requests send it (a change of
+ * it would miss the messages' cache), so a budgeted thinking asks for one
+ * token past its budget; otherwise one token.
+ */
+export const minimalOutput = (parsed: Record<string, unknown>): number => {
+  const thinking = parsed.thinking
+  if (isRecord(thinking) && thinking.type === "enabled" && typeof thinking.budget_tokens === "number") return thinking.budget_tokens + 1
+  return 1
+}
+
+/**
  * Rewrite the full request body: sanitize system prompt and prefix tool names,
  * and write its cache breakpoints for the lifetimes given (`CacheLifetimes`).
  * A body that is not a JSON object goes out as it came; a tool name with no
@@ -102,6 +117,7 @@ export function rewriteRequestBody(
   version: string = CLAUDE_CODE_VERSION,
   aliases: ToolNameAliasTable = statelessToolNameAliases(),
   lifetimes: CacheLifetimes = {},
+  ping = false,
 ): Result.Result<string, ToolNameRejected> {
   const value = parseJson(body)
   if (!isRecord(value)) return Result.succeed(body)
@@ -129,6 +145,7 @@ export function rewriteRequestBody(
   parsed.system = system
   if (lifetimes.named !== undefined) setCacheTTL(parsed, lifetimes.named)
   else if (lifetimes.own !== undefined && hasBreakpointTTL(parsed)) setCacheTTL(parsed, lifetimes.own)
+  if (ping) parsed.max_tokens = minimalOutput(parsed)
 
   return prefixToolNames(parsed, alreadyPrefixed, aliases)
 }

@@ -94,6 +94,8 @@ export const Step = Schema.Struct({
   cost: Schema.Number,
   /** The assistant message the step wrote, when the host named it; a ledger from before has none. */
   messageID: Schema.optionalKey(Schema.String),
+  /** A keep-warm ping of the session's cache (the cache mod's), not a turn's step. */
+  keepWarm: Schema.optionalKey(Schema.Literal(true)),
 })
 export type Step = typeof Step.Type
 

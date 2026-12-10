@@ -34,6 +34,21 @@ export function takeCacheTTL(request: Request): {
   return { request: new Request(request, { headers }), ttl: isCacheTTL(named) ? named : undefined }
 }
 
+/**
+ * The request header the cache plugin sets in `model.request` on its keep-warm
+ * ping (a generate request that only reads the session's cached prefix): the
+ * body asks for the smallest output Anthropic allows. It never reaches Anthropic.
+ */
+export const KEEP_WARM_HEADER = "x-opencode-keep-warm"
+
+/** The request without the keep-warm header, and whether it carried it. */
+export function takeKeepWarm(request: Request): { readonly request: Request; readonly ping: boolean } {
+  if (!request.headers.has(KEEP_WARM_HEADER)) return { request, ping: false }
+  const headers = new Headers(request.headers)
+  headers.delete(KEEP_WARM_HEADER)
+  return { request: new Request(request, { headers }), ping: true }
+}
+
 /** Where a refused request goes: nowhere. Fetching it answers at once, offline. */
 export const REFUSED_URL = "data:text/plain,"
 

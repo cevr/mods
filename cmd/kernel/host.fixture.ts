@@ -101,7 +101,7 @@ export interface World {
   /** ses_1's subagents still at work, as the host's children say (cmd/kernel/children.ts), stood in. */
   readonly children?: ReadonlyArray<RunningChild>
   /** The cache mod's `sent` events, each a request as it goes out; without it none comes. */
-  readonly sent?: Queue.Queue<{ readonly sessionID: string; readonly at: number; readonly ttlMs: number }>
+  readonly sent?: Queue.Queue<{ readonly sessionID: string; readonly at: number; readonly ttlMs: number; readonly kept?: boolean }>
 }
 
 /** A handle's reading, as the wakes' registry answers `get` (mods/wake/handle.ts `Reading`). */

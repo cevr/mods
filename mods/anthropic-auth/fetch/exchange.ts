@@ -36,6 +36,7 @@ import {
   routed,
   setOAuthHeaders,
   takeCacheTTL,
+  takeKeepWarm,
   takeCredentialChoice,
   unsignedResponse,
 } from "./request.ts"
@@ -94,6 +95,11 @@ export interface Exchange {
    * none Anthropic takes or cannot be read.
    */
   readonly ownCacheTTL: (agentID: string) => Effect.Effect<CacheTTL | undefined>
+  /**
+   * The lifetime the session itself chose (the subagent tool's `cacheLifetime`, kept in its metadata,
+   * mods/pool/lifetimes.ts): written on every breakpoint unless the pool named one. None when it chose none.
+   */
+  readonly chosenCacheTTL?: (sessionID: string) => Effect.Effect<CacheTTL | undefined>
   /** Whether the setup still runs; a disposed one leaves requests as they are. */
   readonly active: () => boolean
 }
@@ -228,7 +234,8 @@ export const onRequest =
       if (event.model.providerID !== INTEGRATION_ID) return
       const choice = takeCredentialChoice(event.request)
       const cache = takeCacheTTL(choice.request)
-      event.request = cache.request
+      const keepWarm = takeKeepWarm(cache.request)
+      event.request = keepWarm.request
       const login = yield* auth.login(choice.credentialID).pipe(
         Effect.catchTag("LoginRefused", (refused) =>
           Effect.sync(() => {
@@ -307,9 +314,10 @@ export const onRequest =
       if (!exchange.active()) return
       // Another plugin's lifetime for this request wins over the agent's own.
       const own = cache.ttl === undefined && event.agent !== undefined ? yield* exchange.ownCacheTTL(event.agent) : undefined
+      const chosen = cache.ttl === undefined && exchange.chosenCacheTTL !== undefined ? yield* exchange.chosenCacheTTL(event.sessionID) : undefined
       if (!exchange.active()) return
       const aliases = new ToolNameAliasTable({ maxEntries: MAX_REQUEST_ALIAS_ENTRIES, maxBytes: MAX_REQUEST_ALIAS_BYTES })
-      const rewrittenBody = bodyText === undefined ? undefined : rewriteRequestBody(bodyText, version, aliases, { named: cache.ttl, own })
+      const rewrittenBody = bodyText === undefined ? undefined : rewriteRequestBody(bodyText, version, aliases, { named: cache.ttl ?? chosen, own }, keepWarm.ping)
       if (rewrittenBody !== undefined && Result.isFailure(rewrittenBody)) {
         aliases.dispose()
         return yield* rewrittenBody.failure

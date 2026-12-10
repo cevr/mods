@@ -220,7 +220,7 @@ export const CACHE_LEDGER = {
     sent: {
       schema: {
         type: "object",
-        properties: { sessionID: { type: "string" }, at: { type: "number" }, ttlMs: { type: "number" } },
+        properties: { sessionID: { type: "string" }, at: { type: "number" }, ttlMs: { type: "number" }, kept: { type: "boolean" } },
         required: ["sessionID", "at", "ttlMs"],
       },
     },
@@ -231,8 +231,11 @@ export const CACHE_LEDGER = {
 export const CacheClock = Schema.Struct({ at: Schema.Number, ttlMs: Schema.Number })
 export type CacheClock = typeof CacheClock.Type
 
-/** The `sent` event: a session's primary request went out. */
-export const SentClock = Schema.Struct({ sessionID: Schema.String, at: Schema.Number, ttlMs: Schema.Number })
+/**
+ * The `sent` event: a session's primary request went out. `kept`: the cache mod's keep-warm decides whether this
+ * cache is kept warm, so no other wake keeps it for warmth (the kernel's status stands down).
+ */
+export const SentClock = Schema.Struct({ sessionID: Schema.String, at: Schema.Number, ttlMs: Schema.Number, kept: Schema.optionalKey(Schema.Boolean) })
 export type SentClock = typeof SentClock.Type
 
 /** The steps method's question. */

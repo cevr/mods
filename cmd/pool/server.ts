@@ -141,6 +141,7 @@ import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld,
 import { compactionRetry, deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, rememberSentPlacement, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
+import { chosenLifetime } from "@dotfiles/opencode-pool/lifetimes"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
 import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
 import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
@@ -1326,11 +1327,24 @@ export const make = <R = never,>(
       // `request.settings.cacheTTL`) holds its session on a login only that long, until the session
       // outlives it: the pool then gives it the provider's lifetime, which the request asks for
       // through CACHE_TTL_HEADER. An agent the host cannot name keeps the provider's lifetime.
-      const agentCacheLife = (agentID: string) =>
-        ctx.agent.get({ agentID: Agent.ID.make(agentID) }).pipe(
-          Effect.map((agent) => ttlMs(agent.data.request.settings?.["cacheTTL"])),
-          Effect.orElseSucceed(() => undefined),
-        )
+      // A session that chose its own lifetime (the subagent tool's `cacheLifetime`, kept in its metadata,
+      // mods/pool/lifetimes.ts) holds that one instead of its agent's.
+      const agentCacheLife = (agentID: string, sessionID?: string) =>
+        Effect.gen(function* () {
+          const chosen = yield* Option.match(Schema.decodeUnknownOption(HostSessionID)(sessionID), {
+            onNone: () => Effect.succeed(undefined),
+            onSome: (session) =>
+              ctx.session.get({ sessionID: session }).pipe(
+                Effect.map((info) => ttlMs(chosenLifetime(info.metadata))),
+                Effect.orElseSucceed(() => undefined),
+              ),
+          })
+          if (chosen !== undefined) return chosen
+          return yield* ctx.agent.get({ agentID: Agent.ID.make(agentID) }).pipe(
+            Effect.map((agent) => ttlMs(agent.data.request.settings?.["cacheTTL"])),
+            Effect.orElseSucceed(() => undefined),
+          )
+        })
 
       // A fork's requests read its source's cache (the host keys the cache by the source), so a
       // fork with no cache of its own goes where its source's is. A session the host cannot read
@@ -1395,7 +1409,7 @@ export const make = <R = never,>(
         },
         withHandoff: boolean,
       ) =>
-        untilAdmitted(event, Effect.all([agentCacheLife(event.agent), cacheOf(event.sessionID), priorityOf(event)]).pipe(
+        untilAdmitted(event, Effect.all([agentCacheLife(event.agent, event.sessionID), cacheOf(event.sessionID), priorityOf(event)]).pipe(
           Effect.flatMap(([cacheLifeMs, source, priority]) =>
             withPool((pool) =>
               pool.place({
@@ -1549,7 +1563,7 @@ export const make = <R = never,>(
           const placeOnce = (): Effect.Effect<Option.Option<Unplaced>> =>
             Effect.gen(function* () {
               const [cacheLifeMs, source, priority] = yield* Effect.all([
-                agentCacheLife(event.agent),
+                agentCacheLife(event.agent, event.sessionID),
                 cacheOf(event.sessionID),
                 priorityOf(event),
               ])
@@ -1990,7 +2004,7 @@ export const make = <R = never,>(
             return yield* handoffUnavailable(request.sessionID)
           }
           if (request.keepalive === true) return Handoff.cases.Held.make({ message: "the keepalive's prepared login is held or no longer registered" })
-          const cacheLife = Option.fromUndefinedOr(yield* agentCacheLife(agent))
+          const cacheLife = Option.fromUndefinedOr(yield* agentCacheLife(agent, request.sessionID))
           const source = Option.fromUndefinedOr(yield* cacheOf(HostSessionID.make(request.sessionID)))
           const placed = yield* pool.place({
             priority,
@@ -2108,10 +2122,12 @@ export const make = <R = never,>(
           // Asked as the session wakes (idle compaction's `experimental.wake`), before its turn builds a request: the
           // placement its next primary request would get now, with its agent's lifetime, its fork's source and its
           // priority, recorded nowhere. A pool that cannot answer says it stays.
+          // The cache mod's keep-warm ping, priced: a keep-warm step on the session's login (Step.keepWarm), never a turn's.
+          keepWarm: (spent) => withPool((pool) => pool.keepWarmSpent(spent.sessionID, spent.cost, spent.login)).pipe(Effect.as({})),
           move: (query) => Effect.gen(function* () {
             const cacheLife = yield* Option.match(Option.fromUndefinedOr(query.agent), {
               onNone: () => Effect.succeed(Option.none<number>()),
-              onSome: (agent) => agentCacheLife(agent).pipe(Effect.map(Option.fromUndefinedOr)),
+              onSome: (agent) => agentCacheLife(agent, query.sessionID).pipe(Effect.map(Option.fromUndefinedOr)),
             })
             const source = yield* Option.match(Schema.decodeUnknownOption(HostSessionID)(query.sessionID), {
               onNone: () => Effect.succeed(Option.none<string>()),

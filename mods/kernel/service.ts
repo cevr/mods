@@ -221,8 +221,11 @@ export class CacheClock extends Context.Service<
   CacheClock,
   {
     readonly last: (session: KernelSessionId) => Effect.Effect<Option.Option<CacheTime>>
-    /** Each primary request as it goes out: its session, when, and its cache's lifetime. */
-    readonly sent: Stream.Stream<{ readonly session: string } & CacheTime>
+    /**
+     * Each primary request as it goes out: its session, when, and its cache's lifetime; `kept` when the cache mod's
+     * keep-warm decides that cache's warmth, so the idle status never wakes the session for it.
+     */
+    readonly sent: Stream.Stream<{ readonly session: string; readonly kept?: boolean } & CacheTime>
   }
 >()("dotfiles-opencode/kernel/CacheClock") {}
 

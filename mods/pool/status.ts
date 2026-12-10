@@ -23,7 +23,12 @@ export const LaunchRequest = Schema.Struct({
 export type LaunchRequest = typeof LaunchRequest.Type
 export { Hold } from "./hold.ts"
 
+/** The keepWarm method's question: the session a keep-warm ping read the cache of, and what it cost (USD). */
+export const KeepWarmSpent = Schema.Struct({ sessionID: Schema.String, cost: Schema.Number, login: Schema.optionalKey(Schema.String) })
+export type KeepWarmSpent = typeof KeepWarmSpent.Type
+
 /** The move method's question: the session, the provider and model of its next request, and the agent it runs under. */
+
 export const MoveQuery = Schema.Struct({
   sessionID: Schema.String,
   providerID: Schema.String,
@@ -96,6 +101,11 @@ export const POOL_STATUS = {
     limits: { input: { type: "object" }, output: { type: "object" } },
     /** Start, end, read or plan a push (push.ts `PushRequest`); the answer is a `PushAnswer`. A peer's `pool_push` forwards here over SSH. */
     push: { input: { type: "object" }, output: { type: "object" } },
+    /** A keep-warm ping's cost (`KeepWarmSpent`): recorded on the session's login as a keep-warm step, never a turn's. */
+    keepWarm: {
+      input: Schema.toStandardSchemaV1(KeepWarmSpent),
+      output: { type: "object" },
+    },
     /** Whether a session's next request would leave the login its cache lives on (`MoveQuery`, `MoveAnswer`); asked, nothing taken. */
     move: {
       input: Schema.toStandardSchemaV1(MoveQuery),

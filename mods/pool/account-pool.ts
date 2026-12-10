@@ -555,6 +555,8 @@ export const RecordStep = Schema.TaggedStruct("RecordStep", {
   messageID: Schema.optionalKey(Schema.String),
   /** The concrete account of a provider whose host chooses the login. */
   credentialID: Schema.optionalKey(Schema.String),
+  /** A keep-warm ping's cost, recorded as such: never a turn's step. */
+  keepWarm: Schema.optionalKey(Schema.Literal(true)),
 })
 export interface RecordStep extends Schema.Schema.Type<typeof RecordStep> {}
 
@@ -585,7 +587,7 @@ const recordStep = (
   const recent = state.recent[sessionID]
   return Effect.succeed([
     StepRecorded.make({
-      step: { at: now, sessionID, credentialID, cost, ...(messageID === undefined ? {} : { messageID }) },
+      step: { at: now, sessionID, credentialID, cost, ...(messageID === undefined ? {} : { messageID }), ...(command.keepWarm === true ? { keepWarm: true as const } : {}) },
       ...(recent === undefined ? {} : cacheFields(recent)),
     }),
   ])
