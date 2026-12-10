@@ -34,6 +34,8 @@ interface Cells {
   readonly bind: string
   readonly readBind: string
   readonly attach: string
+  /** Returns 1, "two" and `{ three = 3 }`. */
+  readonly threeValues: string
 }
 
 const fakeCells: Cells = {
@@ -44,6 +46,7 @@ const fakeCells: Cells = {
   bind: steps({ let: "answer", value: 41 }),
   readBind: steps({ showVar: "answer" }),
   attach: steps({ attach: ["a.png"] }),
+  threeValues: steps({ showMany: [1, "two", { three: 3 }] }),
 }
 
 const luauCells: Cells = {
@@ -54,6 +57,7 @@ const luauCells: Cells = {
   bind: "answer = 41",
   readBind: "return answer",
   attach: 'attach("a.png")',
+  threeValues: 'return 1, "two", { three = 3 }',
 }
 
 /** What a law runs against: the worker's command, its cells, and the host side's pieces a mutant may swap. */
@@ -84,6 +88,8 @@ const pathsOf = Effect.gen(function* () {
 const CRASH: ReadonlyArray<string> = ["/bin/sh", "-c", "read l; printf '%s\\n' '{\"type\":\"ready\",\"seq\":1,\"cell\":\"\",\"session\":\"s\"}'; read l; exit 3"]
 
 const fake: Target = { command: (paths) => ["bun", paths.fake], cells: fakeCells, prelude: LineJsonWorkers.withAttachRefused, wrap: (layer) => layer, engine: Option.some("luau"), crash: () => CRASH }
+/** The fake as a worker from before the protocol's additive fields (no `ended.values`, no snapshot frames). */
+const old = (target: Target): Target => ({ ...target, command: (paths) => [...target.command(paths), "old"] })
 const behind = (target: Target, mutation: string): Target => ({ ...target, command: (paths) => ["bun", paths.proxy, mutation, ...target.command(paths)] })
 
 type Services = FileSystem.FileSystem | Path.Path | Scope.Scope
@@ -211,6 +217,17 @@ const LAWS: ReadonlyArray<Law> = [
           }),
         ).pipe(Layer.provide(layer)),
     }),
+  },
+  {
+    name: "a cell that returns three values shows all three, in order, tab-separated",
+    check: (target) =>
+      run(target, (workers) =>
+        Effect.gen(function* () {
+          const result = yield* workers.evaluate(session, cell(target.cells.threeValues))
+          expect(result).toMatchObject({ ok: true, display: '1\ttwo\t{"three":3}' })
+        }),
+      ),
+    mutant: old,
   },
   {
     name: "an attach is refused with the words",

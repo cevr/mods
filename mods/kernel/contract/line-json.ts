@@ -4,7 +4,7 @@
 // as the suite's events.
 import { Cause, Effect, Option, Queue, Ref, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { decodeWorker, encodeHost, type HostFrame, shown, type WorkerFrame } from "../line-json.ts"
+import { decodeWorker, encodeHost, type HostFrame, shownEnd, type WorkerFrame } from "../line-json.ts"
 import { type Adapter, Answer, type Capability, Event, makeLog, Missing, type Tool } from "./adapter.ts"
 
 /** The limits the suite opens and runs cells with. */
@@ -59,7 +59,7 @@ export const lineJson: Adapter = {
               const printed = Option.getOrElse(Option.fromNullishOr((yield* Ref.get(output)).get(frame.cell)), () => "")
               yield* log.push(Event.OutputEnded({ cell: frame.cell }))
               return yield* log.push(
-                Event.Ended({ cell: frame.cell, ok: frame.status === "ok", display: `${printed}${shown(frame.value)}`, bindings: frame.bindings, attached: [] }),
+                Event.Ended({ cell: frame.cell, ok: frame.status === "ok", display: `${printed}${shownEnd(frame)}`, bindings: frame.bindings, attached: [] }),
               )
             }
             case "cut":

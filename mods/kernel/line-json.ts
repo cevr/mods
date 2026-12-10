@@ -63,6 +63,11 @@ export const WorkerFrame = Schema.Union([
     ...envelope,
     status: Schema.Literals(["ok", "error"]),
     value: Schema.Json,
+    /**
+     * Additive: every value the cell returned, in order, nil as null (`[]` when it returned none). A worker
+     * without it sends `value` alone (its first value), and the host shows that. Read on `status: "ok"` only.
+     */
+    values: Schema.optionalKey(Schema.Array(Schema.Json)),
     bindings: Schema.Array(Schema.String),
     lost: Schema.Array(Schema.String),
   }),
@@ -81,4 +86,11 @@ const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 export const shown = (value: Schema.Json): string => {
   if (Schema.is(Schema.String)(value)) return value
   return jsonText(value)
+}
+
+/** What a cell's `ended` shows after its output: its values separated by a tab (as print), else its one value; no value shows nothing. */
+export const shownEnd = (frame: { readonly status: "ok" | "error"; readonly value: Schema.Json; readonly values?: ReadonlyArray<Schema.Json> }): string => {
+  if (frame.status === "ok" && frame.values !== undefined) return frame.values.map(shown).join("\t")
+  if (frame.value === null) return ""
+  return shown(frame.value)
 }

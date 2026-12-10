@@ -45,7 +45,12 @@ export interface Cells {
   readonly held: Option.Option<{ readonly source: string; readonly tool: string }>
   /** Decodes JSON_TEXT inside the cell and ends on the value encoded back as JSON: `display`, JSON_TEXT itself. */
   readonly json: { readonly source: string; readonly display: string }
+  /** Returns 1, "two" and a table `{ three = 3 }` at once, where the language returns several values: each shows, in order. */
+  readonly multiValue: Option.Option<{ readonly source: string; readonly display: string }>
 }
+
+/** How a cell's several returned values show: each as a single value shows, separated by a tab, as print separates them. */
+const MULTI_SHOWN = '1\ttwo\t{"three":3}'
 
 /** The JSON text the `json` cell round-trips: keys in byte order, an integral number, a fraction, non-ASCII text, an empty object. */
 export const JSON_TEXT = '{"a":[1,2.5,{"b":"\u00fc"}],"c":true,"e":{}}'
@@ -82,6 +87,8 @@ const bunCells: Cells = {
   stored: Option.some({ source: "let kept = { list: [1, 2] }; let live = new Promise(() => {})", kept: "kept", live: "live", readKept: "kept.list.join(',')", display: "1,2" }),
   held: Option.some({ source: "let id; try { await tools.echo({}) } catch (error) { id = error.handle.id }; id", tool: "echo" }),
   json: { source: `JSON.stringify(JSON.parse(${JSON.stringify(JSON_TEXT)}))`, display: JSON_SHOWN },
+  // A JavaScript cell ends on one value.
+  multiValue: Option.none(),
 }
 
 const encodeSteps = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
@@ -106,6 +113,7 @@ const fakeCells: Cells = {
   stored: Option.none(),
   held: Option.none(),
   json: { source: steps({ decode: JSON_TEXT, as: "t" }, { encode: "t", as: "text" }, { showVar: "text" }), display: JSON_SHOWN },
+  multiValue: Option.some({ source: steps({ showMany: [1, "two", { three: 3 }] }), display: MULTI_SHOWN }),
 }
 
 /**
@@ -139,6 +147,7 @@ const luauCells: Cells = {
   held: Option.none(),
   // A JSON string is a Luau string literal: json.decode reads the text, json.encode writes keys in byte order.
   json: { source: `return json.encode(json.decode(${JSON.stringify(JSON_TEXT)}))`, display: JSON_SHOWN },
+  multiValue: Option.some({ source: 'return 1, "two", { three = 3 }', display: MULTI_SHOWN }),
 }
 
 /** The engines. `bun` is today's worker; `fake` the line-JSON stand-in (line-json-fake.ts). */

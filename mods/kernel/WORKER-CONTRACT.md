@@ -185,6 +185,8 @@ What a cell has, on every engine:
   text: it must equal `JSON.stringify(JSON.parse(JSON_TEXT))`. On Luau, `null` decodes to nil (an absent
   member, a hole in an array), and `encode` refuses NaN, infinities, functions, mixed or non-string keys and
   cycles with an error naming what it refused.
+- **W23** A cell that returns several values shows each, in order, separated by a tab as `print` separates them
+  (line-json: `ended.values`, below). A JavaScript cell ends on one value, so `bun` has no such cell.
 
 On `bun`, W20 and W21 are expected-difference records, naming what differs: W20 `[]` (measured: each replay gave
 the same frames and stdout), W21 `["display"]` (`Date.now` and `Math.random` are the process's own). On `fake`,
@@ -308,6 +310,21 @@ The worker answers `open` with exactly one frame before any other:
   the host's frames, so W20's replay stays byte for byte.
 - The host bounds it by `READY_MS` (10 s) from the start, as W1 does for Bun's `ready`; a worker that does not
   answer in time is killed. A second `open` gets no `ready` (the fake answers it with an `error`).
+
+### Additive fields and frames
+
+Each is optional: a worker without it still works, and the host degrades to what it did before. The fake sends
+each; `line-json-fake.ts old` is a worker from before them, the mutant of the host laws.
+
+**`ended.values`** (W23): every value the cell returned, in order, nil as `null`, `[]` when it returned none.
+`value` stays, the first value (`null` for none), for a host that reads it alone. The host reads `values` on
+`status: "ok"` and shows the values separated by a tab; without it, `value` (`null` shows nothing).
+
+```
+cell:  return 1, "two", { three = 3 }
+       {"type":"ended","seq":4,"cell":"c1","status":"ok","value":1,"values":[1,"two",{"three":3}],"bindings":[],"lost":[]}
+shows: 1<TAB>two<TAB>{"three":3}
+```
 
 ### What the proposal has that today's boundary lacks
 

@@ -27,12 +27,12 @@
 //
 // A graceful end (`stop`, the plugin unloading) sends `close` and gives the
 // worker `graceMs` to exit before its process group is killed.
-import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Queue, Random, Schema, Scope, Stream } from "effect"
+import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Random, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ABORTED } from "../model.ts"
 import { type CallState, CutReason, type Json, type SnapshotBinding } from "../frame.ts"
 import { unrestorable } from "../engine.ts"
-import { decodeWorker, encodeHost, type HostFrame, shown, type WorkerFrame } from "../line-json.ts"
+import { decodeWorker, encodeHost, type HostFrame, shownEnd, type WorkerFrame } from "../line-json.ts"
 // The attach refusal's words and prelude live with the protocol, which the suite's fake reads too.
 export { ATTACH_REFUSED, withAttachRefused } from "../line-json.ts"
 import type { KernelSessionId } from "../session.ts"
@@ -88,7 +88,7 @@ interface CallRecord {
 
 /** How a running cell came to its end: the worker's `ended`, or the host's cut. */
 const Ending = Schema.TaggedUnion({
-  ended: { ok: Schema.Boolean, value: Schema.Json, bindings: Schema.Array(Schema.String) },
+  ended: { ok: Schema.Boolean, shown: Schema.String, bindings: Schema.Array(Schema.String) },
   cut: { reason: CutReason },
 })
 type Ending = typeof Ending.Type
@@ -447,7 +447,7 @@ export const layer = (config: Config) =>
           if (cell.decided) return
           cell.decided = true
           yield* stopWaiting(cell)
-          Deferred.doneUnsafe(cell.ended, Effect.succeed(Ending.cases.ended.make({ ok: frame.status === "ok", value: frame.value, bindings: frame.bindings })))
+          Deferred.doneUnsafe(cell.ended, Effect.succeed(Ending.cases.ended.make({ ok: frame.status === "ok", shown: shownEnd(frame), bindings: frame.bindings })))
         })
 
       const receive = (session: KernelSessionId, handle: Handle, frame: WorkerFrame): Effect.Effect<void> =>
@@ -565,7 +565,7 @@ export const layer = (config: Config) =>
 
       /** The cell's answer from the worker's `ended`: what it printed, then its value (a cell that returns nothing shows its output alone). */
       const resultOfEnding = (running: Running, ending: Extract<Ending, { readonly _tag: "ended" }>): CellResult => {
-        if (!Predicate.isNull(ending.value)) running.display.append(shown(ending.value))
+        running.display.append(ending.shown)
         const result: CellResult = {
           ok: ending.ok,
           display: running.display.read(),

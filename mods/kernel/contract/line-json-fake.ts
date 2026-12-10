@@ -6,7 +6,8 @@
 // random numbers come from `open` alone, so a replay of the host's frames gives
 // the same frames back. It reacts to each host line fully before it reads the
 // next, exits 0 on `close` or when its stdin ends. Its one argument,
-// `no-ready`, makes it a mutant that never answers `open` (W1). It takes the
+// `no-ready`, makes it a mutant that never answers `open` (W1); `old` makes it
+// a worker from before the protocol's additive fields (no `ended.values`). It takes the
 // steps after the host's Luau prelude (line-json.ts ATTACH_PRELUDE), exactly
 // those words, as the Luau worker runs them: an `attach` step then fails with
 // the prelude's words, and without the prelude as calling an undefined
@@ -21,6 +22,7 @@ const Step = Schema.Union([
   Schema.Struct({ let: Schema.String, value: Json }),
   Schema.Struct({ let: Schema.String, plus: Schema.Tuple([Schema.String, Schema.Number]) }),
   Schema.Struct({ show: Json }),
+  Schema.Struct({ showMany: Schema.Array(Json) }),
   Schema.Struct({ showVar: Schema.String }),
   Schema.Struct({ showField: Schema.Tuple([Schema.String, Schema.String]) }),
   Schema.Struct({ showVars: Schema.Array(Schema.String) }),
@@ -99,17 +101,18 @@ const main = Effect.gen(function* () {
           yield* emit({ type: "settled", seq: yield* next, cell, call: id })
           return value
         }).pipe(permits.withPermits(1))
-      const step = (each: Step): Effect.Effect<Option.Option<Schema.Json>, CellFailed> =>
+      const step = (each: Step): Effect.Effect<Option.Option<ReadonlyArray<Schema.Json>>, CellFailed> =>
         Effect.gen(function* () {
           if ("print" in each) yield* output(`${each.print}\n`)
           else if ("value" in each) yield* bind(each.let, each.value)
           else if ("plus" in each) yield* bind(each.let, Number(yield* read(each.plus[0])) + each.plus[1])
-          else if ("show" in each) return Option.some(each.show)
-          else if ("showVar" in each) return Option.some(yield* read(each.showVar))
-          else if ("showVars" in each) return Option.some<Schema.Json>(yield* Effect.forEach(each.showVars, read))
+          else if ("show" in each) return Option.some([each.show])
+          else if ("showMany" in each) return Option.some(each.showMany)
+          else if ("showVar" in each) return Option.some([yield* read(each.showVar)])
+          else if ("showVars" in each) return Option.some([yield* Effect.forEach(each.showVars, read)])
           else if ("showField" in each) {
             const record = yield* read(each.showField[0])
-            if (Schema.is(Schema.Record(Schema.String, Json))(record)) return Option.fromNullishOr(record[each.showField[1]])
+            if (Schema.is(Schema.Record(Schema.String, Json))(record)) return Option.map(Option.fromNullishOr(record[each.showField[1]]), (value) => [value])
           } else if ("throw" in each) return yield* new CellFailed({ message: each.throw })
           else if ("call" in each) {
             const target = each
@@ -124,7 +127,7 @@ const main = Effect.gen(function* () {
           } else if ("fanout" in each) {
             const values = yield* Effect.forEach(Array.from({ length: each.count }, (_, i) => i), (i) => call(each.fanout, { i }), { concurrency: each.count })
             yield* bind(each.as, values.length)
-          } else if ("gather" in each) return Option.some<Schema.Json>(yield* Effect.forEach(each.inputs, (input) => call(each.gather, input), { concurrency: each.inputs.length }))
+          } else if ("gather" in each) return Option.some([yield* Effect.forEach(each.inputs, (input) => call(each.gather, input), { concurrency: each.inputs.length })])
           else if ("attach" in each) {
             if (refusesAttach) return yield* new CellFailed({ message: ATTACH_REFUSED })
             return yield* new CellFailed({ message: "attempt to call a nil value" })
@@ -139,12 +142,16 @@ const main = Effect.gen(function* () {
         })
       yield* emit({ type: "started", seq: yield* next, cell })
       const outcome = yield* Effect.exit(
-        Effect.reduce(steps, () => Option.none<Schema.Json>(), (last, each) => Effect.map(step(each), (shown) => Option.match(shown, { onNone: () => last, onSome: Option.some }))),
+        Effect.reduce(steps, () => Option.none<ReadonlyArray<Schema.Json>>(), (last, each) => Effect.map(step(each), (shown) => Option.match(shown, { onNone: () => last, onSome: Option.some }))),
       )
       const lost: Array<string> = []
-      if (Exit.isSuccess(outcome))
-        yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value: Option.getOrElse(outcome.value, (): Schema.Json => ""), bindings: bound, lost })
-      else {
+      if (Exit.isSuccess(outcome)) {
+        const values = Option.getOrElse(outcome.value, (): ReadonlyArray<Schema.Json> => [])
+        const value = values[0] ?? ""
+        // `old`: a worker from before `ended.values`, which sends its first value alone.
+        if (mutation === "old") yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, bindings: bound, lost })
+        else yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, values, bindings: bound, lost })
+      } else {
         const message = Option.match(Exit.findErrorOption(outcome), { onNone: () => "interrupted", onSome: (failed) => failed.message })
         yield* emit({ type: "ended", seq: yield* next, cell, status: "error", value: message, bindings: bound, lost })
       }

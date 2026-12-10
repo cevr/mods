@@ -467,6 +467,20 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
       }),
     ),
   },
+  {
+    id: "W23",
+    title: "a cell that returns several values shows each, in order (line-json: ended.values)",
+    needs: [],
+    check: (context) =>
+      Effect.forEach(Option.toArray(context.cells.multiValue), (cell) =>
+        onWorker((_, worker) =>
+          Effect.gen(function* () {
+            const { ended } = yield* runCell(worker, cell.source)
+            yield* ensure(ended.ok && ended.display === cell.display, `display ${JSON.stringify(ended.display)}`)
+          }),
+        )(context),
+      ),
+  },
 ]
 
 const onWorkerValue = <A>(context: Context, body: (worker: Worker) => Effect.Effect<A, Breach | Missing>) => scoped(Effect.flatMap(started(context), body))
