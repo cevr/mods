@@ -96,7 +96,7 @@ export const routedSnapshots = (layers: Partial<Record<Engine, Layer.Layer<Snaps
 
 /**
  * A stored binding whose value no worker of this engine gets back: its name alone. It is what another engine's
- * entry loads with (opencode/snapshots.ts), and what an engine without snapshots (Luau) stores.
+ * entry loads with (opencode/snapshots.ts), and what a worker without snapshots (a Luau one whose `ready` lacks `snapshot`) stores.
  */
 const Unrestorable = Schema.Struct({ unrestorable: Schema.String })
 const isUnrestorable = Schema.is(Unrestorable)

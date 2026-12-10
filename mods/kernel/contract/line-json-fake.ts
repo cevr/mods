@@ -7,7 +7,8 @@
 // the same frames back. It reacts to each host line fully before it reads the
 // next, exits 0 on `close` or when its stdin ends. Its one argument,
 // `no-ready`, makes it a mutant that never answers `open` (W1); `old` makes it
-// a worker from before the protocol's additive fields (no `ended.values`). It takes the
+// a worker from before the protocol's additive fields (no `ended.values`, no
+// `ready.snapshot`: it answers `snapshot` and `restore` as frames it does not know). It takes the
 // steps after the host's Luau prelude (line-json.ts ATTACH_PRELUDE), exactly
 // those words, as the Luau worker runs them: an `attach` step then fails with
 // the prelude's words, and without the prelude as calling an undefined
@@ -35,6 +36,8 @@ const Step = Schema.Union([
   Schema.Struct({ attach: Schema.Array(Schema.String) }),
   Schema.Struct({ decode: Schema.String, as: Schema.String }),
   Schema.Struct({ encode: Schema.String, as: Schema.String }),
+  Schema.Struct({ function: Schema.String }),
+  Schema.Struct({ fill: Schema.String, bytes: Schema.Number }),
 ])
 type Step = typeof Step.Type
 const decodeCell = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Array(Step)))
@@ -63,6 +66,9 @@ const main = Effect.gen(function* () {
   const writer = yield* Stream.fromQueue(out).pipe(Stream.run(stdio.stdout()), Effect.forkScoped)
   const seq = yield* Ref.make(0)
   const env = yield* Ref.make(new Map<string, Schema.Json>())
+  /** The globals bound to a function: no store carries one. */
+  const functions = yield* Ref.make(new Set<string>())
+  const old = mutation === "old"
   const given = yield* Ref.make({ clock: 0, seed: 1 })
   const results = yield* Ref.make(new Map<string, Deferred.Deferred<Schema.Json, CellFailed>>())
   const calls = yield* Ref.make(0)
@@ -85,6 +91,7 @@ const main = Effect.gen(function* () {
       const bind = (name: string, value: Schema.Json) =>
         Effect.gen(function* () {
           yield* Ref.update(env, (all) => new Map(all).set(name, value))
+          yield* Ref.update(functions, (all) => new Set([...all].filter((each) => each !== name)))
           if (!bound.includes(name)) bound.push(name)
         })
       const read = (name: string) => Effect.map(Ref.get(env), (all) => Option.getOrElse(Option.fromNullishOr(all.get(name)), (): Schema.Json => null))
@@ -136,6 +143,10 @@ const main = Effect.gen(function* () {
             if (decoded._tag === "Failure") return yield* new CellFailed({ message: "json.decode: not JSON text" })
             yield* bind(each.as, decoded.value)
           } else if ("encode" in each) yield* bind(each.as, encodeSorted(yield* read(each.encode)))
+          else if ("function" in each) {
+            yield* bind(each.function, "function")
+            yield* Ref.update(functions, (all) => new Set(all).add(each.function))
+          } else if ("fill" in each) yield* bind(each.fill, "x".repeat(each.bytes))
           else if ("now" in each) yield* bind(each.now, (yield* Ref.get(given)).clock)
           else yield* bind(each.random, yield* random)
           return Option.none()
@@ -149,7 +160,7 @@ const main = Effect.gen(function* () {
         const values = Option.getOrElse(outcome.value, (): ReadonlyArray<Schema.Json> => [])
         const value = values[0] ?? null
         // `old`: a worker from before `ended.values`, which sends its first value alone.
-        if (mutation === "old") yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, bindings: bound, lost })
+        if (old) yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, bindings: bound, lost })
         else yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, values, bindings: bound, lost })
       } else {
         const message = Option.match(Exit.findErrorOption(outcome), { onNone: () => "interrupted", onSome: (failed) => failed.message })
@@ -165,7 +176,9 @@ const main = Effect.gen(function* () {
           yield* Ref.set(given, { clock: frame.clock, seed: frame.seed })
           // `ready` answers the session's one `open`, before any other frame; a second `open` is no frame of this session.
           const first = (yield* Ref.get(seq)) === 0
-          if (first && mutation !== "no-ready") yield* emit({ type: "ready", seq: yield* next, cell: "", session: frame.session })
+          // `old` says nothing of snapshots, so its host never asks for one.
+          if (first && mutation !== "no-ready" && old) yield* emit({ type: "ready", seq: yield* next, cell: "", session: frame.session })
+          if (first && mutation !== "no-ready" && !old) yield* emit({ type: "ready", seq: yield* next, cell: "", session: frame.session, snapshot: true })
           if (!first) yield* emit({ type: "error", seq: yield* next, cell: "", kind: "frame", message: "the session is open already" })
           return true
         }
@@ -202,6 +215,28 @@ const main = Effect.gen(function* () {
         }
         case "close":
           return false
+        case "snapshot":
+        case "restore": {
+          if (old) {
+            yield* emit({ type: "error", seq: yield* next, cell: "", kind: "frame", message: "not a host frame" })
+            return true
+          }
+          if (frame.type === "restore") {
+            yield* Ref.update(env, (all) => new Map([...all, ...frame.bindings.map(({ name, value }) => [name, value] as const)]))
+            yield* emit({ type: "restored", seq: yield* next, cell: "", names: frame.bindings.map(({ name }) => name) })
+            return true
+          }
+          const live = yield* Ref.get(functions)
+          const all = [...(yield* Ref.get(env))]
+          yield* emit({
+            type: "stored",
+            seq: yield* next,
+            cell: "",
+            bindings: all.filter(([name]) => !live.has(name)).map(([name, value]) => ({ name, value })),
+            omitted: [...live].map((name) => ({ name, reason: "function" as const })),
+          })
+          return true
+        }
       }
     })
 

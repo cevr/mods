@@ -315,7 +315,8 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
       Effect.forEach(Option.toArray(context.cells.stored), (cell) =>
         onWorker((_, worker) =>
           Effect.gen(function* () {
-            yield* runCell(worker, cell.source)
+            const bound = yield* runCell(worker, cell.source)
+            yield* ensure(bound.ended.ok, `the cell failed: ${bound.ended.display}`)
             yield* worker.snapshot
             const stored = yield* worker.take(is("Stored"), READY_MS)
             yield* ensure(stored.bindings.some((each) => each.name === cell.kept), "the data binding is stored")

@@ -129,7 +129,7 @@ ${catalog(tools)}`}`
 /** How a cell calls tools on the Luau engine. */
 const LUAU_CALLS = `\`tools.<id>(input)\` calls a tool and waits for its result: the input is a table (\`tools.read({ path = "a.ts" })\`), the result a Luau value made from its JSON. A failed call raises an error; catch it with pcall: \`local ok, result = pcall(tools.read, { path = "a.ts" })\`. Calls run at the same time when started together: \`tools.start.<id>(input)\` starts one and gives its handle at once, and \`tools.all({ a, b })\` waits for every handle and returns their results in order (it raises the first failure); handles left in the returned value are awaited, so \`return { a = tools.start.x(…), b = tools.start.y(…) }\` shows both results. A call still running after ${HOLD_MS / 1000} s raises an error naming the handle its work goes on as; its end wakes this session, and \`tools["handles.get"]("<handle>")\` reads it. Permissions apply as for a direct call.`
 
-const LUAU_MISSING = "Not on this engine: attach (images: it raises an error saying so), tools.list, tools.docs, tools.map, shell and subagent handles (tools.shell and tools.subagent give their result as data), kernel.cut, kernel.bindings, and any binding across a restart."
+const LUAU_MISSING = "Not on this engine: attach (images: it raises an error saying so), tools.list, tools.docs, tools.map, shell and subagent handles (tools.shell and tools.subagent give their result as data), kernel.cut, kernel.bindings, and functions across a restart."
 
 const luauRuntime = (direct: boolean) =>
   `${runtimeOpening(direct)} is a function on \`tools\`, listed below with its input and the first sentence of its description. ${LUAU_CALLS} Read files, edit, run commands and start subagents from here. A tool that joins or leaves later is announced in a message; this list stays as it is.`
@@ -145,7 +145,7 @@ const describeLuau = (limits: Limits, direct: boolean, tools?: ReadonlyArray<Rea
   const words = luauTools(direct, Option.fromUndefinedOr(tools))
   return `Run Luau in a persistent kernel: one Luau worker process for this session.
 
-What persists: globals (names assigned without \`local\`) stay defined for the next kernel call in this session; a \`local\` lasts one call. Nothing survives a kernel restart (idle, a cut, a crash, reset): the first result after one names each global it lost. reset: true starts an empty kernel.
+What persists: globals (names assigned without \`local\`) stay defined for the next kernel call in this session; a \`local\` lasts one call. After a kernel restart (idle, a cut, a crash), data globals come back when this engine's worker keeps them, cycles included: strings, numbers, booleans, buffers, vectors and tables of them, up to 16 MiB per global and 256 MiB in all. Functions, threads and tables with a metatable do not; the result names each global it dropped and why, and the first result after a restart names each one lost: rebuild those from their files. reset: true starts an empty kernel.
 
 The result is what the code printed (print), then the value the cell returns (\`return x\`; a table shows as JSON, nil as \`nil\`, an empty string as \`""\`; \`return a, b\` shows both, separated by a tab). A cell that raises an error shows it; the globals it set before the error stay. JSON text: \`json.decode(text)\` gives a Luau value (null becomes nil), \`json.encode(value)\` gives JSON text with keys in byte order.
 

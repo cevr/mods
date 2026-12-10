@@ -98,6 +98,56 @@ const bunCells: Cells = {
 const encodeSteps = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 const steps = (...list: ReadonlyArray<Schema.Json>) => encodeSteps(list)
 
+/** The fake's data of every kind its store carries (JSON's): text with quotes, escapes and non-ASCII, numbers, booleans, nesting, empties. */
+export const FAKE_KEPT = {
+  text: 'ünï "q" \\ \n\t',
+  empty: "",
+  integer: 42,
+  fraction: -1.5,
+  large: 1e300,
+  yes: true,
+  no: false,
+  list: [1, "two", [3, []]],
+  record: { nested: { deep: {} } },
+}
+
+/**
+ * The Luau data the store must carry across a restart, every kind (WORKER-CONTRACT.md "Snapshot and restore"): a
+ * string with every byte, integers, a fraction, -0, NaN and the infinities, booleans, an array, a table with
+ * number, boolean and string keys, nesting, a buffer, a vector, a table held twice and a cycle. `live` is a function.
+ */
+const LUAU_KEPT = [
+  'local bytes = {} for i = 0, 255 do bytes[#bytes + 1] = string.char(i) end',
+  'local shared = { "same" }',
+  'kept = { text = table.concat(bytes), integer = 42, fraction = -1.5, negzero = -0, nan = 0 / 0, inf = math.huge, ninf = -math.huge, yes = true, no = false,',
+  '  list = { 1, "two", { 3 } }, keys = { [1] = "a", [2.5] = "b", [true] = "c", x = { y = {} } }, buf = buffer.fromstring("raw\0"), v = vector.create(1, 2, 3), a = shared, b = shared }',
+  'kept.self = kept',
+  'live = function() end',
+].join("\n")
+
+const LUAU_READ_KEPT = [
+  'local bytes = {} for i = 0, 255 do bytes[#bytes + 1] = string.char(i) end',
+  'return kept.text == table.concat(bytes) and kept.integer == 42 and kept.fraction == -1.5 and 1 / kept.negzero == -math.huge',
+  '  and kept.nan ~= kept.nan and kept.inf == math.huge and kept.ninf == -math.huge and kept.yes == true and kept.no == false',
+  '  and #kept.list == 3 and kept.list[2] == "two" and kept.list[3][1] == 3 and kept.keys[1] == "a" and kept.keys[2.5] == "b"',
+  '  and kept.keys[true] == "c" and type(kept.keys.x.y) == "table" and buffer.tostring(kept.buf) == "raw\0"',
+  '  and kept.v == vector.create(1, 2, 3) and kept.a == kept.b and kept.a[1] == "same" and kept.self == kept',
+].join("\n")
+
+type Stored = Option.Option.Value<Cells["stored"]>
+
+/** The fake's `stored` cells, which the host laws (worker/line-json-workers.test.ts) run too. */
+export const FAKE_STORED: Stored = {
+  source: steps({ let: "kept", value: FAKE_KEPT }, { function: "live" }),
+  kept: "kept",
+  live: "live",
+  readKept: steps({ showVar: "kept" }),
+  display: JSON.stringify(FAKE_KEPT),
+}
+
+/** The Luau worker's `stored` cells, which the host laws run too against the real worker. */
+export const LUAU_STORED: Stored = { source: LUAU_KEPT, kept: "kept", live: "live", readKept: LUAU_READ_KEPT, display: "true" }
+
 const fakeCells: Cells = {
   printAndValue: { source: steps({ print: "hello" }, { show: 42 }), display: "hello\n42" },
   rawOutput: { source: steps({ print: "raw" }, { show: 1 }), text: "raw\n", inDisplay: true },
@@ -114,7 +164,7 @@ const fakeCells: Cells = {
   orphan: { source: steps({ call: "echo", input: {}, as: "never" }), tools: ["echo"] },
   clockAndRandom: { source: steps({ now: "t" }, { random: "r" }, { showVars: ["t", "r"] }) },
   attach: Option.none(),
-  stored: Option.none(),
+  stored: Option.some(FAKE_STORED),
   held: Option.none(),
   json: { source: steps({ decode: JSON_TEXT, as: "t" }, { encode: "t", as: "text" }, { showVar: "text" }), display: JSON_SHOWN },
   multiValue: Option.some({ source: steps({ showMany: [1, "two", { three: 3 }] }), display: MULTI_SHOWN }),
@@ -148,7 +198,7 @@ const luauCells: Cells = {
   orphan: { source: "return tools.echo({ n = 0 })", tools: ["echo"] },
   clockAndRandom: { source: 'return tostring(kernel.clock) .. " " .. tostring(math.random())' },
   attach: Option.none(),
-  stored: Option.none(),
+  stored: Option.some(LUAU_STORED),
   held: Option.none(),
   // A JSON string is a Luau string literal: json.decode reads the text, json.encode writes keys in byte order.
   json: { source: `return json.encode(json.decode(${JSON.stringify(JSON_TEXT)}))`, display: JSON_SHOWN },

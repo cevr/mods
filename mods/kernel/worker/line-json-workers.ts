@@ -10,11 +10,20 @@
 // - held calls: a call still running past its hold (the model keeps it as a
 //   handle, model.ts `heldCall`) fails in the cell with heldRefusal's words,
 //   naming the handle the work goes on as; its end wakes the session.
-// - stored bindings: the worker has no snapshot, so nothing comes back after a
-//   restart. `snapshot` stores the names of the globals the worker reported
-//   (`ended.bindings`), without values, and `restore` defines none: the next
-//   kernel names each one lost. Globals the worker itself reports in
-//   `ended.lost` are the snapshot's `omitted`.
+// - stored bindings, on a worker whose `ready` lacks `snapshot: true`: nothing
+//   comes back after a restart. `snapshot` stores the names of the globals the
+//   worker reported (`ended.bindings`), without values, and `restore` defines
+//   none: the next kernel names each one lost. Globals the worker itself
+//   reports in `ended.lost` are the snapshot's `omitted`.
+//
+// A worker whose `ready` says `snapshot: true` hands its data globals over as
+// Bun's does: `snapshot` asks for them (`stored`: values in the worker's own
+// JSON, and what it cannot keep with why), the host keeps each value as
+// `{ data }` within Bun's bounds (MAX_BINDING_BYTES of JSON text each,
+// MAX_SNAPSHOT_BYTES in all; past them "too-large"), and `restore` gives them
+// to a fresh worker (`restored` names what it defined). Both run under the
+// compute limit, as Bun's do; a cut asks for the snapshot within `graceMs`
+// before it retires the worker.
 //
 // The clocks are the host's, as for Bun: a compute clock (`timeoutMs`) runs
 // while none of the cell's calls is in flight, a waiting clock (`waitMs`, or
@@ -30,14 +39,14 @@
 import { Cause, Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Random, Schema, Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ABORTED } from "../model.ts"
-import { type CallState, CutReason, type Json, type SnapshotBinding } from "../frame.ts"
+import { type CallState, CutReason, type Json, type Omission, type Snapshot, type SnapshotBinding } from "../frame.ts"
 import { unrestorable } from "../engine.ts"
 import { decodeWorker, encodeHost, type HostFrame, shownEnd, type WorkerFrame } from "../line-json.ts"
 // The attach refusal's words and prelude live with the protocol, which the suite's fake reads too.
 export { ATTACH_REFUSED, withAttachRefused } from "../line-json.ts"
 import type { KernelSessionId } from "../session.ts"
 import { Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type Cut } from "../service.ts"
-import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
+import { MAX_BINDING_BYTES, MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, MAX_SNAPSHOT_BYTES, READY_MS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { type CallFailed, messageOf } from "../tools.ts"
 import { stoppable, stopWithin } from "../stop.ts"
@@ -106,6 +115,9 @@ interface Running {
   waitTimer: Option.Option<Fiber.Fiber<void>>
 }
 
+/** A worker's answer to the host's `snapshot` or `restore`. */
+type Kept = Extract<WorkerFrame, { readonly type: "stored" | "restored" }>
+
 interface Handle {
   readonly lines: Queue.Queue<string, Cause.Done>
   readonly scope: Scope.Closeable
@@ -114,6 +126,10 @@ interface Handle {
   readonly exited: Deferred.Deferred<void>
   kill: Effect.Effect<void>
   cutAnswer: Option.Option<Deferred.Deferred<void, WorkerLost>>
+  /** The host's `snapshot` or `restore` waiting on its answer. */
+  keptAnswer: Option.Option<Deferred.Deferred<Kept, WorkerLost>>
+  /** Whether the worker's `ready` said `snapshot: true`. */
+  snapshots: boolean
   running: Option.Option<Running>
   seq: number
   cells: number
@@ -136,6 +152,7 @@ const end = (handle: Handle, reason: string): Effect.Effect<void> =>
     handle.timer = Option.none()
     Deferred.doneUnsafe(handle.ready, Effect.fail(ended))
     for (const waiting of Option.toArray(handle.cutAnswer)) Deferred.doneUnsafe(waiting, Effect.fail(ended))
+    for (const waiting of Option.toArray(handle.keptAnswer)) Deferred.doneUnsafe(waiting, Effect.fail(ended))
     for (const running of Option.toArray(handle.running)) {
       running.waitTimer = Option.none()
       Deferred.doneUnsafe(running.ended, Effect.fail(ended))
@@ -164,6 +181,27 @@ const valueOf = (answer: Answer): Json => {
 }
 
 const bytesOf = (text: string) => new TextEncoder().encode(text).byteLength
+
+/** A stored value of a worker with snapshots: its own JSON, as `{ data }`, so it never reads as engine.ts `unrestorable`. */
+const Data = Schema.Struct({ data: Schema.Json })
+const isData = Schema.is(Data)
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+
+/** The worker's `stored` within Bun's bounds (worker/codec.ts `encodeSnapshot`): each value at most MAX_BINDING_BYTES of JSON text, all of them MAX_SNAPSHOT_BYTES; past them "too-large". */
+const boundedOf = (frame: Extract<WorkerFrame, { readonly type: "stored" }>): Snapshot => {
+  const bindings: Array<SnapshotBinding> = []
+  const omitted: Array<Omission> = [...frame.omitted]
+  let left = MAX_SNAPSHOT_BYTES
+  for (const { name, value } of frame.bindings) {
+    const bytes = bytesOf(jsonText(value))
+    if (bytes > Math.min(left, MAX_BINDING_BYTES)) omitted.push({ name, reason: "too-large" })
+    else {
+      left -= bytes
+      bindings.push({ name, value: { data: value } })
+    }
+  }
+  return { bindings, omitted }
+}
 
 /** The result frame a call's end sends; a value over the reply limit fails the call instead. */
 const resultOf = (record: CallRecord, exit: Exit.Exit<Answer, CallFailed>, automation: boolean): HostFrame => {
@@ -408,6 +446,22 @@ export const layer = (config: Config) =>
           if (first) yield* startWaiting(handle, running, now)
         })
 
+      /** Sends `frame` and waits `within` ms for its answer; a worker that does not answer is killed, as Bun's past its limit. */
+      const ask = (handle: Handle, frame: HostFrame, within: number) =>
+        Effect.gen(function* () {
+          const answer = Deferred.makeUnsafe<Kept, WorkerLost>()
+          handle.keptAnswer = Option.some(answer)
+          yield* send(handle, frame)
+          const got = yield* Deferred.await(answer).pipe(
+            Effect.timeoutOption(within),
+            Effect.ensuring(Effect.sync(() => void (handle.keptAnswer = Option.none()))),
+          )
+          if (Option.isSome(got)) return got.value
+          const why = `The kernel worker did not answer ${frame.type} within ${within / 1000} s; the worker was killed and its globals are lost`
+          yield* kill(handle, why)
+          return yield* new WorkerLost({ message: why })
+        })
+
       /** The cut: calls kept as handles or stopped, the worker asked for the cell as it stood, then retired. */
       const cutCell = (session: KernelSessionId, handle: Handle, running: Running, reason: CutReason) =>
         Effect.gen(function* () {
@@ -423,6 +477,10 @@ export const layer = (config: Config) =>
             yield* kill(handle, why)
             return yield* new WorkerLost({ message: why })
           }
+          // As Bun's cut stores the bindings: asked for within the grace, before the worker is retired; none when it does not answer.
+          const stored = handle.snapshots
+            ? Option.flatMap(yield* Effect.option(ask(handle, { type: "snapshot" }, graceMs)), (answer) => (answer.type === "stored" ? Option.some(boundedOf(answer)) : Option.none()))
+            : Option.none<Snapshot>()
           yield* kill(handle, RETIRED)
           const cut: Cut = { reason, ...calls, maps: [], sleeps: 0 }
           // A cut cell did not throw: as on Bun (worker/program.ts `cut`), its answer is no error, and its cut lines tell it.
@@ -434,6 +492,7 @@ export const layer = (config: Config) =>
             attached: [],
             output: "",
             cut,
+            ...Option.match(stored, { onNone: () => ({}), onSome: (snapshot) => ({ snapshot }) }),
           } satisfies CellResult
         })
 
@@ -454,7 +513,14 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           if (frame.seq !== handle.seq + 1) return yield* kill(handle, `The kernel worker sent a bad frame: seq ${frame.seq} after ${handle.seq}`)
           handle.seq = frame.seq
-          if (frame.type === "ready") return Deferred.doneUnsafe(handle.ready, Effect.void)
+          if (frame.type === "ready") {
+            handle.snapshots = frame.snapshot === true
+            return Deferred.doneUnsafe(handle.ready, Effect.void)
+          }
+          if (frame.type === "stored" || frame.type === "restored") {
+            for (const waiting of Option.toArray(handle.keptAnswer)) Deferred.doneUnsafe(waiting, Effect.succeed(frame))
+            return
+          }
           if (frame.type === "error") return yield* kill(handle, `The kernel worker failed (${frame.kind}): ${frame.message}`)
           if (frame.type === "cut") {
             for (const heard of Option.toArray(handle.cutAnswer)) Deferred.doneUnsafe(heard, Effect.void)
@@ -499,6 +565,8 @@ export const layer = (config: Config) =>
           exited: Deferred.makeUnsafe(),
           kill: child.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore),
           cutAnswer: Option.none(),
+          keptAnswer: Option.none(),
+          snapshots: false,
           running: Option.none(),
           seq: 0,
           cells: 0,
@@ -625,19 +693,28 @@ export const layer = (config: Config) =>
         )
       })
 
-      /** No values: the worker has no snapshot. Its globals' names are stored, so a restart names each one lost. */
+      /** The worker's data globals, asked for by `snapshot`; without snapshots, its globals' names alone, so a restart names each one lost. */
       const snapshot = Effect.fn("LineJsonWorkers.snapshot")(function* (session: KernelSessionId) {
         const handle = yield* live(session)
+        if (handle.snapshots) {
+          const answer = yield* ask(handle, { type: "snapshot" }, config.timeoutMs)
+          if (answer.type === "stored") return boundedOf(answer)
+          return yield* kill(handle, `The kernel worker answered snapshot with ${answer.type}`).pipe(Effect.andThen(Effect.fail(new WorkerLost({ message: `Expected stored, got ${answer.type}` }))))
+        }
         return {
           bindings: [...handle.bindings].map((name): SnapshotBinding => ({ name, value: unrestorable("luau") })),
           omitted: [...handle.lost].map((name) => ({ name, reason: "unsupported" as const })),
         }
       })
 
-      /** Defines nothing: this engine restores no values. */
-      const restore = Effect.fn("LineJsonWorkers.restore")(function* (session: KernelSessionId, _bindings: ReadonlyArray<SnapshotBinding>) {
-        yield* live(session)
-        return []
+      /** Gives a worker with snapshots its stored values (`{ data }` alone) and names what it defined; one without defines nothing. */
+      const restore = Effect.fn("LineJsonWorkers.restore")(function* (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>) {
+        const handle = yield* live(session)
+        const given = bindings.flatMap(({ name, value }) => (isData(value) ? [{ name, value: value.data }] : []))
+        if (!handle.snapshots || given.length === 0) return []
+        const answer = yield* ask(handle, { type: "restore", bindings: given }, config.timeoutMs)
+        if (answer.type === "restored") return answer.names.filter((name) => given.some((each) => each.name === name))
+        return yield* kill(handle, `The kernel worker answered restore with ${answer.type}`).pipe(Effect.andThen(Effect.fail(new WorkerLost({ message: `Expected restored, got ${answer.type}` }))))
       })
 
       const alive = (session: KernelSessionId) => Effect.sync(() => Option.exists(held(session), (handle) => Option.isNone(handle.ended)))
