@@ -2582,11 +2582,13 @@ export const layer = (config: Config) =>
             launchQueues.set(poolID.value, LaunchQueue.take(queue, turn.value, now))
             return turnHeld(turn.value, now)
           }
+          // A peer the lease ask already skipped as silent is not waited on again: its silence spends one wait, not two.
           const replies = (yield* Effect.forEach(peers.names, (peer) => Effect.gen(function* () {
+            if (skipped.has(peer)) return Option.none()
             const answered = yield* peers.report(peer).pipe(
               Effect.map(Option.some),
               Effect.catchTag("PeerUnreachable", (error) => Effect.gen(function* () {
-                if (!passesSilence) return yield* error
+                if (!passesSilence || error.answered === true) return yield* error
                 skipped.set(peer, error.message)
                 return Option.none<Report>()
               })),
@@ -2634,14 +2636,16 @@ export const layer = (config: Config) =>
               Effect.timeout(leaseWaitMs),
               Effect.map((answer) => {
                 if (answer.granted) granted.push(peer)
-                return { peer, answer: Option.some(answer), silence: "" }
+                return { peer, answer: Option.some(answer), silence: "", answered: true }
               }),
               Effect.catchTags({
-                PeerUnreachable: (error) => Effect.succeed({ peer, answer: Option.none<Lease.LeaseAnswer>(), silence: error.message }),
-                TimeoutError: () => Effect.succeed({ peer, answer: Option.none<Lease.LeaseAnswer>(), silence: `no answer in ${leaseWaitMs / 1000}s` }),
+                PeerUnreachable: (error) => Effect.succeed({ peer, answer: Option.none<Lease.LeaseAnswer>(), silence: error.message, answered: error.answered === true }),
+                TimeoutError: () => Effect.succeed({ peer, answer: Option.none<Lease.LeaseAnswer>(), silence: `no answer in ${leaseWaitMs / 1000}s`, answered: false }),
               }),
             ), { concurrency: Math.max(1, peers.names.length) })
-            const decision = Lease.verdict(answers.map((item) => ({ peer: item.peer, answer: Option.getOrUndefined(item.answer) })), passesSilence)
+            // A peer that answered with no lease answer it can read is not silent: it holds as an incompatible one does.
+            const passes = passesSilence && answers.every((item) => Option.isSome(item.answer) || !item.answered)
+            const decision = Lease.verdict(answers.map((item) => ({ peer: item.peer, answer: Option.getOrUndefined(item.answer) })), passes)
             if (decision._tag === "send") for (const item of answers) if (decision.passedOver.includes(item.peer)) skipped.set(item.peer, item.silence)
             if (decision._tag === "unreachable") return yield* held(`launch agreement unavailable: ${decision.peers.join(", ")}`, "fleet-unavailable")
             if (decision._tag === "refused") return yield* held(`launch agreement held: ${decision.reasons.join("; ")}`)

@@ -3,7 +3,7 @@
 // server on loopback. SSH keys authenticate both ways, no port opens to the
 // tailnet, and no password or token crosses: only the report does. A peer that
 // does not answer in time, refuses, or answers something that is not a report
-// is unreachable.
+// is unreachable; a refusal or an unreadable answer is marked `answered` (service.ts).
 import { Effect, Layer, Option, Schema } from "effect"
 import { LeaseAnswer, type LeaseMessage } from "../lease.ts"
 import { PushAnswer, type PushRequest } from "../push.ts"
@@ -101,11 +101,13 @@ export const layer = (peers: ReadonlyArray<Peer>, timeoutMs = TIMEOUT_MS) =>
           if (code !== 0) {
             const why = lastLine(err) ?? `exited ${code}`
             // A refusal names the host's RPC error, so the log and the pane say which one.
-            const message = Option.match(refused({ out, code }), { onNone: () => why, onSome: (refusal) => `${why} (${refusal.type}: ${refusal.message})` })
-            return yield* new PeerUnreachable({ peer: name, message })
+            return yield* Option.match(refused({ out, code }), {
+              onNone: () => new PeerUnreachable({ peer: name, message: why }),
+              onSome: (refusal) => new PeerUnreachable({ peer: name, message: `${why} (${refusal.type}: ${refusal.message})`, answered: true }),
+            })
           }
           const report = decodeReport(out)
-          if (report._tag === "None") return yield* new PeerUnreachable({ peer: name, message: "its answer is not a report" })
+          if (report._tag === "None") return yield* new PeerUnreachable({ peer: name, message: "its answer is not a report", answered: true })
           return report.value.output
         }),
         // The message rides in the program, as a JSON literal on its first line: no argument, no file, no token.
@@ -118,7 +120,7 @@ export const layer = (peers: ReadonlyArray<Peer>, timeoutMs = TIMEOUT_MS) =>
           if (killed) return yield* new PeerUnreachable({ peer: name, message: `no answer in ${LEASE_TIMEOUT_MS / 1000}s` })
           if (code !== 0) return yield* new PeerUnreachable({ peer: name, message: lastLine(err) ?? `exited ${code}` })
           const answer = decodeAnswer(out)
-          if (answer._tag === "None") return yield* new PeerUnreachable({ peer: name, message: "its answer is not a lease's" })
+          if (answer._tag === "None") return yield* new PeerUnreachable({ peer: name, message: "its answer is not a lease's", answered: true })
           return answer.value
         }),
         push: Effect.fn("Peers.push")(function* (name: string, request: PushRequest) {

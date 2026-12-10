@@ -6,6 +6,9 @@ import * as Model from "../model.ts"
 import * as Lease from "../lease.ts"
 import { lineOf } from "../weekly-pace.ts"
 import { Peers, PeerUnreachable } from "../service.ts"
+import * as SshPeers from "../ssh/peers.ts"
+import * as PoolPaceLive from "../../orchestrate/opencode/pool-pace.ts"
+import { PoolPace } from "../../orchestrate/service.ts"
 import * as Fleet from "./fleet.ts"
 import * as Ledger from "./ledger.ts"
 import * as Logins from "./logins.ts"
@@ -185,7 +188,7 @@ it.effect("an unpaced launch counts once on the peer across retries, restarts an
 // answered and says whom it skipped; a refusal, an old or clock-skewed peer, and any other provider's start still hold.
 const GO = PoolId.make("opencode-go")
 type Third = "agrees" | "silent" | "refuses" | "skewed" | "legacy"
-const silentPeerWorld = (third: Third) => Effect.gen(function* () {
+const silentPeerWorld = (third: Third | Peers["Service"], now = NOW) => Effect.gen(function* () {
   const pools = new Map<string, Model.Pool["Service"]>()
   const boot = (host: string, names: ReadonlyArray<string>) => Effect.gen(function* () {
     const unreachable = (name: string, message: string) => new PeerUnreachable({ peer: name, message })
@@ -195,6 +198,7 @@ const silentPeerWorld = (third: Third) => Effect.gen(function* () {
     const network = Layer.succeed(Peers, Peers.of({
       names,
       report: (name) => Effect.gen(function* () {
+        if (altered(name) && typeof third === "object") return yield* third.report(name)
         if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
         const report = yield* Effect.flatMap(other(name), (pool) => pool.report)
         if (!altered(name)) return report
@@ -203,13 +207,14 @@ const silentPeerWorld = (third: Third) => Effect.gen(function* () {
         return report
       }),
       lease: (name, message) => Effect.gen(function* () {
+        if (altered(name) && typeof third === "object") return yield* third.lease(name, message)
         if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
         if (altered(name) && third === "refuses" && message._tag === "Ask") return { granted: false, reason: "it lent the lease to another host" }
         return yield* Effect.flatMap(other(name), (pool) => pool.lease(message))
       }),
       push: (name) => Effect.fail(unreachable(name, "takes no pushes")),
     }))
-    const reading = { at: NOW, windows: [{ name: "5h", utilization: 0.1, resetAt: NOW + HOUR }, { name: "7d", utilization: 0.044, resetAt: NOW + WEEK }] }
+    const reading = { at: now, windows: [{ name: "5h", utilization: 0.1, resetAt: now + HOUR }, { name: "7d", utilization: 0.044, resetAt: now + WEEK }] }
     const externals = Layer.mergeAll(
       network, Layer.succeed(Lease.Leases, Lease.make({ quietMs: 0 })),
       Logins.layer({ connections: new Map([
@@ -255,3 +260,41 @@ it.effect("a Go start is held by a peer that answers and refuses, an old peer an
   expect(yield* (yield* silentPeerWorld("legacy"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
   expect(yield* (yield* silentPeerWorld("skewed"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
 }).pipe(Effect.scoped))
+
+// The real path, timed: the orchestrator's PoolPace (its own 25 s deadline) over the pool, whose third peer is reached
+// through the SSH peers layer and connects to a socket that accepts and never writes (`nc -d`). The silence costs
+// the lease wait once; the report read does not wait on that peer again.
+const silentSocket = Effect.acquireRelease(
+  Effect.sync(() => Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data: () => undefined } })),
+  (server) => Effect.sync(() => server.stop(true)),
+)
+const sshThird = (command: ReadonlyArray<string>) => Layer.build(SshPeers.layer([{ name: "third", ssh: "unused", command }])).pipe(Effect.map((services) => Context.get(services, Peers)))
+const throughPoolPace = (third: Peers["Service"], providerID: string, model: string) => Effect.gen(function* () {
+  const launch = yield* silentPeerWorld(third, Date.now())
+  const reserve: PoolPaceLive.Reserve = (input) => launch(input.providerID, input.model)
+  const services = yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve)))
+  const started = Date.now()
+  const reply = yield* Context.get(services, PoolPace).reserveLaunch(providerID, `${providerID}/${model}`, "parent", "one")
+  return { reply, ms: Date.now() - started }
+})
+
+it.live("through the orchestrator's PoolPace, a Go start passes a peer that connects and never answers, well inside its deadline", () => Effect.gen(function* () {
+  const server = yield* silentSocket
+  const third = yield* sshThird(["nc", "-d", "127.0.0.1", String(server.port)])
+  const go = yield* throughPoolPace(third, "opencode-go", "deepseek-v4-pro")
+  expect(go.reply).toMatchObject({ _tag: "Answered", pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 10s") } })
+  // The lease wait (10 s) alone: 15 s of the caller's 25 s are left.
+  expect(go.ms).toBeLessThan(15_000)
+  const claude = yield* throughPoolPace(third, "anthropic", "claude-opus-5-5")
+  expect(claude.reply).toMatchObject({ _tag: "Answered", pace: { ok: false, reason: expect.stringContaining("launch agreement") } })
+  expect(claude.reply).not.toMatchObject({ pace: { reason: expect.stringContaining("skipped") } })
+}).pipe(Effect.scoped), 90_000)
+
+// A peer that answers, with something that is no lease answer and no report (another version's program, a broken
+// one): it answered, so it is not silence; it holds a Go start as an incompatible peer does (launch-admission.md).
+it.live("a peer that answers with no report or lease answer holds a Go start, quickly", () => Effect.gen(function* () {
+  const third = yield* sshThird(["sh", "-c", "cat > /dev/null; echo nonsense"])
+  const go = yield* throughPoolPace(third, "opencode-go", "deepseek-v4-pro")
+  expect(go.reply).toMatchObject({ _tag: "Answered", pace: { ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("launch agreement unavailable: third") } })
+  expect(go.ms).toBeLessThan(5_000)
+}).pipe(Effect.scoped), 30_000)
