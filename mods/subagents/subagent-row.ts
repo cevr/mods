@@ -113,35 +113,51 @@ export type Row = {
 }
 
 /**
- * What a live row that does not work waits on: a hold (`held`: the rate limit until a time, the Sabbath until a time,
- * a sign-in), its own shell, a subagent under it (by its session, when the data names it), the owner (a question by
- * its title, or a permission), or the host (a wake, a recovery, an undetermined end).
+ * What a live row that does not work waits on: a hold (`held`: what holds it, the rate limit, the Sabbath, an agy quota,
+ * a sign-in, and `until` when it opens, if a time opens it), its own shell, a subagent under it (by its session, when
+ * the data names it), the owner (a question by its title, or a permission), or the host (a wake, a recovery, an
+ * undetermined end).
  */
 export type Wait =
-  | { readonly on: "held"; readonly what: string }
+  | { readonly on: "held"; readonly what: string; readonly until?: number }
   | { readonly on: "shell" }
   | { readonly on: "child"; readonly id: string }
   | { readonly on: "you"; readonly what: string }
   | { readonly on: "host" }
 
-/** A latch's hold in a few words: `sign-in` when only a new sign-in clears it, else what holds it until it opens. */
+/** A hold as a row carries it: what holds it and, when a time opens it, that time. */
+export type Held = Extract<Wait, { readonly on: "held" }>
+
 /** A hold the acp-agent plugin gave an agy start: its reasons name agy. */
 const AGY = /\bagy\b/
 
-export function heldOf(latch: Latch, timeZone?: string): string {
-  // Its weekday only when it opens on another day than it latched.
-  const sameDay = day(latch.opensAt, timeZone) === day(latch.at, timeZone)
-  const until = ["until", weekday(latch.opensAt, timeZone), clock(latch.opensAt, timeZone)].filter((_, at) => at !== 1 || !sameDay).join(" ")
-  if (latch.hold === "sabbath" || /\bSabbath\b/.test(latch.reason)) return `Sabbath ${until}`
-  if (/sign.?in|no logins/i.test(latch.reason)) return "sign-in"
-  // An agy start the acp-agent plugin holds (its cap, its logins' quota or pace, no login): its own words, up to the
-  // first stop, and the time a quota or pace opens.
+/**
+ * A latch's hold as a row carries it: `sign-in` when only a new sign-in clears it (no time), else what holds it and the
+ * time it opens (`until`). An agy start keeps its own words, up to the first stop, with a time only for a quota or pace.
+ */
+export function heldWait(latch: Latch): Held {
+  const until = { on: "held" as const, until: latch.opensAt }
+  if (latch.hold === "sabbath" || /\bSabbath\b/.test(latch.reason)) return { ...until, what: "Sabbath" }
+  if (/sign.?in|no logins/i.test(latch.reason)) return { on: "held", what: "sign-in" }
   if (AGY.test(latch.reason)) {
     const words = latch.reason.split(/[;:.](?:\s|$)/)[0] ?? latch.reason
-    if (/quota|pace/.test(words)) return `${words} ${until}`
-    return words
+    if (/quota|pace/.test(words)) return { ...until, what: words }
+    return { on: "held", what: words }
   }
-  return `rate limit ${until}`
+  return { ...until, what: "rate limit" }
+}
+
+/**
+ * A latch's hold in a few words with the clock time it opens: `rate limit until 14:20`, `Sabbath until Sat 17:12`
+ * (its weekday only when it opens on another day than it latched), `sign-in` with no time. The words for a reader
+ * that is not a ticking row; the dock's rows say how long is left instead (mods/prime/held.ts).
+ */
+export function heldOf(latch: Latch, timeZone?: string): string {
+  const held = heldWait(latch)
+  if (held.until === undefined) return held.what
+  const sameDay = day(held.until, timeZone) === day(latch.at, timeZone)
+  const until = ["until", weekday(held.until, timeZone), clock(held.until, timeZone)].filter((_, at) => at !== 1 || !sameDay).join(" ")
+  return `${held.what} ${until}`
 }
 
 /** What its first background work makes it wait on: its shell, a subagent under it, else the host's wake. */
@@ -500,7 +516,7 @@ function wordedRows(family: Family, rootSessionID: string, options: ReadOptions)
     // A latched child has never run: its latch says how it stands until it opens.
     const latch = session.latch
     if (works === "latched" && latch !== undefined)
-      return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), wait: { on: "held", what: heldOf(latch, options.timeZone) }, since: latch.at }
+      return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), wait: heldWait(latch), since: latch.at }
     if (latch !== undefined && session.time.busy === undefined && session.outcome === undefined) {
       if (latch.cancelledAt !== undefined) return { ...base, state: "cancelled", update: "", ended: latch.cancelledAt }
       if (latch.failed !== undefined)
@@ -556,7 +572,7 @@ function ownedRow(
     case "latched": {
       const latch = session.latch
       if (latch)
-        return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), wait: { on: "held", what: heldOf(latch, options.timeZone) }, ...timed(view.at) }
+        return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), wait: heldWait(latch), ...timed(view.at) }
       return { ...base, state: "latched", update: "Held start", wait: { on: "held", what: "start" }, ...timed(view.at) }
     }
     case "continuing": {

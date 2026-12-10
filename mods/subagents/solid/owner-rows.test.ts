@@ -15,7 +15,7 @@ import { RowFact } from "../../kernel/child-row.ts"
 import { MarkRead } from "../../wake/latch.ts"
 import type { OwnedRow, Session } from "../family.ts"
 import { message, read, type Reads, type SessionInfo } from "../opencode/view.ts"
-import { subagents, visible } from "../subagent-row.ts"
+import { subagents, visible, type Wait } from "../subagent-row.ts"
 import { worksNow } from "../works.ts"
 import { followOwner, type ReadRows, rowView } from "./owner-rows.ts"
 
@@ -129,14 +129,15 @@ it.effect("a reconnect and host work during a refetch never draw an old child, n
 describe("a subagent the pool holds on its Step, in the dock", () => {
   const AT = Date.parse("2026-11-04T13:00:00Z")
   const OPENS = Date.parse("2026-11-04T14:20:00Z")
-  const POOL_HOLDS: ReadonlyArray<readonly [string, string]> = [
-    ["dotfiles-opencode.pool: every pool account needs a new sign-in (store:a, store:b). Sign in to them again; it may go again at Nov 4, 2026, 9:21:00 AM EST if a login is signed in.", "sign-in"],
-    ["dotfiles-opencode.pool: all pool accounts are held; it may go again at Nov 4, 2026, 9:20:00 AM EST", "rate limit until 14:20"],
-    ["dotfiles-opencode.pool: every pool account is held or refused claude-x (the provider's refusal of that model; its other models still go out); it may go again at Nov 4, 2026, 9:20:00 AM EST", "rate limit until 14:20"],
-    ["held by the pool until Nov 4, 2026, 9:20:00 AM EST: not an error of the task; retry at or after that time. dotfiles-opencode.pool: the request is held: the week's pace is ahead of its even line", "rate limit until 14:20"],
-    ["dotfiles-opencode.pool: the request is held: the pool could not confirm its current holds; retry the hold store read; it may go again at Nov 4, 2026, 9:20:00 AM EST", "rate limit until 14:20"],
-    ["dotfiles-opencode.pool: the request is held: a login's hold record is unreadable; the pool checks fresh authenticated usage after its recheck time; it may go again at Nov 4, 2026, 9:20:00 AM EST", "rate limit until 14:20"],
-    ["dotfiles-opencode.pool: the request is held: no login that passed the dispatch check is still available; it may go again at Nov 4, 2026, 9:20:00 AM EST", "rate limit until 14:20"],
+  const RATE_LIMIT = { on: "held", what: "rate limit", until: OPENS } as const
+  const POOL_HOLDS: ReadonlyArray<readonly [string, Wait]> = [
+    ["dotfiles-opencode.pool: every pool account needs a new sign-in (store:a, store:b). Sign in to them again; it may go again at Nov 4, 2026, 9:21:00 AM EST if a login is signed in.", { on: "held", what: "sign-in" }],
+    ["dotfiles-opencode.pool: all pool accounts are held; it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
+    ["dotfiles-opencode.pool: every pool account is held or refused claude-x (the provider's refusal of that model; its other models still go out); it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
+    ["held by the pool until Nov 4, 2026, 9:20:00 AM EST: not an error of the task; retry at or after that time. dotfiles-opencode.pool: the request is held: the week's pace is ahead of its even line", RATE_LIMIT],
+    ["dotfiles-opencode.pool: the request is held: the pool could not confirm its current holds; retry the hold store read; it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
+    ["dotfiles-opencode.pool: the request is held: a login's hold record is unreadable; the pool checks fresh authenticated usage after its recheck time; it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
+    ["dotfiles-opencode.pool: the request is held: no login that passed the dispatch check is still available; it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
   ]
   const dock = (reason: string) => {
     const answer = {
@@ -147,8 +148,8 @@ describe("a subagent the pool holds on its Step, in the dock", () => {
     const child: Session = { ...root, id: "a", parentID: "root", agent: "worker", time: { created: 1, busy: AT }, ...rowView(answer) }
     return subagents({ root: "root", sessions: [root, child] }, "root", { timeZone: "UTC" }).map((row) => [row.state, row.wait])
   }
-  for (const [reason, what] of POOL_HOLDS)
-    test(`reads held: ${what} for: ${reason.slice(0, 70)}…`, () => {
-      expect(dock(reason)).toEqual([["latched", { on: "held", what }]])
+  for (const [reason, wait] of POOL_HOLDS)
+    test(`reads held: ${wait.on === "held" ? wait.what : wait.on} for: ${reason.slice(0, 70)}…`, () => {
+      expect(dock(reason)).toEqual([["latched", wait]])
     })
 })
