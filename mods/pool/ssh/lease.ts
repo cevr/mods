@@ -4,14 +4,19 @@
 // local OpenCode server's service file (`OPENCODE_SERVICE_FILE` names another
 // one), asks the pool plugin's `lease` RPC on loopback, and prints the
 // answer. The password never leaves the host; a lease names reset ids, never
-// a token.
+// a token. A server that answers and gives no lease answer (a refusal by HTTP
+// status, a body with no output) exits ANSWERED, any other failure 1: the
+// reading host tells a refusal from no answer by it (peers.ts).
 // It imports nothing, so a peer needs only Bun.
 const SERVICE_FILE = process.env.OPENCODE_SERVICE_FILE ?? `${process.env.HOME ?? ""}/.local/state/opencode/service.json`
 const ROUTE = "/api/rpc/dotfiles-opencode.pool/lease"
 
-const fail = (message: string) => {
+/** The exit of a run whose server answered without a lease answer: not silence (peers.ts `ANSWERED_EXIT`). */
+const ANSWERED = 2
+
+const fail = (message: string, code = 1) => {
   process.stderr.write(`${message}\n`)
-  process.exit(1)
+  process.exit(code)
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null
@@ -34,9 +39,9 @@ const main = async () => {
     signal: AbortSignal.timeout(10_000),
   }).catch((error: unknown) => fail(`the OpenCode server does not answer: ${String(error)}`))
   if (response === undefined) return
-  if (!response.ok) return fail(`the pool's lease answered ${response.status}`)
+  if (!response.ok) return fail(`the pool's lease answered ${response.status}`, ANSWERED)
   const body: unknown = await response.json().catch(() => undefined)
-  if (!isRecord(body) || !("output" in body)) return fail("the pool's lease answered no output")
+  if (!isRecord(body) || !("output" in body)) return fail("the pool's lease answered no output", ANSWERED)
   process.stdout.write(JSON.stringify(body.output))
 }
 

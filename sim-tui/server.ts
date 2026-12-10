@@ -184,7 +184,16 @@ interface IdleMessage {
   readonly time: { readonly created: number }
   readonly outcome: "interrupted"
 }
-type Message = AssistantMessage | UserMessage | IdleMessage
+/** A notice another program put in the session, as the real server holds it once delivered (core session/message-updater.ts, `session.synthetic`). */
+interface SyntheticMessage {
+  readonly id: string
+  readonly type: "synthetic"
+  readonly time: { readonly created: number }
+  readonly text: string
+  readonly description?: string
+  readonly metadata?: Readonly<Record<string, Schema.Json>>
+}
+type Message = AssistantMessage | UserMessage | IdleMessage | SyntheticMessage
 
 /** At most this many characters of a message's line, as real OpenCode's outline caps them (core session/outline.ts). */
 const SUMMARY_LENGTH = 120
@@ -219,6 +228,11 @@ const outlineEntry = (message: Message) => {
   const base = { id: message.id, type: message.type, time: message.time.created }
   if (message.type === "user") return { ...base, summary: firstLine(message.text) }
   if (message.type === "idle") return base
+  // A notice the double holds is no stop notice (`notice`): its title is its description's first line, and its source is named.
+  if (message.type === "synthetic") {
+    const source = Option.match(Option.liftPredicate(message.metadata?.source, Predicate.isString), { onNone: () => ({}), onSome: (each) => ({ source: each }) })
+    return { ...base, ...source, summary: firstLine(message.description ?? "") }
+  }
   // The step's last text with words in it names it.
   const last = Arr.findLast(message.content, (part): part is TextPart => part.type === "text" && part.text.trim() !== "")
   // Keys the schema holds optional are left out when there is nothing to say, as the real server leaves them.
@@ -1412,6 +1426,13 @@ export const make = (options: Options) => {
         })
       }
       touch(sessionID, { idle: now() })
+    },
+    /**
+     * Holds a notice another program put in the session (a plugin's `session.synthetic`, delivered), as `history`
+     * holds turns: the message only, no event; the TUI reads it when it reads the session's messages.
+     */
+    notice: (sessionID: string, input: { readonly text: string; readonly description?: string; readonly metadata?: Readonly<Record<string, Schema.Json>> }) => {
+      list(sessionID).push({ id: id("msg"), type: "synthetic", time: { created: now() }, ...input })
     },
     retitle: (namer: (prompt: string) => string) => {
       state.titles = namer

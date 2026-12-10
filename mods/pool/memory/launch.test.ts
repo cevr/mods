@@ -6,6 +6,7 @@ import * as Model from "../model.ts"
 import * as Lease from "../lease.ts"
 import { lineOf } from "../weekly-pace.ts"
 import { Peers, PeerUnreachable } from "../service.ts"
+import { silentPeerWorld, sshThird, throughPoolPace } from "./launch-world.fixture.ts"
 import * as Fleet from "./fleet.ts"
 import * as Ledger from "./ledger.ts"
 import * as Logins from "./logins.ts"
@@ -179,3 +180,56 @@ it.effect("an unpaced launch counts once on the peer across retries, restarts an
     if (launched.size > 0) expect({ seed, quoted }).toMatchObject({ seed, quoted: expect.stringContaining(`counted for ${launched.size} agent`) })
   }
 }).pipe(Effect.scoped))
+
+
+// A peer's silence on a Go start (a provider whose `admission.silentPeer` passes): the start goes on the agreement of the peers that
+// answered and says whom it skipped; a refusal, an old or clock-skewed peer, and any other provider's start still hold.
+it.effect("a Go start goes on past a peer that does not answer, and says which peer it skipped", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const launch = yield* silentPeerWorld("silent")
+  const answer = yield* launch("opencode-go", "deepseek-v4-pro")
+  expect(answer).toMatchObject({ ok: true })
+  expect(answer.reason).toContain("launch agreement skipped third: no answer in 15s")
+}).pipe(Effect.scoped))
+
+it.effect("any other provider's start is held by a peer that does not answer, as before", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const launch = yield* silentPeerWorld("silent")
+  const answer = yield* launch("anthropic", "claude-opus-5-5")
+  expect(answer).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
+  expect(answer.reason).toContain("launch agreement unavailable: third")
+}).pipe(Effect.scoped))
+
+it.effect("a Go start is held by a peer that answers and refuses, an old peer and a clock-skewed peer", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const agreed = yield* (yield* silentPeerWorld("agrees"))("opencode-go", "deepseek-v4-pro")
+  expect(agreed).toMatchObject({ ok: true })
+  expect(agreed.reason).not.toContain("skipped")
+  expect(yield* (yield* silentPeerWorld("refuses"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-busy", reason: expect.stringContaining("launch agreement held: third") })
+  expect(yield* (yield* silentPeerWorld("legacy"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
+  expect(yield* (yield* silentPeerWorld("skewed"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
+}).pipe(Effect.scoped))
+
+// The real path, timed: the orchestrator's PoolPace (its own 25 s deadline) over the pool, whose third peer is reached
+// through the SSH peers layer and runs, connected, and never writes a byte (as an ssh session whose host's pool hangs;
+// `sleep` past every timeout, killed by the layer's own). The silence costs the lease wait once; the report read does
+// not wait on that peer again.
+it.live("through the orchestrator's PoolPace, a Go start passes a peer that connects and never answers, well inside its deadline", () => Effect.gen(function* () {
+  const third = yield* sshThird(["sleep", "60"])
+  const go = yield* throughPoolPace(third, "opencode-go", "deepseek-v4-pro")
+  expect(go.reply).toMatchObject({ pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 10s") } })
+  // The lease wait (10 s) alone: 15 s of the caller's 25 s are left.
+  expect(go.ms).toBeLessThan(15_000)
+  const claude = yield* throughPoolPace(third, "anthropic", "claude-opus-5-5")
+  expect(claude.reply).toMatchObject({ pace: { ok: false, reason: expect.stringContaining("launch agreement") } })
+  expect(claude.reply).not.toMatchObject({ pace: { reason: expect.stringContaining("skipped") } })
+}).pipe(Effect.scoped), 90_000)
+
+// A peer that answers, with something that is no lease answer and no report (another version's program, a broken
+// one): it answered, so it is not silence; it holds a Go start as an incompatible peer does (launch-admission.md).
+it.live("a peer that answers with no report or lease answer holds a Go start, quickly", () => Effect.gen(function* () {
+  const third = yield* sshThird(["sh", "-c", "cat > /dev/null; echo nonsense"])
+  const go = yield* throughPoolPace(third, "opencode-go", "deepseek-v4-pro")
+  expect(go.reply).toMatchObject({ pace: { ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("launch agreement unavailable: third") } })
+  expect(go.ms).toBeLessThan(5_000)
+}).pipe(Effect.scoped), 30_000)

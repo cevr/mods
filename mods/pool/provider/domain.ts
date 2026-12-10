@@ -248,6 +248,12 @@ export const Admission = Schema.Struct({
    * (core-law.ts `--caps`).
    */
   unrated: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  /**
+   * `passes`: a worker start goes on past a peer that does not answer the launch agreement in time, on the peers
+   * that answered and the host's own reservation, and says whom it skipped (launch-admission.md). A peer that
+   * answers and refuses, an old peer and a clock-skewed peer still hold it. None said: every peer must answer.
+   */
+  silentPeer: Schema.optionalKey(Schema.Literal("passes")),
 })
 export type Admission = typeof Admission.Type
 

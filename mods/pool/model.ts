@@ -2549,6 +2549,9 @@ export const layer = (config: Config) =>
 
       const reserveLaunch = Effect.fn("Pool.reserveLaunch")(function* (input: LaunchRequest) {
         const id = launchKey(input.launchID)
+        // A silent peer this start goes on past, with why (its provider's `admission.silentPeer`): said in the admitted answer and the log.
+        const passesSilence = PROVIDERS.some((provider) => provider.integrations.includes(input.providerID) && provider.admission.silentPeer === "passes")
+        const skipped = new Map<string, string>()
         const held = (reason: string, reasonCode: "fleet-busy" | "fleet-unavailable" = "fleet-busy") =>
           Clock.currentTimeMillis.pipe(Effect.map((now): Pace => ({
             ok: false, measured: true, reason, reasonCode, retryAt: nextRetryAt(now, [now + UNREAD_RETRY_MS]), admission: "held", eligible: [],
@@ -2579,14 +2582,25 @@ export const layer = (config: Config) =>
             launchQueues.set(poolID.value, LaunchQueue.take(queue, turn.value, now))
             return turnHeld(turn.value, now)
           }
-          const replies = yield* Effect.forEach(peers.names, (peer) => Effect.gen(function* () {
-            const report = yield* peers.report(peer)
+          // A peer the lease ask already skipped as silent is not waited on again: its silence spends one wait, not two.
+          const replies = (yield* Effect.forEach(peers.names, (peer) => Effect.gen(function* () {
+            if (skipped.has(peer)) return Option.none()
+            const answered = yield* peers.report(peer).pipe(
+              Effect.map(Option.some),
+              Effect.catchTag("PeerUnreachable", (error) => Effect.gen(function* () {
+                if (!passesSilence || error.answered === true) return yield* error
+                skipped.set(peer, error.message)
+                return Option.none<Report>()
+              })),
+            )
+            if (Option.isNone(answered)) return Option.none()
+            const report = answered.value
             if (report.launchProtocol !== 1) return yield* new PeerUnreachable({ peer, message: "has not installed negotiated launch admission" })
             const received = yield* Clock.currentTimeMillis
             if (Math.abs(report.at - received) > FleetModel.SKEW_MS) return yield* new PeerUnreachable({ peer, message: "clock is outside the launch agreement's tolerance" })
             yield* sendFleet(FleetModel.TakeReport.make({ peer, report }))
-            return [peer, { report, seenAt: received }] as const
-          }), { concurrency: Math.max(1, peers.names.length) })
+            return Option.some([peer, { report, seenAt: received }] as const)
+          }), { concurrency: Math.max(1, peers.names.length) })).flatMap(Option.toArray)
           const live = { starts: yield* fleetStore.starts, peers: Object.fromEntries(replies) } satisfies FleetModel.FleetState
           const paced = yield* pace(input.providerID, input.model, input.sessionID, true, {}, "new-work", Option.some(live))
           const [answer, queued] = LaunchQueue.settle(launchQueues.get(poolID.value) ?? LaunchQueue.EMPTY, paced, yield* Clock.currentTimeMillis)
@@ -2599,7 +2613,10 @@ export const layer = (config: Config) =>
           }
           yield* changed
           yield* fleetStore.record(events.filter((event) => event._tag !== "StartRecorded"), live)
-          return answer
+          if (skipped.size === 0) return answer
+          const passed = `launch agreement skipped ${[...skipped].map(([peer, why]) => `${peer}: ${why}`).join("; ")}`
+          yield* Effect.logWarning(`dotfiles-opencode.pool: ${input.providerID} ${input.model}: ${passed}`)
+          return { ...answer, reason: `${answer.reason}; ${passed}` }
         })
         return yield* leases.lock(provider).withPermits(1)(Effect.gen(function* () {
           if (peers.names.length === 0) return yield* admission
@@ -2616,13 +2633,20 @@ export const layer = (config: Config) =>
           })
           return yield* Effect.gen(function* () {
             const answers = yield* Effect.forEach(peers.names, (peer) => peers.lease(peer, Lease.LeaseAsk.make(ask)).pipe(
-              Effect.timeout(leaseWaitMs), Effect.option,
+              Effect.timeout(leaseWaitMs),
               Effect.map((answer) => {
-                if (Option.exists(answer, (value) => value.granted)) granted.push(peer)
-                return { peer, answer: Option.getOrUndefined(answer) }
+                if (answer.granted) granted.push(peer)
+                return { peer, answer: Option.some(answer), silence: "", answered: true }
+              }),
+              Effect.catchTags({
+                PeerUnreachable: (error) => Effect.succeed({ peer, answer: Option.none<Lease.LeaseAnswer>(), silence: error.message, answered: error.answered === true }),
+                TimeoutError: () => Effect.succeed({ peer, answer: Option.none<Lease.LeaseAnswer>(), silence: `no answer in ${leaseWaitMs / 1000}s`, answered: false }),
               }),
             ), { concurrency: Math.max(1, peers.names.length) })
-            const decision = Lease.verdict(answers, false)
+            // A peer that answered with no lease answer it can read is not silent: it holds as an incompatible one does.
+            const passes = passesSilence && answers.every((item) => Option.isSome(item.answer) || !item.answered)
+            const decision = Lease.verdict(answers.map((item) => ({ peer: item.peer, answer: Option.getOrUndefined(item.answer) })), passes)
+            if (decision._tag === "send") for (const item of answers) if (decision.passedOver.includes(item.peer)) skipped.set(item.peer, item.silence)
             if (decision._tag === "unreachable") return yield* held(`launch agreement unavailable: ${decision.peers.join(", ")}`, "fleet-unavailable")
             if (decision._tag === "refused") return yield* held(`launch agreement held: ${decision.reasons.join("; ")}`)
             if (!(yield* leases.hold(id))) return yield* held("another host won the launch agreement; decide again")
