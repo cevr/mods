@@ -103,8 +103,11 @@ const play = (seed: number) =>
       yield* tui.until("runs", (frame) => has("the notes say ship it")(frame) && !has("Executing")(frame))
       yield* tui.advance(500)
       yield* save("runs")
-      yield* tui.press({ name: "o", ctrl: true })
-      yield* tui.advance(300)
+      // Ctrl+O twice: past the thoughts level (Prime's rows draw Details there too) to All.
+      for (const _ of [1, 2]) {
+        yield* tui.press({ name: "o", ctrl: true })
+        yield* tui.advance(300)
+      }
       yield* save("runs-all")
       // The view mode outlives the seed in this app (the real run's TUI ends here): one more Ctrl+O comes back to Details.
       yield* tui.press({ name: "o", ctrl: true })

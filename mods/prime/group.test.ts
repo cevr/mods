@@ -22,7 +22,7 @@ import {
   toolRun,
   verb,
 } from "./group.ts"
-import { nextDetail, type Detail } from "./detail.ts"
+import { detailOf, nextLevel, type Detail, type Level } from "./detail.ts"
 import { noticeApart, noticeBurst, noticeGroup, noticeLines, noticeResult, noticeRow } from "./notice.ts"
 import type { AssistantMessage, Fields, Message, Part, SyntheticMessage, ToolPart, ToolState } from "./session.ts"
 
@@ -601,19 +601,18 @@ describe("a notice as a tool-call group", () => {
     let checked = 0
     for (const events of all) {
       {
-        // The TUI's state: the level (Details at start; Ctrl+O cycles it) and this notice's own open flag.
-        let detail: Detail = "details"
+        // The TUI's state: the level (collapsed at start; Ctrl+O cycles it) and this notice's own open flag.
+        let level: Level = "collapsed"
         let opened = false
         for (const event of events) {
           if (event === "click") opened = !opened
-          else detail = nextDetail(detail)
+          else level = nextLevel(level)
         }
-        // The reference model, from counts alone.
+        // The reference model, from counts alone: All only at the third level.
         const presses = events.filter((event) => event === "ctrl+o").length
         const clicks = events.length - presses
-        const level = (["details", "all"] as const)[presses % 2]
-        const shown = level === "all" || clicks % 2 === 1
-        const lines = noticeLines(group, detail, opened)
+        const shown = presses % 3 === 2 || clicks % 2 === 1
+        const lines = noticeLines(group, detailOf(level), opened)
         if (shown) expect(drawn(lines)).toEqual(whole)
         else expect(lines).toEqual([])
         checked++

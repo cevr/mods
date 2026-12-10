@@ -9,7 +9,7 @@
  * config's `plugins`, and pair it with themes/prime.json.
  */
 import { Plugin } from "@opencode/plugin/tui"
-import { nextDetail, rowGap, type Detail } from "@dotfiles/opencode-prime/detail"
+import { detailOf, nextLevel, rowGap, type Level } from "@dotfiles/opencode-prime/detail"
 import { emphasisOn } from "@dotfiles/opencode-prime/emphasis"
 import { live as leafPane } from "@dotfiles/opencode-prime/opencode/leaf-pane"
 import { linksOn, OPEN_COMMAND, OPEN_KEY } from "@dotfiles/opencode-prime/links"
@@ -42,7 +42,9 @@ export default Plugin.define({
     // Each session's prompts, read apart from its transcript window for the pinned ask (opencode/asks.ts).
     const prompts = asks(context)
     const h = host(context, goal.read, build, prompts)
-    const [detail, setDetail] = createSignal<Detail>("details")
+    // Ctrl+O's level: each run of work one row at first (mods/prime/detail.ts); Prime's rows draw what it shows.
+    const [level, setLevel] = createSignal<Level>("collapsed")
+    const detail = () => detailOf(level())
     // The owner's time zone, for when each turn ended (mods/prime/turn-time.ts).
     const zone = ownerZone(context.options)
     // Chips and queue labels in replies (mods/prime/emphasis.ts), unless the option `emphasis` is false.
@@ -64,8 +66,8 @@ export default Plugin.define({
       // Subagents picker would (the fork's layout `composer.subagentPicker`; Down gives the dock the keys).
       composer: { chrome: "rail", subagentPicker: "closed" },
       rowGap: (row) => (hidden(row.messageID) ? 0 : rowGap(row)),
-      // Prime shows every tool call and thought on its own row.
-      transcript: { grouping: "none", thinking: "show" },
+      // Prime shows every tool call and thought on its own row; Ctrl+O's level is the host's activity fold.
+      transcript: { grouping: "none", thinking: "show", fold: level },
     })
 
     context.ui.slot({
@@ -179,7 +181,7 @@ export default Plugin.define({
           group: "Session",
           bind: "ctrl+o",
           run() {
-            setDetail(nextDetail)
+            setLevel(nextLevel)
           },
         },
       ],

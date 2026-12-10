@@ -1,13 +1,26 @@
-// How much of each tool call the transcript shows, and the blank rows
-// between transcript rows. Ctrl+O cycles the level.
+// How much of the transcript shows at each of Ctrl+O's levels, and the
+// blank rows between transcript rows.
 
-/** How much of each tool call the transcript shows; Ctrl+O cycles it. */
+/** How much of each tool call Prime's rows show. */
 export type Detail = "details" | "all"
 
-export const details: readonly Detail[] = ["details", "all"]
+/**
+ * Ctrl+O's level, the host's activity fold (its layout's `transcript.fold`): each run of work one row (the
+ * default), then each thought in place between rows that count the calls between two thoughts, then every row.
+ */
+export type Level = "collapsed" | "thoughts" | "open"
 
-export function nextDetail(current: Detail): Detail {
-  return details[(details.indexOf(current) + 1) % details.length] ?? "details"
+const levels: readonly Level[] = ["collapsed", "thoughts", "open"]
+
+/** The level Ctrl+O steps to: one up, and from the last back to the first. */
+export function nextLevel(current: Level): Level {
+  return levels[(levels.indexOf(current) + 1) % levels.length] ?? "collapsed"
+}
+
+/** What Prime's rows show at a level: everything when it is open, Details below. */
+export function detailOf(level: Level): Detail {
+  if (level === "open") return "all"
+  return "details"
 }
 
 /** The kinds of transcript row the host lays out (the fork's `TranscriptRowKind`). */
