@@ -372,6 +372,10 @@ export const Models = Schema.Struct({
 export type Models = typeof Models.Type
 
 /** A provider, as data. */
+/** A prompt-cache lifetime a request can name. */
+export const CacheLifetime = Schema.Literals(["5m", "1h"])
+export type CacheLifetime = typeof CacheLifetime.Type
+
 export const Provider = Schema.Struct({
   id: ProviderId,
   /** As its renew line and the status name it to a person. */
@@ -404,6 +408,11 @@ export const Provider = Schema.Struct({
    */
   signIn: Schema.optionalKey(Schema.Struct({ prefix: Schema.optionalKey(Schema.NonEmptyString) })),
   admission: Admission,
+  /**
+   * The prompt-cache lifetimes a request to it may name (mods/pool/lifetimes.ts), and the one an orchestration role's
+   * requests name by default. None for a provider that caches on its own rules: a request cannot choose.
+   */
+  cache: Schema.optionalKey(Schema.Struct({ lifetimes: Schema.NonEmptyArray(CacheLifetime), role: CacheLifetime })),
 })
 export type Provider = typeof Provider.Type
 

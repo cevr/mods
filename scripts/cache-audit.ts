@@ -123,10 +123,10 @@ export const probeWith = (files: ProbeFiles, root: string, fork: string, config:
   const kernel = files.text(join(root, "cmd/kernel/server.ts"))
   const digest = files.text(join(root, "mods/memory/digest.ts"))
   const orchestrate = files.text(join(root, "cmd/orchestrate/server.ts"))
-  const role = files.text(join(root, "mods/orchestrate/role.ts"))
+  const role = files.text(join(root, "mods/pool/anthropic/data.ts"))
   const { mcpServers, mainModel, compactionModel } = settingsFacts(() => files.text(config))
   const chars = digest === undefined ? undefined : /chars:\s*([\d_]+)/.exec(digest)?.[1]
-  const ttl = role === undefined ? undefined : /ROLE_CACHE_TTL\s*=\s*"([^"]+)"/.exec(role)?.[1]
+  const ttl = role === undefined ? undefined : /cache:\s*\{[^}]*role:\s*"([^"]+)"/.exec(role)?.[1]
   return {
     ...(builtins === undefined ? {} : { forkInstructionsFrozen: builtins.includes("Today's date is now") && (state ?? "").includes("initial_values") }),
     ...(skills === undefined ? {} : { forkSkillsDelta: skills.includes("The available skills have changed") }),

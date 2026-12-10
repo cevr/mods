@@ -13,14 +13,8 @@ export const IMPLEMENTOR = "implementor"
 export const ROLES = immutable([...STEPS, WORKER] as const)
 export type Role = (typeof ROLES)[number]
 
-/**
- * The prompt-cache lifetime each role runs with (the per-agent `request.settings.cacheTTL`, which the anthropic-auth `http.request` hook writes over the provider-configured lifetime). A role works
- * in one burst and then stops, so a five-minute write (1.25x input) beats the main session's one-hour write (2x):
- * a role rarely comes back to a prefix after five idle minutes. One that does (a long shell command or wait, a
- * resumed role) has outlived it: the pool asks for the provider's lifetime from its next request on
- * (`requestCache` in `@dotfiles/opencode-pool/accounts`). The main session keeps the provider's lifetime.
- */
-export const ROLE_CACHE_TTL = "5m"
+// The prompt-cache lifetime each role runs with is the lifetime table's (mods/pool/lifetimes.ts `roleLifetime`),
+// applied by cmd/orchestrate as the role agent's `request.settings.cacheTTL`.
 
 export const isRole = (name: string): name is Role => (ROLES as readonly string[]).includes(name)
 

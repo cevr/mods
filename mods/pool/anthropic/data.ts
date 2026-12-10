@@ -46,4 +46,7 @@ export const PROVIDER: Provider = {
     },
   },
   admission: { placement: "pool", gated: false },
+  // A breakpoint names 5 minutes (written at 1.25x input) or an hour (2x); a read refreshes either. A role works in one
+  // burst and then stops, so its requests write five minutes (the main session keeps the configured lifetime).
+  cache: { lifetimes: ["5m", "1h"], role: "5m" },
 }

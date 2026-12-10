@@ -84,7 +84,7 @@ describe("the static probes", () => {
     put("opencode/cmd/kernel/server.ts", "runtime: { describe: (tools) => description(options, tools) }")
     put("opencode/mods/memory/digest.ts", "export const LIMITS: Limits = { notes: 30, chars: 4_000 }")
     put("opencode/cmd/orchestrate/server.ts", 'ctx.session.hook("compaction", (event) =>\n  Effect.sync(() => {\n    event.messages.push(keepMessage())\n  item.system = definition.system')
-    put("opencode/mods/orchestrate/role.ts", 'export const ROLE_CACHE_TTL = "5m"')
+    put("opencode/mods/pool/anthropic/data.ts", 'cache: { lifetimes: ["5m", "1h"], role: "5m" },')
     put("fork/packages/core/src/instructions/builtins.ts", "changed: (_previous, date) => `Today's date is now: ${date}`")
     put("fork/packages/core/src/session/instruction-state.ts", "state.initial_values")
     put("config.json", JSON.stringify({ model: "anthropic/opus#medium", agents: { compaction: { model: "anthropic/haiku" } }, mcp: { servers: { browse: {} } } }))

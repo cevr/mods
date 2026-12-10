@@ -235,7 +235,8 @@ import * as DocumentsLive from "@dotfiles/opencode-orchestrate/node/documents"
 import type { Look } from "@dotfiles/opencode-orchestrate/documents"
 import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from "@dotfiles/opencode-work/rpc"
 import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
-import { definitions, ORCHESTRATOR, orchestrator, ROLE_CACHE_TTL, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
+import { definitions, ORCHESTRATOR, orchestrator, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
+import { roleLifetime } from "@dotfiles/opencode-pool/lifetimes"
 import { AGY, type Step } from "@dotfiles/opencode-orchestrate/described"
 import { stepOf } from "@dotfiles/opencode-orchestrate/step"
 import { requestHeldUntil } from "@dotfiles/opencode-orchestrate/restart-hold"
@@ -1586,7 +1587,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             item.mode = definition.mode
             item.permissions.push(...definition.permissions.map((rule) => ({ ...rule })))
             item.request.settings.compactionWindow = WINDOW
-            item.request.settings.cacheTTL = ROLE_CACHE_TTL
+            // The role's default lifetime is the lifetime table's: a role works in one burst, so five minutes.
+            const lifetime = roleLifetime(role)
+            if (lifetime !== undefined) item.request.settings.cacheTTL = lifetime
           })
         }
       })
