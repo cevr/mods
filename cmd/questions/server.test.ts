@@ -173,7 +173,7 @@ describe("answering", () => {
         const [letter, ...more] = plugin.inbox("ses_root")
         expect(more).toEqual([])
         expect(letter?.text).toContain("You assumed: 8080\nA: 3000\nThis differs from your assumption")
-        expect(letter?.description).toBe("answered · Which port should the dev server use? → 3000")
+        expect(letter?.description).toBe("answered q1 · 3000 · ≠ differs from the assumption")
         expect(yield* plugin.open("ses_root")).toEqual([])
         expect(yield* plugin.reply("answer", { sessionID: "ses_root", answers: [{ id: "q1", answer: "3000" }] })).toEqual({
           ok: false,
@@ -245,8 +245,8 @@ describe("answering", () => {
         yield* plugin.submit("ses_root", { "ask_user_async:q1": "8080" })
         yield* plugin.received("ses_root", 1)
         yield* plugin.received("ses_child", 1)
-        expect(plugin.inbox("ses_child").map((letter) => letter.description)).toEqual(["answered · Scan vendored code too? → yes"])
-        expect(plugin.inbox("ses_root").map((letter) => letter.description)).toEqual(["answered · Which port should the dev server use? → 8080"])
+        expect(plugin.inbox("ses_child").map((letter) => letter.description)).toEqual(["answered q1 · yes · ≠ differs from the assumption"])
+        expect(plugin.inbox("ses_root").map((letter) => letter.description)).toEqual(["answered q1 · 8080 · = as assumed"])
       }),
     ))
 
@@ -261,11 +261,11 @@ describe("answering", () => {
         yield* plugin.submit("ses_root", { "ask_user_async:q1": "3000", "ask_user_async:ses_child:q1": "yes", "ask_user_async:ses_child:q2": "" })
         yield* plugin.received("ses_root", 2)
         yield* plugin.received("ses_child", 1)
-        expect(plugin.inbox("ses_child").map((letter) => letter.description)).toEqual(["answered · Scan vendored code too? → yes"])
+        expect(plugin.inbox("ses_child").map((letter) => letter.description)).toEqual(["answered q1 · yes · ≠ differs from the assumption"])
         // The subagent's answers go first, so the root's own wake reads the notice too; the notice does not wake it.
         expect(sessions.inboxes.get("ses_root")?.map((message) => [message.letter.description, sessions.quiet.has(message.id)])).toEqual([
           ["implementor auth r1's question q1 answered · Scan vendored code too? → yes", true],
-          ["answered · Which port should the dev server use? → 3000", false],
+          ["answered q1 · 3000 · ≠ differs from the assumption", false],
         ])
         expect((yield* plugin.open("ses_root", "ses_child")).map((question) => [question.sessionID, question.id])).toEqual([["ses_child", "q2"]])
       }),
@@ -389,7 +389,7 @@ describe("answering", () => {
         yield* Effect.suspend(() => (again.inbox("ses_root").length === 0 ? Effect.fail("none yet") : Effect.void)).pipe(
           Effect.retry({ schedule: Schedule.spaced("10 millis"), times: 100 }),
         )
-        expect(again.inbox("ses_root").map((letter) => letter.description)).toEqual(["answered · Which port should the dev server use? → 3000"])
+        expect(again.inbox("ses_root").map((letter) => letter.description)).toEqual(["answered q1 · 3000 · ≠ differs from the assumption"])
         expect(sheets.sheets.get("ses_root")?.rows).toEqual([])
       }),
     ))
