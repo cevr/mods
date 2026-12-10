@@ -1,5 +1,6 @@
 // The fx-style tool group's words, from calls as OpenCode stores them.
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import { BURST_MS } from "./burst.ts"
 import { canonical, toolInput, type Call } from "./call.ts"
 import {
@@ -24,7 +25,7 @@ import {
   verb,
 } from "./group.ts"
 import { nextDetail, type Detail } from "./detail.ts"
-import { noticeApart, noticeBurst, noticeGroup, noticeLines, noticeResult } from "./notice.ts"
+import { noticeApart, noticeBurst, noticeGroup, noticeLines, noticeResult, noticeRow } from "./notice.ts"
 import type { AssistantMessage, Fields, Message, Part, SyntheticMessage, ToolPart, ToolState } from "./session.ts"
 
 let ids = 0
@@ -774,6 +775,17 @@ describe("thoughts between the calls they came between", () => {
     expect(followsGroup(messages, "m1", "reasoning:0")).toBe(true)
     expect(followsGroup(messages, "m1", a.id)).toBe(false)
     expect(followsGroup([step("m0", [b]), step("m1", [a])], "m1", a.id)).toBe(true)
+  })
+})
+
+describe("a notice that is no stop notice", () => {
+  const synthetic = (metadata: Fields, description: string): Message => ({ type: "synthetic", id: "n1", time: { created: 0 }, text: "", metadata, description })
+  test("reads as the host draws it: its source's glyph and its words; a stop notice is the completion slot's", () => {
+    expect(Option.getOrThrow(noticeRow(synthetic({ source: "goal" }, "Goal updated")))).toEqual({ glyph: "◎", text: "Goal updated" })
+    expect(Option.getOrThrow(noticeRow(synthetic({ source: "mail" }, "From the lead")))).toEqual({ glyph: "✉", text: "From the lead" })
+    expect(Option.getOrThrow(noticeRow(synthetic({ source: "questions" }, "answered q1 · 3000")))).toEqual({ glyph: "◈", text: "answered q1 · 3000" })
+    expect(Option.getOrThrow(noticeRow({ type: "system", id: "s1", time: { created: 0 } }))).toEqual({ glyph: "◈", text: "Instructions updated" })
+    for (const source of ["subagent", "shell", "codemode"]) expect(Option.isNone(noticeRow(synthetic({ source }, "done")))).toBe(true)
   })
 })
 

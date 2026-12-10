@@ -18,7 +18,7 @@
 import { TextAttributes, type RGBA } from "@opentui/core"
 import { Option } from "effect"
 import { useTerminalDimensions } from "@opentui/solid"
-import { createMemo, createSignal, For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
+import { createMemo, For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
 import {
   background,
   callGlyph,
@@ -71,11 +71,12 @@ import {
 } from "../group.ts"
 import type { ToolPart } from "../session.ts"
 import { subagentSession } from "../subagent.ts"
-import { exchangeLines, exchangeRowsOf, type ExchangeRow, type Same } from "../exchange.ts"
+import type { Same } from "../exchange.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
 import { toneColor } from "./tone.ts"
+import { ExchangeRows } from "./exchange.tsx"
 import { GUTTER, usePart, type PartProps } from "./transcript.tsx"
 
 /** Lines of output under a row before the rest is counted. */
@@ -101,13 +102,13 @@ export function GroupRow(props: PartProps & { detail: Accessor<Detail>; same: Sa
     <Switch>
       <Match when={draws() === "group"}>
         <CallGroup {...props} />
-        <ExchangeRows {...props} />
+        <ExchangeRows {...props} partID={Option.some(props.partID)} />
       </Match>
       <Match when={draws() === "thought"}>
         <ThoughtBlock {...props} />
       </Match>
       <Match when={draws() === "exchange"}>
-        <ExchangeRows {...props} />
+        <ExchangeRows {...props} partID={Option.some(props.partID)} />
       </Match>
     </Switch>
   )
@@ -191,36 +192,6 @@ function ThoughtBlock(props: PartProps & { detail: Accessor<Detail> }) {
         {(line) => (
           <text wrapMode="none" fg={theme().text.faint} attributes={TextAttributes.ITALIC}>
             {line}
-          </text>
-        )}
-      </For>
-    </box>
-  )
-}
-
-/** The question and answer rows a call made (exchange.ts): one line each, its words whole, that a click opens and closes; at All each is open. */
-function ExchangeRows(props: PartProps & { detail: Accessor<Detail>; same: Same }) {
-  const rowsOf = createMemo(() => exchangeRowsOf(props.host.messages(props.sessionID), props.same, props.messageID, Option.some(props.partID)))
-  return <For each={rowsOf()}>{(row) => <ExchangeLine host={props.host} row={row} detail={props.detail()} />}</For>
-}
-
-/** One question or answer row; a click opens its body under it and a second closes it. */
-function ExchangeLine(props: { host: Host; row: ExchangeRow; detail: Detail }) {
-  const [clicked, setClicked] = createSignal(false)
-  const lines = createMemo(() => exchangeLines(props.row, props.detail, clicked()))
-  return (
-    <box
-      flexDirection="column"
-      flexShrink={0}
-      paddingLeft={GUTTER}
-      onMouseUp={() => {
-        if (!props.host.selecting()) setClicked((open) => !open)
-      }}
-    >
-      <For each={lines()}>
-        {(line) => (
-          <text wrapMode="word">
-            <Runs host={props.host} runs={line} />
           </text>
         )}
       </For>
