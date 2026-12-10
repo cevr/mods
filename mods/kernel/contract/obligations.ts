@@ -456,6 +456,17 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
         yield* ensure(same(differences, context.differs.W21), `differs at [${differences.join(", ")}], recorded [${context.differs.W21.join(", ")}]`)
       }),
   },
+  {
+    id: "W22",
+    title: "a cell decodes JSON text into a value and encodes a value as JSON text, keys in byte order",
+    needs: [],
+    check: onWorker((context, worker) =>
+      Effect.gen(function* () {
+        const { ended } = yield* runCell(worker, context.cells.json.source)
+        yield* ensure(ended.ok && ended.display === context.cells.json.display, `display ${ended.display}`)
+      }),
+    ),
+  },
 ]
 
 const onWorkerValue = <A>(context: Context, body: (worker: Worker) => Effect.Effect<A, Breach | Missing>) => scoped(Effect.flatMap(started(context), body))

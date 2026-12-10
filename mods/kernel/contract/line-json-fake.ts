@@ -31,9 +31,23 @@ const Step = Schema.Union([
   Schema.Struct({ now: Schema.String }),
   Schema.Struct({ random: Schema.String }),
   Schema.Struct({ attach: Schema.Array(Schema.String) }),
+  Schema.Struct({ decode: Schema.String, as: Schema.String }),
+  Schema.Struct({ encode: Schema.String, as: Schema.String }),
 ])
 type Step = typeof Step.Type
 const decodeCell = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Array(Step)))
+const decodeJson = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Json))
+
+/** A value as JSON text with each object's keys in byte order, as the Luau worker's json.encode writes it. */
+const encodeSorted = (value: Schema.Json): string => {
+  if (Array.isArray(value)) return `[${value.map(encodeSorted).join(",")}]`
+  if (Schema.is(Schema.Record(Schema.String, Schema.Json))(value))
+    return `{${Object.keys(value)
+      .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
+      .map((key) => `${JSON.stringify(key)}:${encodeSorted(value[key]!)}`)
+      .join(",")}}`
+  return JSON.stringify(value)
+}
 
 /** Unanswered calls at most, as today's MAX_PENDING_CALLS. */
 const MAX_OPEN = 32
@@ -114,7 +128,12 @@ const main = Effect.gen(function* () {
           else if ("attach" in each) {
             if (refusesAttach) return yield* new CellFailed({ message: ATTACH_REFUSED })
             return yield* new CellFailed({ message: "attempt to call a nil value" })
-          } else if ("now" in each) yield* bind(each.now, (yield* Ref.get(given)).clock)
+          } else if ("decode" in each) {
+            const decoded = decodeJson(each.decode)
+            if (decoded._tag === "Failure") return yield* new CellFailed({ message: "json.decode: not JSON text" })
+            yield* bind(each.as, decoded.value)
+          } else if ("encode" in each) yield* bind(each.as, encodeSorted(yield* read(each.encode)))
+          else if ("now" in each) yield* bind(each.now, (yield* Ref.get(given)).clock)
           else yield* bind(each.random, yield* random)
           return Option.none()
         })

@@ -43,7 +43,13 @@ export interface Cells {
   readonly stored: Option.Option<{ readonly source: string; readonly kept: string; readonly live: string; readonly readKept: string; readonly display: string }>
   /** Awaits a call of `tool` the host answers as still running, and ends on the handle's id. */
   readonly held: Option.Option<{ readonly source: string; readonly tool: string }>
+  /** Decodes JSON_TEXT inside the cell and ends on the value encoded back as JSON: `display`, JSON_TEXT itself. */
+  readonly json: { readonly source: string; readonly display: string }
 }
+
+/** The JSON text the `json` cell round-trips: keys in byte order, an integral number, a fraction, non-ASCII text, an empty object. */
+export const JSON_TEXT = '{"a":[1,2.5,{"b":"\u00fc"}],"c":true,"e":{}}'
+const JSON_SHOWN = JSON.stringify(JSON.parse(JSON_TEXT))
 
 /** One engine: its protocol, the command that starts it unless `KERNEL_WORKER` names another, its cells, and what it is known to break. */
 export interface Engine {
@@ -75,6 +81,7 @@ const bunCells: Cells = {
   attach: Option.some({ source: 'attach("a.png", "b.png", "a.png")', files: ["a.png", "b.png"] }),
   stored: Option.some({ source: "let kept = { list: [1, 2] }; let live = new Promise(() => {})", kept: "kept", live: "live", readKept: "kept.list.join(',')", display: "1,2" }),
   held: Option.some({ source: "let id; try { await tools.echo({}) } catch (error) { id = error.handle.id }; id", tool: "echo" }),
+  json: { source: `JSON.stringify(JSON.parse(${JSON.stringify(JSON_TEXT)}))`, display: JSON_SHOWN },
 }
 
 const encodeSteps = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
@@ -98,6 +105,7 @@ const fakeCells: Cells = {
   attach: Option.none(),
   stored: Option.none(),
   held: Option.none(),
+  json: { source: steps({ decode: JSON_TEXT, as: "t" }, { encode: "t", as: "text" }, { showVar: "text" }), display: JSON_SHOWN },
 }
 
 /**
@@ -129,6 +137,8 @@ const luauCells: Cells = {
   attach: Option.none(),
   stored: Option.none(),
   held: Option.none(),
+  // A JSON string is a Luau string literal: json.decode reads the text, json.encode writes keys in byte order.
+  json: { source: `return json.encode(json.decode(${JSON.stringify(JSON_TEXT)}))`, display: JSON_SHOWN },
 }
 
 /** The engines. `bun` is today's worker; `fake` the line-JSON stand-in (line-json-fake.ts). */

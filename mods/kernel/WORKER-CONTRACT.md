@@ -176,6 +176,16 @@ The line-JSON note's obligations, numbered here and checked on both engines:
 - **W21** (c) Nothing a cell observes comes from outside the frames: two workers given the same host frames read
   the same clock and random numbers. Checked the same way: the fields that differ against the engine's list.
 
+What a cell has, on every engine:
+
+- **W22** A cell decodes JSON text into a value and encodes a value as JSON text, with each object's keys in byte
+  order and an integral number without a fraction (Bun: `JSON.parse`, `JSON.stringify`; Luau: the `json`
+  global, `json.decode(text)` and `json.encode(value)`, which the cell cannot replace). The cell round-trips
+  `contract/engines.ts` `JSON_TEXT` (an escape, a fraction, non-ASCII text, an empty object) and ends on the
+  text: it must equal `JSON.stringify(JSON.parse(JSON_TEXT))`. On Luau, `null` decodes to nil (an absent
+  member, a hole in an array), and `encode` refuses NaN, infinities, functions, mixed or non-string keys and
+  cycles with an error naming what it refused.
+
 On `bun`, W20 and W21 are expected-difference records, naming what differs: W20 `[]` (measured: each replay gave
 the same frames and stdout), W21 `["display"]` (`Date.now` and `Math.random` are the process's own). On `fake`,
 both lists are empty: the clock and seed come from `open`. A change in either direction turns the test red,

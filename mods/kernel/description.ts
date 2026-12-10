@@ -147,7 +147,7 @@ const describeLuau = (limits: Limits, direct: boolean, tools?: ReadonlyArray<Rea
 
 What persists: globals (names assigned without \`local\`) stay defined for the next kernel call in this session; a \`local\` lasts one call. Nothing survives a kernel restart (idle, a cut, a crash, reset): the first result after one names each global it lost. reset: true starts an empty kernel.
 
-The result is what the code printed (print), then the value the cell returns (\`return x\`; a table shows as JSON). A cell that raises an error shows it; the globals it set before the error stay.
+The result is what the code printed (print), then the value the cell returns (\`return x\`; a table shows as JSON). A cell that raises an error shows it; the globals it set before the error stay. JSON text: \`json.decode(text)\` gives a Luau value (null becomes nil), \`json.encode(value)\` gives JSON text with keys in byte order.
 
 Describing a call: description is a few words in the present tense saying what the cell does ("Merge the skill-dollar worker", "Run the failing tests"); the user sees it as the call's header, over the tool calls the cell made. Give one whenever the cell calls tools or changes anything; leave it out for a quick computation.
 
