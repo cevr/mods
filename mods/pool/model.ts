@@ -172,14 +172,6 @@ export interface FleetConfig {
  */
 export const DEFAULT_FLEET: FleetConfig = { host: "this host", settleMs: 10 * 60_000, startCost: 0.005, pollMs: 30_000 }
 
-/**
- * The providers whose worker start goes on past a peer that does not answer the launch agreement in time
- * (launch-admission.md): it is admitted on the peers that answered and this host's reservation, and says whom it
- * skipped. A peer that answers and refuses, an old peer and a clock-skewed peer still hold it; every other provider's
- * start still waits for every peer.
- */
-export const SILENT_PEER_PASSES: ReadonlySet<string> = new Set(["opencode-go"])
-
 /** The pool whose quota paces a provider: the one it is placed through, else the one it is only measured through. */
 const measuredBy = (config: Config, providerID: string): PoolId | undefined =>
   Object.hasOwn(config.providers, providerID)
@@ -2557,8 +2549,8 @@ export const layer = (config: Config) =>
 
       const reserveLaunch = Effect.fn("Pool.reserveLaunch")(function* (input: LaunchRequest) {
         const id = launchKey(input.launchID)
-        // A silent peer this start goes on past, with why (SILENT_PEER_PASSES): said in the admitted answer and the log.
-        const passesSilence = SILENT_PEER_PASSES.has(input.providerID)
+        // A silent peer this start goes on past, with why (its provider's `admission.silentPeer`): said in the admitted answer and the log.
+        const passesSilence = PROVIDERS.some((provider) => provider.integrations.includes(input.providerID) && provider.admission.silentPeer === "passes")
         const skipped = new Map<string, string>()
         const held = (reason: string, reasonCode: "fleet-busy" | "fleet-unavailable" = "fleet-busy") =>
           Clock.currentTimeMillis.pipe(Effect.map((now): Pace => ({

@@ -41,5 +41,5 @@ export const PROVIDER: Provider = {
     },
     kinds: ["input", "cacheRead", "output"],
   },
-  admission: { placement: "client", gated: false },
+  admission: { placement: "client", gated: false, silentPeer: "passes" },
 }

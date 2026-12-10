@@ -181,7 +181,7 @@ it.effect("an unpaced launch counts once on the peer across retries, restarts an
 }).pipe(Effect.scoped))
 
 
-// A peer's silence on a Go start (the providers SILENT_PEER_PASSES names): the start goes on the agreement of the peers that
+// A peer's silence on a Go start (a provider whose `admission.silentPeer` passes): the start goes on the agreement of the peers that
 // answered and says whom it skipped; a refusal, an old or clock-skewed peer, and any other provider's start still hold.
 const GO = PoolId.make("opencode-go")
 type Third = "agrees" | "silent" | "refuses" | "skewed" | "legacy"
