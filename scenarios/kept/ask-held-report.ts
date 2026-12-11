@@ -53,7 +53,7 @@ const askHandles = (server: Server, child: string) =>
   server.postAt(server.project, "/api/rpc/dotfiles-opencode.wake.handles/list", { input: { sessionID: child } }).pipe(
     Effect.map((text) =>
       Option.match(decodeListed(text), {
-        onNone: () => [],
+        onNone: (): ReadonlyArray<string> => [],
         onSome: (listed) => listed.output.handles.filter((handle) => handle.tool === "ask_orchestrator").map((handle) => handle.state),
       }),
     ),
