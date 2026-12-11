@@ -57,7 +57,7 @@ seeded("H1: an ask put to an orchestrator already archived is released at once: 
  */
 const plainCell = (world: World.World, sessionID: string) => Effect.map(Effect.exit(world.tool(sessionID, "kernel", { code: "noop" })), Exit.isSuccess)
 
-seeded("a kernel call whose cell asks nothing is never held: not by an open owner question (with or without an earlier blocking ask), nor by an open ask the session made in its own call", ({ seed }) =>
+seeded("an open owner question never holds a kernel call, before or after a blocking ask in the same process; a subagent, the only session that makes a blocking ask, cannot ask the owner", ({ seed }) =>
   Effect.gen(function* () {
     const { world, root, worker, answer } = yield* boot(seed)
     // The root, which never made a blocking ask, has an open owner question.
