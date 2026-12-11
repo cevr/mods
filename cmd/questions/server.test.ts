@@ -51,6 +51,7 @@ const start = (sheets = MemoryStore.empty(), sessions = MemoryCourier.empty("ses
             return { dispose: Effect.void }
           }),
       },
+      session: { hook: () => Effect.void },
       event: {
         subscribe: (input: { readonly types: ReadonlyArray<string> }) =>
           input.types.includes("form.replied")
