@@ -62,7 +62,7 @@ export const live = (ctx: Plugin.Context): Layer.Layer<QuestionStore | Courier |
  */
 export const PASS_EVERY = "10 minutes"
 
-/** How often an idle hold reads whether the subagent still waits on its question (the hook below). */
+/** How often a hold reads whether the subagent still waits on its question (the hooks below). */
 export const HOLD_EVERY = "1 second"
 
 /** The sessions that made a blocking ask in this process, whose kept call the hold reads; one set for every location's copy. */
@@ -468,12 +468,17 @@ export const make = (
         ),
       )
 
-      // A blocked ask outlives its call: a subagent whose `ask_orchestrator` call a kernel cell's cut kept running as a
-      // handle ends its turn with its question still open. It stays blocked: as it would go idle (and its parent be told
-      // it finished), this hook holds it while it waits on a question it put to its orchestrator, open or answered and
-      // not yet delivered, and while a kept call of that tool has not been told to it by the handle registry (the wakes
-      // plugin), once a second. Then its answer is its input, and the same execution goes on with it, so its one report
-      // is its reply after the answer. A restart keeps the question, and the hold holds again at the next idle.
+      // A blocked ask outlives its call: a kernel cell's cut keeps a subagent's `ask_orchestrator` call running as a
+      // handle in the wakes plugin's registry. The asker must not be asked anything until its answer is in, or its reply
+      // meanwhile joins its one report (the fork's report joins every answer of the task). Two holds, each read once a
+      // second, at the two places a model step can start:
+      // - the model's own kernel call whose cell left the ask kept (tool `execute.after`, below): the cut, and every
+      //   case while it waits. The answer (or a release: the orchestrator archived or gone, a withdrawal) ends the
+      //   kept call; once its letter is admitted the call returns and the next step starts with it. The owner's
+      //   interrupt or the asker's archive stops the execution, the hold with it.
+      // - a wake (`experimental.wake`, before anything is delivered): a restart loses the kept call, and its letter
+      //   ("its server went") wakes the asker with its question still open; it waits there on the question itself,
+      //   kept across the restart by its mark, until its answer is admitted.
       const storage = Option.fromUndefinedOr(ctx.storage)
       const marked = (sessionID: string) =>
         Option.match(storage, {
@@ -510,14 +515,10 @@ export const make = (
           return false
         })
       const hold = (sessionID: string) => waiting(sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still }), Effect.asVoid)
-      yield* ctx.session.hook("experimental.idle", (event) => hold(event.sessionID))
       yield* ctx.session.hook("experimental.wake", (event) => hold(event.sessionID))
-      // The same hold one boundary earlier: the model's call whose cell left the ask running (a kernel call cut, or past
-      // its hold) ends with the ask kept as a handle, and before the model is asked again the asker waits until the
-      // handle's end (its answer, or why none comes) is told to it. So the asker says nothing
-      // while it waits, and its one report is its reply after the answer, not that and what it said meanwhile. Only the
-      // model's own kernel call is held: a call a cell made carries that kernel call's context (on the server its
-      // `codemode` is false), and the kept ask's own end, held, would wait on itself forever.
+      // The kernel call's hold: until the kept ask's letter is told. Only the model's own kernel call is held: a call a
+      // cell made carries that kernel call's context (on the server its `codemode` is false), and the kept ask's own
+      // end, held, would wait on itself forever.
       const keptAsk = (sessionID: string) =>
         Effect.gen(function* () {
           if (!blockers.has(sessionID) || (yield* isArchived(sessionID))) return false
