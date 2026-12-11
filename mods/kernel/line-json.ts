@@ -11,7 +11,8 @@
 // seed travel as `open.clock` and `open.seed`. The one definition: the
 // plugin's host side (worker/line-json-workers.ts) and the contract suite
 // (contract/line-json.ts) both read it.
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
+import { OmissionReason } from "./frame.ts"
 
 /** What a cell's `attach` answers on an engine of this protocol: the protocol has no attach. */
 export const ATTACH_REFUSED = "attach: images are not available on this engine (luau); nothing was attached"
@@ -45,6 +46,9 @@ export const HostFrame = Schema.Union([
   Schema.Struct({ type: Schema.Literal("result"), call: Schema.String, ok: Schema.Literal(false), error: Schema.String }),
   Schema.Struct({ type: Schema.Literal("cut"), cell: Schema.String, reason: Schema.String }),
   Schema.Struct({ type: Schema.Literal("close") }),
+  // Additive, sent only to a worker whose `ready` says `snapshot: true`: the session's data globals out, and back into a fresh worker.
+  Schema.Struct({ type: Schema.Literal("snapshot") }),
+  Schema.Struct({ type: Schema.Literal("restore"), bindings: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.Json })) }),
 ])
 export type HostFrame = typeof HostFrame.Type
 
@@ -52,7 +56,8 @@ const envelope = { seq: Schema.Number, cell: Schema.String }
 
 /** Worker to host. */
 export const WorkerFrame = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("ready"), ...envelope, session: Schema.String }),
+  /** `snapshot: true` (additive): the worker answers `snapshot` with `stored` and `restore` with `restored`. */
+  Schema.Struct({ type: Schema.Literal("ready"), ...envelope, session: Schema.String, snapshot: Schema.optionalKey(Schema.Literal(true)) }),
   Schema.Struct({ type: Schema.Literal("started"), ...envelope }),
   Schema.Struct({ type: Schema.Literal("output"), ...envelope, text: Schema.String }),
   Schema.Struct({ type: Schema.Literal("call"), ...envelope, call: Schema.String, name: Schema.String, args: Schema.Json, mode: Schema.Literals(["await", "start"]) }),
@@ -63,11 +68,25 @@ export const WorkerFrame = Schema.Union([
     ...envelope,
     status: Schema.Literals(["ok", "error"]),
     value: Schema.Json,
+    /**
+     * Additive: every value the cell returned, in order, nil as null (`[]` when it returned none). A worker
+     * without it sends `value` alone (its first value), and the host shows that. Read on `status: "ok"` only.
+     */
+    values: Schema.optionalKey(Schema.Array(Schema.Json)),
     bindings: Schema.Array(Schema.String),
     lost: Schema.Array(Schema.String),
   }),
   Schema.Struct({ type: Schema.Literal("cut"), ...envelope, open: Schema.Array(Schema.String), maps: Schema.Array(Schema.Json) }),
   Schema.Struct({ type: Schema.Literal("error"), ...envelope, kind: Schema.String, message: Schema.String }),
+  /** The answer to `snapshot`: each data global with its value in the worker's own JSON encoding, and each other global with why it is not kept. */
+  Schema.Struct({
+    type: Schema.Literal("stored"),
+    ...envelope,
+    bindings: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.Json })),
+    omitted: Schema.Array(Schema.Struct({ name: Schema.String, reason: OmissionReason })),
+  }),
+  /** The answer to `restore`: the globals it defined again. */
+  Schema.Struct({ type: Schema.Literal("restored"), ...envelope, names: Schema.Array(Schema.String) }),
 ])
 export type WorkerFrame = typeof WorkerFrame.Type
 
@@ -81,4 +100,28 @@ const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 export const shown = (value: Schema.Json): string => {
   if (Schema.is(Schema.String)(value)) return value
   return jsonText(value)
+}
+
+/** Nil as the protocol writes it: JSON's null. */
+export const NIL: Schema.Json = Schema.decodeSync(Schema.fromJsonString(Schema.Json))("null")
+const isNil = Schema.is(Schema.Null)
+
+/** A returned value as the display shows it: nil as `nil`, an empty string as `""`, so neither looks like nothing. */
+const shownReturned = (value: Schema.Json): string => {
+  if (isNil(value)) return "nil"
+  if (value === "") return '""'
+  return shown(value)
+}
+
+/**
+ * What a cell's `ended` shows after its output: its values separated by a tab (as print), else its one value;
+ * no value shows nothing. An error's message shows as it is.
+ */
+export const shownEnd = (frame: { readonly status: "ok" | "error"; readonly value: Schema.Json; readonly values?: ReadonlyArray<Schema.Json> }): string => {
+  if (frame.status === "error") return shown(frame.value)
+  return Option.match(Option.fromUndefinedOr(frame.values), {
+    onSome: (values) => values.map(shownReturned).join("\t"),
+    // A worker without `values` sends null for nil and for no value alike: it shows nothing.
+    onNone: () => Option.match(Option.filter(Option.some(frame.value), (value) => !isNil(value)), { onNone: () => "", onSome: shownReturned }),
+  })
 }

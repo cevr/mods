@@ -43,7 +43,21 @@ export interface Cells {
   readonly stored: Option.Option<{ readonly source: string; readonly kept: string; readonly live: string; readonly readKept: string; readonly display: string }>
   /** Awaits a call of `tool` the host answers as still running, and ends on the handle's id. */
   readonly held: Option.Option<{ readonly source: string; readonly tool: string }>
+  /** Decodes JSON_TEXT inside the cell and ends on the value encoded back as JSON: `display`, JSON_TEXT itself. */
+  readonly json: { readonly source: string; readonly display: string }
+  /** Returns 1, "two" and a table `{ three = 3 }` at once, where the language returns several values: each shows, in order. */
+  readonly multiValue: Option.Option<{ readonly source: string; readonly display: string }>
+  /** Ends on a table's missing field (`nil`), and in another cell on an empty string (`empty`): the two displays differ. */
+  readonly nilAndEmpty: Option.Option<{ readonly nil: { readonly source: string; readonly display: string }; readonly empty: { readonly source: string; readonly display: string } }>
 }
+
+/** How a cell's several returned values show: each as a single value shows, separated by a tab, as print separates them. */
+const MULTI_SHOWN = '1\ttwo\t{"three":3}'
+
+/** The JSON text the `json` cell round-trips: keys in byte order, an integral number, a fraction, non-ASCII text, an empty object. */
+export const JSON_TEXT = '{"a":[1,2.5,{"b":"\u00fc"}],"c":true,"e":{}}'
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+const JSON_SHOWN = jsonText(Schema.decodeSync(Schema.fromJsonString(Schema.Json))(JSON_TEXT))
 
 /** One engine: its protocol, the command that starts it unless `KERNEL_WORKER` names another, its cells, and what it is known to break. */
 export interface Engine {
@@ -75,10 +89,64 @@ const bunCells: Cells = {
   attach: Option.some({ source: 'attach("a.png", "b.png", "a.png")', files: ["a.png", "b.png"] }),
   stored: Option.some({ source: "let kept = { list: [1, 2] }; let live = new Promise(() => {})", kept: "kept", live: "live", readKept: "kept.list.join(',')", display: "1,2" }),
   held: Option.some({ source: "let id; try { await tools.echo({}) } catch (error) { id = error.handle.id }; id", tool: "echo" }),
+  json: { source: `JSON.stringify(JSON.parse(${jsonText(JSON_TEXT)}))`, display: JSON_SHOWN },
+  // A JavaScript cell ends on one value.
+  multiValue: Option.none(),
+  // Bun's display is not this unit's: a missing field (undefined) shows nothing there (measured), see the follow-ups.
+  nilAndEmpty: Option.none(),
 }
 
-const encodeSteps = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
-const steps = (...list: ReadonlyArray<Schema.Json>) => encodeSteps(list)
+const steps = (...list: ReadonlyArray<Schema.Json>) => jsonText(list)
+
+/** The fake's data of every kind its store carries (JSON's): text with quotes, escapes and non-ASCII, numbers, booleans, nesting, empties. */
+export const FAKE_KEPT = {
+  text: 'ünï "q" \\ \n\t',
+  empty: "",
+  integer: 42,
+  fraction: -1.5,
+  large: 1e300,
+  yes: true,
+  no: false,
+  list: [1, "two", [3, []]],
+  record: { nested: { deep: {} } },
+}
+
+/**
+ * The Luau data the store must carry across a restart, every kind (WORKER-CONTRACT.md "Snapshot and restore"): a
+ * string with every byte, integers, a fraction, -0, NaN and the infinities, booleans, an array, a table with
+ * number, boolean and string keys, nesting, a buffer, a vector, a table held twice and a cycle. `live` is a function.
+ */
+const LUAU_KEPT = [
+  'local bytes = {} for i = 0, 255 do bytes[#bytes + 1] = string.char(i) end',
+  'local shared = { "same" }',
+  'kept = { text = table.concat(bytes), integer = 42, fraction = -1.5, negzero = -0, nan = 0 / 0, inf = math.huge, ninf = -math.huge, yes = true, no = false,',
+  '  list = { 1, "two", { 3 } }, keys = { [1] = "a", [2.5] = "b", [true] = "c", x = { y = {} } }, buf = buffer.fromstring("raw\\0"), v = vector.create(1, 2, 3), a = shared, b = shared }',
+  'kept.self = kept',
+  'live = function() end',
+].join("\n")
+
+const LUAU_READ_KEPT = [
+  'local bytes = {} for i = 0, 255 do bytes[#bytes + 1] = string.char(i) end',
+  'return kept.text == table.concat(bytes) and kept.integer == 42 and kept.fraction == -1.5 and 1 / kept.negzero == -math.huge',
+  '  and kept.nan ~= kept.nan and kept.inf == math.huge and kept.ninf == -math.huge and kept.yes == true and kept.no == false',
+  '  and #kept.list == 3 and kept.list[2] == "two" and kept.list[3][1] == 3 and kept.keys[1] == "a" and kept.keys[2.5] == "b"',
+  '  and kept.keys[true] == "c" and type(kept.keys.x.y) == "table" and buffer.tostring(kept.buf) == "raw\\0"',
+  '  and kept.v == vector.create(1, 2, 3) and kept.a == kept.b and kept.a[1] == "same" and kept.self == kept',
+].join("\n")
+
+type Stored = Option.Option.Value<Cells["stored"]>
+
+/** The fake's `stored` cells, which the host laws (worker/line-json-workers.test.ts) run too. */
+export const FAKE_STORED: Stored = {
+  source: steps({ let: "kept", value: FAKE_KEPT }, { function: "live" }),
+  kept: "kept",
+  live: "live",
+  readKept: steps({ showVar: "kept" }),
+  display: jsonText(FAKE_KEPT),
+}
+
+/** The Luau worker's `stored` cells, which the host laws run too against the real worker. */
+export const LUAU_STORED: Stored = { source: LUAU_KEPT, kept: "kept", live: "live", readKept: LUAU_READ_KEPT, display: "true" }
 
 const fakeCells: Cells = {
   printAndValue: { source: steps({ print: "hello" }, { show: 42 }), display: "hello\n42" },
@@ -96,8 +164,11 @@ const fakeCells: Cells = {
   orphan: { source: steps({ call: "echo", input: {}, as: "never" }), tools: ["echo"] },
   clockAndRandom: { source: steps({ now: "t" }, { random: "r" }, { showVars: ["t", "r"] }) },
   attach: Option.none(),
-  stored: Option.none(),
+  stored: Option.some(FAKE_STORED),
   held: Option.none(),
+  json: { source: steps({ decode: JSON_TEXT, as: "t" }, { encode: "t", as: "text" }, { showVar: "text" }), display: JSON_SHOWN },
+  multiValue: Option.some({ source: steps({ showMany: [1, "two", { three: 3 }] }), display: MULTI_SHOWN }),
+  nilAndEmpty: Option.some({ nil: { source: steps({ let: "t", value: {} }, { showField: ["t", "missing"] }), display: "nil" }, empty: { source: steps({ show: "" }), display: '""' } }),
 }
 
 /**
@@ -127,8 +198,12 @@ const luauCells: Cells = {
   orphan: { source: "return tools.echo({ n = 0 })", tools: ["echo"] },
   clockAndRandom: { source: 'return tostring(kernel.clock) .. " " .. tostring(math.random())' },
   attach: Option.none(),
-  stored: Option.none(),
+  stored: Option.some(LUAU_STORED),
   held: Option.none(),
+  // A JSON string is a Luau string literal: json.decode reads the text, json.encode writes keys in byte order.
+  json: { source: `return json.encode(json.decode(${jsonText(JSON_TEXT)}))`, display: JSON_SHOWN },
+  multiValue: Option.some({ source: 'return 1, "two", { three = 3 }', display: MULTI_SHOWN }),
+  nilAndEmpty: Option.some({ nil: { source: "local t = {} return t.missing", display: "nil" }, empty: { source: 'return ""', display: '""' } }),
 }
 
 /** The engines. `bun` is today's worker; `fake` the line-JSON stand-in (line-json-fake.ts). */

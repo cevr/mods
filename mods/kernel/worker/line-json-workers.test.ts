@@ -17,6 +17,8 @@ import type { Json } from "../frame.ts"
 import { Workers, type Cell } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import * as LineJsonWorkers from "./line-json-workers.ts"
+import { FAKE_STORED, LUAU_STORED } from "../contract/engines.ts"
+import { MAX_BINDING_BYTES } from "../limits.ts"
 
 const FAKE = new URL("../contract/line-json-fake.ts", import.meta.url)
 const PROXY = new URL("line-json-proxy.fixture.ts", import.meta.url)
@@ -34,6 +36,18 @@ interface Cells {
   readonly bind: string
   readonly readBind: string
   readonly attach: string
+  /** Returns 1, "two" and `{ three = 3 }`. */
+  readonly threeValues: string
+  /** Ends on a table's missing field. */
+  readonly missingField: string
+  /** Ends on an empty string. */
+  readonly emptyString: string
+  /** Binds `kept` to data of every kind the store carries and `live` to a function; `readKept` ends on `display`. */
+  readonly stored: { readonly source: string; readonly kept: string; readonly live: string; readonly readKept: string; readonly display: string }
+  /** Binds `big` to a string one byte over MAX_BINDING_BYTES. */
+  readonly big: string
+  /** Binds `before` to 7, then awaits a call that is never answered. */
+  readonly bindThenForever: string
 }
 
 const fakeCells: Cells = {
@@ -44,6 +58,12 @@ const fakeCells: Cells = {
   bind: steps({ let: "answer", value: 41 }),
   readBind: steps({ showVar: "answer" }),
   attach: steps({ attach: ["a.png"] }),
+  threeValues: steps({ showMany: [1, "two", { three: 3 }] }),
+  missingField: steps({ let: "t", value: {} }, { showField: ["t", "missing"] }),
+  emptyString: steps({ show: "" }),
+  stored: FAKE_STORED,
+  big: steps({ fill: "big", bytes: MAX_BINDING_BYTES + 1 }),
+  bindThenForever: steps({ let: "before", value: 7 }, { call: "echo", input: { n: 0 }, as: "never" }),
 }
 
 const luauCells: Cells = {
@@ -54,6 +74,12 @@ const luauCells: Cells = {
   bind: "answer = 41",
   readBind: "return answer",
   attach: 'attach("a.png")',
+  threeValues: 'return 1, "two", { three = 3 }',
+  missingField: "local t = {} return t.missing",
+  emptyString: 'return ""',
+  stored: LUAU_STORED,
+  big: `big = string.rep("x", ${MAX_BINDING_BYTES + 1})`,
+  bindThenForever: "before = 7 return tools.echo({ n = 0 })",
 }
 
 /** What a law runs against: the worker's command, its cells, and the host side's pieces a mutant may swap. */
@@ -84,6 +110,8 @@ const pathsOf = Effect.gen(function* () {
 const CRASH: ReadonlyArray<string> = ["/bin/sh", "-c", "read l; printf '%s\\n' '{\"type\":\"ready\",\"seq\":1,\"cell\":\"\",\"session\":\"s\"}'; read l; exit 3"]
 
 const fake: Target = { command: (paths) => ["bun", paths.fake], cells: fakeCells, prelude: LineJsonWorkers.withAttachRefused, wrap: (layer) => layer, engine: Option.some("luau"), crash: () => CRASH }
+/** The fake as a worker from before the protocol's additive fields (no `ended.values`, no snapshot frames). */
+const old = (target: Target): Target => ({ ...target, command: (paths) => [...target.command(paths), "old"] })
 const behind = (target: Target, mutation: string): Target => ({ ...target, command: (paths) => ["bun", paths.proxy, mutation, ...target.command(paths)] })
 
 type Services = FileSystem.FileSystem | Path.Path | Scope.Scope
@@ -186,9 +214,54 @@ const LAWS: ReadonlyArray<Law> = [
     mutant: (target) => ({ ...target, crash: (paths) => ["bun", paths.proxy, "swallow-exit", ...target.crash(paths)] }),
   },
   {
-    name: "reset gives an empty engine: a new worker defines nothing it held, and names each global lost",
+    name: "a restart restores the stored values of every data kind, and names each global it cannot keep with why",
     check: (target) =>
       run(target, (workers, directory) =>
+        Effect.gen(function* () {
+          const { stored } = target.cells
+          expect((yield* workers.evaluate(session, cell(stored.source))).ok).toBe(true)
+          const snapshot = yield* workers.snapshot(session)
+          expect(snapshot.bindings.map((binding) => binding.name)).toEqual([stored.kept])
+          expect(snapshot.omitted).toEqual([{ name: stored.live, reason: "function" }])
+          yield* workers.stop(session)
+          yield* workers.start(session, directory)
+          expect(yield* workers.restore(session, snapshot.bindings)).toEqual([stored.kept])
+          expect(yield* workers.evaluate(session, cell(stored.readKept))).toMatchObject({ ok: true, display: stored.display })
+        }),
+      ),
+    mutant: (target) => behind(target, "no-snapshot"),
+  },
+  {
+    name: "a binding over MAX_BINDING_BYTES is not stored, and is named too-large",
+    check: (target) =>
+      run(target, (workers) =>
+        Effect.gen(function* () {
+          expect((yield* workers.evaluate(session, cell(target.cells.big))).ok).toBe(true)
+          const snapshot = yield* workers.snapshot(session)
+          expect(snapshot.bindings).toEqual([])
+          expect(snapshot.omitted).toEqual([{ name: "big", reason: "too-large" }])
+        }),
+      ),
+    mutant: (target) => behind(target, "no-snapshot"),
+  },
+  {
+    name: "a cut stores the globals of the worker it retires",
+    check: (target) =>
+      run(target, (workers) =>
+        Effect.gen(function* () {
+          const result = yield* workers.evaluate(session, cell(target.cells.bindThenForever, () => Effect.never, { waitMs: 150 }))
+          for (const each of Option.toArray(Option.fromUndefinedOr(result.cut))) for (const call of each.detached) yield* call.interrupt
+          expect(result.cut?.reason).toBe("waiting")
+          expect(result.snapshot?.bindings.map((binding) => binding.name)).toEqual(["before"])
+          expect(yield* workers.alive(session)).toBe(false)
+        }),
+      ),
+    mutant: (target) => behind(target, "no-snapshot"),
+  },
+  {
+    name: "a worker without snapshots (no ready.snapshot) keeps today's notice: a new worker defines none, and names each global lost",
+    check: (target) =>
+      run(behind(target, "no-snapshot"), (workers, directory) =>
         Effect.gen(function* () {
           expect((yield* workers.evaluate(session, cell(target.cells.bind))).bindings).toEqual(["answer"])
           const stored = yield* workers.snapshot(session)
@@ -196,7 +269,7 @@ const LAWS: ReadonlyArray<Law> = [
           yield* workers.stop(session)
           yield* workers.start(session, directory)
           expect(yield* workers.restore(session, stored.bindings)).toEqual([])
-          expect((yield* workers.evaluate(session, cell(target.cells.readBind))).display).toBe("")
+          expect((yield* workers.evaluate(session, cell(target.cells.readBind))).display).toBe("nil")
         }),
       ),
     // The host side claiming the stored names back, as a snapshot engine would.
@@ -211,6 +284,28 @@ const LAWS: ReadonlyArray<Law> = [
           }),
         ).pipe(Layer.provide(layer)),
     }),
+  },
+  {
+    name: "a cell that returns three values shows all three, in order, tab-separated",
+    check: (target) =>
+      run(target, (workers) =>
+        Effect.gen(function* () {
+          const result = yield* workers.evaluate(session, cell(target.cells.threeValues))
+          expect(result).toMatchObject({ ok: true, display: '1\ttwo\t{"three":3}' })
+        }),
+      ),
+    mutant: old,
+  },
+  {
+    name: "a missing field shows as nil and an empty string as \"\", so the two differ",
+    check: (target) =>
+      run(target, (workers) =>
+        Effect.gen(function* () {
+          expect(yield* workers.evaluate(session, cell(target.cells.missingField))).toMatchObject({ ok: true, display: "nil" })
+          expect(yield* workers.evaluate(session, cell(target.cells.emptyString))).toMatchObject({ ok: true, display: '""' })
+        }),
+      ),
+    mutant: old,
   },
   {
     name: "an attach is refused with the words",

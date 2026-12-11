@@ -4,9 +4,14 @@
 // inputs and descriptions, what each answers and refuses, which tool a session
 // may use, and the nudge both sides read: check the documents first.
 //
-// - `ask_orchestrator`: a session with a parent asks as `ask_user_async`
-//   does; its questions are put to its parent, which reads one letter per ask.
-//   A root is refused: it asks the owner.
+// - `ask_orchestrator`: a session with a parent asks its parent, which reads
+//   one letter per ask. The ask blocks (owner, 2026-12-10: "questions should
+//   probably be blocking … synchronous rather than async"): the call waits for
+//   the answer, which is its result, so the asker's turn and its period go on
+//   and no report reaches its parent meanwhile. A question takes no options
+//   (owner: "there is no multiple choice"): the asker proposes an assumption,
+//   which the orchestrator accepts or answers in its own words. A call that
+//   still passes options is refused. A root is refused: it asks the owner.
 // - `answer_subagent`: the session a question is put to answers it by its ref;
 //   the answer reaches the subagent as the owner's would. A parent that cannot
 //   answer asks upward itself, in its own words: a root with
@@ -23,6 +28,8 @@ export const ASK_ORCHESTRATOR = "ask_orchestrator"
 export const ANSWER_SUBAGENT = "answer_subagent"
 /** The questions plugin's tool a root asks the owner with. */
 export const ASK_OWNER = "ask_user_async"
+/** The answer by which an orchestrator accepts the assumption its subagent proposed. */
+export const ACCEPT = "accept"
 
 /** Who a subagent's question goes to: its orchestrator (the default), or the owner as before. */
 export const Subagents = Schema.Literals(["orchestrator", "owner"])
@@ -30,28 +37,21 @@ export type Subagents = typeof Subagents.Type
 
 const MAX_ASKED = 3
 const MAX_HEADER = 30
-const MAX_OPTIONS = 4
 const MAX_OPEN = 8
-
-const Choice = Schema.Struct({
-  label: Schema.String.annotate({ description: "The choice, as your orchestrator picks it (1-5 words)" }),
-  description: Schema.optional(Schema.String).annotate({ description: "What the choice means, if the label does not say" }),
-})
 
 const AskedQuestion = Schema.Struct({
   question: Schema.String.annotate({
     description: "The question, self-contained, saying what you already checked (which documents) and why they do not settle it",
   }),
   header: Schema.optional(Schema.String).annotate({ description: `A short label for the question (at most ${MAX_HEADER} characters)` }),
-  options: Schema.optional(Schema.Array(Choice)).annotate({ description: `At most ${MAX_OPTIONS} choices; your orchestrator may also write its own answer` }),
   assume: Schema.String.annotate({
-    description: "What you do until an answer arrives. You continue on it now. When it is one of your options, start with that option's label",
+    description: "The answer you propose: what you would do. Your orchestrator accepts it or answers in its own words; if no answer can come, the call returns it",
   }),
 })
 
 export const AskOrchestratorInput = toolInput(
   Schema.Struct({
-    questions: Schema.optional(Schema.Array(AskedQuestion)).annotate({ description: `1-${MAX_ASKED} questions to ask your orchestrator in the background` }),
+    questions: Schema.optional(Schema.Array(AskedQuestion)).annotate({ description: `1-${MAX_ASKED} questions to ask your orchestrator; the call waits for the answers` }),
     withdraw: Schema.optional(Schema.Array(Schema.String)).annotate({ description: "Ids of your open questions that no longer matter (q1, q2, …)" }),
   }),
 )
@@ -62,7 +62,7 @@ export const AnswerSubagentInput = toolInput(
     answers: Schema.Array(
       Schema.Struct({
         id: Schema.String.annotate({ description: "The question's ref as its letter gives it: <asking session id>:<question id>" }),
-        text: Schema.String.annotate({ description: "Your answer, in the subagent's terms; cite the document it rests on" }),
+        text: Schema.String.annotate({ description: `Your answer in your own words, in the subagent's terms, citing the document it rests on; or exactly "${ACCEPT}" to accept the assumption it proposed` }),
       }),
     ).annotate({ description: "One answer per question; a subagent's several go to it as one message" }),
   }),
@@ -79,14 +79,14 @@ export const PRINCIPLES_NAMED = "the principles (the principles tool: list, sear
 const listed = (paths: ReadonlyArray<string>, ledger: string): string => `${[...paths, PRINCIPLES_NAMED].join(", ")}, and ${ledger}`
 
 export const ASK_ORCHESTRATOR_DESCRIPTION = [
-  "Ask your orchestrator (the session that started you) questions in the background and continue at once on a stated assumption. Returns immediately; your turn does not wait, and an unanswered question never blocks you.",
+  "Ask your orchestrator (the session that started you) a question and wait for its answer. The call blocks: you do not continue meanwhile, and its result is the answer.",
   "Your orchestrator has the wider context: the plan, the other units and the owner's earlier answers. First check the documents yourself (NORTH_STAR.md, AGENTS.md, the principles with the principles tool, and the run's ledger, plan.md and the queue) and ask only what they do not settle; say in the question what you checked.",
-  "Its answer arrives later as a message in this session (it wakes you if you are idle), naming the question, your assumption and the answer, and saying whether they differ; when they differ, revise the work that rests on the assumption. While a question is open, state its assumption in your final answer. Asking the same question again replaces the open one; withdraw one that no longer matters with withdraw: [id]. " +
-    `At most ${MAX_OPEN} stay open; past that the oldest drops.`,
+  "A question takes no options: write the question, and in assume the answer you propose. Your orchestrator answers in its own words or accepts your assumption; the result names the question, your assumption and the answer, and whether they differ. If no answer can come (its session is gone or its run is over), the call returns at once on your proposed assumption and says so. " +
+    `Asking the same open question again waits on it again (after a restart); withdraw one with withdraw: [id]. At most ${MAX_OPEN} stay open.`,
 ].join("\n\n")
 
 export const ANSWER_SUBAGENT_DESCRIPTION = [
-  "Answer a question one of your subagents put to you (ask_orchestrator), by the ref its letter gives (<session id>:<question id>). The answer reaches the subagent as the owner's would, naming its assumption and whether yours differs.",
+  `Answer a question one of your subagents put to you (ask_orchestrator), by the ref its letter gives (<session id>:<question id>). The subagent is blocked until you answer: answer in your own words, or accept the assumption it proposed with text: "${ACCEPT}". The answer is the result of its waiting call, naming its assumption and whether yours differs.`,
   "Answer from the documents (NORTH_STAR.md, AGENTS.md, the principles through the principles tool, the run's ledger) and your wider context, and cite what you used. What only the owner can decide, ask the owner yourself (ask_user_async, or ask_orchestrator when you have an orchestrator of your own), in your own words, then answer the subagent with what they say.",
   "Only questions put to you can be answered here; anything else is refused and nothing is recorded.",
 ].join("\n\n")
@@ -124,12 +124,23 @@ export const letterNudge = (paths: ReadonlyArray<string>, upward: Option.Option<
 /** One question as `put` answers it. */
 export const Opened = Schema.Struct({ id: Schema.String, question: Schema.String, assume: Schema.String })
 
-/** What the questions plugin's `put` answers. */
+/**
+ * How one question of a blocking ask ended: answered (in the orchestrator's words, or its assumption accepted:
+ * `matches`), closed unanswered (dismissed, dropped, withdrawn), or released: no answer can come.
+ */
+export const Settled = Schema.Union([
+  Schema.Struct({ id: Schema.String, question: Schema.String, assume: Schema.String, state: Schema.Literal("answered"), answer: Schema.String, matches: Schema.Boolean }),
+  Schema.Struct({ id: Schema.String, question: Schema.String, assume: Schema.String, state: Schema.Literals(["closed", "released"]), reason: Schema.String }),
+])
+export type Settled = typeof Settled.Type
+
+/** What the questions plugin's `put` answers; with `block`, how each question asked ended. */
 export const Put = Schema.Struct({
   ok: Schema.Boolean,
   message: Schema.optional(Schema.String),
   opened: Schema.optional(Schema.Array(Opened)),
   closed: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, reason: Schema.String }))),
+  settled: Schema.optional(Schema.Array(Settled)),
 })
 export type Put = typeof Put.Type
 
@@ -166,24 +177,61 @@ const CLOSED: ReadonlyArray<readonly [string, string]> = [
   ["dropped", `Dropped (more than ${MAX_OPEN} open)`],
 ]
 
+/** What a call that passes options reads. */
+export const OPTIONS_REFUSED =
+  "A question to your orchestrator takes no options: ask it in your own words and put the answer you propose in assume; your orchestrator answers in its own words or accepts that assumption. Nothing was asked."
+
+/** A call's raw input as far as the refusal reads it: its questions, each with whatever fields it passed. */
+const RawAsk = Schema.Struct({ questions: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)) })
+export type RawAsk = typeof RawAsk.Type
+
+/** A call's raw input (the tool's input before decoding, which would drop an unknown field silently), read as `RawAsk`. */
+export const rawAskOf = Schema.decodeUnknownOption(RawAsk)
+
+/** The refusal of a call that passes options on any question. */
+export const optionsRefusal = (raw: Option.Option<RawAsk>): Option.Option<string> =>
+  Option.flatMap(raw, (input) => Option.liftPredicate(OPTIONS_REFUSED, () => input.questions.some((question) => Object.hasOwn(question, "options"))))
+
+/** One settled question as the asker reads it. */
+const settledLines = (settled: Settled): ReadonlyArray<string> =>
+  Match.value(settled).pipe(
+    Match.when({ state: "answered" }, (done) => [
+      `Answer to your question ${done.id}:`,
+      `Q: ${done.question}`,
+      `You proposed: ${done.assume}`,
+      `A: ${done.answer}`,
+      Match.value(done.matches).pipe(
+        Match.when(true, () => "Your orchestrator accepted your assumption: go on with it."),
+        Match.orElse(() => "This differs from your assumption: go on with the answer."),
+      ),
+    ]),
+    Match.when({ state: "released" }, (done) => [
+      `Your question ${done.id} was released: ${done.reason}.`,
+      `Q: ${done.question}`,
+      `So no answer can come: go on with your assumption: ${done.assume}`,
+    ]),
+    Match.orElse((done) => [`Your question ${done.id} closed unanswered (${done.reason}).`, `Q: ${done.question}`, `Your assumption stands: go on with your assumption: ${done.assume}`]),
+  )
+
+/** What the asker reads when its blocking ask ends: each question and how it ended. */
+export const settledText = (settled: ReadonlyArray<Settled>): string => settled.map((each) => settledLines(each).join("\n")).join("\n\n")
+
 /**
- * What the subagent reads after an ask: the ids and assumptions, that it goes on, and the nudge: check the documents
- * that exist (`paths`) and the ledger now, withdraw what they answer, and say next time what was checked.
+ * What the subagent reads after an ask: how each question ended, then what a withdrawal or replacement closed, and
+ * the nudge: check the documents that exist (`paths`) and the ledger next time, and say what was checked.
  */
 export const receipt = (put: Put, paths: ReadonlyArray<string>): string => {
   const opened = put.opened ?? []
   const closed = put.closed ?? []
   const asked = opened.length > 0
+  const settled = put.settled ?? []
   return [
-    ...["Asked your orchestrator in the background; it has not answered yet:"].filter(() => asked),
-    ...opened.map((question) => `- ${question.id}: ${question.question} · assuming ${question.assume}`),
+    ...[settledText(settled)].filter(() => settled.length > 0),
+    ...opened.filter((question) => !settled.some((each) => each.id === question.id)).map((question) => `- ${question.id}: ${question.question} · assuming ${question.assume} (still open)`),
     ...CLOSED.flatMap(([reason, verb]) => {
       const ids = closed.filter((entry) => entry.reason === reason).map((entry) => entry.id)
       return [`${verb}: ${ids.join(", ")}.`].filter(() => ids.length > 0)
     }),
-    ...[
-      "Continue on your assumption now. Its answer arrives as a message in this session; if it differs, revise the work that rests on it.",
-      `If you have not checked these, check them now, and withdraw the question if one answers it; next time say in the question what you checked: ${listed(paths, LEDGER)}.`,
-    ].filter(() => asked),
+    ...[`Before your next question, check these and say in it what you checked: ${listed(paths, LEDGER)}.`].filter(() => asked),
   ].join("\n")
 }

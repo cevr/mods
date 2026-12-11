@@ -6,21 +6,32 @@
 // random numbers come from `open` alone, so a replay of the host's frames gives
 // the same frames back. It reacts to each host line fully before it reads the
 // next, exits 0 on `close` or when its stdin ends. Its one argument,
-// `no-ready`, makes it a mutant that never answers `open` (W1). It takes the
+// `no-ready`, makes it a mutant that never answers `open` (W1); `old` makes it
+// a worker from before the protocol's additive fields (no `ended.values`, no
+// `ready.snapshot`: it answers `snapshot` and `restore` as frames it does not know). It takes the
 // steps after the host's Luau prelude (line-json.ts ATTACH_PRELUDE), exactly
 // those words, as the Luau worker runs them: an `attach` step then fails with
 // the prelude's words, and without the prelude as calling an undefined
 // function does.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Ref, Schema, Semaphore, Stdio, Stream } from "effect"
-import { ATTACH_PRELUDE, ATTACH_REFUSED, decodeHost, encodeWorker, type HostFrame, type WorkerFrame } from "../line-json.ts"
+import { Array as Arr, Cause, Deferred, Effect, Exit, Fiber, Option, Queue, Ref, Schema, Semaphore, Stdio, Stream } from "effect"
+import { ATTACH_PRELUDE, ATTACH_REFUSED, decodeHost, encodeWorker, type HostFrame, NIL, type WorkerFrame } from "../line-json.ts"
 
 const Json = Schema.Json
+// The steps of data: JSON text in and out (as Luau's json global), a function the store cannot keep, a string of a size.
+const DataStep = Schema.Union([
+  Schema.Struct({ decode: Schema.String, as: Schema.String }),
+  Schema.Struct({ encode: Schema.String, as: Schema.String }),
+  Schema.Struct({ function: Schema.String }),
+  Schema.Struct({ fill: Schema.String, bytes: Schema.Number }),
+])
+const isDataStep = Schema.is(DataStep)
 const Step = Schema.Union([
   Schema.Struct({ print: Schema.String }),
   Schema.Struct({ let: Schema.String, value: Json }),
   Schema.Struct({ let: Schema.String, plus: Schema.Tuple([Schema.String, Schema.Number]) }),
   Schema.Struct({ show: Json }),
+  Schema.Struct({ showMany: Schema.Array(Json) }),
   Schema.Struct({ showVar: Schema.String }),
   Schema.Struct({ showField: Schema.Tuple([Schema.String, Schema.String]) }),
   Schema.Struct({ showVars: Schema.Array(Schema.String) }),
@@ -31,9 +42,23 @@ const Step = Schema.Union([
   Schema.Struct({ now: Schema.String }),
   Schema.Struct({ random: Schema.String }),
   Schema.Struct({ attach: Schema.Array(Schema.String) }),
+  DataStep,
 ])
 type Step = typeof Step.Type
 const decodeCell = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Array(Step)))
+const decodeJson = Schema.decodeUnknownExit(Schema.fromJsonString(Schema.Json))
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+
+/** A value as JSON text with each object's keys in byte order, as the Luau worker's json.encode writes it. */
+const encodeSorted = (value: Schema.Json): string => {
+  if (Array.isArray(value)) return `[${value.map(encodeSorted).join(",")}]`
+  if (Schema.is(Schema.Record(Schema.String, Schema.Json))(value))
+    return `{${Object.keys(value)
+      .sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
+      .map((key) => `${jsonText(key)}:${encodeSorted(value[key]!)}`)
+      .join(",")}}`
+  return jsonText(value)
+}
 
 /** Unanswered calls at most, as today's MAX_PENDING_CALLS. */
 const MAX_OPEN = 32
@@ -47,6 +72,9 @@ const main = Effect.gen(function* () {
   const writer = yield* Stream.fromQueue(out).pipe(Stream.run(stdio.stdout()), Effect.forkScoped)
   const seq = yield* Ref.make(0)
   const env = yield* Ref.make(new Map<string, Schema.Json>())
+  /** The globals bound to a function: no store carries one. */
+  const functions = yield* Ref.make(new Set<string>())
+  const old = mutation === "old"
   const given = yield* Ref.make({ clock: 0, seed: 1 })
   const results = yield* Ref.make(new Map<string, Deferred.Deferred<Schema.Json, CellFailed>>())
   const calls = yield* Ref.make(0)
@@ -69,9 +97,10 @@ const main = Effect.gen(function* () {
       const bind = (name: string, value: Schema.Json) =>
         Effect.gen(function* () {
           yield* Ref.update(env, (all) => new Map(all).set(name, value))
+          yield* Ref.update(functions, (all) => new Set([...all].filter((each) => each !== name)))
           if (!bound.includes(name)) bound.push(name)
         })
-      const read = (name: string) => Effect.map(Ref.get(env), (all) => Option.getOrElse(Option.fromNullishOr(all.get(name)), (): Schema.Json => ""))
+      const read = (name: string) => Effect.map(Ref.get(env), (all) => Option.getOrElse(Option.fromNullishOr(all.get(name)), () => NIL))
       const call = (name: string, args: Schema.Json) =>
         Effect.gen(function* () {
           if (!listed.has(name)) return yield* new CellFailed({ message: `tools.${name} is not a tool here` })
@@ -85,17 +114,31 @@ const main = Effect.gen(function* () {
           yield* emit({ type: "settled", seq: yield* next, cell, call: id })
           return value
         }).pipe(permits.withPermits(1))
-      const step = (each: Step): Effect.Effect<Option.Option<Schema.Json>, CellFailed> =>
+      const data = (each: typeof DataStep.Type): Effect.Effect<void, CellFailed> =>
         Effect.gen(function* () {
+          if ("decode" in each) {
+            const decoded = decodeJson(each.decode)
+            if (decoded._tag === "Failure") return yield* new CellFailed({ message: "json.decode: not JSON text" })
+            yield* bind(each.as, decoded.value)
+          } else if ("encode" in each) yield* bind(each.as, encodeSorted(yield* read(each.encode)))
+          else if ("function" in each) {
+            yield* bind(each.function, "function")
+            yield* Ref.update(functions, (all) => new Set(all).add(each.function))
+          } else yield* bind(each.fill, "x".repeat(each.bytes))
+        })
+      const step = (each: Step): Effect.Effect<Option.Option<ReadonlyArray<Schema.Json>>, CellFailed> =>
+        Effect.gen(function* () {
+          if (isDataStep(each)) return yield* Effect.as(data(each), Option.none())
           if ("print" in each) yield* output(`${each.print}\n`)
           else if ("value" in each) yield* bind(each.let, each.value)
           else if ("plus" in each) yield* bind(each.let, Number(yield* read(each.plus[0])) + each.plus[1])
-          else if ("show" in each) return Option.some(each.show)
-          else if ("showVar" in each) return Option.some(yield* read(each.showVar))
-          else if ("showVars" in each) return Option.some<Schema.Json>(yield* Effect.forEach(each.showVars, read))
+          else if ("show" in each) return Option.some([each.show])
+          else if ("showMany" in each) return Option.some(each.showMany)
+          else if ("showVar" in each) return Option.some([yield* read(each.showVar)])
+          else if ("showVars" in each) return Option.some([yield* Effect.forEach(each.showVars, read)])
           else if ("showField" in each) {
             const record = yield* read(each.showField[0])
-            if (Schema.is(Schema.Record(Schema.String, Json))(record)) return Option.fromNullishOr(record[each.showField[1]])
+            if (Schema.is(Schema.Record(Schema.String, Json))(record)) return Option.some([Option.getOrElse(Option.fromNullishOr(record[each.showField[1]]), () => NIL)])
           } else if ("throw" in each) return yield* new CellFailed({ message: each.throw })
           else if ("call" in each) {
             const target = each
@@ -110,7 +153,7 @@ const main = Effect.gen(function* () {
           } else if ("fanout" in each) {
             const values = yield* Effect.forEach(Array.from({ length: each.count }, (_, i) => i), (i) => call(each.fanout, { i }), { concurrency: each.count })
             yield* bind(each.as, values.length)
-          } else if ("gather" in each) return Option.some<Schema.Json>(yield* Effect.forEach(each.inputs, (input) => call(each.gather, input), { concurrency: each.inputs.length }))
+          } else if ("gather" in each) return Option.some([yield* Effect.forEach(each.inputs, (input) => call(each.gather, input), { concurrency: each.inputs.length })])
           else if ("attach" in each) {
             if (refusesAttach) return yield* new CellFailed({ message: ATTACH_REFUSED })
             return yield* new CellFailed({ message: "attempt to call a nil value" })
@@ -120,16 +163,34 @@ const main = Effect.gen(function* () {
         })
       yield* emit({ type: "started", seq: yield* next, cell })
       const outcome = yield* Effect.exit(
-        Effect.reduce(steps, () => Option.none<Schema.Json>(), (last, each) => Effect.map(step(each), (shown) => Option.match(shown, { onNone: () => last, onSome: Option.some }))),
+        Effect.reduce(steps, () => Option.none<ReadonlyArray<Schema.Json>>(), (last, each) => Effect.map(step(each), (shown) => Option.match(shown, { onNone: () => last, onSome: Option.some }))),
       )
       const lost: Array<string> = []
-      if (Exit.isSuccess(outcome))
-        yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value: Option.getOrElse(outcome.value, (): Schema.Json => ""), bindings: bound, lost })
-      else {
+      if (Exit.isSuccess(outcome)) {
+        const values = Option.getOrElse(outcome.value, (): ReadonlyArray<Schema.Json> => [])
+        const value = Option.getOrElse(Arr.head(values), () => NIL)
+        // `old`: a worker from before `ended.values`, which sends its first value alone.
+        if (old) yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, bindings: bound, lost })
+        else yield* emit({ type: "ended", seq: yield* next, cell, status: "ok", value, values, bindings: bound, lost })
+      } else {
         const message = Option.match(Exit.findErrorOption(outcome), { onNone: () => "interrupted", onSome: (failed) => failed.message })
         yield* emit({ type: "ended", seq: yield* next, cell, status: "error", value: message, bindings: bound, lost })
       }
       yield* Ref.set(running, Option.none())
+    })
+
+  /** The answer to `snapshot` (every global but a function, by value) or `restore`; `old` knows neither frame. */
+  const keep = (frame: Extract<HostFrame, { readonly type: "snapshot" | "restore" }>) =>
+    Effect.gen(function* () {
+      if (old) return yield* emit({ type: "error", seq: yield* next, cell: "", kind: "frame", message: "not a host frame" })
+      if (frame.type === "restore") {
+        yield* Ref.update(env, (all) => new Map([...all, ...frame.bindings.map(({ name, value }) => [name, value] as const)]))
+        return yield* emit({ type: "restored", seq: yield* next, cell: "", names: frame.bindings.map(({ name }) => name) })
+      }
+      const live = yield* Ref.get(functions)
+      const bindings: Array<{ readonly name: string; readonly value: Schema.Json }> = []
+      for (const [name, value] of yield* Ref.get(env)) if (!live.has(name)) bindings.push({ name, value })
+      return yield* emit({ type: "stored", seq: yield* next, cell: "", bindings, omitted: [...live].map((name) => ({ name, reason: "function" as const })) })
     })
 
   const onFrame = (frame: HostFrame): Effect.Effect<boolean> =>
@@ -139,7 +200,9 @@ const main = Effect.gen(function* () {
           yield* Ref.set(given, { clock: frame.clock, seed: frame.seed })
           // `ready` answers the session's one `open`, before any other frame; a second `open` is no frame of this session.
           const first = (yield* Ref.get(seq)) === 0
-          if (first && mutation !== "no-ready") yield* emit({ type: "ready", seq: yield* next, cell: "", session: frame.session })
+          // `old` says nothing of snapshots, so its host never asks for one.
+          if (first && mutation !== "no-ready" && old) yield* emit({ type: "ready", seq: yield* next, cell: "", session: frame.session })
+          if (first && mutation !== "no-ready" && !old) yield* emit({ type: "ready", seq: yield* next, cell: "", session: frame.session, snapshot: true })
           if (!first) yield* emit({ type: "error", seq: yield* next, cell: "", kind: "frame", message: "the session is open already" })
           return true
         }
@@ -176,6 +239,9 @@ const main = Effect.gen(function* () {
         }
         case "close":
           return false
+        case "snapshot":
+        case "restore":
+          return yield* Effect.as(keep(frame), true)
       }
     })
 

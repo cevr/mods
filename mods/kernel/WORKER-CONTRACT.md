@@ -158,8 +158,8 @@ engine. Where the two protocols differ, the obligation names each one's form.
 - **W10** A tool the listing lacks fails in the cell and sends no `call`.
 - **W11** Calls pending in the cell's last value are settled before the display.
 - **W12** (needs attach) `attached` holds each attached file once, in order, absolute against the working directory.
-- **W13** (needs snapshot) `snapshot` is answered with the data bindings, and names the live ones in `omitted` instead.
-- **W14** (needs snapshot) A fresh worker `restore`s another worker's snapshot, names the bindings in `restored`, and the next cell reads their values.
+- **W13** (needs snapshot) `snapshot` is answered with the data bindings, and names the live ones in `omitted` instead (line-json: `snapshot` answered by `stored`, below).
+- **W14** (needs snapshot) A fresh worker `restore`s another worker's snapshot, names the bindings in `restored`, and the next cell reads their values. The `stored` cell (`contract/engines.ts`) holds data of every kind the engine's store carries: on line-json, `FAKE_KEPT` for the fake, and for Luau `LUAU_KEPT` (every byte in a string, integers, a fraction, -0, NaN, the infinities, booleans, an array, number, boolean and string keys, nesting, a buffer, a vector, a table held twice, a cycle), read back by `LUAU_READ_KEPT`, which ends on `true`.
 - **W15** (needs held) A reply with `running: <handle>` fails the awaiting cell with that handle, and the cell goes on.
 - **W16** A cut during a cell is answered with the cell as it stood, and no call follows it (bun-frames: `cutting`, then `cut` with its snapshot, in that order, no `call` after `cutting`, and the marker is written; line-json: the worker's `cut` with its open calls).
 - **W17** It exits 0 once the host lets it go (bun-frames: the host closes fd 4; line-json: `close`, or stdin ends).
@@ -175,6 +175,21 @@ The line-JSON note's obligations, numbered here and checked on both engines:
   arrived), and compares the paths that differ with the engine's expected list.
 - **W21** (c) Nothing a cell observes comes from outside the frames: two workers given the same host frames read
   the same clock and random numbers. Checked the same way: the fields that differ against the engine's list.
+
+What a cell has, on every engine:
+
+- **W22** A cell decodes JSON text into a value and encodes a value as JSON text, with each object's keys in byte
+  order and an integral number without a fraction (Bun: `JSON.parse`, `JSON.stringify`; Luau: the `json`
+  global, `json.decode(text)` and `json.encode(value)`, which the cell cannot replace). The cell round-trips
+  `contract/engines.ts` `JSON_TEXT` (an escape, a fraction, non-ASCII text, an empty object) and ends on the
+  text: it must equal `JSON.stringify(JSON.parse(JSON_TEXT))`. On Luau, `null` decodes to nil (an absent
+  member, a hole in an array), and `encode` refuses NaN, infinities, functions, mixed or non-string keys and
+  cycles with an error naming what it refused.
+- **W23** A cell that returns several values shows each, in order, separated by a tab as `print` separates them
+  (line-json: `ended.values`, below). A JavaScript cell ends on one value, so `bun` has no such cell.
+- **W24** A missing value and an empty string show differently: on line-json a returned nil shows as `nil` and an
+  empty string as `""` (`line-json.ts` `shownEnd`, which the host and the suite both use). `bun` has no
+  such cell: its display is Bun's own (a missing field, `undefined`, shows nothing).
 
 On `bun`, W20 and W21 are expected-difference records, naming what differs: W20 `[]` (measured: each replay gave
 the same frames and stdout), W21 `["display"]` (`Date.now` and `Math.random` are the process's own). On `fake`,
@@ -263,20 +278,20 @@ carry the host's clock and random seed, a failed `result` carries `error`.
 | `evaluated{ok, display, truncated, bindings, attached}` | `ended{status, value, bindings, lost[]}` | attached missing; truncated missing; display split into output frames + value |
 | `cut{id, reason, calls[state, handle]}` (host) | `cut{cell, reason}` (host) | per-call states/handles at the cut missing |
 | `cutting` + `cut{..., snapshot, maps, sleeps}` | `cut{open calls, partial maps}` (worker) | no "heard" ack (today's 1 s grace); no snapshot (replay replaces it) |
-| `snapshot`/`snapshot` | — (replay of the host log) | |
-| `restore`/`restored{names}` | — (replay) | today's "lost" list comes from restored names; proposal has `ended.lost[]` |
+| `snapshot`/`snapshot` | `snapshot`/`stored{bindings, omitted}` | added, additive ("Additive fields and frames") |
+| `restore`/`restored{names}` | `restore{bindings}`/`restored{names}` | added, additive |
 | kill / fd-4 close | `close` | proposal adds a graceful end |
 | worker exit / bad frame | `error{kind, message}` | proposal adds a typed fault frame |
 
 ### What today's boundary has that the proposal lacks (required additions)
 
-These go back to the protocol's builders. The suite shows the first three: on `line-json`, W12 lacks `attach`,
-W13 and W14 lack `snapshot`, W15 lacks `held`, and each is a "…: the protocol lacks X" test until the protocol
+These go back to the protocol's builders. The suite shows the first two: on `line-json`, W12 lacks `attach`,
+W15 lacks `held`, and each is a "…: the protocol lacks X" test until the protocol
 gains it.
 
 1. attach / images: `evaluated.attached` (absolute paths, each once, in order; the host reads the files). Needs a field on `ended` (and on the worker `cut`) or an `attach{path}` frame.
 2. Held calls: `reply.running = <handle>` (the call runs on as a handle; the cell gets StillRunning with it) and the cut's per-call `state` + `handle`, so calls kept by a cut become handles; handle library calls (`tools.handles.*`, shell and subagent handles) are ordinary tool calls on top.
-3. Persistence kinds the model is promised: top-level let/const/var/function/class kept across cells; across a restart declarations re-run, data by value (primitives, BigInt, objects, arrays, Map, Set, Date, RegExp, Buffer, typed arrays, errors, class instances), with `omitted{name, reason}` naming what is dropped; limits 16 MiB per binding, 256 MiB total. Replay must say how a restart past a log the host no longer holds (or a log over a limit) is handled, and what `lost[]` names.
+3. Persistence kinds the model is promised (for data, the line-JSON `snapshot` and `restore` frames now carry it: "Additive fields and frames"; declarations and closures still do not survive a restart): top-level let/const/var/function/class kept across cells; across a restart declarations re-run, data by value (primitives, BigInt, objects, arrays, Map, Set, Date, RegExp, Buffer, typed arrays, errors, class instances), with `omitted{name, reason}` naming what is dropped; limits 16 MiB per binding, 256 MiB total. Replay must say how a restart past a log the host no longer holds (or a log over a limit) is handled, and what `lost[]` names.
 4. Reset (`reset: true`): today a kill + dropped store; in replay terms: drop the log, new worker. Needs to be stated.
 5. Withheld tools with reasons (`evaluate.withheld`): a refused tool's reason is told in the cell; the last cut's record (`evaluate.cut`, read as `kernel.cut`).
 6. The cut's two-step answer (heard within 1 s, answer within the compute limit) so a host can tell "computing" from "answering". (Its other half, the start handshake, is added: see "The start handshake" below.)
@@ -298,6 +313,51 @@ The worker answers `open` with exactly one frame before any other:
   the host's frames, so W20's replay stays byte for byte.
 - The host bounds it by `READY_MS` (10 s) from the start, as W1 does for Bun's `ready`; a worker that does not
   answer in time is killed. A second `open` gets no `ready` (the fake answers it with an `error`).
+
+### Additive fields and frames
+
+Each is optional: a worker without it still works, and the host degrades to what it did before. The fake sends
+each; `line-json-fake.ts old` is a worker from before them, the mutant of the host laws.
+
+**`ended.values`** (W23): every value the cell returned, in order, nil as `null`, `[]` when it returned none.
+`value` stays, the first value (`null` for none), for a host that reads it alone. The host reads `values` on
+`status: "ok"` and shows the values separated by a tab, nil as `nil` and an empty string as `""` (W24); without
+it, `value`, where `null` (nil or no value, which it cannot tell apart) shows nothing.
+
+```
+cell:  return 1, "two", { three = 3 }
+       {"type":"ended","seq":4,"cell":"c1","status":"ok","value":1,"values":[1,"two",{"three":3}],"bindings":[],"lost":[]}
+shows: 1<TAB>two<TAB>{"three":3}
+```
+
+**Snapshot and restore** (W13, W14): a worker that keeps its data globals across a restart says so in its
+`ready` with `"snapshot":true`. Only then does the host send it, after each cell that ends and within the
+grace of a cut before it retires the worker, a `snapshot` frame, and, to a fresh worker before its first cell, a
+`restore` frame with what the last snapshot stored. Each is answered by one frame of the session (`cell: ""`),
+within the compute limit (`open.limits.computeMs`, as Bun's snapshot and restore; a cut's snapshot within the
+grace); a worker that does not answer in time is killed and its globals are lost.
+
+```
+host:   {"type":"snapshot"}
+worker: {"type":"stored","seq":9,"cell":"","bindings":[{"name":"people","value":<the worker's JSON>}],"omitted":[{"name":"f","reason":"function"}]}
+host:   {"type":"restore","bindings":[{"name":"people","value":<the same JSON, as it came>}]}
+worker: {"type":"restored","seq":2,"cell":"","names":["people"]}
+```
+
+- `stored.bindings`: every global that holds data, each `value` in the worker's own JSON encoding, opaque to
+  the host, which stores it as it came and hands it back unchanged. `stored.omitted`: every other global, with
+  its reason from `frame.ts` `OmissionReason`. For Luau: a function `function`; a thread, a userdata or a call
+  handle `live`; a table with a metatable `unsupported`; nesting past the worker's depth `too-deep`.
+- The encoding must give back every Luau data kind exactly (`LUAU_KEPT`): strings as bytes (not only UTF-8),
+  numbers with -0, NaN and the infinities, booleans, tables with their array part and keys of every data kind but
+  a table, nesting, a table held twice as one table, cycles, buffers by their bytes, vectors. A cell's view
+  across the restart is as if the worker had not stopped.
+- The host bounds what it keeps as Bun does (`limits.ts`): a value whose JSON text is over `MAX_BINDING_BYTES`,
+  or over what is left of `MAX_SNAPSHOT_BYTES` for all of them, is not stored and is named `too-large`.
+- `restored.names`: the globals the restore defined; the host names each stored one missing from it lost in the
+  first result after the restart (`model.ts` `lostOf`), as on Bun.
+- A worker without `ready.snapshot` is never sent either frame: the host stores the names its cells bound and
+  restores none, so the first result after a restart names each one lost.
 
 ### What the proposal has that today's boundary lacks
 

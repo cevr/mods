@@ -1,0 +1,52 @@
+// @reads all
+// @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
+// A held start's row on the dock says how long is left, not a clock time, on the simulated TUI (sim-tui/): the fork's
+// real TUI with Prime loaded by path, in front of the server double, on a virtual clock. The root holds one latched
+// implementor whose rate limit opens 90 seconds on: its row reads `held: rate limit · 2m left` (minutes round up),
+// and once the clock moves 40 seconds, `50s left`.
+import { Effect } from "effect"
+import * as App from "../../sim-tui/app.ts"
+import { type Model, stall, text } from "../../sim-tui/server.ts"
+
+const FILE = "cmd/prime/prime-dock-held.sim.test.tsx"
+const { seeded } = App.runner(FILE, 1)
+const BOOT: App.BootOptions = { file: FILE, plugins: ["cmd/prime"], width: 120, height: 30 }
+
+App.bootTest(BOOT)
+
+const GO = "Hold one unit."
+const SECOND = 1_000
+const model: Model = ({ step }) => [[text("Held."), stall]][step] ?? []
+
+const has = (shown: string) => (frame: ReadonlyArray<string>) => frame.join("\n").includes(shown)
+/** The held unit's row: the line that names it. */
+const heldRow = (frame: ReadonlyArray<string>) => frame.find((line) => line.includes("wake-scan") && /[●◆○]──/.test(line))?.trim() ?? ""
+
+const play = (seed: number) =>
+  App.seed(BOOT, { key: "prime-dock-held", seed, model, title: () => "held" }, (tui) =>
+    Effect.gen(function* () {
+      yield* tui.type(GO)
+      yield* tui.press({ name: "enter" })
+      yield* tui.until("the root answered", has("Held."))
+      const at = tui.server.clock()
+      const latch = { hold: "rate-limit", reason: "all pool accounts are held", opensAt: at + 90 * SECOND, at }
+      const child = tui.server.session({ title: "implementor wake-scan r1", parentID: tui.sessionID, agent: "implementor", metadata: () => ({ latch }) })
+      tui.server.updateMetadata(child, (metadata) => metadata)
+      yield* tui.until("the held row", (frame) => heldRow(frame).includes("held:"), 30_000)
+      const before = heldRow(App.textOf(tui.frame()))
+      yield* tui.advance(40 * SECOND)
+      yield* tui.until("the held row counted down", (frame) => heldRow(frame).includes("50s left"), 30_000)
+      return { before, after: heldRow(App.textOf(tui.frame())) }
+    }),
+  )
+
+seeded("a held start's row says how long is left and counts down as the clock moves, never a clock time", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { before, after } = yield* play(seed)
+    expect(before).toMatch(/held: rate limit · 2m left$/)
+    expect(after).toMatch(/held: rate limit · 50s left$/)
+    expect(`${before}\n${after}`).not.toMatch(/until|\d\d:\d\d/)
+  }),
+)
+
+App.closeTest()

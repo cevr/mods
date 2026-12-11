@@ -5,7 +5,8 @@
 // - `corrupt-result` gives the worker each successful result's value as 0;
 // - `first-result-only` gives the worker a cell's first result alone;
 // - `no-cut-answer` drops the worker's answer to a cut;
-// - `swallow-exit` stays up when the worker exits, so the host never sees it end.
+// - `swallow-exit` stays up when the worker exits, so the host never sees it end;
+// - `no-snapshot` takes `snapshot` out of the worker's `ready`, so it looks like a worker without snapshots.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Cause, Effect, Queue, Ref, Stdio, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -45,6 +46,7 @@ const main = Effect.gen(function* () {
       const drop = (mutation === "drop-output" && frame.type === "output") || (mutation === "no-cut-answer" && frame.type === "cut")
       if (drop) return yield* Ref.update(dropped, (n) => n + 1)
       const shift = yield* Ref.get(dropped)
+      if (mutation === "no-snapshot" && frame.type === "ready") return yield* Queue.offer(out, `${encodeWorker({ type: "ready", seq: frame.seq - shift, cell: frame.cell, session: frame.session })}\n`)
       yield* Queue.offer(out, `${encodeWorker({ ...frame, seq: frame.seq - shift })}\n`)
     })
   yield* stdio.stdin.pipe(Stream.decodeText(), Stream.splitLines, Stream.runForEach(fromHost), Effect.ensuring(Queue.end(toWorker)), Effect.forkScoped)

@@ -35,7 +35,7 @@ A round with `issues` goes back to the unit as its next round, with the findings
 - A dead or stalled agent: rerun the step fresh. A provider stop that reports only an interruption gets one plain continuation first. The same failure twice is `stuck`.
 - Start no heavy agent while host load is above the core count (`bun ~/.claude/skills/orchestrate/scripts/budget.ts` prints the pace).
 - Scope never grows inside a unit: new work is a new unit. A base problem is a follow-up line.
-- Subagents ask you (`ask_orchestrator`); answer from the documents, and ask the owner only what is his.
+- Subagents ask you (`ask_orchestrator`), and each waits blocked until you answer: answer from the documents in your own words, or accept the assumption it proposed (`answer_subagent` with text `accept`); ask the owner only what is his.
 - After a compaction: re-read the plan, run `status`, then act.
 - Read when it applies, in `~/.claude/skills/orchestrate/references/`: `trail.md` to keep a long run's decision trail, `run-rules.md` before writing a run's own rules file, `pr-wait.md` where main changes only through an approved PR.
 

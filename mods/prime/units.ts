@@ -19,7 +19,7 @@
 // blocked or held) has what it waits on as its status, from the row's `wait`:
 //
 //   handle-cleanup  ●──◆──○  implement  opus high     10m  waits on you: Drop the old handles?
-//   └─ wake-scan    ●──◆──○  implement  neon       2m 00s  held: rate limit until 14:20
+//   └─ wake-scan    ●──◆──○  implement  neon       2m 00s  held: rate limit · 7m left
 //   dock-waits      ●──◆──○  implement  opus high  5m 00s  waits on scan-rows
 //   ├─ probe-tree   ●──◆──○  implement             4m 00s  waits on its shell
 //   └─ scan-rows    ●──◆──○  implement  neon       1m 00s  reading mods/prime/units.ts
@@ -56,6 +56,7 @@ import { duration, fit } from "@dotfiles/opencode-subagents/line"
 import { modelID } from "@dotfiles/opencode-subagents/model"
 import { live, type Row, type State, type Wait } from "@dotfiles/opencode-subagents/subagent-row"
 import { Array as Arr, Match, Option } from "effect"
+import { heldWords } from "./held.ts"
 
 /** The work a unit goes through, one stage per role, in order: a planner's, an implementor's, a verifier's. */
 export const STAGES = ["plan", "implement", "verify"] as const
@@ -212,7 +213,7 @@ const leadOf = (rows: ReadonlyArray<Row>, newest: Row): Row =>
 /** What `wait` reads as on the row: the subagent waited on by its unit's name (`units`, by session). */
 const waitText = (wait: Wait, since: Option.Option<number>, units: ReadonlyMap<string, string>, now: number): string =>
   Match.value(wait).pipe(
-    Match.when({ on: "held" }, (held) => `held: ${held.what}`),
+    Match.when({ on: "held" }, (held) => heldWords(held, now)),
     Match.when({ on: "shell" }, () => "waits on its shell"),
     Match.when({ on: "child" }, (child) => `waits on ${Option.getOrElse(Option.fromUndefinedOr(units.get(child.id)), () => "its subagent")}`),
     Match.when({ on: "you" }, (you) => `waits on you: ${you.what}`),

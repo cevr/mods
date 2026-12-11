@@ -92,6 +92,7 @@ const PutInput = Schema.Struct({
   nudge: Schema.String,
   questions: Schema.optional(Schema.Array(AskedQuestion)),
   withdraw: Schema.optional(Schema.Array(Schema.String)),
+  block: Schema.optional(Schema.Boolean),
 })
 const ReplyInput = Schema.Struct({ by: Schema.String, answers: Schema.Array(Schema.Struct({ id: Schema.String, text: Schema.String })) })
 const PluginInput = Schema.Struct({ plugin: Schema.String })
@@ -450,10 +451,21 @@ export const make = (
         ),
       )
 
-      // A deleted or archived (ended) session's questions go, so none lingers in its root's tray.
+      // A deleted or archived (ended) session's questions go, so none lingers in its root's tray; and the questions
+      // put to it are released: its subagents blocked on them go on their assumptions.
       yield* Effect.forkScoped(
         ctx.event.subscribe({ types: ["session.deleted", "session.archived"] }).pipe(
-          Stream.runForEach((event) => questions.forget(event.data.sessionID).pipe(Effect.ignoreCause)),
+          Stream.runForEach((event) => questions.forget(event.data.sessionID).pipe(Effect.andThen(questions.release(event.data.sessionID)), Effect.ignoreCause)),
+          Effect.ignoreCause,
+        ),
+      )
+
+      // The owner interrupted a subagent: its questions to its orchestrator are withdrawn (its waiting call ended with
+      // the interrupt). A shutdown's interrupt keeps them: after the restart they stay answerable.
+      yield* Effect.forkScoped(
+        ctx.event.subscribe({ types: ["session.execution.interrupted"] }).pipe(
+          Stream.filter((event) => event.data.reason === "user"),
+          Stream.runForEach((event) => questions.withdrawHeld(event.data.sessionID).pipe(Effect.ignoreCause)),
           Effect.ignoreCause,
         ),
       )
@@ -469,21 +481,24 @@ export const make = (
             Schema.decodeUnknownEffect(PutInput)(input).pipe(
               Effect.matchEffect({
                 onFailure: (error) => Effect.succeed(malformed(error)),
-                onSuccess: ({ sessionID, to, nudge, ...asked }) =>
-                  questions.put(sessionID, asked, to, nudge).pipe(
-                    Effect.tap((result) =>
-                      Effect.gen(function* () {
-                        const token = yield* baseCourier.newDelivery
-                        yield* recording(
-                          Effect.flatMap(storedSheetOf(store, sessionID), (sheet) => buildAskWithdrawRecords(sessionID, token, result, sequencer.next, sheet)).pipe(
-                            Effect.flatMap((records) => notifySilent(sessionID, "questions updated", "questions · put", records)),
-                          ),
-                        )
-                      }),
-                    ),
-                    Effect.map((result): Put => ({ ok: true, opened: [...result.opened], closed: [...result.closed] })),
-                    Effect.catch((failure) => Effect.succeed(refused(failure))),
-                  ),
+                onSuccess: ({ sessionID, to, nudge, block, ...asked }) => {
+                  const record = (result: Asked) =>
+                    Effect.gen(function* () {
+                      const token = yield* baseCourier.newDelivery
+                      yield* recording(
+                        Effect.flatMap(storedSheetOf(store, sessionID), (sheet) => buildAskWithdrawRecords(sessionID, token, result, sequencer.next, sheet)).pipe(
+                          Effect.flatMap((records) => notifySilent(sessionID, "questions updated", "questions · put", records)),
+                        ),
+                      )
+                    })
+                  // A blocking put answers once every question it asked has ended: the asker's call waits on it.
+                  const done = (result: Asked): Put => ({ ok: true, opened: [...result.opened], closed: [...result.closed] })
+                  const put: Effect.Effect<Put, Rejection | QuestionsUnreadable> = Option.match(Option.filter(Option.fromUndefinedOr(block), (blocks) => blocks), {
+                    onSome: () => Effect.map(questions.putBlocking(sessionID, asked, to, nudge, record), (result) => ({ ...done(result), settled: [...result.settled] })),
+                    onNone: () => questions.put(sessionID, asked, to, nudge).pipe(Effect.tap(record), Effect.map(done)),
+                  })
+                  return put.pipe(Effect.catch((failure) => Effect.succeed(refused(failure))))
+                },
               }),
             ),
           reply: (input) =>

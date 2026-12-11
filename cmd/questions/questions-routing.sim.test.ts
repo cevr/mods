@@ -3,10 +3,12 @@
 // A subagent asks its orchestrator, not the owner: a model-based test on the
 // simulated host at 20 seeds. One directory holds a root R, its subagent C and
 // C's subagent G; the seed chooses up to 40 commands: a session asks (R with
-// `ask_user_async`, C and G with `ask_orchestrator`), the session a question
-// is put to answers it (`answer_subagent`), another session tries to, the
-// asker withdraws, the owner answers over the RPC, a session calls the tool
-// that is not its own, the plugin reloads, time passes.
+// `ask_user_async`, C and G with `ask_orchestrator` in a turn of their own,
+// whose call blocks until the question ends; a blocked session asks nothing
+// more), the session a question is put to answers it (`answer_subagent`, in
+// its own words or accepting the assumption), another session tries to, R
+// withdraws, the owner answers over the RPC, a session calls the tool that is
+// not its own, the plugin reloads, time passes.
 //
 // The reference model is one map: each question's ref (`<session>:<id>`), the
 // session it is put to (none: the owner) and whether it is open. After every
@@ -15,9 +17,12 @@
 //   the owner (only R's own), and as `held` exactly the open ones put to a
 //   session, each naming it (`to`): a subagent's question is never the owner's;
 // - each session holds exactly one question letter per question put to it
-//   (C's go to R, G's to C: one level, never further), and each woke it;
-// - each answered question has exactly one answer letter in the session that
-//   asked, with the answer given and whether it differs from the assumption;
+//   (C's go to R, G's to C: one level, never further), and each woke it,
+//   naming its asker as `childID` (the host drops that child's held "still
+//   waiting" notice on it);
+// - each answered question of R has exactly one answer letter in R, and each
+//   of C's and G's is the result of its blocked call (no letter), with the
+//   answer given and whether it differs from the assumption;
 // - a call by a session a question is not put to, and a call of the other
 //   session kind's tool, is refused and changes nothing.
 // The first commands walk the escalation by hand: G asks C, C asks R in its
@@ -108,11 +113,26 @@ const heldOf = (state: State) => openOf(state).filter((entry) => Option.isSome(e
 const pickOf = <A,>(items: ReadonlyArray<A>, pick: number): Option.Option<A> =>
   Arr.match(items, { onEmpty: () => Option.none(), onNonEmpty: (all) => Arr.get(all, pick % all.length) })
 const toOf = (entry: Entry) => Option.getOrElse(entry.to, () => "")
-/** An answer given by the session a question is put to: the assumption, or a different one naming it. */
+/** An answer given by the session a question is put to: accepting the assumption, or a different one naming it. */
 const replyOf = (same: boolean, entry: Entry) => {
-  if (same) return ASSUME
+  if (same) return "accept"
   return `no, says ${toOf(entry)}`
 }
+
+/** The prompt that makes a subagent's model ask `question` (the script's rule). */
+const ASK_NOW = "ASK_NOW: "
+
+/** The model: a prompt to ask is answered by an ask_orchestrator call of its question, once; anything else by a line. */
+const script = (request: World.Request) => {
+  const at = request.text.lastIndexOf(ASK_NOW)
+  const rest = request.text.slice(at)
+  if (at < 0 || rest.includes("assistant call")) return World.say(`turn of ${request.sessionID}`)
+  const question = (rest.slice(ASK_NOW.length).split("\n")[0] ?? "").trim()
+  return World.call(`call_ask_${question.replace(/\W/g, "")}`, ASK_PARENT, { questions: [{ question, assume: ASSUME }] })
+}
+
+/** Whether the session waits in a blocked ask: it has an open question put to a session. */
+const blockedOf = (state: State, sessionID: string) => heldOf(state).some((entry) => entry.sessionID === sessionID)
 const howOf = (matches: boolean) => {
   if (matches) return "as assumed"
   return "differs"
@@ -122,15 +142,23 @@ const ask = (world: World.World, state: State, session: number, receipts: Array<
   Effect.gen(function* () {
     const sessionID = state.sessions[session] ?? ""
     const asks = state.asks.get(sessionID) ?? 0
-    if (asks >= MAX_ASKS) return
+    if (asks >= MAX_ASKS || blockedOf(state, sessionID)) return
     state.asks.set(sessionID, asks + 1)
-    const answer = yield* world.tool(sessionID, toolOf(state, sessionID), {
-      questions: [{ question: `Question ${asks + 1} of ${sessionID}?`, options: [{ label: "yes" }, { label: "no" }], assume: ASSUME }],
-    })
-    if (answer.error) return void receipts.push(`refused: ${toolOf(state, sessionID)} in ${sessionID}: ${answer.output}`)
+    const question = `Question ${asks + 1} of ${sessionID}?`
+    const parent = Option.fromNullishOr(state.parent.get(sessionID))
+    if (Option.isSome(parent)) {
+      // A subagent asks in a turn; its call blocks, so the question shows as held, its ref the plugin's.
+      yield* world.prompt(sessionID, `${ASK_NOW}${question}`)
+      yield* world.advance(SETTLE_MS)
+      const open = Schema.decodeUnknownSync(Open)(yield* world.rpc(QUESTIONS.id, "open", { sessionIDs: [sessionID] }))
+      const fresh = (open.held ?? []).filter((row) => row.sessionID === sessionID && !state.entries.some((entry) => entry.ref === `${sessionID}:${row.id}`))
+      if (fresh.length !== 1) return void receipts.push(`refused: ${ASK_PARENT} in ${sessionID} opened ${fresh.length} questions`)
+      return void state.entries.push({ ref: `${sessionID}:${fresh[0]?.id}`, sessionID, id: fresh[0]?.id ?? "", to: parent, open: true })
+    }
+    const answer = yield* world.tool(sessionID, ASK_OWNER, { questions: [{ question, options: [{ label: "yes" }, { label: "no" }], assume: ASSUME }] })
+    if (answer.error) return void receipts.push(`refused: ${ASK_OWNER} in ${sessionID}: ${answer.output}`)
     receipts.push(answer.output)
-    for (const match of answer.output.matchAll(/^- (q\d+):/gm))
-      state.entries.push({ ref: `${sessionID}:${match[1]}`, sessionID, id: match[1] ?? "", to: Option.fromNullishOr(state.parent.get(sessionID)), open: true })
+    for (const match of answer.output.matchAll(/^- (q\d+):/gm)) state.entries.push({ ref: `${sessionID}:${match[1]}`, sessionID, id: match[1] ?? "", to: Option.none(), open: true })
   })
 
 const answerHeld = (world: World.World, entry: Entry, same: boolean, receipts: Array<string>) =>
@@ -139,7 +167,7 @@ const answerHeld = (world: World.World, entry: Entry, same: boolean, receipts: A
     const answer = yield* world.tool(toOf(entry), "answer_subagent", { answers: [{ id: entry.ref, text }] })
     if (answer.error) return void receipts.push(`refused: answer_subagent of ${entry.ref} by ${toOf(entry)}: ${answer.output}`)
     entry.open = false
-    entry.answer = text
+    entry.answer = Option.getOrElse(Option.liftPredicate(ASSUME, () => same), () => text)
   })
 
 const stranger = (world: World.World, state: State, entry: Entry, receipts: Array<string>) =>
@@ -149,8 +177,10 @@ const stranger = (world: World.World, state: State, entry: Entry, receipts: Arra
     if (!answer.error) receipts.push(`not refused: answer_subagent of ${entry.ref} by ${other}, put to ${toOf(entry)}`)
   })
 
+/** The asker withdraws: only R can, a subagent being blocked while its question is open. */
 const withdraw = (world: World.World, state: State, entry: Entry, receipts: Array<string>) =>
   Effect.gen(function* () {
+    if (Option.isSome(entry.to)) return
     const answer = yield* world.tool(entry.sessionID, toolOf(state, entry.sessionID), { withdraw: [entry.id] })
     if (answer.error) return void receipts.push(`refused: withdraw of ${entry.ref}: ${answer.output}`)
     entry.open = false
@@ -209,6 +239,8 @@ const QuestionLetter = Schema.Struct({
   id: Schema.String,
   metadata: Schema.Struct({
     source: Schema.Literal("questions"),
+    /** The asking child, as the host reads a child's news by it: its held "still waiting" notice drops on this letter. */
+    childID: Schema.String,
     asked: Schema.Struct({ sessionID: Schema.String, questions: Schema.Array(Schema.Struct({ ref: Schema.String, assume: Schema.String })) }),
   }),
 })
@@ -223,6 +255,23 @@ const AnswerLetter = Schema.Struct({
   }),
 })
 
+/** A synthetic message the host took into a session's inbox: a session blocked in its own ask reads it only after. */
+const Enqueued = Schema.fromJsonString(
+  Schema.Struct({
+    type: Schema.Literal("session.inbox.enqueued"),
+    data: Schema.Struct({ sessionID: Schema.String, inboxID: Schema.String, item: Schema.Struct({ payload: Schema.Struct({ metadata: Schema.Unknown }) }) }),
+  }),
+)
+
+/** The question letters put in `sessionID`'s inbox, read or not yet (its own blocked ask holds them until it ends). */
+const lettersIn = (world: World.World, sessionID: string) =>
+  world
+    .trace()
+    .split("\n")
+    .flatMap((line) => Option.toArray(Schema.decodeUnknownOption(Enqueued)(line)))
+    .filter((event) => event.data.sessionID === sessionID)
+    .flatMap((event) => Option.toArray(Schema.decodeUnknownOption(QuestionLetter)({ id: event.data.inboxID, metadata: event.data.item.payload.metadata })))
+
 const Admitted = Schema.fromJsonString(Schema.Struct({ kind: Schema.Literal("admitted"), id: Schema.String, resume: Schema.Boolean }))
 
 /** A value as JSON text. */
@@ -235,13 +284,21 @@ const sorted = (items: ReadonlyArray<string>) => items.toSorted()
 
 /** Where one session's letters and the model disagree, in words. */
 const brokenIn = (world: World.World, state: State, sessionID: string, woke: ReadonlySet<string>, differ: (what: string, got: ReadonlyArray<string>, want: ReadonlyArray<string>) => void, failures: Array<string>) => {
-  const letters = read(world, sessionID, QuestionLetter)
+  const letters = lettersIn(world, sessionID)
   differ(`the question letters in ${sessionID}`, letters.flatMap((letter) => letter.metadata.asked.questions.map((question) => question.ref)), state.entries.filter((entry) => Option.contains(entry.to, sessionID)).map((entry) => entry.ref))
   for (const letter of letters) if (!woke.has(letter.id)) failures.push(`the question letter ${letter.id} did not wake ${sessionID}`)
+  for (const letter of letters)
+    if (letter.metadata.childID !== letter.metadata.asked.sessionID) failures.push(`the question letter ${letter.id} names child ${letter.metadata.childID}, not its asker ${letter.metadata.asked.sessionID}`)
   const answers = read(world, sessionID, AnswerLetter).flatMap((letter) => letter.metadata.answers)
+  // A blocked ask's answer is its call's result.
+  const results = world
+    .messages(sessionID)
+    .filter((message): message is Extract<World.Message, { readonly type: "tool" }> => message.type === "tool" && message.name === ASK_PARENT)
+    .flatMap((message) => [...message.output.matchAll(/Answer to your question (q\d+):\nQ: .*\nYou proposed: .*\nA: (.*)\n(Your orchestrator accepted|This differs)/g)])
+    .map((match) => `${match[1]} = ${match[2]} (${howOf(match[3] === "Your orchestrator accepted")})`)
   differ(
     `the answers ${sessionID} was given`,
-    answers.map((answer) => `${answer.id} = ${answer.answer} (${howOf(answer.matches)})`),
+    [...answers.map((answer) => `${answer.id} = ${answer.answer} (${howOf(answer.matches)})`), ...results],
     state.entries.flatMap((entry) =>
       Option.toArray(
         Option.flatMap(Option.liftPredicate(entry, (mine) => mine.sessionID === sessionID), (mine) =>
@@ -269,7 +326,7 @@ const broken = (world: World.World, state: State) =>
 
 seeded("a subagent's question goes to the session that started it, one level, and never to the owner; its answer comes back as the owner's would", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const world = World.make({ seed, script: (request) => World.say(`turn of ${request.sessionID}`) })
+    const world = World.make({ seed, script })
     yield* world.load(Plugins.questions, { directory: DIRECTORY })
     yield* world.load(Plugins.orchestrate(), { directory: DIRECTORY })
     const root = yield* world.session(DIRECTORY)
@@ -287,8 +344,8 @@ seeded("a subagent's question goes to the session that started it, one level, an
     expect(receipts.filter((receipt) => /^(not )?refused:/.test(receipt))).toEqual([])
     // The escalation by hand reached its end: G's question answered by C, C's by R, R's by the owner.
     expect(state.entries.slice(0, 3).map((entry) => entry.answer)).toEqual([ASSUME, `no, says ${root}`, `owner on ${root}:q1`])
-    // Both nudges name the documents: the subagent's receipt and the letter its orchestrator reads.
-    expect(receipts[0]).toContain(PRINCIPLES_NAMED)
+    // Both nudges name the documents: the subagent's result and the letter its orchestrator reads.
+    expect(jsonOf(world.messages(grandchild).map(plain))).toContain(PRINCIPLES_NAMED)
     expect(jsonOf(world.messages(child).map(plain))).toContain(PRINCIPLES_NAMED)
   }),
 )

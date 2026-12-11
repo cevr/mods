@@ -164,7 +164,7 @@ describe("what a row waits on, and how the rows relate", () => {
     expect(
       drawn([
         working("a", "parser", "editing src/parse.ts"),
-        row("b", "implementor", lane("held"), "latched", { since: NOW - 60_000, wait: { on: "held", what: "rate limit until 14:20" } }),
+        row("b", "implementor", lane("held"), "latched", { since: NOW - 60_000, wait: { on: "held", what: "rate limit", until: NOW + 7 * 60_000 } }),
         row("c", "implementor", lane("sabbath"), "latched", { since: NOW - 60_000, wait: { on: "held", what: "Sabbath" } }),
         row("d", "implementor", lane("signin"), "latched", { since: NOW - 60_000, wait: { on: "held", what: "sign-in" } }),
         row("e", "implementor", lane("tests"), "waiting", { since: NOW - 180_000, wait: { on: "shell" } }),
@@ -175,7 +175,7 @@ describe("what a row waits on, and how the rows relate", () => {
       "tests    ●──◆──○  implement  3m 00s  waits on its shell",
       "signin   ●──◆──○  implement  1m 00s  held: sign-in",
       "sabbath  ●──◆──○  implement  1m 00s  held: Sabbath",
-      "held     ●──◆──○  implement  1m 00s  held: rate limit until 14:20",
+      "held     ●──◆──○  implement  1m 00s  held: rate limit · 7m left",
       "parser   ●──◆──○  implement  2m 00s  editing src/parse.ts",
     ])
   })
@@ -213,13 +213,13 @@ describe("what a row waits on, and how the rows relate", () => {
           worker("pp", "pool-probe", "pc", "working", { update: "reading limits", since: NOW - 90_000}),
           row("hd", "implementor", lane("handle-cleanup"), "blocked", { since: NOW - 600_000, wait: { on: "you", what: "Drop the old handles?" }}),
           worker("ks", "kernel-scan", "hd", "working", { update: "editing mods/kernel/handles.ts", since: NOW - 300_000}),
-          worker("ws", "wake-scan", "hd", "latched", { wait: { on: "held", what: "rate limit until 14:20" }, since: NOW - 120_000}),
+          worker("ws", "wake-scan", "hd", "latched", { wait: { on: "held", what: "rate limit", until: NOW + 7 * 60_000 }, since: NOW - 120_000}),
         ],
         100,
       ),
     ).toEqual([
       "handle-cleanup    ●──◆──○  implement     10m  waits on you: Drop the old handles?",
-      "├─ wake-scan      ●──◆──○  implement  2m 00s  held: rate limit until 14:20",
+      "├─ wake-scan      ●──◆──○  implement  2m 00s  held: rate limit · 7m left",
       "└─ kernel-scan    ●──◆──○  implement  5m 00s  editing mods/kernel/handles.ts",
       "pool-hold         ●──◆──○  implement     12m  running bun test mods/pool",
       "└─ pool-census    ●──◆──○  implement  6m 40s  waits on pool-probe",
@@ -235,11 +235,11 @@ describe("what a row waits on, and how the rows relate", () => {
       drawn(
         [
           row("lo", "implementor", lane("ledger-one"), "waiting", { since: NOW - 120_000, wait: { on: "child", id: "ls" } }),
-          worker("ls", "ledger-survey", "lo", "latched", { wait: { on: "held", what: "Sabbath until Sat 17:12" }, since: NOW - 120_000 }),
+          worker("ls", "ledger-survey", "lo", "latched", { wait: { on: "held", what: "Sabbath", until: NOW + 53 * 3_600_000 }, since: NOW - 120_000 }),
         ],
         100,
       ),
-    ).toEqual(["ledger-one        ●──◆──○  implement  2m 00s  waits on ledger-survey", "└─ ledger-survey  ●──◆──○  implement  2m 00s  held: Sabbath until Sat 17:12"])
+    ).toEqual(["ledger-one        ●──◆──○  implement  2m 00s  waits on ledger-survey", "└─ ledger-survey  ●──◆──○  implement  2m 00s  held: Sabbath · 2d 5h left"])
     expect(drawn([working("dw", "dock-waits", "editing mods/prime/units.ts", { since: NOW - 754_000 })], 100)).toEqual(["dock-waits  ●──◆──○  implement     12m  editing mods/prime/units.ts"])
   })
 

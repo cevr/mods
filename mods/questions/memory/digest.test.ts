@@ -77,7 +77,7 @@ describe("the questions' digest lines", () => {
 
   test("a question put to an orchestrator is not the owner's, and writes nothing", async () => {
     const { run, lines } = rig()
-    await run((model) => model.put("ses_child", { questions: [port] }, "ses_a", "Answer from the spec."))
+    await run((model) => model.put("ses_child", { questions: [{ question: port.question, assume: port.assume }] }, "ses_a", "Answer from the spec."))
     expect(lines()).toEqual([])
   })
 })

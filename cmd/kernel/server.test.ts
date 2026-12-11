@@ -940,6 +940,36 @@ describe("the engine per session, by its agent", () => {
       }),
     ))
 
+  /** A Luau session's global `kept` set on one server, read on a second holding the first one's store: a new worker. */
+  const movedRead = (mode: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      const options = yield* luauOptions
+      const worker = [...options.worker, ...mode]
+      const before = yield* start({ ...options, worker }, { others })
+      yield* before.call(schemaText([{ let: "kept", value: 5 }]), { session: "ses_luau", agent: "luau" })
+      const next = yield* start({ ...options, worker }, { others })
+      for (const [key, value] of before.entries) next.entries.set(key, value)
+      return yield* next.call(schemaText([{ showVar: "kept" }]), { session: "ses_luau", agent: "luau" })
+    })
+
+  test("a Luau session moved to a new worker that hands its values over gets its data global back", () =>
+    scenario(Effect.map(movedRead([]), (shown) => expect(shown).toBe("5"))))
+
+  // A worker without `ended.values` sends nil as no value: the read shows nothing after the notice.
+  test("a Luau session moved to a new worker without snapshots (old) gets today's notice naming the global lost", () =>
+    scenario(Effect.map(movedRead(["old"]), (shown) => expect(shown).toBe("[new kernel; 0 bindings restored, 1 lost: kept]"))))
+
+  test("a Luau session's stored data comes back in its new worker; a value stored by name alone is named lost", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call, entries } = yield* start(yield* luauOptions, { others })
+        entries.set("kernel:ses_luau", { engine: "luau", bindings: [{ name: "kept", value: { data: { list: [1, "two"] } } }] })
+        expect(yield* call(schemaText([{ showVar: "kept" }]), { session: "ses_luau", agent: "luau" })).toBe('{"list":[1,"two"]}')
+        entries.set("kernel:ses_child", { engine: "luau", bindings: [{ name: "kept", value: { unrestorable: "luau" } }] })
+        expect(yield* call(schemaText([{ showVar: "kept" }]), { session: "ses_child", agent: "luau" })).toBe("[new kernel; 0 bindings restored, 1 lost: kept]\nnil")
+      }),
+    ))
+
   test("a session keeps the engine it took first: its agent switched later does not move it", () =>
     scenario(
       Effect.gen(function* () {

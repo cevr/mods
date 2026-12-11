@@ -4,13 +4,13 @@
 // as the suite's events.
 import { Cause, Effect, Option, Queue, Ref, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { decodeWorker, encodeHost, type HostFrame, shown, type WorkerFrame } from "../line-json.ts"
+import { decodeWorker, encodeHost, type HostFrame, shownEnd, type WorkerFrame } from "../line-json.ts"
 import { type Adapter, Answer, type Capability, Event, makeLog, Missing, type Tool } from "./adapter.ts"
 
 /** The limits the suite opens and runs cells with. */
 export const LIMITS = { computeMs: 30_000, outputChars: 8_000 }
 
-const CAPABILITIES: ReadonlySet<Capability> = new Set(["ready", "givenClock"])
+const CAPABILITIES: ReadonlySet<Capability> = new Set(["ready", "givenClock", "snapshot"])
 
 export const lineJson: Adapter = {
   protocol: "line-json",
@@ -59,11 +59,15 @@ export const lineJson: Adapter = {
               const printed = Option.getOrElse(Option.fromNullishOr((yield* Ref.get(output)).get(frame.cell)), () => "")
               yield* log.push(Event.OutputEnded({ cell: frame.cell }))
               return yield* log.push(
-                Event.Ended({ cell: frame.cell, ok: frame.status === "ok", display: `${printed}${shown(frame.value)}`, bindings: frame.bindings, attached: [] }),
+                Event.Ended({ cell: frame.cell, ok: frame.status === "ok", display: `${printed}${shownEnd(frame)}`, bindings: frame.bindings, attached: [] }),
               )
             }
             case "cut":
               return yield* log.push(Event.CutAnswer({ cell: frame.cell }))
+            case "stored":
+              return yield* log.push(Event.Stored({ bindings: frame.bindings, omitted: frame.omitted.map((each) => each.name) }))
+            case "restored":
+              return yield* log.push(Event.Restored({ names: frame.names }))
             case "error":
               return yield* log.push(Event.Bad({ line: frame.message, reason: `the worker's ${frame.kind} error` }))
           }
@@ -106,8 +110,8 @@ export const lineJson: Adapter = {
         evaluate: (cell: string, code: string, tools: ReadonlyArray<Tool>) => send({ type: "eval", cell, code, tools, limits: LIMITS }),
         reply: (call: string, answer: Answer) => send(result(call, answer)),
         cut: (cell: string) => send({ type: "cut", cell, reason: "waiting" }),
-        snapshot: Effect.void,
-        restore: () => Effect.void,
+        snapshot: send({ type: "snapshot" }),
+        restore: (bindings) => send({ type: "restore", bindings }),
         sendLine,
         close: send({ type: "close" }).pipe(Effect.andThen(Queue.end(lines)), Effect.asVoid),
         kill: handle.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore),

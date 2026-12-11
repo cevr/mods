@@ -20,7 +20,8 @@ import type { Json, Listing } from "../frame.ts"
 import { silent, type Journal } from "../operations.ts"
 import { Toolbox, type CellTools, type How } from "../service.ts"
 import type { Follow } from "./shell-output.ts"
-import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, reasonFor, withheldOf, type ContentPart, type Reached, type Registered, type Rule, type Withheld } from "../tools.ts"
+import { TURN_ENDS, TURN_ENDS_KEY, turnMark, type TurnMark } from "../second-look.ts"
+import { CallFailed, callable, cellValue, docsOf, isDeclined, messageOf, notATool, reachable, reasonFor, textOf, withheldOf, type ContentPart, type Reached, type Registered, type Rule, type Withheld } from "../tools.ts"
 
 /** A tool result as the host gives it. */
 export interface ToolResult {
@@ -180,8 +181,23 @@ const fromRegistry = (tools: ReadonlyMap<string, RegistryTool>, withheld: Readon
   },
 })
 
+/**
+ * A runtime call's value for the cell; a second look at running work (../second-look.ts, its result marked
+ * `turnEnds: true`) throws its answer instead, so a cell that polls stops there, and marks the kernel call's `mark`
+ * so the kernel's own result ends the turn too.
+ */
+const decodeTurnEnds = Schema.decodeUnknownOption(Schema.Struct({ [TURN_ENDS_KEY]: Schema.Literal(true) }))
+const valueOrTurnEnds = (mark: TurnMark) => (result: ToolResult) =>
+  Option.match(decodeTurnEnds(result.metadata), {
+    onNone: () => cellValue(result),
+    onSome: () =>
+      Effect.sync(() => {
+        mark.ended = true
+      }).pipe(Effect.andThen(Effect.fail(new CallFailed({ message: Option.getOrElse(Option.fromNullishOr(textOf(result.content)), () => TURN_ENDS) })))),
+  })
+
 /** A cell's tools while the kernel is the runtime: every other tool, run by the registry with its hooks. */
-const fromRuntime = (runtime: Runtime, all: ReadonlyArray<Registered & { readonly description: string }>, rules: ReadonlyArray<Rule>, journal: Journal, follow: Follow): CellTools => {
+const fromRuntime = (runtime: Runtime, all: ReadonlyArray<Registered & { readonly description: string }>, rules: ReadonlyArray<Rule>, journal: Journal, follow: Follow, mark: TurnMark): CellTools => {
   const tools = reachable(runtime.tools)
   const names = new Set(tools.map((tool) => tool.name))
   // The runtime offers only what the agent may use; the registry's list says which of the rest its rules withhold.
@@ -195,20 +211,20 @@ const fromRuntime = (runtime: Runtime, all: ReadonlyArray<Registered & { readonl
     call: (id, input, how) => {
       if (!names.has(id)) return Effect.fail(new CallFailed({ message: notATool(id, names, reasonFor(withheld, id)) }))
       return asCallFailed(
-        followed(follow, id, input, Option.fromUndefinedOr(how)).pipe(Effect.andThen(journal.around(id, input, runtime.call(id, input), how?.handle)), Effect.flatMap(cellValue)),
+        followed(follow, id, input, Option.fromUndefinedOr(how)).pipe(Effect.andThen(journal.around(id, input, runtime.call(id, input), how?.handle)), Effect.flatMap(valueOrTurnEnds(mark))),
       )
     },
   }
 }
 
 /** The toolbox over `source`; `journal` records each call a cell makes (../operations.ts). */
-export const layer = (source: Source, journal: Journal = silent, follow: Follow = unfollowed) =>
+export const layer = (source: Source, journal: Journal = silent, follow: Follow = unfollowed, mark: TurnMark = turnMark()) =>
   Layer.succeed(
     Toolbox,
     Toolbox.of({
       reach: (rules) =>
         source._tag === "Runtime"
-          ? source.list.pipe(Effect.map((all) => fromRuntime(source.runtime, all, rules, journal, follow)))
+          ? source.list.pipe(Effect.map((all) => fromRuntime(source.runtime, all, rules, journal, follow, mark)))
           : source.list.pipe(Effect.map((all) => fromRegistry(callable(all, rules), withheldOf(all, rules), journal, follow))),
     }),
   )
@@ -238,10 +254,10 @@ const tellLast = (update: Tool.Metadata, tell: (line: string) => Effect.Effect<v
   )
 
 /** A kernel call's tools: the runtime's while the kernel is it, else the registry's, each run with the call's context. */
-export const forCall = (ctx: Plugin.Context, context: Tool.Context, journal: Journal = silent, follow: Follow = unfollowed) => {
+export const forCall = (ctx: Plugin.Context, context: Tool.Context, journal: Journal = silent, follow: Follow = unfollowed, mark: TurnMark = turnMark()) => {
   // Inner tools must not replace the kernel call's own progress.
   const inner: Tool.Context = { ...context, progress: () => Effect.void }
   const list = ctx.tool.list().pipe(Effect.map((tools) => tools.map((tool) => registered(tool, inner))))
-  if (context.runtime !== undefined) return layer(Source.Runtime({ runtime: context.runtime, list }), journal, follow)
+  if (context.runtime !== undefined) return layer(Source.Runtime({ runtime: context.runtime, list }), journal, follow, mark)
   return layer(Source.Registry({ list }), journal, follow)
 }

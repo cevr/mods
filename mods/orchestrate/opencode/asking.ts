@@ -4,6 +4,13 @@
 // its orchestrator and a root the owner; and the documents each side is
 // nudged to check.
 //
+// The ask blocks: `put` goes with `block: true` and answers once every question
+// asked is answered, closed or released, so the tool's call waits on it and
+// returns the answers. A questions plugin that reloads mid-wait answers
+// `rpc.unavailable`; the call asks again, which waits on the same open
+// question (no second letter). A call that passes options is refused before
+// it runs, from its raw input.
+//
 // The swap holds twice. Each agent of mode `subagent` gets a deny of
 // `ask_user_async`, and each of mode `primary` a deny of `ask_orchestrator`,
 // pushed last: a later blanket rule replaces every earlier one (the fork's
@@ -12,7 +19,7 @@
 // whatever the agent, a call of the wrong one is refused before it runs
 // (`execute.before`), naming the right one: the session's parent decides.
 import { type Plugin, Tool } from "@opencode/plugin/effect"
-import { Effect, Option, Schema } from "effect"
+import { Effect, Option, Schedule, Schema } from "effect"
 import {
   ANSWER_SUBAGENT,
   ANSWER_SUBAGENT_DESCRIPTION,
@@ -23,6 +30,8 @@ import {
   AskOrchestratorInput,
   letterNudge,
   NO_ORCHESTRATOR,
+  optionsRefusal,
+  rawAskOf,
   Put,
   Reply,
   receipt,
@@ -38,6 +47,7 @@ export interface Questions {
     readonly nudge: string
     readonly questions?: AskOrchestratorInput["questions"]
     readonly withdraw?: AskOrchestratorInput["withdraw"]
+    readonly block: true
   }) => Effect.Effect<unknown, unknown>
   readonly reply: (input: { readonly by: string; readonly answers: AnswerSubagentInput["answers"] }) => Effect.Effect<unknown, unknown>
 }
@@ -54,6 +64,13 @@ export interface Docs {
 }
 
 const failWith = (message: string) => Effect.fail(new Tool.Error({ message }))
+
+/** Whether an RPC failure says the plugin answering it is away for now (a reload): the call may go again. */
+const unavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
+
+/** How often a blocking ask goes again while the questions plugin reloads, and how many times at most. */
+const AGAIN = Schedule.spaced("1 second")
+const AGAIN_TIMES = 30
 
 const decodePut = Schema.decodeUnknownOption(Put)
 const decodeReply = Schema.decodeUnknownOption(Reply)
@@ -76,7 +93,10 @@ export const install = Effect.fn("Asking.install")(function* (ctx: Plugin.Contex
     if (Option.isNone(parent)) return yield* failWith(NO_ORCHESTRATOR)
     const paths = yield* documentsOf(sessionID)
     const nudge = letterNudge(paths, yield* family.parentOf(parent.value))
-    const answer = yield* questions.put({ sessionID, to: parent.value, nudge, ...input }).pipe(Effect.orElseSucceed(() => ({ ok: false, message: "The questions plugin did not answer; nothing was asked." })))
+    const answer = yield* questions.put({ sessionID, to: parent.value, nudge, ...input, block: true }).pipe(
+      Effect.retry({ while: unavailable, schedule: AGAIN, times: AGAIN_TIMES }),
+      Effect.orElseSucceed(() => ({ ok: false, message: "The questions plugin did not answer; your question may stand open, and its answer then comes as a message. Go on with your assumption." })),
+    )
     return yield* answered(decodePut(answer), (put) => receipt(put, paths))
   })
 
@@ -115,7 +135,10 @@ export const install = Effect.fn("Asking.install")(function* (ctx: Plugin.Contex
   yield* ctx.tool.hook("execute.before", (event) => {
     if (event.tool !== ASK_OWNER && event.tool !== ASK_ORCHESTRATOR) return Effect.void
     return Effect.flatMap(family.parentOf(event.sessionID), (parent) =>
-      Option.match(wrongTool(event.tool, parent), { onNone: () => Effect.void, onSome: (why) => failWith(why) }),
+      Option.match(Option.orElse(wrongTool(event.tool, parent), () => Option.flatMap(Option.liftPredicate(event.tool, (tool) => tool === ASK_ORCHESTRATOR), () => optionsRefusal(rawAskOf(event.input)))), {
+        onNone: () => Effect.void,
+        onSome: (why) => failWith(why),
+      }),
     )
   })
 })

@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Call, Latch, Message, Part, Session } from "./family.ts"
 import { columns, format } from "./line.ts"
-import { latchUpdate, rows, subagents, visible, type Row } from "./subagent-row.ts"
+import { heldOf, latchUpdate, rows, subagents, visible, type Row } from "./subagent-row.ts"
 
 const call = (tool: string, input: Record<string, unknown>, over: Partial<Call> = {}): Call => ({
   type: "call",
@@ -442,17 +442,32 @@ describe("what a live row that does not work waits on", () => {
   // A latched child has never run.
   const held = (over: Partial<Latch>) => child("a", { time: { created: AT, updated: AT }, latch: latch(over) })
 
-  test("a hold: the rate limit until it opens, the Sabbath until it ends, a sign-in", () => {
-    expect(read(held({})).map((row) => row.wait)).toEqual([{ on: "held", what: "rate limit until 14:20" }])
-    expect(read(held({ hold: "sabbath", opensAt: Date.parse("2026-11-07T22:12:00Z") })).map((row) => row.wait)).toEqual([{ on: "held", what: "Sabbath until Sat 22:12" }])
+  const OPENS = Date.parse("2026-11-04T14:20:00Z")
+  const SATURDAY = Date.parse("2026-11-07T22:12:00Z")
+
+  test("a hold: the rate limit until it opens, the Sabbath until it ends, a sign-in with no time", () => {
+    expect(read(held({})).map((row) => row.wait)).toEqual([{ on: "held", what: "rate limit", until: OPENS }])
+    expect(read(held({ hold: "sabbath", opensAt: SATURDAY })).map((row) => row.wait)).toEqual([{ on: "held", what: "Sabbath", until: SATURDAY }])
     expect(read(held({ reason: "every pool account needs a new sign-in (a). Sign in to them again" })).map((row) => row.wait)).toEqual([{ on: "held", what: "sign-in" }])
+  })
+
+  test("a hold's clock words, for a reader that does not tick: what holds it until its clock time, its weekday on another day", () => {
+    const words = (over: Partial<Latch>) => heldOf(latch(over), "UTC")
+    expect(words({})).toBe("rate limit until 14:20")
+    expect(words({ hold: "sabbath", opensAt: SATURDAY })).toBe("Sabbath until Sat 22:12")
+    expect(words({ reason: "every pool account needs a new sign-in (a). Sign in to them again" })).toBe("sign-in")
+    expect(words({ hold: "pool", reason: "4 agy workers already run; this one starts when one ends." })).toBe("4 agy workers already run")
+    expect(words({ hold: "pool", reason: "every signed-in agy login has used its quota; the first refreshes Nov 4, 2026, 9:20:00 AM EST." })).toBe(
+      "every signed-in agy login has used its quota until 14:20",
+    )
+    expect(words({ hold: "pool", reason: "It is the Sabbath; agent work resumes after it." })).toBe("Sabbath until 14:20")
   })
 
   test("an agy start the acp-agent plugin holds says what holds it: its cap, its logins' quota until it opens, the Sabbath", () => {
     const agy = (reason: string) => read(held({ hold: "pool", reason })).map((row) => [row.wait, row.update])
     expect(agy("4 agy workers already run; this one starts when one ends.")).toEqual([[{ on: "held", what: "4 agy workers already run" }, "agy · opens 14:20"]])
-    expect(agy("every signed-in agy login has used its quota; the first refreshes Nov 4, 2026, 9:20:00 AM EST.")).toEqual([[{ on: "held", what: "every signed-in agy login has used its quota until 14:20" }, "agy · opens 14:20"]])
-    expect(agy("It is the Sabbath; agent work resumes after it.")).toEqual([[{ on: "held", what: "Sabbath until 14:20" }, "Sabbath · opens 14:20"]])
+    expect(agy("every signed-in agy login has used its quota; the first refreshes Nov 4, 2026, 9:20:00 AM EST.")).toEqual([[{ on: "held", what: "every signed-in agy login has used its quota", until: OPENS }, "agy · opens 14:20"]])
+    expect(agy("It is the Sabbath; agent work resumes after it.")).toEqual([[{ on: "held", what: "Sabbath", until: OPENS }, "Sabbath · opens 14:20"]])
   })
 
   test("its shell, the subagent under it by its session, the owner's question", () => {

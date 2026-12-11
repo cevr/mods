@@ -315,7 +315,8 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
       Effect.forEach(Option.toArray(context.cells.stored), (cell) =>
         onWorker((_, worker) =>
           Effect.gen(function* () {
-            yield* runCell(worker, cell.source)
+            const bound = yield* runCell(worker, cell.source)
+            yield* ensure(bound.ended.ok, `the cell failed: ${bound.ended.display}`)
             yield* worker.snapshot
             const stored = yield* worker.take(is("Stored"), READY_MS)
             yield* ensure(stored.bindings.some((each) => each.name === cell.kept), "the data binding is stored")
@@ -455,6 +456,48 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
         const differences = fieldsDiffering(first, second)
         yield* ensure(same(differences, context.differs.W21), `differs at [${differences.join(", ")}], recorded [${context.differs.W21.join(", ")}]`)
       }),
+  },
+  {
+    id: "W22",
+    title: "a cell decodes JSON text into a value and encodes a value as JSON text, keys in byte order",
+    needs: [],
+    check: onWorker((context, worker) =>
+      Effect.gen(function* () {
+        const { ended } = yield* runCell(worker, context.cells.json.source)
+        yield* ensure(ended.ok && ended.display === context.cells.json.display, `display ${ended.display}`)
+      }),
+    ),
+  },
+  {
+    id: "W23",
+    title: "a cell that returns several values shows each, in order (line-json: ended.values)",
+    needs: [],
+    check: (context) =>
+      Effect.forEach(Option.toArray(context.cells.multiValue), (cell) =>
+        onWorker((_, worker) =>
+          Effect.gen(function* () {
+            const { ended } = yield* runCell(worker, cell.source)
+            yield* ensure(ended.ok && ended.display === cell.display, `display ${jsonText(ended.display)}`)
+          }),
+        )(context),
+      ),
+  },
+  {
+    id: "W24",
+    title: "a missing value and an empty string show differently (line-json: nil as nil, an empty string as \"\")",
+    needs: [],
+    check: (context) =>
+      Effect.forEach(Option.toArray(context.cells.nilAndEmpty), (cells) =>
+        onWorker((_, worker) =>
+          Effect.gen(function* () {
+            const nil = (yield* runCell(worker, cells.nil.source)).ended
+            const empty = (yield* runCell(worker, cells.empty.source)).ended
+            yield* ensure(nil.ok && nil.display === cells.nil.display, `the missing value shows ${jsonText(nil.display)}`)
+            yield* ensure(empty.ok && empty.display === cells.empty.display, `the empty string shows ${jsonText(empty.display)}`)
+            yield* ensure(nil.display !== empty.display, "the two show alike")
+          }),
+        )(context),
+      ),
   },
 ]
 
