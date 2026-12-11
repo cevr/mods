@@ -122,6 +122,8 @@ export const askHeldReport: Scenario = {
         [stopped.held, "archived, it stops running within seconds"],
         [reportsOf(afterArchive.value, archived.child) === 1 && archiveReport.state === "cancelled", `its parent is told once, cancelled (${reportsOf(afterArchive.value, archived.child)}, ${archiveReport.state})`],
         [restartHeard.held && reportsOf(restartAfter, restarted.child) === 1, `a restart in the middle of the wait still gives one report (${reportsOf(restartAfter, restarted.child)})`],
+        [saidAfterRestart.length === 0 && earlyRestart === 0, `past the restart, while the question is open, the asker said nothing and its parent heard nothing (${saidAfterRestart.length}, ${earlyRestart})`],
+        [reportOf(restartAfter, restarted.child).body === (said(yield* context(server, restarted.child)).at(-1) ?? "").trim(), "past the restart, the report's body is exactly the asker's reply after the answer"],
       ],
       [
         `note: the cut asker said, in order: ${encodeJson(replies)}`,
