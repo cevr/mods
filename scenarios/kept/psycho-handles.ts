@@ -4,7 +4,7 @@
 // cell names every handle the agent can no longer use, and each method then either answers or says what happened: never
 // an unnamed handle whose method fails, and never a failure without its name and words.
 import { Effect, Option } from "effect"
-import { cell, context, plain, session, SIM } from "../runner/drive.ts"
+import { cell, context, plain, quote, session, SIM } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, PSYCHO_AGENT, type Server } from "../runner/server.ts"
 
@@ -24,7 +24,7 @@ const METHODS = [
 
 /** Runs `code`, then the methods, as one cell printing `<mark>=<their answers>`; answers the text, or "(none)". */
 const shown = (server: Server, id: string, mark: string, code: string) =>
-  Effect.map(cell(server, id, `${code}; ${METHODS}; console.log(${JSON.stringify(mark)} + "=" + answers)`, mark), (answer) => Option.getOrElse(answer, () => "(none)"))
+  Effect.map(cell(server, id, `${code}; ${METHODS}; console.log(${quote(mark)} + "=" + answers)`, mark), (answer) => Option.getOrElse(answer, () => "(none)"))
 
 /** The notes in the session's text that name a binding not kept across restarts, or lost by a new kernel. */
 const namedLines = (text: string) => [...plain(text).matchAll(/\[(?:not kept across restarts|new kernel); [^\]]*\]|\[not kept across restarts: [^\]]*\]/g)].map((found) => found[0])
