@@ -173,6 +173,7 @@ import { footerFor, isHeavy, withFooter } from "@dotfiles/opencode-orchestrate/h
 import * as HeavyHostLive from "@dotfiles/opencode-orchestrate/node/heavy-host"
 import * as GitFleet from "@dotfiles/opencode-orchestrate/git/fleet"
 import * as GitMainLine from "@dotfiles/opencode-orchestrate/git/main-line"
+import * as Repos from "@dotfiles/opencode-orchestrate/repositories"
 import * as GitWorkGit from "@dotfiles/opencode-orchestrate/git/work-git"
 import { type Listed as Listing, LOST, LostAsk, type LostAnswer, lostAnswer, lostNow, NOTHING, withRecordSection } from "@dotfiles/opencode-orchestrate/lost-now"
 import * as PrincipleFiles from "@dotfiles/opencode-orchestrate/filestore/principles"
@@ -1004,6 +1005,29 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           Effect.map((listed): Listing => ({ source: Option.some(listed.source), rifts: listed.rifts, workrift: listed.workrift })),
           Effect.catchCause(() => Effect.succeed<Listing>({ source: Option.none(), rifts: [], workrift: false })),
         )
+      /** Every repository the lanes at `paths` are in, the session's own first (repositories.ts). */
+      const reposAt = (sessionID: string, paths: ReadonlyArray<string>) =>
+        Repos.lanesAcross(
+          (source) => Effect.map(listLanes(sessionID, source), (listed): Repos.Listing => ({ source: listed.source, rifts: listed.rifts, workrift: listed.workrift })),
+          paths,
+        )
+      /**
+       * Every repository the open units are in: the session's own, and the one each unit's lane is a workspace of, from
+       * the lane path its lane move recorded (the commitment record's `lane`). A record that does not read names no
+       * lane, and the session's own repository is listed alone.
+       */
+      const reposOf = (sessionID: string) =>
+        commitments.read.pipe(
+          Effect.map((snapshot) => Repos.lanePathsOf(snapshot, false)),
+          Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          Effect.flatMap((paths) => reposAt(sessionID, paths)),
+        )
+      /** Every repository's lanes as one list with the session's own base, as status reads them: none when the rift plugin does not answer. */
+      const allLanesNow = (sessionID: string, repos: Effect.Effect<Repos.Repositories, Tool.Error> = reposOf(sessionID)): Effect.Effect<{ readonly listing: Listing; readonly repos: Option.Option<Repos.Repositories> }> =>
+        Effect.suspend(() => repos).pipe(
+          Effect.map((repos) => ({ listing: { source: Option.some(repos.home.source), rifts: Repos.lanesIn(repos), workrift: repos.home.workrift } satisfies Listing, repos: Option.some(repos) })),
+          Effect.catchCause(() => Effect.succeed({ listing: { source: Option.none(), rifts: [], workrift: false } satisfies Listing, repos: Option.none<Repos.Repositories>() })),
+        )
       // The default branch and the runs' files (tools.ts `MainSince`, `UnitFiles`), read at each call in this
       // location's checkout: nothing of them is kept between calls.
       const mainLine = Context.get(services, MainLine)
@@ -1047,10 +1071,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       /** The facts a standing needs, read now: the default branch's commits, and the owners whose lane is gone. */
       const factsNow = (sessionID: string, snapshot: Snapshot) =>
         Effect.gen(function* () {
-          const listed = yield* lanesNow(sessionID)
+          // A unit's head lands in the repository its lane is in, landed lanes' too: the session's own, and each other one.
+          const across = yield* allLanesNow(sessionID, reposAt(sessionID, Repos.lanePathsOf(snapshot, true)))
+          const listed = across.listing
           const lanes = Option.as(listed.source, { rifts: listed.rifts, workrift: listed.workrift })
           const now = yield* Clock.currentTimeMillis
-          return yield* Commitments.factsOf(mainLine, checkout, (owners) => Effect.succeed(Commitments.goneOf(owners, lanes)), snapshot, now)
+          const checkouts = Option.match(across.repos, { onNone: () => [checkout], onSome: (repos) => Repos.checkoutsOf(repos, checkout) })
+          return yield* Commitments.factsAcross(mainLine, checkouts, (owners) => Effect.succeed(Commitments.goneOf(owners, lanes)), snapshot, now)
         })
       /**
        * The record's section and its keys, read for `sessionID`; a record that does not read says so. With `pass` (the
@@ -1169,10 +1196,11 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         Effect.gen(function* () {
           const tables = yield* runs.list
           const now = yield* Clock.currentTimeMillis
-          const listed = yield* lanesNow(sessionID)
-          const lost = yield* lostOf(sessionID, tables, listed, now)
+          // Lost work is read in the session's own repository; the units' lanes in every repository they are in.
+          const listed = (yield* allLanesNow(sessionID)).listing
+          const lost = yield* lostOf(sessionID, tables, yield* lanesNow(sessionID), now)
           // A ledger that does not answer reads no verdict here; the status's ledger line says it is down.
-          const accepted = yield* acceptedOf(tables, listed).pipe(Effect.orElseSucceed(() => new Map<string, Tools.AcceptedVerdict>()))
+          const accepted = yield* acceptedOf(tables, listed.rifts, listed.workrift).pipe(Effect.orElseSucceed(() => new Map<string, Tools.AcceptedVerdict>()))
           const answer = Match.value(tables.some((run) => run.units.length > 0)).pipe(
             Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, accepted)),
             Match.orElse(() => Tools.statusAnswer([], [], false, accepted)),
@@ -1243,9 +1271,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         if (started.length === 0) return yield* skipped("it started no unit's step")
         const read = yield* runs.read
         // The runs that read give their status; a run that did not adds the error and the root's units before it.
-        const listed = yield* lanesNow(sessionID)
+        const listed = (yield* allLanesNow(sessionID)).listing
         // Lost work first, as status says it: a compaction is when a ready hand-back is most easily forgotten.
-        const lost = yield* lostOf(sessionID, read.runs, listed, yield* Clock.currentTimeMillis)
+        const lost = yield* lostOf(sessionID, read.runs, yield* lanesNow(sessionID), yield* Clock.currentTimeMillis)
         const answer = [...lost, Tools.statusAnswer(read.runs, listed.rifts, listed.workrift)].join("\n")
         const status = yield* Option.match(read.error, {
           onSome: (error) =>
@@ -1977,7 +2005,11 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           const unit = input.unit ?? ""
           const branch = Tools.laneBranchOf({ ...input, unit })
           const source = Option.fromUndefinedOr(input.source)
-          const listed = yield* listLanes(sessionID, source)
+          // Named without a source, a unit's lane is found in whichever repository it is in (repositories.ts); made, in the session's.
+          const listed = yield* Option.match(source, {
+            onNone: () => Effect.map(reposOf(sessionID), (repos) => ({ rifts: Repos.lanesIn(repos), workrift: repos.home.workrift })),
+            onSome: () => listLanes(sessionID, source),
+          })
           // On the workbox, workrift names a Rift after its branch; elsewhere it is the unit's.
           const name = Option.getOrElse(Option.liftPredicate(workriftName(branch), () => listed.workrift), () => unit)
           const decided = Tools.laneDecision(unit, branch, name, listed.workrift, listed.rifts)
@@ -2018,13 +2050,14 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         })
 
       /** A verify's clean checkout: the workspace `verify-<batch>` detached at `at`, answered when it exists, else made. */
-      const verifyLane = (sessionID: string, batch: string, at: string) =>
+      const verifyLane = (sessionID: string, batch: string, at: string, source: Option.Option<string> = Option.none()) =>
         Effect.gen(function* () {
           const name = Tools.verifyLaneOf(batch)
-          const listed = yield* listLanes(sessionID, Option.none())
+          const listed = yield* listLanes(sessionID, source)
           const found = Tools.laneNamed(name, listed.rifts)
           if (Option.isSome(found)) return { lane: found.value, made: false }
-          const created = yield* createRift({ sessionID, branch: name, name, at })
+          const ask = { sessionID, branch: name, name, at }
+          const created = yield* createRift(Option.match(source, { onNone: () => ask, onSome: (directory) => ({ ...ask, source: directory }) }))
           return { lane: created.rift, made: true }
         })
 
@@ -2038,37 +2071,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
 
 
 
-      /** Accepted verdicts for open units and any explicitly asked units, matching each lane's exact current head. */
-      const acceptedOf = (
-        tables: ReadonlyArray<RunTable>,
-        listed: { readonly rifts: ReadonlyArray<Tools.Lane>; readonly workrift: boolean },
-        asked: ReadonlyArray<Tools.LandUnit> = [],
-      ) =>
-        Effect.gen(function* () {
-          const same = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "")
-          const byName = Arr.dedupe([
-            ...tables.flatMap((run) => run.units.filter(Tools.isOpen).map((unit) => unit.unit)),
-            ...asked.flatMap((each) => Option.toArray(Option.liftPredicate(each, Predicate.isString))),
-          ])
-          const candidates: Array<{ readonly unit: string; readonly head: string }> = []
-          for (const each of asked) {
-            if (Predicate.isString(each)) continue
-            const found = Arr.findFirst(listed.rifts, (lane) => same(lane.path, each.path))
-            if (Option.isSome(found)) candidates.push({ unit: each.unit, head: found.value.head })
-          }
-          for (const unit of byName) {
-            if (candidates.some((c) => c.unit === unit)) continue
-            const lanes = Tools.lanesOf(unit, listed.rifts, listed.workrift)
-            const only = Arr.head(lanes)
-            if (lanes.length === 1 && Option.isSome(only)) candidates.push({ unit, head: only.value.head })
-          }
-          const pairs = yield* Effect.forEach(
-            candidates,
-            ({ unit, head }) => Effect.map(runDocs.verdictAt(unit, head), Option.map((found) => [unit, found] as const)),
-            { concurrency: 4 },
-          )
-          return new Map(Arr.getSomes(pairs))
-        })
+      /** Accepted verdicts for open units and any explicitly asked units, matching each lane's exact current head (repositories.ts). */
+      const acceptedOf = (tables: ReadonlyArray<RunTable>, lanes: ReadonlyArray<Tools.Lane>, workrift: boolean, asked: ReadonlyArray<Tools.LandUnit> = []) =>
+        Repos.acceptedOf(tables, lanes, workrift, asked).pipe(Effect.provideService(RunDocs, runDocs))
 
       /** The fleet's heads for a candidate verify at `candidateHead`: the candidate's dotfiles commit and the fork's HEAD; none unless both resolve. */
       const fleetHeads = (candidateHead: string) =>
@@ -2105,133 +2110,73 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         })
 
       /**
-       * A candidate verify: merges `origin/HEAD` (or `head`) with the named (default: all awaiting-verify) units'
-       * lane heads in `verify-<batch>`, writes the batch file recording each unit's verified lane head, and returns
-       * the verifier subagent call.
+       * A candidate verify: for each repository the named (default: all awaiting-verify) units' lanes are in, merges
+       * its default branch (`origin/HEAD`, or `head`) with those units' lane heads in its `verify-<batch>`, writes the batch
+       * file recording each unit's verified lane head, and returns the verifier subagent call (repositories.ts `verifyIn`).
        */
       const verify = (input: Tools.OrchestrateInput, sessionID: string, callID: string) =>
         Effect.gen(function* () {
           const asked = Option.fromUndefinedOr(input.head)
           const tables = yield* runs.list
-          const listed = yield* listLanes(sessionID, Option.none())
-          const accepted = yield* acceptedOf(tables, listed).pipe(
+          const repos = yield* reposOf(sessionID)
+          const lanes = Repos.lanesIn(repos)
+          const accepted = yield* acceptedOf(tables, lanes, repos.home.workrift).pipe(
             Effect.catchTag("LedgerUnavailable", (down) => failWith(`orchestrate: verify: the ledger does not answer, so no verdict reads and no candidate was built: ${down.reason}`)),
           )
-          const resolved = Tools.resolveVerify(input, tables, listed.rifts, listed.workrift, accepted)
+          const resolved = Tools.resolveVerify(input, tables, lanes, repos.home.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
           const noRecords: ReadonlyArray<Schema.Json> = []
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {}, records: noRecords }
           if ("rawBatch" in resolved) return { text: yield* verifyBatch(resolved.rawBatch, input, sessionID), pushed: {}, records: noRecords }
-          // Origin's main as origin holds it now, not as the checkout last fetched it: the candidate is built on it.
-          yield* mainLine.fetch(checkout)
-          const tip = yield* mainLine.tip(checkout, asked)
-          if (Option.isNone(tip))
+          // One candidate for each repository the units' lanes are in, built on that repository's default branch.
+          const groups = Repos.byRepository(repos, resolved.units, (each) => each.lane.path)
+          if (groups.length > 1 && Predicate.isNotUndefined(input.batch))
             return yield* failWith(
-              `orchestrate: verify: ${Option.match(asked, { onNone: () => "no default branch (origin/HEAD, main or master) reads here", onSome: (head) => `${head} is no commit here` })}, so no candidate can be built.`,
+              `orchestrate: verify: the units are in ${groups.length} repositories (${groups.map((group) => group.source).join(", ")}), and a batch name names one candidate: name one repository's units, or leave batch out.`,
             )
-          const base = tip.value.head
-          const name = Option.getOrElse(Option.fromUndefinedOr(input.batch), () => Tools.candidateBatchName(resolved.units, base))
-          const { lane, made } = yield* verifyLane(sessionID, name, base)
-          const candidateHead = yield* Match.value(made || lane.head === base).pipe(
-            Match.when(true, () =>
-              mainLine
-                .mergeCandidate(
-                  lane.path,
-                  base,
-                  resolved.units.map(({ unit, lane: unitLane }) => ({
-                    unit,
-                    path: unitLane.path,
-                    head: unitLane.head,
-                    ...Option.match(Option.fromUndefinedOr(unitLane.branch), { onNone: () => ({}), onSome: (branch) => ({ branch }) }),
-                  })),
-                )
-                .pipe(
-                  Effect.catchTag("CandidateMergeConflict", (conflict) =>
-                    failWith(`orchestrate: verify ${name}: merging ${conflict.unit} (${conflict.head.slice(0, 10)}) onto ${base.slice(0, 10)} conflicted: ${conflict.message}`),
-                  ),
-                ),
-            ),
-            Match.orElse(() => Effect.succeed(lane.head)),
-          )
-          const unopened = (down: LedgerUnavailable) => failWith(`orchestrate: verify ${name}: the ledger does not answer, so the batch was not opened: ${down.reason}`)
-          const batchUnits = yield* Effect.forEach(resolved.units, ({ unit, lane: unitLane }) => candidateUnitOf(unit, unitLane, tables)).pipe(Effect.catchTag("LedgerUnavailable", unopened))
-          const batch: Tools.CandidateBatch = { name, base, head: candidateHead, units: batchUnits, heads: yield* fleetHeads(candidateHead) }
-          // The batch opens on the ledger in its units' run: its heads, and its brief as the run's document named for it.
-          const run = Tools.candidateRunOf(batchUnits)
-          yield* Effect.forEach(
-            Option.toArray(run),
-            (each) =>
-              runDocs.open({
-                run: each,
-                id: name,
-                round: Math.max(1, ...batchUnits.map((unit) => unit.round)),
-                heads: batchUnits.map((unit) => ({ unit: unit.unit, head: unit.head })),
-                text: Tools.candidateBatchText(batch),
-              }),
-            { discard: true },
-          ).pipe(Effect.catchTag("LedgerUnavailable", unopened))
-          // The record and its metadata name the batch and the units it covers: the dock shows the batch's verifier on those units' rows.
-          yield* dockRecorded(sessionID, DockRecord.DockChange.cases.Verified.make({ batch: { batch: name, units: batchUnits.map((each) => each.unit) } }))
-          const verifyRecord = yield* buildUnitVerifyRecord(
-            {
-              sessionID,
-              callID,
-              run: Option.getOrElse(run, () => REPOSITORY_RUN),
-              batch: name,
-              base,
-              heads: batchUnits.map((u) => ({ unit: u.unit, head: u.head })),
-            },
-            sequencer.next,
-          )
-          const ingested = yield* ingestStagedReceipts(
-            resolved.units.map(({ unit, lane: unitLane }) => ({ unit, path: unitLane.path })),
-          )
-          const receiptRecords = yield* buildGateReceiptRecords(sessionID, callID, ingested, sequencer.next)
-          return {
-            text: Tools.candidateVerifyAnswer(batch, run, { ...lane, head: candidateHead }, made, Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const })),
-            pushed: { batch: name, units: batchUnits.map((each) => each.unit) },
-            records: [verifyRecord, ...receiptRecords],
+          const chosen = Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const })
+          const ports: Repos.VerifyPorts<Tool.Error, never> = {
+            verifyLane: (source, name, at) => verifyLane(sessionID, name, at, source),
+            batchUnit: (unit, lane) => candidateUnitOf(unit, lane, tables),
+            fleetHeads,
           }
-        })
-
-      /**
-       * Before a land, with origin fetched: each unit's accepted batch must still sit on origin's main (its `Base:`),
-       * else the land is refused, naming verify (main moved since the candidate was built; a batch whose candidate main
-       * already holds passes). A lane whose candidate is a merge (several units, or main under the lane moved before
-       * the verify) then moves forward to that candidate, so the land fast-forwards main to the very commit the
-       * verifier accepted; refused, naming verify, when the candidate is gone.
-       */
-      const toCandidates = (rifts: ReadonlyArray<{ readonly path: string; readonly unit: string }>, lanes: ReadonlyArray<Tools.Lane>, accepted: ReadonlyMap<string, Tools.AcceptedVerdict>) =>
-        Effect.gen(function* () {
-          const checked = rifts.flatMap((rift) =>
-            Option.toArray(
-              Option.flatMap(Option.fromUndefinedOr(accepted.get(rift.unit)), (verdict) =>
-                Option.map(Option.all({ candidate: verdict.candidate, lane: Arr.findFirst(lanes, (lane) => lane.path === rift.path) }), ({ candidate, lane }) => ({
-                  unit: rift.unit,
-                  lane,
-                  candidate,
-                  batch: verdict.batch,
-                })),
-              ),
-            ),
+          const built = yield* Effect.forEach(groups, (group) =>
+            Effect.gen(function* () {
+              const done = yield* Repos.verifyIn(ports, group, Repos.checkoutOf(group, checkout), asked, Option.fromUndefinedOr(input.batch)).pipe(
+                Effect.provideService(MainLine, mainLine),
+                Effect.provideService(RunDocs, runDocs),
+                Effect.catchTag("Refused", (refused) => failWith(refused.message)),
+              )
+              const name = done.batch.name
+              const batchUnits = done.batch.units
+              // The record and its metadata name the batch and the units it covers: the dock shows the batch's verifier on those units' rows.
+              yield* dockRecorded(sessionID, DockRecord.DockChange.cases.Verified.make({ batch: { batch: name, units: batchUnits.map((each) => each.unit) } }))
+              const verifyRecord = yield* buildUnitVerifyRecord(
+                {
+                  sessionID,
+                  callID,
+                  run: Option.getOrElse(done.run, () => REPOSITORY_RUN),
+                  batch: name,
+                  base: done.batch.base,
+                  heads: batchUnits.map((u) => ({ unit: u.unit, head: u.head })),
+                },
+                sequencer.next,
+              )
+              const ingested = yield* ingestStagedReceipts(group.items.map(({ unit, lane: unitLane }) => ({ unit, path: unitLane.path })))
+              const receiptRecords = yield* buildGateReceiptRecords(sessionID, callID, ingested, sequencer.next)
+              return {
+                text: Tools.candidateVerifyAnswer(done.batch, done.run, done.lane, done.made, chosen),
+                batch: name,
+                units: batchUnits.map((each) => each.unit),
+                records: [verifyRecord, ...receiptRecords],
+              }
+            }),
           )
-          if (checked.length === 0) return
-          yield* mainLine.fetch(checkout)
-          const tip = Option.map(yield* mainLine.tip(checkout, Option.none()), (main) => main.head)
-          const onMain = (head: string) => Option.exists(tip, (main) => Tools.headMatches(head, main))
-          yield* Effect.forEach(
-            checked,
-            (move) =>
-              Effect.gen(function* () {
-                if (onMain(move.candidate.head)) return
-                if (!onMain(move.candidate.base)) return yield* failWith(Tools.movedMainRefusal(move.unit, move.batch, move.candidate.base, tip))
-                if (Tools.headMatches(move.candidate.head, move.lane.head)) return
-                const from = Arr.findFirst(lanes, (lane) => lane.path !== move.lane.path && Tools.headMatches(move.candidate.head, lane.head))
-                const advanced = yield* Option.match(from, { onNone: () => Effect.succeed(false), onSome: (verify) => mainLine.advance(move.lane.path, verify.path, move.candidate.head) })
-                if (!advanced) return yield* failWith(Tools.candidateGoneRefusal(move.unit, move.batch, move.candidate.head))
-              }),
-            { discard: true },
-          )
+          return {
+            text: built.map((each) => each.text).join("\n\n"),
+            pushed: { batch: built.map((each) => each.batch).join(", "), units: built.flatMap((each) => each.units) },
+            records: built.flatMap((each) => each.records),
+          }
         })
 
       /**
@@ -2242,21 +2187,49 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const land = (input: Tools.OrchestrateInput, sessionID: string, callID: string) =>
         Effect.gen(function* () {
           const tables = yield* runs.list
-          const listed = yield* listLanes(sessionID, Option.none())
-          const accepted = yield* acceptedOf(tables, listed, Option.getOrElse(Option.fromUndefinedOr(input.units), () => [])).pipe(
+          const repos = yield* reposOf(sessionID)
+          const lanes = Repos.lanesIn(repos)
+          const accepted = yield* acceptedOf(tables, lanes, repos.home.workrift, Option.getOrElse(Option.fromUndefinedOr(input.units), () => [])).pipe(
             Effect.catchTag("LedgerUnavailable", (down) => failWith(`orchestrate: land: the ledger does not answer, so no verdict reads and nothing was landed: ${down.reason}`)),
           )
-          const resolved = Tools.resolveLand(input, tables, listed.rifts, listed.workrift, accepted)
+          const resolved = Tools.resolveLand(input, tables, lanes, repos.home.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
           const noRecords: ReadonlyArray<Schema.Json> = []
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {}, records: noRecords }
           const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))
-          yield* toCandidates(rifts, listed.rifts, accepted)
-          const landed = yield* riftRpc()
-            .land({ sessionID, rifts })
-            .pipe(Effect.flatMap(Schema.decodeUnknownEffect(LandAnswered)), Effect.mapError(unanswered), Effect.flatMap(answeredOr))
+          // Each repository's units land in one land of their own, its base the one their lanes are workspaces of.
+          const lands = yield* Repos.landAcross(repos, checkout, rifts, accepted, (group) =>
+            riftRpc()
+              .land({ sessionID, rifts: group.items.map((rift) => ({ path: rift.path, unit: rift.unit })) })
+              .pipe(Effect.flatMap(Schema.decodeUnknownEffect(LandAnswered)), Effect.mapError(unanswered), Effect.flatMap(answeredOr)),
+          ).pipe(
+            Effect.provideService(MainLine, mainLine),
+            Effect.catchTag("Refused", (refused) => failWith(refused.message)),
+          )
+          const each = yield* Effect.forEach(lands, ({ group, answer }) => landedIn(group, answer, accepted, sessionID, callID))
+          const section = yield* recordSection(sessionID, false)
+          const quota = yield* poolQuotaRows
+          const one = Arr.match(each, { onEmpty: () => Option.none<(typeof each)[number]>(), onNonEmpty: (all) => Option.liftPredicate(all[0], () => all.length === 1) })
+          return {
+            text: [Tools.landAnswer(resolved.warnings, each.map((done) => done.text).join("\n")), ...section.lines, ...quota].join("\n"),
+            // One repository's land names what it pushed as before; several name each one's.
+            pushed: Option.match(one, { onSome: (done) => done.pushed, onNone: () => ({ pushes: each.map((done) => ({ source: done.source, ...done.pushed })) }) }),
+            records: each.flatMap((done) => done.records),
+          }
+        })
+
+      /** One repository's land answered: its digest line, fleet publish (the session's own), ledger rows, and records. */
+      const landedIn = (
+        group: Repos.Group<{ readonly path: string; readonly unit: string }>,
+        landed: Extract<typeof LandAnswered.Type, { readonly outcome: "answered" }>,
+        accepted: ReadonlyMap<string, Tools.AcceptedVerdict>,
+        sessionID: string,
+        callID: string,
+      ) =>
+        Effect.gen(function* () {
+          const rifts = group.items
           // The land is the ledger's (`landRecorded` below sees each unit landed); the fleet target publishes from the
-          // accepted batch at the pushed commit.
+          // accepted batch at the pushed commit, for the session's own repository.
           const newestAccepted = Arr.reduce(
             rifts.flatMap((rift) => Option.toArray(Option.fromUndefinedOr(accepted.get(rift.unit)))),
             Option.none<Tools.AcceptedVerdict>(),
@@ -2265,7 +2238,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           yield* Effect.forEach(Option.toArray(Tools.pushedOf(landed.text)), (pushed) =>
             digest.landed(sessionID, rifts.map((rift) => rift.unit), pushed).pipe(
               Effect.andThen(
-                Option.match(newestAccepted, {
+                Option.match(Option.filter(newestAccepted, () => group.home), {
                   onNone: () => Effect.void,
                   onSome: (verdict) =>
                     verdicts.publish({
@@ -2283,8 +2256,6 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           // The land event: each workspace the work land pushed, with the head it merged (its structured answer, the one
           // source of what landed); a land that did not push names none.
           const landEvents = yield* landRecorded(sessionID, ORCHESTRATE_LAND, landed.landed ?? [], Option.fromUndefinedOr(landed.pushed))
-          const section = yield* recordSection(sessionID, false)
-          const quota = yield* poolQuotaRows
           const pushed = Option.match(Option.all({ pushed: Option.fromUndefinedOr(landed.pushed), landed: Option.fromUndefinedOr(landed.landed) }), {
             onNone: () => ({}),
             onSome: (both) => both,
@@ -2315,11 +2286,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           )
           const ingested = yield* ingestStagedReceipts(rifts)
           const receiptRecords = yield* buildGateReceiptRecords(sessionID, callID, ingested, sequencer.next)
-          return {
-            text: [Tools.landAnswer(resolved.warnings, landed.text), ...section.lines, ...quota].join("\n"),
-            pushed,
-            records: [landRecord, ...Option.toArray(commitRecord), ...receiptRecords],
-          }
+          return { source: group.source, text: landed.text, pushed, records: [landRecord, ...Option.toArray(commitRecord), ...receiptRecords] }
         })
 
       /** Who calls the record: the root, or a subagent's session as a worker. */

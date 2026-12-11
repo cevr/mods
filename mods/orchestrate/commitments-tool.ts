@@ -391,8 +391,16 @@ const onMainOf = (mainLine: MainLine["Service"], checkout: string, tip: string) 
  * no default branch reads), and which owners are gone (`gone`, the lanes' answer).
  */
 export const factsOf = (mainLine: MainLine["Service"], checkout: string, gone: (owners: ReadonlyArray<string>) => Effect.Effect<ReadonlySet<string>>, snapshot: Snapshot, now: number) =>
+  factsAcross(mainLine, [checkout], gone, snapshot, now)
+
+/**
+ * The facts of `factsOf` over several repositories (repositories.ts): a commit is on the default branch when any of
+ * `checkouts` has it there, a unit's head landing in the repository its lane is in.
+ */
+export const factsAcross = (mainLine: MainLine["Service"], checkouts: ReadonlyArray<string>, gone: (owners: ReadonlyArray<string>) => Effect.Effect<ReadonlySet<string>>, snapshot: Snapshot, now: number) =>
   Effect.gen(function* () {
-    const onMain = yield* onMainAmong(mainLine, checkout, asked(snapshot))
+    const each = yield* Effect.forEach(Arr.dedupe(checkouts), (checkout) => onMainAmong(mainLine, checkout, asked(snapshot)))
+    const onMain: ReadonlySet<string> = new Set(each.flatMap((found) => [...found]))
     const owners = ownersOf(snapshot)
     const away = yield* Arr.match(owners, { onEmpty: () => Effect.succeed<ReadonlySet<string>>(new Set()), onNonEmpty: gone })
     return { now, onMain, gone: away } satisfies Facts
