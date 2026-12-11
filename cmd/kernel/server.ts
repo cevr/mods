@@ -51,7 +51,8 @@
  * - `direct`: with `codeOnly`, the tool ids offered beside the kernel; default the memory tools (`DIRECT`).
  * - `engine`: what runs the cells, `"bun"` (the default: a Bun worker, TypeScript) or `"luau"` (a worker that
  *   speaks the line-JSON protocol, ../../mods/kernel/worker/line-json-workers.ts: Luau, with its own description).
- * - `engines`: an engine per agent, e.g. `{ "luau": "luau" }`; `engine` is every other agent's. A session takes its
+ * - `engines`: an engine per agent, e.g. `{ "luau": "luau" }`; `"psychoscript"` is a spike engine (Bun's frames and
+ *   host, its cells in a psychoscript session: ../../mods/kernel/worker/psycho.ts), never a default; `engine` is every other agent's. A session takes its
  *   agent's engine the first time the plugin sees it (its first request or kernel call) and keeps it; a subagent's
  *   session follows its own agent. Each session reads its own engine's description and input (the request hooks).
  * - `worker`: with `engine: "luau"` or an agent mapped to `"luau"`, the worker's command as an argv list (program
@@ -162,7 +163,8 @@ const workersOn = (engine: Engine, options: Options): Layer.Layer<Workers> => {
         atBound: options.atBound,
         prelude: LineJsonWorkers.withAttachRefused,
       }),)
-  return guardForeign(ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound }))
+  const program = engine === "psychoscript" ? { program: ProcessWorkers.PSYCHO_WORKER } : {}
+  return guardForeign(ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound, ...program }))
 }
 
 /** Each engine in use's value of `of`. */

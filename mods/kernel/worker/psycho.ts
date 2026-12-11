@@ -18,7 +18,7 @@
  *
  * @module
  */
-import { Host as Psycho, Runtime, toBytes } from "psychoscript"
+import { Host as Psycho, Runtime, StreamingResponse, toBytes } from "psychoscript"
 import { parseSync } from "oxc-parser"
 import { dirname, basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import * as fs from "node:fs"
@@ -47,6 +47,10 @@ const NOT_METHODS = new Set(["constructor", "toJSON", "toString", "valueOf", "th
 /** Fields a handle gains as it runs (shell-handle.ts, call-handle.ts, subagent-handle.ts): a getter each, from the start. */
 const LATER_FIELDS = ["exitCode", "signal", "timedOut", "backgrounded", "value", "error", "message", "note"]
 
+/** A live handle's method, as the lifting calls it. */
+type Method = (this: object, ...args: ReadonlyArray<unknown>) => unknown
+const callMethod = (target: object, name: string, args: ReadonlyArray<unknown>) => (Reflect.get(target, name) as Method).call(target, ...args)
+
 const methodsOf = (value: object): ReadonlyArray<string> => {
   const names = new Set<string>()
   for (let at: object | null = value; at !== null && at !== Object.prototype; at = Object.getPrototypeOf(at))
@@ -70,7 +74,7 @@ const makeLifting = (revive: (id: string) => Promise<object>) => {
     const out: Record<string, unknown> = {}
     for (const key of new Set([...Object.keys(dataOf(value)), ...LATER_FIELDS])) out[key] = Psycho.getter(() => lift(Reflect.get(value, key)))
     for (const name of methodsOf(value))
-      out[name] = Psycho.fn(async (args) => lift(await Reflect.apply(Reflect.get(value, name) as Function, value, args as unknown[])), { type: "async" })
+      out[name] = Psycho.fn(async (args) => lift(await callMethod(value, name, args)), { type: "async" })
     hostOf.set(out, value)
     return out
   }
@@ -83,7 +87,7 @@ const makeLifting = (revive: (id: string) => Promise<object>) => {
         enumerable: false,
         value: async (...args: unknown[]) => {
           live ??= await revive(String(data.id ?? data.sessionID ?? ""))
-          const result = await Reflect.apply(Reflect.get(live, name) as Function, live, args)
+          const result = await callMethod(live!, name, args)
           Object.assign(holder, dataOf(live))
           return result === live ? holder : result
         },
@@ -143,7 +147,7 @@ export const compileCell = (source: string): string => {
   return `${stripped.slice(0, last.start)}await __kernelShow(await (${stripped.slice(expression.start, expression.end)}));${stripped.slice(last.end)}`
 }
 
-const PRELUDE = "\"use strict\";\nconst __kernelTimers = new Map();\nlet __kernelTimerId = 0;\nfunction setTimeout(fn, ms = 0, ...args) {\n  const id = ++__kernelTimerId;\n  __kernelTimers.set(id, true);\n  __kernel.sleep(ms).then(() => { if (__kernelTimers.delete(id)) fn(...args) });\n  return id;\n}\nfunction clearTimeout(id) { __kernelTimers.delete(id) }\nfunction setInterval(fn, ms = 0, ...args) {\n  const id = ++__kernelTimerId;\n  __kernelTimers.set(id, true);\n  const tick = () => __kernel.sleep(ms).then(() => { if (__kernelTimers.has(id)) { fn(...args); tick() } });\n  tick();\n  return id;\n}\nfunction clearInterval(id) { __kernelTimers.delete(id) }\nfunction queueMicrotask(fn) { Promise.resolve().then(fn) }\nfunction __kernelErrorText(e) {\n  let text = (e.name || \"Error\") + (e.message ? \": \" + e.message : \"\");\n  if (Array.isArray(e.errors)) for (const each of e.errors.slice(0, 3)) text += \"\\n  \" + (each instanceof Error ? (each.name || \"Error\") + \": \" + each.message : String(each));\n  if (e.cause !== undefined) text += \"\\ncaused by \" + (e.cause instanceof Error ? (e.cause.name || \"Error\") + \": \" + e.cause.message : String(e.cause));\n  return text;\n}\nfunction __kernelPre(v) {\n  if (v instanceof Error) return { __kernelText: __kernelErrorText(v) };\n  if (typeof v === \"bigint\") return { __kernelText: String(v) + \"n\" };\n  if (typeof v === \"function\") return { __kernelText: \"[Function: \" + (v.name || \"anonymous\") + \"]\" };\n  if (typeof v === \"symbol\") return { __kernelText: String(v) };\n  return v;\n}\nfunction __kernelPrint(values) {\n  try { __kernel.print(values.map(__kernelPre)) } catch (e) { __kernel.print(values.map((v) => ({ __kernelText: String(v) }))) }\n}\nconst console = {\n  log: (...a) => __kernelPrint(a), info: (...a) => __kernelPrint(a), warn: (...a) => __kernelPrint(a),\n  error: (...a) => __kernelPrint(a), debug: (...a) => __kernelPrint(a), trace: (...a) => __kernelPrint(a),\n  dir: (v) => __kernelPrint([v]), table: (v) => __kernelPrint([v]),\n};\nconst __kernelIsPlain = (v) => v !== null && typeof v === \"object\" && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);\nconst __kernelIsThen = (v) => v !== null && (typeof v === \"object\" || typeof v === \"function\") && typeof v.then === \"function\";\nasync function __kernelMember(v) {\n  if (!__kernelIsThen(v)) return v;\n  try { return await v } catch (e) { return e instanceof Error ? __kernelErrorText(e) : e }\n}\nasync function __kernelShow(v) {\n  if (v === undefined) return;\n  if (Array.isArray(v) && v.some(__kernelIsThen)) v = await Promise.all(v.map(__kernelMember));\n  else if (__kernelIsPlain(v) && Object.values(v).some(__kernelIsThen)) {\n    const keys = Object.keys(v);\n    const values = await Promise.all(keys.map((k) => __kernelMember(v[k])));\n    const out = {};\n    keys.forEach((k, i) => { out[k] = values[i] });\n    v = out;\n  }\n  __kernelPrint([v]);\n}\nfunction __kernelUnwrap(r) {\n  if (r.ok) return r.value;\n  const e = new Error(r.message);\n  e.name = r.name || \"Error\";\n  if (r.handle !== undefined) e.handle = r.handle;\n  throw e;\n}\nfunction __kernelCall(token) {\n  let settled;\n  const run = () => (settled ??= __kernel.await(token).then(__kernelUnwrap));\n  return {\n    then: (a, b) => run().then(a, b),\n    catch: (b) => run().catch(b),\n    finally: (f) => run().finally(f),\n    get handle() { return __kernel.handle(token).then(__kernelUnwrap) },\n  };\n}\nfunction __kernelTool(id, explicit) {\n  return (input) => {\n    const token = __kernel.begin(id, input, explicit);\n    return explicit ? __kernel.handle(token).then(__kernelUnwrap) : __kernelCall(token);\n  };\n}\nasync function __kernelAll(calls) {\n  const one = async (c) => {\n    try { return { ok: true, value: await (typeof c === \"function\" ? c() : c) } }\n    catch (e) { return { ok: false, error: e instanceof Error ? __kernelErrorText(e) : String(e) } }\n  };\n  if (Array.isArray(calls)) return Promise.all(calls.map(one));\n  if (!__kernelIsPlain(calls)) throw new TypeError(\"tools.all takes an array or a record of calls\");\n  const keys = Object.keys(calls);\n  const values = await Promise.all(keys.map((k) => one(calls[k])));\n  const out = {};\n  keys.forEach((k, i) => { out[k] = values[i] });\n  return out;\n}\nfunction __kernelNote(ledger, index, kind, value) {\n  try { __kernel.mapItem(ledger, index, kind, value) } catch { __kernel.mapItem(ledger, index, kind, String(value)) }\n}\nasync function __kernelMap(items, fn, options = {}) {\n  if (items == null || typeof items === \"string\" || typeof items[Symbol.iterator] !== \"function\" || typeof fn !== \"function\") throw new TypeError(\"tools.map takes a list of items, then a function of one\");\n  const limit = options.concurrency ?? 32;\n  if (!Number.isInteger(limit) || limit < 1) throw new TypeError(\"tools.map's concurrency is a whole number of 1 or more\");\n  const list = Array.from(items);\n  const ledger = __kernel.mapBegin(list.length);\n  const out = new Array(list.length);\n  let next = 0;\n  const lane = async () => {\n    while (next < list.length) {\n      const i = next++;\n      __kernel.mapItem(ledger, i, \"running\");\n      try {\n        const value = await fn(list[i], i);\n        out[i] = { ok: true, value };\n        __kernelNote(ledger, i, \"finished\", value);\n      } catch (e) {\n        const error = e instanceof Error ? __kernelErrorText(e) : String(e);\n        out[i] = { ok: false, error };\n        __kernelNote(ledger, i, \"finished\", error);\n      }\n    }\n  };\n  __kernelNote(ledger, -1, \"items\", list);\n  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, lane));\n  __kernel.mapDone(ledger);\n  return out;\n}\nconst tools = {};\nfunction __kernelSync() {\n  const { ids, withheld, namespaces } = __kernel.listing();\n  for (const key of Object.keys(tools)) delete tools[key];\n  const start = {};\n  const refuse = (id) => () => { throw new Error(__kernel.unknown(id)) };\n  for (const id of [...ids, ...withheld]) {\n    const known = ids.includes(id);\n    const segments = id.split(\".\");\n    let node = tools;\n    let started = start;\n    segments.forEach((segment, i) => {\n      if (i < segments.length - 1) {\n        node[segment] ??= {};\n        started[segment] ??= {};\n        node = node[segment];\n        started = started[segment];\n        return;\n      }\n      const call = known ? __kernelTool(id, false) : refuse(id);\n      if (node[segment] !== undefined) Object.assign(call, node[segment]);\n      node[segment] = call;\n      started[segment] = known ? __kernelTool(id, true) : call;\n    });\n  }\n  for (const [path, keys] of namespaces) {\n    const node = tools[path];\n    if (node === undefined) continue;\n    for (const key of keys) if (node[key] === undefined) node[key] = (...args) => __kernel.ns(path, key, args).then(__kernelUnwrap);\n  }\n  const docs = (id) => __kernel.docs(id);\n  docs.search = (query, limit) => __kernel.search(query, limit);\n  tools.list = () => __kernel.list();\n  tools.docs = docs;\n  tools.all = __kernelAll;\n  tools.map = __kernelMap;\n  tools.start = start;\n}\n"
+const PRELUDE = "\"use strict\";\nconst __kernelTimers = new Map();\nlet __kernelTimerId = 0;\n// A cell's host calls end with the cell, so each cell arms every timer again (__kernelResume); the last arming alone fires.\nfunction __kernelArm(id, timer) {\n  const armed = {};\n  timer.armed = armed;\n  __kernel.sleep(Math.max(0, timer.until - __kernel.now())).then(() => {\n    if (__kernelTimers.get(id) !== timer || timer.armed !== armed) return;\n    if (timer.every === undefined) __kernelTimers.delete(id);\n    else { timer.until = __kernel.now() + timer.every; __kernelArm(id, timer) }\n    timer.fn(...timer.args);\n  });\n}\nfunction setTimeout(fn, ms = 0, ...args) {\n  const id = ++__kernelTimerId;\n  const timer = { fn, args, until: __kernel.now() + Math.max(0, Number(ms) || 0) };\n  __kernelTimers.set(id, timer);\n  __kernelArm(id, timer);\n  return id;\n}\nfunction clearTimeout(id) { __kernelTimers.delete(id) }\nfunction setInterval(fn, ms = 0, ...args) {\n  const id = ++__kernelTimerId;\n  const every = Math.max(1, Number(ms) || 0);\n  const timer = { fn, args, every, until: __kernel.now() + every };\n  __kernelTimers.set(id, timer);\n  __kernelArm(id, timer);\n  return id;\n}\nfunction clearInterval(id) { __kernelTimers.delete(id) }\nconst __kernelOpen = new Set();\n// After a restore: the host calls the saved session awaited died with its worker. Timers are set again from their\n// deadlines, and each call still awaited fails, named lost, instead of hanging.\nfunction __kernelRestored() {\n  for (const [id, timer] of __kernelTimers) __kernelArm(id, timer);\n  for (const open of __kernelOpen) open.reject(Object.assign(new Error(\"This call was in flight when the kernel stopped, and was lost with it; its tool may have run\"), { name: \"CallLost\" }));\n  __kernelOpen.clear();\n}\n// A call awaited by an earlier cell: its wait ended with that cell, so this one waits again (the host keeps the call).\nfunction __kernelWait(open) {\n  const armed = {};\n  open.armed = armed;\n  __kernel.await(open.token).then((r) => {\n    if (open.armed !== armed) return;\n    __kernelOpen.delete(open);\n    try { open.resolve(__kernelUnwrap(r)) } catch (e) { open.reject(e) }\n  });\n}\nfunction __kernelResume() {\n  for (const [id, timer] of __kernelTimers) __kernelArm(id, timer);\n  for (const open of __kernelOpen) __kernelWait(open);\n}\nfunction queueMicrotask(fn) { Promise.resolve().then(fn) }\nfunction __kernelErrorText(e) {\n  let text = (e.name || \"Error\") + (e.message ? \": \" + e.message : \"\");\n  if (Array.isArray(e.errors)) for (const each of e.errors.slice(0, 3)) text += \"\\n  \" + (each instanceof Error ? (each.name || \"Error\") + \": \" + each.message : String(each));\n  if (e.cause !== undefined) text += \"\\ncaused by \" + (e.cause instanceof Error ? (e.cause.name || \"Error\") + \": \" + e.cause.message : String(e.cause));\n  return text;\n}\nfunction __kernelPre(v) {\n  if (v instanceof Error) return { __kernelText: __kernelErrorText(v) };\n  if (typeof v === \"bigint\") return { __kernelText: String(v) + \"n\" };\n  if (typeof v === \"function\") return { __kernelText: \"[Function: \" + (v.name || \"anonymous\") + \"]\" };\n  if (typeof v === \"symbol\") return { __kernelText: String(v) };\n  return v;\n}\nfunction __kernelPrint(values) {\n  try { __kernel.print(values.map(__kernelPre)) } catch (e) { __kernel.print(values.map((v) => ({ __kernelText: String(v) }))) }\n}\nconst console = {\n  log: (...a) => __kernelPrint(a), info: (...a) => __kernelPrint(a), warn: (...a) => __kernelPrint(a),\n  error: (...a) => __kernelPrint(a), debug: (...a) => __kernelPrint(a), trace: (...a) => __kernelPrint(a),\n  dir: (v) => __kernelPrint([v]), table: (v) => __kernelPrint([v]),\n};\nconst __kernelIsPlain = (v) => v !== null && typeof v === \"object\" && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);\nconst __kernelIsThen = (v) => v !== null && (typeof v === \"object\" || typeof v === \"function\") && typeof v.then === \"function\";\nasync function __kernelMember(v) {\n  if (!__kernelIsThen(v)) return v;\n  try { return await v } catch (e) { return e instanceof Error ? __kernelErrorText(e) : e }\n}\nasync function __kernelShow(v) {\n  if (v === undefined) return;\n  if (Array.isArray(v) && v.some(__kernelIsThen)) v = await Promise.all(v.map(__kernelMember));\n  else if (__kernelIsPlain(v) && Object.values(v).some(__kernelIsThen)) {\n    const keys = Object.keys(v);\n    const values = await Promise.all(keys.map((k) => __kernelMember(v[k])));\n    const out = {};\n    keys.forEach((k, i) => { out[k] = values[i] });\n    v = out;\n  }\n  __kernelPrint([v]);\n}\nfunction __kernelUnwrap(r) {\n  if (r.ok) return r.value;\n  const e = new Error(r.message);\n  e.name = r.name || \"Error\";\n  if (r.handle !== undefined) e.handle = r.handle;\n  throw e;\n}\nfunction __kernelCall(token) {\n  let settled;\n  const run = () => (settled ??= new Promise((resolve, reject) => {\n    const open = { token, resolve, reject };\n    __kernelOpen.add(open);\n    __kernelWait(open);\n  }));\n  // A promise to instanceof, which starts its wait only when awaited, as Bun's CallPromise tells the host.\n  const call = Object.create(Promise.prototype);\n  Object.defineProperties(call, {\n    then: { value: (a, b) => run().then(a, b) },\n    catch: { value: (b) => run().catch(b) },\n    finally: { value: (f) => run().finally(f) },\n    handle: { get: () => __kernel.handle(token).then(__kernelUnwrap) },\n  });\n  return call;\n}\nfunction __kernelTool(id, explicit) {\n  return (input) => {\n    const token = __kernel.begin(id, input, explicit);\n    return explicit ? __kernel.handle(token).then(__kernelUnwrap) : __kernelCall(token);\n  };\n}\nasync function __kernelAll(calls) {\n  const one = async (c) => {\n    try { return { ok: true, value: await (typeof c === \"function\" ? c() : c) } }\n    catch (e) { return { ok: false, error: e instanceof Error ? __kernelErrorText(e) : String(e) } }\n  };\n  if (Array.isArray(calls)) return Promise.all(calls.map(one));\n  if (!__kernelIsPlain(calls)) throw new TypeError(\"tools.all takes an array or a record of calls\");\n  const keys = Object.keys(calls);\n  const values = await Promise.all(keys.map((k) => one(calls[k])));\n  const out = {};\n  keys.forEach((k, i) => { out[k] = values[i] });\n  return out;\n}\nfunction __kernelNote(ledger, index, kind, value) {\n  try { __kernel.mapItem(ledger, index, kind, value) } catch { __kernel.mapItem(ledger, index, kind, String(value)) }\n}\nasync function __kernelMap(items, fn, options = {}) {\n  if (items == null || typeof items === \"string\" || typeof items[Symbol.iterator] !== \"function\" || typeof fn !== \"function\") throw new TypeError(\"tools.map takes a list of items, then a function of one\");\n  const limit = options.concurrency ?? 32;\n  if (!Number.isInteger(limit) || limit < 1) throw new TypeError(\"tools.map's concurrency is a whole number of 1 or more\");\n  const list = Array.from(items);\n  const ledger = __kernel.mapBegin(list.length);\n  const out = new Array(list.length);\n  let next = 0;\n  const lane = async () => {\n    while (next < list.length) {\n      const i = next++;\n      __kernel.mapItem(ledger, i, \"running\");\n      try {\n        const value = await fn(list[i], i);\n        out[i] = { ok: true, value };\n        __kernelNote(ledger, i, \"finished\", value);\n      } catch (e) {\n        const error = e instanceof Error ? __kernelErrorText(e) : String(e);\n        out[i] = { ok: false, error };\n        __kernelNote(ledger, i, \"finished\", error);\n      }\n    }\n  };\n  __kernelNote(ledger, -1, \"items\", list);\n  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, lane));\n  __kernel.mapDone(ledger);\n  return out;\n}\nconst __kernelRoot = new Set([\"list\", \"docs\", \"all\", \"map\", \"start\"]);\n// tools(id) reaches a tool by its id, a root name (all, map, ...) among them.\nconst tools = (id) => {\n  const { ids } = __kernel.listing();\n  if (!ids.includes(String(id))) throw new Error(__kernel.unknown(String(id)));\n  return __kernelTool(String(id), false);\n};\nfunction __kernelSync() {\n  const { ids, withheld, namespaces } = __kernel.listing();\n  for (const key of Object.keys(tools)) delete tools[key];\n  const start = {};\n  const refuse = (id) => () => { throw new Error(__kernel.unknown(id)) };\n  for (const id of [...ids, ...withheld]) {\n    const known = ids.includes(id);\n    const segments = id.split(\".\");\n    let node = tools;\n    let started = start;\n    segments.forEach((segment, i) => {\n      if (i < segments.length - 1) {\n        node[segment] ??= {};\n        started[segment] ??= {};\n        node = node[segment];\n        started = started[segment];\n        return;\n      }\n      const call = known ? __kernelTool(id, false) : refuse(id);\n      if (node[segment] !== undefined) Object.assign(call, node[segment]);\n      if (node === tools && __kernelRoot.has(segment)) return;\n      node[segment] = call;\n      started[segment] = known ? __kernelTool(id, true) : call;\n    });\n  }\n  for (const [path, keys] of namespaces) {\n    const node = tools[path];\n    if (node === undefined) continue;\n    for (const key of keys) if (node[key] === undefined) node[key] = (...args) => __kernel.ns(path, key, args).then(__kernelUnwrap);\n  }\n  const docs = (id) => __kernel.docs(id);\n  docs.search = (query, limit) => __kernel.search(query, limit);\n  const own = (value) => ({ value, enumerable: false, configurable: true, writable: true });\n  Object.defineProperties(tools, { list: own(() => __kernel.list()), docs: own(docs), all: own(__kernelAll), map: own(__kernelMap), start: own(start) });\n}\n"
 
 /** A Buffer or Uint8Array as the program reads it. */
 const bytesOf = (value: Buffer | Uint8Array) => new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
@@ -190,6 +194,16 @@ const pathOf = (directory: string) => ({
 })
 
 type PsychoSession = ReturnType<ReturnType<typeof Runtime.make>["experimental"]["session"]>
+
+/**
+ * A cell's error as the display shows it: Bun's head without the engine's stack lines (their line numbers are the
+ * stripped code's), and a call of a tool the listing lacks in Bun's words (the program's tools has no trap for it).
+ */
+const shownError = (message: string, unknown?: (path: string) => string): string => {
+  const head = message.split("\n").filter((line) => !/^\s+at /.test(line)).join("\n")
+  const missing = /^TypeError: (tools(?:\.[A-Za-z_$][\w$]*)+) is not a function\.?$/.exec(head)
+  return missing !== null && unknown !== undefined ? `Error: ${unknown(missing[1]!.slice("tools.".length))}` : head
+}
 
 type Ran = { readonly ok: true } | { readonly ok: false; readonly message: string }
 
@@ -238,15 +252,23 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       return { ok: false, name, message, ...(handle === undefined ? {} : { handle: lift(handle) }) }
     }
   }
+  /** Why a cell has no tool `id`, in Bun's words (program.ts `makeTools`). */
+  const unknownWords = (id: string) => `${notHere(toolPath(id), reasonFor(withheld, id))}. Tools: ${listing.map((tool) => toolPath(tool.id)).sort().join(", ") || "none"}`
   const ledgers = new Map<number, Ledger & { items: unknown[] }>()
   /** A timer the cell awaits (`setTimeout`, `Bun.sleep`): counted, as Bun's worker counts `Bun.sleep`, and stopped with its call. */
-  const sleepFor = (ms: unknown, signal: AbortSignal) => {
-    if (running) sleeps++
-    return new Promise<void>((done) => {
-      const timer = setTimeout(done, Math.max(0, Number(ms) || 0))
-      signal.addEventListener("abort", () => clearTimeout(timer))
-    })
-  }
+  // Durable: its deadline is saved with the session, so a timer a restore brings back still rings.
+  const durableSleep = Psycho.durableFn({
+    start: ([ms]) => {
+      if (running) sleeps++
+      return { until: Date.now() + Math.max(0, Number(ms) || 0) }
+    },
+    wait: (data, call) =>
+      new Promise<void>((done) => {
+        const timer = setTimeout(done, Math.max(0, data.until - Date.now()))
+        call.signal.addEventListener("abort", () => clearTimeout(timer))
+      }),
+    cancel: () => {},
+  })
   const attach = makeAttach(workingDirectory, () => running, (path) => {
     if (attached.includes(path)) return true
     if (attached.length >= MAX_ATTACHMENTS_PER_CELL) return false
@@ -275,14 +297,15 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       if (made === undefined) return Promise.reject(new Error("no such call"))
       return made.handle ?? made
     }), { type: "async", snapshot: codec }),
-    ns: Psycho.fn(([path, key, args]) => outcome(async () => Reflect.apply(node[String(path)][String(key)], undefined, args as unknown[])), { type: "async", snapshot: codec }),
+    ns: Psycho.fn(([path, key, args]) => outcome(async () => (node[String(path)][String(key)] as (...args: ReadonlyArray<unknown>) => unknown)(...(args as ReadonlyArray<unknown>))), { type: "async", snapshot: codec }),
     listing: Psycho.fn(() => ({ ids: listing.map((tool) => tool.id), withheld: withheld.map((tool) => tool.id).filter((id) => !listing.some((tool) => tool.id === id)), namespaces: NAMESPACES })),
-    unknown: Psycho.fn(([id]) => `${notHere(toolPath(String(id)), reasonFor(withheld, String(id)))}. Tools: ${listing.map((tool) => toolPath(tool.id)).sort().join(", ") || "none"}`),
+    unknown: Psycho.fn(([id]) => unknownWords(String(id))),
     list: Psycho.fn(() => node.list()),
     docs: Psycho.fn(([id]) => node.docs(id)),
     search: Psycho.fn(([query, limit]) => node.docs.search(query, limit)),
+    now: Psycho.fn(() => Date.now()),
     print: Psycho.fn(([values]) => void output.append((values as unknown[]).map(display).join(" "))),
-    sleep: Psycho.fn(([ms], call) => sleepFor(ms, call.signal), { type: "async" }),
+    sleep: durableSleep,
     mapBegin: Psycho.fn(([count]) => {
       const id = ledgers.size + maps.length + 1
       const ledger: Ledger & { items: unknown[] } = { items: Array.from({ length: Number(count) }, () => null), states: Array.from({ length: Number(count) }, () => ({ kind: "notStarted" as const })), done: false }
@@ -318,7 +341,7 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
           cut: Psycho.getter(() => Option.getOrUndefined(lastCut)),
         },
         Bun: {
-          sleep: Psycho.fn(([ms], call) => sleepFor(ms, call.signal), { type: "async" }),
+          sleep: durableSleep,
           file: Psycho.fn(([path]) => {
             const file = Bun.file(resolve(workingDirectory, String(path)))
             return {
@@ -332,10 +355,12 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
           write: Psycho.fn(([path, data]) => Bun.write(resolve(workingDirectory, String(path)), data as string | Uint8Array), { type: "async" }),
         },
         // Writes outside the console reach the host on the output pipe, as a Bun cell's do (W4).
+        fetch: Psycho.fn(async ([url, init]) => new StreamingResponse(await fetch(String(url), init as RequestInit)), { type: "async" }),
         process: {
           cwd: Psycho.fn(() => workingDirectory),
           env: Psycho.getter(() => ({ ...process.env })),
           platform: process.platform,
+          exit: Psycho.fn(([code]) => process.exit(Number(code ?? 0))),
           stdout: { write: Psycho.fn(([text]) => process.stdout.write(typeof text === "string" ? text : bytesOf(text as Uint8Array))) },
           stderr: { write: Psycho.fn(([text]) => process.stderr.write(typeof text === "string" ? text : bytesOf(text as Uint8Array))) },
         },
@@ -348,7 +373,7 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
   const settle = async (code: string, signal?: AbortSignal): Promise<Ran> => {
     try {
       const result = await session.eval(code, signal === undefined ? {} : { signal })
-      return result.ok ? { ok: true } : { ok: false, message: result.error.message }
+      return result.ok ? { ok: true } : { ok: false, message: shownError(result.error.message, unknownWords) }
     } catch (cause) {
       return { ok: false, message: errorText(cause) }
     }
@@ -372,7 +397,7 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       .bindings()
       .filter((each) => !preludeNames.has(each.name) && each.name.includes(filter))
       .map((each) => ({ name: each.name, kind: "value", bytes: each.sizeHint }))
-  let current: { readonly abort: AbortController; readonly done: Promise<unknown>; before: Map<string, number>; globals: ReadonlyArray<string> } | undefined
+  let current: { readonly abort: AbortController; readonly done: Promise<unknown>; before: Map<string, number>; globals: ReadonlyArray<string>; cutting?: boolean } | undefined
   const changedSince = (before: Map<string, number>) => [...written()].filter(([name, cell]) => before.get(name) !== cell).map(([name]) => name)
   // The stand-in for a heap limit: the VM yields to this loop while it computes, so a cell past the size is stopped.
   const watchdog = setInterval(() => {
@@ -392,6 +417,7 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
     moment: async () => {
       const running = current
       if (running === undefined) return
+      running.cutting = true
       running.abort.abort(new Error("cut"))
       await Promise.race([running.done, Bun.sleep(1000)])
     },
@@ -404,7 +430,6 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       maps = []
       sleeps = 0
       calls = 0
-      begun.clear()
       lastCut = Option.fromUndefinedOr(cut)
       listing = tools
       withheld = withholding
@@ -424,10 +449,12 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       const abort = new AbortController()
       const before = written()
       running = true
-      const done = settle(code, abort.signal)
+      // Timers and calls an earlier cell left are armed again inside this one: a cell's host calls end with it.
+      const done = settle(`__kernelResume();${code}`, abort.signal)
       current = { abort, done, before, globals: globalsBefore }
       const ran = await done
-      if (current?.abort !== abort) return evaluation(true, [])
+      // A cut stopped it: the cut answers with the cell as it stood, without the stop's own words.
+      if (current?.abort !== abort || current.cutting === true) return evaluation(true, [])
       current = undefined
       running = false
       if (!ran.ok) output.append(abort.signal.aborted && abort.signal.reason instanceof RangeError ? String(abort.signal.reason) : ran.message)
@@ -462,6 +489,7 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       } catch {
         return []
       }
+      await settle("__kernelRestored()")
       const have = new Set([...written().keys(), ...(await globalNames())])
       return bindings.map((each) => each.name).filter((name) => have.has(name))
     },

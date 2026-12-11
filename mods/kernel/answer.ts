@@ -49,7 +49,7 @@ const more = (rest: number, lead: string) => {
 }
 
 /** How a notice ends on each engine: Bun names the call that lists what the kernel holds; Luau has none (description.ts `LUAU_MISSING`). */
-const NOTICE_TAIL: Record<Engine, string> = { bun: "; kernel.bindings() lists what it holds]", luau: "]" }
+const NOTICE_TAIL: Record<Engine, string> = { bun: "; kernel.bindings() lists what it holds]", luau: "]", psychoscript: "; kernel.bindings() lists what it holds]" }
 
 /**
  * A new kernel that lost bindings, in one line within `MAX_NOTICE_CHARS`: the
@@ -113,6 +113,11 @@ const CUT_WORDS: Record<Engine, { readonly retired: (calls: number) => string; r
     startSeveral: "tools.start.<tool>(…) or tools.map(items, fn)",
   },
   luau: { retired: () => "This kernel was retired, and every global with it", startSeveral: "tools.start.<tool>(…)" },
+  // Bun's words: the same kernel.cut, tools.map and kept bindings.
+  psychoscript: {
+    retired: (calls) => `Bindings kept; this kernel was retired, and kernel.cut lists the ${plural(calls, "call")} it made`,
+    startSeveral: "tools.start.<tool>(…) or tools.map(items, fn)",
+  },
 }
 
 const linesOf = (cut: CutNote, words: (typeof CUT_WORDS)[Engine]): ReadonlyArray<string> => {

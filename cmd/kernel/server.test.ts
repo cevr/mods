@@ -1009,7 +1009,7 @@ describe("the engine per session, by its agent", () => {
   test("a map naming an unknown engine, or Luau with no worker, is refused at load with words", () =>
     scenario(
       Effect.gen(function* () {
-        expect(yield* refusal({ engines: { luau: "lua" } })).toMatch(/invalid options: Expected "bun" \| "luau"\s+at \["engines"\]\["luau"\]/)
+        expect(yield* refusal({ engines: { luau: "lua" } })).toMatch(/invalid options: Expected "bun" \| "luau" \| "psychoscript"\s+at \["engines"\]\["luau"\]/)
         expect(yield* refusal({ engines: { scout: "luau" } })).toContain('engines maps "scout" to "luau", which needs `worker`')
       }),
     ))

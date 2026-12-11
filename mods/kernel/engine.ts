@@ -1,12 +1,13 @@
 // The engines a session's kernel can run on: Bun (the default, worker/program.ts
-// over frame.ts) or Luau (a worker that speaks the line-JSON protocol,
+// over frame.ts), psychoscript (a spike: worker/psycho-program.ts, the same frames
+// and host as Bun, its cells in a psychoscript session) or Luau (a worker that speaks the line-JSON protocol,
 // line-json.ts, started from the plugin's `worker` command). The model never
 // knows which: both are a `Workers` service (service.ts).
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import type { SnapshotBinding } from "./frame.ts"
 import { Snapshots, Workers } from "./service.ts"
 
-export const Engine = Schema.Literals(["bun", "luau"])
+export const Engine = Schema.Literals(["bun", "luau", "psychoscript"])
 export type Engine = typeof Engine.Type
 
 /**
