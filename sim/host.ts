@@ -2209,7 +2209,12 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       return publish({ type: "session.inbox.cancelled", data: { sessionID: session.id, inboxID } })
     })
 
-  /** `Plugin.Context.session.stop`: interrupt the live execution and cancel input it did not take. */
+  /**
+   * `Plugin.Context.session.stop`: interrupt the live execution and cancel input it did not take. A running subagent
+   * reports cancelled to its parent once, as the fork's stop does (packages/core/src/session/execution/subagent-report.ts
+   * `resolveBody`: an interrupted period reports status cancelled, body "Subagent cancelled"); an idle one, or a root,
+   * reports nothing.
+   */
   const stopSession = (session: Session) =>
     Effect.gen(function* () {
       const execution = Option.filter(Option.fromUndefinedOr(executions.get(session.id)), () => session.running)
@@ -2218,6 +2223,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         session.running = false
         session.idle = Option.some(runtime.now())
         yield* publish({ type: "session.execution.interrupted", data: { sessionID: session.id, reason: "user" } })
+        yield* report(session, Option.some({ status: "cancelled", body: Subagents.CANCELLED }))
       }
       yield* Effect.forEach([...session.inbox], ({ id }) => cancel(session, id), { discard: true })
       return { interrupted: Option.isSome(execution) }

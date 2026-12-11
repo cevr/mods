@@ -34,7 +34,10 @@ export const NO_TEXT = "Subagent completed without a text response."
 export const FAILED = "Subagent failed"
 
 /** How a child's period ended, as far as its report reads it: its status and body, or nothing to report. */
-export type Ended = Option.Option<{ readonly status: "completed" | "error"; readonly body: string }>
+export type Ended = Option.Option<{ readonly status: "completed" | "error" | "cancelled"; readonly body: string }>
+
+/** The body of a period the owner's stop ended (the fork's subagent-report.ts, an interrupted outcome). */
+export const CANCELLED = "Subagent cancelled"
 
 /** The report a parent is sent, as an inbox item's parts. */
 export interface Report {
@@ -72,7 +75,7 @@ export const periodOf = (messages: ReadonlyArray<Said>, failed: boolean): Ended 
 const clean = (value: string) => value.replace(/\s+/g, " ").trim()
 
 /** The body with the background still running listed under it, and the state the report's tag reads. */
-const withRunning = (status: "completed" | "error", body: string, shells: ReadonlyArray<{ readonly id: string; readonly command: string }>) => {
+const withRunning = (status: "completed" | "error" | "cancelled", body: string, shells: ReadonlyArray<{ readonly id: string; readonly command: string }>) => {
   if (shells.length === 0) return { body, state: status }
   const lines = shells.map((shell) => `- shell (${shell.id}): ${clean(shell.command)}`).join("\n")
   const state = Option.getOrElse(
