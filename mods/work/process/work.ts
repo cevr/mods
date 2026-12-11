@@ -97,13 +97,19 @@ const isMade = (record: Rec): boolean => isLive(record) && !isCreating(record)
  * `bases` in the order to search for `path`: a path under `<dir>/.work/<name>/` or `<dir>/.rifts/<name>/`
  * tries the base `<dir>/<name>` first.
  */
-export const searchOrder = (bases: ReadonlyArray<string>, path: string): ReadonlyArray<string> => {
-  const hinted = Option.fromNullishOr(/^(.*?)\/\.(?:work|rifts)\/([^/]+)\//.exec(`${path}/`)).pipe(
+export const searchOrder = (bases: ReadonlyArray<string>, path: string): ReadonlyArray<string> =>
+  Option.match(laidOutBase(bases, path), { onNone: () => bases, onSome: (base) => [base, ...bases.filter((each) => each !== base)] })
+
+/**
+ * The base work lays a workspace at `path` out for: `<dir>/<name>` for a path under `<dir>/.work/<name>/` or
+ * `<dir>/.rifts/<name>/`, when it is one of `bases`. It names a workspace's base by its path alone, so one landed and
+ * removed is still its base's.
+ */
+export const laidOutBase = (bases: ReadonlyArray<string>, path: string): Option.Option<string> =>
+  Option.fromNullishOr(/^(.*?)\/\.(?:work|rifts)\/([^/]+)\//.exec(`${path}/`)).pipe(
     Option.map((match) => `${match[1]}/${match[2]}`),
     Option.filter((base) => bases.includes(base)),
   )
-  return Option.match(hinted, { onNone: () => bases, onSome: (base) => [base, ...bases.filter((each) => each !== base)] })
-}
 
 /** The deepest of `records` whose folder holds `path`. */
 const deepest = (records: ReadonlyArray<Rec>, path: string): Option.Option<Rec> =>
@@ -187,7 +193,8 @@ export const layer = (options: Options) => {
       if (Option.isSome(hit)) return base
     }
     const holding = [...all].filter((base) => holds(base, top)).sort((a, b) => b.length - a.length)
-    return yield* Option.match(Option.fromUndefinedOr(holding[0]), {
+    // A workspace no live record holds (landed and removed) is its base's by work's layout of its path.
+    return yield* Option.match(Option.orElse(Option.fromUndefinedOr(holding[0]), () => laidOutBase(all, top)), {
       onNone: () =>
         Effect.fail(
           new RiftFailed({
