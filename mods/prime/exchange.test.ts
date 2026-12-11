@@ -104,11 +104,13 @@ describe("a subagent's question and its answer", () => {
     }
   })
 
-  test("an unanswered question says it waits and goes on as assumed, in both transcripts", () => {
+  test("an unanswered question says its asker is blocked waiting for the answer, never that it goes on, in both transcripts", () => {
     for (const messages of [asker(), answerer()]) {
       const rows = exchangeRows(messages)
       expect(rows.map((row) => row.kind)).toEqual(["question"])
-      expect(text(exchangeLines(rows[0]!, "all"))).toContain("│ waiting · going on as assumed")
+      const opened = text(exchangeLines(rows[0]!, "all"))
+      expect(opened).toContain("│ waiting · the asker is blocked until it is answered")
+      expect(opened.join("\n")).not.toContain("going on")
     }
   })
 

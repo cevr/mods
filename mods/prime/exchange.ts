@@ -7,9 +7,9 @@
 // title (`? implementor asks  ▸`, `↳ answered implementor's q1  ▸`), then
 // the question or the answer in the text colour (`<answer>  ≠ assumed`).
 // Opened (a click, or All) a row shows what was asked under it: the
-// question, its options, the assumption the asker goes on, and either that
-// it waits and goes on as assumed or whether the answer differs from the
-// assumption. Only a differing answer's mark takes the warning tone.
+// question, its options, the assumption the asker proposes, and either that
+// the asker is blocked waiting for the answer (its call waits on it) or
+// whether the answer differs from the assumption. Only a differing answer's mark takes the warning tone.
 import { Array as Arr, Equivalence, Match, Option, Schema } from "effect"
 import { canonical, toolInput, toolOutput } from "./call.ts"
 import type { Detail } from "./detail.ts"
@@ -30,7 +30,7 @@ const QuestionLetter = Schema.Struct({
   asked: Schema.Struct({ asker: Schema.String, questions: Schema.Array(Schema.Struct({ ref: Schema.String, id: Schema.String, ...Asked.fields })) }),
 })
 
-/** What was asked: the question's id (`q1`), its words, its options and the assumption the asker goes on. */
+/** What was asked: the question's id (`q1`), its words, its options and the assumption the asker proposes. */
 export type Ask = {
   readonly id: string
   readonly question: string
@@ -211,7 +211,8 @@ export const exchangeLead = (row: ExchangeRow): string =>
 const SAME = "= as assumed"
 const DIFFERS = "≠ differs from the assumption"
 const DIFFERS_SHORT = "≠ assumed"
-const WAITING = "waiting · going on as assumed"
+/** An unanswered question to the orchestrator: the asker's call waits on it, so the asker does not go on (an owner question's asker does, and no row here draws one). */
+const WAITING = "waiting · the asker is blocked until it is answered"
 
 /** A choice as the body lists it: its label, and what it means when it says. */
 const choice = (option: Ask["options"][number]) =>
@@ -240,8 +241,8 @@ const askLines = (ask: Ask): Run[][] => [
  * question, an answer its answer and, when the question is known, a short
  * mark of whether it is what the asker assumed), and opened (at All, or by a
  * click) its body under them. A question's body: its options, the assumption,
- * then the answer and its mark, or that it waits and the asker goes on as
- * assumed. An answer's: the question, its options, the assumption and the
+ * then the answer and its mark, or that the asker is blocked waiting for
+ * it. An answer's: the question, its options, the assumption and the
  * mark.
  */
 export function exchangeLines(row: ExchangeRow, detail: Detail, clicked = false): Run[][] {
