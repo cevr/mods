@@ -56,7 +56,7 @@ const laws = (out: Record<string, Record<string, string>>, after: Record<string,
     [parsed(got.BGMS ?? "")[0]?.s === "running" && (got.BGNOARG ?? "").includes("still running"), `${engine}: wait(500) answers running at its own limit, and a second look says it is still running (BGMS ${got.BGMS}; BGNOARG ${got.BGNOARG})`] as const,
     [lawful(got.PENDAWAIT ?? ""), `${engine}: a wait started in one cell and awaited in the next ends, or says it did not (${got.PENDAWAIT})`] as const,
     [(after[engine] ?? "").startsWith("threw ") && (after[engine] ?? "").includes("sh_"), `${engine}: after a restart, the shell's wait fails naming it (${after[engine]})`] as const,
-    [/^running\/still running.* then (exited\/0|threw|running\/still running)/.test(sub[engine] ?? ""), `${engine}: a subagent's shell past its bound says it is still running, and its wait ends or says so (${sub[engine]})`] as const,
+    [/^running\/still running.* then (exited\/0\/undefined|threw|running\/undefined\/still running)/.test(sub[engine] ?? ""), `${engine}: a subagent's shell past its bound says it is still running, and its wait ends or says so (${sub[engine]})`] as const,
   ])
 
 /** The cases on one engine's session, in order. */

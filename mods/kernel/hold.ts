@@ -82,7 +82,9 @@ const cutShort = (input: Json, hold: number): Option.Option<"wait" | "run"> =>
 
 /** The words a held shell's running answer carries in its `note`: it was given back at the hold, not at its end. */
 export const heldWords = (kind: "wait" | "run", hold: number): string =>
-  kind === "wait"
+  hold <= 1
+    ? `still running: the cell's wait was already spent, so this ${kind === "wait" ? "wait" : "run"} answered at once, not at the command's end; the command goes on, and its end wakes this session`
+    : kind === "wait"
     ? `still running: this wait ended at the cell's hold (${hold} ms), not at the command's end; the command goes on, and its end wakes this session`
     : `still running: the command outlasted the cell's hold (${hold} ms) and goes on; its end wakes this session, or wait on it in a later cell`
 

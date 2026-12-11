@@ -16,6 +16,10 @@ describe("a shell answer held to the hold", () => {
     }
   })
 
+  test("a wait made once the cell's wait is spent says so", () => {
+    expect(String((heldAnswer({ action: "wait", id: "sh_1" }, 0, running) as { note?: unknown }).note)).toContain("already spent")
+  })
+
   test("a foreground run given back at the hold says it is still running", () => {
     expect(String((heldAnswer({ command: "sleep 9" }, 4000, running) as { note?: unknown }).note)).toStartWith("still running")
   })
