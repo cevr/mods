@@ -400,9 +400,16 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
   let current: { readonly abort: AbortController; readonly done: Promise<unknown>; before: Map<string, number>; globals: ReadonlyArray<string>; cutting?: boolean } | undefined
   const changedSince = (before: Map<string, number>) => [...written()].filter(([name, cell]) => before.get(name) !== cell).map(([name]) => name)
   // The stand-in for a heap limit: the VM yields to this loop while it computes, so a cell past the size is stopped.
+  // The session still holds what the cell allocated, so a tripped worker retires: its snapshot is the last one taken
+  // before the cell (what the cell bound since is lost, as a Bun kill loses it), and it exits once that is sent.
+  let tripped = false
+  let lastSaved: Snapshot = { bindings: [], omitted: [] }
+  const retire = () => setTimeout(() => process.exit(0), 200)
   const watchdog = setInterval(() => {
-    if (current !== undefined && process.memoryUsage.rss() > MAX_WORKER_RSS_BYTES)
-      current.abort.abort(new RangeError(`The kernel worker grew past ${MAX_WORKER_RSS_BYTES / 1024 / 1024} MB; the cell was stopped`))
+    if (current !== undefined && process.memoryUsage.rss() > MAX_WORKER_RSS_BYTES) {
+      tripped = true
+      current.abort.abort(new RangeError(`The kernel worker grew past ${MAX_WORKER_RSS_BYTES / 1024 / 1024} MB; the cell was stopped and the worker retires`))
+    }
   }, 100)
   watchdog.unref()
   const evaluation = (ok: boolean, bindings: ReadonlyArray<string>): Evaluation => ({ ok, display: output.read(), truncated: output.truncated(), bindings, attached })
@@ -458,6 +465,8 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       current = undefined
       running = false
       if (!ran.ok) output.append(abort.signal.aborted && abort.signal.reason instanceof RangeError ? String(abort.signal.reason) : ran.message)
+      // No snapshot may come (a host without one): the tripped worker still retires.
+      if (tripped) setTimeout(() => process.exit(0), 5_000)
       const globalsAfter = await globalNames()
       const added = globalsAfter.filter((name) => !globalsBefore.includes(name))
       return evaluation(ran.ok, [...new Set([...changedSince(before), ...added])])
@@ -467,6 +476,10 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       else if (strays.length < 20) strays.push(`Uncaught (after an earlier cell ended): ${errorText(cause)}`)
     },
     snapshot: (): Snapshot => {
+      if (tripped) {
+        retire()
+        return lastSaved
+      }
       const names = [...written().keys()].sort()
       if (names.length === 0) return { bindings: [], omitted: [] }
       let bytes: Uint8Array
@@ -478,7 +491,8 @@ export const makePsychoEvaluator = (host: Host, workingDirectory: string): Evalu
       const carrier = names[0]!
       const carried: Json = { psychoscript: PSYCHOSCRIPT_VERSION, session: Buffer.from(bytes).toString("base64") }
       const bindings: SnapshotBinding[] = names.map((name): SnapshotBinding => ({ name, value: name === carrier ? carried : { in: carrier } }))
-      return { bindings, omitted: [] }
+      lastSaved = { bindings, omitted: [] }
+      return lastSaved
     },
     restore: async (bindings: ReadonlyArray<SnapshotBinding>): Promise<ReadonlyArray<string>> => {
       await ready
