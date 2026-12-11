@@ -29,6 +29,8 @@ const ASK = { questions: [{ question: QUESTION, assume: ASSUMED }] }
 export const REAL = "WORKER_REAL_REPLY"
 /** What the worker says when its turn ends with its question still open. */
 export const WAITING = "WORKER_STILL_WAITING"
+/** A task that has the worker ask in its own call (not a cell) first. */
+export const DIRECT_ASK = "Ask directly."
 /** The prompt that has the worker ask again, in a new cell. */
 export const ASK_AGAIN = "Ask the orchestrator again."
 
@@ -95,6 +97,7 @@ const Listed = Schema.Struct({ handles: Schema.Array(Schema.Struct({ id: Schema.
 
 /** The worker's model: a cell for each ask it was told to make, then its reply: the real one once an answer came after its last cell. */
 const workerScript = (request: World.Request) => {
+  if (request.text.includes(DIRECT_ASK) && !request.text.includes("call_direct")) return World.call("call_direct", "ask_orchestrator", ASK)
   const wanted = 1 + request.text.split(ASK_AGAIN).length - 1
   const made = new Set(Array.from(request.text.matchAll(/call_cell_(\d+)/g), (match) => match[1])).size
   if (made < wanted) return World.call(`call_cell_${made + 1}`, "kernel", { code: "ask" })
@@ -105,7 +108,7 @@ const workerScript = (request: World.Request) => {
 }
 
 /** The world: the plugins, a fixture holding each plugin context (for a stop), and the root whose worker asked. */
-export const boot = (seed: number) =>
+export const boot = (seed: number, task = "Pick the port.") =>
   Effect.gen(function* () {
     const ids = { root: "" }
     const ctxs: Array<Plugin.Context> = []
@@ -115,7 +118,7 @@ export const boot = (seed: number) =>
       script: (request) => {
         if (request.kind === "title") return World.say("ask")
         if (request.sessionID === ids.root) {
-          if (!request.text.includes("call_spawn")) return World.call("call_spawn", "subagent", { agent: "worker", description: "worker probe", prompt: "Pick the port." })
+          if (!request.text.includes("call_spawn")) return World.call("call_spawn", "subagent", { agent: "worker", description: "worker probe", prompt: task })
           return World.say("root noted")
         }
         return workerScript(request)

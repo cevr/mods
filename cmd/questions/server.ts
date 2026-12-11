@@ -80,6 +80,9 @@ const KEPT_MARK = "kept"
 /** The sessions whose own kernel call runs now, in this process: an ask made then is a cell's. */
 const inKernel = new Set<string>()
 
+/** The sessions whose running kernel call's cell made a blocking ask: only that call's end is held. */
+const cellAsks = new Set<string>()
+
 /** A host session id, as the host's session API takes it. */
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 
@@ -500,7 +503,7 @@ export const make = (
               onSome: (kept) =>
                 Effect.suspend(() =>
                   Option.match(Option.liftPredicate(sessionID, (id) => inKernel.has(id)), {
-                    onSome: () => kept.set(blockingKeyOf(sessionID), KEPT_MARK),
+                    onSome: () => Effect.andThen(Effect.sync(() => cellAsks.add(sessionID)), kept.set(blockingKeyOf(sessionID), KEPT_MARK)),
                     onNone: () => Effect.asVoid(kept.setIf(blockingKeyOf(sessionID), true)),
                   }),
                 ),
@@ -548,20 +551,33 @@ export const make = (
       // end, held, would wait on itself forever.
       const keptAsk = (sessionID: string) =>
         Effect.gen(function* () {
-          if (!blockers.has(sessionID) || (yield* isArchived(sessionID))) return false
-          // Its question still open (the cut may not have kept the call yet), or a kept call not yet told.
-          const kept = (yield* questions.held([sessionID])).length > 0 || (yield* keptCall(sessionID))
-          // Nothing kept and nothing to wait on: its asks are over, so its mark goes (the next ask marks it again).
-          if (!kept && !(yield* questions.waitsOn(sessionID))) yield* unmark(sessionID)
-          return kept
+          if (yield* isArchived(sessionID)) return false
+          // Its question still open (the cut may not have kept the call yet), or a kept call not yet told. held() reads
+          // only the questions it put to a session (ask_orchestrator's), never one put to the owner.
+          return (yield* questions.held([sessionID])).length > 0 || (yield* keptCall(sessionID))
         })
+      /** Nothing kept and nothing to wait on: its asks are over, so its mark goes (the next ask marks it again). */
+      const unmarkIfDone = (sessionID: string) =>
+        Effect.gen(function* () {
+          if (blockers.has(sessionID) && !(yield* questions.waitsOn(sessionID))) yield* unmark(sessionID)
+        })
+      /** The end of the model's own kernel call: held only when its cell made a blocking ask. */
+      const kernelEnded = (sessionID: string) =>
+        Effect.suspend(() =>
+          Option.match(Option.liftPredicate(sessionID, (id) => cellAsks.has(id)), {
+            onSome: () => keptAsk(sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still }), Effect.asVoid),
+            onNone: () => Effect.void,
+          }),
+        ).pipe(
+          Effect.andThen(unmarkIfDone(sessionID)),
+          // Only the model's own kernel call's end clears these: a call its cell made ends with the same session and
+          // context, and must not.
+          Effect.ensuring(Effect.sync(() => (inKernel.delete(sessionID), cellAsks.delete(sessionID)))),
+        )
       const ownKernelCall = (event: { readonly tool: string; readonly codemode: boolean }) => event.tool === KERNEL_TOOL && !event.codemode
       yield* ctx.tool.hook("execute.before", (event) => Effect.sync(() => void Option.liftPredicate(event, ownKernelCall).pipe(Option.map(() => inKernel.add(event.sessionID)))))
       yield* ctx.tool.hook("execute.after", (event) =>
-        Effect.when(keptAsk(event.sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still })), Effect.succeed(ownKernelCall(event))).pipe(
-          Effect.ensuring(Effect.sync(() => inKernel.delete(event.sessionID))),
-          Effect.asVoid,
-        ),
+        Effect.when(kernelEnded(event.sessionID), Effect.succeed(ownKernelCall(event))).pipe(Effect.asVoid),
       )
 
       // A deleted or archived (ended) session's questions go, so none lingers in its root's tray; and the questions
