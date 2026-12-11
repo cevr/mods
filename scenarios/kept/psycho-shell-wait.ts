@@ -31,16 +31,16 @@ const CASES: ReadonlyArray<readonly [string, string]> = [
   ["BGNOARG", "bm.wait().then(sum)"],
   ["REFRESHWAIT", "tools.shell({ command: 'sleep 3; echo R', background: true }).then(async (h) => { await h.refresh(); return sum(await h.wait()) })"],
   ["SAMECELLPAST", "tools.shell({ command: 'sleep 6; echo C', background: true }).then(async (h) => { globalThis.sc = h; return sum(await h.wait()) })"],
-  ["ALLUNDER", "Promise.all([1, 2, 3, 2].map((n) => tools.shell({ command: 'sleep ' + n + '; echo A' + n, background: true }))).then((hs) => Promise.all(hs.map((h) => h.wait()))).then((ws) => ws.map(sum).join(' '))"],
-  ["ALLPAST", "Promise.all([6, 7, 6, 7].map((n) => tools.shell({ command: 'sleep ' + n + '; echo B' + n, background: true }))).then((hs) => { globalThis.four = hs; return Promise.all(hs.map((h) => h.wait())) }).then((ws) => ws.map(sum).join(' '))"],
-  ["ALLLATER", "Promise.all(four.map((h) => h.wait())).then((ws) => ws.map(sum).join(' '))"],
+  ["ALLUNDER", "Promise.all([1, 2, 3, 2].map((n) => tools.shell({ command: 'sleep ' + n + '; echo A' + n, background: true }))).then((hs) => Promise.all(hs.map((h) => h.wait()))).then((ws) => ws.map(sum).join(' | '))"],
+  ["ALLPAST", "Promise.all([6, 7, 6, 7].map((n) => tools.shell({ command: 'sleep ' + n + '; echo B' + n, background: true }))).then((hs) => { globalThis.four = hs; return Promise.all(hs.map((h) => h.wait())) }).then((ws) => ws.map(sum).join(' | '))"],
+  ["ALLLATER", "Promise.all(four.map((h) => h.wait())).then((ws) => ws.map(sum).join(' | '))"],
   ["PENDSTART", "tools.shell({ command: 'sleep 8; echo Q', background: true }).then((h) => { globalThis.pq = h; globalThis.pw = h.wait(); return 'started ' + h.id })"],
   ["PENDAWAIT", "pw.then(sum)"],
 ]
 
-/** The answer `text` parsed as a summary (`SUM`), or none. */
+/** The answer `text` parsed as summaries (`SUM`, several joined by " | "), or none. */
 const parsed = (text: string): ReadonlyArray<{ s?: string; x?: number; note?: string }> =>
-  text.startsWith("{") ? text.split(" ").filter((each) => each.startsWith("{")).map((each) => JSON.parse(each)) : []
+  text.startsWith("{") ? text.split(" | ").map((each) => JSON.parse(each)) : []
 
 /** Ended with its exit code. */
 const ended = (text: string) => parsed(text).length > 0 && parsed(text).every((each) => each.s === "exited" && each.x === 0)
