@@ -6,7 +6,7 @@
 import { expect } from "bun:test"
 import { Plugin } from "@opencode/plugin/effect"
 import { SessionID } from "@opencode/schema/session-id"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { simulationTest } from "./seed.ts"
 import { call, make, say } from "./world.ts"
 import { CANCELLED } from "./subagents.ts"
@@ -52,7 +52,7 @@ simulationTest(
     const child = world.asked().find((asked) => asked.sessionID !== ids.root)?.sessionID ?? ""
     expect(child).not.toBe("")
     expect([world.sessions.get(ids.root)?.running, world.sessions.get(child)?.running]).toEqual([true, true])
-    const reports = () => world.trace().split("\n").flatMap((line) => decodeLine(line).pipe((read) => (read._tag === "Some" ? [read.value] : [])))
+    const reports = () => world.trace().split("\n").flatMap((line) => Option.toArray(decodeLine(line)))
     const stop = (sessionID: string) => ctxs[0]!.session.stop({ sessionID: SessionID.make(sessionID) })
     yield* stop(child)
     yield* world.advance(5_000)
