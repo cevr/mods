@@ -50,7 +50,7 @@ import * as OpenCodeWaits from "@dotfiles/opencode-questions/opencode/waits"
 import { replyOf } from "@dotfiles/opencode-questions/form"
 import { AskFor, Choice, Given, type Row, Sheet, Via, type Open, type OwnerQuestion, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
 import { Changes, Courier, type DeliveryRefused, type Family, QuestionStore, type QuestionsUnreadable, type Waits } from "@dotfiles/opencode-questions/service"
-import { ASK_ORCHESTRATOR_TOOL, HANDLES_LIST, Listed, untold } from "@dotfiles/opencode-questions/kept"
+import { ASK_ORCHESTRATOR_TOOL, HANDLES_LIST, KERNEL_TOOL, Listed, untold } from "@dotfiles/opencode-questions/kept"
 
 /** The live externals: the plugin's storage, the session inbox, and who each session is. */
 export const live = (ctx: Plugin.Context): Layer.Layer<QuestionStore | Courier | Family | Waits, OpenCodeStore.NoConditionalWrite> =>
@@ -514,15 +514,16 @@ export const make = (
       // The same hold one boundary earlier: the model's call whose cell left the ask running (a kernel call cut, or past
       // its hold) ends with the ask kept as a handle, and before the model is asked again the asker waits until the
       // handle's end (its answer, or why none comes) is told to it. So the asker says nothing
-      // while it waits, and its one report is its reply after the answer, not that and what it said meanwhile. A call a
-      // cell made itself (codemode) is not held: only the model's own call ends a step.
+      // while it waits, and its one report is its reply after the answer, not that and what it said meanwhile. Only the
+      // model's own kernel call is held: a call a cell made carries that kernel call's context (on the server its
+      // `codemode` is false), and the kept ask's own end, held, would wait on itself forever.
       const keptAsk = (sessionID: string) =>
         Effect.gen(function* () {
           if (!blockers.has(sessionID) || (yield* isArchived(sessionID))) return false
           return yield* keptCall(sessionID)
         })
       yield* ctx.tool.hook("execute.after", (event) =>
-        Effect.when(keptAsk(event.sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still })), Effect.succeed(!event.codemode)).pipe(Effect.asVoid),
+        Effect.when(keptAsk(event.sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still })), Effect.succeed(event.tool === KERNEL_TOOL && !event.codemode)).pipe(Effect.asVoid),
       )
 
       // A deleted or archived (ended) session's questions go, so none lingers in its root's tray; and the questions

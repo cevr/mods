@@ -8,6 +8,13 @@ import { Schema } from "effect"
 /** The tool whose call blocks its asker (mods/orchestrate/asking.ts `ASK_ORCHESTRATOR`; the questions fence keeps them apart, a test holds them equal). */
 export const ASK_ORCHESTRATOR_TOOL = "ask_orchestrator"
 
+/**
+ * The tool whose call runs a kernel cell (cmd/kernel/server.ts registers it as `kernel`): the model's own call that
+ * a cut ends with the ask kept. A call a cell makes runs with that call's context, so its `execute.after` names the
+ * tool it called, and the kept ask's own end (`ask_orchestrator`) must never wait on itself.
+ */
+export const KERNEL_TOOL = "kernel"
+
 /** The one method of the handle registry's RPC (mods/wake/handle.ts `HANDLES`) the hold calls: a session's handles. */
 export const HANDLES_LIST = {
   id: "dotfiles-opencode.wake.handles",
