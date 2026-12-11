@@ -5,7 +5,8 @@
 //
 // From the fork (packages/core/src/session/execution/subagent-report.ts
 // `prepare`, packages/core/src/session/subagent-completion.ts `deliver`):
-// - a period that ends with an answer reports `completed`, its body the last
+// - a period that ends with an answer reports `completed`, its body every
+//   answer of the task since the last report, joined (`answersOf`), else the last
 //   assistant message's text (`Subagent completed without a text response.`
 //   when it has none); a failed one reports `error`, its body the failure's
 //   message; a period with no assistant message of its own (control work, a
@@ -69,6 +70,33 @@ export const periodOf = (messages: ReadonlyArray<Said>, failed: boolean): Ended 
       () => NO_TEXT,
     ),
   }))
+}
+
+/** How the fork joins a task's answers into one report body (subagent-report.ts `ANSWER_JOIN`). */
+export const ANSWER_JOIN = "\n\n"
+
+type Read = { readonly type: string; readonly text?: string; readonly call?: Option.Option<unknown> }
+
+/**
+ * Every answer the child gave to its task since its last report: the replies that called no tool and said something,
+ * after the first task (a user message) past the report. None when no task came since it. The fork's
+ * execution.ts `answers`, read by subagent-report.ts `resolveBody`: a period that ends answered reports them all,
+ * joined, so a reply the child gave while it waited is not replaced by the one after.
+ */
+export const answersOf = (sinceReport: ReadonlyArray<Read>): ReadonlyArray<string> => {
+  const task = sinceReport.findIndex((message) => message.type === "user")
+  if (task < 0) return []
+  return sinceReport
+    .slice(task + 1)
+    .filter((message) => message.type === "assistant" && Option.isNone(message.call ?? Option.none()))
+    .flatMap((message) => Array.from(Option.toArray(Option.liftPredicate(message.text ?? "", (text) => text.length > 0))))
+}
+
+/** How a period ended, as the fork's `resolveBody` reads it: the task's answers since the last report, joined, else the period's own (`periodOf`). */
+export const endedOf = (sinceReport: ReadonlyArray<Read & Said>, period: ReadonlyArray<Said>, failed: boolean): Ended => {
+  const answers = answersOf(sinceReport)
+  if (failed || answers.length === 0) return periodOf(period, failed)
+  return Option.some({ status: "completed", body: answers.join(ANSWER_JOIN) })
 }
 
 /** A one-line form of a command, as the fork's `formatBody` cleans it. */

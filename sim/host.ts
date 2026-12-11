@@ -868,6 +868,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   const trace: Array<string> = []
   const asked: Array<Asked> = []
   const sessions = new Map<string, Session>()
+  /** Where each child's last report was sent: the length of its messages then (the fork's `told` mark, kept across a restart). */
+  const told = new Map<string, number>()
   const storage = new Map<string, Map<string, Schema.Json>>()
   const hooks: Array<Hook> = []
   const tools = new Map<number, Map<string, Tool.Info>>()
@@ -1857,7 +1859,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       // A failed step ends the execution failed: `experimental.idle` does not run after a failure.
       if (ended === "failed") yield* publish({ type: "session.execution.failed", data: { sessionID: session.id } })
       else yield* publish({ type: "session.execution.succeeded", data: { sessionID: session.id } })
-      yield* report(session, Subagents.periodOf(session.messages.slice(from), ended === "failed"))
+      yield* report(session, Subagents.endedOf(session.messages.slice(told.get(session.id) ?? 0), session.messages.slice(from), ended === "failed"))
       precompute(session)
       wake(session)
     })
@@ -1869,6 +1871,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const sent = Option.flatMap(Option.all({ job: session.job, parent }), ({ job }) => Subagents.reportOf({ id: session.id, ...job }, ended, session.shells))
       if (Option.isNone(parent) || Option.isNone(sent)) return Effect.void
       record("subagent-report", { sessionID: parent.value.id, childID: session.id, state: sent.value.metadata["state"] ?? "" })
+      told.set(session.id, session.messages.length)
       return admit(parent.value, { id: mint("msg_"), type: "synthetic", ...sent.value, resume: true })
     })
 
