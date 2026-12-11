@@ -396,5 +396,7 @@ export const scenariosCommand = (all: ReadonlyArray<Scenario>) =>
       run: Flag.String("run").pipe(Flag.withDescription("The run folder (default: a new one under TMPDIR)"), Flag.optional),
       repo: Flag.String("repo").pipe(Flag.withDescription("The repository the diff and the tree come from (default: this one)"), Flag.optional),
     },
-    (flags) => runScenarios(all, flags),
+    // A run stopped by a failed step (a bad range, the disk floor, a compile running elsewhere) says why: the entry
+    // reports no error itself, so the exit code alone would be all it left.
+    (flags) => runScenarios(all, flags).pipe(Effect.tapErrorTag("ScenarioFailed", (failed) => Console.error(`scenarios: stopped at ${failed.step}: ${failed.reason}`))),
   )

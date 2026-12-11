@@ -55,6 +55,10 @@ describe("the kept-scenario runner", () => {
       expect(yield* fs.exists(`${dir}/run/s`)).toBe(false)
       const unknown = yield* runOnce(["--run", `${dir}/run2`, "--only", "nope"])
       expect([unknown.code, unknown.said]).toEqual([2, "scenarios: no scenario named nope\n"])
+      // A run stopped before any scenario (here a bad range; the disk floor and a compile running elsewhere stop it the
+      // same way) says why, not only exit 2.
+      const stopped = yield* runOnce(["--run", `${dir}/run3`, "--changed", "nope"])
+      expect([stopped.code, stopped.said]).toEqual([2, "scenarios: stopped at changed: --changed takes <base>..<head>, not nope\n"])
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )
