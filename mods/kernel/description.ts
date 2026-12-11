@@ -133,6 +133,7 @@ export const PSYCHOSCRIPT_SENTENCES = {
   persists: "What persists: top-level bindings (let, const, var, function, class) and names assigned without a declaration stay defined for the next kernel call in this session.",
   restart: "They also survive a kernel restart as they were, alive: closures, class instances, generators, promises, timers and tool handles come back.",
   dead: "A fetch Response, a stream read from one, and a call still in flight do not; the result names each binding that would come back dead, and why.",
+  lost: "A tool handle whose work went with its server (a shell's or a call's, at a server restart) is named in the next cell's answer, and its methods then say it was lost, with its id; a subagent's handle still answers.",
   whole: `The session is stored whole, up to ${Math.floor((MAX_BINDING_BYTES * 3) / 4 / 1024 / 1024)} MiB; past that the result names every binding lost. reset: true starts an empty kernel.`,
   imports: "Imports: node:fs, node:fs/promises and node:path only; a package or a file cannot be imported.",
   language: "Not in this language: circular values (an object that holds itself, or an array that holds itself, throws), Proxy, Reflect, #private class members, Symbol(), Intl, and typed arrays other than Uint8Array.",
@@ -143,7 +144,7 @@ export const PSYCHOSCRIPT_SENTENCES = {
 
 const PSYCHOSCRIPT: EngineWords = {
   opening: PSYCHOSCRIPT_SENTENCES.opening,
-  persists: [PSYCHOSCRIPT_SENTENCES.persists, PSYCHOSCRIPT_SENTENCES.restart, PSYCHOSCRIPT_SENTENCES.dead, PSYCHOSCRIPT_SENTENCES.whole].join(" "),
+  persists: [PSYCHOSCRIPT_SENTENCES.persists, PSYCHOSCRIPT_SENTENCES.restart, PSYCHOSCRIPT_SENTENCES.dead, PSYCHOSCRIPT_SENTENCES.lost, PSYCHOSCRIPT_SENTENCES.whole].join(" "),
   missing: `\n\n${[PSYCHOSCRIPT_SENTENCES.imports, PSYCHOSCRIPT_SENTENCES.language, PSYCHOSCRIPT_SENTENCES.timers].join(" ")}`,
   limit: `${PSYCHOSCRIPT_SENTENCES.limit} ${PSYCHOSCRIPT_SENTENCES.regex}`,
 }

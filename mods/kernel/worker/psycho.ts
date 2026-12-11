@@ -29,7 +29,7 @@ import { notHere, reasonFor } from "../tools.ts"
 import { reaching } from "./declarations.ts"
 import { errorText, makeAttach, makeTools, toolPath, type Evaluator, type Host, type Ledger, type ToolCore } from "./program.ts"
 import { bunFilesOf, fetchOf, fsOf, pathOf, performanceOf, processOf, type MachineServices } from "./psycho-host.ts"
-import { isHostObject, isHostValue, makeLifting, NotAMethod, settled, Thrown, type HostObject, type HostValue } from "./psycho-lift.ts"
+import { crossing, Crossing, isHostObject, isHostValue, makeLifting, notAMethod, settled, Thrown, type HostObject, type HostValue } from "./psycho-lift.ts"
 
 /** The psychoscript build the snapshots are written in: a restore into another build fails, and its bindings are lost. */
 export const PSYCHOSCRIPT_VERSION = "0.17.0"
@@ -194,7 +194,7 @@ const errorMessageOf = (cause: unknown): string => {
 /** What a call answered, as a host value; anything else (undefined) as none. */
 const answerOf = Schema.decodeUnknownOption(Schema.declare(isHostValue))
 /** A failure as the program catches it, with the error's own message. */
-const caught = (cause: unknown) => Psycho.fail("Error", errorMessageOf(cause))
+const caught = crossing
 
 /** The session's names a probe gives back, and the rows of `__kernelDead`. */
 const decodeNames = Schema.decodeUnknownOption(Schema.Array(Schema.String))
@@ -247,7 +247,7 @@ export const makePsychoEvaluator =
     /** A namespace function of a tool path (`tools.shell.handle`), called with `args`, and what it answered. */
     const namespaceCall = (path: string, key: string, args: ReadonlyArray<Json>): Effect.Effect<Option.Option<HostValue>, Thrown> =>
       Option.match(Option.flatMap(core.namespace(path), (functions) => Option.fromUndefinedOr(functions.get(key))), {
-        onNone: () => Effect.fail(new Thrown({ cause: new NotAMethod({ message: `${toolPath(path)}.${key} is not a function` }) })),
+        onNone: () => Effect.fail(new Thrown({ cause: notAMethod(`${toolPath(path)}.${key} is not a function`) })),
         onSome: (method) =>
           Effect.try({ try: () => method(...args), catch: (cause) => new Thrown({ cause }) }).pipe(Effect.flatMap(settled), Effect.map(answerOf)),
       })
@@ -258,12 +258,12 @@ export const makePsychoEvaluator =
       else if (id.startsWith("ses_")) path = "subagent"
       return Effect.flatMap(namespaceCall(path, "handle", [id]), (value) =>
         Option.match(Option.filter(value, isHostObject), {
-          onNone: () => Effect.fail(new Thrown({ cause: new NotAMethod({ message: `no handle ${id}` }) })),
+          onNone: () => Effect.fail(new Thrown({ cause: new Crossing({ name: "Error", message: `no handle ${id}` }) })),
           onSome: Effect.succeed,
         }),
       )
     }
-    const { lift, codec } = makeLifting(revive)
+    const { lift, codec, checkRestored, isLost } = makeLifting(revive)
     const liftAnswer = (value: Option.Option<HostValue>) => Option.getOrUndefined(Option.map(value, lift))
     /** How a call ended, as the program reads it: never a rejection, so a StillRunning keeps its handle across. */
     const outcome = (answer: Effect.Effect<Option.Option<HostValue>, Thrown>) =>
@@ -321,10 +321,10 @@ export const makePsychoEvaluator =
       return token
     }
     const tokenOf = (token: string) => Option.fromUndefinedOr(begun.get(token))
-    const noSuchCall = Effect.fail(new Thrown({ cause: new NotAMethod({ message: "no such call" }) }))
+    const noSuchCall = Effect.fail(new Thrown({ cause: new Crossing({ name: "Error", message: "no such call" }) }))
     const kernelHost = {
       begin: Psycho.fn(([id, input, explicit]) => {
-        if (calls >= MAX_CALLS_PER_CELL) return Effect.fail(Psycho.fail("Error", `More than ${MAX_CALLS_PER_CELL} tool calls in one cell`))
+        if (calls >= MAX_CALLS_PER_CELL) return Effect.fail(new Crossing({ name: "Error", message: `More than ${MAX_CALLS_PER_CELL} tool calls in one cell` }))
         calls++
         return Effect.try({ try: () => begin(String(id), Schema.decodeUnknownSync(Schema.Json)(input ?? {}), explicit === true), catch: caught })
       }),
@@ -339,6 +339,7 @@ export const makePsychoEvaluator =
       now: Psycho.fn(() => Clock.currentTimeMillis),
       print: Psycho.fn(([values]) => void output.append(values.map(display).join(" "))),
       sleep: durableSleep,
+      lost: Psycho.fn(([id]) => isLost(String(id))),
       mapBegin: Psycho.fn(([count]) => {
         const id = ledgers.size + maps.length + 1
         const ledger: Ledger & { items: Array<Json> } = { items: [], states: Array.from({ length: Number(count) }, () => ({ kind: "notStarted" as const })), done: false }
@@ -500,6 +501,10 @@ export const makePsychoEvaluator =
         const globalsBefore = yield* globalNames
         const before = written()
         running = true
+        // The handles a restore brought back are checked first, while this cell's calls are served (no call is served
+        // during a restore): one the registry lost is named by this cell's answer.
+        yield* checkRestored
+        const deadBefore = new Set(dead.map((each) => each.name))
         // Timers and calls an earlier cell left are armed again inside this one: a cell's host calls end with it.
         const fiber = yield* Effect.forkDetach(settle(`__kernelResume();${compiled.success}`))
         const cell: Running = { fiber, before, cutting: false }
@@ -519,7 +524,12 @@ export const makePsychoEvaluator =
         const changed = changedSince(before)
         const added = (yield* globalNames).filter((name) => !globalsBefore.includes(name))
         yield* readDead
-        return evaluation(Option.isNone(failure) && !tripped, [...new Set([...changed, ...added])])
+        // A binding this cell made dead (a handle it found lost) is named in its answer, as one the cell made.
+        const deadened = dead.flatMap((each) => {
+          if (deadBefore.has(each.name)) return []
+          return [each.name]
+        })
+        return evaluation(Option.isNone(failure) && !tripped, [...new Set([...changed, ...added, ...deadened])])
       })
     /** Saves the session whole, carried by its first binding by name; past the size, every binding is named too large. */
     const save = (): Snapshot => {

@@ -9,6 +9,7 @@
 import { Clock, ConfigProvider, Effect, FileSystem, Option, Path, Schema, Stdio, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Host, StreamingResponse } from "psychoscript/effect"
+import { Crossing, crossing } from "./psycho-lift.ts"
 
 /** The services the machine's globals run on. */
 export type MachineServices = FileSystem.FileSystem | Path.Path | HttpClient.HttpClient | Stdio.Stdio
@@ -17,7 +18,7 @@ export type MachineServices = FileSystem.FileSystem | Path.Path | HttpClient.Htt
 type Arg = Schema.Json | Uint8Array
 
 /** A failure as the program catches it: an Error with the platform's words. */
-const caught = <A, E extends { readonly message: string }, R>(effect: Effect.Effect<A, E, R>) => Effect.mapError(effect, (error) => Host.fail("Error", error.message))
+const caught = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.mapError(effect, crossing)
 
 /** Whether a read asks for text: an encoding, as a name or as `{ encoding }`. */
 const isText = Schema.is(Schema.Union([Schema.String, Schema.Struct({ encoding: Schema.String })]))
@@ -132,7 +133,7 @@ export const fetchOf = () =>
         const request = Option.match(Option.fromUndefinedOr(options.body), { onNone: () => base, onSome: (body) => HttpClientRequest.bodyText(base, body) })
         const response = yield* caught(Effect.flatMap(HttpClient.HttpClient, (client) => client.execute(request)))
         return yield* Option.match(HttpClientResponse.toWeb(response), {
-          onNone: () => Effect.fail(Host.fail("Error", "fetch: the HTTP client gave no web Response")),
+          onNone: () => Effect.fail(new Crossing({ name: "Error", message: "fetch: the HTTP client gave no web Response" })),
           onSome: (web) => Effect.succeed(new StreamingResponse(web)),
         })
       }),

@@ -30,11 +30,32 @@ export type Lifted = HostValue | Host.Fn<never> | Host.Getter<never> | { readonl
 export const isHostValue = (value: unknown): value is HostValue =>
   Predicate.isObjectKeyword(value) || Predicate.isString(value) || Predicate.isNumber(value) || Predicate.isBoolean(value) || Predicate.isNull(value)
 
-/** A handle read for a method it lacks. */
-export class NotAMethod extends Data.TaggedError("NotAMethod")<{ readonly message: string }> {}
+/**
+ * A host failure as the program catches it: an Error of the failure's own name and message. psychoscript gives the
+ * program an Effect's failure by its `name` and `message` (a tagged error crosses as a nameless, wordless Error), so
+ * every failure a host function answers crosses as one of these (`crossing`).
+ */
+export class Crossing extends Data.Error<{ readonly name: string; readonly message: string }> {}
+
+/** A handle read for a method it lacks, in JavaScript's words for one. */
+export const notAMethod = (message: string) => new Crossing({ name: "TypeError", message })
 
 /** What a method or a call threw, as it threw it. */
 export class Thrown extends Data.TaggedError("Thrown")<{ readonly cause: unknown }> {}
+
+/** Text of a thrown value that is not an Error. */
+const textOf = (cause: unknown): string => {
+  if (Predicate.isString(cause)) return cause
+  return Option.getOrElse(Option.map(Option.liftPredicate(cause, Predicate.hasProperty("message")), (each) => String(each.message)), () => String(cause))
+}
+
+/** `cause` as it crosses to the program: its own name and message; what a call threw, as it threw it. */
+export const crossing = (cause: unknown): Crossing => {
+  if (cause instanceof Thrown) return crossing(cause.cause)
+  if (cause instanceof Crossing) return cause
+  if (cause instanceof Error) return new Crossing({ name: cause.name, message: cause.message })
+  return new Crossing({ name: "Error", message: textOf(cause) })
+}
 
 /** A host object with methods: a live handle. */
 interface Live {
@@ -78,7 +99,7 @@ export const settled = (value: HostValue | PromiseLike<HostValue> | Effect.Effec
 /** Calls method `name` of `target` with `args`, and awaits what it answers. */
 export const invoke = (target: HostObject, name: string, args: ReadonlyArray<Schema.Json>): Effect.Effect<HostValue, Thrown> => {
   const method = target[name]
-  if (!Predicate.isFunction(method)) return Effect.fail(new Thrown({ cause: new NotAMethod({ message: `${name} is not a method of this handle` }) }))
+  if (!Predicate.isFunction(method)) return Effect.fail(new Thrown({ cause: notAMethod(`${name} is not a method of this handle`) }))
   return Effect.try({ try: () => method.call(target, ...args), catch: (cause) => new Thrown({ cause }) }).pipe(Effect.flatMap(settled))
 }
 
@@ -98,12 +119,17 @@ const handleIdOf = (data: HostObject): string =>
  */
 export const makeLifting = (revive: (id: string) => Effect.Effect<HostObject, Thrown>) => {
   const hostOf = new WeakMap<object, HostObject>()
+  /** Each handle a restore brought back and no cell has checked yet: its check builds it again, or marks it lost. */
+  let unchecked: Array<Effect.Effect<void>> = []
+  /** The ids of the handles a check found gone: the registry no longer knows them. */
+  const lost = new Set<string>()
   /** A value of a field or a method's answer as the program reads it. */
   const liftField = (value: HostValue) => Option.getOrUndefined(Option.map(Option.liftPredicate(value, isHostValue), lift))
   const handleOf = (live: Live) => {
     const out: { [key: string]: Lifted } = {}
     for (const key of new Set([...Object.keys(dataOf(live.host)), ...LATER_FIELDS])) out[key] = Host.getter(() => liftField(live.host[key]))
-    for (const name of live.methods) out[name] = Host.fn((args) => Effect.map(invoke(live.host, name, args), liftField), { type: "async" })
+    for (const name of live.methods)
+      out[name] = Host.fn((args) => Effect.mapError(Effect.map(invoke(live.host, name, args), liftField), crossing), { type: "async" })
     hostOf.set(out, live.host)
     return out
   }
@@ -115,15 +141,29 @@ export const makeLifting = (revive: (id: string) => Effect.Effect<HostObject, Th
   const revived = (data: HostObject, methods: ReadonlyArray<string>): HostObject => {
     const holder = { ...data }
     let live = Option.none<HostObject>()
+    let gone = Option.none<Crossing>()
     const id = handleIdOf(data)
     // Built again from its id, then given the data it had, so its next read goes on from where the saved one was.
     const liveNow = Option.match(live, {
       onSome: Effect.succeed,
       onNone: () => Effect.tap(Effect.map(revive(id), (host) => Object.assign(host, dataOf(holder))), (host) => Effect.sync(() => (live = Option.some(host)))),
     })
+    // Checked as the next cell starts, when its calls are served: one the registry lost is named by that cell, and its
+    // methods say it was lost, with its id.
+    unchecked.push(
+      Effect.matchEffect(liveNow, {
+        onSuccess: () => Effect.void,
+        onFailure: (thrown) =>
+          Effect.sync(() => {
+            lost.add(id)
+            gone = Option.some(new Crossing({ name: "Error", message: `The handle ${id} was lost: its server went, and the work it ran with it (${crossing(thrown).message})` }))
+          }),
+      }),
+    )
     for (const name of methods) {
       const method: HostMethod = (...args) =>
         Effect.gen(function* () {
+          for (const words of Option.toArray(gone)) return yield* Effect.fail(new Thrown({ cause: words }))
           const host = yield* Option.match(live, { onSome: Effect.succeed, onNone: () => liveNow })
           const result = yield* invoke(host, name, args)
           Object.assign(holder, dataOf(host))
@@ -152,5 +192,11 @@ export const makeLifting = (revive: (id: string) => Effect.Effect<HostObject, Th
       })
     },
   }
-  return { lift, liftField, codec }
+  /** Checks each handle a restore brought back, once, in the cell that runs first after it. */
+  const checkRestored = Effect.suspend(() => {
+    const checks = unchecked
+    unchecked = []
+    return Effect.asVoid(Effect.all(checks, { concurrency: 4 }))
+  })
+  return { lift, liftField, codec, checkRestored, isLost: (id: string) => lost.has(id) }
 }

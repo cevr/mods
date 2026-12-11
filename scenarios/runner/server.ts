@@ -71,9 +71,10 @@ export interface Knobs {
    * The kernel's engine: absent, Bun as it ships; `luau-fake`, engine "luau" with the contract's line-JSON fake as its worker
    * (mods/kernel/contract/line-json-fake.ts, from the tree); `luau-none`, engine "luau" and no worker, which the plugin refuses;
    * `luau-agent`, engine "bun" for every agent but `luau`, a primary agent the start adds to the config, which the
-   * kernel's `engines` maps to "luau" with the same fake as its worker.
+   * kernel's `engines` maps to "luau" with the same fake as its worker; `psycho-agent`, engine "bun" for every agent but
+   * `psycho`, a primary agent the start adds, and `worker`, which the kernel's `engines` map to "psychoscript".
    */
-  readonly kernel?: "luau-fake" | "luau-none" | "luau-agent"
+  readonly kernel?: "luau-fake" | "luau-none" | "luau-agent" | "psycho-agent"
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -252,20 +253,27 @@ const kernelEngine = (knobs: Knobs, tree: string, bun: string): Record<string, S
     Match.when("luau-fake", () => ({ engine: "luau", worker: [bun, `${tree}/opencode/mods/kernel/contract/line-json-fake.ts`] })),
     Match.when("luau-none", () => ({ engine: "luau" })),
     Match.when("luau-agent", () => ({ engines: { [LUAU_AGENT]: "luau" }, worker: [bun, `${tree}/opencode/mods/kernel/contract/line-json-fake.ts`] })),
+    Match.when("psycho-agent", () => ({ engines: { [PSYCHO_AGENT]: "psychoscript", worker: "psychoscript" } })),
     Match.orElse(() => ({})),
   )
 
 /** The agent `Knobs.kernel` `luau-agent` adds, whose sessions the kernel runs on Luau. */
 export const LUAU_AGENT = "luau"
+/** The agent `Knobs.kernel` `psycho-agent` adds, whose sessions the kernel runs on psychoscript. */
+export const PSYCHO_AGENT = "psycho"
 
 const decodeAgents = Schema.decodeUnknownOption(Schema.Struct({ agents: Schema.Record(Schema.String, Schema.Json) }))
 
-/** The config's agents with the ones a start adds (`Knobs.kernel` `luau-agent`: `luau`, a primary agent); none added, the config as it is. */
+/** The config's agents with `added`, a primary agent of `description`. */
+const withAgent = (config: typeof TreeConfig.Type, added: string, description: string) => ({
+  agents: { ...Option.getOrElse(Option.map(decodeAgents(config), (each) => each.agents), () => ({})), [added]: { description, mode: "primary" } },
+})
+
+/** The config's agents with the ones a start adds (`Knobs.kernel` `luau-agent`: `luau`; `psycho-agent`: `psycho`; each a primary agent); none added, the config as it is. */
 const agentsOf = (config: typeof TreeConfig.Type, knobs: Knobs): Record<string, Schema.Json> =>
   Match.value(knobs.kernel).pipe(
-    Match.when("luau-agent", () => ({
-      agents: { ...Option.getOrElse(Option.map(decodeAgents(config), (each) => each.agents), () => ({})), [LUAU_AGENT]: { description: "The everyday agent, its kernel on Luau", mode: "primary" } },
-    })),
+    Match.when("luau-agent", () => withAgent(config, LUAU_AGENT, "The everyday agent, its kernel on Luau")),
+    Match.when("psycho-agent", () => withAgent(config, PSYCHO_AGENT, "The everyday agent, its kernel on psychoscript")),
     Match.orElse(() => ({})),
   )
 

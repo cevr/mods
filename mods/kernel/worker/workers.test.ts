@@ -14,7 +14,7 @@ import { BUN_LAWS, workersLaws, type LawsOn } from "../laws.ts"
 import * as Operations from "../operations.ts"
 import { Workers, type Cell } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
-import { CallFailed } from "../tools.ts"
+import { CallFailed, notATool } from "../tools.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import * as ProcessWorkers from "./workers.ts"
 
@@ -120,6 +120,9 @@ const PSYCHOSCRIPT: Differs = {
 
 /** A path as a string literal in a cell's source. */
 const quotedPath = Schema.encodeSync(Schema.fromJsonString(Schema.String))
+
+/** A shell call that acts on a shell (`{ action }`) rather than starting one. */
+const actedOf = Schema.decodeUnknownOption(Schema.Struct({ action: Schema.String }))
 
 const ENGINES = [
   { name: "bun", program: {}, differs: BUN },
@@ -644,6 +647,73 @@ describe(`on ${engine.name}`, () => {
       yield* workers.stop(first)
       return shown
     })
+
+  describe("a host failure crosses with its name and words, and a subagent handle's methods answer alike (D1)", () => {
+    /** A cell's call of every method, each its answer's state or the failure's name and words, joined by " | ". */
+    const tried = "const tried = async (method) => { try { const got = await method(); return got.state } catch (error) { return error.name + ': ' + error.message } }"
+    const SUBAGENT = { sessionID: "ses_c", description: "probe", agent: "worker", state: "done", message: "hi", note: "" } satisfies Json
+    /** The subagent tools a session has: both, or `subagent` alone, the other refused as the host's toolbox refuses it. */
+    const subagentCall =
+      (offered: boolean): Cell["call"] =>
+      (name) => {
+        if (name === "subagent") return Effect.succeed<Json>({ sessionID: "ses_c", status: "running" })
+        if (offered) return Effect.succeed<Json>({ subagents: [SUBAGENT] })
+        return Effect.fail(new CallFailed({ message: notATool("subagents", ["shell", "subagent"]) }))
+      }
+    const ROWS = [
+      { offered: true, tools: ["subagent", "subagents"], when: "offered", answer: "the subagent", shown: "done | done | done" },
+      { offered: false, tools: ["subagent"], when: "not offered", answer: "the same named refusal", shown: [1, 2, 3].map(() => `Error: ${notATool("subagents", ["shell", "subagent"])}`).join(" | ") },
+    ]
+    for (const row of ROWS)
+      test(`with subagents ${row.when}, refresh, read and stop answer ${row.answer}, a cell after it was made`, () =>
+        scenario(
+          Effect.gen(function* () {
+            const workers = yield* started()
+            const tools = row.tools.map((id) => ({ id, description: id }))
+            const run = (source: string) => workers.evaluate(first, cell(source, tools, subagentCall(row.offered)))
+            expect((yield* run("const sub = await tools.subagent({ agent: 'worker', prompt: 'x' }); sub.state")).display).toBe("running")
+            expect((yield* run(`${tried}; [await tried(() => sub.refresh()), await tried(() => sub.read()), await tried(() => sub.stop())].join(" | ")`)).display).toBe(row.shown)
+          }),
+        ))
+
+    test("a host module's failure (a file that is not there) keeps its name and words", () =>
+      scenario(
+        Effect.gen(function* () {
+          const workers = yield* started()
+          const shown = yield* workers.evaluate(
+            first,
+            cell('import { readFileSync } from "node:fs"; let got; try { readFileSync("/nonexistent/loop-probe-x/f") } catch (error) { got = JSON.stringify([error.name, error.message]) }; got'),
+          )
+          const [name = "", message = ""] = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)))(shown.display)
+          expect([name.length > 0, message.includes("/nonexistent/loop-probe-x/f")]).toEqual([true, true])
+        }),
+      ))
+
+    /** Each kind of failure a host call can end in, as the cell's call and as a handle's method meet it. */
+    const KINDS: ReadonlyArray<{ readonly kind: string; readonly fail: Effect.Effect<never, CallFailed>; readonly shown: string }> = [
+      { kind: "a refused tool", fail: Effect.fail(new CallFailed({ message: notATool("probe", []) })), shown: "Error: probe is not a tool here. Tools: none" },
+      { kind: "a tool's own failure", fail: Effect.fail(new CallFailed({ message: "the probe broke" })), shown: "Error: the probe broke" },
+      // A defect and an interrupt end the call without words of their own: the host names the call that failed.
+      { kind: "a defect", fail: Effect.die(new RangeError("the probe died")), shown: "Error: tools.probe failed" },
+      { kind: "an interrupt", fail: Effect.interrupt, shown: "Error: tools.probe failed" },
+    ]
+    for (const each of KINDS)
+      test(`${each.kind} keeps its name and words, called and through a handle's method`, () =>
+        scenario(
+          Effect.gen(function* () {
+            const workers = yield* started()
+            const shellCall: Cell["call"] = (name, input) => {
+              if (name === "probe" || Option.isSome(actedOf(input))) return each.fail
+              return Effect.succeed<Json>({ id: "sh_1", state: "running", runtimeMs: 1, output: "", next: 0, truncated: false })
+            }
+            const tools = [{ id: "probe", description: "fails" }, { id: "shell", description: "runs commands" }]
+            const run = (source: string) => workers.evaluate(first, cell(source, tools, shellCall))
+            yield* run("const sh = await tools.shell({ command: 'x', background: true })")
+            const shown = (yield* run(`${tried}; [await tried(() => tools.probe({})), await tried(() => sh.refresh())].join(" | ")`)).display
+            expect(shown).toBe(`${each.shown} | ${each.shown.replace("tools.probe", "tools.shell")}`)
+          }),
+        ))
+  })
 
   describe("a restart", () => {
     test("keeps a cyclic object's cycles and shared references", () =>

@@ -147,6 +147,38 @@ const PINS = {
         }),
       ),
   },
+  lost: {
+    words: "A tool handle whose work went with its server (a shell's or a call's, at a server restart) is named in the next cell's answer, and its methods then say it was lost, with its id; a subagent's handle still answers.",
+    check: inWorker(DEFAULT)(
+        Effect.gen(function* () {
+          // The server's registry: a restart of the server loses its shells; its subagents' sessions stay.
+          let serverWent = false
+          const call: Cell["call"] = (name, input) => {
+            if (name === "subagent") return Effect.succeed<Json>({ sessionID: "ses_c", status: "running" })
+            if (name === "subagents") return Effect.succeed<Json>({ subagents: [{ sessionID: "ses_c", description: "probe", agent: "worker", state: "done", message: "", note: "" }] })
+            if (serverWent && Option.isSome(actedOf(input))) return Effect.fail(new CallFailed({ message: "No shell sh_1 in this session" }))
+            return Effect.succeed<Json>({ id: "sh_1", state: "running", runtimeMs: 1, output: "", next: 0, truncated: false })
+          }
+          const tools = ["shell", "subagent", "subagents"].map((id) => ({ id, description: id }))
+          const run = (source: string) => Workers.use((workers) => workers.evaluate(session, cell(source, tools, call)))
+          yield* run("const sh = await tools.shell({ command: 'x', background: true }); const sub = await tools.subagent({ agent: 'worker', prompt: 'x' }); const holder = { sh }")
+          const { snapshot } = yield* restart
+          expect(snapshot.omitted).toEqual([])
+          serverWent = true
+          const tried = "const tried = async (method) => { try { return (await method()).state } catch (error) { return error.name + ': ' + error.message } }"
+          const after = yield* run(`${tried}; [await tried(() => sh.refresh()), await tried(() => sub.refresh())].join(' | ')`)
+          expect(after.display).toBe("Error: The handle sh_1 was lost: its server went, and the work it ran with it (No shell sh_1 in this session) | done")
+          // This cell answers for the handle it found lost and the value that holds it (the subagent's, refreshed, changed
+          // too); only the lost ones are named.
+          expect([...after.bindings].sort()).toEqual(["holder", "sh", "sub", "tried"])
+          const named = yield* Workers.use((workers) => workers.snapshot(session))
+          expect(named.omitted).toEqual([
+            { name: "sh", reason: "live" },
+            { name: "holder", reason: "live" },
+          ])
+        }),
+      ),
+  },
   whole: {
     words: `The session is stored whole, up to 12 MiB; past that the result names every binding lost. reset: true starts an empty kernel.`,
     check: inWorker({ timeoutMs: 20_000, graceMs: Option.none() })(
