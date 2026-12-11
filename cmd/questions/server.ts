@@ -74,8 +74,11 @@ const blockers = new Set<string>()
  */
 const blockingKeyOf = (sessionID: string) => `blocking:${sessionID}`
 
-/** The value of that key once a cell's cut kept the ask as a handle (the kernel call's hold saw it): a wake holds it then. */
+/** The value of that key for an ask a kernel cell made (a cut may keep it as a handle): a wake holds its asker then. */
 const KEPT_MARK = "kept"
+
+/** The sessions whose own kernel call runs now, in this process: an ask made then is a cell's. */
+const inKernel = new Set<string>()
 
 /** A host session id, as the host's session API takes it. */
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
@@ -479,7 +482,7 @@ export const make = (
       //   case while it waits. The answer (or a release: the orchestrator archived or gone, a withdrawal) ends the
       //   kept call; once its letter is admitted the call returns and the next step starts with it. The owner's
       //   interrupt or the asker's archive stops the execution, the hold with it.
-      // - a wake (`experimental.wake`, before anything is delivered) of an asker whose ask a cut kept: a restart loses
+      // - a wake (`experimental.wake`, before anything is delivered) of an asker whose ask a kernel cell made: a restart loses
       //   the kept call, and its letter ("its server went") wakes the asker with its question still open; it waits
       //   there on the question itself, kept across the restart by its mark, until its answer is admitted. An asker
       //   that asked in its own call is not held there: woken after a restart it asks again and rejoins the question.
@@ -491,7 +494,18 @@ export const make = (
         })
       const mark = (sessionID: string) =>
         Effect.sync(() => blockers.add(sessionID)).pipe(
-          Effect.andThen(Option.match(storage, { onNone: () => Effect.void, onSome: (kept) => Effect.asVoid(kept.setIf(blockingKeyOf(sessionID), true)) })),
+          Effect.andThen(
+            Option.match(storage, {
+              onNone: () => Effect.void,
+              onSome: (kept) =>
+                Effect.suspend(() =>
+                  Option.match(Option.liftPredicate(sessionID, (id) => inKernel.has(id)), {
+                    onSome: () => kept.set(blockingKeyOf(sessionID), KEPT_MARK),
+                    onNone: () => Effect.asVoid(kept.setIf(blockingKeyOf(sessionID), true)),
+                  }),
+                ),
+            }),
+          ),
         )
       const unmark = (sessionID: string) =>
         Effect.sync(() => blockers.delete(sessionID)).pipe(Effect.andThen(Option.match(storage, { onNone: () => Effect.void, onSome: (kept) => kept.remove(blockingKeyOf(sessionID)) })))
@@ -501,7 +515,6 @@ export const make = (
           onNone: () => Effect.succeed(false),
           onSome: (kept) => kept.get(blockingKeyOf(sessionID)).pipe(Effect.map((value) => value === KEPT_MARK)),
         })
-      const markKept = (sessionID: string) => Option.match(storage, { onNone: () => Effect.void, onSome: (kept) => kept.set(blockingKeyOf(sessionID), KEPT_MARK) })
       const isArchived = (sessionID: string) =>
         ctx.session.get({ sessionID: SessionID.make(sessionID) }).pipe(
           Effect.map((session) => Predicate.isNotUndefined(session.time.archived)),
@@ -526,23 +539,29 @@ export const make = (
           return false
         })
       const hold = (sessionID: string) => waiting(sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still }), Effect.asVoid)
-      // A wake holds only an asker whose ask a cut kept: one that asked in its own call and was woken after a restart
+      // A wake holds only an asker whose ask a kernel cell made: one that asked in its own call and was woken after a restart
       // (by its owner, say) goes on and asks again, and its call rejoins the open question.
       yield* ctx.session.hook("experimental.wake", (event) => Effect.when(hold(event.sessionID), keptMarked(event.sessionID)).pipe(Effect.asVoid))
-      // The kernel call's hold: until the kept ask's letter is told. Only the model's own kernel call is held: a call a
+      // The kernel call's hold: while the ask its cell made is open (the cut may not have kept the call yet), then until
+      // the kept call's letter is told. Only the model's own kernel call is held: a call a
       // cell made carries that kernel call's context (on the server its `codemode` is false), and the kept ask's own
       // end, held, would wait on itself forever.
       const keptAsk = (sessionID: string) =>
         Effect.gen(function* () {
           if (!blockers.has(sessionID) || (yield* isArchived(sessionID))) return false
-          const kept = yield* keptCall(sessionID)
-          if (kept) yield* markKept(sessionID)
+          // Its question still open (the cut may not have kept the call yet), or a kept call not yet told.
+          const kept = (yield* questions.held([sessionID])).length > 0 || (yield* keptCall(sessionID))
           // Nothing kept and nothing to wait on: its asks are over, so its mark goes (the next ask marks it again).
-          else if (!(yield* questions.waitsOn(sessionID))) yield* unmark(sessionID)
+          if (!kept && !(yield* questions.waitsOn(sessionID))) yield* unmark(sessionID)
           return kept
         })
+      const ownKernelCall = (event: { readonly tool: string; readonly codemode: boolean }) => event.tool === KERNEL_TOOL && !event.codemode
+      yield* ctx.tool.hook("execute.before", (event) => Effect.sync(() => void Option.liftPredicate(event, ownKernelCall).pipe(Option.map(() => inKernel.add(event.sessionID)))))
       yield* ctx.tool.hook("execute.after", (event) =>
-        Effect.when(keptAsk(event.sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still })), Effect.succeed(event.tool === KERNEL_TOOL && !event.codemode)).pipe(Effect.asVoid),
+        Effect.when(keptAsk(event.sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still })), Effect.succeed(ownKernelCall(event))).pipe(
+          Effect.ensuring(Effect.sync(() => inKernel.delete(event.sessionID))),
+          Effect.asVoid,
+        ),
       )
 
       // A deleted or archived (ended) session's questions go, so none lingers in its root's tray; and the questions
