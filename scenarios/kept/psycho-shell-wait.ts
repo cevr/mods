@@ -6,7 +6,7 @@
 // answer the hold gave back carries "still running" in its `note`, a lost handle or a second look is an error with
 // its words. Never a silent early return, which is how a wait could read as done while four heavy runs went on at once.
 import { Effect, Option } from "effect"
-import { cell, kernelCall, printed, quote, session, SIM } from "../runner/drive.ts"
+import { cell, context, kernelCall, marked, printed, quote, session, SIM, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, PSYCHO_AGENT, type Server } from "../runner/server.ts"
 
@@ -56,7 +56,7 @@ const laws = (out: Record<string, Record<string, string>>, after: Record<string,
     [parsed(got.BGMS ?? "")[0]?.s === "running" && (got.BGNOARG ?? "").includes("still running"), `${engine}: wait(500) answers running at its own limit, and a second look says it is still running (BGMS ${got.BGMS}; BGNOARG ${got.BGNOARG})`] as const,
     [lawful(got.PENDAWAIT ?? ""), `${engine}: a wait started in one cell and awaited in the next ends, or says it did not (${got.PENDAWAIT})`] as const,
     [(after[engine] ?? "").startsWith("threw ") && (after[engine] ?? "").includes("sh_"), `${engine}: after a restart, the shell's wait fails naming it (${after[engine]})`] as const,
-    [/CHILDW=running\/still running.* then (exited\/0|threw|running\/still running)/.test(sub[engine] ?? ""), `${engine}: a subagent's shell past its bound says it is still running, and its wait ends or says so (${sub[engine]})`] as const,
+    [/^running\/still running.* then (exited\/0|threw|running\/still running)/.test(sub[engine] ?? ""), `${engine}: a subagent's shell past its bound says it is still running, and its wait ends or says so (${sub[engine]})`] as const,
   ])
 
 const engines = (server: Server, ids: Record<string, string>) =>
@@ -89,18 +89,14 @@ export const psychoShellWait: Scenario = {
       const waitAfter = "(async () => { try { const h = typeof rs.wait === 'function' ? rs : await tools.shell.handle(rs.id); return sum(await h.wait()) } catch (e) { return 'threw ' + e.name + ': ' + e.message.slice(0, 160) } })()"
       const after = { psycho: yield* run(server, ids.psycho, "PRSAFTER", "(() => { " + SUM + "; return 0 })() || " + waitAfter), bun: yield* run(server, ids.bun, "BRSAFTER", "(() => { " + SUM + "; return 0 })() || " + waitAfter) }
       // A shell behind a subagent turn: the child's cell runs a shell past its bound and waits on it.
-      const child = "const t0 = Date.now(); const h = await tools.shell({ command: 'sleep 6; echo K' }); const a = h.state + '/' + h.note; let b; try { await h.wait(); b = h.state + '/' + h.exitCode + '/' + h.note } catch (e) { b = 'threw ' + e.message.slice(0, 40) }; console.log('CHILDW=' + a + ' then ' + b)"
-      const spawn = (agent: string) => `tools.subagent({ agent: ${quote(agent)}, model: "sim/sim-model", description: "Probe", prompt: ${quote(kernelCall(child) + "\nverify: say SUBDONE")} }).then((s) => { globalThis.kid = s; return s.state })`
-      const readKid = "kid.refresh().then(async () => { const r = await kid.read(); return kid.state + ' ' + (JSON.stringify(r).match(/CHILDW=[^\"\\\\]*/g) ?? []).join(',') })"
+      const child = "const t0 = Date.now(); const h = await tools.shell({ command: 'sleep 6; echo K' }); const a = h.state + '/' + h.note; let b; try { await h.wait(); b = h.state + '/' + h.exitCode + '/' + h.note } catch (e) { b = 'threw ' + e.message.slice(0, 40) }; console.log('CHILD' + 'W=' + a + ' then ' + b)"
+      const spawn = (agent: string) => `tools.subagent({ agent: ${quote(agent)}, model: "sim/sim-model", description: "Probe", prompt: ${quote(kernelCall(child) + "\nverify: say SUBDONE")} }).then((s) => s.sessionID)`
+      // The child's cell prints its line in the child's own session (its mark written apart, so the prompt never holds it).
       const kid = (id: string, mark: string, agent: string) =>
         Effect.gen(function* () {
-          yield* run(server, id, `${mark}SPAWN`, spawn(agent))
-          let seen = "(none)"
-          for (let i = 0; i < 6 && !seen.includes("CHILDW="); i++) {
-            yield* Effect.sleep("5 seconds")
-            seen = yield* run(server, id, `${mark}READ${i}`, readKid)
-          }
-          return seen
+          const child = yield* run(server, id, `${mark}SPAWN`, spawn(agent))
+          const seen = yield* Effect.option(until(context(server, child), (text) => Option.isSome(marked(text, "CHILDW")), 90_000))
+          return Option.getOrElse(Option.flatMap(seen, (text) => marked(text.value, "CHILDW")), () => `(none from ${child})`)
         })
       const sub = { psycho: yield* kid(ids.psycho, "PSUB", "worker"), bun: yield* kid(ids.bun, "BSUB", "general") }
       const notes = [JSON.stringify(out, null, 1), JSON.stringify({ bound, after, sub }, null, 1)]
