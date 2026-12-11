@@ -6,14 +6,17 @@
 // session's `Session.Info` (packages/schema/src/session.ts `Info`): its
 // `parentID` for a subagent, its `title` (a subagent's is the description it
 // was started with, packages/core/src/tool/plugin/subagent.ts `title:
-// input.description`) and its `agent`. A session it does not have fails.
+// input.description`) and its `agent`, and `time.archived` once it is
+// archived. A session it does not have fails.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Option } from "effect"
 import { Family, type SessionInfo } from "../service.ts"
 
 /** The host's sessions, as far as the questions read them. */
 export interface Host {
-  readonly get: (sessionID: string) => Effect.Effect<{ readonly id: string; readonly parentID?: string; readonly title?: string; readonly agent?: string }, unknown>
+  readonly get: (
+    sessionID: string,
+  ) => Effect.Effect<{ readonly id: string; readonly parentID?: string; readonly title?: string; readonly agent?: string; readonly time?: { readonly archived?: unknown } }, unknown>
 }
 
 export const layer = (host: Host) =>
@@ -26,6 +29,7 @@ export const layer = (host: Host) =>
             ...(session.parentID === undefined ? {} : { parentID: session.parentID }),
             ...(session.title === undefined ? {} : { title: session.title }),
             ...(session.agent === undefined ? {} : { agent: session.agent }),
+            ...Option.match(Option.fromUndefinedOr(session.time?.archived), { onNone: () => ({}), onSome: () => ({ archived: true }) }),
           }),
         ),
         Effect.orElseSucceed(() => undefined),

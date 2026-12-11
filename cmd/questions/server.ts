@@ -74,6 +74,12 @@ const blockers = new Set<string>()
  */
 const blockingKeyOf = (sessionID: string) => `blocking:${sessionID}`
 
+/** A host session id, as the host's session API takes it. */
+const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
+
+/** The sessions archived, as this process heard it: the hold never holds one. */
+const archived = new Set<string>()
+
 /** What the agent or the user reads when a call fails. */
 /** The questions one session's part of a form submit names: those answered, then those dismissed. */
 const idsOf = (reply: { readonly answers: ReadonlyArray<{ readonly id: string }>; readonly dismissed: ReadonlyArray<string> }) => [...reply.answers.map((given) => given.id), ...reply.dismissed]
@@ -491,6 +497,8 @@ export const make = (
         )
       const waiting = (sessionID: string) =>
         Effect.gen(function* () {
+          // An archived asker is never held: nobody can answer it, and its kept call's letter is refused.
+          if (archived.has(sessionID)) return yield* Effect.as(unmark(sessionID), false)
           if (!blockers.has(sessionID) && !(yield* marked(sessionID))) return false
           if (yield* questions.waitsOn(sessionID)) return true
           if (blockers.has(sessionID) && (yield* keptCall(sessionID))) return true
@@ -504,9 +512,26 @@ export const make = (
 
       // A deleted or archived (ended) session's questions go, so none lingers in its root's tray; and the questions
       // put to it are released: its subagents blocked on them go on their assumptions.
+      // A blocked asker archived stops, as an owner's interrupt stops it: its question went with it (its blocked call
+      // ended, told why), nobody can answer it, and its parent is told once.
       yield* Effect.forkScoped(
         ctx.event.subscribe({ types: ["session.deleted", "session.archived"] }).pipe(
-          Stream.runForEach((event) => questions.forget(event.data.sessionID).pipe(Effect.andThen(questions.release(event.data.sessionID)), Effect.ignoreCause)),
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              const sessionID = event.data.sessionID
+              const blocked = blockers.has(sessionID) || (yield* marked(sessionID))
+              if (event.type === "session.archived") archived.add(sessionID)
+              yield* questions.forget(sessionID)
+              yield* questions.release(sessionID)
+              if (blocked && event.type === "session.archived") yield* ctx.session.stop({ sessionID: SessionID.make(sessionID) }).pipe(Effect.ignoreCause)
+            }).pipe(Effect.ignoreCause),
+          ),
+          Effect.ignoreCause,
+        ),
+      )
+      yield* Effect.forkScoped(
+        ctx.event.subscribe({ types: ["session.unarchived"] }).pipe(
+          Stream.runForEach((event) => Effect.sync(() => archived.delete(event.data.sessionID))),
           Effect.ignoreCause,
         ),
       )

@@ -65,6 +65,8 @@ export interface SessionInfo {
   /** A subagent's title is the description it was started with. */
   readonly title?: string | undefined
   readonly agent?: string | undefined
+  /** Whether it is archived: its run is over, so nobody answers a question put to it. */
+  readonly archived?: boolean
 }
 
 /** Who a session is and who started it; a session the host does not have is undefined. */

@@ -207,6 +207,13 @@ const waitersOf = (sessionID: string, id: string): ReadonlyArray<Waiter> => [...
 const settle = (sessionID: string, id: string, settlement: Settlement) =>
   Effect.forEach(waitersOf(sessionID, id), (waiter) => Deferred.succeed(waiter.settled, settlement), { discard: true })
 
+/** Settle every wait of `sessionID`'s questions: they are gone with its sheet. */
+const settleAll = (sessionID: string, settlement: Settlement) =>
+  Effect.forEach([...waiters].filter((waiter) => waiter.sessionID === sessionID), (waiter) => Deferred.succeed(waiter.settled, settlement), { discard: true })
+
+/** Why a question went with its asker's sheet: the asker was archived or deleted. */
+export const GONE = "your session was archived or deleted, so your question is gone and nobody can answer it"
+
 /** How an answered or dismissed question of a delivery settles its waiter. */
 const settlementOf = (entry: Answered): Settlement =>
   Match.value(entry).pipe(
@@ -582,8 +589,9 @@ export const layer = Layer.effect(
           onNone: () => askVia(sessionID, input, Option.some({ to, nudge }), waitAll),
         })
         yield* recorded(result).pipe(Effect.ignoreCause)
-        // Put to a session that is gone: nobody can answer.
-        if (Predicate.isUndefined(yield* family.info(to))) yield* release(to)
+        // Put to a session that is gone or archived (its run is over): nobody can answer.
+        const asked = yield* family.info(to)
+        if (Predicate.isUndefined(asked) || asked.archived === true) yield* release(to)
         const settled = yield* Effect.forEach(mine, (waiter) =>
           Effect.map(Deferred.await(waiter.settled), (settlement): Settled => ({ id: waiter.id, question: waiter.question, assume: waiter.assume, ...settlement })),
         )
@@ -658,7 +666,12 @@ export const layer = Layer.effect(
         )
         return [...letters, ...sent].reduce((sum, count) => sum + count, 0)
       }),
-      forget: (sessionID) => lock.withPermits(1)(store.remove(sessionID)).pipe(Effect.andThen(changes.changed(sessionID))),
+      // A question that goes ends the call that waits on it, with why: no handle of it is left waiting on nothing.
+      forget: (sessionID) =>
+        lock.withPermits(1)(store.remove(sessionID)).pipe(
+          Effect.andThen(settleAll(sessionID, { state: "closed", reason: GONE })),
+          Effect.andThen(changes.changed(sessionID)),
+        ),
       askFor: (command) => apply(command.sessionID, (sheet, now) => decideAskFor(sheet, command, now)).pipe(Effect.asVoid),
       asked: Effect.fn("QuestionsModel.asked")(function* (plugin: string) {
         const sessions = yield* store.sessions
