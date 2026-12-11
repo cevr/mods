@@ -15,8 +15,25 @@ import { reportsOf } from "./handback-once.ts"
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
+const Context = Schema.fromJsonString(
+  Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({ type: Schema.String, content: Schema.optional(Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }))) }),
+    ),
+  }),
+)
+const decodeContext = Schema.decodeUnknownOption(Context)
+
 /** The texts of the assistant messages in a session's context that said something, in order. */
-const said = (text: string) => [...plain(text).matchAll(/"type":"assistant"[^]*?"text":"((?:[^"\\]|\\.)*)"/g)].map((found) => found[1] ?? "")
+const said = (text: string) =>
+  Option.match(decodeContext(text), {
+    onNone: () => ["(context unreadable)"],
+    onSome: (read) =>
+      read.data
+        .filter((message) => message.type === "assistant")
+        .map((message) => (message.content ?? []).flatMap((part) => Option.toArray(Option.fromUndefinedOr(part.text))).join(""))
+        .filter((spoken) => spoken.length > 0),
+  })
 
 /** The body of the one report of `child` in the parent's context, and its state. */
 const reportOf = (text: string, child: string) => {
@@ -100,7 +117,7 @@ export const askHeldReport: Scenario = {
         [Option.isSome(answered) && heard.held, `the answer goes (${Option.getOrElse(answered, () => "no answer").slice(0, 120)}) and a report comes`],
         [reportsOf(after, cut.child) === 1, `exactly one report (${reportsOf(after, cut.child)})`],
         [replies.length === 1, `the asker replied once, after the answer (${replies.length})`],
-        [report.body === (replies.at(-1) ?? "").replaceAll("\\n", "\n").trim(), "the report's body is exactly the asker's reply after the answer"],
+        [report.body === (replies.at(-1) ?? "").trim(), "the report's body is exactly the asker's reply after the answer"],
         [archived.child.startsWith("ses_") && archived.asked && runningBefore, "a second asker is held on its question, running"],
         [stopped.held, "archived, it stops running within seconds"],
         [reportsOf(afterArchive.value, archived.child) === 1 && archiveReport.state === "cancelled", `its parent is told once, cancelled (${reportsOf(afterArchive.value, archived.child)}, ${archiveReport.state})`],
