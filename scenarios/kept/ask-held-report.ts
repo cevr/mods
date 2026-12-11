@@ -5,8 +5,8 @@
 //   joins every answer of a task into its report, so a reply made while waiting would show there);
 // - archive: an asker archived while it waits stops within seconds and its parent is told exactly once (cancelled),
 //   and nothing more comes after;
-// - restart: a restart in the middle of the wait loses the kept ask; the asker still says nothing until its answer,
-//   and its one report is exactly its reply after it.
+// - restart: an asker whose cell calls another tool before it asks; a restart in the middle of the wait loses the kept
+//   ask; the asker still says nothing until its answer, and its one report is exactly its reply after it.
 // Each "nothing happens" is stated on the whole record after a later awaited step (no timed wait): a reply or report
 // that leaked while a question was open would be in that record.
 import { Effect, Option, Schema } from "effect"
@@ -60,9 +60,9 @@ const askHandles = (server: Server, child: string) =>
   )
 
 /** The parent's cell starts a worker whose one cell asks `question`; its id once the parent holds the question. */
-const asking = (server: Server, parent: string, question: string, mark: string) =>
+const asking = (server: Server, parent: string, question: string, mark: string, first = "") =>
   Effect.gen(function* () {
-    const ask = `await tools.ask_orchestrator({ questions: [{ question: ${quote(question)}, assume: "8080" }] })`
+    const ask = `${first}await tools.ask_orchestrator({ questions: [{ question: ${quote(question)}, assume: "8080" }] })`
     const started = yield* cell(
       server,
       parent,
@@ -107,7 +107,10 @@ export const askHeldReport: Scenario = {
     const archiveReport = reportOf(toldArchive.value, archived.child)
 
     // Restart in the middle of the wait (measured).
-    const restarted = yield* asking(server, parent, "ASKRESTART which region?", "START3")
+    // Its cell calls another tool first: that call's end runs the tool hooks with the kernel call's context, and must
+    // not make the ask read as the model's own (the wake would then not hold it past the restart). The ask is put only
+    // once that call returned, so a question asked proves it ran.
+    const restarted = yield* asking(server, parent, "ASKRESTART which region?", "START3", `await tools.read({ path: "." }); `)
     yield* server.restart(yield* server.knobs)
     // The restart's loss: the kept ask is gone with its server, and its letter ("its server went") is in the asker.
     const lost = yield* until(askHandles(server, restarted.child), (states) => states.length > 0 && !states.includes("Open") && !states.includes("Settled") && !states.includes("Claimed"), 60_000)
