@@ -513,27 +513,35 @@ const executable = (path: string): boolean =>
 /** The Luau worker of the host whose home is `home`: its path when an executable file stands there; none otherwise. */
 export const luauWorkerOf = (home: string): Option.Option<string> => Option.liftPredicate(luauWorkerPath(home), executable)
 
+/** The agent whose sessions the kernel runs on psychoscript, on every host: that engine runs in the plugin, no worker needed. */
+export const PSYCHO_AGENT = "psycho"
+
 /**
- * The kernel's entry: with the host's Luau worker, the `luau` agent on Luau (the kernel's `engines`) with that worker,
- * every other agent on Bun; without it, the bare directory, as before the Luau engine existed.
+ * The kernel's entry: the `psycho` agent on psychoscript (the kernel's `engines`) on every host; with the host's Luau
+ * worker, the `luau` agent on Luau with that worker too. Every other agent is on Bun, the kernel's default.
  */
 export const kernelEntry = (dir: string, luau: Option.Option<string>): PluginEntry =>
-  Option.match(luau, { onNone: () => dir, onSome: (worker) => ({ package: dir, options: { engines: { [LUAU_AGENT]: "luau" }, worker: [worker] } }) })
-
-/** The agents a tree adds for the host's Luau worker: `luau`, a plain primary agent; none without the worker. */
-export const luauAgents = (luau: Option.Option<string>): Record<string, { readonly description: string; readonly mode: "primary" }> =>
   Option.match(luau, {
-    onNone: () => ({}),
-    onSome: () => ({ [LUAU_AGENT]: { description: "Experimental: an everyday agent whose kernel runs Luau instead of TypeScript", mode: "primary" } }),
+    onNone: () => ({ package: dir, options: { engines: { [PSYCHO_AGENT]: "psychoscript" } } }),
+    onSome: (worker) => ({ package: dir, options: { engines: { [LUAU_AGENT]: "luau", [PSYCHO_AGENT]: "psychoscript" }, worker: [worker] } }),
   })
 
+/** The agents a tree adds for the kernel's engines, each a plain primary agent: `luau` with the host's Luau worker (none without it), and `psycho` on every host. */
+export const engineAgents = (luau: Option.Option<string>) => ({
+  ...Option.match(luau, {
+    onNone: () => ({}),
+    onSome: () => ({ [LUAU_AGENT]: { description: "Experimental: an everyday agent whose kernel runs Luau instead of TypeScript", mode: "primary" } }),
+  }),
+  [PSYCHO_AGENT]: { description: "Experimental: an everyday agent whose kernel runs psychoscript instead of Bun", mode: "primary" },
+})
+
 /**
- * A tree's server overlay (`config/opencode.json`): the build's settings (`treeSettings`), with the `luau` agent beside
- * the roles when the host holds the Luau worker, and the server's plugin entries (`serverEntries`).
+ * A tree's server overlay (`config/opencode.json`): the build's settings (`treeSettings`), with the kernel's engine
+ * agents beside the roles (`engineAgents`), and the server's plugin entries (`serverEntries`).
  */
 export const treeOverlay = (facts: HostFacts, dirOf: (name: string) => string) => {
   const settings = treeSettings(facts.catalog)
-  return { ...settings, agents: { ...settings.agents, ...luauAgents(facts.luau) }, plugins: serverEntries(facts, dirOf) }
+  return { ...settings, agents: { ...settings.agents, ...engineAgents(facts.luau) }, plugins: serverEntries(facts, dirOf) }
 }
 
 /** The facts of the host `where` (this checkout on this host, by default). */
