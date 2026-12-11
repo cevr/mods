@@ -59,15 +59,12 @@ const laws = (out: Record<string, Record<string, string>>, after: Record<string,
     [/^running\/still running.* then (exited\/0|threw|running\/still running)/.test(sub[engine] ?? ""), `${engine}: a subagent's shell past its bound says it is still running, and its wait ends or says so (${sub[engine]})`] as const,
   ])
 
-const engines = (server: Server, ids: Record<string, string>) =>
+/** The cases on one engine's session, in order. */
+const cases = (server: Server, engine: string, id: string) =>
   Effect.gen(function* () {
-    const out: Record<string, Record<string, string>> = {}
-    for (const [engine, id] of Object.entries(ids)) {
-      const got: Record<string, string> = {}
-      for (const [mark, body] of CASES) got[mark] = yield* run(server, id, engine.slice(0, 1).toUpperCase() + mark, body)
-      out[engine] = got
-    }
-    return out
+    const got: Record<string, string> = {}
+    for (const [mark, body] of CASES) got[mark] = yield* run(server, id, engine.slice(0, 1).toUpperCase() + mark, body)
+    return got
   })
 
 export const psychoShellWait: Scenario = {
@@ -81,13 +78,21 @@ export const psychoShellWait: Scenario = {
     return yield* Effect.gen(function* () {
       yield* server.restart(KNOBS)
       const ids = { psycho: yield* session(server, SIM, PSYCHO_AGENT), bun: yield* session(server) }
-      const out = yield* engines(server, ids)
       // A shell bound before a restart, waited on after it.
       const bind = "tools.shell({ command: 'sleep 30', background: true }).then((h) => { globalThis.rs = h; return h.state })"
-      const bound = { psycho: yield* run(server, ids.psycho, "PRSBIND", bind), bun: yield* run(server, ids.bun, "BRSBIND", bind) }
+      // The engines side by side, each session's cells one after another.
+      const each = (engine: "psycho" | "bun", mark: string) =>
+        Effect.gen(function* () {
+          const got = yield* cases(server, engine, ids[engine])
+          return { got, bound: yield* run(server, ids[engine], `${mark}RSBIND`, bind) }
+        })
+      const [p, b] = yield* Effect.all([each("psycho", "P"), each("bun", "B")], { concurrency: 2 })
+      const out = { psycho: p.got, bun: b.got }
+      const bound = { psycho: p.bound, bun: b.bound }
       yield* server.restart(KNOBS)
       const waitAfter = "(async () => { try { const h = typeof rs.wait === 'function' ? rs : await tools.shell.handle(rs.id); return sum(await h.wait()) } catch (e) { return 'threw ' + e.name + ': ' + e.message.slice(0, 160) } })()"
-      const after = { psycho: yield* run(server, ids.psycho, "PRSAFTER", "(() => { " + SUM + "; return 0 })() || " + waitAfter), bun: yield* run(server, ids.bun, "BRSAFTER", "(() => { " + SUM + "; return 0 })() || " + waitAfter) }
+      const [afterP, afterB] = yield* Effect.all([run(server, ids.psycho, "PRSAFTER", `(${SUM}, ${waitAfter})`), run(server, ids.bun, "BRSAFTER", `(${SUM}, ${waitAfter})`)], { concurrency: 2 })
+      const after = { psycho: afterP, bun: afterB }
       // A shell behind a subagent turn: the child's cell runs a shell past its bound and waits on it.
       const child = "const t0 = Date.now(); const h = await tools.shell({ command: 'sleep 6; echo K' }); const a = h.state + '/' + h.note; let b; try { await h.wait(); b = h.state + '/' + h.exitCode + '/' + h.note } catch (e) { b = 'threw ' + e.message.slice(0, 40) }; console.log('CHILD' + 'W=' + a + ' then ' + b)"
       const spawn = (agent: string) => `tools.subagent({ agent: ${quote(agent)}, model: "sim/sim-model", description: "Probe", prompt: ${quote(kernelCall(child) + "\nverify: say SUBDONE")} }).then((s) => s.sessionID)`
@@ -95,10 +100,11 @@ export const psychoShellWait: Scenario = {
       const kid = (id: string, mark: string, agent: string) =>
         Effect.gen(function* () {
           const child = yield* run(server, id, `${mark}SPAWN`, spawn(agent))
-          const seen = yield* Effect.option(until(context(server, child), (text) => Option.isSome(marked(text, "CHILDW")), 90_000))
+          const seen = yield* Effect.option(until(context(server, child), (text) => Option.isSome(marked(text, "CHILDW")), 45_000))
           return Option.getOrElse(Option.flatMap(seen, (text) => marked(text.value, "CHILDW")), () => `(none from ${child})`)
         })
-      const sub = { psycho: yield* kid(ids.psycho, "PSUB", "worker"), bun: yield* kid(ids.bun, "BSUB", "general") }
+      const [subP, subB] = yield* Effect.all([kid(ids.psycho, "PSUB", "worker"), kid(ids.bun, "BSUB", "general")], { concurrency: 2 })
+      const sub = { psycho: subP, bun: subB }
       const notes = [JSON.stringify(out, null, 1), JSON.stringify({ bound, after, sub }, null, 1)]
       return outcomeOf(laws(out, after, sub), notes)
     }).pipe(Effect.ensuring(Effect.ignore(server.restart(DEFAULT_KNOBS))))
