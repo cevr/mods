@@ -178,7 +178,17 @@ const none: Cell["call"] = () => Effect.fail(new CallFailed({ message: "no tools
 const cell = (source: string, call: Cell["call"] = none): Cell => ({ source, tools: [{ id: "echo", description: "says it back" }], call })
 
 /** `layer` is the workers under test; each test's start in a directory `directoryOf` acquires in the test's scope. */
-export const workersLaws = (name: string, layer: () => Layer.Layer<Workers>, directoryOf: Effect.Effect<string, never, Scope.Scope>) =>
+/** Where an engine answers a law otherwise than Bun, each said, with why, where the engine's laws are run. */
+export interface LawsOn {
+  /** What a cell shows when it reads a tool no listing has, without calling it, and catches what that throws. */
+  readonly unknownToolRead: string
+  /** A cell that never ends until it is interrupted. */
+  readonly hang: Cell
+}
+
+export const BUN_LAWS: LawsOn = { unknownToolRead: "tools.nope is not a tool here. Tools: tools.echo", hang: cell("await new Promise(() => {})") }
+
+export const workersLaws = (name: string, layer: () => Layer.Layer<Workers>, directoryOf: Effect.Effect<string, never, Scope.Scope>, on: LawsOn = BUN_LAWS) =>
   describe(`${name} keeps the Workers laws`, () => {
     test("a started worker is alive and keeps its bindings from one cell to the next", () =>
       check(
@@ -271,9 +281,7 @@ export const workersLaws = (name: string, layer: () => Layer.Layer<Workers>, dir
             expect(answer.display).toBe(told)
           }
           // A tool no rule withholds still answers only that it is not one.
-          expect((yield* workers.evaluate(first, { ...withheld, source: "(() => { try { tools.nope } catch (error) { return error.message } })()" })).display).toBe(
-            "tools.nope is not a tool here. Tools: tools.echo",
-          )
+          expect((yield* workers.evaluate(first, { ...withheld, source: "(() => { try { tools.nope } catch (error) { return error.message } })()" })).display).toBe(on.unknownToolRead)
         }),
       ))
 
@@ -303,7 +311,7 @@ export const workersLaws = (name: string, layer: () => Layer.Layer<Workers>, dir
           const workers = yield* Workers
           const directory = yield* directoryOf
           yield* workers.start(first, directory)
-          const hung = yield* Effect.timeoutOrElse(workers.evaluate(first, cell("await new Promise(() => {})")), {
+          const hung = yield* Effect.timeoutOrElse(workers.evaluate(first, on.hang), {
             duration: "200 millis",
             orElse: () => Effect.succeed("interrupted"),
           })

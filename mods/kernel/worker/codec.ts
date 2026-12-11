@@ -23,6 +23,7 @@
  */
 import { deserialize, serialize } from "bun:jsc"
 import { types } from "node:util"
+import { Predicate } from "effect"
 import type { Json, Omission, OmissionReason, Snapshot, SnapshotBinding } from "../frame.ts"
 import { MAX_BINDING_BYTES, MAX_SNAPSHOT_BYTES } from "../limits.ts"
 /** How deep the copy goes; the serializer recurses, so a deeper value fails there anyway. */
@@ -214,8 +215,10 @@ class Budget {
  * leaves as they are, errors as stand-ins. Fixups are keyed by the copy's
  * objects until the walk numbers them.
  */
-const copyOf = (root: unknown, budget: Budget, classes: Classes): { readonly copy: unknown; readonly needs: ReadonlyMap<object, Need> } | Omitted => {
+const copyOf = (root: unknown, budget: Budget, classes: Classes): { readonly copy: unknown; readonly needs: ReadonlyMap<object, Need>; readonly hollow: boolean } | Omitted => {
   const copies = new MapConstructor<object, unknown>()
+  /** Whether the copy leaves out a hidden method (a live handle's): the value comes back, its methods do not. */
+  let hollow = false
   const needs = new MapConstructor<object, Need>()
   /** Containers whose copies are made but not filled. */
   const queue: Array<{ readonly from: object; readonly to: object; readonly depth: number }> = []
@@ -319,7 +322,10 @@ const copyOf = (root: unknown, budget: Budget, classes: Classes): { readonly cop
       const key = keys[index]
       if (typeof key !== "string") continue
       const descriptor = descriptorOf(from, key)
-      if (descriptor === undefined || descriptor.enumerable !== true) continue
+      if (descriptor?.enumerable !== true) {
+        if (Predicate.isFunction(descriptor?.value)) hollow = true
+        continue
+      }
       if (!hasOwn(descriptor, "value")) return new Omitted("unsupported")
       if (!budget.text(key)) return new Omitted("too-large")
       const copied = visit(descriptor.value, depth + 1)
@@ -338,7 +344,7 @@ const copyOf = (root: unknown, budget: Budget, classes: Classes): { readonly cop
       const failed = fill(next.from, next.to, next.depth)
       if (failed) return failed
     }
-    return { copy, needs }
+    return { copy, needs, hollow }
   } catch {
     // A namespace's binding before its module ran, or a host object that refuses to be read.
     return new Omitted("unsupported")
@@ -386,7 +392,7 @@ const walk = (root: unknown): ReadonlyArray<object> => {
 }
 
 /** One binding as a stored clone, or why it cannot be one. */
-const encodeBinding = (value: unknown, limit: number, classes: Classes): { readonly json: Json; readonly bytes: number } | Omitted => {
+const encodeBinding = (value: unknown, limit: number, classes: Classes): { readonly json: Json; readonly bytes: number; readonly hollow: boolean } | Omitted => {
   const copied = copyOf(value, new Budget(limit), classes)
   if (copied instanceof Omitted) return copied
   let bytes: Uint8Array
@@ -406,7 +412,7 @@ const encodeBinding = (value: unknown, limit: number, classes: Classes): { reado
   }
   const clone = apply(toBase64, bytes, []) as string
   const json: Json = fixups.length > 0 ? { [CLONE_TAG]: "clone", data: clone, fixups } : { [CLONE_TAG]: "clone", data: clone }
-  return { json, bytes: bytes.byteLength }
+  return { json, bytes: bytes.byteLength, hollow: copied.hollow }
 }
 
 /**
@@ -423,6 +429,8 @@ export const encodeSnapshot = (namespace: ReadonlyMap<string, unknown>, classes:
       if (encoded instanceof Omitted) return append(omitted, { name, reason: encoded.reason })
       left -= encoded.bytes
       append(bindings, { name, value: encoded.json })
+      // Its data is stored, but a method it has (a live handle's) is not: it comes back and fails on use, so it is named.
+      if (encoded.hollow) append(omitted, { name, reason: "live" })
     },
   ])
   return { bindings, omitted }

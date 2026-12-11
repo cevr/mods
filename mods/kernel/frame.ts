@@ -27,6 +27,8 @@ export interface Withheld extends Schema.Schema.Type<typeof Withheld> {}
 export const OmissionReason = Schema.Union([
   Schema.Literals(["function", "live", "unsupported", "too-deep", "too-large"]),
   Schema.TemplateLiteral(["instance of ", Schema.String]),
+  // A function that reads a binding a restore cannot bring back alive: it would come back and fail on use.
+  Schema.TemplateLiteral(["uses ", Schema.String]),
 ])
 export type OmissionReason = typeof OmissionReason.Type
 
@@ -63,7 +65,8 @@ export interface Evaluation extends Schema.Schema.Type<typeof Evaluation> {}
  * when the compute budget ran out, a call it awaited answered with work still running, or a permission ask stood
  * open past its limit.
  */
-export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking", "status"])
+// "compute": a worker that yields while it computes (psychoscript) heard its cut when its compute ran out.
+export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking", "status", "compute"])
 export type CutReason = typeof CutReason.Type
 
 /** Where one of the cell's calls stood when the host decided the cut. */

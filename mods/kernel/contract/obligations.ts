@@ -70,6 +70,63 @@ export const runCell = (worker: Worker, source: string, listed: ReadonlyArray<To
 
 const scoped = <A, E, R>(body: Effect.Effect<A, E, R>) => Effect.scoped(body)
 
+/** What the liveness table's tools answer: a shell tool's handle data, running at first and exited once acted on. */
+const SHELL_RUNNING = { id: "sh_1", state: "running", runtimeMs: 5, output: "out\n", next: 4, truncated: false }
+const SHELL_EXITED = { id: "sh_1", state: "exited", runtimeMs: 5, output: "more\n", next: 9, truncated: false, exitCode: 0 }
+const Acted = Schema.Struct({ action: Schema.String })
+const shellAnswer = (input: Schema.Json): Option.Option<Answer> =>
+  Option.some(Answer.Value({ value: Option.match(Schema.decodeUnknownOption(Acted)(input), { onNone: () => SHELL_RUNNING, onSome: () => SHELL_EXITED }) }))
+
+const ENDED = { true: "ok", false: "failed" } as const
+
+/** A use's outcome as W13 compares it: how the cell ended, or that it gave no end. */
+const outcomeOf = (worker: Worker, source: string, listed: ReadonlyArray<Tool>) =>
+  runCell(worker, source, listed, shellAnswer).pipe(
+    Effect.map(({ ended }) => `${ENDED[`${ended.ok}`]}: ${ended.display}`),
+    Effect.catchTag("Missing", () => Effect.succeed("no end")),
+  )
+
+/**
+ * W13's liveness: each binding of the table is made in one worker, which is snapshotted and then uses each; a fresh
+ * worker restores the snapshot and uses each again. A binding the snapshot leaves out must be named; one it carries
+ * must use as it did before (a use that throws or hangs only after the restore is a dead binding), unless named; and
+ * one it carries and names must indeed be dead, so a store that carries everything alive names nothing.
+ */
+const liveness = (context: Context, table: Option.Option.Value<Cells["liveness"]>) =>
+  Effect.gen(function* () {
+    const listed = tools(...table.tools)
+    const { snapshot, before } = yield* scoped(
+      Effect.gen(function* () {
+        const worker = yield* started(context)
+        for (const bind of table.binds) {
+          const made = yield* runCell(worker, bind.make, listed, shellAnswer)
+          yield* ensure(made.ended.ok, `${bind.name} was not made: ${made.ended.display}`)
+        }
+        yield* worker.snapshot
+        const snapshot = yield* worker.take(is("Stored"), READY_MS)
+        const before = new Map<string, string>()
+        for (const bind of table.binds) before.set(bind.name, yield* outcomeOf(worker, bind.use, listed))
+        return { snapshot, before }
+      }),
+    )
+    yield* onWorker((_, worker) =>
+      Effect.gen(function* () {
+        yield* worker.restore(snapshot.bindings)
+        yield* worker.take(is("Restored"), READY_MS)
+        for (const bind of table.binds) {
+          const named = snapshot.omitted.includes(bind.name)
+          const carried = snapshot.bindings.some((each) => each.name === bind.name)
+          yield* ensure(carried || named, `${bind.name} is neither carried nor named`)
+          if (!carried) continue
+          const was = before.get(bind.name)!
+          const after = yield* outcomeOf(worker, bind.use, listed)
+          if (named) yield* ensure(after !== was, `${bind.name} is named but comes back alive: ${after}`)
+          else yield* ensure(after === was, `${bind.name} is carried but dead and not named: before ${was}; after ${after}`)
+        }
+      }),
+    )(context)
+  })
+
 /** The obligations a transcript of a single worker exercises, replayed by W20. */
 const single = {
   W3: (context: Context, worker: Worker) =>
@@ -309,21 +366,26 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
   },
   {
     id: "W13",
-    title: "answers a snapshot with its data bindings, and names each one it cannot carry as omitted",
+    title: "a snapshot names every binding a restore cannot give back alive: each it leaves out, and each it carries that would fail on use",
     needs: ["snapshot"],
     check: (context) =>
-      Effect.forEach(Option.toArray(context.cells.stored), (cell) =>
-        onWorker((_, worker) =>
-          Effect.gen(function* () {
-            const bound = yield* runCell(worker, cell.source)
-            yield* ensure(bound.ended.ok, `the cell failed: ${bound.ended.display}`)
-            yield* worker.snapshot
-            const stored = yield* worker.take(is("Stored"), READY_MS)
-            yield* ensure(stored.bindings.some((each) => each.name === cell.kept), "the data binding is stored")
-            yield* ensure(stored.omitted.includes(cell.live) && !stored.bindings.some((each) => each.name === cell.live), "the live binding is omitted, not stored")
-          }),
-        )(context),
-      ),
+      Effect.gen(function* () {
+        for (const cell of Option.toArray(context.cells.stored))
+          yield* onWorker((_, worker) =>
+            Effect.gen(function* () {
+              const bound = yield* runCell(worker, cell.source)
+              yield* ensure(bound.ended.ok, `the cell failed: ${bound.ended.display}`)
+              yield* worker.snapshot
+              const stored = yield* worker.take(is("Stored"), READY_MS)
+              yield* ensure(stored.bindings.some((each) => each.name === cell.kept), "the data binding is stored")
+              const named = stored.omitted.includes(cell.live)
+              // Without a liveness table nothing can show a stored live binding alive, so it must be left out and named.
+              if (Option.isNone(context.cells.liveness)) yield* ensure(named && !stored.bindings.some((each) => each.name === cell.live), "the live binding is omitted, not stored")
+              else yield* ensure(named || stored.bindings.some((each) => each.name === cell.live), "the live binding is stored or named")
+            }),
+          )(context)
+        for (const table of Option.toArray(context.cells.liveness)) yield* liveness(context, table)
+      }),
   },
   {
     id: "W14",

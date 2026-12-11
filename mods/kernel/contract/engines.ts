@@ -41,6 +41,12 @@ export interface Cells {
   readonly attach: Option.Option<{ readonly source: string; readonly files: ReadonlyArray<string> }>
   /** Binds `kept` to plain data and `live` to something the store cannot carry; `readKept` ends on the data. */
   readonly stored: Option.Option<{ readonly source: string; readonly kept: string; readonly live: string; readonly readKept: string; readonly display: string }>
+  /**
+   * W13's liveness table: bindings of each kind a restart may not bring back alive, each made by `make` and used by
+   * `use` (a cell that ends on what the use gave, a hang shown within a second), with `tools` listed and answered as
+   * a shell tool. None where the store's kinds are only data: the `stored` cell asks it.
+   */
+  readonly liveness: Option.Option<{ readonly tools: ReadonlyArray<string>; readonly binds: ReadonlyArray<{ readonly name: string; readonly make: string; readonly use: string }> }>
   /** Awaits a call of `tool` the host answers as still running, and ends on the handle's id. */
   readonly held: Option.Option<{ readonly source: string; readonly tool: string }>
   /** Decodes JSON_TEXT inside the cell and ends on the value encoded back as JSON: `display`, JSON_TEXT itself. */
@@ -50,6 +56,28 @@ export interface Cells {
   /** Ends on a table's missing field (`nil`), and in another cell on an empty string (`empty`): the two displays differ. */
   readonly nilAndEmpty: Option.Option<{ readonly nil: { readonly source: string; readonly display: string }; readonly empty: { readonly source: string; readonly display: string } }>
 }
+
+/** A use that ends on how `expr` settled, or "hangs" past a second. */
+const race = (expr: string) =>
+  `await Promise.race([(${expr}).then((v) => "settled: " + JSON.stringify(v), (e) => "rejected: " + e.name), new Promise((r) => setTimeout(() => r("hangs"), 1000))])`
+
+/** W13's liveness table on Bun's cells: each kind the restart probe found (closures to calls in flight). */
+const LIVENESS = [
+  { name: "inc", make: "let count = 0; const inc = () => ++count; inc()", use: "inc()" },
+  { name: "acc", make: "class Acc { n = 1; get twice() { return this.n * 2 } add() { this.n++; return this } }; const acc = new Acc().add()", use: "[acc instanceof Acc, acc.add().twice]" },
+  { name: "g", make: "function* gen() { yield 1; yield 2; yield 3 }; const g = gen(); g.next()", use: "g.next().value" },
+  { name: "kept", make: "const kept = { list: [1, 2], when: new Date(0), m: new Map([[1, 'a']]) }", use: "[kept.list.join(','), kept.when.getTime(), kept.m.get(1)]" },
+  { name: "forever", make: "const forever = new Promise(() => {})", use: race("forever") },
+  { name: "later", make: "const later = Promise.resolve(7)", use: race("later") },
+  { name: "timer", make: "const timer = new Promise((r) => setTimeout(() => r('rang'), 200))", use: race("timer") },
+  { name: "sh", make: "const sh = await tools.shell({ command: 'x' })", use: "[sh.id, sh.output, (await sh.wait()).output, sh.state]" },
+  { name: "readSh", make: "const readSh = async () => (await sh.refresh()).state", use: "await readSh()" },
+  { name: "it", make: "async function* ag() { yield 'a'; yield 'b' }; const it = ag(); await it.next()", use: "(await it.next()).value" },
+  // Each use reads a copy of the body, so the body stays unread for the next use and the restore.
+  { name: "resp", make: "const resp = await fetch('data:text/plain,hello')", use: race("resp.clone().text()") },
+  { name: "readResp", make: "const readResp = () => resp.clone().text()", use: race("readResp()") },
+  { name: "unanswered", make: "const unanswered = tools.shell({ command: 'y' })", use: race("unanswered.then((h) => h.id)") },
+]
 
 /** How a cell's several returned values show: each as a single value shows, separated by a tab, as print separates them. */
 const MULTI_SHOWN = '1\ttwo\t{"three":3}'
@@ -88,6 +116,7 @@ const bunCells: Cells = {
   clockAndRandom: { source: "`${Date.now()} ${Math.random()}`" },
   attach: Option.some({ source: 'attach("a.png", "b.png", "a.png")', files: ["a.png", "b.png"] }),
   stored: Option.some({ source: "let kept = { list: [1, 2] }; let live = new Promise(() => {})", kept: "kept", live: "live", readKept: "kept.list.join(',')", display: "1,2" }),
+  liveness: Option.some({ tools: ["shell"], binds: LIVENESS }),
   held: Option.some({ source: "let id; try { await tools.echo({}) } catch (error) { id = error.handle.id }; id", tool: "echo" }),
   json: { source: `JSON.stringify(JSON.parse(${jsonText(JSON_TEXT)}))`, display: JSON_SHOWN },
   // A JavaScript cell ends on one value.
@@ -165,6 +194,7 @@ const fakeCells: Cells = {
   clockAndRandom: { source: steps({ now: "t" }, { random: "r" }, { showVars: ["t", "r"] }) },
   attach: Option.none(),
   stored: Option.some(FAKE_STORED),
+  liveness: Option.none(),
   held: Option.none(),
   json: { source: steps({ decode: JSON_TEXT, as: "t" }, { encode: "t", as: "text" }, { showVar: "text" }), display: JSON_SHOWN },
   multiValue: Option.some({ source: steps({ showMany: [1, "two", { three: 3 }] }), display: MULTI_SHOWN }),
@@ -199,6 +229,7 @@ const luauCells: Cells = {
   clockAndRandom: { source: 'return tostring(kernel.clock) .. " " .. tostring(math.random())' },
   attach: Option.none(),
   stored: Option.some(LUAU_STORED),
+  liveness: Option.none(),
   held: Option.none(),
   // A JSON string is a Luau string literal: json.decode reads the text, json.encode writes keys in byte order.
   json: { source: `return json.encode(json.decode(${jsonText(JSON_TEXT)}))`, display: JSON_SHOWN },
@@ -211,6 +242,13 @@ const luauCells: Cells = {
  * cells are Bun's, word for word: the same TypeScript, the same tools surface, the same `stored` cell.
  */
 const psychoscriptCells: Cells = bunCells
+
+/**
+ * The psychoscript build this column last passed on: its version (exact, as mods/kernel/package.json pins it) and the
+ * build hash its snapshots carry. worker/psycho-pin.test.ts fails when the installed engine is another, so an upgrade
+ * changes these only together with a green `bun test mods/kernel/contract` on the new build.
+ */
+export const PSYCHOSCRIPT_CHECKED = { version: "0.17.0", build: "e0febec91949bea7" } as const
 
 /** The engines. `bun` is today's worker; `fake` the line-JSON stand-in (line-json-fake.ts). */
 export const ENGINES = {
