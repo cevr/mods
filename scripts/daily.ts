@@ -516,14 +516,20 @@ export const luauWorkerOf = (home: string): Option.Option<string> => Option.lift
 /** The agent whose sessions the kernel runs on psychoscript, on every host: that engine runs in the plugin, no worker needed. */
 export const PSYCHO_AGENT = "psycho"
 
+/** The role on psychoscript for a live trial (the owner's word, 2026-12-11), on every host: the role's own definition stays as the build writes it. */
+export const PSYCHO_TRIAL_AGENT = "implementor"
+
+/** The agents the kernel runs on psychoscript. */
+const PSYCHO_ENGINES = { [PSYCHO_AGENT]: "psychoscript", [PSYCHO_TRIAL_AGENT]: "psychoscript" }
+
 /**
- * The kernel's entry: the `psycho` agent on psychoscript (the kernel's `engines`) on every host; with the host's Luau
- * worker, the `luau` agent on Luau with that worker too. Every other agent is on Bun, the kernel's default.
+ * The kernel's entry: the `psycho` agent and the trial role on psychoscript (the kernel's `engines`) on every host; with
+ * the host's Luau worker, the `luau` agent on Luau with that worker too. Every other agent is on Bun, the kernel's default.
  */
 export const kernelEntry = (dir: string, luau: Option.Option<string>): PluginEntry =>
   Option.match(luau, {
-    onNone: () => ({ package: dir, options: { engines: { [PSYCHO_AGENT]: "psychoscript" } } }),
-    onSome: (worker) => ({ package: dir, options: { engines: { [LUAU_AGENT]: "luau", [PSYCHO_AGENT]: "psychoscript" }, worker: [worker] } }),
+    onNone: () => ({ package: dir, options: { engines: PSYCHO_ENGINES } }),
+    onSome: (worker) => ({ package: dir, options: { engines: { [LUAU_AGENT]: "luau", ...PSYCHO_ENGINES }, worker: [worker] } }),
   })
 
 /** The agents a tree adds for the kernel's engines, each a plain primary agent: `luau` with the host's Luau worker (none without it), and `psycho` on every host. */

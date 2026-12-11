@@ -14,7 +14,7 @@ import { StoreSource } from "../mods/pool/anthropic/store/store.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { SERVER_PLUGINS } from "../mods/update/trees.ts"
 import { settingsFor } from "../mods/update/process/install.ts"
-import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, LUAU_AGENT, PSYCHO_AGENT, luauWorkerOf, luauWorkerPath, treeOverlay } from "./daily.ts"
+import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, LUAU_AGENT, PSYCHO_AGENT, PSYCHO_TRIAL_AGENT, luauWorkerOf, luauWorkerPath, treeOverlay } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
 import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
@@ -998,6 +998,7 @@ describe("a tree made before the logins are carried (daily --stage-only on a cle
 // `luauWorkerPath`, under the user's data dir): a host that holds it also maps `luau` to Luau with that worker and defines
 // `luau`, byte for byte as before psycho. Every agent the map does not name runs on Bun, the kernel's default: the
 // kernel's own option laws state it (cmd/kernel/server.test.ts, "psychoscript law (a)" and the Luau engine's laws).
+// The live trial: the role `implementor` is mapped to psychoscript too, on every host, its own definition untouched.
 describe("the kernel's engines in a build's overlay", () => {
   const settings = (host: string) => settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" })
   const factsOf = (host: string, luau: Option.Option<string>) => ({ host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), luau, settings: settings(host) })
@@ -1005,6 +1006,11 @@ describe("the kernel's engines in a build's overlay", () => {
   const WORKER = "/h/.local/share/opencode-kernel/bin/atlas-kernel"
   const PSYCHO = { description: "Experimental: an everyday agent whose kernel runs psychoscript instead of Bun", mode: "primary" }
   const LUAU = { description: "Experimental: an everyday agent whose kernel runs Luau instead of TypeScript", mode: "primary" }
+
+  test("the trial agent is a role the build already defines, and no engine agent", () => {
+    expect(Object.keys(treeSettings(CATALOG).agents)).toContain(PSYCHO_TRIAL_AGENT)
+    expect([LUAU_AGENT, PSYCHO_AGENT]).not.toContain(PSYCHO_TRIAL_AGENT)
+  })
 
   test("the worker counts only as an executable file at the durable path under the home", () => {
     using scratch = scratchDir("daily-luau-")
@@ -1027,7 +1033,7 @@ describe("the kernel's engines in a build's overlay", () => {
     for (const host of FLEET.keys()) {
       const facts = factsOf(host, Option.none())
       const overlay = treeOverlay(facts, dirOf)
-      expect(kernelOf(overlay.plugins)).toEqual(Option.some({ package: "/t/kernel", options: { engines: { [PSYCHO_AGENT]: "psychoscript" } } }))
+      expect(kernelOf(overlay.plugins)).toEqual(Option.some({ package: "/t/kernel", options: { engines: { [PSYCHO_AGENT]: "psychoscript", [PSYCHO_TRIAL_AGENT]: "psychoscript" } } }))
       expect(overlay.plugins).not.toContain("/t/kernel")
       expect(jsonOf(overlay)).not.toContain("luau")
       // The roles as before, byte for byte, then psycho, a plain primary agent; the plugins are the server's entries.
@@ -1039,7 +1045,7 @@ describe("the kernel's engines in a build's overlay", () => {
     const facts = factsOf("bite-cristian", Option.some(WORKER))
     const overlay = treeOverlay(facts, dirOf)
     // The luau mapping and the worker in the bytes they had before psycho, psycho's mapping after luau's.
-    expect(jsonOf(kernelOf(overlay.plugins).pipe(Option.getOrThrow))).toBe(jsonOf({ package: "/t/kernel", options: { engines: { [LUAU_AGENT]: "luau", [PSYCHO_AGENT]: "psychoscript" }, worker: [WORKER] } }))
+    expect(jsonOf(kernelOf(overlay.plugins).pipe(Option.getOrThrow))).toBe(jsonOf({ package: "/t/kernel", options: { engines: { [LUAU_AGENT]: "luau", [PSYCHO_AGENT]: "psychoscript", [PSYCHO_TRIAL_AGENT]: "psychoscript" }, worker: [WORKER] } }))
     expect(overlay.plugins).not.toContain("/t/kernel")
     // The roles, then luau as it was, then psycho.
     expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [LUAU_AGENT]: LUAU, [PSYCHO_AGENT]: PSYCHO }, plugins: serverEntries(facts, dirOf) }))
