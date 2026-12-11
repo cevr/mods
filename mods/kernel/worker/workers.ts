@@ -38,6 +38,8 @@ import { encodeFrame, makeFrameReader, makeOutputScanner, oversized, REQUEST_FD,
 
 /** The worker entry. */
 export const WORKER = join(import.meta.dir, "program.ts")
+/** The worker on the psychoscript engine (psycho-program.ts): the same frames, its cells in a psychoscript session. */
+export const PSYCHO_WORKER = join(import.meta.dir, "psycho-program.ts")
 
 /** The workers' settings, from the plugin's options. */
 export interface Config {
@@ -53,6 +55,8 @@ export interface Config {
   readonly graceMs?: number
   /** The Bun to run; defaults to this process's own executable. */
   readonly runtime?: string
+  /** The worker program; `WORKER` (the Bun engine) when absent. */
+  readonly program?: string
 }
 
 const STOPPED = "The kernel was stopped"
@@ -660,7 +664,7 @@ export const layer = (config: Config) =>
                 config.runtime ?? process.execPath,
                 "--config=/dev/null",
                 "--no-env-file",
-                WORKER,
+                config.program ?? WORKER,
               ],
               {
                 cwd: directory,

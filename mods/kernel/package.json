@@ -8,7 +8,8 @@
     "./*": "./*.ts"
   },
   "dependencies": {
-    "@dotfiles/decider": "workspace:*"
+    "@dotfiles/decider": "workspace:*",
+    "psychoscript": "0.17.0"
   },
   "peerDependencies": {
     "oxc-parser": "0.157.0"

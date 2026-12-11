@@ -3,7 +3,7 @@
 // Luau worker) is a new column, never a change to an obligation. Every source,
 // every engine-specific expected text and each expected difference lives here.
 import { Config, Effect, Option, Path, Schema } from "effect"
-import { WORKER } from "../worker/workers.ts"
+import { PSYCHO_WORKER, WORKER } from "../worker/workers.ts"
 import type { Adapter } from "./adapter.ts"
 import { bunFrames } from "./bun-frames.ts"
 import { lineJson } from "./line-json.ts"
@@ -206,6 +206,12 @@ const luauCells: Cells = {
   nilAndEmpty: Option.some({ nil: { source: "local t = {} return t.missing", display: "nil" }, empty: { source: 'return ""', display: '""' } }),
 }
 
+/**
+ * The psychoscript worker (worker/psycho-program.ts): Bun's frames and host, its cells in a psychoscript session. The
+ * cells are Bun's, word for word: the same TypeScript, the same tools surface, the same `stored` cell.
+ */
+const psychoscriptCells: Cells = bunCells
+
 /** The engines. `bun` is today's worker; `fake` the line-JSON stand-in (line-json-fake.ts). */
 export const ENGINES = {
   bun: {
@@ -213,6 +219,13 @@ export const ENGINES = {
     command: Effect.succeed(Option.some(["bun", "--config=/dev/null", "--no-env-file", WORKER])),
     cells: bunCells,
     // Measured: replaying each transcript gave the same frames and stdout; the clock and Math.random are the process's own.
+    differs: { W20: [], W21: ["display"] },
+  },
+  psychoscript: {
+    adapter: bunFrames,
+    command: Effect.succeed(Option.some(["bun", "--config=/dev/null", "--no-env-file", PSYCHO_WORKER])),
+    cells: psychoscriptCells,
+    // As Bun: the clock and Math.random are the process's own.
     differs: { W20: [], W21: ["display"] },
   },
   fake: {

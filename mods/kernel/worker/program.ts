@@ -227,14 +227,14 @@ export const toolPath = (id: string): string => {
 }
 
 /** A call with no argument sends `{}`; any other value must be JSON. */
-const jsonInput = (input: unknown): Json => {
+export const jsonInput = (input: unknown): Json => {
   if (input === undefined) return {}
   const text = JSON.stringify(input)
   if (text === undefined) throw new TypeError("A tool input must be JSON")
   return JSON.parse(text) as Json
 }
 
-type ToolNode = (...args: unknown[]) => unknown
+export type ToolNode = (...args: unknown[]) => unknown
 
 /**
  * `tools` inside the cell. Every tool id is a callable path (`tools.read`,
@@ -250,7 +250,7 @@ type ToolNode = (...args: unknown[]) => unknown
  * `tools.subagent.handle(sessionID)` and `tools.subagent.list()` build them
  * for the session's subagents.
  */
-const makeTools = (
+export const makeTools = (
   listing: () => ReadonlyArray<Listing>,
   withheld: () => ReadonlyArray<Withheld>,
   callHost: (id: string, input: unknown, mark: Mark) => Promise<Json>,
@@ -914,7 +914,15 @@ interface Cell {
 }
 
 /** Serves requests until the host closes the request pipe. */
-export const runWorker = async (transport: Transport, workingDirectory: string, onUncaught: (report: (cause: unknown) => void) => void) => {
+/** What runs the cells: the Bun realm's evaluator by default; another engine's (psycho.ts) with the same shape. */
+export type Evaluator = ReturnType<typeof makeEvaluator>
+
+export const runWorker = async (
+  transport: Transport,
+  workingDirectory: string,
+  onUncaught: (report: (cause: unknown) => void) => void,
+  evaluatorOf: (host: Host, workingDirectory: string) => Evaluator = makeEvaluator,
+) => {
   /** A call the host has, or one waiting for a free slot: its mark, and how it settles. */
   interface Pending {
     readonly name: string
@@ -950,7 +958,7 @@ export const runWorker = async (transport: Transport, workingDirectory: string, 
         })
     }
   }
-  const evaluator = makeEvaluator(
+  const evaluator = evaluatorOf(
     {
       call: (name, input, mark) => {
         if (calls >= MAX_CALLS_PER_CELL) return Promise.reject(new Error(`More than ${MAX_CALLS_PER_CELL} tool calls in one cell`))
@@ -1057,13 +1065,13 @@ export const runWorker = async (transport: Transport, workingDirectory: string, 
 // ── process entry ───────────────────────────────────────────────────────────
 
 /** The worker's end on a fault: its words on stderr, the host's diagnostics, and exit 1. */
-const die = (cause: unknown): never => {
+export const die = (cause: unknown): never => {
   process.stderr.write(`kernel worker: ${errorText(cause)}\n`)
   return process.exit(1)
 }
 
 /** Frames on fd 3 and 4; stdout carries the cell's own output and the end markers. */
-const descriptorTransport = (): Transport => {
+export const descriptorTransport = (): Transport => {
   const writer = Bun.file(RESPONSE_FD).writer()
   let queue = Promise.resolve()
   return {
@@ -1097,7 +1105,7 @@ const descriptorTransport = (): Transport => {
  * yields, so only a separate thread can notice the host died: it sees this
  * process reparented and kills the process group, a cell's children with it.
  */
-const watchParent = () => {
+export const watchParent = () => {
   const source = `const host = ${process.ppid}
 setInterval(() => {
   if (process.ppid === host) return
