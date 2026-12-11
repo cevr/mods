@@ -129,6 +129,8 @@ export interface Server {
   /** A GET as a client in `directory` sends it: it opens that location if none is open. */
   readonly getIn: (route: string, directory: string) => Effect.Effect<string, ScenarioFailed>
   readonly post: (route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
+  /** A PATCH, as a client's session update sends one (its title, metadata, archive). */
+  readonly patch: (route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
   /** As `post`, at another location: the folder the request names (`x-opencode-directory`). */
   readonly postAt: (directory: string, route: string, body: Schema.Json) => Effect.Effect<string, ScenarioFailed>
   /**
@@ -683,7 +685,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       return `${error.message}; cause: ${causeChain(error)}; sent ${idle}, failed ${now - sent} ms after it was sent (pids: client, then server: ${pids.join(", ")}); sockets on :${port}: ${sockets}`
     })
 
-  const request = (method: "GET" | "POST", route: string, body: Option.Option<Schema.Json>, directory: string = places.project) =>
+  const request = (method: "GET" | "POST" | "PATCH", route: string, body: Option.Option<Schema.Json>, directory: string = places.project) =>
     Effect.gen(function* () {
       const base = HttpClientRequest.make(method)(`http://127.0.0.1:${port}${route}`).pipe(
         HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(directory), "content-type": "application/json" }),
@@ -811,6 +813,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
     get: (route) => request("GET", route, Option.none()),
     getIn: (route, directory) => request("GET", route, Option.none(), directory),
     post: (route, body) => request("POST", route, Option.some(body)),
+    patch: (route, body) => request("PATCH", route, Option.some(body)),
     postAt: (directory, route, body) => request("POST", route, Option.some(body), directory),
     kill: (signal) =>
       Effect.gen(function* () {
