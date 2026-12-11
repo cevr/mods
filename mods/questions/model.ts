@@ -125,6 +125,11 @@ export class QuestionsModel extends Context.Service<
     /** The open questions of `sessionIDs` put to a session, oldest first, each naming it. */
     readonly held: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<Question>>
     /**
+     * Whether `sessionID` still waits on a question it put to a session: one open, or answered and its answer not yet
+     * delivered. A sheet that cannot be read waits on none.
+     */
+    readonly waitsOn: (sessionID: string) => Effect.Effect<boolean>
+    /**
      * The session `by` answers questions put to it, each by its ref (`<asking session>:<id>`); each asker's answers go
      * as one message, as the owner's would. A ref not open or not put to `by` refuses the call, and nothing is
      * recorded. The refs answered.
@@ -607,6 +612,11 @@ export const layer = Layer.effect(
       put: (sessionID, input, to, nudge) => askVia(sessionID, input, Option.some({ to, nudge })),
       open: (sessionIDs) => reading(sessionIDs, ownersOf),
       held: (sessionIDs) => reading(sessionIDs, heldOf),
+      waitsOn: (sessionID) =>
+        store.read(sessionID).pipe(
+          Effect.map((sheet) => heldOf(sheet.rows).length > 0),
+          Effect.orElseSucceed(() => false),
+        ),
       reply: Effect.fn("QuestionsModel.reply")(function* (by: string, answers: ReadonlyArray<{ readonly id: string; readonly text: string }>) {
         const held = yield* heldBy(by)
         const refs = answers.map((given) => given.id.trim())

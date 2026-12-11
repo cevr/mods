@@ -122,10 +122,10 @@ const play = (seed: number) =>
       const at = tui.text().findIndex((line) => line.includes("? asked the orchestrator"))
       yield* tui.mouse({ action: "down", x: 6, y: at })
       yield* tui.mouse({ action: "up", x: 6, y: at })
-      yield* tui.until("opened", has("waiting · going on as assumed"))
+      yield* tui.until("opened", has("waiting · the asker is blocked until it is answered"))
       yield* tui.mouse({ action: "down", x: 6, y: at })
       yield* tui.mouse({ action: "up", x: 6, y: at })
-      yield* tui.until("closed", (frame) => !has("waiting · going on as assumed")(frame))
+      yield* tui.until("closed", (frame) => !has("waiting · the asker is blocked until it is answered")(frame))
       return { all, details }
     }),
   )
@@ -171,7 +171,7 @@ seeded("the question and the answer are one row each, whole, opened at All or by
       "    reject it before it starts?",
       "    │ options  map it to 1 · reject the run",
       "    │ assumes  map it to 1",
-      "    │ waiting · going on as assumed",
+      "    │ waiting · the asker is blocked until it is answered",
       "  ↳ answered ses_child:q1  ▾",
       "    Yes, only above 125; a negative code is a bug: throw.",
       "",
