@@ -39,6 +39,7 @@ describe("the owner's kept rules", () => {
     ["an install gets one verifier that runs the built pair", /Before an install, one fresh verifier \*\*runs\*\* the built pair/],
     ["three verdict words", /`pass`, `issues`[^\n]*`blocked`, which never passes/],
     ["subagents ask the orchestrator", /Subagents ask you \(`ask_orchestrator`\)/],
+    ["a subagent's ask blocks; the orchestrator answers in its own words or accepts the assumption", /waits blocked until you answer[^\n]*own words[^\n]*text `accept`/],
     ["deploy is reserved", /Reserved[^\n]*\bdeploy\b/],
     ["publish is reserved", /Reserved[^\n]*\bpublish\b/],
     ["paid runs are reserved", /Reserved[^\n]*paid runs/],

@@ -52,7 +52,8 @@ const WRITTEN = "Written by scripts/agents.ts from the orchestrate skill's proto
  * Reading a .env file still asks, as for every built-in agent.
  * The question tools stay: `ask_orchestrator` and `answer_subagent` (the
  * orchestrate plugin, mods/orchestrate/asking.ts), so a role asks its
- * orchestrator and answers its own subagents, and `ask_user_async` (the
+ * orchestrator (a blocking ask: no options, a proposed assumption, the call
+ * waits for the answer) and answers its own subagents, and `ask_user_async` (the
  * questions plugin) for the owner. Which of the two ask tools a session sees
  * is the orchestrate plugin's `subagents` option: by default a subagent agent
  * has `ask_user_async` denied after these rules, and with `subagents: "owner"`

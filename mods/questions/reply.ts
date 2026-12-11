@@ -11,13 +11,14 @@
 //
 // A subagent's questions put to its orchestrator go to it as a question
 // letter (`askedLetterOf`): one per ask, each question by its ref, what the
-// subagent assumes, how to answer it, and the asker's nudge (which documents
+// subagent proposes (no choices: it takes none), that it waits blocked, the two
+// ways to answer (in the orchestrator's own words, or accepting the proposal), and the asker's nudge (which documents
 // to answer from, and whom to ask when they do not settle it). A question put
 // to a session that closes unanswered is a one-line notice to it
 // (`withdrawnOf`), which does not wake it.
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { Array as Arr, Match, Option, Predicate, type Schema } from "effect"
-import { asksOf, type Choice, MAX_OPEN, matches, type Question, type Reason, refOf, type Row } from "./question.ts"
+import { ACCEPT, asksOf, type Choice, MAX_OPEN, matches, type Question, type Reason, refOf, type Row } from "./question.ts"
 
 /** A question and the answer the owner gave it. */
 export interface Answered {
@@ -244,28 +245,24 @@ export const askedOf = (row: Row): AskedQuestion => {
   return { ref: refOf(row), ...asked }
 }
 
-/** A choice as the letter lists it: its label, and what it means when it says. */
-const choiceOf = (choice: Choice): string =>
-  Option.match(Option.fromNullishOr(choice.description), { onNone: () => choice.label, onSome: (description) => `${choice.label} (${description})` })
-
-/** One question's lines in a letter: the question, its choices when it has any, and the assumption it goes on. */
-const askedLines = (row: Row): ReadonlyArray<string> => [
-  `Q: ${row.question}`,
-  ...Arr.match(row.options ?? [], { onEmpty: () => [], onNonEmpty: (choices) => [`Options: ${choices.map(choiceOf).join(" · ")}`] }),
-  `It assumes: ${row.assume}, and continues on it.`,
-]
+/** One question's lines in a letter: the question and the answer the subagent proposes; never choices (it takes none). */
+const askedLines = (row: Row): ReadonlyArray<string> => [`Q: ${row.question}`, `It proposes: ${row.assume}`]
 
 /** The block of each question when a letter carries several. */
 const askedBlock = (row: Row): string => [`${refOf(row)} (asked ${asked(row)}):`, ...askedLines(row)].join("\n")
 
 /** The call that answers `rows`, as the letter shows it. */
-const callOf = (rows: ReadonlyArray<Row>): string => `answer_subagent({ answers: [${rows.map((row) => `{ id: "${refOf(row)}", text: "…" }`).join(", ")}] })`
+const callOf = (rows: ReadonlyArray<Row>, text = "…"): string => `answer_subagent({ answers: [${rows.map((row) => `{ id: "${refOf(row)}", text: "${text}" }`).join(", ")}] })`
+
+/** How to answer `rows`: the subagent waits; in the orchestrator's own words, or accepting what it proposes. */
+const howTo = (rows: ReadonlyArray<Row>): ReadonlyArray<string> => [
+  `It waits, blocked, for your answer. Answer in your own words with ${callOf(rows)},`,
+  `or accept what it proposes with ${callOf(rows, ACCEPT)}.`,
+]
 
 /** The text of a question letter of one question. */
 const textOfAsked = (asker: Asker, row: Row): string =>
-  [`Question from your subagent ${asker.name} (${refOf(row)}, asked ${asked(row)}):`, ...askedLines(row), "", `Answer it with ${callOf([row])}; the answer reaches it as the owner's would.`].join(
-    "\n",
-  )
+  [`Question from your subagent ${asker.name} (${refOf(row)}, asked ${asked(row)}):`, ...askedLines(row), "", ...howTo([row])].join("\n")
 
 /** The text of a question letter of several questions. */
 const textOfAskedMany = (asker: Asker, rows: ReadonlyArray<Row>): string =>
@@ -273,7 +270,7 @@ const textOfAskedMany = (asker: Asker, rows: ReadonlyArray<Row>): string =>
     `Questions from your subagent ${asker.name}:`,
     ...rows.map((row) => `\n${askedBlock(row)}`),
     "",
-    `Answer them with ${callOf(rows)}; each answer reaches it as the owner's would.`,
+    ...howTo(rows),
   ].join("\n")
 
 /**

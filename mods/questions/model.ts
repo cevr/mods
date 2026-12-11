@@ -15,7 +15,21 @@
 // is put to answers it in the owner's place (`reply`); the owner may still
 // answer any. A held question that closes unanswered is told to its session
 // in a notice that does not wake it.
-import { Array as Arr, Clock, Context, Effect, Layer, Option, Predicate, Record, Semaphore } from "effect"
+//
+// A subagent's ask blocks (`putBlocking`): each question it opens gets a
+// waiter, registered before its letter goes, so no answer can slip past it.
+// An answer to a waited question settles its waiter, which is the asking
+// call's result, and goes as no letter (the call is still in the asker's
+// turn); one whose asker no longer waits (its call was cut, by a restart)
+// goes as the letter, as before. A waited question that closes unanswered
+// settles its waiter too, and one whose session it was put to is deleted or
+// archived is released (`release`): its waiter settles at once and the
+// question is withdrawn. The asker interrupted by the owner withdraws its
+// held questions (`withdrawHeld`), and its orchestrator is told. Asking
+// again a question still open and put to the same session waits on it again,
+// with no second letter. The waiters are one registry for the process: the
+// orchestrator answers through its own location's copy of the plugin.
+import { Array as Arr, Clock, Context, Deferred, Effect, Layer, Match, Option, Predicate, Record, Semaphore } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { type Asked, type AskInput, commandOf } from "./ask.ts"
 import {
@@ -37,7 +51,14 @@ import {
   decideWithdrawFor,
   type From,
   fromOf,
-  type InvalidQuestion,
+  ACCEPT,
+  type Settled,
+  InvalidQuestion,
+  matches,
+  type QuestionOpened,
+  MAX_OPEN,
+  normalize,
+  type Reason,
   ownOf,
   type PluginQuestion,
   WithdrawFor,
@@ -84,6 +105,21 @@ export class QuestionsModel extends Context.Service<
      * that does not go is sent again with the session's next ask, and when the plugin starts.
      */
     readonly put: (sessionID: string, input: AskInput, to: string, nudge: string) => Effect.Effect<Asked, AskRejection | QuestionsUnreadable>
+    /**
+     * As `put`, but the call waits until every question it asked is answered, closed or released, and answers how
+     * each ended. `recorded` runs once what changed is stored, before the wait.
+     */
+    readonly putBlocking: (
+      sessionID: string,
+      input: AskInput,
+      to: string,
+      nudge: string,
+      recorded: (asked: Asked) => Effect.Effect<void>,
+    ) => Effect.Effect<Asked & { readonly settled: ReadonlyArray<Settled> }, AskRejection | QuestionsUnreadable>
+    /** The session `to` is gone or ended: every open question put to it is released to its asker and withdrawn. */
+    readonly release: (to: string) => Effect.Effect<void>
+    /** The owner interrupted `sessionID`: its open questions put to a session are withdrawn, each told to that session. */
+    readonly withdrawHeld: (sessionID: string) => Effect.Effect<void>
     /** The owner's open questions of `sessionIDs`, oldest first. A sheet that cannot be read shows none. */
     readonly open: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<Question>>
     /** The open questions of `sessionIDs` put to a session, oldest first, each naming it. */
@@ -139,6 +175,51 @@ export class QuestionsModel extends Context.Service<
     readonly reask: Effect.Effect<ReadonlyArray<Question>, WaitsUnread>
   }
 >()("dotfiles-opencode/questions/QuestionsModel") {}
+
+/** How a waited question ended, as its waiter learns it. */
+export type Settlement =
+  | { readonly state: "answered"; readonly answer: string; readonly matches: boolean }
+  | { readonly state: "closed" | "released"; readonly reason: string }
+
+
+/** One blocking call's wait on one question. */
+interface Waiter {
+  readonly sessionID: string
+  readonly id: string
+  readonly to: string
+  readonly question: string
+  readonly assume: string
+  readonly settled: Deferred.Deferred<Settlement>
+}
+
+/** Every wait of the process, across the plugin's copies: an answer given in any location reaches the call that waits. */
+const waiters = new Set<Waiter>()
+
+/** The waits on `sessionID`'s question `id`. */
+const waitersOf = (sessionID: string, id: string): ReadonlyArray<Waiter> => [...waiters].filter((waiter) => waiter.sessionID === sessionID && waiter.id === id)
+
+/** Settle every wait on `sessionID`'s question `id`; a settled one keeps its first settlement. */
+const settle = (sessionID: string, id: string, settlement: Settlement) =>
+  Effect.forEach(waitersOf(sessionID, id), (waiter) => Deferred.succeed(waiter.settled, settlement), { discard: true })
+
+/** How an answered or dismissed question of a delivery settles its waiter. */
+const settlementOf = (entry: Answered): Settlement =>
+  Match.value(entry).pipe(
+    Match.when({ dismissed: true }, (): Settlement => ({ state: "closed", reason: CLOSED_REASON.dismissed })),
+    Match.orElse((given): Settlement => ({ state: "answered", answer: given.answer, matches: matches(given.answer, given.question) })),
+  )
+
+/** Why a released question had no answer. */
+export const RELEASED = "the session you asked is gone or its run is over"
+
+/** The reason a question closed unanswered, as its waiter reads it. */
+const CLOSED_REASON: Record<Reason, string> = {
+  withdrawn: "withdrawn",
+  superseded: "replaced by the same question asked again",
+  dropped: `dropped: more than ${MAX_OPEN} open`,
+  dismissed: "dismissed: your assumption stands",
+  delivered: "closed",
+}
 
 /** How many writes in a row may land on a sheet another writer changed before a change gives up: far past two servers' race. */
 export const MAX_CONFLICTS = 50
@@ -226,6 +307,12 @@ export const layer = Layer.effect(
           }
           yield* changes.changed(sessionID)
           yield* tellDigest(sessionID, sheet, after, events, now)
+          // A waited question that closed unanswered ends its wait: the asker goes on its assumption.
+          yield* Effect.forEach(
+            events.filter((event): event is QuestionClosed => event._tag === "QuestionClosed" && event.reason !== "delivered"),
+            (event) => settle(sessionID, event.id, { state: "closed", reason: CLOSED_REASON[event.reason] }),
+            { discard: true },
+          )
           return events
         })
       return lock.withPermits(1)(attempt(1))
@@ -276,7 +363,9 @@ export const layer = Layer.effect(
       // Delivery ids ascend, so the older submit goes first.
       for (const delivery of [...batches.keys()].toSorted()) {
         const batch = batches.get(delivery) ?? []
-        yield* courier.deliver(sessionID, delivery, letterOf(batch))
+        // A batch whose every question a call waits on is that call's result: no letter. Else the letter goes.
+        if (!batch.every((entry) => waitersOf(sessionID, entry.question.id).length > 0)) yield* courier.deliver(sessionID, delivery, letterOf(batch))
+        yield* Effect.forEach(batch, (entry) => settle(sessionID, entry.question.id, settlementOf(entry)), { discard: true })
         const closed = yield* apply(sessionID, (current) => decideDelivered(current, Delivered.make({ delivery })))
         // Told once: a delivery seen before closes nothing.
         if (closed.length > 0) yield* notifyRoot(sessionID, batch, by)
@@ -324,7 +413,13 @@ export const layer = Layer.effect(
     })
 
     /** Ask in the session, its questions put to `route`'s session when it has one; what changed. */
-    const askVia = Effect.fn("QuestionsModel.askVia")(function* (sessionID: string, input: AskInput, route: Option.Option<{ readonly to: string; readonly nudge: string }>) {
+    const askVia = Effect.fn("QuestionsModel.askVia")(function* (
+      sessionID: string,
+      input: AskInput,
+      route: Option.Option<{ readonly to: string; readonly nudge: string }>,
+      opening: (opened: ReadonlyArray<Question>) => Effect.Effect<void> = () => Effect.void,
+    ) {
+      if (Option.isSome(route)) yield* noOptions(input)
       const minted = yield* Option.match(route, {
         onNone: () => Effect.succeedNone,
         onSome: ({ to, nudge }) => Effect.map(courier.newDelivery, (letter) => Option.some({ to, nudge, letter })),
@@ -332,6 +427,7 @@ export const layer = Layer.effect(
       const waiting = yield* waitingOf(sessionID)
       const events = yield* apply(sessionID, (sheet, now) => decideAsk(sheet, { ...commandOf(sessionID, input), ...Option.getOrElse(Option.map(minted, (made) => ({ route: made })), () => ({})), waiting }, now))
       yield* tellClosed(sessionID, events)
+      yield* opening(events.filter((event): event is QuestionOpened => event._tag === "QuestionOpened").map((event) => event.question))
       if (Option.isSome(route))
         yield* sendLetters(sessionID).pipe(Effect.catchCause((cause) => Effect.logWarning("questions: a question letter was not sent; it goes again later", { sessionID, cause })))
       return {
@@ -429,7 +525,84 @@ export const layer = Layer.effect(
       return rows.map(questionOf)
     })
 
+    /** The calling session's questions to its orchestrator, refused when one passes options: they take none. */
+    const noOptions = (input: AskInput) =>
+      Option.match(
+        Arr.findFirstIndex(Option.getOrElse(Option.fromUndefinedOr(input.questions), () => []), (question) => Predicate.isNotUndefined(question.options)),
+        {
+          onNone: () => Effect.void,
+          onSome: (index) => Effect.fail(new InvalidQuestion({ index: index + 1, reason: "a question to your orchestrator takes no options: ask in your own words and propose your answer in assume" })),
+        },
+      )
+
+    /** Withdraw `ids` of `sessionID`, telling the sessions they were put to. Best effort. */
+    const withdrawn = (sessionID: string, ids: ReadonlyArray<string>, why: string) =>
+      Effect.gen(function* () {
+        if (ids.length === 0) return
+        const waiting = yield* waitingOf(sessionID)
+        const events = yield* apply(sessionID, (sheet, now) => decideAsk(sheet, { ...commandOf(sessionID, { withdraw: [...ids], why }), waiting }, now))
+        yield* tellClosed(sessionID, events)
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("questions: held questions were not withdrawn", { sessionID, cause })))
+
+    /** The open rows put to a session, of every sheet, with their sheet's session. */
+    const heldRows = Effect.gen(function* () {
+      const sheets = yield* Effect.forEach(yield* store.sessions, (sessionID) => store.read(sessionID).pipe(Effect.orElseSucceed(() => EMPTY)))
+      return sheets.flatMap((sheet) => heldOf(openOf(sheet.rows)))
+    })
+
+    const putBlocking = Effect.fn("QuestionsModel.putBlocking")(function* (
+      sessionID: string,
+      input: AskInput,
+      to: string,
+      nudge: string,
+      recorded: (asked: Asked) => Effect.Effect<void>,
+    ) {
+      yield* noOptions(input)
+      const mine: Array<Waiter> = []
+      const wait = (question: Question) =>
+        Effect.map(Deferred.make<Settlement>(), (settled) => {
+          const waiter = { sessionID, id: question.id, to, question: question.question, assume: question.assume, settled }
+          mine.push(waiter)
+          waiters.add(waiter)
+        })
+      const waitAll = (questions: ReadonlyArray<Question>) => Effect.forEach(questions, wait, { discard: true })
+      const open = heldOf(openOf((yield* store.read(sessionID)).rows)).filter((row) => row.to === to)
+      const asked = input.questions ?? []
+      const same = asked.flatMap((question) => open.filter((row) => normalize(row.question) === normalize(question.question)))
+      // The same open questions asked again (the call was cut by a restart): wait on them again, no second letter.
+      const rejoin = asked.length > 0 && (input.withdraw ?? []).length === 0 && same.length === asked.length
+      const run = Effect.gen(function* () {
+        const result: Asked = yield* Option.match(Option.liftPredicate(same.map(questionOf), () => rejoin), {
+          onSome: (opened) => Effect.as(waitAll(opened), { opened, closed: [] }),
+          onNone: () => askVia(sessionID, input, Option.some({ to, nudge }), waitAll),
+        })
+        yield* recorded(result).pipe(Effect.ignoreCause)
+        // Put to a session that is gone: nobody can answer.
+        if (Predicate.isUndefined(yield* family.info(to))) yield* release(to)
+        const settled = yield* Effect.forEach(mine, (waiter) =>
+          Effect.map(Deferred.await(waiter.settled), (settlement): Settled => ({ id: waiter.id, question: waiter.question, assume: waiter.assume, ...settlement })),
+        )
+        return { ...result, settled }
+      })
+      return yield* run.pipe(Effect.ensuring(Effect.sync(() => mine.forEach((waiter) => waiters.delete(waiter)))))
+    })
+
+    const release = Effect.fn("QuestionsModel.release")(function* (to: string) {
+      const rows = (yield* heldRows).filter((row) => row.to === to)
+      yield* Effect.forEach(rows, (row) => settle(row.sessionID, row.id, { state: "released", reason: RELEASED }), { discard: true })
+      const bySession = Arr.groupBy(rows, (row) => row.sessionID)
+      yield* Effect.forEach(Object.entries(bySession), ([sessionID, held]) => withdrawn(sessionID, held.map((row) => row.id), RELEASED), { discard: true })
+    })
+
+    const withdrawHeld = Effect.fn("QuestionsModel.withdrawHeld")(function* (sessionID: string) {
+      const rows = heldOf(openOf((yield* store.read(sessionID).pipe(Effect.orElseSucceed(() => EMPTY))).rows))
+      yield* withdrawn(sessionID, rows.map((row) => row.id), "the owner interrupted the asker")
+    })
+
     return {
+      putBlocking,
+      release: (to) => release(to).pipe(Effect.catchCause((cause) => Effect.logWarning("questions: questions put to a gone session were not released", { to, cause }))),
+      withdrawHeld,
       ask: (sessionID, input) => askVia(sessionID, input, Option.none()),
       put: (sessionID, input, to, nudge) => askVia(sessionID, input, Option.some({ to, nudge })),
       open: (sessionIDs) => reading(sessionIDs, ownersOf),
@@ -439,7 +612,14 @@ export const layer = Layer.effect(
         const refs = answers.map((given) => given.id.trim())
         const unknown = refs.filter((ref) => !held.includes(ref))
         if (unknown.length > 0 || refs.length === 0) return yield* new NotHeld({ ids: unknown, held })
-        const parsed = answers.flatMap((given) => Option.toArray(Option.map(parseRef(given.id), (ref) => ({ ...ref, answer: given.text }))))
+        const rows = (yield* heldRows).filter((row) => row.to === by)
+        // The answer `accept` takes the assumption the asker proposed as the answer.
+        const textOf = (ref: { readonly sessionID: string; readonly id: string }, text: string) =>
+          Option.match(Option.liftPredicate(text, (given) => normalize(given) === ACCEPT), {
+            onNone: () => text,
+            onSome: () => Option.getOrElse(Option.map(Arr.findFirst(rows, (row) => row.sessionID === ref.sessionID && row.id === ref.id), (row) => row.assume), () => text),
+          })
+        const parsed = answers.flatMap((given) => Option.toArray(Option.map(parseRef(given.id.trim()), (ref) => ({ ...ref, answer: textOf(ref, given.text) }))))
         // One answer call per asking session, in the order the refs were given.
         const byAsker = Arr.groupBy(parsed, (given) => given.sessionID)
         for (const [asker, given] of Object.entries(byAsker))
