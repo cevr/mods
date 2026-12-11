@@ -18,7 +18,7 @@ import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
 import { stoppable, stopWithin } from "./stop.ts"
-import { clampShell, holdOf, waitOf, type Role } from "./hold.ts"
+import { clampShell, heldAnswer, holdOf, waitOf, type Role } from "./hold.ts"
 
 /** What a kept call ran, as its handle's letter names it: a shell's command, else the call's description, else its input. */
 const noteOf = (input: Json): string =>
@@ -56,7 +56,8 @@ const SHELL = "shell"
 
 /**
  * The shell's call as a cell of `role` makes it: its limit clamped to the hold, at most the cell's remaining wait, and
- * the call told bounded (`How.bounded`), so its running answer is in before the cell's cut is decided.
+ * the call told bounded (`How.bounded`), so its running answer is in before the cell's cut is decided. A running
+ * answer the hold gave back says so in its `note` (hold.ts `heldAnswer`).
  */
 const heldShell = (id: string, role: Role, input: Json, how: Option.Option<How>, call: (input: Json) => Effect.Effect<Json, CallFailed>) =>
   Option.match(
@@ -68,7 +69,7 @@ const heldShell = (id: string, role: Role, input: Json, how: Option.Option<How>,
       onNone: () => call(input),
       onSome: ({ hold, told }) =>
         Option.match(Option.fromUndefinedOr(told.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded }).pipe(
-          Effect.andThen(call(clampShell(input, hold))),
+          Effect.andThen(Effect.map(call(clampShell(input, hold)), (answer) => heldAnswer(input, hold, answer))),
         ),
     },
   )

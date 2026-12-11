@@ -22,6 +22,16 @@ const scripted = (...answers: ReadonlyArray<ShellHandleData>) => {
   return async (): Promise<Json> => left.shift() as unknown as Json
 }
 
+describe("a shell handle's note", () => {
+  test("a running answer's note goes when a later answer has none", async () => {
+    const held = { id: "sh_1", state: "running", runtimeMs: 4000, output: "", next: 0, truncated: false, note: "still running: …" } as const
+    const handle = makeShellHandle(exited("", 0), scripted(held, exited("done\n", 5)))
+    expect((await handle.wait()).note).toStartWith("still running")
+    const ended = await handle.wait()
+    expect([ended.state, ended.exitCode, ended.note]).toEqual(["exited", 0, undefined])
+  })
+})
+
 describe("a shell handle's output", () => {
   test("keeps the run's output through a wait that sees nothing new", async () => {
     const handle = makeShellHandle(exited("done\n", 5), scripted(exited("", 5)))

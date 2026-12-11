@@ -47,13 +47,15 @@ export interface ShellHandleData extends ShellState {
   readonly next: number
   readonly truncated: boolean
   readonly backgrounded?: "start" | "limit" | "user"
+  /** Words the kernel adds to a running answer the cell's hold gave back: "still running: …" (hold.ts `heldAnswer`). */
+  readonly note?: string
 }
 
 /** A live handle: the data, updated in place by each method. */
 export interface ShellHandle extends ShellHandleData {
   /** The output from byte `offset` (a handle's `next`), or the last `lines` lines; else adds what is new. */
   read(options?: { readonly offset?: number; readonly lines?: number }): Promise<ShellHandle>
-  /** Waits up to `ms` for the command to end. */
+  /** Waits up to `ms` for the command to end, never past the cell's hold: a handle still running then says so in `note`. */
   wait(ms?: number): Promise<ShellHandle>
   /** Stops the command: SIGTERM to its process group, SIGKILL 3 s later. No end notice follows. */
   kill(): Promise<ShellHandle>
@@ -101,6 +103,8 @@ export const makeShellHandle = <Data extends ShellHandleData>(data: Data, call: 
     const result = await call({ ...input, id: handle.id })
     if (!isShellHandle(result)) throw new Error(`The shell tool did not return a handle for ${handle.id}`)
     const continues = follow && result.next - byteLength(result.output) === handle.next
+    // A note is of the answer it came with (hold.ts `heldAnswer`): a later answer without one clears it.
+    Reflect.deleteProperty(handle, "note")
     Object.assign(handle, result, continues ? kept(handle.output + result.output, handle.truncated || result.truncated) : {})
     return handle
   }

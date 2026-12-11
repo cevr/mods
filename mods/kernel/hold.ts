@@ -70,3 +70,29 @@ export const clampShell = (input: Json, hold: number): Json =>
         },
       }),
   })
+
+/** What the shell's input waits for, when the hold cut that wait short: a `wait`'s end, or a foreground `run`'s. */
+const cutShort = (input: Json, hold: number): Option.Option<"wait" | "run"> =>
+  Option.flatMap(Schema.decodeUnknownOption(ShellInput)(input), (shell) => {
+    const short = (asked: number | undefined) => asked === undefined || asked <= 0 || asked > hold
+    if (shell.action === "wait") return short(shell.ms) ? Option.some("wait" as const) : Option.none()
+    if (shell.action === undefined && shell.background !== true) return short(shell.timeout) ? Option.some("run" as const) : Option.none()
+    return Option.none()
+  })
+
+/** The words a held shell's running answer carries in its `note`: it was given back at the hold, not at its end. */
+export const heldWords = (kind: "wait" | "run", hold: number): string =>
+  kind === "wait"
+    ? `still running: this wait ended at the cell's hold (${hold} ms), not at the command's end; the command goes on, and its end wakes this session`
+    : `still running: the command outlasted the cell's hold (${hold} ms) and goes on; its end wakes this session, or wait on it in a later cell`
+
+/**
+ * The shell's answer to `input` held to `hold` (`clampShell`): a handle still running when the hold, not the
+ * caller's own limit, gave it back says so in its `note` (state "running" and the words "still running"), so a wait
+ * that ends at the hold is never read as the command's end. Any other answer is as the shell gave it.
+ */
+export const heldAnswer = (input: Json, hold: number, answer: Json): Json =>
+  Option.match(Option.all({ kind: cutShort(input, hold), fields: Schema.decodeUnknownOption(Fields)(answer) }), {
+    onNone: () => answer,
+    onSome: ({ kind, fields }) => (fields.state === "running" && typeof fields.id === "string" ? { ...fields, note: heldWords(kind, hold) } : answer),
+  })
