@@ -511,6 +511,7 @@ export const make = (
         })
       const hold = (sessionID: string) => waiting(sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still }), Effect.asVoid)
       yield* ctx.session.hook("experimental.idle", (event) => hold(event.sessionID))
+      yield* ctx.session.hook("experimental.wake", (event) => hold(event.sessionID))
       // The same hold one boundary earlier: the model's call whose cell left the ask running (a kernel call cut, or past
       // its hold) ends with the ask kept as a handle, and before the model is asked again the asker waits until the
       // handle's end (its answer, or why none comes) is told to it. So the asker says nothing
