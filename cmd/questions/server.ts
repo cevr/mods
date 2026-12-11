@@ -77,8 +77,6 @@ const blockingKeyOf = (sessionID: string) => `blocking:${sessionID}`
 /** A host session id, as the host's session API takes it. */
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 
-/** The sessions archived, as this process heard it: the hold never holds one. */
-const archived = new Set<string>()
 
 /** What the agent or the user reads when a call fails. */
 /** The questions one session's part of a form submit names: those answered, then those dismissed. */
@@ -488,6 +486,11 @@ export const make = (
         )
       const unmark = (sessionID: string) =>
         Effect.sync(() => blockers.delete(sessionID)).pipe(Effect.andThen(Option.match(storage, { onNone: () => Effect.void, onSome: (kept) => kept.remove(blockingKeyOf(sessionID)) })))
+      const isArchived = (sessionID: string) =>
+        ctx.session.get({ sessionID: SessionID.make(sessionID) }).pipe(
+          Effect.map((session) => Predicate.isNotUndefined(session.time.archived)),
+          Effect.orElseSucceed(() => false),
+        )
       const keptCall = (sessionID: string) =>
         ctx.rpc(HANDLES_LIST).list({ sessionID }).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Listed)),
@@ -497,17 +500,29 @@ export const make = (
         )
       const waiting = (sessionID: string) =>
         Effect.gen(function* () {
-          // An archived asker is never held: nobody can answer it, and its kept call's letter is refused.
-          if (archived.has(sessionID)) return yield* Effect.as(unmark(sessionID), false)
           if (!blockers.has(sessionID) && !(yield* marked(sessionID))) return false
+          // An archived asker is never held: nobody can answer it, and its kept call's letter is refused.
+          if (yield* isArchived(sessionID)) return yield* Effect.as(unmark(sessionID), false)
           if (yield* questions.waitsOn(sessionID)) return true
           if (blockers.has(sessionID) && (yield* keptCall(sessionID))) return true
           // Nothing left to wait on: the next ask marks it again.
           yield* unmark(sessionID)
           return false
         })
-      yield* ctx.session.hook("experimental.idle", (event) =>
-        waiting(event.sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still }), Effect.asVoid),
+      const hold = (sessionID: string) => waiting(sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still }), Effect.asVoid)
+      yield* ctx.session.hook("experimental.idle", (event) => hold(event.sessionID))
+      // The same hold one boundary earlier: the model's call whose cell left the ask running (a kernel call cut, or past
+      // its hold) ends with the ask kept as a handle, and before the model is asked again the asker waits until the
+      // handle's end (its answer, or why none comes) is told to it. So the asker says nothing
+      // while it waits, and its one report is its reply after the answer, not that and what it said meanwhile. A call a
+      // cell made itself (codemode) is not held: only the model's own call ends a step.
+      const keptAsk = (sessionID: string) =>
+        Effect.gen(function* () {
+          if (!blockers.has(sessionID) || (yield* isArchived(sessionID))) return false
+          return yield* keptCall(sessionID)
+        })
+      yield* ctx.tool.hook("execute.after", (event) =>
+        Effect.when(keptAsk(event.sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still })), Effect.succeed(!event.codemode)).pipe(Effect.asVoid),
       )
 
       // A deleted or archived (ended) session's questions go, so none lingers in its root's tray; and the questions
@@ -520,7 +535,6 @@ export const make = (
             Effect.gen(function* () {
               const sessionID = event.data.sessionID
               const blocked = blockers.has(sessionID) || (yield* marked(sessionID))
-              if (event.type === "session.archived") archived.add(sessionID)
               yield* questions.forget(sessionID)
               yield* questions.release(sessionID)
               if (blocked && event.type === "session.archived") yield* ctx.session.stop({ sessionID: SessionID.make(sessionID) }).pipe(Effect.ignoreCause)
@@ -529,12 +543,7 @@ export const make = (
           Effect.ignoreCause,
         ),
       )
-      yield* Effect.forkScoped(
-        ctx.event.subscribe({ types: ["session.unarchived"] }).pipe(
-          Stream.runForEach((event) => Effect.sync(() => archived.delete(event.data.sessionID))),
-          Effect.ignoreCause,
-        ),
-      )
+
 
       // The owner interrupted a subagent: its questions to its orchestrator are withdrawn (its waiting call ended with
       // the interrupt). A shutdown's interrupt keeps them: after the restart they stay answerable.

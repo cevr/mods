@@ -21,18 +21,23 @@ const { seeded } = simulationRunner("cmd/orchestrate/ask-outlasts-cut.sim.test.t
 
 seeded("A1a, A1b: an ask that outlasts the cell's wait keeps its question open and reports nothing; the reply after the answer is the one report", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const { world, worker, reports, held, answer } = yield* boot(seed)
+    const { world, worker, reports, held, answer, handles } = yield* boot(seed)
     expect(worker).not.toBe("")
-    // Past the cut (2 minutes) and long after: the question is open, and the parent has no report of the worker.
+    const requests = () => world.asked().filter((request) => request.sessionID === worker && request.kind === "primary").length
+    // Past the cut (2 minutes) and long after: the question is open, the ask is a kept Open handle, the asker's model
+    // is asked nothing after the request that made the cell, and the parent has no report of the worker.
     yield* world.advance(WAIT_MS + 10 * 60_000)
-    expect(world.context(worker).some((message) => message.type === "tool" && message.output.includes("still running"))).toBe(true)
     expect(yield* held()).toEqual(["q1"])
+    expect((yield* handles).filter((handle) => handle.tool === ASK_ORCHESTRATOR_TOOL && handle.state === "Open").length).toBe(1)
+    expect(requests()).toBe(1)
     expect(reports()).toEqual([])
     expect((yield* answer).error).toBeFalsy()
     yield* world.advance(60_000)
-    // One report, the real one: the worker's reply after its answer.
+    // Asked once more, with its answer; one report, exactly its one reply after the answer (the report joins every
+    // answer of the task, so a reply made while it waited would show).
+    expect(requests()).toBe(2)
     expect(reports().length).toBe(1)
-    expect(reports()[0]).toContain(REAL)
+    expect(reports()[0]).toContain(`>\n${REAL}\n</`)
     expect(reports()[0]).not.toContain(WAITING)
   }),
 )

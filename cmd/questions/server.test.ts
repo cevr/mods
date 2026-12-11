@@ -45,6 +45,7 @@ const start = (sheets = MemoryStore.empty(), sessions = MemoryCourier.empty("ses
       options: {},
       storage: Option.getOrUndefined(storage),
       tool: {
+        hook: () => Effect.void,
         transform: (callback: (editor: { add: (tool: Added) => void }) => void) =>
           Effect.sync(() => {
             callback({ add: (tool) => void (added = tool) })
