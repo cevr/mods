@@ -5,7 +5,7 @@
 // wait answers only when the command exited (its exit code present), or it says in words that it did not: a running
 // answer the hold gave back carries "still running" in its `note`, a lost handle or a second look is an error with
 // its words. Never a silent early return, which is how a wait could read as done while four heavy runs went on at once.
-import { Effect, Option } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { cell, context, kernelCall, marked, printed, quote, session, SIM, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, PSYCHO_AGENT, type Server } from "../runner/server.ts"
@@ -39,8 +39,9 @@ const CASES: ReadonlyArray<readonly [string, string]> = [
 ]
 
 /** The answer `text` parsed as summaries (`SUM`, several joined by " | "), or none. */
-const parsed = (text: string): ReadonlyArray<{ s?: string; x?: number; note?: string }> =>
-  text.startsWith("{") ? text.split(" | ").map((each) => JSON.parse(each)) : []
+const Summary = Schema.fromJsonString(Schema.Struct({ s: Schema.optionalKey(Schema.String), x: Schema.optionalKey(Schema.Number), note: Schema.optionalKey(Schema.String) }))
+const decodeSummary = Schema.decodeUnknownOption(Summary)
+const parsed = (text: string): ReadonlyArray<Schema.Schema.Type<typeof Summary>> => Option.getOrElse(Option.all(text.split(" | ").map((each) => decodeSummary(each))), () => [])
 
 /** Ended with its exit code. */
 const ended = (text: string) => parsed(text).length > 0 && parsed(text).every((each) => each.s === "exited" && each.x === 0)
@@ -51,7 +52,7 @@ const lawful = (text: string) => ended(text) || saysRunning(text) || /^(ERR|thre
 
 const laws = (out: Record<string, Record<string, string>>, after: Record<string, string>, sub: Record<string, string>): ReadonlyArray<readonly [boolean, string]> =>
   Object.entries(out).flatMap(([engine, got]) => [
-    [["FGUNDER", "LATERWAIT", "DOTHANDLEWAIT", "REFRESHWAIT", "ALLUNDER", "ALLLATER"].every((mark) => mark === "DOTHANDLEWAIT" ? /"x":0/.test(got[mark] ?? "") : ended(got[mark] ?? "")), `${engine}: each wait within the bound, or in a later cell, answers the command's end with its exit code (${["FGUNDER", "LATERWAIT", "DOTHANDLEWAIT", "REFRESHWAIT", "ALLUNDER", "ALLLATER"].map((mark) => `${mark} ${got[mark]}`).join("; ")})`] as const,
+    [["FGUNDER", "LATERWAIT", "DOTHANDLEWAIT", "REFRESHWAIT", "ALLUNDER", "ALLLATER"].every((mark) => ended(got[mark] ?? "")), `${engine}: each wait within the bound, or in a later cell, answers the command's end with its exit code (${["FGUNDER", "LATERWAIT", "DOTHANDLEWAIT", "REFRESHWAIT", "ALLUNDER", "ALLLATER"].map((mark) => `${mark} ${got[mark]}`).join("; ")})`] as const,
     [["FGPAST", "SAMECELLPAST", "ALLPAST"].every((mark) => saysRunning(got[mark] ?? "")), `${engine}: a run and a wait the bound gave back, alone or four at once, say "still running" (${["FGPAST", "SAMECELLPAST", "ALLPAST"].map((mark) => `${mark} ${got[mark]}`).join("; ")})`] as const,
     [parsed(got.BGMS ?? "")[0]?.s === "running" && (got.BGNOARG ?? "").includes("still running"), `${engine}: wait(500) answers running at its own limit, and a second look says it is still running (BGMS ${got.BGMS}; BGNOARG ${got.BGNOARG})`] as const,
     [lawful(got.PENDAWAIT ?? ""), `${engine}: a wait started in one cell and awaited in the next ends, or says it did not (${got.PENDAWAIT})`] as const,
@@ -105,7 +106,10 @@ export const psychoShellWait: Scenario = {
         })
       const [subP, subB] = yield* Effect.all([kid(ids.psycho, "PSUB", "worker"), kid(ids.bun, "BSUB", "general")], { concurrency: 2 })
       const sub = { psycho: subP, bun: subB }
-      const notes = [JSON.stringify(out, null, 1), JSON.stringify({ bound, after, sub }, null, 1)]
+      const notes = [
+        ...Object.entries(out).flatMap(([engine, got]) => Object.entries(got).map(([mark, text]) => `${engine} ${mark}: ${text}`)),
+        ...Object.entries({ bound, after, sub }).flatMap(([what, byEngine]) => Object.entries(byEngine).map(([engine, text]) => `${engine} ${what}: ${text}`)),
+      ]
       return outcomeOf(laws(out, after, sub), notes)
     }).pipe(Effect.ensuring(Effect.ignore(server.restart(DEFAULT_KNOBS))))
   }),

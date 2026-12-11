@@ -71,22 +71,28 @@ export const clampShell = (input: Json, hold: number): Json =>
       }),
   })
 
+/** A limit the caller asked for that the hold kept: given, above 0 (no limit) and within the hold. */
+const keptLimit = (asked: Option.Option<number>, hold: number) => Option.exists(asked, (ms) => ms > 0 && ms <= hold)
+
 /** What the shell's input waits for, when the hold cut that wait short: a `wait`'s end, or a foreground `run`'s. */
 const cutShort = (input: Json, hold: number): Option.Option<"wait" | "run"> =>
-  Option.flatMap(Schema.decodeUnknownOption(ShellInput)(input), (shell) => {
-    const short = (asked: number | undefined) => asked === undefined || asked <= 0 || asked > hold
-    if (shell.action === "wait") return short(shell.ms) ? Option.some("wait" as const) : Option.none()
-    if (shell.action === undefined && shell.background !== true) return short(shell.timeout) ? Option.some("run" as const) : Option.none()
-    return Option.none()
-  })
+  Option.flatMap(Schema.decodeUnknownOption(ShellInput)(input), (shell) =>
+    Option.match(Option.fromUndefinedOr(shell.action), {
+      onSome: (action) => Option.filter(Option.some<"wait" | "run">("wait"), () => action === "wait" && !keptLimit(Option.fromUndefinedOr(shell.ms), hold)),
+      onNone: () => Option.filter(Option.some<"wait" | "run">("run"), () => shell.background !== true && !keptLimit(Option.fromUndefinedOr(shell.timeout), hold)),
+    }),
+  )
 
 /** The words a held shell's running answer carries in its `note`: it was given back at the hold, not at its end. */
-export const heldWords = (kind: "wait" | "run", hold: number): string =>
-  hold <= 1
-    ? `still running: the cell's wait was already spent, so this ${kind === "wait" ? "wait" : "run"} answered at once, not at the command's end; the command goes on, and its end wakes this session`
-    : kind === "wait"
-    ? `still running: this wait ended at the cell's hold (${hold} ms), not at the command's end; the command goes on, and its end wakes this session`
-    : `still running: the command outlasted the cell's hold (${hold} ms) and goes on; its end wakes this session, or wait on it in a later cell`
+export const heldWords = (kind: "wait" | "run", hold: number): string => {
+  if (hold <= 1)
+    return `still running: the cell's wait was already spent, so this ${kind} answered at once, not at the command's end; the command goes on, and its end wakes this session`
+  if (kind === "wait") return `still running: this wait ended at the cell's hold (${hold} ms), not at the command's end; the command goes on, and its end wakes this session`
+  return `still running: the command outlasted the cell's hold (${hold} ms) and goes on; its end wakes this session, or wait on it in a later cell`
+}
+
+/** A shell handle still running, as the shell tool answers one. */
+const Running = Schema.Struct({ id: Schema.String, state: Schema.Literals(["running"]) })
 
 /**
  * The shell's answer to `input` held to `hold` (`clampShell`): a handle still running when the hold, not the
@@ -94,7 +100,10 @@ export const heldWords = (kind: "wait" | "run", hold: number): string =>
  * that ends at the hold is never read as the command's end. Any other answer is as the shell gave it.
  */
 export const heldAnswer = (input: Json, hold: number, answer: Json): Json =>
-  Option.match(Option.all({ kind: cutShort(input, hold), fields: Schema.decodeUnknownOption(Fields)(answer) }), {
-    onNone: () => answer,
-    onSome: ({ kind, fields }) => (fields.state === "running" && typeof fields.id === "string" ? { ...fields, note: heldWords(kind, hold) } : answer),
-  })
+  Option.match(
+    Option.all({ kind: cutShort(input, hold), fields: Schema.decodeUnknownOption(Fields)(answer), running: Schema.decodeUnknownOption(Running)(answer) }),
+    {
+      onNone: () => answer,
+      onSome: ({ kind, fields }) => ({ ...fields, note: heldWords(kind, hold) }),
+    },
+  )

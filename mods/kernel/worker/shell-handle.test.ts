@@ -2,6 +2,8 @@
 // is new when it continues from the handle's `next`, replaces it when another
 // look moved the shell's read position, and keeps the newest output past the cap.
 import { describe, expect, test } from "bun:test"
+import { Effect } from "effect"
+import { it } from "effect-bun-test"
 import type { Json } from "../frame.ts"
 import { makeShellHandle, MAX_HANDLE_OUTPUT_CHARS, type ShellHandleData } from "./shell-handle.ts"
 import { handleLaws } from "./handle-laws.ts"
@@ -23,13 +25,15 @@ const scripted = (...answers: ReadonlyArray<ShellHandleData>) => {
 }
 
 describe("a shell handle's note", () => {
-  test("a running answer's note goes when a later answer has none", async () => {
-    const held = { id: "sh_1", state: "running", runtimeMs: 4000, output: "", next: 0, truncated: false, note: "still running: …" } as const
-    const handle = makeShellHandle(exited("", 0), scripted(held, exited("done\n", 5)))
-    expect((await handle.wait()).note).toStartWith("still running")
-    const ended = await handle.wait()
-    expect([ended.state, ended.exitCode, ended.note]).toEqual(["exited", 0, undefined])
-  })
+  it.effect("a running answer's note goes when a later answer has none", () =>
+    Effect.gen(function* () {
+      const held: ShellHandleData = { id: "sh_1", state: "running", runtimeMs: 4000, output: "", next: 0, truncated: false, note: "still running: …" }
+      const handle = makeShellHandle(exited("", 0), scripted(held, exited("done\n", 5)))
+      expect((yield* Effect.promise(() => handle.wait())).note).toStartWith("still running")
+      const ended = yield* Effect.promise(() => handle.wait())
+      expect([ended.state, ended.exitCode, "note" in ended]).toEqual(["exited", 0, false])
+    }),
+  )
 })
 
 describe("a shell handle's output", () => {
