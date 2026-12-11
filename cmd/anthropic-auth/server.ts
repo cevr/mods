@@ -46,6 +46,7 @@ import * as IntegrationLive from "@dotfiles/opencode-anthropic-auth/opencode/int
 import * as QuotaLive from "@dotfiles/opencode-anthropic-auth/opencode/quota"
 import { quotaProtocol } from "@dotfiles/opencode-anthropic-auth/quota"
 import { isCacheTTL } from "@dotfiles/opencode-anthropic-auth/request-body"
+import { chosenCacheTTL } from "@dotfiles/opencode-anthropic-auth/opencode/lifetime"
 import { makeRefreshes, type Refreshes } from "@dotfiles/opencode-anthropic-auth/refresh"
 import * as SourcesLive from "@dotfiles/opencode-anthropic-auth/registry/credential-sources"
 import { Entropy, type RefreshFailed } from "@dotfiles/opencode-anthropic-auth/service"
@@ -246,6 +247,7 @@ export const make = (options: Options) =>
             }),
             Effect.orElseSucceed(() => undefined),
           ),
+        chosenCacheTTL: chosenCacheTTL(ctx),
         active: () => active,
       }
       const { directory, workspaceID } = ctx.location

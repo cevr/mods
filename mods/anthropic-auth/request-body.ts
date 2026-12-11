@@ -1,7 +1,7 @@
 // A Messages request body as Claude Code sends it: the billing stamp, Claude
 // Code's identity and the sanitized system prompt, and every tool under its alias,
 // its cache breakpoints written for the lifetime the request was given.
-import { Result } from "effect"
+import { flow, Option, Result, Schema } from "effect"
 import { buildBillingHeaderValue } from "./billing.ts"
 import { isRecord, parseJson } from "./json.ts"
 import { CLAUDE_CODE_IDENTITY, prependClaudeCodeIdentity } from "./system-prompt.ts"
@@ -92,6 +92,17 @@ export interface CacheLifetimes {
 }
 
 /**
+ * The fewest output tokens a keep-warm ping may ask for without changing what
+ * it reads: its thinking stays as the session's requests send it (a change of
+ * it would miss the messages' cache), so a budgeted thinking asks for one
+ * token past its budget; otherwise one token.
+ */
+export const minimalOutput = flow(
+  Schema.decodeUnknownOption(Schema.Struct({ thinking: Schema.Struct({ type: Schema.Literal("enabled"), budget_tokens: Schema.Number }) })),
+  Option.match({ onNone: () => 1, onSome: (budgeted) => budgeted.thinking.budget_tokens + 1 }),
+)
+
+/**
  * Rewrite the full request body: sanitize system prompt and prefix tool names,
  * and write its cache breakpoints for the lifetimes given (`CacheLifetimes`).
  * A body that is not a JSON object goes out as it came; a tool name with no
@@ -102,6 +113,7 @@ export function rewriteRequestBody(
   version: string = CLAUDE_CODE_VERSION,
   aliases: ToolNameAliasTable = statelessToolNameAliases(),
   lifetimes: CacheLifetimes = {},
+  ping = false,
 ): Result.Result<string, ToolNameRejected> {
   const value = parseJson(body)
   if (!isRecord(value)) return Result.succeed(body)
@@ -129,6 +141,7 @@ export function rewriteRequestBody(
   parsed.system = system
   if (lifetimes.named !== undefined) setCacheTTL(parsed, lifetimes.named)
   else if (lifetimes.own !== undefined && hasBreakpointTTL(parsed)) setCacheTTL(parsed, lifetimes.own)
+  if (ping) parsed.max_tokens = minimalOutput(parsed)
 
   return prefixToolNames(parsed, alreadyPrefixed, aliases)
 }

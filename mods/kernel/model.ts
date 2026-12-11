@@ -360,11 +360,15 @@ export const layer = (config: Config) =>
           yield* wakes.wake(KernelSessionId.make(session), { text: statusLines(calls, kids).join("\n"), description: STATUS_DESCRIPTION })
         })
 
-      /** Sets the session's timer from its newest request (a request restarts it): one status before that cache lapses. */
-      const armStatus = (session: string, time: CacheTime) =>
+      /**
+       * Sets the session's timer from its newest request (a request restarts it): one status before that cache lapses.
+       * None for a cache whose warmth the cache mod's keep-warm decides (`kept`): its ping, or its choice to let the
+       * cache lapse, stands; the status is for warmth only, so one mechanism decides it.
+       */
+      const armStatus = (session: string, time: CacheTime & { readonly kept?: boolean }) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
-          if (!warm(time, now)) return yield* FiberMap.remove(statusTimers, session)
+          if (time.kept === true || !warm(time, now)) return yield* FiberMap.remove(statusTimers, session)
           yield* FiberMap.run(statusTimers, session, Effect.sleep(Math.max(0, statusDue(time) - now)).pipe(Effect.andThen(tellStatus(session))))
         })
       yield* Effect.forkScoped(Stream.runForEach(cacheClock.sent, (each) => armStatus(each.session, each)))

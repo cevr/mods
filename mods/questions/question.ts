@@ -732,10 +732,12 @@ const text = { type: "string" } as const
  *   (`OwnerQuestion`). The orchestrate plugin's `commitments` decide calls it.
  * - `withdrawFor({ plugin, key })`: the plugin's question under `key` goes,
  *   open or answered (the plugin read its answer); `Reply`.
- * - `put({ sessionID, to, nudge, questions?, withdraw? })`: a subagent asks as
- *   `ask_user_async` does, but its questions are put to the session `to` (its
- *   orchestrator), which gets one letter per call carrying `nudge`; `Put`. The
- *   orchestrate plugin's `ask_orchestrator` calls it.
+ * - `put({ sessionID, to, nudge, questions?, withdraw?, block? })`: a subagent
+ *   asks, its questions (no options) put to the session `to` (its
+ *   orchestrator), which gets one letter per call carrying `nudge`; `Put`.
+ *   With `block` the call answers once every question asked is answered,
+ *   closed or released, with how each ended (`settled`). The orchestrate
+ *   plugin's `ask_orchestrator` calls it with `block`.
  * - `reply({ by, answers: [{ id, text }] })`: the session `by` answers questions
  *   put to it, each by its ref (`<asking session>:<id>`); each asker's go as one
  *   message, as the owner's would. A ref not open or not put to `by` refuses the
@@ -786,6 +788,7 @@ export const QUESTIONS = {
             ),
           },
           withdraw: { type: "array", items: text },
+          block: { type: "boolean" },
         },
         ["sessionID", "to", "nudge"],
       ),
@@ -815,12 +818,27 @@ export const Open = Schema.Struct({
 })
 export type Open = typeof Open.Type
 
+/** The answer by which the session a question is put to accepts the assumption its asker proposed. */
+export const ACCEPT = "accept"
+
+/**
+ * How one question of a blocking `put` ended: answered (`matches`: it is the assumption, accepted or written out),
+ * closed unanswered, or released (no answer can come).
+ */
+export const Settled = Schema.Union([
+  Schema.Struct({ id: Schema.String, question: Schema.String, assume: Schema.String, state: Schema.Literal("answered"), answer: Schema.String, matches: Schema.Boolean }),
+  Schema.Struct({ id: Schema.String, question: Schema.String, assume: Schema.String, state: Schema.Literals(["closed", "released"]), reason: Schema.String }),
+])
+export type Settled = typeof Settled.Type
+
 /** What `put` answers: done, with what opened and closed, or why not. */
 export const Put = Schema.Struct({
   ok: Schema.Boolean,
   message: Schema.optional(Schema.String),
   opened: Schema.optional(Schema.Array(Question)),
   closed: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, reason: Reason }))),
+  /** With `block`: how each question asked ended (answered, closed or released), once all have. */
+  settled: Schema.optional(Schema.Array(Settled)),
 })
 export type Put = typeof Put.Type
 

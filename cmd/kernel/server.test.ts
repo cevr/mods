@@ -575,6 +575,23 @@ describe("as the runtime", () => {
       }).pipe(Effect.provide(TestClock.layer())),
     ), hangGuard("process-fixture"))
 
+  test("a cache whose warmth the cache mod's keep-warm decides (kept) gets no status for warmth: one mechanism, not two", () =>
+    scenario(
+      Effect.gen(function* () {
+        const sent = yield* Queue.unbounded<{ readonly sessionID: string; readonly at: number; readonly ttlMs: number; readonly kept?: boolean }>()
+        const children: ReadonlyArray<RunningChild> = [{ id: "ses_a", name: "implementor dock r1", waits: "waits on its shell", ranMs: 0 }]
+        const { synthetics } = yield* start({}, { cache: { at: 0, ttlMs: 300_000 }, children, sent })
+        const statuses = () => synthetics.filter((each) => each.sessionID === "ses_1")
+        yield* Queue.offer(sent, { sessionID: "ses_1", at: 0, ttlMs: 300_000, kept: true })
+        yield* TestClock.adjust(600_000)
+        expect(statuses()).toEqual([])
+        // A request told without it (no keep-warm, an older cache mod) is the status's again.
+        yield* Queue.offer(sent, { sessionID: "ses_1", at: 600_000, ttlMs: 300_000 })
+        yield* TestClock.adjust(270_000)
+        expect(statuses()).toHaveLength(1)
+      }).pipe(Effect.provide(TestClock.layer())),
+    ), hangGuard("process-fixture"))
+
   test("a cell reaches every tool through it, subagent included, and a refusal throws", () =>
     scenario(
       Effect.gen(function* () {

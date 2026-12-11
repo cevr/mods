@@ -332,6 +332,12 @@ export class Pool extends Context.Service<
      * in the limit tally on the account the step went out on.
      */
     readonly stepEnded: (sessionID: string, cost: number, messageID?: string, usage?: StepUsage) => Effect.Effect<void>
+    /**
+     * A keep-warm ping of a session's cache (the cache mod's) cost `cost` USD: recorded as a keep-warm step on the
+     * login its cache is on (`login`, else the one the session's newest request went out on), never as a turn's, and
+     * the session's cache mark renewed.
+     */
+    readonly keepWarmSpent: (sessionID: string, cost: number, login: Option.Option<string>) => Effect.Effect<void>
     /** The limit tally (limits.ts) and its line; none when the pool keeps no tally. */
     readonly limits: Effect.Effect<LimitsAnswer>
     /** Take in the readings each pool's auth plugin publishes, as they come, until interrupted. */
@@ -1272,6 +1278,12 @@ export const layer = (config: Config) =>
           return
         }
         yield* apply(where.pool, where.id, RecordStep.make({ sessionID, cost, ...(messageID === undefined ? {} : { messageID }) }))
+      })
+
+      const keepWarmSpent = Effect.fn("Pool.keepWarmSpent")(function* (sessionID: string, cost: number, login: Option.Option<string>) {
+        // The run may have ended with its turn: the login is named, so the step is not lost with it.
+        const step = RecordStep.make({ sessionID, cost, keepWarm: true, ...Option.match(login, { onNone: () => ({}), onSome: (credentialID) => ({ credentialID }) }) })
+        for (const where of Option.toArray(Option.fromUndefinedOr(yield* newest(sessionID)))) yield* apply(where.pool, where.id, step)
       })
 
       /**
@@ -2837,6 +2849,7 @@ export const layer = (config: Config) =>
         retry,
         release,
         stepEnded,
+        keepWarmSpent,
         limits: limitsAnswer,
         follow,
         sweep,

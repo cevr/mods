@@ -24,9 +24,21 @@
  *
  * The same RPC tells when a session's newest primary request went out and the
  * lifetime its cache was written for (`clock`), and each one as it goes out
- * (event `sent`): the kernel reads them to give a session waiting on running
- * calls their status before its cache lapses, so the session's own next
- * request keeps the cache. This plugin sends no request of its own.
+ * (event `sent`, `kept`: this plugin decides that cache's warmth, so the
+ * kernel's status stands down).
+ *
+ * Keep-warm (keep-warm.ts): a
+ * session whose Anthropic cache is about to lapse while it waits on a running
+ * subagent gets one ping (`session.generate`: its own context and a short
+ * prompt, no history), only while the pings until its resume cost less than
+ * one rewrite. The ping's `http.request` must read what the session's newest
+ * primary request cached (same model, lifetime, prefix) or it is refused; the
+ * auth plugin asks it for the smallest output (`x-opencode-keep-warm`); its
+ * cost goes to the pool as a keep-warm step.
+ *
+ * The lever (lever.ts): the subagent tool takes `cacheLifetime` ("5m" | "1h"
+ * where the provider offers both, mods/pool/lifetimes.ts), kept in the
+ * child's metadata.
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
  * - `dir`: the ledger's directory; default `~/.cache/opencode-cache-ledger`.
@@ -39,14 +51,18 @@ import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import * as LedgerFile from "@dotfiles/opencode-cache/filestore/request-log"
 import { lifetime, segments } from "@dotfiles/opencode-cache/fingerprint"
 import * as Model from "@dotfiles/opencode-cache/model"
+import type { WarmSchedule } from "@dotfiles/opencode-cache/service"
 import { sentPlacementOf } from "@dotfiles/opencode-cache/pool/placement"
 import { CACHE_LEDGER, StepsQuery, type Tokens } from "@dotfiles/opencode-cache/request-log"
+import { keepWarmOf, type Pinging } from "./keep-warm.ts"
+import { lever } from "./lever.ts"
 import type { RequestLog } from "@dotfiles/opencode-cache/service"
 
 /** The pool's header naming the login a request goes out on (cmd/pool); its auth plugin strips it later. */
 export const CREDENTIAL_HEADER = "x-opencode-credential-id"
 /** The pool's header naming the lifetime a request's cache is written for (cmd/pool). */
 export const CACHE_TTL_HEADER = "x-opencode-cache-ttl"
+export { KEEP_WARM_HEADER, type Pinging } from "./keep-warm.ts"
 
 const withDefault =
   <A>(fallback: A) =>
@@ -73,20 +89,19 @@ const tokensOf = (tokens: { readonly input: number; readonly cache: { readonly r
   write: tokens.cache.write,
 })
 
-/** The request's body as JSON, from a copy; undefined when it has none or it is not JSON. */
+const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+/** The request's body as JSON, from a copy; undefined when it has none, was read already, or is not JSON. */
 const bodyOf = (request: Request) =>
-  Effect.promise(() =>
-    request
-      .clone()
-      .text()
-      .then((text) => JSON.parse(text) as unknown)
-      .catch(() => undefined),
+  Effect.tryPromise(() => request.clone().text()).pipe(
+    Effect.option,
+    Effect.map((text) => Option.getOrUndefined(Option.flatMap(text, decodeBody))),
   )
 
 const EVENTS = ["session.step.ended", "session.step.failed", "session.compaction.ended"] as const
 
-/** The plugin on `externals`: the JSONL file in OpenCode, memory in the seam test. */
-export const make = (externals: (options: Options) => Layer.Layer<Externals>) =>
+/** The plugin on `externals`: the JSONL file in OpenCode, memory in the seam test; a test's own ping in `pinging`. */
+export const make = (externals: (options: Options) => Layer.Layer<Externals>, pinging: Pinging = () => ({})) =>
   Plugin.define({
     id: "dotfiles-opencode.cache",
     effect: Effect.fn("Cache.plugin")(function* (ctx) {
@@ -108,6 +123,8 @@ export const make = (externals: (options: Options) => Layer.Layer<Externals>) =>
             }),
         })
         .pipe(Effect.orDie)
+      const keepWarm = yield* keepWarmOf(ctx, pinging, CACHE_TTL_HEADER)
+      yield* lever(ctx)
 
       // A title's or a generate call's request runs on its own prompt, outside the conversation's cache.
       const conversational = (kind: string) => kind === "primary" || kind === "compaction"
@@ -125,10 +142,22 @@ export const make = (externals: (options: Options) => Layer.Layer<Externals>) =>
         }),
       )
 
-      /** A primary request went out: told to whoever keeps the session's clock. */
-      const told = (sessionID: string) =>
+      /**
+       * A primary request went out: told to whoever keeps the session's clock. A request whose cache markers name its
+       * lifetime (Anthropic's) opens keep-warm's window and is told `kept`: this plugin decides that cache's warmth, so
+       * the kernel's status stands down; one cached by the provider's own unwritten rules is never pinged and not kept.
+       */
+      const told = (sessionID: string, request: Pick<WarmSchedule, "model" | "agent" | "login"> & { readonly explicit: boolean }) =>
         recorder.clock(sessionID).pipe(
-          Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: (clock) => ledger.events.emit("sent", { sessionID, ...clock }) })),
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.void,
+              onSome: (clock) => {
+                if (!request.explicit) return ledger.events.emit("sent", { sessionID, ...clock })
+                return ledger.events.emit("sent", { sessionID, ...clock, kept: true }).pipe(Effect.andThen(keepWarm.requested({ sessionID, at: clock.at, ttlMs: clock.ttlMs, model: request.model, agent: request.agent, login: request.login })))
+              },
+            }),
+          ),
           Effect.ignore,
         )
 
@@ -147,19 +176,21 @@ export const make = (externals: (options: Options) => Layer.Layer<Externals>) =>
             const login = nonEmpty(event.request.headers.get(CREDENTIAL_HEADER) ?? undefined) ?? actual?.credentialID ?? pool?.login
             const ttl = nonEmpty(event.request.headers.get(CACHE_TTL_HEADER) ?? undefined) ?? actual?.cacheTTL ?? pool?.ttl
             const primary = event.kind !== "compaction"
+            const life = lifetime(body, ttl)
+            const model = `${event.model.providerID}/${event.model.id}`
             return recorder
               .sent(event.sessionID, {
                 kind: primary ? "primary" : "compaction",
                 agent: event.agent,
-                model: `${event.model.providerID}/${event.model.id}`,
+                model,
                 ...(login === undefined ? {} : { login }),
-                ttlMs: lifetime(body, ttl).ttlMs,
+                ttlMs: life.ttlMs,
                 segments: found,
               })
               .pipe(
                 Effect.andThen(() => {
                   if (!primary) return Effect.void
-                  return told(event.sessionID)
+                  return told(event.sessionID, { model, agent: Option.some(event.agent), login: Option.fromUndefinedOr(login), explicit: life.explicit })
                 }),
               )
           }),

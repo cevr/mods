@@ -785,6 +785,18 @@ describe("a step is recorded", () => {
       Story.when(RecordStep.make({ sessionID: "s1", cost: -1 })),
       Story.then(),
     ))
+
+  test("a keep-warm ping's cost is a keep-warm step on the login its cache is on, after the turn's run ended too", () =>
+    run(
+      accounts("a", "b"),
+      Story.clock(T0),
+      ...placed("s1", "a", T0),
+      ...stepped("s1", "a", 0.25, T0),
+      ...released("s1"),
+      Story.clock(T0 + 54 * MINUTE),
+      Story.when(RecordStep.make({ sessionID: "s1", cost: 0.05, keepWarm: true, credentialID: "a" })),
+      recorded(StepRecorded.make({ step: { at: T0 + 54 * MINUTE, sessionID: "s1", credentialID: "a", cost: 0.05, keepWarm: true } })),
+    ))
 })
 
 describe("a run ends", () => {

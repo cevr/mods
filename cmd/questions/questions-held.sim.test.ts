@@ -104,7 +104,7 @@ seeded("a sheet stored before `to` existed decodes, every question on it is the 
 
 const PARENT = "ses_parent"
 const CHILD = "ses_child"
-const QUESTION = { question: "Which port?", options: [{ label: "8080" }, { label: "3000" }], assume: "8080" }
+const QUESTION = { question: "Which port?", assume: "8080" }
 const NUDGE = "Answer from the documents."
 
 /** Whether a stored sheet records a letter as sent: the write that marks it. */
