@@ -1,0 +1,268 @@
+// The psychoscript engine's words and limits, through the real host (workers.ts): each sentence of its description
+// (description.ts PSYCHOSCRIPT_SENTENCES) is pinned here to a cell that shows it, so the words cannot drift from the
+// engine, and each limit the words name is a law.
+import { describe, expect } from "bun:test"
+import { Context, Effect, Layer, Option, Schedule, Schema, Scope } from "effect"
+import { it } from "effect-bun-test"
+import { description, PSYCHOSCRIPT_SENTENCES } from "../description.ts"
+import type { Json } from "../frame.ts"
+import { Workers, type Cell } from "../service.ts"
+import { KernelSessionId } from "../session.ts"
+import { CallFailed } from "../tools.ts"
+import * as ProcessWorkers from "./workers.ts"
+import { scratch } from "../../../tests/scratch.ts"
+
+class Work extends Context.Service<Work, string>()("test/PsychoWork") {}
+/** The worker's directory: a scratch directory of the run's own, removed when its scope closes. */
+const scratchWork = Effect.map(
+  Effect.acquireRelease(Effect.sync(() => scratch("kernel-psycho-")), (dir) => Effect.sync(() => dir[Symbol.dispose]())),
+  (dir) => dir.path,
+)
+const session = KernelSessionId.make("ses_psycho")
+/** A shell call that acts on a shell (`{ action }`) rather than starting one. */
+const actedOf = Schema.decodeUnknownOption(Schema.Struct({ action: Schema.String }))
+const none: Cell["call"] = () => Effect.fail(new CallFailed({ message: "no tools in this test" }))
+const cell = (source: string, tools: Cell["tools"] = [], call: Cell["call"] = none): Cell => ({ source, tools, call })
+
+/** A worker's compute limit, and the host's grace for a cut, where it is not the default. */
+interface Limits {
+  readonly timeoutMs: number
+  readonly graceMs: Option.Option<number>
+}
+const DEFAULT: Limits = { timeoutMs: 5_000, graceMs: Option.none() }
+const layerOf = (limits: Limits) =>
+  ProcessWorkers.layer(
+    Option.match(limits.graceMs, {
+      onNone: () => ({ program: ProcessWorkers.PSYCHO_WORKER, timeoutMs: limits.timeoutMs }),
+      onSome: (graceMs) => ({ program: ProcessWorkers.PSYCHO_WORKER, timeoutMs: limits.timeoutMs, graceMs }),
+    }),
+  )
+
+/** `body` with a started psychoscript worker under `limits`. */
+const inWorker =
+  (limits: Limits) =>
+  <A, E>(body: Effect.Effect<A, E, Workers | Work | Scope.Scope>) =>
+    Effect.gen(function* () {
+      const workers = yield* Workers
+      yield* workers.start(session, yield* Work)
+      yield* body
+    }).pipe(Effect.provide(Layer.merge(layerOf(limits), Layer.effect(Work, scratchWork))))
+const shows = (source: string) => Workers.use((workers) => workers.evaluate(session, cell(source))).pipe(Effect.map((result) => result.display))
+/** Snapshots the worker, starts a fresh one and restores it there: the names it restored. */
+const restart = Effect.gen(function* () {
+  const workers = yield* Workers
+  const snapshot = yield* workers.snapshot(session)
+  yield* workers.stop(session)
+  yield* workers.start(session, yield* Work)
+  return { snapshot, restored: yield* workers.restore(session, snapshot.bindings) }
+})
+
+/** A busy loop past the limit: the cell is cut (`compute`) with its bindings, and a fresh worker restores them. */
+const busyLoopLaw = inWorker({ timeoutMs: 500, graceMs: Option.none() })(
+  Effect.gen(function* () {
+    const workers = yield* Workers
+    yield* workers.evaluate(session, cell("const before = 1"))
+    const cut = yield* workers.evaluate(session, cell("let partial = 2; for (;;) {}"))
+    expect(cut.cut?.reason).toBe("compute")
+    const kept = cut.snapshot?.bindings ?? []
+    expect(kept.map((binding) => binding.name)).toEqual(["before", "partial"])
+    expect(yield* workers.alive(session)).toBe(false)
+    yield* workers.start(session, yield* Work)
+    yield* workers.restore(session, kept)
+    expect((yield* workers.evaluate(session, cell("before + partial"))).display).toBe("3")
+  }),
+)
+
+/** A regex that backtracks without end, as a cell runs it: the engine gives up on it after about a second. */
+const BACKTRACKS = "/^(a|a?)+$/.test('a'.repeat(44) + 'b')"
+
+/**
+ * One regex never yields: under the default limit it ends, answering false; a cut that falls inside it waits for it,
+ * and one it holds past the host's grace (200 ms here) meets the host's stall path, which kills the worker as it
+ * kills Bun's.
+ */
+const regexLaw = Effect.andThen(
+  inWorker(DEFAULT)(Effect.map(shows(BACKTRACKS), (shown) => expect(shown).toBe("false"))),
+  inWorker({ timeoutMs: 500, graceMs: Option.some(200) })(
+    Effect.gen(function* () {
+      const workers = yield* Workers
+      yield* workers.evaluate(session, cell("const before = 1"))
+      const lost = yield* Effect.flip(workers.evaluate(session, cell(`let partial = 2; ${BACKTRACKS}`)))
+      expect(lost._tag).toBe("WorkerLost")
+      expect(lost.message).toContain("0.5 s of compute; the worker was killed and its state since the last call is lost")
+      expect(yield* workers.alive(session)).toBe(false)
+    }),
+  ),
+)
+
+/** Each sentence, as pinned, and the check that shows the engine does what it says. */
+const PINS = {
+  opening: {
+    words: "Run JavaScript in a persistent kernel: one psychoscript worker process for this session; TypeScript types are stripped before the code runs.",
+    check: inWorker(DEFAULT)(Effect.map(shows("const n: number = 2; interface Shape { side: number }; (n as number) * 2"), (shown) => expect(shown).toBe("4"))),
+  },
+  persists: {
+    words: "What persists: top-level bindings (let, const, var, function, class) and names assigned without a declaration stay defined for the next kernel call in this session.",
+    check: inWorker(DEFAULT)(
+        Effect.gen(function* () {
+          yield* shows("let a = 1; const b = 2; var c = 3; function d() { return 4 }; class E { f = 5 }; g = 6")
+          expect(yield* shows("[a, b, c, d(), new E().f, g].join(' ')")).toBe("1 2 3 4 5 6")
+        }),
+      ),
+  },
+  restart: {
+    words: "They also survive a kernel restart as they were, alive: closures, class instances, generators, promises, timers and tool handles come back.",
+    check: inWorker(DEFAULT)(
+        Effect.gen(function* () {
+          const shell: Cell["call"] = (_name, input) =>
+            Effect.succeed<Json>({ id: "sh_1", state: Option.match(actedOf(input), { onNone: () => "running", onSome: () => "exited" }), runtimeMs: 1, output: "", next: 0, truncated: false })
+          const tools = [{ id: "shell", description: "runs commands" }]
+          const run = (source: string) => Workers.use((workers) => workers.evaluate(session, cell(source, tools, shell)))
+          yield* run(`let n = 0; const inc = () => ++n; inc()
+            class Acc { k = 1; get twice() { return this.k * 2 } }; const acc = new Acc()
+            function* gen() { yield 1; yield 2 }; const g = gen(); g.next()
+            const later = Promise.resolve(7); const timer = new Promise((r) => setTimeout(() => r("rang"), 100))
+            const sh = await tools.shell({ command: "x" })`)
+          const { snapshot } = yield* restart
+          expect(snapshot.omitted).toEqual([])
+          expect((yield* run("[inc(), acc.twice, acc instanceof Acc, g.next().value, await later, await timer, (await sh.wait()).state].join(' ')")).display).toBe("2 2 true 2 7 rang exited")
+        }),
+      ),
+  },
+  dead: {
+    words: "A fetch Response, a stream read from one, and a call still in flight do not; the result names each binding that would come back dead, and why.",
+    check: inWorker(DEFAULT)(
+        Effect.gen(function* () {
+          yield* shows("const resp = await fetch('data:text/plain,hi'); const reader = (await fetch('data:text/plain,hi')).body.getReader(); const read = () => resp.text(); const kept = 1")
+          const { snapshot } = yield* restart
+          expect(snapshot.omitted).toEqual(
+            expect.arrayContaining([
+              { name: "reader", reason: "instance of ReadableStreamDefaultReader" },
+              { name: "resp", reason: "instance of Response" },
+              { name: "read", reason: "uses resp" },
+            ]),
+          )
+          expect(snapshot.omitted).toHaveLength(3)
+          expect(yield* shows("kept")).toBe("1")
+        }),
+      ),
+  },
+  whole: {
+    words: `The session is stored whole, up to 12 MiB; past that the result names every binding lost. reset: true starts an empty kernel.`,
+    check: inWorker({ timeoutMs: 20_000, graceMs: Option.none() })(
+        Effect.gen(function* () {
+          yield* shows("const a = new Uint8Array(7 * 1024 * 1024); const b = new Uint8Array(6 * 1024 * 1024); const small = 1")
+          const snapshot = yield* Workers.use((workers) => workers.snapshot(session))
+          expect(snapshot).toEqual({ bindings: [], omitted: ["a", "b", "small"].map((name) => ({ name, reason: "too-large" })) })
+        }),
+      ),
+  },
+  imports: {
+    words: "Imports: node:fs, node:fs/promises and node:path only; a package or a file cannot be imported.",
+    check: inWorker(DEFAULT)(
+        Effect.gen(function* () {
+          expect(yield* shows('import { join } from "node:path"; import * as fs from "node:fs"; import { readFile } from "node:fs/promises"; [join("a", "b"), typeof fs.existsSync, typeof readFile].join(" ")')).toBe(
+            "a/b function function",
+          )
+          expect(yield* shows('import { Effect } from "effect"')).toStartWith('Error: Cannot import "effect"')
+          expect(yield* shows('import x from "./x.ts"')).toStartWith("Error: Cannot import")
+        }),
+      ),
+  },
+  language: {
+    words:
+      "Not in this language: circular values (an object that holds itself, or an array that holds itself, throws), Proxy, Reflect, #private class members, Symbol(), Intl, and typed arrays other than Uint8Array.",
+    check: inWorker(DEFAULT)(
+        Effect.gen(function* () {
+          expect(yield* shows("const o = {}; o.self = o")).toContain("circular value")
+          expect(yield* shows("const l = []; l.push(l)")).toContain("circular value")
+          expect(yield* shows("new Proxy({}, {})")).toBe("ReferenceError: Unknown identifier 'Proxy'.")
+          expect(yield* shows("Reflect.ownKeys({})")).toBe("ReferenceError: Unknown identifier 'Reflect'.")
+          expect(yield* shows("class V { #k = 1 }")).toContain("Private class members (#name) are not supported")
+          expect(yield* shows("Symbol('s')")).toContain("Symbol is not callable")
+          expect(yield* shows("new Intl.NumberFormat()")).toBe("ReferenceError: Unknown identifier 'Intl'.")
+          expect(yield* shows("new Float64Array(1)")).toBe("ReferenceError: Unknown identifier 'Float64Array'.")
+          expect(yield* shows("new Uint8Array([1, 2]).length")).toBe("2")
+        }),
+      ),
+  },
+  timers: {
+    words: "Timers fire while a cell runs: one that falls due between calls fires during the next call.",
+    check: inWorker(DEFAULT)(
+        Effect.gen(function* () {
+          // Due at once, as the cell ends: the cell's host calls end with it, so the timer falls due between the calls.
+          expect(yield* shows("let fired = 0; setTimeout(() => { fired++ }, 0); fired")).toBe("0")
+          expect(yield* shows("const at = fired; await new Promise((r) => setTimeout(r, 10)); [at, fired].join(' ')")).toBe("0 1")
+        }),
+      ),
+  },
+  limit: {
+    words: "past it the cell is cut and its bindings are kept, and the kernel restarts.",
+    check: busyLoopLaw,
+  },
+  regex: {
+    words:
+      "One regular expression runs to its end without yielding (one that backtracks without end gives up after about a second and answers false), so a cut waits for it; a cut it holds too long kills the kernel, and bindings since the last call are lost.",
+    check: regexLaw,
+  },
+}
+
+
+describe("the psychoscript words: each sentence is the engine's behaviour", () => {
+  const told = description({ timeoutMs: 30_000, viewChars: 8_000, engine: "psychoscript" })
+  for (const key of Object.keys(PSYCHOSCRIPT_SENTENCES).filter((each): each is keyof typeof PSYCHOSCRIPT_SENTENCES => Object.hasOwn(PINS, each)))
+    it.scopedLive(`${key}: "${PINS[key].words.slice(0, 60)}…"`, () =>
+      Effect.gen(function* () {
+        expect<string>(PSYCHOSCRIPT_SENTENCES[key]).toBe(PINS[key].words)
+        expect(told).toContain(PINS[key].words)
+        yield* PINS[key].check
+      }),
+    30_000)
+})
+
+describe("the psychoscript limits, through the host", () => {
+  it.scopedLive("a busy loop past the compute limit is cut with its bindings kept, and the next worker restores them", () => busyLoopLaw, 30_000)
+
+  it.scopedLive("one regex runs to its end: a cut inside it waits, and one held past the grace kills the worker, its bindings since the last call lost", () => regexLaw, 30_000)
+
+  it.scopedLive("a worker past its memory cap retires with its last snapshot, and the next worker restores it", () =>
+    inWorker({ timeoutMs: 20_000, graceMs: Option.none() })(
+      Effect.gen(function* () {
+        const workers = yield* Workers
+        yield* workers.evaluate(session, cell("const small = 1"))
+        yield* workers.snapshot(session)
+        const tripped = yield* workers.evaluate(session, cell("const hog = []; for (;;) hog.push('x'.repeat(1 << 20) + hog.length)"))
+        expect(tripped.ok).toBe(false)
+        expect(tripped.display).toContain("grew past 1024 MB; the cell was stopped and the worker retires")
+        const last = yield* workers.snapshot(session)
+        expect(last.bindings.map((binding) => binding.name)).toEqual(["small"])
+        // It retires once its snapshot is sent: the host sees it gone.
+        yield* Effect.repeat(workers.alive(session), { until: (alive) => !alive, schedule: Schedule.spaced("20 millis") })
+        yield* workers.start(session, yield* Work)
+        expect(yield* workers.restore(session, last.bindings)).toEqual(["small"])
+        expect((yield* workers.evaluate(session, cell("small"))).display).toBe("1")
+      }),
+    ), 30_000)
+
+  it.scopedLive("a wait on a tool is not compute: a 1.5 s call under a 0.5 s limit ends", () =>
+    inWorker({ timeoutMs: 500, graceMs: Option.none() })(
+      Effect.gen(function* () {
+        const slow: Cell["call"] = () => Effect.as(Effect.sleep("1500 millis"), { n: 1 } satisfies Json)
+        const result = yield* Workers.use((workers) => workers.evaluate(session, cell("(await tools.slow({})).n", [{ id: "slow", description: "slow" }], slow)))
+        expect(result).toMatchObject({ ok: true, display: "1" })
+      }),
+    ), 30_000)
+
+  it.scopedLive("an interrupted cell kills its worker", () =>
+    inWorker(DEFAULT)(
+      Effect.gen(function* () {
+        const workers = yield* Workers
+        const hung = yield* Effect.timeoutOrElse(workers.evaluate(session, cell("await tools.never({})", [{ id: "never", description: "never answers" }], () => Effect.never)), {
+          duration: "300 millis",
+          orElse: () => Effect.succeed("interrupted" as const),
+        })
+        expect(hung).toBe("interrupted")
+        expect(yield* workers.alive(session)).toBe(false)
+      }),
+    ), 30_000)
+})

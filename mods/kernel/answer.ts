@@ -77,6 +77,7 @@ export const unkeptNote = (unkept: ReadonlyArray<{ readonly name: string; readon
 const WHY = {
   waiting: "its calls waited the kernel's waiting bound",
   idle: "it was asleep when its compute ran out",
+  compute: "it computed past its compute limit",
   started: "a call it awaited answered with work still running",
   asking: "a permission ask stood open past its limit",
   status: "this session's prompt cache neared the end of its lifetime while its calls ran",
