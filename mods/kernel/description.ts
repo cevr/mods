@@ -3,7 +3,7 @@
 import { type JsonSchema, Option, Predicate, Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { HOLD_MS } from "./hold.ts"
-import { MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
+import { MAX_BINDING_BYTES, MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
 import type { Engine } from "./engine.ts"
 import { catalog, IMAGE_NOTE, luauCatalog, type Reached } from "./tools.ts"
 
@@ -103,12 +103,54 @@ export interface Words extends Limits {
 export const description = (limits: Words, tools?: ReadonlyArray<Reached>) => {
   const direct = new Set(limits.direct ?? [])
   if (limits.engine === "luau") return describeLuau(limits, direct.size > 0, tools?.filter((tool) => !direct.has(tool.name)))
-  return describeWith(limits, direct.size > 0, tools?.filter((tool) => !direct.has(tool.name)))
+  if (limits.engine === "psychoscript") return describeWith(limits, PSYCHOSCRIPT, direct.size > 0, tools?.filter((tool) => !direct.has(tool.name)))
+  return describeWith(limits, BUN, direct.size > 0, tools?.filter((tool) => !direct.has(tool.name)))
 }
 
-const describeWith = (limits: Limits, direct: boolean, tools?: ReadonlyArray<Reached>) => `Run TypeScript in a persistent kernel: one Bun process for this session.
+/** What differs between the JavaScript engines' words: the opening, what persists, and what the compute limit does. */
+interface EngineWords {
+  readonly opening: string
+  readonly persists: string
+  /** Between what persists and the result; empty for Bun. */
+  readonly missing: string
+  readonly limit: string
+}
 
-What persists: top-level bindings (let, const, var, function, class) stay defined for the next kernel call in this session. They also survive a kernel restart: top-level imports and function and class declarations (const f = () => … included) run again from their source, each name at its latest version; then data comes back, cycles included: primitives and BigInt, plain objects, arrays, Map, Set, Date, RegExp, Buffer, typed arrays, errors (type, name, message) and instances of those classes, up to 16 MiB per binding and 256 MiB in all. Closures made inside a function, instances of classes with #private members, promises and other live objects do not. The result names each binding it dropped and why. reset: true starts an empty kernel.
+const BUN: EngineWords = {
+  opening: "Run TypeScript in a persistent kernel: one Bun process for this session.",
+  persists:
+    "What persists: top-level bindings (let, const, var, function, class) stay defined for the next kernel call in this session. They also survive a kernel restart: top-level imports and function and class declarations (const f = () => … included) run again from their source, each name at its latest version; then data comes back, cycles included: primitives and BigInt, plain objects, arrays, Map, Set, Date, RegExp, Buffer, typed arrays, errors (type, name, message) and instances of those classes, up to 16 MiB per binding and 256 MiB in all. Closures made inside a function, instances of classes with #private members, promises and other live objects do not. The result names each binding it dropped and why. reset: true starts an empty kernel.",
+  missing: "",
+  limit: "past it the kernel is killed and bindings since the last call are lost.",
+}
+
+/**
+ * The psychoscript engine's words (worker/psycho.ts). Each sentence is a behaviour the engine has, pinned by
+ * description.test.ts to a cell that shows it; a change to one fails that test until the words follow.
+ */
+export const PSYCHOSCRIPT_SENTENCES = {
+  opening: "Run JavaScript in a persistent kernel: one psychoscript worker process for this session; TypeScript types are stripped before the code runs.",
+  persists: "What persists: top-level bindings (let, const, var, function, class) and names assigned without a declaration stay defined for the next kernel call in this session.",
+  restart: "They also survive a kernel restart as they were, alive: closures, class instances, generators, promises, timers and tool handles come back.",
+  dead: "A fetch Response, a stream read from one, and a call still in flight do not; the result names each binding that would come back dead, and why.",
+  whole: `The session is stored whole, up to ${Math.floor((MAX_BINDING_BYTES * 3) / 4 / 1024 / 1024)} MiB; past that the result names every binding lost. reset: true starts an empty kernel.`,
+  imports: "Imports: node:fs, node:fs/promises and node:path only; a package or a file cannot be imported.",
+  language: "Not in this language: circular values (an object that holds itself, or an array that holds itself, throws), Proxy, Reflect, #private class members, Symbol(), Intl, and typed arrays other than Uint8Array.",
+  timers: "Timers fire while a cell runs: one that falls due between calls fires during the next call.",
+  limit: "past it the cell is cut and its bindings are kept, and the kernel restarts.",
+  regex: "One regular expression runs to its end without yielding (one that backtracks without end gives up after about a second and answers false), so a cut waits for it; a cut it holds too long kills the kernel, and bindings since the last call are lost.",
+} as const
+
+const PSYCHOSCRIPT: EngineWords = {
+  opening: PSYCHOSCRIPT_SENTENCES.opening,
+  persists: [PSYCHOSCRIPT_SENTENCES.persists, PSYCHOSCRIPT_SENTENCES.restart, PSYCHOSCRIPT_SENTENCES.dead, PSYCHOSCRIPT_SENTENCES.whole].join(" "),
+  missing: `\n\n${[PSYCHOSCRIPT_SENTENCES.imports, PSYCHOSCRIPT_SENTENCES.language, PSYCHOSCRIPT_SENTENCES.timers].join(" ")}`,
+  limit: `${PSYCHOSCRIPT_SENTENCES.limit} ${PSYCHOSCRIPT_SENTENCES.regex}`,
+}
+
+const describeWith = (limits: Limits, words: EngineWords, direct: boolean, tools?: ReadonlyArray<Reached>) => `${words.opening}
+
+${words.persists}${words.missing}
 
 The result is what the code printed (console.log and friends), then the value of its last expression; promises in a returned array or object are awaited, so \`({ a: tools.x(…), b: tools.y(…) })\` shows both results. Top-level await works.
 
@@ -118,7 +160,7 @@ ${ATTACH}
 
 ${tools === undefined ? DIRECT_TOOLS : runtimeTools(direct)}
 
-Limits: ${limits.timeoutMs / 1000} s of compute per call, paused while tool calls run; past it the kernel is killed and bindings since the last call are lost. You see at most ${limits.viewChars.toLocaleString("en-US")} characters of output, its head and tail; ${MAX_DISPLAY_CHARS / 1024} KiB at most are kept. Keep large data in variables and print what you need. Kernel calls in one session run one at a time, so put independent work in one cell rather than in several kernel calls.${tools === undefined ? `
+Limits: ${limits.timeoutMs / 1000} s of compute per call, paused while tool calls run; ${words.limit} You see at most ${limits.viewChars.toLocaleString("en-US")} characters of output, its head and tail; ${MAX_DISPLAY_CHARS / 1024} KiB at most are kept. Keep large data in variables and print what you need. Kernel calls in one session run one at a time, so put independent work in one cell rather than in several kernel calls.${tools === undefined ? `
 
 Use the kernel to compute, to run several tool calls in one step, in parallel where they don't depend on each other, to transform or filter tool results, and to keep data between steps. Call a tool directly for a single call whose full result you want to read.` : `
 

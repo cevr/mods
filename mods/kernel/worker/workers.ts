@@ -36,8 +36,17 @@ import { stoppable, stopWithin } from "../stop.ts"
 import { ASK_MS, AT_BOUND, type AtBound, GRACE_MS, TICK_MS, WAIT_MS } from "../waiting.ts"
 import { encodeFrame, makeFrameReader, makeOutputScanner, oversized, REQUEST_FD, RESPONSE_FD } from "../wire.ts"
 
+/** This module's directory, where the worker entries sit. */
+const HERE = import.meta.dir
 /** The worker entry. */
-export const WORKER = join(import.meta.dir, "program.ts")
+export const WORKER = join(HERE, "program.ts")
+/** The worker on the psychoscript engine (psycho-program.ts): the same frames, its cells in a psychoscript session. */
+export const PSYCHO_WORKER = join(HERE, "psycho-program.ts")
+/**
+ * Why each worker's compute cut is: psychoscript's VM yields while it computes, so its cut is heard and keeps the
+ * bindings (`compute`); Bun's cannot hear one, so any other worker's is `idle`.
+ */
+const COMPUTE_CUTS = new Map<string, CutReason>([[PSYCHO_WORKER, "compute"]])
 
 /** The workers' settings, from the plugin's options. */
 export interface Config {
@@ -53,6 +62,8 @@ export interface Config {
   readonly graceMs?: number
   /** The Bun to run; defaults to this process's own executable. */
   readonly runtime?: string
+  /** The worker program; `WORKER` (the Bun engine) when absent. */
+  readonly program?: string
 }
 
 const STOPPED = "The kernel was stopped"
@@ -278,8 +289,11 @@ export const layer = (config: Config) =>
       const waitSpent = `The cell's calls waited its ${waitMs / 1000} s, and the worker did not answer the cut within ${graceMs / 1000} s (it was computing); the worker was killed and its state since the last call is lost`
 
       /** Why a worker that did not hear its cut was killed: it was computing past its limit, or past the wait. */
+      // A worker that yields while it computes (psychoscript) hears the cut its compute limit makes: that cut is
+      // `compute`, and the bindings it made are kept. Bun's worker hears one only while it sleeps: `idle`.
+      const computeCut = COMPUTE_CUTS.get(config.program ?? WORKER) ?? "idle"
       const unheard = (reason: CutReason) => {
-        if (reason === "idle") return computeSpent
+        if (reason === "idle" || reason === "compute") return computeSpent
         return waitSpent
       }
 
@@ -660,7 +674,7 @@ export const layer = (config: Config) =>
                 config.runtime ?? process.execPath,
                 "--config=/dev/null",
                 "--no-env-file",
-                WORKER,
+                config.program ?? WORKER,
               ],
               {
                 cwd: directory,
@@ -769,7 +783,7 @@ export const layer = (config: Config) =>
         // An automation's cell has no session to wake: its compute is killed past the limit, as before the cut.
         const spent = Effect.suspend(() => {
           if (cell.automation === true) return kill(handle, computeSpent)
-          return decide(handle, running, "idle")
+          return decide(handle, running, computeCut)
         })
         return yield* bounded(
           handle,

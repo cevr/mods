@@ -51,7 +51,8 @@
  * - `direct`: with `codeOnly`, the tool ids offered beside the kernel; default the memory tools (`DIRECT`).
  * - `engine`: what runs the cells, `"bun"` (the default: a Bun worker, TypeScript) or `"luau"` (a worker that
  *   speaks the line-JSON protocol, ../../mods/kernel/worker/line-json-workers.ts: Luau, with its own description).
- * - `engines`: an engine per agent, e.g. `{ "luau": "luau" }`; `engine` is every other agent's. A session takes its
+ * - `engines`: an engine per agent, e.g. `{ "luau": "luau" }`; `"psychoscript"` is a spike engine (Bun's frames and
+ *   host, its cells in a psychoscript session: ../../mods/kernel/worker/psycho.ts), never a default; `engine` is every other agent's. A session takes its
  *   agent's engine the first time the plugin sees it (its first request or kernel call) and keeps it; a subagent's
  *   session follows its own agent. Each session reads its own engine's description and input (the request hooks).
  * - `worker`: with `engine: "luau"` or an agent mapped to `"luau"`, the worker's command as an argv list (program
@@ -141,6 +142,12 @@ export type Options = typeof Options.Type
 /** The engines the options can give a session. */
 const inUse = (options: Options) => enginesIn(options.engine, options.engines)
 
+/**
+ * The engines a session can run on: those in use, and Bun and psychoscript always (they need nothing configured), so
+ * a session keeps the engine it started on though the options changed since (engine.ts `fix`).
+ */
+const runnable = (options: Options): ReadonlyArray<Engine> => Engine.literals.filter((engine) => engine !== "luau" || inUse(options).includes(engine))
+
 /** A model request as the request hooks see it, as much as the kernel reads and changes. */
 interface Request<M> {
   readonly sessionID: SessionID
@@ -152,6 +159,9 @@ interface Request<M> {
 /** The contracts the model runs on, built once; a call's tools come with the call. */
 export type Contracts = Workers | Snapshots | Sessions | Files | CellTimes | Notices
 
+/** The worker program of each engine that runs in a process of this module's workers (workers.ts). */
+const PROGRAMS: Readonly<Record<Exclude<Engine, "luau">, string>> = { bun: ProcessWorkers.WORKER, psychoscript: ProcessWorkers.PSYCHO_WORKER }
+
 /** The session workers of one engine; neither is ever handed the other's stored bindings. */
 const workersOn = (engine: Engine, options: Options): Layer.Layer<Workers> => {
   if (engine === "luau")
@@ -162,12 +172,12 @@ const workersOn = (engine: Engine, options: Options): Layer.Layer<Workers> => {
         atBound: options.atBound,
         prelude: LineJsonWorkers.withAttachRefused,
       }),)
-  return guardForeign(ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound }))
+  return guardForeign(ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound, program: PROGRAMS[engine] }))
 }
 
 /** Each engine in use's value of `of`. */
 const perEngine = <A>(options: Options, of: (engine: Engine) => A): Partial<Record<Engine, A>> =>
-  Object.fromEntries(inUse(options).map((engine) => [engine, of(engine)]))
+  Object.fromEntries(runnable(options).map((engine) => [engine, of(engine)]))
 
 /** The session workers, each session's on its own engine (engine.ts `SessionEngines`). */
 export const workersOf = (options: Options): Layer.Layer<Workers, never, SessionEngines> => routedWorkers(perEngine(options, (engine) => workersOn(engine, options)))
@@ -232,7 +242,8 @@ export const make = (
       )
       const lifecycle = yield* OpenCodeChildLifecycle.make(ctx, subscribe)
       // Each session's engine, its agent's (`engines`) or the default (`engine`), fixed when the plugin first sees it.
-      const engines = enginesOf(options.engine, options.engines)
+      // Kept over restarts in the plugin's storage, so an options change does not move a session that already ran.
+      const engines = enginesOf(options.engine, options.engines, { get: ctx.storage.get, set: ctx.storage.set }, runnable(options))
       const services = yield* Layer.build(
         Model.layer({ idleMs: options.idleMs, viewChars: options.viewChars, engineOf: engines.of }).pipe(
           Layer.provideMerge(externals(ctx, options).pipe(Layer.provide(Layer.succeed(SessionEngines, engines)))),
@@ -244,7 +255,7 @@ export const make = (
       // its engine. The default engine's words are the options as given, so its text is the one it always was.
       const wordsOf = (engine: Engine): Options => ({ ...options, engine })
       const frozen = new Map<Engine, Frozen.Catalogs>()
-      for (const engine of inUse(options)) frozen.set(engine, yield* Frozen.make((tools) => description(wordsOf(engine), tools), description(wordsOf(engine), []), ctx.storage))
+      for (const engine of runnable(options)) frozen.set(engine, yield* Frozen.make((tools) => description(wordsOf(engine), tools), description(wordsOf(engine), []), ctx.storage))
       const catalogsOf = (engine: Engine) => frozen.get(engine) ?? frozen.get(options.engine)!
       const catalogs = catalogsOf(options.engine)
       // The runtime describes the tools once for every session, in the default engine's words; another engine in use
@@ -294,7 +305,7 @@ export const make = (
             // Set when the cell met a second look at running work: the kernel's result then ends the turn as well.
             const mark = turnMark()
             // The session's engine is fixed by now (its first request), or here by the agent of its first call.
-            return Effect.sync(() => engines.pick(context.sessionID, context.agent)).pipe(Effect.andThen(kernel
+            return engines.fix(context.sessionID, context.agent).pipe(Effect.andThen(kernel
               .run({
                 session: KernelSessionId.make(context.sessionID),
                 agent: context.agent,
@@ -342,7 +353,7 @@ export const make = (
               onNone: () => Effect.void,
               onSome: (offered) => {
                 const direct = options.direct.filter((name) => Object.hasOwn(event.tools, name))
-                const engine = engines.pick(event.sessionID, event.agent)
+                return engines.fix(event.sessionID, event.agent).pipe(Effect.flatMap((engine) => {
                 if (engine !== options.engine) useCodeOf(engine, offered.input)
                 return catalogsOf(engine).offer(event.sessionID, liveOf(engine, offered.description), direct, event.messages).pipe(
                   Effect.map((offer) => {
@@ -352,6 +363,7 @@ export const make = (
                     if (offer.notices.length > 0) event.messages.splice(0, event.messages.length, ...Frozen.withNotices(event.messages, offer.notices, notice))
                   }),
                 )
+                }))
               },
             }),
           )
@@ -359,18 +371,19 @@ export const make = (
         yield* ctx.session.hook("context", (event) => freeze(event, notice))
         yield* ctx.session.hook("compaction", (event) => freeze(event, notice))
         yield* ctx.session.hook("generate", (event) => freeze(event, notice))
-      } else if (others.length > 0) {
+      } else if (runnable(options).some((engine) => engine !== options.engine)) {
         // Without the runtime the description is the same for every request; a session on another engine than the
         // default reads its own engine's, and its input's.
         const retell = (event: Request<Frozen.Sent>) =>
-          Effect.sync(() => {
-            const engine = engines.pick(event.sessionID, event.agent)
-            if (engine === options.engine) return
-            for (const offered of Option.toArray(Option.fromUndefinedOr(event.tools.kernel))) {
-              useCodeOf(engine, offered.input)
-              offered.description = description(wordsOf(engine))
-            }
-          })
+          engines.fix(event.sessionID, event.agent).pipe(
+            Effect.map((engine) => {
+              if (engine === options.engine) return
+              for (const offered of Option.toArray(Option.fromUndefinedOr(event.tools.kernel))) {
+                useCodeOf(engine, offered.input)
+                offered.description = description(wordsOf(engine))
+              }
+            }),
+          )
         yield* ctx.session.hook("context", retell)
         yield* ctx.session.hook("compaction", retell)
         yield* ctx.session.hook("generate", retell)

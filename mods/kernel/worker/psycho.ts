@@ -1,0 +1,587 @@
+/**
+ * The psychoscript engine behind today's worker boundary (frame.ts on fd 3 and 4): the same frame loop as the Bun
+ * worker (program.ts `runWorker`), with cells run by a psychoscript `experimental.session()` instead of Bun's realm.
+ * Chosen per agent by the kernel's `engines` option, never by default.
+ *
+ * - A cell is TypeScript: Bun's transpiler strips its types, and the last expression statement is shown
+ *   (`__kernelShow`), its promise and the promises one level inside it awaited, as Bun's worker does.
+ * - Top-level `let`, `const`, `var`, `function` and `class` live in the session; a bare `x = 1` lands on its
+ *   `globalThis` (`undeclaredAssignment: "create"`).
+ * - `tools` is a program object rebuilt from each cell's listing (the prelude, psycho-prelude.psycho.txt); every call
+ *   goes through Bun's own `makeTools` in this process (its `ToolCore`), so held calls (StillRunning with `.handle`),
+ *   shell, subagent and call handles, `tools.start`, `tools.docs` and `docs.search` are the Bun worker's. A live
+ *   handle crosses as an object of getters over the live one and host methods, and survives a restart (psycho-lift.ts).
+ * - A snapshot is the whole session (`session.save()`), carried by one binding; functions, closures, classes and
+ *   promises come back with it.
+ * - The compute limit is the host's (it pauses while calls run); the VM yields to this process's loop, so a cut is
+ *   heard while a cell computes, and `MAX_WORKER_RSS_BYTES` stops a cell whose process grows past it.
+ *
+ * @module
+ */
+import { Cause, Clock, Context, Data, Effect, Exit, Fiber, Option, Path, FileSystem, Predicate, Result, Schedule, Schema } from "effect"
+import { Base64 } from "effect/encoding"
+import { parseSync, type Directive, type ExpressionStatement, type ImportDeclarationSpecifier, type Statement } from "oxc-parser"
+import { Host as Psycho, Runtime, toBytes } from "psychoscript/effect"
+import { Omission, type Evaluation, type Json, type Listing, type Snapshot, type SnapshotBinding, type Withheld } from "../frame.ts"
+import { MAX_ATTACHMENTS_PER_CELL, MAX_BINDING_BYTES, MAX_CALLS_PER_CELL, MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_SOURCE_CHARS } from "../limits.ts"
+import { makeBoundedOutput } from "../output.ts"
+import { notHere, reasonFor } from "../tools.ts"
+import { reaching } from "./declarations.ts"
+import { errorText, makeAttach, makeTools, toolPath, type Evaluator, type Host, type Ledger, type ToolCore } from "./program.ts"
+import { bunFilesOf, fetchOf, fsOf, pathOf, performanceOf, processOf, type MachineServices } from "./psycho-host.ts"
+import { isHostObject, isHostValue, makeLifting, NotAMethod, settled, Thrown, type HostObject, type HostValue } from "./psycho-lift.ts"
+
+/** The psychoscript build the snapshots are written in: a restore into another build fails, and its bindings are lost. */
+export const PSYCHOSCRIPT_VERSION = "0.17.0"
+
+/** The process size past which the running cell is stopped: the stand-in for a heap limit the engine does not have. */
+export const MAX_WORKER_RSS_BYTES = 1024 * 1024 * 1024
+
+/** What the cell is told when its process grew past `MAX_WORKER_RSS_BYTES`. */
+const TRIPPED = `RangeError: The kernel worker grew past ${MAX_WORKER_RSS_BYTES / 1024 / 1024} MB; the cell was stopped and the worker retires`
+
+/**
+ * The program side of the kernel: guest code, in psychoscript's own subset, that runs inside each session before any
+ * cell (timers, console, the shown value, the call promise, `tools`, all and map). It is text this module reads and
+ * hands the engine; no host module imports it (psycho-prelude.test.ts).
+ */
+export const PRELUDE_URL = new URL("./psycho-prelude.psycho.txt", import.meta.url)
+
+/** The prelude's text. */
+export const readPrelude = Effect.gen(function* () {
+  const path = yield* Path.Path
+  const fs = yield* FileSystem.FileSystem
+  return yield* fs.readFileString(yield* path.fromFileUrl(PRELUDE_URL))
+})
+
+/** The services a psychoscript worker runs on: the machine's (psycho-host.ts). */
+export type PsychoServices = MachineServices
+
+/** The namespaces a tool path holds beside its tool, as program.ts `makeTools` gives them. */
+const NAMESPACES: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["shell", ["handle", "list"]],
+  ["subagent", ["handle", "list"]],
+  ["handles", ["handle", "list"]],
+]
+
+/** The modules a cell can import, each the host global the session reaches it by. */
+const MODULES = new Map([
+  ["fs", "__fs"],
+  ["node:fs", "__fs"],
+  ["fs/promises", "__fsPromises"],
+  ["node:fs/promises", "__fsPromises"],
+  ["path", "__path"],
+  ["node:path", "__path"],
+])
+
+// ── display ─────────────────────────────────────────────────────────────────
+
+/** What the program hands `console` or shows: data as it crossed, a marker where a function was, bytes, dates, collections. */
+type Shown = Schema.Json | typeof Psycho.functionMarker | Uint8Array | Date | ReadonlyMap<Shown, Shown> | ReadonlySet<Shown> | ReadonlyArray<Shown> | { readonly [key: string]: Shown }
+/** What `Bun.inspect` is given for a shown value: the value, a function's marker as `[Function]`. */
+type Inspected = Shown | FunctionShown | ReadonlyMap<Inspected, Inspected> | ReadonlySet<Inspected> | ReadonlyArray<Inspected> | { readonly [key: string]: Inspected }
+
+const FUNCTION_SHOWN = { [Bun.inspect.custom]: () => "[Function]" }
+type FunctionShown = typeof FUNCTION_SHOWN
+
+/** The program's own words for a value that cannot cross (an error, a BigInt): `__kernelText`. */
+const toldOf = Schema.decodeUnknownOption(Schema.Struct({ __kernelText: Schema.String }))
+
+const markers = (value: Shown, depth: number): Inspected => {
+  if (value === Psycho.functionMarker) return FUNCTION_SHOWN
+  if (depth > 5) return value
+  if (Array.isArray(value)) return value.map((each: Shown) => markers(each, depth + 1))
+  if (!Predicate.isObject(value) || value instanceof Uint8Array || value instanceof Date) return value
+  if (value instanceof Map) return new Map([...value].map(([key, each]) => [markers(key, depth + 1), markers(each, depth + 1)]))
+  if (value instanceof Set) return new Set([...value].map((each) => markers(each, depth + 1)))
+  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, markers(each, depth + 1)]))
+}
+
+/** A logged or shown value as text: a string as itself, the program's own words for what cannot cross, else Bun.inspect. */
+const display = (value: Shown): string => {
+  if (Predicate.isString(value)) return value
+  return Option.getOrElse(Option.map(toldOf(value), (told) => told.__kernelText), () =>
+    Result.getOrElse(Result.try(() => Bun.inspect(markers(value, 0), { depth: 4 })), (cause) => `[a value that cannot be shown: ${errorText(cause)}]`),
+  )
+}
+
+// ── cells ───────────────────────────────────────────────────────────────────
+
+const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser", deadCodeElimination: false, trimUnusedImports: false })
+const quoted = Schema.encodeSync(Schema.fromJsonString(Schema.String))
+
+/** The name an import specifier takes from its module. */
+const importedName = (specifier: ImportDeclarationSpecifier & { readonly type: "ImportSpecifier" }): string => {
+  if (specifier.imported.type === "Identifier") return specifier.imported.name
+  return String(specifier.imported.value)
+}
+
+/** One import specifier as a declaration over the module's host global. */
+const declarationOf = (specifier: ImportDeclarationSpecifier, global: string): string => {
+  if (specifier.type !== "ImportSpecifier") return `const ${specifier.local.name} = ${global};`
+  return `const { ${quoted(importedName(specifier))}: ${specifier.local.name} } = ${global};`
+}
+
+/**
+ * A cell's top-level imports of the modules it can reach, as declarations: an import binds for its own cell alone in
+ * a session, a declaration for every cell after it and across a restart. Any other import stays for the engine to refuse.
+ */
+const importsAsDeclarations = (code: string): string => {
+  const parsed = parseSync("cell.js", code, { lang: "js", sourceType: "module" })
+  if (parsed.errors.length > 0) return code
+  let out = code
+  for (const statement of [...parsed.program.body].reverse()) {
+    if (statement.type !== "ImportDeclaration" || statement.importKind === "type") continue
+    for (const global of Option.toArray(Option.fromUndefinedOr(MODULES.get(String(statement.source.value)))))
+      out = `${out.slice(0, statement.start)}${statement.specifiers.map((specifier) => declarationOf(specifier, global)).join(" ")}${out.slice(statement.end)}`
+  }
+  return out
+}
+
+/** A statement whose value the cell shows: an expression statement, not a directive. */
+const isShownStatement = (statement: Directive | Statement): statement is ExpressionStatement =>
+  statement.type === "ExpressionStatement" && !("directive" in statement && Predicate.isString(statement.directive))
+
+/**
+ * A cell as the session runs it: types stripped, imports of the reachable modules as declarations, and its last
+ * expression statement shown. A cell that does not parse as JavaScript after the strip goes as it is, so the
+ * engine's own syntax error reaches the model.
+ */
+export const compileCell = (source: string): string => {
+  const stripped = importsAsDeclarations(transpiler.transformSync(source))
+  const parsed = parseSync("cell.js", stripped, { lang: "js", sourceType: "module" })
+  if (parsed.errors.length > 0) return stripped
+  return Option.match(Option.filter(Option.fromUndefinedOr(parsed.program.body.at(-1)), isShownStatement), {
+    onNone: () => stripped,
+    onSome: (last) => `${stripped.slice(0, last.start)}await __kernelShow(await (${stripped.slice(last.expression.start, last.expression.end)}));${stripped.slice(last.end)}`,
+  })
+}
+
+/** A cell that tries to rebind the kernel's own namespace, in the engine's words. */
+const OWN_NAMESPACE = /^TypeError: Cannot assign to constant '(kernel|tools)'\.$/
+/** A call of a tool path the program's `tools` lacks, in the engine's words. */
+const MISSING_TOOL = /^TypeError: (tools(?:\.[A-Za-z_$][\w$]*)+) is not a function\.?$/
+
+/**
+ * A cell's error as the display shows it: Bun's head without the engine's stack lines (their line numbers are the
+ * stripped code's), the kernel's namespace and a call of a tool the listing lacks in Bun's words.
+ */
+const shownError = (message: string, unknownWords: (path: string) => string): string => {
+  const head = message.split("\n").filter((line) => !/^\s+at /.test(line)).join("\n")
+  const own = Option.map(Option.fromNullishOr(OWN_NAMESPACE.exec(head)), (match) => `TypeError: ${match[1]} is the kernel's own namespace; choose another name`)
+  const missing = Option.map(Option.fromNullishOr(MISSING_TOOL.exec(head)), (match) => `Error: ${unknownWords(String(match[1]).slice("tools.".length))}`)
+  return Option.getOrElse(Option.orElse(own, () => missing), () => head)
+}
+
+// ── evaluator ───────────────────────────────────────────────────────────────
+
+/** The prelude did not load: the worker cannot run a cell. */
+class PreludeFailed extends Data.TaggedError("PreludeFailed")<{ readonly message: string }> {}
+/** A tool call made by a cell that has ended. */
+class CellEnded extends Data.TaggedError("CellEnded")<{ readonly message: string }> {}
+
+/** How a call ended, as the program reads it: never a rejection, so a StillRunning keeps its handle across. */
+const HandleHeld = Schema.Struct({ handle: Schema.declare(isHostValue) })
+const handleHeldOf = Schema.decodeUnknownOption(HandleHeld)
+const errorNameOf = (cause: unknown): string => {
+  if (cause instanceof Error) return cause.name
+  return "Error"
+}
+const errorMessageOf = (cause: unknown): string => {
+  if (cause instanceof Error) return cause.message
+  return errorText(cause)
+}
+/** What a call answered, as a host value; anything else (undefined) as none. */
+const answerOf = Schema.decodeUnknownOption(Schema.declare(isHostValue))
+/** A failure as the program catches it, with the error's own message. */
+const caught = (cause: unknown) => Psycho.fail("Error", errorMessageOf(cause))
+
+/** The session's names a probe gives back, and the rows of `__kernelDead`. */
+const decodeNames = Schema.decodeUnknownOption(Schema.Array(Schema.String))
+const decodeDead = Schema.decodeUnknownOption(Schema.Array(Schema.Tuple([Schema.String, Schema.NullOr(Omission.fields.reason), Schema.Array(Schema.String)])))
+/** The binding that carries a saved session. */
+const decodeCarried = Schema.decodeUnknownOption(Schema.Struct({ psychoscript: Schema.String, session: Schema.String }))
+
+/** The cell that runs: its fiber, the bindings as they stood before it, and whether a cut is stopping it. */
+interface Running {
+  readonly fiber: Fiber.Fiber<Option.Option<string>>
+  readonly before: ReadonlyMap<string, number>
+  cutting: boolean
+}
+
+/**
+ * The psychoscript evaluator: program.ts `makeEvaluator`'s shape, so `runWorker` serves it unchanged. Its Effects run
+ * on `services`; `exit` ends the worker's process, with its code: a cell's `process.exit`, and a worker past its
+ * memory cap, which retires once its snapshot is sent.
+ */
+export const makePsychoEvaluator =
+  (services: Context.Context<PsychoServices>, exit: (code: number) => Effect.Effect<void>) =>
+  (host: Host, workingDirectory: string): Evaluator => {
+    const run = Effect.runPromiseWith(services)
+    const runFork = Effect.runForkWith(services)
+    const output = makeBoundedOutput({ limit: MAX_DISPLAY_CHARS, headLimit: MAX_DISPLAY_HEAD_CHARS, separator: "\n" })
+    let listing: ReadonlyArray<Listing> = []
+    let withheld: ReadonlyArray<Withheld> = []
+    let running = false
+    let strays: Array<string> = []
+    let attached: Array<string> = []
+    let maps: Array<Ledger> = []
+    let sleeps = 0
+    let lastCut = Option.none<Json>()
+    let calls = 0
+    const exposed: Array<ToolCore> = []
+    makeTools(
+      () => listing,
+      () => withheld,
+      (id, input, mark) =>
+        run(
+          Effect.suspend(() => {
+            if (!running) return Effect.fail(new CellEnded({ message: "A tool call from a cell that has ended" }))
+            return Effect.tryPromise({ try: () => host.call(id, Schema.decodeUnknownSync(Schema.Json)(input ?? {}), mark), catch: (cause) => cause })
+          }),
+        ),
+      (ledger) => void maps.push(ledger),
+      (core) => void exposed.push(core),
+    )
+    const core = exposed[0]!
+    /** A namespace function of a tool path (`tools.shell.handle`), called with `args`, and what it answered. */
+    const namespaceCall = (path: string, key: string, args: ReadonlyArray<Json>): Effect.Effect<Option.Option<HostValue>, Thrown> =>
+      Option.match(Option.flatMap(core.namespace(path), (functions) => Option.fromUndefinedOr(functions.get(key))), {
+        onNone: () => Effect.fail(new Thrown({ cause: new NotAMethod({ message: `${toolPath(path)}.${key} is not a function` }) })),
+        onSome: (method) =>
+          Effect.try({ try: () => method(...args), catch: (cause) => new Thrown({ cause }) }).pipe(Effect.flatMap(settled), Effect.map(answerOf)),
+      })
+    /** The live handle of `id`, built again by its namespace: a shell's, a subagent's, or a call's. */
+    const revive = (id: string): Effect.Effect<HostObject, Thrown> => {
+      let path = "handles"
+      if (id.startsWith("sh_")) path = "shell"
+      else if (id.startsWith("ses_")) path = "subagent"
+      return Effect.flatMap(namespaceCall(path, "handle", [id]), (value) =>
+        Option.match(Option.filter(value, isHostObject), {
+          onNone: () => Effect.fail(new Thrown({ cause: new NotAMethod({ message: `no handle ${id}` }) })),
+          onSome: Effect.succeed,
+        }),
+      )
+    }
+    const { lift, codec } = makeLifting(revive)
+    const liftAnswer = (value: Option.Option<HostValue>) => Option.getOrUndefined(Option.map(value, lift))
+    /** How a call ended, as the program reads it: never a rejection, so a StillRunning keeps its handle across. */
+    const outcome = (answer: Effect.Effect<Option.Option<HostValue>, Thrown>) =>
+      answer.pipe(
+        Effect.map((value) => ({ ok: true, value: liftAnswer(value) })),
+        Effect.catch((thrown) => {
+          const failed = { ok: false, name: errorNameOf(thrown.cause), message: errorMessageOf(thrown.cause) }
+          return Effect.succeed(Option.match(handleHeldOf(thrown.cause), { onNone: () => failed, onSome: (held) => ({ ...failed, handle: lift(held.handle) }) }))
+        }),
+      )
+    // Each call the cell began, by token: its promise, as program.ts made it (held calls and handles included).
+    const begun = new Map<string, { readonly answer: Effect.Effect<Option.Option<HostValue>, Thrown>; readonly handle: Effect.Effect<Option.Option<HostValue>, Thrown> }>()
+    let tokens = 0
+    /** A promise of a call, awaited as an Effect: what it answered, or what it threw. */
+    const awaited = <A>(promise: () => PromiseLike<A>) => Effect.map(Effect.tryPromise({ try: promise, catch: (cause) => new Thrown({ cause }) }), answerOf)
+    /** The withheld tools the listing does not also offer. */
+    const unlisted = () =>
+      withheld.flatMap((tool) => {
+        if (listing.some((each) => each.id === tool.id)) return []
+        return [tool.id]
+      })
+    /** Why a cell has no tool `id`, in Bun's words (program.ts `makeTools`). */
+    const unknownWords = (id: string) => `${notHere(toolPath(id), reasonFor(withheld, id))}. Tools: ${listing.map((tool) => toolPath(tool.id)).sort().join(", ") || "none"}`
+    const ledgers = new Map<number, Ledger & { items: Array<Json> }>()
+    /** A timer the cell awaits (`setTimeout`, `Bun.sleep`): counted, as Bun's worker counts `Bun.sleep`, and stopped with its call. */
+    // Durable: its deadline is saved with the session, so a timer a restore brings back still rings.
+    const durableSleep = Psycho.durableFn({
+      start: ([ms]) =>
+        Effect.map(Clock.currentTimeMillis, (now) => {
+          if (running) sleeps++
+          return { until: now + Math.max(0, Number(ms) || 0) }
+        }),
+      wait: (data) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(Math.max(0, data.until - now))),
+      cancel: () => Effect.void,
+    })
+    const attach = makeAttach(workingDirectory, () => running, (path) => {
+      if (attached.includes(path)) return true
+      if (attached.length >= MAX_ATTACHMENTS_PER_CELL) return false
+      attached.push(path)
+      return true
+    })
+    /** Starts a call of tool `path` (explicit: its handle is the answer) and gives the token the program awaits it by. */
+    const begin = (path: string, input: Json, explicit: boolean) => {
+      const made = Result.try(() => core.call(path, input, explicit))
+      // Heard at once, so a failure the program never awaits is not also an unhandled one.
+      for (const each of Option.toArray(Result.getSuccess(made))) each.catch(() => {})
+      const token = String(++tokens)
+      begun.set(
+        token,
+        Result.match(made, {
+          onFailure: (cause) => ({ answer: Effect.fail(new Thrown({ cause })), handle: Effect.fail(new Thrown({ cause })) }),
+          onSuccess: (promise) => ({ answer: awaited(() => promise), handle: awaited(() => promise.handle) }),
+        }),
+      )
+      return token
+    }
+    const tokenOf = (token: string) => Option.fromUndefinedOr(begun.get(token))
+    const noSuchCall = Effect.fail(new Thrown({ cause: new NotAMethod({ message: "no such call" }) }))
+    const kernelHost = {
+      begin: Psycho.fn(([id, input, explicit]) => {
+        if (calls >= MAX_CALLS_PER_CELL) return Effect.fail(Psycho.fail("Error", `More than ${MAX_CALLS_PER_CELL} tool calls in one cell`))
+        calls++
+        return Effect.try({ try: () => begin(String(id), Schema.decodeUnknownSync(Schema.Json)(input ?? {}), explicit === true), catch: caught })
+      }),
+      await: Psycho.fn(([token]) => outcome(Option.match(tokenOf(String(token)), { onNone: () => noSuchCall, onSome: (call) => call.answer })), { type: "async", snapshot: codec }),
+      handle: Psycho.fn(([token]) => outcome(Option.match(tokenOf(String(token)), { onNone: () => noSuchCall, onSome: (call) => call.handle })), { type: "async", snapshot: codec }),
+      ns: Psycho.fn(([path, key, args]) => outcome(namespaceCall(String(path), String(key), args)), { type: "async", snapshot: codec }),
+      listing: Psycho.fn(() => ({ ids: listing.map((tool) => tool.id), withheld: unlisted(), namespaces: NAMESPACES })),
+      unknown: Psycho.fn(([id]) => unknownWords(String(id))),
+      list: Psycho.fn(() => core.list()),
+      docs: Psycho.fn(([id]) => Effect.try({ try: () => core.docs(String(id)), catch: caught })),
+      search: Psycho.fn(([query, limit]) => Effect.try({ try: () => core.search(query, limit), catch: caught })),
+      now: Psycho.fn(() => Clock.currentTimeMillis),
+      print: Psycho.fn(([values]) => void output.append(values.map(display).join(" "))),
+      sleep: durableSleep,
+      mapBegin: Psycho.fn(([count]) => {
+        const id = ledgers.size + maps.length + 1
+        const ledger: Ledger & { items: Array<Json> } = { items: [], states: Array.from({ length: Number(count) }, () => ({ kind: "notStarted" as const })), done: false }
+        ledgers.set(id, ledger)
+        maps.push(ledger)
+        return id
+      }),
+      mapItem: Psycho.fn(([id, index, kind, value]) => {
+        for (const ledger of Option.toArray(Option.fromUndefinedOr(ledgers.get(Number(id))))) {
+          if (kind === "items") ledger.items.splice(0, ledger.items.length, ...value)
+          else if (kind === "running") ledger.states[Number(index)] = { kind: "running" }
+          else ledger.states[Number(index)] = { kind: "finished", value }
+        }
+      }),
+      mapDone: Psycho.fn(([id]) => {
+        for (const ledger of Option.toArray(Option.fromUndefinedOr(ledgers.get(Number(id))))) ledger.done = true
+      }),
+    }
+    const origin = Effect.runSync(Clock.currentTimeNanos)
+    const runtime = Runtime.make({
+      globalObject: { name: "globalThis", undeclaredAssignment: "create" },
+      modules: Object.fromEntries(MODULES),
+      translate: { functions: "mark", promises: "await" },
+      globals: () => {
+        const files = fsOf(workingDirectory)
+        return {
+          __kernel: kernelHost,
+          __fs: files.sync,
+          __fsPromises: files.promises,
+          __path: pathOf(workingDirectory),
+          attach: Psycho.fn((paths) => Effect.try({ try: () => attach(...paths), catch: caught })),
+          kernel: {
+            bindings: Psycho.fn(([filter]) => bindingsList(String(filter ?? ""))),
+            cut: Psycho.getter(() => Option.getOrUndefined(lastCut)),
+          },
+          Bun: { sleep: durableSleep, ...bunFilesOf(workingDirectory) },
+          performance: performanceOf(origin),
+          fetch: fetchOf(),
+          // Writes outside the console reach the host on the output pipe, as a Bun cell's do (W4).
+          process: processOf(workingDirectory, exit),
+        }
+      },
+    })
+    let session = runtime.experimental.session()
+    /** The names the prelude bound: never a cell's binding. */
+    let preludeNames = new Set<string>()
+    /** Runs `code` in the session to its end: none, or the failure the cell shows. */
+    const settle = (code: string): Effect.Effect<Option.Option<string>, never, PsychoServices> =>
+      Effect.suspend(() => session.eval(code)).pipe(
+        Effect.map((result) => {
+          if (result.ok) return Option.none()
+          return Option.some(shownError(result.error.message, unknownWords))
+        }),
+        Effect.catchCause((cause) => Effect.succeed(Option.some(errorText(Cause.squash(cause))))),
+      )
+    const ready = run(
+      Effect.gen(function* () {
+        const failed = yield* settle(yield* Effect.orDie(readPrelude))
+        for (const message of Option.toArray(failed)) return yield* Effect.die(new PreludeFailed({ message: `the kernel prelude failed: ${message}` }))
+        preludeNames = new Set([...session.bindings().map((each) => each.name), "globalThis"])
+      }),
+    )
+    /** Each session binding a cell made, with the last cell that wrote it. */
+    const written = () =>
+      new Map(
+        session.bindings().flatMap((each) => {
+          if (preludeNames.has(each.name)) return []
+          return [[each.name, each.lastCell] as const]
+        }),
+      )
+    /** The names a bare assignment put on the session's globalThis. */
+    const globalNames = Effect.suspend(() => session.eval("Object.keys(globalThis)")).pipe(
+      Effect.map((result): ReadonlyArray<string> => {
+        if (!result.ok) return []
+        return Option.getOrElse(decodeNames(result.value), () => [])
+      }),
+      Effect.catchCause(() => Effect.succeed<ReadonlyArray<string>>([])),
+    )
+    const bindingsList = (filter: string): ReadonlyArray<{ readonly name: string; readonly kind: string; readonly bytes: number }> =>
+      session.bindings().flatMap((each) => {
+        if (preludeNames.has(each.name) || !each.name.includes(filter)) return []
+        return [{ name: each.name, kind: "value", bytes: each.sizeHint }]
+      })
+    let current = Option.none<Running>()
+    /**
+     * The bindings a restore would give back dead, named for the snapshot: each one that reaches a host stream (a fetch
+     * Response, its body or a reader) or a call still in flight, and each whose functions read one of those. Read after
+     * every cell, a cut and a restore (the snapshot itself is synchronous); the program side is `__kernelDead`.
+     */
+    let dead: ReadonlyArray<Omission> = []
+    const readDead = Effect.gen(function* () {
+      const names = [...written().keys(), ...(yield* globalNames)].filter((name) => /^[A-Za-z_$][\w$]*$/.test(name))
+      if (names.length === 0) return void (dead = [])
+      const probe = `__kernelDead([${names.map((name) => `[${quoted(name)}, () => ${name}]`).join(", ")}])`
+      const result = yield* Effect.catchCause(Effect.suspend(() => session.eval(probe)), () => Effect.succeed({ ok: false } as const))
+      if (!result.ok) return
+      for (const rows of Option.toArray(decodeDead(result.value))) {
+        const streams = rows.flatMap(([name, why]): ReadonlyArray<Omission> => Option.toArray(Option.map(Option.fromNullishOr(why), (reason) => ({ name, reason }))))
+        const known = new Set(streams.map((each) => each.name))
+        const functions = rows.flatMap(([name, why, sources]) => {
+          if (known.has(name) || Predicate.isNotNull(why) || sources.length === 0) return []
+          return [{ name, sources }]
+        })
+        dead = [...streams, ...reaching(functions, [...known]).map((each): Omission => ({ name: each.name, reason: `uses ${each.uses}` }))]
+      }
+    })
+    const changedSince = (before: ReadonlyMap<string, number>) =>
+      [...written()].flatMap(([name, cell]) => {
+        if (before.get(name) === cell) return []
+        return [name]
+      })
+    // The stand-in for a heap limit: the VM yields to this loop while it computes, so a cell past the size is stopped.
+    // The session still holds what the cell allocated, so a tripped worker retires: its snapshot is the last one taken
+    // before the cell (what the cell bound since is lost, as a Bun kill loses it), and it exits once that is sent.
+    let tripped = false
+    let lastSaved: Snapshot = { bindings: [], omitted: [] }
+    const retireIn = (millis: number) => void runFork(Effect.andThen(Effect.sleep(millis), exit(0)))
+    runFork(
+      Effect.repeat(
+        Effect.suspend(() => {
+          if (process.memoryUsage.rss() <= MAX_WORKER_RSS_BYTES) return Effect.void
+          return Option.match(current, {
+            onNone: () => Effect.void,
+            onSome: (cell) => {
+              tripped = true
+              return Effect.asVoid(Fiber.interrupt(cell.fiber))
+            },
+          })
+        }),
+        Schedule.spaced("100 millis"),
+      ),
+    )
+    const evaluation = (ok: boolean, bindings: ReadonlyArray<string>): Evaluation => ({ ok, display: output.read(), truncated: output.truncated(), bindings, attached })
+    const isCurrent = (cell: Running) => Option.exists(current, (each) => each === cell)
+    /** Runs one cell to its end, or to the cut that stops it. */
+    const evaluateCell = (source: string, tools: ReadonlyArray<Listing>, withholding: ReadonlyArray<Withheld>, cut: Option.Option<Json>) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => ready)
+        output.reset()
+        for (const text of strays) output.append(text)
+        strays = []
+        attached = []
+        maps = []
+        sleeps = 0
+        calls = 0
+        lastCut = cut
+        listing = tools
+        withheld = withholding
+        if (source.length > MAX_SOURCE_CHARS) {
+          output.append(`RangeError: The code is over ${MAX_SOURCE_CHARS} characters`)
+          return evaluation(false, [])
+        }
+        const compiled = Result.try(() => compileCell(source))
+        if (Result.isFailure(compiled)) {
+          output.append(errorText(compiled.failure))
+          return evaluation(false, [])
+        }
+        yield* settle("__kernelSync()")
+        const globalsBefore = yield* globalNames
+        const before = written()
+        running = true
+        // Timers and calls an earlier cell left are armed again inside this one: a cell's host calls end with it.
+        const fiber = yield* Effect.forkDetach(settle(`__kernelResume();${compiled.success}`))
+        const cell: Running = { fiber, before, cutting: false }
+        current = Option.some(cell)
+        const ran = yield* Fiber.await(fiber)
+        // A cut stopped it: the cut answers with the cell as it stood, without the stop's own words.
+        if (!isCurrent(cell) || cell.cutting) return evaluation(true, [])
+        current = Option.none()
+        running = false
+        const failure = Exit.match(ran, { onSuccess: (failed) => failed, onFailure: (cause) => Option.some(errorText(Cause.squash(cause))) })
+        if (tripped) {
+          output.append(TRIPPED)
+          // No snapshot may come (a host without one): the tripped worker still retires.
+          retireIn(5_000)
+        } else for (const message of Option.toArray(failure)) output.append(message)
+        // What the cell bound, read before the dead-binding probe, which reads every binding.
+        const changed = changedSince(before)
+        const added = (yield* globalNames).filter((name) => !globalsBefore.includes(name))
+        yield* readDead
+        return evaluation(Option.isNone(failure) && !tripped, [...new Set([...changed, ...added])])
+      })
+    /** Saves the session whole, carried by its first binding by name; past the size, every binding is named too large. */
+    const save = (): Snapshot => {
+      const names = [...written().keys()].sort()
+      if (names.length === 0) return { bindings: [], omitted: [] }
+      const saved = Effect.runSyncExit(session.save({ maxBytes: Math.floor((MAX_BINDING_BYTES * 3) / 4) }))
+      if (Exit.isFailure(saved)) return { bindings: [], omitted: names.map((name) => ({ name, reason: "too-large" as const })) }
+      const [carrier = "", ...rest] = names
+      const carried: Json = { psychoscript: PSYCHOSCRIPT_VERSION, session: Base64.encode(toBytes(saved.value)) }
+      const bindings: Array<SnapshotBinding> = [{ name: carrier, value: carried }, ...rest.map((name) => ({ name, value: { in: carrier } }))]
+      const live = new Set(names)
+      lastSaved = { bindings, omitted: dead.filter((each) => live.has(each.name)) }
+      return lastSaved
+    }
+    /** Restores a saved session, if `bindings` carries one this build can read: the names it gave back. */
+    const restoreSession = (bindings: ReadonlyArray<SnapshotBinding>) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => ready)
+        const carried = Option.flatMap(Option.fromUndefinedOr(bindings.find((each) => Option.isSome(decodeCarried(each.value)))), (each) => decodeCarried(each.value))
+        if (Option.isNone(carried)) return []
+        const bytes = Base64.decode(carried.value.session)
+        if (Result.isFailure(bytes)) return []
+        const restored = yield* Effect.exit(runtime.experimental.restore(bytes.success))
+        if (Exit.isFailure(restored)) return []
+        session = restored.value
+        yield* settle("__kernelRestored()")
+        yield* readDead
+        const have = new Set([...written().keys(), ...(yield* globalNames)])
+        return bindings.flatMap((each) => {
+          if (have.has(each.name)) return [each.name]
+          return []
+        })
+      })
+    return {
+      cut: () => {
+        running = false
+        const before = Option.match(current, { onNone: () => new Map<string, number>(), onSome: (cell) => cell.before })
+        current = Option.none()
+        return { evaluation: evaluation(true, changedSince(before)), ledgers: maps.filter((ledger) => !ledger.done), sleeps }
+      },
+      // The cut's moment: the running cell is stopped, and its stop has settled, so the session is idle for its snapshot.
+      moment: () =>
+        run(
+          Option.match(current, {
+            onNone: () => Effect.void,
+            onSome: (cell) => {
+              cell.cutting = true
+              return Effect.andThen(Effect.ignore(Effect.timeout(Fiber.interrupt(cell.fiber), "1 second")), readDead)
+            },
+          }),
+        ),
+      evaluate: (source: string, tools: ReadonlyArray<Listing>, withholding: ReadonlyArray<Withheld>, cut?: Json): Promise<Evaluation> =>
+        run(evaluateCell(source, tools, withholding, Option.fromUndefinedOr(cut))),
+      uncaught: (cause: unknown) => {
+        if (running) output.append(`Uncaught: ${errorText(cause)}`)
+        else if (strays.length < 20) strays.push(`Uncaught (after an earlier cell ended): ${errorText(cause)}`)
+      },
+      snapshot: (): Snapshot => {
+        if (!tripped) return save()
+        retireIn(200)
+        return lastSaved
+      },
+      restore: (bindings: ReadonlyArray<SnapshotBinding>): Promise<ReadonlyArray<string>> => run(restoreSession(bindings)),
+    }
+  }

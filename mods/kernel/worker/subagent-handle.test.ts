@@ -192,9 +192,13 @@ describe("a cell's subagent handle", () => {
           expect(calls.at(-1)).toEqual(["subagents", { action: "list" }])
           expect(yield* run('await tools.subagent.handle("ses_other")')).toBe("Error: ses_other is not a subagent of this session")
 
-          // A kernel restart keeps the handle's data; its methods come back through tools.subagent.handle.
+          // A kernel restart keeps the handle's data; its methods come back only through tools.subagent.handle, so the
+          // snapshot names each handle it stores without them.
           const snapshot = yield* workers.snapshot(session)
-          expect(snapshot.omitted).toEqual([])
+          expect(snapshot.omitted).toEqual([
+            { name: "h", reason: "live" },
+            { name: "all", reason: "live" },
+          ])
           yield* workers.start(session, yield* scratch)
           yield* workers.restore(session, snapshot.bindings)
           expect(yield* run("[h.sessionID, h.state, h.message, typeof h.stop]")).toBe('[ "ses_c", "stopped", "half done", "undefined" ]')

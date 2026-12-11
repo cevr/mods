@@ -1,12 +1,13 @@
 // The engines a session's kernel can run on: Bun (the default, worker/program.ts
-// over frame.ts) or Luau (a worker that speaks the line-JSON protocol,
+// over frame.ts), psychoscript (a spike: worker/psycho-program.ts, the same frames
+// and host as Bun, its cells in a psychoscript session) or Luau (a worker that speaks the line-JSON protocol,
 // line-json.ts, started from the plugin's `worker` command). The model never
 // knows which: both are a `Workers` service (service.ts).
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import type { SnapshotBinding } from "./frame.ts"
 import { Snapshots, Workers } from "./service.ts"
 
-export const Engine = Schema.Literals(["bun", "luau"])
+export const Engine = Schema.Literals(["bun", "luau", "psychoscript"])
 export type Engine = typeof Engine.Type
 
 /**
@@ -22,12 +23,63 @@ export interface Engines {
   readonly of: (session: string) => Engine
   /** Forgets a deleted session. */
   readonly forget: (session: string) => void
+  /**
+   * `pick`, remembered over restarts: a session the store says ran on an engine that can still run keeps it, though
+   * its agent's engine changed meanwhile; any other session picks now, and the store keeps what it picked.
+   */
+  readonly fix: (session: string, agent: string) => Effect.Effect<Engine>
 }
 
-export const enginesOf = (fallback: Engine, byAgent: Readonly<Record<string, Engine>>): Engines => {
+/** Where each session's engine is kept over restarts: the plugin's storage, by session. */
+export interface EngineStore {
+  readonly get: (key: string) => Effect.Effect<unknown>
+  readonly set: (key: string, value: string) => Effect.Effect<void>
+}
+
+/** The storage key of a session's engine. */
+export const ENGINE_PREFIX = "kernel-engine:"
+
+const decodeEngine = Schema.decodeUnknownOption(Engine)
+
+export const enginesOf = (
+  fallback: Engine,
+  byAgent: Readonly<Record<string, Engine>>,
+  store?: EngineStore,
+  runnable: ReadonlyArray<Engine> = Engine.literals,
+): Engines => {
   const fixed = new Map<string, Engine>()
   const of = (session: string) => Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => fallback)
+  const pick = (session: string, agent: string) =>
+    Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => {
+      const engine = Option.liftPredicate(agent, (name) => Object.hasOwn(byAgent, name)).pipe(
+        Option.flatMap((name) => Option.fromUndefinedOr(byAgent[name])),
+        Option.getOrElse(() => fallback),
+      )
+      fixed.set(session, engine)
+      return engine
+    })
+  /** The engine `kept` holds for `session`, if it is one this server runs; else the pick, which it then keeps. */
+  const fromStore = (kept: EngineStore, session: string, agent: string): Effect.Effect<Engine> =>
+    kept.get(ENGINE_PREFIX + session).pipe(
+      Effect.map(Option.some),
+      Effect.catchCause(() => Effect.succeed(Option.none())),
+      Effect.flatMap((read) =>
+        Option.match(Option.filter(Option.flatMap(read, decodeEngine), (engine) => runnable.includes(engine)), {
+          onSome: (engine) => Effect.sync(() => (fixed.get(session) ?? (fixed.set(session, engine), engine))),
+          onNone: () => {
+            const engine = pick(session, agent)
+            return kept.set(ENGINE_PREFIX + session, engine).pipe(Effect.as(engine))
+          },
+        }),
+      ),
+    )
+  const fix = (session: string, agent: string): Effect.Effect<Engine> =>
+    Option.match(Option.filter(Option.fromUndefinedOr(store), () => !fixed.has(session)), {
+      onNone: () => Effect.sync(() => pick(session, agent)),
+      onSome: (kept) => fromStore(kept, session, agent),
+    })
   return {
+    fix,
     pick: (session, agent) =>
       Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => {
         const engine = Option.liftPredicate(agent, (name) => Object.hasOwn(byAgent, name)).pipe(

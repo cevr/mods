@@ -16,7 +16,8 @@
  * @module
  */
 import { types } from "node:util"
-import { parseSync, type Expression, type Node, type Statement } from "oxc-parser"
+import { parseSync, Visitor, type Expression, type Node, type Program, type Statement } from "oxc-parser"
+import { Option } from "effect"
 import type { Json, SnapshotBinding } from "../frame.ts"
 
 /** The key that marks a stored declaration; the codec's clones share it. */
@@ -38,7 +39,8 @@ const prototypeOf = (fn: unknown): object | undefined => {
   return typeof descriptor.value === "object" && descriptor.value !== null ? descriptor.value : undefined
 }
 const KINDS = ["import", "declaration"] as const
-const append = <T>(list: T[], item: T) => void defineProperty(list, list.length, { __proto__: null, value: item, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+/** Puts `item` at the end of `list` by definition: no setter a cell put on Array.prototype runs. */
+export const append = <T>(list: T[], item: T) => void defineProperty(list, list.length, { __proto__: null, value: item, writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
 
 /** One top-level statement a new worker runs again. */
 export interface Declared {
@@ -231,4 +233,83 @@ export const decodeDeclaration = (stored: Json): { readonly kind: Declared["kind
   const { kind, code } = record
   if (record[SOURCE_TAG] !== "source" || (kind !== "import" && kind !== "declaration") || typeof code !== "string") return undefined
   return { kind, code }
+}
+
+/** A dictionary without a prototype: no setter a cell put on Object.prototype runs on it. */
+const dictionary = (): Record<string, true> => Object.create(null)
+
+/** `code` parsed as a statement, an expression or an object's member, whichever parses first. */
+const parsedAsAny = (code: string): Option.Option<Program> => {
+  const tries = [code, `(${code})`, `({${code}})`]
+  for (let index = 0; index < tries.length; index++) {
+    const parsed = parseSync("read.ts", tries[index]!, { lang: "ts", sourceType: "module" })
+    if (parsed.errors.length === 0) return Option.some(parsed.program)
+  }
+  return Option.none()
+}
+
+/**
+ * The names `code` reads (a statement, an expression or a method), every identifier but a property's or a key's.
+ * Loops by index into prototype-less dictionaries, so a cell's hooks on the built-ins do not run. A key is skipped by
+ * its offset, which its parent marks before the walk reaches it; a shorthand's key is its value, so it is read.
+ */
+export const namesRead = (code: string): ReadonlyArray<string> => {
+  const names = dictionary()
+  const keys = dictionary()
+  const found: string[] = []
+  const key = (node: { readonly computed: boolean; readonly key: { readonly start: number } }) => {
+    if (!node.computed) keys[node.key.start] = true
+  }
+  const visitor = new Visitor({
+    MemberExpression: (node) => {
+      if (!node.computed) keys[node.property.start] = true
+    },
+    Property: (node) => {
+      if (!node.shorthand) key(node)
+    },
+    MethodDefinition: key,
+    PropertyDefinition: key,
+    Identifier: (node) => {
+      if (keys[node.start] === true || names[node.name] === true) return
+      names[node.name] = true
+      append(found, node.name)
+    },
+  })
+  Option.map(parsedAsAny(code), (program) => visitor.visit(program))
+  return found
+}
+
+/**
+ * The bindings a restore would give back dead because a function they hold reads one that is: each function's free
+ * names (`namesRead`) against `dead`, until no more join. Each comes back as `uses <the dead name it reads>`.
+ */
+export const reaching = (functions: ReadonlyArray<{ readonly name: string; readonly sources: ReadonlyArray<string> }>, dead: ReadonlyArray<string>): ReadonlyArray<{ readonly name: string; readonly uses: string }> => {
+  const known = dictionary()
+  for (let index = 0; index < dead.length; index++) known[dead[index]!] = true
+  const reads: Array<{ readonly name: string; readonly read: ReadonlyArray<string> }> = []
+  for (let index = 0; index < functions.length; index++) {
+    const read: string[] = []
+    const sources = functions[index]!.sources
+    for (let at = 0; at < sources.length; at++) {
+      const names = namesRead(sources[at]!)
+      for (let each = 0; each < names.length; each++) append(read, names[each]!)
+    }
+    append(reads, { name: functions[index]!.name, read })
+  }
+  const found: Array<{ readonly name: string; readonly uses: string }> = []
+  for (let grew = true; grew; ) {
+    grew = false
+    for (let index = 0; index < reads.length; index++) {
+      const { name, read } = reads[index]!
+      if (known[name] === true) continue
+      for (let at = 0; at < read.length; at++) {
+        if (read[at] === name || known[read[at]!] !== true) continue
+        known[name] = true
+        append(found, { name, uses: read[at]! })
+        grew = true
+        break
+      }
+    }
+  }
+  return found
 }

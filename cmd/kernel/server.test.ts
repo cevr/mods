@@ -611,7 +611,7 @@ describe("as the runtime", () => {
         }
         const { call, fail } = yield* start({}, { tools: [readTool] })
         // The subagent tool's result reaches the cell as its handle (mods/kernel/worker/subagent-handle.ts).
-        expect(yield* call("const h = await tools.subagent({ prompt: 'x' }); [h.sessionID, h.state]", { runtime })).toBe('[ "ses_child", "running" ]')
+        expect(yield* call("const h = await tools.subagent({ prompt: 'x' }); [h.sessionID, h.state]", { runtime })).toBe('[not kept across restarts: h (live)]\n[ "ses_child", "running" ]')
         expect(yield* call("tools.list().map((tool) => tool.id).join()", { runtime })).toBe("read,subagent,handles.get,handles.list,handles.cancel,handles.wait")
         expect(yield* fail("await tools.read({ path: 'a' })", { runtime })).toContain("It is the Sabbath")
         expect(calls).toEqual([
@@ -788,7 +788,8 @@ describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
           "await tools.shell({ command: 'sleep 600', background: true })",
           "first.state",
         ].join("; ")
-        expect(yield* call(code, { runtime })).toBe("running")
+        // A handle's data is stored and its methods are not: the answer names it, as a restart would give it back dead.
+        expect(yield* call(code, { runtime })).toBe("[not kept across restarts: first (live)]\nrunning")
         const limits = seen.map((input) => input.timeout ?? input.ms)
         // No limit, a long one and "0: wait until it ends" are each the hold's; a shorter one is the cell's own.
         for (const limit of [limits[0], limits[1], limits[2], limits[4], limits[5]]) {
@@ -830,7 +831,7 @@ describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
           expect(limit).toBe(Math.min(HOLD_CAP_MS, waitMs))
           yield* TestClock.adjust(limit)
           // The test clock stands still from here: a kernel that held the cell past the hold never answers, and the guard ends the test.
-          expect({ waitMs, answer: yield* Fiber.join(answering) }).toEqual({ waitMs, answer: "after running" })
+          expect({ waitMs, answer: yield* Fiber.join(answering) }).toEqual({ waitMs, answer: "[not kept across restarts: first (live)]\nafter running" })
           expect(yield* call("keep()", { runtime })).toBe("closure kept")
         }
       }).pipe(Effect.provide(TestClock.layer())),
@@ -870,7 +871,7 @@ describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
         expect(yield* call("keep()", { runtime })).toBe("closure kept")
         // The handle is the caller's choice: a call the cell does not await holds it for no time at all.
         const chosen = yield* withinRealTime(yield* Effect.forkChild(call("const fetching = await tools.webfetch({}).handle; [fetching.state, typeof fetching.refresh].join(' ')", { runtime })))
-        expect(chosen).toBe("running function")
+        expect(chosen).toBe("[not kept across restarts: fetching (live)]\nrunning function")
       }).pipe(Effect.provide(TestClock.layer())),
     ), hangGuard("process-fixture"))
 })
@@ -1006,10 +1007,64 @@ describe("the engine per session, by its agent", () => {
       }),
     ), hangGuard("local-fixture"))
 
+  // psychoscript per agent (engine.ts `fix`): the session's engine is kept in the plugin's storage over restarts.
+  const PSYCHO = { engines: { scout: "psychoscript" } }
+  const psychoOthers = { ses_p: {}, ses_new: {} }
+  /** What a cell sees of Proxy: psychoscript has none, Bun's is a function. */
+  const PROXY = "typeof globalThis.Proxy"
+
+  test("psychoscript law (a): with scout on psychoscript, a session of another agent is Bun's, its text and input byte for byte", () =>
+    scenario(
+      Effect.gen(function* () {
+        const before = yield* Effect.flatMap(start(), (plain) => plain.offer("ses_1", TOOLS))
+        const mapped = yield* start(PSYCHO, { others: psychoOthers })
+        expect(yield* mapped.offer("ses_1", TOOLS)).toEqual(before)
+        expect(yield* mapped.call(PROXY)).toBe("function")
+        expect(yield* mapped.call(PROXY, { session: "ses_p", agent: "scout" })).toBe("undefined")
+        expect((yield* mapped.offer("ses_p", TOOLS, "context", "scout")).kernel).toBe(description({ ...decoded(PSYCHO), engine: "psychoscript" }, TOOLS))
+      }),
+    ))
+
+  test("psychoscript law (b): a session keeps the engine it started on over a restart, though the option changed meanwhile", () =>
+    scenario(
+      Effect.gen(function* () {
+        const kept = new Map<string, Json>()
+        const before = yield* start(PSYCHO, { others: psychoOthers }, kept)
+        expect(yield* before.call("const left = 7; " + PROXY, { session: "ses_p", agent: "scout" })).toBe("undefined")
+        expect(yield* before.call(PROXY)).toBe("function")
+        // The restart: the options no longer name scout, and the stored bindings come along.
+        const after = yield* start({}, { others: psychoOthers }, kept)
+        for (const [key, value] of before.entries) after.entries.set(key, value)
+        expect(yield* after.call(`[${PROXY}, left].join(" ")`, { session: "ses_p", agent: "scout" })).toBe("undefined 7")
+        // The Bun session stays Bun, and a new scout session takes the options as they are now.
+        expect(yield* after.call(PROXY)).toBe("function")
+        expect(yield* after.call(PROXY, { session: "ses_new", agent: "scout" })).toBe("function")
+        // And the other way: a Bun session stays Bun when its agent is put on psychoscript.
+        const again = yield* start(PSYCHO, { others: psychoOthers }, kept)
+        expect(yield* again.call(PROXY, { session: "ses_new", agent: "scout" })).toBe("function")
+      }),
+    ))
+
+  test("psychoscript law (c): a store the other engine wrote is not read: the kernel starts clean and the notice names each binding lost", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call, entries } = yield* start(PSYCHO, { others: psychoOthers })
+        // Bun's entry (no tag) under a session that starts on psychoscript, and psychoscript's under one on Bun.
+        entries.set("kernel:ses_p", { bindings: [{ name: "kept", value: { $kernel: "clone", data: "AAAA" } }] })
+        expect(yield* call(PROXY, { session: "ses_p", agent: "scout" })).toBe("[new kernel; 0 bindings restored, 1 lost: kept; kernel.bindings() lists what it holds]\nundefined")
+        entries.set("kernel:ses_1", { engine: "psychoscript", bindings: [{ name: "held", value: { psychoscript: "0.17.0", session: "AAAA" } }] })
+        expect(yield* call(PROXY)).toStartWith("[new kernel; 0 bindings restored, 1 lost: held")
+        expect(yield* call(PROXY)).toBe("function")
+      }),
+    ))
+
+  test("psychoscript law (d): a map naming an engine that is not one is refused at load, in words", () =>
+    scenario(Effect.map(refusal({ engines: { scout: "psycho" } }), (refused) => expect(refused).toMatch(/invalid options: Expected "bun" \| "luau" \| "psychoscript"\s+at \["engines"\]\["scout"\]/))))
+
   test("a map naming an unknown engine, or Luau with no worker, is refused at load with words", () =>
     scenario(
       Effect.gen(function* () {
-        expect(yield* refusal({ engines: { luau: "lua" } })).toMatch(/invalid options: Expected "bun" \| "luau"\s+at \["engines"\]\["luau"\]/)
+        expect(yield* refusal({ engines: { luau: "lua" } })).toMatch(/invalid options: Expected "bun" \| "luau" \| "psychoscript"\s+at \["engines"\]\["luau"\]/)
         expect(yield* refusal({ engines: { scout: "luau" } })).toContain('engines maps "scout" to "luau", which needs `worker`')
       }),
     ))
