@@ -27,6 +27,8 @@ import { packagesOf } from "./workspace-packages.ts"
 
 /** The folders specs live in: beside the mods (fixtures elsewhere are checked only when named). */
 const HOMES = ["mods/", "cmd/"]
+/** How many configurations are checked at once. */
+const SPEC_CONCURRENCY = 4
 
 /** One step of a counterexample: the action taken (none for the initial state) and every variable after it. */
 export interface Step {
@@ -229,17 +231,16 @@ const program = Effect.fn("Spec.program")(function* (root: string, argv: Readonl
   const budget = Option.getOrElse(Option.map(Option.filter(Arr.get(argv, argv.indexOf("--budget") + 1), () => argv.includes("--budget")), Number), () => 60_000)
   const specs = yield* chosen(root, argv)
   if (specs.length === 0) return yield* Console.log("spec: no spec affected")
-  const verdicts = yield* Effect.forEach(specs, (spec) =>
-    Effect.forEach(spec.cfgs, (cfg) =>
+  // Configurations are independent checker runs: they go side by side, and their lines print in the listed order.
+  const all = yield* Effect.forEach(
+    specs.flatMap((spec) => spec.cfgs.map((cfg) => ({ tla: spec.tla, cfg }))),
+    ({ tla, cfg }) =>
       Effect.gen(function* () {
         const text = yield* fs.readFileString(path.join(root, cfg)).pipe(Effect.orElseSucceed(() => ""))
-        const verdict = yield* checkCfg(root, spec.tla, text, started + budget)
-        yield* Console.log(linesOf(`${spec.tla} (${path.basename(cfg)})`, verdict).join("\n"))
-        return verdict
-      }),
-    ),
-  )
-  const all = verdicts.flat()
+        return yield* checkCfg(root, tla, text, started + budget)
+      }).pipe(Effect.map((verdict) => ({ verdict, lines: linesOf(`${tla} (${path.basename(cfg)})`, verdict).join("\n") }))),
+    { concurrency: SPEC_CONCURRENCY },
+  ).pipe(Effect.tap((rows) => Effect.forEach(rows, (row) => Console.log(row.lines))), Effect.map(Arr.map((row) => row.verdict)))
   const took = (yield* Clock.currentTimeMillis) - started
   const unconfigured = specs.filter((spec) => spec.cfgs.length === 0).map((spec) => spec.tla)
   const red = all.filter((verdict) => Option.isSome(verdict.red)).length
