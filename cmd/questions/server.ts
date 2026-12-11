@@ -50,6 +50,7 @@ import * as OpenCodeWaits from "@dotfiles/opencode-questions/opencode/waits"
 import { replyOf } from "@dotfiles/opencode-questions/form"
 import { AskFor, Choice, Given, type Row, Sheet, Via, type Open, type OwnerQuestion, type PluginAsked, type Put, QUESTIONS, type Rejection, type Reply } from "@dotfiles/opencode-questions/question"
 import { Changes, Courier, type DeliveryRefused, type Family, QuestionStore, type QuestionsUnreadable, type Waits } from "@dotfiles/opencode-questions/service"
+import { ASK_ORCHESTRATOR_TOOL, HANDLES_LIST, Listed, untold } from "@dotfiles/opencode-questions/kept"
 
 /** The live externals: the plugin's storage, the session inbox, and who each session is. */
 export const live = (ctx: Plugin.Context): Layer.Layer<QuestionStore | Courier | Family | Waits, OpenCodeStore.NoConditionalWrite> =>
@@ -60,6 +61,12 @@ export const live = (ctx: Plugin.Context): Layer.Layer<QuestionStore | Courier |
  * put again at most this long after it is due, and a question due during the rest, once, this long after it ends.
  */
 export const PASS_EVERY = "10 minutes"
+
+/** How often an idle hold reads whether the subagent still waits on its question (the hook below). */
+export const HOLD_EVERY = "1 second"
+
+/** The sessions that made a blocking ask in this process, whose kept call the hold reads; one set for every location's copy. */
+const blockers = new Set<string>()
 
 /** What the agent or the user reads when a call fails. */
 /** The questions one session's part of a form submit names: those answered, then those dismissed. */
@@ -451,6 +458,29 @@ export const make = (
         ),
       )
 
+      // A blocked ask outlives its call: a subagent whose `ask_orchestrator` call a kernel cell's cut kept running as a
+      // handle ends its turn with its question still open. It stays blocked: as it would go idle (and its parent be told
+      // it finished), this hook holds it while it waits on a question it put to its orchestrator, open or answered and
+      // not yet delivered, and while a kept call of that tool has not been told to it by the handle registry (the wakes
+      // plugin), once a second. Then its answer is its input, and the same execution goes on with it, so its one report
+      // is its reply after the answer. A restart keeps the question, and the hold holds again at the next idle.
+      const waiting = (sessionID: string) =>
+        Effect.gen(function* () {
+          if (yield* questions.waitsOn(sessionID)) return true
+          if (!blockers.has(sessionID)) return false
+          const kept = yield* ctx.rpc(HANDLES_LIST).list({ sessionID }).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Listed)),
+            Effect.map((listed) => untold(listed, ASK_ORCHESTRATOR_TOOL)),
+            // A registry that is not up, or a list that does not read, names no kept call.
+            Effect.orElseSucceed(() => false),
+          )
+          if (!kept) blockers.delete(sessionID)
+          return kept
+        })
+      yield* ctx.session.hook("experimental.idle", (event) =>
+        waiting(event.sessionID).pipe(Effect.repeat({ schedule: Schedule.spaced(HOLD_EVERY), while: (still) => still }), Effect.asVoid),
+      )
+
       // A deleted or archived (ended) session's questions go, so none lingers in its root's tray; and the questions
       // put to it are released: its subagents blocked on them go on their assumptions.
       yield* Effect.forkScoped(
@@ -494,7 +524,7 @@ export const make = (
                   // A blocking put answers once every question it asked has ended: the asker's call waits on it.
                   const done = (result: Asked): Put => ({ ok: true, opened: [...result.opened], closed: [...result.closed] })
                   const put: Effect.Effect<Put, Rejection | QuestionsUnreadable> = Option.match(Option.filter(Option.fromUndefinedOr(block), (blocks) => blocks), {
-                    onSome: () => Effect.map(questions.putBlocking(sessionID, asked, to, nudge, record), (result) => ({ ...done(result), settled: [...result.settled] })),
+                    onSome: () => Effect.sync(() => blockers.add(sessionID)).pipe(Effect.andThen(Effect.map(questions.putBlocking(sessionID, asked, to, nudge, record), (result) => ({ ...done(result), settled: [...result.settled] })))),
                     onNone: () => questions.put(sessionID, asked, to, nudge).pipe(Effect.tap(record), Effect.map(done)),
                   })
                   return put.pipe(Effect.catch((failure) => Effect.succeed(refused(failure))))
