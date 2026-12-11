@@ -1,0 +1,256 @@
+// The program side of the psychoscript kernel (psycho.ts), run once in each session before any cell: timers,
+// console, the shown value, the call promise, `tools`, all and map. Plain JavaScript in psychoscript's subset.
+"use strict";
+const __kernelTimers = new Map();
+let __kernelTimerId = 0;
+// A cell's host calls end with the cell, so each cell arms every timer again (__kernelResume); the last arming alone fires.
+function __kernelArm(id, timer) {
+  const armed = {};
+  timer.armed = armed;
+  __kernel.sleep(Math.max(0, timer.until - __kernel.now())).then(() => {
+    if (__kernelTimers.get(id) !== timer || timer.armed !== armed) return;
+    if (timer.every === undefined) __kernelTimers.delete(id);
+    else { timer.until = __kernel.now() + timer.every; __kernelArm(id, timer) }
+    timer.fn(...timer.args);
+  });
+}
+function setTimeout(fn, ms = 0, ...args) {
+  const id = ++__kernelTimerId;
+  const timer = { fn, args, until: __kernel.now() + Math.max(0, Number(ms) || 0) };
+  __kernelTimers.set(id, timer);
+  __kernelArm(id, timer);
+  return id;
+}
+function clearTimeout(id) { __kernelTimers.delete(id) }
+function setInterval(fn, ms = 0, ...args) {
+  const id = ++__kernelTimerId;
+  const every = Math.max(1, Number(ms) || 0);
+  const timer = { fn, args, every, until: __kernel.now() + every };
+  __kernelTimers.set(id, timer);
+  __kernelArm(id, timer);
+  return id;
+}
+function clearInterval(id) { __kernelTimers.delete(id) }
+const __kernelOpen = new Set();
+// After a restore: the host calls the saved session awaited died with its worker. Timers are set again from their
+// deadlines, and each call still awaited fails, named lost, instead of hanging.
+function __kernelRestored() {
+  for (const [id, timer] of __kernelTimers) __kernelArm(id, timer);
+  for (const open of __kernelOpen) open.reject(Object.assign(new Error("This call was in flight when the kernel stopped, and was lost with it; its tool may have run"), { name: "CallLost" }));
+  __kernelOpen.clear();
+}
+// A call awaited by an earlier cell: its wait ended with that cell, so this one waits again (the host keeps the call).
+function __kernelWait(open) {
+  const armed = {};
+  open.armed = armed;
+  __kernel.await(open.token).then((r) => {
+    if (open.armed !== armed) return;
+    __kernelOpen.delete(open);
+    try { open.resolve(__kernelUnwrap(r)) } catch (e) { open.reject(e) }
+  });
+}
+function __kernelResume() {
+  for (const [id, timer] of __kernelTimers) __kernelArm(id, timer);
+  for (const open of __kernelOpen) __kernelWait(open);
+}
+function queueMicrotask(fn) { Promise.resolve().then(fn) }
+function __kernelErrorText(e) {
+  let text = (e.name || "Error") + (e.message ? ": " + e.message : "");
+  if (Array.isArray(e.errors)) for (const each of e.errors.slice(0, 3)) text += "\n  " + (each instanceof Error ? (each.name || "Error") + ": " + each.message : String(each));
+  if (e.cause !== undefined) text += "\ncaused by " + (e.cause instanceof Error ? (e.cause.name || "Error") + ": " + e.cause.message : String(e.cause));
+  return text;
+}
+function __kernelPre(v) {
+  if (v instanceof Error) return { __kernelText: __kernelErrorText(v) };
+  if (typeof v === "bigint") return { __kernelText: String(v) + "n" };
+  if (typeof v === "function") return { __kernelText: "[Function: " + (v.name || "anonymous") + "]" };
+  if (typeof v === "symbol") return { __kernelText: String(v) };
+  return v;
+}
+function __kernelPrint(values) {
+  try { __kernel.print(values.map(__kernelPre)) } catch (e) { __kernel.print(values.map((v) => ({ __kernelText: String(v) }))) }
+}
+const console = {
+  log: (...a) => __kernelPrint(a), info: (...a) => __kernelPrint(a), warn: (...a) => __kernelPrint(a),
+  error: (...a) => __kernelPrint(a), debug: (...a) => __kernelPrint(a), trace: (...a) => __kernelPrint(a),
+  dir: (v) => __kernelPrint([v]), table: (v) => __kernelPrint([v]),
+};
+const __kernelIsPlain = (v) => v !== null && typeof v === "object" && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
+const __kernelIsThen = (v) => v !== null && (typeof v === "object" || typeof v === "function") && typeof v.then === "function";
+async function __kernelMember(v) {
+  if (!__kernelIsThen(v)) return v;
+  try { return await v } catch (e) { return e instanceof Error ? __kernelErrorText(e) : e }
+}
+async function __kernelShow(v) {
+  if (v === undefined) return;
+  if (Array.isArray(v) && v.some(__kernelIsThen)) v = await Promise.all(v.map(__kernelMember));
+  else if (__kernelIsPlain(v) && Object.values(v).some(__kernelIsThen)) {
+    const keys = Object.keys(v);
+    const values = await Promise.all(keys.map((k) => __kernelMember(v[k])));
+    const out = {};
+    keys.forEach((k, i) => { out[k] = values[i] });
+    v = out;
+  }
+  __kernelPrint([v]);
+}
+function __kernelUnwrap(r) {
+  if (r.ok) return r.value;
+  const e = new Error(r.message);
+  e.name = r.name || "Error";
+  if (r.handle !== undefined) e.handle = r.handle;
+  throw e;
+}
+function __kernelCall(token) {
+  let settled;
+  let answered = false;
+  const run = () => (settled ??= new Promise((resolve, reject) => {
+    const open = { token, resolve: (v) => { answered = true; resolve(v) }, reject: (e) => { answered = true; reject(e) } };
+    __kernelOpen.add(open);
+    __kernelWait(open);
+  }));
+  // A promise to instanceof, which starts its wait only when awaited, as Bun's CallPromise tells the host.
+  const call = Object.create(Promise.prototype);
+  Object.defineProperties(call, {
+    then: { value: (a, b) => run().then(a, b) },
+    catch: { value: (b) => run().catch(b) },
+    finally: { value: (f) => run().finally(f) },
+    handle: { get: () => __kernel.handle(token).then(__kernelUnwrap) },
+    // Not answered yet: the host call it waits on ends with this worker, so a restore cannot bring it back.
+    __kernelInFlight: { get: () => !answered },
+  });
+  return call;
+}
+function __kernelTool(id, explicit) {
+  return (input) => {
+    const token = __kernel.begin(id, input, explicit);
+    return explicit ? __kernel.handle(token).then(__kernelUnwrap) : __kernelCall(token);
+  };
+}
+async function __kernelAll(calls) {
+  const one = async (c) => {
+    try { return { ok: true, value: await (typeof c === "function" ? c() : c) } }
+    catch (e) { return { ok: false, error: e instanceof Error ? __kernelErrorText(e) : String(e) } }
+  };
+  if (Array.isArray(calls)) return Promise.all(calls.map(one));
+  if (!__kernelIsPlain(calls)) throw new TypeError("tools.all takes an array or a record of calls");
+  const keys = Object.keys(calls);
+  const values = await Promise.all(keys.map((k) => one(calls[k])));
+  const out = {};
+  keys.forEach((k, i) => { out[k] = values[i] });
+  return out;
+}
+function __kernelNote(ledger, index, kind, value) {
+  try { __kernel.mapItem(ledger, index, kind, value) } catch { __kernel.mapItem(ledger, index, kind, String(value)) }
+}
+async function __kernelMap(items, fn, options = {}) {
+  if (items == null || typeof items === "string" || typeof items[Symbol.iterator] !== "function" || typeof fn !== "function") throw new TypeError("tools.map takes a list of items, then a function of one");
+  const limit = options.concurrency ?? 32;
+  if (!Number.isInteger(limit) || limit < 1) throw new TypeError("tools.map's concurrency is a whole number of 1 or more");
+  const list = Array.from(items);
+  const ledger = __kernel.mapBegin(list.length);
+  const out = new Array(list.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < list.length) {
+      const i = next++;
+      __kernel.mapItem(ledger, i, "running");
+      try {
+        const value = await fn(list[i], i);
+        out[i] = { ok: true, value };
+        __kernelNote(ledger, i, "finished", value);
+      } catch (e) {
+        const error = e instanceof Error ? __kernelErrorText(e) : String(e);
+        out[i] = { ok: false, error };
+        __kernelNote(ledger, i, "finished", error);
+      }
+    }
+  };
+  __kernelNote(ledger, -1, "items", list);
+  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, lane));
+  __kernel.mapDone(ledger);
+  return out;
+}
+const __kernelRoot = new Set(["list", "docs", "all", "map", "start"]);
+// tools(id) reaches a tool by its id, a root name (all, map, ...) among them.
+const tools = (id) => {
+  const { ids } = __kernel.listing();
+  if (!ids.includes(String(id))) throw new Error(__kernel.unknown(String(id)));
+  return __kernelTool(String(id), false);
+};
+function __kernelSync() {
+  const { ids, withheld, namespaces } = __kernel.listing();
+  for (const key of Object.keys(tools)) delete tools[key];
+  const start = {};
+  const refuse = (id) => () => { throw new Error(__kernel.unknown(id)) };
+  for (const id of [...ids, ...withheld]) {
+    const known = ids.includes(id);
+    const segments = id.split(".");
+    let node = tools;
+    let started = start;
+    segments.forEach((segment, i) => {
+      if (i < segments.length - 1) {
+        node[segment] ??= {};
+        started[segment] ??= {};
+        node = node[segment];
+        started = started[segment];
+        return;
+      }
+      const call = known ? __kernelTool(id, false) : refuse(id);
+      if (node[segment] !== undefined) Object.assign(call, node[segment]);
+      if (node === tools && __kernelRoot.has(segment)) return;
+      node[segment] = call;
+      started[segment] = known ? __kernelTool(id, true) : call;
+    });
+  }
+  for (const [path, keys] of namespaces) {
+    const node = tools[path];
+    if (node === undefined) continue;
+    // A namespace's own method (tools.handles.list, tools.shell.handle) wins over a tool of the same id, as on Bun.
+    for (const key of keys) node[key] = (...args) => __kernel.ns(path, key, args).then(__kernelUnwrap);
+  }
+  const docs = (id) => __kernel.docs(id);
+  docs.search = (query, limit) => __kernel.search(query, limit);
+  const own = (value) => ({ value, enumerable: false, configurable: true, writable: true });
+  Object.defineProperties(tools, { list: own(() => __kernel.list()), docs: own(docs), all: own(__kernelAll), map: own(__kernelMap), start: own(start) });
+}
+// What a restart cannot bring back alive, for each binding: why it is dead (a value that reaches a host stream or a
+// call in flight), or null; and the source of each function it reaches, whose free names the host reads. It runs no
+// code a cell wrote: own data properties only, and the collections' iterators as the prelude found them.
+const __kernelMapEntries = Map.prototype.entries;
+const __kernelSetValues = Set.prototype.values;
+const __kernelDescriptor = Object.getOwnPropertyDescriptor;
+const __kernelOwnKeys = Object.keys;
+function __kernelOwn(v, k) {
+  const d = __kernelDescriptor(v, k);
+  return d === undefined ? undefined : d.value;
+}
+function __kernelDead(entries) {
+  const out = [];
+  for (const [name, read] of entries) {
+    let value;
+    try { value = read() } catch { out.push([name, null, []]); continue }
+    const seen = new Set();
+    const sources = [];
+    const queue = [value];
+    let dead = null;
+    let visited = 0;
+    while (queue.length > 0 && dead === null && visited++ < 100000) {
+      const v = queue.pop();
+      if (typeof v === "function") { if (!seen.has(v)) { seen.add(v); sources.push(String(v)) } continue }
+      if (typeof v !== "object" || v === null || seen.has(v)) continue;
+      seen.add(v);
+      // A call's promise answers whether it is still in flight; any other promise is carried as it stands.
+      if (v instanceof Promise) { if (__kernelDescriptor(v, "__kernelInFlight") !== undefined && v.__kernelInFlight === true) { dead = "live"; break } continue }
+      if (v instanceof Uint8Array || v instanceof Date || v instanceof RegExp || v instanceof Error) continue;
+      const has = (k) => typeof __kernelOwn(v, k) === "function";
+      if (has("text") && has("arrayBuffer") && "bodyUsed" in v && "status" in v) { dead = "instance of Response"; break }
+      if (has("getReader") && has("cancel")) { dead = "instance of ReadableStream"; break }
+      if (has("read") && has("releaseLock")) { dead = "instance of ReadableStreamDefaultReader"; break }
+      if (v instanceof Map) { const it = __kernelMapEntries.call(v); for (let n = it.next(); !n.done; n = it.next()) queue.push(n.value[0], n.value[1]); continue }
+      if (v instanceof Set) { const it = __kernelSetValues.call(v); for (let n = it.next(); !n.done; n = it.next()) queue.push(n.value); continue }
+      for (const k of __kernelOwnKeys(v)) queue.push(__kernelOwn(v, k));
+    }
+    out.push([name, dead, dead === null ? sources : []]);
+  }
+  return out;
+}

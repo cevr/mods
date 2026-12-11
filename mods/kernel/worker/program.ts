@@ -29,13 +29,13 @@
  *
  * @module
  */
-import { Array as Arr, Effect, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Effect, Option, Predicate, Result, Schema } from "effect"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { createRequire } from "node:module"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { resolve } from "node:path"
 import { types } from "node:util"
-import type { Evaluation, Json, Listing, MapRecord, Request, Response, Snapshot, SnapshotBinding, Withheld } from "../frame.ts"
+import type { Evaluation, Json, Listing, MapRecord, Omission, Request, Response, Snapshot, SnapshotBinding, Withheld } from "../frame.ts"
 import {
   MAX_ATTACHMENTS_PER_CELL,
   MAX_CALLS_PER_CELL,
@@ -50,7 +50,7 @@ import { notHere, reasonFor } from "../tools.ts"
 import { encodeFrame, makeFrameReader, outputMarker, oversized, REQUEST_FD, RESPONSE_FD } from "../wire.ts"
 import { decodeBinding, encodeSnapshot } from "./codec.ts"
 import * as Fanout from "./fanout.ts"
-import { declarationsOf, decodeDeclaration, makeDeclarations, type Declared } from "./declarations.ts"
+import { append, declarationsOf, decodeDeclaration, makeDeclarations, reaching, type Declared } from "./declarations.ts"
 import { searcher, type Searcher } from "../summary.ts"
 import { handleOf, listShells, runShell } from "./shell-handle.ts"
 import { handlesOf } from "./handles.ts"
@@ -250,11 +250,34 @@ export type ToolNode = (...args: unknown[]) => unknown
  * `tools.subagent.handle(sessionID)` and `tools.subagent.list()` build them
  * for the session's subagents.
  */
+/** A tool's entry in the docs: its name, description and input schema. */
+export interface ToolDoc {
+  readonly name: string
+  readonly description: string
+  readonly input?: Json
+}
+
+/**
+ * What `makeTools` builds behind the cell's `tools`, for an evaluator that gives its cells their own `tools`
+ * (psycho.ts): the call, a tool path's namespace functions, the listing and the docs, each as `tools` reaches it.
+ */
+export interface ToolCore {
+  /** A call of tool `id`: as `tools.<id>(input)` makes it, or as `tools.start.<id>(input)` does when explicit. */
+  readonly call: (id: string, input: Json, explicit: boolean) => CallPromise<unknown>
+  /** The functions tool path `path` holds beside its tool (`tools.shell.handle`, `tools.handles.list`). */
+  readonly namespace: (path: string) => Option.Option<ReadonlyMap<string, Function>>
+  readonly list: () => ReadonlyArray<{ readonly id: string; readonly description: string }>
+  /** A tool's docs; throws, naming the tools, for an id the listing lacks. */
+  readonly docs: (id: string) => ToolDoc
+  readonly search: (query: string, limit: number) => ReadonlyArray<{ readonly name: string; readonly summary: string }>
+}
+
 export const makeTools = (
   listing: () => ReadonlyArray<Listing>,
   withheld: () => ReadonlyArray<Withheld>,
   callHost: (id: string, input: unknown, mark: Mark) => Promise<Json>,
   onMap: (ledger: Ledger) => void,
+  expose: (core: ToolCore) => void = () => {},
 ): ToolNode => {
   /** The `tools.map` item whose function runs, across its awaits. */
   const mapping = new AsyncLocalStorage<Item>()
@@ -434,6 +457,14 @@ export const makeTools = (
     nodes.set(path, created)
     return created
   }
+  expose({
+    call: (id, input, explicit) => call(id, input, explicit),
+    namespace: (path) =>
+      Option.map(Option.fromUndefinedOr(namespaces.get(path)), (functions) => new Map(Object.entries(functions).filter((entry): entry is [string, Function] => Predicate.isFunction(entry[1])))),
+    list: root.list,
+    docs,
+    search: docs.search,
+  })
   return node("")
 }
 
@@ -634,7 +665,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     Object.getOwnPropertyNames(globalThis).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const),
   )
   // Taken here, before any cell: a cell may replace `Map`, `Object` or their methods.
-  const { getOwnPropertyNames, getOwnPropertyDescriptor, hasOwn, is, defineProperty } = Object
+  const { getOwnPropertyNames, getOwnPropertyDescriptor, hasOwn, is } = Object
   const { apply } = Reflect
   const BindingMap = Map
   const { get: mapGet, set: mapSet, has: mapHas, forEach: mapForEach } = Map.prototype
@@ -704,8 +735,10 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
         continue
       }
       const encoded = encodeSnapshot(new BindingMap([[name, value]]), sources.classes)
-      for (const stored of encoded.bindings) listed.push({ name, kind: "value", bytes: storedBytes(stored.value) })
-      for (const lost of encoded.omitted) listed.push({ name, kind: "value", bytes: 0, unkept: lost.reason })
+      // A value stored without its methods (a live handle) is listed once: stored, and named unkept.
+      const lost = Option.fromUndefinedOr(encoded.omitted[0])
+      for (const stored of encoded.bindings) listed.push(Option.match(lost, { onNone: () => ({ name, kind: "value", bytes: storedBytes(stored.value) }), onSome: (omission) => ({ name, kind: "value", bytes: storedBytes(stored.value), unkept: omission.reason }) }))
+      if (encoded.bindings.length === 0) for (const omission of Option.toArray(lost)) listed.push({ name, kind: "value", bytes: 0, unkept: omission.reason })
     }
     // By code unit, as the snapshot names them.
     return listed.sort((left, right) => Number(left.name > right.name) - Number(left.name < right.name))
@@ -819,14 +852,30 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       ])
       const encoded = encodeSnapshot(values, sources.classes, MAX_SNAPSHOT_BYTES - sources.bytes)
       // By index and definition: a cell may have replaced the array iterator or put setters on Array.prototype.
+      // By index and definition: a cell may have replaced the array iterator or put setters on Array.prototype.
       const bindings: SnapshotBinding[] = []
       const take = (part: ReadonlyArray<SnapshotBinding>) => {
-        for (let index = 0; index < part.length; index++)
-          defineProperty(bindings, bindings.length, { __proto__: null, value: part[index], writable: true, enumerable: true, configurable: true } as PropertyDescriptor)
+        for (let index = 0; index < part.length; index++) append(bindings, part[index]!)
       }
       take(sources.bindings)
       take(encoded.bindings)
-      return { bindings, omitted: encoded.omitted }
+      // A declaration that reads a binding the restore cannot bring back alive comes back and fails on use: named too.
+      // (A cell that broke the built-ins this reads leaves the declarations unnamed rather than the snapshot failed.)
+      const omitted: Omission[] = []
+      const lost: string[] = []
+      for (let index = 0; index < encoded.omitted.length; index++) {
+        append(omitted, encoded.omitted[index]!)
+        append(lost, encoded.omitted[index]!.name)
+      }
+      const functions: Array<{ readonly name: string; readonly sources: ReadonlyArray<string> }> = []
+      for (let index = 0; index < sources.bindings.length; index++) {
+        const binding = sources.bindings[index]!
+        const source = decodeDeclaration(binding.value)
+        if (binding.name !== "" && source?.kind === "declaration") append(functions, { name: binding.name, sources: [source.code] })
+      }
+      const closures = Result.getOrElse(Result.try(() => reaching(functions, lost)), () => [])
+      for (let index = 0; index < closures.length; index++) append(omitted, { name: closures[index]!.name, reason: `uses ${closures[index]!.uses}` })
+      return { bindings, omitted }
     },
     /**
      * Runs the stored imports again, then the declarations, each through the
@@ -1064,10 +1113,13 @@ export const runWorker = async (
 
 // ── process entry ───────────────────────────────────────────────────────────
 
+/** The worker process's end, with `code`: the one place a worker program exits. */
+export const end = (code: number): never => process.exit(code)
+
 /** The worker's end on a fault: its words on stderr, the host's diagnostics, and exit 1. */
 export const die = (cause: unknown): never => {
   process.stderr.write(`kernel worker: ${errorText(cause)}\n`)
-  return process.exit(1)
+  return end(1)
 }
 
 /** Frames on fd 3 and 4; stdout carries the cell's own output and the end markers. */
@@ -1124,5 +1176,5 @@ if (import.meta.main) {
   await runWorker(descriptorTransport(), process.cwd(), (handler) => {
     report = handler
     for (const cause of stray.splice(0)) handler(cause)
-  }).then(() => process.exit(0), die)
+  }).then(() => end(0), die)
 }
