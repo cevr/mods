@@ -65,11 +65,13 @@ import {
   type Row,
   type Run,
 } from "../group.ts"
+import { joinedNotices, shellTally } from "../notice.ts"
 import type { ToolPart } from "../session.ts"
 import { subagentSession } from "../subagent.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
+import { useGroupShown } from "./shown.ts"
 import { toneColor } from "./tone.ts"
 import { GUTTER, usePart, type PartProps } from "./transcript.tsx"
 
@@ -120,19 +122,29 @@ function CallGroup(props: PartProps & { detail: Accessor<Detail> }) {
   // The rows the tree shows at this level, in order; the connector depends on the whole list.
   const shown = createMemo((): Node[] => levelNodes(entries(), props.detail()))
   const rowsShown = createMemo(() => nodeRows(shown()))
+  // The background shells that ended just below the group join it as its last nodes (notice.ts), drawn by their own slots.
+  useGroupShown(
+    () => props.sessionID,
+    () => (first() ? props.partID : undefined),
+  )
+  const shells = createMemo(() => {
+    const head = entries()[0]
+    return head === undefined ? [] : joinedNotices(props.host.messages(props.sessionID), props.messageID, entryKey(head))
+  })
+  const tally = createMemo(() => shellTally(shells()))
   const running = createMemo(() => run().some((call) => outcome(call.part) === "running"))
   const now = useNow(running)
   // One row needs no header, the row is the group's line, unless a cell's description heads it.
-  const single = createMemo(() => alone(run(), shown()))
+  const single = createMemo(() => alone(run(), shown(), shells().length))
   const glyph = createMemo((): Lead => {
-    const lead = groupLead(run(), now())
+    const lead = groupLead(run(), now(), tally())
     return { char: lead.char, color: toneColor(props.host.theme(), lead.tone) }
   })
   return (
     <Show when={entries().length > 0}>
       <box flexDirection="column" flexShrink={0} paddingTop={apart() ? 1 : 0}>
         <Show when={first() && !single()}>
-          <Header host={props.host} runs={(width) => groupHeader(entries(), width)} glyph={glyph()} />
+          <Header host={props.host} runs={(width) => groupHeader(entries(), width, tally())} glyph={glyph()} />
         </Show>
         <For each={shown()}>
           {(node, index) => (
@@ -140,7 +152,7 @@ function CallGroup(props: PartProps & { detail: Accessor<Detail> }) {
               <TreeRow
                 host={props.host}
                 row={node.row}
-                branch={branch(index(), shown().length, single())}
+                branch={branch(index(), shown().length + shells().length, single())}
                 glyph={glyph()}
                 detail={props.detail()}
                 lastCommand={node.row === lastCommand(rowsShown(), running())}
