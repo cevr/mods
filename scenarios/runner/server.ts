@@ -353,7 +353,8 @@ const projectConfig = (modelPort: number) => {
   return {
     model: "sim/sim-model",
     enabled_providers: ["sim", "simshort", "anthropic", "opencode-go"],
-    experimental: { subagent_depth: 4 },
+    // As the host's (scripts/daily.ts SUBAGENT_DEPTH): the largest depth the fork takes, so only the pool bounds a tree.
+    experimental: { subagent_depth: Number.MAX_SAFE_INTEGER },
     permissions: ["execute", "read", "subagent", "edit", "question", "webfetch"].map((action) => ({ action, resource: "*", effect: "allow" })),
     providers: {
       sim: provider({}),

@@ -14,7 +14,7 @@ import { StoreSource } from "../mods/pool/anthropic/store/store.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { SERVER_PLUGINS } from "../mods/update/trees.ts"
 import { settingsFor } from "../mods/update/process/install.ts"
-import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, LUAU_AGENT, PSYCHO_AGENT, PSYCHO_TRIAL_AGENT, luauWorkerOf, luauWorkerPath, treeOverlay } from "./daily.ts"
+import { SUBAGENT_DEPTH, BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, LUAU_AGENT, PSYCHO_AGENT, PSYCHO_TRIAL_AGENT, luauWorkerOf, luauWorkerPath, treeOverlay } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
 import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
@@ -185,7 +185,7 @@ describe("the server config", () => {
       providers: { anthropic: { settings: { cache: { ttl: "5m" } } } },
     }
     const merged = hostServer(existing)
-    expect(merged).toEqual({ ...existing, autoupdate: false })
+    expect(merged).toEqual({ ...existing, autoupdate: false, experimental: { subagent_depth: SUBAGENT_DEPTH } })
     expect(merged.plugins).toBe(existing.plugins)
   })
 
@@ -235,7 +235,7 @@ describe("the server config", () => {
     const [server, cli] = [join(config, "opencode.json"), join(config, "cli.json")]
     const files = [server, cli, join(config, "themes/prime.json"), join(residentDir(home), "opencode.json")]
     const read = (path: string) => readFileSync(path, "utf8")
-    expect(parseJson(read(server))).toEqual({ autoupdate: false })
+    expect(parseJson(read(server))).toEqual({ autoupdate: false, experimental: { subagent_depth: SUBAGENT_DEPTH } })
     expect(parseJson(read(cli))).toEqual({ theme: { name: "prime" }, tabs: { scope: "window" } })
     // Each dated far back first: a write would date it now.
     const stamped = () => {
@@ -275,9 +275,8 @@ describe("the server config", () => {
 
 describe("background compaction", () => {
   test("is default on in the fork (upstream #64290): daily removes the retired flag it wrote, and keeps the other experimental settings", () => {
-    expect(hostServer({ experimental: { todo: true, background_compaction: true } }).experimental).toEqual({ todo: true })
-    expect(hostServer({ experimental: { background_compaction: true } })).not.toHaveProperty("experimental")
-    expect(hostServer({})).not.toHaveProperty("experimental")
+    expect(hostServer({ experimental: { todo: true, background_compaction: true } }).experimental).toEqual({ todo: true, subagent_depth: SUBAGENT_DEPTH })
+    expect(hostServer({ experimental: { background_compaction: true } }).experimental).toEqual({ subagent_depth: SUBAGENT_DEPTH })
   })
 
   const fork = process.env.OPENCODE_DEV
@@ -959,7 +958,37 @@ describe("the installed build's record", () => {
 describe("the resident location", () => {
   test("is a directory of its own whose config keeps it loaded", () => {
     expect(residentDir("/home/x")).toBe("/home/x/.local/state/opencode-prime/resident")
-    expect(residentConfig).toEqual({ experimental: { location_idle_timeout: false } })
+    expect(residentConfig).toEqual({ experimental: { location_idle_timeout: false, subagent_depth: SUBAGENT_DEPTH } })
+  })
+})
+
+describe("subagent depth (owner: as many subagents as the pool allows)", () => {
+  // The fork reads experimental.subagent_depth as a non-negative safe integer (schema config/experimental.ts) and
+  // refuses a start once a parent chain is that long (core session/subagent-depth.ts `reached`); it takes no
+  // "unbounded", so the largest it takes is set, and only the pool bounds a tree.
+  test("is the largest the fork's schema takes, in the global config and in the resident location's, over any value the owner had", () => {
+    expect(SUBAGENT_DEPTH).toBe(Number.MAX_SAFE_INTEGER)
+    expect(Number.isSafeInteger(SUBAGENT_DEPTH)).toBe(true)
+    for (const existing of [{}, { experimental: { subagent_depth: 1 } }, { experimental: { subagent_depth: 0, todo: true } }, { experimental: { location_idle_timeout: false } }]) {
+      const experimental = hostServer(existing).experimental as Record<string, unknown>
+      expect(experimental.subagent_depth).toBe(SUBAGENT_DEPTH)
+      for (const [key, value] of Object.entries(existing.experimental ?? {})) if (key !== "subagent_depth") expect(experimental[key]).toBe(value)
+    }
+    expect((residentConfig.experimental as Record<string, unknown>).subagent_depth).toBe(SUBAGENT_DEPTH)
+  })
+
+  test("a chain of any length the pool could hold is never refused by it: the fork's walk stops at the root first", () => {
+    // The fork's `reached`, as written: walk up at most `limit` parents; refused only when the walk did not reach a root.
+    const reached = (depth: number, limit: number) => {
+      let parents = depth
+      for (let step = 0; step < limit; step++) {
+        if (parents === 0) return undefined
+        parents -= 1
+      }
+      return limit
+    }
+    for (const depth of [0, 1, 2, 3, 6, 8, 64, 10_000]) expect([depth, reached(depth, SUBAGENT_DEPTH)]).toEqual([depth, undefined])
+    expect(reached(2, 2)).toBe(2)
   })
 })
 
