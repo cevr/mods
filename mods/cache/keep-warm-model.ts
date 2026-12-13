@@ -9,6 +9,10 @@
 // - A turn begins (`began`): its timer and a ping under way are cancelled, and
 //   the parent of a subagent is armed (it now waits on running work).
 // - A turn ends (`ended`): its timer is armed, and its parent's.
+// - A tool call starts (`toolCalled`): its timer is armed inside the turn, for
+//   no request renews the cache until the call settles; the request after it
+//   (`requested`) cancels the timer, and a call that settled first finds the
+//   turn at the timer and sends nothing.
 // - At the timer: a lapsed cache's schedule ends; with the decision's ping due,
 //   a session the pool would move off its login has its schedule end (the
 //   cache went with the login), else the next window is written first and the
@@ -29,6 +33,8 @@ export class KeepWarm extends Context.Service<
     readonly stepEnded: (sessionID: string, cachedTokens: number) => Effect.Effect<void>
     readonly began: (sessionID: string) => Effect.Effect<void>
     readonly ended: (sessionID: string) => Effect.Effect<void>
+    /** A tool call of the session started: the turn's request has gone and the call holds it until it settles. */
+    readonly toolCalled: (sessionID: string) => Effect.Effect<void>
     readonly removed: (sessionID: string) => Effect.Effect<void>
     readonly start: Effect.Effect<void>
     /** Whether a ping of the session is under way: its request is keep-warm's, not a turn's. */
@@ -118,6 +124,8 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
         ),
       began: (sessionID) => FiberMap.remove(timers, sessionID).pipe(Effect.andThen(armParent(sessionID))),
       ended: (sessionID) => arm(sessionID).pipe(Effect.andThen(armParent(sessionID))),
+      // A timer already armed (another call of the step, a ping under way) is the same window's: it is kept.
+      toolCalled: (sessionID) => FiberMap.run(timers, sessionID, run(sessionID), { onlyIfMissing: true }).pipe(Effect.asVoid),
       removed: (sessionID) => FiberMap.remove(timers, sessionID).pipe(Effect.andThen(schedules.remove(sessionID))),
       start: schedules.list.pipe(Effect.flatMap((all) => Effect.forEach(all, (schedule) => arm(schedule.sessionID), { discard: true }))),
       pinging: (sessionID) => pinging.has(sessionID),

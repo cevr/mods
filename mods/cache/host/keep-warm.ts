@@ -3,7 +3,13 @@
 //   (shared by every location's copy; each schedule names its copy);
 // - what a session waits on: `session.get` (it runs while `time.busy` is
 //   later than `time.idle`, packages/schema/src/session.ts) and its children
-//   (`session.list({ parentID })`, each running the same way);
+//   (`session.list({ parentID })`, each running the same way); and what the
+//   session record does not show, heard from the host's events (`Waits`):
+//   the tool calls a session runs (`session.tool.called`, the call not the
+//   provider's, until `session.tool.success` or `.failed`) and the
+//   background work its newest `experimental.idle` listed (held handles,
+//   shells, subagents); and the Sabbath's rest (@dotfiles/decider/sabbath),
+//   when nothing resumes a session until it ends;
 // - the model's prices from the location's catalog (`model.list`, `cost`,
 //   USD per million tokens by context tier), the write at the lifetime's rate
 //   (price.ts `writeRate`);
@@ -13,7 +19,8 @@
 // - the ping: `session.generate` (packages/core/src/session/generate.ts), the
 //   session's own request with one short prompt, written to no history.
 import type { Plugin } from "@opencode/plugin/effect"
-import { DateTime, Effect, Layer, Option, Schema } from "effect"
+import { Clock, DateTime, Effect, Layer, Option, Schema } from "effect"
+import { KNOWLTON, type Place, rest } from "@dotfiles/decider/sabbath"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { WaitingOn } from "../keep-warm.ts"
 import { rateFor, writeRate } from "../price.ts"
@@ -65,16 +72,87 @@ const usageOf = (result: { readonly tokens: { readonly cache: { readonly read: n
   cost: Number(result.cost),
 })
 
-/** What a session waits on: its own turn, the children of it that run, or nothing. */
-const waitingOf = (ctx: Plugin.Context, sessionID: string) =>
+/** A session's waits its record does not show: the tool calls it runs, the background work its newest idle listed. */
+export interface Waits {
+  readonly tools: number
+  readonly background: number
+}
+
+/** The waits heard from the host's events, kept in memory (a restart forgets them: the record alone answers then). */
+export interface WaitsLog {
+  /** A tool call of the session starts (`session.tool.called`); a provider's own call runs inside its request and is not one. */
+  readonly called: (sessionID: string, callID: string) => void
+  /** The call settled (`session.tool.success` or `.failed`). */
+  readonly settled: (sessionID: string, callID: string) => void
+  /** The session went idle with `background` work still running (`experimental.idle`). */
+  readonly idle: (sessionID: string, background: number) => void
+  /** A turn begins: the background its last idle listed is read again at its next idle. */
+  readonly began: (sessionID: string) => void
+  readonly removed: (sessionID: string) => void
+  readonly of: (sessionID: string) => Waits
+}
+
+export const makeWaits = (): WaitsLog => {
+  const calls = new Map<string, ReadonlySet<string>>()
+  const background = new Map<string, number>()
+  const callsOf = (sessionID: string) => calls.get(sessionID) ?? new Set<string>()
+  return {
+    called: (sessionID, callID) => void calls.set(sessionID, new Set([...callsOf(sessionID), callID])),
+    settled: (sessionID, callID) => {
+      const left = [...callsOf(sessionID)].filter((each) => each !== callID)
+      if (left.length === 0) calls.delete(sessionID)
+      else calls.set(sessionID, new Set(left))
+    },
+    idle: (sessionID, count) => void background.set(sessionID, count),
+    began: (sessionID) => void background.delete(sessionID),
+    removed: (sessionID) => {
+      calls.delete(sessionID)
+      background.delete(sessionID)
+    },
+    of: (sessionID) => ({ tools: callsOf(sessionID).size, background: background.get(sessionID) ?? 0 }),
+  }
+}
+
+/** What waitingOf reads of a session at a decision. */
+export interface WaitFacts {
+  /** Its turn runs (`time.busy` later than `time.idle`). */
+  readonly running: boolean
+  readonly waits: Waits
+  /** Its newest children (an orchestrate lane is one): each running, or waiting on its own work. */
+  readonly children: ReadonlyArray<{ readonly running: boolean; readonly waits: Waits }>
+  /** The Sabbath's rest: no agent works, so nothing resumes the session before it ends. */
+  readonly resting: boolean
+}
+
+const busy = (child: WaitFacts["children"][number]): boolean => child.running || child.waits.tools > 0 || child.waits.background > 0
+
+/**
+ * What a session waits on. A tool call it runs is work even inside its turn: the step's request has gone and no
+ * request renews the cache until the call settles (a long shell, a blocking question, a subagent). Else its turn, or
+ * the background its idle listed and its children still busy (a lane open), or nothing; during the rest, nothing.
+ */
+export const waitingFrom = (facts: WaitFacts): WaitingOn => {
+  if (facts.resting) return WaitingOn.cases.Nothing.make({})
+  if (facts.waits.tools > 0) return WaitingOn.cases.Work.make({ count: facts.waits.tools })
+  if (facts.running) return WaitingOn.cases.Turn.make({})
+  const count = facts.waits.background + facts.children.filter(busy).length
+  if (count > 0) return WaitingOn.cases.Work.make({ count })
+  return WaitingOn.cases.Nothing.make({})
+}
+
+/** What a session waits on now, from its record, its children's and the waits heard. */
+const waitingOf = (ctx: Plugin.Context, waits: WaitsLog, place: Place, sessionID: string) =>
   Effect.gen(function* () {
     const id = yield* decodeSessionID(sessionID)
+    const now = yield* Clock.currentTimeMillis
     const session = yield* ctx.session.get({ sessionID: id })
-    if (running(session.time)) return WaitingOn.cases.Turn.make({})
     const children = yield* ctx.session.list({ parentID: id, order: "desc", limit: CHILDREN })
-    const count = children.data.filter((child) => running(child.time)).length
-    if (count > 0) return WaitingOn.cases.Work.make({ count })
-    return WaitingOn.cases.Nothing.make({})
+    return waitingFrom({
+      running: running(session.time),
+      waits: waits.of(sessionID),
+      children: children.data.map((child) => ({ running: running(child.time), waits: waits.of(String(child.id)) })),
+      resting: rest(now, place).on,
+    })
   }).pipe(Effect.orElseSucceed(() => WaitingOn.cases.Nothing.make({})))
 
 /** The model's prices from the location's catalog, the write at the lifetime's rate. */
@@ -103,12 +181,20 @@ const movedOf = (ctx: Plugin.Context, schedule: WarmSchedule) => {
   )
 }
 
-/** The host's side; `ping` and `spent` may be put in by a test (the simulated host offers no `session.generate`). */
-export const hostFrom = (ctx: Plugin.Context, replace: Partial<Pick<WarmHost["Service"], "ping" | "spent">> = {}): Layer.Layer<WarmHost> =>
+/**
+ * The host's side; `ping` and `spent` may be put in by a test (the simulated host offers no `session.generate`).
+ * `waits` is what the plugin heard of the sessions' tool calls and idles; `place` keeps the Sabbath's hours.
+ */
+export const hostFrom = (
+  ctx: Plugin.Context,
+  replace: Partial<Pick<WarmHost["Service"], "ping" | "spent">> = {},
+  waits: WaitsLog = makeWaits(),
+  place: Place = KNOWLTON,
+): Layer.Layer<WarmHost> =>
   Layer.succeed(
     WarmHost,
     WarmHost.of({
-      waiting: (sessionID) => waitingOf(ctx, sessionID),
+      waiting: (sessionID) => waitingOf(ctx, waits, place, sessionID),
       parentOf: (sessionID) =>
         decodeSessionID(sessionID).pipe(
           Effect.flatMap((id) => ctx.session.get({ sessionID: id })),
