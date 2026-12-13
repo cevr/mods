@@ -121,8 +121,18 @@ export const Request = Schema.Union([
     calls: Schema.Array(Schema.Struct({ call: Schema.String, state: CallState, handle: Schema.optionalKey(Schema.String) })),
   }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String }),
-  /** `ended`: the continuations whose end the host already told; a resumed snapshot does not run them again. */
-  Schema.Struct({ type: Schema.Literal("restore"), id: Schema.String, bindings: Schema.Array(SnapshotBinding), ended: Schema.optionalKey(Schema.Array(Schema.String)) }),
+  /**
+   * `ended`: the continuations whose end the host already told; a resumed snapshot does not run them again. `keep`:
+   * the continuations this host parked and serves; with it, any other the snapshot carries ran under an earlier host,
+   * so it is not run but told `lost` (`continued`).
+   */
+  Schema.Struct({
+    type: Schema.Literal("restore"),
+    id: Schema.String,
+    bindings: Schema.Array(SnapshotBinding),
+    ended: Schema.optionalKey(Schema.Array(Schema.String)),
+    keep: Schema.optionalKey(Schema.Array(Schema.String)),
+  }),
   /** The continuation of cell `id` used its compute: the worker stops it, and tells its end as `cut`. */
   Schema.Struct({ type: Schema.Literal("stop"), id: Schema.String }),
   /** `running`: the call runs on past its hold as this handle, and `value` is what it answered then. */

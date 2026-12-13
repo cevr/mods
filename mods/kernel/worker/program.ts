@@ -76,6 +76,8 @@ export interface Host {
   readonly resumed?: (id: string) => void
   /** The continuations whose end the host already told, as the restore in progress names them. */
   readonly ended?: () => ReadonlyArray<string>
+  /** The continuations the host parked and serves, as the restore in progress names them; none: it names none. */
+  readonly keeps?: () => Option.Option<ReadonlyArray<string>>
 }
 
 // ── calls and their marks ───────────────────────────────────────────────────
@@ -1101,9 +1103,11 @@ export const runWorker = async (
     return reply
   }
   let ending: ReadonlyArray<string> = []
-  /** Restores `request`'s bindings, the continuations the host saw end named to it (`ended`), and answers their names. */
+  let keeping = Option.none<ReadonlyArray<string>>()
+  /** Restores `request`'s bindings, the continuations the host saw end (`ended`) and serves (`keep`) named to it, and answers their names. */
   const restored = (request: Extract<Request, { type: "restore" }>) => {
     ending = Option.getOrElse(Option.fromUndefinedOr(request.ended), (): ReadonlyArray<string> => [])
+    keeping = Option.fromUndefinedOr(request.keep)
     return evaluator.restore(request.bindings).then((names) => transport.send({ type: "restored", id: request.id, names }))
   }
   const evaluator = evaluatorOf(
@@ -1116,6 +1120,7 @@ export const runWorker = async (
       rejoin: (key, cell) => enqueue({ name: "", input: {}, mark: { explicit: false, awaited: true, told: false, item: Option.none() }, cell: Option.some(cell), key: Option.some(key), rejoin: true }),
       resumed: (id) => void transport.send({ type: "resumed", id }).catch(die),
       ended: () => ending,
+      keeps: () => keeping,
       current: () => Option.map(active, (each) => each.id),
       continued: (id, outcome, output) => void transport.send({ type: "continued", id, outcome, output }).catch(die),
       resting: (id, resting) => void transport.send({ type: "resting", id, resting }).catch(die),

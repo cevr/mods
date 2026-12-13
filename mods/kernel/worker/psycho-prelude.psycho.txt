@@ -58,6 +58,7 @@ function __kernelRang(owner) {
 /** Keeps a new timer: the sleep is armed again only when it is due before the one already armed. */
 function __kernelAdd(id, timer) {
   timer.cell = __kernel.cell();
+  if (__kernelDropped.includes(timer.cell)) return;
   __kernelTimers.set(id, timer);
   const wheel = __kernelWheels.get(timer.cell);
   if (wheel === undefined || timer.until < wheel.at) __kernelArm(timer.cell);
@@ -85,11 +86,19 @@ function clearInterval(id) { clearTimeout(id) }
 const __kernelOpen = new Set();
 // After a restore: the host calls the saved session awaited died with its worker. Timers are set again from their
 // deadlines, and each call still awaited fails, named lost, instead of hanging.
-function __kernelRestored(resumed) {
+// The continuations the last restore dropped: a timer one sets is never kept.
+let __kernelDropped = [];
+function __kernelRestored(resumed, dropped = []) {
+  // A dropped continuation (its end told, or run under an earlier host) is not run again: its timers go, and each call
+  // it awaits answers ContinuationLost in its own program, so its outermost promise rejects, named.
+  __kernelDropped = dropped;
+  for (const [id, timer] of __kernelTimers) if (dropped.includes(timer.cell)) __kernelTimers.delete(id);
+  for (const open of __kernelOpen) if (dropped.includes(open.cell)) __kernelOpen.delete(open);
   // The cells that set them are gone with the worker: the next cell takes them. A resumed continuation's program still
   // waits for its own (each program keeps its cell's id), and for its calls, which it asks the host for again.
   for (const timer of __kernelTimers.values()) if (!resumed.includes(timer.cell)) timer.cell = null;
-  for (const owner of __kernelWheels.keys()) if (!resumed.includes(owner)) __kernelWheels.delete(owner);
+  // A dropped one's wheel stays: its sleep, answered at once, rings it with no timer left, so its program ends unrun.
+  for (const owner of __kernelWheels.keys()) if (!resumed.includes(owner) && !dropped.includes(owner)) __kernelWheels.delete(owner);
   for (const open of __kernelOpen) {
     if (resumed.includes(open.cell)) continue;
     open.reject(Object.assign(new Error("This call was in flight when the kernel stopped, and was lost with it; its tool may have run"), { name: "CallLost" }));
@@ -119,6 +128,13 @@ function __kernelResume() {
 // compute standing still meanwhile), then for what they woke.
 async function __kernelDrain() {
   const me = __kernel.cell();
+  try { await __kernelDrainOf(me) } catch (e) {
+    // Refused (MAX_CONTINUATIONS): the cell's timers go with it, never left to ring for no one.
+    for (const [id, timer] of __kernelTimers) if (timer.cell === me) __kernelTimers.delete(id);
+    throw e;
+  }
+}
+async function __kernelDrainOf(me) {
   for (let quiet = 0; quiet < 2; ) {
     if ((await __kernel.drain()) > 0) quiet = 0;
     else if (__kernelEarliest(me) === Infinity) quiet++;

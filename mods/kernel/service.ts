@@ -6,7 +6,7 @@ import { Context, type Effect, type Option, Schema, type Stream } from "effect"
 import type { FileTooLarge, FileUnreadable } from "./attachment.ts"
 import type { CellTimeState } from "./cell-time.ts"
 import type { CacheTime, RunningChild } from "./status.ts"
-import type { CallState, CutReason, Evaluation, Json, Listing, MapRecord, Snapshot, SnapshotBinding, Withheld } from "./frame.ts"
+import type { CallState, ContinuationOutcome, CutReason, Evaluation, Json, Listing, MapRecord, Snapshot, SnapshotBinding, Withheld } from "./frame.ts"
 import type { CutMark, Operation } from "./operations.ts"
 import type { KernelSessionId } from "./session.ts"
 import type { CallFailed, Rule } from "./tools.ts"
@@ -74,6 +74,21 @@ export interface Cell {
    * then is cut, reason `status`, its calls kept as handles and named in its answer. None: no status is due.
    */
   readonly statusAt?: Effect.Effect<Option.Option<number>>
+  /**
+   * The cell's continuation, when it leaves one (psychoscript): `opened` as its top level ends, before the cell answers
+   * and names it by `handle`; `ended` once, when it ends, so the session wakes.
+   */
+  readonly continuation?: {
+    readonly opened: (handle: string, startedAt: number) => Effect.Effect<void>
+    readonly ended: (end: ContinuationEnd) => Effect.Effect<void>
+  }
+}
+
+/** How a cell's continuation ended: the handle the cell's answer named it by (`kept`), how, and what it wrote after the cell answered. */
+export interface ContinuationEnd {
+  readonly handle: string
+  readonly outcome: ContinuationOutcome
+  readonly output: string
 }
 
 /** One of a cut cell's calls in flight, kept running: a handle by `handle`, and its own answer when it ends. */

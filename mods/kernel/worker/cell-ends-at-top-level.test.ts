@@ -165,7 +165,7 @@ const ENGINES: ReadonlyArray<Row> = [
     timerWakes: [{ outcome: "succeeded", output: "rang" }],
     heldRead: "6",
     heldWakes: ["succeeded"],
-    diedRead: "CallLost: This call was in flight when the kernel stopped, and was lost with it; its tool may have run",
+    diedRead: "ContinuationLost: The work cell <id> left running was lost at the kernel's restart: it is not run again (its end was told already, or it ran in an earlier kernel)",
     diedWakes: ["lost"],
   },
   {
@@ -277,7 +277,9 @@ for (const engine of ENGINES)
             yield* Workers.use((workers) => workers.restore(session, snapshot.bindings))
             const after = yield* runOf(seen)("let got; try { got = String(await p3) } catch (error) { got = error.name + ': ' + error.message }; got", "cell 2")
             yield* Workers.use((workers) => workers.snapshot(session))
-            expect(after.display).toBe(engine.diedRead)
+            // Named, never the engine's "can never settle": the dropped continuation's promise rejects with its loss.
+            expect(after.display.replace(/cell c\d+-[0-9a-f]+ /, "cell <id> ")).toBe(engine.diedRead)
+            expect(after.display).not.toContain("can never settle")
             expect(seen.events.filter((each) => each === "slow-start 3")).toEqual(["slow-start 3"])
             expect(seen.wakes.map((each) => each.outcome)).toEqual([...engine.diedWakes])
           }),

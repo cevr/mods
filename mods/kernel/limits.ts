@@ -17,6 +17,11 @@ export const MAX_DISPLAY_HEAD_CHARS = 48 * 1024
 export const MAX_PENDING_CALLS = 32
 /** Host calls one cell may make in all. */
 export const MAX_CALLS_PER_CELL = 4096
+/**
+ * The continuations that run at once in one session (psychoscript): a cell that would leave one more is refused by
+ * name at its top level's end, and its work is not kept running.
+ */
+export const MAX_CONTINUATIONS = 8
 /** One stored binding, in bytes of its structured clone. */
 export const MAX_BINDING_BYTES = 16 * 1024 * 1024
 /** Every stored binding together, in bytes. */

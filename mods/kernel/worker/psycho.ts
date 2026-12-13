@@ -24,7 +24,7 @@ import { Base64 } from "effect/encoding"
 import { parseSync, type Directive, type ExpressionStatement, type ImportDeclarationSpecifier, type Statement } from "oxc-parser"
 import { Host as Psycho, Runtime, toBytes, type Runtime as Psychoscript } from "psychoscript/effect"
 import { CALL_LOST, Omission, type ContinuationOutcome, type Evaluation, type Json, type Listing, type Snapshot, type SnapshotBinding, type Withheld } from "../frame.ts"
-import { MAX_ATTACHMENTS_PER_CELL, MAX_BINDING_BYTES, MAX_CALLS_PER_CELL, MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_SOURCE_CHARS } from "../limits.ts"
+import { MAX_ATTACHMENTS_PER_CELL, MAX_BINDING_BYTES, MAX_CALLS_PER_CELL, MAX_CONTINUATIONS, MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_SOURCE_CHARS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { notHere, reasonFor } from "../tools.ts"
 import { reaching } from "./declarations.ts"
@@ -204,6 +204,14 @@ const caught = crossing
 /** The session's names a probe gives back, and the rows of `__kernelDead`. */
 const decodeNames = Schema.decodeUnknownOption(Schema.Array(Schema.String))
 const decodeDead = Schema.decodeUnknownOption(Schema.Array(Schema.Tuple([Schema.String, Schema.NullOr(Omission.fields.reason), Schema.Array(Schema.String)])))
+/** Why a cell's leftover work is not kept running: the session runs its most continuations already. */
+export const refusedWords = `This cell left work running, but ${MAX_CONTINUATIONS} continuations already run in this session, the most: it is not kept running. Its timers are cleared, and nothing that awaits its calls in flight runs`
+/** Why a dropped continuation's waits fail: its end was told already, or it ran under an earlier kernel. */
+export const continuationLostWords = (id: string) =>
+  `The work cell ${id} left running was lost at the kernel's restart: it is not run again (its end was told already, or it ran in an earlier kernel)`
+const lostAnswer = (cell: Option.Option<{ readonly id: string }>) => ({ ok: false, name: "ContinuationLost", message: continuationLostWords(Option.match(cell, { onNone: () => "", onSome: (each) => each.id })) })
+/** The most a restore waits for a dropped continuation's program to end. */
+const DROP_MS = 2_000
 /** Cell ids as a program's JSON. */
 const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
 /** The binding that carries a saved session. */
@@ -228,6 +236,8 @@ interface CellRun {
   stopped: boolean
   /** A call it awaited across a restart was lost: it ends `lost`, whatever it did after. */
   lost: boolean
+  /** It answered with work left running, which runs on as its continuation. */
+  continuing: boolean
   /** Its program's runs: a save while it runs suspends the run and resumes it as the next, whose end alone is told. */
   runs: number
 }
@@ -358,13 +368,22 @@ export const makePsychoEvaluator =
     const ledgers = new Map<number, Ledger & { items: Array<Json> }>()
     /** A timer the cell awaits (`setTimeout`, `Bun.sleep`): counted, as Bun's worker counts `Bun.sleep`, and stopped with its call. */
     // Durable: its deadline is saved with the session, so a timer a restore brings back still rings.
+    /** The continuations a restore drops (their end told, or run under an earlier host): each program ends without running its code. */
+    const dropping = new Set<string>()
     const durableSleep = Psycho.durableFn({
       start: ([ms]) =>
         Effect.map(Clock.currentTimeMillis, (now) => {
           if (running) sleeps++
           return { until: now + Math.max(0, Number(ms) || 0) }
         }),
-      wait: (data) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(Math.max(0, data.until - now))),
+      // A dropped continuation's sleep answers at once: its program, its timers gone, ends.
+      wait: (data) =>
+        Effect.flatMap(Effect.serviceOption(CellOf), (cell) =>
+          Option.match(Option.filter(cell, (each) => dropping.has(each.id)), {
+            onSome: () => Effect.void,
+            onNone: () => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sleep(Math.max(0, data.until - now))),
+          }),
+        ),
       cancel: () => Effect.void,
     })
     const attach = makeAttach(workingDirectory, () => running, (path) => {
@@ -393,6 +412,17 @@ export const makePsychoEvaluator =
       return token
     }
     const tokenOf = (token: string) => Option.fromUndefinedOr(begun.get(token))
+    /**
+     * Cell `cell` runs on as its continuation, which answers it; refused by name at its top level's end when
+     * MAX_CONTINUATIONS already run (the program then ends, its timers cleared).
+     */
+    const runsOn = (cell: CellRun): Effect.Effect<void, Crossing> => {
+      if (cell.continuing) return Effect.void
+      const live = [...programs.values()].filter((each) => each.continuing && !each.over && each !== cell).length
+      if (live >= MAX_CONTINUATIONS) return Effect.fail(new Crossing({ name: "RangeError", message: refusedWords }))
+      cell.continuing = true
+      return Deferred.succeed(cell.answered, true)
+    }
     /**
      * Waits again for call `token`, made by this session's worker before a restart, as its continuation's: the host
      * hands its answer over, never running it again; or it is lost (`CallLost`), and so is the continuation.
@@ -426,6 +456,8 @@ export const makePsychoEvaluator =
       begin: Psycho.fn(([id, input, explicit]) =>
         Effect.flatMap(Effect.serviceOption(CellOf), (cell) => {
           const made = Option.match(cell, { onNone: () => calls, onSome: (each) => each.calls })
+          // A dropped continuation makes no call: the error its code sees is its loss, by name.
+          if (Option.exists(cell, (each) => dropping.has(each.id))) return Effect.fail(new Crossing(lostAnswer(cell)))
           if (made >= MAX_CALLS_PER_CELL) return Effect.fail(new Crossing({ name: "Error", message: `More than ${MAX_CALLS_PER_CELL} tool calls in one cell` }))
           Option.match(cell, { onNone: () => void calls++, onSome: (each) => void each.calls++ })
           return Effect.try({ try: () => within(cell, () => begin(String(id), Schema.decodeUnknownSync(Schema.Json)(input ?? {}), explicit === true)), catch: caught })
@@ -433,7 +465,11 @@ export const makePsychoEvaluator =
       ),
       // Safe to run again (a suspend interrupts it, and the resumed run calls it again): it waits, the call ran once, at
       // `begin`. A restored worker has no such token: it rejoins the call its key names (`rejoin`).
-      await: Psycho.fn(([token]) => outcome(Option.match(tokenOf(String(token)), { onNone: () => rejoin(String(token)), onSome: (call) => call.answer })), {
+      // A dropped continuation's wait answers ContinuationLost: its outermost promise rejects, named, and no call is made.
+      await: Psycho.fn(([token]) => Effect.flatMap(Effect.serviceOption(CellOf), (cell) => Option.match(Option.filter(cell, (each) => dropping.has(each.id)), {
+        onSome: () => Effect.succeed(lostAnswer(cell)),
+        onNone: () => outcome(Option.match(tokenOf(String(token)), { onNone: () => rejoin(String(token)), onSome: (call) => call.answer })),
+      })), {
         type: "async",
         snapshot: codec,
         idempotent: true,
@@ -472,7 +508,7 @@ export const makePsychoEvaluator =
                   const open = [...each.inflight]
                   // None: answered at once, so a look lets the program's own reactions run and no timer fall due.
                   if (open.length === 0) return 0
-                  yield* Deferred.succeed(each.answered, true)
+                  yield* runsOn(each)
                   yield* Effect.forEach(open, (reply) => Effect.ignore(Effect.tryPromise(() => reply)), { discard: true })
                   return open.length
                 }),
@@ -485,12 +521,16 @@ export const makePsychoEvaluator =
        * answers the cell, which runs on as its continuation, and its compute stands still while it waits.
        */
       rests: Psycho.fn(([waiting]) =>
-        Effect.map(Effect.serviceOption(CellOf), (cell) => {
-          for (const each of Option.toArray(cell)) {
-            if (waiting === true) Deferred.doneUnsafe(each.answered, Effect.succeed(true))
-            for (const tell of Option.toArray(Option.fromUndefinedOr(host.resting))) tell(each.id, waiting === true)
-          }
-        }),
+        Effect.flatMap(Effect.serviceOption(CellOf), (cell) =>
+          Effect.forEach(
+            Option.toArray(cell),
+            (each) =>
+              Effect.map(Effect.when(runsOn(each), Effect.succeed(waiting === true)), () => {
+                for (const tell of Option.toArray(Option.fromUndefinedOr(host.resting))) tell(each.id, waiting === true)
+              }),
+            { discard: true },
+          ),
+        ),
       ),
       /** The cell whose program runs this: a call it awaits is its own, never another cell's to wait on again. */
       cell: Psycho.fn(() => Effect.map(Effect.serviceOption(CellOf), (cell) => Option.getOrNull(Option.map(cell, (each) => each.id)))),
@@ -661,6 +701,7 @@ export const makePsychoEvaluator =
           over: false,
           stopped: false,
           lost: false,
+          continuing: false,
           runs: 0,
         }
         output = cellRun.output
@@ -826,6 +867,7 @@ export const makePsychoEvaluator =
       over: false,
       stopped: false,
       lost: false,
+      continuing: true,
       runs: 0,
     })
     /** Restores a saved session, if `bindings` carries one this build can read: the names it gave back. */
@@ -847,10 +889,20 @@ export const makePsychoEvaluator =
         session = reopened.value.session
         // A continuation whose end the host already told is not run again: it would do its work twice.
         const told = new Set(Option.getOrElse(Option.map(Option.fromUndefinedOr(host.ended), (ended) => ended()), (): ReadonlyArray<string> => []))
-        const again = reopened.value.programs.filter((each) => !told.has(each.runId))
-        const ended = reopened.value.programs.filter((each) => told.has(each.runId))
-        yield* Effect.forEach(ended, (each) => Effect.flatMap(Effect.forkDetach(each.program.run()), Fiber.interrupt), { discard: true })
-        yield* settle(`__kernelRestored(${encodeIds(again.map((each) => each.runId))})`)
+        // One an earlier host ran, which this host did not park, has no tools here and was told lost with that host:
+        // it is not run, and is named lost (never run on, so its calls are never made twice and it never ends twice).
+        const keeps = Option.map(Option.flatMap(Option.fromUndefinedOr(host.keeps), (keeps) => keeps()), (ids) => new Set(ids))
+        const served = (id: string) => Option.match(keeps, { onNone: () => true, onSome: (ids) => ids.has(id) })
+        const again = reopened.value.programs.filter((each) => !told.has(each.runId) && served(each.runId))
+        const ended = reopened.value.programs.filter((each) => told.has(each.runId) || !served(each.runId))
+        for (const each of ended.filter((one) => !told.has(one.runId)))
+          for (const tell of Option.toArray(Option.fromUndefinedOr(host.continued))) tell(each.runId, "lost", "")
+        yield* settle(`__kernelRestored(${encodeIds(again.map((each) => each.runId))}, ${encodeIds(ended.map((each) => each.runId))})`)
+        // Each dropped program runs to its end, its sleeps and waits answered so that none of its code runs: an ended
+        // program leaves the session, so no later save carries it.
+        for (const each of ended) dropping.add(each.runId)
+        yield* Effect.forEach(ended, (each) => Effect.timeout(Effect.ignore(runOf(each.program.run(), orphanOf(each.runId))), DROP_MS).pipe(Effect.ignore), { concurrency: MAX_CONTINUATIONS, discard: true })
+        for (const each of ended) dropping.delete(each.runId)
         for (const each of again) for (const tell of Option.toArray(Option.fromUndefinedOr(host.resumed))) tell(each.runId)
         yield* resumeRuns(again)
         yield* readDead

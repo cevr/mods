@@ -28,7 +28,7 @@ import { Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema,
 import { ABORTED } from "../model.ts"
 import { CALL_LOST, CutReason, Evaluation, Response, type CallState, type ContinuationOutcome, type Json, type Request, type SnapshotBinding, type Withheld } from "../frame.ts"
 import type { KernelSessionId } from "../session.ts"
-import { Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type Cut } from "../service.ts"
+import { Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type ContinuationEnd, type Cut } from "../service.ts"
 import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { CallFailed, messageOf } from "../tools.ts"
@@ -71,12 +71,8 @@ export interface Config {
   readonly wake?: (session: KernelSessionId, end: ContinuationEnd) => Effect.Effect<void>
 }
 
-/** How a cell's continuation ended, as `Config.wake` is told it. */
-export interface ContinuationEnd {
-  readonly handle: string
-  readonly outcome: ContinuationOutcome
-  readonly output: string
-}
+/** How a cell's continuation ended, as `Config.wake` and the cell's `continuation.ended` are told it. */
+export type { ContinuationEnd } from "../service.ts"
 
 const STOPPED = "The kernel was stopped"
 const RETIRED = "The kernel worker was retired after its cell was cut"
@@ -273,10 +269,10 @@ const getOrSet = <K, V>(map: Map<K, V>, key: K, make: () => V): V =>
 const MAX_TOLD = 256
 
 /** Why an orphaned continuation's call is refused: the host that ran its cell, and its tools, are gone. */
-const ORPHANED = "This continuation's cell ran in a kernel that has since stopped; its tools went with it"
+const ORPHANED = "This continuation's cell ran in a kernel that has since stopped, so it was named lost"
 
 /** The id a cell's continuation takes as a handle: named in the cell's answer, and by its wake. */
-const continuationIdOf = (running: Running) => `cont_${running.token.replaceAll("-", "").slice(0, 12)}`
+const continuationIdOf = (running: Running) => `cont_${running.id.replaceAll("-", "")}`
 /** The id a call of the cell takes as a handle: kept at its hold, or kept by a cut. */
 const handleIdOf = (running: Running, record: CallRecord) => `h_${running.token.replaceAll("-", "").slice(0, 12)}${record.call}`
 
@@ -433,7 +429,9 @@ export const layer = (config: Config) =>
           const early = Option.filter(handle.running, (running) => running.id === frame.id && !running.decided)
           for (const running of Option.toArray(early)) running.endedEarly = Option.some(frame)
           const found = Option.fromUndefinedOr(handle.continuations.get(frame.id))
-          if (Option.isNone(found)) return
+          // One an earlier host ran, which the restore did not run: lost, by name.
+          const orphan = Option.filter(sessionOf(handle), () => Option.isNone(early) && frame.outcome === "lost")
+          if (Option.isNone(found)) return yield* Effect.forEach(Option.toArray(orphan), (session) => over(orphanOf(session, frame.id), "lost", ""), { discard: true })
           const running = found.value
           handle.continuations.delete(frame.id)
           yield* over(running, frame.outcome, frame.output)
@@ -445,7 +443,9 @@ export const layer = (config: Config) =>
           yield* pauseCompute(running)
           release(running.session, running.id)
           told.set(running.session, [...Option.getOrElse(Option.fromUndefinedOr(told.get(running.session)), (): ReadonlyArray<string> => []), running.id].slice(-MAX_TOLD))
-          for (const wake of Option.toArray(Option.fromUndefinedOr(config.wake))) yield* wake(running.session, { handle: continuationIdOf(running), outcome, output })
+          const end = { handle: continuationIdOf(running), outcome, output }
+          for (const hook of Option.toArray(Option.fromUndefinedOr(running.cell.continuation))) yield* hook.ended(end)
+          for (const wake of Option.toArray(Option.fromUndefinedOr(config.wake))) yield* wake(running.session, end)
         })
 
       /**
@@ -471,15 +471,17 @@ export const layer = (config: Config) =>
         })
 
       /**
-       * A restore resumed cell `id`'s continuation: the one a stopped worker left parked runs on here; one this host never
-       * saw (its cell ran under an earlier host) is taken on as its own, its end woken by, its tools refused.
+       * A restore resumed cell `id`'s continuation, one a stopped worker left parked here (`keep`): it runs on. One this
+       * host never saw is never resumed; the worker names it lost (`ended`).
        */
       const resumedOn = (handle: Handle, id: string) =>
         Effect.gen(function* () {
           const session = sessionOf(handle)
           if (Option.isNone(session)) return
           const waiting = getOrSet(parked, session.value, () => new Map<string, Running>())
-          const running = Option.getOrElse(Option.fromUndefinedOr(waiting.get(id)), () => orphanOf(session.value, id))
+          const found = Option.fromUndefinedOr(waiting.get(id))
+          if (Option.isNone(found)) return
+          const running = found.value
           waiting.delete(id)
           // Its calls in flight are asked for again (`rejoin`), each counted then.
           running.inflight = 0
@@ -488,12 +490,11 @@ export const layer = (config: Config) =>
           yield* runCompute(handle, running)
         })
 
-      /** A continuation this host never saw: answered already, its compute whole, its calls refused by name. */
+      /** A continuation this host never saw, which a restore named lost: it only ends, so its calls are refused by name. */
       const orphanOf = (session: KernelSessionId, id: string): Running => ({
         ...freshRunning(() => id, session, { source: "", tools: [], call: () => Effect.fail(new CallFailed({ message: ORPHANED })) }),
         decided: true,
         continuing: true,
-        computeLeft: config.timeoutMs,
       })
 
       /** A cell to run, as the host first knows it. */
@@ -828,6 +829,8 @@ export const layer = (config: Config) =>
               yield* stopWaiting(running)
               // It answered at its top level and runs on: its calls are served, its compute counted while none runs.
               if (frame.continues === true) {
+                // Opened before the cell answers, so the handle its answer names is the registry's when its end is told.
+                for (const hook of Option.toArray(Option.fromUndefinedOr(running.cell.continuation))) yield* hook.opened(continuationIdOf(running), yield* Clock.currentTimeMillis)
                 running.continuing = true
                 running.computeLeft = config.timeoutMs
                 handle.continuations.set(running.id, running)
@@ -1064,7 +1067,9 @@ export const layer = (config: Config) =>
       const restore = Effect.fn("Workers.restore")(function* (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>) {
         const handle = yield* live(session)
         const ended = Option.getOrElse(Option.fromUndefinedOr(told.get(session)), (): ReadonlyArray<string> => [])
-        const frame = yield* bounded(handle, request(handle, { type: "restore", id: nextId(handle), bindings, ended }))
+        // Only the continuations parked here are served; any other the snapshot carries ran under an earlier host.
+        const keep = [...Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>()).keys()]
+        const frame = yield* bounded(handle, request(handle, { type: "restore", id: nextId(handle), bindings, ended, keep }))
         if (frame.type !== "restored") return yield* new WorkerLost({ message: `Expected a restore, got ${frame.type}` })
         // A parked continuation the restore did not resume (its `resumed` came first) is lost, by name.
         for (const running of Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>()).values()) yield* over(running, "lost", "")

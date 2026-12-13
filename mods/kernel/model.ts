@@ -5,14 +5,14 @@
 // recorded, with the images its cell attached read through Files. The
 // aggregate is the one decision entry point, so the stories run exactly what
 // these do. The plugin calls these and nothing else.
-import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, FiberMap, Layer, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
+import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, FiberMap, Layer, Match, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { cellAnswerOf, read, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
 import type { Json, SnapshotBinding } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type Cell, type CellTools, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
 import type { Engine } from "./engine.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
@@ -20,6 +20,14 @@ import { CallFailed } from "./tools.ts"
 import { stoppable, stopWithin } from "./stop.ts"
 import { clampShell, heldAnswer, holdOf, waitOf, type Role } from "./hold.ts"
 
+/** What a continuation's handle ran, as its letter names it. */
+const CONTINUATION_NOTE = "the work a cell left running past its top level"
+/** A continuation's end as its handle settles: a compute cut fails, with what it wrote. */
+const continuationSettled = (end: ContinuationEnd): readonly [CallOutcome, Json] =>
+  Match.value(end.outcome).pipe(
+    Match.when("cut", (): readonly [CallOutcome, Json] => ["failed", `It used its compute and was stopped. ${end.output}`]),
+    Match.orElse((outcome): readonly [CallOutcome, Json] => [outcome, end.output]),
+  )
 /** What a kept call ran, as its handle's letter names it: a shell's command, else the call's description, else its input. */
 const noteOf = (input: Json): string =>
   Option.getOrElse(
@@ -314,12 +322,32 @@ export const layer = (config: Config) =>
           return Effect.all([FiberMap.remove(observers, id), Option.match(Option.fromUndefinedOr(found), { onNone: () => Effect.void, onSome: (each) => each.call.interrupt })], { discard: true })
         })
 
+      // ── the continuations cells left running (psychoscript) ──
+
+      /** Each continuation's handle, from its cell's top-level end until its end is told. */
+      const continuing = new Set<string>()
+      /** A cell's continuation as a `call` handle of `session`: opened before the cell answers, settled at its end, which wakes the session. */
+      const continuationOf = (session: KernelSessionId): NonNullable<Cell["continuation"]> => ({
+        opened: (handle, startedAt) =>
+          Effect.map(handles.open(session, handle, "continuation", { note: CONTINUATION_NOTE, startedAt }), (opened) => {
+            if (opened) continuing.add(handle)
+          }),
+        ended: (end) =>
+          Effect.suspend(() => {
+            if (!continuing.delete(end.handle)) return Effect.void
+            const [outcome, value] = continuationSettled(end)
+            return handles.settle(end.handle, outcome, Option.some(value), Option.none(), Option.none())
+          }),
+      })
+
       // The plugin ends (a reload, a shutdown) with calls kept: each is lost (H4: it may have run, it is never run
       // again), told once by the registry, before the workers' end stops them. Another location's kernel keeps its own.
+      // A continuation left running is lost the same way.
       yield* Effect.addFinalizer(() =>
         Effect.suspend(() => {
-          const ids = [...kept.keys()]
+          const ids = [...kept.keys(), ...continuing]
           kept.clear()
+          continuing.clear()
           return Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none()), { discard: true })
         }),
       )
@@ -595,6 +623,7 @@ export const layer = (config: Config) =>
                   ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
                   ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
                   automation: call.automation === true,
+                  continuation: continuationOf(session),
                   // A root's cell waits at most its own 30 s, inside its cache's margin, so it is never cut for its status (hold.ts).
                   ...Option.match(waitOf(role), { onNone: () => ({ statusAt: statusAtOf(session) }), onSome: (waitMs) => ({ waitMs }) }),
                 })

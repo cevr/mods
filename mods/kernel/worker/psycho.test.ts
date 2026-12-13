@@ -2,11 +2,12 @@
 // (description.ts PSYCHOSCRIPT_SENTENCES) is pinned here to a cell that shows it, so the words cannot drift from the
 // engine, and each limit the words name is a law.
 import { describe, expect } from "bun:test"
-import { Context, Effect, Layer, Option, Schedule, Schema, Scope } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Schedule, Schema, Scope } from "effect"
 import { it } from "effect-bun-test"
 import { description, PSYCHOSCRIPT_SENTENCES } from "../description.ts"
 import type { Json } from "../frame.ts"
-import { Workers, type Cell } from "../service.ts"
+import { MAX_CONTINUATIONS } from "../limits.ts"
+import { Workers, type Cell, type ContinuationEnd } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import { CallFailed } from "../tools.ts"
 import * as ProcessWorkers from "./workers.ts"
@@ -230,6 +231,29 @@ const PINS = {
           expect(yield* shows("await rung; fired")).toBe("1")
         }),
       ),
+  },
+  continuation: {
+    words: `A cell answers when its top level ends: work it started and did not await (a promise, an async function and its tool calls) runs on as its continuation, a handle its answer names, and its end wakes the session with what it printed. At most ${MAX_CONTINUATIONS} run at once; a cell that would leave one more is refused, its work stopped.`,
+    check: inWorker(DEFAULT)(
+      Effect.gen(function* () {
+        const told: Array<string> = []
+        const ended = yield* Deferred.make<ContinuationEnd>()
+        const echo: Cell["call"] = (_name, input) => Effect.as(Effect.sleep(100), input)
+        const hooks: Cell["continuation"] = {
+          opened: (handle) => Effect.sync(() => void told.push(handle)),
+          ended: (end) => Deferred.succeed(ended, end).pipe(Effect.asVoid),
+        }
+        const left = yield* Workers.use((workers) =>
+          workers.evaluate(session, { ...cell("(async () => { const got = await tools.echo({ n: 1 }); console.log('got', got.n) })(); 'answered'", [{ id: "echo", description: "echo" }], echo), continuation: hooks }),
+        )
+        expect(left.display).toBe("answered")
+        expect(left.kept).toEqual([{ name: "continuation", handle: told[0] }])
+        const end = yield* Effect.timeoutOption(Deferred.await(ended), 5_000)
+        expect(Option.map(end, (each) => ({ ...each, output: each.output.trim() }))).toEqual(Option.some({ handle: told[0] ?? "", outcome: "succeeded", output: "got 1" }))
+        for (let index = 0; index < MAX_CONTINUATIONS; index++) yield* shows("setTimeout(() => {}, 20000)")
+        expect(yield* shows("setTimeout(() => {}, 20000)")).toContain(`RangeError: This cell left work running, but ${MAX_CONTINUATIONS} continuations already run`)
+      }),
+    ),
   },
   limit: {
     words: "past it the cell is cut and its bindings are kept, and the kernel restarts.",

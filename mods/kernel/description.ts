@@ -3,7 +3,7 @@
 import { type JsonSchema, Option, Predicate, Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { HOLD_MS } from "./hold.ts"
-import { MAX_BINDING_BYTES, MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
+import { MAX_BINDING_BYTES, MAX_CONTINUATIONS, MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
 import type { Engine } from "./engine.ts"
 import { catalog, IMAGE_NOTE, luauCatalog, type Reached } from "./tools.ts"
 
@@ -138,6 +138,7 @@ export const PSYCHOSCRIPT_SENTENCES = {
   imports: "Imports: node:fs, node:fs/promises and node:path only; a package or a file cannot be imported.",
   language: "Not in this language: circular values (an object that holds itself, or an array that holds itself, throws), Proxy, Reflect, #private class members, Symbol(), Intl, and typed arrays other than Uint8Array.",
   timers: "Timers fire whether a cell runs or not: a timer a cell leaves runs on after the cell answers, and its end wakes the session.",
+  continuation: `A cell answers when its top level ends: work it started and did not await (a promise, an async function and its tool calls) runs on as its continuation, a handle its answer names, and its end wakes the session with what it printed. At most ${MAX_CONTINUATIONS} run at once; a cell that would leave one more is refused, its work stopped.`,
   limit: "past it the cell is cut and its bindings are kept, and the kernel restarts.",
   regex: "One regular expression runs to its end without yielding (one that backtracks without end gives up after about a second and answers false), so a cut waits for it; a cut it holds too long kills the kernel, and bindings since the last call are lost.",
 } as const
@@ -145,7 +146,7 @@ export const PSYCHOSCRIPT_SENTENCES = {
 const PSYCHOSCRIPT: EngineWords = {
   opening: PSYCHOSCRIPT_SENTENCES.opening,
   persists: [PSYCHOSCRIPT_SENTENCES.persists, PSYCHOSCRIPT_SENTENCES.restart, PSYCHOSCRIPT_SENTENCES.dead, PSYCHOSCRIPT_SENTENCES.lost, PSYCHOSCRIPT_SENTENCES.whole].join(" "),
-  missing: `\n\n${[PSYCHOSCRIPT_SENTENCES.imports, PSYCHOSCRIPT_SENTENCES.language, PSYCHOSCRIPT_SENTENCES.timers].join(" ")}`,
+  missing: `\n\n${[PSYCHOSCRIPT_SENTENCES.imports, PSYCHOSCRIPT_SENTENCES.language, PSYCHOSCRIPT_SENTENCES.timers, PSYCHOSCRIPT_SENTENCES.continuation].join(" ")}`,
   limit: `${PSYCHOSCRIPT_SENTENCES.limit} ${PSYCHOSCRIPT_SENTENCES.regex}`,
 }
 
