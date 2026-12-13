@@ -9,7 +9,7 @@
 // notice right below a call group on screen joins it instead (`noticeHost`):
 // one piece of its header (`· 1 shell finished`) and its last node.
 import { answered } from "@dotfiles/opencode-subagents/envelope"
-import { Array as Arr, Boolean as Bool, Option } from "effect"
+import { Array as Arr, Boolean as Bool, Match, Option } from "effect"
 import { close, stretch } from "./burst.ts"
 import type { Detail } from "./detail.ts"
 import { entryKey, groupEntries, type LeadTone, type Run, type ShellTally } from "./group.ts"
@@ -40,13 +40,16 @@ export function shellStop(message: Message): message is SyntheticMessage {
  * verbosity, the fork's layout `transcript.activityItem`: its words by how the shell ended. None for any other
  * message, so a worker's notice keeps its own row.
  */
-export function shellActivity(message: Message): { readonly one: string; readonly other: string } | undefined {
-  if (!shellStop(message)) return undefined
-  const state = fieldsOf(message).state
-  if (state === "error") return { one: "shell failed", other: "shells failed" }
-  if (state === "cancelled") return { one: "shell cancelled", other: "shells cancelled" }
-  return { one: "shell finished", other: "shells finished" }
-}
+export const shellActivity = (message: Message) =>
+  Option.getOrUndefined(Option.map(Option.liftPredicate(message, shellStop), (notice) => shellWords(fieldsOf(notice).state)))
+
+/** A shell notice's words in the activity row, by its state. */
+const shellWords = (state: Fields[string]) =>
+  Match.value(state).pipe(
+    Match.when("error", () => ({ one: "shell failed", other: "shells failed" })),
+    Match.when("cancelled", () => ({ one: "shell cancelled", other: "shells cancelled" })),
+    Match.orElse(() => ({ one: "shell finished", other: "shells finished" })),
+  )
 
 /** Whether message `index` is a shell's stop notice (`shellStop`); none past the ends. */
 export const shellAt = (messages: ReadonlyArray<Message>, index: number) => Option.exists(Arr.get(messages, index), shellStop)

@@ -260,10 +260,14 @@ const sameWork = (previous: StoredWork, work: Work, stamp: Stamp) =>
   previous.startEvent === work.startEvent && previous.detached === work.detached && previous.seenIn === stamp.seenIn
 
 const withWork = (state: Projection, fact: typeof Fact.cases.Work.Type, stamp: Stamp): Projection => {
+  // The host cancelled the shell's job: its exit, before or after, brings no result.
+  if (fact.work.kind === "Shell" && fact.work.cancelled === true) return cancelledShell(state, fact.id, fact.work, stamp)
+  return withLiveWork(state, fact, stamp)
+}
+
+const withLiveWork = (state: Projection, fact: typeof Fact.cases.Work.Type, stamp: Stamp): Projection => {
   const previous = state.work?.[fact.id]
   let work = fact.work
-  // The host cancelled the shell's job: its exit, before or after, brings no result.
-  if (work.kind === "Shell" && work.cancelled === true) return cancelledShell(state, fact.id, work, stamp)
   // A job's completion may precede the native exit. It cannot close the native process.
   if (previous?.native && !work.native) {
     if (previous.backgrounded || !work.backgrounded || !previous.running) return state
@@ -288,7 +292,8 @@ const cancelledShell = (state: Projection, id: string, work: Work, stamp: Stamp)
   const { exits, ...rest } = state
   const kept = Option.getOrElse(Option.fromUndefinedOr(exits), () => []).filter((exit) => exit.shellID !== id)
   const next = { ...rest, rev: state.rev + 1, work: { ...state.work, [id]: { ...(previous ?? work), ...stamp, running: false, cancelled: true } } }
-  return kept.length === 0 ? next : { ...next, exits: kept }
+  if (kept.length === 0) return next
+  return { ...next, exits: kept }
 }
 
 const withAttention = (state: Projection, fact: typeof Fact.cases.Attention.Type, stamp: Stamp): Projection => {
@@ -614,7 +619,7 @@ const claim = (phase: Phase, ...facts: ReadonlyArray<Evidence>) => ({ phase, fac
  * still runs and its end starts the child's next period and report (the host's report after cancel), so the child
  * continues on it; a child job still marked running under an interrupted round does not.
  */
-const continuesPast = (outcome: string | undefined, work: WorkEvidence) => outcome !== "interrupted" || work.kind === "Shell"
+const continuesPast = (outcome: Snapshot["outcome"], work: WorkEvidence) => outcome !== "interrupted" || work.kind === "Shell"
 const continuing = ({ kind, facts }: WorkEvidence) => claim(Phase.cases.Continuing.make({ on: kind }), ...facts)
 const atExit = ({ shellID, exit, ...stamp }: typeof StoredExit.Type) =>
   claim(Phase.cases.Unknown.make({ reason: Undetermined.make({ shellID, exit }) }), evidence("exit", shellID, stamp))

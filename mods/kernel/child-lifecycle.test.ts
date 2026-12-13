@@ -233,27 +233,27 @@ test("a hold before the run started is not this run's", () => {
 // Fork b721c8bf: a detached shell holds no report back; a failed child's report ends (cancels) its plain shells; a
 // cut child's plain shell runs on and its end drives the child's next period.
 const shell = (fields: { readonly running: boolean; readonly detached?: boolean; readonly cancelled?: boolean; readonly native?: boolean }): Fact =>
-  Fact.cases.Work.make({ child, parent, id: "sh_fixture", work: { kind: "Shell", at: 50, backgrounded: true, native: fields.native ?? true, running: fields.running, ...(fields.detached ? { detached: true } : {}), ...(fields.cancelled ? { cancelled: true } : {}) } })
+  Fact.cases.Work.make({ child, parent, id: "sh_fixture", work: { kind: "Shell", at: 50, backgrounded: true, native: fields.native !== false, running: fields.running, detached: fields.detached === true, cancelled: fields.cancelled === true } })
 const phaseOf = (facts: ReadonlyArray<Fact>) => present(facts.reduce(evolve, initial(child, parent)), snap(), 1).phase
 
 test("a detached shell is no work of the child's: it settles at once, and its end after a failure is still undetermined", () => {
-  expect(phaseOf([start(1), shell({ running: true, detached: true }), end(3, "succeeded")])).toMatchObject({ _tag: "Settled", outcome: "succeeded" })
+  expect(phaseOf([start(1), shell({ running: true, detached: true }), end(3, "succeeded")])).toMatchObject(Phase.cases.Settled.make({ outcome: "succeeded", cause: "Unknown" }))
   expect(phaseOf([start(1), shell({ running: true }), end(3, "succeeded")])).toEqual(Phase.cases.Continuing.make({ on: "Shell" }))
   // A job update (no flag) does not make it work again.
-  expect(phaseOf([start(1), shell({ running: true, detached: true }), shell({ running: true, native: false }), end(3, "succeeded")])).toMatchObject({ _tag: "Settled" })
+  expect(phaseOf([start(1), shell({ running: true, detached: true }), shell({ running: true, native: false }), end(3, "succeeded")])).toMatchObject(Phase.cases.Settled.make({ outcome: "succeeded", cause: "Unknown" }))
   expect(phaseOf([start(1), shell({ running: true, detached: true }), end(3, "failed"), exit()])._tag).toBe("Unknown")
 })
 
 test("a shell the host cancelled with a failed report leaves the child settled failed, whichever comes first", () => {
   const cancelled = shell({ running: false, native: false, cancelled: true })
-  expect(phaseOf([start(1), shell({ running: true }), end(3, "failed"), cancelled, exit()])).toMatchObject({ _tag: "Settled", outcome: "failed" })
-  expect(phaseOf([start(1), shell({ running: true }), end(3, "failed"), exit(), cancelled])).toMatchObject({ _tag: "Settled", outcome: "failed" })
+  expect(phaseOf([start(1), shell({ running: true }), end(3, "failed"), cancelled, exit()])).toMatchObject(Phase.cases.Settled.make({ outcome: "failed", cause: "PolicyDenied" }))
+  expect(phaseOf([start(1), shell({ running: true }), end(3, "failed"), exit(), cancelled])).toMatchObject(Phase.cases.Settled.make({ outcome: "failed", cause: "PolicyDenied" }))
   expect(phaseOf([start(1), shell({ running: true }), end(3, "failed"), exit()])._tag).toBe("Unknown")
 })
 
 test("a cut child continues on its running shell; a stopped child's job does not hold it", () => {
   expect(phaseOf([start(1), shell({ running: true }), end(3, "interrupted")])).toEqual(Phase.cases.Continuing.make({ on: "Shell" }))
-  expect(phaseOf([start(1), shell({ running: true }), end(3, "interrupted"), shell({ running: false })])).toMatchObject({ _tag: "Settled", outcome: "interrupted" })
+  expect(phaseOf([start(1), shell({ running: true }), end(3, "interrupted"), shell({ running: false })])).toMatchObject(Phase.cases.Settled.make({ outcome: "interrupted", cause: "Unknown" }))
   const job = Fact.cases.Work.make({ child, parent, id: "job_fixture", work: { kind: "Child", at: 50, backgrounded: false, native: false, running: true, startEvent: "evt_job" } })
-  expect(phaseOf([start(1), job, end(3, "interrupted")])).toMatchObject({ _tag: "Settled", outcome: "interrupted" })
+  expect(phaseOf([start(1), job, end(3, "interrupted")])).toMatchObject(Phase.cases.Settled.make({ outcome: "interrupted", cause: "Unknown" }))
 })

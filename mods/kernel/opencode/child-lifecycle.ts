@@ -487,7 +487,7 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     const at = item.time.started
     if (item.kind === "shell") {
       if (!item.shellID) return Effect.void
-      return registerWork(item.sessionID, item.shellID, { kind: "Shell", running, at, native: false, backgrounded: true, ...(item.status === "cancelled" ? { cancelled: true } : {}) })
+      return registerWork(item.sessionID, item.shellID, { kind: "Shell", running, at, native: false, backgrounded: true, cancelled: item.status === "cancelled" })
     }
     const work = { kind: "Child" as const, running, at, native: false, backgrounded: false }
     if (running) return registerWork(item.sessionID, item.id, { ...work, startEvent: event.id })
@@ -517,7 +517,7 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
         // A native shell can publish globally from its process scope. Its
         // host-issued session ID is revalidated in this location before use.
         if (!metadata.sessionID) return
-        return yield* registerWork(metadata.sessionID, id, { kind: "Shell", running: status === "running", at: time.started, native: true, backgrounded: metadata.background === true, ...(metadata.detached === true ? { detached: true } : {}) })
+        return yield* registerWork(metadata.sessionID, id, { kind: "Shell", running: status === "running", at: time.started, native: true, backgrounded: metadata.background === true, detached: metadata.detached === true })
       }
       case "shell.exited":
         return yield* shellExit(event.data.id, event.id, event.created)

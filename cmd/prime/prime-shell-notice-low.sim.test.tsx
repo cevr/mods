@@ -98,6 +98,8 @@ const play = (seed: number) =>
     }),
   )
 
+/** The opened group's glyph by how its shell ended. */
+const GLYPHS = { completed: "●", error: "✗", cancelled: "●" } satisfies Record<Ending, string>
 const END = ["", "  All green.", "                                                10:00 AM ET · 15:00 UTC"]
 
 seeded("at the low verbosity a shell's notice joins the activity row above it, and draws once when the row opens", ({ seed, expect }) =>
@@ -114,7 +116,7 @@ seeded("at the low verbosity a shell's notice joins the activity row above it, a
         ` ┃ ${ask}`,
         "",
         `  − ${row}`,
-        `  ${state === "error" ? "✗" : "●"} Ran 2 commands · 1 shell ${word}`,
+        `  ${GLYPHS[state]} Ran 2 commands · 1 shell ${word}`,
         "  ├ ✓ shell · bun test · ↑ 1 ↓ 1 lines · 0ms",
         "  │ ╰─ ok",
         "  ├ ✓ shell · bun lint · ↑ 1 ↓ 1 lines · 0ms",

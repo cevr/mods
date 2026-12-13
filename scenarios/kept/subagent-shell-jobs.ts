@@ -53,9 +53,9 @@ const child = (server: Server, parent: string, description: string, lines: Reado
     cell(server, parent, printed("START", `tools.subagent({ agent: "worker", model: "sim/sim-model", description: ${quote(description)}, prompt: ${quote(lines.join("\n"))} }).then((h) => h.sessionID)`), "START"),
     (found) => Option.getOrElse(found, () => ""),
   )
-/** A child's cell that starts `command` in the background (`detached` as given). */
-const startShell = (command: string, description: string, detached = false) =>
-  kernelCall(`const s = await tools.shell({ command: ${quote(command)}, description: ${quote(description)}, background: true${detached ? ", detached: true" : ""} }); console.log("SHELL=" + s.id)`)
+/** A child's cell that starts `command` in the background, with `extra` fields (`detached`). */
+const startShell = (command: string, description: string, extra = "") =>
+  kernelCall(`const s = await tools.shell({ command: ${quote(command)}, description: ${quote(description)}, background: true${extra} }); console.log("SHELL=" + s.id)`)
 
 const fifoIn = (name: string) =>
   Effect.gen(function* () {
@@ -77,7 +77,7 @@ export const shellJobsDetached: Scenario = {
     const server = yield* (yield* Scratch).server
     const command = "sleep 611"
     const parent = yield* session(server)
-    const id = yield* child(server, parent, "Detached child", [startShell(command, "Detached sleeper", true), "verify: say DETACHED_SAID"])
+    const id = yield* child(server, parent, "Detached child", [startShell(command, "Detached sleeper", ", detached: true"), "verify: say DETACHED_SAID"])
     const report = yield* until(context(server, parent), (text) => reportsOf(text, id) > 0, 60_000)
     const phase = yield* phaseOf(server, parent, id)
     const rows = yield* shellRows(server, id)

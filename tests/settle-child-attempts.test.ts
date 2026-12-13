@@ -855,7 +855,7 @@ const verifyLife = Effect.fn("LifecycleFixture.verifyLife")(function* (result: E
   // runs, and its row leaves the dock, until the shell's end wakes it.
   expect(continued).toMatchObject({
     child: result.child,
-    phase: { _tag: "Settled", outcome: "failed", cause: "PolicyDenied" },
+    phase: Phase.cases.Settled.make({ outcome: "failed", cause: "PolicyDenied" }),
   })
   expect(result.shown).toEqual([])
   expect(result.traceRows).toEqual(["waiting", "undetermined", "waiting", "working", "working"])
@@ -886,7 +886,7 @@ const verifyLife = Effect.fn("LifecycleFixture.verifyLife")(function* (result: E
   expect(result.silent.suppressed.remount).toEqual({ same: true, beforeLinger: [], afterLinger: [], afterClose: 0, afterSecondClose: 0 })
   const previous = yield* parse(lastLine(result.silent.previous))
   const current = yield* parse(lastLine(result.silent.current))
-  expect(previous).toMatchObject({ child: result.silent.child, phase: { _tag: "Settled", outcome: "failed", cause: "PolicyDenied" } })
+  expect(previous).toMatchObject({ child: result.silent.child, phase: Phase.cases.Settled.make({ outcome: "failed", cause: "PolicyDenied" }) })
   expect(current).toEqual(silent)
   expect(result.silent.scheduled.map(({ order }) => order)).toEqual(["shell-first", "owner-first"])
   for (const cut of result.silent.scheduled) {
