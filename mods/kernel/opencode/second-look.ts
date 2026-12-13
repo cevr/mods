@@ -2,11 +2,11 @@
 // look at a shell; a second one answers TURN_ENDS in place of the handle's text, and marks the result's metadata
 // `turnEnds: true` (TURN_ENDS_KEY): the host then ends the turn once the result is recorded (the fork's
 // session/runner/step.ts `TURN_ENDS`), and a cell's call throws the answer (./toolbox.ts). Each session's turn starts at its
-// `experimental.wake`; a deleted session's looks go (`forget`, from the plugin's own `session.deleted` handler).
+// `experimental.wake`; a repeated sleep-then-look shell command (`pollOf`) ends the turn the same way, POLL_ENDS its answer; a deleted session's looks go (`forget`, from the plugin's own `session.deleted` handler).
 import type { Plugin } from "@opencode/plugin/effect"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
 import { Clock, Effect, Option, Schema } from "effect"
-import { lookOf, makeLooks, seenOf, TURN_ENDS_KEY, turnEndsText, type Looks } from "../second-look.ts"
+import { lookOf, makeLooks, pollEndsText, pollOf, seenOf, TURN_ENDS_KEY, turnEndsText, type Looks } from "../second-look.ts"
 
 /** The shell tool's name in the registry. */
 export const SHELL = "shell"
@@ -15,10 +15,17 @@ type After = ToolHooks["execute.after"]
 
 const decodeJson = Schema.decodeUnknownOption(Schema.Json)
 
-/** One finished tool call, judged: a second look at a running shell's state answers TURN_ENDS. */
+/** One finished tool call, judged: a second look at a running shell's state answers TURN_ENDS, a repeated sleep-then-look poll POLL_ENDS. */
 export const judge = (looks: Looks, event: After, at: number): void => {
   if (event.tool !== SHELL || event.status !== "completed") return
   const result = event.result
+  const poll = Option.flatMap(decodeJson(event.input), pollOf)
+  if (Option.isSome(poll)) {
+    if (looks.poll(event.sessionID, poll.value, at).verdict !== "end-turn") return
+    const text = pollEndsText(poll.value)
+    event.result = { ...result, content: [{ type: "text", text }], metadata: { ...result.metadata, [TURN_ENDS_KEY]: true } }
+    return
+  }
   const looked = Option.all({ id: Option.flatMap(decodeJson(event.input), lookOf), seen: Option.flatMap(decodeJson(result.output), seenOf) })
   if (Option.isNone(looked)) return
   const { id, seen } = looked.value

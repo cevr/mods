@@ -6,7 +6,7 @@ import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
-import { makeLooks, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
+import { makeLooks, POLL_ENDS, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
 import { judge } from "./second-look.ts"
 
 /** A finished check of sh_1 that shows nothing new while it runs, as the shell tool answers it. */
@@ -32,5 +32,21 @@ describe("the second look's result", () => {
     judge(looks, second, 5_000)
     expect(second.result.metadata).toEqual({ exitCode: 0, [TURN_ENDS_KEY]: true })
     expect(second.result.content).toEqual([{ type: "text", text: expect.stringContaining(TURN_ENDS) }])
+  })
+
+  test("a foreground sleep-then-look run repeated in a turn reaches the poll rule and is marked turnEnds: true", () => {
+    const looks = makeLooks()
+    const sleepTail = (): ReturnType<typeof check> => ({
+      ...check(),
+      input: { command: "sleep 30; tail -20 build.log" },
+      result: { output: { id: "sh_2", state: "exited", runtimeMs: 30_000, next: 9, truncated: false, output: "building\n" }, content: [{ type: "text", text: "sh_2 exited 0" }], metadata: { exitCode: 0 } },
+    })
+    const first = sleepTail()
+    judge(looks, first, 30_000)
+    expect(first.result.metadata).toEqual({ exitCode: 0 })
+    const second = sleepTail()
+    judge(looks, second, 61_000)
+    expect(second.result.metadata).toEqual({ exitCode: 0, [TURN_ENDS_KEY]: true })
+    expect(second.result.content).toEqual([{ type: "text", text: expect.stringContaining(POLL_ENDS) }])
   })
 })

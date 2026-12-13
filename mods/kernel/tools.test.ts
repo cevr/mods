@@ -1,9 +1,11 @@
 // The tools a cell reaches, as values: which ones its rules leave it, how the
 // model reads them, and what a tool's result is to the cell.
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit, Option } from "effect"
+import { Effect, Exit, Option, Order } from "effect"
 import type { Json } from "./frame.ts"
-import { callable, catalog, cellValue, docsOf, contentValue, IMAGE_NOTE, notATool, plain, WITHHELD, withheldOf, reachable, textOf, typeOf, actionDenied, withoutImages } from "./tools.ts"
+import { orchestratorTools, workerTools } from "./orchestrator-catalog.fixture.ts"
+import { firstSentence } from "./summary.ts"
+import { callable, catalog, cellValue, docsOf, IN_A_CELL, pathOf, type Reached, contentValue, IMAGE_NOTE, notATool, plain, WITHHELD, withheldOf, reachable, textOf, typeOf, actionDenied, withoutImages } from "./tools.ts"
 
 describe("actionDenied", () => {
   test("a blanket rule decides; a later allow or ask for some resources reopens the action", () => {
@@ -169,5 +171,46 @@ describe("an image in a tool's result", () => {
       { type: "text", text: "read" },
       marker("shot.png"),
     ])
+  })
+})
+
+describe("the folded catalog", () => {
+  /** The catalog as the base wrote it: one line per tool, sorted by name. */
+  const unfolded = (tools: ReadonlyArray<Reached>) =>
+    [...reachable(tools)]
+      .sort(Order.mapInput(Order.String, (tool: Reached) => tool.name))
+      .map((tool) => `- ${pathOf(tool.name)}(input: ${IN_A_CELL[tool.name]?.input ?? typeOf(tool.input)}): ${IN_A_CELL[tool.name]?.line ?? firstSentence(tool.description)}`)
+      .join("\n")
+  const count = (prefix: string) => orchestratorTools.filter((tool) => tool.name.startsWith(`${prefix}_`)).length
+
+  test("gives each folded namespace one line naming it, its tool count and tools.docs.search, and no line per tool", () => {
+    const lines = catalog(orchestratorTools).split("\n")
+    for (const namespace of ["browse", "fal", "lab"]) {
+      const mine = lines.filter((line) => line.includes(`tools.${namespace}_`))
+      expect(mine).toHaveLength(1)
+      expect(mine[0]).toContain(`tools.${namespace}_*`)
+      expect(mine[0]).toContain(`${count(namespace)} tools`)
+      expect(mine[0]).toContain("tools.docs.search")
+    }
+    expect(count("browse")).toBe(40)
+    expect(count("fal")).toBe(46)
+    expect(count("lab")).toBe(33)
+  })
+
+  test("is the same bytes for the same tools, in any order", () => {
+    const text = catalog(orchestratorTools)
+    expect(catalog(orchestratorTools)).toBe(text)
+    expect(catalog([...orchestratorTools].reverse())).toBe(text)
+  })
+
+  test("leaves a worker's catalog, which has no folded namespace, as the base wrote it", () => {
+    expect(catalog(workerTools)).toBe(unfolded(workerTools))
+    expect(catalog(workerTools).split("\n")).toHaveLength(workerTools.length)
+  })
+
+  test("makes the orchestrator's catalog at least 40% shorter than the base's on the same tools", () => {
+    const base = unfolded(orchestratorTools).length
+    const head = catalog(orchestratorTools).length
+    expect(head).toBeLessThanOrEqual(base * 0.6)
   })
 })
