@@ -530,8 +530,8 @@ export interface Options {
   readonly models?: ReadonlyArray<CatalogModel>
   /** The model sessions run on; default `sim/sim-model`, answered by `script`. */
   readonly model?: { readonly providerID: string; readonly id: string }
-  /** How deep subagents nest, as the fork's `experimental.subagent_depth`; default 1 (a subagent starts none). */
-  readonly subagentDepth?: number
+  /** How deep subagents nest, as the fork's `experimental.subagent_depth` ("unbounded": no limit); default 1 (a subagent starts none). */
+  readonly subagentDepth?: number | "unbounded"
   /** The world's provider for `model`'s provider: its requests go over HTTP to it, through the HTTP hooks (sim/http.ts). */
   readonly provider?: { readonly id: string; readonly baseURL: string; readonly handle: (request: WebRequest) => Effect.Effect<Response, SimError> }
   /** Observe a request that passed the final hook; the callback at handler entry checks the simulated handoff. */
@@ -1585,7 +1585,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       Effect.gen(function* () {
         const parent = yield* sessionOr(context.sessionID).pipe(Effect.mapError(() => toolError(`Parent session not found: ${context.sessionID}`)))
         const limit = Option.getOrElse(Option.fromUndefinedOr(options.subagentDepth), () => 1)
-        if (depthOf(parent) >= limit)
+        if (limit !== "unbounded" && depthOf(parent) >= limit)
           return yield* toolError(`Subagent depth limit reached (${limit}). Increase "experimental.subagent_depth" to allow nested subagents.`)
         const agent = agentsOf(parent.directory).get(input.agent)
         if (agent === void 0) return yield* toolError(`Unknown agent: ${input.agent}`)

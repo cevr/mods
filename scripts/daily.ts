@@ -118,12 +118,11 @@ export const installedFile = (home: string, env: Record<string, string | undefin
   join(env.XDG_STATE_HOME || join(home, ".local/state"), "opencode/installed.json")
 /**
  * How deep subagents nest, as the fork's `experimental.subagent_depth` (owner, 2026-12-13: "as many sub-agents as the
- * pool allows"). The fork reads it as a non-negative safe integer (schema config/experimental.ts) and has no
- * "unbounded", so this is the largest it takes: its walk up a parent chain (core session/subagent-depth.ts `reached`)
- * meets a root long before, so depth never refuses a start and the pool's holds are the only bound. The fork reads the
- * whole `experimental` object of the highest config document that sets one, so both documents daily writes carry it.
+ * pool allows"): the fork's literal "unbounded" (schema config/experimental.ts), under which depth never refuses a start
+ * (core session/subagent-depth.ts `reached`), so the pool's holds are the only bound. The fork merges `experimental`
+ * key by key across config documents, so a project's own `experimental` block keeps it.
  */
-export const SUBAGENT_DEPTH = Number.MAX_SAFE_INTEGER
+export const SUBAGENT_DEPTH = "unbounded"
 export const residentConfig: Json = { experimental: { location_idle_timeout: false, subagent_depth: SUBAGENT_DEPTH } }
 
 /**
@@ -356,8 +355,7 @@ export const hostCli = (existing: Json) => ({
  * The global server config with what no tree can carry in it: auto-update off, so the stock release never
  * replaces the fork (the fork's CLI reads that policy from the global config directory alone, cli
  * `services/updater.ts` `readPolicy`), the retired `experimental.background_compaction` removed
- * (`retired`), and `experimental.subagent_depth` at `SUBAGENT_DEPTH`, over any value there (no tree can carry it: a
- * tree's `experimental` would hide the owner's whole global one). Every other key stays, the role models and `plugins` untouched: the build's tree carries both.
+ * (`retired`), and `experimental.subagent_depth` at `SUBAGENT_DEPTH`, over any value there (a host setting, not a build's). Every other key stays, the role models and `plugins` untouched: the build's tree carries both.
  */
 export const hostServer = (existing: Json): Json => ({ ...retired(existing), autoupdate: false })
 

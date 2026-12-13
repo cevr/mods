@@ -353,8 +353,9 @@ const projectConfig = (modelPort: number) => {
   return {
     model: "sim/sim-model",
     enabled_providers: ["sim", "simshort", "anthropic", "opencode-go"],
-    // As the host's (scripts/daily.ts SUBAGENT_DEPTH): the largest depth the fork takes, so only the pool bounds a tree.
-    experimental: { subagent_depth: Number.MAX_SAFE_INTEGER },
+    // A project's own experimental block (a key the fork ignores): it keeps the global config's subagent depth (the fork
+    // merges experimental key by key), as an owner's project block does on the host (scenarios/kept/subagent-chain.ts).
+    experimental: { codemode_vm: true },
     permissions: ["execute", "read", "subagent", "edit", "question", "webfetch"].map((action) => ({ action, resource: "*", effect: "allow" })),
     providers: {
       sim: provider({}),
@@ -608,6 +609,10 @@ const prepare = Effect.fn("scenarios.prepare")(function* (places: Places, built:
   yield* fs.makeDirectory(`${places.bin}/opencode.plugins/config`, { recursive: true })
   yield* fs.copyFile(`${built.tree}/config/cli.json`, `${places.bin}/opencode.plugins/config/cli.json`)
   yield* fs.writeFileString(`${places.project}/opencode.json`, `${encodeJson(projectConfig(modelPort))}\n`)
+  // The global config as daily writes it on a from-scratch host (scripts/daily.ts `hostServer`, pinned in
+  // mods/update/filestore/stage.test.ts A2): the subagent depth, unbounded so only the pool bounds a tree.
+  yield* fs.makeDirectory(`${places.home}/.config/opencode`, { recursive: true })
+  yield* fs.writeFileString(`${places.home}/.config/opencode/opencode.json`, `${encodeJson({ autoupdate: false, experimental: { subagent_depth: "unbounded" } })}\n`)
   yield* fs.writeFileString(`${places.project}/README.md`, "# scratch project\n")
   const env = serverEnv(places, "", DEFAULT_KNOBS, 9)
   yield* exec("project", "git", ["init", "-q", "-b", "main"], { cwd: places.project, env })

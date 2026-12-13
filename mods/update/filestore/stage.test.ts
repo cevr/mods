@@ -299,7 +299,7 @@ writeFileSync(dir + "/config/cli.json", JSON.stringify({ plugins: [] }))
 interface Daily {
   readonly writeSettings: (home: string) => void
   /** The subagent depth the server config carries (scripts/daily.ts `SUBAGENT_DEPTH`). */
-  readonly SUBAGENT_DEPTH: number
+  readonly SUBAGENT_DEPTH: "unbounded"
 }
 /** Held in a binding, so the typecheck of this package leaves the root package's file alone. */
 const DAILY = "../../../scripts/daily.ts"
@@ -437,7 +437,7 @@ describe("daily by hand on a from-scratch host", () => {
             // `treeSettings`); the theme's name and the tab scope are the owner's, set only where cli.json has none.
             const [server = "", cli = ""] = settings.config
             const json = (file: string) => Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(sh(`cat '${file}'`).stdout.toString())
-            expect(json(server)).toEqual({ autoupdate: false, experimental: { subagent_depth: daily.SUBAGENT_DEPTH } })
+            expect(json(server)).toEqual({ autoupdate: false, experimental: { subagent_depth: "unbounded" } })
             expect(json(cli)).toEqual({ theme: { name: "prime" }, tabs: { scope: "window" } })
             const written = [server, cli, `${home}/.config/opencode/themes/prime.json`, `${settings.resident}/opencode.json`]
 

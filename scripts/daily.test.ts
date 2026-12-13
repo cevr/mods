@@ -963,29 +963,12 @@ describe("the resident location", () => {
 })
 
 describe("subagent depth (owner: as many subagents as the pool allows)", () => {
-  // The fork reads experimental.subagent_depth as a non-negative safe integer (schema config/experimental.ts) and
-  // refuses a start once a parent chain is that long (core session/subagent-depth.ts `reached`); it takes no
-  // "unbounded", so the largest it takes is set, and only the pool bounds a tree.
-  test("is the largest the fork's schema takes, in the global config and in the resident location's, over any value the owner had", () => {
-    expect(SUBAGENT_DEPTH).toBe(Number.MAX_SAFE_INTEGER)
-    expect(Number.isSafeInteger(SUBAGENT_DEPTH)).toBe(true)
+  // The fork takes experimental.subagent_depth "unbounded" (schema config/experimental.ts), under which its
+  // `reached` (core session/subagent-depth.ts) never refuses a start: only the pool bounds a tree.
+  test("is unbounded, in the global config and in the resident location's, over any value the owner had", () => {
     for (const existing of [{}, { experimental: { subagent_depth: 1 } }, { experimental: { subagent_depth: 0, todo: true } }, { experimental: { location_idle_timeout: false } }])
-      expect(hostServer(existing).experimental).toEqual({ ...existing.experimental, subagent_depth: SUBAGENT_DEPTH })
-    expect(residentConfig.experimental).toMatchObject({ subagent_depth: SUBAGENT_DEPTH })
-  })
-
-  test("a chain of any length the pool could hold is never refused by it: the fork's walk stops at the root first", () => {
-    // The fork's `reached`, as written: walk up at most `limit` parents; refused only when the walk did not reach a root.
-    const reached = (depth: number, limit: number) => {
-      let parents = depth
-      for (let step = 0; step < limit; step++) {
-        if (parents === 0) return false
-        parents -= 1
-      }
-      return true
-    }
-    for (const depth of [0, 1, 2, 3, 6, 8, 64, 10_000]) expect([depth, reached(depth, SUBAGENT_DEPTH)]).toEqual([depth, false])
-    expect(reached(2, 2)).toBe(true)
+      expect(hostServer(existing).experimental).toEqual({ ...existing.experimental, subagent_depth: "unbounded" })
+    expect(residentConfig.experimental).toMatchObject({ subagent_depth: "unbounded" })
   })
 })
 
