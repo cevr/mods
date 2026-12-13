@@ -4,14 +4,14 @@
 // after its cache lapsed, and none while a request is in flight; the in-turn pings count against the 11-ping cap; and
 // over the Sabbath's rest nothing is pinged.
 import { describe, expect, test } from "bun:test"
-import { Clock, Context, Effect, Layer, Option } from "effect"
+import { Clock, Context, Effect, Layer, Option, type Scope } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { rest } from "@dotfiles/decider/sabbath"
 import { marginOf, pingCostUsd, type Prices } from "../keep-warm.ts"
 import { KeepWarm, layer } from "../keep-warm-model.ts"
 import { WarmHost, type WarmSchedule, WarmSchedules } from "../service.ts"
-import { makeWaits, waitingFrom } from "./keep-warm.ts"
+import { makeWaits, restOf, waitingFrom } from "./keep-warm.ts"
 
 const MINUTE = 60_000
 const TTL = 5 * MINUTE
@@ -55,7 +55,7 @@ const world = () => {
 type World = ReturnType<typeof world>
 
 /** Run `body` against the runner at `start` on the test clock. */
-const against = <A>(start: number, body: (keep: KeepWarm["Service"], w: World) => Effect.Effect<A>) =>
+const against = <A>(start: number, body: (keep: KeepWarm["Service"], w: World) => Effect.Effect<A, never, Scope.Scope>) =>
   Effect.scoped(
     Effect.gen(function* () {
       yield* TestClock.setTime(start)
@@ -179,8 +179,52 @@ describe("keep-warm runner, waits inside a turn", () => {
         yield* step.end()
         yield* step.wait(30 * MINUTE)
         expect(w.pings).toEqual([])
+        // And nothing of it is kept: waiting on nothing over the rest, its schedule ended at the turn's end.
+        expect(w.schedules.has(S)).toBe(false)
       }),
     ))
+})
+
+describe("keep-warm runner, the stored schedule", () => {
+  it.effect("a lane's worker whose turn ends with nothing pending has its schedule removed at once; its next turn's call still waits with the prefix", () =>
+    against(WEDNESDAY, (keep, w) =>
+      Effect.gen(function* () {
+        const step = steps(keep, w)
+        yield* step.begin()
+        expect(w.schedules.has(S)).toBe(true)
+        yield* step.end()
+        expect(w.schedules.has(S)).toBe(false)
+        yield* step.wait(MINUTE)
+        yield* step.begin()
+        yield* step.call("call_next")
+        expect(w.schedules.get(S)?.cachedTokens).toBe(PREFIX)
+        yield* step.wait(TTL - 1)
+        expect(w.pings).toHaveLength(1)
+      }),
+    ))
+
+  it.effect("as the Sabbath's rest begins every schedule of this copy ends at once, its timer with it; another copy's stays", () => {
+    const restStart = restOf(Date.UTC(2026, 11, 11, 12)).start
+    return against(restStart - 30_000, (keep, w) =>
+      Effect.gen(function* () {
+        const step = steps(keep, w)
+        yield* step.begin()
+        w.waits.idle(S, 1)
+        yield* step.end()
+        // Waiting on its held handle, its schedule is kept and its ping due in 4 minutes.
+        expect(w.schedules.has(S)).toBe(true)
+        w.schedules.set("ses_other", { ...w.schedules.get(S)!, sessionID: "ses_other", location: "another:/copy" })
+        yield* Effect.forkScoped(keep.rests(restOf))
+        yield* step.wait(29_000)
+        expect(w.schedules.has(S)).toBe(true)
+        yield* step.wait(1_000)
+        expect(w.schedules.has(S)).toBe(false)
+        expect(w.schedules.has("ses_other")).toBe(true)
+        yield* step.wait(10 * MINUTE)
+        expect(w.pings).toEqual([])
+      }),
+    )
+  })
 })
 
 /** mulberry32: a small seeded generator, so a counterexample replays. */

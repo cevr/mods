@@ -113,6 +113,9 @@ export const makeWaits = (): WaitsLog => {
   }
 }
 
+/** Whether `t` falls in the Sabbath's rest at the place, and the current or next rest's span. */
+export const restOf = (t: number, place: Place = KNOWLTON) => rest(t, place)
+
 /** What waitingOf reads of a session at a decision. */
 export interface WaitFacts {
   /** Its turn runs (`time.busy` later than `time.idle`). */

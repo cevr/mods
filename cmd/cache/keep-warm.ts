@@ -8,13 +8,14 @@
 // - `http.request` keeps what each primary request reads (its footprint, read off the request's path, never
 //   blocking it) and refuses a ping that would not read it: another model, another lifetime, a changed prefix
 //   (mods/cache/ping-guard.ts).
-// - Turns beginning and ending, each tool call starting, each step's cached prefix and a deleted session reach the
+// - Turns beginning and ending, each tool call starting, each step's cached prefix and a deleted or archived session (a
+//   closed lane's) reach the
 //   runner; at the start it arms every schedule kept across the stop. The tool calls running and the background each
 //   idle lists are kept for the host's answer what a session waits on, each heard before the runner reads it.
 import type { Plugin } from "@opencode/plugin/effect"
 import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { segments } from "@dotfiles/opencode-cache/fingerprint"
-import { hostFrom, makeWaits, schedulesFrom } from "@dotfiles/opencode-cache/host/keep-warm"
+import { hostFrom, makeWaits, restOf, schedulesFrom } from "@dotfiles/opencode-cache/host/keep-warm"
 import * as KeepWarmModel from "@dotfiles/opencode-cache/keep-warm-model"
 import { type Footprint, markerLifetimes, pingMismatch } from "@dotfiles/opencode-cache/ping-guard"
 import type { WarmHost } from "@dotfiles/opencode-cache/service"
@@ -35,6 +36,7 @@ const WARM_EVENTS = [
   "session.tool.success",
   "session.tool.failed",
   "session.deleted",
+  "session.archived",
 ] as const
 
 const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
@@ -122,7 +124,7 @@ export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: str
             waits.began(sessionID)
             return keepWarm.began(sessionID)
           }
-          if (event.type === "session.deleted") {
+          if (event.type === "session.deleted" || event.type === "session.archived") {
             waits.removed(sessionID)
             return keepWarm.removed(sessionID)
           }
@@ -134,5 +136,7 @@ export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: str
       { startImmediately: true },
     )
     yield* keepWarm.start
+    // Over the Sabbath's rest no agent works: every schedule ends as it begins.
+    yield* Effect.forkScoped(keepWarm.rests((t) => restOf(t)), { startImmediately: true })
     return keepWarm
   })
