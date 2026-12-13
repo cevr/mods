@@ -1,7 +1,7 @@
 // Law (wait-without-polling 2): a second look ends the turn. (looks so far, new output?, running?) -> answer | end-turn.
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { after, decide, LOOK_WINDOW_MS, lookOf, makeLooks, seenOf, TURN_ENDS, turnEndsText, type Look, type Sight } from "./second-look.ts"
+import { after, decide, LOOK_WINDOW_MS, lookOf, makeLooks, pollEndsText, POLL_ENDS, pollOf, seenOf, TURN_ENDS, turnEndsText, type Look, type Sight } from "./second-look.ts"
 
 const sight = (over: Partial<Sight> = {}): Sight => ({ at: 10_000, turn: 1, running: true, fresh: false, ...over })
 const first: Look = { at: 0, turn: 1 }
@@ -85,5 +85,65 @@ describe("a host's looks", () => {
 
   test("the answer names the shell and the look's age, after the terminal words", () => {
     expect(turnEndsText("sh_1", first, 12_000)).toStartWith(`${TURN_ENDS} (sh_1: nothing new since your look 12 s ago)`)
+  })
+})
+
+describe("a sleep-then-look shell command (law: second look stops sleep polling)", () => {
+  const run = (command: string, over: { readonly background?: boolean } = {}) => ({ command, ...over })
+
+  test("sleeping N seconds and then looking (ps, tail, pgrep, cat of a log) is a poll", () => {
+    expect(pollOf(run("sleep 30; tail -20 build.log"))).toEqual(Option.some({ seconds: 30 }))
+    expect(pollOf(run("sleep 60 && ps aux | grep bun"))).toEqual(Option.some({ seconds: 60 }))
+    expect(pollOf(run("sleep 1m; pgrep -f server"))).toEqual(Option.some({ seconds: 60 }))
+    expect(pollOf(run("sleep 15\ncat /tmp/out/run.log"))).toEqual(Option.some({ seconds: 15 }))
+    expect(pollOf(run("while true; do pgrep -f build || break; sleep 20; done"))).toEqual(Option.some({ seconds: 20 }))
+  })
+
+  test("a repeated sleep-then-look ends the turn with a message naming the wake tools", () => {
+    const looks = makeLooks()
+    looks.woke("ses_a")
+    const poll = { seconds: 30 }
+    expect(looks.poll("ses_a", poll, 30_000).verdict).toBe("answer")
+    const second = looks.poll("ses_a", poll, 61_000)
+    expect(second.verdict).toBe("end-turn")
+    // A later turn that sleeps and looks again, right after the last poll, is the same loop.
+    looks.woke("ses_a")
+    expect(looks.poll("ses_a", poll, 95_000).verdict).toBe("end-turn")
+    // Another session's first poll answers.
+    expect(looks.poll("ses_b", poll, 95_000).verdict).toBe("answer")
+    const text = pollEndsText(poll)
+    expect(text).toStartWith(POLL_ENDS)
+    for (const wake of ["monitor", "job's wait", "end your turn"]) expect(text).toContain(wake)
+  })
+
+  test("a later turn's poll past the window after the last one's sleep answers", () => {
+    const looks = makeLooks()
+    looks.woke("ses_a")
+    expect(looks.poll("ses_a", { seconds: 30 }, 0).verdict).toBe("answer")
+    looks.woke("ses_a")
+    expect(looks.poll("ses_a", { seconds: 30 }, 30_000 + LOOK_WINDOW_MS + 1).verdict).toBe("answer")
+  })
+
+  test("not stopped: a sleep inside a test script file", () => {
+    expect(Option.isNone(pollOf(run("bun test scenarios/wait.test.ts")))).toBe(true)
+    expect(Option.isNone(pollOf(run("sh ./tests/slow.sh; tail -5 out.log")))).toBe(true)
+  })
+
+  test("not stopped: a single short backoff under 5 s", () => {
+    expect(Option.isNone(pollOf(run("sleep 2; tail -5 server.log")))).toBe(true)
+    expect(Option.isNone(pollOf(run("sleep 0.5 && pgrep -f vite")))).toBe(true)
+  })
+
+  test("not stopped: an explicitly detached daemon", () => {
+    expect(Option.isNone(pollOf(run("nohup bun server.ts > server.log 2>&1 & sleep 10; tail server.log")))).toBe(true)
+    expect(Option.isNone(pollOf(run("setsid ./daemon & sleep 8; pgrep daemon")))).toBe(true)
+    expect(Option.isNone(pollOf(run("sleep 30; tail build.log", { background: true })))).toBe(true)
+  })
+
+  test("not a poll: a sleep with no look, a look with no sleep, a check of a shell", () => {
+    expect(Option.isNone(pollOf(run("sleep 30")))).toBe(true)
+    expect(Option.isNone(pollOf(run("tail -20 build.log")))).toBe(true)
+    expect(Option.isNone(pollOf(run("echo 'sleep 30; tail x' > notes.txt")))).toBe(true)
+    expect(Option.isNone(pollOf({ action: "check", id: "sh_1" }))).toBe(true)
   })
 })

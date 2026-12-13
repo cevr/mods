@@ -26,6 +26,7 @@
  *
  * @module
  */
+import { Option, Predicate } from "effect"
 import type { Json } from "../frame.ts"
 
 /** How long `wait()` without a limit waits: the shell tool's own foreground limit. */
@@ -180,7 +181,7 @@ export const runShell = async (input: unknown, call: CallShell): Promise<ShellHa
   return makeShellHandle(result, call)
 }
 
-/** `tools.shell.handle(id)`: a live handle for one of the session's shells, rebuilt by checking it. */
+/** `tools.shell.handle(id)`: a live handle for one of the session's shells, rebuilt by checking it (a restore's handles come back from one list instead: `restoredShells`). */
 export const handleOf = async (id: unknown, call: CallShell): Promise<ShellHandle> => {
   if (typeof id !== "string" || !id.startsWith("sh_")) throw new TypeError("tools.shell.handle takes a shell ID (sh_…)")
   const result = await call({ action: "check", id })
@@ -203,4 +204,40 @@ export const listShells = async (call: CallShell): Promise<ReadonlyArray<ListedS
     const { size, ...listed } = entry as ShellState & Omit<ListedShellHandle, keyof ShellHandle> & { readonly size: number }
     return makeShellHandle({ ...listed, output: "", next: size, truncated: false }, call)
   })
+}
+
+/** The fields a list gives of a shell beside a handle's own. */
+const LISTED_ONLY = ["description", "command", "started", "background"] as const
+
+/** What the shell tool answers for a shell this session no longer has (the fork's tool/plugin/shell.ts). */
+export const noShellWords = (id: string, ids: ReadonlyArray<string>) => {
+  if (ids.length === 0) return `No shell ${id} in this session. It has none.`
+  return `No shell ${id} in this session. Its shells: ${ids.join(", ")}`
+}
+
+/** A restored shell handle, by its id: live again from the list, or gone with the shell tool's words. */
+export type RestoredShell<H> = { readonly found: H } | { readonly gone: string }
+
+const isLiveShell = <H>(value: H): value is H & ShellState => isShellState(value) && Predicate.hasProperty(value, "refresh") && Predicate.isFunction(value.refresh)
+
+/**
+ * The shell handles a kernel restore kept, from one `tools.shell.list()` answer (`listed`): each id the list names is
+ * its live handle without the list's own fields (the restore gives it the data it kept), and each it does not is gone,
+ * in the words a call on it would answer, so no call is made to learn it.
+ */
+export const restoredShells = <H extends object>(ids: ReadonlyArray<string>, listed: ReadonlyArray<H>): ReadonlyMap<string, RestoredShell<H>> => {
+  const byId = new Map<string, H & ShellState>()
+  for (const each of listed) if (isLiveShell(each)) byId.set(each.id, each)
+  const known = [...byId.keys()]
+  return new Map(
+    ids.map((id): readonly [string, RestoredShell<H>] =>
+      Option.match(Option.fromUndefinedOr(byId.get(id)), {
+        onNone: () => [id, { gone: noShellWords(id, known) }],
+        onSome: (handle) => {
+          for (const field of LISTED_ONLY) Reflect.deleteProperty(handle, field)
+          return [id, { found: handle }]
+        },
+      }),
+    ),
+  )
 }

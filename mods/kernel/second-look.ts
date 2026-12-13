@@ -3,7 +3,7 @@
 // within LOOK_WINDOW_MS of its last answered look, with nothing new since, is polling: the answer is not the shell's
 // handle again but TURN_ENDS, and the turn is to end there, so the work's end (its notice) is what resumes it. A first
 // look, a look that shows new output, and a look at work that has ended answer as before.
-import { Option, Schema } from "effect"
+import { Array as Arr, Option, Schema } from "effect"
 
 /** How long after an answered look a look that sees nothing new still counts as a second one. */
 export const LOOK_WINDOW_MS = 60_000
@@ -88,9 +88,97 @@ export const seenOf = (output: Schema.Json): Option.Option<Seen> =>
 export const turnEndsText = (id: string, prior: Look, at: number) =>
   `${TURN_ENDS} (${id}: nothing new since your look ${Math.round((at - prior.at) / 1_000)} s ago). End your turn now; its end's notice starts your next one.`
 
+/**
+ * A sleep-then-look poll: one foreground shell command that sleeps (POLL_MIN_SECONDS or more in all) and then looks at
+ * work's state (ps, pgrep, tail, cat of a log), or loops over a sleep and a look. Polled again in the same turn, or
+ * within LOOK_WINDOW_MS of the last poll's end in a later turn, it ends the turn as a second look does. A command that
+ * runs a script file holds no sleep of its own; a short backoff and a command that starts a detached daemon (nohup,
+ * setsid, disown, a trailing `&`, or `background: true`) and then looks at it are no poll.
+ */
+export interface Poll {
+  readonly seconds: number
+}
+
+/** The least sleep, in seconds, a poll waits: a shorter one is a backoff. */
+export const POLL_MIN_SECONDS = 5
+
+/** The words a repeated poll answers with. */
+export const POLL_ENDS = "sleep-then-look polling; this turn ends here"
+
+/** The answer a repeated poll gives, naming the wake tools. */
+export const pollEndsText = (poll: Poll) =>
+  `${POLL_ENDS} (you slept ${poll.seconds} s and looked again). Do not sleep and look: run the work with background: true and end your turn, since its end notice wakes you; wait on a shell with { action: "wait", id, ms } or on a job's wait; or start a monitor that wakes you when the log shows what you wait for.`
+
+/** The commands that look at work's state. */
+const LOOKERS = new Set(["ps", "pgrep", "pidof", "pstree", "lsof", "jobs", "tail", "head", "cat", "wc", "ls", "grep", "rg"])
+/** The commands that detach what they start. */
+const DETACHERS = new Set(["nohup", "setsid", "disown", "daemonize"])
+/** The words that open a loop. */
+const LOOPS = new Set(["while", "until", "for"])
+/** The words before a segment's command. */
+const LEADERS = new Set(["do", "then", "else", "if", "!", "{", "(", "time", "while", "until"])
+
+const SLEEP_ARG = /^\d+(?:\.\d+)?[smh]?$/
+const UNIT_SECONDS = [
+  ["h", 3_600],
+  ["m", 60],
+] as const
+const ASSIGNMENT = /^\w+=/
+
+/** A `sleep` argument in seconds (0 when it is not one). */
+const sleepSeconds = (arg: string): number => {
+  if (!SLEEP_ARG.test(arg)) return 0
+  const unit = Arr.findFirst(UNIT_SECONDS, ([suffix]) => arg.endsWith(suffix))
+  return Number.parseFloat(arg) * Option.match(unit, { onNone: () => 1, onSome: ([, scale]) => scale })
+}
+
+const RunInput = Schema.Struct({ command: Schema.String, background: Schema.optionalKey(Schema.Boolean) })
+const decodeRun = Schema.decodeUnknownOption(RunInput)
+
+/** The poll a shell call's input runs, if it is one. */
+export const pollOf = (input: Schema.Json): Option.Option<Poll> =>
+  decodeRun(input).pipe(
+    Option.filter((run) => run.background !== true),
+    Option.flatMap((run) => pollOfCommand(run.command)),
+  )
+
+/** The poll a command runs: its sleeps' sum, when it sleeps POLL_MIN_SECONDS or more and looks after (or loops). */
+const pollOfCommand = (command: string): Option.Option<Poll> => {
+  // Quoted text (an echo, a file written) runs nothing; a redirect's `&` is no background job.
+  const plain = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, " Q ").replace(/\d*>&\d*|&>/g, " R ")
+  // Segments at even indexes, each followed by its separator.
+  const parts = plain.split(/(&&|\|\||[;|&\n])/)
+  let seconds = 0
+  let looked = false
+  let loops = false
+  let detached = false
+  for (const [index, part] of parts.entries()) {
+    if (index % 2 === 1) continue
+    const words = part.trim().split(/\s+/).filter((word) => word.length > 0)
+    if (words.some((word) => LOOPS.has(word))) loops = true
+    if (words.some((word) => DETACHERS.has(word)) || Option.exists(Arr.get(parts, index + 1), (next) => next === "&")) detached = true
+    const rest = Arr.dropWhile(words, (word) => LEADERS.has(word) || ASSIGNMENT.test(word))
+    const name = Arr.head(rest)
+    if (Option.exists(name, (word) => word === "sleep")) seconds += Option.match(Arr.get(rest, 1), { onNone: () => 0, onSome: sleepSeconds })
+    else if (Option.exists(name, (word) => LOOKERS.has(word)) && (seconds > 0 || loops)) looked = true
+  }
+  if (detached || !looked || seconds < POLL_MIN_SECONDS) return Option.none()
+  return Option.some({ seconds })
+}
+
+/** The last poll of a session: when it ended, in which turn, and how long it slept. */
+interface PollSeen extends Look, Poll {}
+
+/** A poll ending `at` in `turn` that repeats `prior` (the same turn, or started within the window of its end) ends the turn. */
+export const decidePoll = (prior: Option.Option<Look>, poll: Poll, at: number, turn: number): Verdict => {
+  if (Option.exists(prior, (last) => last.turn === turn || at - poll.seconds * 1_000 - last.at <= LOOK_WINDOW_MS)) return "end-turn"
+  return "answer"
+}
+
 /** The looks of a host's sessions: the last answered look per shell, and each session's turn. */
 export const makeLooks = () => {
   const looks = new Map<string, Map<string, Look>>()
+  const polls = new Map<string, PollSeen>()
   const turns = new Map<string, number>()
   const turnOf = (sessionID: string) => Option.getOrElse(Option.fromUndefinedOr(turns.get(sessionID)), () => 0)
   const shellsOf = (sessionID: string) => {
@@ -107,6 +195,14 @@ export const makeLooks = () => {
     forget: (sessionID: string) => {
       turns.delete(sessionID)
       looks.delete(sessionID)
+      polls.delete(sessionID)
+    },
+    /** One sleep-then-look poll that ended `at`: a repeat ends the turn. */
+    poll: (sessionID: string, poll: Poll, at: number) => {
+      const turn = turnOf(sessionID)
+      const verdict = decidePoll(Option.fromUndefinedOr(polls.get(sessionID)), poll, at, turn)
+      polls.set(sessionID, { at, turn, seconds: poll.seconds })
+      return { verdict }
     },
     /** One look at shell `id`: the verdict, and the last answered look it was judged against. */
     look: (sessionID: string, id: string, seen: Seen, at: number) => {

@@ -29,7 +29,8 @@ import { notHere, reasonFor } from "../tools.ts"
 import { reaching } from "./declarations.ts"
 import { errorText, makeAttach, makeTools, toolPath, type Evaluator, type Host, type Ledger, type ToolCore } from "./program.ts"
 import { bunFilesOf, fetchOf, fsOf, pathOf, performanceOf, processOf, type MachineServices } from "./psycho-host.ts"
-import { crossing, Crossing, isHostObject, isHostValue, makeLifting, notAMethod, settled, Thrown, type HostObject, type HostValue } from "./psycho-lift.ts"
+import { crossing, Crossing, isHostObject, isHostValue, makeLifting, notAMethod, settled, Thrown, type HostObject, type HostValue, type Revived } from "./psycho-lift.ts"
+import { restoredShells } from "./shell-handle.ts"
 
 /** The psychoscript build the snapshots are written in: a restore into another build fails, and its bindings are lost. */
 export const PSYCHOSCRIPT_VERSION = "0.17.0"
@@ -263,7 +264,16 @@ export const makePsychoEvaluator =
         }),
       )
     }
-    const { lift, codec, checkRestored, isLost } = makeLifting(revive)
+    /** The shells a restore kept, all from one `tools.shell.list()`: a kernel restart makes no call per shell. */
+    const reviveShells = (ids: ReadonlyArray<string>) =>
+      Effect.flatMap(namespaceCall("shell", "list", []), (value) =>
+        Option.match(Option.filter(value, Array.isArray), {
+          // Not a list: no shell is taken for gone; each builds itself at its first use.
+          onNone: () => Effect.fail(new Thrown({ cause: new Crossing({ name: "Error", message: "tools.shell.list() did not answer a list" }) })),
+          onSome: (listed: ReadonlyArray<HostValue>) => Effect.succeed<ReadonlyMap<string, Revived>>(restoredShells(ids, listed.filter(isHostObject))),
+        }),
+      )
+    const { lift, codec, checkRestored, isLost } = makeLifting({ one: revive, many: { takes: (id) => id.startsWith("sh_"), revive: reviveShells } })
     const liftAnswer = (value: Option.Option<HostValue>) => Option.getOrUndefined(Option.map(value, lift))
     /** How a call ended, as the program reads it: never a rejection, so a StillRunning keeps its handle across. */
     const outcome = (answer: Effect.Effect<Option.Option<HostValue>, Thrown>) =>
