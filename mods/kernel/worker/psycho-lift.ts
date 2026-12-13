@@ -113,14 +113,36 @@ const sessionIdOf = Schema.decodeUnknownOption(Schema.Struct({ sessionID: Schema
 const handleIdOf = (data: HostObject): string =>
   Option.getOrElse(Option.orElse(Option.map(idOf(data), (each) => each.id), () => Option.map(sessionIdOf(data), (each) => each.sessionID)), () => "")
 
+/** A restored handle a batch revive answers for: live again, or gone, with the words its registry gives for it. */
+export type Revived = { readonly found: HostObject } | { readonly gone: string }
+
+/** How a restore's handles are built again: each by `one`, from its id; the ids `many` takes, all from one call. */
+export interface Reviving {
+  readonly one: (id: string) => Effect.Effect<HostObject, Thrown>
+  readonly many: {
+    readonly takes: (id: string) => boolean
+    /** Each id it answers for, by id; one it leaves out, and every one when it fails, builds itself by `one` at its first use. */
+    readonly revive: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, Revived>, Thrown>
+  }
+}
+
+/** A handle a restore brought back and no cell has checked yet. */
+interface Unchecked {
+  readonly id: string
+  /** Builds it again by its id, or marks it lost. */
+  readonly check: Effect.Effect<void>
+  /** What a batch revive found of it. */
+  readonly settle: (revived: Revived) => void
+}
+
 /**
  * The lifting of one evaluator: `lift` gives the program a host value, and `codec` keeps the handles inside a host
- * call's result across a snapshot (psychoscript's `snapshot` option), building each again by `revive`, from its id.
+ * call's result across a snapshot (psychoscript's `snapshot` option), building each again by `reviving`, from its id.
  */
-export const makeLifting = (revive: (id: string) => Effect.Effect<HostObject, Thrown>) => {
+export const makeLifting = (reviving: Reviving) => {
   const hostOf = new WeakMap<object, HostObject>()
-  /** Each handle a restore brought back and no cell has checked yet: its check builds it again, or marks it lost. */
-  let unchecked: Array<Effect.Effect<void>> = []
+  /** Each handle a restore brought back and no cell has checked yet. */
+  let unchecked: Array<Unchecked> = []
   /** The ids of the handles a check found gone: the registry no longer knows them. */
   const lost = new Set<string>()
   /** A value of a field or a method's answer as the program reads it. */
@@ -143,23 +165,27 @@ export const makeLifting = (revive: (id: string) => Effect.Effect<HostObject, Th
     let live = Option.none<HostObject>()
     let gone = Option.none<Crossing>()
     const id = handleIdOf(data)
-    // Built again from its id, then given the data it had, so its next read goes on from where the saved one was.
-    const liveNow = Option.match(live, {
-      onSome: Effect.succeed,
-      onNone: () => Effect.tap(Effect.map(revive(id), (host) => Object.assign(host, dataOf(holder))), (host) => Effect.sync(() => (live = Option.some(host)))),
-    })
+    // Given the data it had, so its next read goes on from where the saved one was.
+    const found = (host: HostObject) => {
+      live = Option.some(Object.assign(host, dataOf(holder)))
+      return host
+    }
+    const lose = (words: string) => {
+      lost.add(id)
+      gone = Option.some(new Crossing({ name: "Error", message: `The handle ${id} was lost: its server went, and the work it ran with it (${words})` }))
+    }
+    // Built again from its id.
+    const liveNow = Option.match(live, { onSome: Effect.succeed, onNone: () => Effect.map(reviving.one(id), found) })
     // Checked as the next cell starts, when its calls are served: one the registry lost is named by that cell, and its
     // methods say it was lost, with its id.
-    unchecked.push(
-      Effect.matchEffect(liveNow, {
-        onSuccess: () => Effect.void,
-        onFailure: (thrown) =>
-          Effect.sync(() => {
-            lost.add(id)
-            gone = Option.some(new Crossing({ name: "Error", message: `The handle ${id} was lost: its server went, and the work it ran with it (${crossing(thrown).message})` }))
-          }),
-      }),
-    )
+    unchecked.push({
+      id,
+      check: Effect.matchEffect(liveNow, { onSuccess: () => Effect.void, onFailure: (thrown) => Effect.sync(() => lose(crossing(thrown).message)) }),
+      settle: (revived) => {
+        if ("found" in revived) found(revived.found)
+        else lose(revived.gone)
+      },
+    })
     for (const name of methods) {
       const method: HostMethod = (...args) =>
         Effect.gen(function* () {
@@ -192,11 +218,24 @@ export const makeLifting = (revive: (id: string) => Effect.Effect<HostObject, Th
       })
     },
   }
-  /** Checks each handle a restore brought back, once, in the cell that runs first after it. */
+  /**
+   * Checks each handle a restore brought back, once, in the cell that runs first after it: the kinds `many` takes
+   * from one call for them all (a failed one leaves them as they were: each builds itself at its first use), each other
+   * by its own.
+   */
   const checkRestored = Effect.suspend(() => {
-    const checks = unchecked
+    const restored = unchecked
     unchecked = []
-    return Effect.asVoid(Effect.all(checks, { concurrency: 4 }))
+    const batched = restored.filter((each) => reviving.many.takes(each.id))
+    const single = restored.filter((each) => !reviving.many.takes(each.id))
+    const singles = Effect.all(single.map((each) => each.check), { concurrency: 4 })
+    if (batched.length === 0) return Effect.asVoid(singles)
+    const settleAll = (revived: ReadonlyMap<string, Revived>) =>
+      Effect.sync(() => {
+        for (const each of batched) for (const answer of Option.toArray(Option.fromUndefinedOr(revived.get(each.id)))) each.settle(answer)
+      })
+    const batch = Effect.ignore(Effect.flatMap(reviving.many.revive(batched.map((each) => each.id)), settleAll))
+    return Effect.asVoid(Effect.all([batch, singles], { concurrency: 2 }))
   })
   return { lift, liftField, codec, checkRestored, isLost: (id: string) => lost.has(id) }
 }
