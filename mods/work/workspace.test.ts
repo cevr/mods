@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit } from "effect"
+import { Effect, Exit, Option } from "effect"
 import { explainRefusal, holds, ownUncommitted, removal, type RemoveRefused, type Workspace } from "./workspace.ts"
 
 const RIFT: Workspace = {
@@ -91,25 +91,39 @@ describe("a Rift's own uncommitted work, beside its base's untracked files", () 
     return [...shown].sort().map((path) => `?? ${path}`)
   }
 
-  test("over random path sets: a file untracked here and not in the base keeps the Rift; one untracked in both never does", () => {
+  /** The file's id on a side: its blob or link target; none when it is missing or unreadable there. */
+  const idOf = (side: ReadonlyMap<string, Option.Option<string>>, file: string) => Option.flatten(Option.fromUndefinedOr(side.get(file)))
+  const same = (here: ReadonlyMap<string, Option.Option<string>>, base: ReadonlyMap<string, Option.Option<string>>, file: string) =>
+    Option.getOrElse(Option.zipWith(idOf(here, file), idOf(base, file), (left, right) => left === right), () => false)
+
+  test("over random path sets and contents: a file untracked here and not the same in the base keeps the Rift; one untracked in both and the same never does", () => {
     const pick = randomOf(1213)
     const tracked = ["skills/.system/keep.md", "skills/rex/README.md", "src/index.ts"]
-    for (let round = 0; round < 500; round++) {
-      const here = FILES.filter(() => pick(2) === 1)
-      const base = FILES.filter(() => pick(2) === 1)
+    // A side's id for a file: one of two blobs, or none (unreadable) one time in eight.
+    const side = (files: ReadonlyArray<string>) => new Map(files.map((file) => [file, Option.filter(Option.some(`blob-${pick(2)}`), () => pick(8) !== 0)] as const))
+    for (let round = 0; round < 1000; round++) {
+      const here = side(FILES.filter(() => pick(2) === 1))
+      const base = side(FILES.filter(() => pick(2) === 1))
       const changed = [" M src/index.ts"].filter(() => pick(4) === 0)
-      const uncommitted = [...changed, ...statusOf(here, tracked)]
+      const uncommitted = [...changed, ...statusOf([...here.keys()], tracked)]
       const own = ownUncommitted(uncommitted, here, base)
-      const fresh = here.filter((file) => !base.includes(file))
-      // Every file only here is still named by a kept line; every line dropped is an untracked one the base holds whole.
+      const fresh = [...here.keys()].filter((file) => !same(here, base, file))
+      // Every file not the same in the base is still named by a kept line; every line dropped is an untracked one the base holds whole and the same.
       for (const file of fresh) expect(own.some((line) => line.startsWith("?? ") && (line.slice(3) === file || (line.endsWith("/") && file.startsWith(line.slice(3)))))).toBe(true)
       for (const line of uncommitted.filter((each) => !own.includes(each))) {
         expect(line.startsWith("?? ")).toBe(true)
         const path = line.slice(3)
-        expect(here.filter((file) => file === path || (path.endsWith("/") && file.startsWith(path))).every((file) => base.includes(file))).toBe(true)
+        expect([...here.keys()].filter((file) => file === path || (path.endsWith("/") && file.startsWith(path))).every((file) => same(here, base, file))).toBe(true)
       }
       for (const line of changed) expect(own).toContain(line)
       expect(Boolean(refusal({ ...RIFT, uncommitted: own }))).toBe(fresh.length > 0 || changed.length > 0)
     }
+  })
+
+  test("a file untracked in both whose bytes differ by one, or unreadable on a side, keeps its line", () => {
+    const line = ["?? notes.md"]
+    expect(ownUncommitted(line, new Map([["notes.md", Option.some("blob-a")]]), new Map([["notes.md", Option.some("blob-a")]]))).toEqual([])
+    expect(ownUncommitted(line, new Map([["notes.md", Option.some("blob-a")]]), new Map([["notes.md", Option.some("blob-b")]]))).toEqual(line)
+    expect(ownUncommitted(line, new Map([["notes.md", Option.none()]]), new Map([["notes.md", Option.none()]]))).toEqual(line)
   })
 })
