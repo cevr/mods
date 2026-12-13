@@ -86,8 +86,7 @@ describe("a Rift's own uncommitted work, beside its base's untracked files", () 
     const shown = new Set<string>()
     for (const file of files) {
       const dirs = file.split("/").slice(0, -1).map((_, at, parts) => `${parts.slice(0, at + 1).join("/")}/`)
-      const collapsed = dirs.find((dir) => !tracked.some((each) => each.startsWith(dir)))
-      shown.add(collapsed ?? file)
+      shown.add(dirs.find((dir) => !tracked.some((each) => each.startsWith(dir))) || file)
     }
     return [...shown].sort().map((path) => `?? ${path}`)
   }
@@ -98,7 +97,7 @@ describe("a Rift's own uncommitted work, beside its base's untracked files", () 
     for (let round = 0; round < 500; round++) {
       const here = FILES.filter(() => pick(2) === 1)
       const base = FILES.filter(() => pick(2) === 1)
-      const changed = pick(4) === 0 ? [" M src/index.ts"] : []
+      const changed = [" M src/index.ts"].filter(() => pick(4) === 0)
       const uncommitted = [...changed, ...statusOf(here, tracked)]
       const own = ownUncommitted(uncommitted, here, base)
       const fresh = here.filter((file) => !base.includes(file))
@@ -110,7 +109,7 @@ describe("a Rift's own uncommitted work, beside its base's untracked files", () 
         expect(here.filter((file) => file === path || (path.endsWith("/") && file.startsWith(path))).every((file) => base.includes(file))).toBe(true)
       }
       for (const line of changed) expect(own).toContain(line)
-      expect(refusal({ ...RIFT, uncommitted: own }) === undefined).toBe(fresh.length === 0 && changed.length === 0)
+      expect(Boolean(refusal({ ...RIFT, uncommitted: own }))).toBe(fresh.length > 0 || changed.length > 0)
     }
   })
 })

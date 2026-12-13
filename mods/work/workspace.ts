@@ -109,6 +109,21 @@ export const removal = (
   return Effect.void
 }
 
+/**
+ * A Rift's `git status --porcelain` lines less the untracked ones that are its base checkout's: a line `?? <path>` goes
+ * when every file untracked here under it (`here`, `--untracked-files=all`) is untracked in the base too (`base`, the
+ * same), as a runtime skills/.system/ or a symlinked skill is in every copy. A file untracked here alone keeps its line.
+ */
+export const ownUncommitted = (uncommitted: ReadonlyArray<string>, here: ReadonlyArray<string>, base: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const inBase = new Set(base)
+  return uncommitted.filter((line) => {
+    if (!line.startsWith("?? ")) return true
+    const path = line.slice(3)
+    const under = here.filter((file) => file === path || (path.endsWith("/") && file.startsWith(path)))
+    return under.length === 0 || !under.every((file) => inBase.has(file))
+  })
+}
+
 /** At most `limit` lines of `lines`, and how many more there are. */
 const some = (lines: ReadonlyArray<string>, limit = 10): string =>
   [...lines.slice(0, limit).map((line) => `  ${line}`), ...(lines.length > limit ? [`  … and ${lines.length - limit} more`] : [])].join("\n")

@@ -11,7 +11,7 @@
 // and the id is the one the caller's inspect saw, so a workspace replaced since is refused.
 import { Effect, Layer, Option, Schedule, Schema } from "effect"
 import { RiftFailed, Rifts, type CreateRequest } from "../service.ts"
-import { holds, ownStashes, type Workspace } from "../workspace.ts"
+import { holds, ownStashes, ownUncommitted, type Workspace } from "../workspace.ts"
 import { commands, lines, type Ran } from "./command.ts"
 import { describeBranch, madeOnField, madeOnOf, markBranch, purposeField, purposeOf } from "./purpose.ts"
 import { unpushed as unpushedOf } from "./unpushed.ts"
@@ -233,9 +233,15 @@ export const layer = (options: Options) => {
       Effect.map((out) => out.trim()),
       Effect.orElseSucceed(() => "(no commits)"),
     )
-    const uncommitted = lines(yield* git(path, "status", "--porcelain", "--", ".", ":(exclude).rift"))
     // Commits found only here: on no remote, and in no branch of the base it was cloned from.
     const root = Option.fromUndefinedOr(chain.at(-1))
+    // An untracked file of the base checkout's (a runtime skills/.system/, a symlinked skill) is untracked in every copy; it is the base's, not this one's.
+    const untracked = (at: string) => git(at, "ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":(exclude).rift").pipe(Effect.map((out) => out.split("\0").filter((each) => each !== "")))
+    const status = lines(yield* git(path, "status", "--porcelain", "--", ".", ":(exclude).rift"))
+    const uncommitted = yield* Option.match(
+      Option.filter(root, () => status.some((line) => line.startsWith("?? "))),
+      { onNone: () => Effect.succeed(status), onSome: (at) => Effect.map(Effect.all([untracked(path), untracked(at)]), ([here, base]) => ownUncommitted(status, here, base)) },
+    )
     const sourceTips = yield* Option.match(root, {
       onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
       onSome: (at) => git(at, "for-each-ref", "--format=%(objectname)", "refs/heads").pipe(Effect.map(lines)),
