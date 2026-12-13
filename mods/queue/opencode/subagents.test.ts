@@ -57,6 +57,31 @@ describe("fromFamily", () => {
     ])
   })
 
+  test("gives the live state of a subagent at any depth under the root: a chain 6 deep, each one's own row", () => {
+    const now = 1_000_000
+    const chain = Array.from({ length: 6 }, (_, index) => `c${index}`)
+    const family = {
+      root: "root",
+      sessions: [
+        session("root", { parentID: undefined }),
+        ...chain.map((id, index) =>
+          session(id, {
+            parentID: index === 0 ? "root" : chain[index - 1],
+            agent: "worker",
+            title: `link ${index}`,
+            time: index === 5 ? { created: index, busy: now - 1_000 } : { created: index, busy: index, idle: index + 1 },
+            running: index === 5,
+            outcome: index === 5 ? undefined : "succeeded",
+            messages: index === 5 ? [thought("Deepest link at work.")] : [],
+          }),
+        ),
+      ],
+    }
+    const live = fromFamily(family)
+    expect([...live.keys()].toSorted()).toEqual(chain)
+    expect(live.get("c5")).toEqual({ state: "running" })
+  })
+
   test("a linked child without positive evidence does not move the item to Waiting or Done", () => {
     const observed = { revision: 2, sinceReload: false, at: 1, waitingOn: "Wake", diagnostic: false } as const
     const live = fromFamily({ root: "root", sessions: [
