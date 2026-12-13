@@ -22,14 +22,15 @@
  *   turn ended.
  * - The task `kernel stall` (that worker's): a background shell call, then, once its result is back, an answer that
  *   opens and never ends (`stalls`).
- * - The task `kernel continue` (psychoscript, with the wakes): one `kernel` call whose cell leaves "sleep, then
- *   `tools.read`" running and answers at once, then a closing line; once the continuation's end wakes the session,
+ * - The task `kernel continue` (psychoscript, with the wakes): one `kernel` call whose cell leaves "a shell's
+ *   `sleep 1.5`, then `tools.read`" running and answers at once, then a closing line; once the continuation's end wakes the session,
  *   `WOKEN`.
  * - Anything else: one line.
  *
  * @module
  */
 
+import { Effect } from "effect"
 import { envelopes } from "../../mods/subagents/envelope.ts"
 
 export const KERNEL_TASK = "kernel"
@@ -153,7 +154,8 @@ export const WOKEN = "sim: woken by the continuation's end"
 /** What the continuation prints once its tool call answered: the letter that wakes the session carries it. */
 export const CONTINUED = "continued: read hello.txt"
 /** One kernel call (psychoscript) whose cell leaves "sleep, then a tool call" running and answers at once. */
-export const CONTINUE_CELL = `(async () => { await new Promise((r) => setTimeout(r, 1500)); await tools.read({ path: "hello.txt" }); console.log("${CONTINUED}") })(); "left running"`
+// Its sleep is a shell's own (`sleep 1.5`), the scenario's latency, not a wait of the test's.
+export const CONTINUE_CELL = `(async () => { await tools.shell({ command: "sleep 1.5", description: "the continuation's sleep" }); await tools.read({ path: "hello.txt" }); console.log("${CONTINUED}") })(); "left running"`
 /** Whether a message is the letter of the continuation's end. */
 export const isWoken = (said: string) => said.includes(CONTINUED)
 
@@ -311,6 +313,14 @@ export const serve = (file: string) => {
   /** The report task's worker's answers waiting for `release`, whether it came, and how many it sent that had waited. */
   const held: Array<() => void> = []
   const released = { value: false, waited: 0 }
+  /** Each wait for a request (`heard`): done by the first one that matches, as it arrives. */
+  const awaiting: Array<{ readonly match: (request: Seen) => boolean; readonly done: () => void }> = []
+  /** Done once a request that `match` holds of has come: the event that proves the step, never a poll. */
+  const heard = (match: (request: Seen) => boolean) =>
+    Effect.callback<void>((resume) => {
+      if (seen.some(match)) return resume(Effect.void)
+      awaiting.push({ match, done: () => resume(Effect.void) })
+    })
   /** Sends the report task's worker's answers that wait, and from now on each at once. */
   const release = () => {
     released.value = true
@@ -340,6 +350,10 @@ export const serve = (file: string) => {
           return images.length === 0 ? {} : { images }
         })(),
       })
+      for (const each of awaiting.filter((one) => seen.some(one.match))) {
+        awaiting.splice(awaiting.indexOf(each), 1)
+        each.done()
+      }
       served += 1
       const system = messages.filter((message) => message.role === "system").map((message) => text(message.content)).join("\n")
       const model = body.model ?? "sim"
@@ -376,5 +390,5 @@ export const serve = (file: string) => {
   })
   /** How many of the report task's worker's answers waited for `release` before they were sent. */
   const waited = () => released.waited
-  return { server, seen, release, waited }
+  return { server, seen, release, waited, heard }
 }

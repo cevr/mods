@@ -132,14 +132,15 @@ if (import.meta.main) {
     const done = Effect.promise(() => opencode.experimental.session.wait({ sessionID: session.id }))
     // The run ends with the session's turn. The stop task's subagent gets a prompt queued behind its stalled turn,
     // which its stop must drop; after the run, what still waits in its inbox.
-    const woken = Effect.sync(() => sim.seen.some((request) => request.task.endsWith(CONTINUE_TASK) && isWoken(request.last)))
+    const isLetter = (request: Seen) => request.task.endsWith(CONTINUE_TASK) && isWoken(request.last)
     let endedFirst = false
     const ran = Effect.gen(function* () {
       if (spec.task.endsWith(CONTINUE_TASK)) {
         yield* done
         // The turn ended; the continuation runs on with no cell open, and its end wakes the session into a turn.
-        endedFirst = !(yield* woken)
-        yield* woken.pipe(Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (heard) => heard }))
+        endedFirst = !sim.seen.some(isLetter)
+        // The letter of the continuation's end reaches the model: the event that proves the wake.
+        yield* sim.heard(isLetter)
         yield* done
         return []
       }
