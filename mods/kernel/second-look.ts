@@ -135,15 +135,30 @@ const sleepSeconds = (arg: string): number => {
 const RunInput = Schema.Struct({ command: Schema.String, background: Schema.optionalKey(Schema.Boolean) })
 const decodeRun = Schema.decodeUnknownOption(RunInput)
 
-/** The poll a shell call's input runs, if it is one. */
-export const pollOf = (input: Schema.Json): Option.Option<Poll> =>
+/**
+ * What a foreground shell call runs, for the poll rule: a sleep-then-look `poll`; a bare `sleep` of POLL_MIN_SECONDS
+ * or more and nothing else; a `look` that sleeps not at all; or `other` (a background run, a real command, a backoff).
+ */
+export type RunKind = { readonly is: "poll" | "sleep"; readonly seconds: number } | { readonly is: "look" | "other" }
+
+const OTHER: RunKind = { is: "other" }
+
+/** What a shell call's input runs. */
+export const kindOf = (input: Schema.Json): RunKind =>
   decodeRun(input).pipe(
     Option.filter((run) => run.background !== true),
-    Option.flatMap((run) => pollOfCommand(run.command)),
+    Option.match({ onNone: () => OTHER, onSome: (run) => kindOfCommand(run.command) }),
   )
 
-/** The poll a command runs: its sleeps' sum, when it sleeps POLL_MIN_SECONDS or more and looks after (or loops). */
-const pollOfCommand = (command: string): Option.Option<Poll> => {
+/** The poll a shell call's input runs, if it is one. */
+export const pollOf = (input: Schema.Json): Option.Option<Poll> => {
+  const kind = kindOf(input)
+  if (kind.is === "poll") return Option.some({ seconds: kind.seconds })
+  return Option.none()
+}
+
+/** What a command runs: a poll when it sleeps POLL_MIN_SECONDS or more and looks after (or loops). */
+const kindOfCommand = (command: string): RunKind => {
   // Quoted text (an echo, a file written) runs nothing; a redirect's `&` is no background job.
   const plain = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, " Q ").replace(/\d*>&\d*|&>/g, " R ")
   // Segments at even indexes, each followed by its separator.
@@ -152,6 +167,8 @@ const pollOfCommand = (command: string): Option.Option<Poll> => {
   let looked = false
   let loops = false
   let detached = false
+  /** Each segment's command name. */
+  const names: Array<string> = []
   for (const [index, part] of parts.entries()) {
     if (index % 2 === 1) continue
     const words = part.trim().split(/\s+/).filter((word) => word.length > 0)
@@ -159,26 +176,56 @@ const pollOfCommand = (command: string): Option.Option<Poll> => {
     if (words.some((word) => DETACHERS.has(word)) || Option.exists(Arr.get(parts, index + 1), (next) => next === "&")) detached = true
     const rest = Arr.dropWhile(words, (word) => LEADERS.has(word) || ASSIGNMENT.test(word))
     const name = Arr.head(rest)
+    Option.map(name, (word) => names.push(word))
     if (Option.exists(name, (word) => word === "sleep")) seconds += Option.match(Arr.get(rest, 1), { onNone: () => 0, onSome: sleepSeconds })
     else if (Option.exists(name, (word) => LOOKERS.has(word)) && (seconds > 0 || loops)) looked = true
   }
-  if (detached || !looked || seconds < POLL_MIN_SECONDS) return Option.none()
-  return Option.some({ seconds })
+  return kindOfRun({ seconds, looked, loops, detached, names })
 }
+
+/** What one command's segments run, by what they slept, looked at, looped, detached and named. */
+const kindOfRun = (run: { readonly seconds: number; readonly looked: boolean; readonly loops: boolean; readonly detached: boolean; readonly names: ReadonlyArray<string> }): RunKind => {
+  const { seconds } = run
+  if (run.detached) return OTHER
+  if (run.looked && seconds >= POLL_MIN_SECONDS) return { is: "poll", seconds }
+  if (run.names.every((name) => name === "sleep") && seconds >= POLL_MIN_SECONDS) return { is: "sleep", seconds }
+  if (run.names.some((name) => LOOKERS.has(name)) && seconds === 0 && !run.loops) return { is: "look" }
+  return OTHER
+}
+
+/** How long after a poll another counts as its repeat: LOOK_WINDOW_MS, or twice the sleep when that is longer. */
+export const repeatWindow = (seconds: number) => Math.max(LOOK_WINDOW_MS, 2 * seconds * 1_000)
 
 /** The last poll of a session: when it ended, in which turn, and how long it slept. */
 interface PollSeen extends Look, Poll {}
 
-/** A poll ending `at` in `turn` that repeats `prior` (the same turn, or started within the window of its end) ends the turn. */
+/** A poll ending `at` in `turn` that repeats `prior` (the same turn, or started within `repeatWindow` of its end) ends the turn. */
 export const decidePoll = (prior: Option.Option<Look>, poll: Poll, at: number, turn: number): Verdict => {
-  if (Option.exists(prior, (last) => last.turn === turn || at - poll.seconds * 1_000 - last.at <= LOOK_WINDOW_MS)) return "end-turn"
+  if (Option.exists(prior, (last) => last.turn === turn || at - poll.seconds * 1_000 - last.at <= repeatWindow(poll.seconds))) return "end-turn"
   return "answer"
+}
+
+/**
+ * The poll one shell call completes, given the bare sleep just before it (`prior`): its own sleep-then-look; a look
+ * after a bare sleep in the same turn; a bare sleep after one in the same turn or within `repeatWindow`.
+ */
+const foundOf = (kind: RunKind, prior: Option.Option<PollSeen>, turn: number, at: number): Option.Option<Poll> => {
+  const sleptBefore = (counts: (last: PollSeen) => boolean) => Option.map(Option.filter(prior, counts), (last): Poll => ({ seconds: last.seconds }))
+  if (kind.is === "poll") return Option.some({ seconds: kind.seconds })
+  if (kind.is === "look") return sleptBefore((last) => last.turn === turn)
+  if (kind.is === "sleep") {
+    const { seconds } = kind
+    return sleptBefore((last) => last.turn === turn || at - seconds * 1_000 - last.at <= repeatWindow(Math.max(seconds, last.seconds)))
+  }
+  return Option.none()
 }
 
 /** The looks of a host's sessions: the last answered look per shell, and each session's turn. */
 export const makeLooks = () => {
   const looks = new Map<string, Map<string, Look>>()
   const polls = new Map<string, PollSeen>()
+  /** Each session's last shell call, when it was a bare sleep: the first half of a split poll. */
+  const slept = new Map<string, PollSeen>()
   const turns = new Map<string, number>()
   const turnOf = (sessionID: string) => Option.getOrElse(Option.fromUndefinedOr(turns.get(sessionID)), () => 0)
   const shellsOf = (sessionID: string) => {
@@ -188,6 +235,13 @@ export const makeLooks = () => {
     looks.set(sessionID, made)
     return made
   }
+  /** One sleep-then-look poll that ended `at`: a repeat ends the turn. */
+  const pollOnce = (sessionID: string, poll: Poll, at: number) => {
+    const turn = turnOf(sessionID)
+    const verdict = decidePoll(Option.fromUndefinedOr(polls.get(sessionID)), poll, at, turn)
+    polls.set(sessionID, { at, turn, seconds: poll.seconds })
+    return { verdict }
+  }
   return {
     /** The session starts a turn on new input. */
     woke: (sessionID: string) => void turns.set(sessionID, turnOf(sessionID) + 1),
@@ -196,13 +250,23 @@ export const makeLooks = () => {
       turns.delete(sessionID)
       looks.delete(sessionID)
       polls.delete(sessionID)
+      slept.delete(sessionID)
     },
     /** One sleep-then-look poll that ended `at`: a repeat ends the turn. */
-    poll: (sessionID: string, poll: Poll, at: number) => {
+    poll: pollOnce,
+    /**
+     * One foreground shell call that ended `at`, as a poll: a sleep-then-look command; a look right after a bare sleep
+     * in the same turn (`sleep 150`, then `wc -l`); or a bare sleep right after one within `repeatWindow`. A poll's
+     * verdict is `poll`'s.
+     */
+    run: (sessionID: string, input: Schema.Json, at: number): Option.Option<{ readonly poll: Poll; readonly verdict: Verdict }> => {
       const turn = turnOf(sessionID)
-      const verdict = decidePoll(Option.fromUndefinedOr(polls.get(sessionID)), poll, at, turn)
-      polls.set(sessionID, { at, turn, seconds: poll.seconds })
-      return { verdict }
+      const prior = Option.fromUndefinedOr(slept.get(sessionID))
+      slept.delete(sessionID)
+      const kind = kindOf(input)
+      if (kind.is === "sleep") slept.set(sessionID, { at, turn, seconds: kind.seconds })
+      const found = foundOf(kind, prior, turn, at)
+      return Option.map(found, (poll) => ({ poll, verdict: pollOnce(sessionID, poll, at).verdict }))
     },
     /** One look at shell `id`: the verdict, and the last answered look it was judged against. */
     look: (sessionID: string, id: string, seen: Seen, at: number) => {
