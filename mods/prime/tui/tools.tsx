@@ -3,8 +3,7 @@
 // · 1 failed`) and a `├`/`└` tree under it, a row per run of one tool.
 // Steps that only start background agents, close in time, share one group.
 // A thought stands between the runs of calls it came between, a short faint
-// block of its own (`∴ …`); a subagent's question or its answer is a row of
-// its own (exchange.ts).
+// block of its own (`∴ …`).
 //
 // The host renders each call and thought in its own slot, so each part draws
 // its share: the run's first call draws the header, and every call draws the
@@ -13,9 +12,8 @@
 // - details: a thought's first two lines, a row per run of one tool, an
 //   edit's diff, and the head of a failure's or the last command's output;
 // - all: a thought whole, a row per call with its counts and time, whole
-//   diffs and output, and each question and answer opened.
+//   diffs and output.
 import { TextAttributes, type RGBA } from "@opentui/core"
-import { Option } from "effect"
 import { useTerminalDimensions } from "@opentui/solid"
 import { createMemo, For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
 import {
@@ -69,12 +67,10 @@ import {
 } from "../group.ts"
 import type { ToolPart } from "../session.ts"
 import { subagentSession } from "../subagent.ts"
-import type { Same } from "../exchange.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
 import { toneColor } from "./tone.ts"
-import { ExchangeRows } from "./exchange.tsx"
 import { GUTTER, usePart, type PartProps } from "./transcript.tsx"
 
 /** Lines of output under a row before the rest is counted. */
@@ -90,23 +86,18 @@ function useLineWidth() {
 
 /**
  * What a part draws (`partDraws`): a call its share of its group, a thought
- * its block, a question or answer call its rows (a kernel cell both: its
- * other calls' share, then the rows of the questions or answers it made). The host draws calls and
- * thoughts in slots of their own; both draw through this.
+ * its block. The host draws calls and thoughts in slots of their own; both
+ * draw through this.
  */
-export function GroupRow(props: PartProps & { detail: Accessor<Detail>; same: Same }) {
+export function GroupRow(props: PartProps & { detail: Accessor<Detail> }) {
   const draws = createMemo(() => partDraws(props.host.messages(props.sessionID), props.messageID, props.partID))
   return (
     <Switch>
       <Match when={draws() === "group"}>
         <CallGroup {...props} />
-        <ExchangeRows {...props} partID={Option.some(props.partID)} />
       </Match>
       <Match when={draws() === "thought"}>
         <ThoughtBlock {...props} />
-      </Match>
-      <Match when={draws() === "exchange"}>
-        <ExchangeRows {...props} partID={Option.some(props.partID)} />
       </Match>
     </Switch>
   )

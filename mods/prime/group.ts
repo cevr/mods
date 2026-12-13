@@ -1,8 +1,7 @@
 // The fx-style tool-call group, without rendering: a step's run of calls
 // reads as one header (`Read 3 files · ran 2 commands · 1 failed`) with one
 // tree row per run of one tool under it. A thought stands between the runs of
-// calls it came between, as a short block of its own (`thoughtBlock`), and a
-// subagent's question or its answer as a row of its own (exchange.ts).
+// calls it came between, as a short block of its own (`thoughtBlock`).
 import { shellAction } from "@dotfiles/opencode-subagents/shell"
 import { Array as Arr, Match, Option } from "effect"
 import { close, stretch } from "./burst.ts"
@@ -24,7 +23,6 @@ import {
   type Outcome,
 } from "./call.ts"
 import { blink } from "./clock.ts"
-import { exchanges } from "./exchange.ts"
 import type { Detail } from "./detail.ts"
 import { cellCalls, expand, operations, toolsInCode } from "./kernel.ts"
 import { words, type AssistantMessage, type Fields, type Message, type Part, type ToolPart } from "./session.ts"
@@ -34,23 +32,17 @@ function drawn(part: Part) {
   return part.type === "tool" || words(part.text) !== ""
 }
 
-/**
- * Whether a part ends a run of calls: answer text or a thought with words in
- * it, or a call that asks the orchestrator or answers a subagent
- * (exchange.ts `exchanges`), each drawn apart. Blank text does not.
- */
+/** Whether a part ends a run of calls: answer text or a thought with words in it. Blank text does not. */
 function bounds(part: Part | undefined) {
-  if (!part) return false
-  if (part.type === "tool") return exchanges(part)
+  if (!part || part.type === "tool") return false
   return words(part.text) !== ""
 }
 
-/** What a part of a step draws: its share of a group of calls, a thought's block, a question or answer row, or nothing. */
-export type PartDraw = "group" | "thought" | "exchange" | "none"
+/** What a part of a step draws: its share of a group of calls, a thought's block, or nothing. */
+export type PartDraw = "group" | "thought" | "none"
 
 /** What a part draws (`PartDraw`): `none` for blank words and answer text. */
 function drawOf(part: Part): PartDraw {
-  if (part.type === "tool" && exchanges(part)) return "exchange"
   if (part.type === "tool") return "group"
   if (part.type === "reasoning" && words(part.text) !== "") return "thought"
   return "none"
@@ -82,8 +74,7 @@ function indexOfKey(content: ReadonlyArray<Part>, key: string) {
 
 /**
  * Whether the transcript row just above part `firstKey` (a group's first
- * call, or a thought) is a call: another group's, or a question or answer
- * row. The host gives each part its own row, so row gaps cannot tell two
+ * call, or a thought) is a call of another group. The host gives each part its own row, so row gaps cannot tell two
  * steps' groups apart, nor a thought from the calls around it; the group's
  * header, and a thought's block, add the blank row above themselves. A
  * thought just above introduces the group, which follows it with no blank row.
@@ -113,17 +104,12 @@ export function entryKey(entry: Entry) {
   return entry.call.part.id
 }
 
-/**
- * The entries of a step's content: each call (a kernel call as its cell's
- * calls) but one that asks the orchestrator or answers a subagent, which
- * draws its own rows (exchange.ts).
- */
+/** The entries of a step's content: each call (a kernel call as its cell's calls). */
 function entriesOf(message: AssistantMessage, from = 0, to = message.content.length - 1): Entry[] {
   return message.content
     .slice(from, to + 1)
     .filter((part): part is ToolPart => part.type === "tool")
     .flatMap((part) => expand({ tool: canonical(part.name), part }, canonical))
-    .filter((call) => !exchanges(call.part))
     .map((call): Entry => ({ type: "call", call }))
 }
 
@@ -132,9 +118,8 @@ function entriesOf(message: AssistantMessage, from = 0, to = message.content.len
  * each model step (a kernel cell, a batch of parallel calls) is a group of
  * its own and the newest call is always a line at the transcript's end.
  * Within the step, blank text between calls does not end the run; answer
- * text, a thought and a question or answer call do (`bounds`). Each kernel
- * call stands as the calls its cell made (kernel.ts). Empty when `key` is no
- * call of message `at`, or a question or answer call.
+ * text and a thought do (`bounds`). Each kernel call stands as the calls its
+ * cell made (kernel.ts). Empty when `key` is no call of message `at`.
  */
 export function stepEntries(messages: ReadonlyArray<Message>, at: number, key: string): Entry[] {
   const message = messages[at]
@@ -142,7 +127,7 @@ export function stepEntries(messages: ReadonlyArray<Message>, at: number, key: s
   const content = message.content
   const index = indexOfKey(content, key)
   const part = content[index]
-  if (!part || part.type !== "tool" || exchanges(part)) return []
+  if (!part || part.type !== "tool") return []
   // Back to the start of the run, then forward to its end, both within the step.
   let start = index
   while (start > 0 && !bounds(content[start - 1])) start--
