@@ -20,6 +20,7 @@ import { goals } from "@dotfiles/opencode-prime/opencode/goal"
 import { readUpstream } from "@dotfiles/opencode-prime/filestore/upstream"
 import { builds } from "@dotfiles/opencode-prime/opencode/build"
 import { host } from "@dotfiles/opencode-prime/opencode/host"
+import { shellActivity } from "@dotfiles/opencode-prime/notice"
 import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pending"
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
@@ -68,7 +69,9 @@ export default Plugin.define({
       composer: { chrome: "rail", subagentPicker: "closed" },
       rowGap: (row) => (hidden(row.messageID) || joined(row.kind, Option.fromUndefinedOr(row.messageID)) ? 0 : rowGap(row)),
       // Prime shows every tool call and thought on its own row; Ctrl+O's level is the host's activity fold.
-      transcript: { grouping: "none", thinking: "show", fold: level },
+      // At the low verbosity a shell's stop notice under the host's activity row joins it (`+ 2 commands, 1 shell
+      // finished`), drawn as Prime's group's last node once the row opens (mods/prime/notice.ts `shellActivity`).
+      transcript: { grouping: "none", thinking: "show", fold: level, activityItem: shellActivity },
     })
 
     context.ui.slot({

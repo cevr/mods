@@ -35,6 +35,19 @@ export function shellStop(message: Message): message is SyntheticMessage {
   return message.type === "synthetic" && fieldsOf(message).source === "shell"
 }
 
+/**
+ * What a shell's stop notice counts as in the host's activity row (`+ 2 commands, 1 shell finished`) at the low
+ * verbosity, the fork's layout `transcript.activityItem`: its words by how the shell ended. None for any other
+ * message, so a worker's notice keeps its own row.
+ */
+export function shellActivity(message: Message): { readonly one: string; readonly other: string } | undefined {
+  if (!shellStop(message)) return undefined
+  const state = fieldsOf(message).state
+  if (state === "error") return { one: "shell failed", other: "shells failed" }
+  if (state === "cancelled") return { one: "shell cancelled", other: "shells cancelled" }
+  return { one: "shell finished", other: "shells finished" }
+}
+
 /** Whether message `index` is a shell's stop notice (`shellStop`); none past the ends. */
 export const shellAt = (messages: ReadonlyArray<Message>, index: number) => Option.exists(Arr.get(messages, index), shellStop)
 

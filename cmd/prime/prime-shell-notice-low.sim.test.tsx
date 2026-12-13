@@ -1,9 +1,11 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // A background shell's stop notice beside the tool-call groups in the Prime transcript on the simulated TUI
-// (sim-tui/), at its first SEEDS seeds, at the default verbosity (low): the host folds each step's calls into
-// its own activity row (`+ 2 commands`), which mounts none of Prime's groups, so the notice keeps its own row and is
-// never left with no row and no label (mods/prime/tui/shown.ts).
+// (sim-tui/), at its first SEEDS seeds, at the default verbosity (low): the host folds the turn's work into one
+// activity row, and a shell's notice just below it joins that row (Prime's layout `transcript.activityItem`,
+// mods/prime/notice.ts `shellActivity`): counted in it (`+ 2 commands, 1 tool, 1 shell finished`), no row of its
+// own, and drawn once when the row opens, as the last node of Prime's call group above it (tui/notice.tsx). A notice
+// first in a turn, with no activity row above, keeps its own row.
 import { Boolean as Bool, Effect, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, type Model, ranShell, text } from "../../sim-tui/server.ts"
@@ -64,12 +66,16 @@ const transcript = (frame: ReadonlyArray<string>) => {
   return shown.slice(shown.findIndex((line) => line !== ""), shown.findLastIndex((line) => line !== "") + 1)
 }
 
-/** Each case's transcript at the level the file opens on. */
+const ctrlO = { name: "o", ctrl: true } as const
+/** Prime's fold levels at the low verbosity, in the order Ctrl+O steps through them (mods/prime/detail.ts). */
+const LEVELS = ["collapsed", "thoughts", "open"] as const
+
+/** Each case's transcript at each fold level, the file's level last again. */
 const play = (seed: number) =>
   App.seed(BOOT, { key: "prime-shell-notice-low", seed, model, title: () => "shell" }, (tui) =>
     Effect.gen(function* () {
       deliver = (sessionID, state) => tui.server.notice(sessionID, shellNotice(state))
-      const frames: Record<string, ReadonlyArray<string>> = {}
+      const frames: Record<string, Record<(typeof LEVELS)[number], ReadonlyArray<string>>> = {}
       for (const { ask } of CASES) {
         const root = tui.server.session({ title: ask })
         tui.server.enqueue(root, ask, "steer")
@@ -77,29 +83,53 @@ const play = (seed: number) =>
         yield* tui.navigate(root)
         yield* tui.until(ask, has(DONE))
         yield* tui.advance(500)
-        frames[ask] = transcript(tui.text())
+        const collapsed = transcript(tui.text())
+        yield* tui.press(ctrlO)
+        yield* tui.advance(500)
+        const thoughts = transcript(tui.text())
+        yield* tui.press(ctrlO)
+        yield* tui.advance(500)
+        const open = transcript(tui.text())
+        yield* tui.press(ctrlO)
+        yield* tui.advance(500)
+        frames[ask] = { collapsed, thoughts, open }
       }
       return frames
     }),
   )
 
-seeded("at the low verbosity a shell's notice keeps its own row beside the host's folded activity rows", ({ seed, expect }) =>
+const END = ["", "  All green.", "                                                10:00 AM ET · 15:00 UTC"]
+
+seeded("at the low verbosity a shell's notice joins the activity row above it, and draws once when the row opens", ({ seed, expect }) =>
   Effect.gen(function* () {
     const frames = yield* play(seed)
-    expect(frames[FINISHED]).toEqual([
-      ` ┃ ${FINISHED}`,
-      "",
-      "  + 2 commands",
-      "",
-      "  ● Shell finished · bun run build",
-      "  └ built in 2s",
-      "",
-      "  + 1 tool",
-      "",
-      "  All green.",
-      "                                                10:00 AM ET · 15:00 UTC",
-    ])
-    expect(frames[FAILED]?.slice(4, 6)).toEqual(["  ✗ Shell failed · bun run build", "  └ 1 error"])
+    const words = { completed: "finished", error: "failed", cancelled: "cancelled" } as const
+    for (const { ask, state, between } of CASES) {
+      if (!between) continue
+      const word = words[state]
+      const row = `2 commands, 1 tool, 1 shell ${word}`
+      expect(frames[ask]?.collapsed).toEqual([` ┃ ${ask}`, "", `  + ${row}`, ...END])
+      expect(frames[ask]?.thoughts).toEqual([` ┃ ${ask}`, "", `  + ${row}`, ...END])
+      expect(frames[ask]?.open).toEqual([
+        ` ┃ ${ask}`,
+        "",
+        `  − ${row}`,
+        `  ${state === "error" ? "✗" : "●"} Ran 2 commands · 1 shell ${word}`,
+        "  ├ ✓ shell · bun test · ↑ 1 ↓ 1 lines · 0ms",
+        "  │ ╰─ ok",
+        "  ├ ✓ shell · bun lint · ↑ 1 ↓ 1 lines · 0ms",
+        "  │ ╰─ ok",
+        `  └ Shell ${word} · bun run build`,
+        `    ${ANSWERS[state]}`,
+        "",
+        "  ✓ todowrite  · ↑ 0 ↓ 1 lines · 0ms",
+        "    ╰─ []",
+        ...END,
+      ])
+    }
+    // First in its turn, with no activity row above it, the notice keeps its own row.
+    expect(frames[FIRST]?.collapsed).toEqual([` ┃ ${FIRST}`, "", "  ● Shell finished · bun run build", "  └ built in 2s", "", "  + 2 commands, 1 tool", ...END])
+    expect(frames[FIRST]?.open.slice(2, 6)).toEqual(["  ● Shell finished · bun run build", "  └ built in 2s", "", "  − 2 commands, 1 tool"])
   }),
 )
 

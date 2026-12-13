@@ -1,8 +1,10 @@
 // Which call groups are on screen, so a shell's stop notice joins only a
 // group the reader can see (notice.ts `noticeHost`). At the low verbosity
 // the host folds a run of work into its own activity row, which mounts none
-// of Prime's groups until opened: the notice then keeps its own row, and is
-// never left with no row and no header to carry it.
+// of Prime's groups until opened: a notice just below it is counted in that
+// row (notice.ts `shellActivity`) and draws, once the row opens, as the last
+// node of the group mounted in it; one with no activity row above keeps its
+// own row, never left with no row and no header to carry it.
 import { Option } from "effect"
 import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js"
 
