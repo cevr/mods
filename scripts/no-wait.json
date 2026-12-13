@@ -69,7 +69,7 @@
  "tests/job-events.test.ts": 1,
  "tests/kernel.test.ts": 1,
  "tests/kernel/run.ts": 2,
- "tests/kernel/sim.ts": 2,
+ "tests/kernel/sim.ts": 1,
  "tests/mail-peer.test.ts": 1,
  "tests/mail-start.test.ts": 1,
  "tests/memory.test.ts": 1,

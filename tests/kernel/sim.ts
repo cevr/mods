@@ -128,7 +128,8 @@ const stopCell = (task: string) =>
     `await h.stop()`,
     "seen.push(`again: ${h.state}, ${h.note}`)",
     // Past the end the shell would have had: had it lived, it wrote its file, and its notice woke the child.
-    `await new Promise((resolve) => setTimeout(resolve, 5000))`,
+    // A shell's own sleep: a cell's timer of 5 s or more with no call in flight is refused (worker/program.ts).
+    `await (await tools.shell({ command: "sleep 5" })).wait()`,
     `await h.refresh()`,
     "seen.push(`later: ${h.state}`)",
     `const late = await tools.shell({ command: "test -e ${LATE_FILE} && echo written || echo none" })`,

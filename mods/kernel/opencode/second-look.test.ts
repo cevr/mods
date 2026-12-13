@@ -49,4 +49,18 @@ describe("the second look's result", () => {
     expect(second.result.metadata).toEqual({ exitCode: 0, [TURN_ENDS_KEY]: true })
     expect(second.result.content).toEqual([{ type: "text", text: expect.stringContaining(POLL_ENDS) }])
   })
+
+  test("a bare sleep and the next call's look, repeated in a turn, is marked turnEnds: true on the look", () => {
+    const looks = makeLooks()
+    const call = (command: string): ReturnType<typeof check> => ({
+      ...check(),
+      input: { command },
+      result: { output: { id: "sh_3", state: "exited", runtimeMs: 1, next: 0, truncated: false, output: "" }, content: [{ type: "text", text: "sh_3 exited 0" }], metadata: { exitCode: 0 } },
+    })
+    const marks = [call("sleep 150"), call("wc -l out.log"), call("sleep 150"), call("wc -l out.log")].map((each, index) => {
+      judge(looks, each, (index + 1) * 150_000)
+      return each.result.metadata?.[TURN_ENDS_KEY] === true
+    })
+    expect(marks).toEqual([false, false, false, true])
+  })
 })
