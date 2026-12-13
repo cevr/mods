@@ -8,7 +8,7 @@ import { Context, Effect, Layer, Option, Scope } from "effect"
 import { it } from "effect-bun-test"
 import type { Json, SnapshotBinding } from "../frame.ts"
 import { MAX_CONTINUATIONS } from "../limits.ts"
-import { Workers, type CellResult, type ContinuationEnd } from "../service.ts"
+import { Workers, type Cell, type CellResult, type ContinuationEnd } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import { CallFailed } from "../tools.ts"
 import * as ProcessWorkers from "./workers.ts"
@@ -82,7 +82,7 @@ describe("a psychoscript continuation across a stop and a restore", () => {
       const wakes: Wakes = []
       const { saved, handle } = yield* onHost("a", wakes)(
         Effect.gen(function* () {
-          const first = yield* cell("setTimeout(() => console.log('rang'), 300); 'left'")
+          const first = yield* cell("const p = (async () => { await new Promise((r) => setTimeout(r, 300)); console.log('rang') })(); 'left'")
           return { saved: yield* Workers.use((workers) => workers.snapshot(session)), handle: continuationOf(first.kept) }
         }),
       )
@@ -90,7 +90,10 @@ describe("a psychoscript continuation across a stop and a restore", () => {
         Effect.gen(function* () {
           yield* Workers.use((workers) => workers.restore(session, saved.bindings))
           yield* pause(600)
-          expect((yield* cell("'after'")).display).toBe("after")
+          // Its promise, awaited only on a timer, rejects by name: never the engine's "can never settle".
+          const read = (yield* cell("let got; try { got = String(await p) } catch (error) { got = error.name + ': ' + error.message }; got")).display
+          expect(read).toStartWith("ContinuationLost: The work cell c")
+          expect(read).not.toContain("can never settle")
         }),
       )
       // Host a's end tells nothing here (the plugin's model settles its handle lost then: model.ts); host b names it once.
@@ -126,6 +129,28 @@ describe("a psychoscript continuation across a stop and a restore", () => {
       )
       expect(wakesOf(wakes)).toEqual(["a succeeded one", "b lost"])
       expect(wakes.slice(1).map((each) => each.handle)).toEqual(saved.second)
+    }).pipe(Effect.provide(withWork)), 30_000)
+
+  it.scopedLive("a cancel stops the continuation: it ends `cut`, woken once, and its timers are cleared, never adopted after a restart", () =>
+    Effect.gen(function* () {
+      const wakes: Wakes = []
+      yield* onHost("a", wakes)(
+        Effect.gen(function* () {
+          const cancels: Array<Effect.Effect<ReadonlyArray<unknown>>> = []
+          const hooks: Cell["continuation"] = { opened: (_handle, _at, cancel) => Effect.sync(() => void cancels.push(cancel)), ended: () => Effect.void }
+          yield* Workers.use((workers) => workers.evaluate(session, { source: "setTimeout(() => console.log('rang'), 400); 'left'", tools: listing, call, continuation: hooks }))
+          expect(yield* Effect.forEach(cancels, (cancel) => cancel)).toEqual([[]])
+          yield* pause(200)
+          expect(wakesOf(wakes)).toEqual(["a cut"])
+          const saved = yield* Workers.use((workers) => workers.snapshot(session))
+          yield* Workers.use((workers) => workers.stop(session))
+          yield* Workers.use((workers) => workers.start(session, "."))
+          yield* Workers.use((workers) => workers.restore(session, saved.bindings))
+          yield* cell("'next'")
+          yield* pause(600)
+          expect(wakesOf(wakes)).toEqual(["a cut"])
+        }),
+      )
     }).pipe(Effect.provide(withWork)), 30_000)
 
   it.scopedLive("a cell that would leave one continuation past MAX_CONTINUATIONS is refused by name, and its timer never rings", () =>

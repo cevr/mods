@@ -35,7 +35,8 @@ function __kernelArm(owner) {
     // Each in its own turn: one that throws stops none of the others, and one cleared by an earlier one never fires.
     for (const [id, timer] of due) Promise.resolve().then(() => {
       if (timer.every === undefined ? timer.cleared === true : __kernelTimers.get(id) !== timer) return;
-      timer.fn(...timer.args);
+      if (timer.lost === true) __kernelLose(timer);
+      else timer.fn(...timer.args);
     });
     Promise.resolve().then(() => __kernelRang(owner));
   });
@@ -86,17 +87,36 @@ function clearInterval(id) { clearTimeout(id) }
 const __kernelOpen = new Set();
 // After a restore: the host calls the saved session awaited died with its worker. Timers are set again from their
 // deadlines, and each call still awaited fails, named lost, instead of hanging.
+// A dropped continuation's timer: none of its code runs. One whose callback is a promise's own resolve (`new Promise((r)
+// => setTimeout(r, ms))`, a native function) is given a rejected promise, so what awaits it rejects ContinuationLost,
+// named, never a promise that can never settle.
+function __kernelLose(timer) {
+  if (typeof timer.fn !== "function" || !String(timer.fn).includes("[native code]")) return;
+  const e = new Error(__kernel.lostText(timer.cell));
+  e.name = "ContinuationLost";
+  const lost = Promise.reject(e);
+  lost.catch(() => {});
+  timer.fn(lost);
+}
+// A stopped continuation (its compute used, or its handle cancelled): its timers and waits go with it, never adopted.
+function __kernelForget(cell) {
+  for (const [id, timer] of __kernelTimers) if (timer.cell === cell) __kernelTimers.delete(id);
+  __kernelWheels.delete(cell);
+  __kernelRingers.delete(cell);
+  for (const open of __kernelOpen) if (open.cell === cell) __kernelOpen.delete(open);
+}
 // The continuations the last restore dropped: a timer one sets is never kept.
 let __kernelDropped = [];
 function __kernelRestored(resumed, dropped = []) {
   // A dropped continuation (its end told, or run under an earlier host) is not run again: its timers go, and each call
   // it awaits answers ContinuationLost in its own program, so its outermost promise rejects, named.
   __kernelDropped = dropped;
-  for (const [id, timer] of __kernelTimers) if (dropped.includes(timer.cell)) __kernelTimers.delete(id);
+  // Each timer of a dropped one is due now and lost: it rings in that program (__kernelLose), which then ends.
+  for (const timer of __kernelTimers.values()) if (dropped.includes(timer.cell)) Object.assign(timer, { lost: true, until: 0, every: undefined });
   for (const open of __kernelOpen) if (dropped.includes(open.cell)) __kernelOpen.delete(open);
   // The cells that set them are gone with the worker: the next cell takes them. A resumed continuation's program still
   // waits for its own (each program keeps its cell's id), and for its calls, which it asks the host for again.
-  for (const timer of __kernelTimers.values()) if (!resumed.includes(timer.cell)) timer.cell = null;
+  for (const timer of __kernelTimers.values()) if (!resumed.includes(timer.cell) && timer.lost !== true) timer.cell = null;
   // A dropped one's wheel stays: its sleep, answered at once, rings it with no timer left, so its program ends unrun.
   for (const owner of __kernelWheels.keys()) if (!resumed.includes(owner) && !dropped.includes(owner)) __kernelWheels.delete(owner);
   for (const open of __kernelOpen) {

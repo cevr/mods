@@ -538,6 +538,7 @@ export const makePsychoEvaluator =
       running: Psycho.fn(([id]) => programs.has(String(id))),
       sleep: durableSleep,
       lost: Psycho.fn(([id]) => isLost(String(id))),
+      lostText: Psycho.fn(([id]) => continuationLostWords(String(id))),
       mapBegin: Psycho.fn(([count]) => {
         const id = ledgers.size + maps.length + 1
         const ledger: Ledger & { items: Array<Json> } = { items: [], states: Array.from({ length: Number(count) }, () => ({ kind: "notStarted" as const })), done: false }
@@ -947,11 +948,12 @@ export const makePsychoEvaluator =
         if (running) output.append(`Uncaught: ${errorText(cause)}`)
         else if (strays.length < 20) strays.push(`Uncaught (after an earlier cell ended): ${errorText(cause)}`)
       },
-      /** Stops cell `id`'s continuation, which used its compute: it ends `cut`. */
+      /** Stops cell `id`'s continuation (its compute used, or its handle cancelled): it ends `cut`, its timers cleared. */
       stop: (id: string) => {
         for (const cell of Option.toArray(Option.fromUndefinedOr(programs.get(id)))) {
           cell.stopped = true
           for (const fiber of Option.toArray(cell.fiber)) runFork(Fiber.interrupt(fiber))
+          runFork(Effect.ignore(settle(`__kernelForget(${encodeIds([id])}[0])`)))
         }
       },
       snapshot: (): Snapshot | Promise<Snapshot> => {

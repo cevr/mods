@@ -314,9 +314,13 @@ export const layer = (config: Config) =>
           Effect.ensuring(Effect.sync(() => void kept.delete(id))),
         )
 
-      /** Stops a kept call and its observer: a cancel, the owner's stop, or its session's end. */
+      /** Stops a kept call and its observer, or a continuation: a cancel, the owner's stop, or its session's end. */
       const cancel = (id: string) =>
         Effect.suspend(() => {
+          const going = Option.fromUndefinedOr(continuing.get(id))
+          // A continuation's handle is cancelled already (the registry's word): its end settles nothing more.
+          continuing.delete(id)
+          if (Option.isSome(going)) return Effect.asVoid(going.value.cancel)
           const found = kept.get(id)
           kept.delete(id)
           return Effect.all([FiberMap.remove(observers, id), Option.match(Option.fromUndefinedOr(found), { onNone: () => Effect.void, onSome: (each) => each.call.interrupt })], { discard: true })
@@ -324,13 +328,13 @@ export const layer = (config: Config) =>
 
       // ── the continuations cells left running (psychoscript) ──
 
-      /** Each continuation's handle, from its cell's top-level end until its end is told. */
-      const continuing = new Set<string>()
+      /** Each continuation's handle, from its cell's top-level end until its end is told: its session, and how to stop it. */
+      const continuing = new Map<string, { readonly session: KernelSessionId; readonly cancel: Effect.Effect<ReadonlyArray<Detached>> }>()
       /** A cell's continuation as a `call` handle of `session`: opened before the cell answers, settled at its end, which wakes the session. */
-      const continuationOf = (session: KernelSessionId): NonNullable<Cell["continuation"]> => ({
-        opened: (handle, startedAt) =>
+      const continuationOf = (session: KernelSessionId, tools: CellTools): NonNullable<Cell["continuation"]> => ({
+        opened: (handle, startedAt, cancel) =>
           Effect.map(handles.open(session, handle, "continuation", { note: CONTINUATION_NOTE, startedAt }), (opened) => {
-            if (opened) continuing.add(handle)
+            if (opened) continuing.set(handle, { session, cancel: Effect.flatMap(cancel, (calls) => keepEach(session, calls, tools).pipe(Effect.as(calls))) })
           }),
         ended: (end) =>
           Effect.suspend(() => {
@@ -345,7 +349,7 @@ export const layer = (config: Config) =>
       // A continuation left running is lost the same way.
       yield* Effect.addFinalizer(() =>
         Effect.suspend(() => {
-          const ids = [...kept.keys(), ...continuing]
+          const ids = [...kept.keys(), ...continuing.keys()]
           kept.clear()
           continuing.clear()
           return Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none()), { discard: true })
@@ -408,6 +412,23 @@ export const layer = (config: Config) =>
           const now = yield* Clock.currentTimeMillis
           return Option.map(Option.filter(yield* cacheClock.last(session), (time) => warm(time, now)), statusDue)
         })
+
+      /**
+       * A cancelled continuation's calls in flight, kept running as a cut cell's are: each recorded as its own `call`
+       * handle, then observed; one the registry did not record is stopped.
+       */
+      const keepEach = (session: KernelSessionId, calls: ReadonlyArray<Detached>, tools: CellTools) =>
+        Effect.forEach(
+          calls,
+          (call) =>
+            Effect.gen(function* () {
+              claimed.add(call.handle)
+              if (!(yield* handles.open(session, call.handle, call.name, { note: noteOf(call.input), startedAt: call.startedAt }))) return yield* call.interrupt
+              kept.set(call.handle, { session, call })
+              yield* FiberMap.run(observers, call.handle, observe(call.handle, call, tools))
+            }),
+          { discard: true },
+        )
 
       /**
        * Records each call a cut kept running as a `call` handle, then observes it (record, then observe: spec rule
@@ -623,7 +644,7 @@ export const layer = (config: Config) =>
                   ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
                   ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
                   automation: call.automation === true,
-                  continuation: continuationOf(session),
+                  continuation: continuationOf(session, tools),
                   // A root's cell waits at most its own 30 s, inside its cache's margin, so it is never cut for its status (hold.ts).
                   ...Option.match(waitOf(role), { onNone: () => ({ statusAt: statusAtOf(session) }), onSome: (waitMs) => ({ waitMs }) }),
                 })

@@ -79,7 +79,8 @@ export interface Cell {
    * and names it by `handle`; `ended` once, when it ends, so the session wakes.
    */
   readonly continuation?: {
-    readonly opened: (handle: string, startedAt: number) => Effect.Effect<void>
+    /** `cancel` stops it: its calls in flight are answered as a cut cell's are, each kept running as its own handle. */
+    readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>) => Effect.Effect<void>
     readonly ended: (end: ContinuationEnd) => Effect.Effect<void>
   }
 }

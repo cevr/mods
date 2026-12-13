@@ -5,7 +5,7 @@
 // continuation as a handle the registry holds open; no cell is held while it runs; its end settles that handle once,
 // with what it wrote, which is what wakes the session (the registry's letter: cut.sim.test.ts).
 import { describe, expect } from "bun:test"
-import { Effect, Option, Schedule, Schema } from "effect"
+import { Deferred, Effect, Option, Schedule, Schema } from "effect"
 import { it } from "effect-bun-test"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { type Listed, type Registry, standInRegistry, start } from "./host.fixture.ts"
@@ -37,6 +37,24 @@ const echoOf = (said: Array<string>): Listed => ({
   }),
 })
 
+/** The slow tool: each call counted, answering `{ slow: true }` once `release` is done. */
+const slowOf = (made: Array<string>, release: Deferred.Deferred<void>): Listed => ({
+  id: "slow",
+  description: "A slow call",
+  input: Schema.Struct({}),
+  execute: () => Effect.sync(() => void made.push("slow")).pipe(Effect.andThen(Deferred.await(release)), Effect.as({ content: "slow done" })),
+})
+/** The handle a cell's answer names its continuation by. */
+const contOf = (answer: string) => Option.getOrElse(Option.fromNullishOr(/cont_\w+/.exec(answer)?.[0]), () => "none")
+
+/** A later timer's continuation (due at 600 ms) ran to its end: any timer due before it would have rung by now. */
+const pastTimers = (call: (code: string) => Effect.Effect<string, unknown>, registry: Registry) =>
+  Effect.gen(function* () {
+    const marker = contOf(yield* call("setTimeout(() => console.log('marker'), 600); 'left'"))
+    yield* within(() => registry.readings.get(marker)?.state === "settled", 5_000)
+    expect(registry.readings.get(marker)).toEqual({ state: "settled", disposition: "succeeded", value: "marker" })
+  })
+
 /** Polls `done` every 25 ms, at most `ms`: a bound that only stops a test that would hang. */
 const within = (done: () => boolean, ms: number) =>
   Effect.timeoutOption(Effect.repeat(Effect.sync(done), { schedule: Schedule.spaced(25), until: (ok) => ok }), ms)
@@ -59,4 +77,41 @@ describe("a cell's continuation on psychoscript, through the plugin", () => {
         expect(said).toEqual(["hi"])
         expect(settles.filter((id) => id === handle)).toEqual([handle])
       }), 30_000)
+
+  it.scopedLive("tools.handles.cancel(cont_…) stops the continuation: its timer and its next call never run, its call in flight runs on as its own handle, and the cancel is its one end", () =>
+    Effect.gen(function* () {
+      const said: Array<string> = []
+      const release = yield* Deferred.make<void>()
+      const { registry, settles } = yield* countingRegistry
+      const { call } = yield* start({ engine: "psychoscript" }, { registry, tools: [echoOf(said), slowOf(said, release)] })
+      const answer = yield* call("(async () => { await tools.slow({}); await tools.echo({ text: 'after the call' }) })(); setTimeout(() => tools.echo({ text: 'from the timer' }), 300); 'left running'")
+      const handle = contOf(answer)
+      yield* within(() => said.includes("slow"), 5_000)
+      expect(yield* call(`await tools.handles.cancel('${handle}'); 'cancelled'`)).toBe("cancelled")
+      expect(registry.readings.get(handle)).toEqual({ state: "cancelled" })
+      // The call in flight is kept running as a cut cell's is: its own call handle, whose end is told.
+      const flight = [...registry.readings.keys()].filter((id) => id.startsWith("h_"))
+      expect(flight.map((id) => registry.readings.get(id))).toEqual([{ state: "open" }])
+      yield* Deferred.succeed(release, void 0)
+      yield* within(() => flight.every((id) => registry.readings.get(id)?.state === "settled"), 5_000)
+      expect(flight.map((id) => registry.readings.get(id))).toEqual([{ state: "settled", disposition: "succeeded", value: "slow done" }])
+      // Past the timer's due time: no call of the continuation after the cancel, and its handle settled no more.
+      yield* pastTimers(call, registry)
+      expect(said).toEqual(["slow"])
+      expect(settles.filter((id) => id === handle)).toEqual([])
+    }), 30_000)
+
+  it.scopedLive("the owner's stop of the session (each open handle cancelled) stops every live continuation of it: no call after it", () =>
+    Effect.gen(function* () {
+      const said: Array<string> = []
+      const { registry } = yield* countingRegistry
+      const { call } = yield* start({ engine: "psychoscript" }, { registry, tools: [echoOf(said)] })
+      const first = contOf(yield* call("setTimeout(() => tools.echo({ text: 'one' }), 300); 'left'"))
+      const second = contOf(yield* call("(async () => { await new Promise((r) => setTimeout(r, 300)); await tools.echo({ text: 'two' }) })(); 'left'"))
+      // The registry's stop of the session cancels each of its open handles: here both, as tools.handles.cancel does.
+      yield* call(`await tools.handles.cancel('${first}'); await tools.handles.cancel('${second}'); 'stopped'`)
+      yield* pastTimers(call, registry)
+      expect([first, second].map((id) => registry.readings.get(id))).toEqual([{ state: "cancelled" }, { state: "cancelled" }])
+      expect(said).toEqual([])
+    }), 30_000)
 })
