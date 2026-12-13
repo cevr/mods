@@ -86,8 +86,7 @@ export interface Listed extends Schema.Schema.Type<typeof Listed> {}
 /** The call names no session the caller may reach: none such, or not one of its descendants. */
 export class Refused extends Schema.TaggedError<Refused>()("SubagentRefused", { message: Schema.String }) {}
 
-/** How far up a parent chain a reach looks, and how many descendants a stop walks. */
-const MAX_DEPTH = 32
+/** How many descendants a stop walks. A reach looks up a parent chain to its root, at any depth. */
 const MAX_TREE = 200
 /** The longest a stop waits for each stopped session to settle. */
 const SETTLE = Duration.seconds(30)
@@ -168,9 +167,12 @@ export const make = (host: Host) => {
     const found = yield* link(target)
     if (Option.isNone(found)) return yield* new Refused({ message: `No session ${target}.` })
     const parent = found.value
+    // Up to the root, however deep: no depth bounds a tree, only the pool. A cycle (no host makes one) ends the walk.
+    const seen = new Set([target])
     let above = parent
-    for (let depth = 0; Option.isSome(above) && depth < MAX_DEPTH; depth++) {
+    while (Option.isSome(above) && !seen.has(above.value)) {
       if (above.value === caller) return parent
+      seen.add(above.value)
       above = Option.flatten(yield* link(above.value))
     }
     return yield* new Refused({ message: `${target} is not a subagent of this session: a session reaches only its own subagents.` })

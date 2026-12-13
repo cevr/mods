@@ -4,8 +4,11 @@
 // inputs and descriptions, what each answers and refuses, which tool a session
 // may use, and the nudge both sides read: check the documents first.
 //
-// - `ask_orchestrator`: a session with a parent asks its parent, which reads
-//   one letter per ask. The ask blocks (owner, 2026-12-10: "questions should
+// - `ask_orchestrator`: a session with a parent asks the root of its tree, at
+//   any depth (owner, 2026-12-13: a grandchild's ask skips its parent and goes
+//   to the orchestrator), which reads one letter per ask naming where the asker
+//   stands: its depth and the chain from the root (questions' ancestry.ts).
+//   A hand-back still goes to the session that started it. The ask blocks (owner, 2026-12-10: "questions should
 //   probably be blocking … synchronous rather than async"): the call waits for
 //   the answer, which is its result, so the asker's turn and its period go on
 //   and no report reaches its parent meanwhile. A question takes no options
@@ -90,14 +93,14 @@ export const PRINCIPLES_NAMED = "the principles (the principles tool: list, sear
 const listed = (paths: ReadonlyArray<string>, ledger: string): string => `${[...paths, PRINCIPLES_NAMED].join(", ")}, and ${ledger}`
 
 export const ASK_ORCHESTRATOR_DESCRIPTION = [
-  "Ask your orchestrator (the session that started you) a question and wait for its answer. The call blocks: you do not continue meanwhile, and its result is the answer.",
+  "Ask your orchestrator (the root session of your tree, the one the owner talks to, however deep you are) a question and wait for its answer. The call blocks: you do not continue meanwhile, and its result is the answer.",
   "Your orchestrator has the wider context: the plan, the other units and the owner's earlier answers. First check the documents yourself (NORTH_STAR.md, AGENTS.md, the principles with the principles tool, and the run's ledger, plan.md and the queue) and ask only what they do not settle; say in the question what you checked.",
   "A question takes no options: write the question, and in assume the answer you propose. Your orchestrator answers in its own words or accepts your assumption; the result names the question, your assumption and the answer, and whether they differ. If no answer can come (its session is gone or its run is over), the call returns at once on your proposed assumption and says so. " +
     `Asking the same open question again waits on it again (after a restart); withdraw one with withdraw: [id]. At most ${MAX_OPEN} stay open.`,
 ].join("\n\n")
 
 export const ANSWER_SUBAGENT_DESCRIPTION = [
-  `Answer a question one of your subagents put to you (ask_orchestrator), by the ref its letter gives (<session id>:<question id>). The subagent is blocked until you answer: answer in your own words, or accept the assumption it proposed with text: "${ACCEPT}". The answer is the result of its waiting call, naming its assumption and whether yours differs.`,
+  `Answer a question a subagent of your tree put to you (ask_orchestrator), at any depth (its letter says where it stands), by the ref its letter gives (<session id>:<question id>). The subagent is blocked until you answer: answer in your own words, or accept the assumption it proposed with text: "${ACCEPT}". The answer is the result of its waiting call, naming its assumption and whether yours differs.`,
   "Answer from the documents (NORTH_STAR.md, AGENTS.md, the principles through the principles tool, the run's ledger) and your wider context, and cite what you used. What only the owner can decide, ask the owner yourself (ask_user_async, or ask_orchestrator when you have an orchestrator of your own), in your own words, then answer the subagent with what they say.",
   "Only questions put to you can be answered here; anything else is refused and nothing is recorded.",
 ].join("\n\n")

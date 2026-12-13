@@ -37,6 +37,10 @@ seeded("A4: the harm rules still refuse: a subagent's land, an implementor on Co
     const child = yield* run.world.session(WORK, { parentID: root })
     const childLand = yield* run.probe(child, ORCHESTRATE, { action: "land", units: ["a"] })
     expect([childLand.error, childLand.text]).toEqual([true, expect.stringContaining(PARENT_LAND)])
+    // Lanes are the root's at any depth: a subagent's subagent, three below, is refused the same.
+    const grandchild = yield* run.world.session(WORK, { parentID: yield* run.world.session(WORK, { parentID: child }) })
+    const deepLand = yield* run.probe(grandchild, ORCHESTRATE, { action: "land", units: ["a"] })
+    expect([deepLand.error, deepLand.text]).toEqual([true, expect.stringContaining(PARENT_LAND)])
     expect(startsOf(run)).toBe(0)
 
     const codex = yield* boot(seed, true, { models: [SOL] })

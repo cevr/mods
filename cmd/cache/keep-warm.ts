@@ -15,7 +15,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import { segments } from "@dotfiles/opencode-cache/fingerprint"
-import { hostFrom, makeWaits, restOf, schedulesFrom } from "@dotfiles/opencode-cache/host/keep-warm"
+import { hostFrom, makeWaits, ownWork, restOf, schedulesFrom } from "@dotfiles/opencode-cache/host/keep-warm"
 import * as KeepWarmModel from "@dotfiles/opencode-cache/keep-warm-model"
 import { type Footprint, markerLifetimes, pingMismatch } from "@dotfiles/opencode-cache/ping-guard"
 import type { WarmHost } from "@dotfiles/opencode-cache/service"
@@ -108,7 +108,16 @@ export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: str
       })
     })
 
-    yield* ctx.session.hook("experimental.idle", (event) => Effect.sync(() => waits.idle(event.sessionID, event.background.length)))
+    // A subagent's idle is its finish (it reports to its parent); a session's own items are what resume it.
+    yield* ctx.session.hook("experimental.idle", (event) =>
+      ctx.session.get({ sessionID: event.sessionID }).pipe(
+        Effect.map((session) => Option.isSome(Option.fromUndefinedOr(session.parentID))),
+        Effect.orElseSucceed(() => false),
+        Effect.map((subagent) => {
+          if (subagent) return waits.finished(event.sessionID)
+          return waits.idle(event.sessionID, ownWork(event.sessionID, event.background))
+        }),
+      ))
 
     yield* Effect.forkScoped(
       ctx.event.subscribe({ types: [...WARM_EVENTS] }).pipe(

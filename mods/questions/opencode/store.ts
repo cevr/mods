@@ -31,6 +31,7 @@
 //   installed-only sheet has neither and reads unchanged.
 import type { Plugin } from "@opencode/plugin/effect"
 import { Array as Arr, Effect, Layer, Option, Predicate, Record as Rec, Schema } from "effect"
+import type { Ancestry } from "../ancestry.ts"
 import { EMPTY, type Kept, type Row, Sheet } from "../question.ts"
 import { QuestionStore, QuestionsUnreadable } from "../service.ts"
 
@@ -72,6 +73,21 @@ const decode = Schema.decodeUnknownEffect(Sheet)
 const decodeReask = Schema.decodeUnknownEffect(ReaskSidecar)
 const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number }))
 
+/** An ancestry's JSON, with no `undefined` left in. */
+const ancestryJson = (ancestry: Ancestry): Schema.Json => ({
+  depth: ancestry.depth,
+  chain: ancestry.chain.map(
+    (link): Schema.Json => ({
+      sessionID: link.sessionID,
+      description: link.description,
+      state: link.state,
+      ...Option.match(Option.fromUndefinedOr(link.agent), { onNone: () => ({}), onSome: (agent) => ({ agent }) }),
+    }),
+  ),
+  task: ancestry.task,
+  line: ancestry.line,
+})
+
 /** The JSON a row is stored as in `session:<id>`: installed-compatible fields only, with no `undefined` left in. */
 const rowJson = (row: Row): Schema.Json => {
   const json: Record<string, Schema.Json> = { id: row.id, sessionID: row.sessionID, question: row.question, assume: row.assume, askedAt: row.askedAt }
@@ -89,6 +105,8 @@ const rowJson = (row: Row): Schema.Json => {
   // A question put to a session keeps whom, and its letter.
   Option.map(Option.fromNullishOr(row.to), (to) => (json.to = to))
   Option.map(Option.fromNullishOr(row.letter), (letter) => (json.letter = { delivery: letter.delivery, sent: letter.sent, nudge: letter.nudge }))
+  // And where its asker stood in its tree (ancestry.ts); a server before it reads past the key.
+  Option.map(Option.fromNullishOr(row.ancestry), (ancestry) => (json.ancestry = ancestryJson(ancestry)))
   return json
 }
 

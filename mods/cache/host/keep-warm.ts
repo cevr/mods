@@ -2,8 +2,9 @@
 // - the schedules in the plugin's storage, under `keep-warm/<session>`
 //   (shared by every location's copy; each schedule names its copy);
 // - what a session waits on: `session.get` (it runs while `time.busy` is
-//   later than `time.idle`, packages/schema/src/session.ts) and its children
-//   (`session.list({ parentID })`, each running the same way); and what the
+//   later than `time.idle`, packages/schema/src/session.ts) and the sessions
+//   below it at any depth (`session.list({ parentID })` level by level,
+//   `subtreeOf`, each running the same way); and what the
 //   session record does not show, heard from the host's events (`Waits`):
 //   the tool calls a session runs (`session.tool.called`, the call not the
 //   provider's, until `session.tool.success` or `.failed`) and the
@@ -63,8 +64,38 @@ const running = (time: Times): boolean =>
     onSome: (busy) => Option.match(Option.map(Option.fromUndefinedOr(time.idle), DateTime.toEpochMillis), { onNone: () => true, onSome: (idle) => busy > idle }),
   })
 
-/** How many of a session's newest children are read for running work. */
+/** How many of a session's newest children are read for running work, at each level of its tree. */
 const CHILDREN = 50
+/** How many sessions below one are read in all: its subtree, breadth first. */
+const SUBTREE = 200
+
+/** A session below another, as the host lists it: its id and times. */
+export interface Below {
+  readonly id: string
+  readonly time: Times
+}
+
+/**
+ * Every session below `root`, breadth first, up to `SUBTREE`: its children, theirs, and so on at any depth (owner,
+ * 2026-12-13: subagents nest as deep as the pool allows), each listed once, so a busy grandchild under an idle child
+ * keeps the root's lane open as a busy child does.
+ */
+export const subtreeOf = <E, R>(children: (sessionID: string) => Effect.Effect<ReadonlyArray<Below>, E, R>, root: string) =>
+  Effect.gen(function* () {
+    const found: Array<Below> = []
+    const seen = new Set([root])
+    const queue = [root]
+    for (const next of queue) {
+      if (found.length >= SUBTREE) break
+      for (const child of yield* children(next)) {
+        if (seen.has(child.id)) continue
+        seen.add(child.id)
+        found.push(child)
+        queue.push(child.id)
+      }
+    }
+    return found.slice(0, SUBTREE)
+  })
 
 const usageOf = (result: { readonly tokens: { readonly cache: { readonly read: number; readonly write: number } }; readonly cost: number }): PingUsage => ({
   read: result.tokens.cache.read,
@@ -76,6 +107,8 @@ const usageOf = (result: { readonly tokens: { readonly cache: { readonly read: n
 export interface Waits {
   readonly tools: number
   readonly background: number
+  /** A subagent whose turn ended for good (its idle): the shells it left resume neither it nor its parent. */
+  readonly finished?: boolean
 }
 
 /** The waits heard from the host's events, kept in memory (a restart forgets them: the record alone answers then). */
@@ -84,8 +117,10 @@ export interface WaitsLog {
   readonly called: (sessionID: string, callID: string) => void
   /** The call settled (`session.tool.success` or `.failed`). */
   readonly settled: (sessionID: string, callID: string) => void
-  /** The session went idle with `background` work still running (`experimental.idle`). */
+  /** The session went idle with `background` work it owns still running (`experimental.idle`, read by `ownWork`). */
   readonly idle: (sessionID: string, background: number) => void
+  /** A subagent went idle: it reported to its parent and its turn ended for good, whatever it left running. */
+  readonly finished: (sessionID: string) => void
   /** A turn begins: the background its last idle listed is read again at its next idle. */
   readonly began: (sessionID: string) => void
   readonly removed: (sessionID: string) => void
@@ -95,6 +130,7 @@ export interface WaitsLog {
 export const makeWaits = (): WaitsLog => {
   const calls = new Map<string, ReadonlySet<string>>()
   const background = new Map<string, number>()
+  const done = new Set<string>()
   const callsOf = (sessionID: string) => calls.get(sessionID) ?? new Set<string>()
   return {
     called: (sessionID, callID) => void calls.set(sessionID, new Set([...callsOf(sessionID), callID])),
@@ -104,14 +140,29 @@ export const makeWaits = (): WaitsLog => {
       else calls.set(sessionID, new Set(left))
     },
     idle: (sessionID, count) => void background.set(sessionID, count),
-    began: (sessionID) => void background.delete(sessionID),
+    finished: (sessionID) => {
+      background.delete(sessionID)
+      done.add(sessionID)
+    },
+    began: (sessionID) => {
+      background.delete(sessionID)
+      done.delete(sessionID)
+    },
     removed: (sessionID) => {
       calls.delete(sessionID)
       background.delete(sessionID)
+      done.delete(sessionID)
     },
-    of: (sessionID) => ({ tools: callsOf(sessionID).size, background: background.get(sessionID) ?? 0 }),
+    of: (sessionID) => ({ tools: callsOf(sessionID).size, background: background.get(sessionID) ?? 0, finished: done.has(sessionID) }),
   }
 }
+
+/**
+ * How much of an idle's background the session owns. A descendant's item (a shell a subagent left) is listed for
+ * information only: it wakes that descendant, never this session, and a running descendant counts as a child.
+ */
+export const ownWork = (sessionID: string, background: ReadonlyArray<{ readonly sessionID: string }>): number =>
+  background.filter((item) => String(item.sessionID) === sessionID).length
 
 /** Whether `t` falls in the Sabbath's rest at the place, and the current or next rest's span. */
 export const restOf = (t: number, place: Place = KNOWLTON) => rest(t, place)
@@ -121,13 +172,14 @@ export interface WaitFacts {
   /** Its turn runs (`time.busy` later than `time.idle`). */
   readonly running: boolean
   readonly waits: Waits
-  /** Its newest children (an orchestrate lane is one): each running, or waiting on its own work. */
+  /** The sessions below it, at any depth (`subtreeOf`; an orchestrate lane is one): each running, or waiting on its own work. */
   readonly children: ReadonlyArray<{ readonly running: boolean; readonly waits: Waits }>
   /** The Sabbath's rest: no agent works, so nothing resumes the session before it ends. */
   readonly resting: boolean
 }
 
-const busy = (child: WaitFacts["children"][number]): boolean => child.running || child.waits.tools > 0 || child.waits.background > 0
+const busy = (child: WaitFacts["children"][number]): boolean =>
+  child.running || child.waits.tools > 0 || (child.waits.finished !== true && child.waits.background > 0)
 
 /**
  * What a session waits on. A tool call it runs is work even inside its turn: the step's request has gone and no
@@ -138,6 +190,8 @@ export const waitingFrom = (facts: WaitFacts): WaitingOn => {
   if (facts.resting) return WaitingOn.cases.Nothing.make({})
   if (facts.waits.tools > 0) return WaitingOn.cases.Work.make({ count: facts.waits.tools })
   if (facts.running) return WaitingOn.cases.Turn.make({})
+  // A finished subagent waits on nothing: its parent has its report, and what it left running is not its turn's.
+  if (facts.waits.finished === true) return WaitingOn.cases.Nothing.make({})
   const count = facts.waits.background + facts.children.filter(busy).length
   if (count > 0) return WaitingOn.cases.Work.make({ count })
   return WaitingOn.cases.Nothing.make({})
@@ -149,11 +203,18 @@ const waitingOf = (ctx: Plugin.Context, waits: WaitsLog, place: Place, sessionID
     const id = yield* decodeSessionID(sessionID)
     const now = yield* Clock.currentTimeMillis
     const session = yield* ctx.session.get({ sessionID: id })
-    const children = yield* ctx.session.list({ parentID: id, order: "desc", limit: CHILDREN })
+    const below = yield* subtreeOf(
+      (parent) =>
+        decodeSessionID(parent).pipe(
+          Effect.flatMap((parentID) => ctx.session.list({ parentID, order: "desc", limit: CHILDREN })),
+          Effect.map((page) => page.data.map((child): Below => ({ id: String(child.id), time: child.time }))),
+        ),
+      sessionID,
+    )
     return waitingFrom({
       running: running(session.time),
       waits: waits.of(sessionID),
-      children: children.data.map((child) => ({ running: running(child.time), waits: waits.of(String(child.id)) })),
+      children: below.map((child) => ({ running: running(child.time), waits: waits.of(child.id) })),
       resting: rest(now, place).on,
     })
   }).pipe(Effect.orElseSucceed(() => WaitingOn.cases.Nothing.make({})))

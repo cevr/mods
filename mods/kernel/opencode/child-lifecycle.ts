@@ -360,10 +360,13 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
       onSome: Effect.succeed,
       onNone: () => infoOf(id).pipe(Effect.option, Effect.tap((found) => Effect.sync(() => void read.set(id, found)))),
     })
+    // Up to the root at any depth (subagents nest as deep as the pool allows); a cycle no host makes ends the walk.
     const ownedBy = Effect.fn("ChildLifecycle.ownedBy")(function* (parent: string) {
+      const seen = new Set<string>()
       let id = parent
-      for (let depth = 0; depth < 32; depth++) {
+      while (!seen.has(id)) {
         if (id === child) return true
+        seen.add(id)
         const found = yield* info(id)
         if (Option.isNone(found) || !found.value.parentID) return false
         id = found.value.parentID
@@ -540,7 +543,9 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
 
   const invalidate = Effect.fn("ChildLifecycle.invalidate")(function* (ancestor: string) {
     const publish = yield* Ref.get(announce)
-    for (let depth = 0; depth < 32; depth++) {
+    const seen = new Set<string>()
+    while (!seen.has(ancestor)) {
+      seen.add(ancestor)
       const found = yield* infoOf(ancestor).pipe(Effect.option)
       if (Option.isNone(found) || !found.value.parentID) return
       yield* publish(ancestor)

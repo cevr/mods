@@ -67,6 +67,8 @@ export interface SessionInfo {
   readonly agent?: string | undefined
   /** Whether it is archived: its run is over, so nobody answers a question put to it. */
   readonly archived?: boolean
+  /** Whether its turn runs now (`time.busy` later than `time.idle`); none when the host did not say. */
+  readonly running?: boolean
 }
 
 /** Who a session is and who started it; a session the host does not have is undefined. */

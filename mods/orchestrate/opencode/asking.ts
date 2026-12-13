@@ -1,8 +1,8 @@
 // The orchestrator tools for questions, installed on OpenCode's plugin context
 // (asking.ts has the words): `ask_orchestrator` and `answer_subagent`, which
 // call the questions plugin's `put` and `reply`; the swap, so a subagent asks
-// its orchestrator and a root the owner; and the documents each side is
-// nudged to check.
+// its orchestrator (the root of its tree, at any depth: `rootOf`) and a root
+// the owner; and the documents each side is nudged to check.
 //
 // The ask blocks: `put` goes with `block: true` and answers once every question
 // asked is answered, closed or released, so the tool's call waits on it and
@@ -66,6 +66,23 @@ export interface Docs {
 
 const failWith = (message: string) => Effect.fail(new Tool.Error({ message }))
 
+/**
+ * The root of the session's tree: its topmost ancestor, the session the owner talks to, at any depth (owner,
+ * 2026-12-13: a grandchild's ask skips its parent and goes to the orchestrator); none for a root. A parent the host
+ * lost ends the walk at the last one it has; a cycle no host makes ends it too.
+ */
+export const rootOf = Effect.fn("Asking.rootOf")(function* (family: Pick<Family, "parentOf">, sessionID: string) {
+  const seen = new Set([sessionID])
+  let root = Option.none<string>()
+  let parent = yield* family.parentOf(sessionID)
+  while (Option.isSome(parent) && !seen.has(parent.value)) {
+    seen.add(parent.value)
+    root = parent
+    parent = yield* family.parentOf(parent.value)
+  }
+  return root
+})
+
 /** Whether an RPC failure says the plugin answering it is away for now (a reload): the call may go again. */
 const unavailable = Schema.is(Schema.Struct({ type: Schema.Literal("rpc.unavailable") }))
 
@@ -90,11 +107,12 @@ export const install = Effect.fn("Asking.install")(function* (ctx: Plugin.Contex
   const documentsOf = (sessionID: string) => Effect.flatMap(family.directoryOf(sessionID), (directory) => documents(docs.look, directory))
 
   const ask = Effect.fn("Asking.ask")(function* (sessionID: string, input: AskOrchestratorInput) {
-    const parent = yield* family.parentOf(sessionID)
-    if (Option.isNone(parent)) return yield* failWith(NO_ORCHESTRATOR)
+    const root = yield* rootOf(family, sessionID)
+    if (Option.isNone(root)) return yield* failWith(NO_ORCHESTRATOR)
     const paths = yield* documentsOf(sessionID)
-    const nudge = letterNudge(paths, yield* family.parentOf(parent.value))
-    const answer = yield* questions.put({ sessionID, to: parent.value, nudge, ...fitted(input), block: true }).pipe(
+    // The root has no orchestrator above it: what the documents do not settle, it asks the owner.
+    const nudge = letterNudge(paths, Option.none())
+    const answer = yield* questions.put({ sessionID, to: root.value, nudge, ...fitted(input), block: true }).pipe(
       Effect.retry({ while: unavailable, schedule: AGAIN, times: AGAIN_TIMES }),
       Effect.orElseSucceed(() => ({ ok: false, message: "The questions plugin did not answer; your question may stand open, and its answer then comes as a message. Go on with your assumption." })),
     )

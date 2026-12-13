@@ -20,7 +20,7 @@ import { Data, Effect, FileSystem, Option, Schedule, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { Base64 } from "effect/encoding"
 import { HttpClient, HttpClientRequest } from "effect/http"
-import { jsonText, treeSettings, writeSettingsFrom } from "../scripts/daily.ts"
+import { jsonText, SUBAGENT_DEPTH, treeSettings, writeSettingsFrom } from "../scripts/daily.ts"
 import { type Catalog, forkLaunch } from "../testbeds/gamut/gamut.ts"
 import { hostCall, serve } from "../testbeds/gamut/pty-host.ts"
 import { ENV, Platform, runForkService } from "./reconnect/host.ts"
@@ -84,7 +84,8 @@ describe.skipIf(!forkRuns)("the settings follow an update, from each build's tre
         writeSettings(home)
         const owner = Effect.all([fs.readFileString(scratchInput(`${config}/opencode.json`)), fs.readFileString(scratchInput(`${config}/cli.json`))])
         const before = yield* owner
-        expect(before).toEqual([jsonText(OWNER), jsonText({ theme: { name: "prime" }, tabs: { scope: "window" } })])
+        // daily adds the subagent depth to it (scripts/daily.ts `SUBAGENT_DEPTH`), and nothing else.
+        expect(before).toEqual([jsonText({ ...OWNER, experimental: { subagent_depth: SUBAGENT_DEPTH } }), jsonText({ theme: { name: "prime" }, tabs: { scope: "window" } })])
 
         // Two builds' trees, whose catalogs differ in the newest Opus.
         const trees = { a: "claude-opus-5-5", b: "claude-opus-6-0" }

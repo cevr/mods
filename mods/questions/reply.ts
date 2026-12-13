@@ -18,6 +18,7 @@
 // (`withdrawnOf`), which does not wake it.
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { Array as Arr, Match, Option, Predicate, type Schema } from "effect"
+import type { Ancestry } from "./ancestry.ts"
 import { ACCEPT, asksOf, type Choice, MAX_OPEN, matches, type Question, type Reason, refOf, type Row } from "./question.ts"
 
 /** A question and the answer the owner gave it. */
@@ -232,16 +233,17 @@ export interface AskedQuestion {
   readonly assume: string
 }
 
-/** A question letter's metadata: the session that asked, its name, and its questions. */
+/** A question letter's metadata: the session that asked, its name, its questions, and where it stands in its tree. */
 export interface Asking {
   readonly sessionID: string
   readonly asker: string
   readonly questions: ReadonlyArray<AskedQuestion>
+  readonly ancestry?: Ancestry
 }
 
 /** A row as a question letter names it: its ref, and what was asked. */
 export const askedOf = (row: Row): AskedQuestion => {
-  const { answered: _answered, letter: _letter, sessionID: _sessionID, askedAt: _askedAt, from: _from, to: _to, ...asked } = row
+  const { answered: _answered, letter: _letter, sessionID: _sessionID, askedAt: _askedAt, from: _from, to: _to, ancestry: _ancestry, ...asked } = row
   return { ref: refOf(row), ...asked }
 }
 
@@ -259,6 +261,10 @@ const howTo = (rows: ReadonlyArray<Row>): ReadonlyArray<string> => [
   `It waits, blocked, for your answer. Answer in your own words with ${callOf(rows)},`,
   `or accept what it proposes with ${callOf(rows, ACCEPT)}.`,
 ]
+
+/** The asker's place, as a letter says it: how deep, the chain from the root, and what it was started to do. */
+const placeOf = (ancestry: Ancestry): string =>
+  [`Where it stands: ${ancestry.line}`, `It was started to: ${Option.getOrElse(Option.liftPredicate(ancestry.task, (task) => task !== ""), () => "(no description)")}`].join("\n")
 
 /** The text of a question letter of one question. */
 const textOfAsked = (asker: Asker, row: Row): string =>
@@ -279,16 +285,23 @@ const textOfAskedMany = (asker: Asker, rows: ReadonlyArray<Row>): string =>
  * asker's: which documents to answer from, and whom to ask when they do not settle it).
  */
 export const askedLetterOf = (asker: Asker, rows: ReadonlyArray<Row>, nudge: string): Letter => {
-  const metadata = { source: "questions" as const, childID: asker.sessionID, asked: { sessionID: asker.sessionID, asker: asker.name, questions: rows.map(askedOf) } }
   const [only] = rows
+  // Where the asker stands in its tree (ancestry.ts), as it asked: its depth, the chain from the root to it, its task.
+  const ancestry = Arr.findFirst(rows, (row) => Option.fromUndefinedOr(row.ancestry))
+  const place = Option.toArray(Option.map(ancestry, placeOf))
+  const metadata = {
+    source: "questions" as const,
+    childID: asker.sessionID,
+    asked: { sessionID: asker.sessionID, asker: asker.name, questions: rows.map(askedOf), ...Option.match(ancestry, { onNone: () => ({}), onSome: (each) => ({ ancestry: each }) }) },
+  }
   if (rows.length === 1 && Predicate.isNotUndefined(only))
     return {
-      text: [textOfAsked(asker, only), nudge].join("\n"),
+      text: [textOfAsked(asker, only), ...place, nudge].join("\n"),
       description: `${asker.name} asks · ${whole(only.question)}`,
       metadata,
     }
   return {
-    text: [textOfAskedMany(asker, rows), nudge].join("\n"),
+    text: [textOfAskedMany(asker, rows), ...place, nudge].join("\n"),
     description: `${asker.name} asks ${rows.length} · ${rows.map((row) => `${row.id} ${whole(row.question)}`).join(" · ")}`,
     metadata,
   }
