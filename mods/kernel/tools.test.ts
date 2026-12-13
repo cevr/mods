@@ -208,6 +208,53 @@ describe("the folded catalog", () => {
     expect(catalog(workerTools).split("\n")).toHaveLength(workerTools.length)
   })
 
+  // The riff of 2026-12-13 counted 25 inline tools with no call in 30,480 turns: opencode_list_mcp_*, opencode_session_*,
+  // leaf_review_*, the media tools and a set of seldom-used ones. Each folds into one line; each stays named there.
+  const UNUSED = [
+    "opencode_list_mcp_resources",
+    "opencode_list_mcp_prompts",
+    "opencode_session_move",
+    "opencode_session_rename",
+    "leaf_review_changes",
+    "leaf_review_plan",
+    "generate_image",
+    "generate_video",
+    "image",
+    "glob",
+    "grep",
+    "memory_forget",
+    "pane_agent",
+    "pool_push",
+    "classify",
+    "follow_up",
+    "model_next",
+    "pr",
+    "question",
+    "sessions_retention",
+    "shared",
+    "wake_check",
+    "wake_fire",
+  ]
+  const withUnused: ReadonlyArray<Reached> = [
+    ...orchestratorTools,
+    ...UNUSED.filter((name) => !orchestratorTools.some((tool) => tool.name === name)).map((name) => ({ name, description: `The ${name} tool. It does one thing.`, input: { type: "object", properties: { target: { type: "string" } } } })),
+  ]
+
+  test("folds each tool unused in a day of 30,480 turns: no line of its own, still named, the catalog shorter", () => {
+    const text = catalog(withUnused)
+    const lines = text.split("\n")
+    for (const name of UNUSED) {
+      expect(lines.filter((line) => line.startsWith(`- tools.${name}(`))).toEqual([])
+      const named = (line: string) => line.startsWith("- tools.{") ? line.slice(9, line.indexOf("}")).split(", ").includes(name) : /^- tools\.[a-z_]+_\* /.test(line) && name.startsWith(line.slice(8, line.indexOf("*")))
+      expect(lines.filter(named)).toHaveLength(1)
+    }
+    // Every tool not folded keeps its own line.
+    for (const tool of reachable(withUnused).filter((each) => !UNUSED.includes(each.name) && !/^(browse|fal|lab)_/.test(each.name))) expect(lines.some((line) => line.startsWith(`- ${pathOf(tool.name)}(`))).toBe(true)
+    const inline = unfolded(withUnused.filter((tool) => !/^(browse|fal|lab)_/.test(tool.name))).length
+    console.log(`catalog on ${withUnused.length} tools: ${text.length} chars; the inline tools unfolded: ${inline} chars`)
+    expect(text.length).toBeLessThan(catalog(withUnused.filter((tool) => !UNUSED.includes(tool.name))).length + 600)
+  })
+
   test("makes the orchestrator's catalog at least 40% shorter than the base's on the same tools", () => {
     const base = unfolded(orchestratorTools).length
     const head = catalog(orchestratorTools).length
