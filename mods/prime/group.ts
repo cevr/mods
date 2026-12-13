@@ -3,7 +3,7 @@
 // tree row per run of one tool under it. A thought stands between the runs of
 // calls it came between, as a short block of its own (`thoughtBlock`).
 import { shellAction } from "@dotfiles/opencode-subagents/shell"
-import { Array as Arr, Match, Option } from "effect"
+import { Array as Arr, Match, Option, Result } from "effect"
 import { close, stretch } from "./burst.ts"
 import {
   agentReplySlot,
@@ -290,6 +290,13 @@ function tallies(call: Call): Array<{ readonly kind: Kind; readonly units: numbe
  */
 export type ShellTally = { readonly finished: number; readonly failed: number; readonly cancelled: number }
 
+/** How each way a joined shell ended reads in its group's header: the word, and its tone. */
+const SHELL_ENDINGS = [
+  { key: "finished", tone: "muted" },
+  { key: "failed", tone: "error" },
+  { key: "cancelled", tone: "warning" },
+] satisfies ReadonlyArray<{ readonly key: keyof ShellTally; readonly tone: Run["tone"] }>
+
 /** A group no shell joined. */
 export const NO_SHELLS: ShellTally = { finished: 0, failed: 0, cancelled: 0 }
 
@@ -355,9 +362,11 @@ export function headerRuns(calls: ReadonlyArray<Call>, width = Number.POSITIVE_I
     ...(failed ? [{ text: `${failed} failed`, tone: "error" as const }] : []),
     ...(cancelled ? [{ text: `${cancelled} cancelled`, tone: "warning" as const }] : []),
     // The background shells that ended just below the group, joined to it (notice.ts `noticeHost`).
-    ...(shells.finished ? [{ text: `${shellCount(shells.finished)} finished`, tone: "muted" as const }] : []),
-    ...(shells.failed ? [{ text: `${shellCount(shells.failed)} failed`, tone: "error" as const }] : []),
-    ...(shells.cancelled ? [{ text: `${shellCount(shells.cancelled)} cancelled`, tone: "warning" as const }] : []),
+    ...Arr.filterMap(SHELL_ENDINGS, (ending) =>
+      Result.liftPredicate(shells[ending.key], (count) => count > 0, () => ending.key).pipe(
+        Result.map((count): Run => ({ text: `${shellCount(count)} ${ending.key}`, tone: ending.tone })),
+      ),
+    ),
   ]
   const joined = (runs: ReadonlyArray<Run>) =>
     runs.flatMap((part, index) => (index === 0 ? [part] : [{ text: " · ", tone: "muted" as const }, part]))

@@ -15,6 +15,7 @@
 //   diffs and output.
 import { TextAttributes, type RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
+import { Array as Arr, Option } from "effect"
 import { createMemo, For, Match, Show, Switch, type Accessor, type JSX } from "solid-js"
 import {
   background,
@@ -125,12 +126,14 @@ function CallGroup(props: PartProps & { detail: Accessor<Detail> }) {
   // The background shells that ended just below the group join it as its last nodes (notice.ts), drawn by their own slots.
   useGroupShown(
     () => props.sessionID,
-    () => (first() ? props.partID : undefined),
+    () => Option.liftPredicate(props.partID, () => first()),
   )
-  const shells = createMemo(() => {
-    const head = entries()[0]
-    return head === undefined ? [] : joinedNotices(props.host.messages(props.sessionID), props.messageID, entryKey(head))
-  })
+  const shells = createMemo(() =>
+    Option.match(Arr.head(entries()), {
+      onNone: () => [],
+      onSome: (head) => joinedNotices(props.host.messages(props.sessionID), props.messageID, entryKey(head)),
+    }),
+  )
   const tally = createMemo(() => shellTally(shells()))
   const running = createMemo(() => run().some((call) => outcome(call.part) === "running"))
   const now = useNow(running)

@@ -9,10 +9,11 @@
 // notice right below a call group on screen joins it instead (`noticeHost`):
 // one piece of its header (`· 1 shell finished`) and its last node.
 import { answered } from "@dotfiles/opencode-subagents/envelope"
+import { Array as Arr, Boolean as Bool, Option } from "effect"
 import { close, stretch } from "./burst.ts"
 import type { Detail } from "./detail.ts"
 import { entryKey, groupEntries, type LeadTone, type Run, type ShellTally } from "./group.ts"
-import { words, type Message, type SyntheticMessage } from "./session.ts"
+import { words, type AssistantMessage, type Fields, type Message, type SyntheticMessage, type ToolPart } from "./session.ts"
 
 /** Whether a message is a subagent's notice that it finished well. */
 function finished(message: Message | undefined): boolean {
@@ -26,23 +27,36 @@ function stopNotice(message: Message | undefined): message is SyntheticMessage {
   return message.metadata?.source === "subagent" || message.metadata?.source === "shell"
 }
 
+/** A notice's metadata; none reads as empty. */
+const fieldsOf = (message: SyntheticMessage): Fields => Option.getOrElse(Option.fromUndefinedOr(message.metadata), (): Fields => ({}))
+
 /** Whether a message is a background shell's stop notice: finished, failed or cancelled. */
-export function shellStop(message: Message | undefined): message is SyntheticMessage {
-  return message?.type === "synthetic" && message.metadata?.source === "shell"
+export function shellStop(message: Message): message is SyntheticMessage {
+  return message.type === "synthetic" && fieldsOf(message).source === "shell"
 }
+
+/** Whether message `index` is a shell's stop notice (`shellStop`); none past the ends. */
+export const shellAt = (messages: ReadonlyArray<Message>, index: number) => Option.exists(Arr.get(messages, index), shellStop)
+
+/** Whether a message is a model step. */
+const isStep = (message: Message): message is AssistantMessage => message.type === "assistant"
 
 /**
  * The call group that ends step `at`: its first call's key, which draws its
  * header. None when the step's last drawn part is no call (answer text, a
  * thought) or `at` is no step.
  */
-function closingGroup(messages: ReadonlyArray<Message>, at: number): string | undefined {
-  const message = messages[at]
-  if (message?.type !== "assistant") return undefined
-  const last = message.content.filter((part) => part.type === "tool" || words(part.text) !== "").at(-1)
-  if (last?.type !== "tool") return undefined
-  const head = groupEntries(messages, message.id, last.id)[0]
-  return head === undefined ? undefined : entryKey(head)
+function closingGroup(messages: ReadonlyArray<Message>, at: number): Option.Option<string> {
+  return Arr.get(messages, at).pipe(
+    Option.filter(isStep),
+    Option.flatMap((message) =>
+      Arr.last(message.content.filter((part) => part.type === "tool" || words(part.text) !== "")).pipe(
+        Option.filter((part): part is ToolPart => part.type === "tool"),
+        Option.flatMap((last) => Arr.head(groupEntries(messages, message.id, last.id))),
+      ),
+    ),
+    Option.map(entryKey),
+  )
 }
 
 /**
@@ -53,12 +67,17 @@ function closingGroup(messages: ReadonlyArray<Message>, at: number): string | un
  * group just above it (the first thing in a turn, or under text), which keeps
  * its own row.
  */
-export function noticeHost(messages: ReadonlyArray<Message>, messageID: string): string | undefined {
-  let at = messages.findIndex((message) => message.id === messageID)
-  if (!shellStop(messages[at])) return undefined
-  do at--
-  while (at >= 0 && shellStop(messages[at]))
-  return closingGroup(messages, at)
+export function noticeHost(messages: ReadonlyArray<Message>, messageID: string) {
+  const at = messages.findIndex((message) => message.id === messageID)
+  const host = Option.flatMap(
+    Option.liftPredicate(at, (index) => shellAt(messages, index)),
+    (index) => {
+      let above = index - 1
+      while (above >= 0 && shellAt(messages, above)) above--
+      return closingGroup(messages, above)
+    },
+  )
+  return Option.getOrUndefined(host)
 }
 
 /**
@@ -69,16 +88,15 @@ export function noticeHost(messages: ReadonlyArray<Message>, messageID: string):
 export function joinedNotices(messages: ReadonlyArray<Message>, messageID: string, key: string): SyntheticMessage[] {
   let at = messages.findIndex((message) => message.id === messageID)
   if (at < 0) return []
-  while (messages[at + 1]?.type === "assistant" && closingGroup(messages, at + 1) === key) at++
-  if (closingGroup(messages, at) !== key) return []
-  const joined: SyntheticMessage[] = []
-  for (let next = messages[at + 1]; shellStop(next); next = messages[at + 1 + joined.length]) joined.push(next)
-  return joined
+  const closes = (index: number) => Option.exists(closingGroup(messages, index), (found) => found === key)
+  while (Option.exists(Arr.get(messages, at + 1), isStep) && closes(at + 1)) at++
+  if (!closes(at)) return []
+  return Arr.takeWhile(messages.slice(at + 1), shellStop)
 }
 
 /** How the joined shells ended, for their group's header and glyph (group.ts `headerRuns`). */
 export function shellTally(notices: ReadonlyArray<SyntheticMessage>): ShellTally {
-  const state = (notice: SyntheticMessage) => notice.metadata?.state
+  const state = (notice: SyntheticMessage) => fieldsOf(notice).state
   return {
     finished: notices.filter((notice) => state(notice) !== "error" && state(notice) !== "cancelled").length,
     failed: notices.filter((notice) => state(notice) === "error").length,
@@ -243,14 +261,17 @@ function tree(group: NoticeGroup, detail: Detail): NoticeLine[] {
 export function joinedLines(messages: ReadonlyArray<Message>, messageID: string, last: boolean, detail: Detail): NoticeLine[] {
   const group = noticeGroup(messages, messageID)
   if (!group) return []
-  const rail = last ? " " : "│"
+  const place = Bool.match(last, {
+    onTrue: () => ({ connector: "└" as const, rail: " " as const }),
+    onFalse: () => ({ connector: "├" as const, rail: "│" as const }),
+  })
   const answer = group.nodes.flatMap((node) => node.lines)
-  const shown = detail === "all" ? answer : answer.slice(0, NOTICE_HEAD)
-  const hidden = answer.length - shown.length
+  const shown = Bool.match(detail === "all", { onTrue: () => answer, onFalse: () => answer.slice(0, NOTICE_HEAD) })
+  const hidden = Option.liftPredicate(answer.length - shown.length, (count) => count > 0)
   return [
-    { lead: last ? "└" : "├", runs: group.header },
-    ...shown.map((line): NoticeLine => ({ lead: rail, runs: [{ text: line, tone: "muted" }] })),
-    ...(hidden > 0 ? [{ lead: rail, runs: [{ text: `… +${hidden} lines (ctrl+o)`, tone: "faint" as const }] } satisfies NoticeLine] : []),
+    { lead: place.connector, runs: group.header },
+    ...shown.map((line): NoticeLine => ({ lead: place.rail, runs: [{ text: line, tone: "muted" }] })),
+    ...Option.toArray(Option.map(hidden, (count): NoticeLine => ({ lead: place.rail, runs: [{ text: `… +${count} lines (ctrl+o)`, tone: "faint" }] }))),
   ]
 }
 

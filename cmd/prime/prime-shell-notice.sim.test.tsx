@@ -6,7 +6,7 @@
 // (`· 1 shell finished`, `· 1 shell failed`) and its last row, `└ Shell finished · <command>` over its answer, never
 // a row of its own; at All its whole answer. A notice with no group just above (the first thing in a turn) keeps
 // its own row (mods/prime/notice.ts `noticeHost`).
-import { Effect, Schema } from "effect"
+import { Boolean as Bool, Effect, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, type Model, ranShell, text } from "../../sim-tui/server.ts"
 
@@ -27,25 +27,30 @@ App.bootTest(BOOT)
 
 type Ending = "completed" | "error" | "cancelled"
 const DONE = "All green."
+const FINISHED = "Build it, then tidy."
+const FAILED = "Build it again, then tidy."
+const CANCELLED = "Build it once more, then tidy."
+const FIRST = "Tidy after the build."
 /** Each prompt's ending, and whether its shell's notice lands between the two steps (else before the first). */
-const CASES: Readonly<Record<string, { readonly state: Ending; readonly between: boolean }>> = {
-  "Build it, then tidy.": { state: "completed", between: true },
-  "Build it again, then tidy.": { state: "error", between: true },
-  "Build it once more, then tidy.": { state: "cancelled", between: true },
-  "Tidy after the build.": { state: "completed", between: false },
-}
-const [FINISHED, FAILED, CANCELLED, FIRST] = Object.keys(CASES) as [string, string, string, string]
+const CASES = [
+  { ask: FINISHED, state: "completed", between: true },
+  { ask: FAILED, state: "error", between: true },
+  { ask: CANCELLED, state: "cancelled", between: true },
+  { ask: FIRST, state: "completed", between: false },
+] satisfies ReadonlyArray<{ readonly ask: string; readonly state: Ending; readonly between: boolean }>
+/** What each ending's shell answered. */
+const ANSWERS = { completed: "built in 2s", error: "1 error", cancelled: "built in 2s" } satisfies Record<Ending, string>
 const asJson = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
 /** A background shell's stop notice as the shell tool delivers it: its answer inside the envelope, its command as its title. */
 const shellNotice = (state: Ending) => ({
-  text: `<background-result kind="shell" id="s" state="${state}" command="bun run build">\n${state === "error" ? "1 error" : "built in 2s"}\n</background-result>`,
+  text: `<background-result kind="shell" id="s" state="${state}" command="bun run build">\n${ANSWERS[state]}\n</background-result>`,
   description: "bun run build",
   metadata: asJson({ source: "shell", state }),
 })
 let deliver: (sessionID: string, state: Ending) => void = () => {}
 const model: Model = ({ sessionID, text: prompt, step }) => {
-  const played = CASES[prompt]
-  if (played && step === (played.between ? 1 : 0)) deliver(sessionID, played.state)
+  const played = CASES.find((each) => each.ask === prompt)
+  if (played && step === Bool.match(played.between, { onTrue: () => 1, onFalse: () => 0 })) deliver(sessionID, played.state)
   return [
     [ranShell({ id: "call_test", command: "bun test", output: "ok\n" }), ranShell({ id: "call_lint", command: "bun lint", output: "ok\n" })],
     [called({ id: "call_plan", tool: "todowrite", input: { todos: [] }, output: "[]" })],
@@ -71,7 +76,7 @@ const play = (seed: number) =>
       deliver = (sessionID, state) => tui.server.notice(sessionID, shellNotice(state))
       const frames: Record<string, ReadonlyArray<string>> = {}
       const roots: Record<string, string> = {}
-      for (const ask of Object.keys(CASES)) {
+      for (const { ask } of CASES) {
         const root = tui.server.session({ title: ask })
         roots[ask] = root
         tui.server.enqueue(root, ask, "steer")

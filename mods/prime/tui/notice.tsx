@@ -14,7 +14,7 @@ import { Option } from "effect"
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import type { Detail } from "../detail.ts"
 import type { Run } from "../group.ts"
-import { joinedLines, noticeApart, noticeGroup, noticeHost, noticeLines, shellStop } from "../notice.ts"
+import { joinedLines, noticeApart, noticeGroup, noticeHost, noticeLines, shellAt } from "../notice.ts"
 import { stepEndRow } from "../step-end.ts"
 import { hostZone, turnEnd } from "../turn-time.ts"
 import { useNow } from "./clock.ts"
@@ -30,8 +30,7 @@ import { GUTTER } from "./transcript.tsx"
  * own then, and takes no blank row.
  */
 export function joinedNotice(host: Host, sessionID: string, messageID: string): boolean {
-  const key = noticeHost(host.messages(sessionID), messageID)
-  return key !== undefined && groupShown(sessionID, key)
+  return Option.exists(Option.fromUndefinedOr(noticeHost(host.messages(sessionID), messageID)), (key) => groupShown(sessionID, key))
 }
 
 export function Completion(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
@@ -49,7 +48,7 @@ function JoinedNotice(props: { host: Host; sessionID: string; messageID: string;
   const lines = createMemo(() => {
     const messages = props.host.messages(props.sessionID)
     const at = messages.findIndex((message) => message.id === props.messageID)
-    return joinedLines(messages, props.messageID, !shellStop(messages[at + 1]), props.detail())
+    return joinedLines(messages, props.messageID, !shellAt(messages, at + 1), props.detail())
   })
   return (
     <box flexDirection="column" flexShrink={0}>
