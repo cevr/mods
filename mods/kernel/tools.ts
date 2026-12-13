@@ -7,7 +7,7 @@
 // code mode's `execute`). Without the runtime it also skips the tools whose
 // policy lives in `execute.before` hooks (HOOKED_TOOLS), since a direct
 // `execute` skips those hooks.
-import { Array as Arr, Effect, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Order, Predicate, Schema } from "effect"
 import type { Json, Withheld } from "./frame.ts"
 import { firstSentence } from "./summary.ts"
 
@@ -220,7 +220,7 @@ const foldedOf = (name: string): Option.Option<string> => Option.fromUndefinedOr
 
 /** A folded namespace's one line: its name, its tool count, and how to find one. */
 const foldedLine = (namespace: string, count: number): string =>
-  `- tools.${namespace}_* (${count} ${count === 1 ? "tool" : "tools"}, not listed one by one): find one with \`tools.docs.search("${namespace} <what you want>")\`, read \`tools.docs(name)\`, then call \`tools.<name>(input)\`.`
+  `- tools.${namespace}_* (${count} ${Bool.match(count === 1, { onTrue: () => "tool", onFalse: () => "tools" })}, not listed one by one): find one with \`tools.docs.search("${namespace} <what you want>")\`, read \`tools.docs(name)\`, then call \`tools.<name>(input)\`.`
 
 /**
  * The tools a cell reaches, as the model reads them in the kernel's
@@ -233,6 +233,8 @@ const foldedLine = (namespace: string, count: number): string =>
  * request saw: the session keeps that text (frozen.ts), and a tool that joins
  * a folded namespace later is told in a notice, never by a new count.
  */
+const byKey = Order.mapInput(Order.String, (each: { readonly key: string }) => each.key)
+
 export const catalog = (tools: ReadonlyArray<Reached>): string => {
   const counts = new Map<string, number>()
   const lines: Array<{ readonly key: string; readonly line: string }> = []
@@ -247,7 +249,7 @@ export const catalog = (tools: ReadonlyArray<Reached>): string => {
   }
   for (const [namespace, count] of counts) lines.push({ key: `${namespace}_`, line: foldedLine(namespace, count) })
   return lines
-    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+    .sort(byKey)
     .map((each) => each.line)
     .join("\n")
 }

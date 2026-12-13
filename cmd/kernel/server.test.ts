@@ -650,7 +650,8 @@ describe("a folded namespace's tools", () => {
     { name: "lab_note", description: "Keep a lab note. It is filed.", input: {} },
   ]
   const tools = [read, ...folded]
-  const runtime: Runtime = { tools, call: (name, input) => Effect.succeed({ output: `ran ${name} ${JSON.stringify(input)}` }) }
+  const inputText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+  const runtime: Runtime = { tools, call: (name, input) => Effect.succeed({ output: `ran ${name} ${inputText(input)}` }) }
 
   test("are one line per namespace in the description, and each is still callable as tools.<name>", () =>
     scenario(
@@ -669,7 +670,7 @@ describe("a folded namespace's tools", () => {
     scenario(
       Effect.gen(function* () {
         const { call } = yield* start()
-        for (const tool of folded) expect(yield* call(`tools.docs(${JSON.stringify(tool.name)}).description`, { runtime })).toBe(tool.description)
+        for (const tool of folded) expect(yield* call(`tools.docs("${tool.name}").description`, { runtime })).toBe(tool.description)
       }),
     ))
 

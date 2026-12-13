@@ -1,7 +1,7 @@
 // The tools a cell reaches, as values: which ones its rules leave it, how the
 // model reads them, and what a tool's result is to the cell.
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit, Option } from "effect"
+import { Effect, Exit, Option, Order } from "effect"
 import type { Json } from "./frame.ts"
 import { orchestratorTools, workerTools } from "./orchestrator-catalog.fixture.ts"
 import { firstSentence } from "./summary.ts"
@@ -178,7 +178,7 @@ describe("the folded catalog", () => {
   /** The catalog as the base wrote it: one line per tool, sorted by name. */
   const unfolded = (tools: ReadonlyArray<Reached>) =>
     [...reachable(tools)]
-      .sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+      .sort(Order.mapInput(Order.String, (tool: Reached) => tool.name))
       .map((tool) => `- ${pathOf(tool.name)}(input: ${IN_A_CELL[tool.name]?.input ?? typeOf(tool.input)}): ${IN_A_CELL[tool.name]?.line ?? firstSentence(tool.description)}`)
       .join("\n")
   const count = (prefix: string) => orchestratorTools.filter((tool) => tool.name.startsWith(`${prefix}_`)).length
@@ -211,7 +211,6 @@ describe("the folded catalog", () => {
   test("makes the orchestrator's catalog at least 40% shorter than the base's on the same tools", () => {
     const base = unfolded(orchestratorTools).length
     const head = catalog(orchestratorTools).length
-    console.log(`orchestrator catalog on ${orchestratorTools.length} tools: base ${base} chars, head ${head} chars, ${Math.round((1 - head / base) * 100)}% shorter`)
     expect(head).toBeLessThanOrEqual(base * 0.6)
   })
 })
