@@ -76,8 +76,8 @@ const add = (ids: ReadonlyArray<string>, source_kind: "plan-part" | "owner-answe
 const assign = (id: string, owner_lane: string, after: CommitmentsInput["after"] = []) => commandIn({ action: "assign", id, owner_lane, after })
 
 describe("inputRefusal", () => {
-  test("a field the action does not take is refused by name, then a field it needs", () => {
-    expect(inputRefusal({ action: "release", id: "a", why: "x" })).toEqual(Option.some("commitments: release takes no why; it takes id."))
+  test("a field the action does not use is no refusal (the call ignores it); a field it needs is", () => {
+    expect(inputRefusal({ action: "release", id: "a", why: "x" })).toEqual(Option.none())
     expect(inputRefusal({ action: "decide", id: "a" })).toEqual(Option.some("commitments: decide needs why."))
     expect(inputRefusal({ action: "list" })).toEqual(Option.none())
     expect(inputRefusal({ action: "seen", ids: ["o1"] })).toEqual(Option.none())
@@ -413,3 +413,4 @@ describe("an owner's commitment quotes his words, never the model's", () => {
     }
   })
 })
+
