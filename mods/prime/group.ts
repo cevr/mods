@@ -3,7 +3,7 @@
 // tree row per run of one tool under it. A thought stands between the runs of
 // calls it came between, as a short block of its own (`thoughtBlock`).
 import { shellAction } from "@dotfiles/opencode-subagents/shell"
-import { Array as Arr, Match, Option } from "effect"
+import { Array as Arr, Match, Option, Result } from "effect"
 import { close, stretch } from "./burst.ts"
 import {
   agentReplySlot,
@@ -283,6 +283,23 @@ function tallies(call: Call): Array<{ readonly kind: Kind; readonly units: numbe
   return [{ kind: which, units: which.key === "edit" ? Math.max(1, editedFiles(call.part).length) : 1 }]
 }
 
+/**
+ * How the background shells joined to a group ended: their stop notices,
+ * which draw as nodes under the group rather than rows of their own
+ * (notice.ts `noticeHost`).
+ */
+export type ShellTally = { readonly finished: number; readonly failed: number; readonly cancelled: number }
+
+/** How each way a joined shell ended reads in its group's header: the word, and its tone. */
+const SHELL_ENDINGS = [
+  { key: "finished", tone: "muted" },
+  { key: "failed", tone: "error" },
+  { key: "cancelled", tone: "warning" },
+] satisfies ReadonlyArray<{ readonly key: keyof ShellTally; readonly tone: Run["tone"] }>
+
+/** A group no shell joined. */
+export const NO_SHELLS: ShellTally = { finished: 0, failed: 0, cancelled: 0 }
+
 /** One stretch of the header or a row, with the tone it is drawn in: `base` is the normal text colour, `faint` the dimmest. */
 export type Run = { readonly text: string; readonly tone: "base" | "muted" | "faint" | "error" | "warning" }
 
@@ -304,7 +321,9 @@ export function truncate(text: string, width: number) {
 /**
  * The header's words: ended kinds first, the
  * largest count first (ties keep the order they ran in), then the kinds
- * still running, then the failures and the cancels. Only the first phrase is
+ * still running, then the failures and the cancels, then how the background
+ * shells joined to it ended (`shells`: `1 shell finished`, `2 shells failed`
+ * in the failure's tone). Only the first phrase is
  * capitalised. Wider than `width` columns, kinds drop from the right; the
  * first kind, the failures and the cancels stay.
  *
@@ -312,7 +331,7 @@ export function truncate(text: string, width: number) {
  * description instead, in the normal text colour, cut to what the failures
  * and the cancels leave of `width`; the rows beneath name what it ran.
  */
-export function headerRuns(calls: ReadonlyArray<Call>, width = Number.POSITIVE_INFINITY): Run[] {
+export function headerRuns(calls: ReadonlyArray<Call>, width = Number.POSITIVE_INFINITY, shells: ShellTally = NO_SHELLS): Run[] {
   const counts = (running: boolean) => {
     const totals = new Map<string, { kind: Kind; count: number }>()
     for (const call of calls) {
@@ -338,9 +357,16 @@ export function headerRuns(calls: ReadonlyArray<Call>, width = Number.POSITIVE_I
   ].map((item, index) => phrase(item.entry, item.running, index === 0))
   const failed = calls.filter((call) => outcome(call.part) === "failed").length
   const cancelled = calls.filter((call) => outcome(call.part) === "cancelled").length
+  const shellCount = plural("shell")
   const tail: Run[] = [
     ...(failed ? [{ text: `${failed} failed`, tone: "error" as const }] : []),
     ...(cancelled ? [{ text: `${cancelled} cancelled`, tone: "warning" as const }] : []),
+    // The background shells that ended just below the group, joined to it (notice.ts `noticeHost`).
+    ...Arr.filterMap(SHELL_ENDINGS, (ending) =>
+      Result.liftPredicate(shells[ending.key], (count) => count > 0, () => ending.key).pipe(
+        Result.map((count): Run => ({ text: `${shellCount(count)} ${ending.key}`, tone: ending.tone })),
+      ),
+    ),
   ]
   const joined = (runs: ReadonlyArray<Run>) =>
     runs.flatMap((part, index) => (index === 0 ? [part] : [{ text: " · ", tone: "muted" as const }, part]))
@@ -425,13 +451,13 @@ export function lastCommand(shown: ReadonlyArray<Row>, running: boolean): Row | 
  * group of one row of calls, unless a kernel cell in it described itself,
  * whose description heads the row.
  */
-export function alone(calls: ReadonlyArray<Call>, shown: ReadonlyArray<Node>) {
-  return shown.length === 1 && !cellWords(calls)
+export function alone(calls: ReadonlyArray<Call>, shown: ReadonlyArray<Node>, joined = 0) {
+  return shown.length + joined === 1 && !cellWords(calls)
 }
 
-/** The header's words for a group's entries: the calls' header (`headerRuns`). */
-export function groupHeader(entries: ReadonlyArray<Entry>, width = Number.POSITIVE_INFINITY): Run[] {
-  return headerRuns(entryCalls(entries), width)
+/** The header's words for a group's entries and the shells joined to it: the calls' header (`headerRuns`). */
+export function groupHeader(entries: ReadonlyArray<Entry>, width = Number.POSITIVE_INFINITY, shells: ShellTally = NO_SHELLS): Run[] {
+  return headerRuns(entryCalls(entries), width, shells)
 }
 
 /** What leads a thought's block, on its first line. */
@@ -505,11 +531,11 @@ export type LeadTone = "error" | "accent" | "warning" | "muted"
  * runs, else `●`, warning-coloured after a nonzero exit or a cancel (a cut
  * call is no failure).
  */
-export function groupLead(calls: ReadonlyArray<Call>, now: number): { readonly char: string; readonly tone: LeadTone } {
+export function groupLead(calls: ReadonlyArray<Call>, now: number, shells: ShellTally = NO_SHELLS): { readonly char: string; readonly tone: LeadTone } {
   const states = calls.map((call) => outcome(call.part))
-  if (states.includes("failed")) return { char: "✗", tone: "error" }
+  if (states.includes("failed") || shells.failed > 0) return { char: "✗", tone: "error" }
   if (states.includes("running")) return { char: blink(now) ? "○" : "●", tone: "accent" }
-  if (states.includes("warning") || states.includes("cancelled")) return { char: "●", tone: "warning" }
+  if (states.includes("warning") || states.includes("cancelled") || shells.cancelled > 0) return { char: "●", tone: "warning" }
   return { char: "●", tone: "muted" }
 }
 

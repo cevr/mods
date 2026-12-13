@@ -24,7 +24,7 @@ import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pen
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
 import { Dock, GoalLine, HintLine, Queued, Splash, StartingNotice, TopBar, UpdateNotice, useFamily, Working } from "@dotfiles/opencode-prime/tui/chrome"
-import { Completion, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
+import { Completion, joinedNotice, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
 import { MapRow } from "@dotfiles/opencode-prime/tui/map"
 import { GroupRow, ToolRow } from "@dotfiles/opencode-prime/tui/tools"
 import { AssistantText, GUTTER, PinnedAsk, UserBand } from "@dotfiles/opencode-prime/tui/transcript"
@@ -55,6 +55,9 @@ export default Plugin.define({
       const sessionID = h.route()
       return messageID !== undefined && sessionID !== undefined && isWaiting(inboxOf(h, sessionID), messageID)
     }
+    // A shell's stop notice joined to the call group above it is that group's node, so it adds no blank row (tui/notice.tsx).
+    const joined = (kind: string, messageID: Option.Option<string>) =>
+      kind === "notice" && Option.exists(Option.all([Option.fromUndefinedOr(h.route()), messageID]), ([sessionID, message]) => joinedNotice(h, sessionID, message))
 
     context.ui.layout({
       inset: 1,
@@ -63,7 +66,7 @@ export default Plugin.define({
       // A subagent's view opens on its prompt, as a session's does: the family's rows under it already list what the
       // Subagents picker would (the fork's layout `composer.subagentPicker`; Down gives the dock the keys).
       composer: { chrome: "rail", subagentPicker: "closed" },
-      rowGap: (row) => (hidden(row.messageID) ? 0 : rowGap(row)),
+      rowGap: (row) => (hidden(row.messageID) || joined(row.kind, Option.fromUndefinedOr(row.messageID)) ? 0 : rowGap(row)),
       // Prime shows every tool call and thought on its own row; Ctrl+O's level is the host's activity fold.
       transcript: { grouping: "none", thinking: "show", fold: level },
     })

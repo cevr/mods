@@ -2,7 +2,9 @@
 // notice, drawn as a tool-call group (a header over a `├`/`└` tree of what it
 // answered, notice.ts), and how a step ended badly. Workers that finish
 // together read as one group (`● 3 agents finished`, a node per worker); the
-// first notice of the burst draws it and the rest draw nothing. A worker that
+// first notice of the burst draws it and the rest draw nothing. A shell's
+// notice right below a call group on screen is that group's last node instead
+// (notice.ts `noticeHost`), with no row of its own. A worker that
 // finished well is its header alone below All; a click opens its whole answer
 // in place, and the next closes it (the Subagents picker opens its session). A step's end
 // draws its session row: `↻` a retry, `■` an interrupt, `✗` an error, and
@@ -12,16 +14,59 @@ import { Option } from "effect"
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import type { Detail } from "../detail.ts"
 import type { Run } from "../group.ts"
-import { noticeApart, noticeGroup, noticeLines } from "../notice.ts"
+import { joinedLines, noticeApart, noticeGroup, noticeHost, noticeLines, shellAt } from "../notice.ts"
 import { stepEndRow } from "../step-end.ts"
 import { hostZone, turnEnd } from "../turn-time.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
+import { groupShown } from "./shown.ts"
 import { toneColor } from "./tone.ts"
 import { GUTTER } from "./transcript.tsx"
 
+/**
+ * Whether notice `messageID` is a node of the call group above it, which is
+ * on screen (notice.ts `noticeHost`, tui/shown.ts): it draws no row of its
+ * own then, and takes no blank row.
+ */
+export function joinedNotice(host: Host, sessionID: string, messageID: string): boolean {
+  return Option.exists(Option.fromUndefinedOr(noticeHost(host.messages(sessionID), messageID)), (key) => groupShown(sessionID, key))
+}
+
 export function Completion(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
+  const joined = createMemo(() => joinedNotice(props.host, props.sessionID, props.messageID))
+  return (
+    <Show when={joined()} fallback={<OwnNotice {...props} />}>
+      <JoinedNotice {...props} />
+    </Show>
+  )
+}
+
+/** A shell's stop notice as the last nodes of the call group above it: its header behind the tree's connector, its answer beside the rail. */
+function JoinedNotice(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
+  const theme = () => props.host.theme()
+  const lines = createMemo(() => {
+    const messages = props.host.messages(props.sessionID)
+    const at = messages.findIndex((message) => message.id === props.messageID)
+    return joinedLines(messages, props.messageID, !shellAt(messages, at + 1), props.detail())
+  })
+  return (
+    <box flexDirection="column" flexShrink={0}>
+      <For each={lines()}>
+        {(line) => (
+          <box paddingLeft={GUTTER}>
+            <text wrapMode="none" truncate fg={theme().text.muted}>
+              {line.lead} <NoticeRuns host={props.host} runs={line.runs} hover={false} />
+            </text>
+          </box>
+        )}
+      </For>
+    </box>
+  )
+}
+
+/** A notice's own row: its group header over its tree. */
+function OwnNotice(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
   const group = createMemo(() => noticeGroup(props.host.messages(props.sessionID), props.messageID))
   const apart = createMemo(
     () => noticeApart(props.host.messages(props.sessionID), props.messageID),

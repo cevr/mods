@@ -3,11 +3,14 @@ import { describe, expect, test } from "bun:test"
 import { BURST_MS } from "./burst.ts"
 import { canonical, toolInput, type Call } from "./call.ts"
 import {
+  alone,
   branch,
   callBody,
   entryKey,
   followsGroup,
   groupEntries,
+  groupHeader,
+  groupLead,
   groupRun,
   hasBody,
   headerRuns,
@@ -22,7 +25,7 @@ import {
   verb,
 } from "./group.ts"
 import { detailOf, nextLevel, type Detail, type Level } from "./detail.ts"
-import { noticeApart, noticeBurst, noticeGroup, noticeLines, noticeResult } from "./notice.ts"
+import { joinedLines, joinedNotices, noticeApart, noticeBurst, noticeGroup, noticeHost, noticeLines, noticeResult, shellTally } from "./notice.ts"
 import type { AssistantMessage, Fields, Message, Part, SyntheticMessage, ToolPart, ToolState } from "./session.ts"
 
 let ids = 0
@@ -678,6 +681,90 @@ describe("a notice as a tool-call group", () => {
     expect(noticeApart([step("m1", [{ type: "text", text: "Waiting." }]), worker("completed", "ok")], "n1")).toBe(false)
     // A folded notice's group is drawn by the burst's first, which looks above the burst.
     expect(noticeApart([worker("completed", "a", "n1"), worker("completed", "b", "n2")], "n2")).toBe(false)
+  })
+})
+
+describe("a shell's stop notice joins the call group above it", () => {
+  const shellDone = (id: string, state: string, body = "built in 2s", command = "bun run build"): SyntheticMessage => ({
+    type: "synthetic",
+    id,
+    text: `<background-result kind="shell" id="s" state="${state}" command="${command}">\n${body}\n</background-result>`,
+    description: command,
+    metadata: { source: "shell", state },
+    time: { created: 0 },
+  })
+  const workerDone = (id: string): SyntheticMessage => ({
+    type: "synthetic",
+    id,
+    text: "Fixed.",
+    description: "Fix money parsing",
+    metadata: { source: "subagent", state: "completed", agent: "worker", childID: `ses_${id}` },
+    time: { created: 0 },
+  })
+  const text = (runs: ReadonlyArray<{ readonly text: string }>) => runs.map((run) => run.text).join("")
+  const drawn = (lines: ReturnType<typeof joinedLines>) => lines.map((line) => `${line.lead} ${text(line.runs)}`)
+  /** A step that ran two commands, the notices after it, then a step of one more call. */
+  const turn = (...notices: SyntheticMessage[]) => {
+    const [a, b, c] = [call("bash", { command: "bun test" }), call("bash", { command: "bun lint" }), call("todowrite", { todos: [] })]
+    return { a, c, messages: [user("u1", "Build it."), step("m1", [a, b]), ...notices, step("m2", [c])] }
+  }
+  const header = (messages: ReadonlyArray<Message>, key: string) => {
+    const tally = shellTally(joinedNotices(messages, "m1", key))
+    return groupHeader(groupEntries(messages, "m1", key), Number.POSITIVE_INFINITY, tally)
+  }
+
+  test("a finished shell draws no row of its own: it is one piece of the group's header, and several fold to a count", () => {
+    const { a, c, messages } = turn(shellDone("s1", "completed"))
+    expect(noticeHost(messages, "s1")).toBe(a.id)
+    expect(joinedNotices(messages, "m1", a.id).map((notice) => notice.id)).toEqual(["s1"])
+    expect(text(header(messages, a.id))).toBe("Ran 2 commands · 1 shell finished")
+    const two = turn(shellDone("s1", "completed"), shellDone("s2", "completed"))
+    expect(noticeHost(two.messages, "s2")).toBe(two.a.id)
+    expect(text(header(two.messages, two.a.id))).toBe("Ran 2 commands · 2 shells finished")
+    // The next step's group is not the one the shells ended under.
+    expect(joinedNotices(messages, "m2", c.id)).toEqual([])
+    // A group of one row heads itself once a shell joins it: two nodes.
+    const one = groupEntries(messages, "m1", a.id).slice(0, 1).map((entry) => entry.call)
+    expect(alone(one, [{ type: "row", row: rows(one)[0]! }], 1)).toBe(false)
+  })
+
+  test("opened, the shell is a node under the group: its header behind the connector, its answer beside the rail", () => {
+    const { messages } = turn(shellDone("s1", "completed"), shellDone("s2", "completed", "done"))
+    expect(drawn(joinedLines(messages, "s1", false, "details"))).toEqual(["├ Shell finished · bun run build", "│ built in 2s"])
+    expect(drawn(joinedLines(messages, "s2", true, "details"))).toEqual(["└ Shell finished · bun run build", "  done"])
+    // Below All the answer's head shows and the rest is counted; All shows it whole.
+    const long = Array.from({ length: 9 }, (_, index) => `line ${index + 1}`).join("\n")
+    const tall = turn(shellDone("s1", "completed", long)).messages
+    expect(drawn(joinedLines(tall, "s1", true, "details")).slice(-2)).toEqual(["  line 5", "  … +4 lines (ctrl+o)"])
+    expect(joinedLines(tall, "s1", true, "all")).toHaveLength(10)
+  })
+
+  test("a failed or cancelled shell folds the same way, in the header's failure grammar", () => {
+    const { a, messages } = turn(shellDone("s1", "error", "1 error"))
+    expect(noticeHost(messages, "s1")).toBe(a.id)
+    const runs = header(messages, a.id)
+    expect(text(runs)).toBe("Ran 2 commands · 1 shell failed")
+    expect(runs.at(-1)).toEqual({ text: "1 shell failed", tone: "error" })
+    const tally = shellTally(joinedNotices(messages, "m1", a.id))
+    expect(groupLead(groupEntries(messages, "m1", a.id).map((entry) => entry.call), 0, tally)).toEqual({ char: "✗", tone: "error" })
+    expect(joinedLines(messages, "s1", true, "details")[0]!.runs[1]).toEqual({ text: "failed", tone: "error" })
+    const cancelled = turn(shellDone("s1", "cancelled"))
+    expect(header(cancelled.messages, cancelled.a.id).at(-1)).toEqual({ text: "1 shell cancelled", tone: "warning" })
+    // With no group just above (the first thing in a turn, or under answer text), a shell keeps its own row, finished or failed.
+    expect(noticeHost([user("u1", "Build it."), shellDone("s1", "error")], "s1")).toBeUndefined()
+    expect(noticeHost([user("u1", "Build it."), shellDone("s1", "completed")], "s1")).toBeUndefined()
+    expect(noticeHost([step("m1", [call("bash", { command: "ls" }), { type: "text", text: "Building." }]), shellDone("s1", "completed")], "s1")).toBeUndefined()
+  })
+
+  test("a worker's notice is unchanged: it joins no group and the group's header does not count it", () => {
+    const { a, messages } = turn(workerDone("n1"))
+    expect(noticeHost(messages, "n1")).toBeUndefined()
+    expect(joinedNotices(messages, "m1", a.id)).toEqual([])
+    expect(text(header(messages, a.id))).toBe("Ran 2 commands")
+    expect(noticeGroup(messages, "n1")!.header.map((run) => run.text).join("")).toBe("Worker finished · Fix money parsing")
+    // A shell under a worker's notice has no group just above it.
+    const mixed = turn(workerDone("n1"), shellDone("s1", "completed")).messages
+    expect(noticeHost(mixed, "s1")).toBeUndefined()
   })
 })
 

@@ -5,12 +5,15 @@
 // Workers that finish together read as one group (`● 3 agents finished`, a
 // node per worker); the first notice of the burst draws it and the rest draw
 // nothing. A worker that finished well shows its header alone below All; a
-// click opens its whole answer in place and a second closes it.
+// click opens its whole answer in place and a second closes it. A shell's
+// notice right below a call group on screen joins it instead (`noticeHost`):
+// one piece of its header (`· 1 shell finished`) and its last node.
 import { answered } from "@dotfiles/opencode-subagents/envelope"
+import { Array as Arr, Boolean as Bool, Option } from "effect"
 import { close, stretch } from "./burst.ts"
 import type { Detail } from "./detail.ts"
-import type { LeadTone, Run } from "./group.ts"
-import type { Message, SyntheticMessage } from "./session.ts"
+import { entryKey, groupEntries, type LeadTone, type Run, type ShellTally } from "./group.ts"
+import { words, type AssistantMessage, type Fields, type Message, type SyntheticMessage, type ToolPart } from "./session.ts"
 
 /** Whether a message is a subagent's notice that it finished well. */
 function finished(message: Message | undefined): boolean {
@@ -22,6 +25,83 @@ function finished(message: Message | undefined): boolean {
 function stopNotice(message: Message | undefined): message is SyntheticMessage {
   if (message?.type !== "synthetic") return false
   return message.metadata?.source === "subagent" || message.metadata?.source === "shell"
+}
+
+/** A notice's metadata; none reads as empty. */
+const fieldsOf = (message: SyntheticMessage): Fields => Option.getOrElse(Option.fromUndefinedOr(message.metadata), (): Fields => ({}))
+
+/** Whether a message is a background shell's stop notice: finished, failed or cancelled. */
+export function shellStop(message: Message): message is SyntheticMessage {
+  return message.type === "synthetic" && fieldsOf(message).source === "shell"
+}
+
+/** Whether message `index` is a shell's stop notice (`shellStop`); none past the ends. */
+export const shellAt = (messages: ReadonlyArray<Message>, index: number) => Option.exists(Arr.get(messages, index), shellStop)
+
+/** Whether a message is a model step. */
+const isStep = (message: Message): message is AssistantMessage => message.type === "assistant"
+
+/**
+ * The call group that ends step `at`: its first call's key, which draws its
+ * header. None when the step's last drawn part is no call (answer text, a
+ * thought) or `at` is no step.
+ */
+function closingGroup(messages: ReadonlyArray<Message>, at: number): Option.Option<string> {
+  return Arr.get(messages, at).pipe(
+    Option.filter(isStep),
+    Option.flatMap((message) =>
+      Arr.last(message.content.filter((part) => part.type === "tool" || words(part.text) !== "")).pipe(
+        Option.filter((part): part is ToolPart => part.type === "tool"),
+        Option.flatMap((last) => Arr.head(groupEntries(messages, message.id, last.id))),
+      ),
+    ),
+    Option.map(entryKey),
+  )
+}
+
+/**
+ * The call group a shell's stop notice joins, by its first call's key: the
+ * group that ends just above it, past the shell notices between. Joined, the
+ * notice is a node of that group, one piece of its header and a row under it,
+ * not a row of its own. None for a worker's notice, and for a shell's with no
+ * group just above it (the first thing in a turn, or under text), which keeps
+ * its own row.
+ */
+export function noticeHost(messages: ReadonlyArray<Message>, messageID: string) {
+  const at = messages.findIndex((message) => message.id === messageID)
+  const host = Option.flatMap(
+    Option.liftPredicate(at, (index) => shellAt(messages, index)),
+    (index) => {
+      let above = index - 1
+      while (above >= 0 && shellAt(messages, above)) above--
+      return closingGroup(messages, above)
+    },
+  )
+  return Option.getOrUndefined(host)
+}
+
+/**
+ * The shell stop notices that join the group whose first call is `key`,
+ * whose header message `messageID` draws: the shell notices right below the
+ * step that ends it (a burst of launch steps: its last), in order.
+ */
+export function joinedNotices(messages: ReadonlyArray<Message>, messageID: string, key: string): SyntheticMessage[] {
+  let at = messages.findIndex((message) => message.id === messageID)
+  if (at < 0) return []
+  const closes = (index: number) => Option.exists(closingGroup(messages, index), (found) => found === key)
+  while (Option.exists(Arr.get(messages, at + 1), isStep) && closes(at + 1)) at++
+  if (!closes(at)) return []
+  return Arr.takeWhile(messages.slice(at + 1), shellStop)
+}
+
+/** How the joined shells ended, for their group's header and glyph (group.ts `headerRuns`). */
+export function shellTally(notices: ReadonlyArray<SyntheticMessage>): ShellTally {
+  const state = (notice: SyntheticMessage) => fieldsOf(notice).state
+  return {
+    finished: notices.filter((notice) => state(notice) !== "error" && state(notice) !== "cancelled").length,
+    failed: notices.filter((notice) => state(notice) === "error").length,
+    cancelled: notices.filter((notice) => state(notice) === "cancelled").length,
+  }
 }
 
 /**
@@ -168,6 +248,31 @@ function tree(group: NoticeGroup, detail: Detail): NoticeLine[] {
         : []),
     ]
   })
+}
+
+/**
+ * A joined shell's node under its group (`noticeHost`), as a call's row
+ * hangs: its header (`Shell finished · bun run build`, the ending in its
+ * tone) behind the tree's connector, `└` when it is the group's `last`
+ * node, then what it answered beside the tree's rail: its head below All,
+ * the rest counted (`… +N lines (ctrl+o)`), and all of it at All. Empty
+ * for a message that is no notice.
+ */
+export function joinedLines(messages: ReadonlyArray<Message>, messageID: string, last: boolean, detail: Detail): NoticeLine[] {
+  const group = noticeGroup(messages, messageID)
+  if (!group) return []
+  const place = Bool.match(last, {
+    onTrue: () => ({ connector: "└" as const, rail: " " as const }),
+    onFalse: () => ({ connector: "├" as const, rail: "│" as const }),
+  })
+  const answer = group.nodes.flatMap((node) => node.lines)
+  const shown = Bool.match(detail === "all", { onTrue: () => answer, onFalse: () => answer.slice(0, NOTICE_HEAD) })
+  const hidden = Option.liftPredicate(answer.length - shown.length, (count) => count > 0)
+  return [
+    { lead: place.connector, runs: group.header },
+    ...shown.map((line): NoticeLine => ({ lead: place.rail, runs: [{ text: line, tone: "muted" }] })),
+    ...Option.toArray(Option.map(hidden, (count): NoticeLine => ({ lead: place.rail, runs: [{ text: `… +${count} lines (ctrl+o)`, tone: "faint" }] }))),
+  ]
 }
 
 /**
