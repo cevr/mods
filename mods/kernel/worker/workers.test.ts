@@ -239,6 +239,26 @@ describe(`on ${engine.name}`, () => {
         }),
       ))
 
+    // Round 2: a guard timer armed beside real work (a subprocess, a fetch) or doing work of its own is no sleep.
+    test.if(onBun)("a 20 s guard timer beside a subprocess or a fetch that ends in under a second, or an abort timer, lets the cell finish", () =>
+      scenario(
+        Effect.gen(function* () {
+          const workers = yield* started()
+          const guard = "new Promise((_, no) => setTimeout(no, 20_000))"
+          const spawned = yield* workers.evaluate(first, cell(`const p = Bun.spawn(["sleep", "0.2"]); await Promise.race([p.exited, ${guard}]); "spawned"`))
+          expect(spawned.display).toBe("spawned")
+          const fetched = yield* workers.evaluate(
+            first,
+            cell(`const s = Bun.serve({ port: 0, fetch: () => new Response("hi") }); const r = await Promise.race([fetch(s.url).then((x) => x.text()), ${guard}]); s.stop(true); r`),
+          )
+          expect(fetched.display).toBe("hi")
+          const aborted = yield* workers.evaluate(first, cell("const c = new AbortController(); const t = setTimeout(() => c.abort(), 20_000); clearTimeout(t); 'armed'"))
+          expect(aborted.display).toBe("armed")
+          for (const source of ["await Bun.sleep(8_000)", "await new Promise((r) => setTimeout(r, 8_000))"])
+            expect((yield* workers.evaluate(first, cell(source))).display).toContain("monitor")
+        }),
+      ))
+
     test("throws in the cell on a tool it does not have, naming the tools; a failed call throws its message", () =>
       scenario(
         Effect.gen(function* () {
