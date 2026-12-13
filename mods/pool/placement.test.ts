@@ -177,15 +177,17 @@ describe("rankPlacement, a warm login with headroom", () => {
       return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * high
     }
   }
+  /** One of `options`, picked. */
+  const oneOf = <A>(pick: (high: number) => number, options: readonly [A, ...A[]]): A => options[Math.floor(pick(options.length))] ?? options[0]
   const randomSlot = (pick: (high: number) => number, name: string): PlacementSlot<string> => ({
     slot: name,
     load: pick(50),
     live: Math.floor(pick(5)),
     held: pick(1) < 0.2,
     noRoom: pick(1) < 0.3,
-    ...(pick(1) < 0.5 ? {} : { sustainable: Math.floor(pick(5)) }),
-    ...(pick(1) < 0.3 ? {} : { weeklyResetAt: T0 + pick(160) * HOUR, weeklyUsed: pick(1) }),
-    ...(pick(1) < 0.5 ? {} : { eligible: pick(1) < 0.5 }),
+    ...oneOf(pick, [{}, { sustainable: Math.floor(pick(5)) }]),
+    ...oneOf(pick, [{}, { weeklyResetAt: T0 + pick(160) * HOUR, weeklyUsed: pick(1) }]),
+    ...oneOf<Pick<PlacementSlot<string>, "eligible">>(pick, [{}, { eligible: false }, { eligible: true }]),
     used: pick(1),
   })
 
@@ -193,12 +195,12 @@ describe("rankPlacement, a warm login with headroom", () => {
     let kept = 0
     for (let seed = 1; seed <= 500; seed++) {
       const pick = generator(seed)
-      const names = ["a", "b", "c", "d"].slice(0, 2 + Math.floor(pick(3)))
-      const slots = names.map((name) => randomSlot(pick, name))
-      const index = Math.floor(pick(slots.length))
-      const warm = { ...slots[index]!, held: false, used: pick(SOFT_QUOTA_WARNING) }
-      slots[index] = warm
-      const ranked = rankPlacement({ slots: slots as [PlacementSlot<string>, ...PlacementSlot<string>[]], spent: pick(100), sessions: Math.floor(pick(10)), now: T0, preferred: warm.slot })
+      const index = Math.floor(pick(4))
+      const before = ["a", "b", "c"].slice(0, index).map((name) => randomSlot(pick, name))
+      const after = ["x", "y"].slice(0, Math.floor(pick(3))).map((name) => randomSlot(pick, name))
+      const warm: PlacementSlot<string> = { ...randomSlot(pick, "warm"), held: false, used: pick(SOFT_QUOTA_WARNING) }
+      const [head = warm, ...tail] = [...before, warm, ...after]
+      const ranked = rankPlacement({ slots: [head, ...tail], spent: pick(100), sessions: Math.floor(pick(10)), now: T0, preferred: warm.slot })
       expect(ranked[0]).toBe(warm.slot)
       if (warm.eligible === false) kept += 1
     }

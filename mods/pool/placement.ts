@@ -23,7 +23,8 @@
  * Accounts the request's admission leaves out for its model (pace.ts
  * `eligibleFor`: a window at its hold line) go after every eligible one.
  * The preferred account (where the run's prompt cache still lives) is the
- * choice unless it is held or left out. Its score and the pool's pace never move it: a move
+ * choice unless it is held, or left out with its most used window at the soft
+ * quota warning or past it (`SOFT_QUOTA_WARNING`). Its score and the pool's pace never move it: a move
  * writes the whole prompt again on the new account, and an account at its
  * share still serves until a refusal holds it. Load, live sessions, room and
  * pace place only a run whose cache is gone, or one that left a held account.
@@ -33,6 +34,12 @@ import { Option, Order } from "effect"
 import { TARGET, WEEK } from "./weekly-pace.ts"
 
 const HOUR = 3_600_000
+
+/**
+ * The share of its most used window below which a login keeps the session its cache is on, whatever the admission
+ * says (a pace move, not a refusal): the provider's soft quota warning. Moving mid-TTL writes the whole prompt again.
+ */
+export const SOFT_QUOTA_WARNING = 0.85
 
 /** What placement reads of one account. */
 export interface PlacementSlot<Slot> {
@@ -60,6 +67,8 @@ export interface PlacementSlot<Slot> {
    * and never kept for the cache. Absent: eligible.
    */
   readonly eligible?: boolean
+  /** The share of its most used window (0 to 1), as last read; absent: not read, no headroom known. */
+  readonly used?: number
 }
 
 /** One placement's table: the accounts in pool order, and what the run prefers. */
@@ -140,8 +149,9 @@ export function rankPlacement<Slot>(table: PlacementTable<Slot>): readonly [Slot
     })
   // A held account is not eligible, so `kept` is unset when its hold moves the run. An account at
   // its share still serves: leaving it writes the whole prompt again, its refusal moves the run anyway.
-  // The cache keeps its account only while the request's admission leaves it eligible.
-  const kept = table.preferred === undefined ? undefined : eligible.find((entry) => entry.slot === table.preferred && admitted(entry))
+  // The cache keeps its account while the request's admission leaves it eligible, or while it has headroom.
+  const headroom = (entry: PlacementSlot<Slot>) => Option.exists(Option.fromUndefinedOr(entry.used), (used) => used < SOFT_QUOTA_WARNING)
+  const kept = table.preferred === undefined ? undefined : eligible.find((entry) => entry.slot === table.preferred && (admitted(entry) || headroom(entry)))
   const choice = kept?.slot ?? eligible[0]?.slot ?? table.preferred ?? table.slots[0].slot
   const rest = [
     ...eligible.map((entry) => entry.slot),
