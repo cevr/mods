@@ -68,7 +68,7 @@ class IdleTimer extends Data.TaggedError("IdleTimer")<{ readonly message: string
 
 /** The words a refused idle timer throws: what to use instead of sleeping. */
 const idleTimerText = (ms: number) =>
-  `A ${Math.round(ms / 100) / 10} s timer with no tool call in flight sleeps the turn away; it is refused. Run the work with background: true and end the turn (its end wakes you), wait on a handle (h.wait(ms)) or a job's wait, or start a monitor that wakes you when what you wait for shows.`
+  `A ${Math.round(ms / 100) / 10} s sleep with no tool call, subprocess or fetch in flight sleeps the turn away; it is refused. Run the work with background: true and end the turn (its end wakes you), wait on a handle (h.wait(ms)) or a job's wait, or start a monitor that wakes you when what you wait for shows.`
 
 /** What the evaluator asks of the host. */
 export interface Host {
@@ -225,13 +225,19 @@ const RESERVED = new Set([
  */
 const ROOT = new Set(["list", "docs", "all", "map", "start"])
 
+/** A string as a JSON string literal. */
+const quoted = Schema.encodeSync(Schema.fromJsonString(Schema.String))
+/** A value as JSON text, when it is one (a function, a symbol or a BigInt is not). */
+const encodeJsonText = Schema.encodeOption(Schema.fromJsonString(Schema.Unknown))
+const decodeJsonText = Schema.decodeSync(Schema.fromJsonString(Schema.Json))
+
 /** The source that reaches `id`: `tools.read`, `tools["x-y"]`, or `tools("list")` for a reserved name. */
 export const toolPath = (id: string): string => {
   const segments = id.split(".")
   if (ROOT.has(segments[0] ?? "") || segments.some((segment) => RESERVED.has(segment)))
-    return `tools(${JSON.stringify(id)})`
+    return `tools(${quoted(id)})`
   return segments.reduce(
-    (path, segment) => (/^[A-Za-z_$][\w$]*$/.test(segment) ? `${path}.${segment}` : `${path}[${JSON.stringify(segment)}]`),
+    (path, segment) => (/^[A-Za-z_$][\w$]*$/.test(segment) ? `${path}.${segment}` : `${path}[${quoted(segment)}]`),
     "tools",
   )
 }
@@ -239,9 +245,9 @@ export const toolPath = (id: string): string => {
 /** A call with no argument sends `{}`; any other value must be JSON. */
 export const jsonInput = (input: unknown): Json => {
   if (input === undefined) return {}
-  const text = JSON.stringify(input)
-  if (text === undefined) throw new TypeError("A tool input must be JSON")
-  return JSON.parse(text) as Json
+  const text = encodeJsonText(input)
+  if (Option.isNone(text)) throw new TypeError("A tool input must be JSON")
+  return decodeJsonText(text.value)
 }
 
 export type ToolNode = (...args: unknown[]) => unknown
@@ -606,8 +612,15 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   let maps: Ledger[] = []
   /** The timers the running cell awaited. */
   let sleeps = 0
-  /** The running cell's tool calls still in flight: a long timer beside one waits on it, not on time. */
-  let calling = 0
+  /** The work in flight (tool calls, subprocesses, fetches): a long timer beside it guards it, not a sleep. */
+  let working = 0
+  /** `pending`, counted in `working` until it settles. */
+  const track = <A>(pending: Promise<A>): Promise<A> => {
+    working++
+    const settle = () => void working--
+    pending.then(settle, settle)
+    return pending
+  }
   /** The last cut's record, as `kernel.cut` reads it. */
   let lastCut = Option.none<Json>()
   installHostGlobal(
@@ -618,11 +631,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       (id, input, mark) => {
         if (!running) return Promise.reject(new Error("A tool call from a cell that has ended"))
         try {
-          const reply = host.call(id, jsonInput(input), mark)
-          calling++
-          const settle = () => void calling--
-          reply.then(settle, settle)
-          return reply
+          return track(host.call(id, jsonInput(input), mark))
         } catch (cause) {
           return Promise.reject(cause)
         }
@@ -632,23 +641,36 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     "the host tool namespace",
   )
   // `await Bun.sleep(ms)` in a cell is counted: the sign of a poll, which a cut names.
-  // A timer of IDLE_TIMER_MS or more with no tool call in flight is refused at once: it sleeps the turn away.
+  // A sleep of IDLE_TIMER_MS or more with no work in flight is refused at once: it sleeps the turn away. A sleep is
+  // `Bun.sleep`, or a `setTimeout` handed a promise's own resolver (`new Promise((r) => setTimeout(r, ms))`); a timer
+  // whose callback does work (an abort, a retry), and any timer beside a tool call, subprocess or fetch, is left alone.
   // (A Date's sleep is left to the cut.)
   const refuseIdle = (ms: number) =>
     Option.getOrThrowWith(
-      Option.liftPredicate(ms, (wait) => !running || calling > 0 || !(wait >= IDLE_TIMER_MS)),
+      Option.liftPredicate(ms, (wait) => !running || working > 0 || !(wait >= IDLE_TIMER_MS)),
       () => new IdleTimer({ message: idleTimerText(ms) }),
     )
+  const setTimer = globalThis.setTimeout
+  /** Whether a timer's callback is a promise's own resolver: native code, so the timer only settles a wait. */
+  const functionText = Function.prototype.toString
+  const isResolver = (handler: Parameters<typeof setTimer>[0]) => Predicate.isFunction(handler) && functionText.call(handler).endsWith("[native code] }")
+  const spawn = Bun.spawn
+  Bun.spawn = Object.assign((...args: Parameters<typeof spawn>) => {
+    const child = spawn(...args)
+    track(child.exited)
+    return child
+  }, spawn)
+  const fetchBefore = globalThis.fetch
+  globalThis.fetch = Object.assign((...args: Parameters<typeof fetchBefore>) => track(fetchBefore(...args)), fetchBefore)
   const sleep = Bun.sleep
   Bun.sleep = (ms: number | Date) => {
     Option.map(Option.liftPredicate(ms, Predicate.isNumber), refuseIdle)
     if (running) sleeps++
     return sleep(ms)
   }
-  const setTimer = globalThis.setTimeout
   globalThis.setTimeout = Object.assign((...args: Parameters<typeof setTimer>) => {
-    refuseIdle(Number(args[1]))
-    return setTimer.call(globalThis, ...args)
+    Option.map(Option.liftPredicate(args[0], isResolver), () => refuseIdle(Number(args[1])))
+    return setTimer(...args)
   }, setTimer)
   installHostGlobal(
     "attach",
