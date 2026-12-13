@@ -144,10 +144,13 @@ const stored = ({ store }: Host) => [...store.entries()]
   .filter(([key]) => key.startsWith(PREFIX))
   .toSorted(([left], [right]) => Order.String(left, right))
   .flatMap(([key, value]) => Option.toArray(Option.map(decodeStored(value), (state) => ({ key, state }))))
+/** Whether `child` is `parent` or one of its ancestors, at any depth (subagents nest as deep as the pool allows). */
 const ownedBy = ({ sessions }: Host, parent: string, child: string) => {
+  const seen = new Set<string>()
   let id = parent
-  for (let depth = 0; depth < 32; depth++) {
+  while (!seen.has(id)) {
     if (id === child) return true
+    seen.add(id)
     const found = Option.fromUndefinedOr(sessions.get(id))
     if (Option.isNone(found)) return false
     id = found.value.parentID
@@ -326,7 +329,7 @@ describe("a child's row", () => {
     })),
   )
 
-  it.effect("and agree with the full scan in trees nested past the 32-deep ancestry walk, with sessions gone", () =>
+  it.effect("and agree with the full scan in trees nested 40 deep, the ancestry walk reaching the root at any depth, with sessions gone", () =>
     Effect.scoped(Effect.gen(function* () {
       for (let seed = 1; seed <= 4; seed++) {
         const next = random(seed * 104729)
@@ -334,7 +337,7 @@ describe("a child's row", () => {
         world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
         const ids: Array<string> = []
         // A spine 40 deep: finished above, any kind from 34 down, live at its foot, so the top's
-        // rows hang on whether a walk of 32 reaches the live records below. Facts seen by this
+        // rows hang on whether the walk up from the live records below reaches them (it does, at any depth). Facts seen by this
         // server or an earlier one (seenIn 1 or 0) make a row's basis name which live record it drew on.
         for (let depth = 0; depth < 40; depth++) {
           const id = `ses_${String(next(1000)).padStart(3, "0")}_s${depth}`

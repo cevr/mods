@@ -168,6 +168,43 @@ describe("a stop", () => {
     ))
 })
 
+describe("a tree of any depth (owner, 2026-12-13: subagents nest as deep as the pool allows)", () => {
+  test("over random trees up to 48 deep: the root reaches every descendant, and a stop of any session stops its whole subtree, each one before its parent, and nothing else", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        for (let seed = 1; seed <= 60; seed++) {
+          let state = seed
+          const next = (n: number) => {
+            state = (state * 1103515245 + 12345) % 2147483648
+            return state % n
+          }
+          const sessions = new Map<string, Stored>([["root", stored("root", Option.none(), NONE, Option.none(), "")]])
+          const parents = new Map<string, string>()
+          // A spine 48 deep, then branches off any session of it or of one another.
+          for (let index = 0; index < 48 + next(40); index++) {
+            const id = `s${index}`
+            const parent = index < 48 ? (index === 0 ? "root" : `s${index - 1}`) : ([...sessions.keys()][next(sessions.size)] ?? "root")
+            sessions.set(id, stored(id, Option.some(parent), Option.some(10 + index), Option.none(), ""))
+            parents.set(id, parent)
+          }
+          const below = (id: string): ReadonlyArray<string> => [...parents].filter(([, parent]) => parent === id).flatMap(([child]) => [child, ...below(child)])
+          const world = memory(sessions)
+          const deepest = "s47"
+          expect([seed, (yield* world.subagents.get("root", deepest)).sessionID]).toEqual([seed, deepest])
+          const target = [...parents.keys()][next(parents.size)] ?? "s0"
+          yield* world.subagents.stop("root", target)
+          const subtree = [target, ...below(target)]
+          expect([seed, target, world.stopped.toSorted()]).toEqual([seed, target, subtree.toSorted()])
+          for (const id of subtree) {
+            const parent = parents.get(id) ?? ""
+            if (subtree.includes(parent)) expect([seed, id, world.stopped.indexOf(id) < world.stopped.indexOf(parent)]).toEqual([seed, id, true])
+            expect([seed, id, stateOf(sessions.get(id)!.session)]).toEqual([seed, id, "stopped"])
+          }
+        }
+      }),
+    ))
+})
+
 describe("a read", () => {
   test("refuses a session that is not the caller's", () =>
     Effect.runPromise(
