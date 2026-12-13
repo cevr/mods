@@ -89,10 +89,11 @@ import {
 import { rest } from "@dotfiles/decider/sabbath"
 import { REASK_MS } from "@dotfiles/decider/owed"
 import { DigestLog } from "@dotfiles/opencode-digest/event"
+import { ancestryOf, type Link, type LinkState } from "./ancestry.ts"
 import { askerOf } from "./asker.ts"
 import { linesOf } from "./digest.ts"
 import { type Answered, askedLetterOf, letterOf, noticeOf, reaskedOf, withdrawnOf } from "./reply.ts"
-import { Changes, Courier, type DeliveryRefused, Family, type Named, QuestionStore, type QuestionsUnreadable, Waits, type WaitsUnread } from "./service.ts"
+import { Changes, Courier, type DeliveryRefused, Family, type Named, QuestionStore, type QuestionsUnreadable, type SessionInfo, Waits, type WaitsUnread } from "./service.ts"
 
 export class QuestionsModel extends Context.Service<
   QuestionsModel,
@@ -424,6 +425,24 @@ export const layer = Layer.effect(
           .pipe(Effect.catchCause((cause) => Effect.logWarning("questions: a session was not told a question put to it closed", { sessionID, to, cause })))
     })
 
+    /**
+     * Where the session stands in its tree, root first (ancestry.ts): each session up its parents, read once each; one the
+     * host lost ends the walk and reads finished. The asker is asking now, so its turn runs whatever its record said.
+     */
+    const ancestryAt = Effect.fn("QuestionsModel.ancestryAt")(function* (sessionID: string) {
+      const links: Array<Link> = []
+      const seen = new Set<string>()
+      let next: string | undefined = sessionID
+      while (next !== undefined && !seen.has(next)) {
+        seen.add(next)
+        const info: SessionInfo | undefined = yield* family.info(next)
+        const state: LinkState = info === undefined || info.archived === true ? "finished" : next === sessionID || info.running === true ? "running" : "waiting"
+        links.push({ sessionID: next, description: info?.title ?? "", ...(info?.agent === undefined ? {} : { agent: info.agent }), state })
+        next = info?.parentID
+      }
+      return ancestryOf(links.toReversed())
+    })
+
     /** Ask in the session, its questions put to `route`'s session when it has one; what changed. */
     const askVia = Effect.fn("QuestionsModel.askVia")(function* (
       sessionID: string,
@@ -434,7 +453,8 @@ export const layer = Layer.effect(
       if (Option.isSome(route)) yield* noOptions(input)
       const minted = yield* Option.match(route, {
         onNone: () => Effect.succeedNone,
-        onSome: ({ to, nudge }) => Effect.map(courier.newDelivery, (letter) => Option.some({ to, nudge, letter })),
+        onSome: ({ to, nudge }) =>
+          Effect.zipWith(courier.newDelivery, ancestryAt(sessionID), (letter, ancestry) => Option.some({ to, nudge, letter, ancestry })),
       })
       const waiting = yield* waitingOf(sessionID)
       const events = yield* apply(sessionID, (sheet, now) => decideAsk(sheet, { ...commandOf(sessionID, input), ...Option.getOrElse(Option.map(minted, (made) => ({ route: made })), () => ({})), waiting }, now))

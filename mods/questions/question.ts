@@ -12,6 +12,7 @@
 // Also the questions' RPC, which the TUI reads.
 import { Array as Arr, Effect, Option, Predicate, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
+import { Ancestry } from "./ancestry.ts"
 import { type Ask as OwedAsk, Closing, closes, owedOf } from "@dotfiles/decider/owed"
 
 /** One choice the agent offers. */
@@ -49,6 +50,8 @@ export const Question = Schema.Struct({
    * owner's. Set when it is asked, never changed; a sheet stored before routing has none, so its questions stay the owner's.
    */
   to: Schema.optional(Schema.String),
+  /** Where its asker stood in its tree when it asked, for a question put to a session (the root of the tree): ancestry.ts. */
+  ancestry: Schema.optional(Ancestry),
   /**
    * Epoch ms: when it was last put to the owner. A sheet stored before re-asking has none: it was last asked at
    * `askedAt` (`lastAskedOf`). Optional, so a server that predates it reads the row and ignores the field.
@@ -221,7 +224,7 @@ export interface Asked {
  * Where a subagent's ask goes: the session its questions are put to, the id of the message that puts them there
  * (minted before it is sent), and the nudge that message carries.
  */
-export const Route = Schema.Struct({ to: Schema.String, letter: Schema.String, nudge: Schema.String })
+export const Route = Schema.Struct({ to: Schema.String, letter: Schema.String, nudge: Schema.String, ancestry: Schema.optional(Ancestry) })
 export type Route = typeof Route.Type
 
 /**
@@ -489,7 +492,8 @@ const closedOf = (row: Row, reason: Reason): QuestionClosed =>
 const openedOf = (question: Question, route: Option.Option<Route>): QuestionOpened =>
   Option.match(route, {
     onNone: () => QuestionOpened.make({ question }),
-    onSome: ({ to, letter, nudge }) => QuestionOpened.make({ question: { ...question, to }, letter: { delivery: letter, sent: false, nudge } }),
+    onSome: ({ to, letter, nudge, ancestry }) =>
+      QuestionOpened.make({ question: { ...question, to, ...(ancestry === undefined ? {} : { ancestry }) }, letter: { delivery: letter, sent: false, nudge } }),
   })
 
 /** With `by`, the ids answered or dismissed that are not open questions put to `by`, and those that are; none without `by`. */

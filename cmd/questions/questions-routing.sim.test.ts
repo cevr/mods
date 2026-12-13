@@ -1,13 +1,15 @@
 // @reads all
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
 // A subagent asks its orchestrator, not the owner: a model-based test on the
-// simulated host at 20 seeds. One directory holds a root R, its subagent C and
-// C's subagent G; the seed chooses up to 40 commands: a session asks (R with
-// `ask_user_async`, C and G with `ask_orchestrator` in a turn of their own,
+// simulated host at 20 seeds. One directory holds a root R and a tree of
+// subagents under it, up to 8 deep: R's subagent C and C's subagent G, then
+// the seed's (each under any session above 8 deep); the seed chooses up to 40
+// commands: a session asks (R with
+// `ask_user_async`, a subagent with `ask_orchestrator` in a turn of its own,
 // whose call blocks until the question ends; a blocked session asks nothing
 // more), the session a question is put to answers it (`answer_subagent`, in
 // its own words or accepting the assumption), another session tries to, R
-// withdraws, the owner answers over the RPC, a session calls the tool that is
+// withdraws, a session between R and an asker is archived (its run over), the owner answers over the RPC, a session calls the tool that is
 // not its own, the plugin reloads, time passes.
 //
 // The reference model is one map: each question's ref (`<session>:<id>`), the
@@ -17,16 +19,18 @@
 //   the owner (only R's own), and as `held` exactly the open ones put to a
 //   session, each naming it (`to`): a subagent's question is never the owner's;
 // - each session holds exactly one question letter per question put to it
-//   (C's go to R, G's to C: one level, never further), and each woke it,
-//   naming its asker as `childID` (the host drops that child's held "still
-//   waiting" notice on it);
+//   (every subagent's goes to R, the root of its tree, at any depth, never to
+//   a parent between, archived or not), and each woke it, naming its asker as
+//   `childID` (the host drops that child's held "still waiting" notice on it);
+// - each letter names where its asker stands: its depth and the chain of
+//   sessions from R to it, as the tree has them, and its line names each;
 // - each answered question of R has exactly one answer letter in R, and each
 //   of C's and G's is the result of its blocked call (no letter), with the
 //   answer given and whether it differs from the assumption;
 // - a call by a session a question is not put to, and a call of the other
 //   session kind's tool, is refused and changes nothing.
-// The first commands walk the escalation by hand: G asks C, C asks R in its
-// own words, R asks the owner, the owner answers R, R answers C, C answers G.
+// The first commands walk the escalation by hand: G asks R (skipping C), C
+// asks R, R asks the owner, the owner answers R, R answers C and G.
 //
 // A second test: a directory loaded with `subagents: "owner"` keeps today's
 // rule (a subagent's `ask_user_async` question is the owner's, no letter).
@@ -53,17 +57,18 @@ type Command =
   | { readonly type: "withdraw"; readonly pick: number }
   | { readonly type: "owner"; readonly pick: number }
   | { readonly type: "wrong-tool"; readonly session: number }
+  | { readonly type: "archive"; readonly pick: number }
   | { readonly type: "restart" }
   | { readonly type: "advance"; readonly ms: number }
 
 const commandOf = (pick: number, random: ReturnType<typeof generator>): Command => {
-  if (pick < 7) return { type: "ask", session: below(random, 3) }
+  if (pick < 7) return { type: "ask", session: below(random, 64) }
   if (pick < 11) return { type: "answer", pick: below(random, 8), same: below(random, 2) === 0 }
   if (pick < 13) return { type: "stranger", pick: below(random, 8) }
   if (pick < 15) return { type: "withdraw", pick: below(random, 8) }
   if (pick < 17) return { type: "owner", pick: below(random, 8) }
-  if (pick < 18) return { type: "wrong-tool", session: below(random, 3) }
-  if (pick < 19) return { type: "restart" }
+  if (pick < 18) return { type: "wrong-tool", session: below(random, 64) }
+  if (pick < 19) return below(random, 2) === 0 ? { type: "restart" } : { type: "archive", pick: below(random, 64) }
   return { type: "advance", ms: below(random, 30_000) }
 }
 
@@ -78,7 +83,34 @@ const commandsOf = (seed: number): ReadonlyArray<Command> => {
     { type: "answer", pick: 1, same: false },
     { type: "answer", pick: 0, same: true },
   ]
-  return [...first, ...Array.from({ length: 4 + below(random, 31) }, () => commandOf(below(random, 20), random))]
+  // Then the deepest session asks, a session between it and R is archived, and R answers it all the same.
+  const parents = treeOf(seed)
+  const depthOf = (session: number): number => (session <= 0 ? 0 : 1 + depthOf(parents[session] ?? 0))
+  const deepest = parents.reduce((best, _, session) => (depthOf(session) > depthOf(best) ? session : best), 2)
+  const deep: ReadonlyArray<Command> = [
+    { type: "ask", session: deepest },
+    { type: "archive", pick: 0 },
+    { type: "answer", pick: 0, same: false },
+  ]
+  return [...first, ...deep, ...Array.from({ length: 4 + below(random, 31) }, () => commandOf(below(random, 20), random))]
+}
+
+/** The deepest a subagent sits: R's own child is 1. */
+const MAX_TREE_DEPTH = 8
+
+/** The seed's tree under R: C under R, G under C, then 1 to 7 more, each under any session above the deepest. */
+const treeOf = (seed: number): ReadonlyArray<number> => {
+  const random = generator(`questions-routing-tree:${seed}`)
+  const parents = [-1, 0, 1]
+  const depth = [0, 1, 2]
+  for (let index = 0; index < 1 + below(random, 7); index++) {
+    const above = depth.flatMap((at, session) => (at < MAX_TREE_DEPTH ? [session] : []))
+    // Lean on the deepest, so chains grow long.
+    const parent = below(random, 2) === 0 ? depth.indexOf(Math.max(...depth.filter((at) => at < MAX_TREE_DEPTH))) : (above[below(random, above.length)] ?? 0)
+    parents.push(parent)
+    depth.push((depth[parent] ?? 0) + 1)
+  }
+  return parents
 }
 
 /** A question as the model keeps it. */
@@ -98,7 +130,13 @@ interface State {
   readonly parent: ReadonlyMap<string, string>
   readonly entries: Array<Entry>
   readonly asks: Map<string, number>
+  /** Sessions archived: they ask no more; a question put to R from below one is not lost. */
+  readonly archived: Set<string>
 }
+
+/** The session's chain from R to it, R first. */
+const chainOf = (state: State, sessionID: string): ReadonlyArray<string> =>
+  Option.match(Option.fromNullishOr(state.parent.get(sessionID)), { onNone: () => [sessionID], onSome: (parent) => [...chainOf(state, parent), sessionID] })
 
 const ASSUME = "yes"
 const ASK_OWNER = "ask_user_async"
@@ -140,9 +178,9 @@ const howOf = (matches: boolean) => {
 
 const ask = (world: World.World, state: State, session: number, receipts: Array<string>) =>
   Effect.gen(function* () {
-    const sessionID = state.sessions[session] ?? ""
+    const sessionID = state.sessions[session % state.sessions.length] ?? ""
     const asks = state.asks.get(sessionID) ?? 0
-    if (asks >= MAX_ASKS || blockedOf(state, sessionID)) return
+    if (asks >= MAX_ASKS || blockedOf(state, sessionID) || state.archived.has(sessionID)) return
     state.asks.set(sessionID, asks + 1)
     const question = `Question ${asks + 1} of ${sessionID}?`
     const parent = Option.fromNullishOr(state.parent.get(sessionID))
@@ -153,7 +191,8 @@ const ask = (world: World.World, state: State, session: number, receipts: Array<
       const open = Schema.decodeUnknownSync(Open)(yield* world.rpc(QUESTIONS.id, "open", { sessionIDs: [sessionID] }))
       const fresh = (open.held ?? []).filter((row) => row.sessionID === sessionID && !state.entries.some((entry) => entry.ref === `${sessionID}:${row.id}`))
       if (fresh.length !== 1) return void receipts.push(`refused: ${ASK_PARENT} in ${sessionID} opened ${fresh.length} questions`)
-      return void state.entries.push({ ref: `${sessionID}:${fresh[0]?.id}`, sessionID, id: fresh[0]?.id ?? "", to: parent, open: true })
+      // Put to the root of its tree, however deep it is: never to its parent.
+      return void state.entries.push({ ref: `${sessionID}:${fresh[0]?.id}`, sessionID, id: fresh[0]?.id ?? "", to: Option.some(chainOf(state, sessionID)[0] ?? ""), open: true })
     }
     const answer = yield* world.tool(sessionID, ASK_OWNER, { questions: [{ question, options: [{ label: "yes" }, { label: "no" }], assume: ASSUME }] })
     if (answer.error) return void receipts.push(`refused: ${ASK_OWNER} in ${sessionID}: ${answer.output}`)
@@ -186,6 +225,26 @@ const withdraw = (world: World.World, state: State, entry: Entry, receipts: Arra
     entry.open = false
   })
 
+/**
+ * A session between R and an asker is archived (its run is over), when one is: never R, and never one blocked in its
+ * own ask. Questions put to R from below it stay R's, open and answerable; it asks no more.
+ */
+const archive = (world: World.World, state: State, pick: number) =>
+  Effect.gen(function* () {
+    const askers = new Set(heldOf(state).map((entry) => entry.sessionID))
+    const between = state.sessions.filter(
+      (sessionID) =>
+        !state.archived.has(sessionID) &&
+        !askers.has(sessionID) &&
+        Option.isSome(Option.fromNullishOr(state.parent.get(sessionID))) &&
+        [...askers].some((asker) => chainOf(state, asker).slice(1, -1).includes(sessionID)),
+    )
+    const chosen = pickOf(between, pick)
+    if (Option.isNone(chosen)) return
+    state.archived.add(chosen.value)
+    yield* world.archive(chosen.value)
+  })
+
 const owner = (world: World.World, entry: Entry) =>
   Effect.gen(function* () {
     const text = `owner on ${entry.ref}`
@@ -196,7 +255,8 @@ const owner = (world: World.World, entry: Entry) =>
 
 const wrongTool = (world: World.World, state: State, session: number, receipts: Array<string>) =>
   Effect.gen(function* () {
-    const sessionID = state.sessions[session] ?? ""
+    const sessionID = state.sessions[session % state.sessions.length] ?? ""
+    if (state.archived.has(sessionID)) return
     const wrong = wrongOf(state, sessionID)
     const answer = yield* world.tool(sessionID, wrong, { questions: [{ question: `Wrong tool in ${sessionID}?`, assume: ASSUME }] })
     if (!answer.error) receipts.push(`not refused: ${wrong} in ${sessionID}`)
@@ -222,6 +282,8 @@ const apply = (world: World.World, state: State, command: Command, receipts: Arr
         return yield* onPicked(openOf(state), command.pick, (entry) => owner(world, entry))
       case "wrong-tool":
         return yield* wrongTool(world, state, command.session, receipts)
+      case "archive":
+        return yield* archive(world, state, command.pick)
       case "restart":
         return yield* world.restart
       case "advance":
@@ -241,7 +303,12 @@ const QuestionLetter = Schema.Struct({
     source: Schema.Literal("questions"),
     /** The asking child, as the host reads a child's news by it: its held "still waiting" notice drops on this letter. */
     childID: Schema.String,
-    asked: Schema.Struct({ sessionID: Schema.String, questions: Schema.Array(Schema.Struct({ ref: Schema.String, assume: Schema.String })) }),
+    asked: Schema.Struct({
+      sessionID: Schema.String,
+      questions: Schema.Array(Schema.Struct({ ref: Schema.String, assume: Schema.String })),
+      /** Where the asker stands (questions' ancestry.ts). */
+      ancestry: Schema.Struct({ depth: Schema.Number, chain: Schema.Array(Schema.Struct({ sessionID: Schema.String, description: Schema.String })), line: Schema.String }),
+    }),
   }),
 })
 
@@ -289,6 +356,13 @@ const brokenIn = (world: World.World, state: State, sessionID: string, woke: Rea
   for (const letter of letters) if (!woke.has(letter.id)) failures.push(`the question letter ${letter.id} did not wake ${sessionID}`)
   for (const letter of letters)
     if (letter.metadata.childID !== letter.metadata.asked.sessionID) failures.push(`the question letter ${letter.id} names child ${letter.metadata.childID}, not its asker ${letter.metadata.asked.sessionID}`)
+  for (const letter of letters) {
+    const { ancestry, sessionID: asker } = letter.metadata.asked
+    const chain = chainOf(state, asker)
+    if (ancestry.depth !== chain.length - 1 || jsonOf(ancestry.chain.map((link) => link.sessionID)) !== jsonOf(chain))
+      failures.push(`the question letter ${letter.id} says ${asker} stands at depth ${ancestry.depth} under [${ancestry.chain.map((link) => link.sessionID).join(" > ")}], the tree has ${chain.length - 1} under [${chain.join(" > ")}]`)
+    if (!ancestry.line.startsWith(`depth ${chain.length - 1} · `)) failures.push(`the question letter ${letter.id} reads ${ancestry.line}`)
+  }
   const answers = read(world, sessionID, AnswerLetter).flatMap((letter) => letter.metadata.answers)
   // A blocked ask's answer is its call's result.
   const results = world
@@ -324,7 +398,7 @@ const broken = (world: World.World, state: State) =>
     return failures
   })
 
-seeded("a subagent's question goes to the session that started it, one level, and never to the owner; its answer comes back as the owner's would", ({ seed, expect }) =>
+seeded("a subagent's question goes to the root of its tree at any depth, skipping its parents, never to the owner, naming where it stands; its answer comes back to it as the owner's would", ({ seed, expect }) =>
   Effect.gen(function* () {
     const world = World.make({ seed, script })
     yield* world.load(Plugins.questions, { directory: DIRECTORY })
@@ -332,7 +406,15 @@ seeded("a subagent's question goes to the session that started it, one level, an
     const root = yield* world.session(DIRECTORY)
     const child = yield* world.session(DIRECTORY, { parentID: root, title: "implementor auth r1" })
     const grandchild = yield* world.session(DIRECTORY, { parentID: child, title: "worker probe" })
-    const state: State = { sessions: [root, child, grandchild], parent: new Map([[child, root], [grandchild, child]]), entries: [], asks: new Map() }
+    const sessions = [root, child, grandchild]
+    const parent = new Map([[child, root], [grandchild, child]])
+    for (const [index, above] of treeOf(seed).slice(3).entries()) {
+      const under = sessions[above] ?? root
+      const made = yield* world.session(DIRECTORY, { parentID: under, title: `worker link ${index}` })
+      sessions.push(made)
+      parent.set(made, under)
+    }
+    const state: State = { sessions, parent, entries: [], asks: new Map(), archived: new Set() }
     const receipts: Array<string> = []
     const failures: Array<string> = []
     for (const command of commandsOf(seed)) {
@@ -342,8 +424,10 @@ seeded("a subagent's question goes to the session that started it, one level, an
     }
     expect(failures.slice(0, 5)).toEqual([])
     expect(receipts.filter((receipt) => /^(not )?refused:/.test(receipt))).toEqual([])
-    // The escalation by hand reached its end: G's question answered by C, C's by R, R's by the owner.
+    // The escalation by hand reached its end: G's and C's questions answered by R, R's by the owner.
     expect(state.entries.slice(0, 3).map((entry) => entry.answer)).toEqual([ASSUME, `no, says ${root}`, `owner on ${root}:q1`])
+    // The deepest asked R past every parent, one between was archived meanwhile, and R's answer reached it.
+    expect([state.archived.size > 0, state.entries[3]?.to, state.entries[3]?.answer]).toEqual([true, Option.some(root), `no, says ${root}`])
     // Both nudges name the documents: the subagent's result and the letter its orchestrator reads.
     expect(jsonOf(world.messages(grandchild).map(plain))).toContain(PRINCIPLES_NAMED)
     expect(jsonOf(world.messages(child).map(plain))).toContain(PRINCIPLES_NAMED)
