@@ -258,6 +258,12 @@ const setLine = (set: string, names: ReadonlyArray<string>): string =>
  * request saw: the session keeps that text (frozen.ts), and a tool that joins
  * a folded namespace later is told in a notice, never by a new count.
  */
+/** One tool's own catalog line, as the catalog writes a tool it does not fold: its path, its input and its first sentence. */
+export const toolLine = (tool: Reached): string => {
+  const cell = IN_A_CELL[tool.name]
+  return `- ${pathOf(tool.name)}(input: ${cell?.input ?? typeOf(tool.input)}): ${cell?.line ?? firstSentence(tool.description)}`
+}
+
 const byKey = Order.mapInput(Order.String, (each: { readonly key: string }) => each.key)
 
 export const catalog = (tools: ReadonlyArray<Reached>): string => {
@@ -269,8 +275,7 @@ export const catalog = (tools: ReadonlyArray<Reached>): string => {
       folds.set(fold.value, [...(folds.get(fold.value) ?? []), tool.name])
       continue
     }
-    const cell = IN_A_CELL[tool.name]
-    lines.push({ key: tool.name, line: `- ${pathOf(tool.name)}(input: ${cell?.input ?? typeOf(tool.input)}): ${cell?.line ?? firstSentence(tool.description)}` })
+    lines.push({ key: tool.name, line: toolLine(tool) })
   }
   for (const [fold, names] of folds) {
     const sorted = [...names].sort()

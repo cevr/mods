@@ -28,7 +28,7 @@ import { catalog as FIXTURE } from "../../mods/kernel/catalog.fixture.ts"
 import { description, KernelInput } from "../../mods/kernel/description.ts"
 import { viewOf } from "../../mods/kernel/output.ts"
 import { firstSentence, searcher } from "../../mods/kernel/summary.ts"
-import { catalog, docsOf, IN_A_CELL, pathOf } from "../../mods/kernel/tools.ts"
+import { docsOf, IN_A_CELL, pathOf, toolLine } from "../../mods/kernel/tools.ts"
 import { handleOf, makeShellHandle, runShell as cellShell, type ShellHandleData } from "../../mods/kernel/worker/shell-handle.ts"
 import { KERNEL_INPUTS } from "./kernel-inputs.ts"
 import { jsonSchemaOf } from "./memory.ts"
@@ -62,10 +62,9 @@ export const catalogLines = (memory: ReadonlyArray<MemoryTool>, direct = false):
     if (input === undefined) throw new Error(`kernel-inputs.ts has no input for ${tool.id}`)
     return { name: tool.id, line: `- ${pathOf(tool.id)}(input: ${input}): ${IN_A_CELL[tool.id]?.line ?? firstSentence(tool.description)}` }
   })
-  const ours = catalog((direct ? [] : memory).map((tool) => ({ name: tool.name, description: tool.description, input: tool.input_schema })))
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => ({ name: /^- tools\.(\w+)\(/.exec(line)![1]!, line }))
+  // The eval lists every tool on a line of its own, as it does the fixture's (the production catalog folds some, memory_forget
+  // among them): each memory tool's line is the one production writes for a tool it does not fold.
+  const ours = (direct ? [] : memory).map((tool) => ({ name: tool.name, line: toolLine({ name: tool.name, description: tool.description, input: tool.input_schema }) }))
   return [...others, ...ours].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)).map((entry) => entry.line)
 }
 
