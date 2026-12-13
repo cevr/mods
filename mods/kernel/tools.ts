@@ -209,18 +209,48 @@ export const pathOf = (name: string): string => (/^[A-Za-z_$][\w$]*$/.test(name)
 const byName = <T extends { readonly name: string }>(left: T, right: T) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
 
 /**
+ * The namespaces the catalog folds to one line each: the `<namespace>_*` tools of a few MCP servers, many and seldom
+ * called (riff 2026-12-12: 151 of 180 catalogued tools had no call in a day). A cell still calls each as
+ * `tools.<name>`, and `tools.docs` and `tools.docs.search` still find it; only the description stops listing it.
+ */
+export const FOLDED: ReadonlyArray<string> = ["browse", "fal", "lab"]
+
+/** The folded namespace `name` is in, if any. */
+const foldedOf = (name: string): Option.Option<string> => Option.fromUndefinedOr(FOLDED.find((namespace) => name.startsWith(`${namespace}_`)))
+
+/** A folded namespace's one line: its name, its tool count, and how to find one. */
+const foldedLine = (namespace: string, count: number): string =>
+  `- tools.${namespace}_* (${count} ${count === 1 ? "tool" : "tools"}, not listed one by one): find one with \`tools.docs.search("${namespace} <what you want>")\`, read \`tools.docs(name)\`, then call \`tools.<name>(input)\`.`
+
+/**
  * The tools a cell reaches, as the model reads them in the kernel's
  * description: one line each, sorted by name, with its input and the first
- * sentence of its description. The rest is in `tools.docs(name)`.
+ * sentence of its description; a folded namespace's tools (`FOLDED`) are one
+ * line for the namespace, where its name sorts. The rest is in `tools.docs(name)`.
+ *
+ * The text is a function of the set of tools alone, so the same tools give the
+ * same bytes. A namespace's count is that of the tools the session's first
+ * request saw: the session keeps that text (frozen.ts), and a tool that joins
+ * a folded namespace later is told in a notice, never by a new count.
  */
-export const catalog = (tools: ReadonlyArray<Reached>): string =>
-  [...reachable(tools)]
-    .sort(byName)
-    .map((tool) => {
-      const cell = IN_A_CELL[tool.name]
-      return `- ${pathOf(tool.name)}(input: ${cell?.input ?? typeOf(tool.input)}): ${cell?.line ?? firstSentence(tool.description)}`
-    })
+export const catalog = (tools: ReadonlyArray<Reached>): string => {
+  const counts = new Map<string, number>()
+  const lines: Array<{ readonly key: string; readonly line: string }> = []
+  for (const tool of reachable(tools)) {
+    const namespace = foldedOf(tool.name)
+    if (Option.isSome(namespace)) {
+      counts.set(namespace.value, (counts.get(namespace.value) ?? 0) + 1)
+      continue
+    }
+    const cell = IN_A_CELL[tool.name]
+    lines.push({ key: tool.name, line: `- ${pathOf(tool.name)}(input: ${cell?.input ?? typeOf(tool.input)}): ${cell?.line ?? firstSentence(tool.description)}` })
+  }
+  for (const [namespace, count] of counts) lines.push({ key: `${namespace}_`, line: foldedLine(namespace, count) })
+  return lines
+    .sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0))
+    .map((each) => each.line)
     .join("\n")
+}
 
 /**
  * The tools a cell reaches, as the model reads them on the Luau engine: one line each, sorted by name, with its
