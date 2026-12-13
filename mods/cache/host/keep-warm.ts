@@ -107,6 +107,8 @@ const usageOf = (result: { readonly tokens: { readonly cache: { readonly read: n
 export interface Waits {
   readonly tools: number
   readonly background: number
+  /** A subagent whose turn ended for good (its idle): the shells it left resume neither it nor its parent. */
+  readonly finished?: boolean
 }
 
 /** The waits heard from the host's events, kept in memory (a restart forgets them: the record alone answers then). */
@@ -115,8 +117,10 @@ export interface WaitsLog {
   readonly called: (sessionID: string, callID: string) => void
   /** The call settled (`session.tool.success` or `.failed`). */
   readonly settled: (sessionID: string, callID: string) => void
-  /** The session went idle with `background` work still running (`experimental.idle`). */
+  /** The session went idle with `background` work it owns still running (`experimental.idle`, read by `ownWork`). */
   readonly idle: (sessionID: string, background: number) => void
+  /** A subagent went idle: it reported to its parent and its turn ended for good, whatever it left running. */
+  readonly finished: (sessionID: string) => void
   /** A turn begins: the background its last idle listed is read again at its next idle. */
   readonly began: (sessionID: string) => void
   readonly removed: (sessionID: string) => void
@@ -126,6 +130,7 @@ export interface WaitsLog {
 export const makeWaits = (): WaitsLog => {
   const calls = new Map<string, ReadonlySet<string>>()
   const background = new Map<string, number>()
+  const done = new Set<string>()
   const callsOf = (sessionID: string) => calls.get(sessionID) ?? new Set<string>()
   return {
     called: (sessionID, callID) => void calls.set(sessionID, new Set([...callsOf(sessionID), callID])),
@@ -135,14 +140,29 @@ export const makeWaits = (): WaitsLog => {
       else calls.set(sessionID, new Set(left))
     },
     idle: (sessionID, count) => void background.set(sessionID, count),
-    began: (sessionID) => void background.delete(sessionID),
+    finished: (sessionID) => {
+      background.delete(sessionID)
+      done.add(sessionID)
+    },
+    began: (sessionID) => {
+      background.delete(sessionID)
+      done.delete(sessionID)
+    },
     removed: (sessionID) => {
       calls.delete(sessionID)
       background.delete(sessionID)
+      done.delete(sessionID)
     },
-    of: (sessionID) => ({ tools: callsOf(sessionID).size, background: background.get(sessionID) ?? 0 }),
+    of: (sessionID) => ({ tools: callsOf(sessionID).size, background: background.get(sessionID) ?? 0, finished: done.has(sessionID) }),
   }
 }
+
+/**
+ * How much of an idle's background the session owns. A descendant's item (a shell a subagent left) is listed for
+ * information only: it wakes that descendant, never this session, and a running descendant counts as a child.
+ */
+export const ownWork = (sessionID: string, background: ReadonlyArray<{ readonly sessionID: string }>): number =>
+  background.filter((item) => String(item.sessionID) === sessionID).length
 
 /** Whether `t` falls in the Sabbath's rest at the place, and the current or next rest's span. */
 export const restOf = (t: number, place: Place = KNOWLTON) => rest(t, place)
@@ -158,7 +178,8 @@ export interface WaitFacts {
   readonly resting: boolean
 }
 
-const busy = (child: WaitFacts["children"][number]): boolean => child.running || child.waits.tools > 0 || child.waits.background > 0
+const busy = (child: WaitFacts["children"][number]): boolean =>
+  child.running || child.waits.tools > 0 || (child.waits.finished !== true && child.waits.background > 0)
 
 /**
  * What a session waits on. A tool call it runs is work even inside its turn: the step's request has gone and no
@@ -169,6 +190,8 @@ export const waitingFrom = (facts: WaitFacts): WaitingOn => {
   if (facts.resting) return WaitingOn.cases.Nothing.make({})
   if (facts.waits.tools > 0) return WaitingOn.cases.Work.make({ count: facts.waits.tools })
   if (facts.running) return WaitingOn.cases.Turn.make({})
+  // A finished subagent waits on nothing: its parent has its report, and what it left running is not its turn's.
+  if (facts.waits.finished === true) return WaitingOn.cases.Nothing.make({})
   const count = facts.waits.background + facts.children.filter(busy).length
   if (count > 0) return WaitingOn.cases.Work.make({ count })
   return WaitingOn.cases.Nothing.make({})

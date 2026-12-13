@@ -7,6 +7,7 @@
 // a changed prefix naming its first changed segment, an expiry, a pool login
 // move, a compaction; a failed step writes nothing, and a broken ledger still
 // answers the TUI's RPC. tests/cache.test.ts runs it in OpenCode.
+import { gzipSync } from "node:zlib"
 import { describe, expect, test } from "bun:test"
 import type { Tool } from "@opencode/plugin/effect"
 import { DateTime, Effect, Option, PubSub, Schema, type Scope, Stream } from "effect"
@@ -171,16 +172,24 @@ const start = (ledger: Memory.MemoryLedger, asked: Option.Option<PingAsked> = Op
         readonly kept?: boolean
         /** Headers on the request as the hook sees it: the auth plugin's signing, when its hook ran first. */
         readonly headers?: Record<string, string>
+        /** The model it names; Anthropic's by default. */
+        readonly model?: { readonly providerID: string; readonly id: string }
+        /** Its body gzip-encoded, as the host sends OpenCode Go's (`content-encoding: gzip`). */
+        readonly gzip?: boolean
       } = {},
     ) {
-      const scope = { sessionID, agent: "build", model: { providerID: "anthropic", id: "claude-x" }, kind: options.kind ?? "primary" }
+      const scope = { sessionID, agent: "build", model: options.model ?? { providerID: "anthropic", id: "claude-x" }, kind: options.kind ?? "primary" }
       const pool: Record<string, string> = {}
       if (options.login !== undefined) pool[CREDENTIAL_HEADER] = options.login
       if (options.ttl !== undefined) pool[CACHE_TTL_HEADER] = options.ttl
       const named = { ...scope, headers: { ...pool } }
       for (const callback of hooks["model.request"] ?? []) yield* callback(named)
-      const headers = new Headers({ "content-type": "application/json", ...(options.kept === true ? pool : {}), ...options.headers })
-      const request = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: JSON.stringify(json) })
+      const text = JSON.stringify(json)
+      const gzip = Option.liftPredicate(text, () => options.gzip === true)
+      const encoding = Option.match(gzip, { onNone: () => ({}), onSome: () => ({ "content-encoding": "gzip" }) })
+      const headers = new Headers({ "content-type": "application/json", ...encoding, ...(options.kept === true ? pool : {}), ...options.headers })
+      const payload = Option.match(gzip, { onNone: () => text, onSome: gzipSync })
+      const request = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: payload })
       // `http.request`: a hook may refuse the request (`refuse`), which then never leaves.
       const outgoing = { ...scope, request }
       for (const callback of Option.getOrElse(Option.fromUndefinedOr(hooks["http.request"]), () => [])) yield* callback(outgoing)
@@ -240,6 +249,31 @@ describe("the cache ledger plugin", () => {
         ])
         expect((yield* plugin.steps({ sessionID: "ses_other" })).steps).toEqual([])
         expect((yield* plugin.steps({ nothing: true })).steps).toEqual([])
+      }),
+    ))
+
+  // The ledger had no line of either (measured 2026-12-13): OpenCode Go's bodies go out gzip-encoded, and an
+  // Antigravity turn runs in agy's own loop, so the host sends no request of it; its step still ends with its usage.
+  test("an OpenCode Go request, its body gzip-encoded, and an Antigravity step, with no request through the host, are lines", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const ledger = Memory.make()
+        const plugin = yield* start(ledger)
+        const go = { providerID: "opencode-go", id: "glm-x" }
+        yield* plugin.send("ses_go", { messages: [{ role: "user", content: "hi" }] }, { model: go, gzip: true })
+        yield* plugin.ended("ses_go", "msg_go", 0, 0)
+        yield* plugin.emit("session.step.started", {
+          sessionID: "ses_agy",
+          assistantMessageID: "msg_agy",
+          agent: "agy",
+          model: { providerID: "antigravity", id: "gemini-x" },
+          started: 0,
+        })
+        yield* plugin.ended("ses_agy", "msg_agy", 1_000, 0)
+        expect(ledger.lines.map((line) => [line.sessionID, line.model, line.agent, line.cause, line.read])).toEqual([
+          ["ses_go", "opencode-go/glm-x", "build", "first", 0],
+          ["ses_agy", "antigravity/gemini-x", "agy", "first", 1_000],
+        ])
       }),
     ))
 
