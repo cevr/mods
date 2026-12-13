@@ -9,7 +9,7 @@
 // finished. A long chain is shown whole up to `MAX_SHOWN` sessions and cut in
 // the middle past it, by name: the root, the root's own child, the asker's
 // parent and the asker always show.
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 
 /** Whether a session runs a turn, waits (idle, its work or a subagent below it still to come), or finished (archived or gone). */
 export const LinkState = Schema.Literals(["running", "waiting", "finished"])
@@ -44,7 +44,8 @@ export const MAX_SHOWN = 6
 const named = (link: Link): string => {
   const description = link.description.replace(/\s+/g, " ").trim()
   const agent = link.agent?.trim() ?? ""
-  return `${description === "" ? link.sessionID : description} (${[agent, link.state].filter((part) => part !== "").join(", ")})`
+  const shown = Option.getOrElse(Option.liftPredicate(description, (text) => text !== ""), () => link.sessionID)
+  return `${shown} (${[agent, link.state].filter((part) => part !== "").join(", ")})`
 }
 
 /**

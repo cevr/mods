@@ -493,7 +493,9 @@ const openedOf = (question: Question, route: Option.Option<Route>): QuestionOpen
   Option.match(route, {
     onNone: () => QuestionOpened.make({ question }),
     onSome: ({ to, letter, nudge, ancestry }) =>
-      QuestionOpened.make({ question: { ...question, to, ...(ancestry === undefined ? {} : { ancestry }) }, letter: { delivery: letter, sent: false, nudge } }),
+      QuestionOpened.make({
+        question: { ...question, to, ...Option.match(Option.fromUndefinedOr(ancestry), { onNone: () => ({}), onSome: (each) => ({ ancestry: each }) }) },
+        letter: { delivery: letter, sent: false, nudge } }),
   })
 
 /** With `by`, the ids answered or dismissed that are not open questions put to `by`, and those that are; none without `by`. */

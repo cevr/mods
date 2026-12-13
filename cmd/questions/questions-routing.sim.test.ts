@@ -68,7 +68,8 @@ const commandOf = (pick: number, random: ReturnType<typeof generator>): Command 
   if (pick < 15) return { type: "withdraw", pick: below(random, 8) }
   if (pick < 17) return { type: "owner", pick: below(random, 8) }
   if (pick < 18) return { type: "wrong-tool", session: below(random, 64) }
-  if (pick < 19) return below(random, 2) === 0 ? { type: "restart" } : { type: "archive", pick: below(random, 64) }
+  if (pick < 19 && below(random, 2) === 0) return { type: "restart" }
+  if (pick < 19) return { type: "archive", pick: below(random, 64) }
   return { type: "advance", ms: below(random, 30_000) }
 }
 
@@ -85,8 +86,10 @@ const commandsOf = (seed: number): ReadonlyArray<Command> => {
   ]
   // Then the deepest session asks, a session between it and R is archived, and R answers it all the same.
   const parents = treeOf(seed)
-  const depthOf = (session: number): number => (session <= 0 ? 0 : 1 + depthOf(parents[session] ?? 0))
-  const deepest = parents.reduce((best, _, session) => (depthOf(session) > depthOf(best) ? session : best), 2)
+  const depthOf = (session: number): number =>
+    Option.match(Option.liftPredicate(session, (at) => at > 0), { onNone: () => 0, onSome: (at) => 1 + depthOf(parents[at] ?? 0) })
+  // The first of the deepest.
+  const deepest = [...parents.keys()].toSorted((one, other) => depthOf(other) - depthOf(one) || one - other)[0] ?? 2
   const deep: ReadonlyArray<Command> = [
     { type: "ask", session: deepest },
     { type: "archive", pick: 0 },
@@ -104,9 +107,12 @@ const treeOf = (seed: number): ReadonlyArray<number> => {
   const parents = [-1, 0, 1]
   const depth = [0, 1, 2]
   for (let index = 0; index < 1 + below(random, 7); index++) {
-    const above = depth.flatMap((at, session) => (at < MAX_TREE_DEPTH ? [session] : []))
+    const above = [...depth.keys()].filter((session) => (depth[session] ?? 0) < MAX_TREE_DEPTH)
     // Lean on the deepest, so chains grow long.
-    const parent = below(random, 2) === 0 ? depth.indexOf(Math.max(...depth.filter((at) => at < MAX_TREE_DEPTH))) : (above[below(random, above.length)] ?? 0)
+    const parent = Option.getOrElse(
+      Option.map(Option.liftPredicate(below(random, 2), (flip) => flip === 0), () => depth.indexOf(Math.max(...depth.filter((at) => at < MAX_TREE_DEPTH)))),
+      () => above[below(random, above.length)] ?? 0,
+    )
     parents.push(parent)
     depth.push((depth[parent] ?? 0) + 1)
   }

@@ -969,12 +969,9 @@ describe("subagent depth (owner: as many subagents as the pool allows)", () => {
   test("is the largest the fork's schema takes, in the global config and in the resident location's, over any value the owner had", () => {
     expect(SUBAGENT_DEPTH).toBe(Number.MAX_SAFE_INTEGER)
     expect(Number.isSafeInteger(SUBAGENT_DEPTH)).toBe(true)
-    for (const existing of [{}, { experimental: { subagent_depth: 1 } }, { experimental: { subagent_depth: 0, todo: true } }, { experimental: { location_idle_timeout: false } }]) {
-      const experimental = hostServer(existing).experimental as Record<string, unknown>
-      expect(experimental.subagent_depth).toBe(SUBAGENT_DEPTH)
-      for (const [key, value] of Object.entries(existing.experimental ?? {})) if (key !== "subagent_depth") expect(experimental[key]).toBe(value)
-    }
-    expect((residentConfig.experimental as Record<string, unknown>).subagent_depth).toBe(SUBAGENT_DEPTH)
+    for (const existing of [{}, { experimental: { subagent_depth: 1 } }, { experimental: { subagent_depth: 0, todo: true } }, { experimental: { location_idle_timeout: false } }])
+      expect(hostServer(existing).experimental).toEqual({ ...existing.experimental, subagent_depth: SUBAGENT_DEPTH })
+    expect(residentConfig.experimental).toMatchObject({ subagent_depth: SUBAGENT_DEPTH })
   })
 
   test("a chain of any length the pool could hold is never refused by it: the fork's walk stops at the root first", () => {
@@ -982,13 +979,13 @@ describe("subagent depth (owner: as many subagents as the pool allows)", () => {
     const reached = (depth: number, limit: number) => {
       let parents = depth
       for (let step = 0; step < limit; step++) {
-        if (parents === 0) return undefined
+        if (parents === 0) return false
         parents -= 1
       }
-      return limit
+      return true
     }
-    for (const depth of [0, 1, 2, 3, 6, 8, 64, 10_000]) expect([depth, reached(depth, SUBAGENT_DEPTH)]).toEqual([depth, undefined])
-    expect(reached(2, 2)).toBe(2)
+    for (const depth of [0, 1, 2, 3, 6, 8, 64, 10_000]) expect([depth, reached(depth, SUBAGENT_DEPTH)]).toEqual([depth, false])
+    expect(reached(2, 2)).toBe(true)
   })
 })
 

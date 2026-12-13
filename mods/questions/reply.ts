@@ -264,7 +264,7 @@ const howTo = (rows: ReadonlyArray<Row>): ReadonlyArray<string> => [
 
 /** The asker's place, as a letter says it: how deep, the chain from the root, and what it was started to do. */
 const placeOf = (ancestry: Ancestry): string =>
-  [`Where it stands: ${ancestry.line}`, `It was started to: ${ancestry.task === "" ? "(no description)" : ancestry.task}`].join("\n")
+  [`Where it stands: ${ancestry.line}`, `It was started to: ${Option.getOrElse(Option.liftPredicate(ancestry.task, (task) => task !== ""), () => "(no description)")}`].join("\n")
 
 /** The text of a question letter of one question. */
 const textOfAsked = (asker: Asker, row: Row): string =>
@@ -287,12 +287,12 @@ const textOfAskedMany = (asker: Asker, rows: ReadonlyArray<Row>): string =>
 export const askedLetterOf = (asker: Asker, rows: ReadonlyArray<Row>, nudge: string): Letter => {
   const [only] = rows
   // Where the asker stands in its tree (ancestry.ts), as it asked: its depth, the chain from the root to it, its task.
-  const ancestry = rows.find((row) => row.ancestry !== undefined)?.ancestry
-  const place = ancestry === undefined ? [] : [placeOf(ancestry)]
+  const ancestry = Arr.findFirst(rows, (row) => Option.fromUndefinedOr(row.ancestry))
+  const place = Option.toArray(Option.map(ancestry, placeOf))
   const metadata = {
     source: "questions" as const,
     childID: asker.sessionID,
-    asked: { sessionID: asker.sessionID, asker: asker.name, questions: rows.map(askedOf), ...(ancestry === undefined ? {} : { ancestry }) },
+    asked: { sessionID: asker.sessionID, asker: asker.name, questions: rows.map(askedOf), ...Option.match(ancestry, { onNone: () => ({}), onSome: (each) => ({ ancestry: each }) }) },
   }
   if (rows.length === 1 && Predicate.isNotUndefined(only))
     return {

@@ -10,7 +10,7 @@
 // archived, and whether its turn runs (`time.busy` later than `time.idle`).
 // A session it does not have fails.
 import type { Plugin } from "@opencode/plugin/effect"
-import { DateTime, Effect, Layer, Option } from "effect"
+import { DateTime, Effect, Layer, Option, Schema } from "effect"
 import { Family, type SessionInfo } from "../service.ts"
 
 /** The host's sessions, as far as the questions read them. */
@@ -29,16 +29,19 @@ export interface Host {
   >
 }
 
-/** A host time as epoch ms: a `DateTime` (the fork's) or a number; none for anything else. */
-const millisOf = (time: unknown): Option.Option<number> => {
-  if (typeof time === "number") return Option.some(time)
-  if (DateTime.isDateTime(time)) return Option.some(DateTime.toEpochMillis(time))
-  return Option.none()
-}
+/** A host time: a `DateTime` (the fork's) or epoch ms. */
+const Time = Schema.Union([Schema.Number, Schema.DateTimeUtc])
+/** A session's turn times, as far as whether its turn runs reads them. */
+const decodeTurn = Schema.decodeUnknownOption(Schema.Struct({ busy: Schema.optionalKey(Time), idle: Schema.optionalKey(Time) }))
+const millisOf = (time: typeof Time.Type): number => DateTime.toEpochMillis(DateTime.makeUnsafe(time))
 
 /** Its turn runs while `busy` is later than `idle` (schema session.ts); none when it never ran. */
-const runningOf = (time: { readonly busy?: unknown; readonly idle?: unknown } | undefined): Option.Option<boolean> =>
-  Option.map(millisOf(time?.busy), (busy) => Option.match(millisOf(time?.idle), { onNone: () => true, onSome: (idle) => busy > idle }))
+const runningOf = (session: Effect.Success<ReturnType<Host["get"]>>): Option.Option<boolean> =>
+  Option.flatMap(decodeTurn(session.time), (turn) =>
+    Option.map(Option.fromUndefinedOr(turn.busy), (busy) =>
+      Option.match(Option.fromUndefinedOr(turn.idle), { onNone: () => true, onSome: (idle) => millisOf(busy) > millisOf(idle) }),
+    ),
+  )
 
 export const layer = (host: Host) =>
   Layer.succeed(Family, {
@@ -51,7 +54,7 @@ export const layer = (host: Host) =>
             ...(session.title === undefined ? {} : { title: session.title }),
             ...(session.agent === undefined ? {} : { agent: session.agent }),
             ...Option.match(Option.fromUndefinedOr(session.time?.archived), { onNone: () => ({}), onSome: () => ({ archived: true }) }),
-            ...Option.match(runningOf(session.time), { onNone: () => ({}), onSome: (running) => ({ running }) }),
+            ...Option.match(runningOf(session), { onNone: () => ({}), onSome: (running) => ({ running }) }),
           }),
         ),
         Effect.orElseSucceed(() => undefined),

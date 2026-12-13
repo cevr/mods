@@ -95,6 +95,26 @@ import { linesOf } from "./digest.ts"
 import { type Answered, askedLetterOf, letterOf, noticeOf, reaskedOf, withdrawnOf } from "./reply.ts"
 import { Changes, Courier, type DeliveryRefused, Family, type Named, QuestionStore, type QuestionsUnreadable, type SessionInfo, Waits, type WaitsUnread } from "./service.ts"
 
+/**
+ * A session as an asker's chain names it (ancestry.ts): its description and agent, and its state: finished once
+ * archived or gone, running while its turn runs (the asker always, as it asks now), else waiting.
+ */
+const linkOf = (sessionID: string, asking: boolean, info: Option.Option<SessionInfo>): Link => {
+  const state = Option.match(
+    Option.filter(info, (each) => each.archived !== true),
+    {
+      onNone: (): LinkState => "finished",
+      onSome: (each): LinkState => Option.match(Option.liftPredicate(each, (live) => asking || live.running === true), { onNone: () => "waiting", onSome: () => "running" }),
+    },
+  )
+  return {
+    sessionID,
+    description: Option.getOrElse(Option.flatMap(info, (each) => Option.fromUndefinedOr(each.title)), () => ""),
+    ...Option.match(Option.flatMap(info, (each) => Option.fromUndefinedOr(each.agent)), { onNone: () => ({}), onSome: (agent) => ({ agent }) }),
+    state,
+  }
+}
+
 export class QuestionsModel extends Context.Service<
   QuestionsModel,
   {
@@ -432,13 +452,13 @@ export const layer = Layer.effect(
     const ancestryAt = Effect.fn("QuestionsModel.ancestryAt")(function* (sessionID: string) {
       const links: Array<Link> = []
       const seen = new Set<string>()
-      let next: string | undefined = sessionID
-      while (next !== undefined && !seen.has(next)) {
-        seen.add(next)
-        const info: SessionInfo | undefined = yield* family.info(next)
-        const state: LinkState = info === undefined || info.archived === true ? "finished" : next === sessionID || info.running === true ? "running" : "waiting"
-        links.push({ sessionID: next, description: info?.title ?? "", ...(info?.agent === undefined ? {} : { agent: info.agent }), state })
-        next = info?.parentID
+      let next = Option.some(sessionID)
+      while (Option.isSome(next) && !seen.has(next.value)) {
+        const at = next.value
+        seen.add(at)
+        const info = Option.fromUndefinedOr(yield* family.info(at))
+        links.push(linkOf(at, at === sessionID, info))
+        next = Option.flatMap(info, (each) => Option.fromUndefinedOr(each.parentID))
       }
       return ancestryOf(links.toReversed())
     })

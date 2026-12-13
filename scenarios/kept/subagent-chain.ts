@@ -3,7 +3,7 @@
 // four deep (the depth mods' generated config sets refuses none), and each hands back to the session that started it:
 // every link's session holds its child's report with the child's word, and no session is told of a depth limit.
 import { Effect, Option } from "effect"
-import { context, kernelCall, plain, session, until } from "../runner/drive.ts"
+import { context, kernelCall, plain, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { reportsOf } from "./handback-once.ts"
 
@@ -15,7 +15,7 @@ const promptOf = (link: number): string => {
   const say = `verify: say ${wordOf(link)}`
   if (link === LINKS) return say
   const next = { agent: "worker", model: "sim/sim-model", description: `chain link ${link + 1}`, prompt: promptOf(link + 1) }
-  return `${kernelCall(`const started = await tools.subagent(${JSON.stringify(next)}); console.log("STARTED " + started.sessionID)`)}\n${say}`
+  return `${kernelCall(`const started = await tools.subagent(${quote(next)}); console.log("STARTED " + started.sessionID)`)}\n${say}`
 }
 
 /** The child a session's cell started, as it printed it. */

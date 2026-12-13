@@ -76,10 +76,13 @@ const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number 
 /** An ancestry's JSON, with no `undefined` left in. */
 const ancestryJson = (ancestry: Ancestry): Schema.Json => ({
   depth: ancestry.depth,
-  chain: ancestry.chain.map((link): Schema.Json =>
-    link.agent === undefined
-      ? { sessionID: link.sessionID, description: link.description, state: link.state }
-      : { sessionID: link.sessionID, description: link.description, agent: link.agent, state: link.state },
+  chain: ancestry.chain.map(
+    (link): Schema.Json => ({
+      sessionID: link.sessionID,
+      description: link.description,
+      state: link.state,
+      ...Option.match(Option.fromUndefinedOr(link.agent), { onNone: () => ({}), onSome: (agent) => ({ agent }) }),
+    }),
   ),
   task: ancestry.task,
   line: ancestry.line,

@@ -181,9 +181,10 @@ describe("a tree of any depth (owner, 2026-12-13: subagents nest as deep as the 
           const sessions = new Map<string, Stored>([["root", stored("root", Option.none(), NONE, Option.none(), "")]])
           const parents = new Map<string, string>()
           // A spine 48 deep, then branches off any session of it or of one another.
+          const spine = ["root", ...Array.from({ length: 47 }, (_, at) => `s${at}`)]
           for (let index = 0; index < 48 + next(40); index++) {
             const id = `s${index}`
-            const parent = index < 48 ? (index === 0 ? "root" : `s${index - 1}`) : ([...sessions.keys()][next(sessions.size)] ?? "root")
+            const parent = spine[index] ?? [...sessions.keys()][next(sessions.size)] ?? "root"
             sessions.set(id, stored(id, Option.some(parent), Option.some(10 + index), Option.none(), ""))
             parents.set(id, parent)
           }

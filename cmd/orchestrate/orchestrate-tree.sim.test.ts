@@ -54,17 +54,19 @@ const treeOf = (seed: number): ReadonlyArray<number> => {
   const parents = [-1]
   const depth = [0]
   for (let index = 1; index < 3 + next(10); index++) {
-    const open = depth.flatMap((at, session) => (at < DEEPEST ? [session] : []))
-    const deepest = open.reduce((best, session) => ((depth[session] ?? 0) > (depth[best] ?? 0) ? session : best), 0)
-    const parent = next(3) === 0 ? (open[next(open.length)] ?? 0) : deepest
+    const open = [...depth.keys()].filter((session) => (depth[session] ?? 0) < DEEPEST)
+    // The first of the deepest open, as a strict-max scan finds it.
+    const deepest = open.toSorted((one, other) => (depth[other] ?? 0) - (depth[one] ?? 0) || one - other)[0] ?? 0
+    const parent = Option.getOrElse(Option.map(Option.liftPredicate(next(3), (flip) => flip === 0), () => open[next(open.length)] ?? 0), () => deepest)
     parents.push(parent)
     depth.push((depth[parent] ?? 0) + 1)
   }
   return parents
 }
 
-const childrenOf = (parents: ReadonlyArray<number>, index: number) => parents.flatMap((parent, child) => (parent === index ? [child] : []))
-const depthOf = (parents: ReadonlyArray<number>, index: number): number => (index <= 0 ? 0 : 1 + depthOf(parents, parents[index] ?? 0))
+const childrenOf = (parents: ReadonlyArray<number>, index: number) => [...parents.keys()].filter((child) => parents[child] === index)
+const depthOf = (parents: ReadonlyArray<number>, index: number): number =>
+  Option.match(Option.liftPredicate(index, (at) => at > 0), { onNone: () => 0, onSome: (at) => 1 + depthOf(parents, parents[at] ?? 0) })
 
 /** Each session's model: start its children one at a time, end its turn while they work, answer once each reported. */
 const script =
@@ -91,9 +93,10 @@ const pool = (now: () => number) =>
         .register(POOL, {
           pace: () =>
             Effect.sync(() =>
-              now() < Date.parse(PIN) + HOLD_MS
-                ? { ok: false, measured: true, reason: POOL_WORDS, retryAt: Date.parse(PIN) + HOLD_MS }
-                : { ok: true, measured: true, reason: "scripted room" },
+              Option.match(Option.liftPredicate(now(), (at) => at < Date.parse(PIN) + HOLD_MS), {
+                onSome: () => ({ ok: false, measured: true, reason: POOL_WORDS, retryAt: Date.parse(PIN) + HOLD_MS }),
+                onNone: () => ({ ok: true, measured: true, reason: "scripted room" }),
+              }),
             ),
           started: () => Effect.succeed({}),
         })
@@ -120,8 +123,7 @@ seeded("a tree up to 6 deep: every start admitted or held by the pool alone, nev
     // The tree the host holds is the drawn one: each node a session under its parent's.
     const sessionOf = new Map<number, string>([[0, root]])
     for (const session of world.sessions.values()) {
-      const index = /^node (\d+)$/.exec(Option.getOrElse(session.title, () => ""))?.[1]
-      if (index !== undefined) sessionOf.set(Number(index), session.id)
+      Option.map(Option.fromNullishOr(/^node (\d+)$/.exec(Option.getOrElse(session.title, () => ""))), (found) => sessionOf.set(Number(found[1]), session.id))
     }
     expect(sessionOf.size).toBe(parents.length)
     for (const [index, parent] of parents.entries()) {
@@ -132,8 +134,8 @@ seeded("a tree up to 6 deep: every start admitted or held by the pool alone, nev
     expect(Math.max(...parents.map((_, index) => depthOf(parents, index)))).toBeLessThanOrEqual(DEEPEST)
 
     // Admitted once each, or latched by the pool's hold in its own words first; nothing refused, no depth said.
-    const started = calls.filter((each) => each.kind === "call")
-    expect(started.map((each) => (each.kind === "call" ? each.description : "")).toSorted()).toEqual(
+    const started = calls.filter((each): each is Extract<CallLine, { readonly kind: "call" }> => each.kind === "call")
+    expect(started.map((each) => each.description).toSorted()).toEqual(
       parents.slice(1).map((_, at) => `node ${at + 1}`).toSorted(),
     )
     expect(calls.filter((each) => each.kind === "denied")).toEqual([])
