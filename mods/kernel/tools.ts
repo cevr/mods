@@ -213,14 +213,39 @@ const byName = <T extends { readonly name: string }>(left: T, right: T) => (left
  * called (riff 2026-12-12: 151 of 180 catalogued tools had no call in a day). A cell still calls each as
  * `tools.<name>`, and `tools.docs` and `tools.docs.search` still find it; only the description stops listing it.
  */
-export const FOLDED: ReadonlyArray<string> = ["browse", "fal", "lab"]
+export const FOLDED: ReadonlyArray<string> = ["browse", "fal", "lab", "leaf_review", "opencode_list_mcp", "opencode_session"]
 
-/** The folded namespace `name` is in, if any. */
-const foldedOf = (name: string): Option.Option<string> => Option.fromUndefinedOr(FOLDED.find((namespace) => name.startsWith(`${namespace}_`)))
+/**
+ * Tools the catalog folds by name, a set to a line that names each and nothing more: none of them had a call in 30,480
+ * turns (riff 2026-12-13). As with a namespace, each is still `tools.<name>` and `tools.docs` still finds it.
+ */
+export const FOLDED_SETS: ReadonlyArray<{ readonly set: string; readonly names: ReadonlyArray<string> }> = [
+  { set: "media", names: ["generate_image", "generate_video", "image"] },
+  {
+    set: "seldom used",
+    names: ["classify", "follow_up", "glob", "grep", "memory_forget", "model_next", "pane_agent", "pool_push", "pr", "question", "sessions_retention", "shared", "wake_check", "wake_fire"],
+  },
+]
+
+/** The fold `name` is in, if any: its namespace's `<namespace>_`, or its set's name. */
+const foldedOf = (name: string): Option.Option<string> =>
+  Option.orElse(
+    Option.map(Option.fromUndefinedOr(FOLDED.find((namespace) => name.startsWith(`${namespace}_`))), (namespace) => `${namespace}_`),
+    () => Option.map(Option.fromUndefinedOr(FOLDED_SETS.find((each) => each.names.includes(name))), (each) => each.set),
+  )
+
+/** Whether the catalog folds `name` into a namespace's or a set's line. */
+export const isFolded = (name: string): boolean => Option.isSome(foldedOf(name))
+
+const toolsWord = (count: number) => Bool.match(count === 1, { onTrue: () => "tool", onFalse: () => "tools" })
 
 /** A folded namespace's one line: its name, its tool count, and how to find one. */
 const foldedLine = (namespace: string, count: number): string =>
-  `- tools.${namespace}_* (${count} ${Bool.match(count === 1, { onTrue: () => "tool", onFalse: () => "tools" })}, not listed one by one): find one with \`tools.docs.search("${namespace} <what you want>")\`, read \`tools.docs(name)\`, then call \`tools.<name>(input)\`.`
+  `- tools.${namespace}* (${count} ${toolsWord(count)}, not listed one by one): find one with \`tools.docs.search("${namespace.slice(0, -1).replaceAll("_", " ")} <what you want>")\`, read \`tools.docs(name)\`, then call \`tools.<name>(input)\`.`
+
+/** A folded set's one line: the names it holds here, sorted, and how to read one. */
+const setLine = (set: string, names: ReadonlyArray<string>): string =>
+  `- tools.{${names.join(", ")}} (${set}, ${names.length} ${toolsWord(names.length)}, not listed one by one): read \`tools.docs(name)\`, then call \`tools.<name>(input)\`.`
 
 /**
  * The tools a cell reaches, as the model reads them in the kernel's
@@ -233,21 +258,34 @@ const foldedLine = (namespace: string, count: number): string =>
  * request saw: the session keeps that text (frozen.ts), and a tool that joins
  * a folded namespace later is told in a notice, never by a new count.
  */
+/** One tool's own catalog line, as the catalog writes a tool it does not fold: its path, its input and its first sentence. */
+export const toolLine = (tool: Reached): string => {
+  const cell = IN_A_CELL[tool.name]
+  return `- ${pathOf(tool.name)}(input: ${cell?.input ?? typeOf(tool.input)}): ${cell?.line ?? firstSentence(tool.description)}`
+}
+
 const byKey = Order.mapInput(Order.String, (each: { readonly key: string }) => each.key)
 
 export const catalog = (tools: ReadonlyArray<Reached>): string => {
-  const counts = new Map<string, number>()
+  const folds = new Map<string, Array<string>>()
   const lines: Array<{ readonly key: string; readonly line: string }> = []
   for (const tool of reachable(tools)) {
-    const namespace = foldedOf(tool.name)
-    if (Option.isSome(namespace)) {
-      counts.set(namespace.value, (counts.get(namespace.value) ?? 0) + 1)
+    const fold = foldedOf(tool.name)
+    if (Option.isSome(fold)) {
+      folds.set(fold.value, [...(folds.get(fold.value) ?? []), tool.name])
       continue
     }
-    const cell = IN_A_CELL[tool.name]
-    lines.push({ key: tool.name, line: `- ${pathOf(tool.name)}(input: ${cell?.input ?? typeOf(tool.input)}): ${cell?.line ?? firstSentence(tool.description)}` })
+    lines.push({ key: tool.name, line: toolLine(tool) })
   }
-  for (const [namespace, count] of counts) lines.push({ key: `${namespace}_`, line: foldedLine(namespace, count) })
+  for (const [fold, names] of folds) {
+    const sorted = [...names].sort()
+    lines.push(
+      Bool.match(fold.endsWith("_"), {
+        onTrue: () => ({ key: fold, line: foldedLine(fold, names.length) }),
+        onFalse: () => ({ key: Option.getOrElse(Arr.head(sorted), () => fold), line: setLine(fold, sorted) }),
+      }),
+    )
+  }
   return lines
     .sort(byKey)
     .map((each) => each.line)
