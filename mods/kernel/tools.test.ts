@@ -78,12 +78,13 @@ describe("the catalog", () => {
   test("gives the shell tool its input and line in a cell; its docs carry the handle's note", () => {
     const text = catalog([{ name: "shell", description: "Execute a shell command and return its handle.", input: { type: "object", properties: { action: { enum: ["run", "kill"] } } } }])
     expect(text).toBe(
-      "- tools.shell(input: { command: string, workdir?: string, timeout?: number, description?: string, background?: boolean }): Runs a command and resolves to a live handle whose methods (.wait, .kill, .refresh, .read) act on that shell.",
+      "- tools.shell(input: { command: string, workdir?: string, timeout?: number, description?: string, background?: boolean, detached?: boolean }): Runs a command and resolves to a live handle whose methods (.wait, .kill, .refresh, .read) act on that shell.",
     )
     const docs = docsOf("shell", "Execute a shell command and return its handle.")
     expect(docs).toContain("Execute a shell command and return its handle.\n\nIn a cell, `tools.shell({ command,")
     expect(docs).toContain("`await tools.shell.handle(id)`")
     expect(docs).toContain("The tool's other actions (check, wait, kill, list) are these methods in a cell")
+    expect(docs).toContain("In a subagent, `detached: true` (with `background: true`) starts a command that neither holds its report back nor is ended with it.")
     expect(docsOf("read", " Read a file. ")).toBe("Read a file.")
   })
 

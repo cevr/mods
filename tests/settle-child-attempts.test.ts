@@ -250,7 +250,9 @@ const decodeCall = Schema.decodeUnknownOption(Schema.fromJsonString(VerifyCall))
 const fixtureAnswer = (prompt: string, title: boolean, answered: boolean, gate: string) => {
   if (title) return Answer.Text({ text: "Fixture title" })
   if ((hasInput(prompt, denied) || hasInput(prompt, silentChild)) && !answered)
-    return Answer.Call({ id: "fixture_shell", tool: "shell", input: { command: `cat '${gate}'`, background: true } })
+    // Detached: a failed child's report ends its plain background shells (fork b721c8bf); this one outlives the
+    // failure, so its end can still wake the child.
+    return Answer.Call({ id: "fixture_shell", tool: "shell", input: { command: `cat '${gate}'`, background: true, detached: true } })
   const line = prompt.split("\n").find((item) => item.startsWith("fixture-call "))
   if (!answered && line) {
     const request = decodeCall(line.slice("fixture-call ".length))
@@ -849,12 +851,13 @@ const verifyHold = Effect.fn("LifecycleFixture.verifyHold")(function* (latch: ty
 const verifyLife = Effect.fn("LifecycleFixture.verifyLife")(function* (result: Effect.Success<ReturnType<typeof report>>) {
   const parse = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))
   const continued = yield* parse(lastLine(result.continued))
+  // The child's shell is detached (fork b721c8bf): it holds nothing back, so the failed child reads settled while it
+  // runs, and its row leaves the dock, until the shell's end wakes it.
   expect(continued).toMatchObject({
     child: result.child,
-    phase: Phase.cases.Continuing.make({ on: "Shell" }),
-    diagnostic: Diagnostic.cases.StepError.make({ cause: "PolicyDenied" }),
+    phase: { _tag: "Settled", outcome: "failed", cause: "PolicyDenied" },
   })
-  expect(result.shown).toEqual(["waiting"])
+  expect(result.shown).toEqual([])
   expect(result.traceRows).toEqual(["waiting", "undetermined", "waiting", "working", "working"])
   expect(result.earlier.exit <= result.earlier.terminal.at).toBe(true)
   expect(result.earlier.row).toBe("failed")
@@ -883,18 +886,18 @@ const verifyLife = Effect.fn("LifecycleFixture.verifyLife")(function* (result: E
   expect(result.silent.suppressed.remount).toEqual({ same: true, beforeLinger: [], afterLinger: [], afterClose: 0, afterSecondClose: 0 })
   const previous = yield* parse(lastLine(result.silent.previous))
   const current = yield* parse(lastLine(result.silent.current))
-  expect(previous).toMatchObject({ child: result.silent.child, phase: Phase.cases.Continuing.make({ on: "Shell" }) })
+  expect(previous).toMatchObject({ child: result.silent.child, phase: { _tag: "Settled", outcome: "failed", cause: "PolicyDenied" } })
   expect(current).toEqual(silent)
   expect(result.silent.scheduled.map(({ order }) => order)).toEqual(["shell-first", "owner-first"])
   for (const cut of result.silent.scheduled) {
-    expect(cut.live.map(({ state }) => state)).toEqual(["waiting"])
-    // A refetch paints nothing in between: the answer shown stays until a whole newer one replaces it, the
-    // superseded read's answer (still newer than the one shown) and then the coalesced read's.
-    expect(cut.acrossFirst.map(({ state }) => state)).toEqual(["waiting"])
-    expect(cut.outstanding.map(({ state }) => state)).toEqual(["waiting"])
-    expect(cut.shownWhileSuperseded).toEqual(["waiting"])
+    // Settled failed while its detached shell runs; a refetch paints nothing in between: the answer shown stays until
+    // a whole newer one replaces it.
+    expect(cut.live.map(({ state }) => state)).toEqual(["failed"])
+    expect(cut.acrossFirst.map(({ state }) => state)).toEqual(["failed"])
+    expect(cut.outstanding.map(({ state }) => state)).toEqual(["failed"])
+    expect(cut.shownWhileSuperseded).toEqual([])
     expect(cut.after).toEqual(undetermined)
-    expect(cut).toMatchObject({ activeDuringRead: true, activeAfter: false })
+    expect(cut).toMatchObject({ activeDuringRead: false, activeAfter: false })
     expect(previous).toHaveProperty("revision", cut.old)
     expect(current).toHaveProperty("revision", cut.accepted)
     expect(cut.accepted === cut.current && cut.current > cut.old).toBe(true)
@@ -985,9 +988,9 @@ if (import.meta.main && parentEnv.LIFECYCLE_FIXTURE_HOME) {
         }
         expect(result.content).toBe("string")
         expect(result.filtered).toBe(true)
-        expect(result.before).toContain(`${result.child} continuing (shell still running)`)
-        expect(result.before).toContain("step ended in error (PolicyDenied)")
-        expect(result.row).toBe("waiting")
+        // Its shell is detached, so it holds nothing back: the failed child reads settled until the shell's end wakes it.
+        expect(result.before).toContain(`${result.child} settled: failed (PolicyDenied)`)
+        expect(result.row).toBe("failed")
         expect(result.order).toHaveLength(3)
         expect(result.order.every((seq) => seq >= 0)).toBe(true)
         expect(result.order).toEqual([...new Set(result.order)].sort((left, right) => left - right))

@@ -69,7 +69,7 @@ const Event = Schema.Union([
   Schema.Struct({ ...Position, type: Schema.Literal("shell.created"), data: Schema.Struct({ info: Schema.Struct({
     id: Schema.String,
     status: Schema.String,
-    metadata: Schema.Struct({ sessionID: Schema.optionalKey(Schema.String), background: Schema.optionalKey(Schema.Boolean) }),
+    metadata: Schema.Struct({ sessionID: Schema.optionalKey(Schema.String), background: Schema.optionalKey(Schema.Boolean), detached: Schema.optionalKey(Schema.Boolean) }),
     time: Schema.Struct({ started: Schema.Finite }),
   }) }) }),
   Schema.Struct({ ...Position, type: Schema.Literal("experimental.job.updated"), data: Schema.Struct({ info: Schema.Struct({
@@ -487,7 +487,7 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     const at = item.time.started
     if (item.kind === "shell") {
       if (!item.shellID) return Effect.void
-      return registerWork(item.sessionID, item.shellID, { kind: "Shell", running, at, native: false, backgrounded: true })
+      return registerWork(item.sessionID, item.shellID, { kind: "Shell", running, at, native: false, backgrounded: true, ...(item.status === "cancelled" ? { cancelled: true } : {}) })
     }
     const work = { kind: "Child" as const, running, at, native: false, backgrounded: false }
     if (running) return registerWork(item.sessionID, item.id, { ...work, startEvent: event.id })
@@ -517,7 +517,7 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
         // A native shell can publish globally from its process scope. Its
         // host-issued session ID is revalidated in this location before use.
         if (!metadata.sessionID) return
-        return yield* registerWork(metadata.sessionID, id, { kind: "Shell", running: status === "running", at: time.started, native: true, backgrounded: metadata.background === true })
+        return yield* registerWork(metadata.sessionID, id, { kind: "Shell", running: status === "running", at: time.started, native: true, backgrounded: metadata.background === true, ...(metadata.detached === true ? { detached: true } : {}) })
       }
       case "shell.exited":
         return yield* shellExit(event.data.id, event.id, event.created)

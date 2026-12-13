@@ -109,7 +109,11 @@ export const Projection = Schema.Struct({
   work: Schema.optionalKey(Schema.Record(Schema.String, Schema.Struct({
     kind: Schema.Literals(["Shell", "Child"]), running: Schema.Boolean, at: Schema.Finite,
     native: Schema.Boolean, backgrounded: Schema.Boolean,
-    startEvent: Schema.optionalKey(Schema.String), ambiguous: Schema.optionalKey(Schema.Boolean), ...Seen,
+    startEvent: Schema.optionalKey(Schema.String), ambiguous: Schema.optionalKey(Schema.Boolean),
+    /** A shell started `detached: true`: it holds no report back and is not ended with one, so it is no work of the child's. */
+    detached: Schema.optionalKey(Schema.Boolean),
+    /** The host cancelled the shell's job: its exit brings no result. */
+    cancelled: Schema.optionalKey(Schema.Boolean), ...Seen,
   }))),
   stopAfter: Schema.optionalKey(Schema.Int),
   stopSeenIn: Schema.optionalKey(Schema.Int),
@@ -147,6 +151,9 @@ export const Fact = Schema.TaggedUnion({
   Work: { ...Owner, id: Schema.String, work: Schema.Struct({
     kind: Schema.Literals(["Shell", "Child"]), running: Schema.Boolean, at: Schema.Finite,
     native: Schema.Boolean, backgrounded: Schema.Boolean, startEvent: Schema.optionalKey(Schema.String),
+    detached: Schema.optionalKey(Schema.Boolean),
+    /** The host cancelled the shell's job (a failed child's report ends its shells): its exit brings no result. */
+    cancelled: Schema.optionalKey(Schema.Boolean),
   }) },
   StopRequested: { ...Owner, seq: Schema.Int },
   Attention: { ...Owner, id: Schema.String, kind: Schema.Literals(["permission", "question"]), at: Schema.Finite, open: Schema.Boolean,
@@ -198,6 +205,8 @@ const confirmExecution = (state: Projection, fact: typeof Fact.cases.Execution.T
 
 const withExit = (state: Projection, reason: Undetermined, stamp: Stamp): Projection => {
   const next = withoutShell(state, reason.shellID, stamp)
+  // A cancelled shell's end says nothing of the child's result: the host ended it with the child's report.
+  if (state.work?.[reason.shellID]?.cancelled === true) return next
   const segment = next.segment
   if (segment?.terminal?._tag !== "Ended" || segment.terminal.outcome !== "failed" || reason.exit.at < segment.point.at) return next
   const exits = Option.getOrElse(Option.fromUndefinedOr(next.exits), () => [])
@@ -248,11 +257,13 @@ const updateChildWork = (previous: StoredWork, work: Work, stamp: Stamp): Option
 const sameWork = (previous: StoredWork, work: Work, stamp: Stamp) =>
   previous.at === work.at && previous.running === work.running &&
   previous.native === work.native && previous.backgrounded === work.backgrounded &&
-  previous.startEvent === work.startEvent && previous.seenIn === stamp.seenIn
+  previous.startEvent === work.startEvent && previous.detached === work.detached && previous.seenIn === stamp.seenIn
 
 const withWork = (state: Projection, fact: typeof Fact.cases.Work.Type, stamp: Stamp): Projection => {
   const previous = state.work?.[fact.id]
   let work = fact.work
+  // The host cancelled the shell's job: its exit, before or after, brings no result.
+  if (work.kind === "Shell" && work.cancelled === true) return cancelledShell(state, fact.id, work, stamp)
   // A job's completion may precede the native exit. It cannot close the native process.
   if (previous?.native && !work.native) {
     if (previous.backgrounded || !work.backgrounded || !previous.running) return state
@@ -269,6 +280,15 @@ const withWork = (state: Projection, fact: typeof Fact.cases.Work.Type, stamp: S
     next.shellOwners = { ...state.shellOwners, [fact.id]: work.at }
   }
   return next
+}
+
+const cancelledShell = (state: Projection, id: string, work: Work, stamp: Stamp): Projection => {
+  const previous = state.work?.[id]
+  if (previous?.cancelled === true) return state
+  const { exits, ...rest } = state
+  const kept = Option.getOrElse(Option.fromUndefinedOr(exits), () => []).filter((exit) => exit.shellID !== id)
+  const next = { ...rest, rev: state.rev + 1, work: { ...state.work, [id]: { ...(previous ?? work), ...stamp, running: false, cancelled: true } } }
+  return kept.length === 0 ? next : { ...next, exits: kept }
 }
 
 const withAttention = (state: Projection, fact: typeof Fact.cases.Attention.Type, stamp: Stamp): Projection => {
@@ -469,7 +489,7 @@ const entries = <A>(items?: Readonly<Record<string, A>>) => Object.entries(Optio
  * restart) never shadows one that runs now.
  */
 export const workEvidence = (state: Projection, activation: Option.Option<number> = Option.none()): Option.Option<WorkEvidence> => {
-  const running = entries(state.work).filter(([, item]) => item.running)
+  const running = entries(state.work).filter(([, item]) => item.running && item.detached !== true)
   const work = running.find(([, item]) => Option.exists(activation, (now) => item.seenIn === now) && !item.ambiguous) ?? running[0]
   if (work) {
     const [id, item] = work
@@ -589,6 +609,12 @@ const incomparableOutcome = (terminal: Option.Option<Terminal>, snapshot: Snapsh
 }
 
 const claim = (phase: Phase, ...facts: ReadonlyArray<Evidence>) => ({ phase, facts })
+/**
+ * Whether a child's running work outlasts the end of its turn. A cut (interrupted) child's plain background shell
+ * still runs and its end starts the child's next period and report (the host's report after cancel), so the child
+ * continues on it; a child job still marked running under an interrupted round does not.
+ */
+const continuesPast = (outcome: string | undefined, work: WorkEvidence) => outcome !== "interrupted" || work.kind === "Shell"
 const continuing = ({ kind, facts }: WorkEvidence) => claim(Phase.cases.Continuing.make({ on: kind }), ...facts)
 const atExit = ({ shellID, exit, ...stamp }: typeof StoredExit.Type) =>
   claim(Phase.cases.Unknown.make({ reason: Undetermined.make({ shellID, exit }) }), evidence("exit", shellID, stamp))
@@ -603,7 +629,7 @@ const phaseOf = (state: Projection, snapshot: Snapshot, applicable: boolean, bac
   if (snapshot.latch && latchedAfter(state.segment, Option.fromUndefinedOr(snapshot.latchAt))) return session(snapshot.latch, "wake-mark")
   if (applicable && state.segment) return orderedPhase(state.segment, background, exit, uncertainInput(state, state.segment.point.seq))
   if (snapshot.running) return session(Phase.cases.Running.make({}), "session")
-  if (Option.isSome(background) && snapshot.outcome !== "interrupted") return continuing(background.value)
+  if (Option.isSome(background) && continuesPast(snapshot.outcome, background.value)) return continuing(background.value)
   if (snapshot.latch) return session(snapshot.latch, "wake-mark")
   if (snapshot.latchCancelled) return session(Phase.cases.Settled.make({ outcome: "interrupted", cause: "UserStop" }), "wake-mark")
   if (snapshot.latchFailed) return session(Phase.cases.Settled.make({ outcome: "failed", cause: "Unknown" }), "wake-mark")
@@ -645,7 +671,7 @@ const orderedPhase = (
   const execution = evidence("execution", point.id, segment)
   if (!terminal) return claim(Phase.cases.Running.make({}), execution)
   if (terminal._tag === "Shutdown") return claim(Phase.cases.Recovering.make({}), execution)
-  if (Option.isSome(background) && terminal.outcome !== "interrupted") {
+  if (Option.isSome(background) && continuesPast(terminal.outcome, background.value)) {
     const work = continuing(background.value)
     return claim(work.phase, execution, ...work.facts)
   }
