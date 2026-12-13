@@ -34,10 +34,10 @@ const world = () => {
         waitingFrom({
           running: running.has(sessionID),
           waits: waits.of(sessionID),
-          children: sessionID === PARENT ? [{ running: running.has(CHILD), waits: waits.of(CHILD) }] : [],
+          children: [{ running: running.has(CHILD), waits: waits.of(CHILD) }].filter(() => sessionID === PARENT),
           resting: rest(at).on,
         })),
-    parentOf: (sessionID) => Effect.succeed(sessionID === CHILD ? Option.some(PARENT) : Option.none()),
+    parentOf: (sessionID) => Effect.succeed(Option.liftPredicate(PARENT, () => sessionID === CHILD)),
     prices: () => Effect.succeed(Option.some(OPUS)),
     moved: () => Effect.succeed(false),
     ping: (sessionID) =>
@@ -132,6 +132,34 @@ describe("keep-warm at a subagent's finish", () => {
       }),
     ))
 
+  /** The background of a parent's idle: its own subagent while it runs, and every shell the subagent left. */
+  const parentListed = (childTurn: boolean, shells: number): Listed => [
+    ...[{ sessionID: PARENT }].filter(() => childTurn),
+    ...Array.from({ length: shells }, () => ({ sessionID: CHILD })),
+  ]
+
+  /** One random move of the two sessions: what each may do now, the one `choice` names. */
+  const move = (step: ReturnType<typeof steps>, w: World, run: { shells: number; calls: number; finishedAt: number }, choice: number) =>
+    Effect.gen(function* () {
+      const childTurn = w.running.has(CHILD)
+      const parentTurn = w.running.has(PARENT)
+      const idleCalls = w.waits.of(CHILD).tools === 0
+      const moves: ReadonlyArray<readonly [boolean, Effect.Effect<void>]> = [
+        [!childTurn, Effect.andThen(step.begin(CHILD), Effect.sync(() => void (run.finishedAt = Number.NaN)))],
+        [childTurn, Effect.suspend(() => step.call(CHILD, `call_${++run.calls}`))],
+        [childTurn && !idleCalls, Effect.suspend(() => Effect.forEach(Array.from({ length: run.calls }, (_, each) => `call_${each + 1}`), (id) => step.settle(CHILD, id), { discard: true })).pipe(Effect.andThen(step.next(CHILD)))],
+        [childTurn, Effect.sync(() => void (run.shells += 1))],
+        [childTurn && idleCalls, Effect.suspend(() => step.end(CHILD, Array.from({ length: run.shells }, () => ({ sessionID: CHILD })))).pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.map((at) => void (run.finishedAt = at)),
+        )],
+        [parentTurn, Effect.suspend(() => step.end(PARENT, parentListed(childTurn, run.shells)))],
+        [!parentTurn, step.begin(PARENT)],
+      ]
+      const [allowed, effect] = moves[choice] ?? [false, Effect.void]
+      if (allowed) yield* effect
+    })
+
   // Start, finish and ping in any order: after each of the subagent's finishes it is not pinged until it begins again;
   // after the last one, and the parent's last idle, neither is pinged and no schedule is left.
   for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
@@ -140,41 +168,19 @@ describe("keep-warm at a subagent's finish", () => {
         Effect.gen(function* () {
           const pick = generator(seed)
           const step = steps(keep, w)
-          let shells = 0
-          let calls = 0
-          let finishedAt = Number.NaN
+          const run = { shells: 0, calls: 0, finishedAt: Number.NaN }
           yield* step.begin(PARENT)
           for (let index = 0; index < 80; index++) {
-            const childTurn = w.running.has(CHILD)
-            const parentTurn = w.running.has(PARENT)
-            const choice = pick(7)
-            if (!childTurn && choice === 0) {
-              yield* step.begin(CHILD)
-              finishedAt = Number.NaN
-            } else if (childTurn && choice === 1) {
-              calls += 1
-              yield* step.call(CHILD, `call_${calls}`)
-            } else if (childTurn && choice === 2 && w.waits.of(CHILD).tools > 0) {
-              for (let each = 1; each <= calls; each++) yield* step.settle(CHILD, `call_${each}`)
-              yield* step.next(CHILD)
-            } else if (childTurn && choice === 3) shells += 1
-            else if (childTurn && choice === 4 && w.waits.of(CHILD).tools === 0) {
-              yield* step.end(CHILD, Array.from({ length: shells }, () => ({ sessionID: CHILD })))
-              finishedAt = yield* Clock.currentTimeMillis
-            } else if (parentTurn && choice === 5) {
-              const listed = [...(childTurn ? [{ sessionID: PARENT }] : []), ...Array.from({ length: shells }, () => ({ sessionID: CHILD }))]
-              yield* step.end(PARENT, listed)
-            } else if (!parentTurn && choice === 6) yield* step.begin(PARENT)
+            yield* move(step, w, run, pick(7))
             yield* step.wait(pick(4) * MINUTE + pick(60) * 1_000)
-            if (!Number.isNaN(finishedAt)) expect(w.pings.filter((ping) => ping.sessionID === CHILD && ping.at > finishedAt)).toEqual([])
+            const after = run.finishedAt
+            expect(w.pings.filter((ping) => ping.sessionID === CHILD && ping.at > after)).toEqual([])
           }
           // The last finish, then the parent's last idle, the subagent's shells still listed.
-          if (w.running.has(CHILD)) {
-            for (let each = 1; each <= calls; each++) yield* step.settle(CHILD, `call_${each}`)
-            yield* step.end(CHILD, Array.from({ length: shells + 1 }, () => ({ sessionID: CHILD })))
-          }
-          if (!w.running.has(PARENT)) yield* step.begin(PARENT)
-          yield* step.end(PARENT, Array.from({ length: shells + 1 }, () => ({ sessionID: CHILD })))
+          for (let each = 1; each <= run.calls; each++) yield* step.settle(CHILD, `call_${each}`)
+          yield* Effect.when(step.end(CHILD, Array.from({ length: run.shells + 1 }, () => ({ sessionID: CHILD }))), Effect.sync(() => w.running.has(CHILD)))
+          yield* Effect.when(step.begin(PARENT), Effect.sync(() => !w.running.has(PARENT)))
+          yield* step.end(PARENT, parentListed(false, run.shells + 1))
           const last = yield* Clock.currentTimeMillis
           yield* step.wait(3 * 60 * MINUTE)
           expect(w.pings.filter((ping) => ping.at > last)).toEqual([])
