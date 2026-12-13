@@ -5,7 +5,7 @@
 // does today, pinned beside each law (its own row). Every order is the fake host's, never the wall clock: a wall-time
 // bound only stops a test that would hang.
 import { describe, expect } from "bun:test"
-import { Context, Deferred, Effect, Layer, Scope } from "effect"
+import { Context, Deferred, Effect, Layer, Schema, Scope } from "effect"
 import { it } from "effect-bun-test"
 import type { Json } from "../frame.ts"
 import { Workers, type Cell } from "../service.ts"
@@ -26,29 +26,43 @@ interface End {
   readonly session: string
   readonly handle: string
   readonly outcome: string
+  readonly output: string
 }
 /** What one test saw, in order: the fake host's calls and answers, each cell's end, each wake. */
 interface Seen {
   readonly events: Array<string>
   readonly wakes: Array<End>
-  readonly woken: Deferred.Deferred<void>
+  readonly woken: Deferred.Deferred<true>
+  /** Done by a test once its cell 1 ended: the fake host's `slow` call answers then, or at its `ms` (an engine that holds the cell). */
+  readonly release: Deferred.Deferred<true>
 }
 
-/** The fake host: `slow` answers `{ n }` after `ms`, `mark` records its `at`; each call and answer is an event. */
+/** What a cell asks the fake host. */
+const Asked = Schema.Struct({ ms: Schema.optionalKey(Schema.Number), n: Schema.optionalKey(Schema.Number), at: Schema.optionalKey(Schema.String) })
+const askedOf = Schema.decodeUnknownSync(Asked)
+
+/**
+ * The fake host: `slow` answers `{ n }` once the test releases it (`release`, after its cell 1 ended), or at its `ms`
+ * when no release comes first (an engine that holds the cell until its calls settle, or a call left in flight across
+ * a restart); `mark` records its `at`; each call and answer is an event.
+ */
 const hostOf =
   (seen: Seen): Cell["call"] =>
   (name, input) =>
     Effect.gen(function* () {
-      const asked = input as { readonly ms?: number; readonly n?: number; readonly at?: string }
+      const asked = askedOf(input)
+      const n = asked.n ?? 1
       if (name === "slow") {
-        seen.events.push(`slow-start ${asked.n ?? 1}`)
-        yield* Effect.sleep(asked.ms ?? 300)
-        seen.events.push(`slow-settled ${asked.n ?? 1}`)
-        return { n: asked.n ?? 1 } as Json
+        seen.events.push(`slow-start ${n}`)
+        yield* Effect.timeoutOption(Deferred.await(seen.release), asked.ms ?? 300)
+        seen.events.push(`slow-settled ${n}`)
+        const answer: Json = { n }
+        return answer
       }
       if (name === "mark") {
         seen.events.push(`mark ${asked.at ?? ""}`)
-        return { marked: true } as Json
+        const answer: Json = { marked: true }
+        return answer
       }
       return yield* Effect.fail(new CallFailed({ message: `no tool ${name}` }))
     })
@@ -59,13 +73,13 @@ const inWorker =
   (program: { readonly program?: string }, seen: Seen, timeoutMs = 5_000) =>
   <A, E>(body: Effect.Effect<A, E, Workers | Work | Scope.Scope>) => {
     const waking = {
-      wake: (to: KernelSessionId, end: { readonly handle: string; readonly outcome: string }) =>
+      wake: (to: KernelSessionId, end: { readonly handle: string; readonly outcome: string; readonly output: string }) =>
         Effect.andThen(
           Effect.sync(() => {
             seen.events.push(`wake ${end.outcome}`)
-            seen.wakes.push({ session: to, handle: end.handle, outcome: end.outcome })
+            seen.wakes.push({ session: to, handle: end.handle, outcome: end.outcome, output: end.output })
           }),
-          Deferred.succeed(seen.woken, undefined),
+          Deferred.succeed(seen.woken, true),
         ),
     }
     return Effect.gen(function* () {
@@ -75,7 +89,7 @@ const inWorker =
     }).pipe(Effect.provide(Layer.merge(ProcessWorkers.layer({ ...program, timeoutMs, ...waking }), Layer.effect(Work, scratchWork))))
   }
 
-const seenOf = Effect.map(Deferred.make<void>(), (woken): Seen => ({ events: [], wakes: [], woken }))
+const seenOf = Effect.all({ woken: Deferred.make<true>(), release: Deferred.make<true>() }).pipe(Effect.map(({ woken, release }): Seen => ({ events: [], wakes: [], woken, release })))
 /** One cell through the fake host; its end is an event. */
 const runOf = (seen: Seen) => (source: string, label: string) =>
   Effect.gen(function* () {
@@ -84,6 +98,8 @@ const runOf = (seen: Seen) => (source: string, label: string) =>
     seen.events.push(`${label} ends`)
     return result
   })
+/** Releases the fake host's `slow` calls: the test's cell 1 ended. */
+const release = (seen: Seen) => Deferred.succeed(seen.release, true)
 /** Waits, with no cell open, for the first wake: at most `ms`, a bound that only stops a test that would hang. */
 const idleFor = (seen: Seen, ms: number) => Effect.timeoutOption(Deferred.await(seen.woken), ms)
 /** Snapshots the worker, starts a fresh one and restores it there. */
@@ -104,7 +120,24 @@ const JOB = "const job = async (n, ms) => { const v = await tools.slow({ ms, n }
  * It lacks (a) (settled() holds the cell), (b) (its continuation runs between cells, but its tool call is refused
  * as one from a cell that has ended), (c) (no wake) and (e) (pending promises are not carried; named `live`).
  */
-const ENGINES = [
+/** One engine's expectations, law by law. */
+interface Row {
+  readonly name: string
+  readonly program: { readonly program?: string }
+  readonly endsFirst: ReadonlyArray<string>
+  readonly between: ReadonlyArray<string>
+  readonly read: string
+  readonly wakes: number
+  readonly waits: string
+  readonly omitted: ReadonlyArray<string>
+  /** (g) the events after cell 1 ends and before cell 2 begins, and what cell 2 reads of the coroutine. */
+  readonly afterTimer: ReadonlyArray<string>
+  readonly coroutine: string
+  /** (h) the wakes of a continuation that awaits only a timer, and what it wrote. */
+  readonly timerWakes: ReadonlyArray<{ readonly outcome: string; readonly output: string }>
+}
+
+const ENGINES: ReadonlyArray<Row> = [
   {
     name: "psychoscript",
     program: { program: ProcessWorkers.PSYCHO_WORKER },
@@ -118,7 +151,12 @@ const ENGINES = [
     wakes: 1,
     /** (e) what the cell after the restore reads of the 2,000 waits, and the names the snapshot omitted. */
     waits: "2000",
-    omitted: [] as ReadonlyArray<string>,
+    omitted: [],
+    /** (g) the timer rings with no cell open, then the call is made, then the session is woken once. */
+    afterTimer: ["mark after the timer", "wake succeeded", "cell 2 begins"],
+    coroutine: "g done",
+    /** (h) one wake, its output with it. */
+    timerWakes: [{ outcome: "succeeded", output: "rang" }],
   },
   {
     name: "bun",
@@ -129,8 +167,13 @@ const ENGINES = [
     wakes: 0,
     waits: "ReferenceError: waits is not defined",
     omitted: ["waits"],
+    /** (g) its timer rings between cells, but the tool call after it is refused as one from a cell that has ended. */
+    afterTimer: ["cell 2 begins"],
+    coroutine: "Uncaught (after an earlier cell ended): Error: A tool call from a cell that has ended\nError: A tool call from a cell that has ended",
+    /** (h) no wake. */
+    timerWakes: [],
   },
-] as const
+]
 
 for (const engine of ENGINES)
   describe(`on ${engine.name}: a cell ends when its top level ends`, () => {
@@ -141,6 +184,7 @@ for (const engine of ENGINES)
           Effect.gen(function* () {
             const run = runOf(seen)
             const ended = yield* run("const pending = tools.slow({ ms: 1500, n: 1 }); 'started'", "cell 1")
+            yield* release(seen)
             expect(ended.display).toBe("started")
             expect(ended.cut).toBeUndefined()
             yield* idleFor(seen, 2_500)
@@ -156,6 +200,7 @@ for (const engine of ENGINES)
           Effect.gen(function* () {
             const run = runOf(seen)
             yield* run(`${JOB}; const p1 = job(1, 300); 'started'`, "cell 1")
+            yield* release(seen)
             yield* idleFor(seen, 3_000)
             const read = yield* run("await p1", "cell 2")
             expect(read.display).toBe(engine.read)
@@ -172,10 +217,12 @@ for (const engine of ENGINES)
           Effect.gen(function* () {
             const run = runOf(seen)
             const first = yield* run(`${JOB}; const p1 = job(1, 300); 'started'`, "cell 1")
+            yield* release(seen)
             yield* idleFor(seen, 3_000)
             yield* run("await p1", "cell 2")
             yield* run("'one more'", "cell 3")
-            yield* Effect.sleep(300)
+            // A barrier, not a wait: the worker answers it after every frame it sent before, a second wake included.
+            yield* Workers.use((workers) => workers.snapshot(session))
             expect(seen.wakes).toHaveLength(engine.wakes)
             if (engine.wakes === 0) return
             expect(seen.wakes.map((each) => [each.session, each.outcome])).toEqual([[session, "succeeded"]])
@@ -217,4 +264,38 @@ for (const engine of ENGINES)
           }),
         )
       }), 60_000)
+
+    it.scopedLive("(g) a coroutine a cell leaves awaits a timer, then calls a tool: with no cell open the timer rings, the call is made, and the session is woken once", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            const run = runOf(seen)
+            yield* run("const g = (async () => { await new Promise((r) => setTimeout(r, 200)); await tools.mark({ at: 'after the timer' }); return 'g done' })(); 'started'", "cell 1")
+            yield* idleFor(seen, 3_000)
+            const read = yield* run("let got; try { got = await g } catch (error) { got = error.name + ': ' + error.message }; got", "cell 2")
+            const at = seen.events.indexOf("cell 1 ends")
+            expect(seen.events.slice(at + 1, seen.events.indexOf("cell 2 begins") + 1)).toEqual([...engine.afterTimer])
+            expect(read.display).toBe(engine.coroutine)
+            yield* Workers.use((workers) => workers.snapshot(session))
+            expect(seen.wakes.map((each) => [each.session, each.outcome])).toEqual(engine.afterTimer.filter((each) => each === "wake succeeded").map(() => [session, "succeeded"]))
+          }),
+        )
+      }), 30_000)
+
+    it.scopedLive("(h) a continuation that awaits only a timer and ends wakes once, its output with the wake", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            const run = runOf(seen)
+            const first = yield* run("const h = (async () => { await new Promise((r) => setTimeout(r, 100)); console.log('rang'); return 1 })(); 'started'", "cell 1")
+            expect(first.display).toBe("started")
+            yield* idleFor(seen, 3_000)
+            yield* run("'next'", "cell 2")
+            yield* Workers.use((workers) => workers.snapshot(session))
+            expect(seen.wakes.map((each) => ({ outcome: each.outcome, output: each.output.trim() }))).toEqual([...engine.timerWakes])
+          }),
+        )
+      }), 30_000)
   })

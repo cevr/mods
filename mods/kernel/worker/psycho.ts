@@ -22,7 +22,7 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Path, FileSystem, Predicate, Result, Schedule, Schema } from "effect"
 import { Base64 } from "effect/encoding"
 import { parseSync, type Directive, type ExpressionStatement, type ImportDeclarationSpecifier, type Statement } from "oxc-parser"
-import { Host as Psycho, Runtime, toBytes } from "psychoscript/effect"
+import { Host as Psycho, Runtime, toBytes, type Runtime as Psychoscript } from "psychoscript/effect"
 import { Omission, type ContinuationOutcome, type Evaluation, type Json, type Listing, type Snapshot, type SnapshotBinding, type Withheld } from "../frame.ts"
 import { MAX_ATTACHMENTS_PER_CELL, MAX_BINDING_BYTES, MAX_CALLS_PER_CELL, MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_SOURCE_CHARS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
@@ -224,6 +224,8 @@ interface CellRun {
   over: boolean
   /** Its continuation was stopped at its compute bound. */
   stopped: boolean
+  /** Its program's runs: a save while it runs suspends the run and resumes it as the next, whose end alone is told. */
+  runs: number
 }
 /** The cell whose program makes a host call: the run's own, as psychoscript runs each program on its own context. */
 class CellOf extends Context.Service<CellOf, CellRun>()("dotfiles-opencode/kernel/psycho/CellOf") {}
@@ -428,6 +430,18 @@ export const makePsychoEvaluator =
           ),
         { type: "async" },
       ),
+      /**
+       * The cell's program after its top level waits on its own timers alone (`true`), or one rang (`false`): the first
+       * answers the cell, which runs on as its continuation, and its compute stands still while it waits.
+       */
+      rests: Psycho.fn(([waiting]) =>
+        Effect.map(Effect.serviceOption(CellOf), (cell) => {
+          for (const each of Option.toArray(cell)) {
+            if (waiting === true) Deferred.doneUnsafe(each.answered, Effect.succeed(true))
+            for (const tell of Option.toArray(Option.fromUndefinedOr(host.resting))) tell(each.id, waiting === true)
+          }
+        }),
+      ),
       /** The cell whose program runs this: a call it awaits is its own, never another cell's to wait on again. */
       cell: Psycho.fn(() => Effect.map(Effect.serviceOption(CellOf), (cell) => Option.getOrNull(Option.map(cell, (each) => each.id)))),
       /** Whether cell `id`'s program still runs. */
@@ -491,7 +505,10 @@ export const makePsychoEvaluator =
       )
     /** Runs a cell's program in the session to its end, as the cell's: none, or the failure the cell shows. */
     const runProgram = (code: string, cell: CellRun): Effect.Effect<Option.Option<string>, never, PsychoServices> =>
-      Effect.suspend(() => session.program(code).run()).pipe(
+      runOf(Effect.suspend(() => session.program(code, { runId: cell.id }).run()), cell)
+    /** Runs a cell's program (`run`) as cell `cell`'s: what it failed with to show, if it did. */
+    const runOf = (run: Effect.Effect<Psychoscript.Outcome, unknown, PsychoServices>, cell: CellRun): Effect.Effect<Option.Option<string>, never, PsychoServices> =>
+      run.pipe(
         Effect.provideService(CellOf, cell),
         Effect.map((result) => {
           if (result.ok) return Option.none()
@@ -593,6 +610,7 @@ export const makePsychoEvaluator =
           fiber: Option.none(),
           over: false,
           stopped: false,
+          runs: 0,
         }
         output = cellRun.output
         for (const text of strays) output.append(text)
@@ -639,7 +657,7 @@ export const makePsychoEvaluator =
         // A continuation's top level ended without a failure: only an ended program has one to show.
         let failure = Option.none<string>()
         if (!continues) failure = failureOf(yield* Fiber.join(ended))
-        if (continues) runFork(continued(cellRun, ended))
+        if (continues) runFork(continued(cellRun, ended, cellRun.runs))
         else {
           cellRun.over = true
           programs.delete(cellRun.id)
@@ -668,9 +686,11 @@ export const makePsychoEvaluator =
     const failureOf = (exit: Exit.Exit<Option.Option<string>>) =>
       Exit.match(exit, { onSuccess: (failed) => failed, onFailure: (cause) => Option.some(errorText(Cause.squash(cause))) })
     /** Tells the end of cell `cell`'s continuation, once its program ended: how, and what it wrote after its answer. */
-    const continued = (cell: CellRun, ended: Fiber.Fiber<Exit.Exit<Option.Option<string>>>) =>
+    const continued = (cell: CellRun, ended: Fiber.Fiber<Exit.Exit<Option.Option<string>>>, run: number) =>
       Effect.gen(function* () {
         const exit = yield* Fiber.join(ended)
+        // Suspended by a save and resumed: the resumed run tells the end.
+        if (cell.runs !== run) return
         cell.over = true
         programs.delete(cell.id)
         const failure = failureOf(exit)
@@ -682,26 +702,79 @@ export const makePsychoEvaluator =
         }
         for (const tell of Option.toArray(Option.fromUndefinedOr(host.continued))) tell(cell.id, outcome, cell.output.read())
       })
-    /** Saves the session whole, carried by its first binding by name; past the size, every binding is named too large. */
-    const save = (): Snapshot => {
-      // A continuation runs: the session cannot be saved now. The last save stands, and each binding written since is
-      // named, as one a restore would not bring back as it is.
-      if (programs.size > 0) {
-        const since = changedSince(savedCells)
-        return { bindings: lastSaved.bindings, omitted: [...lastSaved.omitted.filter((each) => !since.includes(each.name)), ...since.map((name): Omission => ({ name, reason: "live" }))] }
-      }
-      const names = [...written().keys()].sort()
+    /** A save's options: the state stays under the binding size once encoded. */
+    const saving = { maxBytes: Math.floor((MAX_BINDING_BYTES * 3) / 4) }
+    /**
+     * Saves the session whole, carried by its first binding by name; past the size, every binding is named too large.
+     * A continuation runs: its programs are suspended into the save and resumed in place. One that cannot be suspended
+     * now (a host call in flight) leaves the last save standing, and each binding written since is named `live`.
+     */
+    const save = (): Effect.Effect<Snapshot, never, PsychoServices> =>
+      Effect.gen(function* () {
+        const names = [...written().keys()].sort()
+        if (programs.size > 0) {
+          const suspended = yield* Effect.exit(suspendInPlace)
+          if (Exit.isSuccess(suspended)) return carry(names, suspended.value)
+          const since = changedSince(savedCells)
+          return { bindings: lastSaved.bindings, omitted: [...lastSaved.omitted.filter((each) => !since.includes(each.name)), ...since.map((name): Omission => ({ name, reason: "live" }))] }
+        }
+        if (names.length === 0) {
+          savedCells = written()
+          return { bindings: [], omitted: [] }
+        }
+        const saved = yield* Effect.exit(Effect.suspend(() => session.save(saving)))
+        if (Exit.isSuccess(saved)) return carry(names, saved.value)
+        savedCells = written()
+        return { bindings: [], omitted: names.map((name) => ({ name, reason: "too-large" as const })) }
+      })
+    /** The saved session `state`, carried by binding `names`' first; the others point at it. */
+    const carry = (names: ReadonlyArray<string>, state: Parameters<typeof toBytes>[0]): Snapshot => {
       savedCells = written()
-      if (names.length === 0) return { bindings: [], omitted: [] }
-      const saved = Effect.runSyncExit(session.save({ maxBytes: Math.floor((MAX_BINDING_BYTES * 3) / 4) }))
-      if (Exit.isFailure(saved)) return { bindings: [], omitted: names.map((name) => ({ name, reason: "too-large" as const })) }
       const [carrier = "", ...rest] = names
-      const carried: Json = { psychoscript: PSYCHOSCRIPT_VERSION, session: Base64.encode(toBytes(saved.value)) }
+      const carried: Json = { psychoscript: PSYCHOSCRIPT_VERSION, session: Base64.encode(toBytes(state)) }
       const bindings: Array<SnapshotBinding> = [{ name: carrier, value: carried }, ...rest.map((name) => ({ name, value: { in: carrier } }))]
       const live = new Set(names)
       lastSaved = { bindings, omitted: dead.filter((each) => live.has(each.name)) }
       return lastSaved
     }
+    /** Suspends every program running (the continuations) into one saved state, then runs each on from it. */
+    const suspendInPlace = Effect.gen(function* () {
+      const suspended = yield* Effect.suspend(() => session.suspend(saving))
+      const back = yield* Effect.orDie(runtime.experimental.resume(suspended.state))
+      session = back.session
+      yield* resumeRuns(back.programs)
+      return suspended.state
+    })
+    /**
+     * Runs resumed programs on, each as its cell's next run, whose end alone is told. One whose cell this worker never
+     * ran (a restore) runs as its own continuation, with no cell to answer.
+     */
+    const resumeRuns = (resumed: ReadonlyArray<{ readonly runId: string; readonly program: { readonly run: () => Effect.Effect<Psychoscript.Outcome, unknown, PsychoServices> } }>) =>
+      Effect.forEach(
+        resumed,
+        ({ runId, program }) =>
+          Effect.gen(function* () {
+            const cell = Option.getOrElse(Option.fromUndefinedOr(programs.get(runId)), () => orphanOf(runId))
+            programs.set(runId, cell)
+            cell.runs++
+            const fiber = yield* Effect.forkDetach(runOf(program.run(), cell))
+            cell.fiber = Option.some(fiber)
+            runFork(continued(cell, yield* Effect.forkDetach(Fiber.await(fiber)), cell.runs))
+          }),
+        { discard: true },
+      )
+    /** A cell an earlier worker ran, whose program a restore resumed: already answered, and its output its own. */
+    const orphanOf = (id: string): CellRun => ({
+      id,
+      output: newOutput(),
+      inflight: new Set(),
+      calls: 0,
+      answered: Deferred.makeUnsafe<boolean>(),
+      fiber: Option.none(),
+      over: false,
+      stopped: false,
+      runs: 0,
+    })
     /** Restores a saved session, if `bindings` carries one this build can read: the names it gave back. */
     const restoreSession = (bindings: ReadonlyArray<SnapshotBinding>) =>
       Effect.gen(function* () {
@@ -710,10 +783,17 @@ export const makePsychoEvaluator =
         if (Option.isNone(carried)) return []
         const bytes = Base64.decode(carried.value.session)
         if (Result.isFailure(bytes)) return []
-        const restored = yield* Effect.exit(runtime.experimental.restore(bytes.success))
-        if (Exit.isFailure(restored)) return []
-        session = restored.value
-        yield* settle("__kernelRestored()")
+        // A save taken while continuations ran holds them suspended: the session resumes, and they run on.
+        const reopened = yield* Effect.exit(
+          Effect.catch(
+            Effect.map(runtime.experimental.restore(bytes.success), (idle) => ({ session: idle, programs: [] })),
+            () => runtime.experimental.resume(bytes.success),
+          ),
+        )
+        if (Exit.isFailure(reopened)) return []
+        session = reopened.value.session
+        yield* settle(`__kernelRestored(${reopened.value.programs.length > 0})`)
+        yield* resumeRuns(reopened.value.programs)
         yield* readDead
         const have = new Set([...written().keys(), ...(yield* globalNames)])
         return bindings.flatMap((each) => {
@@ -763,8 +843,8 @@ export const makePsychoEvaluator =
           for (const fiber of Option.toArray(cell.fiber)) runFork(Fiber.interrupt(fiber))
         }
       },
-      snapshot: (): Snapshot => {
-        if (!tripped) return save()
+      snapshot: (): Snapshot | Promise<Snapshot> => {
+        if (!tripped) return run(save())
         retireIn(200)
         return lastSaved
       },

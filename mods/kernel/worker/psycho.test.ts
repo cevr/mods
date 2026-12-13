@@ -222,12 +222,12 @@ const PINS = {
       ),
   },
   timers: {
-    words: "Timers fire while a cell runs: one that falls due between calls fires during the next call.",
+    words: "Timers fire whether a cell runs or not: a timer a cell leaves runs on after the cell answers, and its end wakes the session.",
     check: inWorker(DEFAULT)(
         Effect.gen(function* () {
-          // Due at once, as the cell ends: the cell's host calls end with it, so the timer falls due between the calls.
-          expect(yield* shows("let fired = 0; setTimeout(() => { fired++ }, 0); fired")).toBe("0")
-          expect(yield* shows("const at = fired; await new Promise((r) => setTimeout(r, 10)); [at, fired].join(' ')")).toBe("0 1")
+          // Due at once, after the cell's top level: it rings in the cell's continuation, with no cell open.
+          expect(yield* shows("let fired = 0; const rung = new Promise((r) => setTimeout(() => { fired++; r() }, 0)); fired")).toBe("0")
+          expect(yield* shows("await rung; fired")).toBe("1")
         }),
       ),
   },

@@ -137,7 +137,7 @@ export const PSYCHOSCRIPT_SENTENCES = {
   whole: `The session is stored whole, up to ${Math.floor((MAX_BINDING_BYTES * 3) / 4 / 1024 / 1024)} MiB; past that the result names every binding lost. reset: true starts an empty kernel.`,
   imports: "Imports: node:fs, node:fs/promises and node:path only; a package or a file cannot be imported.",
   language: "Not in this language: circular values (an object that holds itself, or an array that holds itself, throws), Proxy, Reflect, #private class members, Symbol(), Intl, and typed arrays other than Uint8Array.",
-  timers: "Timers fire while a cell runs: one that falls due between calls fires during the next call.",
+  timers: "Timers fire whether a cell runs or not: a timer a cell leaves runs on after the cell answers, and its end wakes the session.",
   limit: "past it the cell is cut and its bindings are kept, and the kernel restarts.",
   regex: "One regular expression runs to its end without yielding (one that backtracks without end gives up after about a second and answers false), so a cut waits for it; a cut it holds too long kills the kernel, and bindings since the last call are lost.",
 } as const

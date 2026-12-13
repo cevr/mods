@@ -144,6 +144,10 @@ interface Running {
   computeLeft: number
   computeAt: number
   computeTimer: Option.Option<Fiber.Fiber<void>>
+  /** The continuation waits on its timers alone: its compute stands still. */
+  resting: boolean
+  /** Its end, told before its answer (a timer due at once): woken by once the answer comes. */
+  endedEarly: Option.Option<Extract<Response, { type: "continued" }>>
 }
 
 /** One worker process and what is in flight on it. */
@@ -373,7 +377,7 @@ export const layer = (config: Config) =>
       /** Runs the continuation's compute clock while none of its calls is in flight; spent, the worker stops it (`stop`). */
       const runCompute = (handle: Handle, running: Running) =>
         Effect.gen(function* () {
-          if (!running.continuing || Option.isSome(running.computeTimer) || running.inflight > 0) return
+          if (!running.continuing || running.resting || Option.isSome(running.computeTimer) || running.inflight > 0) return
           running.computeAt = yield* Clock.currentTimeMillis
           const timer = yield* Effect.sleep(Math.max(0, running.computeLeft)).pipe(
             Effect.andThen(Effect.sync(() => (running.computeTimer = Option.none()))),
@@ -390,6 +394,20 @@ export const layer = (config: Config) =>
           running.computeTimer = Option.none()
           yield* Fiber.interrupt(timer.value)
           running.computeLeft -= (yield* Clock.currentTimeMillis) - running.computeAt
+        })
+
+      /** A continuation ended: its session is woken once, by the handle its cell's answer named; told before the answer, once it comes. */
+      const ended = (handle: Handle, frame: Extract<Response, { type: "continued" }>) =>
+        Effect.gen(function* () {
+          const early = Option.filter(handle.running, (running) => running.id === frame.id && !running.decided)
+          for (const running of Option.toArray(early)) running.endedEarly = Option.some(frame)
+          const found = Option.fromUndefinedOr(handle.continuations.get(frame.id))
+          if (Option.isNone(found)) return
+          const running = found.value
+          handle.continuations.delete(frame.id)
+          yield* pauseCompute(running)
+          for (const wake of Option.toArray(Option.fromUndefinedOr(config.wake)))
+            yield* wake(running.session, { handle: continuationIdOf(running), outcome: frame.outcome, output: frame.output })
         })
 
       /** The cell a call frame is of: the one it names (the running cell or a continuation), else the running cell. */
@@ -694,6 +712,7 @@ export const layer = (config: Config) =>
                 running.computeLeft = config.timeoutMs
                 handle.continuations.set(running.id, running)
                 yield* runCompute(handle, running)
+                for (const early of Option.toArray(running.endedEarly)) yield* ended(handle, early)
               }
               const { ok, display, truncated, bindings, attached } = frame
               Deferred.doneUnsafe(running.ended, Effect.succeed(Ending.cases.evaluated.make({ evaluation: { ok, display, truncated, bindings, attached } })))
@@ -701,15 +720,15 @@ export const layer = (config: Config) =>
           // A cut is answered twice under one id: `cutting`, then the cell as it stood.
           if (frame.type === "cut") return Effect.sync(() => take(handle, `${frame.id}/cut`, frame))
           // A continuation ended: its session is woken once, by the handle its cell's answer named.
-          if (frame.type === "continued")
+          if (frame.type === "continued") return ended(handle, frame)
+          // A continuation rests on its timers, or runs again: its compute clock stands still while it rests.
+          if (frame.type === "resting")
             return Effect.gen(function* () {
-              const found = Option.fromUndefinedOr(handle.continuations.get(frame.id))
-              if (Option.isNone(found)) return
-              const running = found.value
-              handle.continuations.delete(frame.id)
-              yield* pauseCompute(running)
-              for (const wake of Option.toArray(Option.fromUndefinedOr(config.wake)))
-                yield* wake(running.session, { handle: continuationIdOf(running), outcome: frame.outcome, output: frame.output })
+              for (const running of Option.toArray(madeBy(handle, Option.some(frame.id)))) {
+                running.resting = frame.resting
+                if (frame.resting) yield* pauseCompute(running)
+                else yield* runCompute(handle, running)
+              }
             })
           return Effect.sync(() => take(handle, frame.id, frame))
         })
@@ -733,8 +752,8 @@ export const layer = (config: Config) =>
                     for (const running of Option.toArray(madeBy(handle, Option.fromUndefinedOr(frame.cell))))
                       for (const record of Option.toArray(yield* register(handle, running, frame, clocks))) launches.push(launch(handle, running, record))
                 }
-                for (const each of launches) yield* each
-                for (const clock of clocks) yield* clock
+                // Started before the next chunk's frames too: an answer in the next chunk finds them started.
+                yield* startedFirst(launches, clocks)
                 if (read.error !== undefined) return yield* Effect.fail(read.error)
               }),
             ),
@@ -887,6 +906,8 @@ export const layer = (config: Config) =>
           computeLeft: 0,
           computeAt: 0,
           computeTimer: Option.none(),
+          resting: false,
+          endedEarly: Option.none(),
         }
         handle.running = Option.some(running)
         // An automation's cell has no session to wake: its compute is killed past the limit, as before the cut.

@@ -129,6 +129,8 @@ export const Response = Schema.Union([
   Schema.Struct({ type: Schema.Literal("evaluated"), id: Schema.String, ...evaluationFields, continues: Schema.optionalKey(Schema.Boolean) }),
   /** The continuation of cell `id` ended: how, and what it wrote after its cell answered. */
   Schema.Struct({ type: Schema.Literal("continued"), id: Schema.String, outcome: ContinuationOutcome, output: Schema.String }),
+  /** The continuation of cell `id` waits on its timers alone (`resting`), or runs again at their deadline: its compute stands still while it rests. */
+  Schema.Struct({ type: Schema.Literal("resting"), id: Schema.String, resting: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, ...snapshotFields }),
   Schema.Struct({ type: Schema.Literal("restored"), id: Schema.String, names: Schema.Array(Schema.String) }),
   /** A call the cell made; `explicit` when the cell asked for its handle (`tools.start`, or a promise it did not await in the tick it made it). */

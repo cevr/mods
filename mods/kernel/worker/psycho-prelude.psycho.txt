@@ -3,38 +3,64 @@
 "use strict";
 const __kernelTimers = new Map();
 let __kernelTimerId = 0;
-// One host sleep stands for every timer: it rings at the earliest deadline, fires each timer due, and arms the next.
-// So the timers cost two pending promises however many there are, and a restore that arms them again adds no more.
-// A cell's host calls end with the cell, so each cell arms the sleep again (__kernelResume); the last arming alone fires.
-let __kernelWheel = { armed: null, at: Infinity };
-function __kernelArm() {
-  const armed = {};
+// One host sleep stands for every timer a cell owns (the cell that set it, its continuation after it answered): it
+// rings at the earliest deadline, fires each of them due, and arms the next. So the timers cost two pending promises
+// per cell however many there are. The sleep is armed in the program of the timers' own cell only, so a timer rings
+// in that cell or in its continuation, never inside another cell: a cell's program waits for its own timers after its
+// top level (__kernelDrain), so they ring with no cell open.
+const __kernelWheels = new Map();
+function __kernelEarliest(owner) {
   let at = Infinity;
-  for (const timer of __kernelTimers.values()) if (timer.until < at) at = timer.until;
-  __kernelWheel = { armed, at };
+  for (const timer of __kernelTimers.values()) if (timer.cell === owner && timer.until < at) at = timer.until;
+  return at;
+}
+function __kernelArm(owner) {
+  if (owner !== __kernel.cell()) return;
+  const at = __kernelEarliest(owner);
+  const armed = {};
+  __kernelWheels.set(owner, { armed, at });
   if (at === Infinity) return;
   __kernel.sleep(Math.max(0, at - __kernel.now())).then(() => {
-    if (__kernelWheel.armed !== armed) return;
+    const wheel = __kernelWheels.get(owner);
+    if (wheel === undefined || wheel.armed !== armed) return;
     const now = __kernel.now();
     const due = [];
-    for (const [id, timer] of __kernelTimers) if (timer.until <= now) due.push([id, timer]);
+    for (const [id, timer] of __kernelTimers) if (timer.cell === owner && timer.until <= now) due.push([id, timer]);
     due.sort((a, b) => a[1].until - b[1].until || a[0] - b[0]);
     for (const [id, timer] of due) {
       if (timer.every === undefined) __kernelTimers.delete(id);
       else timer.until = now + timer.every;
     }
-    __kernelArm();
+    __kernelArm(owner);
     // Each in its own turn: one that throws stops none of the others, and one cleared by an earlier one never fires.
     for (const [id, timer] of due) Promise.resolve().then(() => {
       if (timer.every === undefined ? timer.cleared === true : __kernelTimers.get(id) !== timer) return;
       timer.fn(...timer.args);
     });
+    Promise.resolve().then(() => __kernelRang(owner));
   });
+}
+// The programs waiting for a cell's timers to ring (__kernelDrain), by the cell.
+const __kernelRingers = new Map();
+function __kernelRing(owner) {
+  return new Promise((resolve) => {
+    const waiting = __kernelRingers.get(owner) || [];
+    waiting.push(resolve);
+    __kernelRingers.set(owner, waiting);
+  });
+}
+function __kernelRang(owner) {
+  const waiting = __kernelRingers.get(owner);
+  if (waiting === undefined) return;
+  __kernelRingers.delete(owner);
+  for (const resolve of waiting) resolve();
 }
 /** Keeps a new timer: the sleep is armed again only when it is due before the one already armed. */
 function __kernelAdd(id, timer) {
+  timer.cell = __kernel.cell();
   __kernelTimers.set(id, timer);
-  if (timer.until < __kernelWheel.at) __kernelArm();
+  const wheel = __kernelWheels.get(timer.cell);
+  if (wheel === undefined || timer.until < wheel.at) __kernelArm(timer.cell);
 }
 function setTimeout(fn, ms = 0, ...args) {
   const id = ++__kernelTimerId;
@@ -43,8 +69,11 @@ function setTimeout(fn, ms = 0, ...args) {
 }
 function clearTimeout(id) {
   const timer = __kernelTimers.get(id);
-  if (timer !== undefined) timer.cleared = true;
+  if (timer === undefined) return;
+  timer.cleared = true;
   __kernelTimers.delete(id);
+  // Its cell's program waiting on its timers alone ends when none is left.
+  if (__kernelEarliest(timer.cell) === Infinity) __kernelRang(timer.cell);
 }
 function setInterval(fn, ms = 0, ...args) {
   const id = ++__kernelTimerId;
@@ -56,8 +85,11 @@ function clearInterval(id) { clearTimeout(id) }
 const __kernelOpen = new Set();
 // After a restore: the host calls the saved session awaited died with its worker. Timers are set again from their
 // deadlines, and each call still awaited fails, named lost, instead of hanging.
-function __kernelRestored() {
-  __kernelArm();
+function __kernelRestored(resumed) {
+  // The cells that set them are gone with the worker: the next cell takes them. A resumed session's programs still
+  // wait for their own (each program keeps its cell's id).
+  if (!resumed) for (const timer of __kernelTimers.values()) timer.cell = null;
+  if (!resumed) __kernelWheels.clear();
   for (const open of __kernelOpen) open.reject(Object.assign(new Error("This call was in flight when the kernel stopped, and was lost with it; its tool may have run"), { name: "CallLost" }));
   __kernelOpen.clear();
 }
@@ -73,13 +105,27 @@ function __kernelWait(open) {
 }
 // A call a continuation awaits is its own to wait on: only one whose cell's program ended is waited on again.
 function __kernelResume() {
-  __kernelArm();
+  const me = __kernel.cell();
+  for (const timer of __kernelTimers.values()) if (timer.cell === null) timer.cell = me;
+  __kernelArm(me);
   for (const open of __kernelOpen) if (open.cell === null || !__kernel.running(open.cell)) __kernelWait(open);
 }
 // After a cell's top level: its program waits for the host calls the cell left in flight, so what follows them runs
 // (the cell's continuation, the cell already answered), until two looks in a row find none.
+// Its own timers count too: with only them left the cell answers, and its program waits for them to ring (its
+// compute standing still meanwhile), then for what they woke.
 async function __kernelDrain() {
-  for (let quiet = 0; quiet < 2; ) quiet = (await __kernel.drain()) === 0 ? quiet + 1 : 0;
+  const me = __kernel.cell();
+  for (let quiet = 0; quiet < 2; ) {
+    if ((await __kernel.drain()) > 0) quiet = 0;
+    else if (__kernelEarliest(me) === Infinity) quiet++;
+    else {
+      __kernel.rests(true);
+      await __kernelRing(me);
+      __kernel.rests(false);
+      quiet = 0;
+    }
+  }
 }
 function queueMicrotask(fn) { Promise.resolve().then(fn) }
 function __kernelErrorText(e) {

@@ -68,6 +68,8 @@ export interface Host {
   readonly current?: () => Option.Option<string>
   /** Tells the end of cell `id`'s continuation (an engine whose cells run on past their top level): how, and what it wrote. */
   readonly continued?: (id: string, outcome: ContinuationOutcome, output: string) => void
+  /** Tells that cell `id`'s continuation waits on its timers alone (`true`), or runs again (`false`). */
+  readonly resting?: (id: string, resting: boolean) => void
 }
 
 // ── calls and their marks ───────────────────────────────────────────────────
@@ -846,8 +848,11 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       if (running) output.append(`Uncaught: ${errorText(cause)}`)
       else if (strays.length < MAX_STRAY_ERRORS) strays.push(`Uncaught (after an earlier cell ended): ${errorText(cause)}`)
     },
-    /** The declarations as source, then every other binding as a clone. Runs no code a cell wrote. */
-    snapshot: (): Snapshot => {
+    /**
+     * The declarations as source, then every other binding as a clone. Runs no code a cell wrote. At once here; an
+     * engine that suspends its continuations into the snapshot answers it later (psycho.ts).
+     */
+    snapshot: (): Snapshot | Promise<Snapshot> => {
       const globals = namespace()
       const sources = declarations.snapshot(globals)
       const values = new BindingMap<string, unknown>()
@@ -977,6 +982,12 @@ const settled = async (inflight: ReadonlyArray<Flight>, id: string, continues: b
   while (!continues && owned().length > 0) await Promise.allSettled(owned().map((each) => each.reply))
 }
 
+/** `f` of `value`, at once when it is one, else once it settles (a snapshot an engine answers later). */
+const after = <A, B>(value: A | Promise<A>, f: (value: A) => B | Promise<B>): B | Promise<B> => {
+  if (value instanceof Promise) return value.then(f)
+  return f(value)
+}
+
 /** Whether a cell answered at its top level with work still running, as its continuation (psychoscript). */
 const continuesOf = (result: Evaluation) => "continues" in result && result.continues === true
 
@@ -1084,6 +1095,7 @@ export const runWorker = async (
       },
       current: () => Option.map(active, (each) => each.id),
       continued: (id, outcome, output) => void transport.send({ type: "continued", id, outcome, output }).catch(die),
+      resting: (id, resting) => void transport.send({ type: "resting", id, resting }).catch(die),
     },
     workingDirectory,
   )
@@ -1130,19 +1142,20 @@ export const runWorker = async (
             Option.flatMap(cell, (each) => each.result),
             () => stood.evaluation,
           )
-          const snapshot = evaluator.snapshot()
           const told = new Map(request.calls.map((each) => [each.call, each]))
           const itemsOf = (ledger: Ledger) =>
             [...made].flatMap(([call, mark]) =>
               Option.toArray(Option.filter(mark.item, (item) => item.ledger === ledger)).map((item) => ({ index: item.index, started: startedOf(told, call) })),
             )
           const maps = stood.ledgers.map((ledger) => mapRecord(ledger, itemsOf(ledger)))
-          const answer = () => transport.send({ type: "cut", id: request.id, ...evaluation, snapshot, maps, sleeps: stood.sleeps })
-          // A cell still running closes its output first; one that ended (and waits on its calls) closed it then.
-          return Option.match(
-            Option.filter(cell, (each) => Option.isNone(each.result)),
-            { onNone: answer, onSome: (each) => transport.endOutput(each.token).then(answer) },
-          )
+          return after(evaluator.snapshot(), (snapshot) => {
+            const answer = () => transport.send({ type: "cut", id: request.id, ...evaluation, snapshot, maps, sleeps: stood.sleeps })
+            // A cell still running closes its output first; one that ended (and waits on its calls) closed it then.
+            return Option.match(
+              Option.filter(cell, (each) => Option.isNone(each.result)),
+              { onNone: answer, onSome: (each) => transport.endOutput(each.token).then(answer) },
+            )
+          })
         })
     )
   }
@@ -1162,7 +1175,7 @@ export const runWorker = async (
       // A cut or a continuation's stop: served whether a cell runs or not.
     } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell runs`))
     else if (request.type === "evaluate") evaluate(request).catch(die)
-    else if (request.type === "snapshot") await transport.send({ type: "snapshot", id: request.id, ...evaluator.snapshot() })
+    else if (request.type === "snapshot") await after(evaluator.snapshot(), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
     else await transport.send({ type: "restored", id: request.id, names: await evaluator.restore(request.bindings) })
   }
 }
