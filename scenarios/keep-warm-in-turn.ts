@@ -6,15 +6,17 @@
 //
 // The knob: the cache's lifetime, named by a fixture plugin's markers (`cache_control` with a 20s ttl, the way the
 // fork writes them for Anthropic), so the ping is due 10s after the turn's request (the lifetime less its margin).
-// Every step is proved by its event, never by a timed wait: the shell call starts (it touches `started`), the ping
-// reaches the stub, and only then does the scenario write `release`, which ends the call. The control run carries
-// no markers, so keep-warm keeps no window; it releases the call once it started.
+// Every step is proved by its event, never by a timed wait: each wait reads the server (or the stub's log) again on
+// each server event or stub request, until it holds. The first answer (the session idle with it), the
+// shell call started (its tool part in the transcript), the ping reaching the stub, and only then does the scenario write `release`,
+// which ends the call; then the answer after it. The control run carries no markers, so keep-warm keeps no window;
+// it releases the call once it started.
 //
 // Run: OPENCODE_DEV=<opencode checkout> SCENARIO_OUT=out bunx opencode-drive run scenarios/keep-warm-in-turn.ts
 // It writes, under SCENARIO_OUT: keep-warm-in-turn.json (the checks, both runs' stub requests and transcripts); it
 // fails when a check fails.
 import { BunServices } from "@effect/platform-bun"
-import { Array as Arr, Console, Effect, FileSystem, Option, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Console, Duration, Effect, FileSystem, Option, Queue, Schedule, Schema, Stream } from "effect"
 import { Llm, OpenCodeDriver } from "./test-driver.ts"
 
 const env = (name: string) => Option.fromUndefinedOr(import.meta.env[name])
@@ -25,7 +27,7 @@ const TTL = "20s"
 const FIRST = "Say hello."
 const ASK = "Wait for the release."
 const DONE = "The release came."
-const COMMAND = "touch started; while [ ! -f release ]; do sleep 0.1; done; echo released"
+const COMMAND = "while [ ! -f release ]; do sleep 0.1; done; echo released"
 const PING = "This is a keep-alive request"
 const fixture = `${out}/keep-warm-fixture`
 
@@ -64,11 +66,6 @@ const usage = (prompt: number, read: number, write: number) =>
     choices: [],
     usage: { prompt_tokens: prompt, completion_tokens: 4, total_tokens: prompt + 4, prompt_tokens_details: { cached_tokens: read, cache_write_tokens: write } },
   })
-
-interface Frame {
-  readonly lines: ReadonlyArray<{ readonly spans: ReadonlyArray<{ readonly text: string }> }>
-}
-const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) => span.text).join("").trimEnd()).join("\n")
 
 type Kind = "title" | "ping" | "first" | "call" | "after"
 interface Seen {
@@ -130,32 +127,50 @@ const run = (keepWarm: boolean) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem
         const seen: Array<Seen> = []
+        // What wakes a wait: each server event, and each request the stub is sent. The driver's client fails on an
+        // event of this server it cannot read, so the stream subscribes again (at most a thousand times); each subscription opens with
+        // `server.connected`, which wakes the wait to read what changed in between.
+        const changes = yield* Queue.unbounded<string>()
+        yield* Effect.forkScoped(
+          opencode.event.subscribe().pipe(Stream.retry(Schedule.recurs(1_000)), Stream.runForEach((event) => Queue.offer(changes, event.type))),
+          { startImmediately: true },
+        )
+        const told = (kind: Kind) => Stream.fromEffect(Queue.offer(changes, `stub.${kind}`)).pipe(Stream.drain)
         yield* llm.serve((request) => {
           const s = encode(request)
           const kind = kindOf(s)
           seen.push({ kind, body: objectOf(decode(s)) })
           if (kind === "title") return Stream.make(Llm.text("release wait"), Llm.finish())
-          if (kind === "ping") return Stream.make(Llm.text("OK"), usage(48_100, 48_000, 20), Llm.finish())
+          if (kind === "ping") return Stream.concat(told(kind), Stream.make(Llm.text("OK"), usage(48_100, 48_000, 20), Llm.finish()))
           if (kind === "first") return Stream.make(Llm.text("Hello."), usage(48_000, 0, 48_000), Llm.finish())
           if (kind === "after") return Stream.make(Llm.text(DONE), usage(48_300, 48_200, 100), Llm.finish())
           return Stream.make(Llm.toolCall({ index: 0, id: "call_wait", name: "shell", input: { command: COMMAND } }), usage(48_200, 48_000, 200), Llm.finish("tool-calls"))
         })
-        const until = <E>(what: string, probe: Effect.Effect<boolean, E>, times = 600) =>
-          probe.pipe(
-            Effect.flatMap((found) => Effect.when(Effect.fail(what), Effect.succeed(!found))),
-            Effect.retry({ schedule: Schedule.spaced("100 millis"), times }),
+        /** Read `probe` now and again on each change until it holds; a minute only bounds the wait. */
+        const until = <E>(what: string, probe: Effect.Effect<boolean, E>) => {
+          const loop: Effect.Effect<void, E> = Queue.clear(changes).pipe(
+            Effect.andThen(probe),
+            Effect.flatMap((held) => Effect.when(Queue.take(changes).pipe(Effect.andThen(Effect.suspend(() => loop))), Effect.succeed(!held))),
+            Effect.asVoid,
           )
-        const shown = (needle: string) => ui.capture().pipe(Effect.map((frame) => text(frame).includes(needle)))
+          return loop.pipe(Effect.timeoutOrElse({ duration: Duration.minutes(1), orElse: () => Effect.fail(`keep-warm-in-turn: ${what} never came`) }))
+        }
+        const transcript = Effect.gen(function* () {
+          const page = yield* opencode.session.list()
+          return yield* Effect.forEach(Arr.take(page.data, 1), (session) => opencode.session.context({ sessionID: session.id }))
+        })
+        /** The session idle, its transcript holding `needle`. */
+        const answered = (needle: string) =>
+          Effect.all([opencode.session.active(), transcript]).pipe(Effect.map(([active, messages]) => Object.keys(active).length === 0 && encode(messages).includes(needle)))
 
         yield* ui.submit(FIRST)
-        yield* until("the first answer", shown("Hello."))
+        yield* until("the first answer", answered("Hello."))
         yield* ui.submit(ASK)
-        yield* until("the call started", fs.exists(`${directory}/started`))
-        if (keepWarm) yield* until("the ping", Effect.sync(() => seen.some((each) => each.kind === "ping")), 400)
+        yield* until("the call started", transcript.pipe(Effect.map((messages) => encode(messages).includes("call_wait"))))
+        if (keepWarm) yield* until("the ping", Effect.sync(() => seen.some((each) => each.kind === "ping")))
         yield* fs.writeFileString(`${directory}/release`, "")
-        yield* until("the answer after the call", shown(DONE))
-        const page = yield* opencode.session.list()
-        const messages = yield* Effect.forEach(Arr.take(page.data, 1), (session) => opencode.session.context({ sessionID: session.id }))
+        yield* until("the answer after the call", answered(DONE))
+        const messages = yield* transcript
         return { seen, transcript: stable(Option.getOrElse(decode(encode(messages)), () => "")) }
       }),
   )
