@@ -11,6 +11,7 @@ import {
   userTurnOf,
   questionRefOf,
   quoteOf,
+  reasonOfInput,
   type Turn,
   type Word,
   withWords,
@@ -39,6 +40,7 @@ import { type Actor, Command, type Context, contextForFiling, EMPTY, fold, type 
 import { decideCommand as decideBounded, type Facts } from "./standing.ts"
 import { printable } from "./printable.ts"
 import { TEXT_MAX } from "./record.ts"
+import { REASON_CLASSES } from "./reasons.ts"
 
 const decideCommand = (snapshot: Snapshot, command: Command, context: Context) =>
   decideBounded(snapshot, command, contextForFiling(context, command, (text) => (Hash.string(text) >>> 0).toString(16).padStart(64, "0")))
@@ -120,6 +122,39 @@ describe("commandOf", () => {
   test("a review_by that is not an ISO time makes no command, and says which", () => {
     const refused = commandOf({ action: "assign", id: "p1", owner_lane: "u1", review_by: "next week" }, "assign")
     expect(Result.match(refused, { onFailure: (why) => why, onSuccess: () => "made" })).toBe("commitments: the review_by is not an ISO time; the value is not repeated")
+  })
+
+  // 76 of 206 commitments calls failed in a day, most a decide or defer with its why and no reason_class, each retried
+  // after a docs read. The class follows from the referent's kind where only one class takes it (and a decide takes
+  // only a guarantee); every other shape is refused with one line that names each class and what it needs.
+  test("a decide or defer with no reason_class takes the one class its referent allows, else one line says each class's need", () => {
+    const REFERENTS = [
+      { kind: "invariant", id: "one-writer" },
+      { kind: "commitment", id: "p1" },
+      { kind: "owner-question", id: "q1" },
+      { kind: "receipt", path: "tmp/orchestrate/r/receipt.json" },
+    ] as const
+    for (const action of ["decide", "defer"] as const)
+      for (const referent of REFERENTS) {
+        const bare = reasonOfInput("commitments", action, { referent }, Option.some("ses_root"))
+        const allowed = REASON_CLASSES.filter((reasonClass) => Result.isSuccess(reasonOfInput("commitments", action, { reason_class: reasonClass, referent }, Option.some("ses_root"))))
+        const derivable = allowed.filter((each) => action === "defer" || each === "guarantee")
+        Result.match(bare, {
+          // A derived class is the only one the explicit call could have named and been taken: nothing weaker passes.
+          onSuccess: (reason) => {
+            expect(derivable).toEqual([reason.reasonClass])
+            expect(reasonOfInput("commitments", action, { reason_class: reason.reasonClass, referent }, Option.some("ses_root"))).toEqual(bare)
+          },
+          onFailure: (why) => {
+            expect(derivable.length === 1 && referent.kind !== "owner-question").toBe(false)
+            expect(why.includes("\n")).toBe(false)
+            for (const need of ["guarantee", "dependency", "measured", "invariant", "commitment", "receipt", "owner-question"]) expect(why).toContain(need)
+          },
+        })
+      }
+    expect(Result.map(reasonOfInput("commitments", "decide", { referent: { kind: "invariant", id: "one-writer" } }), (reason) => reason.reasonClass)).toEqual(Result.succeed("guarantee"))
+    expect(Result.map(reasonOfInput("commitments", "defer", { referent: { kind: "commitment", id: "p1" } }), (reason) => reason.reasonClass)).toEqual(Result.succeed("dependency"))
+    expect(Result.isFailure(reasonOfInput("commitments", "decide", {}))).toBe(true)
   })
 
   test("a worker's follow-up is one unowned follow-up commitment, sourced to its call, with the owner it suggests", () => {

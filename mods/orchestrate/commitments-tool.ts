@@ -28,7 +28,7 @@ import {
   TEXT_MAX,
 } from "./record.ts"
 import { CommitmentRecord, Evidence, type EvidenceRefused, type MainLine, type RecordFailed } from "./service.ts"
-import { dataOf, EVIDENCE_ROOT, lineOf, type QuestionSeen, type Reason, REASON_CLASSES, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom } from "./reasons.ts"
+import { dataOf, EVIDENCE_ROOT, KINDS_OF, lineOf, type QuestionSeen, type Reason, REASON_CLASSES, type ReasonClass, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom } from "./reasons.ts"
 import { type Lane, lanesOf } from "./tools.ts"
 import { asked, type Facts, LISTED, ownersOf, type Standing, STANDINGS, standingOf, standingsOf, unroutedOf } from "./standing.ts"
 
@@ -320,7 +320,7 @@ export const commandOf = (input: CommitmentsInput, action: Exclude<Action, "list
     Match.when("assign", () => assignOf(input)),
     Match.when("order", () => Result.succeed(Command.cases.order.make({ ownerLane: input.owner_lane ?? "", ids: input.ids ?? [] }))),
     Match.when("release", () => Result.succeed(Command.cases.release.make({ id }))),
-    Match.when("decide", () => Result.map(reasonOfInput(COMMITMENTS, input), (reason) => Command.cases.decide.make({ id, why: input.why ?? "", reason: dataOf(reason) }))),
+    Match.when("decide", () => Result.map(reasonOfInput(COMMITMENTS, "decide", input), (reason) => Command.cases.decide.make({ id, why: input.why ?? "", reason: dataOf(reason) }))),
     Match.when("reopen", () => Result.succeed(Command.cases.reopen.make({ id }))),
     Match.when("word", () => Result.succeed(Command.cases.word.make({ run: input.run ?? DEFAULT_RUN, word: input.word ?? "" }))),
     Match.when("route", () => Result.succeed(Command.cases.route.make({ handBack: input.hand_back ?? 0, as: input.as ?? "routed" }))),
@@ -328,14 +328,41 @@ export const commandOf = (input: CommitmentsInput, action: Exclude<Action, "list
   )
 }
 
+/** What each reason class needs, in one line: a refusal for a missing reason carries it, so the retry needs no docs read. */
+const REASON_NEEDS =
+  "a reason names reason_class and referent: guarantee (decide or defer; referent { kind: 'invariant', id } or an answered { kind: 'owner-question', id }), dependency (defer; referent { kind: 'commitment', id } or an open { kind: 'owner-question', id }), measured (defer; referent { kind: 'receipt', path })"
+
+/**
+ * The class a reason with none named takes: the only class its referent's kind goes with (an owner question goes with
+ * two, so a decide's, which closes only by a guarantee, is a guarantee and a defer's is the caller's to name). A class
+ * derived here is the one the call could have named and been taken; it lets nothing through that naming it would not.
+ */
+const classOf = (action: "decide" | "defer", referent: ReferentInput): Option.Option<ReasonClass> => {
+  const classes = REASON_CLASSES.filter((each) => KINDS_OF[each].includes(referent.kind))
+  return Match.value(action).pipe(
+    Match.when("decide", () => Option.liftPredicate("guarantee" as const, (each) => classes.includes(each))),
+    Match.orElse(() => Option.flatMap(Option.liftPredicate(classes, (each) => each.length === 1), Arr.head)),
+  )
+}
+
 /**
  * A call's `{ reason_class, referent }`, checked and canonicalised (reasons.ts `reasonFrom`; a bare owner question id is
- * `asker`'s), or why not; a call with neither has none.
+ * `asker`'s), or why not. A missing class is the one its referent allows (`classOf`); else the refusal says each class's need.
  */
-const reasonOfInput = (tool: string, input: Pick<CommitmentsInput, "reason_class" | "referent">, asker: Option.Option<string> = Option.none()): Result.Result<Reason, string> =>
+export const reasonOfInput = (
+  tool: string,
+  action: "decide" | "defer",
+  input: Pick<CommitmentsInput, "reason_class" | "referent">,
+  asker: Option.Option<string> = Option.none(),
+): Result.Result<Reason, string> =>
   Result.mapError(
     Result.flatMap(
-      Result.fromOption(Option.all([Option.fromUndefinedOr(input.reason_class), Option.fromUndefinedOr(input.referent)]), () => "a reason names both reason_class and referent"),
+      Result.fromOption(
+        Option.flatMap(Option.fromUndefinedOr(input.referent), (referent) =>
+          Option.map(Option.orElse(Option.fromUndefinedOr(input.reason_class), () => classOf(action, referent)), (reasonClass) => [reasonClass, referent] as const),
+        ),
+        () => REASON_NEEDS,
+      ),
       ([reasonClass, referent]) => reasonFrom(reasonClass, referent, asker),
     ),
     (why) => `${tool}: ${why}`,
@@ -998,7 +1025,7 @@ const answerUsed = (input: CommitmentsInput, actor: Actor, now: number, reads: R
     if (action === "defer" || action === "decide") {
       // The receipt a measurement names and the owner question a reason names are read here, before the record's
       // transaction; the record checks the rest inside it. A bare question id is the calling session's.
-      const reason = yield* Result.match(reasonOfInput(COMMITMENTS, input, Option.some(actor.id)), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
+      const reason = yield* Result.match(reasonOfInput(COMMITMENTS, action, input, Option.some(actor.id)), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
       const asked = yield* askedOf(reason, reads)
       const command: Command = yield* Match.value(action).pipe(
         Match.when("decide", () =>
@@ -1039,7 +1066,7 @@ export const followUpOf = (input: FollowUpInput, actor: Actor, callID: string, n
   Effect.gen(function* () {
     const record = yield* CommitmentRecord
     if (Predicate.isNotUndefined(input.key) && !KEY.test(input.key)) return yield* Effect.fail(printed`${FOLLOW}: the key is not a slug (letters, digits, ., _ and -, at most 80); the value is not repeated`)
-    const reason = yield* Result.match(reasonOfInput(FOLLOW_UP, input), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
+    const reason = yield* Result.match(reasonOfInput(FOLLOW_UP, "defer", input), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
     const context = { actor, now }
     const command = followUpCommandOf(input, actor.id, callID, { reason: dataOf(reason), observed: Option.none() })
     const retry = printed`${FOLLOW}: ${printable(input.id)} is filed already by this key; nothing filed again.`
