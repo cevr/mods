@@ -2,7 +2,7 @@
 // their share after those with room, then by score and weekly reset, and the
 // account a session's cache is on kept unless it is held.
 import { describe, expect, test } from "bun:test"
-import { rankPlacement, type PlacementSlot } from "./placement.ts"
+import { rankPlacement, SOFT_QUOTA_WARNING, type PlacementSlot } from "./placement.ts"
 
 const HOUR = 3_600_000
 const T0 = 1_800_000_000_000
@@ -159,5 +159,57 @@ describe("rankPlacement", () => {
   test("a run with no live cache still takes an account with room before one at its share", () => {
     const ranked = rankPlacement({ slots: [slot("a", { noRoom: true }), slot("b", { live: 2 })], spent: 0, sessions: 0 })
     expect(ranked[0]).toBe("b")
+  })
+})
+
+// The law (the daily riff 2026-12-13): a session whose cache still lives on a login stays on it while that login has
+// headroom, its most used window under the soft quota warning (SOFT_QUOTA_WARNING); only a hold moves it below that
+// line, whatever the admission, room, load, live sessions, pace or week of the others say. Mid-TTL moves wrote the
+// whole prompt again on the new login, at no saving.
+describe("rankPlacement, a warm login with headroom", () => {
+  const generator = (seed: number) => {
+    let state = seed >>> 0
+    return (high: number) => {
+      state = (state + 0x6d2b79f5) >>> 0
+      let t = state
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return (((t ^ (t >>> 14)) >>> 0) / 4294967296) * high
+    }
+  }
+  const randomSlot = (pick: (high: number) => number, name: string): PlacementSlot<string> => ({
+    slot: name,
+    load: pick(50),
+    live: Math.floor(pick(5)),
+    held: pick(1) < 0.2,
+    noRoom: pick(1) < 0.3,
+    ...(pick(1) < 0.5 ? {} : { sustainable: Math.floor(pick(5)) }),
+    ...(pick(1) < 0.3 ? {} : { weeklyResetAt: T0 + pick(160) * HOUR, weeklyUsed: pick(1) }),
+    ...(pick(1) < 0.5 ? {} : { eligible: pick(1) < 0.5 }),
+    used: pick(1),
+  })
+
+  test("below the soft warning, a warm login that is not held is kept, over any table", () => {
+    let kept = 0
+    for (let seed = 1; seed <= 500; seed++) {
+      const pick = generator(seed)
+      const names = ["a", "b", "c", "d"].slice(0, 2 + Math.floor(pick(3)))
+      const slots = names.map((name) => randomSlot(pick, name))
+      const index = Math.floor(pick(slots.length))
+      const warm = { ...slots[index]!, held: false, used: pick(SOFT_QUOTA_WARNING) }
+      slots[index] = warm
+      const ranked = rankPlacement({ slots: slots as [PlacementSlot<string>, ...PlacementSlot<string>[]], spent: pick(100), sessions: Math.floor(pick(10)), now: T0, preferred: warm.slot })
+      expect(ranked[0]).toBe(warm.slot)
+      if (warm.eligible === false) kept += 1
+    }
+    // The runs judged warm logins the admission left out: the law is read on moves the base made, not on none.
+    expect(kept).toBeGreaterThan(50)
+  })
+
+  test("at or above the soft warning, a warm login the admission leaves out gives way to an eligible one", () => {
+    const ranked = rankPlacement({ slots: [slot("a", { eligible: false, used: SOFT_QUOTA_WARNING }), slot("b")], spent: 0, sessions: 0, preferred: "a" })
+    expect(ranked).toEqual(["b", "a"])
+    // Held, it gives way whatever its headroom.
+    expect(rankPlacement({ slots: [slot("a", { held: true, used: 0.1 }), slot("b")], spent: 0, sessions: 0, preferred: "a" })[0]).toBe("b")
   })
 })
