@@ -21,6 +21,9 @@
  *   header wins). The request itself is sent as it was.
  * - `session.step.ended`, `session.step.failed`, `session.compaction.ended`:
  *   the waiting request is judged with the usage the event carries, or dropped.
+ * - `session.step.started` of a provider whose turns run outside the host
+ *   (Antigravity's agy): the step stands for its request, with no prompt.
+ *   A gzip-encoded body (OpenCode Go's) is read decoded.
  *
  * The same RPC tells when a session's newest primary request went out and the
  * lifetime its cache was written for (`clock`), and each one as it goes out
@@ -91,14 +94,30 @@ const tokensOf = (tokens: { readonly input: number; readonly cache: { readonly r
 
 const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
+/** The text of a copy of the request's body, gzip-decoded when it says so (OpenCode Go's goes out gzip-encoded). */
+const textOf = (request: Request): Promise<string> => {
+  const copy = request.clone()
+  const gzipped = Option.exists(Option.fromNullishOr(copy.headers.get("content-encoding")), (encoding) => encoding.trim().toLowerCase() === "gzip")
+  return Option.match(Option.filter(Option.fromNullishOr(copy.body), () => gzipped), {
+    onNone: () => copy.text(),
+    onSome: (body) => new Response(body.pipeThrough(new DecompressionStream("gzip"))).text(),
+  })
+}
+
 /** The request's body as JSON, from a copy; undefined when it has none, was read already, or is not JSON. */
 const bodyOf = (request: Request) =>
-  Effect.tryPromise(() => request.clone().text()).pipe(
+  Effect.tryPromise(() => textOf(request)).pipe(
     Effect.option,
     Effect.map((text) => Option.getOrUndefined(Option.flatMap(text, decodeBody))),
   )
 
-const EVENTS = ["session.step.ended", "session.step.failed", "session.compaction.ended"] as const
+const EVENTS = ["session.step.started", "session.step.ended", "session.step.failed", "session.compaction.ended"] as const
+
+/**
+ * The provider whose turns run in agy's own loop (cmd/acp-agent): the host sends no request of them, so a step of it
+ * stands for its request, with no prompt to fingerprint, cached by the provider's own rules.
+ */
+const EXTERNAL_PROVIDERS: ReadonlySet<string> = new Set(["antigravity"])
 
 /** The plugin on `externals`: the JSONL file in OpenCode, memory in the seam test; a test's own ping in `pinging`. */
 export const make = (externals: (options: Options) => Layer.Layer<Externals>, pinging: Pinging = () => ({})) =>
@@ -200,6 +219,11 @@ export const make = (externals: (options: Options) => Layer.Layer<Externals>, pi
       yield* Effect.forkScoped(
         ctx.event.subscribe({ types: [...EVENTS] }).pipe(
           Stream.runForEach((event) => {
+            if (event.type === "session.step.started") {
+              const { sessionID, agent, model } = event.data
+              if (!EXTERNAL_PROVIDERS.has(model.providerID)) return Effect.void
+              return recorder.sent(sessionID, { kind: "primary", agent, model: `${model.providerID}/${model.id}`, ttlMs: lifetime({}).ttlMs, segments: [] })
+            }
             if (event.type === "session.step.ended")
               return recorder.stepEnded(event.data.sessionID, event.data.assistantMessageID, tokensOf(event.data.tokens))
             if (event.type === "session.step.failed") return recorder.stepFailed(event.data.sessionID)

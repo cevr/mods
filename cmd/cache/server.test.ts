@@ -7,6 +7,7 @@
 // a changed prefix naming its first changed segment, an expiry, a pool login
 // move, a compaction; a failed step writes nothing, and a broken ledger still
 // answers the TUI's RPC. tests/cache.test.ts runs it in OpenCode.
+import { gzipSync } from "node:zlib"
 import { describe, expect, test } from "bun:test"
 import type { Tool } from "@opencode/plugin/effect"
 import { DateTime, Effect, Option, PubSub, Schema, type Scope, Stream } from "effect"
@@ -183,10 +184,12 @@ const start = (ledger: Memory.MemoryLedger, asked: Option.Option<PingAsked> = Op
       if (options.ttl !== undefined) pool[CACHE_TTL_HEADER] = options.ttl
       const named = { ...scope, headers: { ...pool } }
       for (const callback of hooks["model.request"] ?? []) yield* callback(named)
-      const encoding: Record<string, string> = options.gzip === true ? { "content-encoding": "gzip" } : {}
-      const headers = new Headers({ "content-type": "application/json", ...encoding, ...(options.kept === true ? pool : {}), ...options.headers })
       const text = JSON.stringify(json)
-      const request = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: options.gzip === true ? Bun.gzipSync(text) : text })
+      const gzip = Option.liftPredicate(text, () => options.gzip === true)
+      const encoding = Option.match(gzip, { onNone: () => ({}), onSome: () => ({ "content-encoding": "gzip" }) })
+      const headers = new Headers({ "content-type": "application/json", ...encoding, ...(options.kept === true ? pool : {}), ...options.headers })
+      const payload = Option.match(gzip, { onNone: () => text, onSome: gzipSync })
+      const request = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: payload })
       // `http.request`: a hook may refuse the request (`refuse`), which then never leaves.
       const outgoing = { ...scope, request }
       for (const callback of Option.getOrElse(Option.fromUndefinedOr(hooks["http.request"]), () => [])) yield* callback(outgoing)
