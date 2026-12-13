@@ -232,10 +232,10 @@ describe(`on ${engine.name}`, () => {
             for (const word of ["monitor", "wake"]) expect(refused.display).toContain(word)
           }
           expect((yield* Clock.currentTimeMillis) - began).toBeLessThan(2_000)
-          expect((yield* workers.evaluate(first, cell("await Bun.sleep(4_999 - 4_990); 'short'"))).display).toBe('"short"')
+          expect((yield* workers.evaluate(first, cell("await Bun.sleep(4_999 - 4_990); await new Promise((r) => setTimeout(r)); 'short'"))).display).toBe("short")
           const slow: Cell["call"] = (_name, input) => Effect.sleep("50 millis").pipe(Effect.as<Json>(input))
           const beside = "const p = tools.slow({ n: 1 }); const t = setTimeout(() => {}, 5_000); clearTimeout(t); await p; 'allowed'"
-          expect((yield* workers.evaluate(first, cell(beside, [{ id: "slow", description: "waits" }], slow))).display).toBe('"allowed"')
+          expect((yield* workers.evaluate(first, cell(beside, [{ id: "slow", description: "waits" }], slow))).display).toBe("allowed")
         }),
       ))
 

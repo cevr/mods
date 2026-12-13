@@ -29,7 +29,7 @@
  *
  * @module
  */
-import { Array as Arr, Effect, Option, Predicate, Result, Schema } from "effect"
+import { Array as Arr, Data, Effect, Option, Predicate, Result, Schema } from "effect"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { createRequire } from "node:module"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
@@ -59,6 +59,16 @@ import { listSubagents, runSubagent, subagentHandleOf } from "./subagent-handle.
 
 /** Uncaught errors kept for the next cell; later ones between two cells are dropped. */
 const MAX_STRAY_ERRORS = 20
+
+/** The least timer, in ms, a cell may not await with no tool call in flight: the second look's POLL_MIN_SECONDS. */
+const IDLE_TIMER_MS = 5_000
+
+/** What a cell's refused idle timer throws. */
+class IdleTimer extends Data.TaggedError("IdleTimer")<{ readonly message: string }> {}
+
+/** The words a refused idle timer throws: what to use instead of sleeping. */
+const idleTimerText = (ms: number) =>
+  `A ${Math.round(ms / 100) / 10} s timer with no tool call in flight sleeps the turn away; it is refused. Run the work with background: true and end the turn (its end wakes you), wait on a handle (h.wait(ms)) or a job's wait, or start a monitor that wakes you when what you wait for shows.`
 
 /** What the evaluator asks of the host. */
 export interface Host {
@@ -596,6 +606,8 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   let maps: Ledger[] = []
   /** The timers the running cell awaited. */
   let sleeps = 0
+  /** The running cell's tool calls still in flight: a long timer beside one waits on it, not on time. */
+  let calling = 0
   /** The last cut's record, as `kernel.cut` reads it. */
   let lastCut = Option.none<Json>()
   installHostGlobal(
@@ -606,7 +618,11 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       (id, input, mark) => {
         if (!running) return Promise.reject(new Error("A tool call from a cell that has ended"))
         try {
-          return host.call(id, jsonInput(input), mark)
+          const reply = host.call(id, jsonInput(input), mark)
+          calling++
+          const settle = () => void calling--
+          reply.then(settle, settle)
+          return reply
         } catch (cause) {
           return Promise.reject(cause)
         }
@@ -616,11 +632,24 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     "the host tool namespace",
   )
   // `await Bun.sleep(ms)` in a cell is counted: the sign of a poll, which a cut names.
+  // A timer of IDLE_TIMER_MS or more with no tool call in flight is refused at once: it sleeps the turn away.
+  // (A Date's sleep is left to the cut.)
+  const refuseIdle = (ms: number) =>
+    Option.getOrThrowWith(
+      Option.liftPredicate(ms, (wait) => !running || calling > 0 || !(wait >= IDLE_TIMER_MS)),
+      () => new IdleTimer({ message: idleTimerText(ms) }),
+    )
   const sleep = Bun.sleep
   Bun.sleep = (ms: number | Date) => {
+    Option.map(Option.liftPredicate(ms, Predicate.isNumber), refuseIdle)
     if (running) sleeps++
     return sleep(ms)
   }
+  const setTimer = globalThis.setTimeout
+  globalThis.setTimeout = Object.assign((...args: Parameters<typeof setTimer>) => {
+    refuseIdle(Number(args[1]))
+    return setTimer.call(globalThis, ...args)
+  }, setTimer)
   installHostGlobal(
     "attach",
     makeAttach(

@@ -185,7 +185,7 @@ describe("a split sleep poll (law: second look catches split sleeps)", () => {
       let turn = 1
       let at = 0
       // The model: the last shell call when it was a bare sleep of 5 s or more.
-      let slept: { readonly seconds: number; readonly at: number; readonly turn: number } | undefined
+      let slept = Option.none<{ readonly seconds: number; readonly at: number; readonly turn: number }>()
       for (let index = 0; index < 40; index++) {
         const step = stepOf(next)
         if (step.kind === "wake") {
@@ -194,15 +194,19 @@ describe("a split sleep poll (law: second look catches split sleeps)", () => {
           at += Math.floor(next() * 400_000)
           continue
         }
-        at += (step.kind === "sleep" || step.kind === "short" ? step.seconds * 1_000 : 0) + 1_000
-        const caught =
-          slept !== undefined &&
-          ((step.kind === "look" && slept.turn === turn) ||
-            (step.kind === "sleep" && (slept.turn === turn || at - step.seconds * 1_000 - slept.at <= windowOf(Math.max(step.seconds, slept.seconds)))))
+        at += 1_000
+        if (step.kind === "sleep" || step.kind === "short") at += step.seconds * 1_000
+        const caught = Option.filter(
+          slept,
+          (last) =>
+            (step.kind === "look" && last.turn === turn) ||
+            (step.kind === "sleep" && (last.turn === turn || at - step.seconds * 1_000 - last.at <= windowOf(Math.max(step.seconds, last.seconds)))),
+        )
         const seen = looks.run("ses_a", inputOf(step, next), at)
-        expect({ seed, index, step, caught: Option.isSome(seen) }).toEqual({ seed, index, step, caught })
-        if (caught) expect(Option.map(seen, ({ poll }) => poll)).toEqual(Option.some({ seconds: slept!.seconds }))
-        slept = step.kind === "sleep" ? { seconds: step.seconds, at, turn } : undefined
+        expect({ seed, index, step, caught: Option.isSome(seen) }).toEqual({ seed, index, step, caught: Option.isSome(caught) })
+        expect(Option.map(seen, ({ poll }) => poll)).toEqual(Option.map(caught, (last) => ({ seconds: last.seconds })))
+        slept = Option.none()
+        if (step.kind === "sleep") slept = Option.some({ seconds: step.seconds, at, turn })
       }
     }
   })
