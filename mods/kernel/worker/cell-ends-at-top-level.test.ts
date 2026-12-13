@@ -1,0 +1,220 @@
+// The law of "a cell ends when its top level ends" (its design model: mods/kernel/CellContinuation.tla):
+// on psychoscript a cell's work that its top level did not await runs on as the session's continuation, with no cell
+// open; the cell answers when its top level ends; the continuation's end wakes the session once, through the layer's
+// `wake`; a restart resumes it or names it lost; a restore carries its pending timers. Bun's engine keeps what it
+// does today, pinned beside each law (its own row). Every order is the fake host's, never the wall clock: a wall-time
+// bound only stops a test that would hang.
+import { describe, expect } from "bun:test"
+import { Context, Deferred, Effect, Layer, Scope } from "effect"
+import { it } from "effect-bun-test"
+import type { Json } from "../frame.ts"
+import { Workers, type Cell } from "../service.ts"
+import { KernelSessionId } from "../session.ts"
+import { CallFailed } from "../tools.ts"
+import * as ProcessWorkers from "./workers.ts"
+import { scratch } from "../../../tests/scratch.ts"
+
+class Work extends Context.Service<Work, string>()("test/CellEndsWork") {}
+const scratchWork = Effect.map(
+  Effect.acquireRelease(Effect.sync(() => scratch("kernel-cell-ends-")), (dir) => Effect.sync(() => dir[Symbol.dispose]())),
+  (dir) => dir.path,
+)
+const session = KernelSessionId.make("ses_cell_ends")
+
+/** How a continuation ended, as the layer's `wake` hears it (the spec's seam: workers.ts `Config.wake`). */
+interface End {
+  readonly session: string
+  readonly handle: string
+  readonly outcome: string
+}
+/** What one test saw, in order: the fake host's calls and answers, each cell's end, each wake. */
+interface Seen {
+  readonly events: Array<string>
+  readonly wakes: Array<End>
+  readonly woken: Deferred.Deferred<void>
+}
+
+/** The fake host: `slow` answers `{ n }` after `ms`, `mark` records its `at`; each call and answer is an event. */
+const hostOf =
+  (seen: Seen): Cell["call"] =>
+  (name, input) =>
+    Effect.gen(function* () {
+      const asked = input as { readonly ms?: number; readonly n?: number; readonly at?: string }
+      if (name === "slow") {
+        seen.events.push(`slow-start ${asked.n ?? 1}`)
+        yield* Effect.sleep(asked.ms ?? 300)
+        seen.events.push(`slow-settled ${asked.n ?? 1}`)
+        return { n: asked.n ?? 1 } as Json
+      }
+      if (name === "mark") {
+        seen.events.push(`mark ${asked.at ?? ""}`)
+        return { marked: true } as Json
+      }
+      return yield* Effect.fail(new CallFailed({ message: `no tool ${name}` }))
+    })
+const listing = ["slow", "mark"].map((id) => ({ id, description: id }))
+
+/** The workers on `program`, with a `wake` that records each continuation's end (spread: a field today's Config lacks). */
+const inWorker =
+  (program: { readonly program?: string }, seen: Seen, timeoutMs = 5_000) =>
+  <A, E>(body: Effect.Effect<A, E, Workers | Work | Scope.Scope>) => {
+    const waking = {
+      wake: (to: KernelSessionId, end: { readonly handle: string; readonly outcome: string }) =>
+        Effect.andThen(
+          Effect.sync(() => {
+            seen.events.push(`wake ${end.outcome}`)
+            seen.wakes.push({ session: to, handle: end.handle, outcome: end.outcome })
+          }),
+          Deferred.succeed(seen.woken, undefined),
+        ),
+    }
+    return Effect.gen(function* () {
+      const workers = yield* Workers
+      yield* workers.start(session, yield* Work)
+      return yield* body
+    }).pipe(Effect.provide(Layer.merge(ProcessWorkers.layer({ ...program, timeoutMs, ...waking }), Layer.effect(Work, scratchWork))))
+  }
+
+const seenOf = Effect.map(Deferred.make<void>(), (woken): Seen => ({ events: [], wakes: [], woken }))
+/** One cell through the fake host; its end is an event. */
+const runOf = (seen: Seen) => (source: string, label: string) =>
+  Effect.gen(function* () {
+    seen.events.push(`${label} begins`)
+    const result = yield* Workers.use((workers) => workers.evaluate(session, { source, tools: listing, call: hostOf(seen) }))
+    seen.events.push(`${label} ends`)
+    return result
+  })
+/** Waits, with no cell open, for the first wake: at most `ms`, a bound that only stops a test that would hang. */
+const idleFor = (seen: Seen, ms: number) => Effect.timeoutOption(Deferred.await(seen.woken), ms)
+/** Snapshots the worker, starts a fresh one and restores it there. */
+const restart = Effect.gen(function* () {
+  const workers = yield* Workers
+  const snapshot = yield* workers.snapshot(session)
+  yield* workers.stop(session)
+  yield* workers.start(session, yield* Work)
+  return { snapshot, restored: yield* workers.restore(session, snapshot.bindings) }
+})
+
+/** An async function that awaits a call, marks, and answers twice the call's `n`. */
+const JOB = "const job = async (n, ms) => { const v = await tools.slow({ ms, n }); await tools.mark({ at: 'after ' + n }); return v.n * 2 }"
+
+/**
+ * Each engine's row: psychoscript's is the law; Bun's is what Bun does today (measured at the unit's base), pinned
+ * unchanged. Bun already has (d), by name: a restart names its unclonable promise `live` in the snapshot's omitted.
+ * It lacks (a) (settled() holds the cell), (b) (its continuation runs between cells, but its tool call is refused
+ * as one from a cell that has ended), (c) (no wake) and (e) (pending promises are not carried; named `live`).
+ */
+const ENGINES = [
+  {
+    name: "psychoscript",
+    program: { program: ProcessWorkers.PSYCHO_WORKER },
+    /** (a) the cell ends before its unawaited call settles. */
+    endsFirst: ["cell 1 begins", "slow-start 1", "cell 1 ends", "slow-settled 1"],
+    /** (b) the continuation runs with no cell open, before cell 2 begins. */
+    between: ["slow-settled 1", "mark after 1", "wake succeeded", "cell 2 begins"],
+    /** (b) what cell 2 reads of the continuation. */
+    read: "2",
+    /** (c) its wakes. */
+    wakes: 1,
+    /** (e) what the cell after the restore reads of the 2,000 waits, and the names the snapshot omitted. */
+    waits: "2000",
+    omitted: [] as ReadonlyArray<string>,
+  },
+  {
+    name: "bun",
+    program: {},
+    endsFirst: ["cell 1 begins", "slow-start 1", "slow-settled 1", "cell 1 ends"],
+    between: ["cell 2 begins"],
+    read: "Uncaught (after an earlier cell ended): Error: A tool call from a cell that has ended\nError: A tool call from a cell that has ended",
+    wakes: 0,
+    waits: "ReferenceError: waits is not defined",
+    omitted: ["waits"],
+  },
+] as const
+
+for (const engine of ENGINES)
+  describe(`on ${engine.name}: a cell ends when its top level ends`, () => {
+    it.scopedLive("(a) a cell that starts a 1.5 s call and does not await it answers before the call settles", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            const run = runOf(seen)
+            const ended = yield* run("const pending = tools.slow({ ms: 1500, n: 1 }); 'started'", "cell 1")
+            expect(ended.display).toBe("started")
+            expect(ended.cut).toBeUndefined()
+            yield* idleFor(seen, 2_500)
+            expect(seen.events.filter((each) => !each.startsWith("wake"))).toEqual([...engine.endsFirst])
+          }),
+        )
+      }), 30_000)
+
+    it.scopedLive("(b) an async function suspended on a call in cell 1 continues when the call settles, with no cell open; cell 2 reads its result", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            const run = runOf(seen)
+            yield* run(`${JOB}; const p1 = job(1, 300); 'started'`, "cell 1")
+            yield* idleFor(seen, 3_000)
+            const read = yield* run("await p1", "cell 2")
+            expect(read.display).toBe(engine.read)
+            const at = seen.events.indexOf("cell 1 ends")
+            expect(seen.events.slice(at + 1).filter((each) => each !== "cell 2 ends")).toEqual([...engine.between])
+          }),
+        )
+      }), 30_000)
+
+    it.scopedLive("(c) the continuation's end wakes its session exactly once, with the handle cell 1's answer named", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            const run = runOf(seen)
+            const first = yield* run(`${JOB}; const p1 = job(1, 300); 'started'`, "cell 1")
+            yield* idleFor(seen, 3_000)
+            yield* run("await p1", "cell 2")
+            yield* run("'one more'", "cell 3")
+            yield* Effect.sleep(300)
+            expect(seen.wakes).toHaveLength(engine.wakes)
+            if (engine.wakes === 0) return
+            expect(seen.wakes.map((each) => [each.session, each.outcome])).toEqual([[session, "succeeded"]])
+            expect((first.kept ?? []).map((each) => each.handle)).toEqual([seen.wakes[0]?.handle])
+          }),
+        )
+      }), 30_000)
+
+    it.scopedLive("(d) a restart while the continuation's call is in flight resumes it or names it lost; never a promise that cannot settle", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            const run = runOf(seen)
+            yield* run(`${JOB}; const p3 = job(3, 1500); 'started'`, "cell 1")
+            const { snapshot } = yield* restart
+            const after = yield* run("let got; try { got = String(await p3) } catch (error) { got = error.name + ': ' + error.message }; got", "cell 2")
+            expect(after.display).not.toMatch(/never settle/)
+            const resumed = after.display === "'6'"
+            // Lost by name: the snapshot omits p3 (the next answer names it), or cell 2's error or a `lost` wake says so.
+            const lost = snapshot.omitted.some((each) => each.name === "p3") || (/lost/i.test(after.display) && /p3|CallLost/.test(after.display)) || seen.wakes.some((each) => each.outcome === "lost")
+            expect({ display: after.display, resumedOrNamedLost: resumed || lost }).toEqual({ display: after.display, resumedOrNamedLost: true })
+          }),
+        )
+      }), 60_000)
+
+    it.scopedLive("(e) 2,000 pending timers survive a restore: the next cells run", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        yield* inWorker(engine.program, seen, 25_000)(
+          Effect.gen(function* () {
+            const run = runOf(seen)
+            const made = yield* run("const waits = []; for (let i = 0; i < 2000; i++) waits.push((async (k) => { await new Promise((r) => setTimeout(r, 1e9)); return k })(i)); waits.length", "cell 1")
+            expect(made.display).toBe("2000")
+            const { snapshot } = yield* restart
+            expect(snapshot.omitted.map((each) => each.name)).toEqual([...engine.omitted])
+            expect((yield* run("waits.length", "cell 2")).display).toBe(engine.waits)
+            expect((yield* run("'after the restore'", "cell 3")).display).toBe("after the restore")
+          }),
+        )
+      }), 60_000)
+  })
