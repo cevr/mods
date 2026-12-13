@@ -43,7 +43,7 @@ const AskedQuestion = Schema.Struct({
   question: Schema.String.annotate({
     description: "The question, self-contained, saying what you already checked (which documents) and why they do not settle it",
   }),
-  header: Schema.optional(Schema.String).annotate({ description: `A short label for the question (at most ${MAX_HEADER} characters)` }),
+  header: Schema.optional(Schema.String).annotate({ description: `A short label for the question (at most ${MAX_HEADER} characters; a longer one is cut to fit)` }),
   assume: Schema.String.annotate({
     description: "The answer you propose: what you would do. Your orchestrator accepts it or answers in its own words; if no answer can come, the call returns it",
   }),
@@ -56,6 +56,17 @@ export const AskOrchestratorInput = toolInput(
   }),
 )
 export type AskOrchestratorInput = typeof AskOrchestratorInput.Type
+
+/**
+ * The call with each header cut to MAX_HEADER characters (its whitespace flattened first, as the questions plugin
+ * reads it): the plugin refuses the whole call over a longer one, and a label is no reason to drop a question.
+ */
+export const fitted = (input: AskOrchestratorInput): AskOrchestratorInput =>
+  Option.match(Option.fromUndefinedOr(input.questions), { onNone: () => input, onSome: (questions) => ({ ...input, questions: questions.map(fittedQuestion) }) })
+
+type Asked = typeof AskedQuestion.Type
+const fittedQuestion = (asked: Asked): Asked =>
+  Option.match(Option.fromUndefinedOr(asked.header), { onNone: () => asked, onSome: (header) => ({ ...asked, header: [...header.replace(/\s+/g, " ").trim()].slice(0, MAX_HEADER).join("").trimEnd() }) })
 
 export const AnswerSubagentInput = toolInput(
   Schema.Struct({

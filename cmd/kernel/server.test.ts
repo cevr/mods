@@ -642,6 +642,49 @@ describe("as the runtime", () => {
     ))
 })
 
+describe("a folded namespace's tools", () => {
+  const read: Reached = { name: "read", description: "Read a file. It reads.", input: { type: "object", properties: { path: { type: "string" } } } }
+  const folded: ReadonlyArray<Reached> = [
+    { name: "fal_upscale", description: "Upscale an image. It doubles the pixels.", input: { type: "object", properties: { url: { type: "string" } } } },
+    { name: "fal_caption", description: "Caption an image. It writes one line.", input: { type: "object", properties: { url: { type: "string" } } } },
+    { name: "lab_note", description: "Keep a lab note. It is filed.", input: {} },
+  ]
+  const tools = [read, ...folded]
+  const inputText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+  const runtime: Runtime = { tools, call: (name, input) => Effect.succeed({ output: `ran ${name} ${inputText(input)}` }) }
+
+  test("are one line per namespace in the description, and each is still callable as tools.<name>", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call, request } = yield* start()
+        const text = yield* request("ses_1", tools)
+        expect(text).toContain("- tools.read(input: { path?: string }): Read a file.")
+        expect(text).toContain("tools.fal_* (2 tools")
+        expect(text).toContain("tools.lab_* (1 tool")
+        expect(text).not.toContain("tools.fal_upscale")
+        for (const tool of folded) expect(yield* call(`await tools.${tool.name}({ url: "u" })`, { runtime })).toBe(`ran ${tool.name} {"url":"u"}`)
+      }),
+    ))
+
+  test("are each found by tools.docs(name)", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call } = yield* start()
+        for (const tool of folded) expect(yield* call(`tools.docs("${tool.name}").description`, { runtime })).toBe(tool.description)
+      }),
+    ))
+
+  test("are each found by tools.docs.search, by their namespace and their words", () =>
+    scenario(
+      Effect.gen(function* () {
+        const { call } = yield* start()
+        expect(yield* call("tools.docs.search('fal').map((hit) => hit.name).sort().join()", { runtime })).toBe("fal_caption,fal_upscale")
+        expect(yield* call("tools.docs.search('upscale image')[0].name", { runtime })).toBe("fal_upscale")
+        expect(yield* call("tools.docs.search('lab note')[0].name", { runtime })).toBe("lab_note")
+      }),
+    ))
+})
+
 describe("a session's frozen description", () => {
   const read: Reached = { name: "read", description: "Read a file. It reads.", input: { type: "object", properties: { path: { type: "string" } } } }
   const browse: Reached = { name: "browse_snapshot", description: "Snapshot the page. It lists the elements.", input: { type: "object", properties: {} } }

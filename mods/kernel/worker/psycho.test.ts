@@ -156,7 +156,10 @@ const PINS = {
           const call: Cell["call"] = (name, input) => {
             if (name === "subagent") return Effect.succeed<Json>({ sessionID: "ses_c", status: "running" })
             if (name === "subagents") return Effect.succeed<Json>({ subagents: [{ sessionID: "ses_c", description: "probe", agent: "worker", state: "done", message: "", note: "" }] })
-            if (serverWent && Option.isSome(actedOf(input))) return Effect.fail(new CallFailed({ message: "No shell sh_1 in this session" }))
+            // A list as the fork's: { shells }, none once the server went; a call on a shell it lost fails in its words.
+            if (Option.exists(actedOf(input), (asked) => asked.action === "list"))
+              return Effect.succeed<Json>({ shells: [{ id: "sh_1", state: "running", runtimeMs: 1, size: 0, description: "x", command: "x", started: 1, background: true }].filter(() => !serverWent) })
+            if (serverWent && Option.isSome(actedOf(input))) return Effect.fail(new CallFailed({ message: "No shell sh_1 in this session. It has none." }))
             return Effect.succeed<Json>({ id: "sh_1", state: "running", runtimeMs: 1, output: "", next: 0, truncated: false })
           }
           const tools = ["shell", "subagent", "subagents"].map((id) => ({ id, description: id }))
@@ -167,7 +170,7 @@ const PINS = {
           serverWent = true
           const tried = "const tried = async (method) => { try { return (await method()).state } catch (error) { return error.name + ': ' + error.message } }"
           const after = yield* run(`${tried}; [await tried(() => sh.refresh()), await tried(() => sub.refresh())].join(' | ')`)
-          expect(after.display).toBe("Error: The handle sh_1 was lost: its server went, and the work it ran with it (No shell sh_1 in this session) | done")
+          expect(after.display).toBe("Error: The handle sh_1 was lost: its server went, and the work it ran with it (No shell sh_1 in this session. It has none.) | done")
           // This cell answers for the handle it found lost and the value that holds it (the subagent's, refreshed, changed
           // too); only the lost ones are named.
           expect([...after.bindings].sort()).toEqual(["holder", "sh", "sub", "tried"])
@@ -295,6 +298,96 @@ describe("the psychoscript limits, through the host", () => {
         })
         expect(hung).toBe("interrupted")
         expect(yield* workers.alive(session)).toBe(false)
+      }),
+    ), 30_000)
+})
+
+type ShellState = "running" | "exited"
+const STATES = { running: { state: "running" }, exited: { state: "exited", exitCode: 0 } } satisfies Record<ShellState, Json>
+const OUTPUTS = new Map([["sh_a", { output: "aa\n", next: 3 }]])
+const NO_OUTPUT = { output: "", next: 0 }
+const askedOf = Schema.decodeUnknownSync(Schema.Struct({ action: Schema.optionalKey(Schema.String), id: Schema.optionalKey(Schema.String), command: Schema.optionalKey(Schema.String) }))
+
+describe("a restore's shell handles, from one list call", () => {
+  /**
+   * A shell tool as the fork's answers: a handle per run, `{ shells }` for a list, and "No shell" for a shell it does not
+   * know. `known` is the server's registry; `listFails` makes the list call itself fail.
+   */
+  const shellTool =
+    (inputs: Array<Json>, known: Map<string, ShellState>, listFails: () => boolean): Cell["call"] =>
+    (_name, input) => {
+      inputs.push(input)
+      const asked = askedOf(input)
+      if (asked.action === "list") {
+        if (listFails()) return Effect.fail(new CallFailed({ message: "the list failed" }))
+        return Effect.succeed<Json>({
+          shells: [...known].map(([id, state]) => ({ id, ...STATES[state], runtimeMs: 1, size: 3, description: id, command: id, started: 1, background: true })),
+        })
+      }
+      const id = Option.getOrElse(Option.fromUndefinedOr(asked.id), () => `sh_${asked.command}`)
+      return Option.match(Option.fromUndefinedOr(known.get(id)), {
+        onNone: () => Effect.fail(new CallFailed({ message: `No shell ${id} in this session. It has none.` })),
+        onSome: (state): Effect.Effect<Json, CallFailed> => {
+          if (asked.action === "wait") return Effect.succeed<Json>({ id, ...STATES.exited, runtimeMs: 2, output: "", next: 3, truncated: false })
+          return Effect.succeed<Json>({ id, ...STATES[state], runtimeMs: 1, ...Option.getOrElse(Option.fromUndefinedOr(OUTPUTS.get(id)), () => NO_OUTPUT), truncated: false })
+        },
+      })
+    }
+  const tools = [{ id: "shell", description: "runs commands" }]
+  const start = "const a = await tools.shell({ command: 'a' }); const b = await tools.shell({ command: 'b', background: true }); const c = await tools.shell({ command: 'c', background: true })"
+  const tried = "const tried = async (method) => { try { return (await method()).state } catch (error) { return error.name + ': ' + error.message } }"
+
+  it.scopedLive("hydrates N kept handles with one list call and no check: exited as stored data, running live, unknown gone", () =>
+    inWorker(DEFAULT)(
+      Effect.gen(function* () {
+        const inputs: Array<Json> = []
+        const known = new Map<string, ShellState>([["sh_a", "exited"], ["sh_b", "running"], ["sh_c", "running"]])
+        const run = (source: string) => Workers.use((workers) => workers.evaluate(session, cell(source, tools, shellTool(inputs, known, () => false))))
+        yield* run(start)
+        yield* restart
+        // The server restarted under the kernel: it no longer knows sh_c.
+        known.delete("sh_c")
+        inputs.length = 0
+        const after = yield* run("[a.state, a.exitCode, a.output, b.state].join(' | ')")
+        expect(inputs).toEqual([{ action: "list" }])
+        expect(after.display).toBe("exited | 0 | aa\n | running")
+        // The gone one is named by this cell's answer, as a handle the server lost.
+        expect(after.bindings).toContain("c")
+        // The gone one answers from the kernel, without a call; the running one is live again: wait and read work.
+        const used = yield* run(`${tried}; [await tried(() => c.refresh()), await tried(() => b.wait(10)), (await a.read({ offset: 0 })).output].join(' | ')`)
+        expect(used.display).toBe("Error: The handle sh_c was lost: its server went, and the work it ran with it (No shell sh_c in this session. Its shells: sh_a, sh_b) | exited | aa\n")
+        expect(inputs.slice(1)).toEqual([{ action: "wait", id: "sh_b", ms: 10 }, { action: "check", id: "sh_a", offset: 0 }])
+      }),
+    ), 30_000)
+
+  it.scopedLive("makes no list call when a restore kept no shell handle", () =>
+    inWorker(DEFAULT)(
+      Effect.gen(function* () {
+        const inputs: Array<Json> = []
+        const run = (source: string) => Workers.use((workers) => workers.evaluate(session, cell(source, tools, shellTool(inputs, new Map(), () => false))))
+        yield* run("const kept = 1")
+        yield* restart
+        expect((yield* run("kept")).display).toBe("1")
+        expect(inputs).toEqual([])
+      }),
+    ), 30_000)
+
+  it.scopedLive("keeps the handles, not lost, when the list call fails: each builds itself again by its own check at its first use", () =>
+    inWorker(DEFAULT)(
+      Effect.gen(function* () {
+        const inputs: Array<Json> = []
+        let listFails = false
+        const known = new Map<string, ShellState>([["sh_a", "exited"], ["sh_b", "running"], ["sh_c", "running"]])
+        const run = (source: string) => Workers.use((workers) => workers.evaluate(session, cell(source, tools, shellTool(inputs, known, () => listFails))))
+        yield* run(start)
+        yield* restart
+        listFails = true
+        inputs.length = 0
+        const after = yield* run(`${tried}; [b.state, await tried(() => b.refresh())].join(' | ')`)
+        expect(after.display).toBe("running | running")
+        // Not lost: b is named only as its refresh changed it.
+        expect([...after.bindings].sort()).toEqual(["b", "tried"])
+        expect(inputs).toEqual([{ action: "list" }, { action: "check", id: "sh_b" }, { action: "check", id: "sh_b" }])
       }),
     ), 30_000)
 })
