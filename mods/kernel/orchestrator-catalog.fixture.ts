@@ -1,7 +1,7 @@
 // An orchestrator's tool set at the size the 2026-12-12 riff counted (about 155 tools: 40 browse_*, 46 fal_*, 33 lab_*),
 // for the catalog's fold measure. The tools of catalog.fixture.ts are real (its browse_* tools among them); the other
 // browse_*, fal_* and lab_* tools are plainly synthetic: made-up names and neutral words, sized like an MCP server's.
-import type { Reached } from "./tools.ts"
+import { isFolded, type Reached } from "./tools.ts"
 import { catalog as real } from "./catalog.fixture.ts"
 
 const input = {
@@ -33,5 +33,5 @@ export const orchestratorTools: ReadonlyArray<Reached> = [
   ...synthetic("lab", 33, 1, "lab"),
 ]
 
-/** A worker's tool set: the same tools without the folded namespaces. */
-export const workerTools: ReadonlyArray<Reached> = reals.filter((tool) => !/^(browse|fal|lab)_/.test(tool.name))
+/** A worker's tool set: the same tools without the folded ones. */
+export const workerTools: ReadonlyArray<Reached> = reals.filter((tool) => !isFolded(tool.name))

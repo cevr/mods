@@ -674,6 +674,30 @@ describe("a folded namespace's tools", () => {
       }),
     ))
 
+  test("a folded set's and a newly folded namespace's tools are each one name on a line, callable and found by tools.docs", () =>
+    scenario(
+      Effect.gen(function* () {
+        const unused: ReadonlyArray<Reached> = ["grep", "image", "leaf_review_plan", "opencode_session_rename"].map((name) => ({
+          name,
+          description: `The ${name} tool. It does one thing.`,
+          input: { type: "object", properties: { url: { type: "string" } } },
+        }))
+        const all = [read, ...unused]
+        const reached: Runtime = { tools: all, call: (name, input) => Effect.succeed({ output: `ran ${name} ${inputText(input)}` }) }
+        const { call, request } = yield* start()
+        const text = yield* request("ses_1", all)
+        expect(text).toContain("tools.{grep} (seldom used, 1 tool")
+        expect(text).toContain("tools.{image} (media, 1 tool")
+        expect(text).toContain("tools.leaf_review_* (1 tool")
+        expect(text).not.toContain("tools.grep(input")
+        for (const tool of unused) {
+          expect(yield* call(`await tools.${tool.name}({ url: "u" })`, { runtime: reached })).toBe(`ran ${tool.name} {"url":"u"}`)
+          expect(yield* call(`tools.docs("${tool.name}").description`, { runtime: reached })).toBe(tool.description)
+        }
+        expect(yield* call("tools.docs.search('opencode session')[0].name", { runtime: reached })).toBe("opencode_session_rename")
+      }),
+    ))
+
   test("are each found by tools.docs.search, by their namespace and their words", () =>
     scenario(
       Effect.gen(function* () {
