@@ -139,9 +139,12 @@ const importsAsDeclarations = (code: string): string => {
   return out
 }
 
-/** A statement whose value the cell shows: an expression statement, not a directive. */
+/**
+ * A statement whose value the cell shows: an expression statement. A cell that is only a string (`'done'`) parses as a
+ * directive and is shown, as on Bun; only `"use strict"` is the mode it names.
+ */
 const isShownStatement = (statement: Directive | Statement): statement is ExpressionStatement =>
-  statement.type === "ExpressionStatement" && !("directive" in statement && Predicate.isString(statement.directive))
+  statement.type === "ExpressionStatement" && !("directive" in statement && statement.directive === "use strict")
 
 /**
  * A cell as the session runs it: types stripped, imports of the reachable modules as declarations, and its last

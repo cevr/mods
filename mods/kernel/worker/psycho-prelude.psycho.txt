@@ -3,39 +3,61 @@
 "use strict";
 const __kernelTimers = new Map();
 let __kernelTimerId = 0;
-// A cell's host calls end with the cell, so each cell arms every timer again (__kernelResume); the last arming alone fires.
-function __kernelArm(id, timer) {
+// One host sleep stands for every timer: it rings at the earliest deadline, fires each timer due, and arms the next.
+// So the timers cost two pending promises however many there are, and a restore that arms them again adds no more.
+// A cell's host calls end with the cell, so each cell arms the sleep again (__kernelResume); the last arming alone fires.
+let __kernelWheel = { armed: null, at: Infinity };
+function __kernelArm() {
   const armed = {};
-  timer.armed = armed;
-  __kernel.sleep(Math.max(0, timer.until - __kernel.now())).then(() => {
-    if (__kernelTimers.get(id) !== timer || timer.armed !== armed) return;
-    if (timer.every === undefined) __kernelTimers.delete(id);
-    else { timer.until = __kernel.now() + timer.every; __kernelArm(id, timer) }
-    timer.fn(...timer.args);
+  let at = Infinity;
+  for (const timer of __kernelTimers.values()) if (timer.until < at) at = timer.until;
+  __kernelWheel = { armed, at };
+  if (at === Infinity) return;
+  __kernel.sleep(Math.max(0, at - __kernel.now())).then(() => {
+    if (__kernelWheel.armed !== armed) return;
+    const now = __kernel.now();
+    const due = [];
+    for (const [id, timer] of __kernelTimers) if (timer.until <= now) due.push([id, timer]);
+    due.sort((a, b) => a[1].until - b[1].until || a[0] - b[0]);
+    for (const [id, timer] of due) {
+      if (timer.every === undefined) __kernelTimers.delete(id);
+      else timer.until = now + timer.every;
+    }
+    __kernelArm();
+    // Each in its own turn: one that throws stops none of the others, and one cleared by an earlier one never fires.
+    for (const [id, timer] of due) Promise.resolve().then(() => {
+      if (timer.every === undefined ? timer.cleared === true : __kernelTimers.get(id) !== timer) return;
+      timer.fn(...timer.args);
+    });
   });
+}
+/** Keeps a new timer: the sleep is armed again only when it is due before the one already armed. */
+function __kernelAdd(id, timer) {
+  __kernelTimers.set(id, timer);
+  if (timer.until < __kernelWheel.at) __kernelArm();
 }
 function setTimeout(fn, ms = 0, ...args) {
   const id = ++__kernelTimerId;
-  const timer = { fn, args, until: __kernel.now() + Math.max(0, Number(ms) || 0) };
-  __kernelTimers.set(id, timer);
-  __kernelArm(id, timer);
+  __kernelAdd(id, { fn, args, until: __kernel.now() + Math.max(0, Number(ms) || 0) });
   return id;
 }
-function clearTimeout(id) { __kernelTimers.delete(id) }
+function clearTimeout(id) {
+  const timer = __kernelTimers.get(id);
+  if (timer !== undefined) timer.cleared = true;
+  __kernelTimers.delete(id);
+}
 function setInterval(fn, ms = 0, ...args) {
   const id = ++__kernelTimerId;
   const every = Math.max(1, Number(ms) || 0);
-  const timer = { fn, args, every, until: __kernel.now() + every };
-  __kernelTimers.set(id, timer);
-  __kernelArm(id, timer);
+  __kernelAdd(id, { fn, args, every, until: __kernel.now() + every });
   return id;
 }
-function clearInterval(id) { __kernelTimers.delete(id) }
+function clearInterval(id) { clearTimeout(id) }
 const __kernelOpen = new Set();
 // After a restore: the host calls the saved session awaited died with its worker. Timers are set again from their
 // deadlines, and each call still awaited fails, named lost, instead of hanging.
 function __kernelRestored() {
-  for (const [id, timer] of __kernelTimers) __kernelArm(id, timer);
+  __kernelArm();
   for (const open of __kernelOpen) open.reject(Object.assign(new Error("This call was in flight when the kernel stopped, and was lost with it; its tool may have run"), { name: "CallLost" }));
   __kernelOpen.clear();
 }
@@ -50,7 +72,7 @@ function __kernelWait(open) {
   });
 }
 function __kernelResume() {
-  for (const [id, timer] of __kernelTimers) __kernelArm(id, timer);
+  __kernelArm();
   for (const open of __kernelOpen) __kernelWait(open);
 }
 function queueMicrotask(fn) { Promise.resolve().then(fn) }
