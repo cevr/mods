@@ -32,6 +32,8 @@ const eventsOf = (frame: Response): ReadonlyArray<Event> => {
     // A continuation's end: Bun's cells never leave one, and the contract's events have none.
     case "continued":
     case "resting":
+    case "resumed":
+    case "rejoin":
       return []
   }
 }

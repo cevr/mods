@@ -133,6 +133,12 @@ interface Row {
   /** (g) the events after cell 1 ends and before cell 2 begins, and what cell 2 reads of the coroutine. */
   readonly afterTimer: ReadonlyArray<string>
   readonly coroutine: string
+  /** (d) resumed: what cell 2 reads of the continuation whose call the host still held across the restart, and the wakes. */
+  readonly heldRead: string
+  readonly heldWakes: ReadonlyArray<string>
+  /** (d) named lost: what cell 2 reads when the call died with the host before, and the wakes of the host after. */
+  readonly diedRead: string
+  readonly diedWakes: ReadonlyArray<string>
   /** (h) the wakes of a continuation that awaits only a timer, and what it wrote. */
   readonly timerWakes: ReadonlyArray<{ readonly outcome: string; readonly output: string }>
 }
@@ -157,6 +163,10 @@ const ENGINES: ReadonlyArray<Row> = [
     coroutine: "g done",
     /** (h) one wake, its output with it. */
     timerWakes: [{ outcome: "succeeded", output: "rang" }],
+    heldRead: "6",
+    heldWakes: ["succeeded"],
+    diedRead: "CallLost: This call was in flight when the kernel stopped, and was lost with it; its tool may have run",
+    diedWakes: ["lost"],
   },
   {
     name: "bun",
@@ -170,6 +180,11 @@ const ENGINES: ReadonlyArray<Row> = [
     /** (g) its timer rings between cells, but the tool call after it is refused as one from a cell that has ended. */
     afterTimer: ["cell 2 begins"],
     coroutine: "Uncaught (after an earlier cell ended): Error: A tool call from a cell that has ended\nError: A tool call from a cell that has ended",
+    /** (d) a restart names its unclonable promise `live` in the snapshot's omitted, so cell 2 finds no p3. */
+    heldRead: "ReferenceError: p3 is not defined",
+    heldWakes: [],
+    diedRead: "ReferenceError: p3 is not defined",
+    diedWakes: [],
     /** (h) no wake. */
     timerWakes: [],
   },
@@ -231,23 +246,55 @@ for (const engine of ENGINES)
         )
       }), 30_000)
 
-    it.scopedLive("(d) a restart while the continuation's call is in flight resumes it or names it lost; never a promise that cannot settle", () =>
+    it.scopedLive("(d) resumed: a restart while the continuation's call is in flight hands the call's answer over; the call is made once", () =>
       Effect.gen(function* () {
         const seen = yield* seenOf
         yield* inWorker(engine.program, seen)(
           Effect.gen(function* () {
             const run = runOf(seen)
             yield* run(`${JOB}; const p3 = job(3, 1500); 'started'`, "cell 1")
-            const { snapshot } = yield* restart
+            yield* restart
             const after = yield* run("let got; try { got = String(await p3) } catch (error) { got = error.name + ': ' + error.message }; got", "cell 2")
-            expect(after.display).not.toMatch(/never settle/)
-            const resumed = after.display === "'6'"
-            // Lost by name: the snapshot omits p3 (the next answer names it), or cell 2's error or a `lost` wake says so.
-            const lost = snapshot.omitted.some((each) => each.name === "p3") || (/lost/i.test(after.display) && /p3|CallLost/.test(after.display)) || seen.wakes.some((each) => each.outcome === "lost")
-            expect({ display: after.display, resumedOrNamedLost: resumed || lost }).toEqual({ display: after.display, resumedOrNamedLost: true })
+            yield* Workers.use((workers) => workers.snapshot(session))
+            expect(after.display).toBe(engine.heldRead)
+            expect(seen.events.filter((each) => each === "slow-start 3")).toEqual(["slow-start 3"])
+            expect(seen.wakes.map((each) => each.outcome)).toEqual([...engine.heldWakes])
           }),
         )
       }), 60_000)
+
+    it.scopedLive("(d) named lost: a restart under a new host, the call dead with the old one, names it lost; the call is never made again", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        const snapshot = yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            yield* runOf(seen)(`${JOB}; const p3 = job(3, 1500); 'started'`, "cell 1")
+            return yield* Workers.use((workers) => workers.snapshot(session))
+          }),
+        )
+        yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            yield* Workers.use((workers) => workers.restore(session, snapshot.bindings))
+            const after = yield* runOf(seen)("let got; try { got = String(await p3) } catch (error) { got = error.name + ': ' + error.message }; got", "cell 2")
+            yield* Workers.use((workers) => workers.snapshot(session))
+            expect(after.display).toBe(engine.diedRead)
+            expect(seen.events.filter((each) => each === "slow-start 3")).toEqual(["slow-start 3"])
+            expect(seen.wakes.map((each) => each.outcome)).toEqual([...engine.diedWakes])
+          }),
+        )
+      }), 60_000)
+
+    it.scopedLive("(i) a stop names a continuation the last snapshot did not carry lost, and wakes once", () =>
+      Effect.gen(function* () {
+        const seen = yield* seenOf
+        yield* inWorker(engine.program, seen)(
+          Effect.gen(function* () {
+            yield* runOf(seen)(`${JOB}; const p4 = job(4, 1500); 'started'`, "cell 1")
+            yield* Workers.use((workers) => workers.stop(session))
+            expect(seen.wakes.map((each) => each.outcome)).toEqual([...engine.diedWakes])
+          }),
+        )
+      }), 30_000)
 
     it.scopedLive("(e) 2,000 pending timers survive a restore: the next cells run", () =>
       Effect.gen(function* () {

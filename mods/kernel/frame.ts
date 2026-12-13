@@ -42,6 +42,8 @@ export interface Omission extends Schema.Schema.Type<typeof Omission> {}
 const snapshotFields = {
   bindings: Schema.Array(SnapshotBinding),
   omitted: Schema.Array(Omission),
+  /** The continuations the snapshot carries, suspended, by their cell's id: a restore resumes them (psychoscript). */
+  continuations: Schema.optionalKey(Schema.Array(Schema.String)),
 }
 export const Snapshot = Schema.Struct(snapshotFields)
 export interface Snapshot extends Schema.Schema.Type<typeof Snapshot> {}
@@ -69,9 +71,15 @@ export interface Evaluation extends Schema.Schema.Type<typeof Evaluation> {}
 export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking", "status", "compute"])
 export type CutReason = typeof CutReason.Type
 
-/** How a cell's continuation ended: its program ran to its end, threw, or was stopped at its compute bound. */
-export const ContinuationOutcome = Schema.Literals(["succeeded", "failed", "cut"])
+/**
+ * How a cell's continuation ended: its program ran to its end, threw, or was stopped at its compute bound; or it was
+ * lost, with its worker (not carried by the last snapshot) or with a call of it that a restart could not hand back.
+ */
+export const ContinuationOutcome = Schema.Literals(["succeeded", "failed", "cut", "lost"])
 export type ContinuationOutcome = typeof ContinuationOutcome.Type
+
+/** Why a call a continuation awaited across a restart fails: the host no longer holds it, and it is never run again. */
+export const CALL_LOST = "This call was in flight when the kernel stopped, and was lost with it; its tool may have run"
 
 /** Where one of the cell's calls stood when the host decided the cut. */
 export const CallState = Schema.Literals(["finished", "pending", "interrupted", "started"])
@@ -113,7 +121,8 @@ export const Request = Schema.Union([
     calls: Schema.Array(Schema.Struct({ call: Schema.String, state: CallState, handle: Schema.optionalKey(Schema.String) })),
   }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("restore"), id: Schema.String, bindings: Schema.Array(SnapshotBinding) }),
+  /** `ended`: the continuations whose end the host already told; a resumed snapshot does not run them again. */
+  Schema.Struct({ type: Schema.Literal("restore"), id: Schema.String, bindings: Schema.Array(SnapshotBinding), ended: Schema.optionalKey(Schema.Array(Schema.String)) }),
   /** The continuation of cell `id` used its compute: the worker stops it, and tells its end as `cut`. */
   Schema.Struct({ type: Schema.Literal("stop"), id: Schema.String }),
   /** `running`: the call runs on past its hold as this handle, and `value` is what it answered then. */
@@ -129,13 +138,23 @@ export const Response = Schema.Union([
   Schema.Struct({ type: Schema.Literal("evaluated"), id: Schema.String, ...evaluationFields, continues: Schema.optionalKey(Schema.Boolean) }),
   /** The continuation of cell `id` ended: how, and what it wrote after its cell answered. */
   Schema.Struct({ type: Schema.Literal("continued"), id: Schema.String, outcome: ContinuationOutcome, output: Schema.String }),
+  /** A restore resumed the continuation of cell `id` (its program was suspended into the snapshot): it runs on. */
+  Schema.Struct({ type: Schema.Literal("resumed"), id: Schema.String }),
+  /**
+   * A resumed continuation awaits the call it made before the restart, by its lasting `key`: the host hands its answer
+   * over as the reply to `call` (never running it again), or answers it lost.
+   */
+  Schema.Struct({ type: Schema.Literal("rejoin"), call: Schema.String, key: Schema.String, cell: Schema.optionalKey(Schema.String) }),
   /** The continuation of cell `id` waits on its timers alone (`resting`), or runs again at their deadline: its compute stands still while it rests. */
   Schema.Struct({ type: Schema.Literal("resting"), id: Schema.String, resting: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, ...snapshotFields }),
   Schema.Struct({ type: Schema.Literal("restored"), id: Schema.String, names: Schema.Array(Schema.String) }),
   /** A call the cell made; `explicit` when the cell asked for its handle (`tools.start`, or a promise it did not await in the tick it made it). */
-  /** `cell`: the id of the cell whose program made it, from an engine whose cells run on as continuations (psychoscript). */
-  Schema.Struct({ type: Schema.Literal("call"), call: Schema.String, name: Schema.String, input: Schema.Json, explicit: Schema.Boolean, cell: Schema.optionalKey(Schema.String) }),
+  /**
+   * `cell`: the id of the cell whose program made it, from an engine whose cells run on as continuations (psychoscript);
+   * `key`: the call's lasting key there, by which a restored continuation asks for it again (`rejoin`).
+   */
+  Schema.Struct({ type: Schema.Literal("call"), call: Schema.String, name: Schema.String, input: Schema.Json, explicit: Schema.Boolean, cell: Schema.optionalKey(Schema.String), key: Schema.optionalKey(Schema.String) }),
   /** A cut request heard: the worker is not computing, and its answer follows (it may take a snapshot's time). */
   Schema.Struct({ type: Schema.Literal("cutting"), id: Schema.String }),
   /** The cut cell as it stood: what it showed and bound so far, its bindings for the store, its maps in flight and the timers it awaited. */

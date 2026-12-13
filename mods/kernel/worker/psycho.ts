@@ -23,7 +23,7 @@ import { Cause, Clock, Context, Data, Deferred, Effect, Exit, Fiber, Option, Pat
 import { Base64 } from "effect/encoding"
 import { parseSync, type Directive, type ExpressionStatement, type ImportDeclarationSpecifier, type Statement } from "oxc-parser"
 import { Host as Psycho, Runtime, toBytes, type Runtime as Psychoscript } from "psychoscript/effect"
-import { Omission, type ContinuationOutcome, type Evaluation, type Json, type Listing, type Snapshot, type SnapshotBinding, type Withheld } from "../frame.ts"
+import { CALL_LOST, Omission, type ContinuationOutcome, type Evaluation, type Json, type Listing, type Snapshot, type SnapshotBinding, type Withheld } from "../frame.ts"
 import { MAX_ATTACHMENTS_PER_CELL, MAX_BINDING_BYTES, MAX_CALLS_PER_CELL, MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_SOURCE_CHARS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { notHere, reasonFor } from "../tools.ts"
@@ -204,6 +204,8 @@ const caught = crossing
 /** The session's names a probe gives back, and the rows of `__kernelDead`. */
 const decodeNames = Schema.decodeUnknownOption(Schema.Array(Schema.String))
 const decodeDead = Schema.decodeUnknownOption(Schema.Array(Schema.Tuple([Schema.String, Schema.NullOr(Omission.fields.reason), Schema.Array(Schema.String)])))
+/** Cell ids as a program's JSON. */
+const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
 /** The binding that carries a saved session. */
 const decodeCarried = Schema.decodeUnknownOption(Schema.Struct({ psychoscript: Schema.String, session: Schema.String }))
 
@@ -224,6 +226,8 @@ interface CellRun {
   over: boolean
   /** Its continuation was stopped at its compute bound. */
   stopped: boolean
+  /** A call it awaited across a restart was lost: it ends `lost`, whatever it did after. */
+  lost: boolean
   /** Its program's runs: a save while it runs suspends the run and resumes it as the next, whose end alone is told. */
   runs: number
 }
@@ -255,6 +259,8 @@ export const makePsychoEvaluator =
     const programs = new Map<string, CellRun>()
     /** The cell a host call is made for, across the tool's own awaits (a shell handle's later checks). */
     const making = new AsyncLocalStorage<CellRun>()
+    /** The lasting key of the call being made now (`begin`), told to the host with it. */
+    let keying = Option.none<string>()
     let cellCount = 0
     let listing: ReadonlyArray<Listing> = []
     let withheld: ReadonlyArray<Withheld> = []
@@ -271,12 +277,13 @@ export const makePsychoEvaluator =
       () => withheld,
       (id, input, mark) => {
         const cell = Option.fromUndefinedOr(making.getStore())
+        const key = Option.getOrUndefined(keying)
         const reply = run(
           Effect.suspend(() => {
             if (Option.match(cell, { onNone: () => !running, onSome: (each) => each.over }))
               return Effect.fail(new CellEnded({ message: "A tool call from a cell that has ended" }))
             const made = Option.getOrUndefined(Option.map(cell, (each) => each.id))
-            return Effect.tryPromise({ try: () => host.call(id, Schema.decodeUnknownSync(Schema.Json)(input ?? {}), mark, made), catch: (cause) => cause })
+            return Effect.tryPromise({ try: () => host.call(id, Schema.decodeUnknownSync(Schema.Json)(input ?? {}), mark, made, key), catch: (cause) => cause })
           }),
         )
         // In flight for its cell's program, which waits for it before it ends (`drain`).
@@ -368,10 +375,14 @@ export const makePsychoEvaluator =
     })
     /** Starts a call of tool `path` (explicit: its handle is the answer) and gives the token the program awaits it by. */
     const begin = (path: string, input: Json, explicit: boolean) => {
+      // Unique past this worker, as its cell's id is: a call's token is its lasting key, by which a restored
+      // continuation rejoins it.
+      const token = `${Option.getOrElse(Option.map(Option.fromUndefinedOr(making.getStore()), (cell) => cell.id), () => "")}.${++tokens}`
+      keying = Option.some(token)
       const made = Result.try(() => core.call(path, input, explicit))
+      keying = Option.none()
       // Heard at once, so a failure the program never awaits is not also an unhandled one.
       for (const each of Option.toArray(Result.getSuccess(made))) each.catch(() => {})
-      const token = String(++tokens)
       begun.set(
         token,
         Result.match(made, {
@@ -382,6 +393,34 @@ export const makePsychoEvaluator =
       return token
     }
     const tokenOf = (token: string) => Option.fromUndefinedOr(begun.get(token))
+    /**
+     * Waits again for call `token`, made by this session's worker before a restart, as its continuation's: the host
+     * hands its answer over, never running it again; or it is lost (`CallLost`), and so is the continuation.
+     */
+    const rejoin = (token: string): Effect.Effect<Option.Option<HostValue>, Thrown> =>
+      Effect.flatMap(Effect.serviceOption(CellOf), (cell) =>
+        Option.match(Option.flatMap(cell, (each) => Option.map(Option.fromUndefinedOr(host.rejoin), (ask) => ({ each, ask }))), {
+          onNone: () => noSuchCall,
+          onSome: ({ each, ask }) => {
+            const reply = ask(token, each.id)
+            each.inflight.add(reply)
+            const forget = () => void each.inflight.delete(reply)
+            reply.then(forget, forget)
+            // Lost: named so, and so is the continuation that waited on it.
+            const answer = awaited(() => reply).pipe(
+              Effect.tapError((thrown) =>
+                Effect.sync(() => {
+                  if (!(thrown.cause instanceof Error) || thrown.cause.message !== CALL_LOST) return
+                  thrown.cause.name = "CallLost"
+                  each.lost = true
+                }),
+              ),
+            )
+            begun.set(token, { answer, handle: answer })
+            return answer
+          },
+        }),
+      )
     const noSuchCall = Effect.fail(new Thrown({ cause: new Crossing({ name: "Error", message: "no such call" }) }))
     const kernelHost = {
       begin: Psycho.fn(([id, input, explicit]) =>
@@ -392,8 +431,18 @@ export const makePsychoEvaluator =
           return Effect.try({ try: () => within(cell, () => begin(String(id), Schema.decodeUnknownSync(Schema.Json)(input ?? {}), explicit === true)), catch: caught })
         }),
       ),
-      await: Psycho.fn(([token]) => outcome(Option.match(tokenOf(String(token)), { onNone: () => noSuchCall, onSome: (call) => call.answer })), { type: "async", snapshot: codec }),
-      handle: Psycho.fn(([token]) => outcome(Option.match(tokenOf(String(token)), { onNone: () => noSuchCall, onSome: (call) => call.handle })), { type: "async", snapshot: codec }),
+      // Safe to run again (a suspend interrupts it, and the resumed run calls it again): it waits, the call ran once, at
+      // `begin`. A restored worker has no such token: it rejoins the call its key names (`rejoin`).
+      await: Psycho.fn(([token]) => outcome(Option.match(tokenOf(String(token)), { onNone: () => rejoin(String(token)), onSome: (call) => call.answer })), {
+        type: "async",
+        snapshot: codec,
+        idempotent: true,
+      }),
+      handle: Psycho.fn(([token]) => outcome(Option.match(tokenOf(String(token)), { onNone: () => noSuchCall, onSome: (call) => call.handle })), {
+        type: "async",
+        snapshot: codec,
+        idempotent: true,
+      }),
       ns: Psycho.fn(([path, key, args]) => outcome(namespaceCall(String(path), String(key), args)), { type: "async", snapshot: codec }),
       listing: Psycho.fn(() => ({ ids: listing.map((tool) => tool.id), withheld: unlisted(), namespaces: NAMESPACES })),
       unknown: Psycho.fn(([id]) => unknownWords(String(id))),
@@ -412,6 +461,7 @@ export const makePsychoEvaluator =
        * The cell's program after its top level (`__kernelDrain`): waits for the cell's host calls in flight and answers
        * how many it waited on, or after a moment none. The first that waits answers the cell: it runs on as its continuation.
        */
+      // Safe to run again: it only waits.
       drain: Psycho.fn(
         () =>
           Effect.flatMap(Effect.serviceOption(CellOf), (cell) =>
@@ -428,7 +478,7 @@ export const makePsychoEvaluator =
                 }),
             }),
           ),
-        { type: "async" },
+        { type: "async", idempotent: true },
       ),
       /**
        * The cell's program after its top level waits on its own timers alone (`true`), or one rang (`false`): the first
@@ -610,6 +660,7 @@ export const makePsychoEvaluator =
           fiber: Option.none(),
           over: false,
           stopped: false,
+          lost: false,
           runs: 0,
         }
         output = cellRun.output
@@ -696,8 +747,9 @@ export const makePsychoEvaluator =
         const failure = failureOf(exit)
         let outcome: ContinuationOutcome = "succeeded"
         if (cell.stopped) outcome = "cut"
-        else if (Option.isSome(failure)) {
-          outcome = "failed"
+        else if (cell.lost) outcome = "lost"
+        if (outcome !== "cut" && Option.isSome(failure)) {
+          if (outcome === "succeeded") outcome = "failed"
           cell.output.append(failure.value)
         }
         for (const tell of Option.toArray(Option.fromUndefinedOr(host.continued))) tell(cell.id, outcome, cell.output.read())
@@ -714,7 +766,7 @@ export const makePsychoEvaluator =
         const names = [...written().keys()].sort()
         if (programs.size > 0) {
           const suspended = yield* Effect.exit(suspendInPlace)
-          if (Exit.isSuccess(suspended)) return carry(names, suspended.value)
+          if (Exit.isSuccess(suspended)) return { ...carry(names, suspended.value), continuations: [...programs.keys()] }
           const since = changedSince(savedCells)
           return { bindings: lastSaved.bindings, omitted: [...lastSaved.omitted.filter((each) => !since.includes(each.name)), ...since.map((name): Omission => ({ name, reason: "live" }))] }
         }
@@ -773,6 +825,7 @@ export const makePsychoEvaluator =
       fiber: Option.none(),
       over: false,
       stopped: false,
+      lost: false,
       runs: 0,
     })
     /** Restores a saved session, if `bindings` carries one this build can read: the names it gave back. */
@@ -792,8 +845,14 @@ export const makePsychoEvaluator =
         )
         if (Exit.isFailure(reopened)) return []
         session = reopened.value.session
-        yield* settle(`__kernelRestored(${reopened.value.programs.length > 0})`)
-        yield* resumeRuns(reopened.value.programs)
+        // A continuation whose end the host already told is not run again: it would do its work twice.
+        const told = new Set(Option.getOrElse(Option.map(Option.fromUndefinedOr(host.ended), (ended) => ended()), (): ReadonlyArray<string> => []))
+        const again = reopened.value.programs.filter((each) => !told.has(each.runId))
+        const ended = reopened.value.programs.filter((each) => told.has(each.runId))
+        yield* Effect.forEach(ended, (each) => Effect.flatMap(Effect.forkDetach(each.program.run()), Fiber.interrupt), { discard: true })
+        yield* settle(`__kernelRestored(${encodeIds(again.map((each) => each.runId))})`)
+        for (const each of again) for (const tell of Option.toArray(Option.fromUndefinedOr(host.resumed))) tell(each.runId)
+        yield* resumeRuns(again)
         yield* readDead
         const have = new Set([...written().keys(), ...(yield* globalNames)])
         return bindings.flatMap((each) => {

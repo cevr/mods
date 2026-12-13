@@ -86,12 +86,15 @@ const __kernelOpen = new Set();
 // After a restore: the host calls the saved session awaited died with its worker. Timers are set again from their
 // deadlines, and each call still awaited fails, named lost, instead of hanging.
 function __kernelRestored(resumed) {
-  // The cells that set them are gone with the worker: the next cell takes them. A resumed session's programs still
-  // wait for their own (each program keeps its cell's id).
-  if (!resumed) for (const timer of __kernelTimers.values()) timer.cell = null;
-  if (!resumed) __kernelWheels.clear();
-  for (const open of __kernelOpen) open.reject(Object.assign(new Error("This call was in flight when the kernel stopped, and was lost with it; its tool may have run"), { name: "CallLost" }));
-  __kernelOpen.clear();
+  // The cells that set them are gone with the worker: the next cell takes them. A resumed continuation's program still
+  // waits for its own (each program keeps its cell's id), and for its calls, which it asks the host for again.
+  for (const timer of __kernelTimers.values()) if (!resumed.includes(timer.cell)) timer.cell = null;
+  for (const owner of __kernelWheels.keys()) if (!resumed.includes(owner)) __kernelWheels.delete(owner);
+  for (const open of __kernelOpen) {
+    if (resumed.includes(open.cell)) continue;
+    open.reject(Object.assign(new Error("This call was in flight when the kernel stopped, and was lost with it; its tool may have run"), { name: "CallLost" }));
+    __kernelOpen.delete(open);
+  }
 }
 // A call awaited by an earlier cell: its wait ended with that cell, so this one waits again (the host keeps the call).
 function __kernelWait(open) {

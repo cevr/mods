@@ -28,8 +28,9 @@
  *               are lost by name, and wake; a call in flight may die with it;
  *   OldDies     (mutant resumeBeforeStop only) the old process exits later;
  *   Start       a new worker restores the snapshot: each continuation the host
- *               has not seen end comes back waiting; one whose call died re-
- *               runs the call (idempotent) or is lost by name.
+ *               has not seen end comes back waiting, on the call the host kept
+ *               (its answer handed over); one whose call died is lost by name.
+ *               No call is ever made again: the host gets each call once.
  *
  * Mutant modes (each breaks one invariant, its cfg expects it):
  *   "none"             the design
@@ -222,16 +223,15 @@ OldDies ==
   /\ UNCHANGED <<up, gen, cell, awaiting, next, cs, call, home, snap, wakes, compute, cutWhile, named, timers, refusedAt, strayOut>>
 
 \* The new worker restores the snapshot. Back: each saved continuation the host has not seen end (reviveEnded: every
-\* saved one). One whose call died re-runs it (an idempotent call) or is lost by name (noLostOnRestore: waits on it).
+\* saved one). One whose call died is lost by name (noLostOnRestore: waits on it); none makes its call again.
 Start ==
   /\ ~up /\ gen < MaxGen
   /\ (Mutant # "resumeBeforeStop") => \A c \in Conts : ~oldCopy[c]
   /\ LET back == {c \in Conts : snap[c] /\ (cs[c] \in Live \/ (Mutant = "reviveEnded" /\ cs[c] \in Ended))}
          armed == IF Mutant = "rearmTwice" THEN 2 * Cardinality(back) ELSE Cardinality(back)
-     IN \E rerun \in SUBSET {c \in back : call[c] = "dead"} :
-        LET lostNow == IF Mutant = "noLostOnRestore" THEN {} ELSE {c \in back : call[c] = "dead"} \ rerun IN
+     IN LET lostNow == IF Mutant = "noLostOnRestore" THEN {} ELSE {c \in back : call[c] = "dead"} IN
         /\ cs' = [c \in Conts |-> IF c \in lostNow THEN "lost" ELSE IF c \in back THEN "waiting" ELSE cs[c]]
-        /\ call' = [c \in Conts |-> IF c \in rerun THEN "inflight" ELSE IF c \in lostNow THEN "none" ELSE IF c \in back /\ call[c] = "none" THEN "settled" ELSE call[c]]
+        /\ call' = [c \in Conts |-> IF c \in lostNow THEN "none" ELSE IF c \in back /\ call[c] = "none" THEN "settled" ELSE call[c]]
         /\ named' = [c \in Conts |-> named[c] \/ c \in lostNow]
         /\ wakes' = [c \in Conts |-> IF c \in lostNow THEN wakes[c] + 1 ELSE wakes[c]]
         /\ home' = [c \in Conts |-> IF c \in back THEN gen + 1 ELSE home[c]]

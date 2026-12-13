@@ -63,13 +63,19 @@ const MAX_STRAY_ERRORS = 20
 /** What the evaluator asks of the host. */
 export interface Host {
   /** Runs tool `name` for the call `mark` describes, made by cell `cell` when its engine says which; rejects with the host's message. */
-  readonly call: (name: string, input: Json, mark: Mark, cell?: string) => Promise<Json>
+  readonly call: (name: string, input: Json, mark: Mark, cell?: string, key?: string) => Promise<Json>
   /** The id of the cell the host asked to run now. */
   readonly current?: () => Option.Option<string>
   /** Tells the end of cell `id`'s continuation (an engine whose cells run on past their top level): how, and what it wrote. */
   readonly continued?: (id: string, outcome: ContinuationOutcome, output: string) => void
   /** Tells that cell `id`'s continuation waits on its timers alone (`true`), or runs again (`false`). */
   readonly resting?: (id: string, resting: boolean) => void
+  /** Asks again for the call a restored continuation awaited, by its lasting `key`: its answer, or a CALL_LOST rejection. */
+  readonly rejoin?: (key: string, cell: string) => Promise<Json>
+  /** Tells that a restore resumed cell `id`'s continuation. */
+  readonly resumed?: (id: string) => void
+  /** The continuations whose end the host already told, as the restore in progress names them. */
+  readonly ended?: () => ReadonlyArray<string>
 }
 
 // ── calls and their marks ───────────────────────────────────────────────────
@@ -982,6 +988,14 @@ const settled = async (inflight: ReadonlyArray<Flight>, id: string, continues: b
   while (!continues && owned().length > 0) await Promise.allSettled(owned().map((each) => each.reply))
 }
 
+/** The frame that sends `entry` as call `call`: a rejoin asks the host for the call its key names. */
+const frameOf = (call: string, entry: { readonly name: string; readonly input: Json; readonly mark: Mark; readonly cell: Option.Option<string>; readonly key: Option.Option<string>; readonly rejoin: boolean }): Response => {
+  const cell = Option.match(entry.cell, { onNone: () => ({}), onSome: (each) => ({ cell: each }) })
+  if (entry.rejoin) return { type: "rejoin", call, key: Option.getOrElse(entry.key, () => ""), ...cell }
+  const key = Option.match(entry.key, { onNone: () => ({}), onSome: (each) => ({ key: each }) })
+  return { type: "call", call, name: entry.name, input: entry.input, explicit: (entry.mark.told = entry.mark.explicit || !entry.mark.awaited), ...cell, ...key }
+}
+
 /** `f` of `value`, at once when it is one, else once it settles (a snapshot an engine answers later). */
 const after = <A, B>(value: A | Promise<A>, f: (value: A) => B | Promise<B>): B | Promise<B> => {
   if (value instanceof Promise) return value.then(f)
@@ -1032,6 +1046,9 @@ export const runWorker = async (
     readonly input: Json
     readonly mark: Mark
     readonly cell: Option.Option<string>
+    /** The call's lasting key (psychoscript); a rejoin asks for the call it names, made before a restart. */
+    readonly key: Option.Option<string>
+    readonly rejoin: boolean
     readonly resolve: (value: Json) => void
     readonly reject: (error: Error) => void
   }
@@ -1056,43 +1073,49 @@ export const runWorker = async (
       const [call, entry] = queued.shift()!
       pending.set(call, entry)
       transport
-        .send({
-          type: "call",
-          call,
-          name: entry.name,
-          input: entry.input,
-          explicit: (entry.mark.told = entry.mark.explicit || !entry.mark.awaited),
-          ...Option.match(entry.cell, { onNone: () => ({}), onSome: (cell) => ({ cell }) }),
-        })
+        .send(frameOf(call, entry))
         .catch((cause: unknown) => {
           pending.delete(call)
           entry.reject(cause instanceof Error ? cause : new Error(String(cause)))
         })
     }
   }
+  /** Sends a call, or a rejoin, with the calls of its tick: its reply settles it. */
+  const enqueue = (entry: Omit<Pending, "resolve" | "reject">) => {
+    const reply = Effect.runPromise(
+      Effect.callback<Json, Error>((resume) => {
+        if (retired) return
+        const call = String(++sequence)
+        if (!entry.rejoin) made.set(call, entry.mark)
+        queued.push([call, { ...entry, resolve: (value) => resume(Effect.succeed(value)), reject: (error) => resume(Effect.fail(error)) }])
+        if (!flushing) {
+          flushing = true
+          setImmediate(flush)
+        }
+      }),
+    )
+    const flight = { reply, cell: entry.cell }
+    inflight.push(flight)
+    const forget = () => void inflight.splice(inflight.indexOf(flight), 1)
+    reply.then(forget, forget)
+    return reply
+  }
+  let ending: ReadonlyArray<string> = []
+  /** Restores `request`'s bindings, the continuations the host saw end named to it (`ended`), and answers their names. */
+  const restored = (request: Extract<Request, { type: "restore" }>) => {
+    ending = Option.getOrElse(Option.fromUndefinedOr(request.ended), (): ReadonlyArray<string> => [])
+    return evaluator.restore(request.bindings).then((names) => transport.send({ type: "restored", id: request.id, names }))
+  }
   const evaluator = evaluatorOf(
     {
-      call: (name, input, mark, cell) => {
+      call: (name, input, mark, cell, key) => {
         if (calls >= MAX_CALLS_PER_CELL) return Promise.reject(new Error(`More than ${MAX_CALLS_PER_CELL} tool calls in one cell`))
         calls++
-        const reply = Effect.runPromise(
-          Effect.callback<Json, Error>((resume) => {
-            if (retired) return
-            const call = String(++sequence)
-            made.set(call, mark)
-            queued.push([call, { name, input, mark, cell: Option.fromUndefinedOr(cell), resolve: (value) => resume(Effect.succeed(value)), reject: (error) => resume(Effect.fail(error)) }])
-            if (!flushing) {
-              flushing = true
-              setImmediate(flush)
-            }
-          }),
-        )
-        const flight = { reply, cell: Option.fromUndefinedOr(cell) }
-        inflight.push(flight)
-        const forget = () => void inflight.splice(inflight.indexOf(flight), 1)
-        reply.then(forget, forget)
-        return reply
+        return enqueue({ name, input, mark, cell: Option.fromUndefinedOr(cell), key: Option.fromUndefinedOr(key), rejoin: false })
       },
+      rejoin: (key, cell) => enqueue({ name: "", input: {}, mark: { explicit: false, awaited: true, told: false, item: Option.none() }, cell: Option.some(cell), key: Option.some(key), rejoin: true }),
+      resumed: (id) => void transport.send({ type: "resumed", id }).catch(die),
+      ended: () => ending,
       current: () => Option.map(active, (each) => each.id),
       continued: (id, outcome, output) => void transport.send({ type: "continued", id, outcome, output }).catch(die),
       resting: (id, resting) => void transport.send({ type: "resting", id, resting }).catch(die),
@@ -1176,7 +1199,7 @@ export const runWorker = async (
     } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell runs`))
     else if (request.type === "evaluate") evaluate(request).catch(die)
     else if (request.type === "snapshot") await after(evaluator.snapshot(), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
-    else await transport.send({ type: "restored", id: request.id, names: await evaluator.restore(request.bindings) })
+    else await restored(request)
   }
 }
 
