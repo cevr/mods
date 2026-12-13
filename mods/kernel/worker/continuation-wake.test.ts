@@ -4,7 +4,7 @@
 // restore that dropped a continuation whose end was told carries only what still runs; a cell that would leave one
 // continuation past MAX_CONTINUATIONS is refused by name. Each wake is the layer's `wake` (workers.ts `Config.wake`).
 import { describe, expect } from "bun:test"
-import { Context, Effect, Layer, Option, Scope } from "effect"
+import { Context, Deferred, Effect, Layer, Option, Scope } from "effect"
 import { it } from "effect-bun-test"
 import type { Json, SnapshotBinding } from "../frame.ts"
 import { MAX_CONTINUATIONS } from "../limits.ts"
@@ -32,21 +32,21 @@ const call = (name: string, input: Json) =>
 const listing = [{ id: "echo", description: "echo" }]
 
 /** A psychoscript workers layer, `host` by name, whose wakes go to `wakes`. */
-const hostOf = (host: string, wakes: Wakes) =>
+const hostOf = (host: string, wakes: Wakes, heard: (end: ContinuationEnd) => Effect.Effect<unknown>) =>
   ProcessWorkers.layer({
     program: ProcessWorkers.PSYCHO_WORKER,
     timeoutMs: 5_000,
-    wake: (_to, end) => Effect.sync(() => void wakes.push({ ...end, host })),
+    wake: (_to, end) => Effect.andThen(Effect.sync(() => void wakes.push({ ...end, host })), heard(end)),
   })
 /** Runs `body` on a started session of host `host`, in the test's work directory. */
 const onHost =
-  (host: string, wakes: Wakes) =>
+  (host: string, wakes: Wakes, heard: (end: ContinuationEnd) => Effect.Effect<unknown> = () => Effect.void) =>
   <A, E>(body: Effect.Effect<A, E, Workers | Scope.Scope>) =>
     Effect.gen(function* () {
       const work = yield* Work
       yield* Workers.use((workers) => workers.start(session, work))
       return yield* body
-    }).pipe(Effect.scoped, Effect.provide(hostOf(host, wakes)))
+    }).pipe(Effect.scoped, Effect.provide(hostOf(host, wakes, heard)))
 const cell = (source: string) => Workers.use((workers) => workers.evaluate(session, { source, tools: listing, call }))
 const wakesOf = (wakes: Wakes) => wakes.map((each) => `${each.host} ${each.outcome} ${each.output.trim()}`.trim())
 /** The id its answer names its continuation by. */
@@ -149,6 +149,27 @@ describe("a psychoscript continuation across a stop and a restore", () => {
           yield* cell("'next'")
           yield* pause(600)
           expect(wakesOf(wakes)).toEqual(["a cut"])
+        }),
+      )
+    }).pipe(Effect.provide(withWork)), 30_000)
+
+  it.scopedLive("a continuation that awaits a shell runs on past it: the shell's whole call is in flight, not only its host request", () =>
+    Effect.gen(function* () {
+      const wakes: Wakes = []
+      const released = yield* Deferred.make<boolean>()
+      const woken = yield* Deferred.make<ContinuationEnd>()
+      // The shell answers its handle once the test releases it: after the cell answered, so its continuation awaits it.
+      const shell = Effect.as(Deferred.await(released), { id: "sh_probe", state: "exited", runtimeMs: 1, exitCode: 0, output: "" })
+      const calls = (name: string, input: Json) =>
+        Option.match(Option.filter(Option.some(shell), () => name === "shell"), { onNone: () => call(name, input), onSome: (answer) => answer })
+      yield* onHost("a", wakes, (end) => Deferred.succeed(woken, end))(
+        Effect.gen(function* () {
+          const source = "(async () => { const h = await tools.shell({ command: 'true' }); await tools.echo({ text: 'next' }); console.log('after the shell ' + h.id) })(); 'left'"
+          const first = yield* Workers.use((workers) => workers.evaluate(session, { source, tools: [...listing, { id: "shell", description: "shell" }], call: calls }))
+          expect(first.display).toBe("left")
+          yield* Deferred.succeed(released, true)
+          const end = yield* Deferred.await(woken)
+          expect([end.outcome, end.output.trim()]).toEqual(["succeeded", "after the shell sh_probe"])
         }),
       )
     }).pipe(Effect.provide(withWork)), 30_000)

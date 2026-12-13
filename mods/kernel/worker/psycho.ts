@@ -402,6 +402,14 @@ export const makePsychoEvaluator =
       keying = Option.none()
       // Heard at once, so a failure the program never awaits is not also an unhandled one.
       for (const each of Option.toArray(Result.getSuccess(made))) each.catch(() => {})
+      // The whole call is in flight for its cell's program, not only its host requests: a tool's own work between them
+      // (a shell's, building its handle) leaves the program waiting on it, and `drain` must not take that for quiet.
+      for (const cell of Option.toArray(Option.fromUndefinedOr(making.getStore())))
+        for (const promise of Option.toArray(Result.getSuccess(made))) {
+          const settled = promise.then(() => {}, () => {})
+          cell.inflight.add(settled)
+          void settled.then(() => void cell.inflight.delete(settled))
+        }
       begun.set(
         token,
         Result.match(made, {
