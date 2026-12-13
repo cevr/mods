@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { description, KernelInput } from "./description.ts"
+import { Engine } from "./engine.ts"
 import { IMAGE_NOTE } from "./tools.ts"
 
 describe("the input", () => {
@@ -82,24 +83,13 @@ describe("the description", () => {
     }
   })
 })
-describe("the Luau words", () => {
-  const limits = { timeoutMs: 30_000, viewChars: 8_000, engine: "luau" as const }
+// Luau is retired (engine.ts `RETIRED`): no engine's words name it, with or without a tool list, beside tools or not.
+describe("no engine's words name Luau", () => {
   const read = [{ name: "read", description: "Read a file.", input: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }]
-  /** The paragraph with the call example: from `tools.<id>(input)` to "Permissions apply". */
-  const calling = (text: string) => text.slice(text.indexOf("`tools.<id>(input)`"), text.indexOf("Permissions apply"))
-
-  // The slips the 2026-12-09 eval's model made on Luau (its report, "What to change" 2), and the JSON it took to a
-  // shell for: each idiom is named beside the call example, with and without a tool list.
-  for (const [label, text] of [["no tools", description(limits)], ["a tool list", description(limits, read)]] as const)
-    test(`name, beside the call example, the idioms the model reached for and missed (${label})`, () => {
-      const words = calling(text)
-      expect(words).toContain("a `local` from an earlier call is nil here")
-      expect(words).toContain("`(s:gsub(\"\\r$\", \"\"))`")
-      expect(words).toContain("`json.decode(text)`")
-      expect(words).toContain("`json.encode(value)`")
-      expect(words).toContain("`~=`")
-      expect(words).toContain("`table.concat(list, sep)`")
-      expect(words).toContain("`string.split(s, sep)`")
-      expect(words).toContain("`#t` counts the array part")
+  for (const engine of Engine.literals)
+    test(`${engine}: the description, the runtime catalog and the input`, () => {
+      const limits = { timeoutMs: 30_000, viewChars: 8_000, engine }
+      const texts = [description(limits), description(limits, read), description({ ...limits, direct: ["read"] }, read), Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(Schema.toJsonSchemaDocument(KernelInput))]
+      expect(texts.filter((text) => /luau/i.test(text))).toEqual([])
     })
 })

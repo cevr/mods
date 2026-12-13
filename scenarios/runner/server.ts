@@ -68,13 +68,10 @@ export interface Knobs {
    */
   readonly service?: boolean
   /**
-   * The kernel's engine: absent, Bun as it ships; `luau-fake`, engine "luau" with the contract's line-JSON fake as its worker
-   * (mods/kernel/contract/line-json-fake.ts, from the tree); `luau-none`, engine "luau" and no worker, which the plugin refuses;
-   * `luau-agent`, engine "bun" for every agent but `luau`, a primary agent the start adds to the config, which the
-   * kernel's `engines` maps to "luau" with the same fake as its worker; `psycho-agent`, engine "bun" for every agent but
+   * The kernel's engine: absent, Bun as it ships; `psycho-agent`, engine "bun" for every agent but
    * `psycho`, a primary agent the start adds, and `worker`, which the kernel's `engines` map to "psychoscript".
    */
-  readonly kernel?: "luau-fake" | "luau-none" | "luau-agent" | "psycho-agent"
+  readonly kernel?: "psycho-agent"
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -248,17 +245,12 @@ const ledgerOf = (places: Places, knobs: Knobs) => ({
 })
 
 /** The kernel's engine options of a start (`Knobs.kernel`): none for Bun. */
-const kernelEngine = (knobs: Knobs, tree: string, bun: string): Record<string, Schema.Json> =>
+const kernelEngine = (knobs: Knobs): Record<string, Schema.Json> =>
   Match.value(knobs.kernel).pipe(
-    Match.when("luau-fake", () => ({ engine: "luau", worker: [bun, `${tree}/opencode/mods/kernel/contract/line-json-fake.ts`] })),
-    Match.when("luau-none", () => ({ engine: "luau" })),
-    Match.when("luau-agent", () => ({ engines: { [LUAU_AGENT]: "luau" }, worker: [bun, `${tree}/opencode/mods/kernel/contract/line-json-fake.ts`] })),
     Match.when("psycho-agent", () => ({ engines: { [PSYCHO_AGENT]: "psychoscript", worker: "psychoscript" } })),
     Match.orElse(() => ({})),
   )
 
-/** The agent `Knobs.kernel` `luau-agent` adds, whose sessions the kernel runs on Luau. */
-export const LUAU_AGENT = "luau"
 /** The agent `Knobs.kernel` `psycho-agent` adds, whose sessions the kernel runs on psychoscript. */
 export const PSYCHO_AGENT = "psycho"
 
@@ -269,10 +261,9 @@ const withAgent = (config: typeof TreeConfig.Type, added: string, description: s
   agents: { ...Option.getOrElse(Option.map(decodeAgents(config), (each) => each.agents), () => ({})), [added]: { description, mode: "primary" } },
 })
 
-/** The config's agents with the ones a start adds (`Knobs.kernel` `luau-agent`: `luau`; `psycho-agent`: `psycho`; each a primary agent); none added, the config as it is. */
+/** The config's agents with the ones a start adds (`Knobs.kernel` `psycho-agent`: `psycho`, a primary agent); none added, the config as it is. */
 const agentsOf = (config: typeof TreeConfig.Type, knobs: Knobs): Record<string, Schema.Json> =>
   Match.value(knobs.kernel).pipe(
-    Match.when("luau-agent", () => withAgent(config, LUAU_AGENT, "The everyday agent, its kernel on Luau")),
     Match.when("psycho-agent", () => withAgent(config, PSYCHO_AGENT, "The everyday agent, its kernel on psychoscript")),
     Match.orElse(() => ({})),
   )
@@ -280,7 +271,7 @@ const agentsOf = (config: typeof TreeConfig.Type, knobs: Knobs): Record<string, 
 /** The options a start sets on a plugin, over the tree's own. */
 const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun: string): Record<string, Schema.Json> =>
   Match.value(name).pipe(
-    Match.when("kernel", () => ({ waitMs: KERNEL_WAIT_MS, ...kernelEngine(knobs, tree, bun) })),
+    Match.when("kernel", () => ({ waitMs: KERNEL_WAIT_MS, ...kernelEngine(knobs) })),
     Match.when("acp-agent", () => ({ logins: places.logins, dir: places.acp, bun, ...agyOptions(knobs, tree, bun) })),
     Match.when("wake", () => ({ backstop: "off" })),
     // Leaf is the fake that approves with notes; the acknowledgment's command is the tree's launcher.

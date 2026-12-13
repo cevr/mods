@@ -1,11 +1,11 @@
 // The worker's obligations (WORKER-CONTRACT.md, "Obligations"), each a check
 // run from outside the process through an adapter (adapter.ts), so the same
-// check runs on today's Bun worker and on a line-JSON worker. A check fails
+// check runs on every engine's worker (engines.ts). A check fails
 // with a Breach. Cell sources come from the engine table (engines.ts) alone.
 import { Array as Arr, Data, Duration, Effect, type FileSystem, Option, Path, Schedule, Schema, type Scope, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { MAX_PENDING_CALLS, READY_MS } from "../limits.ts"
-import { type Adapter, Answer, type Capability, type Event, type Given, is, type Missing, type Tool, type Wire, type Worker } from "./adapter.ts"
+import { type Adapter, Answer, type Capability, type Event, is, type Missing, type Tool, type Wire, type Worker } from "./adapter.ts"
 import type { Cells } from "./engines.ts"
 
 export class Breach extends Data.TaggedError("Breach")<{ readonly message: string }> {}
@@ -16,7 +16,6 @@ export interface Context {
   readonly cells: Cells
   /** The session's working directory: a scratch one, without symlinks. */
   readonly directory: string
-  readonly given: Given
   readonly differs: { readonly W20: ReadonlyArray<string>; readonly W21: ReadonlyArray<string> }
 }
 
@@ -46,7 +45,7 @@ const echo = (input: Schema.Json) => Answer.Value({ value: input })
 /** A started worker that said it is ready (where its protocol says so), in the caller's scope. */
 export const started = (context: Context) =>
   Effect.gen(function* () {
-    const worker = yield* context.adapter.start(context.argv, context.directory, context.given)
+    const worker = yield* context.adapter.start(context.argv, context.directory)
     if (context.adapter.capabilities.has("ready")) yield* worker.take(is("Ready"), READY_MS)
     return worker
   })
@@ -188,8 +187,6 @@ const single = {
       yield* Effect.forEach(Arr.reverse(calls), (call) => worker.reply(call.call, echo(call.input)))
       const ended = yield* worker.take(is("Ended", (each) => each.cell === id), READY_MS)
       yield* ensure(ended.ok && ended.display === "3", `the cell saw ${ended.display} results`)
-      const settled = (yield* worker.events).filter(is("Settled"))
-      yield* ensure(settled.length === 0 || new Set(settled.map((each) => each.call)).size === calls.length, "each call settled once")
     }),
 } as const
 
@@ -268,7 +265,7 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
     check: (context) =>
       scoped(
         Effect.gen(function* () {
-          const worker = yield* context.adapter.start(context.argv, context.directory, context.given)
+          const worker = yield* context.adapter.start(context.argv, context.directory)
           yield* worker.take(is("Ready"), READY_MS)
           const first = Arr.head((yield* worker.events).filter((event) => event._tag !== "Output"))
           yield* ensure(Option.exists(first, is("Ready")), "ready is the first frame")
@@ -277,7 +274,7 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
   },
   {
     id: "W2",
-    title: "every line it writes is one frame of its protocol (line-json: with seq from 1, no gaps)",
+    title: "every line it writes is one frame of its protocol",
     needs: [],
     check: onWorker((context, worker) =>
       Effect.gen(function* () {
@@ -452,7 +449,7 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
   },
   {
     id: "W17",
-    title: "exits 0 once the host lets it go (bun-frames: closes the request pipe; line-json: close)",
+    title: "exits 0 once the host lets it go (bun-frames: closes the request pipe)",
     needs: [],
     check: onWorker((_, worker) =>
       Effect.gen(function* () {
@@ -473,7 +470,7 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
           const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
           const fixture = yield* Effect.orDie(path.fromFileUrl(new URL("./orphan.fixture.ts", import.meta.url)))
           const host = yield* Effect.orDie(spawner.spawn(
-            ChildProcess.make("bun", [fixture, context.adapter.protocol, jsonText(context.argv), context.cells.orphan.source, ...context.cells.orphan.tools], {
+            ChildProcess.make("bun", [fixture, jsonText(context.argv), context.cells.orphan.source, ...context.cells.orphan.tools], {
               cwd: context.directory,
               detached: false,
               stdout: "pipe",
@@ -529,37 +526,6 @@ export const OBLIGATIONS: ReadonlyArray<Obligation> = [
         yield* ensure(ended.ok && ended.display === context.cells.json.display, `display ${ended.display}`)
       }),
     ),
-  },
-  {
-    id: "W23",
-    title: "a cell that returns several values shows each, in order (line-json: ended.values)",
-    needs: [],
-    check: (context) =>
-      Effect.forEach(Option.toArray(context.cells.multiValue), (cell) =>
-        onWorker((_, worker) =>
-          Effect.gen(function* () {
-            const { ended } = yield* runCell(worker, cell.source)
-            yield* ensure(ended.ok && ended.display === cell.display, `display ${jsonText(ended.display)}`)
-          }),
-        )(context),
-      ),
-  },
-  {
-    id: "W24",
-    title: "a missing value and an empty string show differently (line-json: nil as nil, an empty string as \"\")",
-    needs: [],
-    check: (context) =>
-      Effect.forEach(Option.toArray(context.cells.nilAndEmpty), (cells) =>
-        onWorker((_, worker) =>
-          Effect.gen(function* () {
-            const nil = (yield* runCell(worker, cells.nil.source)).ended
-            const empty = (yield* runCell(worker, cells.empty.source)).ended
-            yield* ensure(nil.ok && nil.display === cells.nil.display, `the missing value shows ${jsonText(nil.display)}`)
-            yield* ensure(empty.ok && empty.display === cells.empty.display, `the empty string shows ${jsonText(empty.display)}`)
-            yield* ensure(nil.display !== empty.display, "the two show alike")
-          }),
-        )(context),
-      ),
   },
 ]
 

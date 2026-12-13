@@ -1,26 +1,26 @@
 # The kernel worker contract
 
-The kernel tool runs each session's cells in a worker process. Today that worker is a Bun program
-(`worker/program.ts`); an engine switch will let OpenCode start another worker (a Luau engine) in its place,
-Bun staying the default. This document is the boundary between the plugin (the host) and any worker: how the
+The kernel tool runs each session's cells in a worker process, one program per engine: Bun's
+(`worker/program.ts`, the default) and psychoscript's (`worker/psycho-program.ts`, the same frames and host,
+its cells in a psychoscript session). Both are Bun programs the plugin starts itself. This document is the boundary between the plugin (the host) and any worker: how the
 host starts it, the frames both send, their order, and what a worker owes. The conformance suite in
 `contract/` checks every obligation against a real worker process over its real pipes.
 
 The suite speaks to a worker through an abstract driver (`contract/adapter.ts`: start, evaluate, reply, cut,
-snapshot, restore, close, and the events the host saw, in order). Two adapters implement it:
+snapshot, restore, close, and the events the host saw, in order). One adapter implements it, and both
+engines speak it:
 
-- `bun-frames` (`contract/bun-frames.ts`): today's boundary, `frame.ts` frames on fd 3 and 4, output on fd 1
-  closed by the marker. Engine `bun` runs today's worker over it.
-- `line-json` (`contract/line-json.ts`): the line-JSON protocol proposed for the Luau worker (below, "The
-  line-JSON proposal"), on stdin and stdout. Engine `fake` runs a small fake worker over it
-  (`contract/line-json-fake.ts`, cells written as JSON steps), so the protocol's obligations have a worker to
-  pass before the Luau one exists.
+- `bun-frames` (`contract/bun-frames.ts`): `frame.ts` frames on fd 3 and 4, output on fd 1 closed by the
+  marker. Engines `bun` and `psychoscript` run their workers over it.
 
 ```sh
 bun test mods/kernel/contract                       # both engines, the mutants, and the import check
-# Any worker, by command, in the column of the engine it stands for (here the Luau worker on line-json):
-KERNEL_WORKER='["/path/to/worker","--flag"]' KERNEL_WORKER_ENGINE=fake bun test mods/kernel/contract/conformance.test.ts
 ```
+
+No column takes an outside worker binary any more: `KERNEL_WORKER` and `KERNEL_WORKER_ENGINE` were the seam for
+one, and went with Luau (below, "Retired: Luau and outside workers"). A run whose environment still sets either
+fails at once in one line (`contract/engines.ts` `outsideWorkerOf`) instead of running the engines' own workers
+in its place.
 
 A new engine adds a column to `contract/engines.ts`: its adapter, its command, its cells by purpose (with the
 texts it displays) and its expected differences for W20 and W21. No check names a language. An obligation whose
@@ -144,12 +144,12 @@ the values are its own).
 ## Obligations
 
 Each is checked by the test of the same id in `contract/conformance.test.ts` (`contract/obligations.ts`), once per
-engine. Where the two protocols differ, the obligation names each one's form.
+engine.
 
-- **W1** Its first frame is `ready`, within `READY_MS` of the start (bun-frames: `ready{}` on fd 3; line-json: `ready` answering `open`, seq 1).
-- **W2** Every line it writes is one frame of its protocol (bun-frames: one `Response` on fd 3; line-json: one worker frame on stdout, `seq` from 1 with no gaps).
+- **W1** Its first frame is `ready`, within `READY_MS` of the start (bun-frames: `ready{}` on fd 3).
+- **W2** Every line it writes is one frame of its protocol (bun-frames: one `Response` on fd 3).
 - **W3** It answers an `evaluate` with exactly one `evaluated` of the same id: the console output, then the last value.
-- **W4** A cell's output is complete before its end, in write order (bun-frames: stdout ends with the marker carrying the cell's token, after the cell's own output and before `evaluated`, and writes outside the console go to stdout, not the display; line-json: `output` frames before `ended`).
+- **W4** A cell's output is complete before its end, in write order (bun-frames: stdout ends with the marker carrying the cell's token, after the cell's own output and before `evaluated`, and writes outside the console go to stdout, not the display).
 - **W5** A cell that throws is `evaluated` with `ok: false` and the error's text in its display, and the bindings made before the throw stay.
 - **W6** `evaluated.bindings` names what the cell added, and the next cell sees it.
 - **W7** A call of a listed tool is one `call` frame (name, input as given, `explicit` a boolean), and the reply's value resumes the cell.
@@ -158,17 +158,17 @@ engine. Where the two protocols differ, the obligation names each one's form.
 - **W10** A tool the listing lacks fails in the cell and sends no `call`.
 - **W11** Calls pending in the cell's last value are settled before the display.
 - **W12** (needs attach) `attached` holds each attached file once, in order, absolute against the working directory.
-- **W13** (needs snapshot) A restart tells the agent every binding it can no longer use: `snapshot` names in `omitted` each binding it does not carry, and each it carries that would come back dead (throw or hang on use where the original answered); a store that carries everything alive names nothing (line-json: `snapshot` answered by `stored`, below). Asked with the `liveness` table (`contract/engines.ts`): each kind is made, snapshotted, used, restored into a fresh worker and used again; a carried binding whose use changes must be named, and a carried one that is named must indeed change. An engine without the table answers the `stored` cell's live binding by leaving it out and naming it.
-- **W14** (needs snapshot) A fresh worker `restore`s another worker's snapshot, names the bindings in `restored`, and the next cell reads their values. The `stored` cell (`contract/engines.ts`) holds data of every kind the engine's store carries: on line-json, `FAKE_KEPT` for the fake, and for Luau `LUAU_KEPT` (every byte in a string, integers, a fraction, -0, NaN, the infinities, booleans, an array, number, boolean and string keys, nesting, a buffer, a vector, a table held twice, a cycle), read back by `LUAU_READ_KEPT`, which ends on `true`.
+- **W13** (needs snapshot) A restart tells the agent every binding it can no longer use: `snapshot` names in `omitted` each binding it does not carry, and each it carries that would come back dead (throw or hang on use where the original answered); a store that carries everything alive names nothing. Asked with the `liveness` table (`contract/engines.ts`): each kind is made, snapshotted, used, restored into a fresh worker and used again; a carried binding whose use changes must be named, and a carried one that is named must indeed change. An engine without the table answers the `stored` cell's live binding by leaving it out and naming it.
+- **W14** (needs snapshot) A fresh worker `restore`s another worker's snapshot, names the bindings in `restored`, and the next cell reads their values. The `stored` cell (`contract/engines.ts`) holds data the engine's store carries.
 - **W15** (needs held) A reply with `running: <handle>` fails the awaiting cell with that handle, and the cell goes on.
-- **W16** A cut during a cell is answered with the cell as it stood, and no call follows it (bun-frames: `cutting`, then `cut` with its snapshot, in that order, no `call` after `cutting`, and the marker is written; line-json: the worker's `cut` with its open calls).
-- **W17** It exits 0 once the host lets it go (bun-frames: the host closes fd 4; line-json: `close`, or stdin ends).
+- **W16** A cut during a cell is answered with the cell as it stood, and no call follows it (bun-frames: `cutting`, then `cut` with its snapshot, in that order, no `call` after `cutting`, and the marker is written).
+- **W17** It exits 0 once the host lets it go (bun-frames: the host closes fd 4).
 - **W18** It dies when its host dies, even while a cell computes (macOS has no parent-death signal: the worker watches for being reparented and kills its own group).
 
-The line-JSON note's obligations, numbered here and checked on both engines:
+The determinism obligations, first written for the line-JSON note and kept for every engine:
 
 - **W19** (a) A host call leaves as a call frame and returns as a result; results arrive in any order (the suite
-  answers last to first) and each settles its own call alone (line-json: one `settled` per call).
+  answers last to first) and each settles its own call alone.
 - **W20** (b) A fresh worker fed the same host frames in the same order writes the same worker frames, byte for
   byte, and the same output. The check records the transcripts of W3, W5, W6, W7, W9 and W19, replays each
   transcript's host lines into a fresh worker (each once the worker lines before it in the recording have
@@ -179,28 +179,22 @@ The line-JSON note's obligations, numbered here and checked on both engines:
 What a cell has, on every engine:
 
 - **W22** A cell decodes JSON text into a value and encodes a value as JSON text, with each object's keys in byte
-  order and an integral number without a fraction (Bun: `JSON.parse`, `JSON.stringify`; Luau: the `json`
-  global, `json.decode(text)` and `json.encode(value)`, which the cell cannot replace). The cell round-trips
+  order and an integral number without a fraction (`JSON.parse`, `JSON.stringify`). The cell round-trips
   `contract/engines.ts` `JSON_TEXT` (an escape, a fraction, non-ASCII text, an empty object) and ends on the
-  text: it must equal `JSON.stringify(JSON.parse(JSON_TEXT))`. On Luau, `null` decodes to nil (an absent
-  member, a hole in an array), and `encode` refuses NaN, infinities, functions, mixed or non-string keys and
-  cycles with an error naming what it refused.
-- **W23** A cell that returns several values shows each, in order, separated by a tab as `print` separates them
-  (line-json: `ended.values`, below). A JavaScript cell ends on one value, so `bun` has no such cell.
-- **W24** A missing value and an empty string show differently: on line-json a returned nil shows as `nil` and an
-  empty string as `""` (`line-json.ts` `shownEnd`, which the host and the suite both use). `bun` has no
-  such cell: its display is Bun's own (a missing field, `undefined`, shows nothing).
+  text: it must equal `JSON.stringify(JSON.parse(JSON_TEXT))`.
 
-On `bun`, W20 and W21 are expected-difference records, naming what differs: W20 `[]` (measured: each replay gave
-the same frames and stdout), W21 `["display"]` (`Date.now` and `Math.random` are the process's own). On `fake`,
-both lists are empty: the clock and seed come from `open`. A change in either direction turns the test red,
+W23 and W24 (several returned values; a missing value shown apart from an empty string) were Luau's alone and
+went with it.
+
+On `bun` and `psychoscript`, W20 and W21 are expected-difference records, naming what differs: W20 `[]`
+(measured: each replay gave the same frames and stdout), W21 `["display"]` (`Date.now` and `Math.random` are the
+process's own). A change in either direction turns the test red,
 so the record moves only with the worker.
 
 The suite's teeth (`contract/mutants.test.ts`): one proxy (`contract/mutants/proxy.ts <mutation>`) stands
 between the suite and the real Bun worker, passing frames both ways and breaking one thing; each mutation is red
 on the obligation it breaks: `no-ready` (W1, drops `ready`), `double-evaluated` (W3, sends `evaluated` twice),
 `no-marker` (W4, drops the marker from stdout), `cut-reordered` (W16, sends the cut's answer before `cutting`).
-On line-json, the fake run as `line-json-fake.ts no-ready` never answers `open` and is red on W1.
 
 The suite stands alone: it loads with the packages the repository's workspaces declare (Bun's Effect services,
 `contract/platform-test.ts`), with no OpenCode checkout linked. `contract/closure.test.ts` walks every file the
@@ -239,7 +233,7 @@ What the boundary lets the host observe, in order, for one cell (each from a fra
 10. ended otherwise: kill (reason: stopped, idle, aborted, compute spent, unheard cut, bad frame, plugin unloaded) and exit (code or signal)
 11. reset: the kill and the store dropped (no frame)
 
-The suite's driver (`contract/adapter.ts`) records this list as `Event`s, the same for both protocols (line-json adds `started`, `settled` and `yielded`); the host does not record it.
+The suite's driver (`contract/adapter.ts`) records this list as `Event`s; the host does not record it.
 
 What today's boundary gives toward the owner's goals, and what it lacks:
 
@@ -250,130 +244,29 @@ What today's boundary gives toward the owner's goals, and what it lacks:
 - **Deterministic.** Gives: the worker's call ids are a counter (`program.ts:961`), the host's request ids too (`workers.ts:192`), and a fixed sequence of host frames yields the same worker frames (measured below). Lacks: the host's cell token is random (`workers.ts:750`, `crypto.randomUUID`) and handle ids derive from it (`:217`); a cell can read the clock, randomness, the environment and the file system; replies arrive in completion order, so the cell's interleaving follows the tools' timing; `explicit` depends on whether the cell awaited a call within one turn of the worker's loop (`program.ts:946`, `:966`); both clocks are wall time on the host.
 - **Replayable.** Measured (W20): the host side of six recorded sessions (the transcripts of W3, W5, W6, W7, W9 and W19: output, a failure, bindings, a tool call, a batch past `MAX_PENDING_CALLS`, results answered out of order), sent to a fresh Bun worker with each host frame sent once the worker frames before it in the recording had arrived, gives the same worker frames and the same stdout (compared whole, since a pipe may split it). What breaks it: cells that read time or randomness; replies whose order or timing differs from the recording (the order of later calls and of output follows them); a restore of declarations that re-runs side effects; `bun:jsc` clone bytes across Bun versions (snapshot values). Lacks: the host keeps no recording, so nothing can be replayed outside the suite.
 
-## The line-JSON proposal
+## Retired: Luau and outside workers
 
-The worker protocol proposed for the Luau worker: one process per session, one JSON object a line on stdin
-(host to worker) and stdout (worker to host), every worker frame with `seq` (one counter per session, from 1,
-no gaps) and `cell`. Host frames: `open{session, limits}`, `eval{cell, code, tools[], limits}`,
-`result{call, ok|error, value}`, `cut{cell, reason}`, `close`. Worker frames: `ready{session}` (added here, below), `started`, `output{text}`,
-`call{call, name, args, mode: await|start}`, `settled{call}`, `yielded{open calls}`,
-`ended{status, value, bindings, lost[]}`, `cut{open calls, partial maps}`, `error{kind, message}`. Restore is
-a replay of the host's log, not a snapshot. `contract/line-json.ts` holds it as Schema; where the note leaves a
-field open, it chooses (and says so in its header): `type` names a frame's kind, `open.clock` and `open.seed`
-carry the host's clock and random seed, a failed `result` carries `error`.
+Until 2026-12-13 a third engine, Luau, ran in a worker of its own outside this repository (the Ergo repository's
+`atlas-kernel`), spoken to over the line-JSON protocol: one JSON object a line on stdin and stdout, `open`/`ready`,
+`eval`, `call`/`result`, `settled`, `yielded`, `ended`, `cut`, `close`. psychoscript took its place
+(tools as handles, continuations that outlive a cell, cells that never hold the kernel), and the protocol went
+with it: the host's side (`line-json.ts`, `worker/line-json-workers.ts`), the suite's adapter
+(`contract/line-json.ts`), its fake worker (`contract/line-json-fake.ts`), the Luau column and its cells, and the
+obligations only it had (W23, W24).
 
-### Frame by frame
+That protocol was also the one seam for an outside worker binary, for any engine: `KERNEL_WORKER` (an argv) named
+one, `KERNEL_WORKER_ENGINE` its column, and the plugin's `worker` option started one. All of it is gone: every
+engine is a Bun program in this repository, over `frame.ts`. To bring an outside engine back, start from the last
+commit that held the seam, `00c95d0f` (`git show 00c95d0f:mods/kernel/WORKER-CONTRACT.md`, "The line-JSON
+proposal"; `git show 00c95d0f:mods/kernel/line-json.ts`).
 
-| today | proposal | note |
-|---|---|---|
-| spawn + `ready{}` | `open{session, limits}` (host), answered by `ready{seq: 1, cell: "", session}` | added: the worker's first frame, so the host bounds the start (`READY_MS`, W1) |
-| `evaluate{id, token, source, tools, withheld, cut?}` | `eval{cell, code, tools[], limits}` | token unneeded (output is a frame); withheld reasons and the last cut record have no field |
-| — | `started` | new: cell started, observable |
-| raw stdout + marker | `output{text}` | output becomes frames: no marker, ordered with calls by seq |
-| `call{call, name, input, explicit}` | `call{call, name, args, mode: await\|start}` | explicit ≈ mode:start (today explicit also covers "not awaited in its tick") |
-| `reply{ok:true, value}` / `reply{ok:false, message}` | `result{call, ok\|error, value}` | |
-| `reply{..., running: handle}` | — | missing: a call still running past its hold answered with a handle |
-| — | `settled{call}` | new: the cell consumed a result |
-| — | `yielded{open calls}` | new: the worker is waiting only on calls (the host's compute clock pause point; today the host infers it from call frames) |
-| `evaluated{ok, display, truncated, bindings, attached}` | `ended{status, value, bindings, lost[]}` | attached missing; truncated missing; display split into output frames + value |
-| `cut{id, reason, calls[state, handle]}` (host) | `cut{cell, reason}` (host) | per-call states/handles at the cut missing |
-| `cutting` + `cut{..., snapshot, maps, sleeps}` | `cut{open calls, partial maps}` (worker) | no "heard" ack (today's 1 s grace); no snapshot (replay replaces it) |
-| `snapshot`/`snapshot` | `snapshot`/`stored{bindings, omitted}` | added, additive ("Additive fields and frames") |
-| `restore`/`restored{names}` | `restore{bindings}`/`restored{names}` | added, additive |
-| kill / fd-4 close | `close` | proposal adds a graceful end |
-| worker exit / bad frame | `error{kind, message}` | proposal adds a typed fault frame |
-
-### What today's boundary has that the proposal lacks (required additions)
-
-These go back to the protocol's builders. The suite shows the first two: on `line-json`, W12 lacks `attach`,
-W15 lacks `held`, and each is a "…: the protocol lacks X" test until the protocol
-gains it.
-
-1. attach / images: `evaluated.attached` (absolute paths, each once, in order; the host reads the files). Needs a field on `ended` (and on the worker `cut`) or an `attach{path}` frame.
-2. Held calls: `reply.running = <handle>` (the call runs on as a handle; the cell gets StillRunning with it) and the cut's per-call `state` + `handle`, so calls kept by a cut become handles; handle library calls (`tools.handles.*`, shell and subagent handles) are ordinary tool calls on top.
-3. Persistence kinds the model is promised (for data, the line-JSON `snapshot` and `restore` frames now carry it: "Additive fields and frames"; declarations and closures still do not survive a restart): top-level let/const/var/function/class kept across cells; across a restart declarations re-run, data by value (primitives, BigInt, objects, arrays, Map, Set, Date, RegExp, Buffer, typed arrays, errors, class instances), with `omitted{name, reason}` naming what is dropped; limits 16 MiB per binding, 256 MiB total. Replay must say how a restart past a log the host no longer holds (or a log over a limit) is handled, and what `lost[]` names.
-4. Reset (`reset: true`): today a kill + dropped store; in replay terms: drop the log, new worker. Needs to be stated.
-5. Withheld tools with reasons (`evaluate.withheld`): a refused tool's reason is told in the cell; the last cut's record (`evaluate.cut`, read as `kernel.cut`).
-6. The cut's two-step answer (heard within 1 s, answer within the compute limit) so a host can tell "computing" from "answering". (Its other half, the start handshake, is added: see "The start handshake" below.)
-7. Output bounds: `truncated`, display limit 64 KiB (head 48 KiB + tail); per-cell call limits (≤32 in flight, ≤4096 per cell); frame size limits.
-8. Death with the host (the worker watches for reparenting; macOS has no parent-death signal) and process-group kill of anything a cell started.
-9. Tool listing with docs: `tools[]` entries carry `description` and optional JSON Schema `input` (`tools.docs`, `tools.docs.search` in the cell).
-
-### The start handshake (added)
-
-The worker answers `open` with exactly one frame before any other:
-
-```
-{"type":"ready","seq":1,"cell":"","session":"<open.session>"}
-```
-
-- `seq` is 1: it is the session's first worker frame, so "seq without gaps" holds from it; the next frame is 2.
-- `cell` is `""`: it belongs to the session, not to a cell (as `error` frames of the session do).
-- `session` echoes `open.session`, so the host ties the answer to its `open`; nothing in it comes from outside
-  the host's frames, so W20's replay stays byte for byte.
-- The host bounds it by `READY_MS` (10 s) from the start, as W1 does for Bun's `ready`; a worker that does not
-  answer in time is killed. A second `open` gets no `ready` (the fake answers it with an `error`).
-
-### Additive fields and frames
-
-Each is optional: a worker without it still works, and the host degrades to what it did before. The fake sends
-each; `line-json-fake.ts old` is a worker from before them, the mutant of the host laws.
-
-**`ended.values`** (W23): every value the cell returned, in order, nil as `null`, `[]` when it returned none.
-`value` stays, the first value (`null` for none), for a host that reads it alone. The host reads `values` on
-`status: "ok"` and shows the values separated by a tab, nil as `nil` and an empty string as `""` (W24); without
-it, `value`, where `null` (nil or no value, which it cannot tell apart) shows nothing.
-
-```
-cell:  return 1, "two", { three = 3 }
-       {"type":"ended","seq":4,"cell":"c1","status":"ok","value":1,"values":[1,"two",{"three":3}],"bindings":[],"lost":[]}
-shows: 1<TAB>two<TAB>{"three":3}
-```
-
-**Snapshot and restore** (W13, W14): a worker that keeps its data globals across a restart says so in its
-`ready` with `"snapshot":true`. Only then does the host send it, after each cell that ends and within the
-grace of a cut before it retires the worker, a `snapshot` frame, and, to a fresh worker before its first cell, a
-`restore` frame with what the last snapshot stored. Each is answered by one frame of the session (`cell: ""`),
-within the compute limit (`open.limits.computeMs`, as Bun's snapshot and restore; a cut's snapshot within the
-grace); a worker that does not answer in time is killed and its globals are lost.
-
-```
-host:   {"type":"snapshot"}
-worker: {"type":"stored","seq":9,"cell":"","bindings":[{"name":"people","value":<the worker's JSON>}],"omitted":[{"name":"f","reason":"function"}]}
-host:   {"type":"restore","bindings":[{"name":"people","value":<the same JSON, as it came>}]}
-worker: {"type":"restored","seq":2,"cell":"","names":["people"]}
-```
-
-- `stored.bindings`: every global that holds data, each `value` in the worker's own JSON encoding, opaque to
-  the host, which stores it as it came and hands it back unchanged. `stored.omitted`: every other global, with
-  its reason from `frame.ts` `OmissionReason`. For Luau: a function `function`; a thread, a userdata or a call
-  handle `live`; a table with a metatable `unsupported`; nesting past the worker's depth `too-deep`.
-- The encoding must give back every Luau data kind exactly (`LUAU_KEPT`): strings as bytes (not only UTF-8),
-  numbers with -0, NaN and the infinities, booleans, tables with their array part and keys of every data kind but
-  a table, nesting, a table held twice as one table, cycles, buffers by their bytes, vectors. A cell's view
-  across the restart is as if the worker had not stopped.
-- The host bounds what it keeps as Bun does (`limits.ts`): a value whose JSON text is over `MAX_BINDING_BYTES`,
-  or over what is left of `MAX_SNAPSHOT_BYTES` for all of them, is not stored and is named `too-large`.
-- `restored.names`: the globals the restore defined; the host names each stored one missing from it lost in the
-  first result after the restart (`model.ts` `lostOf`), as on Bun.
-- A worker without `ready.snapshot` is never sent either frame: the host stores the names its cells bound and
-  restores none, so the first result after a restart names each one lost.
-
-### What the proposal has that today's boundary lacks
-
-- `seq` on every worker frame, without gaps, and the cell id on every frame (W2 checks `seq` on line-json).
-- `started`, and `output` as frames ordered with calls, so no marker and no token are needed (W4).
-- `settled`: the host sees which result the cell consumed (W19).
-- `yielded`: the worker says it waits only on calls, so the compute clock need not be inferred from call frames.
-- `mode: start` on a call, close to today's `explicit`.
-- A worker-side `cut` with the open calls and partial maps; a typed `error` frame; `close`, a graceful end
-  (today's host never ends the worker gracefully: "What the engine switch needs", item 7).
-- The clock, random numbers and ids from the host (`open`, `eval`), so a cell observes nothing outside the
-  frames (W21, obligation (c)).
-- Replay as the restore (W20, obligation (b)): the same host frames give the same worker frames byte for byte,
-  so closures and live values survive a restart. Today's Bun worker already replays its own frames byte for
-  byte in the suite's sessions (W20 on `bun`), but nothing keeps a cell from reading the clock, randomness, the
-  environment or files, the host's cell token is random (`workers.ts:750`), and its restore is a snapshot.
+What still reads Luau's name, so a host or a store that names it never breaks: the plugin's options take
+`"luau"` for `engine` and in `engines` (and ignore `worker`), the store's `kernel-engine:<session>` may hold it,
+and a `kernel:<session>` entry tagged `luau` still loads. Each such session runs on the default engine, Bun, and its
+first answer opens with one notice that Luau was retired and which engine it has now; its stored Luau bindings
+are named lost by name, never restored. A session's `kernel-engine:` key then holds the engine it has now (so it
+is told once); its `kernel:` entry stays as Luau wrote it until that session's own next snapshot replaces it,
+as for any engine change. A session never opened again keeps both as they are.
 
 ## What the engine switch needs (not done here)
 

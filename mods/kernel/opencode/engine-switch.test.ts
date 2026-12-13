@@ -7,7 +7,7 @@ import { describe, expect } from "bun:test"
 import { Context, Effect, Layer, Schema } from "effect"
 import { it } from "effect-bun-test"
 import MAIN from "./engine-switch.fixture.json"
-import { description, KernelInput, kernelInputOf } from "../description.ts"
+import { description, KernelInput } from "../description.ts"
 import { guardForeign, unrestorable } from "../engine.ts"
 import type { SnapshotBinding } from "../frame.ts"
 import * as OpenCodeSnapshots from "./snapshots.ts"
@@ -23,28 +23,27 @@ const TOOLS = [
 const LIMITS = { timeoutMs: 30_000, viewChars: 8_000 }
 const schemaText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
-/** What the model reads with `words` (the engine option among them, or left out) and the input schema of `engine`. */
-const textsOf = (words: typeof LIMITS & { readonly engine?: "bun" | "luau" }, engine: "bun" | "luau") => ({
+/** What the model reads with `words` (the engine option among them, or left out) and the kernel's input schema, one for every engine. */
+const textsOf = (words: typeof LIMITS & { readonly engine?: "bun" | "psychoscript" }) => ({
   direct: description(words),
   runtime: description(words, TOOLS),
   beside: description({ ...words, direct: ["memory_save"] }, TOOLS),
-  input: schemaText(Schema.toJsonSchemaDocument(kernelInputOf(engine))),
+  input: schemaText(Schema.toJsonSchemaDocument(KernelInput)),
 })
 
 describe("law (a): on Bun the model reads what it read before the switch", () => {
   it.effect("engine unset: the description, the runtime catalog and the input schema are origin/main's, byte for byte", () =>
     Effect.sync(() => {
-      expect(textsOf(LIMITS, "bun")).toEqual(MAIN)
-      expect(kernelInputOf()).toBe(KernelInput)
+      expect(textsOf(LIMITS)).toEqual(MAIN)
     }),
   )
 
-  it.effect('engine "bun": the same bytes', () => Effect.sync(() => expect(textsOf({ ...LIMITS, engine: "bun" }, "bun")).toEqual(MAIN)))
+  it.effect('engine "bun": the same bytes', () => Effect.sync(() => expect(textsOf({ ...LIMITS, engine: "bun" })).toEqual(MAIN)))
 
-  it.effect('engine "luau" (the mutant of this law): every text differs', () =>
+  it.effect('engine "psychoscript" (the mutant of this law): every description differs', () =>
     Effect.sync(() => {
-      const luau = textsOf({ ...LIMITS, engine: "luau" }, "luau")
-      expect([luau.direct !== MAIN.direct, luau.runtime !== MAIN.runtime, luau.beside !== MAIN.beside, luau.input !== MAIN.input]).toEqual([true, true, true, true])
+      const psycho = textsOf({ ...LIMITS, engine: "psychoscript" })
+      expect([psycho.direct !== MAIN.direct, psycho.runtime !== MAIN.runtime, psycho.beside !== MAIN.beside]).toEqual([true, true, true])
     }),
   )
 })
@@ -58,8 +57,8 @@ const storage = (entries: Map<string, unknown>): OpenCodeSnapshots.Store => ({
   remove: (key) => Effect.sync(() => void entries.delete(key)),
 })
 
-const loadAs = (entries: Map<string, unknown>, engine: "bun" | "luau") => Snapshots.use((snapshots) => snapshots.load(session)).pipe(Effect.provide(OpenCodeSnapshots.layer(storage(entries), engine)))
-const saveAs = (entries: Map<string, unknown>, engine: "bun" | "luau", bindings: ReadonlyArray<SnapshotBinding>) =>
+const loadAs = (entries: Map<string, unknown>, engine: "bun" | "psychoscript") => Snapshots.use((snapshots) => snapshots.load(session)).pipe(Effect.provide(OpenCodeSnapshots.layer(storage(entries), engine)))
+const saveAs = (entries: Map<string, unknown>, engine: "bun" | "psychoscript", bindings: ReadonlyArray<SnapshotBinding>) =>
   Snapshots.use((snapshots) => snapshots.save(session, bindings)).pipe(Effect.provide(OpenCodeSnapshots.layer(storage(entries), engine)))
 
 /** A worker that records what it was asked to restore, and defines all of it. */
@@ -89,8 +88,8 @@ describe("the engine tag on stored bindings", () => {
       const entries = new Map<string, unknown>()
       yield* saveAs(entries, "bun", [{ name: "n", value: 1 }])
       expect(entries.get("kernel:ses_1")).toEqual({ bindings: [{ name: "n", value: 1 }] })
-      yield* saveAs(entries, "luau", [{ name: "n", value: unrestorable("luau") }])
-      expect(entries.get("kernel:ses_1")).toEqual({ engine: "luau", bindings: [{ name: "n", value: unrestorable("luau") }] })
+      yield* saveAs(entries, "psychoscript", [{ name: "n", value: 2 }])
+      expect(entries.get("kernel:ses_1")).toEqual({ engine: "psychoscript", bindings: [{ name: "n", value: 2 }] })
     }),
   )
 
@@ -98,9 +97,11 @@ describe("the engine tag on stored bindings", () => {
     Effect.gen(function* () {
       const bun = new Map<string, unknown>([["kernel:ses_1", { bindings: [{ name: "n", value: 1 }] }]])
       expect(yield* loadAs(bun, "bun")).toEqual([{ name: "n", value: 1 }])
-      expect(yield* loadAs(bun, "luau")).toEqual([{ name: "n", value: unrestorable("bun") }])
+      expect(yield* loadAs(bun, "psychoscript")).toEqual([{ name: "n", value: unrestorable("bun") }])
+      // An entry Luau wrote, the retired engine, loads by name alone on either.
       const luau = new Map<string, unknown>([["kernel:ses_1", { engine: "luau", bindings: [{ name: "g", value: unrestorable("luau") }] }]])
       expect(yield* loadAs(luau, "bun")).toEqual([{ name: "g", value: unrestorable("luau") }])
+      expect(yield* loadAs(luau, "psychoscript")).toEqual([{ name: "g", value: unrestorable("luau") }])
     }),
   )
 

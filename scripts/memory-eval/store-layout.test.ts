@@ -1,6 +1,6 @@
 // The eval's pool over a login store in today's layout (`<dir>/.slots/anthropic/<label>`, each slot as the store's
 // own `encodeRefresh` writes it, at the path its own `slotPath` names): the accounts it may use are the store's from
-// the moment it opens, before any pace or request, so a run can count them first (kernel-eval's --check).
+// the moment it opens, before any pace or request, so a run can count them first.
 import { BunServices } from "@effect/platform-bun"
 import { Effect, FileSystem, Path } from "effect"
 import { expect, it } from "effect-bun-test"

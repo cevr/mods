@@ -1,14 +1,36 @@
 // The engines a session's kernel can run on: Bun (the default, worker/program.ts
-// over frame.ts), psychoscript (a spike: worker/psycho-program.ts, the same frames
-// and host as Bun, its cells in a psychoscript session) or Luau (a worker that speaks the line-JSON protocol,
-// line-json.ts, started from the plugin's `worker` command). The model never
-// knows which: both are a `Workers` service (service.ts).
+// over frame.ts) or psychoscript (worker/psycho-program.ts, the same frames and
+// host as Bun, its cells in a psychoscript session). The model never knows
+// which: both are a `Workers` service (service.ts). Luau, the third until
+// 2026-12-13, is retired: a config or a store that still names it reads, and the
+// session runs on the default and is told so once (`Engines.announce`).
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import type { SnapshotBinding } from "./frame.ts"
 import { Snapshots, Workers } from "./service.ts"
 
-export const Engine = Schema.Literals(["bun", "luau", "psychoscript"])
+export const Engine = Schema.Literals(["bun", "psychoscript"])
 export type Engine = typeof Engine.Type
+
+/** The engine a session takes when nothing names one, and the one a retired engine's sessions get. */
+export const DEFAULT_ENGINE: Engine = "bun"
+
+/** Luau: retired, its place taken by psychoscript. A config or a stored session naming it still reads. */
+export const RETIRED = "luau"
+
+/** What a config or the store may name: an engine, or the retired one. */
+export const Named = Schema.Literals(["bun", RETIRED, "psychoscript"])
+export type Named = typeof Named.Type
+
+/** The engine that runs what `named` names: itself, or the default for the retired one. */
+export const settle = (named: Named): Engine => {
+  if (named === RETIRED) return DEFAULT_ENGINE
+  return named
+}
+
+const SPOKEN: Record<Engine, string> = { bun: "Bun (TypeScript)", psychoscript: "psychoscript" }
+
+/** The one notice a session that was on Luau gets: that Luau was retired, and the engine it has now. */
+export const retiredNotice = (engine: Engine) => `[Luau was retired; this session's kernel now runs on ${SPOKEN[engine]}]`
 
 /**
  * Each session's engine. A session takes its agent's engine (`byAgent`, else `fallback`) the first time the plugin
@@ -24,10 +46,15 @@ export interface Engines {
   /** Forgets a deleted session. */
   readonly forget: (session: string) => void
   /**
-   * `pick`, remembered over restarts: a session the store says ran on an engine that can still run keeps it, though
-   * its agent's engine changed meanwhile; any other session picks now, and the store keeps what it picked.
+   * `pick`, remembered over restarts: a session the store says ran on an engine keeps it, though its agent's engine
+   * changed meanwhile; any other session picks now, and the store keeps what it picked.
    */
   readonly fix: (session: string, agent: string) => Effect.Effect<Engine>
+  /**
+   * The retired engine's notice for `session`, once: when the config or the store named Luau for it. Each later
+   * call, and every session that was never on Luau, has none.
+   */
+  readonly announce: (session: string) => Option.Option<string>
 }
 
 /** Where each session's engine is kept over restarts: the plugin's storage, by session. */
@@ -39,67 +66,55 @@ export interface EngineStore {
 /** The storage key of a session's engine. */
 export const ENGINE_PREFIX = "kernel-engine:"
 
-const decodeEngine = Schema.decodeUnknownOption(Engine)
+const decodeNamed = Schema.decodeUnknownOption(Named)
 
-export const enginesOf = (
-  fallback: Engine,
-  byAgent: Readonly<Record<string, Engine>>,
-  store?: EngineStore,
-  runnable: ReadonlyArray<Engine> = Engine.literals,
-): Engines => {
+export const enginesOf = (fallback: Named, byAgent: Readonly<Record<string, Named>>, store?: EngineStore): Engines => {
   const fixed = new Map<string, Engine>()
-  const of = (session: string) => Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => fallback)
+  // The sessions owed the retired engine's notice, until it is given.
+  const owed = new Set<string>()
+  const of = (session: string) => Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => settle(fallback))
   const pick = (session: string, agent: string) =>
     Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => {
-      const engine = Option.liftPredicate(agent, (name) => Object.hasOwn(byAgent, name)).pipe(
+      const named = Option.liftPredicate(agent, (name) => Object.hasOwn(byAgent, name)).pipe(
         Option.flatMap((name) => Option.fromUndefinedOr(byAgent[name])),
         Option.getOrElse(() => fallback),
       )
+      if (named === RETIRED) owed.add(session)
+      const engine = settle(named)
       fixed.set(session, engine)
       return engine
     })
-  /** The engine `kept` holds for `session`, if it is one this server runs; else the pick, which it then keeps. */
+  /** The engine `kept` holds for `session`; else (none, or the retired one, which is owed its notice) the pick, which it then keeps. */
   const fromStore = (kept: EngineStore, session: string, agent: string): Effect.Effect<Engine> =>
     kept.get(ENGINE_PREFIX + session).pipe(
       Effect.map(Option.some),
       Effect.catchCause(() => Effect.succeed(Option.none())),
-      Effect.flatMap((read) =>
-        Option.match(Option.filter(Option.flatMap(read, decodeEngine), (engine) => runnable.includes(engine)), {
-          onSome: (engine) => Effect.sync(() => (fixed.get(session) ?? (fixed.set(session, engine), engine))),
+      Effect.flatMap((read) => {
+        const named = Option.flatMap(read, decodeNamed)
+        if (Option.contains(named, RETIRED)) owed.add(session)
+        return Option.match(Option.filter(named, (each) => each !== RETIRED), {
+          onSome: (engine) => Effect.sync(() => (fixed.get(session) ?? (fixed.set(session, settle(engine)), settle(engine)))),
           onNone: () => {
             const engine = pick(session, agent)
             return kept.set(ENGINE_PREFIX + session, engine).pipe(Effect.as(engine))
           },
-        }),
-      ),
+        })
+      }),
     )
   const fix = (session: string, agent: string): Effect.Effect<Engine> =>
     Option.match(Option.filter(Option.fromUndefinedOr(store), () => !fixed.has(session)), {
       onNone: () => Effect.sync(() => pick(session, agent)),
       onSome: (kept) => fromStore(kept, session, agent),
     })
-  return {
-    fix,
-    pick: (session, agent) =>
-      Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => {
-        const engine = Option.liftPredicate(agent, (name) => Object.hasOwn(byAgent, name)).pipe(
-          Option.flatMap((name) => Option.fromUndefinedOr(byAgent[name])),
-          Option.getOrElse(() => fallback),
-        )
-        fixed.set(session, engine)
-        return engine
-      }),
-    of,
-    forget: (session) => void fixed.delete(session),
+  const announce = (session: string): Option.Option<string> => {
+    if (!owed.delete(session)) return Option.none()
+    return Option.some(retiredNotice(of(session)))
   }
+  return { fix, pick, of, announce, forget: (session) => void (fixed.delete(session), owed.delete(session)) }
 }
 
 /** The sessions' engines, as the plugin fixed them: what the routed workers and snapshots read. */
 export class SessionEngines extends Context.Service<SessionEngines, Engines>()("dotfiles-opencode/kernel/SessionEngines") {}
-
-/** The engines a configuration can give a session: the fallback and each one the map names, once each. */
-export const enginesIn = (fallback: Engine, byAgent: Readonly<Record<string, Engine>>): ReadonlyArray<Engine> =>
-  Engine.literals.filter((engine) => engine === fallback || Object.values(byAgent).includes(engine))
 
 /**
  * One service routed per session: each call goes to the instance of the session's engine. `layers` gives the
@@ -148,7 +163,7 @@ export const routedSnapshots = (layers: Partial<Record<Engine, Layer.Layer<Snaps
 
 /**
  * A stored binding whose value no worker of this engine gets back: its name alone. It is what another engine's
- * entry loads with (opencode/snapshots.ts), and what a worker without snapshots (a Luau one whose `ready` lacks `snapshot`) stores.
+ * entry loads with (opencode/snapshots.ts), and what an entry written by Luau, the retired engine, loads with.
  */
 const Unrestorable = Schema.Struct({ unrestorable: Schema.String })
 const isUnrestorable = Schema.is(Unrestorable)

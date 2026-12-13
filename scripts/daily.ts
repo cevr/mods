@@ -50,7 +50,7 @@
 //    The tree names the pool's login store even before it exists, so the logins carried later are read.
 import { $ } from "bun"
 import { Effect, Option, Schema } from "effect"
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, hostname } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { type Catalog, loadCatalog, loginStoreDir, newestRelease } from "../testbeds/gamut/gamut.ts"
@@ -495,27 +495,7 @@ export interface HostFacts {
   readonly store: Option.Option<string>
   /** The update plugin's options. */
   readonly settings: Settings
-  /** The Luau worker this host holds (`luauWorkerOf`): the kernel's `luau` agent and its engine exist only with it. */
-  readonly luau: Option.Option<string>
 }
-
-/** The agent whose sessions the kernel runs on Luau, on a host that holds the worker (`luauWorkerOf`). */
-export const LUAU_AGENT = "luau"
-
-/** Where a host keeps the Luau kernel worker: under the user's data dir, outside every build's tree, so installs keep it. */
-export const luauWorkerPath = (home: string): string => join(home, ".local/share/opencode-kernel/bin/atlas-kernel")
-
-/** Whether `path` is a file this user may run. */
-const executable = (path: string): boolean =>
-  Effect.runSync(
-    Effect.try(() => {
-      accessSync(path, constants.X_OK)
-      return statSync(path).isFile()
-    }).pipe(Effect.orElseSucceed(() => false)),
-  )
-
-/** The Luau worker of the host whose home is `home`: its path when an executable file stands there; none otherwise. */
-export const luauWorkerOf = (home: string): Option.Option<string> => Option.liftPredicate(luauWorkerPath(home), executable)
 
 /** The agent whose sessions the kernel runs on psychoscript, on every host: that engine runs in the plugin, no worker needed. */
 export const PSYCHO_AGENT = "psycho"
@@ -527,21 +507,13 @@ export const PSYCHO_TRIAL_AGENT = "implementor"
 const PSYCHO_ENGINES = { [PSYCHO_AGENT]: "psychoscript", [PSYCHO_TRIAL_AGENT]: "psychoscript" }
 
 /**
- * The kernel's entry: the `psycho` agent and the trial role on psychoscript (the kernel's `engines`) on every host; with
- * the host's Luau worker, the `luau` agent on Luau with that worker too. Every other agent is on Bun, the kernel's default.
+ * The kernel's entry: the `psycho` agent and the trial role on psychoscript (the kernel's `engines`) on every host.
+ * Every other agent is on Bun, the kernel's default. Luau is retired: no host gets a `luau` agent or a worker.
  */
-export const kernelEntry = (dir: string, luau: Option.Option<string>): PluginEntry =>
-  Option.match(luau, {
-    onNone: () => ({ package: dir, options: { engines: PSYCHO_ENGINES } }),
-    onSome: (worker) => ({ package: dir, options: { engines: { [LUAU_AGENT]: "luau", ...PSYCHO_ENGINES }, worker: [worker] } }),
-  })
+export const kernelEntry = (dir: string): PluginEntry => ({ package: dir, options: { engines: PSYCHO_ENGINES } })
 
-/** The agents a tree adds for the kernel's engines, each a plain primary agent: `luau` with the host's Luau worker (none without it), and `psycho` on every host. */
-export const engineAgents = (luau: Option.Option<string>) => ({
-  ...Option.match(luau, {
-    onNone: () => ({}),
-    onSome: () => ({ [LUAU_AGENT]: { description: "Experimental: an everyday agent whose kernel runs Luau instead of TypeScript", mode: "primary" } }),
-  }),
+/** The agents a tree adds for the kernel's engines, each a plain primary agent: `psycho`, on every host. */
+export const engineAgents = () => ({
   [PSYCHO_AGENT]: { description: "Experimental: an everyday agent whose kernel runs psychoscript instead of Bun", mode: "primary" },
 })
 
@@ -551,7 +523,7 @@ export const engineAgents = (luau: Option.Option<string>) => ({
  */
 export const treeOverlay = (facts: HostFacts, dirOf: (name: string) => string) => {
   const settings = treeSettings(facts.catalog)
-  return { ...settings, agents: { ...settings.agents, ...engineAgents(facts.luau) }, plugins: serverEntries(facts, dirOf) }
+  return { ...settings, agents: { ...settings.agents, ...engineAgents() }, plugins: serverEntries(facts, dirOf) }
 }
 
 /** The facts of the host `where` (this checkout on this host, by default). */
@@ -566,7 +538,6 @@ const hostFacts = (home: string, fork: string, where: Where = HERE) =>
       // not bake in the absence of logins a person carries in later (a first install's --stage-only, then the logins).
       store: Option.some(loginStoreDir(home)),
       settings: hostSettings(home, fork, where),
-      luau: luauWorkerOf(home),
     } satisfies HostFacts
   })
 
@@ -577,7 +548,7 @@ const OPTIONED = new Map<string, (dir: string, facts: HostFacts) => PluginEntry>
   ["digest", (dir, facts) => digestEntry(dir, { host: facts.host })],
   ["mail", (dir, facts) => mailEntry(dir, { host: facts.host, tailscale: Option.getOrUndefined(facts.tailscale) })],
   ["update", (dir, facts) => updateEntry(dir, facts.settings)],
-  ["kernel", (dir, facts) => kernelEntry(dir, facts.luau)],
+  ["kernel", (dir) => kernelEntry(dir)],
 ])
 
 /**

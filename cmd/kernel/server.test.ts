@@ -11,23 +11,22 @@ import { describe, expect, test } from "bun:test"
 import { realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
-import { BunServices } from "@effect/platform-bun"
-import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Option, Path, Queue, Schema, Scope } from "effect"
+import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Option, Queue, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
 import { HOLD_MS } from "@dotfiles/opencode-kernel/hold"
-import { READY_MS } from "@dotfiles/opencode-kernel/limits"
 import { GRACE_MS } from "@dotfiles/opencode-kernel/waiting"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
 import type { Reached } from "@dotfiles/opencode-kernel/tools"
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
-import { description, KernelInput, LuauKernelInput } from "@dotfiles/opencode-kernel/description"
-import { Options } from "./server.ts"
+import { description } from "@dotfiles/opencode-kernel/description"
+import { Options, settled } from "./server.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
+import { localTestProcess, parentEnv } from "../../tests/scratch.ts"
 
-import { type Listed, type Runtime, schemaText, standInRegistry, start } from "./host.fixture.ts"
+import { type Listed, type Runtime, standInRegistry, start } from "./host.fixture.ts"
 
 const scenario = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
 
@@ -944,141 +943,87 @@ describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
 })
 
 // The engine chosen per session by its agent (the `engines` option): on one server, a session whose agent the map names
-// runs on that engine (its worker, its description and input, its answer's words) and every other session on the
-// default, Bun, offered what it was offered before the map existed, byte for byte. A session keeps the engine it took
-// first; a subagent's follows its own agent. A map naming an unknown engine, or Luau with no worker, is refused at load
-// with words. The Luau worker here is the contract's line-JSON fake (mods/kernel/contract/line-json-fake.ts).
+// runs on that engine (its worker, its description and input) and every other session on the default, Bun, offered
+// what it was offered before the map existed, byte for byte. A session keeps the engine it took first; a subagent's
+// follows its own agent. A map naming an unknown engine is refused at load with words.
+//
+// Luau is retired (engine.ts `RETIRED`): a config, a stored session or the environment that still names it does not
+// stop the plugin, and runs nothing else unannounced. The session runs on the default and its first answer opens with
+// one notice naming that Luau was retired and the engine it has now; its stored Luau bindings are named lost.
 describe("the engine per session, by its agent", () => {
   const TOOLS: ReadonlyArray<Reached> = [
     { name: "read", description: "Read a file. More words.", input: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } },
     { name: "memory_save", description: "Save a note.", input: {} },
   ]
-  /** The options that put agent `luau` on the Luau engine, the fake as its worker. */
-  const luauOptions = Effect.gen(function* () {
-    const path = yield* Path.Path
-    const fake = yield* path.fromFileUrl(new URL("../../mods/kernel/contract/line-json-fake.ts", import.meta.url))
-    return { engines: { luau: "luau" }, worker: ["bun", fake] }
-  }).pipe(Effect.provide(BunServices.layer), Effect.orDie)
-  const others = { ses_luau: {}, ses_child: { parentID: "ses_1" } }
-  const inputOf = (input: typeof KernelInput | typeof LuauKernelInput) => schemaText(Schema.toJsonSchemaDocument(input).schema)
-  /** A Luau cell, in the fake's steps: prints, then returns 42. */
-  const LUAU_CELL = schemaText([{ print: "hello from luau" }, { show: 42 }])
-  const decoded = (options: Readonly<Record<string, Json>>) => Schema.decodeUnknownSync(Options)(options)
+  const decoded = (options: Readonly<Record<string, Json>>) => settled(Schema.decodeUnknownSync(Options)(options))
   const refusal = (options: Readonly<Record<string, Json>>) =>
     Effect.exit(start(options)).pipe(Effect.map(Exit.match({ onSuccess: () => "started", onFailure: (cause) => String(cause) })))
+  /** What a cell sees of Proxy: psychoscript has none, Bun's is a function. */
+  const PROXY = "typeof globalThis.Proxy"
+  const RETIRED_ON_BUN = "[Luau was retired; this session's kernel now runs on Bun (TypeScript)]"
 
-  test("two sessions on one server: each runs a cell in its own language and reads its own description and input", () =>
+  test("retired law (a): a session stored on Luau runs on Bun, told once, its stored Luau bindings named lost and never restored", () =>
     scenario(
       Effect.gen(function* () {
-        const options = yield* luauOptions
-        const { call, offer } = yield* start(options, { others })
-        expect(yield* call(LUAU_CELL, { session: "ses_luau", agent: "luau" })).toBe("hello from luau\n42")
-        expect(yield* call("const x = 40; x + 2")).toBe("42")
-        // The Bun session's worker is Bun's: the fake's steps are a TypeScript array there.
-        expect(yield* call(LUAU_CELL)).toStartWith("[\n  {\n    print: ")
-        const luau = yield* offer("ses_luau", TOOLS, "context", "luau")
-        expect(luau.kernel).toBe(description({ ...decoded(options), engine: "luau" }, TOOLS))
-        expect(luau.kernel).toStartWith("Run Luau in a persistent kernel")
-        expect(luau.input).toBe(inputOf(LuauKernelInput))
-        const bun = yield* offer("ses_1", TOOLS)
-        expect(bun.kernel).toStartWith("Run TypeScript in a persistent kernel")
-        expect(bun.input).toBe(inputOf(KernelInput))
+        const kept = new Map<string, Json>([["kernel-engine:ses_luau", "luau"]])
+        const { call, entries } = yield* start({}, { others: { ses_luau: {} } }, kept)
+        entries.set("kernel:ses_luau", { engine: "luau", bindings: [{ name: "kept", value: { data: 5 } }] })
+        expect(yield* call(`[${PROXY}, typeof kept].join(" ")`, { session: "ses_luau", agent: "luau" })).toBe(
+          `${RETIRED_ON_BUN}\n[new kernel; 0 bindings restored, 1 lost: kept; kernel.bindings() lists what it holds]\nfunction undefined`,
+        )
+        expect(yield* call("1 + 1", { session: "ses_luau", agent: "luau" })).toBe("2")
+        // The store now keeps Bun for it, so a restart tells it nothing again.
+        expect(kept.get("kernel-engine:ses_luau")).toBe("bun")
       }),
     ))
 
-  test("with the map set, a session it does not name is offered the description and input of a server without it, byte for byte", () =>
+  test("retired law (b): a config naming Luau loads, with or without its old worker; each session it names runs on Bun, told once", () =>
     scenario(
       Effect.gen(function* () {
-        const before = yield* Effect.flatMap(start(), (plain) => plain.offer("ses_1", TOOLS))
-        const after = yield* Effect.flatMap(Effect.flatMap(luauOptions, (options) => start(options, { others })), (mapped) => mapped.offer("ses_1", TOOLS))
-        expect(after).toEqual(before)
-        expect(after.kernel).toBe(description(decoded({}), TOOLS))
-        expect(after.input).toBe(inputOf(KernelInput))
+        const others = { ses_luau: {}, ses_child: { parentID: "ses_1" } }
+        const { call, offer } = yield* start({ engines: { luau: "luau" }, worker: ["/nonexistent/loop-probe-x"] }, { others })
+        expect(yield* call(PROXY, { session: "ses_luau", agent: "luau" })).toBe(`${RETIRED_ON_BUN}\nfunction`)
+        expect(yield* call(PROXY, { session: "ses_luau", agent: "luau" })).toBe("function")
+        expect((yield* offer("ses_luau", TOOLS, "context", "luau")).kernel).toStartWith("Run TypeScript in a persistent kernel")
+        // A session whose agent the map does not name is not told.
+        expect(yield* call(PROXY)).toBe("function")
+        const everyone = yield* start({ engine: "luau" }, { others })
+        expect(yield* everyone.call("1 + 1")).toBe(`${RETIRED_ON_BUN}\n2`)
+        expect(yield* everyone.call("1 + 1")).toBe("2")
+        expect(yield* everyone.call("1 + 1", { session: "ses_child" })).toBe(`${RETIRED_ON_BUN}\n2`)
       }),
     ))
 
-  test("each session's answer is in its engine's words: a lost binding's notice names kernel.bindings() on Bun only", () =>
-    scenario(
-      Effect.gen(function* () {
-        const { call, entries } = yield* start(yield* luauOptions, { others })
-        entries.set("kernel:ses_luau", { bindings: [{ name: "kept", value: 1 }] })
-        entries.set("kernel:ses_1", { engine: "luau", bindings: [{ name: "kept", value: { unrestorable: "luau" } }] })
-        expect(yield* call(schemaText([{ show: "next" }]), { session: "ses_luau", agent: "luau" })).toBe("[new kernel; 0 bindings restored, 1 lost: kept]\nnext")
-        expect(yield* call("'next'")).toBe("[new kernel; 0 bindings restored, 1 lost: kept; kernel.bindings() lists what it holds]\nnext")
-      }),
-    ))
-
-  /** A Luau session's global `kept` set on one server, read on a second holding the first one's store: a new worker. */
-  const movedRead = (mode: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      const options = yield* luauOptions
-      const worker = [...options.worker, ...mode]
-      const before = yield* start({ ...options, worker }, { others })
-      yield* before.call(schemaText([{ let: "kept", value: 5 }]), { session: "ses_luau", agent: "luau" })
-      const next = yield* start({ ...options, worker }, { others })
-      for (const [key, value] of before.entries) next.entries.set(key, value)
-      return yield* next.call(schemaText([{ showVar: "kept" }]), { session: "ses_luau", agent: "luau" })
-    })
-
-  test("a Luau session moved to a new worker that hands its values over gets its data global back", () =>
-    scenario(Effect.map(movedRead([]), (shown) => expect(shown).toBe("5"))))
-
-  // A worker without `ended.values` sends nil as no value: the read shows nothing after the notice.
-  test("a Luau session moved to a new worker without snapshots (old) gets today's notice naming the global lost", () =>
-    scenario(Effect.map(movedRead(["old"]), (shown) => expect(shown).toBe("[new kernel; 0 bindings restored, 1 lost: kept]"))))
-
-  test("a Luau session's stored data comes back in its new worker; a value stored by name alone is named lost", () =>
-    scenario(
-      Effect.gen(function* () {
-        const { call, entries } = yield* start(yield* luauOptions, { others })
-        entries.set("kernel:ses_luau", { engine: "luau", bindings: [{ name: "kept", value: { data: { list: [1, "two"] } } }] })
-        expect(yield* call(schemaText([{ showVar: "kept" }]), { session: "ses_luau", agent: "luau" })).toBe('{"list":[1,"two"]}')
-        entries.set("kernel:ses_child", { engine: "luau", bindings: [{ name: "kept", value: { unrestorable: "luau" } }] })
-        expect(yield* call(schemaText([{ showVar: "kept" }]), { session: "ses_child", agent: "luau" })).toBe("[new kernel; 0 bindings restored, 1 lost: kept]\nnil")
-      }),
-    ))
+  test("retired law (c): with KERNEL_LUAU_WORKER set the plugin runs the default engine, with no notice", () => {
+    const fixture = Bun.fileURLToPath(new URL("luau-env.fixture.ts", import.meta.url))
+    const ran = localTestProcess.spawnSync(localTestProcess.execPath, [fixture], { env: { ...parentEnv, KERNEL_LUAU_WORKER: "/nonexistent/loop-probe-x" }, encoding: "utf8", timeout: 60_000 })
+    expect({ status: ran.status, stdout: ran.stdout }).toEqual({ status: 0, stdout: "function\n" })
+  }, hangGuard("process-fixture"))
 
   test("a session keeps the engine it took first: its agent switched later does not move it", () =>
     scenario(
       Effect.gen(function* () {
-        const { call, offer } = yield* start(yield* luauOptions, { others })
-        expect(yield* call(LUAU_CELL, { session: "ses_luau", agent: "luau" })).toBe("hello from luau\n42")
-        expect(yield* call(LUAU_CELL, { session: "ses_luau" })).toBe("hello from luau\n42")
-        expect((yield* offer("ses_luau", TOOLS)).kernel).toStartWith("Run Luau")
-        // A first request fixes it too: a Bun session called later under the Luau agent stays on Bun.
+        const { call, offer } = yield* start({ engines: { scout: "psychoscript" } }, { others: { ses_p: {} } })
+        expect(yield* call(PROXY, { session: "ses_p", agent: "scout" })).toBe("undefined")
+        expect(yield* call(PROXY, { session: "ses_p" })).toBe("undefined")
+        // A first request fixes it too: a Bun session called later under the psychoscript agent stays on Bun.
         yield* offer("ses_1", TOOLS)
-        expect(yield* call("1 + 1", { agent: "luau" })).toBe("2")
+        expect(yield* call(PROXY, { agent: "scout" })).toBe("function")
       }),
     ))
 
-  test("a subagent's engine follows its own agent: the child of a Bun session, under the Luau agent, runs Luau", () =>
+  test("a subagent's engine follows its own agent: the child of a Bun session, under the psychoscript agent, runs psychoscript", () =>
     scenario(
       Effect.gen(function* () {
-        const { call, offer } = yield* start(yield* luauOptions, { others })
-        expect(yield* call("1 + 1")).toBe("2")
-        expect(yield* call(LUAU_CELL, { session: "ses_child", agent: "luau" })).toBe("hello from luau\n42")
-        expect((yield* offer("ses_child", TOOLS, "context", "luau")).kernel).toStartWith("Run Luau")
+        const { call } = yield* start({ engines: { scout: "psychoscript" } }, { others: { ses_child: { parentID: "ses_1" } } })
+        expect(yield* call(PROXY)).toBe("function")
+        expect(yield* call(PROXY, { session: "ses_child", agent: "scout" })).toBe("undefined")
       }),
     ))
-
-  test("a Luau worker that never answers ready: the Luau session's first cell says so in words, and a Bun session beside it is untouched", () =>
-    scenario(
-      Effect.gen(function* () {
-        const options = yield* luauOptions
-        const { call } = yield* start({ ...options, worker: [...options.worker, "no-ready"] }, { others })
-        const luau = yield* Effect.forkChild(Effect.exit(call(LUAU_CELL, { session: "ses_luau", agent: "luau" })))
-        expect(yield* call("const y = 1; y + 1")).toBe("2")
-        const failed = yield* Fiber.join(luau)
-        expect(Exit.match(failed, { onSuccess: (text) => `answered: ${text}`, onFailure: (cause) => String(cause) })).toContain(`The kernel worker did not answer open with ready within ${READY_MS / 1000} s`)
-        expect(yield* call("y + 2")).toBe("3")
-      }),
-    ), hangGuard("local-fixture"))
 
   // psychoscript per agent (engine.ts `fix`): the session's engine is kept in the plugin's storage over restarts.
   const PSYCHO = { engines: { scout: "psychoscript" } }
   const psychoOthers = { ses_p: {}, ses_new: {} }
-  /** What a cell sees of Proxy: psychoscript has none, Bun's is a function. */
-  const PROXY = "typeof globalThis.Proxy"
 
   test("psychoscript law (a): with scout on psychoscript, a session of another agent is Bun's, its text and input byte for byte", () =>
     scenario(
@@ -1128,11 +1073,6 @@ describe("the engine per session, by its agent", () => {
   test("psychoscript law (d): a map naming an engine that is not one is refused at load, in words", () =>
     scenario(Effect.map(refusal({ engines: { scout: "psycho" } }), (refused) => expect(refused).toMatch(/invalid options: Expected "bun" \| "luau" \| "psychoscript"\s+at \["engines"\]\["scout"\]/))))
 
-  test("a map naming an unknown engine, or Luau with no worker, is refused at load with words", () =>
-    scenario(
-      Effect.gen(function* () {
-        expect(yield* refusal({ engines: { luau: "lua" } })).toMatch(/invalid options: Expected "bun" \| "luau" \| "psychoscript"\s+at \["engines"\]\["luau"\]/)
-        expect(yield* refusal({ engines: { scout: "luau" } })).toContain('engines maps "scout" to "luau", which needs `worker`')
-      }),
-    ))
+  test("a map naming an unknown engine is refused at load with words", () =>
+    scenario(Effect.map(refusal({ engines: { luau: "lua" } }), (refused) => expect(refused).toMatch(/invalid options: Expected "bun" \| "luau" \| "psychoscript"\s+at \["engines"\]\["luau"\]/))))
 })

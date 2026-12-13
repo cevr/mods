@@ -48,8 +48,8 @@ const more = (rest: number, lead: string) => {
   return `${lead}and ${rest} more`
 }
 
-/** How a notice ends on each engine: Bun names the call that lists what the kernel holds; Luau has none (description.ts `LUAU_MISSING`). */
-const NOTICE_TAIL: Record<Engine, string> = { bun: "; kernel.bindings() lists what it holds]", luau: "]", psychoscript: "; kernel.bindings() lists what it holds]" }
+/** How a notice ends on each engine: it names the call that lists what the kernel holds. */
+const NOTICE_TAIL: Record<Engine, string> = { bun: "; kernel.bindings() lists what it holds]", psychoscript: "; kernel.bindings() lists what it holds]" }
 
 /**
  * A new kernel that lost bindings, in one line within `MAX_NOTICE_CHARS`: the
@@ -107,13 +107,12 @@ export const keptLines = (kept: ReadonlyArray<{ readonly name: string; readonly 
 export const cutLines = (cut: Option.Option<CutNote>, engine: Engine = "bun"): ReadonlyArray<string> =>
   Option.match(cut, { onNone: () => [], onSome: (each) => linesOf(each, CUT_WORDS[engine]) })
 
-/** What a cut says that differs by engine: Luau keeps no global past a retired kernel and has no kernel.cut or tools.map. */
+/** What a cut says on each engine. */
 const CUT_WORDS: Record<Engine, { readonly retired: (calls: number) => string; readonly startSeveral: string }> = {
   bun: {
     retired: (calls) => `Bindings kept; this kernel was retired, and kernel.cut lists the ${plural(calls, "call")} it made`,
     startSeveral: "tools.start.<tool>(…) or tools.map(items, fn)",
   },
-  luau: { retired: () => "This kernel was retired, and every global with it", startSeveral: "tools.start.<tool>(…)" },
   // Bun's words: the same kernel.cut, tools.map and kept bindings.
   psychoscript: {
     retired: (calls) => `Bindings kept; this kernel was retired, and kernel.cut lists the ${plural(calls, "call")} it made`,

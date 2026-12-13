@@ -206,8 +206,6 @@ export const docsOf = (name: string, description: string): string => {
 /** How a cell reaches a tool: `tools.read`, or `tools["mcp-search"]` for a name that is not an identifier. */
 export const pathOf = (name: string): string => (/^[A-Za-z_$][\w$]*$/.test(name) ? `tools.${name}` : `tools[${JSON.stringify(name)}]`)
 
-const byName = <T extends { readonly name: string }>(left: T, right: T) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0)
-
 /**
  * The namespaces the catalog folds to one line each: the `<namespace>_*` tools of a few MCP servers, many and seldom
  * called (riff 2026-12-12: 151 of 180 catalogued tools had no call in a day). A cell still calls each as
@@ -291,16 +289,6 @@ export const catalog = (tools: ReadonlyArray<Reached>): string => {
     .map((each) => each.line)
     .join("\n")
 }
-
-/**
- * The tools a cell reaches, as the model reads them on the Luau engine: one line each, sorted by name, with its
- * input table's fields and the first sentence of its own description (no handles there, so no cell notes).
- */
-export const luauCatalog = (tools: ReadonlyArray<Reached>): string =>
-  [...reachable(tools)]
-    .sort(byName)
-    .map((tool) => `- ${pathOf(tool.name)}(${typeOf(tool.input)}): ${firstSentence(tool.description)}`)
-    .join("\n")
 
 /** One part of a tool result's content: text, or a file (`uri` a data URI or a link). */
 export interface ContentPart {

@@ -1,7 +1,6 @@
 // The kernel plugin on a stand-in host: the composition root (server.ts `make`) with the sessions in memory, the
 // stored bindings in OpenCode's storage format over the stand-in's storage, and the workers live in a scratch
-// directory. server.test.ts checks the plugin through it; scripts/kernel-eval drives model episodes through it, so
-// both reach the kernel tool the way OpenCode does.
+// directory. server.test.ts checks the plugin through it, reaching the kernel tool the way OpenCode does.
 import { Tool } from "@opencode/plugin/effect"
 import { BunServices } from "@effect/platform-bun"
 import { Array as Arr, Effect, FileSystem, Layer, Match, Option, Queue, Record as Rec, Schema, Stream } from "effect"
@@ -226,7 +225,6 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
           remove: (key) => Effect.sync(() => void times.delete(key)),
         }),
         OpenCodeCellTimes.notices({ parentOf: () => Effect.succeedNone, tell: () => Effect.void }),
-        // The Luau workers spawn their processes through the platform's spawner, as the host gives it.
       ).pipe(Layer.provide(BunServices.layer)),
       OpenCodeChildLifecycle.eventsOf,
       () => Layer.succeed(Children, Children.of({ running: (session) => Effect.succeed(Arr.filter(world.children ?? [], () => session === "ses_1")) })),

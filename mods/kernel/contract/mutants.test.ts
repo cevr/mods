@@ -1,8 +1,7 @@
 // @reads all
 // @reads-reason computed read at mods/kernel/contract/bun-frames.ts: yield* handle.getOutputFd(RESPONSE_FD).pipe(
 // The suite's teeth: each broken worker (mutants/proxy.ts, the Bun worker
-// behind a proxy that drops, doubles or moves one frame or marker; the
-// line-JSON fake run with its `no-ready` mutation) fails the
+// behind a proxy that drops, doubles or moves one frame or marker) fails the
 // obligation it breaks.
 import { describe, expect } from "bun:test"
 import { Effect, Exit, FileSystem, Path } from "effect"
@@ -17,7 +16,6 @@ const MUTANTS = [
   { engine: "bun", program: "./mutants/proxy.ts", mutation: "double-evaluated", breaks: "W3" },
   { engine: "bun", program: "./mutants/proxy.ts", mutation: "no-marker", breaks: "W4" },
   { engine: "bun", program: "./mutants/proxy.ts", mutation: "cut-reordered", breaks: "W16" },
-  { engine: "fake", program: "./line-json-fake.ts", mutation: "no-ready", breaks: "W1" },
 ] as const
 
 describe("a broken worker", () => {
@@ -34,7 +32,7 @@ describe("a broken worker", () => {
         expect(checks.length).toBe(1)
         for (const obligation of checks) {
           const outcome = yield* Effect.exit(
-            obligation.check({ adapter: engine.adapter, argv: ["bun", program, mutant.mutation], cells: engine.cells, directory, given: { clock: 0, seed: 1 }, differs: engine.differs }),
+            obligation.check({ adapter: engine.adapter, argv: ["bun", program, mutant.mutation], cells: engine.cells, directory, differs: engine.differs }),
           )
           expect(Exit.isFailure(outcome)).toBe(true)
         }

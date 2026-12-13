@@ -1,8 +1,7 @@
 // The conformance suite's view of a worker, whatever protocol it speaks: what
-// the host can do to it and the events it can see, in order. Two adapters
-// implement it: bun-frames.ts (today's boundary, ../frame.ts over fd 3 and 4)
-// and line-json.ts (the line-JSON protocol proposed for the Luau worker, on
-// stdin and stdout). The obligations (obligations.ts) speak only this.
+// the host can do to it and the events it can see, in order. bun-frames.ts
+// implements it (the boundary Bun's and psychoscript's workers speak,
+// ../frame.ts over fd 3 and 4). The obligations (obligations.ts) speak only this.
 import { Array as Arr, Data, Duration, Effect, Option, Ref, Schedule, type Schema, type Scope } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import type { SnapshotBinding } from "../frame.ts"
@@ -13,18 +12,12 @@ export type Json = Schema.Json
 export type Event = Data.TaggedEnum<{
   /** The worker said it serves requests (bun-frames: `ready`). */
   Ready: {}
-  /** A cell started (line-json: `started`). */
-  Started: { readonly cell: string }
   /** The cell asked the host to run a tool. */
   Call: { readonly call: string; readonly name: string; readonly input: Json; readonly explicit: boolean }
   /** Cell output, in write order. */
   Output: { readonly text: string }
-  /** The cell's output is complete (bun-frames: its marker; line-json: its `ended`). */
+  /** The cell's output is complete (bun-frames: its marker). */
   OutputEnded: { readonly cell: string }
-  /** The cell consumed a call's result (line-json: `settled`). */
-  Settled: { readonly call: string }
-  /** The cell waits on its calls alone (line-json: `yielded`). */
-  Yielded: { readonly open: ReadonlyArray<string> }
   /** The cell ended: its output then its value (or error) as `display`. */
   Ended: { readonly cell: string; readonly ok: boolean; readonly display: string; readonly bindings: ReadonlyArray<string>; readonly attached: ReadonlyArray<string> }
   /** A snapshot's answer. */
@@ -49,7 +42,7 @@ export interface Wire {
 }
 
 /** A part of the contract a protocol may lack. */
-export type Capability = "ready" | "marker" | "snapshot" | "attach" | "held" | "cutHandshake" | "givenClock"
+export type Capability = "ready" | "marker" | "snapshot" | "attach" | "held" | "cutHandshake"
 
 /** A reply's body: a value, a value still running as a handle, or a failure. */
 export type Answer = Data.TaggedEnum<{
@@ -77,7 +70,7 @@ export interface Worker {
   readonly restore: (bindings: ReadonlyArray<SnapshotBinding>) => Effect.Effect<void>
   /** Sends one recorded host line as it is (replay). */
   readonly sendLine: (line: string) => Effect.Effect<void>
-  /** The host lets the worker go gracefully (bun-frames: closes fd 4; line-json: `close`). */
+  /** The host lets the worker go gracefully (bun-frames: closes fd 4). */
   readonly close: Effect.Effect<void>
   readonly kill: Effect.Effect<void>
   readonly events: Effect.Effect<ReadonlyArray<Event>>
@@ -90,14 +83,8 @@ export interface Worker {
 export interface Adapter {
   readonly protocol: string
   readonly capabilities: ReadonlySet<Capability>
-  /** Starts the worker `argv` in `directory`; the scope kills it. `clock` and `seed` are given to a worker that takes them. */
-  readonly start: (argv: ReadonlyArray<string>, directory: string, given: Given) => Effect.Effect<Worker, Missing, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner>
-}
-
-/** What a host gives a worker so nothing a cell sees comes from outside the frames (obligation W21). */
-export interface Given {
-  readonly clock: number
-  readonly seed: number
+  /** Starts the worker `argv` in `directory`; the scope kills it. */
+  readonly start: (argv: ReadonlyArray<string>, directory: string) => Effect.Effect<Worker, Missing, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner>
 }
 
 export const is =
