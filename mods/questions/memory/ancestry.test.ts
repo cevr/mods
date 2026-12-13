@@ -80,12 +80,12 @@ const askAt = (sessions: MemoryCourier.MemorySessions, seed: number) =>
     const letters = lettersAt(sessions, root)
     expect([seed, letters.length]).toEqual([seed, 1])
     const ancestry = Option.getOrThrow(Option.fromUndefinedOr(letters[0]?.metadata.asked?.ancestry))
-    expect([seed, ancestry.depth, ancestry.chain.map((link) => link.sessionID)]).toEqual([seed, depth.get(asker), [...chainOf(asker)]])
+    expect([seed, ancestry.depth, ancestry.chain.map((link) => link.sessionID)]).toEqual([seed, depth.get(asker) ?? -1, [...chainOf(asker)]])
     for (const link of ancestry.chain) {
       const info = sessions.family.get(link.sessionID)
-      expect([seed, link]).toEqual([seed, { sessionID: link.sessionID, description: info?.title, agent: info?.agent, state: stateIn(sessions, asker, link.sessionID) }])
+      expect([seed, link.sessionID, link.description, link.agent ?? "", link.state]).toEqual([seed, link.sessionID, info?.title ?? "", info?.agent ?? "", stateIn(sessions, asker, link.sessionID)])
     }
-    expect([seed, ancestry.task]).toEqual([seed, sessions.family.get(asker)?.title])
+    expect([seed, ancestry.task]).toEqual([seed, sessions.family.get(asker)?.title ?? ""])
     expect(letters[0]?.text).toContain(`Where it stands: ${ancestry.line}`)
     expect([seed, held.map((question) => question.ancestry?.line)]).toEqual([seed, [ancestry.line]])
   })
