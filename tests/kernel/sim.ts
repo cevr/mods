@@ -22,6 +22,9 @@
  *   turn ended.
  * - The task `kernel stall` (that worker's): a background shell call, then, once its result is back, an answer that
  *   opens and never ends (`stalls`).
+ * - The task `kernel continue` (psychoscript, with the wakes): one `kernel` call whose cell leaves "sleep, then
+ *   `tools.read`" running and answers at once, then a closing line; once the continuation's end wakes the session,
+ *   `WOKEN`.
  * - Anything else: one line.
  *
  * @module
@@ -143,6 +146,16 @@ const stopCell = (task: string) =>
     `seen.join("\\n")`,
   ].join("\n")
 
+export const CONTINUE_TASK = "kernel continue"
+/** The continue task's answer once its continuation's end woke the session. */
+export const WOKEN = "sim: woken by the continuation's end"
+/** What the continuation prints once its tool call answered: the letter that wakes the session carries it. */
+export const CONTINUED = "continued: read hello.txt"
+/** One kernel call (psychoscript) whose cell leaves "sleep, then a tool call" running and answers at once. */
+export const CONTINUE_CELL = `(async () => { await new Promise((r) => setTimeout(r, 1500)); await tools.read({ path: "hello.txt" }); console.log("${CONTINUED}") })(); "left running"`
+/** Whether a message is the letter of the continuation's end. */
+export const isWoken = (said: string) => said.includes(CONTINUED)
+
 export const REPORT_TASK = "kernel report"
 /** The worker's prompt in the report task; its answer waits for `release`. */
 export const REPORT_CHILD = "child: say hi late"
@@ -216,6 +229,7 @@ const ONE_CELL: ReadonlyArray<readonly [string, (task: string) => string]> = [
   [DROP_TASK, dropCell],
   [SHELL_TASK, () => SHELL_CELL],
   [ATTACH_TASK, () => ATTACH_CELL],
+  [CONTINUE_TASK, () => CONTINUE_CELL],
 ]
 
 /** The stall task's first answer: its background shell, called directly when the shell is offered, else from a cell. */
@@ -231,6 +245,7 @@ export const isReport = (said: string) => envelopes(said).some((each) => each.ki
 /** A one-cell task's last line: the report task's answer to its subagent's report once it arrives, else `DONE`. */
 const closing = (task: string, messages: ReadonlyArray<ChatMessage>) => {
   if (task.endsWith(REPORT_TASK) && isReport(text(messages.at(-1)?.content))) return REPORT_HEARD
+  if (task.endsWith(CONTINUE_TASK) && isWoken(text(messages.at(-1)?.content))) return WOKEN
   return DONE
 }
 

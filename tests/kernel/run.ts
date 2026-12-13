@@ -14,10 +14,10 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { testHostOptions } from "../../scripts/test-host.ts"
 import { join } from "node:path"
-import { Effect, Schedule, Schema } from "effect"
+import { Effect, Option, Schedule, Schema } from "effect"
 import { ledgerOptions } from "../ledger.ts"
 import { externalInput, matchingInput, readScratchFileSync, scratchInput } from "../read-path.ts"
-import { HELLO, PIXEL_FILE, PIXEL_PNG, QUEUED_PROMPT, REPORT_TASK, SELF, serve, type Seen, STALL_TASK, STOP_TASK, isReport } from "./sim.ts"
+import { CONTINUE_TASK, HELLO, PIXEL_FILE, PIXEL_PNG, QUEUED_PROMPT, REPORT_TASK, SELF, serve, type Seen, STALL_TASK, STOP_TASK, isReport, isWoken } from "./sim.ts"
 
 export interface Spec {
   readonly base: string
@@ -36,6 +36,10 @@ export interface Spec {
   readonly memory?: { readonly plugin: string }
   /** The model reads images too; absent, it reads text only. */
   readonly images?: boolean
+  /** The kernel's default engine; absent keeps its default (Bun). */
+  readonly engine?: string
+  /** Loads the wakes too (cmd/wake, its handle registry), its backstop off. */
+  readonly wake?: { readonly plugin: string }
 }
 
 export interface Result {
@@ -45,6 +49,8 @@ export interface Result {
   readonly inbox: ReadonlyArray<unknown>
   /** The report task's worker's answers the model held until the parent's turn ended. */
   readonly waited: number
+  /** The continue task: whether its first turn ended before the continuation's end reached the model. */
+  readonly endedFirst?: boolean
 }
 
 /** As much of the fork's SDK as the run uses; the fork is found at run time, so it is typed here. */
@@ -103,8 +109,9 @@ if (import.meta.main) {
     plugins: [
       {
         package: matchingInput("cmd/kernel", spec.plugin),
-        options: { denyExecute: spec.denyExecute, timeoutMs: 20_000, ...(spec.codeOnly === undefined ? {} : { codeOnly: spec.codeOnly }) },
+        options: { denyExecute: spec.denyExecute, timeoutMs: 20_000, ...(spec.codeOnly === undefined ? {} : { codeOnly: spec.codeOnly }), ...Option.match(Option.fromUndefinedOr(spec.engine), { onNone: () => ({}), onSome: (engine) => ({ engine }) }) },
       },
+      ...Option.toArray(Option.fromUndefinedOr(spec.wake)).map((wake) => ({ package: matchingInput("cmd/wake", wake.plugin), options: { backstop: "off" } })),
       ...(spec.orchestrate ? [{ package: matchingInput("cmd/orchestrate", spec.orchestrate.plugin), options: { now: spec.orchestrate.now, ...ledgerOptions(base, spec.ledgerBinary) } }] : []),
       ...(spec.memory ? [{ package: matchingInput("cmd/memory", spec.memory.plugin), options: { path: join(base, "memory.db") } }] : []),
     ],
@@ -125,7 +132,17 @@ if (import.meta.main) {
     const done = Effect.promise(() => opencode.experimental.session.wait({ sessionID: session.id }))
     // The run ends with the session's turn. The stop task's subagent gets a prompt queued behind its stalled turn,
     // which its stop must drop; after the run, what still waits in its inbox.
+    const woken = Effect.sync(() => sim.seen.some((request) => request.task.endsWith(CONTINUE_TASK) && isWoken(request.last)))
+    let endedFirst = false
     const ran = Effect.gen(function* () {
+      if (spec.task.endsWith(CONTINUE_TASK)) {
+        yield* done
+        // The turn ended; the continuation runs on with no cell open, and its end wakes the session into a turn.
+        endedFirst = !(yield* woken)
+        yield* woken.pipe(Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (heard) => heard }))
+        yield* done
+        return []
+      }
       if (spec.task.endsWith(REPORT_TASK)) {
         yield* done
         // The parent's turn ended; now its subagent answers, and its report wakes the parent into a turn of its own.
@@ -150,7 +167,7 @@ if (import.meta.main) {
       return (yield* Effect.forEach(children, (child) => Effect.promise(() => opencode.sessions.inbox.list({ sessionID: child.id })))).flat()
     })
     const inbox = await Effect.runPromise(ran)
-    const result: Result = { messages: await opencode.sessions.context({ sessionID: session.id }), seen: sim.seen, inbox, waited: sim.waited() }
+    const result: Result = { messages: await opencode.sessions.context({ sessionID: session.id }), seen: sim.seen, inbox, waited: sim.waited(), endedFirst }
     writeFileSync(join(base, "result.json"), JSON.stringify(result, null, 2))
   } finally {
     await opencode.close()

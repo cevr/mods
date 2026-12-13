@@ -17,7 +17,7 @@ import { join, resolve } from "node:path"
 import { Option, Schema } from "effect"
 import type { Result, Spec } from "./kernel/run.ts"
 import { envelopes } from "../mods/subagents/envelope.ts"
-import { ATTACH_CELL, ATTACH_TASK, cells, DONE, HELLO, KERNEL_TASK, MEMORY_TASK, QUEUED_PROMPT, REPORT_HEARD, REPORT_TASK, SELF, SHELL_TASK, STALL_TASK, STOP_TASK, SUBAGENT_TASK, isReport } from "./kernel/sim.ts"
+import { ATTACH_CELL, ATTACH_TASK, cells, CONTINUE_CELL, CONTINUE_TASK, CONTINUED, DONE, HELLO, KERNEL_TASK, MEMORY_TASK, QUEUED_PROMPT, REPORT_HEARD, REPORT_TASK, SELF, SHELL_TASK, STALL_TASK, STOP_TASK, SUBAGENT_TASK, WOKEN, isReport } from "./kernel/sim.ts"
 import { ownedCheckoutBun } from "./owned.ts"
 import { scratch as scratchDir } from "./scratch.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -33,7 +33,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }))
 /** One run of real OpenCode in a scratch home; see tests/kernel/run.ts. `check` reads its result before it is returned. */
 const run = async (
   name: string,
-  spec: Pick<Spec, "task" | "denyExecute" | "codeOnly" | "orchestrate" | "memory" | "images">,
+  spec: Pick<Spec, "task" | "denyExecute" | "codeOnly" | "orchestrate" | "memory" | "images" | "engine" | "wake">,
   check: (result: Result & { base: string }) => void = () => {},
 ): Promise<Result & { base: string }> => {
   const base = join(scratch, name)
@@ -120,6 +120,28 @@ const stoppedChild = (result: Result) => {
 }
 
 describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
+  test(
+    "psychoscript with the wakes: a cell leaves sleep-then-a-tool-call running, its turn ends at once, and the continuation's end wakes the session with its output",
+    () =>
+      run("continue", { task: CONTINUE_TASK, denyExecute: true, engine: "psychoscript", wake: { plugin: join(ROOT, "cmd/wake") } }, (result) => {
+      const [cell] = toolParts(result.messages)
+      expect(cell?.state.input.code).toBe(CONTINUE_CELL)
+      const answer = (cell?.state.content ?? []).map((part) => part.text ?? "").join("")
+      expect(answer).toContain("left running")
+      expect(answer).toMatch(/continuation → cont_\w+/)
+      // The turn ended (the model closed it) before the continuation's end reached the model: no cell held it.
+      expect(result.endedFirst).toBe(true)
+      const turns = result.seen.filter((request) => request.task === CONTINUE_TASK)
+      expect(turns.map((request) => request.last.includes(CONTINUED))).toEqual([false, false, true])
+      // The model answered the letter in a turn of its own.
+      const said = Schema.decodeUnknownSync(Schema.Array(Schema.Unknown))(result.messages)
+        .filter(Schema.is(AssistantText))
+        .flatMap((message) => message.content.filter(Schema.is(TextPart)).map((part) => part.text))
+      expect(said).toContain(WOKEN)
+    }),
+    120_000,
+  )
+
   test(
     "code only: the kernel is the one tool offered; two calls share a binding, the first reads a work-dir file through tools.read",
     async () => {
