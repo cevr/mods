@@ -232,14 +232,6 @@ export const cachedOn = (state: AccountPoolState, sessionID: string, now: number
   return Option.orElse(liveCache(sessionID), () => Option.flatMap(cacheOf, liveCache))
 }
 
-/** The share of an account's most used window, as last read; none with no window read. */
-const usedOf = (reading: Option.Option<Pick<QuotaReading, "windows">>): Option.Option<number> =>
-  reading.pipe(
-    Option.map(({ windows }) => windows.map((window) => window.utilization)),
-    Option.filter((shares) => shares.length > 0),
-    Option.map((shares) => Math.max(...shares)),
-  )
-
 /**
  * The accounts in placement order for a new run of `sessionID`; none when the
  * pool has no account. The account the session's cache is on comes first
@@ -271,7 +263,6 @@ export const rank = (
       held: held(state, credentialID, now),
       noRoom: noRoom(reading),
       ...(weekly?.resetAt === undefined ? {} : { weeklyResetAt: weekly.resetAt, weeklyUsed: weekly.utilization }),
-      ...Option.match(usedOf(Option.fromUndefinedOr(reading)), { onNone: () => ({}), onSome: (used) => ({ used }) }),
       eligible: Option.match(Option.fromUndefinedOr(eligible), { onNone: () => true, onSome: (ids) => ids.includes(credentialID) }),
     }
   }

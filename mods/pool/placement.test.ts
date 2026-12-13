@@ -2,7 +2,7 @@
 // their share after those with room, then by score and weekly reset, and the
 // account a session's cache is on kept unless it is held.
 import { describe, expect, test } from "bun:test"
-import { rankPlacement, SOFT_QUOTA_WARNING, type PlacementSlot } from "./placement.ts"
+import { rankPlacement, type PlacementSlot } from "./placement.ts"
 
 const HOUR = 3_600_000
 const T0 = 1_800_000_000_000
@@ -162,11 +162,11 @@ describe("rankPlacement", () => {
   })
 })
 
-// The law (the daily riff 2026-12-13): a session whose cache still lives on a login stays on it while that login has
-// headroom, its most used window under the soft quota warning (SOFT_QUOTA_WARNING); only a hold moves it below that
-// line, whatever the admission, room, load, live sessions, pace or week of the others say. Mid-TTL moves wrote the
-// whole prompt again on the new login, at no saving.
-describe("rankPlacement, a warm login with headroom", () => {
+// The law (the daily riff 2026-12-13): a session whose cache still lives on a login the pool would serve stays on it,
+// whatever the room, load, live sessions, pace or week of the others say; mid-TTL moves wrote the whole prompt again
+// on the new login, at no saving. The admission's word comes first: a login it leaves out (its model refused, a hold,
+// another login's claim) gives way, whatever its headroom.
+describe("rankPlacement, a warm login", () => {
   const generator = (seed: number) => {
     let state = seed >>> 0
     return (high: number) => {
@@ -188,39 +188,32 @@ describe("rankPlacement, a warm login with headroom", () => {
     ...oneOf(pick, [{}, { sustainable: Math.floor(pick(5)) }]),
     ...oneOf(pick, [{}, { weeklyResetAt: T0 + pick(160) * HOUR, weeklyUsed: pick(1) }]),
     ...oneOf<Pick<PlacementSlot<string>, "eligible">>(pick, [{}, { eligible: false }, { eligible: true }]),
-    used: pick(1),
   })
 
-  test("below the soft warning, a warm login that is not held is kept, over any table", () => {
+  test("a warm login the admission leaves eligible and that is not held is kept, over any table", () => {
     let kept = 0
     for (let seed = 1; seed <= 500; seed++) {
       const pick = generator(seed)
       const index = Math.floor(pick(4))
       const before = ["a", "b", "c"].slice(0, index).map((name) => randomSlot(pick, name))
       const after = ["x", "y"].slice(0, Math.floor(pick(3))).map((name) => randomSlot(pick, name))
-      const warm: PlacementSlot<string> = { ...randomSlot(pick, "warm"), held: false, used: pick(SOFT_QUOTA_WARNING) }
+      const warm: PlacementSlot<string> = { ...randomSlot(pick, "warm"), held: false, eligible: true }
       const [head = warm, ...tail] = [...before, warm, ...after]
       const ranked = rankPlacement({ slots: [head, ...tail], spent: pick(100), sessions: Math.floor(pick(10)), now: T0, preferred: warm.slot })
       expect(ranked[0]).toBe(warm.slot)
-      if (warm.eligible === false) kept += 1
+      if (rankPlacement({ slots: [head, ...tail], spent: 0, sessions: 0, now: T0 })[0] !== warm.slot) kept += 1
     }
-    // The runs judged warm logins the admission left out: the law is read on moves the base made, not on none.
+    // The runs judged warm logins that a run with no cache would leave: the law is read on moves, not on none.
     expect(kept).toBeGreaterThan(50)
   })
 
-  test("at or above the soft warning, a warm login the admission leaves out gives way to an eligible one", () => {
-    const ranked = rankPlacement({ slots: [slot("a", { eligible: false, used: SOFT_QUOTA_WARNING }), slot("b")], spent: 0, sessions: 0, preferred: "a" })
-    expect(ranked).toEqual(["b", "a"])
-    // Held, it gives way whatever its headroom.
-    expect(rankPlacement({ slots: [slot("a", { held: true, used: 0.1 }), slot("b")], spent: 0, sessions: 0, preferred: "a" })[0]).toBe("b")
-  })
   // The land's merge check, 2026-12-13: a warm login with headroom kept requests a refusal of their model, a hold or
   // another login's claim had moved, and eight pool laws failed. The warm login is chosen only among logins the pool
   // would serve: the admission's word comes before the cache.
   test("a warm login the admission leaves out (its model refused, a hold, another login's claim) gives way to an eligible one, whatever its headroom", () => {
     for (let seed = 1; seed <= 200; seed++) {
       const pick = generator(seed)
-      const warm: PlacementSlot<string> = { ...randomSlot(pick, "warm"), held: false, eligible: false, used: pick(1) }
+      const warm: PlacementSlot<string> = { ...randomSlot(pick, "warm"), held: false, eligible: false }
       const open: PlacementSlot<string> = { ...randomSlot(pick, "open"), held: false, eligible: true }
       const others = ["x", "y"].slice(0, Math.floor(pick(3))).map((name) => randomSlot(pick, name))
       const ranked = rankPlacement({ slots: [warm, open, ...others], spent: pick(100), sessions: Math.floor(pick(10)), now: T0, preferred: warm.slot })
