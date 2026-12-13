@@ -133,13 +133,12 @@ describe("commandOf", () => {
       { kind: "commitment", id: "p1" },
       { kind: "owner-question", id: "q1" },
       { kind: "receipt", path: "tmp/orchestrate/r/receipt.json" },
-      undefined,
     ] as const
     for (const action of ["decide", "defer"] as const)
       for (const referent of REFERENTS) {
-        const bare = reasonOfInput("commitments", action, { why: "the reason", referent }, Option.some("ses_root"))
+        const bare = reasonOfInput("commitments", action, { referent }, Option.some("ses_root"))
         const allowed = REASON_CLASSES.filter((reasonClass) => Result.isSuccess(reasonOfInput("commitments", action, { reason_class: reasonClass, referent }, Option.some("ses_root"))))
-        const derivable = action === "decide" ? allowed.filter((each) => each === "guarantee") : allowed
+        const derivable = allowed.filter((each) => action === "defer" || each === "guarantee")
         Result.match(bare, {
           // A derived class is the only one the explicit call could have named and been taken: nothing weaker passes.
           onSuccess: (reason) => {
@@ -147,7 +146,7 @@ describe("commandOf", () => {
             expect(reasonOfInput("commitments", action, { reason_class: reason.reasonClass, referent }, Option.some("ses_root"))).toEqual(bare)
           },
           onFailure: (why) => {
-            expect(derivable.length === 1 && referent?.kind !== "owner-question").toBe(false)
+            expect(derivable.length === 1 && referent.kind !== "owner-question").toBe(false)
             expect(why.includes("\n")).toBe(false)
             for (const need of ["guarantee", "dependency", "measured", "invariant", "commitment", "receipt", "owner-question"]) expect(why).toContain(need)
           },
@@ -155,7 +154,7 @@ describe("commandOf", () => {
       }
     expect(Result.map(reasonOfInput("commitments", "decide", { referent: { kind: "invariant", id: "one-writer" } }), (reason) => reason.reasonClass)).toEqual(Result.succeed("guarantee"))
     expect(Result.map(reasonOfInput("commitments", "defer", { referent: { kind: "commitment", id: "p1" } }), (reason) => reason.reasonClass)).toEqual(Result.succeed("dependency"))
-    expect(Result.isFailure(reasonOfInput("commitments", "decide", { why: "done" }))).toBe(true)
+    expect(Result.isFailure(reasonOfInput("commitments", "decide", {}))).toBe(true)
   })
 
   test("a worker's follow-up is one unowned follow-up commitment, sourced to its call, with the owner it suggests", () => {
