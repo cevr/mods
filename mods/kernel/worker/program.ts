@@ -35,7 +35,7 @@ import { createRequire } from "node:module"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { resolve } from "node:path"
 import { types } from "node:util"
-import type { Evaluation, Json, Listing, MapRecord, Omission, Request, Response, Snapshot, SnapshotBinding, Withheld } from "../frame.ts"
+import type { ContinuationOutcome, Evaluation, Json, Listing, MapRecord, Omission, Request, Response, Snapshot, SnapshotBinding, Withheld } from "../frame.ts"
 import {
   MAX_ATTACHMENTS_PER_CELL,
   MAX_CALLS_PER_CELL,
@@ -62,8 +62,12 @@ const MAX_STRAY_ERRORS = 20
 
 /** What the evaluator asks of the host. */
 export interface Host {
-  /** Runs tool `name` for the call `mark` describes; rejects with the host's message. */
-  readonly call: (name: string, input: Json, mark: Mark) => Promise<Json>
+  /** Runs tool `name` for the call `mark` describes, made by cell `cell` when its engine says which; rejects with the host's message. */
+  readonly call: (name: string, input: Json, mark: Mark, cell?: string) => Promise<Json>
+  /** The id of the cell the host asked to run now. */
+  readonly current?: () => Option.Option<string>
+  /** Tells the end of cell `id`'s continuation (an engine whose cells run on past their top level): how, and what it wrote. */
+  readonly continued?: (id: string, outcome: ContinuationOutcome, output: string) => void
 }
 
 // ── calls and their marks ───────────────────────────────────────────────────
@@ -804,6 +808,8 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     },
     /** A moment, on the realm's own timer: the continuations of what already settled run in it. */
     moment: () => sleep(0),
+    /** Stops cell `id`'s continuation: a Bun cell never answers before its calls settle, so it leaves none. */
+    stop: (_id: string) => {},
     /** Runs one cell to its end, its promise included. */
     evaluate: async (source: string, tools: ReadonlyArray<Listing>, withholding: ReadonlyArray<Withheld>, cut?: Json): Promise<Evaluation> => {
       output.reset()
@@ -955,6 +961,43 @@ const mapRecord = (ledger: Ledger, calls: ReadonlyArray<{ readonly index: number
   return { items: ledger.items.length, finished, pending, started, notStarted, remaining }
 }
 
+/** A host call in flight, with the cell that made it when its engine says (psycho.ts). */
+interface Flight {
+  readonly reply: Promise<Json>
+  readonly cell: Option.Option<string>
+}
+
+/**
+ * Waits for every host call cell `id` left in flight, so the host never sees an orphaned call: its own and those no
+ * cell claims, never a call of another cell's continuation. A cell that runs on (`continues`) waits for none: its
+ * continuation holds its calls.
+ */
+const settled = async (inflight: ReadonlyArray<Flight>, id: string, continues: boolean) => {
+  const owned = () => inflight.filter((each) => Option.getOrElse(each.cell, () => id) === id)
+  while (!continues && owned().length > 0) await Promise.allSettled(owned().map((each) => each.reply))
+}
+
+/** Whether a cell answered at its top level with work still running, as its continuation (psychoscript). */
+const continuesOf = (result: Evaluation) => "continues" in result && result.continues === true
+
+/**
+ * Serves the requests that come whether a cell runs or not: a cut (not awaited: the host sends no reply past it, and
+ * the worker is retired once it answers), and a continuation's stop. Whether `request` was one.
+ */
+const heard = (
+  request: Request,
+  cut: (request: Extract<Request, { type: "cut" }>) => Promise<void>,
+  evaluator: Evaluator,
+): request is Extract<Request, { type: "cut" | "stop" }> => {
+  if (request.type === "cut") {
+    cut(request).catch(die)
+    return true
+  }
+  if (request.type !== "stop") return false
+  evaluator.stop(request.id)
+  return true
+}
+
 /** The running cell: its id and output token; its result once it ended (it may wait on its calls after). */
 interface Cell {
   readonly id: string
@@ -977,6 +1020,7 @@ export const runWorker = async (
     readonly name: string
     readonly input: Json
     readonly mark: Mark
+    readonly cell: Option.Option<string>
     readonly resolve: (value: Json) => void
     readonly reject: (error: Error) => void
   }
@@ -988,7 +1032,8 @@ export const runWorker = async (
   let active = Option.none<Cell>()
   /** Set by a cut: the cell runs no further, and no call of it reaches the host. */
   let retired = false
-  const inflight = new Set<Promise<Json>>()
+  /** The host calls in flight, each with the cell that made it when its engine says (psycho.ts). */
+  const inflight: Array<Flight> = []
   // Calls made in one tick go to the host together, after the tick: by then the cell has awaited each one it
   // awaits, so the host is told which ones it did not (spec W2b), and sees siblings as siblings. At most
   // `MAX_PENDING_CALLS` reach the host at once; a call past them waits for a free slot.
@@ -1000,7 +1045,14 @@ export const runWorker = async (
       const [call, entry] = queued.shift()!
       pending.set(call, entry)
       transport
-        .send({ type: "call", call, name: entry.name, input: entry.input, explicit: (entry.mark.told = entry.mark.explicit || !entry.mark.awaited) })
+        .send({
+          type: "call",
+          call,
+          name: entry.name,
+          input: entry.input,
+          explicit: (entry.mark.told = entry.mark.explicit || !entry.mark.awaited),
+          ...Option.match(entry.cell, { onNone: () => ({}), onSome: (cell) => ({ cell }) }),
+        })
         .catch((cause: unknown) => {
           pending.delete(call)
           entry.reject(cause instanceof Error ? cause : new Error(String(cause)))
@@ -1009,7 +1061,7 @@ export const runWorker = async (
   }
   const evaluator = evaluatorOf(
     {
-      call: (name, input, mark) => {
+      call: (name, input, mark, cell) => {
         if (calls >= MAX_CALLS_PER_CELL) return Promise.reject(new Error(`More than ${MAX_CALLS_PER_CELL} tool calls in one cell`))
         calls++
         const reply = Effect.runPromise(
@@ -1017,26 +1069,25 @@ export const runWorker = async (
             if (retired) return
             const call = String(++sequence)
             made.set(call, mark)
-            queued.push([call, { name, input, mark, resolve: (value) => resume(Effect.succeed(value)), reject: (error) => resume(Effect.fail(error)) }])
+            queued.push([call, { name, input, mark, cell: Option.fromUndefinedOr(cell), resolve: (value) => resume(Effect.succeed(value)), reject: (error) => resume(Effect.fail(error)) }])
             if (!flushing) {
               flushing = true
               setImmediate(flush)
             }
           }),
         )
-        inflight.add(reply)
-        const forget = () => void inflight.delete(reply)
+        const flight = { reply, cell: Option.fromUndefinedOr(cell) }
+        inflight.push(flight)
+        const forget = () => void inflight.splice(inflight.indexOf(flight), 1)
         reply.then(forget, forget)
         return reply
       },
+      current: () => Option.map(active, (each) => each.id),
+      continued: (id, outcome, output) => void transport.send({ type: "continued", id, outcome, output }).catch(die),
     },
     workingDirectory,
   )
   onUncaught(evaluator.uncaught)
-  /** Waits for every host call the cell left in flight, so the host never sees an orphaned call. */
-  const settled = async () => {
-    while (inflight.size > 0) await Promise.allSettled([...inflight])
-  }
   const evaluate = async (request: Extract<Request, { type: "evaluate" }>) => {
     const cell: Cell = { id: request.id, token: request.token, result: Option.none() }
     active = Option.some(cell)
@@ -1046,7 +1097,12 @@ export const runWorker = async (
     if (retired) return
     cell.result = Option.some(result)
     await transport.endOutput(request.token)
-    await settled()
+    // A cell that runs on as its continuation (psychoscript) answers now: its calls are its continuation's.
+    const continues = continuesOf(result)
+    // The calls it made reach the host before its answer. A cell that runs on (psychoscript) answers now: its
+    // continuation holds them; any other once they settled.
+    flush()
+    await settled(inflight, request.id, continues)
     if (retired) return
     active = Option.none()
     await transport.send({ type: "evaluated", id: request.id, ...result })
@@ -1102,9 +1158,9 @@ export const runWorker = async (
       if (queued.length > 0) flush()
       continue
     }
-    // Not awaited: the host sends no reply past its cut, and the worker is retired once it answers.
-    if (request.type === "cut") cut(request).catch(die)
-    else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell runs`))
+    if (heard(request, cut, evaluator)) {
+      // A cut or a continuation's stop: served whether a cell runs or not.
+    } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell runs`))
     else if (request.type === "evaluate") evaluate(request).catch(die)
     else if (request.type === "snapshot") await transport.send({ type: "snapshot", id: request.id, ...evaluator.snapshot() })
     else await transport.send({ type: "restored", id: request.id, names: await evaluator.restore(request.bindings) })

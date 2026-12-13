@@ -71,9 +71,15 @@ function __kernelWait(open) {
     try { open.resolve(__kernelUnwrap(r)) } catch (e) { open.reject(e) }
   });
 }
+// A call a continuation awaits is its own to wait on: only one whose cell's program ended is waited on again.
 function __kernelResume() {
   __kernelArm();
-  for (const open of __kernelOpen) __kernelWait(open);
+  for (const open of __kernelOpen) if (open.cell === null || !__kernel.running(open.cell)) __kernelWait(open);
+}
+// After a cell's top level: its program waits for the host calls the cell left in flight, so what follows them runs
+// (the cell's continuation, the cell already answered), until two looks in a row find none.
+async function __kernelDrain() {
+  for (let quiet = 0; quiet < 2; ) quiet = (await __kernel.drain()) === 0 ? quiet + 1 : 0;
 }
 function queueMicrotask(fn) { Promise.resolve().then(fn) }
 function __kernelErrorText(e) {
@@ -126,7 +132,7 @@ function __kernelCall(token) {
   let settled;
   let answered = false;
   const run = () => (settled ??= new Promise((resolve, reject) => {
-    const open = { token, resolve: (v) => { answered = true; resolve(v) }, reject: (e) => { answered = true; reject(e) } };
+    const open = { token, cell: __kernel.cell(), resolve: (v) => { answered = true; resolve(v) }, reject: (e) => { answered = true; reject(e) } };
     __kernelOpen.add(open);
     __kernelWait(open);
   }));

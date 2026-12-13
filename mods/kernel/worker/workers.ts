@@ -26,7 +26,7 @@
 import { join } from "node:path"
 import { Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema, Scope, Stream } from "effect"
 import { ABORTED } from "../model.ts"
-import { CutReason, Evaluation, Response, type CallState, type Json, type Request, type SnapshotBinding, type Withheld } from "../frame.ts"
+import { CutReason, Evaluation, Response, type CallState, type ContinuationOutcome, type Json, type Request, type SnapshotBinding, type Withheld } from "../frame.ts"
 import type { KernelSessionId } from "../session.ts"
 import { Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type Cut } from "../service.ts"
 import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
@@ -64,6 +64,18 @@ export interface Config {
   readonly runtime?: string
   /** The worker program; `WORKER` (the Bun engine) when absent. */
   readonly program?: string
+  /**
+   * Told once when a cell's continuation ends (an engine whose cell answers at its top level: psychoscript), with the
+   * handle the cell's answer named it by (`kept`), how it ended, and what it wrote after the cell answered.
+   */
+  readonly wake?: (session: KernelSessionId, end: ContinuationEnd) => Effect.Effect<void>
+}
+
+/** How a cell's continuation ended, as `Config.wake` is told it. */
+export interface ContinuationEnd {
+  readonly handle: string
+  readonly outcome: ContinuationOutcome
+  readonly output: string
 }
 
 const STOPPED = "The kernel was stopped"
@@ -125,6 +137,13 @@ interface Running {
   statusAt: Option.Option<number>
   /** Set while the clock, at the wait's end, waits for the cell's bounded calls: done when none of them runs. */
   boundedAnswered: Option.Option<Deferred.Deferred<void>>
+  readonly session: KernelSessionId
+  /** The cell answered at its top level and runs on as its continuation: its calls are served, and its end wakes. */
+  continuing: boolean
+  /** The continuation's compute left (ms), and its clock, which runs while none of its calls is in flight. */
+  computeLeft: number
+  computeAt: number
+  computeTimer: Option.Option<Fiber.Fiber<void>>
 }
 
 /** One worker process and what is in flight on it. */
@@ -137,6 +156,8 @@ interface Handle {
   /** The last words of a worker that died, for the error. */
   readonly diagnostics: ReturnType<typeof makeBoundedOutput>
   running: Option.Option<Running>
+  /** The cells that answered and run on as continuations, by id. */
+  readonly continuations: Map<string, Running>
   sequence: number
   ended: Option.Option<WorkerLost>
   // The compute clock: time left, when it last started, and what happens when it is spent.
@@ -224,12 +245,29 @@ const valueOf = (answer: Answer): Json => {
 /** The handle's end, or `fallback` when the worker has not ended: the error a lost cut fails with. */
 const endedOr = (handle: Handle, fallback: string) => Option.getOrElse(handle.ended, () => new WorkerLost({ message: fallback }))
 
+/**
+ * Launches the calls a chunk registered so far, then starts their clocks, and lets them start before the frame that
+ * follows them: a cell's answer after its calls finds them started.
+ */
+const startedFirst = (launches: Array<Effect.Effect<void>>, clocks: Array<Effect.Effect<void>>) =>
+  Effect.gen(function* () {
+    const started = launches.splice(0)
+    for (const each of started) yield* each
+    for (const clock of clocks.splice(0)) yield* clock
+    if (started.length > 0) yield* Effect.yieldNow
+  })
+
+/** The id a cell's continuation takes as a handle: named in the cell's answer, and by its wake. */
+const continuationIdOf = (running: Running) => `cont_${running.token.replaceAll("-", "").slice(0, 12)}`
 /** The id a call of the cell takes as a handle: kept at its hold, or kept by a cut. */
 const handleIdOf = (running: Running, record: CallRecord) => `h_${running.token.replaceAll("-", "").slice(0, 12)}${record.call}`
 
 /** The calls the cell awaited that it left running past their holds, each by its handle, when it left any; one it asked the handle of is its own to name. */
 const keptOf = (running: Running) => {
-  const kept = running.calls.filter((record) => record.state === "started" && !record.explicit).map((record) => ({ name: record.name, handle: record.handle }))
+  const calls = running.calls.filter((record) => record.state === "started" && !record.explicit).map((record) => ({ name: record.name, handle: record.handle }))
+  // A cell that runs on: its continuation is a handle too, whose end wakes the session.
+  const own = Option.toArray(Option.liftPredicate({ name: "continuation", handle: continuationIdOf(running) }, () => running.continuing))
+  const kept = [...calls, ...own]
   if (kept.length === 0) return {}
   return { kept }
 }
@@ -330,6 +368,41 @@ export const layer = (config: Config) =>
           return yield* work
         }).pipe(Effect.ensuring(Effect.suspend(() => pause(handle))))
 
+      // ── a continuation's compute clock ──
+
+      /** Runs the continuation's compute clock while none of its calls is in flight; spent, the worker stops it (`stop`). */
+      const runCompute = (handle: Handle, running: Running) =>
+        Effect.gen(function* () {
+          if (!running.continuing || Option.isSome(running.computeTimer) || running.inflight > 0) return
+          running.computeAt = yield* Clock.currentTimeMillis
+          const timer = yield* Effect.sleep(Math.max(0, running.computeLeft)).pipe(
+            Effect.andThen(Effect.sync(() => (running.computeTimer = Option.none()))),
+            Effect.andThen(send(handle, { type: "stop", id: running.id })),
+            Effect.forkIn(handle.scope),
+          )
+          running.computeTimer = Option.some(timer)
+        })
+
+      const pauseCompute = (running: Running) =>
+        Effect.gen(function* () {
+          const timer = running.computeTimer
+          if (Option.isNone(timer)) return
+          running.computeTimer = Option.none()
+          yield* Fiber.interrupt(timer.value)
+          running.computeLeft -= (yield* Clock.currentTimeMillis) - running.computeAt
+        })
+
+      /** The cell a call frame is of: the one it names (the running cell or a continuation), else the running cell. */
+      const madeBy = (handle: Handle, cell: Option.Option<string>): Option.Option<Running> =>
+        Option.match(cell, {
+          onNone: () => handle.running,
+          onSome: (id) =>
+            Option.orElse(
+              Option.filter(handle.running, (running) => running.id === id),
+              () => Option.fromUndefinedOr(handle.continuations.get(id)),
+            ),
+        })
+
       // ── the waiting clock ──
 
       /** Whether the waiting clock reads the session's asks: only in `interrupt` mode, for a cell that can say. */
@@ -346,6 +419,8 @@ export const layer = (config: Config) =>
       /** The cell's waiting budget left now, as a call is told it. */
       const remaining = (running: Running, now: number) => {
         if (running.cell.automation === true) return Number.POSITIVE_INFINITY
+        // No cell waits on a continuation's call: it is told the kernel's whole wait.
+        if (running.continuing) return waitMs
         if (running.inflight === 0 || running.asked) return Math.max(0, running.waitLeft)
         return Math.max(0, running.waitLeft - (now - running.mark))
       }
@@ -432,8 +507,9 @@ export const layer = (config: Config) =>
       const answered = (handle: Handle, running: Running, record: CallRecord, exit: Exit.Exit<Answer, CallFailed>) =>
         Effect.gen(function* () {
           if (record.state !== "running") return
-          // After the cut its answer is its handle's alone.
-          if (!undecided(handle, running)) return
+          const continuing = running.continuing && Option.isNone(handle.ended)
+          // After the cut its answer is its handle's alone; a continuation's is its own.
+          if (!continuing && !undecided(handle, running)) return
           const started = Exit.isSuccess(exit) && Unfinished.is(exit.value) && running.cell.automation !== true
           if (started) {
             record.state = "started"
@@ -442,6 +518,11 @@ export const layer = (config: Config) =>
             record.state = "finished"
             record.value = valueOf(exit.value)
           } else record.state = "failed"
+          if (continuing) {
+            yield* send(handle, replyOf(record.call, record.name, exit, false))
+            if (--running.inflight === 0) yield* runCompute(handle, running)
+            return
+          }
           if (--running.inflight === 0) yield* stopWaiting(running)
           yield* send(handle, replyOf(record.call, record.name, exit, running.cell.automation === true))
           // The clock waiting at the wait's end for the bounded calls decides once the last of them is in.
@@ -455,9 +536,13 @@ export const layer = (config: Config) =>
        */
       const register = (handle: Handle, running: Running, frame: Extract<Response, { readonly type: "call" }>, clocks: Array<Effect.Effect<void>>) =>
         Effect.gen(function* () {
-          if (running.decided) return Option.none<CallRecord>()
+          if (running.decided && !running.continuing) return Option.none<CallRecord>()
           const now = yield* Clock.currentTimeMillis
-          if (running.inflight++ === 0) {
+          // A continuation's call: no cell waits on it, and its compute stands still while it runs.
+          if (running.continuing) {
+            running.inflight++
+            yield* pauseCompute(running)
+          } else if (running.inflight++ === 0) {
             running.span += 1
             yield* pause(handle)
             // The wait is counted from now, each call told what is left of it; the clock that cuts starts once the
@@ -603,11 +688,29 @@ export const layer = (config: Config) =>
               const running = found.value
               running.decided = true
               yield* stopWaiting(running)
+              // It answered at its top level and runs on: its calls are served, its compute counted while none runs.
+              if (frame.continues === true) {
+                running.continuing = true
+                running.computeLeft = config.timeoutMs
+                handle.continuations.set(running.id, running)
+                yield* runCompute(handle, running)
+              }
               const { ok, display, truncated, bindings, attached } = frame
               Deferred.doneUnsafe(running.ended, Effect.succeed(Ending.cases.evaluated.make({ evaluation: { ok, display, truncated, bindings, attached } })))
             })
           // A cut is answered twice under one id: `cutting`, then the cell as it stood.
           if (frame.type === "cut") return Effect.sync(() => take(handle, `${frame.id}/cut`, frame))
+          // A continuation ended: its session is woken once, by the handle its cell's answer named.
+          if (frame.type === "continued")
+            return Effect.gen(function* () {
+              const found = Option.fromUndefinedOr(handle.continuations.get(frame.id))
+              if (Option.isNone(found)) return
+              const running = found.value
+              handle.continuations.delete(frame.id)
+              yield* pauseCompute(running)
+              for (const wake of Option.toArray(Option.fromUndefinedOr(config.wake)))
+                yield* wake(running.session, { handle: continuationIdOf(running), outcome: frame.outcome, output: frame.output })
+            })
           return Effect.sync(() => take(handle, frame.id, frame))
         })
 
@@ -625,9 +728,9 @@ export const layer = (config: Config) =>
                 const clocks: Array<Effect.Effect<void>> = []
                 for (const text of read.frames) {
                   const frame = yield* decodeFrame(text).pipe(Effect.mapError((error) => error.message))
-                  if (frame.type !== "call") yield* receive(handle, frame)
+                  if (frame.type !== "call") yield* Effect.andThen(startedFirst(launches, clocks), receive(handle, frame))
                   else
-                    for (const running of Option.toArray(handle.running))
+                    for (const running of Option.toArray(madeBy(handle, Option.fromUndefinedOr(frame.cell))))
                       for (const record of Option.toArray(yield* register(handle, running, frame, clocks))) launches.push(launch(handle, running, record))
                 }
                 for (const each of launches) yield* each
@@ -709,6 +812,7 @@ export const layer = (config: Config) =>
             waiting: new Map(),
             diagnostics: makeBoundedOutput({ limit: 4096, headLimit: 1024 }),
             running: Option.none(),
+            continuations: new Map(),
             sequence: 0,
             ended: Option.none(),
             left: 0,
@@ -778,6 +882,11 @@ export const layer = (config: Config) =>
           waitTimer: Option.none(),
           statusAt: Option.none(),
           boundedAnswered: Option.none(),
+          session,
+          continuing: false,
+          computeLeft: 0,
+          computeAt: 0,
+          computeTimer: Option.none(),
         }
         handle.running = Option.some(running)
         // An automation's cell has no session to wake: its compute is killed past the limit, as before the cut.

@@ -69,6 +69,10 @@ export interface Evaluation extends Schema.Schema.Type<typeof Evaluation> {}
 export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking", "status", "compute"])
 export type CutReason = typeof CutReason.Type
 
+/** How a cell's continuation ended: its program ran to its end, threw, or was stopped at its compute bound. */
+export const ContinuationOutcome = Schema.Literals(["succeeded", "failed", "cut"])
+export type ContinuationOutcome = typeof ContinuationOutcome.Type
+
 /** Where one of the cell's calls stood when the host decided the cut. */
 export const CallState = Schema.Literals(["finished", "pending", "interrupted", "started"])
 export type CallState = typeof CallState.Type
@@ -110,6 +114,8 @@ export const Request = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String }),
   Schema.Struct({ type: Schema.Literal("restore"), id: Schema.String, bindings: Schema.Array(SnapshotBinding) }),
+  /** The continuation of cell `id` used its compute: the worker stops it, and tells its end as `cut`. */
+  Schema.Struct({ type: Schema.Literal("stop"), id: Schema.String }),
   /** `running`: the call runs on past its hold as this handle, and `value` is what it answered then. */
   Schema.Struct({ type: Schema.Literal("reply"), call: Schema.String, ok: Schema.Literal(true), value: Schema.Json, running: Schema.optionalKey(Schema.String) }),
   Schema.Struct({ type: Schema.Literal("reply"), call: Schema.String, ok: Schema.Literal(false), message: Schema.String }),
@@ -119,11 +125,15 @@ export type Request = typeof Request.Type
 /** Worker to host. */
 export const Response = Schema.Union([
   Schema.Struct({ type: Schema.Literal("ready") }),
-  Schema.Struct({ type: Schema.Literal("evaluated"), id: Schema.String, ...evaluationFields }),
+  /** `continues`: the cell's top level ended with work it did not await still running, as its continuation (`continued` tells its end). */
+  Schema.Struct({ type: Schema.Literal("evaluated"), id: Schema.String, ...evaluationFields, continues: Schema.optionalKey(Schema.Boolean) }),
+  /** The continuation of cell `id` ended: how, and what it wrote after its cell answered. */
+  Schema.Struct({ type: Schema.Literal("continued"), id: Schema.String, outcome: ContinuationOutcome, output: Schema.String }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, ...snapshotFields }),
   Schema.Struct({ type: Schema.Literal("restored"), id: Schema.String, names: Schema.Array(Schema.String) }),
   /** A call the cell made; `explicit` when the cell asked for its handle (`tools.start`, or a promise it did not await in the tick it made it). */
-  Schema.Struct({ type: Schema.Literal("call"), call: Schema.String, name: Schema.String, input: Schema.Json, explicit: Schema.Boolean }),
+  /** `cell`: the id of the cell whose program made it, from an engine whose cells run on as continuations (psychoscript). */
+  Schema.Struct({ type: Schema.Literal("call"), call: Schema.String, name: Schema.String, input: Schema.Json, explicit: Schema.Boolean, cell: Schema.optionalKey(Schema.String) }),
   /** A cut request heard: the worker is not computing, and its answer follows (it may take a snapshot's time). */
   Schema.Struct({ type: Schema.Literal("cutting"), id: Schema.String }),
   /** The cut cell as it stood: what it showed and bound so far, its bindings for the store, its maps in flight and the timers it awaited. */
