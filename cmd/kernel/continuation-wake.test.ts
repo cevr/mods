@@ -44,6 +44,13 @@ const slowOf = (made: Array<string>, release: Deferred.Deferred<void>): Listed =
   input: Schema.Struct({}),
   execute: () => Effect.sync(() => void made.push("slow")).pipe(Effect.andThen(Deferred.await(release)), Effect.as({ content: "slow done" })),
 })
+/** The gate: each call counted, answering once `opened` is done. */
+const gateOf = (made: Array<string>, opened: Deferred.Deferred<void>): Listed => ({
+  id: "gate",
+  description: "A gate",
+  input: Schema.Struct({}),
+  execute: () => Effect.sync(() => void made.push("gate")).pipe(Effect.andThen(Deferred.await(opened)), Effect.as({ content: "gate open" })),
+})
 /** The handle a cell's answer names its continuation by. */
 const contOf = (answer: string) => Option.getOrElse(Option.fromNullishOr(/cont_\w+/.exec(answer)?.[0]), () => "none")
 
@@ -78,26 +85,30 @@ describe("a cell's continuation on psychoscript, through the plugin", () => {
         expect(settles.filter((id) => id === handle)).toEqual([handle])
       }), 30_000)
 
-  it.scopedLive("tools.handles.cancel(cont_…) stops the continuation: its timer and its next call never run, its call in flight runs on as its own handle, and the cancel is its one end", () =>
+  // The timer is held behind a gate (the `gate` call, answered only once the cancel is acknowledged), so the cancel
+  // precedes its due time by construction, however loaded the host: no timed wait decides the order.
+  it.scopedLive("tools.handles.cancel(cont_…) stops the continuation: its timer and its next call never run, its calls in flight run on as their own handles, and the cancel is its one end", () =>
     Effect.gen(function* () {
       const said: Array<string> = []
       const release = yield* Deferred.make<void>()
+      const opened = yield* Deferred.make<void>()
       const { registry, settles } = yield* countingRegistry
-      const { call } = yield* start({ engine: "psychoscript" }, { registry, tools: [echoOf(said), slowOf(said, release)] })
-      const answer = yield* call("(async () => { await tools.slow({}); await tools.echo({ text: 'after the call' }) })(); setTimeout(() => tools.echo({ text: 'from the timer' }), 300); 'left running'")
+      const { call } = yield* start({ engine: "psychoscript" }, { registry, tools: [echoOf(said), slowOf(said, release), gateOf(said, opened)] })
+      const answer = yield* call("(async () => { await tools.slow({}); await tools.echo({ text: 'after the call' }) })(); tools.gate({}).then(() => setTimeout(() => tools.echo({ text: 'from the timer' }), 0)); 'left running'")
       const handle = contOf(answer)
-      yield* within(() => said.includes("slow"), 5_000)
+      yield* within(() => said.includes("slow") && said.includes("gate"), 5_000)
       expect(yield* call(`await tools.handles.cancel('${handle}'); 'cancelled'`)).toBe("cancelled")
       expect(registry.readings.get(handle)).toEqual({ state: "cancelled" })
-      // The call in flight is kept running as a cut cell's is: its own call handle, whose end is told.
+      // The calls in flight are kept running as a cut cell's are: each its own call handle, whose end is told.
       const flight = [...registry.readings.keys()].filter((id) => id.startsWith("h_"))
-      expect(flight.map((id) => registry.readings.get(id))).toEqual([{ state: "open" }])
+      expect(flight.map((id) => registry.readings.get(id))).toEqual([{ state: "open" }, { state: "open" }])
+      yield* Deferred.succeed(opened, void 0)
       yield* Deferred.succeed(release, void 0)
       yield* within(() => flight.every((id) => registry.readings.get(id)?.state === "settled"), 5_000)
-      expect(flight.map((id) => registry.readings.get(id))).toEqual([{ state: "settled", disposition: "succeeded", value: "slow done" }])
-      // Past the timer's due time: no call of the continuation after the cancel, and its handle settled no more.
+      expect(flight.map((id) => registry.readings.get(id)?.state)).toEqual(["settled", "settled"])
+      // Past the gate and the timer's due time: no call of the continuation after the cancel, and its handle settled no more.
       yield* pastTimers(call, registry)
-      expect(said).toEqual(["slow"])
+      expect([...said].sort()).toEqual(["gate", "slow"])
       expect(settles.filter((id) => id === handle)).toEqual([])
     }), 30_000)
 
