@@ -3,7 +3,7 @@
 // `orchestrate status`, every land and the queue check say of the record). The plugin (cmd/orchestrate/server.ts) runs
 // the commands on the CommitmentRecord and reads the facts a standing needs (`factsOf`) at each call; nothing of a run
 // is kept between calls. Nothing here reads prose: every field is the call's own.
-import { Array as Arr, Effect, flow, Match, Option, Order, Predicate, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation } from "effect"
+import { Array as Arr, Effect, flow, Match, Option, Order, Predicate, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation, Struct } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { joined, prefixOf, printed, type Printable, printable, printableJson, secretFree } from "./printable.ts"
 import {
@@ -256,16 +256,23 @@ export const FOLLOW_UP_DESCRIPTION = [
 
 const fieldsIn = (input: CommitmentsInput): ReadonlyArray<Field> => ALL_FIELDS.filter((field) => Predicate.isNotUndefined(input[field]))
 
-/** Why a call's fields do not fit its action, else none. */
-export const inputRefusal = (input: CommitmentsInput): Option.Option<string> => {
+/** The fields a call carries that its action does not use: the call ignores them and its answer names them. */
+export const unusedOf = (input: CommitmentsInput): ReadonlyArray<Field> => {
   const takes: ReadonlyArray<Field> = FIELDS[input.action]
+  return fieldsIn(input).filter((field) => !takes.includes(field))
+}
+
+/** The call without the fields its action does not use. */
+const usedOf = (input: CommitmentsInput, unused: ReadonlyArray<Field>): CommitmentsInput => Struct.omit(input, unused)
+
+/**
+ * Why a call's fields do not fit its action (a field it needs is missing), else none. A field it does not use is no
+ * refusal: it changes nothing the call does, so the call ignores it (`unusedOf`); a value that would change meaning (an id
+ * the record does not hold, a reason_class it does not know) is still refused, by the record or the input's schema.
+ */
+export const inputRefusal = (input: CommitmentsInput): Option.Option<string> => {
   const needs: ReadonlyArray<Field> = REQUIRED[input.action]
-  const stray = Arr.findFirst(fieldsIn(input), (field) => !takes.includes(field))
-  const missing = Arr.findFirst(needs, (field) => Predicate.isUndefined(input[field]))
-  return Option.firstSomeOf([
-    Option.map(stray, (field) => `${COMMITMENTS}: ${input.action} takes no ${field}; it takes ${takes.join(", ")}.`),
-    Option.map(missing, (field) => `${COMMITMENTS}: ${input.action} needs ${field}.`),
-  ])
+  return Option.map(Arr.findFirst(needs, (field) => Predicate.isUndefined(input[field])), (field) => `${COMMITMENTS}: ${input.action} needs ${field}.`)
 }
 
 /** The parent's refusal of a subagent's call. */
@@ -770,6 +777,8 @@ export interface Turn {
   readonly ref: string
   readonly text: string
   readonly at: number
+  /** On a read of the session's newest turn (no ref named): how many user turns the session holds. */
+  readonly among?: number
 }
 
 /** The cut mark a quote that is not the whole of his words ends in. */
@@ -846,7 +855,7 @@ export interface MessageSeen {
 export const userTurnOf = (messages: ReadonlyArray<MessageSeen>, sessionID: string, ref: Option.Option<string>): Option.Option<Turn> => {
   const turns = Arr.filterMap(messages, (message) => Result.fromOption(Option.as(Option.liftPredicate(message, (each) => each.type === "user"), { ref: `${sessionID}/${message.id}`, text: message.text, at: message.at }), () => message.id))
   return Option.match(ref, {
-    onNone: () => Arr.last(turns),
+    onNone: () => Option.map(Arr.last(turns), (newest) => ({ ...newest, among: turns.length })),
     onSome: (named) => Arr.findFirst(turns, (turn) => turn.ref === named.replace(/^[^:/\s]+:/, "")),
   })
 }
@@ -937,9 +946,38 @@ const seenOf = (actor: Actor, now: number, ids: ReadonlyArray<string>) =>
  */
 export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, reads: Reads) =>
   Effect.gen(function* () {
-    const record = yield* CommitmentRecord
-    const refused = inputRefusal(input)
+    const unused = unusedOf(input)
+    const used = usedOf(input, unused)
+    const sourced = yield* sourcedOf(used, reads)
+    const refused = inputRefusal(sourced.input)
     if (Option.isSome(refused)) return yield* Effect.fail(printable(refused.value))
+    const answer = yield* answerUsed(sourced.input, actor, now, reads)
+    const notes = [
+      ...Option.toArray(Option.map(sourced.ref, (ref) => printed`No source_ref was given: the session's one user turn is its source, source_ref ${printable(ref)}.`)),
+      ...Arr.match(unused, { onEmpty: () => [], onNonEmpty: (fields) => [printed`${TOOL}: ignored ${printable(fields.join(", "))}, which ${printable(input.action)} does not take (it takes ${printable(FIELDS[input.action].join(", "))}).`] }),
+    ]
+    return Arr.match(notes, { onEmpty: () => answer, onNonEmpty: (lines) => joined([answer, ...lines], printable("\n")) })
+  })
+
+/**
+ * An owner add with no source_ref, where the host reads turns: its source is the session's user turn when the session
+ * holds exactly one, so nothing is guessed; else the call as it is, which the missing field refuses as before.
+ */
+const sourcedOf = (input: CommitmentsInput, reads: Reads): Effect.Effect<{ readonly input: CommitmentsInput; readonly ref: Option.Option<string> }> => {
+  const unsourced = { input, ref: Option.none<string>() }
+  if (input.action !== "add" || Predicate.isNotUndefined(input.source_ref) || Predicate.isUndefined(input.source_kind) || !OWNER_KINDS.includes(input.source_kind) || Predicate.isUndefined(reads.turn)) return Effect.succeed(unsourced)
+  return Effect.map(Effect.orElseSucceed(reads.turn(Option.none()), () => Option.none<Turn>()), (newest) =>
+    Option.match(Option.filter(newest, (turn) => turn.among === 1), {
+      onNone: () => unsourced,
+      onSome: (turn) => ({ input: { ...input, source_ref: turn.ref }, ref: Option.some(turn.ref) }),
+    }),
+  )
+}
+
+/** A call whose fields fit its action. */
+const answerUsed = (input: CommitmentsInput, actor: Actor, now: number, reads: Reads) =>
+  Effect.gen(function* () {
+    const record = yield* CommitmentRecord
     const action = input.action
     if (action === "list") {
       const snapshot = yield* record.read

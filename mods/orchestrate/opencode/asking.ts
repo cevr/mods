@@ -28,6 +28,7 @@ import {
   ASK_OWNER,
   AnswerSubagentInput,
   AskOrchestratorInput,
+  fitted,
   letterNudge,
   NO_ORCHESTRATOR,
   optionsRefusal,
@@ -93,7 +94,7 @@ export const install = Effect.fn("Asking.install")(function* (ctx: Plugin.Contex
     if (Option.isNone(parent)) return yield* failWith(NO_ORCHESTRATOR)
     const paths = yield* documentsOf(sessionID)
     const nudge = letterNudge(paths, yield* family.parentOf(parent.value))
-    const answer = yield* questions.put({ sessionID, to: parent.value, nudge, ...input, block: true }).pipe(
+    const answer = yield* questions.put({ sessionID, to: parent.value, nudge, ...fitted(input), block: true }).pipe(
       Effect.retry({ while: unavailable, schedule: AGAIN, times: AGAIN_TIMES }),
       Effect.orElseSucceed(() => ({ ok: false, message: "The questions plugin did not answer; your question may stand open, and its answer then comes as a message. Go on with your assumption." })),
     )
