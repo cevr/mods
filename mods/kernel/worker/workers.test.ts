@@ -220,6 +220,25 @@ describe(`on ${engine.name}`, () => {
         300,
       ))
 
+    // Bun's program only (law: second look catches split sleeps 2); psychoscript's timers are its own (psycho.ts).
+    test.if(onBun)("a timer of 5 s or more with no tool call in flight is refused at once, naming monitor and wake; with one in flight it runs", () =>
+      scenario(
+        Effect.gen(function* () {
+          const workers = yield* started()
+          const began = yield* Clock.currentTimeMillis
+          for (const source of ["await Bun.sleep(5_000)", "await new Promise((r) => setTimeout(r, 150_000))"]) {
+            const refused = yield* workers.evaluate(first, cell(source))
+            expect(refused.ok).toBe(false)
+            for (const word of ["monitor", "wake"]) expect(refused.display).toContain(word)
+          }
+          expect((yield* Clock.currentTimeMillis) - began).toBeLessThan(2_000)
+          expect((yield* workers.evaluate(first, cell("await Bun.sleep(4_999 - 4_990); 'short'"))).display).toBe('"short"')
+          const slow: Cell["call"] = (_name, input) => Effect.sleep("50 millis").pipe(Effect.as<Json>(input))
+          const beside = "const p = tools.slow({ n: 1 }); const t = setTimeout(() => {}, 5_000); clearTimeout(t); await p; 'allowed'"
+          expect((yield* workers.evaluate(first, cell(beside, [{ id: "slow", description: "waits" }], slow))).display).toBe('"allowed"')
+        }),
+      ))
+
     test("throws in the cell on a tool it does not have, naming the tools; a failed call throws its message", () =>
       scenario(
         Effect.gen(function* () {

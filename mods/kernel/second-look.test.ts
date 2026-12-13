@@ -147,3 +147,95 @@ describe("a sleep-then-look shell command (law: second look stops sleep polling)
     expect(Option.isNone(pollOf({ action: "check", id: "sh_1" }))).toBe(true)
   })
 })
+
+describe("a split sleep poll (law: second look catches split sleeps)", () => {
+  /** One generated shell call, or a wake that starts a new turn. */
+  type Step =
+    | { readonly kind: "sleep"; readonly seconds: number }
+    | { readonly kind: "short"; readonly seconds: number }
+    | { readonly kind: "look" | "real" | "backoff" | "wake" }
+  const LOOKS = ["wc -l out.log", "tail -20 build.log", "ps aux", "pgrep -f server", "ls dist", "cat run.log"]
+  const REALS = ["bun run build", "git status", "make test"]
+  const BACKOFFS = ["sleep 10; bun run build", "until curl -sf localhost:3000; do sleep 2; done", "bun test && sleep 8 && git status"]
+  /** A small seeded generator, so a failing sequence is the same on every run. */
+  const random = (seed: number) => () => ((seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648)
+  const stepOf = (next: () => number): Step => {
+    const pick = next()
+    if (pick < 0.3) return { kind: "sleep", seconds: 5 + Math.floor(next() * 300) }
+    if (pick < 0.4) return { kind: "short", seconds: Math.floor(next() * 49) / 10 }
+    if (pick < 0.65) return { kind: "look" }
+    if (pick < 0.75) return { kind: "real" }
+    if (pick < 0.9) return { kind: "backoff" }
+    return { kind: "wake" }
+  }
+  const inputOf = (step: Step, next: () => number) => {
+    const one = (list: ReadonlyArray<string>) => list[Math.floor(next() * list.length)]!
+    if (step.kind === "sleep" || step.kind === "short") return { command: `sleep ${step.seconds}` }
+    if (step.kind === "look") return { command: one(LOOKS) }
+    if (step.kind === "real") return { command: one(REALS) }
+    return { command: one(BACKOFFS) }
+  }
+  const windowOf = (seconds: number) => Math.max(LOOK_WINDOW_MS, 2 * seconds * 1_000)
+
+  test("every bare sleep of 5 s or more then a look in the same turn, and every repeated bare sleep, is caught; nothing else is", () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const next = random(seed)
+      const looks = makeLooks()
+      looks.woke("ses_a")
+      let turn = 1
+      let at = 0
+      // The model: the last shell call when it was a bare sleep of 5 s or more.
+      let slept: { readonly seconds: number; readonly at: number; readonly turn: number } | undefined
+      for (let index = 0; index < 40; index++) {
+        const step = stepOf(next)
+        if (step.kind === "wake") {
+          looks.woke("ses_a")
+          turn++
+          at += Math.floor(next() * 400_000)
+          continue
+        }
+        at += (step.kind === "sleep" || step.kind === "short" ? step.seconds * 1_000 : 0) + 1_000
+        const caught =
+          slept !== undefined &&
+          ((step.kind === "look" && slept.turn === turn) ||
+            (step.kind === "sleep" && (slept.turn === turn || at - step.seconds * 1_000 - slept.at <= windowOf(Math.max(step.seconds, slept.seconds)))))
+        const seen = looks.run("ses_a", inputOf(step, next), at)
+        expect({ seed, index, step, caught: Option.isSome(seen) }).toEqual({ seed, index, step, caught })
+        if (caught) expect(Option.map(seen, ({ poll }) => poll)).toEqual(Option.some({ seconds: slept!.seconds }))
+        slept = step.kind === "sleep" ? { seconds: step.seconds, at, turn } : undefined
+      }
+    }
+  })
+
+  test("sh('sleep 150') then sh('wc -l') is a poll; done twice in a turn it ends the turn", () => {
+    const looks = makeLooks()
+    looks.woke("ses_a")
+    expect(Option.isNone(looks.run("ses_a", { command: "sleep 150" }, 150_000))).toBe(true)
+    expect(looks.run("ses_a", { command: "wc -l out.log" }, 151_000)).toEqual(Option.some({ poll: { seconds: 150 }, verdict: "answer" }))
+    expect(Option.isNone(looks.run("ses_a", { command: "sleep 150" }, 301_000))).toBe(true)
+    expect(looks.run("ses_a", { command: "wc -l out.log" }, 302_000)).toEqual(Option.some({ poll: { seconds: 150 }, verdict: "end-turn" }))
+  })
+
+  test("not caught: a sleep under 5 s, a real command beside a backoff sleep, a look in a later turn", () => {
+    const looks = makeLooks()
+    looks.woke("ses_a")
+    looks.run("ses_a", { command: "sleep 4" }, 4_000)
+    expect(Option.isNone(looks.run("ses_a", { command: "tail server.log" }, 5_000))).toBe(true)
+    looks.run("ses_a", { command: "sleep 10; bun run build" }, 20_000)
+    expect(Option.isNone(looks.run("ses_a", { command: "ls dist" }, 21_000))).toBe(true)
+    looks.run("ses_a", { command: "sleep 30" }, 60_000)
+    looks.woke("ses_a")
+    expect(Option.isNone(looks.run("ses_a", { command: "tail build.log" }, 61_000))).toBe(true)
+  })
+
+  test("the repeat window is the larger of LOOK_WINDOW_MS and twice the sleep", () => {
+    const looks = makeLooks()
+    looks.woke("ses_a")
+    expect(looks.poll("ses_a", { seconds: 150 }, 0).verdict).toBe("answer")
+    looks.woke("ses_a")
+    // This sleep starts 250 s after the last poll ended: past LOOK_WINDOW_MS, within 2 * 150 s.
+    expect(looks.poll("ses_a", { seconds: 150 }, 400_000).verdict).toBe("end-turn")
+    looks.woke("ses_a")
+    expect(looks.poll("ses_a", { seconds: 150 }, 400_000 + 150_000 + 300_001).verdict).toBe("answer")
+  })
+})
