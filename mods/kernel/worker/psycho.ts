@@ -406,9 +406,10 @@ export const makePsychoEvaluator =
       // (a shell's, building its handle) leaves the program waiting on it, and `drain` must not take that for quiet.
       for (const cell of Option.toArray(Option.fromUndefinedOr(making.getStore())))
         for (const promise of Option.toArray(Result.getSuccess(made))) {
-          const settled = promise.then(() => {}, () => {})
-          cell.inflight.add(settled)
-          void settled.then(() => void cell.inflight.delete(settled))
+          // Forgotten in the tick it settles, before anything awaiting it runs: a cell that awaited it leaves none open.
+          const forget = () => void cell.inflight.delete(promise)
+          cell.inflight.add(promise)
+          promise.then(forget, forget)
         }
       begun.set(
         token,
