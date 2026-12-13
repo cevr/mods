@@ -214,4 +214,18 @@ describe("rankPlacement, a warm login with headroom", () => {
     // Held, it gives way whatever its headroom.
     expect(rankPlacement({ slots: [slot("a", { held: true, used: 0.1 }), slot("b")], spent: 0, sessions: 0, preferred: "a" })[0]).toBe("b")
   })
+  // The land's merge check, 2026-12-13: a warm login with headroom kept requests a refusal of their model, a hold or
+  // another login's claim had moved, and eight pool laws failed. The warm login is chosen only among logins the pool
+  // would serve: the admission's word comes before the cache.
+  test("a warm login the admission leaves out (its model refused, a hold, another login's claim) gives way to an eligible one, whatever its headroom", () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const pick = generator(seed)
+      const warm: PlacementSlot<string> = { ...randomSlot(pick, "warm"), held: false, eligible: false, used: pick(1) }
+      const open: PlacementSlot<string> = { ...randomSlot(pick, "open"), held: false, eligible: true }
+      const others = ["x", "y"].slice(0, Math.floor(pick(3))).map((name) => randomSlot(pick, name))
+      const ranked = rankPlacement({ slots: [warm, open, ...others], spent: pick(100), sessions: Math.floor(pick(10)), now: T0, preferred: warm.slot })
+      expect(ranked[0]).not.toBe(warm.slot)
+    }
+  })
+
 })
