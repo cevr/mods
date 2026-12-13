@@ -8,7 +8,7 @@
 // hold. `force` overrides that,
 // and only that: a warm source, a Rift that holds the calling session, and a
 // Rift with Rifts of its own are always refused.
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 
 /** What the tool knows about one workspace. */
 export interface Workspace {
@@ -112,15 +112,22 @@ export const removal = (
 /**
  * A Rift's `git status --porcelain` lines less the untracked ones that are its base checkout's: a line `?? <path>` goes
  * when every file untracked here under it (`here`, `--untracked-files=all`) is untracked in the base too (`base`, the
- * same), as a runtime skills/.system/ or a symlinked skill is in every copy. A file untracked here alone keeps its line.
+ * same) and the same there, as a runtime skills/.system/ or a symlinked skill is in every copy. Each side maps a file to
+ * its id (its blob, or a link's target), none when it is unreadable: an unreadable file is never the same. A file
+ * untracked here alone, or changed here, keeps its line.
  */
-export const ownUncommitted = (uncommitted: ReadonlyArray<string>, here: ReadonlyArray<string>, base: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const inBase = new Set(base)
+export const ownUncommitted = (
+  uncommitted: ReadonlyArray<string>,
+  here: ReadonlyMap<string, Option.Option<string>>,
+  base: ReadonlyMap<string, Option.Option<string>>,
+): ReadonlyArray<string> => {
+  const idOf = (side: ReadonlyMap<string, Option.Option<string>>, file: string) => Option.flatten(Option.fromUndefinedOr(side.get(file)))
+  const same = (file: string) => Option.getOrElse(Option.zipWith(idOf(here, file), idOf(base, file), (left, right) => left === right), () => false)
   return uncommitted.filter((line) => {
     if (!line.startsWith("?? ")) return true
     const path = line.slice(3)
-    const under = here.filter((file) => file === path || (path.endsWith("/") && file.startsWith(path)))
-    return under.length === 0 || !under.every((file) => inBase.has(file))
+    const under = [...here.keys()].filter((file) => file === path || (path.endsWith("/") && file.startsWith(path)))
+    return under.length === 0 || !under.every(same)
   })
 }
 

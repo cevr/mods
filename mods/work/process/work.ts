@@ -16,6 +16,10 @@ import { commands, lines, type Ran } from "./command.ts"
 import { describeBranch, madeOnField, madeOnOf, markBranch, purposeField, purposeOf } from "./purpose.ts"
 import { unpushed as unpushedOf } from "./unpushed.ts"
 
+/** Each argument's kind, NUL after each: `L<target>` for a link, `F` for a readable file, `N` for anything else. */
+const KINDS = 'for f; do if [ -L "$f" ]; then printf "L%s\\0" "$(readlink -- "$f")"; elif [ -f "$f" ] && [ -r "$f" ]; then printf "F\\0"; else printf "N\\0"; fi; done'
+
+
 export interface Options {
   /** The `work` binary, a path or a name on PATH; `work` when absent. */
   readonly work?: string
@@ -238,9 +242,36 @@ export const layer = (options: Options) => {
     // An untracked file of the base checkout's (a runtime skills/.system/, a symlinked skill) is untracked in every copy; it is the base's, not this one's.
     const untracked = (at: string) => git(at, "ls-files", "-z", "--others", "--exclude-standard", "--", ".", ":(exclude).rift").pipe(Effect.map((out) => out.split("\0").filter((each) => each !== "")))
     const status = lines(yield* git(path, "status", "--porcelain", "--", ".", ":(exclude).rift"))
+    // Each shared one's id on a side, so a copy changed here is not taken for the base's: a link's target, else its blob
+    // (git hash-object); none when it cannot be read (a directory, gone, no access), which is never the same.
+    const idsOf = (at: string, files: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const kinds = (yield* spawn(["sh", "-c", KINDS, "sh", ...files], at)).stdout.split("\0").slice(0, files.length)
+        const blobs = files.filter((_, index) => kinds[index] === "F")
+        const hashed = yield* Effect.when(spawn(["git", "-C", at, "hash-object", "--no-filters", "--", ...blobs], at), Effect.succeed(blobs.length > 0))
+        const hashes = Option.getOrElse(Option.filter(Option.map(hashed, (ran) => lines(ran.stdout)), (each) => each.length === blobs.length && Option.exists(hashed, (ran) => ran.code === 0)), () => [])
+        const blobOf = new Map(blobs.map((file, index) => [file, Option.map(Option.fromUndefinedOr(hashes[index]), (hash) => `blob:${hash}`)] as const))
+        return new Map(
+          files.map((file, index) => {
+            const kind = kinds[index] ?? "N"
+            if (kind.startsWith("L")) return [file, Option.some(`link:${kind.slice(1)}`)] as const
+            return [file, Option.flatten(Option.fromUndefinedOr(blobOf.get(file)))] as const
+          }),
+        )
+      })
     const uncommitted = yield* Option.match(
       Option.filter(root, () => status.some((line) => line.startsWith("?? "))),
-      { onNone: () => Effect.succeed(status), onSome: (at) => Effect.map(Effect.all([untracked(path), untracked(at)]), ([here, base]) => ownUncommitted(status, here, base)) },
+      {
+        onNone: () => Effect.succeed(status),
+        onSome: (at) =>
+          Effect.gen(function* () {
+            const [here, base] = yield* Effect.all([untracked(path), untracked(at)])
+            const inBase = new Set(base)
+            const shared = here.filter((file) => inBase.has(file))
+            const [mine, theirs] = yield* Effect.all([idsOf(path, shared), idsOf(at, shared)])
+            return ownUncommitted(status, new Map(here.map((file) => [file, Option.flatten(Option.fromUndefinedOr(mine.get(file)))] as const)), theirs)
+          }),
+      },
     )
     const sourceTips = yield* Option.match(root, {
       onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
