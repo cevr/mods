@@ -423,6 +423,14 @@ interface GoSide {
   readonly refusals: Ref.Ref<ReadonlyArray<(body: string) => boolean>>
 }
 
+/**
+ * A word a tool's output carries to fail the turn it is in: the scripted model answers the next request holding it
+ * with a provider error the host does not retry (400), so the turn fails as a provider's refusal fails it. A
+ * subagent's report that quotes it (a parent's request) is answered as usual.
+ */
+export const PROVIDER_FAIL = "PROVIDER_FAIL_NEXT"
+const failsTurn = (body: string) => body.includes(PROVIDER_FAIL) && !/background-result kind=\\*"subagent/.test(body)
+
 /** How many of the model's latest request bodies a run keeps for its scenarios to read (`Server.requests`). */
 const KEPT_REQUESTS = 400
 
@@ -446,6 +454,8 @@ const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>, 
     if (flash) yield* Ref.update(go.turns, (kept) => [...kept, { at, status: Match.value(refusal).pipe(Match.when(true, () => 429), Match.orElse(() => 200)), body }].slice(-KEPT_REQUESTS))
     if (refusal)
       return yield* HttpServerResponse.json({ error: { message: "Rate limit exceeded", type: "rate_limit_error", code: "rate_limited" } }, { status: 429, headers: { "retry-after": "5" } })
+    if (failsTurn(body))
+      return yield* HttpServerResponse.json({ error: { message: "Scripted failure", type: "invalid_request_error", code: "scripted_failure" } }, { status: 400 })
     const count = yield* Ref.updateAndGet(served, (n) => n + 1)
     return HttpServerResponse.text(chatResponse(body, `scn${count}`).join(""), { contentType: "text/event-stream" })
   }).pipe(Effect.orDie)
