@@ -138,10 +138,9 @@ export const standInRegistry = Effect.gen(function* () {
  * it, the storage's entries, the build agent's rules, and a way to delete a
  * session.
  */
-export const start = (options: Host["options"] = {}, world: World = {}, stored: Map<string, Json> = new Map()) =>
+export const start = (options: Host["options"] = {}, world: World = {}, stored: Map<string, Json> = new Map(), entries: Map<string, Json> = new Map()) =>
   Effect.gen(function* () {
     const work = yield* scratchWork
-    const entries = new Map<string, Json>()
     const times = new Map<string, Json>()
     const hooks = new Map<string, Array<(event: RequestEvent) => Effect.Effect<void>>>()
     const synthetics: Array<{ readonly sessionID: string; readonly text: string; readonly resume?: boolean }> = []

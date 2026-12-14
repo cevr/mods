@@ -503,7 +503,7 @@ export const BUN_AGENT = "bun"
 /**
  * The kernel's entry: every agent's new session on psychoscript (the kernel's fallback, `engine`, so a role added later
  * is covered), but `bun`'s, on Bun (`engines`), on every host. A session the store already holds keeps its engine.
- * Luau is retired: no host gets a `luau` agent or a worker.
+ * Luau is retired: no entry names a `luau` engine and no host gets a worker; the `luau` agent stays defined (`RETIRED_AGENTS`).
  */
 export const kernelEntry = (dir: string): PluginEntry => ({ package: dir, options: { engine: "psychoscript", engines: { [BUN_AGENT]: "bun" } } })
 
@@ -513,12 +513,20 @@ export const engineAgents = () => ({
 })
 
 /**
+ * Agents kept defined after their engine was retired, so the sessions a store holds of them still answer (a session
+ * of an undefined agent fails to start). `luau`'s sessions run on the kernel's default engine, told once.
+ */
+const RETIRED_AGENTS = {
+  luau: { description: "Retired: Luau's sessions, now on the kernel's default engine", mode: "primary" },
+}
+
+/**
  * A tree's server overlay (`config/opencode.json`): the build's settings (`treeSettings`), with the kernel's engine
- * agents beside the roles (`engineAgents`), and the server's plugin entries (`serverEntries`).
+ * agents beside the roles (`engineAgents`, and the retired ones), and the server's plugin entries (`serverEntries`).
  */
 export const treeOverlay = (facts: HostFacts, dirOf: (name: string) => string) => {
   const settings = treeSettings(facts.catalog)
-  return { ...settings, agents: { ...settings.agents, ...engineAgents() }, plugins: serverEntries(facts, dirOf) }
+  return { ...settings, agents: { ...settings.agents, ...engineAgents(), ...RETIRED_AGENTS }, plugins: serverEntries(facts, dirOf) }
 }
 
 /** The facts of the host `where` (this checkout on this host, by default). */

@@ -52,9 +52,16 @@ export interface Engines {
   readonly fix: (session: string, agent: string) => Effect.Effect<Engine>
   /**
    * The retired engine's notice for `session`, once: when the config or the store named Luau for it. Each later
-   * call, and every session that was never on Luau, has none.
+   * call, and every session that was never on Luau, has none. For a session the store keeps on Luau, the notice given
+   * is written down (`TOLD_PREFIX`) before it is answered, so no restart tells it again.
    */
-  readonly announce: (session: string) => Option.Option<string>
+  readonly announce: (session: string) => Effect.Effect<Option.Option<string>>
+  /**
+   * Whether the store keeps `session` on Luau: its `kernel-engine:` and `kernel:` rows stay as Luau wrote them, so an
+   * earlier version reads the session as Luau's still, and what it binds now is kept beside them (opencode/snapshots.ts
+   * `MOVED_PREFIX`).
+   */
+  readonly moved: (session: string) => boolean
 }
 
 /** Where each session's engine is kept over restarts: the plugin's storage, by session. */
@@ -66,12 +73,22 @@ export interface EngineStore {
 /** The storage key of a session's engine. */
 export const ENGINE_PREFIX = "kernel-engine:"
 
+/**
+ * The storage key of the engine a session the store keeps on Luau runs on now, written as its notice is given: the
+ * notice's mark, and the engine it keeps over restarts. Its `kernel-engine:` row still says Luau, never rewritten.
+ */
+export const TOLD_PREFIX = "kernel-luau-told:"
+
+const decodeEngine = Schema.decodeUnknownOption(Engine)
+
 const decodeNamed = Schema.decodeUnknownOption(Named)
 
 export const enginesOf = (fallback: Named, byAgent: Readonly<Record<string, Named>>, store?: EngineStore): Engines => {
   const fixed = new Map<string, Engine>()
   // The sessions owed the retired engine's notice, until it is given.
   const owed = new Set<string>()
+  // The sessions the store keeps on Luau (`moved`).
+  const movedSet = new Set<string>()
   const of = (session: string) => Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => settle(fallback))
   const pick = (session: string, agent: string) =>
     Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => {
@@ -84,16 +101,38 @@ export const enginesOf = (fallback: Named, byAgent: Readonly<Record<string, Name
       fixed.set(session, engine)
       return engine
     })
-  /** The engine `kept` holds for `session`; else (none, or the retired one, which is owed its notice) the pick, which it then keeps. */
-  const fromStore = (kept: EngineStore, session: string, agent: string): Effect.Effect<Engine> =>
-    kept.get(ENGINE_PREFIX + session).pipe(
+  const read = (kept: EngineStore, key: string) =>
+    kept.get(key).pipe(
       Effect.map(Option.some),
       Effect.catchCause(() => Effect.succeed(Option.none())),
-      Effect.flatMap((read) => {
-        const named = Option.flatMap(read, decodeNamed)
-        if (Option.contains(named, RETIRED)) owed.add(session)
-        return Option.match(Option.filter(named, (each) => each !== RETIRED), {
-          onSome: (engine) => Effect.sync(() => (fixed.get(session) ?? (fixed.set(session, settle(engine)), settle(engine)))),
+    )
+  /** Keeps `engine` for `session`, unless a call that read the store beside this one kept one first. */
+  const keep = (session: string, engine: Engine) => Option.getOrElse(Option.fromUndefinedOr(fixed.get(session)), () => (fixed.set(session, engine), engine))
+  /**
+   * A session the store keeps on Luau: the engine its notice was given on (`TOLD_PREFIX`), told already; else, owed
+   * the notice, the pick. Its `kernel-engine:` row is never written: it says Luau, as an earlier version reads it.
+   */
+  const fromRetired = (kept: EngineStore, session: string, agent: string): Effect.Effect<Engine> =>
+    read(kept, TOLD_PREFIX + session).pipe(
+      Effect.map((told) => {
+        movedSet.add(session)
+        return Option.match(Option.flatMap(told, decodeEngine), {
+          onSome: (engine) => keep(session, engine),
+          onNone: () => {
+            if (!fixed.has(session)) owed.add(session)
+            return pick(session, agent)
+          },
+        })
+      }),
+    )
+  /** The engine `kept` holds for `session`; the retired one's own way (`fromRetired`); else the pick, which it then keeps. */
+  const fromStore = (kept: EngineStore, session: string, agent: string): Effect.Effect<Engine> =>
+    read(kept, ENGINE_PREFIX + session).pipe(
+      Effect.flatMap((stored) => {
+        const named = Option.flatMap(stored, decodeNamed)
+        if (Option.contains(named, RETIRED)) return fromRetired(kept, session, agent)
+        return Option.match(named, {
+          onSome: (engine) => Effect.sync(() => keep(session, settle(engine))),
           onNone: () => {
             const engine = pick(session, agent)
             return kept.set(ENGINE_PREFIX + session, engine).pipe(Effect.as(engine))
@@ -106,11 +145,25 @@ export const enginesOf = (fallback: Named, byAgent: Readonly<Record<string, Name
       onNone: () => Effect.sync(() => pick(session, agent)),
       onSome: (kept) => fromStore(kept, session, agent),
     })
-  const announce = (session: string): Option.Option<string> => {
-    if (!owed.delete(session)) return Option.none()
-    return Option.some(retiredNotice(of(session)))
+  // The owed mark is taken at once (one cell of the session gets the notice, however many end together); the told
+  // mark is written before the notice is answered: a restart after it never tells again, one before it tells then.
+  const announce = (session: string): Effect.Effect<Option.Option<string>> => Effect.suspend(() => tell(session))
+  const tell = (session: string): Effect.Effect<Option.Option<string>> => {
+    if (!owed.delete(session)) return Effect.succeedNone
+    const notice = Option.some(retiredNotice(of(session)))
+    return Option.match(Option.filter(Option.fromUndefinedOr(store), () => movedSet.has(session)), {
+      onNone: () => Effect.succeed(notice),
+      onSome: (kept) => kept.set(TOLD_PREFIX + session, of(session)).pipe(Effect.as(notice)),
+    })
   }
-  return { fix, pick, of, announce, forget: (session) => void (fixed.delete(session), owed.delete(session)) }
+  return {
+    fix,
+    pick,
+    of,
+    announce,
+    moved: (session) => movedSet.has(session),
+    forget: (session) => void (fixed.delete(session), owed.delete(session), movedSet.delete(session)),
+  }
 }
 
 /** The sessions' engines, as the plugin fixed them: what the routed workers and snapshots read. */
@@ -151,13 +204,29 @@ export const routedWorkers = (layers: Partial<Record<Engine, Layer.Layer<Workers
     }),
   )
 
-/** The stored bindings, each session's in its own engine's encoding and tag. */
-export const routedSnapshots = (layers: Partial<Record<Engine, Layer.Layer<Snapshots>>>) =>
-  routed(Snapshots, layers, (of) =>
-    Snapshots.of({
-      load: (session) => of(session).load(session),
-      save: (session, bindings) => of(session).save(session, bindings),
-      drop: (session) => of(session).drop(session),
+/** One `Snapshots` whose every call goes to the instance `of` its session. */
+const bySession = (of: (session: string) => Parameters<typeof Snapshots.of>[0]) =>
+  Snapshots.of({
+    load: (session) => of(session).load(session),
+    save: (session, bindings) => of(session).save(session, bindings),
+    drop: (session) => of(session).drop(session),
+  })
+
+/**
+ * The stored bindings, each session's in its own engine's encoding and tag: a session the store keeps on Luau in
+ * `moved`'s instance of its engine (beside the Luau row, which it never writes), every other one in `layers`'.
+ */
+export const routedSnapshots = (layers: Partial<Record<Engine, Layer.Layer<Snapshots>>>, moved: Partial<Record<Engine, Layer.Layer<Snapshots>>>) =>
+  Layer.effect(
+    Snapshots,
+    Effect.gen(function* () {
+      const engines = yield* SessionEngines
+      const plain = Context.get(yield* Layer.build(routed(Snapshots, layers, bySession)), Snapshots)
+      const beside = Context.get(yield* Layer.build(routed(Snapshots, moved, bySession)), Snapshots)
+      return bySession((session) => {
+        if (engines.moved(session)) return beside
+        return plain
+      })
     }),
   )
 

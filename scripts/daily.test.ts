@@ -1007,12 +1007,15 @@ describe("a tree made before the logins are carried (daily --stage-only on a cle
 // agent the overlay defines, whose sessions the kernel maps to Bun (`engines`). A session the store already holds on
 // an engine keeps it (mods/kernel/engine.ts `fix`; cmd/kernel/server.test.ts). No trial list and no `psycho` agent
 // is left: they would only repeat the fallback.
-// Luau is retired: no host's overlay names it, whatever the host holds (a Luau worker left on disk is not read).
+// Luau is retired: no host's kernel entry names it, whatever the host holds (a Luau worker left on disk is not read);
+// the agent `luau` stays defined, so a session the store keeps from before the retirement answers, on the default engine.
 describe("the kernel's engines in a build's overlay", () => {
   const settings = (host: string) => settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" })
   const factsOf = (host: string) => ({ host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settings(host) })
   const dirOf = (name: string) => `/t/${name}`
   const BUN = { description: "Fallback: an everyday agent whose kernel runs Bun", mode: "primary" }
+  // A store keeps sessions of the agent `luau` from before the retirement: the agent stays defined, so they answer.
+  const LUAU = { description: "Retired: Luau's sessions, now on the kernel's default engine", mode: "primary" }
 
   test("the escape agent is no role the build defines", () => {
     expect(BUN_AGENT).toBe("bun")
@@ -1022,19 +1025,19 @@ describe("the kernel's engines in a build's overlay", () => {
   /** The overlay's kernel entry, as written: its package and options. */
   const kernelOf = (plugins: ReadonlyArray<unknown>) => Arr.findFirst(plugins, Schema.is(Schema.Struct({ package: Schema.Literal("/t/kernel"), options: Schema.Record(Schema.String, Schema.Json) })))
 
-  test("every fleet host's kernel runs every agent on psychoscript but bun, and the overlay adds bun alone, no luau and no worker", () => {
+  test("every fleet host's kernel runs every agent on psychoscript but bun; the overlay adds bun and the retired luau agent, no luau engine and no worker", () => {
     for (const host of FLEET.keys()) {
       const facts = factsOf(host)
       const overlay = treeOverlay(facts, dirOf)
       expect(kernelOf(overlay.plugins)).toEqual(Option.some({ package: "/t/kernel", options: { engine: "psychoscript", engines: { [BUN_AGENT]: "bun" } } }))
       expect(overlay.plugins).not.toContain("/t/kernel")
-      expect(jsonOf(overlay)).not.toContain("luau")
+      expect(jsonOf(overlay.plugins)).not.toContain("luau")
       expect(jsonOf(overlay)).not.toContain("KERNEL_WORKER")
       expect(jsonOf(overlay)).not.toContain('"psycho"')
       expect(jsonOf(overlay)).not.toContain("Experimental")
-      // The roles as before, byte for byte, then bun, a plain primary agent; the plugins are the server's entries.
-      expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [BUN_AGENT]: BUN }, plugins: serverEntries(facts, dirOf) }))
-      // The stage's role lines still name the roles alone: bun carries no model.
+      // The roles as before, byte for byte, then bun and luau, plain primary agents; the plugins are the server's entries.
+      expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [BUN_AGENT]: BUN, luau: LUAU }, plugins: serverEntries(facts, dirOf) }))
+      // The stage's role lines still name the roles alone: bun and luau carry no model.
       expect(roleLines(jsonOf(overlay))).toEqual(roleLines(jsonOf({ ...treeSettings(CATALOG), plugins: [] })))
     }
   })

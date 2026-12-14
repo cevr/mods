@@ -264,9 +264,17 @@ What still reads Luau's name, so a host or a store that names it never breaks: t
 `"luau"` for `engine` and in `engines` (and ignore `worker`), the store's `kernel-engine:<session>` may hold it,
 and a `kernel:<session>` entry tagged `luau` still loads. Each such session runs on the default engine, Bun, and its
 first answer opens with one notice that Luau was retired and which engine it has now; its stored Luau bindings
-are named lost by name, never restored. A session's `kernel-engine:` key then holds the engine it has now (so it
-is told once); its `kernel:` entry stays as Luau wrote it until that session's own next snapshot replaces it,
-as for any engine change. A session never opened again keeps both as they are.
+are named lost by name, never restored. The build's config keeps the agent `luau` defined (scripts/daily.ts
+`RETIRED_AGENTS`), so a stored session of that agent still starts.
+
+A session the store keeps on Luau keeps its two Luau rows byte for byte: `kernel-engine:<session>` still says
+`luau` and `kernel:<session>` holds Luau's bindings, so an earlier version (00c95d0f, with its Luau worker) opened
+on the same store runs the session on Luau with those bindings, as before. This version writes beside them:
+`kernel-luau-told:<session>` (engine.ts `TOLD_PREFIX`), the engine the session runs on now, written when its
+notice is given and before that answer returns, so no restart tells it again (a process that ends between the
+two loses that one notice; it is never told twice); and `kernel-after-luau:<session>` (opencode/snapshots.ts
+`MOVED_PREFIX`), what it binds on that engine, read before the Luau row. An earlier version reads neither, so
+what the session bound after the retirement is lost to it.
 
 ## What the engine switch needs (not done here)
 

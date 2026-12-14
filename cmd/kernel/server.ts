@@ -171,9 +171,12 @@ const perEngine = <A>(of: (engine: Engine) => A): Partial<Record<Engine, A>> => 
 /** The session workers, each session's on its own engine (engine.ts `SessionEngines`). */
 export const workersOf = (options: Options): Layer.Layer<Workers, never, SessionEngines> => routedWorkers(perEngine((engine) => workersOn(engine, options)))
 
-/** Each session's stored bindings, in its own engine's entry (opencode/snapshots.ts). */
+/** Each session's stored bindings, in its own engine's entry; a session the store keeps on Luau beside its Luau entry (opencode/snapshots.ts). */
 export const snapshotsOf = (store: OpenCodeSnapshots.Store, options: Options): Layer.Layer<Snapshots, never, SessionEngines> =>
-  routedSnapshots(perEngine((engine) => OpenCodeSnapshots.layer(store, engine)))
+  routedSnapshots(
+    perEngine((engine) => OpenCodeSnapshots.layer(store, engine)),
+    perEngine((engine) => OpenCodeSnapshots.moved(store, engine)),
+  )
 
 /** One implementation of each contract, as OpenCode and Bun provide them. */
 export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contracts, never, SessionEngines> =>
@@ -316,7 +319,7 @@ export const make = (
                 Effect.provide(OpenCodeToolbox.forCall(ctx, context, journal, shells.follow(context.sessionID, context.id), mark)),
                 Effect.ensuring(journal.close),
                 Effect.mapError((unreadable) => new Tool.Error({ message: unreadable.message, error: unreadable })),
-                Effect.map((reply) => Option.match(engines.announce(context.sessionID), { onNone: () => reply, onSome: (notice) => ({ ...reply, text: `${notice}\n${reply.text}` }) })),
+                Effect.flatMap((reply) => Effect.map(engines.announce(context.sessionID), Option.match({ onNone: () => reply, onSome: (notice) => ({ ...reply, text: `${notice}\n${reply.text}` }) }))),
                 Effect.flatMap((reply) => resultOf(reply, journal.metadata(), mark)),
               )))
           },
