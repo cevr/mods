@@ -16,6 +16,14 @@ import type { CallFailed, Rule } from "./tools.ts"
 /** The session's worker is gone: it exited, used its compute, did not start, broke the protocol or was stopped. */
 export class WorkerLost extends Schema.TaggedError<WorkerLost>()("WorkerLost", { message: Schema.String }) {}
 
+/** A snapshot as the host took it: the bytes its frame took, when the worker sent one, for the log. */
+export interface Taken extends Snapshot {
+  readonly bytes?: number
+}
+
+/** A snapshot that took past the wait it was given (`withinMs`): the worker lives on, its bindings held, none stored this time. */
+export class SnapshotLate extends Schema.TaggedError<SnapshotLate>()("SnapshotLate", { withinMs: Schema.Number }) {}
+
 /**
  * A call's answer whose work goes on after it: a shell still running at its limit, a job started, a subagent
  * running. `handle` names the work, which its own deliverer tells the end of; `value` is what the call answered.
@@ -152,8 +160,12 @@ export class Workers extends Context.Service<
     /** Starts the session's worker in `directory`, ending any it had, and waits until it is ready. */
     readonly start: (session: KernelSessionId, directory: string) => Effect.Effect<void, WorkerLost>
     readonly evaluate: (session: KernelSessionId, cell: Cell) => Effect.Effect<CellResult, WorkerLost>
-    /** The worker's bindings as structured clones, with those it could not encode named. */
-    readonly snapshot: (session: KernelSessionId) => Effect.Effect<Snapshot, WorkerLost>
+    /**
+     * The worker's bindings as structured clones, with those it could not encode named, and the bytes its frame took.
+     * Waited on, never the cell's compute: within the waiting budget (the kernel's, or `waitMs` when less). Past it
+     * the worker lives on and finishes it before its next cell (that cell's wait pays for it): `SnapshotLate`.
+     */
+    readonly snapshot: (session: KernelSessionId, waitMs?: number) => Effect.Effect<Taken, WorkerLost | SnapshotLate>
     /**
      * Puts stored bindings back into the worker: the names it defined. The session waits on it as on a call, so it is
      * bounded by the waiting budget (the kernel's, or `waitMs` when less: the next cell's own) and never by the compute

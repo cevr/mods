@@ -189,7 +189,7 @@ const PINS = {
         Effect.gen(function* () {
           yield* shows("const a = new Uint8Array(7 * 1024 * 1024); const b = new Uint8Array(6 * 1024 * 1024); const small = 1")
           const snapshot = yield* Workers.use((workers) => workers.snapshot(session))
-          expect(snapshot).toEqual({ bindings: [], omitted: ["a", "b", "small"].map((name) => ({ name, reason: "too-large" })) })
+          expect({ bindings: snapshot.bindings, omitted: snapshot.omitted }).toEqual({ bindings: [], omitted: ["a", "b", "small"].map((name) => ({ name, reason: "too-large" })) })
         }),
       ),
   },

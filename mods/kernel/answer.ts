@@ -73,6 +73,10 @@ export const unkeptNote = (unkept: ReadonlyArray<{ readonly name: string; readon
   return `[not kept across restarts: ${named.join(", ")}${more(unkept.length - named.length, " … ")}]`
 }
 
+/** A cell whose bindings were not stored this time: storing them took past `ms`, the wait it may take. */
+export const unsavedNote = (ms: number): string =>
+  `[bindings not saved this time: storing them took past the ${ms / 1000} s this cell may wait; they live on in this kernel, and the next cell's save stores them]`
+
 /** Why a cell was cut, as its answer's first line says it. */
 const WHY = {
   waiting: "its calls waited the kernel's waiting bound",
@@ -150,7 +154,8 @@ export const cellAnswerOf = (engine: Engine): Fold<CellAnswerState, Event> => ({
           return note(state, startNotice((event.restored || []).length, lost, engine))
         },
         CellRan: (event): CellAnswerState => {
-          const noted = event.unkept.length === 0 ? state : note(state, unkeptNote(event.unkept))
+          const unkept = event.unkept.length === 0 ? state : note(state, unkeptNote(event.unkept))
+          const noted = Option.match(Option.fromUndefinedOr(event.unsaved), { onNone: () => unkept, onSome: (ms) => note(unkept, unsavedNote(ms)) })
           return {
             ...noted,
             outcome: { _tag: "Ran", ok: event.ok, output: event.output, display: event.display, attached: event.attached ?? [], cut: Option.fromUndefinedOr(event.cut), kept: Option.getOrElse(Option.fromUndefinedOr(event.kept), () => []) },

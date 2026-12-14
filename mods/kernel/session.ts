@@ -105,6 +105,8 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
   cut: Schema.optional(CutNote),
   /** The calls it left running past their holds, each a handle whose end wakes the session. */
   kept: Schema.optional(Schema.Array(NamedHandle)),
+  /** Its bindings were not stored this time: storing them took past this bound, in ms (the cell's wait). */
+  unsaved: Schema.optional(Schema.Number),
 })
 export interface RecordCell extends Schema.Schema.Type<typeof RecordCell> {}
 
@@ -124,6 +126,8 @@ export const CellRan = Schema.TaggedStruct("CellRan", {
   cut: Schema.optional(CutNote),
   /** The calls it left running past their holds, each a handle whose end wakes the session. */
   kept: Schema.optional(Schema.Array(NamedHandle)),
+  /** Its bindings were not stored this time: storing them took past this bound, in ms. */
+  unsaved: Schema.optional(Schema.Number),
 })
 export interface CellRan extends Schema.Schema.Type<typeof CellRan> {}
 
@@ -201,6 +205,7 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
             ...(command.attached !== undefined && command.attached.length > 0 ? { attached: command.attached } : {}),
             ...Option.match(Option.fromUndefinedOr(command.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
             ...Option.match(Option.fromUndefinedOr(command.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }),
+            ...Option.match(Option.fromUndefinedOr(command.unsaved), { onNone: () => ({}), onSome: (unsaved) => ({ unsaved }) }),
           }),
         ])
       case "LoseKernel":

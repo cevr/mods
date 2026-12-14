@@ -28,7 +28,7 @@ import { Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema,
 import { ABORTED } from "../model.ts"
 import { CALL_LOST, CutReason, Evaluation, Response, type CallState, type ContinuationOutcome, type Json, type Request, type SnapshotBinding, type Withheld } from "../frame.ts"
 import type { KernelSessionId } from "../session.ts"
-import { Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type ContinuationEnd, type Cut } from "../service.ts"
+import { SnapshotLate, Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type ContinuationEnd, type Cut } from "../service.ts"
 import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { CallFailed, messageOf } from "../tools.ts"
@@ -61,6 +61,8 @@ export interface Config {
   readonly askMs?: number
   /** How long the worker has to answer a cut (waiting.ts `GRACE_MS`). */
   readonly graceMs?: number
+  /** A test's hook, run once the worker answered a snapshot, inside the time the host waits for it: it stands for a slow snapshot. */
+  readonly snapshotDelay?: Effect.Effect<void>
   /** A test's hook, run where the worker restores, before it is asked to: it stands for a slow restore. */
   readonly beforeRestore?: Effect.Effect<void>
   /** The Bun to run; defaults to this process's own executable. */
@@ -177,8 +179,12 @@ interface Handle {
   startedAt: number
   timer: Option.Option<Fiber.Fiber<void>>
   spent: Effect.Effect<void>
-  /** The ms its restore took, charged to the next cell's wait once. */
-  restoreMs: number
+  /** The ms the host waited on it before its next cell (a restore, a late snapshot), charged to that cell's wait once. */
+  waitedMs: number
+  /** A snapshot that took past its wait: the worker finishes it before its next cell, which waits for it. */
+  saving: Option.Option<Deferred.Deferred<Response, WorkerLost>>
+  /** The characters of its last snapshot frame, for the log. */
+  snapshotBytes: number
 }
 
 const lost = (cause: unknown) => new WorkerLost({ message: messageOf(cause) })
@@ -368,6 +374,9 @@ export const layer = (config: Config) =>
       )
 
       const computeSpent = `The cell used its ${config.timeoutMs / 1000} s of compute; the worker was killed and its state since the last call is lost`
+      /** Why a late snapshot, still unfinished past the next cell's wait, killed the worker before that cell ran. */
+      const savingSpent = (within: number) =>
+        `The kernel's save of the last cell's bindings was still running past the ${within / 1000} s this cell may wait, so the worker was killed before the cell ran; the next call restores the bindings stored before`
       /** Why a restore past its bound killed the worker: the restore's own time, before any cell ran. */
       const restoreSpent = (count: number, within: number) =>
         `The kernel's restore of ${count} stored bindings took past the ${within / 1000} s the cell may wait, so the worker was killed before the cell ran; the next call restores them again`
@@ -942,6 +951,7 @@ export const layer = (config: Config) =>
                 const clocks: Array<Effect.Effect<void>> = []
                 for (const text of read.frames) {
                   const frame = yield* decodeFrame(text).pipe(Effect.mapError((error) => error.message))
+                  if (frame.type === "snapshot") handle.snapshotBytes = text.length
                   if (frame.type !== "call") yield* Effect.andThen(startedFirst(launches, clocks), receive(handle, frame))
                   else
                     for (const running of Option.toArray(madeBy(handle, Option.fromUndefinedOr(frame.cell))))
@@ -1033,7 +1043,9 @@ export const layer = (config: Config) =>
             startedAt: 0,
             timer: Option.none(),
             spent: Effect.void,
-            restoreMs: 0,
+            waitedMs: 0,
+            saving: Option.none(),
+            snapshotBytes: 0,
           }
           yield* Scope.addFinalizer(handle.scope, Effect.sync(() => {
               if (Option.isNone(handle.ended)) killGroup(child)
@@ -1088,13 +1100,14 @@ export const layer = (config: Config) =>
       const evaluate = Effect.fn("Workers.evaluate")(function* (session: KernelSessionId, cell: Cell) {
         const handle = yield* live(session)
         if (Option.isSome(handle.running)) return yield* new WorkerLost({ message: "A cell is already running in this kernel" })
+        yield* finishSaving(handle, session, Math.min(waitMs, Option.getOrElse(Option.fromUndefinedOr(cell.waitMs), () => waitMs)))
         // Unique past this worker: a resumed continuation keeps its cell's id under the next one.
         const running = freshRunning((token) => `c${nextId(handle)}-${token.slice(0, 8)}`, session, cell)
         handle.running = Option.some(running)
         running.startedAt = yield* Clock.currentTimeMillis
-        // The restore before it was waiting, its own: the cell's wait has that much less left.
-        running.waitLeft = Math.max(0, running.waitLeft - handle.restoreMs)
-        handle.restoreMs = 0
+        // The restore or late snapshot before it was waiting, its own: the cell's wait has that much less left.
+        running.waitLeft = Math.max(0, running.waitLeft - handle.waitedMs)
+        handle.waitedMs = 0
         // An automation's cell has no session to wake: its compute is killed past the limit, as before the cut.
         const spent = Effect.suspend(() => {
           if (cell.automation === true)
@@ -1135,12 +1148,48 @@ export const layer = (config: Config) =>
         )
       })
 
-      const snapshot = Effect.fn("Workers.snapshot")(function* (session: KernelSessionId) {
+      /** The continuations a snapshot frame carries, kept for the next stop. */
+      const carry = (session: KernelSessionId, frame: Response) => {
+        if (frame.type === "snapshot") carried.set(session, new Set(frame.continuations ?? []))
+      }
+
+      /**
+       * A snapshot that took past its wait is finished before the next cell, which waits for it (its wait pays): past
+       * that cell's wait too, the worker is killed, and the next call restores the bindings stored before.
+       */
+      const finishSaving = (handle: Handle, session: KernelSessionId, within: number) =>
+        Effect.gen(function* () {
+          if (Option.isNone(handle.saving)) return
+          const saving = handle.saving.value
+          handle.saving = Option.none()
+          const began = yield* Clock.currentTimeMillis
+          const done = yield* Deferred.await(saving).pipe(Effect.timeoutOption(within))
+          if (Option.isNone(done)) {
+            const spent = savingSpent(within)
+            yield* retire(handle, session, "snapshot", spent, began)
+            return yield* Effect.fail(endedOr(handle, spent))
+          }
+          carry(session, done.value)
+          handle.waitedMs += (yield* Clock.currentTimeMillis) - began
+        })
+
+      const snapshot = Effect.fn("Workers.snapshot")(function* (session: KernelSessionId, cellWaitMs?: number) {
         const handle = yield* live(session)
-        const frame = yield* bounded(handle, request(handle, { type: "snapshot", id: nextId(handle) }), retire(handle, session, "compute", computeSpent, yield* Clock.currentTimeMillis))
+        // Waited on as a call is: within the waiting budget, never the compute limit. Past it the worker lives on.
+        const within = Math.min(waitMs, cellWaitMs ?? waitMs)
+        const id = nextId(handle)
+        const reply = Deferred.makeUnsafe<Response, WorkerLost>()
+        handle.waiting.set(id, reply)
+        yield* send(handle, { type: "snapshot", id })
+        const answered = yield* Deferred.await(reply).pipe(Effect.tap(() => config.snapshotDelay ?? Effect.void), Effect.timeoutOption(within))
+        if (Option.isNone(answered)) {
+          handle.saving = Option.some(reply)
+          return yield* new SnapshotLate({ withinMs: within })
+        }
+        const frame = answered.value
         if (frame.type !== "snapshot") return yield* new WorkerLost({ message: `Expected a snapshot, got ${frame.type}` })
-        carried.set(session, new Set(frame.continuations ?? []))
-        return { bindings: frame.bindings, omitted: frame.omitted }
+        carry(session, frame)
+        return { bindings: frame.bindings, omitted: frame.omitted, bytes: handle.snapshotBytes }
       })
 
       const restore = Effect.fn("Workers.restore")(function* (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, cellWaitMs?: number) {
@@ -1158,7 +1207,7 @@ export const layer = (config: Config) =>
           return yield* Effect.fail(endedOr(handle, spent))
         }
         const frame = asked.value
-        handle.restoreMs = (yield* Clock.currentTimeMillis) - began
+        handle.waitedMs += (yield* Clock.currentTimeMillis) - began
         if (frame.type !== "restored") return yield* new WorkerLost({ message: `Expected a restore, got ${frame.type}` })
         // A parked continuation the restore did not resume (its `resumed` came first) is lost, by name.
         for (const running of Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>()).values()) yield* over(running, "lost", "")

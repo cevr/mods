@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { computeLine, cutLine, readyLine, retiredLine } from "./log-lines.ts"
+import { computeLine, cutLine, endLine, readyLine, retiredLine } from "./log-lines.ts"
 
 describe("the kernel's log lines", () => {
   test("each names its session and counts, in whole ms", () => {
@@ -10,6 +10,10 @@ describe("the kernel's log lines", () => {
     expect(readyLine({ session: "ses_a", readyMs: 144, restoreMs: 0, restored: 12, lost: 1 })).toBe(
       "kernel: worker ready session=ses_a readyMs=144 restoreMs=0 restored=12 lost=1",
     )
+    expect(endLine({ session: "ses_a", snapshotMs: 41.2, bindings: 402, bytes: 2_179_834, saved: true })).toBe(
+      "kernel: cell ended session=ses_a snapshotMs=41 bindings=402 bytes=2179834 saved=1",
+    )
+    expect(endLine({ session: "ses_a", snapshotMs: 30_004, bindings: 0, bytes: 0, saved: false })).toBe("kernel: cell ended session=ses_a snapshotMs=30004 bindings=0 bytes=0 saved=0")
     expect(computeLine({ session: "ses_a", computeMs: 30_000, pausedMs: 120, beforeReadyMs: -5, inflight: 0 })).toBe(
       "kernel: cell at its compute limit session=ses_a computeMs=30000 pausedMs=120 beforeReadyMs=0 inflight=0",
     )

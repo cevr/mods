@@ -587,6 +587,47 @@ describe(`on ${engine.name}`, () => {
       ), hangGuard("process-fixture"))
   })
 
+  describe("a cell's snapshot is not its compute (snapshot-is-not-compute)", () => {
+    /**
+     * On the test clock: a cell whose code ends at once, then its snapshot, slowed by `slowMs` once the worker answered
+     * (the hook stands for a host at load); then a next cell.
+     */
+    const slowSave = (slowMs: number, waitMs: number, timeoutMs: number) =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make()
+        const entered = yield* Deferred.make<true>()
+        const release = yield* Deferred.make<true>()
+        const snapshotDelay = Deferred.succeed(entered, true).pipe(Effect.andThen(Deferred.await(release)))
+        const workers = Context.get(yield* Layer.buildWithScope(ProcessWorkers.layer({ ...engine.program, timeoutMs, waitMs, graceMs: GRACE, snapshotDelay }), scope), Workers)
+        yield* workers.start(first, yield* Work)
+        yield* workers.evaluate(first, cell("const kept = 1; 'plain'"))
+        const saving = yield* Effect.forkChild(Effect.exit(workers.snapshot(first)))
+        yield* Deferred.await(entered)
+        yield* TestClock.adjust(slowMs)
+        yield* Deferred.succeed(release, true)
+        const saved = yield* Fiber.join(saving)
+        const next = yield* Effect.exit(workers.evaluate(first, cell("kept + 1")))
+        yield* Scope.close(scope, Exit.void)
+        const failed = Exit.match(saved, { onSuccess: () => "", onFailure: (cause) => String(cause) })
+        const shown = Exit.match(next, { onSuccess: (value) => value.display.trim(), onFailure: (cause) => String(cause) })
+        return { saved: Exit.isSuccess(saved), late: failed.includes("SnapshotLate"), compute: failed.includes("of compute"), next: shown }
+      }).pipe(Effect.provide(TestClock.layer()))
+
+    test("a snapshot longer than the compute limit is not compute: it is stored, and the kernel lives on", () =>
+      scenario(
+        Effect.gen(function* () {
+          expect(yield* slowSave(1_000, 5_000, 500)).toEqual({ saved: true, late: false, compute: false, next: "2" })
+        }),
+      ), hangGuard("process-fixture"))
+
+    test("a snapshot past the cell's wait is late, never a death that names compute: the worker keeps the bindings", () =>
+      scenario(
+        Effect.gen(function* () {
+          expect(yield* slowSave(1_000, 300, 5_000)).toEqual({ saved: false, late: true, compute: false, next: "2" })
+        }),
+      ), hangGuard("process-fixture"))
+  })
+
   describe("one shape across kinds (kernel-never-stalls row 6)", () => {
     /** A host's `action` field, or "" for an input that names none. */
     const actionOf = (input: Json) => {

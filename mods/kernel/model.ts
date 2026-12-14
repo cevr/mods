@@ -17,7 +17,7 @@ import type { Engine } from "./engine.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
-import { readyLine } from "./log-lines.ts"
+import { endLine, readyLine } from "./log-lines.ts"
 import { stoppable, stopWithin } from "./stop.ts"
 import { clampShell, heldAnswer, holdOf, waitOf, type Role } from "./hold.ts"
 
@@ -680,9 +680,27 @@ export const layer = (config: Config) =>
                 return yield* record(RecordCell.make({ ...cell, omitted, cut: note }))
               }
               if (!(yield* workers.alive(session))) return yield* record(RecordCell.make(cell))
-              const snapshot = yield* workers.snapshot(session)
-              yield* snapshots.save(session, snapshot.bindings)
-              yield* record(RecordCell.make({ ...cell, omitted: snapshot.omitted }))
+              // Taking and storing the bindings is waited on within the cell's wait, never its compute: past it the cell's
+              // answer still comes, saying they were not stored this time; the worker holds them and the next save stores them.
+              const saving = yield* Clock.currentTimeMillis
+              const saved = yield* workers.snapshot(session, Option.getOrUndefined(waitOf(role))).pipe(
+                Effect.map(Option.some),
+                Effect.catchTag("SnapshotLate", (late) => record(RecordCell.make({ ...cell, unsaved: late.withinMs })).pipe(Effect.as(Option.none()))),
+              )
+              for (const snapshot of Option.toArray(saved)) {
+                yield* snapshots.save(session, snapshot.bindings)
+                yield* record(RecordCell.make({ ...cell, omitted: snapshot.omitted }))
+              }
+              const savedAt = yield* Clock.currentTimeMillis
+              yield* Effect.logInfo(
+                endLine({
+                  session,
+                  snapshotMs: savedAt - saving,
+                  bindings: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => snapshot.bindings.length }),
+                  bytes: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.getOrElse(Option.fromUndefinedOr(snapshot.bytes), () => 0) }),
+                  saved: Option.isSome(saved),
+                }),
+              )
               yield* FiberMap.run(idle, session, Effect.sleep(config.idleMs).pipe(Effect.andThen(stop(session, "idle"))))
             }).pipe(
               // The worker is gone; the next call starts a new one from the stored bindings.

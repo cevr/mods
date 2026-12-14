@@ -16,7 +16,7 @@ export const cutLine = (input: { readonly session: string; readonly bound: strin
   `kernel: cell cut session=${input.session} bound=${input.bound} ${counts({ waitedMs: input.waitedMs, computeMs: input.computeMs, inflight: input.inflight })}`
 
 /** Why a worker is retired or killed under a cell. */
-export type RetireWhy = "cut" | "cut-unheard" | "cut-store-past-limit" | "compute" | "restore"
+export type RetireWhy = "cut" | "cut-unheard" | "cut-store-past-limit" | "compute" | "restore" | "snapshot"
 
 /** A session's worker was retired, and why; `ms` from the cut's decision (or the step's start) to the worker's end. */
 export const retiredLine = (input: { readonly session: string; readonly why: RetireWhy; readonly ms: number }) =>
@@ -25,6 +25,13 @@ export const retiredLine = (input: { readonly session: string; readonly why: Ret
 /** A worker was spawned and is ready: ms from spawn to ready, ms of its restore, the bindings restored and lost. */
 export const readyLine = (input: { readonly session: string; readonly readyMs: number; readonly restoreMs: number; readonly restored: number; readonly lost: number }) =>
   `kernel: worker ready session=${input.session} ${counts({ readyMs: input.readyMs, restoreMs: input.restoreMs, restored: input.restored, lost: input.lost })}`
+
+/**
+ * A cell's end: the ms its bindings took to take and store (`saved` 0 when they took past its wait and were not
+ * stored), and how many bindings and bytes the snapshot held.
+ */
+export const endLine = (input: { readonly session: string; readonly snapshotMs: number; readonly bindings: number; readonly bytes: number; readonly saved: boolean }) =>
+  `kernel: cell ended session=${input.session} ${counts({ snapshotMs: input.snapshotMs, bindings: input.bindings, bytes: input.bytes, saved: Number(input.saved) })}`
 
 /**
  * A cell ended at its compute limit: the ms charged to compute, the ms its calls held it (paused), the ms before its
