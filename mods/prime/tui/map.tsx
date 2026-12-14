@@ -5,9 +5,9 @@
 // time it ended on the right in the faint colour, as StepEnd puts it; a stop
 // notice as Completion heads it. The host keeps the row, its place, its
 // selected background and its click.
-import { Option } from "effect"
-import { Match, Switch } from "solid-js"
-import { mapNotice, mapNoticeGlyph, mapWorkTail, type MapTurn } from "../map.ts"
+import { Boolean as Bool, Option } from "effect"
+import { For, Match, Show, Switch } from "solid-js"
+import { mapNotice, mapNoticeGlyph, mapRunCounts, mapWorkTail, type MapPiece, type MapTurn } from "../map.ts"
 import { hostZone, turnTime } from "../turn-time.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
@@ -19,6 +19,11 @@ export function MapRow(props: { host: Host; input: MapTurn; zone: string }) {
   // A settled turn's time does not tick: the read is the time now, for the date's "older than today".
   const now = useNow(() => false)
   const notice = () => Option.getOrUndefined(mapNotice(props.input))
+  // A notice run that counts a failure heads with `✗` in the error tone, as the transcript's notice line does.
+  const runCounts = () => mapRunCounts(props.input)
+  const failing = () => runCounts().some((piece) => piece.tone === "error")
+  const failed = () => Bool.match(failing(), { onTrue: (): MapPiece["tone"] => "error", onFalse: (): MapPiece["tone"] => "muted" })
+  const glyph = () => Bool.match(failing(), { onTrue: () => "✗", onFalse: () => mapNoticeGlyph(Option.getOrElse(Option.fromNullishOr(props.input.source), () => "")) })
   return (
     <Switch>
       <Match when={props.input.kind === "user"}>
@@ -32,7 +37,7 @@ export function MapRow(props: { host: Host; input: MapTurn; zone: string }) {
         <box flexGrow={1} flexDirection="row" paddingLeft={GUTTER} gap={1}>
           <text fg={theme().markdown.text} wrapMode="none" truncate flexGrow={1}>
             {props.input.text}
-            <span style={{ fg: theme().text.muted }}>{mapWorkTail(props.input)}</span>
+            <Pieces host={props.host} pieces={mapWorkTail(props.input)} />
           </text>
           <text fg={theme().text.faint} wrapMode="none" flexShrink={0}>
             {turnTime(props.input.time, now(), props.zone, hostZone())}
@@ -59,14 +64,21 @@ export function MapRow(props: { host: Host; input: MapTurn; zone: string }) {
       {/* Any other notice as the host's notice row draws it (Prime leaves those to the host). */}
       <Match when={true}>
         <box flexGrow={1} flexDirection="row" paddingLeft={GUTTER}>
-          <text width={2} flexShrink={0} fg={theme().text.muted}>
-            {mapNoticeGlyph(Option.getOrElse(Option.fromNullishOr(props.input.source), () => ""))}
+          <text width={2} flexShrink={0} fg={toneColor(theme(), failed())}>
+            {glyph()}
           </text>
           <text fg={theme().text.muted} wrapMode="none" truncate flexGrow={1}>
-            {props.input.text}
+            <Show when={runCounts().length > 0} fallback={props.input.text}>
+              <Pieces host={props.host} pieces={runCounts()} />
+            </Show>
           </text>
         </box>
       </Match>
     </Switch>
   )
+}
+
+/** Pieces of a line, each in its tone. */
+function Pieces(props: { host: Host; pieces: ReadonlyArray<MapPiece> }) {
+  return <For each={[...props.pieces]}>{(piece) => <span style={{ fg: toneColor(props.host.theme(), piece.tone) }}>{piece.text}</span>}</For>
 }

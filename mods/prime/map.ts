@@ -15,6 +15,11 @@ export type MapTurn = {
   readonly source?: string
   readonly thoughts: number
   readonly tools: number
+  /**
+   * The notices the line counts, a run's (they stand in its stretch) or a notice run's, as the host words them: by who
+   * sent them, a failure last in the error tone (`1 notice`, `1 shell failed`).
+   */
+  readonly notices?: ReadonlyArray<{ readonly text: string; readonly tone?: "error" | "warning" }>
   /** When the turn reads as happening (ms): a prompt or notice when sent, a run when its last step ended. */
   readonly time: number
   readonly selected: boolean
@@ -24,21 +29,40 @@ const said = (text: string) => text !== ""
 const plural = (count: number) => Match.value(count).pipe(Match.when(1, () => ""), Match.orElse(() => "s"))
 const counted = (count: number, noun: string) => Arr.filter([`${count} ${noun}${plural(count)}`], () => count > 0)
 
-/** A run's work as the transcript's folded row words it, `+ 2 thoughts, 3 tools`; empty when it did none. */
-export const mapWork = (turn: Pick<MapTurn, "thoughts" | "tools">): string =>
-  Option.match(Option.liftPredicate([...counted(turn.thoughts, "thought"), ...counted(turn.tools, "tool")], Arr.isArrayNonEmpty), {
-    onNone: () => "",
-    onSome: (words) => `+ ${words.join(", ")}`,
-  })
+type Tone = "muted" | "warning" | "error"
+/** A piece of a map line in its tone. */
+export type MapPiece = { readonly text: string; readonly tone: Tone }
+
+/** A line's notice counts in their tones (a failure's the error tone), none when it counts none. */
+export const mapCounts = (turn: Pick<MapTurn, "notices">): ReadonlyArray<MapPiece> =>
+  Arr.map(Option.getOrElse(Option.fromUndefinedOr(turn.notices), () => []), (count) => ({ text: count.text, tone: Option.getOrElse(Option.fromUndefinedOr(count.tone), (): Tone => "muted") }))
+
+/** Pieces joined by `, ` in the muted tone. */
+const listed = (pieces: ReadonlyArray<MapPiece>): ReadonlyArray<MapPiece> =>
+  pieces.flatMap((piece, index) => [...Arr.filter([{ text: ", ", tone: "muted" as const }], () => index > 0), piece])
+
+/**
+ * A run's work as the transcript's folded row words it, `+ 2 thoughts, 3 tools`, then the notices its line counts
+ * (`, 1 notice, 1 shell failed`, the failure in the error tone); none when it did none.
+ */
+export const mapWork = (turn: Pick<MapTurn, "thoughts" | "tools" | "notices">): ReadonlyArray<MapPiece> =>
+  Option.match(
+    Option.liftPredicate(
+      [...[...counted(turn.thoughts, "thought"), ...counted(turn.tools, "tool")].map((text): MapPiece => ({ text, tone: "muted" })), ...mapCounts(turn)],
+      Arr.isArrayNonEmpty,
+    ),
+    { onNone: (): ReadonlyArray<MapPiece> => [], onSome: (pieces) => [{ text: "+ ", tone: "muted" }, ...listed(pieces)] },
+  )
 
 /** What follows a run's sentence on its line: ` · ` and its work (its work alone when it wrote no text). */
-export const mapWorkTail = (turn: Pick<MapTurn, "text" | "thoughts" | "tools">): string =>
-  Option.match(Option.liftPredicate(mapWork(turn), said), {
-    onNone: () => "",
-    onSome: (work) => Option.match(Option.liftPredicate(turn.text, said), { onNone: () => work, onSome: () => ` · ${work}` }),
+export const mapWorkTail = (turn: Pick<MapTurn, "text" | "thoughts" | "tools" | "notices">): ReadonlyArray<MapPiece> =>
+  Option.match(Option.liftPredicate(mapWork(turn), Arr.isReadonlyArrayNonEmpty), {
+    onNone: (): ReadonlyArray<MapPiece> => [],
+    onSome: (work) => [...Arr.filter([{ text: " · ", tone: "muted" as const }], () => said(turn.text)), ...work],
   })
 
-type Tone = "muted" | "warning" | "error"
+/** A notice run's counts as its line words them, joined; none for a lone notice. */
+export const mapRunCounts = (turn: Pick<MapTurn, "notices">): ReadonlyArray<MapPiece> => listed(mapCounts(turn))
 /** How a worker's or shell's stop notice reads, in notice.ts's words and tones (`noticeGroup`). */
 export type MapNotice = {
   readonly glyph: { readonly char: string; readonly tone: Tone }

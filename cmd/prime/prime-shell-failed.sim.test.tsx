@@ -27,6 +27,10 @@ const ENDS = {
   alone: { status: "exited", exit: 3 },
   timedOut: { status: "timeout" },
 } as const
+/** The map's words for each case's notice: counted on the line of the work it stands with, or its own line. */
+const MAPPED = { failed: "1 shell failed", finished: "1 shell finished", alone: "Shell failed", timedOut: "Shell failed" } satisfies Record<Case, string>
+/** The map heads its first day with a dim label (`Wed Nov 04`); the transcript draws none. */
+const isMap = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s+\w{3} \w{3} \d{2}$/.test(line))
 /** The line each case's notice counts on. */
 const LINES = { failed: "1 shell failed", finished: "1 shell finished", alone: "1 shell failed", timedOut: "1 shell failed" } satisfies Record<Case, string>
 /** A turn that ran a command after a thought, then ended; the two last asks' turns only answer, so no work is in their stretch. */
@@ -64,13 +68,13 @@ const play = (seed: number) =>
         const folded = tui.frame()
         yield* tui.press({ name: "x", ctrl: true })
         yield* tui.press({ name: "g" })
-        yield* tui.until("the map", has("Shell "))
+        yield* tui.until("the map", (frame) => isMap(frame) && has(MAPPED[each])(frame))
         yield* tui.advance(300)
         const mapped = tui.frame()
         yield* tui.press({ name: "escape" })
-        yield* tui.until("the transcript", (frame) => !has("Shell ")(frame))
+        yield* tui.until("the transcript", (frame) => !isMap(frame))
         const spans = spansOf(folded, LINES[each])
-        const mapSpans = spansOf(mapped, "Shell ")
+        const mapSpans = spansOf(mapped, MAPPED[each])
         seen[each] = { line: textOf(spans), spans, map: textOf(mapSpans), mapSpans }
       }
       return seen
@@ -95,12 +99,13 @@ seeded("a shell that exits non-zero or times out reads failed in the error tone 
     expect(failure).not.toBe(tone("failed", "1 command"))
     expect(tone("alone", "1 shell failed")).toBe(failure)
     expect(tone("timedOut", "1 shell failed")).toBe(failure)
-    // The map names it failed in the same tone; a finish is not.
-    expect(map("failed")).toContain("Shell failed")
-    expect(map("timedOut")).toContain("Shell failed")
-    expect(map("finished")).toContain("Shell finished")
-    expect(mapTone("failed", "failed")).toBe(failure)
-    expect(mapTone("finished", "finished")).not.toBe(failure)
+    // The map counts it failed on the work's line in the same tone, or names it failed on its own; a finish is not.
+    expect(map("failed")).toStartWith("  + 1 thought, 1 tool, 1 shell failed  ")
+    expect(map("finished")).toStartWith("  + 1 thought, 1 tool, 1 shell finished  ")
+    expect(map("timedOut")).toContain("✗ Shell failed")
+    expect(mapTone("failed", "1 shell failed")).toBe(failure)
+    expect(mapTone("timedOut", "failed")).toBe(failure)
+    expect(mapTone("finished", "1 shell finished")).not.toBe(failure)
   }),
 )
 
