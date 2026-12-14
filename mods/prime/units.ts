@@ -544,8 +544,12 @@ const columnsOf = (unit: Unit, cols: UnitColumns, mark: Option.Option<boolean>):
 export const MOVING_MIN = 16
 /** The least of its name a nested phone's row keeps (the name's own cells when fewer), even at depth `NARROW_DEPTH_CAP` on 40 cells. */
 export const NESTED_NAME_MIN = 16
-/** The least room a phone's row keeps after its lead while a nested row keeps `NESTED_NAME_MIN` of its name. */
-const NESTED_MOVING_MIN = 6
+/**
+ * The least room a phone's row keeps after its lead while a nested row keeps `NESTED_NAME_MIN` of its name: what a
+ * 40-cell terminal's row (rows.ts `rowWidth`) leaves at depth `NARROW_DEPTH_CAP` inside a subagent's view, its mark
+ * column taken: 38 - 2 - (4 + 16) - 2 - 7 - 2. The marquee moves the rest through it.
+ */
+const NESTED_MOVING_MIN = 5
 
 /**
  * The columns of `units` on a phone's rows `width` cells wide (`lead` cells of mark column before them), whose

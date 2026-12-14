@@ -25,7 +25,7 @@ import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, typ
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { cellsOf, marqueeAt, MARQUEE_STEP_MS, nudged, overflowOf, sidewaysOf, windowOf } from "../marquee.ts"
-import { CAP, countLine, narrow, scrolled, windowed } from "../rows.ts"
+import { CAP, countLine, narrow, rowWidth, scrolled, windowed } from "../rows.ts"
 import { narrowColumns, shownUnits, toneOf, unitColumns, unitLine, unitParts, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
@@ -137,7 +137,7 @@ function Strip(props: {
   })
   const terminal = useTerminalDimensions()
   const [measured, setMeasured] = createSignal<number>()
-  const width = createMemo(() => Option.getOrElse(Option.fromUndefinedOr(measured()), () => Math.max(0, terminal().width - 2)))
+  const width = createMemo(() => Option.getOrElse(Option.fromUndefinedOr(measured()), () => rowWidth(terminal().width)))
   // The columns are the whole list's, so a row scrolled into view lines up with the rest; inside a subagent the mark
   // column leads every row.
   const phone = createMemo(() => narrow(terminal()))
