@@ -1,7 +1,7 @@
 // What the runner has not taken yet, without rendering: the prompts that wait
 // in the session's inbox, the queued rows above the composer that show them
 // until the runner takes them, and when the loader shows and what it times.
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Match, Option } from "effect"
 import { oneLine } from "./ask.ts"
 import type { Message } from "./session.ts"
 
@@ -167,8 +167,26 @@ export function pendingActions(delivery: WaitingPrompt["delivery"]): ReadonlyArr
     : [{ title: "Send now", value: "steer", description: "at the turn's next step" }, remove]
 }
 
-/** Since when the `Executing` loader counts; undefined counts from when the loader saw the run. */
-export type Loader = { readonly since: number | undefined }
+/**
+ * Since when the loader counts (undefined: from when it saw the run), and whether the model is thinking: the run's
+ * newest part is a thought still being written. It reads `Thinking` then, else `Executing`.
+ */
+export type Loader = { readonly since: number | undefined; readonly thinking: boolean }
+
+/** The loader's word: `Thinking` while the model writes a thought, else `Executing`. */
+export const loaderWord = (shown: Loader) =>
+  Match.value(shown.thinking).pipe(
+    Match.when(true, () => "Thinking"),
+    Match.orElse(() => "Executing"),
+  )
+
+/** Whether the newest part of run `run` is a thought still being written. */
+const thinkingIn = (run: ReadonlyArray<Message>) =>
+  Option.fromUndefinedOr(run.findLast((message) => message.type === "assistant")).pipe(
+    Option.filter((message) => message.type === "assistant"),
+    Option.flatMap((message) => Option.fromUndefinedOr(message.content.findLast((part) => part.type === "tool" || part.text.trim() !== ""))),
+    Option.exists((part) => part.type === "reasoning" && Option.isNone(Option.fromUndefinedOr(part.time?.completed))),
+  )
 
 /**
  * Whether the `Executing` loader shows, and since when it counts. While a
@@ -186,9 +204,10 @@ export function loader(messages: ReadonlyArray<Message>, pending: ReadonlyArray<
   const run = messages.slice(idle + 1)
   const compaction = run.findLast((message) => message.type === "compaction")
   if (compaction?.type === "compaction" && compaction.status === "running") return undefined
+  const thinking = thinkingIn(run)
   const step = run.find((message) => message.type === "assistant")
-  if (step) return { since: step.time.created }
+  if (step) return { since: step.time.created, thinking }
   const taken = run.filter((message) => message.type === "user" && !untaken(pending, message.id))
   const prompt = taken.at(-1)
-  return { since: prompt?.time.created }
+  return { since: prompt?.time.created, thinking }
 }

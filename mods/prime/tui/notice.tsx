@@ -15,16 +15,14 @@ import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import type { Detail } from "../detail.ts"
 import type { Run } from "../group.ts"
 import { joinedLines, noticeApart, noticeGroup, noticeHost, noticeLines, shellAt } from "../notice.ts"
-import { hostNoticeText, noticeFold } from "../notices.ts"
+import { hostNoticeText, noticeFold, noticeRow, rowNotice } from "../notices.ts"
 import type { SyntheticMessage } from "../session.ts"
 import { stepEndRow } from "../step-end.ts"
 import { hostZone, turnEnd } from "../turn-time.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
-import { groupShown, inActivity } from "./shown.ts"
-
-export { markInActivity } from "./shown.ts"
+import { groupShown } from "./shown.ts"
 import { toneColor } from "./tone.ts"
 import { GUTTER } from "./transcript.tsx"
 
@@ -37,16 +35,43 @@ export function joinedNotice(host: Host, sessionID: string, messageID: string): 
   return Option.exists(Option.fromUndefinedOr(noticeHost(host.messages(sessionID), messageID)), (key) => groupShown(sessionID, key))
 }
 
+/** What a notice slot draws with: `activity` when the host draws it among its opened activity row's rows. */
+type NoticeProps = { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail>; activity: boolean }
+
 /**
  * A stop notice: a node of the call group above it when that group is on
  * screen; its own group, as today, while it is one of the host's opened
  * activity row; else one more member of the notice run it stands in (Notice).
  */
-export function Completion(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
+export function Completion(props: NoticeProps) {
   const joined = createMemo(() => joinedNotice(props.host, props.sessionID, props.messageID))
   return (
-    <Show when={joined()} fallback={<Show when={inActivity(props.sessionID, props.messageID)} fallback={<Notice {...props} />}><OwnNotice {...props} /></Show>}>
+    <Show when={joined()} fallback={<Show when={props.activity} fallback={<Notice {...props} />}><OwnNotice {...props} /></Show>}>
       <JoinedNotice {...props} />
+    </Show>
+  )
+}
+
+/** A notice's own row among the host's opened activity row's: a stop notice its group, any other its glyph and title. */
+function ActivityNotice(props: NoticeProps) {
+  const theme = () => props.host.theme()
+  const row = createMemo(() =>
+    Option.getOrUndefined(Option.fromUndefinedOr(props.host.message(props.sessionID, props.messageID)).pipe(Option.filter(rowNotice), Option.map(noticeRow))),
+  )
+  return (
+    <Show when={row()}>
+      {(shown) => (
+        <Show when={!shown().stop} fallback={<OwnNotice {...props} />}>
+          <box paddingLeft={GUTTER} flexDirection="row" flexShrink={0}>
+            <text width={2} flexShrink={0} fg={theme().text.muted}>
+              {shown().glyph}
+            </text>
+            <text flexGrow={1} fg={theme().text.muted}>
+              {shown().text}
+            </text>
+          </box>
+        </Show>
+      )}
     </Show>
   )
 }
@@ -135,9 +160,21 @@ function OwnNotice(props: { host: Host; sessionID: string; messageID: string; de
  * in the error tone and the line's glyph `✗`. A host notice that is no
  * program's (`Instructions updated`) keeps the host's row.
  */
-export function Notice(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
-  // A stop notice drawn elsewhere is no member: a node of the call group above it, or one of the host's activity row.
-  const elsewhere = (message: SyntheticMessage) => joinedNotice(props.host, props.sessionID, message.id) || inActivity(props.sessionID, message.id)
+export function Notice(props: NoticeProps) {
+  return (
+    <Show when={props.activity} fallback={<NoticeLine {...props} />}>
+      <ActivityNotice {...props} />
+    </Show>
+  )
+}
+
+/**
+ * A notice the host draws as a row of its own: its run's line. The host counts a notice that stands in a stretch of
+ * work in that stretch's activity row, so a run's neighbours are all drawn as rows too.
+ */
+function NoticeLine(props: NoticeProps) {
+  // A stop notice drawn elsewhere is no member: a node of the call group above it.
+  const elsewhere = (message: SyntheticMessage) => joinedNotice(props.host, props.sessionID, message.id)
   const fold = createMemo(() => Option.getOrUndefined(noticeFold(props.host.messages(props.sessionID), props.messageID, elsewhere)))
   const pointer = useFold(props.host, () => true)
   const theme = () => props.host.theme()

@@ -21,7 +21,7 @@ import {
   trayModelQueued,
   usageLabel,
 } from "../chrome.ts"
-import { inboxOf, LEADER_REST, leaderLabel, loader, queuedRow, SEND_COMMAND, sendHint, waitingPrompts } from "../pending.ts"
+import { inboxOf, LEADER_REST, leaderLabel, loader, loaderWord, queuedRow, SEND_COMMAND, sendHint, waitingPrompts } from "../pending.ts"
 import { elapsed } from "../clock.ts"
 import { GOAL_LINGER_MS, goalLine, goalShown, type Goal } from "../goal.ts"
 import { startingLine } from "../starting.ts"
@@ -534,7 +534,8 @@ export function Queued(props: { host: Host; sessionID: string }) {
 /**
  * While a turn runs: a blank row, then the host's spinner in the primary
  * accent (Prime #7c6faf), turning with every other spinner on screen, and
- * `Executing · 13s` (Prime's loader row), timed as pending.ts `loader` says.
+ * `Executing · 13s` (Prime's loader row; `Thinking · 13s` while the model
+ * writes a thought), timed as pending.ts `loader` says.
  * While the run compacts it draws nothing: the compaction's own row spins and
  * counts (`Automatic compaction · 4s`).
  */
@@ -553,7 +554,7 @@ export function Working(props: { host: Host; sessionID: string }) {
         <box paddingLeft={GUTTER} marginTop={1} flexShrink={0} flexDirection="row" gap={1}>
           <props.host.Spinner color={props.host.theme().hue.accent[300]} />
           <text wrapMode="none" fg={props.host.theme().text.muted}>
-            Executing · {elapsed(now() - (loader().since ?? seen()))}
+            {loaderWord(loader())} · {elapsed(now() - (loader().since ?? seen()))}
           </text>
         </box>
       )}

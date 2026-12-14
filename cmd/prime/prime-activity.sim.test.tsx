@@ -5,8 +5,8 @@
 // model thinks, then runs a command that the test holds. While it runs, the
 // row folding the turn names the command it is running beside the thought
 // (`1 command, 1 thought, 1 read`, not just `1 thought, 1 read`), no `Running …` status stands
-// in for it, and its spinner shows the same frame as Prime's `Executing` row
-// at every clock reading: every spinner on screen turns on the one clock.
+// in for it, and the row does not spin: Prime's `Executing` row is the one
+// loader on screen, and it turns.
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { longShell, type Model, ranRead, reasoning, text } from "../../sim-tui/server.ts"
@@ -75,17 +75,17 @@ seeded("a command running after a thought is named in the activity row, with no 
   Effect.gen(function* () {
     const { running } = yield* play(seed)
     const row = running.find((line) => line.includes("1 command")) ?? ""
-    expect(row).toMatch(/^ +[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] 1 command, 1 thought, 1 read$/u)
+    expect(row).toMatch(/^ +\+ 1 command, 1 thought, 1 read$/u)
     expect(running.join("\n")).not.toMatch(/Running (kernel|command|shell)…/)
   }),
 )
 
-seeded("the activity row's spinner and the Executing row's show the same frame at every reading", ({ seed, expect }) =>
+seeded("only the Executing row spins, and it turns; the activity row never does", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { pairs } = yield* play(seed)
-    expect(pairs.every(([row, executing]) => row !== "" && row === executing)).toBe(true)
-    // And they turn: the readings span more than one frame.
-    expect(new Set(pairs.map(([row]) => row)).size).toBeGreaterThan(1)
+    expect(pairs.every(([row, executing]) => row === "" && executing !== "")).toBe(true)
+    // It turns: the readings span more than one frame.
+    expect(new Set(pairs.map(([, executing]) => executing)).size).toBeGreaterThan(1)
   }),
 )
 
