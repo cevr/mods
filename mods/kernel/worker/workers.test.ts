@@ -13,7 +13,7 @@ import { TestClock } from "effect/testing"
 import type { Json, Listing, Omission } from "../frame.ts"
 import { BUN_LAWS, workersLaws, type LawsOn } from "../laws.ts"
 import * as Operations from "../operations.ts"
-import { Unfinished, Workers, type Cell, type CellResult } from "../service.ts"
+import { Unfinished, Workers, type Answer, type Cell, type CellResult } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import { CallFailed, notATool } from "../tools.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
@@ -715,11 +715,11 @@ describe(`on ${engine.name}`, () => {
     const LIMIT = 1_000
     const WAIT = 3_000
     /** `body` on the session's started worker, with the kernel's log lines it wrote. */
-    const logged = <A, E>(body: (workers: Workers["Service"]) => Effect.Effect<A, E, Work | Scope.Scope>) => {
+    const logged = <A, E>(body: (workers: Workers["Service"]) => Effect.Effect<A, E, Work | Scope.Scope>, session = first) => {
       const lines: Array<string> = []
       const logger = Logger.make(({ message }) => void lines.push([message].flat().map(String).join(" ")))
       return Effect.gen(function* () {
-        const workers = yield* started()
+        const workers = yield* started(session)
         return { value: yield* body(workers), lines }
       }).pipe(Effect.provide(Logger.layer([logger])))
     }
@@ -779,14 +779,66 @@ describe(`on ${engine.name}`, () => {
         { waitMs: WAIT },
       ), hangGuard("process-fixture"))
 
-    test("a timer beside a handle that ends first is cut for the timer at the wait, counted while nothing ran", () =>
+    // timer-rest-accounting (mods/kernel/TimerRest.tla): the rest's clock runs only while the cell rests with nothing it
+    // started in flight or live, and is its own (what its calls waited is not charged to it); its cut for the timer
+    // comes when that clock reaches the wait. Each row's calls stamp the moment their work ends; a cut is timed from the
+    // last end, beside which the cell rested: the wait, late by up to EARLY_MS before and LATE_MS after (a loaded host
+    // delivers late, never early).
+    const EARLY_MS = 250
+    const LATE_MS = 2_000
+    /** Calls answering in turn by `steps`: after `holdMs`, or past a `holdMs` hold as a handle whose work ends `liveMs` later; each end stamped in `ends`. */
+    const timed = (ends: Array<number>, steps: ReadonlyArray<{ readonly holdMs: number; readonly liveMs?: number }>): Cell["call"] => {
+      let next = 0
+      const stamp = Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => void ends.push(now)))
+      return (_name, _input, how) => {
+        const step = steps[next++] ?? { holdMs: 0 }
+        return Effect.sleep(step.holdMs).pipe(
+          Effect.andThen(
+            Option.match(Option.fromUndefinedOr(step.liveMs), {
+              onNone: (): Effect.Effect<Answer> => Effect.as(stamp, "done"),
+              onSome: (liveMs): Effect.Effect<Answer> =>
+                Effect.as(
+                  Option.match(Option.fromUndefinedOr(how.runsOn), { onNone: () => Effect.void, onSome: (tell) => tell(Effect.andThen(Effect.sleep(liveMs), stamp)) }),
+                  new Unfinished({ handle: "h_1", value: { runtimeMs: step.holdMs } }),
+                ),
+            }),
+          ),
+        )
+      }
+    }
+    const rows: ReadonlyArray<{ readonly name: string; readonly source: string; readonly steps: ReadonlyArray<{ readonly holdMs: number; readonly liveMs?: number }>; readonly ended: string; readonly fromEndMs?: number }> = [
+      // Nothing started: the rest's clock runs from the cell's start (its own start is the end it is timed from).
+      { name: "nothing started", source: "await new Promise((r) => setTimeout(() => r(1), 60_000)); 'never'", steps: [], ended: "timer", fromEndMs: WAIT },
+      // The rest beside a call in flight is not the rest's: the clock starts at the call's end.
+      { name: "a call ends inside its hold", source: beside(60_000), steps: [{ holdMs: 800 }], ended: "timer", fromEndMs: WAIT },
+      // The verifier's 20 s fetch beside a 90 s timer, scaled by a tenth: hold 1 s, end 2 s; the law cuts at 2 + 3 s.
+      { name: "a call passes its hold and its handle ends", source: beside(60_000), steps: [{ holdMs: 1_000, liveMs: 1_000 }], ended: "timer", fromEndMs: WAIT },
+      // The verifier's 30 s fetch, scaled: its handle ends after the wait would have run out from the start.
+      { name: "a handle ends past the wait counted from the start", source: beside(60_000), steps: [{ holdMs: 1_000, liveMs: 2_500 }], ended: "timer", fromEndMs: WAIT },
+      { name: "a handle ends, then a call in flight", source: `const q = tools.slow({}).then(() => 1, () => 2); ${beside(60_000)}`, steps: [{ holdMs: 500, liveMs: 500 }, { holdMs: 1_500 }], ended: "timer", fromEndMs: WAIT },
+      { name: "a call in flight, then a handle ends", source: `const q = tools.slow({}).then(() => 1, () => 2); ${beside(60_000)}`, steps: [{ holdMs: 500 }, { holdMs: 800, liveMs: 1_200 }], ended: "timer", fromEndMs: WAIT },
+      { name: "the timer rings beside a handle", source: beside(2_000), steps: [{ holdMs: 500, liveMs: 3_000 }], ended: "answered" },
+      { name: "the timer rings beside a call in flight", source: beside(1_500), steps: [{ holdMs: 2_500 }], ended: "answered" },
+    ]
+    test("each order of call end, hold, handle end and ring: a rest is cut for the timer at the wait after the last of them, else answers at the timer", () =>
       scenario(
         Effect.gen(function* () {
-          const began = yield* Clock.currentTimeMillis
-          const { value, lines } = yield* logged((workers) => workers.evaluate(first, cell(beside(60_000), slow, handedOn(600))))
-          const took = (yield* Clock.currentTimeMillis) - began
-          // The call's 0.4 s and the idle stretch after the handle's end fill the 3 s wait; the handle's 0.6 s does not.
-          expect({ ended: reasonOf(value), charged: charged(lines), late: took >= 3_500 }).toEqual({ ended: "timer", charged: [], late: true })
+          const seen = yield* Effect.forEach(
+            rows,
+            (row, index) =>
+              Effect.gen(function* () {
+                const ends: Array<number> = [yield* Clock.currentTimeMillis]
+                const session = KernelSessionId.make(`ses_rest${index}`)
+                const { value, lines } = yield* logged((workers) => workers.evaluate(session, cell(row.source, slow, timed(ends, row.steps))), session)
+                const at = yield* Clock.currentTimeMillis
+                const fromEnd = at - Math.max(...ends)
+                const onTime = Option.match(Option.fromUndefinedOr(row.fromEndMs), { onNone: () => true, onSome: (due) => fromEnd >= due - EARLY_MS && fromEnd <= due + LATE_MS })
+                // The ms from the last end, shown only when off its time.
+                return { name: row.name, ended: reasonOf(value), charged: charged(lines), onTime, fromEnd: Option.liftPredicate(fromEnd, () => !onTime) }
+              }),
+            { concurrency: rows.length },
+          )
+          expect(seen).toEqual(rows.map((row) => ({ name: row.name, ended: row.ended, charged: [], onTime: true, fromEnd: Option.none() })))
         }),
         LIMIT,
         { waitMs: WAIT },
