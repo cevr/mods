@@ -51,12 +51,12 @@ export const QueueInput = toolInput(Schema.Struct({
 }))
 export type QueueInput = typeof QueueInput.Type
 
-/** The command the tool's input asks for. */
+/** The command the tool's input asks for; nothing asks for an empty patch (a read). */
 export const commandOf = (input: QueueInput): Effect.Effect<Command, UnclearChange> => {
   const patching = input.upsert !== undefined || input.remove !== undefined
   if (input.set !== undefined && patching) return Effect.fail(new UnclearChange({ reason: "give either set, or upsert and remove; not both" }))
   if (input.set !== undefined) return Effect.succeed(SetQueue.make({ items: input.set }))
-  if (!patching) return Effect.fail(new UnclearChange({ reason: "give set, or upsert and/or remove" }))
+  // A call that gives nothing reads the queue: an empty patch, which changes nothing and answers the list.
   return Effect.succeed(PatchQueue.make({ upsert: input.upsert ?? [], remove: input.remove ?? [] }))
 }
 

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { Effect, Exit } from "effect"
+import { Effect, Exit, Schema } from "effect"
 import * as Story from "@dotfiles/decider/story"
 import { InvalidItem, type Item, UnknownState } from "./item.ts"
-import { commandOf, DuplicateItem, explain, PatchQueue, Queue, QueueChanged, SetQueue, UnclearChange, UnknownItem } from "./queue.ts"
+import { commandOf, DuplicateItem, explain, PatchQueue, Queue, QueueChanged, QueueInput, SetQueue, UnclearChange, UnknownItem } from "./queue.ts"
 
 const story = Story.make(Queue)
 const NOW = "2026-11-04T15:00:00Z"
@@ -156,11 +156,23 @@ describe("commandOf", () => {
     expect(Effect.runSync(commandOf({ remove: ["x"] }))).toEqual(PatchQueue.make({ upsert: [], remove: ["x"] }))
   })
 
-  test("nothing, or set with a patch, is unclear", () => {
-    expect(Effect.runSyncExit(commandOf({}))).toEqual(Exit.fail(new UnclearChange({ reason: "give set, or upsert and/or remove" })))
+  test("nothing is a read: an empty patch, which changes nothing", () => {
+    expect(Effect.runSync(commandOf({}))).toEqual(PatchQueue.make({ upsert: [], remove: [] }))
+  })
+
+  test("set with a patch is unclear", () => {
     expect(Effect.runSyncExit(commandOf({ set: [], remove: [] }))).toEqual(
       Exit.fail(new UnclearChange({ reason: "give either set, or upsert and remove; not both" })),
     )
+  })
+})
+
+describe("the tool's input", () => {
+  // A model writes null for a field it means to leave out (one host's root sent session: null on four items at once).
+  test("null on an optional field is the field left out", () => {
+    const sent = '{"upsert":[{"id":"a","state":"waiting","session":null,"text":"A","detail":null,"ask":null,"after":null,"at":"2026-11-04T16:00:00Z"}],"remove":null}'
+    const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(QueueInput))(sent)
+    expect(decoded).toEqual({ upsert: [{ id: "a", state: "waiting", text: "A", at: "2026-11-04T16:00:00Z" }] })
   })
 })
 

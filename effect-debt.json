@@ -370,7 +370,7 @@
     "decider/story.test.ts": {"effect/noAsyncFunction":13,"effect/noEffectRunInTests":2,"effect/noPromiseChainsInTests":6,"effect/noTernary":3,"effect/preferTaggedConstructors":1},
     "decider/story.ts": {"effect/maxCognitiveComplexity":1,"effect/noAs":2,"effect/noGlobals":1,"effect/noNullish":9,"effect/noRuntimeTypeof":3,"effect/noTernary":3,"effect/noUnknownParameters":3,"effect/noUnsafeDictionaryType":2,"effect/preferTaggedConstructors":7},
     "decider/tool-input.test.ts": {"effect/noAs":1,"effect/noGlobals":4,"effect/noNewError":1,"effect/noThrowStatement":1,"effect/noTryCatch":1,"effect/noUnknownParameters":1},
-    "decider/tool-input.ts": {"effect/noAs":2,"effect/noGlobals":1,"effect/noNullish":7,"effect/noRuntimeTypeof":2,"effect/noTernary":3,"effect/noTryCatch":1,"effect/noUnknownParameters":2,"effect/noUnknownReturns":2,"effect/noUnsafeDictionaryType":2},
+    "decider/tool-input.ts": {"effect/noAs":2,"effect/noGlobals":1,"effect/noNullish":5,"effect/noRuntimeTypeof":1,"effect/noTernary":3,"effect/noTryCatch":1,"effect/noUnknownParameters":2,"effect/noUnknownReturns":1,"effect/noUnsafeDictionaryType":1},
     "lint/test-env.test.ts": {"effect/noAs":1,"effect/noAsyncFunction":2,"effect/noGlobals":3,"effect/noKnownValueWidening":5,"effect/noModulePathFacts":1,"effect/noNewPromise":1,"effect/noNodeBuiltinImport":2,"effect/noTernary":1,"effect/noTestLifecycleHooks":2},
     "lint/test-env.ts": {"effect/noAs":1,"effect/noNullish":21,"effect/noRuntimeTypeof":1,"effect/noTernary":3},
     "mods/anthropic-auth/betas.ts": {"effect/noNullish":5,"effect/noTernary":1},
