@@ -8,12 +8,12 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Predicate, Schema, Scope } from "effect"
+import { Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Predicate, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json, Listing, Omission } from "../frame.ts"
 import { BUN_LAWS, workersLaws, type LawsOn } from "../laws.ts"
 import * as Operations from "../operations.ts"
-import { Workers, type Cell } from "../service.ts"
+import { Workers, type Cell, type CellResult } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import { CallFailed, notATool } from "../tools.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
@@ -151,8 +151,8 @@ describe(`on ${engine.name}`, () => {
   const cell = (source: string, tools: ReadonlyArray<Listing> = [], call: Cell["call"] = none): Cell => ({ source, tools, call })
 
   /** `body` with the live workers and a scratch directory, each test its own; every worker is killed and the directory removed when it ends. */
-  const scenario = <A, E>(body: Effect.Effect<A, E, Workers | Work | Scope.Scope>, timeoutMs = 5_000) =>
-    Effect.runPromise(Effect.scoped(body).pipe(Effect.provide(Layer.merge(ProcessWorkers.layer({ ...engine.program, timeoutMs }), Layer.effect(Work, scratch)))))
+  const scenario = <A, E>(body: Effect.Effect<A, E, Workers | Work | Scope.Scope>, timeoutMs = 5_000, more: Partial<ProcessWorkers.Config> = {}) =>
+    Effect.runPromise(Effect.scoped(body).pipe(Effect.provide(Layer.merge(ProcessWorkers.layer({ ...engine.program, timeoutMs, ...more }), Layer.effect(Work, scratch)))))
 
   workersLaws(
     "the worker processes",
@@ -221,8 +221,8 @@ describe(`on ${engine.name}`, () => {
         300,
       ))
 
-    // Bun's program only (law: second look catches split sleeps 2); psychoscript's timers are its own (psycho.ts).
-    test.if(onBun)("a timer of 5 s or more with no tool call in flight is refused at once, naming monitor and wake; with one in flight it runs", () =>
+    // Both engines alike (law: second look catches split sleeps 2; timer-wait-is-not-compute).
+    test("a timer of 5 s or more with no tool call in flight is refused at once, naming monitor and wake; with one in flight it runs", () =>
       scenario(
         Effect.gen(function* () {
           const workers = yield* started()
@@ -707,6 +707,69 @@ describe(`on ${engine.name}`, () => {
             inflight: 0,
           })
         }),
+      ), hangGuard("process-fixture"))
+  })
+
+  describe("a timer wait is not compute (timer-wait-is-not-compute)", () => {
+    const LIMIT = 300
+    const WAIT = 1_500
+    /** `body` on the session's started worker, with the kernel's log lines it wrote. */
+    const logged = <A, E>(body: (workers: Workers["Service"]) => Effect.Effect<A, E, Work | Scope.Scope>) => {
+      const lines: Array<string> = []
+      const logger = Logger.make(({ message }) => void lines.push([message].flat().map(String).join(" ")))
+      return Effect.gen(function* () {
+        const workers = yield* started()
+        return { value: yield* body(workers), lines }
+      }).pipe(Effect.provide(Logger.layer([logger])))
+    }
+    const charged = (lines: ReadonlyArray<string>) => lines.filter((line) => line.startsWith("kernel: cell at its compute limit"))
+    const reasonOf = (result: CellResult) => Option.getOrElse(Option.map(Option.fromUndefinedOr(result.cut), (cut) => cut.reason), () => "answered")
+
+    test("a cell that awaits timers past its compute limit, with nothing in flight, answers: the wait is not charged", () =>
+      scenario(
+        Effect.gen(function* () {
+          const { value, lines } = yield* logged((workers) =>
+            Effect.all([
+              workers.evaluate(first, cell("await new Promise((r) => setTimeout(() => r(1), 1_000)); 'rang'")),
+              workers.evaluate(first, cell("for (let i = 0; i < 4; i++) await Bun.sleep(250); 'slept'")),
+            ]),
+          )
+          expect({ shown: value.map((result) => result.display), ended: value.map(reasonOf), charged: charged(lines) }).toEqual({
+            shown: ["rang", "slept"],
+            ended: ["answered", "answered"],
+            charged: [],
+          })
+        }),
+        LIMIT,
+        { waitMs: WAIT },
+      ), hangGuard("process-fixture"))
+
+    test("a cell idle on a timer past its wait is cut for the timer, its bindings kept, never in words that name compute", () =>
+      scenario(
+        Effect.gen(function* () {
+          const { value, lines } = yield* logged((workers) => workers.evaluate(first, cell("const kept = 1; await new Promise((r) => setTimeout(() => r(1), 60_000)); 'never'")))
+          expect({
+            reason: reasonOf(value),
+            kept: Option.getOrElse(Option.map(Option.fromUndefinedOr(value.snapshot), (snapshot) => snapshot.bindings.map((binding) => binding.name)), () => []),
+            charged: charged(lines),
+            compute: lines.some((line) => line.includes("of compute")),
+          }).toEqual({ reason: "timer", kept: ["kept"], charged: [], compute: false })
+        }),
+        LIMIT,
+        { waitMs: WAIT },
+      ), hangGuard("process-fixture"))
+
+    test("a timer that rings into a loop is charged compute for the loop", () =>
+      scenario(
+        Effect.gen(function* () {
+          const { value } = yield* logged((workers) => Effect.exit(workers.evaluate(first, cell("let before = 1; await new Promise((r) => setTimeout(r, 200)); for (;;) {}"))))
+          // psychoscript hears its cut and keeps the bindings; Bun's worker, computing, is killed (as at "is killed past the compute limit").
+          const said = Exit.match(value, { onFailure: (cause) => String(Cause.squash(cause)), onSuccess: reasonOf })
+          if (onBun) expect(said).toContain("0.3 s of compute")
+          else expect(said).toBe("compute")
+        }),
+        LIMIT,
+        { waitMs: WAIT },
       ), hangGuard("process-fixture"))
   })
 

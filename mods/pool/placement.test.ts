@@ -2,7 +2,7 @@
 // their share after those with room, then by score and weekly reset, and the
 // account a session's cache is on kept unless it is held.
 import { describe, expect, test } from "bun:test"
-import { rankPlacement, type PlacementSlot } from "./placement.ts"
+import { rankPlacement, SOFT_QUOTA_WARNING, type PlacementSlot } from "./placement.ts"
 
 const HOUR = 3_600_000
 const T0 = 1_800_000_000_000
@@ -165,7 +165,8 @@ describe("rankPlacement", () => {
 // The law (the daily riff 2026-12-13): a session whose cache still lives on a login the pool would serve stays on it,
 // whatever the room, load, live sessions, pace or week of the others say; mid-TTL moves wrote the whole prompt again
 // on the new login, at no saving. The admission's word comes first: a login it leaves out (its model refused, a hold,
-// another login's claim) gives way, whatever its headroom.
+// another login's claim) gives way, whatever its headroom. Left out by the pace alone (the daily riff 2026-12-14), a
+// login under the soft quota warning keeps the run its cache is on.
 describe("rankPlacement, a warm login", () => {
   const generator = (seed: number) => {
     let state = seed >>> 0
@@ -221,4 +222,19 @@ describe("rankPlacement, a warm login", () => {
     }
   })
 
+
+  test("a warm login the pace alone leaves out keeps the run while under the soft warning, and gives way at it, over any table", () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const pick = generator(seed)
+      const used = pick(1)
+      const warm: PlacementSlot<string> = { ...randomSlot(pick, "warm"), held: false, eligible: false, paced: true, used }
+      const open: PlacementSlot<string> = { ...randomSlot(pick, "open"), held: false, eligible: true }
+      const others = ["x", "y"].slice(0, Math.floor(pick(3))).map((name) => randomSlot(pick, name))
+      const ranked = rankPlacement({ slots: [open, warm, ...others], spent: pick(100), sessions: Math.floor(pick(10)), now: T0, preferred: warm.slot })
+      expect(ranked[0] === warm.slot).toBe(used < SOFT_QUOTA_WARNING)
+      // Never read: no headroom known, it gives way.
+      const { used: _used, ...unread } = warm
+      expect(rankPlacement({ slots: [open, unread, ...others], spent: 0, sessions: 0, now: T0, preferred: warm.slot })[0]).not.toBe(warm.slot)
+    }
+  })
 })

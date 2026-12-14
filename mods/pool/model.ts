@@ -260,9 +260,14 @@ export interface PlaceInput {
 }
 
 /** The placement `input` asks of the pool for a request of `kind`, among the logins its admission names (none named: none). */
-const placeRequest = (input: PlaceInput, kind: RequestKind, admitted: { readonly eligible?: ReadonlyArray<string> }) => {
+const placeRequest = (input: PlaceInput, kind: RequestKind, admitted: { readonly eligible?: ReadonlyArray<string>; readonly paced?: ReadonlyArray<string> }) => {
   const { priority: _priority, providerID: _providerID, keepalive: _keepalive, kind: _kind, ...placement } = input
-  return PlaceRequest.make({ ...placement, kind, eligible: Option.getOrElse(Option.fromUndefinedOr(admitted.eligible), () => []) })
+  return PlaceRequest.make({
+    ...placement,
+    kind,
+    eligible: Option.getOrElse(Option.fromUndefinedOr(admitted.eligible), () => []),
+    ...Option.match(Option.fromUndefinedOr(admitted.paced), { onNone: () => ({}), onSome: (paced) => ({ paced }) }),
+  })
 }
 
 export class Pool extends Context.Service<
