@@ -25,12 +25,12 @@ import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pen
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
 import { Dock, GoalLine, HintLine, Queued, Splash, StartingNotice, TopBar, UpdateNotice, useFamily, Working } from "@dotfiles/opencode-prime/tui/chrome"
-import { Completion, joinedNotice, Notice, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
+import { Completion, joinedNotice, markInActivity, Notice, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
 import { MapRow } from "@dotfiles/opencode-prime/tui/map"
 import { GroupRow, ToolRow } from "@dotfiles/opencode-prime/tui/tools"
 import { AssistantText, GUTTER, PinnedAsk, UserBand } from "@dotfiles/opencode-prime/tui/transcript"
 import { ownerZone } from "@dotfiles/opencode-prime/turn-time"
-import { Option } from "effect"
+import { Array as Arr, Option } from "effect"
 import { createSignal } from "solid-js"
 
 export default Plugin.define({
@@ -60,6 +60,22 @@ export default Plugin.define({
     const joined = (kind: string, messageID: Option.Option<string>) =>
       kind === "notice" && Option.exists(Option.all([Option.fromUndefinedOr(h.route()), messageID]), ([sessionID, message]) => joinedNotice(h, sessionID, message))
 
+    // A notice right under a shell's notice that is a node of the call group above stands a blank row apart from that group.
+    const afterJoined = (kind: string, messageID: Option.Option<string>) =>
+      Number(
+        kind === "notice" &&
+          Option.exists(Option.all([Option.fromUndefinedOr(h.route()), messageID]), ([sessionID, message]) => {
+            const messages = h.messages(sessionID)
+            const at = messages.findIndex((each) => each.id === message)
+            return Option.exists(Arr.get(messages, at - 1), (above) => joinedNotice(h, sessionID, above.id))
+          }),
+      )
+    const countedInActivity = (message: Parameters<typeof shellActivity>[0]) => {
+      const words = shellActivity(message)
+      Option.map(Option.all([Option.fromUndefinedOr(words), Option.fromUndefinedOr(h.route())]), ([, sessionID]) => markInActivity(sessionID, message.id))
+      return words
+    }
+
     context.ui.layout({
       inset: 1,
       // The host's own rows (a program's notice, a `+ N commands` summary, an error) start where Prime's do (the fork's layout `gutter`).
@@ -67,11 +83,14 @@ export default Plugin.define({
       // A subagent's view opens on its prompt, as a session's does: the family's rows under it already list what the
       // Subagents picker would (the fork's layout `composer.subagentPicker`; Down gives the dock the keys).
       composer: { chrome: "rail", subagentPicker: "closed" },
-      rowGap: (row) => (hidden(row.messageID) || joined(row.kind, Option.fromUndefinedOr(row.messageID)) ? 0 : rowGap(row)),
+      rowGap: (row) =>
+        hidden(row.messageID) || joined(row.kind, Option.fromUndefinedOr(row.messageID)) ? 0 : Math.max(rowGap(row), afterJoined(row.kind, Option.fromUndefinedOr(row.messageID))),
       // Prime shows every tool call and thought on its own row; Ctrl+O's level is the host's activity fold.
       // At the low verbosity a shell's stop notice under the host's activity row joins it (`+ 2 commands, 1 shell
       // finished`), drawn as Prime's group's last node once the row opens (mods/prime/notice.ts `shellActivity`).
-      transcript: { grouping: "none", thinking: "show", fold: level, activityItem: shellActivity },
+      // The host asks only when it would join, so a notice it gets words for is noted as drawn there: no member of
+      // the notice run beside it (tui/shown.ts `markInActivity`).
+      transcript: { grouping: "none", thinking: "show", fold: level, activityItem: countedInActivity },
     })
 
     context.ui.slot({

@@ -37,3 +37,20 @@ export function useGroupShown(sessionID: Accessor<string>, key: Accessor<Option.
 export function groupShown(sessionID: string, key: string): boolean {
   return mounted().has(name(sessionID, key))
 }
+
+/** The stop notices the host counts in its activity row above them, by session and message (the layout's `activityItem`). */
+const [counted, setCounted] = createSignal<ReadonlySet<string>>(new Set())
+
+/**
+ * Notes that the host counted notice `messageID` in its activity row: the host asks the layout's `activityItem`
+ * for a notice's words only when it would join that row, so whatever it got words for is drawn there.
+ */
+export function markInActivity(sessionID: string, messageID: string) {
+  const id = name(sessionID, messageID)
+  if (!counted().has(id)) setCounted((current) => new Set([...current, id]))
+}
+
+/** Whether the host counts notice `messageID` in its activity row (`markInActivity`). */
+export function inActivity(sessionID: string, messageID: string): boolean {
+  return counted().has(name(sessionID, messageID))
+}

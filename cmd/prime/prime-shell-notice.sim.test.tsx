@@ -4,8 +4,8 @@
 // (sim-tui/), at its first SEEDS seeds, at verbosity medium, where each step's calls are Prime's own group: a
 // shell that finished, failed or was cancelled just below a group is that group's node, one piece of its header
 // (`· 1 shell finished`, `· 1 shell failed`) and its last row, `└ Shell finished · <command>` over its answer, never
-// a row of its own; at All its whole answer. A notice with no group just above (the first thing in a turn) keeps
-// its own row (mods/prime/notice.ts `noticeHost`).
+// a row of its own; at All its whole answer. A notice with no group just above (the first thing in a turn) is a
+// member of the notice fold instead (mods/prime/notice.ts `noticeHost`, mods/prime/notices.ts): `● 1 shell finished`.
 import { Boolean as Bool, Effect, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, type Model, ranShell, text } from "../../sim-tui/server.ts"
@@ -128,8 +128,7 @@ seeded("a shell that ended below a group is its last node and a piece of its hea
     expect(frames[FIRST]).toEqual([
       ` ┃ ${FIRST}`,
       "",
-      "  ● Shell finished · bun run build",
-      "  └ built in 2s",
+      "  ● 1 shell finished",
       "",
       "  ● Ran bun test, bun lint",
       "    │ ok",
