@@ -28,6 +28,9 @@ import { localTestProcess, parentEnv } from "../../tests/scratch.ts"
 
 import { type Listed, type Runtime, standInRegistry, start } from "./host.fixture.ts"
 
+/** A stored value's bytes, as the host's storage keeps it: its JSON text. */
+const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+
 const scenario = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
 
 const readTool: Listed = {
@@ -972,10 +975,47 @@ describe("the engine per session, by its agent", () => {
           `${RETIRED_ON_BUN}\n[new kernel; 0 bindings restored, 1 lost: kept; kernel.bindings() lists what it holds]\nfunction undefined`,
         )
         expect(yield* call("1 + 1", { session: "ses_luau", agent: "luau" })).toBe("2")
-        // The store now keeps Bun for it, so a restart tells it nothing again.
-        expect(kept.get("kernel-engine:ses_luau")).toBe("bun")
+        // The store still says Luau for it, as Luau wrote it; the notice given is remembered beside it.
+        expect(kept.get("kernel-engine:ses_luau")).toBe("luau")
       }),
     ))
+
+  // The installed pair before the retirement (00c95d0f) reads a session's engine from `kernel-engine:<session>` and its
+  // Luau bindings from `kernel:<session>`: those two rows stay as Luau wrote them, byte for byte, whatever this head
+  // runs in the session and however often it restarts, so a downgrade finds the session on Luau with its bindings.
+  // What the session bound on Bun lives beside them, and the notice is told once over the restarts.
+  test("retired law (d): a session stored on Luau keeps its Luau rows byte for byte over cells and restarts; its Bun bindings live beside them; told once", () =>
+    scenario(
+      Effect.gen(function* () {
+        const LUAU_ROW: Json = { engine: "luau", bindings: [{ name: "lx", value: { data: 5 } }, { name: "ly", value: { data: "hello" } }] }
+        const kept = new Map<string, Json>([["kernel-engine:ses_luau", "luau"]])
+        const entries = new Map<string, Json>([["kernel:ses_luau", LUAU_ROW]])
+        const bytes = () => [jsonText(kept.get("kernel-engine:ses_luau")), jsonText(entries.get("kernel:ses_luau"))]
+        const before = bytes()
+        const at = { session: "ses_luau", agent: "luau" }
+        const first = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { call } = yield* start({}, { others: { ses_luau: {} } }, kept, entries)
+            const answers = [yield* call("const onBun = 7; typeof lx", at), yield* call("onBun", at)]
+            expect(bytes()).toEqual(before)
+            return answers
+          }),
+        )
+        expect(first).toEqual([`${RETIRED_ON_BUN}\n[new kernel; 0 bindings restored, 2 lost: lx, ly; kernel.bindings() lists what it holds]\nundefined`, "7"])
+        // Two restarts: the Bun binding comes back, the notice never again, the Luau rows untouched.
+        for (const _ of [1, 2])
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const { call } = yield* start({}, { others: { ses_luau: {} } }, kept, entries)
+              const answer = yield* call("onBun + 1", at)
+              expect(answer).not.toContain("Luau was retired")
+              expect(answer).toEndWith("8")
+            }),
+          )
+        expect(bytes()).toEqual(before)
+        expect([...entries.keys()].filter((key) => key.endsWith("ses_luau") && key !== "kernel:ses_luau").length).toBe(1)
+      }),
+    ), hangGuard("process-fixture"))
 
   test("retired law (b): a config naming Luau loads, with or without its old worker; each session it names runs on Bun, told once", () =>
     scenario(

@@ -16,6 +16,12 @@ import { type Engine, unrestorable } from "../engine.ts"
 
 export const STORAGE_PREFIX = "kernel:"
 
+/**
+ * Where a session the store keeps on Luau (engine.ts `moved`) keeps what it binds now: beside its `kernel:` row, which
+ * Luau wrote and which stays as it is, so an earlier version still restores the session's Luau bindings from it.
+ */
+export const MOVED_PREFIX = "kernel-after-luau:"
+
 /** What one session's entry holds. */
 export const Stored = Schema.Struct({ engine: Schema.optionalKey(Schema.String), bindings: Schema.Array(SnapshotBinding) })
 export interface Stored extends Schema.Schema.Type<typeof Stored> {}
@@ -42,6 +48,33 @@ const entryOf = (engine: Engine, bindings: ReadonlyArray<SnapshotBinding>): Json
   if (engine === "bun") return { bindings: list }
   return { engine, bindings: list }
 }
+
+const loadFrom = (store: Store, key: string) =>
+  store.get(key).pipe(
+    Effect.map(decodeStored),
+    // An entry that cannot be read, or holds something else, holds no bindings: the kernel starts empty.
+    Effect.catchCause(() => Effect.succeedNone),
+  )
+
+/**
+ * The stored bindings of the sessions the store keeps on Luau, each on `engine` now: its own entry (`MOVED_PREFIX`);
+ * until it has one, the Luau entry's names, each lost. The Luau entry is read, never written or removed: a dropped
+ * session's own entry is emptied, so the Luau names are not told lost again.
+ */
+export const moved = (store: Store, engine: Engine) =>
+  Layer.succeed(
+    Snapshots,
+    Snapshots.of({
+      load: (session) =>
+        loadFrom(store, MOVED_PREFIX + session).pipe(
+          Effect.flatMap((own) => Option.match(own, { onSome: (stored) => Effect.succeedSome(stored), onNone: () => loadFrom(store, STORAGE_PREFIX + session) })),
+          Effect.map((found): ReadonlyArray<SnapshotBinding> => Option.match(found, { onNone: () => [], onSome: (stored) => bindingsFor(engine, stored) })),
+          Effect.withSpan("Snapshots.load"),
+        ),
+      save: (session, bindings) => store.set(MOVED_PREFIX + session, entryOf(engine, bindings)).pipe(Effect.withSpan("Snapshots.save")),
+      drop: (session) => store.set(MOVED_PREFIX + session, entryOf(engine, [])).pipe(Effect.withSpan("Snapshots.drop")),
+    }),
+  )
 
 export const layer = (store: Store, engine: Engine = "bun") =>
   Layer.succeed(
