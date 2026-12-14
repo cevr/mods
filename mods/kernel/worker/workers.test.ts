@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema, Scope } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Predicate, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json, Listing, Omission } from "../frame.ts"
 import { BUN_LAWS, workersLaws, type LawsOn } from "../laws.ts"
@@ -624,6 +624,76 @@ describe(`on ${engine.name}`, () => {
       scenario(
         Effect.gen(function* () {
           expect(yield* slowSave(1_000, 300, 5_000)).toEqual({ saved: false, late: true, compute: false, next: "2" })
+        }),
+      ), hangGuard("process-fixture"))
+  })
+
+  describe("the log lines' values (compute-ms-logged)", () => {
+    const LIMIT = 500
+    /** A field's value in the first logged line that starts with `head`, or -1. */
+    const field = (lines: ReadonlyArray<string>, head: string, name: string) =>
+      Number(Option.getOrElse(Option.fromNullishOr(new RegExp(`${name}=(\\d+)`).exec(lines.find((line) => line.startsWith(head)) ?? "")?.[1]), () => "-1"))
+
+    /**
+     * On the test clock: a cell that calls `tools.hold`, held `heldMs` of clock time, then loops forever; the clock is
+     * moved on in steps of `STEP` until the cell ends at its compute limit. Answers the kernel's log lines.
+     */
+    const STEP = 50
+    const looped = (heldMs: number) =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make()
+        const config = { ...engine.program, timeoutMs: LIMIT, waitMs: 60_000, graceMs: GRACE }
+        const workers = Context.get(yield* Layer.buildWithScope(ProcessWorkers.layer(config), scope), Workers)
+        yield* workers.start(first, yield* Work)
+        const called = yield* Deferred.make<true>()
+        const release = yield* Deferred.make<true>()
+        const hold: Cell["call"] = () => Deferred.succeed(called, true).pipe(Effect.andThen(Deferred.await(release)), Effect.as(1))
+        const ended = yield* Deferred.make<true>()
+        yield* Effect.forkChild(Effect.exit(workers.evaluate(first, cell("await tools.hold({}); for (;;) {}", [{ id: "hold", description: "Held" }], hold))).pipe(Effect.ensuring(Deferred.succeed(ended, true))))
+        yield* Deferred.await(called)
+        yield* TestClock.adjust(heldMs)
+        yield* Deferred.succeed(release, true)
+        // The worker is real: each step lets its frames in before the clock moves again.
+        for (let step = 0; step < 2_000 && !(yield* Deferred.isDone(ended)); step++) {
+          yield* Effect.yieldNow
+          if (step % 20 === 0) yield* TestClock.adjust(STEP)
+        }
+        yield* Scope.close(scope, Exit.void)
+      }).pipe(Effect.provide(TestClock.layer()))
+
+    /** The log lines `effect` wrote. */
+    const linesOf = <A, E>(effect: Effect.Effect<A, E, Work>) => {
+      const lines: Array<string> = []
+      const logger = Logger.make(({ message }) => void lines.push([message].flat().map(String).join(" ")))
+      return effect.pipe(Effect.as(lines), Effect.provide(Logger.layer([logger])))
+    }
+
+    test("a cell that loops past its compute limit is logged as charged its limit, never 0", () =>
+      scenario(
+        Effect.gen(function* () {
+          const lines = yield* linesOf(looped(0))
+          const at = field(lines, "kernel: cell at its compute limit", "computeMs")
+          const cut = field(lines, "kernel: cell cut", "computeMs")
+          // The clock is read in its steps: the charge is the limit, at most a step over it.
+          expect({ at: at >= LIMIT && at <= LIMIT + STEP, cut: cut >= LIMIT && cut <= LIMIT + STEP }).toEqual({ at: true, cut: true })
+        }),
+      ), hangGuard("process-fixture"))
+
+    test("a cell held in a call, then looping, is logged as paused for the call and charged its limit for the loop", () =>
+      scenario(
+        Effect.gen(function* () {
+          const lines = yield* linesOf(looped(300))
+          const paused = field(lines, "kernel: cell at its compute limit", "pausedMs")
+          const charged = field(lines, "kernel: cell at its compute limit", "computeMs")
+          // Its wait is the call's stretch, and nothing was in flight when its compute ran out.
+          const waited = field(lines, "kernel: cell cut", "waitedMs")
+          const inflight = field(lines, "kernel: cell cut", "inflight")
+          expect({ paused: paused >= 300 && paused <= 300 + STEP, charged: charged >= LIMIT && charged <= LIMIT + STEP, waited: waited >= 300 && waited <= 300 + STEP, inflight }).toEqual({
+            paused: true,
+            charged: true,
+            waited: true,
+            inflight: 0,
+          })
         }),
       ), hangGuard("process-fixture"))
   })
