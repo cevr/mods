@@ -13,7 +13,7 @@ import { TestClock } from "effect/testing"
 import type { Json, Listing, Omission } from "../frame.ts"
 import { BUN_LAWS, workersLaws, type LawsOn } from "../laws.ts"
 import * as Operations from "../operations.ts"
-import { Workers, type Cell, type CellResult } from "../service.ts"
+import { Unfinished, Workers, type Cell, type CellResult } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import { CallFailed, notATool } from "../tools.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
@@ -711,8 +711,9 @@ describe(`on ${engine.name}`, () => {
   })
 
   describe("a timer wait is not compute (timer-wait-is-not-compute)", () => {
-    const LIMIT = 300
-    const WAIT = 1_500
+    // Wide enough that a loaded host's own start of a cell (psychoscript's compile) stays inside the compute limit.
+    const LIMIT = 1_000
+    const WAIT = 3_000
     /** `body` on the session's started worker, with the kernel's log lines it wrote. */
     const logged = <A, E>(body: (workers: Workers["Service"]) => Effect.Effect<A, E, Work | Scope.Scope>) => {
       const lines: Array<string> = []
@@ -730,8 +731,8 @@ describe(`on ${engine.name}`, () => {
         Effect.gen(function* () {
           const { value, lines } = yield* logged((workers) =>
             Effect.all([
-              workers.evaluate(first, cell("await new Promise((r) => setTimeout(() => r(1), 1_000)); 'rang'")),
-              workers.evaluate(first, cell("for (let i = 0; i < 4; i++) await Bun.sleep(250); 'slept'")),
+              workers.evaluate(first, cell("await new Promise((r) => setTimeout(() => r(1), 2_000)); 'rang'")),
+              workers.evaluate(first, cell("for (let i = 0; i < 4; i++) await Bun.sleep(500); 'slept'")),
             ]),
           )
           expect({ shown: value.map((result) => result.display), ended: value.map(reasonOf), charged: charged(lines) }).toEqual({
@@ -759,13 +760,45 @@ describe(`on ${engine.name}`, () => {
         { waitMs: WAIT },
       ), hangGuard("process-fixture"))
 
+    /** A call that runs on past a 400 ms hold as a handle, whose work ends `liveMs` later. */
+    const handedOn = (liveMs: number): Cell["call"] => (_name, _input, how) =>
+      Effect.sleep(400).pipe(
+        Effect.andThen(Option.match(Option.fromUndefinedOr(how.runsOn), { onNone: () => Effect.void, onSome: (tell) => tell(Effect.sleep(liveMs)) })),
+        Effect.as(new Unfinished({ handle: "h_1", value: { runtimeMs: 400 } })),
+      )
+    const beside = (ms: number) => `const p = tools.slow({}).then(() => 1, () => 2); await new Promise((r) => setTimeout(() => r(1), ${ms})); 'rang'`
+    const slow = [{ id: "slow", description: "Waits" }]
+
+    test("a timer beside a handle that outlives it answers at the timer: the wait is bounded only once nothing runs", () =>
+      scenario(
+        Effect.gen(function* () {
+          const { value, lines } = yield* logged((workers) => workers.evaluate(first, cell(beside(3_500), slow, handedOn(4_000))))
+          expect({ shown: value.display, ended: reasonOf(value), charged: charged(lines) }).toEqual({ shown: "rang", ended: "answered", charged: [] })
+        }),
+        LIMIT,
+        { waitMs: WAIT },
+      ), hangGuard("process-fixture"))
+
+    test("a timer beside a handle that ends first is cut for the timer at the wait, counted while nothing ran", () =>
+      scenario(
+        Effect.gen(function* () {
+          const began = yield* Clock.currentTimeMillis
+          const { value, lines } = yield* logged((workers) => workers.evaluate(first, cell(beside(60_000), slow, handedOn(600))))
+          const took = (yield* Clock.currentTimeMillis) - began
+          // The call's 0.4 s and the idle stretch after the handle's end fill the 3 s wait; the handle's 0.6 s does not.
+          expect({ ended: reasonOf(value), charged: charged(lines), late: took >= 3_500 }).toEqual({ ended: "timer", charged: [], late: true })
+        }),
+        LIMIT,
+        { waitMs: WAIT },
+      ), hangGuard("process-fixture"))
+
     test("a timer that rings into a loop is charged compute for the loop", () =>
       scenario(
         Effect.gen(function* () {
           const { value } = yield* logged((workers) => Effect.exit(workers.evaluate(first, cell("let before = 1; await new Promise((r) => setTimeout(r, 200)); for (;;) {}"))))
           // psychoscript hears its cut and keeps the bindings; Bun's worker, computing, is killed (as at "is killed past the compute limit").
           const said = Exit.match(value, { onFailure: (cause) => String(Cause.squash(cause)), onSuccess: reasonOf })
-          if (onBun) expect(said).toContain("0.3 s of compute")
+          if (onBun) expect(said).toContain(`${LIMIT / 1000} s of compute`)
           else expect(said).toBe("compute")
         }),
         LIMIT,

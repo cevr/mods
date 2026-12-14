@@ -107,6 +107,8 @@ interface CallRecord {
   last: Effect.Effect<Option.Option<string>>
   /** Its tool answers by itself within the waiting budget it was told (a shell held to the hold): the cut waits for it. */
   bounded: boolean
+  /** What ends when its work ends, once it ran on past its hold as a handle (`How.runsOn`). */
+  runsOn: Option.Option<Effect.Effect<void>>
 }
 
 /** How a running cell came to its end: its result frame, or the host's cut. */
@@ -147,6 +149,8 @@ interface Running {
   computeTimer: Option.Option<Fiber.Fiber<void>>
   /** The cell (open, or its continuation) waits on its timers alone: its compute stands still. */
   resting: boolean
+  /** The handles its calls became past their holds that still run: while one does, a rest is bounded by nothing. */
+  live: number
   /** Its handle was cancelled: its program is stopped, and no call of it is served again. */
   cancelled: boolean
   /** Its end, told before its answer (a timer due at once): woken by once the answer comes. */
@@ -577,6 +581,7 @@ export const layer = (config: Config) =>
         computeAt: 0,
         computeTimer: Option.none(),
         resting: false,
+        live: 0,
         cancelled: false,
         endedEarly: Option.none(),
         waitBudget: Math.min(waitMs, Option.getOrElse(Option.fromUndefinedOr(cell.waitMs), () => waitMs)),
@@ -755,15 +760,43 @@ export const layer = (config: Config) =>
             if (--running.inflight === 0) yield* runCompute(handle, running)
             return
           }
-          // A cell resting on its timers waits on: its wait runs until its code runs again.
-          if (--running.inflight === 0 && !running.resting) {
-            running.pausedMs += (yield* Clock.currentTimeMillis) - running.pausedAt
-            yield* stopWaiting(running)
-          }
+          if (started) for (const ended of Option.toArray(record.runsOn)) yield* runsOnBeside(handle, running, ended)
+          if (--running.inflight === 0) yield* callsDone(running)
           yield* send(handle, replyOf(record.call, record.name, exit, running.cell.automation === true))
           // The clock waiting at the wait's end for the bounded calls decides once the last of them is in.
           if (!boundedRunning(running)) for (const waiting of Option.toArray(running.boundedAnswered)) Deferred.doneUnsafe(waiting, Effect.void)
           if (running.inflight === 0 && !running.decided && !running.resting) yield* resume(handle)
+        })
+
+      /**
+       * The open cell's last call in flight answered. A cell resting on its timers waits on: its wait runs until its code
+       * runs again, unless a handle of its still runs, which may end the wait (`live`): then nothing bounds the rest until
+       * the last one ends. Any other cell's wait ends here.
+       */
+      const callsDone = (running: Running) =>
+        Effect.gen(function* () {
+          if (running.resting && running.live === 0) return
+          if (!running.resting) running.pausedMs += (yield* Clock.currentTimeMillis) - running.pausedAt
+          yield* stopWaiting(running)
+        })
+
+      /**
+       * A call of the open cell's ran on past its hold as a handle, whose work ends with `ended`: it is live until then,
+       * and once the last live one ends, a cell still resting on its timers waits under its bound again.
+       */
+      const runsOnBeside = (handle: Handle, running: Running, ended: Effect.Effect<void>) =>
+        Effect.gen(function* () {
+          running.live++
+          yield* ended.pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                running.live--
+                if (running.live > 0 || !running.resting || running.inflight > 0 || !undecided(handle, running)) return
+                yield* startWaiting(handle, running, yield* Clock.currentTimeMillis)
+              }),
+            ),
+            Effect.forkIn(handle.scope),
+          )
         })
 
       /**
@@ -781,7 +814,8 @@ export const layer = (config: Config) =>
           if (resting) {
             running.pausedAt = now
             yield* pause(handle)
-            yield* startWaiting(handle, running, now)
+            // Bounded only once nothing runs that may end it: a live handle of its leaves the rest unbounded.
+            if (running.live === 0) yield* startWaiting(handle, running, now)
             return
           }
           running.pausedMs += now - running.pausedAt
@@ -804,10 +838,12 @@ export const layer = (config: Config) =>
             yield* pauseCompute(running)
           } else if (running.inflight++ === 0) {
             running.span += 1
-            // A cell resting on its timers already waits: its wait runs on, and the call is told what is left of it.
+            // A cell resting on its timers may already wait: its wait runs on, and the call is told what is left of it.
             if (!running.resting) {
               running.pausedAt = now
               yield* pause(handle)
+            }
+            if (!running.resting || Option.isNone(running.waitTimer)) {
               // The wait is counted from now, each call told what is left of it; the clock that cuts starts once the
               // chunk's calls are launched, so each told bounded is marked before it reads them.
               running.mark = now
@@ -830,6 +866,7 @@ export const layer = (config: Config) =>
             at: now,
             last: Effect.succeedNone,
             bounded: false,
+            runsOn: Option.none(),
           }
           running.calls.push(record)
           for (const key of Option.toArray(Option.fromUndefinedOr(frame.key))) heldOf(running.session).set(key, { record, cell: running.id })
@@ -846,6 +883,7 @@ export const layer = (config: Config) =>
             report: (line: string) => Effect.sync(() => void (record.last = Effect.succeed(Option.some(line)))),
             follow: (read: Effect.Effect<Option.Option<string>>) => Effect.sync(() => void (record.last = read)),
             bounded: Effect.sync(() => void (record.bounded = true)),
+            runsOn: (ended: Effect.Effect<void>) => Effect.sync(() => void (record.runsOn = Option.some(ended))),
           }
           const fiber = yield* running.cell.call(record.name, record.input, how).pipe(
             Effect.onExit((exit) =>

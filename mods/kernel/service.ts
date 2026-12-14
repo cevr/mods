@@ -60,6 +60,11 @@ export interface How {
   readonly bounded?: Effect.Effect<void>
   /** The id the call takes as a `call` handle when it is still running at its hold (hold.ts). */
   readonly handle?: string
+  /**
+   * Tells, as the call runs on past its hold as a handle, what ends when its work ends: while it runs, a cell resting
+   * on its timers beside it waits for no bound (something still runs that may end the wait).
+   */
+  readonly runsOn?: (ended: Effect.Effect<void>) => Effect.Effect<void>
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */
