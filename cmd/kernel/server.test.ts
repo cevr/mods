@@ -196,6 +196,34 @@ describe("the kernel tool", () => {
         }),
       ), hangGuard("process-fixture"))
 
+  // timer-rest-accounting (mods/kernel/TimerRest.tla): the verifier's 20 s and 30 s fetches beside a 90 s timer, scaled
+  // to a 3 s wait (whose hold is the whole wait): a call that passes its hold runs on as a handle, and the rest's bound
+  // counts from its end, never from the hold or the call's start. Each cut is timed from the tool's end: the wait, late
+  // by up to 0.25 s before and 2 s after (a loaded host delivers late, never early).
+  for (const engine of ["bun", "psychoscript"] as const)
+    test(`on ${engine}, a cell resting on a timer beside a call that became a handle is cut for the timer a wait after the handle's end`, () =>
+      scenario(
+        Effect.gen(function* () {
+          const cutAfter = (ms: number) =>
+            Effect.gen(function* () {
+              const ends: Array<number> = []
+              const stamp = Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => void ends.push(now)))
+              const slow: Listed = { id: "slow", description: "Waits", input: Schema.Struct({}), execute: () => Effect.as(Effect.andThen(Effect.sleep(ms), stamp), { content: "slept" }) }
+              const cell = yield* start({ timeoutMs: 1_000, waitMs: 3_000, engine }, { tools: [slow], registry: yield* standInRegistry })
+              const answer = yield* cell.call("const p = tools.slow({}).then(() => 1, () => 2); await new Promise((r) => setTimeout(() => r(1), 60_000)); 'never'")
+              const fromEnd = (yield* Clock.currentTimeMillis) - Math.max(...ends)
+              const onTime = fromEnd >= 3_000 - 250 && fromEnd <= 3_000 + 2_000
+              return { timer: answer.includes("[cut: it sat idle on a timer"), onTime, fromEnd: Option.liftPredicate(fromEnd, () => !onTime) }
+            })
+          // Its handle ends at 4 s (the 20 s fetch: the law cuts at 7 s), and at 6 s, past the wait counted from the start (the 30 s fetch: 9 s).
+          const seen = yield* Effect.all([cutAfter(4_000), cutAfter(6_000)], { concurrency: 2 })
+          expect(seen).toEqual([
+            { timer: true, onTime: true, fromEnd: Option.none() },
+            { timer: true, onTime: true, fromEnd: Option.none() },
+          ])
+        }),
+      ), hangGuard("process-fixture"))
+
   test("kills a runaway cell at the time limit; the next call restores", () =>
     scenario(
       Effect.gen(function* () {
