@@ -232,12 +232,22 @@ export const cachedOn = (state: AccountPoolState, sessionID: string, now: number
   return Option.orElse(liveCache(sessionID), () => Option.flatMap(cacheOf, liveCache))
 }
 
+/** The share of an account's most used window, as last read; none with no window read. */
+const usedOf = (reading: Option.Option<Pick<QuotaReading, "windows">>): Option.Option<number> =>
+  reading.pipe(
+    Option.map(({ windows }) => windows.map((window) => window.utilization)),
+    Option.filter((shares) => shares.length > 0),
+    Option.map((shares) => Math.max(...shares)),
+  )
+
 /**
  * The accounts in placement order for a new run of `sessionID`; none when the
  * pool has no account. The account the session's cache is on comes first
  * while it lives; with none, the account `cacheOf`'s cache is on (a fork
  * reads its source's cache). With `eligible`, the request's admission, an
- * account it leaves out goes after every one it names, its cache too.
+ * account it leaves out goes after every one it names, its cache too, unless
+ * `paced` says the pace alone left it out (placement keeps the cache there
+ * under the soft quota warning).
  */
 export const rank = (
   state: AccountPoolState,
@@ -246,6 +256,7 @@ export const rank = (
   rules: Rules,
   cacheOf?: string,
   eligible?: ReadonlyArray<string>,
+  paced: ReadonlyArray<string> = [],
 ): ReadonlyArray<string> => {
   const [first, ...others] = state.credentials
   if (first === undefined) return []
@@ -264,6 +275,8 @@ export const rank = (
       noRoom: noRoom(reading),
       ...(weekly?.resetAt === undefined ? {} : { weeklyResetAt: weekly.resetAt, weeklyUsed: weekly.utilization }),
       eligible: Option.match(Option.fromUndefinedOr(eligible), { onNone: () => true, onSome: (ids) => ids.includes(credentialID) }),
+      paced: paced.includes(credentialID),
+      ...Option.match(usedOf(Option.fromUndefinedOr(reading)), { onNone: () => ({}), onSome: (used) => ({ used }) }),
     }
   }
   const preferred = Option.getOrUndefined(Option.filter(cachedOn(state, sessionID, now, rules, Option.fromUndefinedOr(cacheOf)), (id) => state.credentials.includes(id)))
