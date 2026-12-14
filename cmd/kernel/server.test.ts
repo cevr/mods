@@ -160,6 +160,21 @@ describe("the kernel tool", () => {
       }),
     ))
 
+  // timer-wait-is-not-compute: a wait on a timer is not compute, on either engine; past the wait its words name the timer.
+  for (const engine of ["bun", "psychoscript"] as const)
+    test(`on ${engine}, a cell waiting on a timer past the compute limit answers; one idle past the wait is cut for the timer, never for compute`, () =>
+      scenario(
+        Effect.gen(function* () {
+          const { call } = yield* start({ timeoutMs: 300, waitMs: 1_500, engine })
+          yield* call("let kept = 1")
+          expect(yield* call("await new Promise((r) => setTimeout(() => r(1), 800)); 'rang'")).toBe("rang")
+          const cut = yield* call("await new Promise((r) => setTimeout(() => r(1), 60_000)); 'never'")
+          expect({ timer: cut.includes("[cut: it sat idle on a timer"), compute: cut.includes("compute") }).toEqual({ timer: true, compute: false })
+          // The bindings are kept (psychoscript also keeps the cut cell's timer, which the next cell runs on with).
+          expect((yield* call("kept")).split("\n")[0]).toBe("1")
+        }),
+      ), hangGuard("process-fixture"))
+
   test("kills a runaway cell at the time limit; the next call restores", () =>
     scenario(
       Effect.gen(function* () {

@@ -85,6 +85,7 @@ const WHY = {
   started: "a call it awaited answered with work still running",
   asking: "a permission ask stood open past its limit",
   status: "this session's prompt cache neared the end of its lifetime while its calls ran",
+  timer: "it sat idle on a timer, with no call in flight, past the kernel's waiting bound",
 } as const
 
 /** Calls by name, with the handle each became when it has one. */
