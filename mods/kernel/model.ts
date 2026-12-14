@@ -142,6 +142,8 @@ export interface Call {
   readonly reset: boolean
   /** The cell's header, when the call gave one: the hour's longest cells are named by it. */
   readonly description: Option.Option<string>
+  /** The header a cell with no description is named by, read at its end: what it ran (summary.ts `headerOf`). */
+  readonly header?: () => Option.Option<string>
   /** An automation's call: no session waits on it, so its cell is never cut (spec "How a cell ends", rule 5). */
   readonly automation?: boolean
   /** Whether one of the session's permission asks is open now: the waiting clock stands still while it is. */
@@ -717,7 +719,7 @@ export const layer = (config: Config) =>
           Effect.onExit(() =>
             Clock.currentTimeMillis.pipe(
               Effect.flatMap((endedAt) =>
-                timed(session, cellTimed({ session, startedAt, endedAt, waitedMs: 0, computeMs: Math.max(0, endedAt - startedAt), cut: false }, call.description)),
+                timed(session, cellTimed({ session, startedAt, endedAt, waitedMs: 0, computeMs: Math.max(0, endedAt - startedAt), cut: false }, Option.orElse(call.description, () => Option.flatMap(Option.fromUndefinedOr(call.header), (header) => header())))),
               ),
             ),
           ),

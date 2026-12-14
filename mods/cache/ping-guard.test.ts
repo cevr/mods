@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import { Option, Schema } from "effect"
 import { segments } from "./fingerprint.ts"
-import { type Footprint, markerLifetimes, pingMismatch } from "./ping-guard.ts"
+import { type Footprint, KeptFootprint, keptMismatch, keptOf, markerLifetimes, pingMismatch } from "./ping-guard.ts"
 
 const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 const marked = (ttl: string) => ({ type: "ephemeral", ttl })
@@ -36,5 +36,16 @@ describe("the ping guard", () => {
     expect(why(footprint(body("Friday", "1h", 5), { named: Option.none() }))).toBe("another cache lifetime")
     expect(why(footprint(body("Friday", "5m", 5)))).toBe("another cache lifetime")
     expect(why(footprint(body("Saturday", "1h", 5)))).toBe("a changed prefix at system[1] ¶1")
+  })
+
+  test("after a restart, the kept footprint (a digest, through its stored JSON) holds the ping to the same prefix and lifetime", () => {
+    const stored = Schema.decodeUnknownSync(KeptFootprint)(Schema.encodeSync(Schema.toCodecJson(KeptFootprint))(keptOf(PRIMARY)))
+    const why = (ping: Footprint) => Option.getOrElse(keptMismatch(Option.some(stored), ping), () => "passed")
+    expect(why(footprint(body("Friday", "1h", 5)))).toBe("passed")
+    expect(why(footprint(body("Friday", "1h", 2)))).toBe("a changed prefix")
+    expect(why(footprint(body("Saturday", "1h", 5)))).toBe("a changed prefix")
+    expect(why(footprint(body("Friday", "1h", 5), { model: "anthropic/claude-y" }))).toBe("another model")
+    expect(why(footprint(body("Friday", "5m", 5)))).toBe("another cache lifetime")
+    expect(Option.getOrElse(keptMismatch(Option.none(), PRIMARY), () => "passed")).toBe("no request of the session was seen")
   })
 })

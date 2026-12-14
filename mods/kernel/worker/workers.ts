@@ -145,7 +145,7 @@ interface Running {
   computeLeft: number
   computeAt: number
   computeTimer: Option.Option<Fiber.Fiber<void>>
-  /** The continuation waits on its timers alone: its compute stands still. */
+  /** The cell (open, or its continuation) waits on its timers alone: its compute stands still. */
   resting: boolean
   /** Its handle was cancelled: its program is stopped, and no call of it is served again. */
   cancelled: boolean
@@ -387,8 +387,10 @@ export const layer = (config: Config) =>
       // A worker that yields while it computes (psychoscript) hears the cut its compute limit makes: that cut is
       // `compute`, and the bindings it made are kept. Bun's worker hears one only while it sleeps: `idle`.
       const computeCut = COMPUTE_CUTS.get(config.program ?? WORKER) ?? "idle"
+      const timerSpent = `The cell sat idle on a timer past its ${waitMs / 1000} s wait, and the worker did not answer the cut within ${graceMs / 1000} s (its code ran again); the worker was killed and its state since the last call is lost`
       const unheard = (reason: CutReason) => {
         if (reason === "idle" || reason === "compute") return computeSpent
+        if (reason === "timer") return timerSpent
         return waitSpent
       }
 
@@ -647,7 +649,7 @@ export const layer = (config: Config) =>
                   running.boundedAnswered = Option.some(answeredAll)
                   yield* Deferred.await(answeredAll).pipe(Effect.timeoutOption(graceMs))
                 }
-                return yield* decideFrom(handle, running, "waiting")
+                return yield* decideFrom(handle, running, waitedOn(running))
               }
               // Before the session's cache lapses: the cell answers with its calls' status, each kept as a handle.
               if (Option.exists(running.statusAt, (due) => at >= due)) return yield* decideFrom(handle, running, "status")
@@ -655,6 +657,12 @@ export const layer = (config: Config) =>
           })
           running.waitTimer = Option.some(yield* Effect.forkIn(tick, handle.scope))
         })
+
+      /** What waited out the cell's wait: its calls, or, with none in flight, its rest on its timers. */
+      const waitedOn = (running: Running): CutReason => {
+        if (running.inflight === 0) return "timer"
+        return "waiting"
+      }
 
       /** A decision from the clock's own fiber: cleared first, so the decision does not interrupt it. */
       const decideFrom = (handle: Handle, running: Running, reason: CutReason) =>
@@ -698,13 +706,19 @@ export const layer = (config: Config) =>
           Deferred.doneUnsafe(running.ended, Effect.succeed(Ending.cases.cut.make({ reason })))
         })
 
+      /** The ms of the pause still open at `now`: a call in flight, or a rest on the cell's timers. */
+      const openPause = (running: Running, now: number) => {
+        if (running.inflight > 0 || running.resting) return now - running.pausedAt
+        return 0
+      }
+
       /** The compute-limit line of `running`, charged `computeMs`, at `now`: a pause still open counts to now. */
       const logCompute = (running: Running, computeMs: number, now: number) =>
         Effect.logInfo(
           computeLine({
             session: running.session,
             computeMs,
-            pausedMs: running.pausedMs + Math.min(running.inflight, 1) * (now - running.pausedAt),
+            pausedMs: running.pausedMs + openPause(running, now),
             beforeReadyMs: Option.match(Option.fromUndefinedOr(running.cell.arrivedAt), { onNone: () => 0, onSome: (at) => running.startedAt - at }),
             inflight: running.inflight,
           }),
@@ -741,14 +755,38 @@ export const layer = (config: Config) =>
             if (--running.inflight === 0) yield* runCompute(handle, running)
             return
           }
-          if (--running.inflight === 0) {
+          // A cell resting on its timers waits on: its wait runs until its code runs again.
+          if (--running.inflight === 0 && !running.resting) {
             running.pausedMs += (yield* Clock.currentTimeMillis) - running.pausedAt
             yield* stopWaiting(running)
           }
           yield* send(handle, replyOf(record.call, record.name, exit, running.cell.automation === true))
           // The clock waiting at the wait's end for the bounded calls decides once the last of them is in.
           if (!boundedRunning(running)) for (const waiting of Option.toArray(running.boundedAnswered)) Deferred.doneUnsafe(waiting, Effect.void)
-          if (running.inflight === 0 && !running.decided) yield* resume(handle)
+          if (running.inflight === 0 && !running.decided && !running.resting) yield* resume(handle)
+        })
+
+      /**
+       * The open cell's code is idle on its timers (`resting`), or runs again: a wait on a timer is not compute (spec
+       * "How a cell ends"), so its compute clock stands still and its waiting clock runs, as for a call in flight.
+       * An automation's cell has no wait: its timers stay its compute.
+       */
+      const restsOpen = (handle: Handle, running: Running, resting: boolean) =>
+        Effect.gen(function* () {
+          if (running.cell.automation === true || running.resting === resting) return
+          running.resting = resting
+          // With a call in flight the cell already waits; the call's answer leaves it waiting while it rests.
+          if (!undecided(handle, running) || running.inflight > 0) return
+          const now = yield* Clock.currentTimeMillis
+          if (resting) {
+            running.pausedAt = now
+            yield* pause(handle)
+            yield* startWaiting(handle, running, now)
+            return
+          }
+          running.pausedMs += now - running.pausedAt
+          yield* stopWaiting(running)
+          yield* resume(handle)
         })
 
       /**
@@ -766,13 +804,16 @@ export const layer = (config: Config) =>
             yield* pauseCompute(running)
           } else if (running.inflight++ === 0) {
             running.span += 1
-            running.pausedAt = now
-            yield* pause(handle)
-            // The wait is counted from now, each call told what is left of it; the clock that cuts starts once the
-            // chunk's calls are launched, so each told bounded is marked before it reads them.
-            running.mark = now
-            running.asked = false
-            clocks.push(startWaiting(handle, running, now))
+            // A cell resting on its timers already waits: its wait runs on, and the call is told what is left of it.
+            if (!running.resting) {
+              running.pausedAt = now
+              yield* pause(handle)
+              // The wait is counted from now, each call told what is left of it; the clock that cuts starts once the
+              // chunk's calls are launched, so each told bounded is marked before it reads them.
+              running.mark = now
+              running.asked = false
+              clocks.push(startWaiting(handle, running, now))
+            }
           }
           const record: CallRecord = {
             call: frame.call,
@@ -931,10 +972,14 @@ export const layer = (config: Config) =>
           if (frame.type === "continued") return ended(handle, frame)
           if (frame.type === "resumed") return resumedOn(handle, frame.id)
           if (frame.type === "rejoin") return rejoined(handle, frame)
-          // A continuation rests on its timers, or runs again: its compute clock stands still while it rests.
+          // A cell rests on its timers, or runs again: its compute clock stands still while it rests.
           if (frame.type === "resting")
             return Effect.gen(function* () {
               for (const running of Option.toArray(madeBy(handle, Option.some(frame.id)))) {
+                if (!running.continuing) {
+                  yield* restsOpen(handle, running, frame.resting)
+                  continue
+                }
                 running.resting = frame.resting
                 if (frame.resting) yield* pauseCompute(running)
                 else yield* runCompute(handle, running)

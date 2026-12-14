@@ -110,7 +110,7 @@ export class UnknownState extends Schema.TaggedError<UnknownState>()("UnknownSta
 export const NEEDS_ASK = "a needs-you item names the open question it waits on: ask it (ask_user_async) and set ask to its id, e.g. 'q3'"
 /** Why a waiting item that names nothing it waits on is refused, and what to do. */
 export const WAITING_ON =
-  "a waiting item says what it waits on: ask it (ask_user_async) and set ask to its id, or say what it waits on: after (item ids), session (a subagent's) or at (when to check it)"
+  "a waiting item says what it waits on: ask it (ask_user_async) and set ask to its id, or set after to the ids of the items it waits on, session to the subagent's id, or at to an ISO time to look again (for a job, alarm, monitor or install: when it should be done); '' names nothing"
 
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,47}$/
 

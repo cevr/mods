@@ -1,10 +1,28 @@
 // Law (wait-without-polling 2): a second look ends the turn. (looks so far, new output?, running?) -> answer | end-turn.
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { after, decide, LOOK_WINDOW_MS, lookOf, makeLooks, pollEndsText, POLL_ENDS, pollOf, seenOf, TURN_ENDS, turnEndsText, type Look, type Sight } from "./second-look.ts"
+import {
+  after,
+  decide,
+  LOOK_WINDOW_MS,
+  lookOf,
+  LOOKS_IN_A_ROW,
+  LOOP_REFUSED,
+  makeLooks,
+  pollEndsText,
+  POLL_ENDS,
+  pollOf,
+  POLL_REFUSED,
+  rowEndsText,
+  seenOf,
+  TURN_ENDS,
+  turnEndsText,
+  type Look,
+  type Sight,
+} from "./second-look.ts"
 
 const sight = (over: Partial<Sight> = {}): Sight => ({ at: 10_000, turn: 1, running: true, fresh: false, ...over })
-const first: Look = { at: 0, turn: 1 }
+const first: Look = { at: 0, turn: 1, row: 1 }
 const none = Option.none<Look>()
 
 describe("a look at a session's own running work", () => {
@@ -28,7 +46,7 @@ describe("a look at a session's own running work", () => {
   })
 
   test("every combination: only running, nothing new, and a counted earlier look end the turn", () => {
-    const priors = [none, Option.some(first), Option.some({ at: 0, turn: 0 })]
+    const priors = [none, Option.some(first), Option.some({ at: 0, turn: 0, row: 1 })]
     for (const prior of priors)
       for (const running of [true, false])
         for (const fresh of [true, false])
@@ -40,7 +58,10 @@ describe("a look at a session's own running work", () => {
   })
 
   test("the look kept: the answered one; the earlier one after an end; none once the work ended", () => {
-    expect(after(Option.some(first), sight({ fresh: true }), "answer")).toEqual(Option.some({ at: 10_000, turn: 1 }))
+    expect(after(Option.some(first), sight({ fresh: true }), "answer")).toEqual(Option.some({ at: 10_000, turn: 1, row: 2 }))
+    expect(after(none, sight({ fresh: true }), "answer")).toEqual(Option.some({ at: 10_000, turn: 1, row: 1 }))
+    // A look past the window in a later turn starts a new row.
+    expect(after(Option.some(first), sight({ fresh: true, turn: 2, at: LOOK_WINDOW_MS + 1 }), "answer")).toEqual(Option.some({ at: LOOK_WINDOW_MS + 1, turn: 2, row: 1 }))
     expect(after(Option.some(first), sight(), "end-turn")).toEqual(Option.some(first))
     expect(Option.isNone(after(Option.some(first), sight({ running: false }), "answer"))).toBe(true)
   })
@@ -241,5 +262,92 @@ describe("a split sleep poll (law: second look catches split sleeps)", () => {
     expect(looks.poll("ses_a", { seconds: 150 }, 400_000).verdict).toBe("end-turn")
     looks.woke("ses_a")
     expect(looks.poll("ses_a", { seconds: 150 }, 400_000 + 150_000 + 300_001).verdict).toBe("answer")
+  })
+})
+
+describe("looks in a row at running work (law: waits without sleep polls)", () => {
+  test("the third look in a row at a still-running shell ends the turn though each shows new output; the second answers", () => {
+    const looks = makeLooks()
+    const noisy = { running: true, fresh: true }
+    const verdicts = [0, 20_000, 40_000].map((at) => looks.look("ses_a", "sh_1", noisy, at).verdict)
+    expect(verdicts).toEqual(["answer", "answer", "end-turn"])
+    expect(LOOKS_IN_A_ROW).toBe(3)
+  })
+
+  test("a row is broken by a look past the window in a later turn, and ends with the work", () => {
+    const looks = makeLooks()
+    const noisy = { running: true, fresh: true }
+    looks.look("ses_a", "sh_1", noisy, 0)
+    looks.look("ses_a", "sh_1", noisy, 20_000)
+    looks.woke("ses_a")
+    expect(looks.look("ses_a", "sh_1", noisy, 20_000 + LOOK_WINDOW_MS + 1).verdict).toBe("answer")
+    expect(looks.look("ses_a", "sh_1", { running: false, fresh: true }, 100_000).verdict).toBe("answer")
+    expect(looks.look("ses_a", "sh_1", noisy, 101_000).verdict).toBe("answer")
+  })
+
+  test("the answer names the shell and the row, and says to end the turn and be woken", () => {
+    expect(rowEndsText("sh_1")).toStartWith(`${TURN_ENDS} (sh_1: still running at look 3 in a row`)
+    expect(rowEndsText("sh_1")).toContain("End your turn now")
+  })
+})
+
+describe("a foreground wait refused before it sleeps (law: waits without sleep polls)", () => {
+  const refusal = (input: { readonly command: string; readonly background?: boolean }) => Option.getOrUndefined(makeLooks().refuse("ses_a", input, 0))
+
+  test("a wait-until loop over a look that sleeps 5 s or more a round is refused at once, naming background, the handle's wait and a monitor", () => {
+    const loops = [
+      "while ! grep -q '^EXIT' run.log; do sleep 20; done; tail -3 run.log",
+      "until grep -q \"CHAIN2-DONE\" chain.out; do sleep 15; done; sh next.sh",
+      "while pgrep -f pager-run.ts >/dev/null; do sleep 5; done; echo done",
+      "while kill -0 80966 2>/dev/null || kill -0 99010 2>/dev/null; do sleep 20; done; echo done",
+      "for i in $(seq 1 18); do grep -q '^EXIT' pilot.log && break; sleep 30; done; grep -c '^ok' pilot.log",
+      "until [ -f find-3.log ] && grep -q ' ok, ' find-3.log; do sleep 15; done",
+      "while [ $(grep -c rc= find3.out 2>/dev/null || echo 0) -lt 3 ]; do sleep 15; done",
+      "until curl -sf localhost:3000 >/dev/null; do sleep 5; done",
+    ]
+    for (const command of loops) {
+      const text = refusal({ command })
+      expect(text, command).toStartWith(LOOP_REFUSED)
+      expect(text, command).toContain("background: true")
+      expect(text, command).toContain("h.wait(ms)")
+      expect(text, command).toContain("monitor")
+    }
+  })
+
+  test("not refused: the loop run with background: true, a backoff under 5 s, a loop that does work, a first sleep or sleep-then-look", () => {
+    for (const input of [
+      { command: "while ! grep -q '^EXIT' run.log; do sleep 20; done; tail -3 run.log", background: true },
+      { command: "until curl -sf localhost:3000; do sleep 1; done" },
+      { command: "while [ $i -lt 100 ]; do bun snap.ts > out/$i.txt; i=$((i+1)); sleep 30; done" },
+      { command: "sleep 280" },
+      { command: "sleep 240; tail -5 gate.log" },
+    ])
+      expect(refusal(input), input.command).toBeUndefined()
+  })
+
+  test("a repeated sleep or sleep-then-look is refused before it sleeps: in the same turn, or within the repeat window", () => {
+    const looks = makeLooks()
+    looks.woke("ses_a")
+    expect(Option.isNone(looks.refuse("ses_a", { command: "sleep 280" }, 0))).toBe(true)
+    looks.run("ses_a", { command: "sleep 280" }, 280_000)
+    looks.woke("ses_a")
+    // The WB session's sleep 280 then sleep 240: the second never sleeps.
+    expect(Option.getOrUndefined(looks.refuse("ses_a", { command: "sleep 240" }, 281_000))).toStartWith(POLL_REFUSED)
+    const other = makeLooks()
+    other.woke("ses_a")
+    other.run("ses_a", { command: "sleep 240; tail -5 gate.log" }, 240_000)
+    other.woke("ses_a")
+    const text = Option.getOrUndefined(other.refuse("ses_a", { command: "sleep 230; tail -3 gate2.log" }, 250_000))
+    expect(text).toStartWith(POLL_REFUSED)
+    expect(text).toContain("background: true")
+    // Past the window, in a later turn, it runs.
+    expect(Option.isNone(other.refuse("ses_a", { command: "sleep 230; tail -3 gate2.log" }, 240_000 + 2 * 240_000 + 1))).toBe(true)
+    // A look with no sleep is never refused before it runs.
+    expect(Option.isNone(other.refuse("ses_a", { command: "tail -3 gate2.log" }, 250_000))).toBe(true)
+  })
+
+  test("the riff's wider lookers count: stat, sed, awk, cut, jq, sqlite3 after a sleep make a poll", () => {
+    for (const look of ["stat out.bin", "sed -n 1,5p run.log", "awk '/ok/' run.log", "cut -c1-80 run.log", "jq .state run.json", "sqlite3 db.sqlite 'select 1'"])
+      expect(Option.isSome(pollOf({ command: `sleep 30; ${look}` })), look).toBe(true)
   })
 })

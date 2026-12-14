@@ -60,6 +60,7 @@
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Context, Effect, type JsonSchema, Layer, Option, Predicate, Schema, Stream } from "effect"
 import { description, KernelInput } from "@dotfiles/opencode-kernel/description"
+import { headerOf } from "@dotfiles/opencode-kernel/header"
 import { Engine, enginesOf, guardForeign, Named, settle, routedSnapshots, routedWorkers, SessionEngines } from "@dotfiles/opencode-kernel/engine"
 import * as Frozen from "@dotfiles/opencode-kernel/frozen"
 import type { Reply } from "@dotfiles/opencode-kernel/attachment"
@@ -308,6 +309,8 @@ export const make = (
                 code: input.code,
                 reset: input.reset === true,
                 description: Option.fromUndefinedOr(input.description),
+                // A cell the model gave no description is named by what it ran.
+                header: () => headerOf(Option.getOrElse(Option.fromUndefinedOr(journal.metadata().operations), () => [])),
                 automation: Predicate.isNotUndefined(context.automation),
                 // Read while the cell's calls wait, in interrupt mode; a host that cannot say has no ask open.
                 asking: Effect.suspend(() => ctx.permission.list({ sessionID: context.sessionID })).pipe(

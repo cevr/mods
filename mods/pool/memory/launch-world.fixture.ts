@@ -22,8 +22,11 @@ const HOUR = 3_600_000
 const WEEK = 7 * 24 * 3_600_000
 const ANTHROPIC = PoolId.make("anthropic")
 export const GO = PoolId.make("opencode-go")
-export type Third = "agrees" | "silent" | "refuses" | "skewed" | "legacy"
+export type Third = "agrees" | "silent" | "hangs" | "refuses" | "skewed" | "legacy"
+/** The times the launching host asked "third" (a lease ask or a report), whatever came back. */
+export const asked = { third: 0 }
 export const silentPeerWorld = (third: Third, now = NOW, via = Option.none<Peers["Service"]>()) => Effect.gen(function* () {
+  asked.third = 0
   const pools = new Map<string, Model.Pool["Service"]>()
   const boot = (host: string, names: ReadonlyArray<string>) => Effect.gen(function* () {
     const unreachable = (name: string, message: string) => new PeerUnreachable({ peer: name, message })
@@ -33,6 +36,9 @@ export const silentPeerWorld = (third: Third, now = NOW, via = Option.none<Peers
     const network = Layer.succeed(Peers, Peers.of({
       names,
       report: (name) => Effect.gen(function* () {
+        if (altered(name)) asked.third += 1
+        // A peer whose ssh connects and never answers: the ssh layer's own timeout (TIMEOUT_MS, 15 s) is its only end.
+        if (altered(name) && third === "hangs") return yield* Effect.flatMap(Effect.sleep("15 seconds"), () => unreachable(name, "no answer in 15s"))
         if (altered(name) && Option.isSome(via)) return yield* via.value.report(name)
         if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
         const report = yield* Effect.flatMap(other(name), (pool) => pool.report)
@@ -42,6 +48,8 @@ export const silentPeerWorld = (third: Third, now = NOW, via = Option.none<Peers
         return report
       }),
       lease: (name, message) => Effect.gen(function* () {
+        if (altered(name) && message._tag === "Ask") asked.third += 1
+        if (altered(name) && third === "hangs") return yield* Effect.never
         if (altered(name) && Option.isSome(via)) return yield* via.value.lease(name, message)
         if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
         if (altered(name) && third === "refuses" && message._tag === "Ask") return { granted: false, reason: "it lent the lease to another host" }
@@ -67,7 +75,7 @@ export const silentPeerWorld = (third: Third, now = NOW, via = Option.none<Peers
   yield* boot("workbox", ["mac", "third"])
   yield* boot("third", ["mac", "workbox"])
   const mac = yield* boot("mac", ["workbox", "third"])
-  return (providerID: string, model: string) => mac.reserveLaunch({ providerID, model, sessionID: "parent", launchID: `${providerID}-one` })
+  return (providerID: string, model: string, launchID = "one") => mac.reserveLaunch({ providerID, model, sessionID: "parent", launchID: `${providerID}-${launchID}` })
 })
 
 

@@ -50,7 +50,7 @@ const accounts = (...credentials: ReadonlyArray<string>) => Story.given(LoginsLi
 const reading = (fields: Partial<QuotaReading> = {}): QuotaReading => ({ at: T0, windows: [], ...fields })
 
 /** Place a request of `sessionID` and assert the account it goes out on, at `at`. */
-const placed = (sessionID: string, credentialID: string, at: number, kind: RequestKind = "primary", admitted: { readonly eligible?: ReadonlyArray<string> } = {}) =>
+const placed = (sessionID: string, credentialID: string, at: number, kind: RequestKind = "primary", admitted: { readonly eligible?: ReadonlyArray<string>; readonly paced?: ReadonlyArray<string> } = {}) =>
   [
     Story.when(PlaceRequest.make({ sessionID, kind, ...admitted })),
     Story.then(RequestPlaced.make({ sessionID, kind, credentialID, at })),
@@ -373,6 +373,37 @@ describe("a session's cache keeps its account", () => {
       Story.when(TakeReading.make({ credentialID: "a", reading: refusal })),
       Story.then(ReadingTaken.make({ credentialID: "a", reading: refusal, hold: { kind: "rate-limit", until: T0 + HOUR, at: T0 + MINUTE, refusedUntil: T0 + HOUR } })),
       ...placed("s1", "b", T0 + MINUTE),
+    )
+  })
+
+  // The law (the daily riff 2026-12-14): a session whose cache lives on a login under 85% of its limits keeps that
+  // login while the cache lives, though the pace leaves the login out of new work past its even line; mid-lifetime
+  // moves (a login at half its week left for one at a third) wrote the whole prompt again. Only the pace yields: a
+  // refusal, a hold or a spent window still moves it, and so does a login at 85% or more.
+  test("it stays on a login under 85% that the pace alone leaves out of new work, and leaves one at 85%", () => {
+    const now = T0 + MINUTE
+    const week = (used: number) => ({ name: "7d", utilization: used, resetAt: now + 6 * 24 * HOUR })
+    const short = { name: "5h", utilization: 0.1, resetAt: now + HOUR }
+    const warm = (used: number) => ({ credentialID: "a", live: 0, load: 0, noRoom: false, reading: reading({ at: now, windows: [short, week(used)] }) })
+    // b reports no week: past its even line, the pace sends new work only there.
+    const weekless = { credentialID: "b", live: 0, load: 0, noRoom: false, reading: reading({ at: now, windows: [short], absent: [{ name: "7d", at: now }] }) }
+    const half = dispatchPace([warm(0.5), weekless], now, {}, 0.01)
+    expect(half).toMatchObject({ ok: true, eligible: ["b"], paced: ["a"] })
+    const near = dispatchPace([warm(0.86), weekless], now, {}, 0.01)
+    expect(near).toMatchObject({ ok: true, eligible: ["b"], paced: ["a"] })
+    const admitted = (pace: typeof half) => ({ eligible: pace.eligible ?? [], paced: pace.paced ?? [] })
+    return run(
+      accounts("a", "b"),
+      Story.given(took("s1", "a", 1, T0), took("s2", "a", 1, T0), took("s3", "a", 1, T0)),
+      Story.clock(now),
+      ...read("a", warm(0.5).reading),
+      ...read("b", weekless.reading),
+      ...placed("s1", "a", now, "primary", admitted(half)),
+      ...read("a", warm(0.86).reading),
+      ...placed("s2", "b", now, "primary", admitted(near)),
+      ...read("a", warm(0.5).reading),
+      // Left out for a hard reason (no pace named it), the warm login gives way.
+      ...placed("s3", "b", now, "primary", { eligible: ["b"] }),
     )
   })
 

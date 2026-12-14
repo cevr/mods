@@ -37,6 +37,16 @@ const failure = (input: unknown): string => {
 const jsonSchema = (schema: Schema.Top) => Schema.toJsonSchemaDocument(schema, { onExcessProperty: "error" })
 
 describe("toolInput", () => {
+  test("null on an optional field is the field left out, in a list's items too; a required field still refuses it", () => {
+    const Listed = toolInput(Schema.Struct({
+      name: Schema.optional(Schema.String),
+      items: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, note: Schema.optional(Schema.String), kept: Schema.optional(Schema.NullOr(Schema.String)) }))),
+    }))
+    const sent = '{"name":null,"items":[{"id":"a","note":null,"kept":null}]}'
+    expect(Schema.decodeUnknownSync(Schema.fromJsonString(Listed))(sent)).toEqual(Schema.decodeUnknownSync(Schema.fromJsonString(Listed))('{"items":[{"id":"a","kept":null}]}'))
+    expect(() => Schema.decodeUnknownSync(Schema.fromJsonString(Input))('{"id":null}')).toThrow("Expected")
+  })
+
   test("a numeric string in a number field decodes as its number", () => {
     expect(decode({ id: "16" })).toEqual({ id: 16 })
     expect(decode({ id: 16, limit: " 5 ", seconds: "1.5" })).toEqual({ id: 16, limit: 5, seconds: 1.5 })

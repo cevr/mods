@@ -143,6 +143,11 @@ export const PlaceRequest = Schema.TaggedStruct("PlaceRequest", {
    * them. Absent: the admission named none (unmeasured), every account is.
    */
   eligible: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * The logins the admission left out for its pace alone (pace.ts `Pace.paced`): the run's cache keeps one of them
+   * while it is under the soft quota warning (placement.ts `SOFT_QUOTA_WARNING`).
+   */
+  paced: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The model it asks for: a compaction stays on its warm login only while that login serves the model. */
   model: Schema.optionalKey(Schema.String),
 })
@@ -279,7 +284,7 @@ const placeRequest = (
   const warm = cachedOn(state, command.sessionID, now, rules, Option.fromUndefinedOr(command.cacheOf)).pipe(
     Option.filter((id) => command.kind === "compaction" && state.credentials.includes(id) && !heldFor(state, id, now, Option.fromUndefinedOr(command.model))),
   )
-  const choice = Option.getOrUndefined(warm) ?? pinned ?? rank(state, command.sessionID, now, rules, command.cacheOf, command.eligible)[0]
+  const choice = Option.getOrUndefined(warm) ?? pinned ?? rank(state, command.sessionID, now, rules, command.cacheOf, command.eligible, command.paced)[0]
   if (choice === undefined) return Effect.fail(new NoAccount({ sessionID: command.sessionID, kind: command.kind }))
   // Placement ranks held accounts last: a held choice means every account is held.
   if (held(state, choice, now)) return Effect.fail(heldPool(state, command.sessionID, command.kind, now))

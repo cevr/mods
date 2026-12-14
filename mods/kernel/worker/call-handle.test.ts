@@ -7,6 +7,7 @@ import type { Json } from "../frame.ts"
 import { liveCall, runtimeOf, settledCall, type CallHandle } from "./call-handle.ts"
 import { awaited, scripted } from "./call-handle.fixture.ts"
 import { handleLaws } from "./handle-laws.ts"
+import type { WaitLimit } from "./shell-handle.ts"
 
 /** One of the handle's methods, as an Effect. */
 const step = (act: () => Promise<CallHandle>) => Effect.promise(act)
@@ -35,6 +36,22 @@ describe("a call handle", () => {
       yield* step(() => handle.wait(500))
       expect([handle.state, handle.value]).toEqual(["done", "the page"])
       expect(asked).toEqual([["get", { id: "h_1" }], ["wait", { id: "h_1", ms: 500 }]])
+    }))
+
+  it.effect("a wait takes its limit as agents write it, and a wrong one throws naming the forms", () =>
+    Effect.gen(function* () {
+      const { handles, asked } = scripted({ state: "open", kind: "call" }, { state: "open", kind: "call" }, { state: "open", kind: "call" })
+      const handle = liveCall({ id: "h_1", tool: "webfetch", state: "running", runtimeMs: 0 }, handles)
+      yield* step(() => handle.wait({ ms: 70 }))
+      yield* step(() => handle.wait({ timeout: 80 }))
+      yield* step(() => handle.wait({ timeoutMs: 90 }))
+      expect(asked).toEqual([70, 80, 90].map((ms) => ["wait", { id: "h_1", ms }]))
+      // A cell may pass anything: a method signature takes it, as a cell's call does.
+      const loose: { wait(limit?: WaitLimit | string): Promise<CallHandle> } = handle
+      const why = yield* Effect.flip(Effect.try({ try: () => loose.wait("soon"), catch: (error) => error }))
+      expect(why).toBeInstanceOf(TypeError)
+      expect(why).toHaveProperty("message", 'wait takes the most to wait in ms: wait(5000), wait({ ms: 5000 }), wait({ timeout: 5000 }) or wait({ timeoutMs: 5000 }), not "soon"')
+      expect(asked.length).toBe(3)
     }))
 
   it.effect("names how a call ended without a value: failed, refused, lost, stopped", () =>
