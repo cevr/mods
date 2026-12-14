@@ -1,5 +1,7 @@
-// The law at a subagent's finish (the daily riff 2026-12-13): when a subagent's turn ends for good (its idle; it
-// reports to its parent), keep-warm keeps neither its cache nor its parent's for the shells it left running. In any
+// The law at a subagent's finish (the daily riffs 2026-12-13 and 2026-12-14): when a subagent's turn ends for good (an
+// idle holding nothing back: it reports to its parent), keep-warm keeps neither its cache nor its parent's for the
+// detached shells it left running. An idle holding its own work (a shell not started detached) is no finish: the fork
+// withholds the report and that work's end wakes it, so it waits on that work. In any
 // order of the parent's and the subagent's turns, calls, shells and requests, nothing is pinged for either after the
 // subagent's finish until one of them begins again, and their schedules are gone. The shells themselves are ended by
 // the host (the fork's job settlement); keep-warm only stops counting them as work that resumes a session.
@@ -11,7 +13,7 @@ import { rest } from "@dotfiles/decider/sabbath"
 import { pingCostUsd, type Prices } from "../keep-warm.ts"
 import { KeepWarm, layer } from "../keep-warm-model.ts"
 import { WarmHost, type WarmSchedule, WarmSchedules } from "../service.ts"
-import { makeWaits, ownWork, waitingFrom } from "./keep-warm.ts"
+import { heardIdle, type IdleItem, makeWaits, waitingFrom } from "./keep-warm.ts"
 
 const MINUTE = 60_000
 const TTL = 5 * MINUTE
@@ -68,7 +70,9 @@ const against = <A>(body: (keep: KeepWarm["Service"], w: World) => Effect.Effect
   )
 
 /** The background an idle lists: each item names the session that owns it (packages/plugin SessionIdleBackground). */
-type Listed = ReadonlyArray<{ readonly sessionID: string }>
+type Listed = ReadonlyArray<IdleItem>
+/** A shell `sessionID` started detached: it holds back no report. */
+const detached = (sessionID: string): IdleItem => ({ sessionID, kind: "shell", detached: true })
 
 const steps = (keep: KeepWarm["Service"], w: World) => {
   const request = (sessionID: string) =>
@@ -89,9 +93,8 @@ const steps = (keep: KeepWarm["Service"], w: World) => {
       keep.stepEnded(sessionID, PREFIX).pipe(
         Effect.andThen(Effect.sync(() => {
           w.running.delete(sessionID)
-          // What cmd/cache/keep-warm.ts does at `experimental.idle`: a subagent's idle is its finish.
-          if (sessionID === CHILD) w.waits.finished(sessionID)
-          else w.waits.idle(sessionID, ownWork(sessionID, listed))
+          // What cmd/cache/keep-warm.ts does at `experimental.idle`.
+          heardIdle(w.waits, sessionID, sessionID === CHILD, listed)
         })),
         Effect.andThen(keep.ended(sessionID)),
       ),
@@ -111,7 +114,7 @@ const generator = (seed: number) => {
 }
 
 describe("keep-warm at a subagent's finish", () => {
-  it.effect("a subagent that finishes leaving a shell running: no ping for it or its parent after, no schedule kept", () =>
+  it.effect("a subagent that finishes leaving a detached shell running: no ping for it or its parent after, no schedule kept", () =>
     against((keep, w) =>
       Effect.gen(function* () {
         const step = steps(keep, w)
@@ -120,11 +123,11 @@ describe("keep-warm at a subagent's finish", () => {
         // The parent's turn ends waiting on its subagent (an item it owns).
         yield* step.end(PARENT, [{ sessionID: PARENT }])
         yield* step.wait(MINUTE)
-        // The subagent starts a background shell and finishes.
-        yield* step.end(CHILD, [{ sessionID: CHILD }])
+        // The subagent starts a detached shell and finishes.
+        yield* step.end(CHILD, [detached(CHILD)])
         // Its report wakes the parent, whose next turn ends with only the subagent's shell listed.
         yield* step.begin(PARENT)
-        yield* step.end(PARENT, [{ sessionID: CHILD }])
+        yield* step.end(PARENT, [detached(CHILD)])
         const finished = yield* Clock.currentTimeMillis
         yield* step.wait(3 * 60 * MINUTE)
         expect(w.pings.filter((ping) => ping.at >= finished)).toEqual([])
@@ -132,10 +135,33 @@ describe("keep-warm at a subagent's finish", () => {
       }),
     ))
 
+  it.effect("a subagent whose idle holds its own shell has not finished: it and its parent are kept warm until the shell wakes it", () =>
+    against((keep, w) =>
+      Effect.gen(function* () {
+        const step = steps(keep, w)
+        yield* step.begin(PARENT)
+        yield* step.begin(CHILD)
+        yield* step.end(PARENT, [{ sessionID: PARENT, kind: "subagent" }])
+        // A shell it did not start detached: the fork withholds its report until the shell ends.
+        yield* step.end(CHILD, [{ sessionID: CHILD, kind: "shell" }])
+        const idle = yield* Clock.currentTimeMillis
+        yield* step.wait(20 * MINUTE)
+        const pinged = (sessionID: string) => w.pings.filter((ping) => ping.sessionID === sessionID && ping.at > idle).map((ping) => (ping.at - idle) / MINUTE)
+        expect(pinged(CHILD)).toEqual([4, 8, 12, 16, 20])
+        expect(pinged(PARENT).length).toBeGreaterThan(0)
+        // The shell's end wakes it; its next idle holds nothing: now it is done.
+        yield* step.begin(CHILD)
+        yield* step.end(CHILD, [])
+        const done = yield* Clock.currentTimeMillis
+        yield* step.wait(60 * MINUTE)
+        expect(w.pings.filter((ping) => ping.sessionID === CHILD && ping.at > done)).toEqual([])
+      }),
+    ))
+
   /** The background of a parent's idle: its own subagent while it runs, and every shell the subagent left. */
   const parentListed = (childTurn: boolean, shells: number): Listed => [
     ...[{ sessionID: PARENT }].filter(() => childTurn),
-    ...Array.from({ length: shells }, () => ({ sessionID: CHILD })),
+    ...Array.from({ length: shells }, () => (detached(CHILD))),
   ]
 
   /** One random move of the two sessions: what each may do now, the one `choice` names. */
@@ -149,7 +175,7 @@ describe("keep-warm at a subagent's finish", () => {
         [childTurn, Effect.suspend(() => step.call(CHILD, `call_${++run.calls}`))],
         [childTurn && !idleCalls, Effect.suspend(() => Effect.forEach(Array.from({ length: run.calls }, (_, each) => `call_${each + 1}`), (id) => step.settle(CHILD, id), { discard: true })).pipe(Effect.andThen(step.next(CHILD)))],
         [childTurn, Effect.sync(() => void (run.shells += 1))],
-        [childTurn && idleCalls, Effect.suspend(() => step.end(CHILD, Array.from({ length: run.shells }, () => ({ sessionID: CHILD })))).pipe(
+        [childTurn && idleCalls, Effect.suspend(() => step.end(CHILD, Array.from({ length: run.shells }, () => (detached(CHILD))))).pipe(
           Effect.andThen(Clock.currentTimeMillis),
           Effect.map((at) => void (run.finishedAt = at)),
         )],
@@ -178,7 +204,7 @@ describe("keep-warm at a subagent's finish", () => {
           }
           // The last finish, then the parent's last idle, the subagent's shells still listed.
           for (let each = 1; each <= run.calls; each++) yield* step.settle(CHILD, `call_${each}`)
-          yield* Effect.when(step.end(CHILD, Array.from({ length: run.shells + 1 }, () => ({ sessionID: CHILD }))), Effect.sync(() => w.running.has(CHILD)))
+          yield* Effect.when(step.end(CHILD, Array.from({ length: run.shells + 1 }, () => (detached(CHILD)))), Effect.sync(() => w.running.has(CHILD)))
           yield* Effect.when(step.begin(PARENT), Effect.sync(() => !w.running.has(PARENT)))
           yield* step.end(PARENT, parentListed(false, run.shells + 1))
           const last = yield* Clock.currentTimeMillis
