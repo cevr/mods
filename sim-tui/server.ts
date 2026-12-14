@@ -26,6 +26,9 @@ import { Agent } from "@opencode/schema/agent"
 import { Identifier } from "@opencode/schema/identifier"
 import { Model as ModelInfo } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
+import { Shell } from "@opencode/schema/shell"
+import { ShellResult } from "@opencode/core/shell/result"
+import { SessionOutline } from "@opencode/core/session/outline"
 
 /** The fixture's location (the fork's tui-client.ts `directory` and project). */
 export const DIRECTORY = "/tmp/opencode/packages/tui"
@@ -88,6 +91,20 @@ export const longShell = (input: { readonly id: string; readonly command: string
 /** A foreground shell call that runs `command` and exits 0 with `output`, within its step. */
 export const ranShell = (input: { readonly id: string; readonly command: string; readonly output: string }): Step =>
   Step.cases.Ran.make({ id: input.id, tool: "shell", target: input.command, output: input.output })
+const asJsonRecord = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
+/**
+ * A background shell's stop notice as the fork's shell makes it (core `ShellResult`), for a command that ended as
+ * `status` with `exit`: its state is the fork's own decision for that end, read through a user shell's completion,
+ * which every fork build makes, so no test hands the transcript a state no shell sends.
+ */
+export const shellEnd = (input: { readonly id: string; readonly command: string; readonly output: string; readonly status: Shell.Status; readonly exit?: number }) => {
+  const exit = Option.match(Option.fromUndefinedOr(input.exit), { onNone: () => ({}), onSome: (code) => ({ exit: code }) })
+  const info = Shell.Info.make({ id: Shell.ID.make(input.id), status: input.status, command: input.command, cwd: "/tmp", shell: "/bin/sh", file: "/tmp/shell.log", metadata: {}, time: { started: 0, completed: 1 }, ...exit })
+  const capture = { output: input.output, truncated: false }
+  const { state } = ShellResult.userNotification({ info, capture }).metadata
+  const made = ShellResult.notification({ jobID: input.id, shellID: input.id, command: input.command, state, text: input.output, output: { ...capture, ...exit } })
+  return { text: made.text, description: input.command, metadata: asJsonRecord(made.metadata) }
+}
 /** A read call of the text file at `path`, which holds `output`, within its step. */
 /** A call of any other tool, answered within its step with `output`. */
 export const called = (input: {
@@ -231,7 +248,10 @@ const outlineEntry = (message: Message) => {
   // A notice the double holds is no stop notice (`notice`): its title is its description's first line, and its source is named.
   if (message.type === "synthetic") {
     const source = Option.match(Option.liftPredicate(message.metadata?.source, Predicate.isString), { onNone: () => ({}), onSome: (each) => ({ source: each }) })
-    return { ...base, ...source, summary: firstLine(message.description ?? "") }
+    // Its title as the real outline heads it (core SessionOutline): a shell's or worker's stop notice by how it ended.
+    const field = (key: string) => Option.getOrUndefined(Option.liftPredicate(message.metadata?.[key], Predicate.isString))
+    const summary = SessionOutline.summary({ type: "synthetic", text: message.description, source: field("source"), agent: field("agent"), state: field("state") })
+    return { ...base, ...source, summary }
   }
   // The step's last text with words in it names it.
   const last = Arr.findLast(message.content, (part): part is TextPart => part.type === "text" && part.text.trim() !== "")

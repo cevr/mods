@@ -4,9 +4,8 @@
 // transcript at the level the file opens on, then with the notice's line clicked open, at the width it is given.
 import { Array as Arr, Effect, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
-import { type Model, ranShell, reasoning, text } from "../../sim-tui/server.ts"
+import { type Model, ranShell, reasoning, shellEnd, text } from "../../sim-tui/server.ts"
 
-export type Ending = "completed" | "error"
 export const ASK = {
   finished: "Run the turn script.",
   failed: "Run the turn script again.",
@@ -17,12 +16,8 @@ const COMMAND = "sh /tmp/turn-a.sh 2>&1"
 /** What the shell answered: more lines than a notice's head shows, as in the recording. */
 export const OUTPUT = ["1 failure vitrine-storm-tests (LATEST, 1, 7)", "{", '  "message": "Server Error"', "}", "line 5", "line 6", "line 7"]
 const asJson = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
-/** A background shell's stop notice as the shell tool delivers it: its answer inside the envelope, its command as its title. */
-const shellNotice = (state: Ending) => ({
-  text: `<background-result kind="shell" id="sh_1" state="${state}" command="${COMMAND}">\n${OUTPUT.join("\n")}\n</background-result>`,
-  description: COMMAND,
-  metadata: asJson({ source: "shell", state }),
-})
+/** A background shell's stop notice as the fork's shell makes it for a command that exited `exit`: 0 finished, else failed. */
+const shellNotice = (exit: number) => shellEnd({ id: "sh_1", command: COMMAND, output: OUTPUT.join("\n"), status: "exited", exit })
 const handles = { text: "1 handle settled. Read each with `await tools.handles.get(id)`.", description: "1 handle settled", metadata: asJson({ source: "handles" }) }
 const worker = {
   text: '<background-result kind="subagent" id="w" state="completed">\nAll fixed.\n</background-result>',
@@ -57,10 +52,10 @@ export const play = (boot: App.BootOptions, key: string, seed: number, lines: Re
     Effect.gen(function* () {
       const frames: Record<string, { readonly folded: ReadonlyArray<string>; readonly opened: ReadonlyArray<string> }> = {}
       const after = {
-        finished: [shellNotice("completed")],
-        failed: [shellNotice("error")],
-        beside: [handles, shellNotice("completed"), worker],
-        inRow: [shellNotice("completed"), handles],
+        finished: [shellNotice(0)],
+        failed: [shellNotice(3)],
+        beside: [handles, shellNotice(0), worker],
+        inRow: [shellNotice(0), handles],
       }
       for (const each of ["finished", "failed", "beside", "inRow"] as const) {
         const ask = ASK[each]

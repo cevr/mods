@@ -6,9 +6,9 @@
 // `transcript.activityItem`, mods/prime/notices.ts `activityWords`): counted in it (`+ 2 commands, 1 tool, 1 shell
 // finished`), no row of its own, and drawn once when the row opens, as the last node of Prime's call group above it
 // (tui/notice.tsx). A notice first in a turn joins the row too, once the calls come, and opens where it came.
-import { Boolean as Bool, Effect, Schema } from "effect"
+import { Boolean as Bool, Effect } from "effect"
 import * as App from "../../sim-tui/app.ts"
-import { called, type Model, ranShell, text } from "../../sim-tui/server.ts"
+import { called, type Model, ranShell, shellEnd, text } from "../../sim-tui/server.ts"
 
 const FILE = "cmd/prime/prime-shell-notice-low.sim.test.tsx"
 /** Seeds this file runs: a seed plays every case. */
@@ -38,13 +38,10 @@ const CASES = [
 ] satisfies ReadonlyArray<{ readonly ask: string; readonly state: Ending; readonly between: boolean }>
 /** What each ending's shell answered. */
 const ANSWERS = { completed: "built in 2s", error: "1 error", cancelled: "built in 2s" } satisfies Record<Ending, string>
-const asJson = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
-/** A background shell's stop notice as the shell tool delivers it: its answer inside the envelope, its command as its title. */
-const shellNotice = (state: Ending) => ({
-  text: `<background-result kind="shell" id="s" state="${state}" command="bun run build">\n${ANSWERS[state]}\n</background-result>`,
-  description: "bun run build",
-  metadata: asJson({ source: "shell", state }),
-})
+/** How each ending's command ended: exit 0, exit 1, or stopped on request. */
+const ENDS = { completed: { status: "exited", exit: 0 }, error: { status: "exited", exit: 1 }, cancelled: { status: "killed" } } as const
+/** A background shell's stop notice as the fork's shell makes it for that end: its answer inside the envelope, its command as its title. */
+const shellNotice = (state: Ending) => shellEnd({ id: "sh_1", command: "bun run build", output: ANSWERS[state], ...ENDS[state] })
 let deliver: (sessionID: string, state: Ending) => void = () => {}
 const model: Model = ({ sessionID, text: prompt, step }) => {
   const played = CASES.find((each) => each.ask === prompt)
