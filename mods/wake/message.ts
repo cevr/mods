@@ -465,7 +465,7 @@ const listingOf = (entry: Entry, now: number): string => {
       ...(entry.everySeconds === undefined ? [] : [`every ${durationOf(entry.everySeconds * 1000)}`]),
       ...(entry.newSession === undefined ? [] : [`starts a session in ${entry.newSession.directory}`]),
       `note: ${entry.note}`,
-    ].join(" · ")
+    ].join(" · ") + (entry.newSession === undefined ? "" : `\n  prompt: ${JSON.stringify(entry.newSession.prompt)}`)
   return [
     `- ${entry.id}: monitor · ${entry.mode} · \`${entry.command}\` every ${durationOf(entry.intervalSeconds * 1000)}`,
     entry.until === undefined ? "until exit 0" : `until /${entry.until}/`,
