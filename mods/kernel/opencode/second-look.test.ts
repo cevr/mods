@@ -6,8 +6,9 @@ import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
-import { makeLooks, POLL_ENDS, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
-import { judge } from "./second-look.ts"
+import { Option, Schema } from "effect"
+import { LOOP_REFUSED, makeLooks, POLL_ENDS, POLL_REFUSED, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
+import { judge, screen } from "./second-look.ts"
 
 /** A finished check of sh_1 that shows nothing new while it runs, as the shell tool answers it. */
 const check = (): Extract<ToolHooks["execute.after"], { readonly status: "completed" }> => ({
@@ -62,5 +63,33 @@ describe("the second look's result", () => {
       return each.result.metadata?.[TURN_ENDS_KEY] === true
     })
     expect(marks).toEqual([false, false, false, true])
+  })
+})
+
+describe("the second look before a shell call runs (law: waits without sleep polls)", () => {
+  const before = (input: Schema.Json, tool = "shell"): ToolHooks["execute.before"] => ({
+    tool,
+    codemode: false,
+    sessionID: SessionID.make("ses_a"),
+    agent: Agent.ID.make("build"),
+    messageID: SessionMessage.ID.make("msg_a"),
+    id: Tool.CallID.make("call_b"),
+    input,
+  })
+
+  test("a foreground wait-until loop is refused before it runs; the same loop in the background, and another tool, pass", () => {
+    const looks = makeLooks()
+    const loop = "while ! grep -q '^EXIT' run.log; do sleep 20; done; tail -3 run.log"
+    expect(Option.getOrUndefined(screen(looks, before({ command: loop }), 0))).toStartWith(LOOP_REFUSED)
+    expect(Option.isNone(screen(looks, before({ command: loop, background: true }), 0))).toBe(true)
+    expect(Option.isNone(screen(looks, before({ command: loop }, "read"), 0))).toBe(true)
+  })
+
+  test("a repeat sleep-then-look is refused before it sleeps, after the first ran to its end", () => {
+    const looks = makeLooks()
+    const sleepTail = { command: "sleep 240; tail -5 gate.log" }
+    expect(Option.isNone(screen(looks, before(sleepTail), 0))).toBe(true)
+    judge(looks, { ...check(), input: sleepTail }, 240_000)
+    expect(Option.getOrUndefined(screen(looks, before(sleepTail), 241_000))).toStartWith(POLL_REFUSED)
   })
 })

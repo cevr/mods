@@ -61,13 +61,13 @@ import { listSubagents, runSubagent, subagentHandleOf } from "./subagent-handle.
 const MAX_STRAY_ERRORS = 20
 
 /** The least timer, in ms, a cell may not await with no tool call in flight: the second look's POLL_MIN_SECONDS. */
-const IDLE_TIMER_MS = 5_000
+export const IDLE_TIMER_MS = 5_000
 
 /** What a cell's refused idle timer throws. */
 class IdleTimer extends Data.TaggedError("IdleTimer")<{ readonly message: string }> {}
 
 /** The words a refused idle timer throws: what to use instead of sleeping. */
-const idleTimerText = (ms: number) =>
+export const idleTimerText = (ms: number) =>
   `A ${Math.round(ms / 100) / 10} s sleep with no tool call, subprocess or fetch in flight sleeps the turn away; it is refused. Run the work with background: true and end the turn (its end wakes you), wait on a handle (h.wait(ms)) or a job's wait, or start a monitor that wakes you when what you wait for shows.`
 
 /** What the evaluator asks of the host. */
@@ -631,9 +631,38 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   /** `pending`, counted in `working` until it settles. */
   const track = <A>(pending: Promise<A>): Promise<A> => {
     working++
-    const settle = () => void working--
+    const settle = () => {
+      working--
+      woke()
+      restLater()
+    }
     pending.then(settle, settle)
     return pending
+  }
+  // A wait on a timer is not compute (spec "How a cell ends"): once the running cell's code is idle with a timer of
+  // it armed, the host is told it rests, and its compute stands still until a timer rings or a call answers.
+  /**
+   * The running cell's timers that have not rung (an interval's, for the cell's life). A cleared one stays until its
+   * deadline: the cell may rest on it meanwhile, which is never compute.
+   */
+  const armed = new Set<ReturnType<typeof setTimer>>()
+  /** The running cell's sleeps that have not ended. */
+  let sleeping = 0
+  /** Whether the host was last told the running cell rests. */
+  let rested = false
+  const tell = (resting: boolean) => {
+    rested = resting
+    for (const id of Option.toArray(Option.flatMap(Option.fromUndefinedOr(host.current), (current) => current())))
+      for (const told of Option.toArray(Option.fromUndefinedOr(host.resting))) told(id, resting)
+  }
+  /** After the code running now, and what it settled: the cell rests if it is still running with a timer armed. */
+  const restLater = () =>
+    void sleep(0).then(() => {
+      if (running && !rested && armed.size + sleeping > 0) tell(true)
+    })
+  /** The cell's code runs again: it rests no more. */
+  const woke = () => {
+    if (rested) tell(false)
   }
   /** The last cut's record, as `kernel.cut` reads it. */
   let lastCut = Option.none<Json>()
@@ -679,13 +708,40 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   const sleep = Bun.sleep
   Bun.sleep = (ms: number | Date) => {
     Option.map(Option.liftPredicate(ms, Predicate.isNumber), refuseIdle)
-    if (running) sleeps++
-    return sleep(ms)
+    if (!running) return sleep(ms)
+    sleeps++
+    sleeping++
+    restLater()
+    return sleep(ms).finally(() => {
+      sleeping--
+      woke()
+      restLater()
+    })
+  }
+  /**
+   * Arms the timer `set` makes as the running cell's, until it rang. A companion sleep of the same `ms` starts first,
+   * so it ends just before the timer rings (equal deadlines ring in the order they were set): the cell wakes before
+   * the timer's code runs, and rests again after it. (An interval is not armed: its ticks stay compute.)
+   */
+  const arming = (ms: number, set: () => ReturnType<typeof setTimer>) => {
+    if (!running) return set()
+    let made = Option.none<ReturnType<typeof setTimer>>()
+    void sleep(ms).then(() => {
+      for (const timer of Option.toArray(made)) armed.delete(timer)
+      woke()
+      restLater()
+    })
+    const timer = set()
+    made = Option.some(timer)
+    armed.add(timer)
+    restLater()
+    return timer
   }
   globalThis.setTimeout = Object.assign((...args: Parameters<typeof setTimer>) => {
     Option.map(Option.liftPredicate(args[0], isResolver), () => refuseIdle(Number(args[1])))
-    return setTimer(...args)
+    return arming(Number(args[1]) || 0, () => setTimer(...args))
   }, setTimer)
+
   installHostGlobal(
     "attach",
     makeAttach(
@@ -831,6 +887,9 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
    * call can start.
    */
   const run = async (compiled: string): Promise<{ readonly value: Option.Option<unknown> } | { readonly thrown: unknown }> => {
+    armed.clear()
+    sleeping = 0
+    rested = false
     running = true
     setConsole(cellConsole)
     try {
@@ -1289,6 +1348,8 @@ export const descriptorTransport = (): Transport => {
       if (encoded._tag === "Oversized") return Promise.reject(new Error(oversized(encoded.size)))
       // Written now, flushed after: frames sent in one tick (a tick's calls) reach the host together.
       writer.write(encoded.bytes)
+      // A rest's end is out before the code that woke runs on: a loop after a timer never hides it from the host.
+      if (response.type === "resting") void writer.flush()
       queue = queue.then(async () => {
         await writer.flush()
       })

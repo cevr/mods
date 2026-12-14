@@ -123,11 +123,11 @@ const Init = Schema.Struct({
 })
 const initOf = Schema.decodeUnknownOption(Init)
 
-/** `fetch(url, init)`: the platform's HTTP client, its response streamed to the program as a `Response`. */
-export const fetchOf = () =>
+/** `fetch(url, init)`: the platform's HTTP client, its response streamed to the program as a `Response`; `inFlight` wraps each request. */
+export const fetchOf = (inFlight: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> = (work) => work) =>
   Host.fn(
     ([url, init]) =>
-      Effect.gen(function* () {
+      inFlight(Effect.gen(function* () {
         const options = Option.getOrElse(initOf(init), () => Init.make({}))
         const base = HttpClientRequest.make(options.method ?? "GET")(String(url), { headers: options.headers ?? {} })
         const request = Option.match(Option.fromUndefinedOr(options.body), { onNone: () => base, onSome: (body) => HttpClientRequest.bodyText(base, body) })
@@ -136,7 +136,7 @@ export const fetchOf = () =>
           onNone: () => Effect.fail(new Crossing({ name: "Error", message: "fetch: the HTTP client gave no web Response" })),
           onSome: (web) => Effect.succeed(new StreamingResponse(web)),
         })
-      }),
+      })),
     { type: "async" },
   )
 

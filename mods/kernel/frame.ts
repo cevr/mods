@@ -68,7 +68,8 @@ export interface Evaluation extends Schema.Schema.Type<typeof Evaluation> {}
  * open past its limit.
  */
 // "compute": a worker that yields while it computes (psychoscript) heard its cut when its compute ran out.
-export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking", "status", "compute"])
+// "timer": its code sat idle on its timers, no call in flight, past the waiting budget: a wait, never compute.
+export const CutReason = Schema.Literals(["waiting", "idle", "started", "asking", "status", "compute", "timer"])
 export type CutReason = typeof CutReason.Type
 
 /**
@@ -155,7 +156,10 @@ export const Response = Schema.Union([
    * over as the reply to `call` (never running it again), or answers it lost.
    */
   Schema.Struct({ type: Schema.Literal("rejoin"), call: Schema.String, key: Schema.String, cell: Schema.optionalKey(Schema.String) }),
-  /** The continuation of cell `id` waits on its timers alone (`resting`), or runs again at their deadline: its compute stands still while it rests. */
+  /**
+   * Cell `id` (the open cell, or its continuation) waits on its timers alone (`resting`), or runs again (a timer rang,
+   * a call answered): its compute stands still while it rests, and the open cell's wait runs instead.
+   */
   Schema.Struct({ type: Schema.Literal("resting"), id: Schema.String, resting: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, ...snapshotFields }),
   Schema.Struct({ type: Schema.Literal("restored"), id: Schema.String, names: Schema.Array(Schema.String) }),

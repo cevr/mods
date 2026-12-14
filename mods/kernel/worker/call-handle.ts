@@ -16,6 +16,7 @@
  */
 import { Clock, Effect, Option, Predicate, Schema } from "effect"
 import type { Json } from "../frame.ts"
+import { waitMs, type WaitLimit } from "./shell-handle.ts"
 
 /** Where a call stands: running, its value (`done`), its failure, stopped by `stop()`, refused by the owner, or lost with its server. */
 export type CallState = "running" | "done" | "failed" | "stopped" | "declined" | "lost"
@@ -82,8 +83,8 @@ const now = () => Effect.runSync(Clock.currentTimeMillis)
 
 /** A live call handle: the data, updated in place by each method. */
 export interface CallHandle extends CallHandleData {
-  /** Waits up to `ms` for the call's end (never past the cell's bound), then reads it. */
-  wait(ms?: number): Promise<CallHandle>
+  /** Waits up to `ms` (or `{ ms | timeout | timeoutMs }`) for the call's end (never past the cell's bound), then reads it. */
+  wait(ms?: WaitLimit): Promise<CallHandle>
   /** Reads where the call stands now. */
   refresh(): Promise<CallHandle>
   /** Stops the call's work; no letter follows. */
@@ -110,7 +111,7 @@ export const liveCall = (data: CallHandleData, handles: CallHandles): CallHandle
   }
   const refresh = () => act("get", { id: live.id })
   const methods: Pick<CallHandle, "wait" | "refresh" | "stop"> = {
-    wait: (ms) => act("wait", Option.match(Option.fromUndefinedOr(ms), { onNone: () => ({ id: live.id }), onSome: (most) => ({ id: live.id, ms: most }) })),
+    wait: (limit) => act("wait", Option.match(waitMs(limit), { onNone: () => ({ id: live.id }), onSome: (most) => ({ id: live.id, ms: most }) })),
     refresh,
     stop: () => {
       if (live.state !== "running") return settled()

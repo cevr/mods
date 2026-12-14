@@ -107,11 +107,15 @@ const usageOf = (result: { readonly tokens: { readonly cache: { readonly read: n
 export interface Waits {
   readonly tools: number
   readonly background: number
-  /** A subagent whose turn ended for good (its idle): the shells it left resume neither it nor its parent. */
+  /** A subagent whose turn ended for good (an idle holding nothing back): the detached shells it left resume neither it nor its parent. */
   readonly finished?: boolean
 }
 
-/** The waits heard from the host's events, kept in memory (a restart forgets them: the record alone answers then). */
+/**
+ * The waits heard from the host's events. Tool calls are memory (a restart cuts them, and the host wakes their
+ * owner); an idle's background and a subagent's finish are also kept durably (`waitsFrom`), for a restart does not
+ * end that work and no idle is heard again until it does.
+ */
 export interface WaitsLog {
   /** A tool call of the session starts (`session.tool.called`); a provider's own call runs inside its request and is not one. */
   readonly called: (sessionID: string, callID: string) => void
@@ -119,18 +123,24 @@ export interface WaitsLog {
   readonly settled: (sessionID: string, callID: string) => void
   /** The session went idle with `background` work it owns still running (`experimental.idle`, read by `ownWork`). */
   readonly idle: (sessionID: string, background: number) => void
-  /** A subagent went idle: it reported to its parent and its turn ended for good, whatever it left running. */
+  /** A subagent went idle holding nothing back (`heardIdle`): it reported to its parent and its turn ended for good. */
   readonly finished: (sessionID: string) => void
   /** A turn begins: the background its last idle listed is read again at its next idle. */
   readonly began: (sessionID: string) => void
   readonly removed: (sessionID: string) => void
   readonly of: (sessionID: string) => Waits
+  /** What of the session's waits outlives a restart: its idle's background and its finish; none when neither. */
+  readonly kept: (sessionID: string) => Option.Option<KeptWaits>
 }
 
-export const makeWaits = (): WaitsLog => {
+/** What `WaitsLog.kept` keeps of a session. */
+export const KeptWaits = Schema.Struct({ background: Schema.Number, finished: Schema.Boolean })
+export type KeptWaits = typeof KeptWaits.Type
+
+export const makeWaits = (restored: ReadonlyArray<readonly [string, KeptWaits]> = []): WaitsLog => {
   const calls = new Map<string, ReadonlySet<string>>()
-  const background = new Map<string, number>()
-  const done = new Set<string>()
+  const background = new Map(restored.flatMap(([sessionID, kept]) => Option.toArray(Option.liftPredicate([sessionID, kept.background] as const, () => kept.background > 0))))
+  const done = new Set(restored.flatMap(([sessionID, kept]) => Option.toArray(Option.liftPredicate(sessionID, () => kept.finished))))
   const callsOf = (sessionID: string) => calls.get(sessionID) ?? new Set<string>()
   return {
     called: (sessionID, callID) => void calls.set(sessionID, new Set([...callsOf(sessionID), callID])),
@@ -154,8 +164,46 @@ export const makeWaits = (): WaitsLog => {
       done.delete(sessionID)
     },
     of: (sessionID) => ({ tools: callsOf(sessionID).size, background: background.get(sessionID) ?? 0, finished: done.has(sessionID) }),
+    kept: (sessionID) =>
+      Option.liftPredicate({ background: background.get(sessionID) ?? 0, finished: done.has(sessionID) }, (kept) => kept.background > 0 || kept.finished),
   }
 }
+
+const WAITS = "keep-warm-waits/"
+const decodeKept = Schema.decodeUnknownOption(KeptWaits)
+const encodeKept = Schema.encodeSync(Schema.toCodecJson(KeptWaits))
+
+/** A waits log kept in the plugin's storage too: `save` writes what it keeps of a session after a change. */
+export interface DurableWaits extends WaitsLog {
+  readonly save: (sessionID: string) => Effect.Effect<void>
+}
+
+/**
+ * The waits log the plugin keeps, under `keep-warm-waits/<session>`, restored as it starts: a restart inside a
+ * waiting session's lifetime neither forgets the shell it waits on nor forgets that a subagent is done.
+ */
+export const waitsFrom = (ctx: Pick<Plugin.Context, "storage">): Effect.Effect<DurableWaits> =>
+  Effect.gen(function* () {
+    const page = yield* ctx.storage.scan({ prefix: WAITS, limit: 10_000 }).pipe(Effect.orElseSucceed(() => ({ entries: [] })))
+    const restored = page.entries.flatMap((entry) => Option.toArray(Option.map(decodeKept(entry.value), (kept) => [entry.key.slice(WAITS.length), kept] as const)))
+    const log = makeWaits(restored)
+    const saved = new Map(restored)
+    return {
+      ...log,
+      save: (sessionID) =>
+        Effect.suspend(() => {
+          const now = log.kept(sessionID)
+          const before = Option.fromUndefinedOr(saved.get(sessionID))
+          if (Option.makeEquivalence(sameKept)(now, before)) return Effect.void
+          return Option.match(now, {
+            onNone: () => Effect.sync(() => void saved.delete(sessionID)).pipe(Effect.andThen(ctx.storage.remove(WAITS + sessionID))),
+            onSome: (kept) => Effect.sync(() => void saved.set(sessionID, kept)).pipe(Effect.andThen(ctx.storage.set(WAITS + sessionID, encodeKept(kept)))),
+          }).pipe(Effect.ignoreCause)
+        }),
+    }
+  })
+
+const sameKept = (left: KeptWaits, right: KeptWaits) => left.background === right.background && left.finished === right.finished
 
 /**
  * How much of an idle's background the session owns. A descendant's item (a shell a subagent left) is listed for
@@ -163,6 +211,35 @@ export const makeWaits = (): WaitsLog => {
  */
 export const ownWork = (sessionID: string, background: ReadonlyArray<{ readonly sessionID: string }>): number =>
   background.filter((item) => String(item.sessionID) === sessionID).length
+
+/**
+ * An item an idle lists (packages/plugin `SessionIdleBackground`), as the host hands it: a shell's job record also
+ * says whether it was started `detached` (packages/core job/recovery.ts `Shell`).
+ */
+export interface IdleItem {
+  readonly sessionID: string
+  readonly kind?: string
+  readonly detached?: boolean
+}
+
+/**
+ * How much of an idle's background holds a subagent's report back: every item it owns but a shell started detached
+ * (the fork's subagent-report `prepare`: such a shell neither holds the report nor ends with it).
+ */
+export const heldWork = (sessionID: string, background: ReadonlyArray<IdleItem>): number =>
+  background.filter((item) => String(item.sessionID) === sessionID && !(item.kind === "shell" && item.detached === true)).length
+
+/**
+ * What an idle tells the waits. A root waits on the work it owns. A subagent holding work back is not done: the fork
+ * withholds its report and that work's end wakes it, so it waits on it as a root does. One holding nothing reports
+ * to its parent and its turn has ended for good, whatever detached shell it left (`finished`).
+ */
+export const heardIdle = (waits: WaitsLog, sessionID: string, subagent: boolean, background: ReadonlyArray<IdleItem>): void => {
+  if (!subagent) return waits.idle(sessionID, ownWork(sessionID, background))
+  const held = heldWork(sessionID, background)
+  if (held === 0) return waits.finished(sessionID)
+  return waits.idle(sessionID, held)
+}
 
 /** Whether `t` falls in the Sabbath's rest at the place, and the current or next rest's span. */
 export const restOf = (t: number, place: Place = KNOWLTON) => rest(t, place)

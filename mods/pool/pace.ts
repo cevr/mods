@@ -139,6 +139,12 @@ const paceFields = {
    * (`eligibleFor`). A send outside the host's hooks (the cache's keepalive) goes out only on one of these.
    */
   eligible: Schema.optionalKey(Schema.Array(Schema.String)),
+  /**
+   * The open logins a measured ordinary dispatch leaves out for its pace alone (past their even line while others
+   * take new work): no refusal, hold, spent window or claim keeps them out. A run whose cache lives on one may stay
+   * there (placement.ts `SOFT_QUOTA_WARNING`); new work goes to the `eligible`.
+   */
+  paced: Schema.optionalKey(Schema.Array(Schema.String)),
 }
 export const Pace = Schema.Union([
   Schema.Struct({ ...paceFields, ok: Schema.Literal(true), retryAt: Schema.optionalKey(Schema.Never) }),
@@ -973,7 +979,11 @@ export function dispatchPace(
       reason: "the pool lists no logins; add or restore a login before trying again",
     }, alternatives)
   }
-  if (answer.admission !== "backed") return { ...answer, eligible }
+  if (answer.admission !== "backed") {
+    // What the pace alone left out: open logins it did not name. Each still serves a run whose cache is there.
+    const paced = open.flatMap((a) => Option.toArray(Option.liftPredicate(a.credentialID, (id) => !eligible.includes(id))))
+    return { ...answer, eligible, ...Arr.match(paced, { onEmpty: () => ({}), onNonEmpty: (ids) => ({ paced: ids }) }) }
+  }
   // Only primary work can spend a claim's room. Auxiliary work waits for ordinary room.
   const auxiliary = Option.fromUndefinedOr(policy.auxiliary)
   if (Option.isSome(auxiliary))

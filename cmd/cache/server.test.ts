@@ -10,7 +10,7 @@
 import { gzipSync } from "node:zlib"
 import { describe, expect, test } from "bun:test"
 import type { Tool } from "@opencode/plugin/effect"
-import { DateTime, Effect, Option, PubSub, Schema, type Scope, Stream } from "effect"
+import { DateTime, Effect, Exit, Option, PubSub, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import * as Memory from "@dotfiles/opencode-cache/memory/request-log"
 import type { CacheClock, SentClock, SessionSteps } from "@dotfiles/opencode-cache/request-log"
@@ -154,8 +154,19 @@ const start = (ledger: Memory.MemoryLedger, asked: Option.Option<PingAsked> = Op
           }),
       },
     } as unknown as Host
-    yield* make(() => Memory.layer(ledger), pinging).effect(host)
-    yield* settle
+    /** The plugin's copy runs in a scope of its own: a restart closes it and starts another on the same storage. */
+    const boot = Effect.gen(function* () {
+      const scope = yield* Scope.fork(yield* Scope.Scope)
+      yield* make(() => Memory.layer(ledger), pinging).effect(host).pipe(Scope.provide(scope))
+      yield* settle
+      return scope
+    })
+    let copy = yield* boot
+    const restart = Effect.gen(function* () {
+      yield* Scope.close(copy, Exit.void)
+      for (const name of Object.keys(hooks)) delete hooks[name]
+      copy = yield* boot
+    })
 
     /**
      * A request goes out on the session, as OpenCode sends it: `model.request`, where the pool names its login and
@@ -212,7 +223,7 @@ const start = (ledger: Memory.MemoryLedger, asked: Option.Option<PingAsked> = Op
     const clock = (input: Ask) => rpc().clock(input)
     /** The subagent tool as the plugin left it. */
     const lever = () => Option.getOrThrowWith(Option.fromUndefinedOr(levers.get("subagent")), () => "the plugin left the subagent tool as it was")
-    return { send, emit, ended, usage, steps, clock, told, running, metadata, lever, pings, spent }
+    return { send, emit, ended, usage, steps, clock, told, running, metadata, lever, pings, spent, restart }
   })
 
 const onTestClock = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) =>
@@ -471,6 +482,25 @@ describe("the cache ledger plugin", () => {
           const plugin = yield* waited(Option.some({ body: withPrompt, ttl: "5m" }), true)
           expect(plugin.pings.map((each) => each.refused)).toEqual([true])
           expect(plugin.spent).toEqual([])
+        }),
+      ))
+
+    test("a restart inside the cache's lifetime keeps what the session's request read: the ping after it still goes out", () =>
+      onTestClock(
+        Effect.gen(function* () {
+          const plugin = yield* start(Memory.make(), Option.some({ body: withPrompt, ttl: "1h" }))
+          yield* plugin.send("ses_root", body("Friday", 3), { ttl: "1h" })
+          yield* plugin.ended("ses_root", "msg_1", 0, 40_000)
+          plugin.running.add("ses_child_1")
+          yield* plugin.emit("session.execution.succeeded", { sessionID: "ses_root" })
+          yield* TestClock.adjust(30 * MINUTE)
+          yield* plugin.restart
+          yield* TestClock.adjust(25 * MINUTE)
+          yield* settle
+          yield* settle
+          yield* settle
+          expect(plugin.pings).toEqual([{ headers: { [CACHE_TTL_HEADER]: "1h", [KEEP_WARM_HEADER]: "1" }, refused: false }])
+          expect(plugin.spent).toEqual([0.02])
         }),
       ))
 

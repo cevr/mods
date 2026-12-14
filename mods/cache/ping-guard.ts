@@ -3,9 +3,10 @@
 // cache marker (the provider keeps a cache per lifetime: a request asking
 // another reads none of it), and the request's prefix unchanged up to its
 // last segment. The plugin takes both footprints at the same hook, so they
-// compare whichever side of the auth plugin's rewrite it runs on.
-import { Option } from "effect"
-import { firstChange, type Segment } from "./fingerprint.ts"
+// compare whichever side of the auth plugin's rewrite it runs on. What a restart keeps of a footprint
+// (`KeptFootprint`) is its model, lifetimes and one digest of its segments: the ping is held to the same prefix.
+import { Option, Schema } from "effect"
+import { firstChange, hash, type Segment } from "./fingerprint.ts"
 
 /** What a request reads from the cache. */
 export interface Footprint {
@@ -42,5 +43,38 @@ export const pingMismatch = (primary: Option.Option<Footprint>, ping: Footprint)
       if (seen.model !== ping.model) return Option.some("another model")
       if (namedOf(seen) !== namedOf(ping) || !sameLifetimes(seen.lifetimes, ping.lifetimes)) return Option.some("another cache lifetime")
       return Option.map(Option.fromUndefinedOr(firstChange(seen.segments, ping.segments)), (change) => `a changed prefix at ${change.segment}`)
+    },
+  })
+
+/** What outlives a restart of a footprint: its model and lifetimes, and its segments as their count and one digest. */
+export const KeptFootprint = Schema.Struct({
+  model: Schema.String,
+  named: Schema.OptionFromOptionalKey(Schema.String),
+  lifetimes: Schema.Array(Schema.String),
+  segments: Schema.Number,
+  digest: Schema.String,
+})
+export type KeptFootprint = typeof KeptFootprint.Type
+
+const digestOf = (segments: ReadonlyArray<Segment>): string => hash(segments.map((segment) => segment.hash).join("\n"))
+
+/** A footprint as a restart keeps it. */
+export const keptOf = (footprint: Footprint): KeptFootprint => ({
+  model: footprint.model,
+  named: footprint.named,
+  lifetimes: footprint.lifetimes,
+  segments: footprint.segments.length,
+  digest: digestOf(footprint.segments),
+})
+
+/** Why a ping would not read the prefix a kept footprint (one from before a restart) read; none when it would. */
+export const keptMismatch = (kept: Option.Option<KeptFootprint>, ping: Footprint): Option.Option<string> =>
+  Option.match(kept, {
+    onNone: () => Option.some("no request of the session was seen"),
+    onSome: (seen) => {
+      if (seen.model !== ping.model) return Option.some("another model")
+      if (Option.getOrElse(seen.named, () => "") !== namedOf(ping) || !sameLifetimes(seen.lifetimes, ping.lifetimes)) return Option.some("another cache lifetime")
+      if (ping.segments.length < seen.segments || digestOf(ping.segments.slice(0, seen.segments)) !== seen.digest) return Option.some("a changed prefix")
+      return Option.none()
     },
   })
