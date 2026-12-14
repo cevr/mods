@@ -449,6 +449,13 @@ const onceReceipt = (monitor: Monitor, now: number, more: ReadonlyArray<string>)
 export const cancelReceipt = (cancelled: ReadonlyArray<string>): string =>
   cancelled.length === 0 ? "Nothing was pending to cancel." : `Cancelled ${cancelled.join(", ")}.`
 
+/** The prompt an alarm gives the session it starts, whole and on one line under the alarm's own. */
+const promptLine = (starts: Option.Option<{ readonly prompt: string }>): string =>
+  Option.match(starts, {
+    onNone: () => "",
+    onSome: ({ prompt }) => `\n  prompt: "${prompt.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"`,
+  })
+
 const listingOf = (entry: Entry, now: number): string => {
   if (entry.kind === "latch")
     return [
@@ -465,7 +472,7 @@ const listingOf = (entry: Entry, now: number): string => {
       ...(entry.everySeconds === undefined ? [] : [`every ${durationOf(entry.everySeconds * 1000)}`]),
       ...(entry.newSession === undefined ? [] : [`starts a session in ${entry.newSession.directory}`]),
       `note: ${entry.note}`,
-    ].join(" · ") + (entry.newSession === undefined ? "" : `\n  prompt: ${JSON.stringify(entry.newSession.prompt)}`)
+    ].join(" · ") + promptLine(Option.fromNullishOr(entry.newSession))
   return [
     `- ${entry.id}: monitor · ${entry.mode} · \`${entry.command}\` every ${durationOf(entry.intervalSeconds * 1000)}`,
     entry.until === undefined ? "until exit 0" : `until /${entry.until}/`,
