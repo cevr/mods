@@ -25,7 +25,9 @@
 //   └─ scan-rows    ●──◆──○  implement  neon       1m 00s  reading mods/prime/units.ts
 //
 // A unit started by another unit's agent sits under it, its tree lines one
-// level per parent (`planted`). Only the subagent tree is drawn: which unit
+// level per parent (`planted`); on a phone a cell a level, past three levels its
+// depth (`4›`), and a nested row keeps its name's room. A unit with no live
+// agent that a live one sits under stays, dimmed, while any does. Only the subagent tree is drawn: which unit
 // waits for another's land is not in the dock's data.
 //
 // The stage is read from the dock's own data, never guessed: plan while a
@@ -301,9 +303,56 @@ export function planted(units: ReadonlyArray<Unit>): ReadonlyArray<Unit> {
   return [...drawn, ...units.filter((unit) => !kept.has(unit.name))]
 }
 
-/** The units the list shows, as trees (`planted`): the ones with no live agent only when asked (ctrl+o), after the live ones. */
-export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> =>
-  planted([...units.filter((unit) => !hidden(unit)), ...units.filter((unit) => all && hidden(unit))])
+/**
+ * The units with no live agent that a live unit sits under, at any depth: each stays, dimmed, as the line its live
+ * descendants hang from, so none is drawn under nothing. Once its last live descendant leaves, so does it.
+ */
+const keptParents = (units: ReadonlyArray<Unit>): ReadonlySet<string> => {
+  const byName = new Map(units.map((unit) => [unit.name, unit] as const))
+  const kept = new Set<string>()
+  for (const unit of units.filter((each) => !hidden(each))) {
+    let above = Option.flatMap(unit.parent, (name) => Option.fromUndefinedOr(byName.get(name)))
+    // Up while the parents have no live agent; a live one stands on its own, and a loop stops at a parent kept already.
+    while (Option.isSome(above) && hidden(above.value) && !kept.has(above.value.name)) {
+      kept.add(above.value.name)
+      above = Option.flatMap(above.value.parent, (name) => Option.fromUndefinedOr(byName.get(name)))
+    }
+  }
+  return kept
+}
+
+/**
+ * The units the list shows, as trees (`planted`): the ones with no live agent only when asked (ctrl+o), after the live
+ * ones; but a unit with none that a live unit sits under shows with the live ones, dimmed (`keptParents`).
+ */
+export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> => {
+  const kept = keptParents(units)
+  const first = (unit: Unit) => !hidden(unit) || kept.has(unit.name)
+  return planted([...units.filter(first), ...units.filter((unit) => all && !first(unit))])
+}
+
+/** The cells a wide row's tree lines take a level (`├─ `). */
+const LEVEL = Array.from(TREE.mid).length
+/** A unit's depth in the list: how many parents it is drawn under (`planted`). */
+export const depthOf = (unit: Pick<Unit, "branch">): number => Math.floor(cells(unit.branch) / LEVEL)
+/** The levels a phone's row indents, a cell each; deeper, a depth mark (`4›`) as wide says how deep. */
+export const NARROW_DEPTH_CAP = 3
+
+/**
+ * A row's tree lines on a phone (`branch`, a wide row's): a cell a level and a space before the name, so nesting
+ * takes a phone's name little room; past `NARROW_DEPTH_CAP` levels the depth itself (`  5› `), as wide as the cap's.
+ */
+export function twigOf(branch: string): string {
+  const depth = depthOf({ branch })
+  if (depth === 0) return ""
+  if (depth > NARROW_DEPTH_CAP) return `${`${depth}›`.padStart(NARROW_DEPTH_CAP)} `
+  // A level on a phone is one cell, the wide level's first: `├`, `└`, `│` or a space.
+  const levels = Array.from({ length: depth }, (_, at) => branch.slice(at * LEVEL, (at + 1) * LEVEL))
+  return `${levels.map((level) => level.slice(0, 1)).join("")} `
+}
+
+/** A unit as a phone's row draws it: its tree lines a cell a level (`twigOf`). */
+const narrowed = (unit: Unit): Unit => ({ ...unit, branch: twigOf(unit.branch) })
 
 /** The colour a unit's state draws its diamond, its stage word and what it waits on in. */
 export type StateTone = "accent" | "dim" | "warning" | "faint"
@@ -493,18 +542,26 @@ const columnsOf = (unit: Unit, cols: UnitColumns, mark: Option.Option<boolean>):
 
 /** The least room a phone's row keeps for the part that moves after its lead. */
 export const MOVING_MIN = 16
+/** The least of its name a nested phone's row keeps (the name's own cells when fewer), even at depth `NARROW_DEPTH_CAP` on 40 cells. */
+export const NESTED_NAME_MIN = 16
+/** The least room a phone's row keeps after its lead while a nested row keeps `NESTED_NAME_MIN` of its name. */
+const NESTED_MOVING_MIN = 6
 
 /**
  * The columns of `units` on a phone's rows `width` cells wide (`lead` cells of mark column before them), whose
  * rows move rather than drop a column: no stage word (the track says it), the track, the model with its effort, the
  * count and the time. The name gives up its width, down to `NAME_MIN`, so the part that moves keeps `MOVING_MIN`.
  */
-export function narrowColumns(units: ReadonlyArray<Unit>, width: number, lead = 0): UnitColumns {
+export function narrowColumns(all: ReadonlyArray<Unit>, width: number, lead = 0): UnitColumns {
+  const units = all.map(narrowed)
   const widest = (texts: ReadonlyArray<string>) => Math.max(0, ...texts.map(cells))
   const full = Math.min(NAME_MAX, widest(units.map((unit) => `${unit.branch}${unit.name}`)))
-  const room = width - lead - cells(GAP) - TRACK_WIDTH - cells(GAP) - MOVING_MIN
+  const around = lead + cells(GAP) + TRACK_WIDTH + cells(GAP)
+  const name = Math.max(Math.min(full, NAME_MIN), Math.min(full, width - around - MOVING_MIN))
+  // A nested row's tree lines take no name's room: the column widens for them, the part that moves giving way.
+  const nested = widest(units.flatMap((unit) => Arr.filter([`${unit.branch}${fit(unit.name, NESTED_NAME_MIN)}`], () => unit.branch !== "")))
   return {
-    name: Math.max(Math.min(full, NAME_MIN), Math.min(full, room)),
+    name: Math.max(name, Math.min(nested, width - around - NESTED_MOVING_MIN)),
     track: true,
     stage: false,
     count: widest(units.map(countOf)),
@@ -525,7 +582,7 @@ export function unitParts(unit: Unit, cols: UnitColumns, mark: Option.Option<boo
   })
   const rest = [...restOf(unit, cols), ...status]
   // No padding at the row's end: a row whose status is blank ends at its last word.
-  return { lead: rowLead(unit, cols, mark), rest: cut(rest, cells(textOf(rest))) }
+  return { lead: rowLead(narrowed(unit), cols, mark), rest: cut(rest, cells(textOf(rest))) }
 }
 
 /** The least a name keeps of its column while the row makes room for its status. */

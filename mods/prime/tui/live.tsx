@@ -26,7 +26,7 @@ import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { cellsOf, marqueeAt, MARQUEE_STEP_MS, nudged, overflowOf, sidewaysOf, windowOf } from "../marquee.ts"
 import { CAP, countLine, narrow, scrolled, windowed } from "../rows.ts"
-import { hidden, narrowColumns, shownUnits, toneOf, unitColumns, unitLine, unitParts, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
+import { narrowColumns, shownUnits, toneOf, unitColumns, unitLine, unitParts, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
 import { Words } from "./words.tsx"
@@ -85,7 +85,8 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
     if (props.lined) return shownUnits(units(), props.caret.landed())
     return units().filter((unit) => props.child && unit.ids.includes(props.sessionID))
   })
-  createEffect(() => props.caret.landedCount(units().filter(hidden).length))
+  // What ctrl+o adds: the units not shown without it (a parent kept for its live descendants is shown already).
+  createEffect(() => props.caret.landedCount(units().length - shownUnits(units(), false).length))
   // The caret walks the rows drawn; none once they are not.
   createEffect(() => props.caret.rows(list().map((unit) => unit.id)))
   onCleanup(() => props.caret.rows([]))
