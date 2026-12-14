@@ -427,6 +427,17 @@ describe(`on ${engine.name}`, () => {
           expect(yield* refused('{ action: "list" }')).toBe("TypeError: tools.shell takes a command to run, not action \"list\"; use await tools.shell.list()")
           expect(yield* refused('{ command: "make", ms: 500 }')).toBe("TypeError: tools.shell takes a command to run, not ms; use (await tools.shell.handle(id)).wait(ms)")
           expect(inputs.length).toBe(sent)
+          // A wait takes its limit as agents write it: a number, or { ms }, { timeout } or { timeoutMs }; anything else
+          // throws naming those forms and calls nothing.
+          const waited = inputs.length
+          yield* run("await h.wait({ ms: 70 }); await h.wait({ timeout: 80 }); await h.wait({ timeoutMs: 90 }); await h.wait({}); 'waited'")
+          expect(inputs.slice(waited)).toEqual([70, 80, 90, 600_000].map((ms) => ({ action: "wait", id: "sh_1", ms })))
+          const wrongWait = "await (async () => { try { await h.wait('soon'); return 'waited' } catch (error) { return error.name + ': ' + error.message } })()"
+          expect((yield* run(wrongWait)).display).toBe(
+            'TypeError: wait takes the most to wait in ms: wait(5000), wait({ ms: 5000 }), wait({ timeout: 5000 }) or wait({ timeoutMs: 5000 }), not "soon"',
+          )
+          expect(inputs.length).toBe(waited + 4)
+
           // action run is a command like any other.
           yield* run('await tools.shell({ action: "run", command: "make" })')
           expect(inputs.at(-1)).toEqual({ action: "run", command: "make" })
