@@ -307,6 +307,18 @@ export class CandidateMergeConflict extends Schema.TaggedError<CandidateMergeCon
   message: Schema.String,
 }) {}
 
+/** A lock file git found in a lane's repository: its path, whether it is empty, and whether a running process has it open (unknown when none could be asked). */
+export const LockSeen = Schema.Struct({ path: Schema.String, empty: Schema.Boolean, held: Schema.Literals(["yes", "no", "unknown"]) })
+export type LockSeen = typeof LockSeen.Type
+
+/** A lane that did not move to its candidate: the git step that stopped, git's own error word for word, and the index lock that stood in its way, when one did. */
+export class LaneStuck extends Schema.TaggedError<LaneStuck>()("LaneStuck", {
+  lane: Schema.String,
+  step: Schema.String,
+  said: Schema.String,
+  lock: Schema.optional(LockSeen),
+}) {}
+
 export class MainLine extends Context.Service<
   MainLine,
   {
@@ -317,8 +329,16 @@ export class MainLine extends Context.Service<
     readonly mergeCandidate: (verifyCheckout: string, base: string, units: ReadonlyArray<CandidateUnit>) => Effect.Effect<string, CandidateMergeConflict>
     /** Brings `checkout`'s view of origin up to date (`git fetch origin`); one with no origin, or a fetch that fails, keeps what it had. */
     readonly fetch: (checkout: string) => Effect.Effect<void>
-    /** Moves `lane`'s branch forward, fast-forward only, to `head`, the commit checked out in `from` (a verify checkout): whether the lane is at `head` after. */
-    readonly advance: (lane: string, from: string, head: string) => Effect.Effect<boolean>
+    /**
+     * Moves `lane`'s branch forward, fast-forward only, to `head`, the commit checked out in `from` (a verify checkout).
+     * Succeeds when the lane is at `head` after, whatever git's exit said; else fails with the step and git's words.
+     */
+    readonly advance: (lane: string, from: string, head: string) => Effect.Effect<void, LaneStuck>
+    /**
+     * Whether every commit `checkout`'s `main` holds, merges aside, is one `candidate` holds (fetched from `from`, a
+     * checkout at it, when `checkout` lacks it): main took nothing but the candidate's own commits.
+     */
+    readonly within: (checkout: string, main: string, from: string, candidate: string) => Effect.Effect<boolean>
   }
 >()("dotfiles-opencode/orchestrate/MainLine") {}
 

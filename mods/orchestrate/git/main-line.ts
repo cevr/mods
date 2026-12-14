@@ -1,8 +1,9 @@
 // The default branch of a checkout, read by git: its name and head, its first-parent merges, and a range's commits. Every
 // read is a git command at the call, local refs as they are; one that fails reads as none.
-import { readableStreamToText, spawn } from "bun"
+import { readableStreamToText, spawn, spawnSync } from "bun"
+import { existsSync, realpathSync, statSync } from "node:fs"
 import { Effect, Layer, Option } from "effect"
-import { CandidateMergeConflict, type CandidateUnit, MainLine } from "../service.ts"
+import { CandidateMergeConflict, type CandidateUnit, LaneStuck, type LockSeen, MainLine } from "../service.ts"
 import type { Merge } from "../tools.ts"
 
 /** A finished git command: its exit code and its output, trimmed; none when it does not start. */
@@ -30,6 +31,38 @@ const runWithError = (cwd: string, args: ReadonlyArray<string>): Effect.Effect<O
 const git = (cwd: string, args: ReadonlyArray<string>) => run(cwd, args).pipe(Effect.map((ran) => Option.map(Option.filter(ran, (each) => each.code === 0), (each) => each.text)))
 
 const FULL = /^[0-9a-f]{40}$/
+
+/**
+ * The lock file git's error names in `lane` (`Unable to create '<path>.lock': File exists.`): whether it is empty and
+ * whether a running process has it open, as `lsof` says (unknown when lsof does not run). Git keeps a lock it holds
+ * open until it is done, so an empty one no process has open was left by a git that stopped: stale.
+ */
+const lockOf = (lane: string, said: string): Effect.Effect<Option.Option<LockSeen>> =>
+  Effect.gen(function* () {
+    const named = /Unable to create '([^']+\.lock)': File exists/.exec(said)?.[1]
+    if (named === undefined) return Option.none()
+    const listed = yield* git(lane, ["rev-parse", "--git-path", "index.lock"])
+    // The path as the lane names it, so the clearing command reads as the lane's; git's own when they differ.
+    const ours = Option.map(listed, (each) => (each.startsWith("/") ? each : `${lane.replace(/\/+$/, "")}/${each}`))
+    const path = Option.getOrElse(Option.filter(ours, (each) => samePlace(each, named)), () => named)
+    const size = Option.fromNullishOr(statSync(path, { throwIfNoEntry: false })?.size)
+    if (Option.isNone(size)) return Option.none()
+    const held = yield* Effect.try(() => spawnSync(["lsof", "-t", "--", path], { stdin: "ignore", stdout: "pipe", stderr: "ignore" })).pipe(
+      Effect.map((ran): LockSeen["held"] => {
+        if (ran.exitCode === 0 && ran.stdout.toString().trim() !== "") return "yes"
+        if (ran.exitCode === 1) return "no"
+        return "unknown"
+      }),
+      Effect.orElseSucceed((): LockSeen["held"] => "unknown"),
+    )
+    return Option.some({ path, empty: size.value === 0, held })
+  })
+
+/** Whether two paths name one file, a symlinked folder (`/var` and `/private/var`) aside. */
+const samePlace = (one: string, other: string): boolean => {
+  const real = (path: string) => Option.getOrElse(Option.liftPredicate(path, existsSync).pipe(Option.map((each) => realpathSync(each))), () => path)
+  return real(one) === real(other)
+}
 
 /** The full commit `rev` names in `cwd`. */
 const commitAt = (cwd: string, rev: string) => git(cwd, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]).pipe(Effect.map(Option.filter((sha) => FULL.test(sha))))
@@ -75,17 +108,20 @@ export const layer = Layer.succeed(
     commitOf: (checkout, rev) => commitAt(checkout, rev),
     mergeCandidate: Effect.fn("MainLine.mergeCandidate")(function* (verifyCheckout: string, base: string, units: ReadonlyArray<CandidateUnit>) {
       for (const each of units) {
+        let fetchSaid = Option.none<{ readonly code: number; readonly out: string; readonly err: string }>()
         const present = yield* commitAt(verifyCheckout, each.head)
         if (Option.isNone(present)) {
           const ref = Option.match(Option.fromUndefinedOr(each.branch), { onNone: () => "HEAD", onSome: (branch) => `refs/heads/${branch}` })
-          yield* run(verifyCheckout, ["fetch", "--no-tags", each.path, ref])
+          fetchSaid = yield* runWithError(verifyCheckout, ["fetch", "--no-tags", each.path, ref])
           if (Option.isNone(yield* commitAt(verifyCheckout, each.head))) {
-            yield* run(verifyCheckout, ["fetch", "--no-tags", each.path, "HEAD"])
+            fetchSaid = yield* runWithError(verifyCheckout, ["fetch", "--no-tags", each.path, "HEAD"])
           }
         }
         const resolved = yield* commitAt(verifyCheckout, each.head)
         if (Option.isNone(resolved)) {
-          return yield* new CandidateMergeConflict({ unit: each.unit, head: each.head, message: `commit ${each.head} could not be fetched from ${each.path}` })
+          // Git's own words for the last fetch, when it said any.
+          const said = Option.match(Option.filter(fetchSaid, (ran) => ran.err !== ""), { onNone: () => "", onSome: (ran) => `: ${ran.err}` })
+          return yield* new CandidateMergeConflict({ unit: each.unit, head: each.head, message: `commit ${each.head} could not be fetched from ${each.path}${said}` })
         }
         const merged = yield* runWithError(verifyCheckout, [
           "-c",
@@ -117,9 +153,24 @@ export const layer = Layer.succeed(
     }),
     fetch: (checkout) => Effect.asVoid(run(checkout, ["fetch", "--quiet", "--no-tags", "origin"])),
     advance: Effect.fn("MainLine.advance")(function* (lane: string, from: string, head: string) {
-      if (Option.isNone(yield* commitAt(lane, head))) yield* run(lane, ["fetch", "--no-tags", from, "HEAD"])
-      yield* run(lane, ["merge", "--ff-only", "--quiet", head])
-      return Option.exists(yield* commitAt(lane, "HEAD"), (at) => at === head)
+      const fetched = Option.isNone(yield* commitAt(lane, head)) ? yield* runWithError(lane, ["fetch", "--no-tags", from, "HEAD"]) : Option.none<{ readonly code: number; readonly out: string; readonly err: string }>()
+      const merged = yield* runWithError(lane, ["merge", "--ff-only", "--quiet", head])
+      // The lane's head decides, not the exit: a move that happened is one, however git ended.
+      if (Option.exists(yield* commitAt(lane, "HEAD"), (at) => at === head)) return
+      const stopped = Option.isSome(fetched) && fetched.value.code !== 0 && Option.isNone(yield* commitAt(lane, head))
+      const step = stopped ? `git fetch --no-tags ${from} HEAD` : `git merge --ff-only ${head}`
+      const said = Option.match(stopped ? fetched : merged, {
+        onNone: () => "git could not start",
+        onSome: (ran) => [ran.err, ran.out].find((text) => text !== "") ?? `git exited ${ran.code}`,
+      })
+      const lock = yield* lockOf(lane, said)
+      return yield* new LaneStuck({ lane, step, said, ...Option.match(lock, { onNone: () => ({}), onSome: (found) => ({ lock: found }) }) })
+    }),
+    within: Effect.fn("MainLine.within")(function* (checkout: string, main: string, from: string, candidate: string) {
+      if (Option.isNone(yield* commitAt(checkout, candidate))) yield* run(checkout, ["fetch", "--no-tags", "--quiet", from, "HEAD"])
+      if (Option.isNone(yield* commitAt(checkout, candidate))) return false
+      const outside = yield* git(checkout, ["rev-list", "--no-merges", main, `^${candidate}`, "--"])
+      return Option.exists(outside, (listed) => listed === "")
     }),
   }),
 )

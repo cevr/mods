@@ -2,7 +2,7 @@
 // first. A line entry is a commit on the branch (a fast-forward land puts the unit's own commits there); a merge names
 // the tips it merged (`merged`), which the branch then holds.
 import { Array as Arr, Effect, Layer, Option } from "effect"
-import { type CandidateMergeConflict, type CandidateUnit, MainLine } from "../service.ts"
+import { type CandidateMergeConflict, type CandidateUnit, LaneStuck, MainLine } from "../service.ts"
 import type { Merge } from "../tools.ts"
 
 /** One commit on the default branch's first-parent line. */
@@ -65,7 +65,16 @@ const defaultCandidateMerge: CandidateMerger = (_verifyCheckout, base, units) =>
 /** Optional hook for a land moving a lane to its batch's candidate in memory tests; by default no lane moves. */
 export type Advancer = (lane: string, from: string, head: string) => Effect.Effect<boolean>
 
-export const layer = (world: World, refs: Refs = () => Option.none(), mergeCandidate: CandidateMerger = defaultCandidateMerge, advance: Advancer = () => Effect.succeed(false)) =>
+/** Optional hook for whether main took only a candidate's commits; by default it took something else. */
+export type Within = (checkout: string, main: string, from: string, candidate: string) => Effect.Effect<boolean>
+
+export const layer = (
+  world: World,
+  refs: Refs = () => Option.none(),
+  mergeCandidate: CandidateMerger = defaultCandidateMerge,
+  advance: Advancer = () => Effect.succeed(false),
+  within: Within = () => Effect.succeed(false),
+) =>
   Layer.succeed(
     MainLine,
     MainLine.of({
@@ -120,6 +129,10 @@ export const layer = (world: World, refs: Refs = () => Option.none(), mergeCandi
         ),
       mergeCandidate,
       fetch: () => Effect.void,
-      advance,
+      advance: (lane, from, head) =>
+        Effect.flatMap(advance(lane, from, head), (moved) =>
+          moved ? Effect.void : Effect.fail(new LaneStuck({ lane, step: "advance", said: `the memory line did not move ${lane} to ${head}` })),
+        ),
+      within,
     }),
   )

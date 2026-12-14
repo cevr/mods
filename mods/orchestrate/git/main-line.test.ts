@@ -108,7 +108,7 @@ describe("git's MainLine.mergeCandidate", () => {
       expect(git(verifyOk, ["show", "HEAD:a.txt"])).toBe("from a")
       expect(git(verifyOk, ["show", "HEAD:b.txt"])).toBe("from b")
       // A land moves a lane, fast-forward only, to the candidate its batch accepted: main then fast-forwards to it.
-      expect(yield* main.advance(laneA.path, verifyOk, mergedHead)).toBe(true)
+      yield* main.advance(laneA.path, verifyOk, mergedHead)
       expect(git(laneA.path, ["rev-parse", "HEAD"])).toBe(mergedHead)
       // One lane over its base fast-forwards: the candidate is the lane head itself, the commit its land pushes.
       const verifyOne = `${held.path}/verify-one`

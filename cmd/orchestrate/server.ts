@@ -2206,7 +2206,10 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             Effect.provideService(MainLine, mainLine),
             Effect.catchTag("Refused", (refused) => failWith(refused.message)),
           )
-          const each = yield* Effect.forEach(lands, ({ group, answer }) => landedIn(group, answer, accepted, sessionID, callID))
+          // Each lane the land moved to its candidate is said first, as done.
+          const each = yield* Effect.forEach(lands, ({ group, answer, moved }) =>
+            Effect.map(landedIn(group, answer, accepted, sessionID, callID), (done) => ({ ...done, text: [...moved.map(Tools.laneMovedLine), done.text].join("\n") })),
+          )
           const section = yield* recordSection(sessionID, false)
           const quota = yield* poolQuotaRows
           const one = Arr.match(each, { onEmpty: () => Option.none<(typeof each)[number]>(), onNonEmpty: (all) => Option.liftPredicate(all[0], () => all.length === 1) })

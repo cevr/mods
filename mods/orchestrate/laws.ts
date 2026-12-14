@@ -1085,7 +1085,7 @@ export const runDocsLaws = (name: string, make: Effect.Effect<RunDocsProbe, neve
           yield* docs.decide({ run: "r1", id: "batch-1", verdict: "changes", findings: "| unit | round | verdict |\n|---|---|---|\n| a | r1 | accepted |\n| b | r1 | changes |\n" })
           const accepted = yield* docs.verdictAt("a", docSha(1))
           expect(Option.map(accepted, ({ batch, run, unit, head, candidate: at }) => ({ batch, run, unit, head, at }))).toEqual(
-            Option.some({ batch: "batch-1", run: "r1", unit: "a", head: docSha(1), at: Option.some({ base, head: candidate }) }),
+            Option.some({ batch: "batch-1", run: "r1", unit: "a", head: docSha(1), at: Option.some({ base, head: candidate, units: ["a", "b"] }) }),
           )
           // A prefix of the head is the head; another head is none; the candidate's head holds too; b was sent back.
           expect(Option.isSome(yield* docs.verdictAt("a", docSha(1).slice(0, 7)))).toBe(true)

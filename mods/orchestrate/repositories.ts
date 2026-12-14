@@ -20,6 +20,9 @@ import {
   headMatches,
   isOpen,
   type Lane,
+  type LaneMoved,
+  laneMovedLine,
+  laneStuckRefusal,
   type LandUnit,
   lanesOf,
   movedMainRefusal,
@@ -224,6 +227,7 @@ export const toCandidates = (
   rifts: ReadonlyArray<{ readonly path: string; readonly unit: string }>,
   lanes: ReadonlyArray<Lane>,
   accepted: ReadonlyMap<string, AcceptedVerdict>,
+  movedLanes: Array<LaneMoved>,
 ) =>
   Effect.gen(function* () {
     const mainLine = yield* MainLine
@@ -243,16 +247,34 @@ export const toCandidates = (
     yield* mainLine.fetch(checkout)
     const tip = Option.map(yield* mainLine.tip(checkout, Option.none()), (main) => main.head)
     const onMain = (head: string) => Option.exists(tip, (main) => headMatches(head, main))
+    const landing = new Set(rifts.map((rift) => rift.unit))
     yield* Effect.forEach(
       checked,
-      (move) =>
+      ({ unit, lane, candidate, batch }) =>
         Effect.gen(function* () {
-          if (onMain(move.candidate.head)) return
-          if (!onMain(move.candidate.base)) return yield* new Refused({ message: movedMainRefusal(move.unit, move.batch, move.candidate.base, tip) })
-          if (headMatches(move.candidate.head, move.lane.head)) return
-          const from = Arr.findFirst(lanes, (lane) => lane.path !== move.lane.path && headMatches(move.candidate.head, lane.head))
-          const advanced = yield* Option.match(from, { onNone: () => Effect.succeed(false), onSome: (verify) => mainLine.advance(move.lane.path, verify.path, move.candidate.head) })
-          if (!advanced) return yield* new Refused({ message: candidateGoneRefusal(move.unit, move.batch, move.candidate.head) })
+          if (onMain(candidate.head)) return
+          const moved = () => new Refused({ message: movedMainRefusal(unit, batch, candidate.base, tip) })
+          const holding = Arr.findFirst(lanes, (each) => each.path !== lane.path && headMatches(candidate.head, each.head))
+          // A unit landed without the rest of its batch lands the very commit the batch verified it at (its lane's head),
+          // never the candidate, which holds the others' work too; on the batch's base, or on a main that has taken
+          // nothing since but the candidate's own commits (another unit of the batch landed alone before it).
+          if (!candidate.units.every((each) => landing.has(each)) && !headMatches(candidate.head, lane.head)) {
+            if (onMain(candidate.base)) return
+            const inside = yield* Option.match(Option.all({ main: tip, from: holding }), {
+              onNone: () => Effect.succeed(false),
+              onSome: ({ main, from }) => mainLine.within(checkout, main, from.path, candidate.head),
+            })
+            if (inside) return
+            return yield* moved()
+          }
+          // The batch landed together: each lane moves to the candidate, and main fast-forwards to the commit verified.
+          if (!onMain(candidate.base)) return yield* moved()
+          if (headMatches(candidate.head, lane.head)) return
+          if (Option.isNone(holding)) return yield* new Refused({ message: candidateGoneRefusal(unit, batch, candidate.head) })
+          yield* mainLine.advance(lane.path, holding.value.path, candidate.head).pipe(
+            Effect.catchTag("LaneStuck", (stuck) => Effect.fail(new Refused({ message: laneStuckRefusal(unit, batch, candidate.head, stuck) }))),
+          )
+          movedLanes.push({ unit, lane: lane.path, from: lane.head, to: candidate.head, batch })
         }),
       { discard: true },
     )
@@ -272,6 +294,17 @@ export const landAcross = <A, E, R>(
   Effect.gen(function* () {
     const groups = byRepository(repos, rifts, (rift) => rift.path)
     const lanes = lanesIn(repos)
-    yield* Effect.forEach(groups, (group) => toCandidates(checkoutOf(group, home), group.items, lanes, accepted), { discard: true })
-    return yield* Effect.forEach(groups, (group) => Effect.map(land(group), (answer) => ({ group, answer })))
+    // Each lane a land moves stays moved, whatever stops the land after: a refusal names them, and the next land goes on from there.
+    const moved: Array<LaneMoved> = []
+    yield* Effect.forEach(groups, (group) => toCandidates(checkoutOf(group, home), group.items, lanes, accepted, moved), { discard: true }).pipe(
+      Effect.mapError((refused) =>
+        Arr.match(moved, {
+          onEmpty: () => refused,
+          onNonEmpty: (made) => new Refused({ message: [refused.message, "Moved before it stopped, and kept (the next land goes on from there, not moving them again):", ...made.map(laneMovedLine)].join("\n") }),
+        }),
+      ),
+    )
+    return yield* Effect.forEach(groups, (group) =>
+      Effect.map(land(group), (answer) => ({ group, answer, moved: moved.filter((each) => group.items.some((item) => samePath(item.path, each.lane))) })),
+    )
   })

@@ -427,6 +427,40 @@ export const movedMainRefusal = (unit: string, batch: string, base: string, tip:
 export const candidateGoneRefusal = (unit: string, batch: string, head: string): string =>
   `orchestrate: cannot land ${unit}: the candidate ${head.slice(0, 7)} that ${batch} accepted is in no verify checkout, or ${unit}'s lane does not fast-forward to it. Verify again: ${verifyUnitsCallOf([unit])}.`
 
+/** A lane a land moved forward to its batch's candidate: the unit, the lane, and the heads it moved from and to. */
+export interface LaneMoved {
+  readonly unit: string
+  readonly lane: string
+  readonly from: string
+  readonly to: string
+  readonly batch: string
+}
+
+/** A move a land made, in words: what moved where, kept whatever comes after it. */
+export const laneMovedLine = (moved: LaneMoved): string =>
+  `orchestrate: moved ${moved.unit}'s lane ${moved.lane} from ${moved.from.slice(0, 7)} to ${moved.to.slice(0, 7)}, the candidate ${moved.batch} accepted.`
+
+/** What to do about a lock git found in a lane: a stale one (empty, no process has it open) cleared by its one command. */
+export const lockAdvice = (lock: { readonly path: string; readonly empty: boolean; readonly held: "yes" | "no" | "unknown" }, lane: string): string =>
+  Match.value(lock.held).pipe(
+    Match.when("yes", () => `A running process has ${lock.path} open: let it finish, then land again.`),
+    Match.when("no", () =>
+      lock.empty
+        ? `${lock.path} is empty and no process has it open, so it is stale (left by a git that stopped). Clear it, then land again: rm '${lock.path}'`
+        : `${lock.path} holds a half-written index and no process has it open: a git stopped while writing it. Check ${lane} (git status), then clear it and land again: rm '${lock.path}'`,
+    ),
+    Match.orElse(() => `Whether a process has ${lock.path} open could not be read (lsof did not run). If no git runs in ${lane}, clear it, then land again: rm '${lock.path}'`),
+  )
+
+/** A land refused because a lane would not move to its candidate: git's step and its own words, and what to do about a lock in the way. */
+export const laneStuckRefusal = (unit: string, batch: string, head: string, stuck: { readonly lane: string; readonly step: string; readonly said: string; readonly lock?: Parameters<typeof lockAdvice>[0] | undefined }): string =>
+  [
+    `orchestrate: cannot land ${unit}: moving its lane ${stuck.lane} to the candidate ${head.slice(0, 7)} that ${batch} accepted stopped at \`${stuck.step}\`, which said:`,
+    stuck.said,
+    ...Option.toArray(Option.map(Option.fromUndefinedOr(stuck.lock), (lock) => lockAdvice(lock, stuck.lane))),
+    `The verdict stands: no verify is needed for this.`,
+  ].join("\n")
+
 /** What a land with no units answers when no unit is awaiting verify or accepted with a lane. */
 export const nothingToLand = (runs: ReadonlyArray<Run>): string =>
   `orchestrate: no unit has an accepted verdict at its current lane head, so nothing landed. Verify units first: ${VERIFY_CALL}.${Arr.match(unitsIn(runs, "verify"), { onEmpty: () => "", onNonEmpty: (waiting) => ` In verify with no lane or two: ${waiting.join(", ")}.` })}`
@@ -848,10 +882,11 @@ export interface AcceptedVerdict {
   readonly candidate: Option.Option<Candidate>
 }
 
-/** A candidate batch's commit (`Head:`) and the main it merged the units onto (`Base:`). */
+/** A candidate batch's commit (`Head:`), the main it merged the units onto (`Base:`), and the units it merged. */
 export interface Candidate {
   readonly head: string
   readonly base: string
+  readonly units: ReadonlyArray<string>
 }
 
 /** One verdict on a unit: a verify batch's (at the head it verified) or the unit's own findings' (no head). */
@@ -867,7 +902,7 @@ export interface UnitVerdictSeen {
 }
 
 /** A candidate batch's `Base:` and `Head:` lines, when it has both. */
-export const candidateOf = (batchText: string): Option.Option<Candidate> =>
+export const candidateOf = (batchText: string): Option.Option<Omit<Candidate, "units">> =>
   Option.all({
     base: Option.fromNullishOr(/^Base: ([0-9a-f]{7,40})$/m.exec(batchText)?.[1]),
     head: Option.fromNullishOr(/^Head: ([0-9a-f]{7,40})$/m.exec(batchText)?.[1]),
@@ -882,7 +917,8 @@ export const verdictsInBatch = (batch: { readonly run: string; readonly id: stri
   const findings = Option.getOrElse(batch.findings, () => "")
   const rows = findingsRowsOf(findings)
   const overall = Option.getOrElse(findingsVerdictOf(findings), () => batch.verdict.pipe(Option.getOrElse(() => "")))
-  const candidate = Option.match(candidateOf(batch.text), { onNone: () => ({}), onSome: (found) => ({ candidate: found }) })
+  const units = batch.heads.map((entry) => entry.unit)
+  const candidate = Option.match(candidateOf(batch.text), { onNone: () => ({}), onSome: (found) => ({ candidate: { ...found, units } }) })
   return batch.heads.flatMap((entry) => {
     const verdict = Option.getOrElse(Option.map(Arr.findFirst(rows, (row) => row.unit === entry.unit), (row) => row.verdict), () => Arr.match(rows, { onEmpty: () => overall, onNonEmpty: () => "" }))
     if (verdict === "") return []
