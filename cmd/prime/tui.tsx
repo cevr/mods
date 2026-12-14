@@ -144,10 +144,11 @@ export default Plugin.define({
       replace: "session.map.turn",
       render: (input) => <MapRow host={h} input={input} zone={zone} />,
     })
-    // A compaction is one line below All, and the host's whole block (its summary) at All (tui/compaction.tsx).
+    // A compaction is one line below All, and the host's whole block (its summary) at All; a summary the host folds
+    // opens and closes with the host's fold, by a click or the palette (tui/compaction.tsx).
     context.ui.slot({
       replace: "session.message.compaction",
-      render: (input) => <Compaction host={h} sessionID={input.sessionID} messageID={input.messageID} detail={detail} emphasis={emphasis} />,
+      render: (input) => <Compaction host={h} sessionID={input.sessionID} messageID={input.messageID} detail={detail} emphasis={emphasis} fold={() => Option.fromUndefinedOr(input.fold)} />,
     })
     // The prompts the runner has not taken, steers and queued ones in one list, in place of the host's queued box (tui/chrome.tsx).
     context.ui.slot({
