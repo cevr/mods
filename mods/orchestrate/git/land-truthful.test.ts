@@ -3,9 +3,8 @@
 // A land does what it reports and reports what stopped it, over real git in scratch repositories this test makes and
 // removes and a scratch run-docs store: (A) a lane whose index.lock is empty and stale (no process holds it) when the
 // land moves it to its candidate, and (B) a batch of two units passed once, then each landed alone.
-import { spawnSync, write } from "bun"
+import { env as processEnv, file, spawnSync, write } from "bun"
 import { expect } from "bun:test"
-import { unlinkSync, writeFileSync } from "node:fs"
 import { Effect, Option, type Scope } from "effect"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { gitClone, gitInit } from "../../../tests/git-repo.ts"
@@ -16,10 +15,10 @@ import type { Run } from "../idle.ts"
 import * as MemoryRunDocs from "../memory/run-docs.ts"
 import * as Repos from "../repositories.ts"
 import { MainLine, RunDocs } from "../service.ts"
-import { type Lane, type OrchestrateInput, resolveLand } from "../tools.ts"
+import { type Lane, type OrchestrateInput, resolveLand, riftUnanswered } from "../tools.ts"
 
 const ENV = {
-  PATH: process.env["PATH"] ?? "/usr/bin:/bin",
+  PATH: processEnv["PATH"] ?? "/usr/bin:/bin",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "t",
@@ -101,7 +100,8 @@ const landOnce = (world: World, input: OrchestrateInput) =>
     const lanes = Repos.lanesIn(repos)
     const accepted = yield* Repos.acceptedOf(world.runs, lanes, false, input.units ?? [])
     const resolved = resolveLand(input, world.runs, lanes, false, accepted)
-    if (!("rifts" in resolved)) return { refused: "refused" in resolved ? resolved.refused : resolved.nothing }
+    if ("refused" in resolved) return { refused: resolved.refused }
+    if ("nothing" in resolved) return { refused: resolved.nothing }
     return yield* Repos.landAcross(repos, world.source, resolved.rifts, accepted, (group) =>
       Effect.sync(() => {
         for (const each of group.items) {
@@ -129,7 +129,7 @@ effectTest(
       const world = yield* verifiedBatch(dir)
       // A git that died holding u2's index: its lock is left, empty, and no process has it open.
       const lock = `${world.u2}/.git/index.lock`
-      writeFileSync(lock, "")
+      yield* Effect.promise(() => write(lock, ""))
       const first = yield* landOnce(world, { action: "land", units: ["u1", "u2"] })
       if (!("refused" in first)) return yield* Effect.die(first)
       // What git says to the same move, the candidate fetched in by the land.
@@ -145,13 +145,21 @@ effectTest(
       expect(first.refused).toContain(`u1's lane ${world.u1}`)
       expect(git(world.source, ["rev-parse", "main"])).toBe(world.base)
       // The lock cleared, the next land goes on from there: u1 is not moved again, u2 is, and main is the candidate.
-      unlinkSync(lock)
+      yield* Effect.promise(() => file(lock).delete())
       const second = yield* landOnce(world, { action: "land", units: ["u1", "u2"] })
       if (!("lands" in second)) return yield* Effect.die(second)
       expect(git(world.source, ["rev-parse", "main"])).toBe(world.candidate)
       expect(second.lands.flatMap((each) => each.moved.map((move) => move.unit))).toEqual(["u2"])
     }),
   ),
+  hangGuard("process-fixture"),
+)
+
+effectTest(
+  "a land whose rift RPC answer does not read says why, not only that it did not answer",
+  Effect.sync(() => {
+    expect(riftUnanswered({ message: 'Expected "answered" | "refused", got "stopped"' })).toContain('got "stopped"')
+  }),
   hangGuard("process-fixture"),
 )
 

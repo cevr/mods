@@ -427,6 +427,10 @@ export const movedMainRefusal = (unit: string, batch: string, base: string, tip:
 export const candidateGoneRefusal = (unit: string, batch: string, head: string): string =>
   `orchestrate: cannot land ${unit}: the candidate ${head.slice(0, 7)} that ${batch} accepted is in no verify checkout, or ${unit}'s lane does not fast-forward to it. Verify again: ${verifyUnitsCallOf([unit])}.`
 
+/** The rift RPC gave no answer this plugin reads: the cause's own words, then where the work plugin should be. */
+export const riftUnanswered = (cause: { readonly message: string }): string =>
+  `orchestrate: the work plugin did not answer over the rift RPC (${cause.message}); it is loaded with this plugin in every location.`
+
 /** A lane a land moved forward to its batch's candidate: the unit, the lane, and the heads it moved from and to. */
 export interface LaneMoved {
   readonly unit: string
@@ -440,24 +444,28 @@ export interface LaneMoved {
 export const laneMovedLine = (moved: LaneMoved): string =>
   `orchestrate: moved ${moved.unit}'s lane ${moved.lane} from ${moved.from.slice(0, 7)} to ${moved.to.slice(0, 7)}, the candidate ${moved.batch} accepted.`
 
+/** A lock file git found in a lane: its path, whether it is empty, and whether a running process has it open. */
+export interface LockFound {
+  readonly path: string
+  readonly empty: boolean
+  readonly held: "yes" | "no" | "unknown"
+}
+
 /** What to do about a lock git found in a lane: a stale one (empty, no process has it open) cleared by its one command. */
-export const lockAdvice = (lock: { readonly path: string; readonly empty: boolean; readonly held: "yes" | "no" | "unknown" }, lane: string): string =>
-  Match.value(lock.held).pipe(
-    Match.when("yes", () => `A running process has ${lock.path} open: let it finish, then land again.`),
-    Match.when("no", () =>
-      lock.empty
-        ? `${lock.path} is empty and no process has it open, so it is stale (left by a git that stopped). Clear it, then land again: rm '${lock.path}'`
-        : `${lock.path} holds a half-written index and no process has it open: a git stopped while writing it. Check ${lane} (git status), then clear it and land again: rm '${lock.path}'`,
-    ),
+export const lockAdvice = (lock: LockFound, lane: string): string =>
+  Match.value(lock).pipe(
+    Match.when({ held: "yes" }, () => `A running process has ${lock.path} open: let it finish, then land again.`),
+    Match.when({ held: "no", empty: true }, () => `${lock.path} is empty and no process has it open, so it is stale (left by a git that stopped). Clear it, then land again: rm '${lock.path}'`),
+    Match.when({ held: "no" }, () => `${lock.path} holds a half-written index and no process has it open: a git stopped while writing it. Check ${lane} (git status), then clear it and land again: rm '${lock.path}'`),
     Match.orElse(() => `Whether a process has ${lock.path} open could not be read (lsof did not run). If no git runs in ${lane}, clear it, then land again: rm '${lock.path}'`),
   )
 
 /** A land refused because a lane would not move to its candidate: git's step and its own words, and what to do about a lock in the way. */
-export const laneStuckRefusal = (unit: string, batch: string, head: string, stuck: { readonly lane: string; readonly step: string; readonly said: string; readonly lock?: Parameters<typeof lockAdvice>[0] | undefined }): string =>
+export const laneStuckRefusal = (unit: string, batch: string, head: string, stuck: { readonly lane: string; readonly step: string; readonly said: string }, lock: Option.Option<LockFound>): string =>
   [
     `orchestrate: cannot land ${unit}: moving its lane ${stuck.lane} to the candidate ${head.slice(0, 7)} that ${batch} accepted stopped at \`${stuck.step}\`, which said:`,
     stuck.said,
-    ...Option.toArray(Option.map(Option.fromUndefinedOr(stuck.lock), (lock) => lockAdvice(lock, stuck.lane))),
+    ...Option.toArray(Option.map(lock, (found) => lockAdvice(found, stuck.lane))),
     `The verdict stands: no verify is needed for this.`,
   ].join("\n")
 

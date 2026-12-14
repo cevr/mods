@@ -131,7 +131,7 @@ export const layer = (
       fetch: () => Effect.void,
       advance: (lane, from, head) =>
         Effect.flatMap(advance(lane, from, head), (moved) =>
-          moved ? Effect.void : Effect.fail(new LaneStuck({ lane, step: "advance", said: `the memory line did not move ${lane} to ${head}` })),
+          Effect.asVoid(Effect.when(Effect.fail(new LaneStuck({ lane, step: "advance", said: `the memory line did not move ${lane} to ${head}` })), Effect.succeed(!moved))),
         ),
       within,
     }),

@@ -272,7 +272,7 @@ export const toCandidates = (
           if (headMatches(candidate.head, lane.head)) return
           if (Option.isNone(holding)) return yield* new Refused({ message: candidateGoneRefusal(unit, batch, candidate.head) })
           yield* mainLine.advance(lane.path, holding.value.path, candidate.head).pipe(
-            Effect.catchTag("LaneStuck", (stuck) => Effect.fail(new Refused({ message: laneStuckRefusal(unit, batch, candidate.head, stuck) }))),
+            Effect.catchTag("LaneStuck", (stuck) => Effect.fail(new Refused({ message: laneStuckRefusal(unit, batch, candidate.head, stuck, Option.fromUndefinedOr(stuck.lock)) }))),
           )
           movedLanes.push({ unit, lane: lane.path, from: lane.head, to: candidate.head, batch })
         }),
