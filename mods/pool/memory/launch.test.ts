@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Clock, Context, Effect, Fiber, Layer, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { PoolId } from "../account-pool.ts"
@@ -6,7 +6,9 @@ import * as Model from "../model.ts"
 import * as Lease from "../lease.ts"
 import { lineOf } from "../weekly-pace.ts"
 import { Peers, PeerUnreachable } from "../service.ts"
-import { silentPeerWorld, sshThird, throughPoolPace } from "./launch-world.fixture.ts"
+import { asked, silentPeerWorld, sshThird, throughPoolPace } from "./launch-world.fixture.ts"
+import * as PoolPaceLive from "../../orchestrate/opencode/pool-pace.ts"
+import { PoolPace } from "../../orchestrate/service.ts"
 import * as Fleet from "./fleet.ts"
 import * as Ledger from "./ledger.ts"
 import * as Logins from "./logins.ts"
@@ -208,6 +210,44 @@ it.effect("a Go start is held by a peer that answers and refuses, an old peer an
   expect(yield* (yield* silentPeerWorld("refuses"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-busy", reason: expect.stringContaining("launch agreement held: third") })
   expect(yield* (yield* silentPeerWorld("legacy"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
   expect(yield* (yield* silentPeerWorld("skewed"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
+}).pipe(Effect.scoped))
+
+// Parallel Go starts while a peer's ssh connects and never answers (one host's root fanned out 17 workers so: each
+// start waited 10 s for that peer's lease answer, one after another behind the provider's lock, so the third and every
+// later one passed the orchestrator's 25 s deadline and was held). The burst costs that silence one wait, every start
+// answers inside the deadline, and the peer's silence is remembered for a bounded time: a start in that time does not
+// ask it again; one after it does.
+it.effect("parallel Go starts past a peer that never answers all answer inside the orchestrator's deadline, and its silence is asked once", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const launch = yield* silentPeerWorld("hangs")
+  const reserve: PoolPaceLive.Reserve = (input) => launch(input.providerID, input.model, input.launchID)
+  const pace = Context.get(yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
+  const start = (id: string) => Effect.gen(function* () {
+    const began = yield* Clock.currentTimeMillis
+    const reply = yield* pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4-pro", `parent-${id}`, id)
+    return { id, reply, ms: (yield* Clock.currentTimeMillis) - began }
+  })
+  const burst = yield* Effect.forkChild(Effect.forEach(["w1", "w2", "w3", "w4", "w5", "w6"], start, { concurrency: "unbounded" }))
+  yield* TestClock.adjust("25 seconds")
+  const answers = yield* Fiber.join(burst)
+  const held = answers.filter((answer) => answer.reply._tag !== "Answered" || answer.reply.pace.reason.includes("launch agreement is unavailable"))
+  expect(held.map((answer) => `${answer.id} held after ${answer.ms / 1000}s`)).toEqual([])
+  // One wait for the silent peer, shared by the burst.
+  expect(Math.max(...answers.map((answer) => answer.ms))).toBeLessThanOrEqual(10_000)
+  expect(asked.third).toBe(1)
+  // Fifteen seconds after it was found silent the peer is still remembered so: a start does not ask it, and answers at once.
+  const again = yield* Effect.forkChild(start("w7"))
+  yield* TestClock.adjust("1 second")
+  const seventh = yield* Fiber.join(again)
+  expect(seventh.ms).toBe(0)
+  expect(seventh.reply).not.toMatchObject({ pace: { reason: expect.stringContaining("launch agreement is unavailable") } })
+  expect(asked.third).toBe(1)
+  // Past the memory's bound it is asked again.
+  yield* TestClock.adjust(`${Model.SILENT_PEER_MS} millis`)
+  const later = yield* Effect.forkChild(start("w8"))
+  yield* TestClock.adjust("60 seconds")
+  yield* Fiber.join(later)
+  expect(asked.third).toBe(2)
 }).pipe(Effect.scoped))
 
 // The real path, timed: the orchestrator's PoolPace (its own 25 s deadline) over the pool, whose third peer is reached
