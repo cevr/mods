@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema, Scope } from "effect"
+import { TestClock } from "effect/testing"
 import type { Json, Listing, Omission } from "../frame.ts"
 import { BUN_LAWS, workersLaws, type LawsOn } from "../laws.ts"
 import * as Operations from "../operations.ts"
@@ -533,6 +534,57 @@ describe(`on ${engine.name}`, () => {
             expect({ stopped: Option.exists(stopped, (ms) => ms <= GRACE + SLACK), closed: Option.exists(closed, (ms) => ms <= GRACE + SLACK) }).toEqual({ stopped: true, closed: true })
           }),
         ), hangGuard("process-fixture"))
+  })
+
+  describe("the first cell after a cut retired the worker (first-cell-after-cut)", () => {
+    /**
+     * On the test clock: a cell cut at its waiting bound, then a new worker restoring what it stored while the clock is
+     * moved `slowMs` on under its restore; the restore then ends, and the next cell runs one quick call.
+     */
+    const afterCut = (slowMs: number, waitMs: number, timeoutMs: number) =>
+      Effect.gen(function* () {
+        const scope = yield* Scope.make()
+        const entered = yield* Deferred.make<true>()
+        const release = yield* Deferred.make<true>()
+        const beforeRestore = Deferred.succeed(entered, true).pipe(Effect.andThen(Deferred.await(release)))
+        const config = { ...engine.program, timeoutMs, waitMs, graceMs: GRACE, beforeRestore }
+        const workers = Context.get(yield* Layer.buildWithScope(ProcessWorkers.layer(config), scope), Workers)
+        const dir = yield* Work
+        yield* workers.start(first, dir)
+        const called = yield* Deferred.make<true>()
+        const stuckCall: Cell["call"] = () => Deferred.succeed(called, true).pipe(Effect.andThen(Effect.never))
+        const cutting = yield* Effect.forkChild(workers.evaluate(first, cell("const kept = 1; await tools.stuck({}); 'after'", [{ id: "stuck", description: "Never ends" }], stuckCall)))
+        yield* Deferred.await(called)
+        yield* TestClock.adjust(waitMs)
+        const cut = yield* Fiber.join(cutting)
+        yield* workers.start(first, dir)
+        const restoring = yield* Effect.forkChild(Effect.exit(workers.restore(first, Option.match(Option.fromUndefinedOr(cut.snapshot), { onNone: () => [], onSome: (stored) => stored.bindings }))))
+        yield* Deferred.await(entered)
+        yield* TestClock.adjust(slowMs)
+        yield* Deferred.succeed(release, true)
+        const restored = yield* Fiber.join(restoring)
+        const next = yield* Effect.exit(workers.evaluate(first, cell("await tools.quick({}); kept + 1", [{ id: "quick", description: "Answers at once" }], () => Effect.succeed(1))))
+        yield* Scope.close(scope, Exit.void)
+        const failure = (exit: Exit.Exit<unknown, { readonly message: string }>) => Option.getOrElse(Option.map(Exit.findErrorOption(exit), (error) => error.message), () => "")
+        const shown = Exit.match(next, { onSuccess: (value) => value.display.trim(), onFailure: () => failure(next) })
+        return { cut: Option.map(Option.fromUndefinedOr(cut.cut), (each) => each.reason), restored: Exit.isSuccess(restored), restoreWhy: failure(restored), next: shown }
+      }).pipe(Effect.provide(TestClock.layer()))
+
+    test("a restore longer than the compute limit is not compute: the next cell runs", () =>
+      scenario(
+        Effect.gen(function* () {
+          const run = yield* afterCut(1_000, 5_000, 500)
+          expect({ cut: run.cut, restored: run.restored, next: run.next }).toEqual({ cut: Option.some("waiting"), restored: true, next: "2" })
+        }),
+      ), hangGuard("process-fixture"))
+
+    test("a restore past the cell's wait is killed in words that name the restore, never the cell's compute", () =>
+      scenario(
+        Effect.gen(function* () {
+          const run = yield* afterCut(1_000, 300, 5_000)
+          expect({ restored: run.restored, restore: run.restoreWhy.includes("restore"), compute: run.restoreWhy.includes("of compute") }).toEqual({ restored: false, restore: true, compute: false })
+        }),
+      ), hangGuard("process-fixture"))
   })
 
   describe("one shape across kinds (kernel-never-stalls row 6)", () => {

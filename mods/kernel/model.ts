@@ -17,6 +17,7 @@ import type { Engine } from "./engine.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
 import { CallFailed } from "./tools.ts"
+import { readyLine } from "./log-lines.ts"
 import { stoppable, stopWithin } from "./stop.ts"
 import { clampShell, heldAnswer, holdOf, waitOf, type Role } from "./hold.ts"
 
@@ -623,13 +624,19 @@ export const layer = (config: Config) =>
             const tools = yield* toolbox.reach(scope.rules)
 
             yield* Effect.gen(function* () {
-              if (!(yield* workers.alive(session))) {
-                yield* workers.start(session, scope.directory)
-                const stored = yield* snapshots.load(session)
-                const restored = stored.length === 0 ? [] : yield* workers.restore(session, stored)
-                yield* record(StartKernel.make({ session, stored: stored.length, restored, lost: lostOf(stored, restored) }))
-              }
               const role = roleOf(call.automation === true, scope.root)
+              if (!(yield* workers.alive(session))) {
+                const spawned = yield* Clock.currentTimeMillis
+                yield* workers.start(session, scope.directory)
+                const ready = yield* Clock.currentTimeMillis
+                const stored = yield* snapshots.load(session)
+                const loaded = yield* Clock.currentTimeMillis
+                const restored = stored.length === 0 ? [] : yield* workers.restore(session, stored, Option.getOrUndefined(waitOf(role)))
+                const lost = lostOf(stored, restored)
+                const restoredAt = yield* Clock.currentTimeMillis
+                yield* Effect.logInfo(readyLine({ session, readyMs: ready - spawned, restoreMs: restoredAt - loaded, restored: restored.length, lost: lost.length }))
+                yield* record(StartKernel.make({ session, stored: stored.length, restored, lost }))
+              }
               const reached = withHandles(session, role, tools)
               // The last cut's record is the next cell's alone.
               const lastCut = entry.lastCut
@@ -638,6 +645,7 @@ export const layer = (config: Config) =>
               const result = yield* workers
                 .evaluate(session, {
                   source: call.code,
+                  arrivedAt: startedAt,
                   tools: reached.listing,
                   withheld: reached.withheld,
                   call: reached.call,

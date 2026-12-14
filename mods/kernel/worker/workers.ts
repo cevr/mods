@@ -34,6 +34,7 @@ import { makeBoundedOutput } from "../output.ts"
 import { CallFailed, messageOf } from "../tools.ts"
 import { stoppable, stopWithin } from "../stop.ts"
 import { ASK_MS, AT_BOUND, type AtBound, GRACE_MS, TICK_MS, WAIT_MS } from "../waiting.ts"
+import { computeLine, cutLine, retiredLine, type RetireWhy } from "../log-lines.ts"
 import { encodeFrame, makeFrameReader, makeOutputScanner, oversized, REQUEST_FD, RESPONSE_FD } from "../wire.ts"
 
 /** This module's directory, where the worker entries sit. */
@@ -60,6 +61,8 @@ export interface Config {
   readonly askMs?: number
   /** How long the worker has to answer a cut (waiting.ts `GRACE_MS`). */
   readonly graceMs?: number
+  /** A test's hook, run where the worker restores, before it is asked to: it stands for a slow restore. */
+  readonly beforeRestore?: Effect.Effect<void>
   /** The Bun to run; defaults to this process's own executable. */
   readonly runtime?: string
   /** The worker program; `WORKER` (the Bun engine) when absent. */
@@ -146,6 +149,13 @@ interface Running {
   cancelled: boolean
   /** Its end, told before its answer (a timer due at once): woken by once the answer comes. */
   endedEarly: Option.Option<Extract<Response, { type: "continued" }>>
+  /** The waiting budget it started with, when the host started it, and the ms its calls held it (paused) for the log. */
+  readonly waitBudget: number
+  startedAt: number
+  pausedMs: number
+  pausedAt: number
+  /** When its cut was decided, for the retire's log line. */
+  decidedAt: number
 }
 
 /** One worker process and what is in flight on it. */
@@ -167,6 +177,8 @@ interface Handle {
   startedAt: number
   timer: Option.Option<Fiber.Fiber<void>>
   spent: Effect.Effect<void>
+  /** The ms its restore took, charged to the next cell's wait once. */
+  restoreMs: number
 }
 
 const lost = (cause: unknown) => new WorkerLost({ message: messageOf(cause) })
@@ -356,6 +368,9 @@ export const layer = (config: Config) =>
       )
 
       const computeSpent = `The cell used its ${config.timeoutMs / 1000} s of compute; the worker was killed and its state since the last call is lost`
+      /** Why a restore past its bound killed the worker: the restore's own time, before any cell ran. */
+      const restoreSpent = (count: number, within: number) =>
+        `The kernel's restore of ${count} stored bindings took past the ${within / 1000} s the cell may wait, so the worker was killed before the cell ran; the next call restores them again`
       const cutSpent = `The cut cell's bindings took past the ${config.timeoutMs / 1000} s compute limit to store; the worker was killed and its state since the last call is lost`
       const waitSpent = `The cell's calls waited its ${waitMs / 1000} s, and the worker did not answer the cut within ${graceMs / 1000} s (it was computing); the worker was killed and its state since the last call is lost`
 
@@ -547,6 +562,11 @@ export const layer = (config: Config) =>
         resting: false,
         cancelled: false,
         endedEarly: Option.none(),
+        waitBudget: Math.min(waitMs, Option.getOrElse(Option.fromUndefinedOr(cell.waitMs), () => waitMs)),
+        startedAt: 0,
+        pausedMs: 0,
+        pausedAt: 0,
+        decidedAt: 0,
       })
 
       /** The cell a call frame is of: the one it names (the running cell or a continuation), else the running cell. */
@@ -654,7 +674,33 @@ export const layer = (config: Config) =>
           running.decided = true
           yield* stopWaiting(running)
           yield* pause(handle)
+          const now = yield* Clock.currentTimeMillis
+          running.decidedAt = now
+          const session = running.session
+          const computeMs = config.timeoutMs - handle.left
+          yield* Effect.logInfo(cutLine({ session, bound: reason, waitedMs: running.waitBudget - running.waitLeft, computeMs, inflight: running.inflight }))
+          if (reason === "idle" || reason === "compute") yield* logCompute(running, computeMs, now)
           Deferred.doneUnsafe(running.ended, Effect.succeed(Ending.cases.cut.make({ reason })))
+        })
+
+      /** The compute-limit line of `running`, charged `computeMs`, at `now`: a pause still open counts to now. */
+      const logCompute = (running: Running, computeMs: number, now: number) =>
+        Effect.logInfo(
+          computeLine({
+            session: running.session,
+            computeMs,
+            pausedMs: running.pausedMs + Math.min(running.inflight, 1) * (now - running.pausedAt),
+            beforeReadyMs: Option.match(Option.fromUndefinedOr(running.cell.arrivedAt), { onNone: () => 0, onSome: (at) => running.startedAt - at }),
+            inflight: running.inflight,
+          }),
+        )
+
+      /** Kills `handle` with `reason`, its retire logged: why, and the ms since `since`. */
+      const retire = (handle: Handle, session: KernelSessionId, why: RetireWhy, reason: string, since: number) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          yield* Effect.logInfo(retiredLine({ session, why, ms: now - since }))
+          yield* kill(handle, reason)
         })
 
       /** Whether a call the cell made bounded by its own budget (`How.bounded`) still runs. */
@@ -680,7 +726,10 @@ export const layer = (config: Config) =>
             if (--running.inflight === 0) yield* runCompute(handle, running)
             return
           }
-          if (--running.inflight === 0) yield* stopWaiting(running)
+          if (--running.inflight === 0) {
+            running.pausedMs += (yield* Clock.currentTimeMillis) - running.pausedAt
+            yield* stopWaiting(running)
+          }
           yield* send(handle, replyOf(record.call, record.name, exit, running.cell.automation === true))
           // The clock waiting at the wait's end for the bounded calls decides once the last of them is in.
           if (!boundedRunning(running)) for (const waiting of Option.toArray(running.boundedAnswered)) Deferred.doneUnsafe(waiting, Effect.void)
@@ -702,6 +751,7 @@ export const layer = (config: Config) =>
             yield* pauseCompute(running)
           } else if (running.inflight++ === 0) {
             running.span += 1
+            running.pausedAt = now
             yield* pause(handle)
             // The wait is counted from now, each call told what is left of it; the clock that cuts starts once the
             // chunk's calls are launched, so each told bounded is marked before it reads them.
@@ -811,18 +861,18 @@ export const layer = (config: Config) =>
           handle.waiting.set(`${id}/cut`, stood)
           const heard = yield* request(handle, { type: "cut", id, reason, calls: running.calls.map((record) => ({ call: record.call, state: journalOf(record, kept), ...handleField(record) })) }).pipe(Effect.timeoutOption(graceMs))
           if (Option.isNone(heard)) {
-            yield* kill(handle, unheard(reason))
+            yield* retire(handle, running.session, "cut-unheard", unheard(reason), running.decidedAt)
             return yield* Effect.fail(endedOr(handle, waitSpent))
           }
           const frame = yield* Deferred.await(stood).pipe(Effect.timeoutOption(config.timeoutMs))
           if (Option.isNone(frame) || frame.value.type !== "cut") {
-            yield* kill(handle, cutSpent)
+            yield* retire(handle, running.session, "cut-store-past-limit", cutSpent, running.decidedAt)
             return yield* Effect.fail(endedOr(handle, cutSpent))
           }
           const answer = frame.value
           // The marker came before the cut's frame, on the other pipe: a moment is enough for it.
           yield* Deferred.await(running.outputDone).pipe(Effect.timeoutOption(graceMs), Effect.ignore)
-          yield* kill(handle, RETIRED)
+          yield* retire(handle, running.session, "cut", RETIRED, running.decidedAt)
           const cut: Cut = { reason, detached, interrupted, finished, started, calls, maps: answer.maps, sleeps: answer.sleeps }
           return {
             ok: answer.ok,
@@ -983,6 +1033,7 @@ export const layer = (config: Config) =>
             startedAt: 0,
             timer: Option.none(),
             spent: Effect.void,
+            restoreMs: 0,
           }
           yield* Scope.addFinalizer(handle.scope, Effect.sync(() => {
               if (Option.isNone(handle.ended)) killGroup(child)
@@ -1040,9 +1091,17 @@ export const layer = (config: Config) =>
         // Unique past this worker: a resumed continuation keeps its cell's id under the next one.
         const running = freshRunning((token) => `c${nextId(handle)}-${token.slice(0, 8)}`, session, cell)
         handle.running = Option.some(running)
+        running.startedAt = yield* Clock.currentTimeMillis
+        // The restore before it was waiting, its own: the cell's wait has that much less left.
+        running.waitLeft = Math.max(0, running.waitLeft - handle.restoreMs)
+        handle.restoreMs = 0
         // An automation's cell has no session to wake: its compute is killed past the limit, as before the cut.
         const spent = Effect.suspend(() => {
-          if (cell.automation === true) return kill(handle, computeSpent)
+          if (cell.automation === true)
+            return Clock.currentTimeMillis.pipe(
+              Effect.flatMap((now) => logCompute(running, config.timeoutMs, now)),
+              Effect.andThen(retire(handle, session, "compute", computeSpent, running.startedAt)),
+            )
           return decide(handle, running, computeCut)
         })
         return yield* bounded(
@@ -1078,18 +1137,28 @@ export const layer = (config: Config) =>
 
       const snapshot = Effect.fn("Workers.snapshot")(function* (session: KernelSessionId) {
         const handle = yield* live(session)
-        const frame = yield* bounded(handle, request(handle, { type: "snapshot", id: nextId(handle) }))
+        const frame = yield* bounded(handle, request(handle, { type: "snapshot", id: nextId(handle) }), retire(handle, session, "compute", computeSpent, yield* Clock.currentTimeMillis))
         if (frame.type !== "snapshot") return yield* new WorkerLost({ message: `Expected a snapshot, got ${frame.type}` })
         carried.set(session, new Set(frame.continuations ?? []))
         return { bindings: frame.bindings, omitted: frame.omitted }
       })
 
-      const restore = Effect.fn("Workers.restore")(function* (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>) {
+      const restore = Effect.fn("Workers.restore")(function* (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, cellWaitMs?: number) {
         const handle = yield* live(session)
+        // Waited on as a call is: within the waiting budget, never the compute limit, and the next cell's wait pays for it.
+        const within = Math.min(waitMs, cellWaitMs ?? waitMs)
+        const began = yield* Clock.currentTimeMillis
         const ended = Option.getOrElse(Option.fromUndefinedOr(told.get(session)), (): ReadonlyArray<string> => [])
         // Only the continuations parked here are served; any other the snapshot carries ran under an earlier host.
         const keep = [...Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>()).keys()]
-        const frame = yield* bounded(handle, request(handle, { type: "restore", id: nextId(handle), bindings, ended, keep }))
+        const asked = yield* Effect.andThen(config.beforeRestore ?? Effect.void, request(handle, { type: "restore", id: nextId(handle), bindings, ended, keep })).pipe(Effect.timeoutOption(within))
+        if (Option.isNone(asked)) {
+          const spent = restoreSpent(bindings.length, within)
+          yield* retire(handle, session, "restore", spent, began)
+          return yield* Effect.fail(endedOr(handle, spent))
+        }
+        const frame = asked.value
+        handle.restoreMs = (yield* Clock.currentTimeMillis) - began
         if (frame.type !== "restored") return yield* new WorkerLost({ message: `Expected a restore, got ${frame.type}` })
         // A parked continuation the restore did not resume (its `resumed` came first) is lost, by name.
         for (const running of Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>()).values()) yield* over(running, "lost", "")

@@ -199,7 +199,7 @@ export const routedWorkers = (layers: Partial<Record<Engine, Layer.Layer<Workers
       start: (session, directory) => of(session).start(session, directory),
       evaluate: (session, cell) => of(session).evaluate(session, cell),
       snapshot: (session) => of(session).snapshot(session),
-      restore: (session, bindings) => of(session).restore(session, bindings),
+      restore: (session, bindings, waitMs) => of(session).restore(session, bindings, waitMs),
       stop: (session) => of(session).stop(session),
     }),
   )
@@ -253,11 +253,11 @@ export const guardForeign = <E, R>(workers: Layer.Layer<Workers, E, R>): Layer.L
       const inner = yield* Workers
       return Workers.of({
         ...inner,
-        restore: (session, bindings) => {
+        restore: (session, bindings, waitMs) => {
           const kept = bindings.filter(restorable)
-          if (kept.length === bindings.length) return inner.restore(session, bindings)
+          if (kept.length === bindings.length) return inner.restore(session, bindings, waitMs)
           if (kept.length === 0) return Effect.succeed([])
-          return inner.restore(session, kept)
+          return inner.restore(session, kept, waitMs)
         },
       })
     }),

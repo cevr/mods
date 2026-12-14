@@ -61,6 +61,8 @@ export interface Cell {
   /** The tools withheld from the cell's agent, with their reasons (frame.ts `Withheld`). */
   readonly withheld?: ReadonlyArray<Withheld>
   readonly call: (name: string, input: Json, how: How) => Effect.Effect<Answer, CallFailed>
+  /** When its call arrived on the host's clock, for the log: the time before its worker was ready is from here. */
+  readonly arrivedAt?: number
   /** An automation's cell: no session waits on it, so it is never cut and a call's unfinished answer is only its value. */
   readonly automation?: boolean
   /** The most this cell waits on its calls, when it is less than the kernel's own wait (hold.ts `waitOf`: a root's 30 s). */
@@ -152,8 +154,12 @@ export class Workers extends Context.Service<
     readonly evaluate: (session: KernelSessionId, cell: Cell) => Effect.Effect<CellResult, WorkerLost>
     /** The worker's bindings as structured clones, with those it could not encode named. */
     readonly snapshot: (session: KernelSessionId) => Effect.Effect<Snapshot, WorkerLost>
-    /** Puts stored bindings back into the worker: the names it defined. */
-    readonly restore: (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>) => Effect.Effect<ReadonlyArray<string>, WorkerLost>
+    /**
+     * Puts stored bindings back into the worker: the names it defined. The session waits on it as on a call, so it is
+     * bounded by the waiting budget (the kernel's, or `waitMs` when less: the next cell's own) and never by the compute
+     * limit; the next cell's wait is charged its time.
+     */
+    readonly restore: (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, waitMs?: number) => Effect.Effect<ReadonlyArray<string>, WorkerLost>
     /** Kills the session's worker, if it has one. */
     readonly stop: (session: KernelSessionId) => Effect.Effect<void>
   }
