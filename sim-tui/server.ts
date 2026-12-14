@@ -210,7 +210,17 @@ interface SyntheticMessage {
   readonly description?: string
   readonly metadata?: Readonly<Record<string, Schema.Json>>
 }
-type Message = AssistantMessage | UserMessage | IdleMessage | SyntheticMessage
+/** A compaction that finished, as the real server holds it (core session/message-updater.ts): its summary and what it cost. */
+interface CompactionMessage {
+  readonly id: string
+  readonly type: "compaction"
+  readonly time: { readonly created: number }
+  readonly status: "completed"
+  readonly reason: "auto" | "manual"
+  readonly summary: string
+  readonly tokens: Tokens
+}
+type Message = AssistantMessage | UserMessage | IdleMessage | SyntheticMessage | CompactionMessage
 
 /** At most this many characters of a message's line, as real OpenCode's outline caps them (core session/outline.ts). */
 const SUMMARY_LENGTH = 120
@@ -244,7 +254,7 @@ const firstSentence = (text: string) => {
 const outlineEntry = (message: Message) => {
   const base = { id: message.id, type: message.type, time: message.time.created }
   if (message.type === "user") return { ...base, summary: firstLine(message.text) }
-  if (message.type === "idle") return base
+  if (message.type === "idle" || message.type === "compaction") return base
   // A notice the double holds is no stop notice (`notice`): its title is its description's first line, and its source is named.
   if (message.type === "synthetic") {
     const source = Option.match(Option.liftPredicate(message.metadata?.source, Predicate.isString), { onNone: () => ({}), onSome: (each) => ({ source: each }) })
@@ -1453,6 +1463,26 @@ export const make = (options: Options) => {
      */
     notice: (sessionID: string, input: { readonly text: string; readonly description?: string; readonly metadata?: Readonly<Record<string, Schema.Json>> }) => {
       list(sessionID).push({ id: id("msg"), type: "synthetic", time: { created: now() }, ...input })
+    },
+    /** A reply that wrote nothing, as a notice that woke the session gets when there is nothing to do: the step only. */
+    woke: (sessionID: string) => {
+      const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+      const finished = "stop"
+      list(sessionID).push({ id: id("msg"), type: "assistant", time: { created: now(), firstToken: now(), streamed: now(), completed: now() }, agent: "build", model: MODEL_REF, content: [], finish: finished, rawFinish: finishOf(finished), cost: 0, tokens })
+    },
+    /** A finished automatic compaction of the session, its summary `summary`: the message only, as `notice` holds one. */
+    compacted: (sessionID: string, summary: string) => {
+      const tokens = { input: 50_000, output: 20, reasoning: 0, cache: { read: 0, write: 0 } }
+      list(sessionID).push({ id: id("msg"), type: "compaction", time: { created: now() }, status: "completed", reason: "auto", summary, tokens })
+    },
+    /**
+     * A notice that comes while a step runs, as core's inbox takes it (`session.inbox.enqueued`, delivery steer): the
+     * client holds it as an input until the next step reads it. Returns its id.
+     */
+    steerNotice: (sessionID: string, input: { readonly text: string; readonly description?: string; readonly metadata?: Readonly<Record<string, Schema.Json>> }) => {
+      const inboxID = id("msg")
+      emit("session.inbox.enqueued", { inboxID, sessionID, item: { type: "synthetic", payload: input, delivery: "steer" } })
+      return inboxID
     },
     retitle: (namer: (prompt: string) => string) => {
       state.titles = namer

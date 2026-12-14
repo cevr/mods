@@ -129,9 +129,13 @@ export interface TraceEntry {
   readonly value: string
 }
 
-/** More of the TUI config: `session.verbosity`, the session tabs (off unless a file turns them on), and animations (off unless a file turns them on). */
+/**
+ * More of the TUI config: `session.verbosity`, the session tabs (off unless a file turns them on), animations (off
+ * unless a file turns them on), and the TUI's experiments (`experimental.compaction_fold`).
+ */
 export interface TuiConfig {
   readonly animations?: boolean
+  readonly experimental?: Readonly<Record<string, boolean>>
   readonly session?: { readonly verbosity: "low" | "medium" | "high" }
   readonly tabs?: { readonly mode?: "auto" | "on" | "off"; readonly scope?: "global" | "cwd" | "window" }
 }
