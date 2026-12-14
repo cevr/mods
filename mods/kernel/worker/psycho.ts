@@ -28,7 +28,7 @@ import { MAX_ATTACHMENTS_PER_CELL, MAX_BINDING_BYTES, MAX_CALLS_PER_CELL, MAX_CO
 import { makeBoundedOutput } from "../output.ts"
 import { notHere, reasonFor } from "../tools.ts"
 import { reaching } from "./declarations.ts"
-import { errorText, makeAttach, makeTools, toolPath, type Evaluator, type Host, type Ledger, type ToolCore } from "./program.ts"
+import { errorText, IDLE_TIMER_MS, idleTimerText, makeAttach, makeTools, toolPath, type Evaluator, type Host, type Ledger, type ToolCore } from "./program.ts"
 import { bunFilesOf, fetchOf, fsOf, pathOf, performanceOf, processOf, type MachineServices } from "./psycho-host.ts"
 import { crossing, Crossing, isHostObject, isHostValue, makeLifting, notAMethod, settled, Thrown, type HostObject, type HostValue, type Revived } from "./psycho-lift.ts"
 import { restoredShells } from "./shell-handle.ts"
@@ -281,6 +281,28 @@ export const makePsychoEvaluator =
     let sleeps = 0
     let lastCut = Option.none<Json>()
     let calls = 0
+    /** The fetches in flight: a long timer beside one guards it, not a sleep (as Bun's worker counts them). */
+    let fetching = 0
+    // A wait on a timer is not compute (spec "How a cell ends"): once the open cell's code is idle with a timer of it
+    // armed (the prelude's `__kernelRestLater`), the host is told it rests, until a timer rings or a call answers.
+    /** Whether the host was last told the open cell rests. */
+    let rested = false
+    /** Tells the host whether the open cell, `id`, rests; a program that is not the open cell's tells nothing. */
+    const rest = (id: string, resting: boolean) => {
+      if (rested === resting || !Option.exists(current, (each) => each.program.id === id)) return
+      rested = resting
+      for (const tell of Option.toArray(Option.fromUndefinedOr(host.resting))) tell(id, resting)
+    }
+    /**
+     * A sleep of IDLE_TIMER_MS or more that the open cell awaits with no call or fetch in flight sleeps the turn away:
+     * refused at once, in Bun's words (program.ts `refuseIdle`). A continuation's sleep is its own.
+     */
+    const refuseIdle = (ms: number) =>
+      Effect.flatMap(Effect.serviceOption(CellOf), (cell) => {
+        const open = Option.filter(cell, (each) => Option.exists(current, (now) => now.program === each))
+        if (Option.isNone(open) || !(ms >= IDLE_TIMER_MS) || open.value.inflight.size > 0 || fetching > 0) return Effect.void
+        return Effect.fail(new Crossing({ name: "IdleTimer", message: idleTimerText(ms) }))
+      })
     const exposed: Array<ToolCore> = []
     makeTools(
       () => listing,
@@ -546,6 +568,12 @@ export const makePsychoEvaluator =
       /** Whether cell `id`'s program still runs. */
       running: Psycho.fn(([id]) => programs.has(String(id))),
       sleep: durableSleep,
+      /** A timer the program arms with `ms`: refused when it is a sleep of the open cell's that sleeps the turn away. */
+      refuseIdle: Psycho.fn(([ms]) => refuseIdle(Number(ms))),
+      /** Cell `id`'s code is idle with a timer of it armed (`true`), or runs again. */
+      idles: Psycho.fn(([resting, id]) => rest(String(id), resting === true)),
+      /** Answers once the code running now, and the reactions it settled, ran: the program's next turn. */
+      later: Psycho.fn(() => Effect.yieldNow, { type: "async", idempotent: true }),
       lost: Psycho.fn(([id]) => isLost(String(id))),
       lostText: Psycho.fn(([id]) => continuationLostWords(String(id))),
       mapBegin: Psycho.fn(([count]) => {
@@ -585,7 +613,13 @@ export const makePsychoEvaluator =
           },
           Bun: { sleep: durableSleep, ...bunFilesOf(workingDirectory) },
           performance: performanceOf(origin),
-          fetch: fetchOf(),
+          fetch: fetchOf((work) =>
+            Effect.acquireUseRelease(
+              Effect.sync(() => void fetching++),
+              () => work,
+              () => Effect.sync(() => void fetching--),
+            ),
+          ),
           // Writes outside the console reach the host on the output pipe, as a Bun cell's do (W4).
           process: processOf(workingDirectory, exit),
         }
@@ -748,6 +782,7 @@ export const makePsychoEvaluator =
         cellRun.fiber = Option.some(fiber)
         const cell: Running = { fiber, before, cutting: false, program: cellRun }
         current = Option.some(cell)
+        rested = false
         // The cell answers once its top level ended with calls in flight, or once its program ended.
         const ending = Effect.flatMap(Fiber.await(fiber), (exit) => Effect.as(Deferred.succeed(cellRun.answered, false), exit))
         const ended = yield* Effect.forkDetach(ending)
@@ -755,6 +790,7 @@ export const makePsychoEvaluator =
         // A cut stopped it: the cut answers with the cell as it stood, without the stop's own words.
         if (!isCurrent(cell) || cell.cutting) return evaluation(true, [])
         current = Option.none()
+        rested = false
         running = false
         // A continuation's top level ended without a failure: only an ended program has one to show.
         let failure = Option.none<string>()
@@ -927,6 +963,7 @@ export const makePsychoEvaluator =
         running = false
         const before = Option.match(current, { onNone: () => new Map<string, number>(), onSome: (cell) => cell.before })
         current = Option.none()
+        rested = false
         return { evaluation: evaluation(true, changedSince(before)), ledgers: maps.filter((ledger) => !ledger.done), sleeps }
       },
       // The cut's moment: the running cell is stopped, and its stop has settled, so the session is idle for its snapshot.
