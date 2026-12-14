@@ -1,7 +1,7 @@
 // A run of the host's one-row notices folds into one line that tallies them by kind (notices.ts).
 import { describe, expect, test } from "bun:test"
 import { Match, Option } from "effect"
-import { type NoticeFold, noticeFold, noticeRun, noticeTally, TALLY_WIDTH } from "./notices.ts"
+import { activityWords, type NoticeFold, noticeFold, noticeRun, noticeTally, TALLY_WIDTH } from "./notices.ts"
 import type { Fields, Message, Part, SyntheticMessage } from "./session.ts"
 
 let made = 0
@@ -151,5 +151,23 @@ describe("a run of notices", () => {
     const messages = [stop(), user("Hi")]
     expect(Option.isNone(noticeFold(messages, messages[0]!.id, () => true))).toBe(true)
     expect(Option.isNone(noticeFold(messages, messages[1]!.id))).toBe(true)
+  })
+})
+
+describe("a notice in the host's activity row", () => {
+  test("counts with the run's own nouns: handles summed, wakes by kind, a failure in the error tone, a cancel in the warning tone", () => {
+    const words = (message: Message) => Option.getOrThrow(activityWords(message))
+    expect(words(handles(3))).toEqual([{ one: "handle", other: "handles", count: 3 }])
+    expect(words(monitor())).toEqual([{ one: "monitor", other: "monitors", count: 1 }])
+    expect(words(shell("completed"))).toEqual([{ one: "shell finished", other: "shells finished", count: 1 }])
+    expect(words(shell("error"))).toEqual([{ one: "shell failed", other: "shells failed", count: 1, tone: "error" }])
+    expect(words(agent("cancelled"))).toEqual([{ one: "agent cancelled", other: "agents cancelled", count: 1, tone: "warning" }])
+  })
+
+  test("no words for anything but a program's titled notice, nor for an instruction load the host counts itself", () => {
+    expect(Option.isNone(activityWords(user("hi")))).toBe(true)
+    expect(Option.isNone(activityWords(step(call)))).toBe(true)
+    expect(Option.isNone(activityWords(notice("", { source: "handles" })))).toBe(true)
+    expect(Option.isNone(activityWords(notice("Instructions updated", { instruction: { paths: ["AGENTS.md"] } })))).toBe(true)
   })
 })

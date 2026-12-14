@@ -20,12 +20,12 @@ import { goals } from "@dotfiles/opencode-prime/opencode/goal"
 import { readUpstream } from "@dotfiles/opencode-prime/filestore/upstream"
 import { builds } from "@dotfiles/opencode-prime/opencode/build"
 import { host } from "@dotfiles/opencode-prime/opencode/host"
-import { shellActivity } from "@dotfiles/opencode-prime/notice"
+import { activityWords } from "@dotfiles/opencode-prime/notices"
 import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pending"
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
 import { Dock, GoalLine, HintLine, Queued, Splash, StartingNotice, TopBar, UpdateNotice, useFamily, Working } from "@dotfiles/opencode-prime/tui/chrome"
-import { Completion, joinedNotice, markInActivity, Notice, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
+import { Completion, joinedNotice, Notice, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
 import { MapRow } from "@dotfiles/opencode-prime/tui/map"
 import { GroupRow, ToolRow } from "@dotfiles/opencode-prime/tui/tools"
 import { AssistantText, GUTTER, PinnedAsk, UserBand } from "@dotfiles/opencode-prime/tui/transcript"
@@ -70,11 +70,7 @@ export default Plugin.define({
             return Option.exists(Arr.get(messages, at - 1), (above) => joinedNotice(h, sessionID, above.id))
           }),
       )
-    const countedInActivity = (message: Parameters<typeof shellActivity>[0]) => {
-      const words = shellActivity(message)
-      Option.map(Option.all([Option.fromUndefinedOr(words), Option.fromUndefinedOr(h.route())]), ([, sessionID]) => markInActivity(sessionID, message.id))
-      return words
-    }
+    const countedInActivity = (message: Parameters<typeof activityWords>[0]) => Option.getOrUndefined(activityWords(message))
 
     context.ui.layout({
       inset: 1,
@@ -86,10 +82,9 @@ export default Plugin.define({
       rowGap: (row) =>
         hidden(row.messageID) || joined(row.kind, Option.fromUndefinedOr(row.messageID)) ? 0 : Math.max(rowGap(row), afterJoined(row.kind, Option.fromUndefinedOr(row.messageID))),
       // Prime shows every tool call and thought on its own row; Ctrl+O's level is the host's activity fold.
-      // At the low verbosity a shell's stop notice under the host's activity row joins it (`+ 2 commands, 1 shell
-      // finished`), drawn as Prime's group's last node once the row opens (mods/prime/notice.ts `shellActivity`).
-      // The host asks only when it would join, so a notice it gets words for is noted as drawn there: no member of
-      // the notice run beside it (tui/shown.ts `markInActivity`).
+      // At the low verbosity every program notice in a stretch of work counts in that stretch's one activity row
+      // (`+ 2 commands, 1 shell finished, 2 handles`, mods/prime/notices.ts `activityWords`), drawn among its rows once
+      // it opens (the slot input's `activity`); a stretch with no work keeps the notice run's line.
       transcript: { grouping: "none", thinking: "show", fold: level, activityItem: countedInActivity },
     })
 
@@ -131,11 +126,11 @@ export default Plugin.define({
     // Notices other programs put in the session fold as a run of work does: a run of them one line tallying them (tui/notice.tsx).
     context.ui.slot({
       replace: "session.message.notice",
-      render: (input) => <Notice host={h} sessionID={input.sessionID} messageID={input.messageID} detail={detail} />,
+      render: (input) => <Notice host={h} sessionID={input.sessionID} messageID={input.messageID} detail={detail} activity={input.activity === true} />,
     })
     context.ui.slot({
       replace: "session.message.completion",
-      render: (input) => <Completion host={h} sessionID={input.sessionID} messageID={input.messageID} detail={detail} />,
+      render: (input) => <Completion host={h} sessionID={input.sessionID} messageID={input.messageID} detail={detail} activity={input.activity === true} />,
     })
     // Prime closes a turn with no agent, model or duration line, only when it ended (in the owner's zone, the
     // option `zone`, and the host's when it differs); a step that ended badly draws its retry, interrupt or error

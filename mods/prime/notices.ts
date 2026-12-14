@@ -7,9 +7,11 @@
 // row under it, as the host drew it. A worker's, shell's or script's stop
 // notice is one more kind of the run (`● 1 shell finished`), its answer shown
 // only once the line opens; a failure keeps its count in the error tone and
-// the line's glyph `✗`. A stop notice drawn elsewhere (a node of the call
-// group above it, or counted in the host's activity row) is no member and
-// breaks the run. Drawing only: each message stays as it was delivered.
+// the line's glyph `✗`. A stop notice drawn as a node of the call group
+// above it is no member and breaks the run. At the low verbosity a notice in
+// a stretch of work counts in the host's one activity row instead, by the
+// same nouns (`activityWords`); only a stretch with no work keeps the run's
+// line. Drawing only: each message stays as it was delivered.
 import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
 import { stretch } from "./burst.ts"
 import type { LeadTone, Run } from "./group.ts"
@@ -224,6 +226,39 @@ export function noticeTally(notices: ReadonlyArray<SyntheticMessage>): ReadonlyA
   )
 }
 
+/** A notice's own row, as an opened run or the host's opened activity row draws it. */
+export const noticeRow = (notice: SyntheticMessage): NoticeRow => ({
+  id: notice.id,
+  stop: stopNotice(notice),
+  glyph: noticeGlyph(notice),
+  text: titleOf(notice),
+})
+
+/** One kind a notice counts as in the host's activity row: its words, how many, and a failure's or a cancel's tone. */
+export type ActivityWord = { readonly one: string; readonly other: string; readonly count: number; readonly tone?: "error" | "warning" }
+
+const toneWord = (kind: Kind): Pick<ActivityWord, "tone"> =>
+  Match.value(toneOf(kind)).pipe(
+    Match.when("error", (): Pick<ActivityWord, "tone"> => ({ tone: "error" })),
+    Match.when("warning", (): Pick<ActivityWord, "tone"> => ({ tone: "warning" })),
+    Match.orElse((): Pick<ActivityWord, "tone"> => ({})),
+  )
+
+/**
+ * What a program's notice counts as in the host's activity row (the fork's layout `transcript.activityItem`), with
+ * the same nouns as a run's tally (`2 handles`, `1 shell failed` in the error tone); none for any other message and
+ * for an instruction load, which the host counts itself. The host counts each in the row of the stretch of work it
+ * stands in; a stretch with no work leaves its notices to the run's line (`noticeFold`).
+ */
+export function activityWords(message: Message): Option.Option<ReadonlyArray<ActivityWord>> {
+  return Option.liftPredicate(message, rowNotice).pipe(
+    Option.filter((notice) => !("instruction" in fieldsOf(notice))),
+    Option.map((notice) =>
+      noticeCounts(notice).map(([kind, count]): ActivityWord => ({ one: NOUNS[kind].one, other: NOUNS[kind].other, count, ...toneWord(kind) })),
+    ),
+  )
+}
+
 /**
  * The run notice `messageID` belongs to: the notices next to it with nothing drawn between (an idle marker or an
  * untitled notice is no row), and none for any other message or one drawn `elsewhere`. Any drawn row breaks a run: a
@@ -254,6 +289,6 @@ export function noticeFold(messages: ReadonlyArray<Message>, messageID: string, 
       (): NoticeFold["glyph"] => ({ char: shared, tone: "muted" }),
     ),
     header: noticeTally(run),
-    rows: run.map((notice) => ({ id: notice.id, stop: stopNotice(notice), glyph: noticeGlyph(notice), text: titleOf(notice) })),
+    rows: run.map(noticeRow),
   }))
 }

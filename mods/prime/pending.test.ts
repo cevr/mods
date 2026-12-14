@@ -7,6 +7,7 @@ import {
   keyLabel,
   leaderLabel,
   loader,
+  loaderWord,
   pendingActions,
   pendingLeader,
   queuedRow,
@@ -161,26 +162,48 @@ describe("the loader", () => {
 
   test("after the compaction the turn is `Executing` again, from its first step, not from the prompt that waited", () => {
     const messages = [user("msg_1", 100), step("msg_2", 110), compaction("msg_3", 500, "completed"), user("msg_4", 600), step("msg_5", 900)]
-    expect(loader(messages, [])).toEqual({ since: 110 })
+    expect(loader(messages, [])).toMatchObject({ since: 110 })
   })
 
   test("a prompt that waited behind a compaction of an idle session counts from the step that took it", () => {
     const messages = [user("msg_1", 100), step("msg_2", 110), idle("msg_3", 120), compaction("msg_4", 500, "completed"), user("msg_5", 600), step("msg_6", 2_000)]
-    expect(loader(messages, [])).toEqual({ since: 2_000 })
+    expect(loader(messages, [])).toMatchObject({ since: 2_000 })
   })
 
   test("a waiting steer never moves the clock; before the first step it counts from the prompt the runner took", () => {
     const run = [user("msg_1", 100), step("msg_2", 110), idle("msg_3", 120), user("msg_4", 1_000)]
-    expect(loader(run, [])).toEqual({ since: 1_000 })
-    expect(loader([...run, step("msg_5", 1_010), user("msg_6", 5_000)], [steer("msg_6", 5_000, "more")])).toEqual({
+    expect(loader(run, [])).toMatchObject({ since: 1_000 })
+    expect(loader([...run, step("msg_5", 1_010), user("msg_6", 5_000)], [steer("msg_6", 5_000, "more")])).toMatchObject({
       since: 1_010,
     })
     // Only a waiting prompt in the run: the loader times from when it saw the run.
-    expect(loader([...run.slice(0, 3), user("msg_7", 9_000)], [steer("msg_7", 9_000, "x")])).toEqual({ since: undefined })
+    expect(loader([...run.slice(0, 3), user("msg_7", 9_000)], [steer("msg_7", 9_000, "x")])).toMatchObject({ since: undefined })
+  })
+
+  test("it reads Thinking while the run's newest part is a thought still being written, else Executing", () => {
+    const thought = (id: string, time: { readonly created: number; readonly completed?: number }): Message => ({
+      id,
+      type: "assistant",
+      time: { created: 110 },
+      content: [{ type: "reasoning", text: "Plan", time }],
+    })
+    const words = (run: ReadonlyArray<Message>) => Option.map(Option.fromUndefinedOr(loader(run, [])), loaderWord)
+    expect(words([user("msg_1", 100), thought("msg_2", { created: 110 })])).toEqual(Option.some("Thinking"))
+    expect(words([user("msg_1", 100), thought("msg_2", { created: 110, completed: 120 })])).toEqual(Option.some("Executing"))
+    // A call after the thought: the run executes.
+    const call: Message = {
+      id: "msg_3",
+      type: "assistant",
+      time: { created: 130 },
+      content: [{ type: "tool", id: "t", name: "shell", state: { status: "running", input: {}, metadata: {} }, time: { created: 130 } }],
+    }
+    expect(words([user("msg_1", 100), thought("msg_2", { created: 110 }), call])).toEqual(Option.some("Executing"))
+    // Before any step: Executing.
+    expect(words([user("msg_1", 100)])).toEqual(Option.some("Executing"))
   })
 
   test("a compaction an earlier run left running is not this run's", () => {
     const messages = [compaction("msg_1", 50, "running"), idle("msg_2", 60), user("msg_3", 100), step("msg_4", 105)]
-    expect(loader(messages, [])).toEqual({ since: 105 })
+    expect(loader(messages, [])).toMatchObject({ since: 105 })
   })
 })

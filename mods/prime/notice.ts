@@ -9,7 +9,7 @@
 // notice right below a call group on screen joins it instead (`noticeHost`):
 // one piece of its header (`· 1 shell finished`) and its last node.
 import { answered } from "@dotfiles/opencode-subagents/envelope"
-import { Array as Arr, Boolean as Bool, Match, Option } from "effect"
+import { Array as Arr, Boolean as Bool, Option } from "effect"
 import { close, stretch } from "./burst.ts"
 import type { Detail } from "./detail.ts"
 import { entryKey, groupEntries, type LeadTone, type Run, type ShellTally } from "./group.ts"
@@ -34,22 +34,6 @@ const fieldsOf = (message: SyntheticMessage): Fields => Option.getOrElse(Option.
 export function shellStop(message: Message): message is SyntheticMessage {
   return message.type === "synthetic" && fieldsOf(message).source === "shell"
 }
-
-/**
- * What a shell's stop notice counts as in the host's activity row (`+ 2 commands, 1 shell finished`) at the low
- * verbosity, the fork's layout `transcript.activityItem`: its words by how the shell ended. None for any other
- * message, so a worker's notice keeps its own row.
- */
-export const shellActivity = (message: Message) =>
-  Option.getOrUndefined(Option.map(Option.liftPredicate(message, shellStop), (notice) => shellWords(fieldsOf(notice).state)))
-
-/** A shell notice's words in the activity row, by its state. */
-const shellWords = (state: Fields[string]) =>
-  Match.value(state).pipe(
-    Match.when("error", () => ({ one: "shell failed", other: "shells failed" })),
-    Match.when("cancelled", () => ({ one: "shell cancelled", other: "shells cancelled" })),
-    Match.orElse(() => ({ one: "shell finished", other: "shells finished" })),
-  )
 
 /** Whether message `index` is a shell's stop notice (`shellStop`); none past the ends. */
 export const shellAt = (messages: ReadonlyArray<Message>, index: number) => Option.exists(Arr.get(messages, index), shellStop)

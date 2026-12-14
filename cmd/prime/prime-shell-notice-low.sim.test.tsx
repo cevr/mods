@@ -2,10 +2,10 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // A background shell's stop notice beside the tool-call groups in the Prime transcript on the simulated TUI
 // (sim-tui/), at its first SEEDS seeds, at the default verbosity (low): the host folds the turn's work into one
-// activity row, and a shell's notice just below it joins that row (Prime's layout `transcript.activityItem`,
-// mods/prime/notice.ts `shellActivity`): counted in it (`+ 2 commands, 1 tool, 1 shell finished`), no row of its
-// own, and drawn once when the row opens, as the last node of Prime's call group above it (tui/notice.tsx). A notice
-// first in a turn, with no activity row above, is a member of the notice fold (mods/prime/notices.ts).
+// activity row, and a shell's notice in that stretch of work joins that row (Prime's layout
+// `transcript.activityItem`, mods/prime/notices.ts `activityWords`): counted in it (`+ 2 commands, 1 tool, 1 shell
+// finished`), no row of its own, and drawn once when the row opens, as the last node of Prime's call group above it
+// (tui/notice.tsx). A notice first in a turn joins the row too, once the calls come, and opens where it came.
 import { Boolean as Bool, Effect, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, type Model, ranShell, text } from "../../sim-tui/server.ts"
@@ -129,10 +129,17 @@ seeded("at the low verbosity a shell's notice joins the activity row above it, a
         ...END,
       ])
     }
-    // First in its turn, with no activity row above it, the notice is a member of the notice fold (mods/prime/notices.ts).
-    expect(frames[FIRST]?.collapsed).toEqual([` ┃ ${FIRST}`, "", "  ● 1 shell finished", "", "  + 2 commands, 1 tool", ...END])
-    // At the last level its line opens: its own group under it, with what it answered.
-    expect(frames[FIRST]?.open.slice(2, 7)).toEqual(["  ● 1 shell finished", "    ● Shell finished · bun run build", "    └ built in 2s", "", "  − 2 commands, 1 tool"])
+    // First in its turn, before any call: the stretch's row is the notice's too, once the calls come.
+    expect(frames[FIRST]?.collapsed).toEqual([` ┃ ${FIRST}`, "", "  + 2 commands, 1 tool, 1 shell finished", ...END])
+    // Opened, it draws first, where it came, its own group with what it answered.
+    expect(frames[FIRST]?.open.slice(2, 8)).toEqual([
+      "  − 2 commands, 1 tool, 1 shell finished",
+      "",
+      "  ● Shell finished · bun run build",
+      "  └ built in 2s",
+      "",
+      "  ● Ran 2 commands",
+    ])
   }),
 )
 
