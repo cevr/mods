@@ -1149,6 +1149,30 @@ describe("the engine per session, by its agent", () => {
       }),
     ))
 
+  test("psychoscript for all (c): a stored luau-agent session answers on the default, psychoscript, told once; its Luau rows untouched over cells and restarts", () =>
+    scenario(
+      Effect.gen(function* () {
+        const LUAU_ROW: Json = { engine: "luau", bindings: [{ name: "lx", value: { data: 5 } }] }
+        const kept = new Map<string, Json>([["kernel-engine:ses_luau", "luau"]])
+        const entries = new Map<string, Json>([["kernel:ses_luau", LUAU_ROW]])
+        const bytes = () => [jsonText(kept.get("kernel-engine:ses_luau")), jsonText(entries.get("kernel:ses_luau"))]
+        const before = bytes()
+        const at = { session: "ses_luau", agent: "luau" }
+        const first = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const { call } = yield* start(INSTALLED, { others: { ses_luau: {} } }, kept, entries)
+            return [yield* call(`const moved = 7; [${PROXY}, typeof lx].join(" ")`, at), yield* call("moved", at)]
+          }),
+        )
+        expect(first).toEqual(["[Luau was retired; this session's kernel now runs on psychoscript]\n[new kernel; 0 bindings restored, 1 lost: lx; kernel.bindings() lists what it holds]\nundefined undefined", "7"])
+        expect(bytes()).toEqual(before)
+        const again = yield* Effect.scoped(Effect.flatMap(start(INSTALLED, { others: { ses_luau: {} } }, kept, entries), ({ call }) => call(`[${PROXY}, moved + 1].join(" ")`, at)))
+        expect(again).not.toContain("Luau was retired")
+        expect(again).toEndWith("undefined 8")
+        expect(bytes()).toEqual(before)
+      }),
+    ), hangGuard("process-fixture"))
+
   test("psychoscript law (d): a map naming an engine that is not one is refused at load, in words", () =>
     scenario(Effect.map(refusal({ engines: { scout: "psycho" } }), (refused) => expect(refused).toMatch(/invalid options: Expected "bun" \| "luau" \| "psychoscript"\s+at \["engines"\]\["scout"\]/))))
 
