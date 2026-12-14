@@ -2904,6 +2904,8 @@ export const layer = (config: Config) =>
                   ),
                 }
                 yield* sendFleet(FleetModel.TakeReport.make({ peer, report: normalizedReport }))
+                // A peer that answers the poll is no longer remembered as silent: the next launch asks it.
+                yield* heard(peer)
                 if (missed !== undefined) yield* Effect.logInfo(`pool fleet: ${peer} answers again`)
                 yield* Effect.forEach(answer.readings, merge, { discard: true })
                 if (limits !== undefined && answer.limits !== undefined) yield* limits.takePeer(peer, answer.limits)
