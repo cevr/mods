@@ -5,7 +5,7 @@
 // activity row, and a shell's notice just below it joins that row (Prime's layout `transcript.activityItem`,
 // mods/prime/notice.ts `shellActivity`): counted in it (`+ 2 commands, 1 tool, 1 shell finished`), no row of its
 // own, and drawn once when the row opens, as the last node of Prime's call group above it (tui/notice.tsx). A notice
-// first in a turn, with no activity row above, keeps its own row.
+// first in a turn, with no activity row above, is a member of the notice fold (mods/prime/notices.ts).
 import { Boolean as Bool, Effect, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, type Model, ranShell, text } from "../../sim-tui/server.ts"
@@ -129,9 +129,10 @@ seeded("at the low verbosity a shell's notice joins the activity row above it, a
         ...END,
       ])
     }
-    // First in its turn, with no activity row above it, the notice keeps its own row.
-    expect(frames[FIRST]?.collapsed).toEqual([` ┃ ${FIRST}`, "", "  ● Shell finished · bun run build", "  └ built in 2s", "", "  + 2 commands, 1 tool", ...END])
-    expect(frames[FIRST]?.open.slice(2, 6)).toEqual(["  ● Shell finished · bun run build", "  └ built in 2s", "", "  − 2 commands, 1 tool"])
+    // First in its turn, with no activity row above it, the notice is a member of the notice fold (mods/prime/notices.ts).
+    expect(frames[FIRST]?.collapsed).toEqual([` ┃ ${FIRST}`, "", "  ● 1 shell finished", "", "  + 2 commands, 1 tool", ...END])
+    // At the last level its line opens: its own group under it, with what it answered.
+    expect(frames[FIRST]?.open.slice(2, 7)).toEqual(["  ● 1 shell finished", "    ● Shell finished · bun run build", "    └ built in 2s", "", "  − 2 commands, 1 tool"])
   }),
 )
 

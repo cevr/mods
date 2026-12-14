@@ -10,18 +10,21 @@
 // draws its session row: `↻` a retry, `■` an interrupt, `✗` an error, and
 // nothing for a step that ended well (Prime closes a turn with no agent,
 // model or duration line; step-end.ts).
-import { Boolean as Bool, Option } from "effect"
+import { Option } from "effect"
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import type { Detail } from "../detail.ts"
 import type { Run } from "../group.ts"
 import { joinedLines, noticeApart, noticeGroup, noticeHost, noticeLines, shellAt } from "../notice.ts"
 import { hostNoticeText, noticeFold } from "../notices.ts"
+import type { SyntheticMessage } from "../session.ts"
 import { stepEndRow } from "../step-end.ts"
 import { hostZone, turnEnd } from "../turn-time.ts"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
-import { groupShown } from "./shown.ts"
+import { groupShown, inActivity } from "./shown.ts"
+
+export { markInActivity } from "./shown.ts"
 import { toneColor } from "./tone.ts"
 import { GUTTER } from "./transcript.tsx"
 
@@ -34,10 +37,15 @@ export function joinedNotice(host: Host, sessionID: string, messageID: string): 
   return Option.exists(Option.fromUndefinedOr(noticeHost(host.messages(sessionID), messageID)), (key) => groupShown(sessionID, key))
 }
 
+/**
+ * A stop notice: a node of the call group above it when that group is on
+ * screen; its own group, as today, while it is one of the host's opened
+ * activity row; else one more member of the notice run it stands in (Notice).
+ */
 export function Completion(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
   const joined = createMemo(() => joinedNotice(props.host, props.sessionID, props.messageID))
   return (
-    <Show when={joined()} fallback={<OwnNotice {...props} />}>
+    <Show when={joined()} fallback={<Show when={inActivity(props.sessionID, props.messageID)} fallback={<Notice {...props} />}><OwnNotice {...props} /></Show>}>
       <JoinedNotice {...props} />
     </Show>
   )
@@ -119,38 +127,66 @@ function OwnNotice(props: { host: Host; sessionID: string; messageID: string; de
 }
 
 /**
- * Any other notice a program put in the session (the host's notice row): a
- * run of them is one line that tallies them (notices.ts), drawn by its first
- * notice; the rest draw nothing. A click on the line opens each notice's own
- * row under it, as the host drew it, and the next closes it; Ctrl+O's last
- * level opens every line. A host notice that is no program's (`Instructions
- * updated`) keeps the host's row.
+ * A notice a program put in the session, a stop notice among them: a run of
+ * them is one line that tallies them (notices.ts), drawn by its first notice;
+ * the rest draw nothing. A click on the line opens each notice's own row
+ * under it (a stop notice its group, with what it answered), and the next
+ * closes it; Ctrl+O's last level opens every line. A failure keeps its count
+ * in the error tone and the line's glyph `✗`. A host notice that is no
+ * program's (`Instructions updated`) keeps the host's row.
  */
 export function Notice(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
-  const fold = createMemo(() => Option.getOrUndefined(noticeFold(props.host.messages(props.sessionID), props.messageID)))
+  // A stop notice drawn elsewhere is no member: a node of the call group above it, or one of the host's activity row.
+  const elsewhere = (message: SyntheticMessage) => joinedNotice(props.host, props.sessionID, message.id) || inActivity(props.sessionID, message.id)
+  const fold = createMemo(() => Option.getOrUndefined(noticeFold(props.host.messages(props.sessionID), props.messageID, elsewhere)))
   const pointer = useFold(props.host, () => true)
   const theme = () => props.host.theme()
   const own = createMemo(() => hostNoticeText(Option.fromUndefinedOr(props.host.message(props.sessionID, props.messageID))))
-  const row = (glyph: string, text: string, hover: boolean) => (
-    <box flexDirection="row" flexShrink={0}>
-      <text width={2} flexShrink={0} fg={theme().text.muted}>
-        {glyph}
-      </text>
-      <text flexGrow={1} fg={Bool.match(hover, { onTrue: () => theme().text.base, onFalse: () => theme().text.muted })}>
-        {text}
-      </text>
-    </box>
-  )
   return (
-    <Show when={fold()} fallback={<box paddingLeft={GUTTER}>{row("◈", own(), false)}</box>}>
+    <Show
+      when={fold()}
+      fallback={
+        <box paddingLeft={GUTTER} flexDirection="row" flexShrink={0}>
+          <text width={2} flexShrink={0} fg={theme().text.muted}>
+            ◈
+          </text>
+          <text flexGrow={1} fg={theme().text.muted}>
+            {own()}
+          </text>
+        </box>
+      }
+    >
       {(shown) => (
         <Show when={shown().drawn}>
           <box flexDirection="column" flexShrink={0}>
             <box paddingLeft={GUTTER} {...pointer.handlers}>
-              {row(shown().glyph, shown().header, pointer.hover())}
+              <text wrapMode="none" truncate fg={theme().text.muted}>
+                <span style={{ fg: toneColor(theme(), shown().glyph.tone) }}>{shown().glyph.char}</span>{" "}
+                <NoticeRuns host={props.host} runs={shown().header} hover={pointer.hover()} />
+              </text>
             </box>
             <Show when={pointer.opened() || props.detail() === "all"}>
-              <For each={[...shown().rows]}>{(each) => <box paddingLeft={GUTTER + 2}>{row(each.glyph, each.text, false)}</box>}</For>
+              <For each={[...shown().rows]}>
+                {(each) => (
+                  <box paddingLeft={2} flexShrink={0}>
+                    <Show
+                      when={each.stop}
+                      fallback={
+                        <box paddingLeft={GUTTER} flexDirection="row" flexShrink={0}>
+                          <text width={2} flexShrink={0} fg={theme().text.muted}>
+                            {each.glyph}
+                          </text>
+                          <text flexGrow={1} fg={theme().text.muted}>
+                            {each.text}
+                          </text>
+                        </box>
+                      }
+                    >
+                      <OwnNotice host={props.host} sessionID={props.sessionID} messageID={each.id} detail={props.detail} />
+                    </Show>
+                  </box>
+                )}
+              </For>
             </Show>
           </box>
         </Show>

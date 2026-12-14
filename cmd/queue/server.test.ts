@@ -228,7 +228,18 @@ describe("the queue tool", () => {
           'Item "a": unknown state "blocked". Use one of: needs-you, running, waiting, scheduled, next, done.',
         )
         expect(yield* plugin.fail({ remove: ["gone"] })).toBe('No item "gone" to remove. The queue holds: a.')
-        expect(yield* plugin.fail({})).toBe("Nothing changed: give set, or upsert and/or remove.")
+        expect(yield* plugin.get("ses_root")).toEqual({ revision: 1, items: [{ id: "a", text: "A", state: "next", owner: "mine" }] })
+      }),
+    ))
+
+  test("a call that gives nothing reads the queue, and changes nothing", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* start()
+        expect(yield* plugin.call({})).toBe("The queue is empty.")
+        yield* plugin.call({ set: [{ id: "a", text: "A", state: "next" }] })
+        expect(yield* plugin.call({})).toBe(yield* plugin.call({ upsert: [] }))
+        expect(yield* plugin.call({})).toContain("A")
         expect(yield* plugin.get("ses_root")).toEqual({ revision: 1, items: [{ id: "a", text: "A", state: "next", owner: "mine" }] })
       }),
     ))
@@ -255,6 +266,10 @@ describe("what an item waits on", () => {
         const plugin = yield* start()
         expect(yield* plugin.fail({ set: [{ id: "go", text: "Units 2-7", state: "needs-you", detail: "waits on your word" }] })).toBe(`Item "go": ${NEEDS_ASK}.`)
         expect(yield* plugin.fail({ set: [{ id: "go", text: "Units 2-7", state: "waiting", detail: "owner" }] })).toBe(`Item "go": ${WAITING_ON}.`)
+        // A wait on a job, alarm or monitor, or a session cleared with '': the refusal says to give a time to look again.
+        const cleared = yield* plugin.fail({ set: [{ id: "go", text: "Waits on the install (monitor w1)", state: "waiting", session: "" }] })
+        expect(cleared).toContain("at to an ISO time to look again")
+        expect(cleared).toContain("'' names nothing")
         expect(yield* plugin.get("ses_root")).toEqual({ revision: 0, items: [] })
       }),
     ))

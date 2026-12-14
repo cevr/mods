@@ -4,41 +4,53 @@
 // reads as one line that tallies them by kind (`◈ 11 handles, 2 monitors`),
 // a single one too; the first notice of the run draws it and the rest draw
 // nothing. Opened (a click, or Ctrl+O's last level) it shows each notice's own
-// row under it, as the host drew it. Drawing only: each message stays as it
-// was delivered. A worker's or shell's stop notice is no such row (notice.ts).
+// row under it, as the host drew it. A worker's, shell's or script's stop
+// notice is one more kind of the run (`● 1 shell finished`), its answer shown
+// only once the line opens; a failure keeps its count in the error tone and
+// the line's glyph `✗`. A stop notice drawn elsewhere (a node of the call
+// group above it, or counted in the host's activity row) is no member and
+// breaks the run. Drawing only: each message stays as it was delivered.
 import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
 import { stretch } from "./burst.ts"
+import type { LeadTone, Run } from "./group.ts"
 import type { Fields, Message, SyntheticMessage } from "./session.ts"
 
-/** Where a stop notice comes from: the completion slot draws it (notice.ts), never the notice row. */
+/** Where a stop notice comes from: a worker, a background shell, a script (the completion slot draws it). */
 const STOPS = new Set(["subagent", "shell", "codemode"])
 
 /** The widest a run's tally reads before it is only counted (`14 notices`): a 40-column screen, less the gutter and glyph. */
 export const TALLY_WIDTH = 36
 
-/** One notice as the host's row draws it: its glyph and its title. */
-export type NoticeRow = { readonly glyph: string; readonly text: string }
+/** One notice of an opened run: a stop notice draws its own group (tui/notice.tsx), any other its glyph and title. */
+export type NoticeRow = { readonly id: string; readonly stop: boolean; readonly glyph: string; readonly text: string }
 
 /** A run of notices as the message that carries it draws it. */
 export type NoticeFold = {
   /** Whether this message draws the run's line: the first of the run. */
   readonly drawn: boolean
-  readonly glyph: string
-  /** The tally (`11 handles, 2 monitors`), or the count past TALLY_WIDTH (`14 notices`). */
-  readonly header: string
+  /** `✗` in the error tone when a member failed; `●` for stop notices alone; else the host's notice glyph. */
+  readonly glyph: { readonly char: string; readonly tone: LeadTone }
+  /** The tally (`11 handles, 2 monitors`, failures last in the error tone), or the count past TALLY_WIDTH (`14 notices`). */
+  readonly header: ReadonlyArray<Run>
   /** Each notice's own row, in order, for the opened line. */
   readonly rows: ReadonlyArray<NoticeRow>
 }
+
+/** A member the caller sees drawn elsewhere: a stop notice that is a node of the call group above, or in the activity row. */
+export type Elsewhere = (message: SyntheticMessage) => boolean
 
 const fieldsOf = (message: SyntheticMessage): Fields => Option.getOrElse(Option.fromUndefinedOr(message.metadata), (): Fields => ({}))
 const textOf = (fields: Fields, key: string) => Option.liftPredicate(fields[key], Predicate.isString)
 const sourceOf = (message: SyntheticMessage) => Option.getOrElse(textOf(fieldsOf(message), "source"), () => "")
 const titleOf = (message: SyntheticMessage) => Option.getOrElse(Option.fromUndefinedOr(message.description), () => "").trim()
 
-/** Whether a message is a notice the host draws on its notice row: another program's, with a title, and no stop notice. */
+/** Whether a message is a notice another program put in the session, with a title: the host draws it as a row. */
 export function rowNotice(message: Message): message is SyntheticMessage {
-  return message.type === "synthetic" && titleOf(message) !== "" && !STOPS.has(sourceOf(message))
+  return message.type === "synthetic" && titleOf(message) !== ""
 }
+
+/** Whether a notice is a worker's, shell's or script's stop notice. */
+const stopNotice = (message: SyntheticMessage) => STOPS.has(sourceOf(message))
 
 /** An idle marker that carries an error: the host draws it as a row. */
 const failedIdle = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }))
@@ -65,6 +77,9 @@ export const noticeGlyph = (message: SyntheticMessage): string =>
   Match.value(sourceOf(message)).pipe(
     Match.when("goal", () => "◎"),
     Match.when("mail", () => "✉"),
+    Match.when("subagent", () => "●"),
+    Match.when("shell", () => "●"),
+    Match.when("codemode", () => "●"),
     Match.orElse(() => "◈"),
   )
 
@@ -82,6 +97,15 @@ const NOUNS = {
   agent: noun("agent result"),
   question: noun("question"),
   notice: noun("notice"),
+  shellFinished: noun("shell finished", "shells finished"),
+  shellCancelled: noun("shell cancelled", "shells cancelled"),
+  shellFailed: noun("shell failed", "shells failed"),
+  agentFinished: noun("agent finished", "agents finished"),
+  agentCancelled: noun("agent cancelled", "agents cancelled"),
+  agentFailed: noun("agent failed", "agents failed"),
+  scriptFinished: noun("script finished", "scripts finished"),
+  scriptCancelled: noun("script cancelled", "scripts cancelled"),
+  scriptFailed: noun("script failed", "scripts failed"),
 } satisfies Record<string, Noun>
 type Kind = keyof typeof NOUNS
 type Count = readonly [Kind, number]
@@ -98,6 +122,22 @@ const wakeKind = (kind: Option.Option<string>): Kind =>
 /** The wakes due together, each with its kind (wake/message.ts `batchLetter`'s `rows`). */
 const wakeRows = Schema.decodeUnknownOption(Schema.NonEmptyArray(Schema.Struct({ kind: Schema.optionalKey(Schema.String) })))
 
+/** How a stop notice ended (its metadata's `state`): the host words `completed` or none as finished. */
+type Ending = "finished" | "cancelled" | "failed"
+const endingOf = (fields: Fields): Ending =>
+  Match.value(Option.getOrElse(textOf(fields, "state"), () => "")).pipe(
+    Match.when("error", (): Ending => "failed"),
+    Match.when("cancelled", (): Ending => "cancelled"),
+    Match.orElse((): Ending => "finished"),
+  )
+const STOP_KINDS = {
+  shell: { finished: "shellFinished", cancelled: "shellCancelled", failed: "shellFailed" },
+  agent: { finished: "agentFinished", cancelled: "agentCancelled", failed: "agentFailed" },
+  script: { finished: "scriptFinished", cancelled: "scriptCancelled", failed: "scriptFailed" },
+} satisfies Record<string, Record<Ending, Kind>>
+const FAILED: ReadonlySet<Kind> = new Set(["shellFailed", "agentFailed", "scriptFailed"])
+const CANCELLED: ReadonlySet<Kind> = new Set(["shellCancelled", "agentCancelled", "scriptCancelled"])
+
 /** The settled-handles letter's count, from its title (wake/handle.ts `letterOf`: `3 handles settled`). */
 const HANDLES = /^(\d+) handles? settled$/
 
@@ -106,7 +146,7 @@ const one = (kind: Kind): ReadonlyArray<Count> => [[kind, 1]]
 /**
  * What one notice counts as, by kind: a settled-handles letter its handles, wakes due together each wake by its
  * kind, mail a message, a goal's note a goal update, a pane worker's result an agent result, a subagent's question or
- * its answer a question, anything else a notice.
+ * its answer a question, a stop notice its actor and ending (`shell failed`, `agent finished`), anything else a notice.
  */
 export function noticeCounts(message: SyntheticMessage): ReadonlyArray<Count> {
   const fields = fieldsOf(message)
@@ -127,6 +167,9 @@ export function noticeCounts(message: SyntheticMessage): ReadonlyArray<Count> {
     Match.when("goal", () => one("goal")),
     Match.when("pane-agent", () => one("agent")),
     Match.when("questions", () => one("question")),
+    Match.when("shell", () => one(STOP_KINDS.shell[endingOf(fields)])),
+    Match.when("subagent", () => one(STOP_KINDS.agent[endingOf(fields)])),
+    Match.when("codemode", () => one(STOP_KINDS.script[endingOf(fields)])),
     Match.orElse(() => one("notice")),
   )
 }
@@ -137,42 +180,80 @@ const said = (kind: Kind, count: number) =>
     Match.orElse(() => NOUNS[kind].other),
   )}`
 
-/** A run's words: each kind once, the largest count first (ties in the order they came), past TALLY_WIDTH only the count. */
-export function noticeTally(notices: ReadonlyArray<SyntheticMessage>): string {
+const toneOf = (kind: Kind): Run["tone"] =>
+  Match.value(kind).pipe(
+    Match.when((each: Kind) => FAILED.has(each), (): Run["tone"] => "error"),
+    Match.when((each: Kind) => CANCELLED.has(each), (): Run["tone"] => "warning"),
+    Match.orElse((): Run["tone"] => "muted"),
+  )
+/** Where a kind sorts: what went well first, then what was cancelled, the failures last. */
+const rankOf = (kind: Kind) =>
+  Match.value(toneOf(kind)).pipe(
+    Match.when("error", () => 2),
+    Match.when("warning", () => 1),
+    Match.orElse(() => 0),
+  )
+
+const COMMA: Run = { text: ", ", tone: "muted" }
+
+/**
+ * A run's words: each kind once, the largest count first (ties in the order they came), then the cancelled, the
+ * failures last in the error tone. Past TALLY_WIDTH the rest is only counted (`14 notices`), the cancelled and
+ * failed still said, so a failure never folds out of sight.
+ */
+export function noticeTally(notices: ReadonlyArray<SyntheticMessage>): ReadonlyArray<Run> {
   const counts = notices.flatMap(noticeCounts)
   const totals = Arr.dedupe(counts.map(([kind]) => kind)).map(
     (kind): Count => [kind, Arr.reduce(counts.filter(([seen]) => seen === kind), 0, (sum, [, count]) => sum + count)],
   )
-  const tally = Arr.sort(totals, Order.mapInput(Order.Number, ([, count]: Count) => -count))
-    .map(([kind, count]) => said(kind, count))
-    .join(", ")
-  return Option.getOrElse(Option.liftPredicate(tally, (words) => words.length <= TALLY_WIDTH), () => said("notice", notices.length))
+  const sorted = Arr.sort(
+    totals,
+    Order.combine(
+      Order.mapInput(Order.Number, ([kind]: Count) => rankOf(kind)),
+      Order.mapInput(Order.Number, ([, count]: Count) => -count),
+    ),
+  )
+  const pieces = (items: ReadonlyArray<Count>) => items.map(([kind, count]): Run => ({ text: said(kind, count), tone: toneOf(kind) }))
+  const joined = (runs: ReadonlyArray<Run>) => runs.flatMap((run, index): ReadonlyArray<Run> => [...Arr.filter([COMMA], () => index > 0), run])
+  const whole = pieces(sorted)
+  const flagged = pieces(sorted.filter(([kind]) => rankOf(kind) > 0))
+  const counted: Run = { text: said("notice", notices.length), tone: "muted" }
+  return Option.getOrElse(
+    Option.liftPredicate(joined(whole), (runs) => runs.map((run) => run.text).join("").length <= TALLY_WIDTH),
+    () => joined([counted, ...flagged]),
+  )
 }
 
 /**
  * The run notice `messageID` belongs to: the notices next to it with nothing drawn between (an idle marker or an
- * untitled notice is no row), and none for any other message. Any drawn row breaks a run: a prompt, a step, a stop
- * notice, a compaction, the host's own notices.
+ * untitled notice is no row), and none for any other message or one drawn `elsewhere`. Any drawn row breaks a run: a
+ * prompt, a step, a compaction, the host's own notices, a stop notice drawn elsewhere.
  */
-export function noticeRun(messages: ReadonlyArray<Message>, messageID: string): ReadonlyArray<SyntheticMessage> {
+export function noticeRun(messages: ReadonlyArray<Message>, messageID: string, elsewhere: Elsewhere = () => false): ReadonlyArray<SyntheticMessage> {
+  const member = (message: Message): message is SyntheticMessage => rowNotice(message) && !elsewhere(message)
   const drawn = messages.filter((message) => !silent(message))
   return Arr.findFirstIndex(drawn, (message) => message.id === messageID).pipe(
-    Option.filter((at) => Option.exists(Arr.get(drawn, at), rowNotice)),
+    Option.filter((at) => Option.exists(Arr.get(drawn, at), member)),
     Option.match({
       onNone: (): ReadonlyArray<SyntheticMessage> => [],
-      onSome: (at) => stretch(drawn, at, (previous, next) => rowNotice(previous) && rowNotice(next)).filter(rowNotice),
+      onSome: (at) => stretch(drawn, at, (previous, next) => member(previous) && member(next)).filter(member),
     }),
   )
 }
 
 /** The fold notice `messageID` draws in, as a run of work folds: its line, a single notice's too; none for any other message. */
-export function noticeFold(messages: ReadonlyArray<Message>, messageID: string): Option.Option<NoticeFold> {
-  const run = noticeRun(messages, messageID)
+export function noticeFold(messages: ReadonlyArray<Message>, messageID: string, elsewhere: Elsewhere = () => false): Option.Option<NoticeFold> {
+  const run = noticeRun(messages, messageID, elsewhere)
   const glyphs = Arr.dedupe(run.map(noticeGlyph))
+  const failed = run.flatMap(noticeCounts).some(([kind]) => FAILED.has(kind))
+  const shared = Option.getOrElse(Option.filter(Arr.head(glyphs), () => glyphs.length === 1), () => "◈")
   return Option.map(Arr.head(run), (first) => ({
     drawn: first.id === messageID,
-    glyph: Option.getOrElse(Option.filter(Arr.head(glyphs), () => glyphs.length === 1), () => "◈"),
+    glyph: Option.getOrElse(
+      Option.map(Option.liftPredicate(failed, (each) => each), (): NoticeFold["glyph"] => ({ char: "✗", tone: "error" })),
+      (): NoticeFold["glyph"] => ({ char: shared, tone: "muted" }),
+    ),
     header: noticeTally(run),
-    rows: run.map((notice) => ({ glyph: noticeGlyph(notice), text: titleOf(notice) })),
+    rows: run.map((notice) => ({ id: notice.id, stop: stopNotice(notice), glyph: noticeGlyph(notice), text: titleOf(notice) })),
   }))
 }

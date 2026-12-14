@@ -2,7 +2,8 @@
 // tool's check or wait on a running shell, a handle's refresh or wait in a cell) a second time within the same turn or
 // within LOOK_WINDOW_MS of its last answered look, with nothing new since, is polling: the answer is not the shell's
 // handle again but TURN_ENDS, and the turn is to end there, so the work's end (its notice) is what resumes it. A first
-// look, a look that shows new output, and a look at work that has ended answer as before.
+// look, a look that shows new output, and a look at work that has ended answer as before; but the LOOKS_IN_A_ROW-th
+// look in a row at the same still-running work ends the turn even when each showed new output (a noisy test run).
 import { Array as Arr, Option, Schema } from "effect"
 
 /** How long after an answered look a look that sees nothing new still counts as a second one. */
@@ -21,11 +22,24 @@ export interface TurnMark {
 
 export const turnMark = (): TurnMark => ({ ended: false })
 
-/** The last answered look at one shell: when, and in which turn of its session. */
-export interface Look {
+/** When something happened, and in which turn of its session. */
+export interface Moment {
   readonly at: number
   readonly turn: number
 }
+
+/** The last answered look at one shell: when, in which turn of its session, and how many answered looks in a row it ends. */
+export interface Look extends Moment {
+  readonly row: number
+}
+
+/**
+ * The look in a row at still-running work that ends the turn though each showed new output. Three, from a day of
+ * looks (the 2026-12-14 riff, one host's kernel cells): of 286 runs of looks each within LOOK_WINDOW_MS of the last,
+ * 205 (72%) ended by their second look, and the 81 runs of three or more held 482 of the 756 look cells; the third
+ * look is where following progress turns into polling.
+ */
+export const LOOKS_IN_A_ROW = 3
 
 /** What one look sees: whether the work still runs, and whether it shows output new since the last look. */
 export interface Seen {
@@ -42,19 +56,23 @@ export interface Sight extends Seen {
 export type Verdict = "answer" | "end-turn"
 
 /** Whether `prior` makes `sight` a second look: the same turn, or within the window. */
-const counts = (sight: Sight) => (prior: Look) => prior.turn === sight.turn || sight.at - prior.at <= LOOK_WINDOW_MS
+const counts = (sight: Sight) => (prior: Moment) => prior.turn === sight.turn || sight.at - prior.at <= LOOK_WINDOW_MS
 
-/** The rule: a look at running work with nothing new, after an answered look in the same turn or within the window, ends the turn. */
+/**
+ * The rule: a look at running work after an answered look in the same turn or within the window ends the turn when
+ * it shows nothing new, or when it is the LOOKS_IN_A_ROW-th in a row.
+ */
 export const decide = (prior: Option.Option<Look>, sight: Sight): Verdict => {
-  if (sight.running && !sight.fresh && Option.exists(prior, counts(sight))) return "end-turn"
+  if (sight.running && Option.exists(prior, (last) => counts(sight)(last) && (!sight.fresh || last.row + 1 >= LOOKS_IN_A_ROW))) return "end-turn"
   return "answer"
 }
 
-/** The look to keep after `sight`: none once the work ended; the earlier one when it ended the turn; else this one. */
+/** The look to keep after `sight`: none once the work ended; the earlier one when it ended the turn; else this one, one further in its row. */
 export const after = (prior: Option.Option<Look>, sight: Sight, verdict: Verdict): Option.Option<Look> => {
   if (!sight.running) return Option.none()
   if (verdict === "end-turn") return prior
-  return Option.some({ at: sight.at, turn: sight.turn })
+  const row = Option.match(Option.filter(prior, counts(sight)), { onNone: () => 1, onSome: (last) => last.row + 1 })
+  return Option.some({ at: sight.at, turn: sight.turn, row })
 }
 
 /**
@@ -88,6 +106,10 @@ export const seenOf = (output: Schema.Json): Option.Option<Seen> =>
 export const turnEndsText = (id: string, prior: Look, at: number) =>
   `${TURN_ENDS} (${id}: nothing new since your look ${Math.round((at - prior.at) / 1_000)} s ago). End your turn now; its end's notice starts your next one.`
 
+/** The answer the LOOKS_IN_A_ROW-th look in a row gives, naming the shell. */
+export const rowEndsText = (id: string) =>
+  `${TURN_ENDS} (${id}: still running at look ${LOOKS_IN_A_ROW} in a row; its output goes on, but its end is what you wait for). End your turn now; its end's notice starts your next one.`
+
 /**
  * A sleep-then-look poll: one foreground shell command that sleeps (POLL_MIN_SECONDS or more in all) and then looks at
  * work's state (ps, pgrep, tail, cat of a log), or loops over a sleep and a look. Polled again in the same turn, or
@@ -109,8 +131,56 @@ export const POLL_ENDS = "sleep-then-look polling; this turn ends here"
 export const pollEndsText = (poll: Poll) =>
   `${POLL_ENDS} (you slept ${poll.seconds} s and looked again). Do not sleep and look: run the work with background: true and end your turn, since its end notice wakes you; wait on a shell with { action: "wait", id, ms } or on a job's wait; or start a monitor that wakes you when the log shows what you wait for.`
 
-/** The commands that look at work's state. */
-const LOOKERS = new Set(["ps", "pgrep", "pidof", "pstree", "lsof", "jobs", "tail", "head", "cat", "wc", "ls", "grep", "rg"])
+/** What to do instead of sleeping and looking: the tools that wake a session when work ends or a log shows a mark. */
+const WAKE_TOOLS =
+  'run the work with background: true and end your turn, since its end notice wakes you; wait on a shell you started (h.wait(ms) in a cell, { action: "wait", id, ms } outside one) or on a job\'s wait; or start a monitor that wakes you when the log shows what you wait for.'
+
+/** The first words of a wait-until loop's refusal. */
+export const LOOP_REFUSED = "a foreground wait-until loop; refused before it ran"
+
+/** The refusal of a wait-until loop: the same loop with background: true is what to run. */
+export const loopRefusedText = (seconds: number) =>
+  `${LOOP_REFUSED} (it sleeps ${seconds} s a round until a look passes, holding your turn while nothing can wake you early). Run the same loop with background: true and end your turn: it ends when the look passes, and its end notice wakes you. Or ${WAKE_TOOLS}`
+
+/** The first words of a repeated poll's refusal. */
+export const POLL_REFUSED = "a repeated sleep-then-look; refused before it slept"
+
+/** The refusal of a repeated sleep or sleep-then-look, naming the last poll's sleep. */
+export const pollRefusedText = (last: Poll) =>
+  `${POLL_REFUSED} (you slept ${last.seconds} s and looked a moment ago). End your turn instead of sleeping again: ${WAKE_TOOLS}`
+
+/** The commands that look at work's state (`kill -0` too: `isLook`). */
+const LOOKERS = new Set([
+  "ps",
+  "pgrep",
+  "pidof",
+  "pstree",
+  "lsof",
+  "jobs",
+  "tail",
+  "head",
+  "cat",
+  "wc",
+  "ls",
+  "grep",
+  "rg",
+  "stat",
+  "curl",
+  "jq",
+  "sed",
+  "awk",
+  "cut",
+  "sqlite3",
+  "[",
+  "[[",
+  "test",
+])
+/** The commands inside a loop that do no work of their own: a loop of only these and looks and sleeps waits. */
+const IDLE = new Set(["for", "done", "fi", "break", "continue", "true", "false", ":", "echo", "printf", "date"])
+
+/** Whether a segment's words (its command first) look at work's state. */
+const isLook = (words: ReadonlyArray<string>) =>
+  Option.exists(Arr.head(words), (name) => LOOKERS.has(name) || (name === "kill" && Option.exists(Arr.get(words, 1), (flag) => flag === "-0")))
 /** The commands that detach what they start. */
 const DETACHERS = new Set(["nohup", "setsid", "disown", "daemonize"])
 /** The words that open a loop. */
@@ -136,10 +206,12 @@ const RunInput = Schema.Struct({ command: Schema.String, background: Schema.opti
 const decodeRun = Schema.decodeUnknownOption(RunInput)
 
 /**
- * What a foreground shell call runs, for the poll rule: a sleep-then-look `poll`; a bare `sleep` of POLL_MIN_SECONDS
- * or more and nothing else; a `look` that sleeps not at all; or `other` (a background run, a real command, a backoff).
+ * What a foreground shell call runs, for the poll rule: a wait-until `loop` (a loop of looks and sleeps alone, sleeping
+ * POLL_MIN_SECONDS or more a round: `while ! grep -q DONE log; do sleep 15; done`); a sleep-then-look `poll`; a bare
+ * `sleep` of POLL_MIN_SECONDS or more and nothing else; a `look` that sleeps not at all; or `other` (a background run,
+ * a real command, a backoff). `seconds` is a loop's sleep a round.
  */
-export type RunKind = { readonly is: "poll" | "sleep"; readonly seconds: number } | { readonly is: "look" | "other" }
+export type RunKind = { readonly is: "poll" | "sleep" | "loop"; readonly seconds: number } | { readonly is: "look" | "other" }
 
 const OTHER: RunKind = { is: "other" }
 
@@ -153,8 +225,24 @@ export const kindOf = (input: Schema.Json): RunKind =>
 /** The poll a shell call's input runs, if it is one. */
 export const pollOf = (input: Schema.Json): Option.Option<Poll> => {
   const kind = kindOf(input)
-  if (kind.is === "poll") return Option.some({ seconds: kind.seconds })
+  if (kind.is === "poll" || kind.is === "loop") return Option.some({ seconds: kind.seconds })
   return Option.none()
+}
+
+/** One segment's part in a command: its command's name, what it sleeps, whether it looks or works, and whether it opens or closes a loop. */
+const segmentOf = (words: ReadonlyArray<string>) => {
+  const rest = Arr.dropWhile(words, (word) => LEADERS.has(word) || ASSIGNMENT.test(word))
+  const name = Arr.head(rest)
+  const sleeps = Option.exists(name, (word) => word === "sleep")
+  const looks = !sleeps && isLook(rest)
+  return {
+    name,
+    slept: Option.match(Option.filter(Arr.get(rest, 1), () => sleeps), { onNone: () => 0, onSome: sleepSeconds }),
+    looks,
+    works: !sleeps && !looks && Option.exists(name, (word) => !IDLE.has(word)),
+    opens: words.some((word) => LOOPS.has(word)),
+    closes: words.includes("done"),
+  }
 }
 
 /** What a command runs: a poll when it sleeps POLL_MIN_SECONDS or more and looks after (or loops). */
@@ -167,26 +255,45 @@ const kindOfCommand = (command: string): RunKind => {
   let looked = false
   let loops = false
   let detached = false
+  /** The loops open at this segment, and what the segments inside loops did: slept, looked, worked. */
+  let depth = 0
+  const loop = { seconds: 0, looked: false, worked: false }
   /** Each segment's command name. */
   const names: Array<string> = []
   for (const [index, part] of parts.entries()) {
     if (index % 2 === 1) continue
     const words = part.trim().split(/\s+/).filter((word) => word.length > 0)
-    if (words.some((word) => LOOPS.has(word))) loops = true
+    const segment = segmentOf(words)
+    if (segment.opens) {
+      loops = true
+      depth += 1
+    }
     if (words.some((word) => DETACHERS.has(word)) || Option.exists(Arr.get(parts, index + 1), (next) => next === "&")) detached = true
-    const rest = Arr.dropWhile(words, (word) => LEADERS.has(word) || ASSIGNMENT.test(word))
-    const name = Arr.head(rest)
-    Option.map(name, (word) => names.push(word))
-    if (Option.exists(name, (word) => word === "sleep")) seconds += Option.match(Arr.get(rest, 1), { onNone: () => 0, onSome: sleepSeconds })
-    else if (Option.exists(name, (word) => LOOKERS.has(word)) && (seconds > 0 || loops)) looked = true
+    Option.map(segment.name, (word) => names.push(word))
+    seconds += segment.slept
+    if (segment.looks && (seconds > 0 || loops)) looked = true
+    if (depth > 0) {
+      loop.seconds += segment.slept
+      loop.looked ||= segment.looks
+      loop.worked ||= segment.works
+    }
+    if (segment.closes) depth = Math.max(0, depth - 1)
   }
-  return kindOfRun({ seconds, looked, loops, detached, names })
+  return kindOfRun({ seconds, looked, loops, detached, names, loop })
 }
 
-/** What one command's segments run, by what they slept, looked at, looped, detached and named. */
-const kindOfRun = (run: { readonly seconds: number; readonly looked: boolean; readonly loops: boolean; readonly detached: boolean; readonly names: ReadonlyArray<string> }): RunKind => {
-  const { seconds } = run
+/** What one command's segments run, by what they slept, looked at, looped, detached and named, and what its loops did. */
+const kindOfRun = (run: {
+  readonly seconds: number
+  readonly looked: boolean
+  readonly loops: boolean
+  readonly detached: boolean
+  readonly names: ReadonlyArray<string>
+  readonly loop: { readonly seconds: number; readonly looked: boolean; readonly worked: boolean }
+}): RunKind => {
+  const { seconds, loop } = run
   if (run.detached) return OTHER
+  if (loop.looked && !loop.worked && loop.seconds >= POLL_MIN_SECONDS) return { is: "loop", seconds: loop.seconds }
   if (run.looked && seconds >= POLL_MIN_SECONDS) return { is: "poll", seconds }
   if (run.names.every((name) => name === "sleep") && seconds >= POLL_MIN_SECONDS) return { is: "sleep", seconds }
   if (run.names.some((name) => LOOKERS.has(name)) && seconds === 0 && !run.loops) return { is: "look" }
@@ -197,10 +304,10 @@ const kindOfRun = (run: { readonly seconds: number; readonly looked: boolean; re
 export const repeatWindow = (seconds: number) => Math.max(LOOK_WINDOW_MS, 2 * seconds * 1_000)
 
 /** The last poll of a session: when it ended, in which turn, and how long it slept. */
-interface PollSeen extends Look, Poll {}
+interface PollSeen extends Moment, Poll {}
 
 /** A poll ending `at` in `turn` that repeats `prior` (the same turn, or started within `repeatWindow` of its end) ends the turn. */
-export const decidePoll = (prior: Option.Option<Look>, poll: Poll, at: number, turn: number): Verdict => {
+export const decidePoll = (prior: Option.Option<Moment>, poll: Poll, at: number, turn: number): Verdict => {
   if (Option.exists(prior, (last) => last.turn === turn || at - poll.seconds * 1_000 - last.at <= repeatWindow(poll.seconds))) return "end-turn"
   return "answer"
 }
@@ -211,7 +318,7 @@ export const decidePoll = (prior: Option.Option<Look>, poll: Poll, at: number, t
  */
 const foundOf = (kind: RunKind, prior: Option.Option<PollSeen>, turn: number, at: number): Option.Option<Poll> => {
   const sleptBefore = (counts: (last: PollSeen) => boolean) => Option.map(Option.filter(prior, counts), (last): Poll => ({ seconds: last.seconds }))
-  if (kind.is === "poll") return Option.some({ seconds: kind.seconds })
+  if (kind.is === "poll" || kind.is === "loop") return Option.some({ seconds: kind.seconds })
   if (kind.is === "look") return sleptBefore((last) => last.turn === turn)
   if (kind.is === "sleep") {
     const { seconds } = kind
@@ -267,6 +374,20 @@ export const makeLooks = () => {
       if (kind.is === "sleep") slept.set(sessionID, { at, turn, seconds: kind.seconds })
       const found = foundOf(kind, prior, turn, at)
       return Option.map(found, (poll) => ({ poll, verdict: pollOnce(sessionID, poll, at).verdict }))
+    },
+    /**
+     * A foreground shell call about to run, judged before it sleeps: a wait-until loop is refused at once; a sleep or a
+     * sleep-then-look that repeats the session's last poll or bare sleep (the same turn, or starting within
+     * `repeatWindow` of its end) is refused before it sleeps. The refusal's words, or none.
+     */
+    refuse: (sessionID: string, input: Schema.Json, at: number): Option.Option<string> => {
+      const kind = kindOf(input)
+      if (kind.is === "loop") return Option.some(loopRefusedText(kind.seconds))
+      if (kind.is !== "poll" && kind.is !== "sleep") return Option.none()
+      const turn = turnOf(sessionID)
+      const lasts = Arr.getSomes([Option.fromUndefinedOr(polls.get(sessionID)), Option.fromUndefinedOr(slept.get(sessionID))])
+      const repeated = Arr.findFirst(lasts, (last) => last.turn === turn || at - last.at <= repeatWindow(Math.max(kind.seconds, last.seconds)))
+      return Option.map(repeated, pollRefusedText)
     },
     /** One look at shell `id`: the verdict, and the last answered look it was judged against. */
     look: (sessionID: string, id: string, seen: Seen, at: number) => {

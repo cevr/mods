@@ -23,6 +23,7 @@ function __kernelArm(owner) {
   __kernel.sleep(Math.max(0, at - __kernel.now())).then(() => {
     const wheel = __kernelWheels.get(owner);
     if (wheel === undefined || wheel.armed !== armed) return;
+    __kernelWake(owner);
     const now = __kernel.now();
     const due = [];
     for (const [id, timer] of __kernelTimers) if (timer.cell === owner && timer.until <= now) due.push([id, timer]);
@@ -39,6 +40,7 @@ function __kernelArm(owner) {
       else timer.fn(...timer.args);
     });
     Promise.resolve().then(() => __kernelRang(owner));
+    __kernelRestLater(owner);
   });
 }
 // The programs waiting for a cell's timers to ring (__kernelDrain), by the cell.
@@ -63,12 +65,28 @@ function __kernelAdd(id, timer) {
   __kernelTimers.set(id, timer);
   const wheel = __kernelWheels.get(timer.cell);
   if (wheel === undefined || timer.until < wheel.at) __kernelArm(timer.cell);
+  __kernelRestLater(timer.cell);
+}
+// A wait on a timer is not compute: once the open cell's code is idle with a timer of it armed, the host is told it
+// rests (its compute stands still, its wait runs), until a timer rings or a call answers (__kernelWake).
+function __kernelRestLater(owner) {
+  __kernel.later().then(() => { if (__kernelEarliest(owner) !== Infinity) __kernel.idles(true, owner) });
+}
+function __kernelWake(owner) {
+  __kernel.idles(false, owner);
 }
 function setTimeout(fn, ms = 0, ...args) {
+  // A promise's own resolver (`new Promise((r) => setTimeout(r, ms))`) only settles a wait: a sleep, refused when it
+  // sleeps the turn away, as Bun's worker refuses it (program.ts `refuseIdle`).
+  if (typeof fn === "function" && String(fn).includes("[native code]")) __kernel.refuseIdle(ms);
   const id = ++__kernelTimerId;
   __kernelAdd(id, { fn, args, until: __kernel.now() + Math.max(0, Number(ms) || 0) });
   return id;
 }
+// `Bun.sleep(ms)` is a timer of the cell's, as on Bun's worker: refused when it sleeps the turn away, and a rest.
+if (typeof Bun !== "undefined") Bun.sleep = function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Number(ms) || 0));
+};
 function clearTimeout(id) {
   const timer = __kernelTimers.get(id);
   if (timer === undefined) return;
@@ -132,7 +150,9 @@ function __kernelWait(open) {
   __kernel.await(open.token).then((r) => {
     if (open.armed !== armed) return;
     __kernelOpen.delete(open);
+    __kernelWake(open.cell);
     try { open.resolve(__kernelUnwrap(r)) } catch (e) { open.reject(e) }
+    __kernelRestLater(open.cell);
   });
 }
 // A call a continuation awaits is its own to wait on: only one whose cell's program ended is waited on again.
