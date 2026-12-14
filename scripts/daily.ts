@@ -521,12 +521,22 @@ const RETIRED_AGENTS = {
 }
 
 /**
+ * Agents an earlier overlay defined whose purpose ended but whose engine runs on, kept so the sessions a store holds of
+ * them still answer. `psycho`, the psychoscript trial's agent: psychoscript is every agent's engine now, so it is the
+ * same as any agent, with no `engines` entry; its sessions keep their engine and bindings.
+ */
+const KEPT_AGENTS = {
+  psycho: { description: "Kept: the psychoscript trial's agent, now the same as any agent (psychoscript is every agent's engine), so its sessions answer", mode: "primary" },
+}
+
+/**
  * A tree's server overlay (`config/opencode.json`): the build's settings (`treeSettings`), with the kernel's engine
- * agents beside the roles (`engineAgents`, and the retired ones), and the server's plugin entries (`serverEntries`).
+ * agents beside the roles (`engineAgents`, the retired ones and the kept ones), and the server's plugin entries
+ * (`serverEntries`). An agent an earlier overlay defined is never dropped silently: daily.test lists each.
  */
 export const treeOverlay = (facts: HostFacts, dirOf: (name: string) => string) => {
   const settings = treeSettings(facts.catalog)
-  return { ...settings, agents: { ...settings.agents, ...engineAgents(), ...RETIRED_AGENTS }, plugins: serverEntries(facts, dirOf) }
+  return { ...settings, agents: { ...settings.agents, ...engineAgents(), ...RETIRED_AGENTS, ...KEPT_AGENTS }, plugins: serverEntries(facts, dirOf) }
 }
 
 /** The facts of the host `where` (this checkout on this host, by default). */

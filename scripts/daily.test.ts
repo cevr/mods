@@ -1005,10 +1005,10 @@ describe("a tree made before the logins are carried (daily --stage-only on a cle
 // The kernel's engines in a build's overlay. Every agent's new session runs on psychoscript: the kernel's fallback
 // (`engine`), not a list of roles, so a role added later is covered too. One agent steps back: `bun`, a plain primary
 // agent the overlay defines, whose sessions the kernel maps to Bun (`engines`). A session the store already holds on
-// an engine keeps it (mods/kernel/engine.ts `fix`; cmd/kernel/server.test.ts). No trial list and no `psycho` agent
-// is left: they would only repeat the fallback.
+// an engine keeps it (mods/kernel/engine.ts `fix`; cmd/kernel/server.test.ts). No trial list is left.
 // Luau is retired: no host's kernel entry names it, whatever the host holds (a Luau worker left on disk is not read);
 // the agent `luau` stays defined, so a session the store keeps from before the retirement answers, on the default engine.
+// The trial's agent `psycho` stays defined too, with no `engines` entry: its stored sessions answer, on psychoscript.
 describe("the kernel's engines in a build's overlay", () => {
   const settings = (host: string) => settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" })
   const factsOf = (host: string) => ({ host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settings(host) })
@@ -1016,6 +1016,8 @@ describe("the kernel's engines in a build's overlay", () => {
   const BUN = { description: "Fallback: an everyday agent whose kernel runs Bun", mode: "primary" }
   // A store keeps sessions of the agent `luau` from before the retirement: the agent stays defined, so they answer.
   const LUAU = { description: "Retired: Luau's sessions, now on the kernel's default engine", mode: "primary" }
+  // A store keeps sessions of the trial's agent `psycho`: it stays defined, the same as any agent now.
+  const PSYCHO = { description: "Kept: the psychoscript trial's agent, now the same as any agent (psychoscript is every agent's engine), so its sessions answer", mode: "primary" }
 
   test("the escape agent is no role the build defines", () => {
     expect(BUN_AGENT).toBe("bun")
@@ -1025,20 +1027,51 @@ describe("the kernel's engines in a build's overlay", () => {
   /** The overlay's kernel entry, as written: its package and options. */
   const kernelOf = (plugins: ReadonlyArray<unknown>) => Arr.findFirst(plugins, Schema.is(Schema.Struct({ package: Schema.Literal("/t/kernel"), options: Schema.Record(Schema.String, Schema.Json) })))
 
-  test("every fleet host's kernel runs every agent on psychoscript but bun; the overlay adds bun and the retired luau agent, no luau engine and no worker", () => {
+  test("every fleet host's kernel runs every agent on psychoscript but bun; the overlay adds bun, the retired luau and the kept psycho, no luau engine and no worker", () => {
     for (const host of FLEET.keys()) {
       const facts = factsOf(host)
       const overlay = treeOverlay(facts, dirOf)
       expect(kernelOf(overlay.plugins)).toEqual(Option.some({ package: "/t/kernel", options: { engine: "psychoscript", engines: { [BUN_AGENT]: "bun" } } }))
       expect(overlay.plugins).not.toContain("/t/kernel")
       expect(jsonOf(overlay.plugins)).not.toContain("luau")
+      expect(jsonOf(overlay.plugins)).not.toContain("psycho\"")
       expect(jsonOf(overlay)).not.toContain("KERNEL_WORKER")
-      expect(jsonOf(overlay)).not.toContain('"psycho"')
       expect(jsonOf(overlay)).not.toContain("Experimental")
-      // The roles as before, byte for byte, then bun and luau, plain primary agents; the plugins are the server's entries.
-      expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [BUN_AGENT]: BUN, luau: LUAU }, plugins: serverEntries(facts, dirOf) }))
-      // The stage's role lines still name the roles alone: bun and luau carry no model.
+      // The roles as before, byte for byte, then bun, luau and psycho, plain primary agents; the plugins are the server's entries.
+      expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [BUN_AGENT]: BUN, luau: LUAU, psycho: PSYCHO }, plugins: serverEntries(facts, dirOf) }))
+      // The stage's role lines still name the roles alone: bun, luau and psycho carry no model.
       expect(roleLines(jsonOf(overlay))).toEqual(roleLines(jsonOf({ ...treeSettings(CATALOG), plugins: [] })))
     }
+  })
+})
+
+// An agent an earlier generated overlay defined beside the roles may have sessions in a host's store, and a session of
+// an agent the config no longer defines gets no answer ("Agent not found"): luau's did, after its retirement, and
+// psycho's would have, after the trial. So no such agent leaves the overlay silently: each is listed here, and one
+// that leaves must be listed in DROPPED with the reason its sessions may go. An agent the overlay adds beside the roles
+// must be listed in EVER_DEFINED too, so a later change cannot drop it unnoticed.
+describe("no agent an earlier overlay defined is dropped silently", () => {
+  /** Every agent a generated overlay has defined beside the roles, with the change that added it. */
+  const EVER_DEFINED = {
+    luau: "the Luau engine's agent, retired 2026-12-13, kept so its stored sessions answer",
+    psycho: "the psychoscript trial's agent, 2026-12-11, kept when psychoscript became every agent's engine",
+    bun: "the way back to Bun for one session, since psychoscript is every agent's engine",
+  }
+  /** Agents dropped on purpose, each with the reason its stored sessions may stop answering. None so far. */
+  const DROPPED = new Map<string, string>()
+  const settings = settingsFor({ host: "mac", home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" })
+  const added = () => {
+    const overlay = treeOverlay({ host: "mac", tailscale: Option.none(), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings }, (name) => `/t/${name}`)
+    const roles = new Set(Object.keys(treeSettings(CATALOG).agents))
+    return Object.keys(overlay.agents).filter((name) => !roles.has(name))
+  }
+
+  test("each agent ever defined is in the overlay, or dropped on purpose with a reason", () => {
+    const now = new Set(added())
+    for (const name of Object.keys(EVER_DEFINED)) expect({ name, kept: now.has(name) || (DROPPED.get(name) ?? "").length > 0 }).toEqual({ name, kept: true })
+  })
+
+  test("each agent the overlay adds beside the roles is listed as ever defined", () => {
+    for (const name of added()) expect({ name, listed: Object.hasOwn(EVER_DEFINED, name) }).toEqual({ name, listed: true })
   })
 })
