@@ -26,11 +26,54 @@
  *
  * @module
  */
-import { Option, Predicate } from "effect"
+import { Array as Arr, Option, Predicate, Schema } from "effect"
 import type { Json } from "../frame.ts"
 
 /** How long `wait()` without a limit waits: the shell tool's own foreground limit. */
 export const DEFAULT_WAIT_MS = 10 * 60 * 1_000
+
+/** How a wait's limit may be written: the ms, or an object naming them as `ms`, `timeout` or `timeoutMs`. */
+export type WaitLimit = number | { readonly ms?: number; readonly timeout?: number; readonly timeoutMs?: number }
+
+const Most = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
+const Limit = Schema.Union([
+  Schema.Undefined,
+  Most,
+  Schema.Struct({ ms: Schema.optionalKey(Most), timeout: Schema.optionalKey(Most), timeoutMs: Schema.optionalKey(Most) }),
+])
+const decodeLimit = Schema.decodeUnknownOption(Limit)
+
+/** The limits a decoded wait names: none, or one, or more (which is wrong). */
+const mostsOf = (limit: typeof Limit.Type): ReadonlyArray<number> => {
+  if (Predicate.isNumber(limit)) return [limit]
+  if (Predicate.isUndefined(limit)) return []
+  return Object.values(limit)
+}
+
+/** A wrong use of a shell's method or of `tools.shell`: a TypeError with `message`. */
+const misuse = (message: string): never => {
+  throw new TypeError(message)
+}
+
+const shown = (limit?: WaitLimit) => {
+  if (Predicate.isString(limit)) return `"${limit}"`
+  if (Predicate.isObject(limit)) return `{ ${Object.keys(limit).join(", ")} }`
+  return `${limit}`
+}
+
+/**
+ * The most a `wait` waits, in ms, as agents write it: `wait(5000)`, `wait({ ms: 5000 })`, `wait({ timeout: 5000 })`,
+ * `wait({ timeoutMs: 5000 })`; none (`wait()`, `wait({})`) is none. Anything else throws, naming those forms.
+ */
+export const waitMs = (limit?: WaitLimit): Option.Option<number> =>
+  Option.match(
+    Option.filter(Option.map(decodeLimit(limit, { onExcessProperty: "error" }), mostsOf), (mosts) => mosts.length <= 1),
+    {
+      onNone: () =>
+        misuse(`wait takes the most to wait in ms: wait(5000), wait({ ms: 5000 }), wait({ timeout: 5000 }) or wait({ timeoutMs: 5000 }), not ${shown(limit)}`),
+      onSome: Arr.head,
+    },
+  )
 
 /** The fields of a handle's state, as the shell tool gives them in a handle and in a list. */
 interface ShellState {
@@ -56,8 +99,8 @@ export interface ShellHandleData extends ShellState {
 export interface ShellHandle extends ShellHandleData {
   /** The output from byte `offset` (a handle's `next`), or the last `lines` lines; else adds what is new. */
   read(options?: { readonly offset?: number; readonly lines?: number }): Promise<ShellHandle>
-  /** Waits up to `ms` for the command to end, never past the cell's hold: a handle still running then says so in `note`. */
-  wait(ms?: number): Promise<ShellHandle>
+  /** Waits up to `ms` (or `{ ms | timeout | timeoutMs }`) for the command to end, never past the cell's hold: a handle still running then says so in `note`. */
+  wait(ms?: WaitLimit): Promise<ShellHandle>
   /** Stops the command: SIGTERM to its process group, SIGKILL 3 s later. No end notice follows. */
   kill(): Promise<ShellHandle>
   /** The same as `kill`: every kind of handle stops with `stop`. */
@@ -119,7 +162,7 @@ export const makeShellHandle = <Data extends ShellHandleData>(data: Data, call: 
       options?.offset === undefined && options?.lines === undefined,
     ),
   )
-  method(handle, "wait", (ms?: number) => update({ action: "wait", ms: ms ?? DEFAULT_WAIT_MS }, true))
+  method(handle, "wait", (limit?: WaitLimit) => update({ action: "wait", ms: Option.getOrElse(waitMs(limit), () => DEFAULT_WAIT_MS) }, true))
   method(handle, "kill", () => update({ action: "kill" }, true))
   // One shape across kinds: `stop` is every handle's, and a shell's is its kill.
   method(handle, "stop", () => update({ action: "kill" }, true))
@@ -169,11 +212,11 @@ export const runShell = async (input: unknown, call: CallShell): Promise<ShellHa
     const id = typeof input.id === "string" ? JSON.stringify(input.id) : "id"
     const action = typeof input.action === "string" ? ACTIONS[input.action] : undefined
     if (action !== undefined)
-      throw new TypeError(`tools.shell takes a command to run, not action "${String(input.action)}"; use ${action(id)}`)
+      misuse(`tools.shell takes a command to run, not action "${String(input.action)}"; use ${action(id)}`)
     const found = INSTEAD.find(([field]) => input[field] !== undefined)
     if (found !== undefined) {
       const [field, instead] = found
-      throw new TypeError(`tools.shell takes a command to run, not ${field}; use ${instead(id)}`)
+      misuse(`tools.shell takes a command to run, not ${field}; use ${instead(id)}`)
     }
   }
   const result = await call(input)

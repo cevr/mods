@@ -6,7 +6,7 @@ import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
-import { Option } from "effect"
+import { Option, Schema } from "effect"
 import { LOOP_REFUSED, makeLooks, POLL_ENDS, POLL_REFUSED, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
 import { judge, screen } from "./second-look.ts"
 
@@ -67,7 +67,7 @@ describe("the second look's result", () => {
 })
 
 describe("the second look before a shell call runs (law: waits without sleep polls)", () => {
-  const before = (input: unknown, tool = "shell"): ToolHooks["execute.before"] => ({
+  const before = (input: Schema.Json, tool = "shell"): ToolHooks["execute.before"] => ({
     tool,
     codemode: false,
     sessionID: SessionID.make("ses_a"),

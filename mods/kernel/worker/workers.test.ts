@@ -437,6 +437,7 @@ describe(`on ${engine.name}`, () => {
             'TypeError: wait takes the most to wait in ms: wait(5000), wait({ ms: 5000 }), wait({ timeout: 5000 }) or wait({ timeoutMs: 5000 }), not "soon"',
           )
           expect(inputs.length).toBe(waited + 4)
+          yield* run("await h.kill(); 'killed'")
 
           // action run is a command like any other.
           yield* run('await tools.shell({ action: "run", command: "make" })')

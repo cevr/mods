@@ -286,7 +286,7 @@ describe("looks in a row at running work (law: waits without sleep polls)", () =
   })
 
   test("the answer names the shell and the row, and says to end the turn and be woken", () => {
-    expect(rowEndsText("sh_1")).toStartWith(`${TURN_ENDS} (sh_1: still running at your 3rd look in a row`)
+    expect(rowEndsText("sh_1")).toStartWith(`${TURN_ENDS} (sh_1: still running at look 3 in a row`)
     expect(rowEndsText("sh_1")).toContain("End your turn now")
   })
 })
