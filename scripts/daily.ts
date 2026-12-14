@@ -497,24 +497,19 @@ export interface HostFacts {
   readonly settings: Settings
 }
 
-/** The agent whose sessions the kernel runs on psychoscript, on every host: that engine runs in the plugin, no worker needed. */
-export const PSYCHO_AGENT = "psycho"
-
-/** The role on psychoscript for a live trial (the owner's word, 2026-12-11), on every host: the role's own definition stays as the build writes it. */
-export const PSYCHO_TRIAL_AGENT = "implementor"
-
-/** The agents the kernel runs on psychoscript. */
-const PSYCHO_ENGINES = { [PSYCHO_AGENT]: "psychoscript", [PSYCHO_TRIAL_AGENT]: "psychoscript" }
+/** The agent whose sessions the kernel runs on Bun, on every host: the way back from psychoscript for one session, without an install. */
+export const BUN_AGENT = "bun"
 
 /**
- * The kernel's entry: the `psycho` agent and the trial role on psychoscript (the kernel's `engines`) on every host.
- * Every other agent is on Bun, the kernel's default. Luau is retired: no host gets a `luau` agent or a worker.
+ * The kernel's entry: every agent's new session on psychoscript (the kernel's fallback, `engine`, so a role added later
+ * is covered), but `bun`'s, on Bun (`engines`), on every host. A session the store already holds keeps its engine.
+ * Luau is retired: no host gets a `luau` agent or a worker.
  */
-export const kernelEntry = (dir: string): PluginEntry => ({ package: dir, options: { engines: PSYCHO_ENGINES } })
+export const kernelEntry = (dir: string): PluginEntry => ({ package: dir, options: { engine: "psychoscript", engines: { [BUN_AGENT]: "bun" } } })
 
-/** The agents a tree adds for the kernel's engines, each a plain primary agent: `psycho`, on every host. */
+/** The agents a tree adds for the kernel's engines, each a plain primary agent: `bun`, on every host. */
 export const engineAgents = () => ({
-  [PSYCHO_AGENT]: { description: "Experimental: an everyday agent whose kernel runs psychoscript instead of Bun", mode: "primary" },
+  [BUN_AGENT]: { description: "Fallback: an everyday agent whose kernel runs Bun", mode: "primary" },
 })
 
 /**

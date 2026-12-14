@@ -1,7 +1,7 @@
 /**
  * The psychoscript engine behind today's worker boundary (frame.ts on fd 3 and 4): the same frame loop as the Bun
  * worker (program.ts `runWorker`), with cells run by a psychoscript `experimental.session()` instead of Bun's realm.
- * Chosen per agent by the kernel's `engines` option, never by default.
+ * Chosen by the kernel's `engine` option (every agent's, as each host installs it) or per agent by `engines`.
  *
  * - A cell is TypeScript: Bun's transpiler strips its types, and the last expression statement is shown
  *   (`__kernelShow`), its promise and the promises one level inside it awaited, as Bun's worker does.

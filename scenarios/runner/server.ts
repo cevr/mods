@@ -68,10 +68,12 @@ export interface Knobs {
    */
   readonly service?: boolean
   /**
-   * The kernel's engine: absent, Bun as it ships; `psycho-agent`, engine "bun" for every agent but
-   * `psycho`, a primary agent the start adds, and `worker`, which the kernel's `engines` map to "psychoscript".
+   * The kernel's engine: absent, Bun for every agent (the tree installs psychoscript for all; the runner stays on Bun so
+   * the kept scenarios keep covering it); `psycho-agent`, Bun for every agent but `psycho`, a primary agent the start
+   * adds, and `worker`, which the kernel's `engines` map to "psychoscript"; `installed`, the kernel's options as the
+   * tree writes them (scripts/daily.ts `kernelEntry`): psychoscript for every agent but `bun`.
    */
-  readonly kernel?: "psycho-agent"
+  readonly kernel?: "psycho-agent" | "installed"
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -244,11 +246,12 @@ const ledgerOf = (places: Places, knobs: Knobs) => ({
   ...Option.match(Option.fromUndefinedOr(knobs.ledgerRetryMs), { onNone: () => ({}), onSome: (ledgerRetryMs) => ({ ledgerRetryMs }) }),
 })
 
-/** The kernel's engine options of a start (`Knobs.kernel`): none for Bun. */
+/** The kernel's engine options of a start (`Knobs.kernel`): Bun for all, `psycho` and `worker` on psychoscript, or the tree's own. */
 const kernelEngine = (knobs: Knobs): Record<string, Schema.Json> =>
   Match.value(knobs.kernel).pipe(
-    Match.when("psycho-agent", () => ({ engines: { [PSYCHO_AGENT]: "psychoscript", worker: "psychoscript" } })),
-    Match.orElse(() => ({})),
+    Match.when("psycho-agent", () => ({ engine: "bun", engines: { [PSYCHO_AGENT]: "psychoscript", worker: "psychoscript" } })),
+    Match.when("installed", () => ({})),
+    Match.orElse(() => ({ engine: "bun", engines: {} })),
   )
 
 /** The agent `Knobs.kernel` `psycho-agent` adds, whose sessions the kernel runs on psychoscript. */

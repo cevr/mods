@@ -14,7 +14,7 @@ import { StoreSource } from "../mods/pool/anthropic/store/store.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { SERVER_PLUGINS } from "../mods/update/trees.ts"
 import { settingsFor } from "../mods/update/process/install.ts"
-import { SUBAGENT_DEPTH, BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, PSYCHO_AGENT, PSYCHO_TRIAL_AGENT, treeOverlay } from "./daily.ts"
+import { SUBAGENT_DEPTH, BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, BUN_AGENT, treeOverlay } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
 import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
@@ -1002,36 +1002,39 @@ describe("a tree made before the logins are carried (daily --stage-only on a cle
   }, hangGuard("process-fixture"))
 })
 
-// The kernel's engines in a build's overlay. psychoscript runs in the plugin, so every host's kernel maps the agent
-// `psycho` to it and the overlay defines `psycho`, a plain primary agent. Every agent the map does not name runs on Bun,
-// the kernel's default: the kernel's own option laws state it (cmd/kernel/server.test.ts, "psychoscript law (a)").
+// The kernel's engines in a build's overlay. Every agent's new session runs on psychoscript: the kernel's fallback
+// (`engine`), not a list of roles, so a role added later is covered too. One agent steps back: `bun`, a plain primary
+// agent the overlay defines, whose sessions the kernel maps to Bun (`engines`). A session the store already holds on
+// an engine keeps it (mods/kernel/engine.ts `fix`; cmd/kernel/server.test.ts). No trial list and no `psycho` agent
+// is left: they would only repeat the fallback.
 // Luau is retired: no host's overlay names it, whatever the host holds (a Luau worker left on disk is not read).
-// The live trial: the role `implementor` is mapped to psychoscript too, on every host, its own definition untouched.
 describe("the kernel's engines in a build's overlay", () => {
   const settings = (host: string) => settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" })
   const factsOf = (host: string) => ({ host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settings(host) })
   const dirOf = (name: string) => `/t/${name}`
-  const PSYCHO = { description: "Experimental: an everyday agent whose kernel runs psychoscript instead of Bun", mode: "primary" }
+  const BUN = { description: "Fallback: an everyday agent whose kernel runs Bun", mode: "primary" }
 
-  test("the trial agent is a role the build already defines, and no engine agent", () => {
-    expect(Object.keys(treeSettings(CATALOG).agents)).toContain(PSYCHO_TRIAL_AGENT)
-    expect(PSYCHO_AGENT).not.toBe(PSYCHO_TRIAL_AGENT)
+  test("the escape agent is no role the build defines", () => {
+    expect(BUN_AGENT).toBe("bun")
+    expect(Object.keys(treeSettings(CATALOG).agents)).not.toContain(BUN_AGENT)
   })
 
   /** The overlay's kernel entry, as written: its package and options. */
   const kernelOf = (plugins: ReadonlyArray<unknown>) => Arr.findFirst(plugins, Schema.is(Schema.Struct({ package: Schema.Literal("/t/kernel"), options: Schema.Record(Schema.String, Schema.Json) })))
 
-  test("every fleet host's overlay adds psycho alone: the kernel maps psycho to psychoscript, no luau and no worker, the rest as before", () => {
+  test("every fleet host's kernel runs every agent on psychoscript but bun, and the overlay adds bun alone, no luau and no worker", () => {
     for (const host of FLEET.keys()) {
       const facts = factsOf(host)
       const overlay = treeOverlay(facts, dirOf)
-      expect(kernelOf(overlay.plugins)).toEqual(Option.some({ package: "/t/kernel", options: { engines: { [PSYCHO_AGENT]: "psychoscript", [PSYCHO_TRIAL_AGENT]: "psychoscript" } } }))
+      expect(kernelOf(overlay.plugins)).toEqual(Option.some({ package: "/t/kernel", options: { engine: "psychoscript", engines: { [BUN_AGENT]: "bun" } } }))
       expect(overlay.plugins).not.toContain("/t/kernel")
       expect(jsonOf(overlay)).not.toContain("luau")
       expect(jsonOf(overlay)).not.toContain("KERNEL_WORKER")
-      // The roles as before, byte for byte, then psycho, a plain primary agent; the plugins are the server's entries.
-      expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [PSYCHO_AGENT]: PSYCHO }, plugins: serverEntries(facts, dirOf) }))
-      // The stage's role lines still name the roles alone: psycho carries no model.
+      expect(jsonOf(overlay)).not.toContain('"psycho"')
+      expect(jsonOf(overlay)).not.toContain("Experimental")
+      // The roles as before, byte for byte, then bun, a plain primary agent; the plugins are the server's entries.
+      expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [BUN_AGENT]: BUN }, plugins: serverEntries(facts, dirOf) }))
+      // The stage's role lines still name the roles alone: bun carries no model.
       expect(roleLines(jsonOf(overlay))).toEqual(roleLines(jsonOf({ ...treeSettings(CATALOG), plugins: [] })))
     }
   })

@@ -1,6 +1,6 @@
 # Kernel
 
-The `kernel` tool runs the agent's TypeScript in one persistent Bun process per session. Top-level bindings stay defined for the next call and survive a restart. Every other tool the session offers is a function on `tools`; calls the cell starts without awaiting run at the same time, at most 32 in flight with the rest waiting their turn, and `tools.all` and `tools.map` settle each as `{ ok, value | error }`. A returned object's calls are awaited and shown. `attach(...)` shows images to the model after the call. The transcript draws each tool call the cell made under the cell's description, and a call of two or more tool calls records how many ran at once.
+The `kernel` tool runs the agent's TypeScript in one persistent worker process per session: on psychoscript for every agent as installed (the `bun` agent's sessions, and any session the store already held on Bun, on Bun). Top-level bindings stay defined for the next call and survive a restart. Every other tool the session offers is a function on `tools`; calls the cell starts without awaiting run at the same time, at most 32 in flight with the rest waiting their turn, and `tools.all` and `tools.map` settle each as `{ ok, value | error }`. A returned object's calls are awaited and shown. `attach(...)` shows images to the model after the call. The transcript draws each tool call the cell made under the cell's description, and a call of two or more tool calls records how many ran at once.
 
 ## Sub-features
 
