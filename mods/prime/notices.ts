@@ -260,6 +260,22 @@ export function activityWords(message: Message): Option.Option<ReadonlyArray<Act
 }
 
 /**
+ * `activityWords` as the host's layout `transcript.activityItem` answers: a notice of one kind as one noun, since a host
+ * from before the stretch fold reads one noun (`one`, `other`) and takes no list, and the fold's host reads a lone noun
+ * as a list of one; a notice of several kinds as the list.
+ */
+export function activityItem(message: Message) {
+  return Option.getOrUndefined(
+    Option.map(activityWords(message), (words) =>
+      Option.getOrElse(
+        Option.filter(Arr.head(words), () => words.length === 1),
+        (): ActivityWord | ReadonlyArray<ActivityWord> => words,
+      ),
+    ),
+  )
+}
+
+/**
  * The run notice `messageID` belongs to: the notices next to it with nothing drawn between (an idle marker or an
  * untitled notice is no row), and none for any other message or one drawn `elsewhere`. Any drawn row breaks a run: a
  * prompt, a step, a compaction, the host's own notices, a stop notice drawn elsewhere.

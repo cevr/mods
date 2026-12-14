@@ -20,7 +20,7 @@ import { goals } from "@dotfiles/opencode-prime/opencode/goal"
 import { readUpstream } from "@dotfiles/opencode-prime/filestore/upstream"
 import { builds } from "@dotfiles/opencode-prime/opencode/build"
 import { host } from "@dotfiles/opencode-prime/opencode/host"
-import { activityWords } from "@dotfiles/opencode-prime/notices"
+import { activityItem } from "@dotfiles/opencode-prime/notices"
 import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pending"
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
@@ -70,7 +70,6 @@ export default Plugin.define({
             return Option.exists(Arr.get(messages, at - 1), (above) => joinedNotice(h, sessionID, above.id))
           }),
       )
-    const countedInActivity = (message: Parameters<typeof activityWords>[0]) => Option.getOrUndefined(activityWords(message))
 
     context.ui.layout({
       inset: 1,
@@ -85,7 +84,7 @@ export default Plugin.define({
       // At the low verbosity every program notice in a stretch of work counts in that stretch's one activity row
       // (`+ 2 commands, 1 shell finished, 2 handles`, mods/prime/notices.ts `activityWords`), drawn among its rows once
       // it opens (the slot input's `activity`); a stretch with no work keeps the notice run's line.
-      transcript: { grouping: "none", thinking: "show", fold: level, activityItem: countedInActivity },
+      transcript: { grouping: "none", thinking: "show", fold: level, activityItem },
     })
 
     context.ui.slot({

@@ -1,7 +1,7 @@
 // A run of the host's one-row notices folds into one line that tallies them by kind (notices.ts).
 import { describe, expect, test } from "bun:test"
 import { Match, Option } from "effect"
-import { activityWords, type NoticeFold, noticeFold, noticeRun, noticeTally, TALLY_WIDTH } from "./notices.ts"
+import { activityItem, activityWords, type NoticeFold, noticeFold, noticeRun, noticeTally, TALLY_WIDTH } from "./notices.ts"
 import type { Fields, Message, Part, SyntheticMessage } from "./session.ts"
 
 let made = 0
@@ -162,6 +162,12 @@ describe("a notice in the host's activity row", () => {
     expect(words(shell("completed"))).toEqual([{ one: "shell finished", other: "shells finished", count: 1 }])
     expect(words(shell("error"))).toEqual([{ one: "shell failed", other: "shells failed", count: 1, tone: "error" }])
     expect(words(agent("cancelled"))).toEqual([{ one: "agent cancelled", other: "agents cancelled", count: 1, tone: "warning" }])
+  })
+
+  test("the host gets one noun for a notice of one kind, which a host from before the stretch fold reads too", () => {
+    expect(activityItem(handles(3))).toEqual({ one: "handle", other: "handles", count: 3 })
+    expect(activityItem(shell("error"))).toEqual({ one: "shell failed", other: "shells failed", count: 1, tone: "error" })
+    expect(activityItem(user("hi"))).toBeUndefined()
   })
 
   test("no words for anything but a program's titled notice, nor for an instruction load the host counts itself", () => {
