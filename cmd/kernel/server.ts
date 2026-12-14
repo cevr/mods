@@ -249,9 +249,11 @@ export const make = (
       for (const engine of Engine.literals) frozen.set(engine, yield* Frozen.make((tools) => description(wordsOf(engine), tools), description(wordsOf(engine), []), ctx.storage))
       const catalogsOf = (engine: Engine) => frozen.get(engine) ?? frozen.get(options.engine)!
       const catalogs = catalogsOf(options.engine)
-      // The runtime describes the tools once for every session, in the default engine's words; another engine in use
-      // describes the same tools too, so its sessions' requests find their own text for the one the runtime wrote.
-      const others = Engine.literals.filter((engine) => engine !== options.engine && Object.values(options.engines).includes(engine))
+      // The runtime describes the tools once for every session, in the default engine's words; every other engine
+      // describes the same tools too, so its sessions' requests find their own text for the one the runtime wrote: a
+      // session the map names, and one the store keeps on an engine no agent maps to now (a Bun session from before
+      // the default changed).
+      const others = Engine.literals.filter((engine) => engine !== options.engine)
       const translated = new Map<string, ReadonlyMap<Engine, string>>()
       const describe = (tools: ReadonlyArray<Reached>): string => {
         const text = catalogs.describe(tools)

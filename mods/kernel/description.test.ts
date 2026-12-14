@@ -93,3 +93,23 @@ describe("no engine's words name Luau", () => {
       expect(texts.filter((text) => /luau/i.test(text))).toEqual([])
     })
 })
+
+// Every role reads its engine's words (cmd/kernel/server.test.ts "psychoscript for all"): a psychoscript session is
+// never told its cells run in a Bun process, and is told a cut keeps its bindings, as a direct tool, as the runtime, or as
+// the runtime beside direct tools.
+describe("a psychoscript session's words say what its cells are, in every mode", () => {
+  const read = [{ name: "read", description: "Read a file.", input: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }]
+  const limits = { timeoutMs: 30_000, viewChars: 8_000, engine: "psychoscript" as const }
+  const texts = [description(limits), description(limits, read), description({ ...limits, direct: ["read"] }, read)]
+  test("each opens on psychoscript and names no Bun process, and says a cut keeps the bindings", () => {
+    for (const text of texts) {
+      expect(text).toStartWith("Run JavaScript in a persistent kernel: one psychoscript worker process for this session;")
+      expect(text).not.toMatch(/\bBun\b/)
+      expect(text).toContain("past it the cell is cut and its bindings are kept, and the kernel restarts")
+      expect(text).toContain("Imports: node:fs, node:fs/promises and node:path only")
+    }
+  })
+  test("Bun's words, for the bun agent and a session kept on Bun, still say Bun", () => {
+    for (const text of [description({ ...limits, engine: "bun" }), description({ ...limits, engine: "bun" }, read)]) expect(text).toStartWith("Run TypeScript in a persistent kernel: one Bun process for this session.")
+  })
+})

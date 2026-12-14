@@ -1070,6 +1070,45 @@ describe("the engine per session, by its agent", () => {
       }),
     ))
 
+  // The options every host installs (scripts/daily.ts `kernelEntry`, pinned there by daily.test): psychoscript for every
+  // agent but `bun`. A session the store holds on Bun keeps Bun, its bindings and its Bun text, over the switch.
+  const INSTALLED = { engine: "psychoscript", engines: { bun: "bun" } }
+  const roles = { ses_bun: {}, ses_orchestrator: {}, ses_verifier: {}, ses_later: {}, ses_escape: {}, ses_sub: { parentID: "ses_bun" } }
+
+  test("psychoscript for all (a): every agent's new session runs psychoscript, a role added later too, but bun's; a Bun root's new subagent runs psychoscript", () =>
+    scenario(
+      Effect.gen(function* () {
+        const kept = new Map<string, Json>()
+        const base = yield* start({}, { others: roles }, kept)
+        expect(yield* base.call(`const held = 41; ${PROXY}`, { session: "ses_bun", agent: "orchestrator" })).toBe("function")
+        const installed = yield* start(INSTALLED, { others: roles }, kept)
+        for (const [key, value] of base.entries) installed.entries.set(key, value)
+        // The stored Bun session: Bun, its binding restored, no notice.
+        expect(yield* installed.call(`[${PROXY}, held + 1].join(" ")`, { session: "ses_bun", agent: "orchestrator" })).toBe("function 42")
+        for (const [session, agent] of [["ses_orchestrator", "orchestrator"], ["ses_verifier", "verifier"], ["ses_later", "a-role-added-later"], ["ses_sub", "worker"]])
+          expect(yield* installed.call(PROXY, { session, agent })).toBe("undefined")
+        expect(yield* installed.call(PROXY, { session: "ses_escape", agent: "bun" })).toBe("function")
+      }),
+    ))
+
+  test("psychoscript for all (b): each session reads its own engine's text with its tools, a stored Bun session whose agent no map names included", () =>
+    scenario(
+      Effect.gen(function* () {
+        // The fallback alone, no `bun` agent: the stored Bun session must still read Bun's words for the tools.
+        for (const options of [INSTALLED, { engine: "psychoscript" }]) {
+          const kept = new Map<string, Json>([["kernel-engine:ses_bun", "bun"]])
+          const { offer } = yield* start(options, { others: roles }, kept)
+          const words = (engine: "bun" | "psychoscript") => description({ ...decoded(options), engine }, TOOLS.filter((tool) => tool.name !== "memory_save"))
+          expect((yield* offer("ses_bun", TOOLS, "context", "orchestrator")).kernel).toBe(words("bun"))
+          for (const [session, agent] of [["ses_orchestrator", "orchestrator"], ["ses_verifier", "verifier"], ["ses_later", "a-role-added-later"]]) {
+            const text = (yield* offer(session, TOOLS, "context", agent)).kernel
+            expect(text).toBe(words("psychoscript"))
+            expect(text).not.toContain("Bun process")
+          }
+        }
+      }),
+    ))
+
   test("psychoscript law (d): a map naming an engine that is not one is refused at load, in words", () =>
     scenario(Effect.map(refusal({ engines: { scout: "psycho" } }), (refused) => expect(refused).toMatch(/invalid options: Expected "bun" \| "luau" \| "psychoscript"\s+at \["engines"\]\["scout"\]/))))
 
