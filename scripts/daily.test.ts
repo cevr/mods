@@ -1005,13 +1005,16 @@ describe("a tree made before the logins are carried (daily --stage-only on a cle
 // The kernel's engines in a build's overlay. psychoscript runs in the plugin, so every host's kernel maps the agent
 // `psycho` to it and the overlay defines `psycho`, a plain primary agent. Every agent the map does not name runs on Bun,
 // the kernel's default: the kernel's own option laws state it (cmd/kernel/server.test.ts, "psychoscript law (a)").
-// Luau is retired: no host's overlay names it, whatever the host holds (a Luau worker left on disk is not read).
+// Luau is retired: no host's kernel entry names it, whatever the host holds (a Luau worker left on disk is not read);
+// the agent `luau` stays defined, so a session the store keeps from before the retirement answers, on the default engine.
 // The live trial: the role `implementor` is mapped to psychoscript too, on every host, its own definition untouched.
 describe("the kernel's engines in a build's overlay", () => {
   const settings = (host: string) => settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" })
   const factsOf = (host: string) => ({ host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settings(host) })
   const dirOf = (name: string) => `/t/${name}`
   const PSYCHO = { description: "Experimental: an everyday agent whose kernel runs psychoscript instead of Bun", mode: "primary" }
+  // A store keeps sessions of the agent `luau` from before the retirement: the agent stays defined, so they answer.
+  const LUAU = { description: "Retired: Luau's sessions, now on the kernel's default engine", mode: "primary" }
 
   test("the trial agent is a role the build already defines, and no engine agent", () => {
     expect(Object.keys(treeSettings(CATALOG).agents)).toContain(PSYCHO_TRIAL_AGENT)
@@ -1021,16 +1024,16 @@ describe("the kernel's engines in a build's overlay", () => {
   /** The overlay's kernel entry, as written: its package and options. */
   const kernelOf = (plugins: ReadonlyArray<unknown>) => Arr.findFirst(plugins, Schema.is(Schema.Struct({ package: Schema.Literal("/t/kernel"), options: Schema.Record(Schema.String, Schema.Json) })))
 
-  test("every fleet host's overlay adds psycho alone: the kernel maps psycho to psychoscript, no luau and no worker, the rest as before", () => {
+  test("every fleet host's overlay adds psycho and the retired luau agent: the kernel maps psycho to psychoscript, no luau engine and no worker, the rest as before", () => {
     for (const host of FLEET.keys()) {
       const facts = factsOf(host)
       const overlay = treeOverlay(facts, dirOf)
       expect(kernelOf(overlay.plugins)).toEqual(Option.some({ package: "/t/kernel", options: { engines: { [PSYCHO_AGENT]: "psychoscript", [PSYCHO_TRIAL_AGENT]: "psychoscript" } } }))
       expect(overlay.plugins).not.toContain("/t/kernel")
-      expect(jsonOf(overlay)).not.toContain("luau")
+      expect(jsonOf(overlay.plugins)).not.toContain("luau")
       expect(jsonOf(overlay)).not.toContain("KERNEL_WORKER")
-      // The roles as before, byte for byte, then psycho, a plain primary agent; the plugins are the server's entries.
-      expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [PSYCHO_AGENT]: PSYCHO }, plugins: serverEntries(facts, dirOf) }))
+      // The roles as before, byte for byte, then psycho and luau, plain primary agents; the plugins are the server's entries.
+      expect(jsonOf(overlay)).toBe(jsonOf({ ...treeSettings(CATALOG), agents: { ...treeSettings(CATALOG).agents, [PSYCHO_AGENT]: PSYCHO, luau: LUAU }, plugins: serverEntries(facts, dirOf) }))
       // The stage's role lines still name the roles alone: psycho carries no model.
       expect(roleLines(jsonOf(overlay))).toEqual(roleLines(jsonOf({ ...treeSettings(CATALOG), plugins: [] })))
     }

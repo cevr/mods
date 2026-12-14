@@ -519,11 +519,19 @@ export const engineAgents = () => ({
 
 /**
  * A tree's server overlay (`config/opencode.json`): the build's settings (`treeSettings`), with the kernel's engine
- * agents beside the roles (`engineAgents`), and the server's plugin entries (`serverEntries`).
+ * agents beside the roles (`engineAgents`, and the retired ones), and the server's plugin entries (`serverEntries`).
  */
+/**
+ * Agents kept defined after their engine was retired, so the sessions a store holds of them still answer (a session
+ * of an undefined agent fails to start). `luau`'s sessions run on the kernel's default engine, told once.
+ */
+const RETIRED_AGENTS = {
+  luau: { description: "Retired: Luau's sessions, now on the kernel's default engine", mode: "primary" },
+}
+
 export const treeOverlay = (facts: HostFacts, dirOf: (name: string) => string) => {
   const settings = treeSettings(facts.catalog)
-  return { ...settings, agents: { ...settings.agents, ...engineAgents() }, plugins: serverEntries(facts, dirOf) }
+  return { ...settings, agents: { ...settings.agents, ...engineAgents(), ...RETIRED_AGENTS }, plugins: serverEntries(facts, dirOf) }
 }
 
 /** The facts of the host `where` (this checkout on this host, by default). */
