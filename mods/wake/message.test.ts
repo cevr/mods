@@ -134,6 +134,15 @@ describe("receipts and the listing", () => {
     expect(listing([{ ...monitor, repeat: "match", fired: 2 }], [], now)).toContain("· until /ok/ · repeats: fires on each new match, 2 so far · ends Nov 14, 2023, 5:43:20 PM EST (in 30m) ·")
   })
 
+  test("the listing shows the whole prompt of an alarm that starts a session, on its own line", () => {
+    const starts = { ...alarm, everySeconds: 86_400, newSession: { directory: "/work/other", prompt: "Read the brief whole.\nThen do exactly that." } }
+    expect(listing([starts], [], now).split("\n").slice(2)).toEqual([
+      "- w000001: alarm · wake · due Nov 14, 2023, 5:14:20 PM EST (in 1m) · every 1d · starts a session in /work/other · note: Check CI run 42: green means merge.",
+      '  prompt: "Read the brief whole.\\nThen do exactly that."',
+    ])
+    expect(listing([alarm], [], now)).not.toContain("prompt:")
+  })
+
   test("cancel and list", () => {
     expect(cancelReceipt([])).toBe("Nothing was pending to cancel.")
     expect(cancelReceipt(["w000001", "w000003"])).toBe("Cancelled w000001, w000003.")

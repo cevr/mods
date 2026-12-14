@@ -399,8 +399,14 @@ export const layer = (config: Config) =>
           if (Option.isSome(handle.ended)) return
           handle.startedAt = yield* Clock.currentTimeMillis
           const timer = yield* Effect.sleep(Math.max(0, handle.left)).pipe(
-            // Cleared first, so what follows does not interrupt the fiber running it.
-            Effect.andThen(Effect.sync(() => (handle.timer = Option.none()))),
+            // Cleared first, so what follows does not interrupt the fiber running it; spent, none is left, so the cut's
+            // charge (`timeoutMs - left`) is the whole limit.
+            Effect.andThen(
+              Effect.sync(() => {
+                handle.timer = Option.none()
+                handle.left = 0
+              }),
+            ),
             Effect.andThen(Effect.suspend(() => handle.spent)),
             Effect.forkIn(handle.scope),
           )
