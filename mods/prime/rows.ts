@@ -49,6 +49,15 @@ export function countLine(window: Window<unknown>, child: boolean): string {
   return `${range} · ${around}${tail}`
 }
 
+/**
+ * The cells the dock's rows lose to its margins: the prompt's slot pads it a cell each side. The strip measures what
+ * is left; until it has, and in the laws, a row is the terminal's width less these.
+ */
+export const DOCK_MARGIN = 2
+
+/** The cells a dock row has on a terminal `width` cells wide. */
+export const rowWidth = (width: number): number => Math.max(0, width - DOCK_MARGIN)
+
 /** The lines a tab of `rows` rows takes: up to CAP of them, and the line under them once more lie beyond. */
 export const linesOf = (rows: number): number => Math.min(rows, CAP) + Number(rows > CAP)
 

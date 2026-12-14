@@ -6,8 +6,8 @@ import { describe, expect, test } from "bun:test"
 import type { Row } from "@dotfiles/opencode-subagents/subagent-row"
 import { Array as Arr, Option } from "effect"
 import { NARROW_ROOM_MIN } from "./panel.ts"
-import { CAP, countLine, windowed } from "./rows.ts"
-import { depthOf, NARROW_DEPTH_CAP, narrowColumns, shownUnits, textOf, toneOf, unitColumns, unitLine, unitParts, unitsOf, type Unit, type UnitSegment } from "./units.ts"
+import { CAP, countLine, rowWidth, windowed } from "./rows.ts"
+import { depthOf, NARROW_DEPTH_CAP, NESTED_NAME_MIN, narrowColumns, shownUnits, textOf, toneOf, unitColumns, unitLine, unitParts, unitsOf, type Unit, type UnitSegment } from "./units.ts"
 
 const NOW = 10_000_000
 const cells = (text: string) => Array.from(text).length
@@ -42,11 +42,15 @@ const startOf = (segments: ReadonlyArray<UnitSegment>, kinds: ReadonlyArray<Unit
     () => -1,
   )
 const TRACK: ReadonlyArray<UnitSegment["kind"]> = ["done", "now", "ahead"]
-const wide = (list: ReadonlyArray<Unit>, width: number) => {
-  const cols = unitColumns(list, width)
-  return list.map((unit) => unitLine(unit, width, cols, Option.none()))
+/** Wide rows on a row `width` cells wide, as live.tsx draws them; with `mark`, inside a subagent's view. */
+const wide = (list: ReadonlyArray<Unit>, width: number, mark = false) => {
+  const cols = unitColumns(list, width - Number(mark) * 2)
+  return list.map((unit) => unitLine(unit, width, cols, Option.liftPredicate(false, () => mark)))
 }
-/** A phone's rows: each lead, and the rest it moves (the marquee shows `width` less the lead of it). */
+/**
+ * A phone's rows on a row `width` cells wide: each lead, and the rest it moves (the marquee shows `width` less the
+ * lead of it); with `mark`, inside a subagent's view, its mark column leading.
+ */
 const phone = (list: ReadonlyArray<Unit>, width: number, mark = false) => {
   const cols = narrowColumns(list, width, Number(mark) * 2)
   return list.map((unit) => unitParts(unit, cols, Option.liftPredicate(false, () => mark)))
@@ -80,16 +84,17 @@ describe("a nested family", () => {
     }
   })
 
-  test(`a phone (40 cells): a level a cell, and a row at depth 3 keeps NARROW_ROOM_MIN (${NARROW_ROOM_MIN}) cells of its name, inside a subagent's view too`, () => {
+  // Round 1 drew this at a row of 40 cells, where a 40-cell terminal's row has rowWidth(40): the view's mark column then left 15.
+  test(`a phone (a 40-cell terminal): a level a cell, and a row at depth 3 keeps NARROW_ROOM_MIN (${NARROW_ROOM_MIN}) cells of its name, inside a subagent's view too`, () => {
     for (const mark of [false, true]) {
-      const rows = phone(list, 40, mark)
+      const rows = phone(list, rowWidth(40), mark)
       const deepest = rows[list.findIndex((unit) => depthOf(unit) === 3)]!
       const name = deepest.lead.find((segment) => segment.kind === "name")?.text.trimEnd() ?? ""
       expect(cells(name)).toBeGreaterThanOrEqual(NARROW_ROOM_MIN)
       expect(rows.map((parts) => startOf(parts.lead, ["name"]) - Number(mark) * 2)).toEqual([0, 2, 0, 0, 2, 3, 4])
       // The track stays at one x, and the lead leaves the moving part room on the line.
       expect(new Set(rows.map((parts) => startOf(parts.lead, TRACK))).size).toBe(1)
-      rows.forEach((parts) => expect(cells(textOf(parts.lead))).toBeLessThan(40))
+      rows.forEach((parts) => expect(cells(textOf(parts.lead))).toBeLessThan(rowWidth(40)))
     }
   })
 
@@ -129,7 +134,7 @@ describe("generated trees", () => {
     seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
     return seed % below
   }
-  test("depth 0..8, widths 24..200: no row wider than its width; a child's name starts at or right of its parent's; one depth, one start", () => {
+  test("depth 0..8, terminals 24..200, in the root's view and a subagent's: no row wider than its width; a nested row keeps NESTED_NAME_MIN of its name from 40 cells; a child's name starts at or right of its parent's; one depth, one start", () => {
     for (let tree = 0; tree < 60; tree++) {
       const rows: Array<Row> = []
       const depths = new Map<string, number>()
@@ -142,7 +147,9 @@ describe("generated trees", () => {
         rows.push(Option.match(parent, { onNone: () => top(id, unit, "working", at), onSome: (above) => child(id, unit, "working", above.id, at) }))
       }
       const list = listOf(rows)
-      const width = 24 + next(177)
+      const terminal = 24 + next(177)
+      const width = rowWidth(terminal)
+      const mark = next(2) === 1
       const byName = new Map(list.map((unit) => [unit.name, unit] as const))
       const check = (leads: ReadonlyArray<ReadonlyArray<UnitSegment>>, lines: ReadonlyArray<number>, cap: number) => {
         lines.forEach((line) => expect(line).toBeLessThanOrEqual(width))
@@ -155,10 +162,16 @@ describe("generated trees", () => {
           for (const other of list) if (depthOf(other) === depthOf(unit)) expect(start(other)).toBe(start(unit))
         }
       }
-      const lines = wide(list, width)
+      const lines = wide(list, width, mark)
       check(lines, lines.map((line) => cells(textOf(line))), Number.POSITIVE_INFINITY)
-      const parts = phone(list, width)
+      const parts = phone(list, width, mark)
       check(parts.map((each) => each.lead), parts.map((each) => cells(textOf(each.lead))), NARROW_DEPTH_CAP)
+      // From a 40-cell terminal on, a nested row's name keeps NESTED_NAME_MIN cells (its own when fewer), in either view.
+      parts.forEach((each, at) => {
+        const unit = list[at]!
+        const name = Option.getOrElse(Option.map(Option.fromUndefinedOr(each.lead.find((segment) => segment.kind === "name")), (segment) => segment.text.trimEnd()), () => "")
+        if (terminal >= 40 && depthOf(unit) > 0) expect(cells(name)).toBeGreaterThanOrEqual(Math.min(NESTED_NAME_MIN, cells(unit.name)))
+      })
     }
   })
 })
