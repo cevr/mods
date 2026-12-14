@@ -86,12 +86,44 @@ export interface Interval {
 }
 
 const byAt = Order.mapInput(Order.Number, (each: { readonly at: number }) => each.at)
-/** Spends in one order whatever order they were kept or given in, so a sum of them is the same number every time. */
-const spendOrder = Order.combine(Order.mapInput(Order.Number, (spend: Spend) => spend.at), Order.mapInput(Order.String, (spend: Spend) => spend.id))
 
-const sumByFamily = (spends: ReadonlyArray<Spend>): Readonly<Record<string, Tokens>> => {
-  const sorted = Arr.sort(spends, spendOrder)
-  return Object.fromEntries(Arr.dedupe(sorted.map((spend) => spend.family)).map((family) => [family, sorted.filter((spend) => spend.family === family).reduce((sum, spend) => plus(sum, spend.tokens), NO_TOKENS)]))
+/** One spend as the rows read it: each field read once, so ordering and cutting them reads no spend again. */
+interface Kept {
+  readonly at: number
+  readonly id: string
+  readonly family: string
+  readonly tokens: Tokens
+}
+
+const keptOrder = Order.combine(Order.mapInput(Order.Number, (spend: Kept) => spend.at), Order.mapInput(Order.String, (spend: Kept) => spend.id))
+
+/** Each account's spends in one order (by time, then id), whatever order they were kept or given in, so a sum of them is the same number every time. */
+const keptByAccount = (spends: ReadonlyArray<Spend>): ReadonlyMap<string, ReadonlyArray<Kept>> => {
+  const byAccount = new Map<string, Array<Kept>>()
+  for (const spend of spends) {
+    const kept: Kept = { at: spend.at, id: spend.id, family: spend.family, tokens: spend.tokens }
+    const account = spend.account
+    Option.match(Option.fromUndefinedOr(byAccount.get(account)), { onNone: () => byAccount.set(account, [kept]), onSome: (each) => each.push(kept) })
+  }
+  return new Map(Array.from(byAccount, ([account, each]) => [account, Arr.sort(each, keptOrder)] as const))
+}
+
+/** The first index of `sorted` (by time) whose spend is after `at`. */
+const firstAfter = (sorted: ReadonlyArray<Kept>, at: number): number => {
+  const range = { low: 0, high: sorted.length }
+  while (range.low < range.high) {
+    const middle = (range.low + range.high) >>> 1
+    if (Option.exists(Option.fromUndefinedOr(sorted[middle]), (spend) => spend.at <= at)) range.low = middle + 1
+    else range.high = middle
+  }
+  return range.low
+}
+
+/** Tokens by family, of spends already in their one order: each family's summed in that order. */
+const sumByFamily = (spends: ReadonlyArray<Kept>): Readonly<Record<string, Tokens>> => {
+  const sums = new Map<string, Tokens>()
+  for (const spend of spends) sums.set(spend.family, plus(Option.getOrElse(Option.fromUndefinedOr(sums.get(spend.family)), () => NO_TOKENS), spend.tokens))
+  return Object.fromEntries(sums)
 }
 
 const samePeriod = (left: UsageRecord, right: UsageRecord): boolean =>
@@ -106,7 +138,11 @@ const samePeriod = (left: UsageRecord, right: UsageRecord): boolean =>
  * reading that arrives late re-cuts only the interval it falls in.
  */
 export const intervalsOf = (readings: ReadonlyArray<UsageRecord>, spends: ReadonlyArray<Spend>): ReadonlyArray<Interval> => {
-  const sorted = Arr.dedupeWith(Arr.sort(readings, byAt), (left: UsageRecord, right: UsageRecord) => left.at === right.at)
+  // A reading kept twice is one: the first of each time, as sorted (stably) by time.
+  const sorted = Arr.sort(readings, byAt).filter((reading, index, all) => index === 0 || Option.exists(Option.fromUndefinedOr(all[index - 1]), (before) => before.at !== reading.at))
+  const kept = keptByAccount(spends)
+  const between = (account: string, from: number, to: number): ReadonlyArray<Kept> =>
+    Option.match(Option.fromUndefinedOr(kept.get(account)), { onNone: () => [], onSome: (each) => each.slice(firstAfter(each, from), firstAfter(each, to)) })
   return Arr.zip(sorted, Arr.drop(sorted, 1)).flatMap(([first, second]) =>
     Option.toArray(
       Option.map(Option.liftPredicate(pointsOf(second) - pointsOf(first), (rise) => samePeriod(first, second) && rise > -FALL_POINTS), (rise) => ({
@@ -114,7 +150,7 @@ export const intervalsOf = (readings: ReadonlyArray<UsageRecord>, spends: Readon
         from: first.at,
         to: second.at,
         rise: Math.max(rise, 0),
-        tokens: sumByFamily(spends.filter((each) => each.account === first.account && each.at > first.at && each.at <= second.at)),
+        tokens: sumByFamily(between(first.account, first.at, second.at)),
       })),
     ),
   )
@@ -295,7 +331,15 @@ const rowOrder = Order.combine(Order.mapInput(Order.String, (row: Interval) => r
  * touches a `blind` span, whatever its rise: marked, never fitted. The answer
  * depends on the set of intervals alone, never on their order.
  */
-export const learn = (intervals: ReadonlyArray<Interval>, prior: Prior, blind: ReadonlyArray<Blind> = []): Learned => {
+export const learn = (intervals: ReadonlyArray<Interval>, given: Prior, blind: ReadonlyArray<Blind> = []): Learned => {
+  // A family's prior is one answer for the whole learning: worked out once, not once a row, kind and refit.
+  const priors = new Map<string, Readonly<Record<TokenKind, number>>>()
+  const prior: Prior = (family) =>
+    Option.getOrElse(Option.fromUndefinedOr(priors.get(family)), () => {
+      const found = given(family)
+      priors.set(family, found)
+      return found
+    })
   const rows = Arr.sort(intervals, rowOrder)
   const dark = rows.filter((row) => blinded(row, blind))
   const seen = rows.filter((row) => !blinded(row, blind))
