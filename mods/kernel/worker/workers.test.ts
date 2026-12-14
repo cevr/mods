@@ -13,7 +13,7 @@ import { TestClock } from "effect/testing"
 import type { Json, Listing, Omission } from "../frame.ts"
 import { BUN_LAWS, workersLaws, type LawsOn } from "../laws.ts"
 import * as Operations from "../operations.ts"
-import { Workers, type Cell, type CellResult } from "../service.ts"
+import { Unfinished, Workers, type Cell, type CellResult } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
 import { CallFailed, notATool } from "../tools.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
@@ -754,6 +754,38 @@ describe(`on ${engine.name}`, () => {
             charged: charged(lines),
             compute: lines.some((line) => line.includes("of compute")),
           }).toEqual({ reason: "timer", kept: ["kept"], charged: [], compute: false })
+        }),
+        LIMIT,
+        { waitMs: WAIT },
+      ), hangGuard("process-fixture"))
+
+    /** A call that runs on past a 400 ms hold as a handle, whose work ends `liveMs` later. */
+    const handedOn = (liveMs: number): Cell["call"] => (_name, _input, how) =>
+      Effect.sleep(400).pipe(
+        Effect.andThen(Option.match(Option.fromUndefinedOr(how.runsOn), { onNone: () => Effect.void, onSome: (tell) => tell(Effect.sleep(liveMs)) })),
+        Effect.as(new Unfinished({ handle: "h_1", value: { runtimeMs: 400 } })),
+      )
+    const beside = (ms: number) => `const p = tools.slow({}).then(() => 1, () => 2); await new Promise((r) => setTimeout(() => r(1), ${ms})); 'rang'`
+    const slow = [{ id: "slow", description: "Waits" }]
+
+    test("a timer beside a handle that outlives it answers at the timer: the wait is bounded only once nothing runs", () =>
+      scenario(
+        Effect.gen(function* () {
+          const { value, lines } = yield* logged((workers) => workers.evaluate(first, cell(beside(2_000), slow, handedOn(2_500))))
+          expect({ shown: value.display, ended: reasonOf(value), charged: charged(lines) }).toEqual({ shown: "rang", ended: "answered", charged: [] })
+        }),
+        LIMIT,
+        { waitMs: WAIT },
+      ), hangGuard("process-fixture"))
+
+    test("a timer beside a handle that ends first is cut for the timer at the wait, counted while nothing ran", () =>
+      scenario(
+        Effect.gen(function* () {
+          const began = yield* Clock.currentTimeMillis
+          const { value, lines } = yield* logged((workers) => workers.evaluate(first, cell(beside(60_000), slow, handedOn(600))))
+          const took = (yield* Clock.currentTimeMillis) - began
+          // The call's 0.4 s and the idle stretch after the handle's end fill the 1.5 s wait; the handle's 0.6 s does not.
+          expect({ ended: reasonOf(value), charged: charged(lines), late: took >= 2_000 }).toEqual({ ended: "timer", charged: [], late: true })
         }),
         LIMIT,
         { waitMs: WAIT },

@@ -175,6 +175,27 @@ describe("the kernel tool", () => {
         }),
       ), hangGuard("process-fixture"))
 
+  // timer-with-call-in-flight: a timer beside a call answers at its deadline, the call still in flight or already a
+  // handle past its hold; neither stretch is compute, and the timer's bound waits for nothing that still runs.
+  for (const engine of ["bun", "psychoscript"] as const)
+    test(`on ${engine}, a cell awaiting a timer beside a call answers at the timer, the call in flight or a handle past its hold`, () =>
+      scenario(
+        Effect.gen(function* () {
+          const slow = (ms: number): Listed => ({ id: "slow", description: "Waits", input: Schema.Struct({}), execute: () => Effect.as(Effect.sleep(ms), { content: "slept" }) })
+          const timer = (ms: number) => `const p = tools.slow({}).then(() => 1, () => 2); await new Promise((r) => setTimeout(() => r(1), ${ms})); 'rang'`
+          // In flight: the call ends inside its hold (the wait's 3 s), after the timer.
+          const inFlight = yield* start({ timeoutMs: 300, waitMs: 3_000, engine }, { tools: [slow(2_500)], registry: yield* standInRegistry })
+          const flown = yield* inFlight.call(timer(2_000))
+          // A handle: the call outlives its hold (3 s, the whole wait) and runs on; the timer rings at 4.5 s.
+          const held = yield* start({ timeoutMs: 300, waitMs: 3_000, engine }, { tools: [slow(6_000)], registry: yield* standInRegistry })
+          const handed = yield* held.call(timer(4_500))
+          expect([flown, handed].map((answer) => ({ rang: answer.includes("rang"), cut: answer.includes("[cut") }))).toEqual([
+            { rang: true, cut: false },
+            { rang: true, cut: false },
+          ])
+        }),
+      ), hangGuard("process-fixture"))
+
   test("kills a runaway cell at the time limit; the next call restores", () =>
     scenario(
       Effect.gen(function* () {
