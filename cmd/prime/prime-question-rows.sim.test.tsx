@@ -2,8 +2,8 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // A subagent's question and its answer in the Prime transcript on the simulated TUI (sim-tui/), at its first SEEDS
 // seeds, in both transcripts: the answerer's (the question letter, then its `answer_subagent` call) and the asker's
-// (its `ask_orchestrator` call, then the answer letter). The calls read as any call's row, and each letter as the
-// host's own notice row, its glyph and words: Prime draws neither as a row of its own.
+// (its `ask_orchestrator` call, then the answer letter). The calls read as any call's row, and each letter folds as
+// any notice does (mods/prime/notices.ts): one line counting it, `◈ 1 question`.
 import { Effect, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, type Model, text } from "../../sim-tui/server.ts"
@@ -64,7 +64,7 @@ const transcript = (frame: ReadonlyArray<string>) => {
   return shown.slice(shown.findIndex((line) => line !== ""), shown.findLastIndex((line) => line !== "") + 1)
 }
 
-seeded("the question and answer calls read as call rows and their letters as the host's notice rows, in both transcripts", ({ seed, expect }) =>
+seeded("the question and answer calls read as call rows and their letters as folded notices, in both transcripts", ({ seed, expect }) =>
   App.seed(BOOT, { key: "prime-question-rows", seed, model, title: () => "questions" }, (tui) =>
     Effect.gen(function* () {
       // The answerer: the question letter arrived, then it answers with a call.
@@ -86,8 +86,7 @@ seeded("the question and answer calls read as call rows and their letters as the
       yield* tui.advance(500)
       const asker = transcript(tui.text())
       expect(answerer).toEqual([
-        "  ◈ implementor exit-code asks · May an exit code above 125 pass",
-        "    through as is?",
+        "  ◈ 1 question",
         "",
         " ┃ Answer the worker.",
         "",
@@ -104,8 +103,7 @@ seeded("the question and answer calls read as call rows and their letters as the
         "  Going on as assumed.",
         "                                                10:00 AM ET · 15:00 UTC",
         "",
-        "  ◈ answered q1 · No: above 125 it is a bug, throw before the run",
-        "    starts. · ≠ differs from the assumption",
+        "  ◈ 1 question",
       ])
     }),
   ),

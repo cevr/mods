@@ -25,7 +25,7 @@ import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pen
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
 import { Dock, GoalLine, HintLine, Queued, Splash, StartingNotice, TopBar, UpdateNotice, useFamily, Working } from "@dotfiles/opencode-prime/tui/chrome"
-import { Completion, joinedNotice, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
+import { Completion, joinedNotice, Notice, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
 import { MapRow } from "@dotfiles/opencode-prime/tui/map"
 import { GroupRow, ToolRow } from "@dotfiles/opencode-prime/tui/tools"
 import { AssistantText, GUTTER, PinnedAsk, UserBand } from "@dotfiles/opencode-prime/tui/transcript"
@@ -108,6 +108,11 @@ export default Plugin.define({
     context.ui.slot({
       replace: "session.part.tool",
       render: (input) => <ToolRow host={h} {...input} detail={detail} />,
+    })
+    // Notices other programs put in the session fold as a run of work does: a run of them one line tallying them (tui/notice.tsx).
+    context.ui.slot({
+      replace: "session.message.notice",
+      render: (input) => <Notice host={h} sessionID={input.sessionID} messageID={input.messageID} detail={detail} />,
     })
     context.ui.slot({
       replace: "session.message.completion",

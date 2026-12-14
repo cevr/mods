@@ -10,11 +10,12 @@
 // draws its session row: `↻` a retry, `■` an interrupt, `✗` an error, and
 // nothing for a step that ended well (Prime closes a turn with no agent,
 // model or duration line; step-end.ts).
-import { Option } from "effect"
+import { Boolean as Bool, Option } from "effect"
 import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import type { Detail } from "../detail.ts"
 import type { Run } from "../group.ts"
 import { joinedLines, noticeApart, noticeGroup, noticeHost, noticeLines, shellAt } from "../notice.ts"
+import { hostNoticeText, noticeFold } from "../notices.ts"
 import { stepEndRow } from "../step-end.ts"
 import { hostZone, turnEnd } from "../turn-time.ts"
 import { useNow } from "./clock.ts"
@@ -112,6 +113,47 @@ function OwnNotice(props: { host: Host; sessionID: string; messageID: string; de
             )}
           </For>
         </box>
+      )}
+    </Show>
+  )
+}
+
+/**
+ * Any other notice a program put in the session (the host's notice row): a
+ * run of them is one line that tallies them (notices.ts), drawn by its first
+ * notice; the rest draw nothing. A click on the line opens each notice's own
+ * row under it, as the host drew it, and the next closes it; Ctrl+O's last
+ * level opens every line. A host notice that is no program's (`Instructions
+ * updated`) keeps the host's row.
+ */
+export function Notice(props: { host: Host; sessionID: string; messageID: string; detail: Accessor<Detail> }) {
+  const fold = createMemo(() => Option.getOrUndefined(noticeFold(props.host.messages(props.sessionID), props.messageID)))
+  const pointer = useFold(props.host, () => true)
+  const theme = () => props.host.theme()
+  const own = createMemo(() => hostNoticeText(Option.fromUndefinedOr(props.host.message(props.sessionID, props.messageID))))
+  const row = (glyph: string, text: string, hover: boolean) => (
+    <box flexDirection="row" flexShrink={0}>
+      <text width={2} flexShrink={0} fg={theme().text.muted}>
+        {glyph}
+      </text>
+      <text flexGrow={1} fg={Bool.match(hover, { onTrue: () => theme().text.base, onFalse: () => theme().text.muted })}>
+        {text}
+      </text>
+    </box>
+  )
+  return (
+    <Show when={fold()} fallback={<box paddingLeft={GUTTER}>{row("◈", own(), false)}</box>}>
+      {(shown) => (
+        <Show when={shown().drawn}>
+          <box flexDirection="column" flexShrink={0}>
+            <box paddingLeft={GUTTER} {...pointer.handlers}>
+              {row(shown().glyph, shown().header, pointer.hover())}
+            </box>
+            <Show when={pointer.opened() || props.detail() === "all"}>
+              <For each={[...shown().rows]}>{(each) => <box paddingLeft={GUTTER + 2}>{row(each.glyph, each.text, false)}</box>}</For>
+            </Show>
+          </box>
+        </Show>
       )}
     </Show>
   )
