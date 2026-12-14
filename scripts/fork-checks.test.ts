@@ -81,8 +81,6 @@ describe("the declared list", () => {
       yield* Effect.forEach(active.notes, (note) => Console.log(`fork-checks list at ${fork}: ${note}`))
       expect(active.features.length + active.notes.length).toBe(declared.features.length)
       expect(yield* missingFiles({ features: active.features }, fork)).toEqual([])
-      // The bash 3.2 expectation names a test the list runs.
-      expect(declared.expectations.map((each) => each.test)).toContain(COMPOUND)
     }),
   )
 
@@ -179,10 +177,13 @@ describe("reading a report", () => {
 })
 
 describe("an expectation", () => {
-  const compound = Arr.head(list().expectations)
+  // Over a fixture: the declared list holds no expectation since upstream rewrote the bash 3.2 test it named.
+  const expectation = { package: "packages/core", file: "test/shell-scan/compound-parity.test.ts", test: COMPOUND, host: { bash: "3.2.57" }, reason: "fixture: bash 3.2.57 rejects this function" }
+  const withCompound = (): List => ({ ...list(), expectations: [expectation] })
+  const compound = Option.some(expectation)
   const empty: Plan = { package: "", command: ["bun", "test"], files: [], expected: [], skips: [] }
   // The declared skips judged elsewhere ("skipped and todo cases"); here only the expectation.
-  const plan = (bash: string): Plan => Option.getOrElse(Arr.findFirst(plansOf({ ...list(), skips: [] }, Option.some(bash)), (each) => each.package === "packages/core"), () => empty)
+  const plan = (bash: string): Plan => Option.getOrElse(Arr.findFirst(plansOf({ ...withCompound(), skips: [] }, Option.some(bash)), (each) => each.package === "packages/core"), () => empty)
   const file = "test/shell-scan/compound-parity.test.ts"
   const others = (each: Plan) => each.files.filter((name) => name !== file).map((name) => (caseOf(name, "passes")))
   const run = (each: Plan, failed: boolean) => [...others(each), ...casesOf(junit(file, [["real-shell compound syntax", COMPOUND_NAME, failed]]))]

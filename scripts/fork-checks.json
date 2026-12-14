@@ -224,15 +224,7 @@
       "since": "66f016e16e29cfba278a8680b91c84c6e2af5da5"
     }
   ],
-  "expectations": [
-    {
-      "package": "packages/core",
-      "file": "test/shell-scan/compound-parity.test.ts",
-      "test": "real-shell compound syntax > bash: printf '%s' \"$(probe() case value in value) scan_probe;; *) scan_other;; esac; probe)\"",
-      "host": { "bash": "3.2.57" },
-      "reason": "bash 3.2.57 (macOS's /bin/bash, the first bash on the test's PATH) rejects a function whose body is a case statement inside a command substitution; upstream's own test, red there before and after each merge (upstream-merge-1122 r1, known gap 2; shell-restart-notice r1). Measured on the Mac with GNU bash 3.2.57(1)-release."
-    }
-  ],
+  "expectations": [],
   "skips": [
     {
       "package": "packages/core",
