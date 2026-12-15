@@ -542,10 +542,10 @@ export interface Waiting {
 
 /** Two-sided 95% t quantiles by degrees of freedom; 1.96 past 30. */
 const T95 = [12.71, 4.3, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23, 2.2, 2.18, 2.16, 2.14, 2.13, 2.12, 2.11, 2.1, 2.09, 2.09]
-const t95 = (df: number) => (df <= 0 ? Number.NaN : df <= T95.length ? T95[df - 1]! : df <= 30 ? 2.04 : 1.96)
+export const t95 = (df: number) => (df <= 0 ? Number.NaN : df <= T95.length ? T95[df - 1]! : df <= 30 ? 2.04 : 1.96)
 
 /** The inverse of a small symmetric matrix by Gauss–Jordan; none when singular. */
-const inverse = (a: ReadonlyArray<ReadonlyArray<number>>): number[][] | undefined => {
+export const inverse = (a: ReadonlyArray<ReadonlyArray<number>>): number[][] | undefined => {
   const n = a.length
   const m = a.map((row, i) => [...row, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))])
   for (let c = 0; c < n; c++) {
@@ -577,24 +577,38 @@ export interface Point {
  * each rate's 95% range from the residual's variance (none with no degree of
  * freedom left). A column left out of the best subset rates 0.
  */
-export const nnls = (points: ReadonlyArray<Point>, columns: number): ReadonlyArray<Rate> => {
-  const sse = (k: ReadonlyArray<number>) => points.reduce((sum, p) => sum + (p.y - p.x.reduce((s, x, j) => s + x * (k[j] ?? 0), 0)) ** 2, 0)
+export const nnls = (points: ReadonlyArray<Point>, columns: number, built: () => void = () => {}): ReadonlyArray<Rate> => {
+  // Over a subset's columns alone: a left-out column adds x × 0, an exact zero, so the sum is the same number.
+  // Loops, not reduce: the same additions in the same order, run once for every subset that solves.
+  const sse = (k: ReadonlyArray<number>, cols: ReadonlyArray<number>) => {
+    let sum = 0
+    for (const p of points) {
+      let s = 0
+      for (const j of cols) s += p.x[j]! * k[j]!
+      sum += (p.y - s) ** 2
+    }
+    return sum
+  }
+  // The normal equations once for every column, summed in the points' order: each subset's are a part of them, the same numbers.
+  built()
+  const gram = [...Array(columns).keys()].map((i) => [...Array(columns).keys()].map((j) => points.reduce((s, p) => s + p.x[i]! * p.x[j]!, 0)))
+  const moment = [...Array(columns).keys()].map((i) => points.reduce((s, p) => s + p.x[i]! * p.y, 0))
   let best: { k: number[]; cols: number[]; inv?: number[][]; sse: number } = {
     k: Array.from({ length: columns }, () => 0),
     cols: [],
-    sse: sse([]),
+    sse: sse([], []),
   }
   for (let mask = 1; mask < 1 << columns; mask++) {
     const cols = [...Array(columns).keys()].filter((j) => mask & (1 << j))
-    const xtx = cols.map((i) => cols.map((j) => points.reduce((s, p) => s + p.x[i]! * p.x[j]!, 0)))
-    const xty = cols.map((i) => points.reduce((s, p) => s + p.x[i]! * p.y, 0))
+    const xtx = cols.map((i) => cols.map((j) => gram[i]![j]!))
+    const xty = cols.map((i) => moment[i]!)
     const inv = inverse(xtx)
     if (inv === undefined) continue
     const solved = inv.map((row) => row.reduce((s, v, j) => s + v * xty[j]!, 0))
     if (solved.some((v) => !(v >= 0))) continue
     const k = Array.from({ length: columns }, () => 0)
     cols.forEach((j, i) => (k[j] = solved[i]!))
-    const error = sse(k)
+    const error = sse(k, cols)
     if (error < best.sse - 1e-12) best = { k, cols, inv, sse: error }
   }
   const df = points.length - best.cols.length

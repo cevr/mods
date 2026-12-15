@@ -6,7 +6,7 @@
 // the usage now is the last reading plus rate × tokens since. Pure: the kept
 // readings (UsageStore) and the kept tokens (SpendStore) are its only inputs,
 // both sets, so nothing here depends on the order anything arrived in.
-import { Array as Arr, Match, Option, Order, Schema } from "effect"
+import { Array as Arr, Data, Match, Option, Order, Schema } from "effect"
 import { nnls } from "../limits.ts"
 import { type AccountId, type Price, type Provider, reported, type Span, type Spend, TOKEN_KINDS, type TokenKind, type Tokens, type UsageRecord, familyOf, modelId, priceOf } from "./domain.ts"
 
@@ -211,20 +211,74 @@ interface Column {
 
 type Prior = (family: string) => Readonly<Record<TokenKind, number>>
 
-const tied = (rows: ReadonlyArray<Interval>, prior: Prior, family: string, kinds: ReadonlyArray<TokenKind>): ReadonlyArray<number> =>
-  rows.map((row) => kinds.reduce((sum, kind) => sum + prior(family)[kind] * mtok(tokensIn(row, family), kind), 0))
+/**
+ * What a learning counts of its own work, for its laws: each fit of the rows
+ * left (`refit`, one a step), each least-squares solve (two a fit: the
+ * families' scales, then with the freed kinds), each time a solve builds its
+ * normal equations, and each row's value in a column (a family and the kinds
+ * it stands for) as it is worked out.
+ */
+export interface FitProbe {
+  readonly refit: () => void
+  readonly solve: () => void
+  readonly built: () => void
+  readonly value: (row: Interval, column: string) => void
+}
+
+export const NO_PROBE: FitProbe = { refit: () => {}, solve: () => {}, built: () => {}, value: () => {} }
+
+/** One learning's prior and column values: each worked out once, however many times the rows are refitted. */
+interface Context {
+  readonly prior: Prior
+  readonly probe: FitProbe
+  /** The rows' values in the column of `family`'s `kinds` at the prior's ratios. */
+  readonly column: (rows: ReadonlyArray<Interval>, family: string, kinds: ReadonlyArray<TokenKind>) => ReadonlyArray<number>
+}
+
+const contextOf = (given: Prior, probe: FitProbe): Context => {
+  const priors = new Map<string, Readonly<Record<TokenKind, number>>>()
+  const prior: Prior = (family) =>
+    Option.getOrElse(Option.fromUndefinedOr(priors.get(family)), () => {
+      const found = given(family)
+      priors.set(family, found)
+      return found
+    })
+  const columns = new Map<string, Map<Interval, number>>()
+  const column = (rows: ReadonlyArray<Interval>, family: string, kinds: ReadonlyArray<TokenKind>): ReadonlyArray<number> => {
+    const key = `${family}\u0000${kinds.join(",")}`
+    const known = Option.getOrElse(Option.fromUndefinedOr(columns.get(key)), () => {
+      const made = new Map<Interval, number>()
+      columns.set(key, made)
+      return made
+    })
+    const weights = prior(family)
+    const work = (row: Interval): number => {
+      probe.value(row, key)
+      const found = kinds.reduce((sum, kind) => sum + weights[kind] * mtok(tokensIn(row, family), kind), 0)
+      known.set(row, found)
+      return found
+    }
+    // Read once a row each fit, so no Option is made for it.
+    return rows.map((row) => known.get(row) ?? work(row))
+  }
+  return { prior, probe, column }
+}
+
+const tied = (rows: ReadonlyArray<Interval>, context: Context, family: string, kinds: ReadonlyArray<TokenKind>): ReadonlyArray<number> => context.column(rows, family, kinds)
 
 /** How many points the part of a kind's tokens that the family's other tokens cannot stand for would move the meter, at the scale the rows fitted. */
-const signal = (rows: ReadonlyArray<Interval>, prior: Prior, family: string, kind: TokenKind, scale: number): number => {
-  const own = tied(rows, prior, family, [kind])
-  const rest = tied(rows, prior, family, TOKEN_KINDS.filter((each) => each !== kind))
+const signal = (rows: ReadonlyArray<Interval>, context: Context, family: string, kind: TokenKind, scale: number): number => {
+  const own = tied(rows, context, family, [kind])
+  const rest = tied(rows, context, family, TOKEN_KINDS.filter((each) => each !== kind))
   const [ownSquare, restSquare] = [dot(own, own), dot(rest, rest)]
   const apart = Option.match(Option.liftPredicate(restSquare, (square) => square > 0), { onNone: () => ownSquare, onSome: (square) => ownSquare - dot(own, rest) ** 2 / square })
   return scale * Math.sqrt(Math.max(apart, 0))
 }
 
-const fit = (rows: ReadonlyArray<Interval>, columns: ReadonlyArray<Column>) =>
-  nnls(rows.map((row, at) => ({ y: row.rise, x: columns.map((column) => Option.getOrElse(Option.fromUndefinedOr(column.values[at]), () => 0)) })), columns.length)
+const fit = (rows: ReadonlyArray<Interval>, columns: ReadonlyArray<Column>, probe: FitProbe) => {
+  probe.solve()
+  return nnls(rows.map((row, at) => ({ y: row.rise, x: columns.map((column) => Option.getOrElse(Option.fromUndefinedOr(column.values[at]), () => 0)) })), columns.length, probe.built)
+}
 
 const rangeOf = (fitted: { readonly rate: number; readonly low?: number; readonly high?: number }, weight: number): KindRate => ({
   rate: fitted.rate * weight,
@@ -234,16 +288,17 @@ const rangeOf = (fitted: { readonly rate: number; readonly low?: number; readonl
 
 const NO_RATE: KindRate = { rate: 0, low: 0, high: 0 }
 
-const fitted = (rows: ReadonlyArray<Interval>, prior: Prior): ReadonlyArray<FamilyRate> => {
+const fitted = (rows: ReadonlyArray<Interval>, context: Context): ReadonlyArray<FamilyRate> => {
+  const prior = context.prior
   const families = Arr.sort(Arr.dedupe(rows.flatMap((row) => Object.keys(row.tokens))), Order.String)
-  const scales = families.map((family): Column => ({ family, kinds: TOKEN_KINDS, values: tied(rows, prior, family, TOKEN_KINDS) }))
-  const first = fit(rows, scales)
+  const scales = families.map((family): Column => ({ family, kinds: TOKEN_KINDS, values: tied(rows, context, family, TOKEN_KINDS) }))
+  const first = fit(rows, scales, context.probe)
   const scaleOf = (family: string) => Option.getOrElse(Option.map(Option.fromUndefinedOr(first[families.indexOf(family)]), (each) => each.rate), () => 0)
   const candidates = families.flatMap((family) =>
     TOKEN_KINDS.flatMap((kind) =>
       Option.toArray(
         Option.liftPredicate(
-          { family, kind, signal: signal(rows, prior, family, kind, scaleOf(family)) },
+          { family, kind, signal: signal(rows, context, family, kind, scaleOf(family)) },
           (each) => each.signal >= FREE_POINTS && rows.filter((row) => mtok(tokensIn(row, family), kind) > 0).length >= FREE_ROWS,
         ),
       ),
@@ -254,11 +309,11 @@ const fitted = (rows: ReadonlyArray<Interval>, prior: Prior): ReadonlyArray<Fami
   const columns: ReadonlyArray<Column> = [
     ...families.flatMap((family): ReadonlyArray<Column> => {
       const kinds = TOKEN_KINDS.filter((kind) => !freeOf(family).includes(kind))
-      return Option.toArray(Option.liftPredicate({ family, kinds, values: tied(rows, prior, family, kinds) }, (column) => column.kinds.length > 0))
+      return Option.toArray(Option.liftPredicate({ family, kinds, values: tied(rows, context, family, kinds) }, (column) => column.kinds.length > 0))
     }),
     ...freed.map((each): Column => ({ family: each.family, kinds: [each.kind], values: rows.map((row) => mtok(tokensIn(row, each.family), each.kind)) })),
   ]
-  const second = fit(rows, columns)
+  const second = fit(rows, columns, context.probe)
   const rateOf = (family: string, kind: TokenKind): KindRate =>
     Option.getOrElse(
       Option.flatMap(Arr.findFirstIndex(columns, (column) => column.family === family && column.kinds.includes(kind)), (at) =>
@@ -285,13 +340,30 @@ export const explained = (rates: ReadonlyArray<FamilyRate>, tokens: Readonly<Rec
     0,
   )
 
-const trimmed = (rows: ReadonlyArray<Interval>, prior: Prior, unseen: ReadonlyArray<Interval>): Learned => {
-  const rates = fitted(rows, prior)
-  const overs = Arr.sort(rows.map((row) => ({ row, over: row.rise - explained(rates, row.tokens) })), Order.flip(Order.mapInput(Order.Number, (each: { readonly over: number }) => each.over)))
+/** A learning under way: the rows still fitted, and the intervals marked so far, in the order they were marked. */
+export interface Trimming {
+  readonly rows: ReadonlyArray<Interval>
+  readonly unseen: ReadonlyArray<Interval>
+}
+
+/** One step of a learning: what the rows learn, or, when the worst row holds unseen spend, the rows without it, to fit again. */
+export type Step = Data.TaggedEnum<{ Learned: { readonly learned: Learned }; Again: { readonly trimming: Trimming } }>
+export const Step = Data.taggedEnum<Step>()
+
+/** A learning: where it starts, and its one step. */
+export interface Learning {
+  readonly start: Trimming
+  readonly step: (state: Trimming) => Step
+}
+
+const trim = (state: Trimming, context: Context): Step => {
+  context.probe.refit()
+  const rates = fitted(state.rows, context)
+  const overs = Arr.sort(state.rows.map((row) => ({ row, over: row.rise - explained(rates, row.tokens) })), Order.flip(Order.mapInput(Order.Number, (each: { readonly over: number }) => each.over)))
   const spread = Math.sqrt(Arr.drop(overs, 1).reduce((sum, each) => sum + each.over ** 2, 0) / Math.max(overs.length - 1, 1))
-  return Option.match(Option.filter(Arr.head(overs), (each) => each.over > Math.max(UNSEEN_POINTS, UNSEEN_SPREAD * spread) && rows.length > UNSEEN_ROWS), {
-    onNone: () => ({ rates, unseen }),
-    onSome: (each) => trimmed(rows.filter((row) => row !== each.row), prior, [...unseen, each.row]),
+  return Option.match(Option.filter(Arr.head(overs), (each) => each.over > Math.max(UNSEEN_POINTS, UNSEEN_SPREAD * spread) && state.rows.length > UNSEEN_ROWS), {
+    onNone: () => Step.Learned({ learned: { rates, unseen: state.unseen } }),
+    onSome: (each) => Step.Again({ trimming: { rows: state.rows.filter((row) => row !== each.row), unseen: [...state.unseen, each.row] } }),
   })
 }
 
@@ -331,20 +403,26 @@ const rowOrder = Order.combine(Order.mapInput(Order.String, (row: Interval) => r
  * touches a `blind` span, whatever its rise: marked, never fitted. The answer
  * depends on the set of intervals alone, never on their order.
  */
-export const learn = (intervals: ReadonlyArray<Interval>, given: Prior, blind: ReadonlyArray<Blind> = []): Learned => {
-  // A family's prior is one answer for the whole learning: worked out once, not once a row, kind and refit.
-  const priors = new Map<string, Readonly<Record<TokenKind, number>>>()
-  const prior: Prior = (family) =>
-    Option.getOrElse(Option.fromUndefinedOr(priors.get(family)), () => {
-      const found = given(family)
-      priors.set(family, found)
-      return found
-    })
+export const learn = (intervals: ReadonlyArray<Interval>, given: Prior, blind: ReadonlyArray<Blind> = [], probe: FitProbe = NO_PROBE): Learned => {
+  const { start, step } = learning(intervals, given, blind, probe)
+  const at = { step: step(start) }
+  while (at.step._tag === "Again") at.step = step(at.step.trimming)
+  return at.step.learned
+}
+
+/**
+ * `learn` one fit at a time, for a caller that lets other work run between
+ * two fits: `start`, then `step` until it has `Learned`. Each step is one
+ * fit of the rows left (and its refit with the freed kinds); a family's prior
+ * and a row's column values are worked out once for the whole learning.
+ */
+export const learning = (intervals: ReadonlyArray<Interval>, given: Prior, blind: ReadonlyArray<Blind> = [], probe: FitProbe = NO_PROBE): Learning => {
+  const context = contextOf(given, probe)
   const rows = Arr.sort(intervals, rowOrder)
   const dark = rows.filter((row) => blinded(row, blind))
   const seen = rows.filter((row) => !blinded(row, blind))
   const idle = seen.filter((row) => Object.keys(row.tokens).length === 0 && row.rise > UNSEEN_POINTS)
-  return trimmed(seen.filter((row) => Object.keys(row.tokens).length > 0), prior, [...dark, ...idle])
+  return { start: { rows: seen.filter((row) => Object.keys(row.tokens).length > 0), unseen: [...dark, ...idle] }, step: (state) => trim(state, context) }
 }
 
 /** A family's rate from a declared allowance alone: the window's 100 points over its millions of input-equivalent tokens, each kind by the prior's ratio. Exact by declaration. */
