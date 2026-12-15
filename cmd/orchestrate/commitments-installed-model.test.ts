@@ -13,7 +13,7 @@ import { answerOf, CommitmentsInput, FIELDS } from "@dotfiles/opencode-orchestra
 import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import { KINDS_OF, REASON_CLASSES, type ReferentInput } from "@dotfiles/opencode-orchestrate/reasons"
 import { Evidence } from "@dotfiles/opencode-orchestrate/service"
-import { answer, asked, DOCUMENTS, drawn, EVIDENCE, MESSAGES, missing, type Pick, random, READS, RECEIPTS, reasons, ROOT, SETUP, T0, TITLES, world } from "./commitments-calls.fixture.ts"
+import { answer, asked, DOCUMENTS, drawn, EVIDENCE, MESSAGES, missing, type Pick, random, READS, RECEIPTS, reasons, ROOT, SETUP, T0, world } from "./commitments-calls.fixture.ts"
 
 const INSTALLED = "6fecc6b4"
 const decode = Schema.decodeUnknownSync(CommitmentsInput)
@@ -113,7 +113,7 @@ const FORGIVEN: ReadonlyArray<readonly [string, (input: Schema.JsonObject) => Sc
       Match.orElse(() => input),
     )
   }],
-  // As 6b002ef4 meant it: his answer is his word on the commitment its question asks about (names its id or title), never another's.
+  // As 6b002ef4 meant it: his answer is his word on the commitment its question asks about (names its id), never another's.
   ["a drop of an owner's commitment on his answered question about it takes that question as his word", (input) => {
     const made = decode(input)
     const question = Option.flatMap(Option.fromUndefinedOr(made.referent), (referent) => Match.value(referent).pipe(Match.when({ kind: "owner-question" }, (each) => Option.some(each.id)), Match.orElse(() => Option.none<string>())))
@@ -123,9 +123,9 @@ const FORGIVEN: ReadonlyArray<readonly [string, (input: Schema.JsonObject) => Sc
     )
   }],
 ]
-/** Whether the owner question `id` (this session's) asks about commitment `row`: its words name its id or its title. */
+/** Whether the owner question `id` (this session's) asks about commitment `row`: its words name its id, whole. */
 const asksAbout = (id: string, row: string) =>
-  Option.exists(Option.fromUndefinedOr(world.questions.get(`ses_root:${id}`)), (held) => held.question.includes(row) || Option.exists(Option.fromUndefinedOr(TITLES.get(row)), (title) => held.question.includes(title)))
+  Option.exists(Option.fromUndefinedOr(world.questions.get(`ses_root:${id}`)), (held) => held.question.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === row))
 const forgiven = (input: Schema.Json): Schema.Json =>
   Match.value(input).pipe(
     Match.when((each: Schema.Json): each is Schema.JsonObject => Predicate.isObjectKeyword(each) && !Arr.isArray(each), (each) => Arr.reduce(FORGIVEN, each, (made, [, rewrite]) => rewrite(made))),

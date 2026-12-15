@@ -297,6 +297,34 @@ describe("the cases the verifiers proved", () => {
       }),
     ),
   )
+  it.effect("an owner's commitment closes on his answer only when the question names its id: a title inside another's question, or an id that begins another's, is not it", () =>
+    onRecord(
+      Effect.gen(function* () {
+        const pairs: ReadonlyArray<readonly [string, string, string, string]> = [
+          ["o6", "the banner", "o7", "the banner row"],
+          ["o8", "the dock", "o80", "a wider tray"],
+          ["o9", "row", "p1", "the narrow row of the dock"],
+        ]
+        let at = T0
+        let asked = 0
+        for (const [id, title, other, otherTitle] of pairs) {
+          expect((yield* call({ action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id, title }, { id: other, title: otherTitle }] }, at)).ok).toBe(true)
+          asked += 1
+          const question = `q${asked}`
+          answer(`ses_root:${question}`, `May I drop ${other}: ${otherTitle}?`, at + 60_000)
+          const helped = yield* call({ action: "decide", id, why: "dropped" }, at + 90_000)
+          expect({ id, ok: helped.ok }).toEqual({ id, ok: false })
+          expect(helped.text).not.toContain(`id: "${question}"`)
+          const across = yield* call({ action: "decide", id, why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: question } }, at + 90_000)
+          expect({ id, ok: across.ok }).toEqual({ id, ok: false })
+          expect(across.text).toContain(`${question} does not ask about ${id}`)
+          const own = yield* call({ action: "decide", id: other, why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: question } }, at + 91_000)
+          expect([other, own.ok, own.text]).toEqual([other, true, expect.stringContaining(`${other} closed by decision`)])
+          at += 200_000
+        }
+      }),
+    ),
+  )
 
   it.effect("I2a and I2-2: a decide of a plan part with no invariant shows the declaration's shape, and no pasted help call closes or defers on a made-up guarantee", () =>
     onRecord(

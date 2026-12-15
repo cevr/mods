@@ -946,7 +946,7 @@ const wordsOf = (input: CommitmentsInput, add: Add, actor: Actor, reads: Reads, 
 
 /**
  * His answer to question `ref` as the questions plugin holds it: none when unanswered or unknown. With `about`, the
- * commitment a drop closes: his answer drops only the commitment its question asks about (names its id or title), so a
+ * commitment a drop closes: his answer drops only the commitment its question asks about (names its id), so a
  * question about another, or one whose words this host cannot read, is refused.
  */
 const answeredWord = (reads: Reads, ref: string, about: Option.Option<Commitment>): Effect.Effect<Option.Option<Word>, Printable> =>
@@ -960,7 +960,7 @@ const answeredWord = (reads: Reads, ref: string, about: Option.Option<Commitment
             onSome: (text) =>
               Match.value(isAbout(text, row)).pipe(
                 Match.when(true, () => Effect.void),
-                Match.orElse(() => Effect.fail(printed`${TOOL}: ${printable(ref)} does not ask about ${printable(row.id)} (it names neither its id nor its title): his answer drops only the commitment its question asks about`)),
+                Match.orElse(() => Effect.fail(printed`${TOOL}: ${printable(ref)} does not ask about ${printable(row.id)} (its words do not name that id): his answer drops only the commitment its question asks about`)),
               ),
           }),
       }),
@@ -1059,9 +1059,11 @@ interface Help {
   readonly session: string
 }
 
-/** Whether the owner's question `text` is about `row`: it names its id, or its title. */
-const isAbout = (text: string, row: Commitment): boolean =>
-  text.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === row.id) || (row.title.trim().length >= 3 && text.toLowerCase().includes(row.title.trim().toLowerCase()))
+/**
+ * Whether the owner's question `text` is about `row`: it names its id as a whole word. A title is not a name: one
+ * commitment's title can sit inside another's question ("the banner" in "the banner row").
+ */
+const isAbout = (text: string, row: Commitment): boolean => text.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === row.id)
 
 /** The owner questions he answered about `row`, newest first, as a referent names them: bare when asked in this session. */
 const questionsOf = (help: Help, row: Option.Option<Commitment>): ReadonlyArray<ReferentInput> =>
