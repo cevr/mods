@@ -9,9 +9,11 @@
 // newest one: a read answers only those, and a write removes the older ones it
 // finds (at most once a day of a window's records per copy), so the store stops
 // growing and what it answers depends on the records alone. A copy writes a
-// window's unchanged reading at most once a minute. After its records, a write
-// sets the provider's revision (`usage-revision/<provider>/`, a fresh token),
-// so a reader can tell, reading one key, that nothing was written since.
+// window's unchanged reading at most once a minute. A key is the whole record,
+// so the keys under a provider are what it holds: its revision is read from
+// them (see `revision`), and every writer, of any version, moves it. After its
+// records a write also sets `usage-revision/<provider>/`, a fresh token, which
+// only the readers of mods 47ad3f1a read.
 import { Array as Arr, Clock, Effect, Layer, Option, Order, Random, Schema } from "effect"
 import type { AccountId, ProviderId, UsageKey } from "../provider/domain.ts"
 import { USAGE_RETAIN_MS, UsageRecord } from "../provider/domain.ts"
@@ -30,7 +32,6 @@ const recordKey = (record: UsageRecord) =>
   `${windowPrefix(record)}${part(record.at)}/${part(record.reading.used)}/${part(Option.getOrElse(Option.fromUndefinedOr(record.reading.resetsAt), () => "-"))}`
 
 const decodeRecord = Schema.decodeUnknownOption(UsageRecord)
-const decodeToken = Schema.decodeUnknownOption(Schema.String)
 const encodeRecord = Schema.encodeSync(Schema.toCodecJson(UsageRecord))
 
 const unavailable = (what: string) => () => new UsageStoreUnavailable({ message: `the usage store could not be ${what}` })
@@ -76,6 +77,20 @@ export const layer = (storage: Storage) => {
       } while (Option.isSome(after))
       return found
     })
+  /** Every key under `prefix`, in the storage's order, a page at a time. */
+  const keysOf = (prefix: string) =>
+    Effect.gen(function* () {
+      const found: Array<string> = []
+      let after = Option.none<string>()
+      do {
+        const page = yield* storage.scan({ prefix, ...Option.match(after, { onNone: () => ({}), onSome: (key) => ({ after: key }) }), limit: PAGE })
+        for (const entry of page.entries) found.push(entry.key)
+        after = Option.fromUndefinedOr(page.next)
+      } while (Option.isSome(after))
+      return found
+    })
+  /** The keys each provider's revision was last read from, and how many times they had changed by then. */
+  const seen = new Map<string, { readonly keys: ReadonlyArray<string>; readonly changes: number }>()
   const scan = (prefix: string) => Effect.map(entries(prefix), (found) => found.map((each) => each.record)).pipe(Effect.mapError(unavailable("read")))
 
   /** Remove a window's records older than the retention of its newest one. */
@@ -117,8 +132,17 @@ export const layer = (storage: Storage) => {
           const token = `${yield* Clock.currentTimeMillis}-${yield* Random.nextInt}`
           yield* Effect.forEach(Arr.dedupe(fresh.map((record) => record.provider)), (provider) => storage.set(revisionKey(provider), token), { discard: true })
         }).pipe(Effect.mapError(unavailable("written"))),
+      // The keys under the provider, compared with those read last time: the same keys are the same records (a key is
+      // the whole record), whoever wrote them, so any add or remove, by any writer, moves the count of changes seen.
+      // The storage offers no version of its own; reading keys decodes no record.
       revision: (provider) =>
-        Effect.map(storage.scan({ prefix: revisionKey(provider), limit: 1 }), (page) => Option.getOrElse(Option.flatMap(Arr.head(page.entries), (entry) => decodeToken(entry.value)), () => "none")).pipe(Effect.mapError(unavailable("read"))),
+        Effect.map(keysOf(`${ROOT}${part(provider)}/`), (keys) => {
+          const last = Option.fromUndefinedOr(seen.get(provider))
+          const same = Option.exists(last, (before) => before.keys.length === keys.length && before.keys.every((key, index) => key === keys[index]))
+          const changes = Option.getOrElse(Option.map(last, (before) => before.changes), () => 0) + Number(!same)
+          seen.set(provider, { keys, changes })
+          return String(changes)
+        }).pipe(Effect.mapError(unavailable("read"))),
       latest: (provider, account) =>
         Effect.map(scan(accountPrefix(provider, account)), (records) =>
           Arr.sort(
