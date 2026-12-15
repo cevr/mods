@@ -14,9 +14,9 @@
 //   idle lists are kept for the host's answer what a session waits on, each heard before the runner reads it; the
 //   background and a subagent's finish are stored too (`waitsFrom`), so a restart forgets neither.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Clock, Context, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Clock, Context, Deferred, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import { segments } from "@dotfiles/opencode-cache/fingerprint"
-import { hostFrom, heardIdle, restOf, schedulesFrom, waitsFrom } from "@dotfiles/opencode-cache/host/keep-warm"
+import { generatePing, hostFrom, heardIdle, restOf, schedulesFrom, waitsFrom } from "@dotfiles/opencode-cache/host/keep-warm"
 import * as KeepWarmModel from "@dotfiles/opencode-cache/keep-warm-model"
 import { type Footprint, KeptFootprint, keptMismatch, keptOf, markerLifetimes, pingMismatch } from "@dotfiles/opencode-cache/ping-guard"
 import type { WarmHost } from "@dotfiles/opencode-cache/service"
@@ -73,7 +73,26 @@ export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: str
   Effect.gen(function* () {
     const here = `${Option.getOrElse(Option.fromUndefinedOr(ctx.location.workspaceID), () => "")}:${ctx.location.directory}`
     const waits = yield* waitsFrom(ctx)
-    const warm = yield* Layer.build(KeepWarmModel.layer(here).pipe(Layer.provide(Layer.merge(schedulesFrom(ctx), hostFrom(ctx, pinging(ctx), waits)))))
+    // A ping is one request. The host tries a failed request again (ModelRetry: ten more within about a minute and a
+    // half), so a ping the guard refused or the provider did not answer (a 429) would go again and again inside its
+    // window; its failure ends it instead (`stops`): the ping answers none and the window lapses, and no attempt after
+    // the first leaves (`tried`).
+    const stops = new Map<string, Deferred.Deferred<void>>()
+    const tried = new Set<string>()
+    const stop = (sessionID: string) =>
+      Option.match(Option.fromUndefinedOr(stops.get(sessionID)), { onNone: () => Effect.void, onSome: (ends) => Deferred.done(ends, Exit.void).pipe(Effect.asVoid) })
+    const given = pinging(ctx)
+    const send = Option.getOrElse(Option.fromUndefinedOr(given.ping), () => generatePing(ctx))
+    const once = (sessionID: string) =>
+      Effect.gen(function* () {
+        const ends = yield* Deferred.make<void>()
+        stops.set(sessionID, ends)
+        return yield* Effect.raceFirst(send(sessionID), Deferred.await(ends).pipe(Effect.as(Option.none())))
+      }).pipe(Effect.ensuring(Effect.sync(() => {
+        stops.delete(sessionID)
+        tried.delete(sessionID)
+      })))
+    const warm = yield* Layer.build(KeepWarmModel.layer(here).pipe(Layer.provide(Layer.merge(schedulesFrom(ctx), hostFrom(ctx, { ...given, ping: once }, waits)))))
     const keepWarm = Context.get(warm, KeepWarmModel.KeepWarm)
     const scope = yield* Effect.scope
     // What the session's newest primary request reads; the pool's lifetime for it, and for a ping under way.
@@ -113,6 +132,11 @@ export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: str
       }
       if (event.kind !== "generate" || !keepWarm.pinging(event.sessionID)) return Effect.void
       return Effect.gen(function* () {
+        if (tried.has(event.sessionID)) {
+          event.refuse = { reason: "keep-warm ping refused: a ping is tried once", until: yield* Clock.currentTimeMillis }
+          return yield* stop(event.sessionID)
+        }
+        tried.add(event.sessionID)
         const text = Option.getOrElse(yield* textOf(event.request), () => "")
         const ping = footprintOf(text, model, namedFor(pingKey(event.sessionID)))
         const seen = Option.fromUndefinedOr(footprints.get(event.sessionID))
@@ -130,6 +154,19 @@ export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: str
         const now = yield* Clock.currentTimeMillis
         yield* Effect.logWarning("keep-warm: the ping would write a new cache, not read it; refused", { sessionID: event.sessionID, why: why.value })
         event.refuse = { reason: `keep-warm ping refused: ${why.value}`, until: now }
+        yield* stop(event.sessionID)
+      })
+    })
+
+    // A ping the provider did not answer with its cache read (a 429, an outage) ends there.
+    yield* ctx.session.hook("http.response", (event) => {
+      if (event.kind !== "generate" || !keepWarm.pinging(event.sessionID)) return Effect.void
+      return Option.match(Option.filter(Option.fromUndefinedOr(event.response), (response) => !response.ok), {
+        onNone: () => Effect.void,
+        onSome: (response) =>
+          Effect.logWarning("keep-warm: the provider refused the ping; it ends", { sessionID: event.sessionID, status: response.status }).pipe(
+            Effect.andThen(stop(event.sessionID)),
+          ),
       })
     })
 

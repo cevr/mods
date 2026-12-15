@@ -322,6 +322,14 @@ const movedOf = (ctx: Plugin.Context, schedule: WarmSchedule) => {
   )
 }
 
+/** The ping as the host sends it: the session's own request with one short prompt (`session.generate`), its usage read. */
+export const generatePing = (ctx: Plugin.Context) => (sessionID: string): Effect.Effect<Option.Option<PingUsage>> =>
+  decodeSessionID(sessionID).pipe(
+    Effect.flatMap((id) => ctx.session.generate({ sessionID: id, prompt: PING_PROMPT })),
+    Effect.map((result) => Option.some(usageOf(result))),
+    Effect.catchCause((cause) => Effect.logWarning("keep-warm: the ping failed", { sessionID, cause }).pipe(Effect.as(Option.none()))),
+  )
+
 /**
  * The host's side; `ping` and `spent` may be put in by a test (the simulated host offers no `session.generate`).
  * `waits` is what the plugin heard of the sessions' tool calls and idles; `place` keeps the Sabbath's hours.
@@ -344,12 +352,7 @@ export const hostFrom = (
         ),
       prices: (model, ttlMs, tokens) => pricesOf(ctx, model, ttlMs, tokens),
       moved: (schedule) => movedOf(ctx, schedule),
-      ping: Option.getOrElse(Option.fromUndefinedOr(replace.ping), () => (sessionID: string) =>
-        decodeSessionID(sessionID).pipe(
-          Effect.flatMap((id) => ctx.session.generate({ sessionID: id, prompt: PING_PROMPT })),
-          Effect.map((result) => Option.some(usageOf(result))),
-          Effect.catchCause((cause) => Effect.logWarning("keep-warm: the ping failed", { sessionID, cause }).pipe(Effect.as(Option.none()))),
-        )),
+      ping: Option.getOrElse(Option.fromUndefinedOr(replace.ping), () => generatePing(ctx)),
       spent: Option.getOrElse(Option.fromUndefinedOr(replace.spent), () => (sessionID: string, usage: PingUsage, login: Option.Option<string>) =>
         Effect.suspend(() => ctx.rpc(POOL_STATUS).keepWarm({ sessionID, cost: usage.cost, ...Option.match(login, { onNone: () => ({}), onSome: (each) => ({ login: each }) }) })).pipe(
           Effect.asVoid,

@@ -59,6 +59,10 @@ const SUBAGENT_TOOL: LeverTool = {
 interface PingAsked {
   readonly body: ReturnType<typeof body>
   readonly ttl: string
+  /** The provider's answer to the ping's request; 200 when absent. */
+  readonly status?: number
+  /** How many times the host tries a ping that fails (refused, or answered other than 200): its ModelRetry. */
+  readonly tries?: number
 }
 
 const settle = Effect.promise(() => new Promise<void>((done) => setTimeout(done, 5)))
@@ -86,9 +90,16 @@ const start = (ledger: Memory.MemoryLedger, asked: Option.Option<PingAsked> = Op
         Option.match(asked, {
           onNone: () => Effect.succeed(Option.none()),
           onSome: (ping) =>
-            send(sessionID, ping.body, { kind: "generate", ttl: ping.ttl }).pipe(
-              Effect.map(() => Option.filter(Option.some({ read: 40_000, write: 20, cost: 0.02 }), () => pings.every((each) => !each.refused))),
-            ),
+            Effect.gen(function* () {
+              // The host tries a failed request again, as ModelRetry does (its waits between aside), until the ping's tries run out.
+              for (let attempt = 1; ; attempt++) {
+                const before = pings.length
+                yield* send(sessionID, ping.body, { kind: "generate", ttl: ping.ttl, ...Option.match(Option.fromUndefinedOr(ping.status), { onNone: () => ({}), onSome: (status) => ({ status }) }) })
+                const failed = pings.slice(before).some((each) => each.refused) || (ping.status ?? 200) !== 200
+                if (!failed) return Option.some({ read: 40_000, write: 20, cost: 0.02 })
+                if (attempt >= (ping.tries ?? 1)) return Option.none()
+              }
+            }),
         }),
       spent: (_sessionID, usage) => Effect.sync(() => void spent.push(usage.cost)),
     })
@@ -187,6 +198,8 @@ const start = (ledger: Memory.MemoryLedger, asked: Option.Option<PingAsked> = Op
         readonly model?: { readonly providerID: string; readonly id: string }
         /** Its body gzip-encoded, as the host sends OpenCode Go's (`content-encoding: gzip`). */
         readonly gzip?: boolean
+        /** The provider's answer's status; 200 when absent. */
+        readonly status?: number
       } = {},
     ) {
       const scope = { sessionID, agent: "build", model: options.model ?? { providerID: "anthropic", id: "claude-x" }, kind: options.kind ?? "primary" }
@@ -203,12 +216,17 @@ const start = (ledger: Memory.MemoryLedger, asked: Option.Option<PingAsked> = Op
       const request = new Request("https://api.anthropic.com/v1/messages", { method: "POST", headers, body: payload })
       // `http.request`: a hook may refuse the request (`refuse`), which then never leaves.
       const outgoing = { ...scope, request }
-      for (const callback of Option.getOrElse(Option.fromUndefinedOr(hooks["http.request"]), () => [])) yield* callback(outgoing)
+      // A ping is recorded as its hooks leave it, even when one of them ends the ping (and so this request) on the spot.
+      const record = Effect.sync(() => {
+        if (scope.kind === "generate") pings.push({ headers: named.headers, refused: "refuse" in outgoing })
+      })
+      yield* Effect.forEach(Option.getOrElse(Option.fromUndefinedOr(hooks["http.request"]), () => []), (callback) => callback(outgoing), { discard: true }).pipe(
+        Effect.onExit(() => record),
+      )
       yield* settle
-      if (scope.kind === "generate") pings.push({ headers: named.headers, refused: "refuse" in outgoing })
       if ("refuse" in outgoing) return
       for (const callback of Option.getOrElse(Option.fromUndefinedOr(hooks["http.response"]), () => []))
-        yield* callback({ ...scope, request, response: new Response("") })
+        yield* callback({ ...scope, request, response: new Response("", { status: options.status ?? 200 }) })
     })
     const emit = (type: string, data: Record<string, unknown>) => PubSub.publish(events, { type, data }).pipe(Effect.andThen(settle))
     const usage = (read: number, write: number) => ({ input: 100, cache: { read, write } })
@@ -484,6 +502,26 @@ describe("the cache ledger plugin", () => {
           expect(plugin.spent).toEqual([])
         }),
       ))
+
+    // The daily riff of 2026-12-15: a refused or rate-limited ping the host tried again (ModelRetry's ten retries) made
+    // up to eleven requests a window. A ping is one request: its failure ends it, and the host's retries of it are cut.
+    for (const [name, asked] of [
+      ["answered 429 by the provider", { body: withPrompt, ttl: "1h", status: 429, tries: 11 }],
+      ["refused by the guard", { body: withPrompt, ttl: "5m", tries: 11 }],
+    ] as const) {
+      test(`a ping ${name} is tried once in its lifetime, however often the host would try it again`, () =>
+        onTestClock(
+          Effect.gen(function* () {
+            const plugin = yield* waited(Option.some(asked), true)
+            for (let second = 0; second < 60; second++) {
+              yield* TestClock.adjust(1_000)
+              yield* settle
+            }
+            expect(plugin.pings.length).toBe(1)
+            expect(plugin.spent).toEqual([])
+          }),
+        ))
+    }
 
     test("a restart inside the cache's lifetime keeps what the session's request read: the ping after it still goes out", () =>
       onTestClock(
