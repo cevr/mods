@@ -38,8 +38,8 @@ export const fromContext = (
             id: parsedMessage.value,
             text: letter.text,
             description: letter.description,
-            metadata: { ...letter.metadata, letterId: letter.id },
-            delivery: "steer",
+            // A background result: the host decides its delivery (it waits for a root's turn to end, steers a subagent's).
+            metadata: { ...letter.metadata, letterId: letter.id, background: true },
             resume: true,
           })
           .pipe(

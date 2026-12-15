@@ -1,5 +1,5 @@
-// Notices over OpenCode's `session.synthetic`: a steered synthetic message,
-// read at the session's next step, whose description the TUI draws as a `◈`
+// Notices over OpenCode's `session.synthetic`: a background result, read when a
+// running root's turn ends or at a running subagent's next step, whose description the TUI draws as a `◈`
 // notice row; `resume` wakes an idle session. A session that cannot take it
 // is logged and skipped, as the land it reports on is already done.
 import { Cause, Effect, Layer } from "effect"
@@ -11,7 +11,7 @@ export interface Synthetic {
   readonly text: string
   readonly description: string
   readonly metadata: Readonly<Record<string, unknown>>
-  readonly delivery: "steer"
+  readonly delivery?: "steer" | "queue"
   readonly resume: true
 }
 
@@ -21,7 +21,7 @@ export const layer = (synthetic: (input: Synthetic) => Effect.Effect<unknown, un
     Notices.of({
       wake: (sessionID, notice) =>
         Effect.suspend(() =>
-          synthetic({ sessionID, text: notice.text, description: notice.description, metadata: { rift: "land" }, delivery: "steer", resume: true }),
+          synthetic({ sessionID, text: notice.text, description: notice.description, metadata: { rift: "land", background: true }, resume: true }),
         ).pipe(
           Effect.asVoid,
           Effect.catchCause((cause) => Effect.logWarning(`work: could not wake ${sessionID}`, Cause.squash(cause))),

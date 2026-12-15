@@ -70,7 +70,7 @@ describe("the courier", () => {
     return { sent, view }
   }
 
-  test("names a family's root and delivers a notice as a steer that wakes the session", async () => {
+  test("names a family's root and delivers a notice as a background result that wakes the session", async () => {
     const { sent, view } = host({ ses_grandchild: "ses_child", ses_child: "ses_root" })
     const [root, refused] = await Effect.runPromise(
       Courier.use((courier) =>
@@ -89,8 +89,7 @@ describe("the courier", () => {
         id: "msg_1",
         text: "PR watch · …",
         description: "PR biteinc/maitred#1: checks pending → pass",
-        metadata: { [Couriers.NOTICE_KEY]: true },
-        delivery: "steer",
+        metadata: { [Couriers.NOTICE_KEY]: true, background: true },
         resume: true,
       },
     ])

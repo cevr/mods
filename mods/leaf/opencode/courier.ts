@@ -25,8 +25,9 @@ export interface Synthetic {
   readonly id: string
   readonly text: string
   readonly description: string
-  readonly metadata: Letter["metadata"]
-  readonly delivery: "steer"
+  /** The letter's, marked `background`: the host picks its delivery (a root's turn's end, a subagent's next step). */
+  readonly metadata: Letter["metadata"] & { readonly background?: boolean }
+  readonly delivery?: "steer" | "queue"
   readonly resume: boolean
 }
 
@@ -107,7 +108,7 @@ export const layer = (host: Host) =>
             () => new DeliveryRefused({ sessionID, message: "the session is archived", fate: "archived" }),
           ),
           Effect.andThen(
-            host.synthetic({ sessionID, id: delivery, text: letter.text, description: letter.description, metadata: { ...letter.metadata }, delivery: "steer", resume: true }).pipe(Effect.mapError(refusedBy(sessionID))),
+            host.synthetic({ sessionID, id: delivery, text: letter.text, description: letter.description, metadata: { ...letter.metadata, background: true }, resume: true }).pipe(Effect.mapError(refusedBy(sessionID))),
           ),
           Effect.asVoid,
         ),

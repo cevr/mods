@@ -75,7 +75,9 @@ describe("delivery", () => {
   })
 
   test("the sender reads how it went", () => {
-    expect(receipt(A, "steered")).toBe('Delivered to session "Bite PR" (ses_a). It is running and reads it at its next step.')
+    expect(receipt(A, "steered")).toBe(
+      'Delivered to session "Bite PR" (ses_a). It is running and reads it at its next step if it is a subagent, when its turn ends if it is an orchestrator.',
+    )
     expect(receipt(A, "woke")).toBe('Delivered to session "Bite PR" (ses_a). It was idle and is now reading it.')
     expect(receipt(A, "queued")).toBe('Delivered to session "Bite PR" (ses_a). It is idle and reads it at its next turn (not woken).')
   })

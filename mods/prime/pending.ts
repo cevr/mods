@@ -188,20 +188,36 @@ const thinkingIn = (run: ReadonlyArray<Message>) =>
     Option.exists((part) => part.type === "reasoning" && Option.isNone(Option.fromUndefinedOr(part.time?.completed))),
   )
 
+/** Whether the model stopped at this step: it answered with no call. */
+const stopped = (message: Message) => message.type === "assistant" && !message.content.some((part) => part.type === "tool")
+
+/** Whether the message is the host's notice that the server restarted mid-turn (metadata `notice: "restart"`). */
+const restartNotice = (message: Message) =>
+  message.type === "synthetic" && Option.exists(Option.fromUndefinedOr(message.metadata), (metadata) => metadata["notice"] === "restart")
+
+/**
+ * Where the current turn starts: after the newest of an idle marker (an execution's end, an interrupt's), the
+ * server's restart notice, and a step at which the model stopped that a later step follows (that step answered input
+ * that arrived meanwhile, so it starts a turn even with no idle marker between).
+ */
+const turnStart = (messages: ReadonlyArray<Message>) => {
+  const last = messages.findLastIndex((message) => message.type === "assistant")
+  return messages.findLastIndex((message, index) => message.type === "idle" || restartNotice(message) || (index < last && stopped(message))) + 1
+}
+
 /**
  * Whether the `Executing` loader shows, and since when it counts. While a
- * compaction of the current run (after its last idle marker) runs, none
+ * compaction of the current turn (`turnStart`) runs, none
  * shows: the compaction's own row carries the spinner and its time
  * (compaction.ts `compactionLine`), so the wait reads as one row. Otherwise
- * it counts from the run's first model step, which starts when the runner
+ * it counts from the turn's first model step, which starts when the runner
  * takes the prompt (a prompt that waited behind a compaction counts from
  * then, not from when it was sent). Before that first step it counts from
  * the run's newest prompt the runner took, and with none from when the
  * loader saw the run (undefined); a waiting prompt never moves the clock.
  */
 export function loader(messages: ReadonlyArray<Message>, pending: ReadonlyArray<PendingItem>): Loader | undefined {
-  const idle = messages.findLastIndex((message) => message.type === "idle")
-  const run = messages.slice(idle + 1)
+  const run = messages.slice(turnStart(messages))
   const compaction = run.findLast((message) => message.type === "compaction")
   if (compaction?.type === "compaction" && compaction.status === "running") return undefined
   const thinking = thinkingIn(run)

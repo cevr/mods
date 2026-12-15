@@ -43,7 +43,7 @@ export class Forks extends Context.Service<
      * model reads, then `question` as the reader's prompt, which starts its turn.
      */
     readonly ask: (sessionID: string, note: string | undefined, question: string) => Effect.Effect<void, HostFailed>
-    /** Brings a notice into a session: a running turn reads it at its next step; an idle session wakes on it. */
+    /** Brings a notice into a session: a running root reads it when its turn ends, a subagent at its next step; an idle session wakes on it. */
     readonly bringBack: (sessionID: string, notice: Notice) => Effect.Effect<void, HostFailed>
   }
 >()("dotfiles-opencode/btw/Forks") {}

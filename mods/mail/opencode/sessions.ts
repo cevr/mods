@@ -16,8 +16,9 @@
 //   `.agent`, `.parentID`, `.location.directory`, `.time.updated` (session.ts:32-63).
 // - delivery: `ctx.session.synthetic` (host.ts:628 → packages/core/src/session/session.ts:287-327):
 //   it admits a synthetic inbox item with the given delivery and wakes the
-//   session unless `resume: false`. A steer is read at a running execution's
-//   next step; the TUI draws a synthetic message's description as a `◈`
+//   session unless `resume: false`. A letter is a background result
+//   (`metadata.background`): a running root reads it when its turn ends, a
+//   running subagent at its next step; the TUI draws a synthetic message's description as a `◈`
 //   notice row (packages/tui/src/routes/session/index.tsx:2160-2197).
 import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Layer, Option } from "effect"
@@ -45,7 +46,7 @@ export interface Synthetic {
   readonly text: string
   readonly description: string
   readonly metadata: Record<string, unknown>
-  readonly delivery: "steer"
+  readonly delivery?: "steer" | "queue"
   readonly resume: boolean
 }
 
@@ -106,8 +107,8 @@ export const layer = (host: Host) =>
             sessionID,
             text: letter.text,
             description: letter.description,
-            metadata: { ...letter.metadata },
-            delivery: "steer",
+            // A background result: the host decides its delivery (it waits for a root's turn to end, steers a subagent's).
+            metadata: { ...letter.metadata, background: true },
             resume: wake,
           })
           .pipe(

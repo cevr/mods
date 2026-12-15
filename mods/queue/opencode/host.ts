@@ -18,7 +18,8 @@
 //   `QUESTIONS`), through the context's `rpc(definition)` client; a plugin
 //   not loaded fails the call.
 // - the note (a staleness check, or the owner's answer to an item, told apart
-//   by `metadata.kind`): `session.synthetic` with `delivery: "steer"` admits it; with
+//   by `metadata.kind`): `session.synthetic` admits it as a background result
+//   (`metadata.background`: the host has it wait for a root's turn to end, steer a subagent's); with
 //   `resume: true` it wakes an idle session, with `resume: false` it waits
 //   for the next turn; its description is the TUI's `◈` notice row.
 // - every call is cut off after CALL_TIMEOUT and then counts as failed, so a
@@ -203,11 +204,11 @@ export const fromContext = (ctx: Plugin.Context) =>
           sessionID: sessionIDOf(input.sessionID),
           text: input.text,
           description: input.description,
+          // A background result: the host decides its delivery (it waits for a root's turn to end, steers a subagent's).
           metadata: Option.match(Option.fromUndefinedOr(input.record), {
-            onNone: () => ({ plugin: "dotfiles-opencode.queue", kind: input.kind }),
-            onSome: (record) => ({ plugin: "dotfiles-opencode.queue", kind: input.kind, record }),
+            onNone: () => ({ plugin: "dotfiles-opencode.queue", kind: input.kind, background: true }),
+            onSome: (record) => ({ plugin: "dotfiles-opencode.queue", kind: input.kind, record, background: true }),
           }),
-          delivery: "steer",
           resume: input.resume,
         }),
       ),

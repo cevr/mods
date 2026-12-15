@@ -13,11 +13,11 @@ const wake = (synthetic: (input: OpenCodeNotices.Synthetic) => Effect.Effect<unk
     ),
   )
 
-test("a wake is a steered synthetic message that resumes the session; a refused one is skipped", async () => {
+test("a wake is a background result that resumes the session; a refused one is skipped", async () => {
   const sent: Array<OpenCodeNotices.Synthetic> = []
   await wake((input) => Effect.sync(() => sent.push(input)))
   expect(sent).toEqual([
-    { sessionID: "ses_1", text: "lane land: passed", description: "lane land · accept passed", metadata: { rift: "land" }, delivery: "steer", resume: true },
+    { sessionID: "ses_1", text: "lane land: passed", description: "lane land · accept passed", metadata: { rift: "land", background: true }, resume: true },
   ])
   await wake(() => Effect.fail(new Error("Session not found: ses_1")))
 })
