@@ -170,7 +170,7 @@ export class PostLandClaim extends Context.Service<
   }
 >()("dotfiles-opencode/rift/PostLandClaim") {}
 
-/** A message to a session, read at its next step; an idle session wakes for it. */
+/** A message to a session, read when a running root's turn ends or at a running subagent's next step; an idle session wakes for it. */
 export interface Notice {
   readonly text: string
   /** The one line the transcript shows for it. */

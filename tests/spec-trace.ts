@@ -105,3 +105,41 @@ export const childLifecycleTrace = (points: ReadonlyArray<ReadonlyArray<string>>
     }),
   ]
 }
+
+/** A root-turn law's run (scenarios/root-turn-stays-short.ts): what arrived in order ("user" for the user's prompt, else an event id), and each model step's fresh input with how many had arrived before it. */
+export interface RootTurnRun {
+  readonly admitted: ReadonlyArray<string>
+  readonly steps: ReadonlyArray<{ readonly fresh: string; readonly admittedBefore: number }>
+}
+
+/**
+ * A root-turn law's run as a trace of mods/orchestrate/RootTurn.tla (RootTurn.conform.cfg): the root starts in its
+ * first step; what arrives during a step arrives in order (an event is its number, the user's prompt is USER, 0); each
+ * step ends in text (Stop); a later step is a new turn (Settle, then Begin) whose `delivered` is everything the steps so
+ * far were sent, read from their fresh input in the order it names them (`user` is the user's prompt text); the run
+ * ends idle with nothing waiting. A step that took events and the user's prompt together, or one that took an event
+ * twice or out of order, is no behaviour of the fix.
+ */
+export const rootTurnTrace = (run: RootTurnRun, user: string): ReadonlyArray<Observation> => {
+  const sentIn = (fresh: string) => {
+    const named = [...fresh.matchAll(/ev-(\d{3})/g)].map((found) => ({ at: found.index, item: Number(found[1]) }))
+    const prompt = fresh.indexOf(user)
+    const all = [...named, ...Array.from({ length: Number(prompt >= 0) }, () => ({ at: prompt, item: 0 }))]
+    return [...new Set(all.toSorted((left, right) => left.at - right.at).map((each) => each.item))]
+  }
+  let delivered: ReadonlyArray<number> = []
+  const steps = run.steps.flatMap((step, index): ReadonlyArray<Observation> => {
+    // The first step is the run's opening; each later one is a new turn.
+    const turn: ReadonlyArray<Observation> = Match.value(index).pipe(
+      Match.when(0, (): ReadonlyArray<Observation> => []),
+      Match.orElse((): ReadonlyArray<Observation> => {
+        delivered = [...delivered, ...sentIn(step.fresh)]
+        return [{ action: "Settle", state: { phase: "waking" } }, { action: "Begin", state: { phase: "step", delivered } }]
+      }),
+    )
+    const until = run.steps[index + 1]?.admittedBefore ?? run.admitted.length
+    const arrivals = run.admitted.slice(step.admittedBefore, until).map((entry): Observation => ({ action: Match.value(entry).pipe(Match.when("user", () => "Write"), Match.orElse(() => "Arrive")) }))
+    return [...turn, ...arrivals, { action: "Stop" }]
+  })
+  return [{ state: { phase: "step", delivered: [], inbox: [] } }, ...steps, { action: "Settle", state: { phase: "idle", inbox: [] } }]
+}

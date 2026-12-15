@@ -6,7 +6,7 @@
 // the transcript with no blank row left there, while the compaction's own
 // row draws the host spinner and counts (`Automatic compaction · 4s`) with no loader beside
 // it; the steers enter the transcript in the order sent under
-// `Executing`, timed from the turn's start, the queued prompt still listed;
+// `Executing`, timed from their own turn's start (the turn before ended when its model stopped), the queued prompt still listed;
 // once that turn ends the queued prompt enters too and the list is empty.
 // Needs OPENCODE_DEV, a fork whose layout rule sees the row's message and
 // which publishes the `session.composer.queued` slot (`prime-look`).
@@ -96,9 +96,11 @@ describe.skipIf(!fork)("prompts sent during a compaction wait above the composer
     ])
     expect(frames.taken.join("\n")).not.toContain("◌ queued")
     expect(frames.taken.join("\n")).not.toMatch(/\d+ queued/)
-    // The turn started before the nine-second compaction; the prompts that waited behind it do not restart the clock.
+    // The turn before ended when its model stopped ("The build passes."): the prompts that waited behind the
+    // nine-second compaction start the next turn, and the clock counts that turn's age, not the busy period's
+    // (tests/root-turn-stays-short.test.ts (d)).
     const seconds = Number(LOADER("Executing").exec(shown.at(-2) ?? "")?.[1])
-    expect(seconds).toBeGreaterThanOrEqual(5)
+    expect(seconds).toBeLessThan(5)
   }))
 
   test("once that turn ends: the queued prompt in the transcript after the steers, and the list empty", kept.test(() => {

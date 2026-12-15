@@ -5,8 +5,9 @@
 // Where each fact comes from, in the fork:
 // - delivery: `ctx.session.synthetic` (packages/core/src/session/session.ts:287-327)
 //   admits a synthetic inbox item under the given `id` and wakes the session
-//   unless `resume: false`; then it waits for the session's next turn. A steer
-//   is read at a running execution's next step.
+//   unless `resume: false`; then it waits for the session's next turn. A wake is
+//   a background result (`metadata.background`): a running root reads it when its
+//   turn ends (in one digest with the others), a running subagent at its next step.
 // - one message per id: admission reconciles by id, first admission wins
 //   (packages/core/src/session/inbox.ts:177-222), for a synthetic message and a
 //   prompt alike (session.ts:161 `admission.reconcile`).
@@ -39,7 +40,7 @@ export interface Synthetic {
   readonly text: string
   readonly description: string
   readonly metadata: Record<string, unknown>
-  readonly delivery: "steer"
+  readonly delivery?: "steer" | "queue"
   readonly resume: boolean
 }
 
@@ -139,7 +140,8 @@ export const layer = (host: Host, mintMessage: Effect.Effect<string> = minted("m
     newSession: mintSession,
     deliver: (sessionID: string, delivery: string, letter: Letter, resume: boolean) =>
       host
-        .synthetic({ sessionID, id: delivery, text: letter.text, description: letter.description, metadata: { ...letter.metadata }, delivery: "steer", resume })
+        // A background result: the host decides its delivery (it waits for a root's turn to end, steers a subagent's).
+        .synthetic({ sessionID, id: delivery, text: letter.text, description: letter.description, metadata: { ...letter.metadata, background: true }, resume })
         .pipe(Effect.asVoid, Effect.mapError(refusal(sessionID))),
     start: (start: Start) =>
       host.create({ id: start.sessionID, directory: start.directory }).pipe(

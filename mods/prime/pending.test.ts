@@ -27,6 +27,13 @@ const steer = (id: string, created: number, text: string): PendingItem => ({
 })
 const user = (id: string, created: number): Message => ({ id, type: "user", time: { created }, text: id })
 const step = (id: string, created: number): Message => ({ id, type: "assistant", time: { created }, content: [] })
+/** A step that called a tool: the turn goes on after it. */
+const called = (id: string, created: number): Message => ({
+  id,
+  type: "assistant",
+  time: { created },
+  content: [{ type: "tool", id: `call_${id}`, name: "shell", state: { status: "completed", input: {}, content: [] }, time: { created } }],
+})
 const idle = (id: string, created: number): Message => ({ id, type: "idle", time: { created } })
 const compaction = (id: string, created: number, status: "running" | "completed"): Message =>
   status === "running"
@@ -161,7 +168,8 @@ describe("the loader", () => {
   })
 
   test("after the compaction the turn is `Executing` again, from its first step, not from the prompt that waited", () => {
-    const messages = [user("msg_1", 100), step("msg_2", 110), compaction("msg_3", 500, "completed"), user("msg_4", 600), step("msg_5", 900)]
+    // The turn's first step called a tool, so the step after the compaction is the same turn's.
+    const messages = [user("msg_1", 100), called("msg_2", 110), compaction("msg_3", 500, "completed"), user("msg_4", 600), step("msg_5", 900)]
     expect(loader(messages, [])).toMatchObject({ since: 110 })
   })
 

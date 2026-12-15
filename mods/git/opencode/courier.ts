@@ -6,8 +6,8 @@
 // Where each fact comes from, in the fork (as mods/questions and mods/wake
 // rely on them):
 // - delivery: `ctx.session.synthetic` admits a synthetic inbox item under the
-//   given `id` and wakes the session (`resume: true`); a steer is read at a
-//   running execution's next step, so a busy session reads it mid-turn.
+//   given `id` and wakes the session (`resume: true`); a background result:
+//   a busy root reads it when its turn ends, a busy subagent mid-turn.
 // - the notice row: the TUI draws a synthetic message's description as a `◈`
 //   row.
 // - the id: `msg_` and an ascending identifier: twelve hex digits of
@@ -24,7 +24,7 @@ export interface Synthetic {
   readonly text: string
   readonly description: string
   readonly metadata: Record<string, unknown>
-  readonly delivery: "steer"
+  readonly delivery?: "steer" | "queue"
   readonly resume: true
 }
 
@@ -86,7 +86,7 @@ export const layer = (host: Host, mint: () => string = minter()) =>
         }),
       deliver: (sessionID: string, notice: Notice) =>
         host
-          .synthetic({ sessionID, id: mint(), text: notice.text, description: notice.title, metadata: { [NOTICE_KEY]: true }, delivery: "steer", resume: true })
+          .synthetic({ sessionID, id: mint(), text: notice.text, description: notice.title, metadata: { [NOTICE_KEY]: true, background: true }, resume: true })
           .pipe(
             Effect.asVoid,
             Effect.mapError((cause) => new NoticeRefused({ sessionID, message: messageOf(cause) })),

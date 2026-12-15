@@ -30,6 +30,7 @@ export interface Sessions {
     readonly id?: string
     readonly text: string
     readonly description?: string
+    readonly metadata?: { readonly background: boolean }
     readonly delivery?: "steer" | "queue"
     readonly resume: boolean
   }) => Promise<unknown>
@@ -63,7 +64,8 @@ export const layer = (sessions: Sessions) =>
         ),
       bringBack: (sessionID, notice) =>
         call("bringBack", () =>
-          sessions.synthetic({ sessionID, id: notice.id, text: notice.text, description: notice.description, delivery: "steer", resume: true }),
+          // A background result: the host decides its delivery (it waits for a root's turn to end, steers a subagent's).
+          sessions.synthetic({ sessionID, id: notice.id, text: notice.text, description: notice.description, metadata: { background: true }, resume: true }),
         ).pipe(Effect.asVoid),
     }),
   )

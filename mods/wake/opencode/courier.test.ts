@@ -3,12 +3,16 @@
 // session already made under an id, and a `Session.NotFoundError` for a
 // session it does not have.
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { it } from "effect-bun-test"
 import { type Mark, MARK_KEY } from "../latch.ts"
 import { courierLaws, type Received } from "../laws.ts"
 import { Courier } from "../service.ts"
 import { type Created, layer, minter, type Host, type Synthetic } from "./courier.ts"
+
+/** The letter's metadata as the courier gave it: `background` is the host's mark that it is a background result. */
+const letterOf = (metadata: Synthetic["metadata"]) =>
+  Option.map(Option.fromUndefinedOr(metadata), (given) => Object.fromEntries(Object.entries(given).filter(([key]) => key !== "background"))).pipe(Option.getOrUndefined)
 
 interface Session {
   readonly directory: string
@@ -37,7 +41,7 @@ const host = (sessions: Map<string, Session>, calls: Array<Synthetic>): Host => 
       const session = sessions.get(input.sessionID)
       if (session === undefined) return Effect.fail(missing(input.sessionID))
       if (!session.inbox.some((message) => message.id === input.id))
-        session.inbox.push({ id: input.id, letter: { text: input.text, description: input.description, metadata: input.metadata as Received["letter"]["metadata"] }, resume: input.resume })
+        session.inbox.push({ id: input.id, letter: { text: input.text, description: input.description, metadata: letterOf(input.metadata) as Received["letter"]["metadata"] }, resume: input.resume })
       return Effect.void
     }),
   create: (input) => Effect.sync(() => void (sessions.has(input.id) || sessions.set(input.id, made(sessions, input)))),
@@ -121,16 +125,23 @@ describe("a latch's child through the host", () => {
 })
 
 describe("delivering through the host", () => {
-  test("a wake goes as a steer that wakes the session; a notice as one that does not", async () => {
+  test("a wake goes as a background result that wakes the session; a notice as one that does not", async () => {
     const calls: Array<Synthetic> = []
     const courier = layer(host(new Map([["ses_a", { directory: "/", inbox: [], prompts: [] }]]), calls))
     const letter = { text: "A", description: "wake w1 · A", metadata: { source: "wake" } }
     await Effect.runPromise(
       Courier.use((service) => Effect.all([service.deliver("ses_a", "msg_1", letter, true), service.deliver("ses_a", "msg_2", letter, false)])).pipe(Effect.provide(courier)),
     )
-    expect(calls.map((call) => [call.id, call.delivery, call.resume])).toEqual([
-      ["msg_1", "steer", true],
-      ["msg_2", "steer", false],
+    // A background result, with no delivery of its own: the host picks it (a root's turn's end, a subagent's next step).
+    const given = (call: Synthetic) => ({
+      id: call.id,
+      delivery: Option.fromUndefinedOr(call.delivery),
+      background: Option.exists(Option.fromUndefinedOr(call.metadata), (metadata) => metadata["background"] === true),
+      resume: call.resume,
+    })
+    expect(calls.map(given)).toEqual([
+      { id: "msg_1", delivery: Option.none(), background: true, resume: true },
+      { id: "msg_2", delivery: Option.none(), background: true, resume: false },
     ])
   })
 

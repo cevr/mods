@@ -84,7 +84,7 @@ describe("OpenCode's Forks", () => {
         expect(calls).toEqual([
           ["synthetic", { sessionID: "main", text: "the note", resume: false }],
           ["prompt", { sessionID: "main", text: "why?" }],
-          ["synthetic", { sessionID: "main", id: "msg_btw_1", text: "t", description: "btw · why?", delivery: "steer", resume: true }],
+          ["synthetic", { sessionID: "main", id: "msg_btw_1", text: "t", description: "btw · why?", metadata: { background: true }, resume: true }],
         ])
       }),
     ))
