@@ -1,0 +1,671 @@
+{
+  "build": "6d5f9bce",
+  "tools": [
+    {
+      "name": "commitments",
+      "description": "The record of what this repository's runs owe: one commitment per promised outcome, kept in a SQLite file on this host, never in prose.\nRecord an owner's approval in the same turn: commitments({ action: \"add\", source_kind: \"owner-answer\", source_ref: \"<session>:<q id>\", quote: \"<their words>\", parts: [{ id: \"auth-1\", title: \"…\" }, …] }): one commitment per part, so no later part is lost.\nEach open commitment has one standing, computed at each read: unowned, orphaned (its owner's lane is gone), overdue (past its review-by time), due (every wait met, not started) or held. orchestrate status, every land and the queue check list all but held.\nassign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with a reason; one the owner approved tells the owner, who can have it reopened. seen records that he has now seen closings the section listed (his answer to a question is not that record): the line names it with the ids it lists. One the owner dropped closes on his answer: reason_class guarantee, referent { kind: 'owner-question', id: 'q<n>' }. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.\nThe root's tool: a subagent files what it finds with follow_up instead.",
+      "input": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string",
+              "enum": [
+                "add",
+                "assign",
+                "order",
+                "release",
+                "decide",
+                "defer",
+                "reopen",
+                "seen",
+                "word",
+                "route",
+                "landed",
+                "invariant",
+                "list",
+                "history",
+                "import"
+              ],
+              "description": "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, with why and a guarantee (reason_class guarantee, referent an invariant, or an owner question the owner answered). defer: keep one open with why it waits (a dependency, an open owner question, or a measurement); it closes nothing. reopen: undo a decision; its reason is cleared, its history kept. seen: record that the owner has now seen decisions the record told him of, the ids the section's notices line names; it closes nothing. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table."
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "add, word, list: the run (default \"default\")."
+            },
+            "source_kind": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "owner-answer",
+                    "owner-ask",
+                    "assignment",
+                    "follow-up",
+                    "bug",
+                    "plan-part"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "add: where the commitments come from. owner-answer and owner-ask are the owner's: closing one by decision tells the owner."
+            },
+            "source_ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "add: a pointer to the source: `<session>:<question id>`, `plan.md:12`, a spec's path. An owner-ask or owner-answer with none: your newest user turn (or the turn ref names)."
+            },
+            "quote": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "add: the owner's words, one line of at most 200 characters (owner-answer, owner-ask only). Where this host reads the session's turns, the words are read from his turn (ref) or his answer (source_ref a question) and this field is not used."
+            },
+            "ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "add (owner-ask, owner-answer): his turn the words are from, `<session>/<message>`; default your newest user turn. decide of an owner's commitment: his later word that drops it, a user turn `<session>/<message>` or a question he answered (q<n> or `<session>:q<n>`); default: the referent, when it is an owner question."
+            },
+            "plan": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "add: the plan or placeholder commitment the parts split."
+            },
+            "parts": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "part": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "rank": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "A",
+                              "B",
+                              "C",
+                              "D"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "owner_lane": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "after": {
+                        "anyOf": [
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "enum": [
+                                    "commit-on-main",
+                                    "commitment-closed",
+                                    "date",
+                                    "manual"
+                                  ]
+                                },
+                                "ref": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "ref"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "review_by": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "title"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "add: the parts, one commitment each: { id (a slug), title (one line), part?, rank? (A-D), owner_lane?, after? [{ kind, ref }], review_by? (ISO time) }."
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "assign, release, decide, reopen, landed, history: the commitment."
+            },
+            "head": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "landed: the commit (7 to 40 hex digits) that holds its work; it lands once git has it on the default branch."
+            },
+            "owner_lane": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "assign, order: the owner (a unit, or `root`; a lane's workspace path names its unit). assign by the root with none: `root`."
+            },
+            "owner_session": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "assign: the owner's session, when one holds it."
+            },
+            "after": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "commit-on-main",
+                          "commitment-closed",
+                          "date",
+                          "manual"
+                        ]
+                      },
+                      "ref": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ref"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "assign: what it waits on, each { kind: commit-on-main | commitment-closed | date | manual, ref }; empty: due now."
+            },
+            "review_by": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "assign: when it is overdue if still open (ISO time; default 7 days)."
+            },
+            "ids": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "order: the commitments to start. seen: the decided commitments, from the notices line, that the owner has now seen."
+            },
+            "why": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "decide: the reason, one line."
+            },
+            "reason_class": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "guarantee",
+                    "dependency",
+                    "measured"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "decide, defer: guarantee (decide: a declared invariant, or the owner's answer, the close rests on), dependency (defer: an open commitment or an open owner question it waits on), measured (defer: a receipt that orders it; never closes)."
+            },
+            "referent": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "invariant",
+                        "spec-item",
+                        "commitment",
+                        "unit",
+                        "owner-question"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "receipt"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "path"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "decide, defer: what the reason points at, checked by the plugin: { kind: \"invariant\", id } | { kind: \"commitment\", id } | { kind: \"owner-question\", id } (id \"q<n>\" for a question asked in this session with ask_user_async, else \"<session>:q<n>\"; a guarantee needs the owner's answer, kept with the decision; a dependency needs it open; an unknown, withdrawn or dismissed one is refused) | { kind: \"receipt\", path } (a receipt envelope under tmp/orchestrate/ of this checkout). spec-item and unit are refused until their units ship."
+            },
+            "doc_path": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "invariant: the document that states it, a path in this checkout committed at HEAD."
+            },
+            "anchor": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "invariant: its heading's anchor in that document (a slug)."
+            },
+            "word": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "word: the word a manual wait names."
+            },
+            "hand_back": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "route: the hand-back's number."
+            },
+            "as": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "routed",
+                    "rejected"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "route: routed (acted on) or rejected."
+            },
+            "owner": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "list: one owner's (`-` for unowned)."
+            },
+            "standing": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "unowned",
+                    "orphaned",
+                    "overdue",
+                    "due",
+                    "held"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "list: one standing's."
+            },
+            "age": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "list: only those older than this many days."
+            },
+            "all": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "list: closed ones too."
+            },
+            "from": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "import: the register's SQLite file (a copy)."
+            },
+            "map": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "ergo-register"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "import: the mapping, ergo-register."
+            }
+          },
+          "required": [
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        "definitions": {}
+      }
+    },
+    {
+      "name": "follow_up",
+      "description": "File one follow-up you found and will not do now (a missing test, a bug beside your scope, work outside your spec's Owns): one unowned commitment in the run's record, listed to the root at every status and land until it owns or decides it.\nIt replaces a Follow-ups line in state.md or findings: file it here and name its id there.",
+      "input": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "description": "A slug for it, unique in the repository: letters, digits, ., _ and -."
+            },
+            "title": {
+              "type": "string",
+              "description": "What is owed, one line of at most 200 characters."
+            },
+            "rank": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "A",
+                    "B",
+                    "C",
+                    "D"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A (most) to D, only to sort."
+            },
+            "reason_class": {
+              "type": "string",
+              "enum": [
+                "dependency",
+                "measured"
+              ],
+              "description": "Why it is not done now: dependency (it waits on an open commitment) or measured (a receipt orders it). Difficulty, effort and size are not reasons."
+            },
+            "referent": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "invariant",
+                        "spec-item",
+                        "commitment",
+                        "unit",
+                        "owner-question"
+                      ]
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "receipt"
+                      ]
+                    },
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "path"
+                  ],
+                  "additionalProperties": false
+                }
+              ],
+              "description": "What the reason points at, checked by the plugin: { kind: \"commitment\", id } for a dependency, { kind: \"receipt\", path } (a receipt envelope under tmp/orchestrate/) for a measurement."
+            },
+            "suggest_owner": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The lane you think should own it; the root decides."
+            },
+            "key": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "An idempotency key of your own for this filing (a slug): a retry with the same key files nothing again. Default: the call's id."
+            },
+            "run": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The run (default \"default\")."
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "reason_class",
+            "referent"
+          ],
+          "additionalProperties": false
+        },
+        "definitions": {}
+      }
+    }
+  ]
+}
