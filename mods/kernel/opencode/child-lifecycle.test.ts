@@ -59,7 +59,7 @@ const idleOf = (kind: Kind) => Option.map(Option.filter(Option.some(kind), (each
 const host = () => {
   const store = new Map<string, Stored>()
   const sessions = new Map<string, Session>()
-  const calls = { scan: 0, get: 0 }
+  const calls = { scan: 0, get: 0, stored: 0 }
   const changed: Array<string> = []
   const infoOf = (session: Session) => ({
     id: session.id, parentID: session.parentID, location: { directory: DIRECTORY }, metadata: {},
@@ -76,7 +76,10 @@ const host = () => {
   const ctx: Plugin.Context = Object.assign(Object.create(null), {
     location: { directory: DIRECTORY },
     storage: {
-      get: (key: string) => Effect.sync(() => store.get(key)),
+      get: (key: string) => Effect.sync(() => {
+        calls.stored++
+        return store.get(key)
+      }),
       set: (key: string, value: Stored) => Effect.sync(() => void store.set(key, value)),
       setIf: (key: string, value: Stored, rev?: number) => Effect.sync(() => {
         const current = revOf(Option.fromUndefinedOr(store.get(key)))
@@ -214,6 +217,34 @@ const random = (seed: number) => {
     return state % below
   }
 }
+
+// The law of a busy location (server-reads-per-session): the host events a child's work brings (each Step's start,
+// its tools, its usage, all positions to the lifecycle) read its stored record from the store once, not once each:
+// the lifecycle keeps what it read and wrote. Before, every such event read and parsed the child's whole record.
+describe("a child's host events read its stored record once, however many there are", () => {
+  const steps = (count: number) =>
+    Effect.scoped(Effect.gen(function* () {
+      const world = host()
+      world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+      world.add("ses_busy", ROOT, "running", 5)
+      const { fold } = yield* start(world)
+      const before = world.calls.stored
+      for (let n = 0; n < count; n++)
+        yield* fold({
+          id: `evt_step_${n}`, created: 50 + n, type: ["session.step.started", "session.tool.called"][n % 2], location: { directory: DIRECTORY },
+          durable: { aggregateID: "ses_busy", seq: 10 + n, version: 1 }, data: { sessionID: "ses_busy" },
+        })
+      return world.calls.stored - before
+    }))
+  it.effect("store reads over 10 events and over 60 are the same few", () =>
+    Effect.gen(function* () {
+      const ten = yield* steps(10)
+      const sixty = yield* steps(60)
+      expect(sixty).toBe(ten)
+      expect(ten).toBeLessThanOrEqual(2)
+    }),
+  )
+})
 
 describe("a child's Step the host holds on the pool's word", () => {
   const SIGN_IN = "dotfiles-opencode.pool: every pool account needs a new sign-in (store:a). Sign in to them again"
