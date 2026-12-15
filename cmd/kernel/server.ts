@@ -60,7 +60,7 @@
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Context, Effect, type JsonSchema, Layer, Option, Predicate, Schema, Stream } from "effect"
 import { description, KernelInput } from "@dotfiles/opencode-kernel/description"
-import { headerOf } from "@dotfiles/opencode-kernel/header"
+import { TITLE_KEY, titledMetadata, titleOf } from "@dotfiles/opencode-kernel/header"
 import { Engine, enginesOf, guardForeign, Named, settle, routedSnapshots, routedWorkers, SessionEngines } from "@dotfiles/opencode-kernel/engine"
 import * as Frozen from "@dotfiles/opencode-kernel/frozen"
 import type { Reply } from "@dotfiles/opencode-kernel/attachment"
@@ -209,10 +209,10 @@ export const contentOf = (reply: Reply): ReadonlyArray<Tool.Content> => [
  */
 export interface KernelResult {
   readonly content: ReadonlyArray<Tool.Content>
-  readonly metadata: Operations.Metadata & { readonly [TURN_ENDS_KEY]?: true }
+  readonly metadata: Operations.Metadata & { readonly [TURN_ENDS_KEY]?: true; readonly [TITLE_KEY]?: string }
 }
 
-export const resultOf = (reply: Reply, metadata: Operations.Metadata, mark: TurnMark): Effect.Effect<KernelResult, Tool.Error> => {
+export const resultOf = (reply: Reply, metadata: Operations.Metadata & { readonly [TITLE_KEY]?: string }, mark: TurnMark): Effect.Effect<KernelResult, Tool.Error> => {
   if (mark.ended) return Effect.succeed({ content: contentOf(reply), metadata: { ...metadata, [TURN_ENDS_KEY]: true } })
   if (reply.ok) return Effect.succeed({ content: contentOf(reply), metadata })
   return Effect.fail(new Tool.Error({ message: reply.text }))
@@ -298,7 +298,10 @@ export const make = (
             // The tools the cell calls, live in the call's metadata and kept in its result's, so the
             // transcript draws what the cell did (../../mods/kernel/operations.ts). The journal closes
             // before the call settles: the host refuses progress after that.
-            const journal = Operations.journal((metadata) => context.progress(metadata))
+            // A cell the model gave no description carries its title (the kernel's titleOf: what it ran, else what its
+            // code calls) in the same metadata, so the transcript names it.
+            const titled = (metadata: Operations.Metadata) => titledMetadata(metadata, Option.fromUndefinedOr(input.description), input.code)
+            const journal: Operations.Journal = Operations.journal((metadata) => context.progress({ ...metadata, ...titled(journal.metadata()) }))
             // Set when the cell met a second look at running work: the kernel's result then ends the turn as well.
             const mark = turnMark()
             // The session's engine is fixed by now (its first request), or here by the agent of its first call.
@@ -309,8 +312,8 @@ export const make = (
                 code: input.code,
                 reset: input.reset === true,
                 description: Option.fromUndefinedOr(input.description),
-                // A cell the model gave no description is named by what it ran.
-                header: () => headerOf(Option.getOrElse(Option.fromUndefinedOr(journal.metadata().operations), () => [])),
+                // A cell the model gave no description is named by what it ran, else by what its code calls.
+                header: () => titleOf(Option.none(), Option.getOrElse(Option.fromUndefinedOr(journal.metadata().operations), () => []), input.code),
                 automation: Predicate.isNotUndefined(context.automation),
                 // Read while the cell's calls wait, in interrupt mode; a host that cannot say has no ask open.
                 asking: Effect.suspend(() => ctx.permission.list({ sessionID: context.sessionID })).pipe(
@@ -323,7 +326,7 @@ export const make = (
                 Effect.ensuring(journal.close),
                 Effect.mapError((unreadable) => new Tool.Error({ message: unreadable.message, error: unreadable })),
                 Effect.flatMap((reply) => Effect.map(engines.announce(context.sessionID), Option.match({ onNone: () => reply, onSome: (notice) => ({ ...reply, text: `${notice}\n${reply.text}` }) }))),
-                Effect.flatMap((reply) => resultOf(reply, journal.metadata(), mark)),
+                Effect.flatMap((reply) => resultOf(reply, titled(journal.metadata()), mark)),
               )))
           },
         })

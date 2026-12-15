@@ -12,6 +12,7 @@
 // The kernel call itself stays in the group where the operations cannot stand
 // for it: a cell that called no tool, a cell still computing with no tool
 // running, and a cell that failed with no failed tool.
+import { Option, Predicate } from "effect"
 import type { Call } from "./call.ts"
 import type { Fields, ToolContent, ToolPart, ToolState } from "./session.ts"
 
@@ -77,9 +78,20 @@ function kernelError(part: ToolPart): string {
  */
 export function cellDescription(part: ToolPart): string | undefined {
   if (part.state.status === "streaming") return undefined
-  const given = part.state.input.description
-  const line = typeof given === "string" ? given.replace(/\s+/g, " ").trim() : ""
-  return line || undefined
+  const description = Option.liftPredicate(part.state.input.description, Predicate.isString)
+  return Option.getOrUndefined(Option.filter(Option.map(description, (text) => text.replace(/\s+/g, " ").trim()), (line) => line !== ""))
+}
+
+/**
+ * The title of a cell the model gave no description, as the kernel names it
+ * in the call's metadata (`title`: what it ran, else what its code calls), so
+ * no cell that called a tool is untitled. None while the input streams in, or
+ * for a cell that recorded no call: its header counts what its code spells out
+ * instead (group.ts).
+ */
+export function cellTitle(part: ToolPart): Option.Option<string> {
+  if (part.state.status === "streaming" || operations(part).length === 0) return Option.none()
+  return Option.filter(Option.liftPredicate(part.state.metadata?.title, Predicate.isString), (title) => title.trim() !== "")
 }
 
 /**
@@ -91,7 +103,7 @@ export function expand(kernel: Call, canonical: (name: string) => string): Call[
   if (kernel.tool !== "kernel") return [kernel]
   const part = kernel.part
   const described = cellDescription(part)
-  const cell = described === undefined ? {} : { cell: described }
+  const cell = described === undefined ? Option.match(cellTitle(part), { onNone: () => ({}), onSome: (title) => ({ title }) }) : { cell: described }
   const call: Call = { ...kernel, ...cell }
   const status = part.state.status
   // A cell that ended (interrupted, or its kernel stopped under it) may never close its record:

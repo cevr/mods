@@ -11,9 +11,10 @@ const kernel = (
   operations: unknown[] | undefined,
   code = "await sh(`ls`)",
   description?: unknown,
+  kept: Fields = {},
 ): ToolPart => {
   const input: Fields = description === undefined ? { code } : { code, description }
-  const metadata: Fields = operations === undefined ? {} : { operations }
+  const metadata: Fields = operations === undefined ? {} : { operations, ...kept }
   const state: ToolState =
     status === "running"
       ? { status, input, metadata }
@@ -114,6 +115,13 @@ describe("a kernel call's description", () => {
     const calls = drawn(kernel("completed", ops))
     expect(headerRuns(calls)).toEqual([{ text: "Ran 2 commands · read 1 file", tone: "muted" }])
     expect(calls.every((call) => call.cell === undefined)).toBe(true)
+  })
+
+  test("without one, the title the kernel gave the cell's metadata heads it, muted: words the model did not write", () => {
+    const titled = (title: string) => drawn(kernel("completed", ops, "x", "  ", { title }))
+    expect(headerRuns(titled("shell git merge skill-dollar · read notes.md"))).toEqual([{ text: "shell git merge skill-dollar · read notes.md", tone: "muted" }])
+    // A blank title is none: the header counts what the cell did.
+    expect(header(titled("  "))).toBe("Ran 2 commands · read 1 file")
   })
 
   test("a blank or non-text one counts as none; a multi-line one is one line", () => {

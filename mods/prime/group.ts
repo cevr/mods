@@ -311,6 +311,14 @@ export function cellWords(calls: ReadonlyArray<Call>): string {
   return [...new Set(calls.flatMap((call) => (call.cell === undefined ? [] : [call.cell])))].join(" · ")
 }
 
+/**
+ * The titles derived for the group's undescribed kernel cells (`Call.title`):
+ * what each ran, in order and once each; empty when none has one.
+ */
+export function cellTitles(calls: ReadonlyArray<Call>): string {
+  return [...new Set(calls.flatMap((call) => Option.toArray(Option.fromUndefinedOr(call.title))))].join(" · ")
+}
+
 /** `text` cut to `width` columns, an ellipsis marking the cut. */
 export function truncate(text: string, width: number) {
   if (text.length <= width) return text
@@ -371,10 +379,11 @@ export function headerRuns(calls: ReadonlyArray<Call>, width = Number.POSITIVE_I
   const joined = (runs: ReadonlyArray<Run>) =>
     runs.flatMap((part, index) => (index === 0 ? [part] : [{ text: " · ", tone: "muted" as const }, part]))
   const described = cellWords(calls)
-  if (described) {
-    const room = width - tail.reduce((sum, part) => sum + 3 + part.text.length, 0)
-    return joined([{ text: truncate(described, Math.max(1, room)), tone: "base" }, ...tail])
-  }
+  const room = width - tail.reduce((sum, part) => sum + 3 + part.text.length, 0)
+  if (described) return joined([{ text: truncate(described, Math.max(1, room)), tone: "base" }, ...tail])
+  // A cell with no description is titled by what it ran, muted: words the model did not write.
+  const titled = cellTitles(calls)
+  if (titled) return joined([{ text: truncate(titled, Math.max(1, room)), tone: "muted" }, ...tail])
   const parts = (kept: number): Run[] => [
     ...(kept > 0 ? [{ text: phrases.slice(0, kept).join(" · "), tone: "muted" as const }] : []),
     ...tail,

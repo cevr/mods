@@ -11,9 +11,10 @@ import type { Fields, ToolPart } from "./session.ts"
 
 /**
  * A call with its canonical tool name, and, for a kernel cell's call or a
- * call the cell made, the cell's own description of what it does (kernel.ts).
+ * call the cell made, the cell's own description of what it does (kernel.ts),
+ * else its title derived from what it ran (`title`).
  */
-export type Call = { readonly tool: string; readonly part: ToolPart; readonly cell?: string }
+export type Call = { readonly tool: string; readonly part: ToolPart; readonly cell?: string; readonly title?: string }
 
 /** The host's name for a tool, whatever the model called it (the host's `canonicalToolName`). */
 export function canonical(name: string) {
