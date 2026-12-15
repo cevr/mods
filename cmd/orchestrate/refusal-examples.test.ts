@@ -154,9 +154,13 @@ const pastedBack = (input: Schema.Json, refusal: string, now: number) =>
     if (step.tool === "ask_user_async") {
       expect({ refusal, asks: Exit.isSuccess(decodeAsk(step.input)) }).toEqual({ refusal, asks: true })
       // He answers the question asked: the decide the words describe, citing his answer, passes; reopened, the record is as it was.
-      const question = Option.getOrElse(Option.map(Arr.get(Schema.decodeUnknownSync(AskInput)(step.input).questions ?? [], 0), (each) => each.question), () => "")
+      const ask = Arr.get(Schema.decodeUnknownSync(AskInput)(step.input).questions ?? [], 0)
+      const question = Option.getOrElse(Option.map(ask, (each) => each.question), () => "")
+      // He picks the option the asker did not assume: the drop it asks for.
+      const picked = Option.flatMap(ask, (each) => Arr.findFirst(each.options ?? [], (option) => option.label !== each.assume))
+      expect({ refusal, picked: Option.isSome(picked) }).toEqual({ refusal, picked: true })
       const ref = `ses_root:q${world.questions.size + 10}`
-      answer(ref, question, now + 1)
+      answer(ref, question, now + 1, Option.getOrElse(Option.map(picked, (option) => option.label), () => ""))
       const wanted = decode(input)
       const decided = yield* call({ action: "decide", id: wanted.id ?? "", why: wanted.why || "he said drop it", referent: { kind: "owner-question", id: ref.slice("ses_root:".length) } }, now + 2)
       expect({ refusal, decided }).toEqual({ refusal, decided: { ok: true, text: decided.text } })
@@ -385,7 +389,7 @@ describe("the cases the verifiers proved", () => {
     onRecord(
       Effect.gen(function* () {
         expect((yield* call(plan, T0)).ok).toBe(true)
-        answer("ses_root:q1", "May I drop p3?", T0 + 60_000)
+        answer("ses_root:q1", "May I drop p3: three?", T0 + 60_000)
         const input = { action: "decide", id: "p3", why: "the owner said drop it" }
         const refused = yield* call(input, T0 + 90_000)
         expect(refused.ok).toBe(false)

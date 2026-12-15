@@ -22,8 +22,13 @@ type Held = QuestionRead & { readonly question: string }
 export const world = { questions: new Map<string, Held>() }
 const held = (id: string, question: string, answered: boolean): readonly [string, Held] => [
   `ses_root:${id}`,
-  { ref: `ses_root:${id}`, question, answered: Option.as(Option.liftPredicate(answered, Boolean), { answer: "drop it", at: T0 + 60_000 }) },
+  { ref: `ses_root:${id}`, question, answered: Option.as(Option.liftPredicate(answered, Boolean), { answer: approvingOf(question), at: T0 + 60_000 }) },
 ]
+/**
+ * His answer approving the drop a question asks: the drop ask's approving option ("Yes, drop <id>") when it is asked in
+ * the drop ask's words, else words that approve nothing.
+ */
+const approvingOf = (question: string): string => Option.getOrElse(Option.map(Option.fromNullishOr(/^May I drop ([A-Za-z0-9._-]+): .+\?$/.exec(question)), (named) => `Yes, drop ${named[1]}`), () => "yes, drop it")
 /**
  * The questions a run starts with: none, or a draw of q1 (about the owner's o1), q5 (about the owner's o2) and q3
  * (about the plan's p3), answered, and q2, open.
@@ -37,7 +42,7 @@ export const asked = (pick: (below: number) => number) => {
     ),
   )
 }
-export const answer = (ref: string, question: string, at: number) => world.questions.set(ref, { ref, question, answered: Option.some({ answer: "yes, drop it", at }) })
+export const answer = (ref: string, question: string, at: number, given: string = approvingOf(question)) => world.questions.set(ref, { ref, question, answered: Option.some({ answer: given, at }) })
 export const MESSAGES: ReadonlyArray<MessageSeen> = [{ id: "msg_1", type: "user", text: "ship the dock row", at: T0 - 1000 }]
 export const READS: Reads = {
   facts: () => Effect.succeed({ now: T0, onMain: new Set(), gone: new Set() }),

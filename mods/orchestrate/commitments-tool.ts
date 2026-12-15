@@ -381,15 +381,28 @@ export const reasonOfInput = (
     (why) => `${tool}: ${why}`,
   )
 
-/** The owner question a reason names, as the questions plugin answers for it now (none: it holds no such question); none for another kind. */
-const askedOf = (reason: Reason, reads: Reads): Effect.Effect<Option.Option<QuestionSeen>, Printable> => {
+/** The owner question a reason names, as the questions plugin answers for it now, its words included (none: it holds no such question); none for another kind. */
+const askedOf = (reason: Reason, reads: Reads): Effect.Effect<Option.Option<QuestionRead>, Printable> => {
   const referent = reason.referent
   if (referent.kind !== "owner-question") return Effect.succeed(Option.none())
-  return Effect.mapError(
-    Effect.map(reads.question(referent.id), Option.map((seen): QuestionSeen => ({ ref: seen.ref, answered: seen.answered }))),
-    (why) => printed`${TOOL}: ${why}`,
-  )
+  return Effect.mapError(reads.question(referent.id), (why) => printed`${TOOL}: ${why}`)
 }
+
+/** What the record keeps of a question read: its ref and his answer, never its words. */
+const keptOf = (read: QuestionRead): QuestionSeen => ({ ref: read.ref, answered: read.answered })
+
+/**
+ * A guarantee on his answer to `asked` holds only for the open commitment `row` that question names, whatever its source
+ * kind: a decide closes it only on his approval (`approvalOf`); a defer keeps it open on his answer about it.
+ */
+const guaranteeFor = (action: "decide" | "defer", reason: Reason, asked: Option.Option<QuestionRead>, row: Option.Option<Commitment>): Result.Result<void, Printable> =>
+  Option.match(
+    Option.zipWith(Option.filter(asked, (seen) => reason.reasonClass === "guarantee" && Option.isSome(seen.answered)), Option.filter(row, (each) => each.state === "open"), (seen, each) => ({ seen, each })),
+    {
+      onNone: () => Result.void,
+      onSome: ({ seen, each }) => approvalOf(action === "decide" ? seen : { ...seen, answered: Option.none() }, each),
+    },
+  )
 
 /** A reason the record keeps, and the receipt the evidence reader read when it is a measurement: never a caller's word. */
 export const observedReason = (tool: string, reason: Reason, checkout: string) =>
@@ -879,6 +892,54 @@ export interface Words {
 export const withWords = (add: Add, words: Option.Option<Words>): Add =>
   Option.match(words, { onNone: () => add, onSome: (each) => Command.cases.add.make({ ...add, sourceRef: each.ref, quote: Option.some(quoteOf(each.text)) }) })
 
+// ── His approval of a drop ──
+
+/**
+ * Whether the owner's question `text` is about `row`: it names its id as a whole word. A title is not a name: one
+ * commitment's title can sit inside another's question ("the banner" in "the banner row").
+ */
+const isAbout = (text: string, row: Pick<Commitment, "id">): boolean => text.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === row.id)
+
+const approving = (id: string) => `Yes, drop ${id}`
+const keeping = (id: string) => `No, keep ${id}`
+const flatOf = (text: string) => text.replace(/\s+/g, " ").trim()
+
+/**
+ * The one ask whose answer approves dropping (closing) `row`: its question names the row's id and title, its options are
+ * the approving one and the keeping one, and the keeping one is assumed until he answers.
+ */
+export const dropAskOf = (row: Pick<Commitment, "id" | "title">) => ({
+  question: `May I drop ${row.id}: ${row.title}?`,
+  options: [{ label: approving(row.id) }, { label: keeping(row.id) }],
+  assume: keeping(row.id),
+})
+
+/**
+ * Whether the owner's answer to question `seen` approves dropping `row`, the one place this is decided: the question is
+ * about `row` (names its id), it is the drop ask for `row` (`dropAskOf`, in those words), and his answer is its
+ * approving option exactly, as the form records a pick of it. Anything else is not approval, and nothing is guessed from
+ * free text: the keeping option, a note added, "yes", "no", an empty answer, or any answer to a question asked in other words.
+ * Refused, the words quote his answer and say what he said instead. An unanswered question passes here: the record refuses it.
+ */
+export const approvalOf = (seen: QuestionRead, row: Pick<Commitment, "id" | "title">): Result.Result<void, Printable> => {
+  const ref = printable(seen.ref)
+  const id = printable(row.id)
+  const ask = dropAskOf(row)
+  const again = printed`ask him again with the drop ask, ${printable(stepText({ tool: "ask_user_async", input: { questions: [ask] } }))}, and decide on his "${printable(approving(row.id))}"`
+  if (Predicate.isUndefined(seen.question)) return Result.fail(printed`${TOOL}: the words of ${ref} cannot be read here, so it is not known to ask about ${id}: his answer drops only the commitment it asks about`)
+  if (!isAbout(seen.question, row)) return Result.fail(printed`${TOOL}: ${ref} does not ask about ${id} (its words do not name that id): his answer drops only the commitment its question asks about`)
+  return Option.match(seen.answered, {
+    onNone: () => Result.void,
+    onSome: ({ answer }) => {
+      const said = printableJson(quoteOf(answer))
+      if (flatOf(seen.question ?? "") !== ask.question) return Result.fail(printed`${TOOL}: ${ref} is not the drop ask for ${id} (${printableJson(ask.question)}, with the options "${printable(approving(row.id))}" and "${printable(keeping(row.id))}"), so his answer ${said} is not his approval of dropping ${id}: ${again}`)
+      if (flatOf(answer) === approving(row.id)) return Result.void
+      if (flatOf(answer) === keeping(row.id)) return Result.fail(printed`${TOOL}: the owner did not approve dropping ${id}: he answered ${ref} "${printable(keeping(row.id))}", not "${printable(approving(row.id))}"; he said to keep it, so it stays open`)
+      return Result.fail(printed`${TOOL}: the owner did not approve dropping ${id}: he answered ${ref} ${said}, not the option "${printable(approving(row.id))}"; that is what he said instead, and free text is never approval (none is guessed from it): ${again}`)
+    },
+  })
+}
+
 /** His word a drop rests on: a user turn of his, or his answer to a question (`ref` the question's). */
 export type Word = ({ readonly kind: "turn" } & Turn) | { readonly kind: "answer"; readonly ref: string; readonly text: string; readonly at: number }
 
@@ -946,23 +1007,14 @@ const wordsOf = (input: CommitmentsInput, add: Add, actor: Actor, reads: Reads, 
 
 /**
  * His answer to question `ref` as the questions plugin holds it: none when unanswered or unknown. With `about`, the
- * commitment a drop closes: his answer drops only the commitment its question asks about (names its id), so a
- * question about another, or one whose words this host cannot read, is refused.
+ * commitment a drop closes: his answer drops it only when it is his approval of dropping that one (`approvalOf`).
  */
 const answeredWord = (reads: Reads, ref: string, about: Option.Option<Commitment>): Effect.Effect<Option.Option<Word>, Printable> =>
   Effect.flatMap(Effect.mapError(reads.question(ref), (why) => printed`${TOOL}: ${why}`), (seen) =>
     Effect.as(
       Option.match(Option.zipWith(about, Option.filter(seen, (each) => Option.isSome(each.answered)), (row, each) => ({ row, each })), {
         onNone: () => Effect.void,
-        onSome: ({ row, each }) =>
-          Option.match(Option.fromUndefinedOr(each.question), {
-            onNone: () => Effect.fail(printed`${TOOL}: the words of ${printable(ref)} cannot be read here, so it is not known to ask about ${printable(row.id)}: his answer drops only the commitment it asks about`),
-            onSome: (text) =>
-              Match.value(isAbout(text, row)).pipe(
-                Match.when(true, () => Effect.void),
-                Match.orElse(() => Effect.fail(printed`${TOOL}: ${printable(ref)} does not ask about ${printable(row.id)} (its words do not name that id): his answer drops only the commitment its question asks about`)),
-              ),
-          }),
+        onSome: ({ row, each }) => Effect.fromResult(approvalOf(each, row)),
       }),
       Option.map(Option.flatMap(seen, (each) => each.answered), (answered): Word => ({ kind: "answer", ref, text: answered.answer, at: answered.at })),
     ),
@@ -1028,7 +1080,7 @@ export const THEN = "Then:"
 export const NO_CALL = "Nothing makes this call pass:"
 
 /** A call a refusal ends with: a commitments call, or the first step on the questions tool. */
-export type Step = { readonly tool: typeof COMMITMENTS; readonly input: CommitmentsInput } | { readonly tool: "ask_user_async"; readonly input: { readonly questions: ReadonlyArray<{ readonly question: string; readonly assume: string }> } }
+export type Step = { readonly tool: typeof COMMITMENTS; readonly input: CommitmentsInput } | { readonly tool: "ask_user_async"; readonly input: { readonly questions: ReadonlyArray<{ readonly question: string; readonly options?: ReadonlyArray<{ readonly label: string }>; readonly assume: string }> } }
 
 /** A value as a call's argument is written: JSON, its keys bare. */
 const rendered = (value: Schema.Json): string => {
@@ -1059,11 +1111,6 @@ interface Help {
   readonly session: string
 }
 
-/**
- * Whether the owner's question `text` is about `row`: it names its id as a whole word. A title is not a name: one
- * commitment's title can sit inside another's question ("the banner" in "the banner row").
- */
-const isAbout = (text: string, row: Commitment): boolean => text.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === row.id)
 
 /** The owner questions he answered about `row`, newest first, as a referent names them: bare when asked in this session. */
 const questionsOf = (help: Help, row: Option.Option<Commitment>): ReadonlyArray<ReferentInput> =>
@@ -1229,8 +1276,8 @@ const unpassableOf = (input: CommitmentsInput, snapshot: Snapshot): string =>
 
 /** The ask an owner's commitment closes on: his word, asked for. */
 const askOf = (row: Commitment) => ({
-  words: `${row.id} is the owner's: it closes on his word. Ask him (ask_user_async); once he answers, decide it with referent { kind: "owner-question", id: <the answered question's id> }.`,
-  step: { tool: "ask_user_async", input: { questions: [{ question: `May I drop ${row.id}: ${row.title}?`, assume: "it stays open" }] } } satisfies Step,
+  words: `${row.id} ${OWNER_KINDS.includes(row.sourceKind) ? "is the owner's: it closes on his word" : "cites an owner question: it closes only on his approval"}. Ask him (ask_user_async) in these words, with these options; once he answers "${approving(row.id)}", decide it with referent { kind: "owner-question", id: <the answered question's id> }. Any other answer is not his approval.`,
+  step: { tool: "ask_user_async", input: { questions: [dropAskOf(row)] } } satisfies Step,
 })
 
 /** The field a refusal is about, read from its words: the first rule whose words match. */
@@ -1241,6 +1288,7 @@ const FIELD_OF: ReadonlyArray<readonly [RegExp, (action: Action) => string]> = [
   [/each (?:claimed )?id must be/, () => "ids"],
   [/source_ref|names no user turn|his later word|not later than|drops only the commitment/, () => "ref"],
   [/the receipt/, () => "referent.path"],
+  [/is not the drop ask|did not approve dropping/, () => "referent.id"],
   [/a measurement orders work|a dependency is work still owed|a guarantee is a close's reason|reason_class/, () => "reason_class"],
   [/takes a referent of kind|referent is not available yet|canonical referent/, () => "referent.kind"],
   [/owner question|owner-question|invariant .* is not declared|is no commitment|wait on itself|dependency/, () => "referent.id"],
@@ -1333,7 +1381,8 @@ const helped = (input: CommitmentsInput, why: Printable, actor: Actor, now: numb
     const steppedFirst = firstSome(Arr.take(unnamed.filter((row) => row.state === "open"), 12), (row) =>
       through({ ...asked, id: row.id }, (at) => candidatesOf({ ...asked, id: row.id }, at), (unblock) => `the call names no commitment; called on ${row.id} (list them to choose another): ${unblock.words}`),
     )
-    const owners = Option.filter(openId(snapshot, Option.fromUndefinedOr(asked.id)), (row) => OWNER_KINDS.includes(row.sourceKind) && asked.action === "decide")
+    // A decide of the owner's commitment, or one that cites an owner question: what closes it is his approval, asked in the drop ask's words.
+    const owners = Option.filter(openId(snapshot, Option.fromUndefinedOr(asked.id)), (row) => asked.action === "decide" && (OWNER_KINDS.includes(row.sourceKind) || asked.referent?.kind === "owner-question"))
     const ways: ReadonlyArray<Effect.Effect<Option.Option<Printable>, never, Evidence>> = [
       Effect.map(firstOf(snapshot, candidatesOf(asked, help)), Option.map((call) => printed`${head} A call that passes: ${printable(stepText({ tool: COMMITMENTS, input: call }))}`)),
       Effect.succeed(Option.map(owners, (row) => printed`${head} ${printable(FIRST_STEP)} ${printable(askOf(row).words)} First: ${printable(stepText(askOf(row).step))}`)),
@@ -1467,11 +1516,14 @@ const answerUsed = (input: CommitmentsInput, actor: Actor, now: number, reads: R
       // The receipt a measurement names and the owner question a reason names are read here, before the record's
       // transaction; the record checks the rest inside it. A bare question id is the calling session's.
       const reason = yield* Result.match(reasonOfInput(COMMITMENTS, action, input, Option.some(actor.id)), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
-      const asked = yield* askedOf(reason, reads)
+      const question = yield* askedOf(reason, reads)
+      const asked = Option.map(question, keptOf)
+      const listed = Option.fromUndefinedOr((yield* record.read).commitments.get(id))
+      yield* Effect.fromResult(guaranteeFor(action, reason, question, listed))
       const command: Command = yield* Match.value(action).pipe(
         Match.when("decide", () =>
           Effect.gen(function* () {
-            const row = Option.filter(Option.fromUndefinedOr((yield* record.read).commitments.get(id)), isOwnerSourced)
+            const row = Option.filter(listed, isOwnerSourced)
             const why = yield* Option.match(Option.zipWith(row, Option.fromUndefinedOr(reads.turn), (owned, read) => ({ owned, read })), {
               onNone: () => Effect.succeed(input.why ?? ""),
               onSome: ({ owned, read }) => ownerDropOf(input, owned, actor, reads, read),

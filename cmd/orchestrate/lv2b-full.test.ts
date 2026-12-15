@@ -98,13 +98,13 @@ const play = Effect.fn("Lv2bOrchestrate.play")(function* (kind: Kind) {
       yield* checkpoint(step)
     })
 
-  expect((yield* run.world.tool(root, "ask_user_async", { questions: [{ question: "Approve the batch?", assume: "hold" }] })).error).toBe(false)
+  expect((yield* run.world.tool(root, "ask_user_async", { questions: [{ question: "May I drop c-alpha: Widen the records?", options: [{ label: "Yes, drop c-alpha" }, { label: "No, keep c-alpha" }], assume: "No, keep c-alpha" }] })).error).toBe(false)
   yield* commitments("add", { action: "add", source_kind: "plan-part", source_ref: "plan.md:7", parts: [{ id: "c-alpha", title: "Widen the records" }, { id: "c-beta", title: "Rebuild the stores" }] }, false)
   yield* commitments("refused release", { action: "release", id: "c-nonexistent" }, true)
   yield* commitments("assign", { action: "assign", id: "c-alpha", owner_lane: "root" }, false)
   yield* commitments("assign the second", { action: "assign", id: "c-beta", owner_lane: "root" }, false)
   yield* commitments("release", { action: "release", id: "c-beta" }, false)
-  yield* run.world.rpc(QUESTIONS.id, "answer", { sessionID: root, answers: [{ id: "q1", answer: "ship it" }] })
+  yield* run.world.rpc(QUESTIONS.id, "answer", { sessionID: root, answers: [{ id: "q1", answer: "Yes, drop c-alpha" }] })
   yield* run.world.until(run.settled, 60_000)
   yield* commitments("decide", { action: "decide", id: "c-alpha", why: "owner approved", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }, false)
 

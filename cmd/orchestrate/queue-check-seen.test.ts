@@ -136,12 +136,25 @@ const pickRow = (world: World, keeps: (row: Row) => boolean): Option.Option<stri
   return Option.flatMap(Arr.head(ids), () => Option.fromUndefinedOr(ids[world.pick(ids.length)]))
 }
 
+/** He approves dropping each of `ids`, one drop ask each in the commitments tool's words (q2 onwards): its question per id. */
+const approved = (world: World, ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    for (const [at, id] of ids.entries()) {
+      world.now += 1
+      yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: `May I drop ${id}: Owed ${id}?`, options: [{ label: `Yes, drop ${id}` }, { label: `No, keep ${id}` }], assume: `No, keep ${id}` }], withdraw: [] }))
+      world.now += 1
+      yield* applied(world, AnswerQuestions.make({ answers: [{ id: `q${at + 2}`, answer: `Yes, drop ${id}` }], delivery: `a${at}` }))
+      yield* applied(world, Delivered.make({ delivery: `a${at}` }))
+    }
+  })
+const askOf = (id: string, ids: ReadonlyArray<string>) => `q${ids.indexOf(id) + 2}`
+
 const decide = (world: World) =>
   Effect.gen(function* () {
     const picked = pickRow(world, (row) => row.state === "open")
     if (Option.isNone(picked)) return
     const id = picked.value
-    const done = yield* call(world, { action: "decide", id, why: "the owner accepted it", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } })
+    const done = yield* call(world, { action: "decide", id, why: "the owner accepted it", reason_class: "guarantee", referent: { kind: "owner-question", id: askOf(id, IDS) } })
     expect(Result.isSuccess(done)).toBe(true)
     world.rows.set(id, { state: "decided", seen: false })
     reached.add("decided")
@@ -192,6 +205,7 @@ const walk = (seed: number) =>
     world.now += 1
     yield* applied(world, Delivered.make({ delivery: "d1" }))
     expect(Result.isSuccess(yield* call(world, { action: "add", source_kind: "owner-answer", source_ref: `${ROOT}:q1`, parts: IDS.map((id) => ({ id, title: `Owed ${id}` })) }))).toBe(true)
+    yield* approved(world, IDS)
     yield* agrees(world)
     for (world.step = 0; world.step < STEPS; world.step += 1) yield* stepOf(world)
     // The walk ends with the call the line named made: nothing waits on the owner's sight any more.
@@ -229,16 +243,17 @@ simulationTest(
     (dir) =>
       Effect.gen(function* () {
         const world: World = { pick: random(1), rows: new Map(CLOSED.map((id) => [id, { state: "open", seen: false }])), sheet: EMPTY, now: T0, step: 0 }
-        // The question each decision cites: his answer that closing them is fine.
+        // The question they come from, and each one's drop ask he approved, which its decision cites.
         yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: "Close these when done?", assume: "yes" }], withdraw: [] }))
         world.now += 1
         yield* applied(world, AnswerQuestions.make({ answers: [{ id: "q1", answer: "yes, close them" }], delivery: "d1" }))
         world.now += 1
         yield* applied(world, Delivered.make({ delivery: "d1" }))
         expect(Result.isSuccess(yield* call(world, { action: "add", source_kind: "owner-answer", source_ref: `${ROOT}:q1`, parts: CLOSED.map((id) => ({ id, title: `Owed ${id}` })) }))).toBe(true)
+        yield* approved(world, CLOSED)
         for (const id of CLOSED) {
           world.now += 1000
-          expect(Result.isSuccess(yield* call(world, { action: "decide", id, why: "the owner accepted it", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }))).toBe(true)
+          expect(Result.isSuccess(yield* call(world, { action: "decide", id, why: "the owner accepted it", reason_class: "guarantee", referent: { kind: "owner-question", id: askOf(id, CLOSED) } }))).toBe(true)
           world.rows.set(id, { state: "decided", seen: false })
         }
         yield* agrees(world)
@@ -247,7 +262,7 @@ simulationTest(
         world.now += 1000
         yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: "The five closings accepted — fine?", assume: "yes" }], withdraw: [] }))
         world.now += 1000
-        yield* applied(world, AnswerQuestions.make({ answers: [{ id: "q2", answer: "accepted" }], delivery: "d2" }))
+        yield* applied(world, AnswerQuestions.make({ answers: [{ id: `q${CLOSED.length + 2}`, answer: "accepted" }], delivery: "d2" }))
         world.now += 1000
         yield* applied(world, Delivered.make({ delivery: "d2" }))
         expect((yield* eventsNow).filter((event) => event.happening._tag === "seen")).toEqual([])

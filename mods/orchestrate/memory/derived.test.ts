@@ -113,7 +113,7 @@ const CAUSES: ReadonlyArray<(pick: Pick) => Case> = [
   // an owner's commitment dropped on his answered question: the referent names his word, so ref is that question.
   (pick) => {
     const question = oneOf(pick, ["q1", `${ROOT.id}:q1`])
-    const questions = new Map([[`${ROOT.id}:q1`, { ref: `${ROOT.id}:q1`, question: "May I drop o1?", answered: Option.some({ answer: "drop it", at: T0 + 60_000 }) }]])
+    const questions = new Map([[`${ROOT.id}:q1`, { ref: `${ROOT.id}:q1`, question: "May I drop o1: the owner's ask?", answered: Option.some({ answer: "Yes, drop o1", at: T0 + 60_000 }) }]])
     const add: CommitmentsInput = { action: "add", source_kind: "owner-ask", source_ref: `${ROOT.id}/msg_1`, parts: [{ id: "o1", title: "the owner's ask" }] }
     const decide: CommitmentsInput = { action: "decide", id: "o1", why: "he dropped it", ...oneOf(pick, [{ reason_class: "guarantee" as const }, {}]), referent: { kind: "owner-question", id: question } }
     return { cause: "owner drop without ref", spelled: [add, { ...decide, ref: question }], slipped: [add, decide], host: { messages: [user("msg_1", T0 - 1000)], questions } }

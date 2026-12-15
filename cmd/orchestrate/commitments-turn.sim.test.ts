@@ -94,12 +94,19 @@ seeded("a refused decide offers the decide citing the owner's answered question 
       const root = yield* run.world.session(WORK)
       const plan = yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] })
       expect(plan.error).toBe(false)
-      yield* run.world.tool(root, "ask_user_async", { questions: [{ question: "May I drop p3?", assume: "it stays open" }] })
-      yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q1", answer: "yes, drop it" }] })
+      // The drop ask in the tool's words; his "no" to it, then his pick of its approving option.
+      const ask = { question: "May I drop p3: three?", options: [{ label: "Yes, drop p3" }, { label: "No, keep p3" }], assume: "No, keep p3" }
+      yield* run.world.tool(root, "ask_user_async", { questions: [ask] })
+      yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q1", answer: "no, keep it" }] })
+      const kept = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q1" } })
+      expect([kept.error, kept.text]).toEqual([true, expect.stringContaining(`the owner did not approve dropping p3: he answered ${root}:q1 "no, keep it"`)])
+      expect(kept.text).toContain('First: ask_user_async({ questions: [{ question: "May I drop p3: three?", options: [{ label: "Yes, drop p3" }, { label: "No, keep p3" }], assume: "No, keep p3" }] })')
+      yield* run.world.tool(root, "ask_user_async", { questions: [ask] })
+      yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q2", answer: "Yes, drop p3" }] })
       const refused = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it" })
       expect(refused.error).toBe(true)
-      expect(refused.text).toContain('A call that passes: commitments({ action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q1" } })')
-      const pasted = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q1" } })
+      expect(refused.text).toContain('A call that passes: commitments({ action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q2" } })')
+      const pasted = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q2" } })
       expect([pasted.error, pasted.text]).toEqual([false, expect.stringContaining("commitments: p3 closed by decision")])
     }),
   ),

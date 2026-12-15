@@ -192,10 +192,12 @@ seeded(
       )
       expect(refusedAsk.error).toBe(true)
 
-      const qPrompt = `Approve batch-${below(random, 100)}?`
+      // The drop ask of c-alpha (added below), in the commitments tool's words: his approving pick closes it.
+      const title = `Dual-write batch-${below(random, 100)}`
+      const qPrompt = `May I drop c-alpha: ${title}?`
       const asked = yield* run.world.tool(root, "ask_user_async", {
         questions: [
-          { question: qPrompt, assume: "hold" },
+          { question: qPrompt, options: [{ label: "Yes, drop c-alpha" }, { label: "No, keep c-alpha" }], assume: "No, keep c-alpha" },
           { question: "Keep telemetry?", assume: "yes" },
         ],
       })
@@ -224,7 +226,7 @@ seeded(
         action: "add",
         source_kind: "plan-part",
         source_ref: "plan.md:7",
-        parts: [{ id: "c-alpha", title: "Dual-write records" }],
+        parts: [{ id: "c-alpha", title }],
       })
       expect(cAdd.error).toBe(false)
       yield* captureCheckpoint("3a_after_commitments_add")
@@ -245,7 +247,7 @@ seeded(
       // Step 4: answer q1, dismiss q2, decide commitment c-alpha on answered q1, mark queue done.
       yield* run.world.rpc(QUESTIONS.id, "answer", {
         sessionID: root,
-        answers: [{ id: "q1", answer: "ship it" }],
+        answers: [{ id: "q1", answer: "Yes, drop c-alpha" }],
       })
       yield* run.world.until(run.settled, 60_000)
       yield* run.world.rpc(QUESTIONS.id, "dismiss", { sessionID: root, id: "q2" })
