@@ -40,6 +40,9 @@ export const SaveInput = toolInput(Schema.Struct({
   }),
   tags: Schema.optional(Tags).annotate({ description: `Up to ${MAX_TAGS} one-word tags that help a later search` }),
   id: Schema.optional(Schema.Int).annotate({ description: "A note's id (#12 → 12) to correct it in place; its text and tags are replaced" }),
+  range: Schema.optional(Schema.String).annotate({
+    description: "The turns the note was drawn from, as sessions_read takes them (<host>:ses_…/msg_… or <host>:ses_…/msg_…..msg_…); default the turns since the user's last message",
+  }),
 }))
 export type SaveInput = typeof SaveInput.Type
 

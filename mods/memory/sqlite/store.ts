@@ -7,7 +7,7 @@ import { mkdirSync } from "node:fs"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
 import { Context, Effect, Layer, Option } from "effect"
-import { type Bucket, citing, type Note } from "../note.ts"
+import { type Bucket, citing, drawnFrom, type Note, rangesOf } from "../note.ts"
 import { MemoryStoreFailed, NoteStore, type Reading, RetentionLedger } from "../service.ts"
 import * as Ledger from "./ledger.ts"
 
@@ -34,7 +34,8 @@ const SCHEMA = [
     used INTEGER NOT NULL DEFAULT 0,
     session TEXT NOT NULL,
     place TEXT NOT NULL DEFAULT '',
-    ref TEXT NOT NULL DEFAULT ''
+    ref TEXT NOT NULL DEFAULT '',
+    ranges TEXT NOT NULL DEFAULT ''
   )`,
   "CREATE INDEX IF NOT EXISTS notes_bucket ON notes (scope, project, updated)",
   "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(text, tags, content = 'notes', content_rowid = 'id', tokenize = 'porter unicode61')",
@@ -66,13 +67,18 @@ interface Row {
   readonly place: string
   /** The turn a note cites; empty for none. */
   readonly ref: string
+  /** The turns a note was drawn from, a JSON list of ranges; empty for none. */
+  readonly ranges: string
 }
 
 /**
  * The columns a file made before them lacks, each added once with a default: an older build reads past them (its
  * `SELECT *` spreads the extra key) and an older build's insert leaves the default.
  */
-const ADDED = [{ column: "ref", sql: "ALTER TABLE notes ADD COLUMN ref TEXT NOT NULL DEFAULT ''" }] as const
+const ADDED = [
+  { column: "ref", sql: "ALTER TABLE notes ADD COLUMN ref TEXT NOT NULL DEFAULT ''" },
+  { column: "ranges", sql: "ALTER TABLE notes ADD COLUMN ranges TEXT NOT NULL DEFAULT ''" },
+] as const
 
 const addColumns = (db: Database) => {
   const held = new Set(db.query<{ name: string }, []>("PRAGMA table_info(notes)").all().map((column) => column.name))
@@ -88,8 +94,11 @@ const tagsOf = (raw: string): ReadonlyArray<string> => {
   }
 }
 
-/** A row as its note: an empty ref is none. */
-const noteOf = ({ ref, ...row }: Row): Note => ({ ...citing({ ...row, tags: tagsOf(row.tags) }, Option.liftPredicate(ref, (turn) => turn !== "")), id: row.id })
+/** A row as its note: an empty ref is none, and so are empty ranges. */
+const noteOf = ({ ref, ranges, ...row }: Row): Note => ({
+  ...drawnFrom(citing({ ...row, tags: tagsOf(row.tags) }, Option.liftPredicate(ref, (turn) => turn !== "")), Ledger.rangesOf(ranges)),
+  id: row.id,
+})
 
 const messageOf = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
@@ -110,17 +119,17 @@ export const make = (db: Database): NoteStore["Service"] => {
       run("add", () => {
         const row = db
           .query<Row, Array<string | number>>(
-            "INSERT INTO notes (scope, project, text, tags, created, updated, uses, shown, used, session, place, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+            "INSERT INTO notes (scope, project, text, tags, created, updated, uses, shown, used, session, place, ref, ranges) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
           )
-          .get(draft.scope, draft.project, draft.text, JSON.stringify(draft.tags), draft.created, draft.updated, draft.uses, draft.shown, draft.used, draft.session, draft.place, draft.ref ?? "")
+          .get(draft.scope, draft.project, draft.text, JSON.stringify(draft.tags), draft.created, draft.updated, draft.uses, draft.shown, draft.used, draft.session, draft.place, draft.ref ?? "", Ledger.rangesText(rangesOf(draft)))
         if (row === null) throw new Error("the insert returned no row")
         return noteOf(row)
       }),
     put: (note) =>
       run("put", () => {
         db.query(
-          "UPDATE notes SET scope = ?, project = ?, text = ?, tags = ?, created = ?, updated = ?, uses = ?, shown = ?, used = ?, session = ?, place = ?, ref = ? WHERE id = ?",
-        ).run(note.scope, note.project, note.text, JSON.stringify(note.tags), note.created, note.updated, note.uses, note.shown, note.used, note.session, note.place, note.ref ?? "", note.id)
+          "UPDATE notes SET scope = ?, project = ?, text = ?, tags = ?, created = ?, updated = ?, uses = ?, shown = ?, used = ?, session = ?, place = ?, ref = ?, ranges = ? WHERE id = ?",
+        ).run(note.scope, note.project, note.text, JSON.stringify(note.tags), note.created, note.updated, note.uses, note.shown, note.used, note.session, note.place, note.ref ?? "", Ledger.rangesText(rangesOf(note)), note.id)
       }),
     get: (id) =>
       run("get", () => {

@@ -19,6 +19,7 @@
 import { Array as Arr, Boolean as Bool, Data, Match, Option, Predicate, Schema } from "effect"
 import { REDACTED, redact } from "@dotfiles/decider/redact"
 import { toolInput } from "@dotfiles/decider/tool-input"
+import { type MessageView, rangeOf } from "./note.ts"
 import * as Pages from "./recall-pages.ts"
 
 export const SESSIONS_SEARCH = "sessions_search"
@@ -281,6 +282,34 @@ export const refOf = (host: string, sessionID: string, messageID: Option.Option<
   Option.match(messageID, { onNone: () => `${host}:${sessionID}`, onSome: (message) => `${host}:${sessionID}/${message}` })
 
 const REF = /^([^:/\s]+):(ses_[A-Za-z0-9]+)(?:\/(msg_[A-Za-z0-9]+))?$/
+
+/** A memory note's range: the turns `first` to `last` of a session, `<host>:ses_…/msg_…..msg_…`. */
+export const rangeRefOf = (host: string, sessionID: string, first: string, last: string): string => `${host}:${sessionID}/${first}..${last}`
+
+const RANGE = /^([^:/\s]+):(ses_[A-Za-z0-9]+)\/(msg_[A-Za-z0-9]+)(?:\.\.(msg_[A-Za-z0-9]+))?$/
+
+/** A parsed range. */
+export interface Range {
+  readonly host: string
+  readonly sessionID: string
+  readonly first: string
+  readonly last: string
+}
+
+/** A range's parts, from a range or from one turn's reference (a range of that turn); none when the text is neither. */
+export const parseRange = (text: string): Option.Option<Range> =>
+  Option.map(Option.fromNullishOr(RANGE.exec(text.trim())), (match) => {
+    const part = (at: number) => Option.filter(Arr.get(match, at), Predicate.isString)
+    const first = Option.getOrElse(part(3), () => "")
+    return { host: Option.getOrElse(part(1), () => ""), sessionID: Option.getOrElse(part(2), () => ""), first, last: Option.getOrElse(part(4), () => first) }
+  })
+
+/** The range a save in message `caller` of `sessionID` keeps (note.ts `rangeOf`), as sessions_read opens it. */
+export const savedRange = (host: string, sessionID: string, messages: ReadonlyArray<MessageView>, caller: string): Option.Option<string> =>
+  Option.map(rangeOf(messages, caller), (range) => rangeRefOf(host, sessionID, range.first, range.last))
+
+/** A range a caller names, as a note keeps it (one turn's reference becomes that turn's range); none when it is neither. */
+export const namedRange = (text: string): Option.Option<string> => Option.map(parseRange(text), (range) => rangeRefOf(range.host, range.sessionID, range.first, range.last))
 
 /** A parsed reference. */
 export interface Ref {

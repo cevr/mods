@@ -2,7 +2,7 @@
 // of the plugin holds to run retention passes, and the trees a pass set out to remove, kept after they went so recall
 // can say when a session went.
 import type { Database } from "bun:sqlite"
-import { Effect, Option } from "effect"
+import { Array as Arr, Effect, Option, Schema } from "effect"
 import { MemoryStoreFailed, RetentionLedger } from "../service.ts"
 
 export const LEDGER_SCHEMA = [
@@ -20,6 +20,16 @@ export const LEDGER_SCHEMA = [
 ]
 
 const messageOf = (cause: unknown) => String(cause)
+
+/** A note's ranges column: a JSON list of ranges, or empty for none. */
+const RangesColumn = Schema.fromJsonString(Schema.Array(Schema.String))
+const decodeRanges = Schema.decodeUnknownOption(RangesColumn)
+
+/** The ranges column as its list; empty, or a value that does not decode, names none. */
+export const rangesOf = (raw: string): ReadonlyArray<string> => Option.getOrElse(decodeRanges(raw), (): ReadonlyArray<string> => [])
+
+/** A note's ranges as the column keeps them: empty for none. */
+export const rangesText = (ranges: ReadonlyArray<string>): string => Arr.match(ranges, { onEmpty: () => "", onNonEmpty: Schema.encodeSync(RangesColumn) })
 
 export const make = (db: Database): RetentionLedger["Service"] => {
   const run = <A>(name: string, body: () => A) =>
