@@ -223,6 +223,9 @@ export const FOLDED_SETS: ReadonlyArray<{ readonly set: string; readonly names: 
     set: "seldom used",
     names: ["classify", "follow_up", "glob", "grep", "memory_forget", "model_next", "pane_agent", "pool_push", "pr", "question", "sessions_retention", "shared", "wake_check", "wake_fire"],
   },
+  // No call in 36,731 turns (riff 2026-12-15). A session frozen before this fold keeps the description it was offered
+  // (frozen.ts: its stamp is the kernel's words without tools, which no fold changes); a new one lists them here.
+  { set: "never called", names: ["opencode_read_mcp_resource", "sessions_read", "sessions_search", "webfetch"] },
 ]
 
 /** The fold `name` is in, if any: its namespace's `<namespace>_`, or its set's name. */

@@ -235,6 +235,11 @@ describe("the folded catalog", () => {
     "shared",
     "wake_check",
     "wake_fire",
+    // Never called in 36,731 turns (riff 2026-12-15).
+    "opencode_read_mcp_resource",
+    "sessions_read",
+    "sessions_search",
+    "webfetch",
   ]
   const withUnused: ReadonlyArray<Reached> = [
     ...orchestratorTools,
