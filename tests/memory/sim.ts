@@ -30,6 +30,9 @@ export const RANGE_TASK = "memory range"
 /** A range on another host, and one of a session the host does not have. */
 export const ELSEWHERE = "hel:ses_elsewhere/msg_a..msg_b"
 export const GONE = "memtest:ses_gone/msg_a..msg_b"
+/** A range a save names, and the note it is named on. */
+export const NAMED = "memtest:ses_named/msg_c..msg_d"
+export const NAMED_TEXT = "Owner rule: a land waits for the verifier"
 export const DONE = "sim: memory done"
 
 export const FACT = "The user prefers bun over npm"
@@ -93,6 +96,8 @@ const rangeReads = (db: string): ReadonlyArray<Reply> => [
   { kind: "tool", name: "sessions_read", input: { ref: newestRange(db) } },
   { kind: "tool", name: "sessions_read", input: { ref: ELSEWHERE } },
   { kind: "tool", name: "sessions_read", input: { ref: GONE } },
+  // A range named on a save, written in the note's text as a search prints it: the save takes it out of the text.
+  { kind: "tool", name: "memory_save", input: { text: `${NAMED_TEXT} [${NAMED}]` } },
 ]
 
 /** The first range the memory file keeps on its newest note; empty for none. */

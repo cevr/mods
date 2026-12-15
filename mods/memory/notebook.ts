@@ -1,8 +1,8 @@
 // The memory tools as the agent sees them: their names, inputs and
 // descriptions, what each answers, and what the agent reads when one refuses.
-import { Schema, SchemaGetter } from "effect"
+import { Array as Arr, Schema, SchemaGetter } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
-import { MAX_TAGS, MAX_TEXT, type Note, type NoteTooLong, type EmptyNote, type EmptyQuery, type NoteNotFound, Scope, type SubagentWrite } from "./note.ts"
+import { MAX_TAGS, MAX_TEXT, type Note, type NoteTooLong, type EmptyNote, type EmptyQuery, type NoteNotFound, rangesOf, Scope, type SubagentWrite } from "./note.ts"
 
 export const SAVE = "memory_save"
 export const SEARCH = "memory_search"
@@ -31,7 +31,8 @@ export const Tags = Schema.Union([
   ),
 ])
 
-export const SaveInput = toolInput(Schema.Struct({
+/** memory_save's input as running sessions were offered it (the installed build's, offered.test.ts): change it only on purpose. */
+const OfferedSave = Schema.Struct({
   text: Schema.String.annotate({
     description: `The note: one self-contained line of at most ${MAX_TEXT} characters, true without this session's context (name the tool, path or person it is about)`,
   }),
@@ -40,10 +41,13 @@ export const SaveInput = toolInput(Schema.Struct({
   }),
   tags: Schema.optional(Tags).annotate({ description: `Up to ${MAX_TAGS} one-word tags that help a later search` }),
   id: Schema.optional(Schema.Int).annotate({ description: "A note's id (#12 → 12) to correct it in place; its text and tags are replaced" }),
-  range: Schema.optional(Schema.String).annotate({
-    description: "The turns the note was drawn from, as sessions_read takes them (<host>:ses_…/msg_… or <host>:ses_…/msg_…..msg_…); default the turns since the user's last message",
-  }),
-}))
+})
+
+/**
+ * What memory_save takes, exactly as offered: a field added here would rewrite every running session's cached prefix.
+ * A save names the turns a note was drawn from inside its text instead (recall.ts `namedIn`), as a search prints them.
+ */
+export const SaveInput = toolInput(OfferedSave)
 export type SaveInput = typeof SaveInput.Type
 
 export const SearchInput = toolInput(Schema.Struct({
@@ -74,7 +78,7 @@ export const SAVE_DESCRIPTION = [
 
 export const SEARCH_DESCRIPTION = [
   "Search long-term memory: the notes earlier sessions saved with memory_save, this project's and the global ones, ranked by how well they match.",
-  "Search before you ask the user something they may have told an earlier session, and when the start-of-session memory block hints there is more. Past conversations themselves are not here, but a note names the turns it was drawn from as [<host>:ses_…/msg_…..msg_…], which sessions_read({ ref }) opens verbatim.",
+  "Search before you ask the user something they may have told an earlier session, and when the start-of-session memory block hints there is more. Past conversations themselves are not here; this holds only the saved notes.",
 ].join("\n\n")
 
 export const FORGET_DESCRIPTION =
@@ -98,8 +102,16 @@ export const savedText = (saved: Saved): string => {
   return `Corrected #${saved.note.id} (${saved.note.scope}); it said: "${saved.was}".`
 }
 
+/**
+ * The one line a search's answer ends with when a note in it names its turns: how to open them, and how to name others
+ * on a save. It is said here, in an answer, and not in a tool's definition, which running sessions hold cached.
+ */
+export const OPEN_LINE = "Open a [reference] with sessions_read({ ref }); a note saved with one in its text keeps it as the turns it was drawn from."
+
 export const foundText = (query: string, notes: ReadonlyArray<Note>): string =>
-  notes.length === 0 ? `No note matches "${query}".` : [`${notes.length} note${notes.length === 1 ? "" : "s"} for "${query}":`, ...notes.map(resultLine)].join("\n")
+  notes.length === 0
+    ? `No note matches "${query}".`
+    : [`${notes.length} note${notes.length === 1 ? "" : "s"} for "${query}":`, ...notes.map(resultLine), ...Arr.filter([OPEN_LINE], () => notes.some((note) => rangesOf(note).length > 0))].join("\n")
 
 export const forgotText = (note: Note): string => `Forgot #${note.id}: "${note.text}".`
 

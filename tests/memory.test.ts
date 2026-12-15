@@ -13,7 +13,8 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { main } from "../cmd/memory/cli.ts"
 import type { Result, Spec } from "./memory/run.ts"
-import { CITE_TASK, CITED, DEPLOY, DEPLOY_FIXED, newestRange, RANGE_TASK, STRINGS_TASK } from "./memory/sim.ts"
+import { CITE_TASK, CITED, DEPLOY, DEPLOY_FIXED, NAMED, NAMED_TEXT, RANGE_TASK, RANGED, STRINGS_TASK } from "./memory/sim.ts"
+import { OPEN_LINE } from "../mods/memory/notebook.ts"
 import { Database } from "bun:sqlite"
 import { scratch as scratchDir } from "./scratch.ts"
 import { readScratchFileSync as readFileSync, scratchExistsSync as existsSync } from "./read-path.ts"
@@ -86,7 +87,7 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       expect(stateOf(refused)).toContain('Invalid arguments for tool \\"memory_forget\\":\\n- id: Expected number')
 
       const stats = await main(["stats", "--json"], { db: result.db, now: stamp() })
-      expect(JSON.parse(stats.out).total).toBe(2)
+      expect(JSON.parse(stats.out).total).toBe(3)
 
       // The cited note: its ref names the turn it was saved under, and sessions_read of the ref returns that turn.
       const file = new Database(result.db, { readonly: true })
@@ -104,13 +105,23 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
 
       // The ranged note: its range runs from the user turn to the saving turn of its session; the search prints it in
       // brackets; sessions_read of it returns those turns; one on another host or of a session gone says so.
-      const range = newestRange(result.db)
+      const rangesOf = (text: string) => {
+        const file = new Database(result.db, { readonly: true })
+        const [kept = ""] = file.query<{ ranges: string }, [string]>("SELECT ranges FROM notes WHERE text = ?").all(text).map((note) => note.ranges)
+        file.close()
+        return kept
+      }
+      const [range = ""] = /[^"[\]]+\.\.[^"[\]]+/.exec(rangesOf(RANGED)) ?? []
       const [, session = "", first = "", last = ""] = /^memtest:(ses_[A-Za-z0-9]+)\/(msg_[A-Za-z0-9]+)\.\.(msg_[A-Za-z0-9]+)$/.exec(range) ?? []
       expect(session).not.toBe("")
-      const [ranged, searched2, opened, elsewhere, gone, ...more] = toolParts(result.messages[RANGE_TASK])
+      const [ranged, searched2, opened, elsewhere, gone, named, ...more] = toolParts(result.messages[RANGE_TASK])
       expect(more).toEqual([])
       expect(said(ranged)).toBe("Saved #3 (project).")
       expect(said(searched2)).toContain(`[${range}]`)
+      expect(said(searched2)).toContain(OPEN_LINE)
+      // A save that names a range in its text keeps it, and the text without it.
+      expect(said(named)).toBe("Saved #4 (project).")
+      expect(rangesOf(NAMED_TEXT)).toBe(`["${NAMED}"]`)
       expect(opened?.state.status).toBe("completed")
       expect(said(opened)).toContain(`{"ref":"memtest:${session}/${first}","messageID":"${first}","type":"user",`)
       expect(said(opened)).toContain(`"messageID":"${last}","type":"assistant"`)

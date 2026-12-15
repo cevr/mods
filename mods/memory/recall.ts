@@ -105,7 +105,7 @@ export type SearchInput = typeof SearchInput.Type
 
 export const ReadInput = toolInput(
   Schema.Struct({
-    ref: Schema.optional(Schema.String).annotate({ description: "A reference from sessions_search or a read, <host>:ses_…/msg_…: reads around that turn; a memory note's <host>:ses_…/msg_…..msg_… reads the turns it was drawn from." }),
+    ref: Schema.optional(Schema.String).annotate({ description: "A reference from sessions_search or a read, <host>:ses_…/msg_…: reads around that turn." }),
     sessionID: Schema.optional(Schema.String).annotate({ description: "The session to read; default your own." }),
     messageID: Schema.optional(Schema.String).annotate({ description: "Anchor turn, from a search or a cursor (older, newer)." }),
     direction: Schema.optional(Schema.Literals(["around", "before", "after"])).annotate({
@@ -349,6 +349,20 @@ export const savedRange = (host: string, sessionID: string, messages: ReadonlyAr
 
 /** A range a caller names, as a note keeps it (one turn's reference becomes that turn's range); none when it is neither. */
 export const namedRange = (text: string): Option.Option<string> => Option.map(parseRange(text), (range) => rangeRefOf(range.host, range.sessionID, range.first, range.last))
+
+/** A note's text as a save keeps it, and the range it names. */
+export interface Named {
+  readonly text: string
+  readonly range: Option.Option<string>
+}
+
+/** A note's text with the bracketed references in it taken out, and the first of them as the range it names. */
+export const namedIn = (text: string): Named => {
+  const found = [...text.matchAll(/\s*\[([^\]\s]+)\]/g)].flatMap((match) =>
+    Option.toArray(Option.map(namedRange(match[1] ?? ""), (range) => ({ whole: match[0], range }))),
+  )
+  return { text: found.reduce((rest, each) => rest.replace(each.whole, ""), text).trim(), range: Option.map(Arr.head(found), (each) => each.range) }
+}
 
 /** Whether `text` is a note's range (two turns joined by `..`), not one turn's reference. */
 export const isRange = (text: string): boolean => Option.isSome(parseRange(text)) && text.includes("..")

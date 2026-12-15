@@ -1,0 +1,226 @@
+{
+  "build": "6fecc6b4",
+  "tools": [
+    {
+      "name": "memory_save",
+      "description": "Save a note to long-term memory, kept on this machine across sessions. Later sessions start with the most useful notes in their system prompt, and memory_search finds the rest.\n\nSave what a later session could not read off the code or the screen and would want: a durable fact about the user, a preference or correction they gave (\"use bun, not npm\"), a convention of this project, a fix that took real effort and its cause. A command that failed and worked only once you ran it another way (a variable, a flag, a wrapper, a path) is such a fix: save the way that works, so the next session does not fail first. Save it when the user asks you to remember something, and when something is clearly worth keeping.\n\nDo not save task state, progress, plans, what you just did, anything the repository or its docs already say, or a guess you have not checked. Never save a secret, token or credential.\n\nA note that repeats one already kept updates that note instead of adding another. To correct a wrong note, save with its id; to remove it, memory_forget. A subagent does not save: it puts what is worth keeping in its answer.",
+      "input": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string",
+              "description": "The note: one self-contained line of at most 400 characters, true without this session's context (name the tool, path or person it is about)"
+            },
+            "scope": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "global",
+                    "project"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "global: about the user, true in every project; project (the default): this repository's conventions, commands and fixes"
+            },
+            "tags": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Up to 8 one-word tags that help a later search"
+            },
+            "id": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A note's id (#12 → 12) to correct it in place; its text and tags are replaced"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        "definitions": {}
+      }
+    },
+    {
+      "name": "memory_search",
+      "description": "Search long-term memory: the notes earlier sessions saved with memory_save, this project's and the global ones, ranked by how well they match.\n\nSearch before you ask the user something they may have told an earlier session, and when the start-of-session memory block hints there is more. Past conversations themselves are not here; this holds only the saved notes.",
+      "input": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Words to look for; a note matching more of them ranks higher"
+            },
+            "limit": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How many notes to answer, at most 25; default 10"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "additionalProperties": false
+        },
+        "definitions": {}
+      }
+    },
+    {
+      "name": "memory_forget",
+      "description": "Delete a long-term memory note by its id (#12 → 12): one that turned out wrong, outdated, or not worth keeping. To correct a note instead, call memory_save with its id.",
+      "input": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991,
+              "description": "The note's id (#12 → 12)"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        "definitions": {}
+      }
+    },
+    {
+      "name": "sessions_read",
+      "description": "Your own earlier turns, those before a compaction included, are one call away: sessions_read() with no arguments reads the turns just before your last checkpoint, verbatim.\n\nReads turns of a session verbatim: around a ref or messageID, before or after it, or the newest. Tool calls are one-line summaries unless full. Each turn names its reference; older and newer are the cursors to read on. A subagent reads its own session and its subagents'; a root also its project's.",
+      "input": {
+        "dialect": "draft-2020-12",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A reference from sessions_search or a read, <host>:ses_…/msg_…: reads around that turn."
+            },
+            "sessionID": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The session to read; default your own."
+            },
+            "messageID": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Anchor turn, from a search or a cursor (older, newer)."
+            },
+            "direction": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "around",
+                    "before",
+                    "after"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Relative to the anchor (default \"around\"). To read on, pass older with \"before\" or newer with \"after\"."
+            },
+            "limit": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Turns: default 7, at most 50."
+            },
+            "full": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Each tool call's full input and output: your own session and your subagents' only."
+            },
+            "all": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A root only: read a session of another project."
+            }
+          },
+          "additionalProperties": false
+        },
+        "definitions": {}
+      }
+    }
+  ]
+}

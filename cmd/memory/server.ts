@@ -39,7 +39,7 @@ import { Context, Deferred, Effect, Layer, Option, Schema, Stream } from "effect
 import { LIMITS } from "@dotfiles/opencode-memory/digest"
 import * as Model from "@dotfiles/opencode-memory/model"
 import { turnOf } from "@dotfiles/opencode-memory/note"
-import { namedRange, refOf, savedRange } from "@dotfiles/opencode-memory/recall"
+import { namedIn, refOf, savedRange } from "@dotfiles/opencode-memory/recall"
 import {
   explain,
   FORGET,
@@ -161,28 +161,22 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           ),
         )
 
-      /** The range a save names (`range`), as a note keeps it; refused when it is no reference sessions_read takes. */
-      const named = (text: string) =>
-        Option.match(namedRange(text), {
-          onNone: () => Effect.fail(new Tool.Error({ message: `range "${text}" is not a reference sessions_read takes (<host>:ses_…/msg_… or <host>:ses_…/msg_…..msg_…).` })),
-          onSome: (range) => Effect.succeed(Option.some(range)),
-        })
-
       yield* ctx.tool.transform((editor) => {
         editor.add({
           name: SAVE,
           description: SAVE_DESCRIPTION,
           input: SaveInput,
           options: { codemode: false },
-          execute: (input, context) =>
-            Effect.flatMap(Option.match(Option.fromUndefinedOr(input.range), { onNone: () => Effect.succeed(Option.none<string>()), onSome: named }), (asked) =>
-              savedUnder(context.sessionID, context.messageID).pipe(
-                Effect.flatMap((under) => memory.save(context.sessionID, input, under.ref, Option.orElse(asked, () => under.range))),
-                Effect.map(savedText),
-                Effect.map(text),
-                Effect.mapError(refused),
-              ),
-            ),
+          execute: (input, context) => {
+            // A reference written in the text names the turns the note was drawn from: it is taken out of the text.
+            const named = namedIn(input.text)
+            return savedUnder(context.sessionID, context.messageID).pipe(
+              Effect.flatMap((under) => memory.save(context.sessionID, { ...input, text: named.text }, under.ref, Option.orElse(named.range, () => under.range))),
+              Effect.map(savedText),
+              Effect.map(text),
+              Effect.mapError(refused),
+            )
+          },
         })
         editor.add({
           name: SEARCH,

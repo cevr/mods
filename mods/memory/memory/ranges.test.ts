@@ -10,9 +10,9 @@ import { it } from "effect-bun-test"
 import { digestOf } from "../digest.ts"
 import * as Model from "../model.ts"
 import { type MessageView, type Note, rangesOf } from "../note.ts"
-import { foundText, type Saved } from "../notebook.ts"
+import { foundText, OPEN_LINE, type Saved } from "../notebook.ts"
 import * as OpenCodeSessions from "../opencode/sessions.ts"
-import { namedRange, parseRange, savedRange } from "../recall.ts"
+import { namedIn, parseRange, savedRange } from "../recall.ts"
 import { NoteStore } from "../service.ts"
 import * as SqliteStore from "../sqlite/store.ts"
 
@@ -94,12 +94,21 @@ describe("a note carries the turns it was drawn from", () => {
       const model = yield* Model.MemoryModel
       const turns: ReadonlyArray<MessageView> = [{ id: "msg_1", type: "user" }, { id: "msg_2", type: "assistant" }, { id: "msg_3", type: "user" }, { id: "msg_4", type: "assistant" }]
       yield* model.save("ses_a", { text: "Deploys need a changeset" }, Option.none(), savedRange("mac", "ses_a", turns, "msg_4"))
-      yield* model.save("ses_a", { id: 1, text: "Deploys need a changeset and a green gate" }, Option.none(), namedRange("mac:ses_b/msg_7"))
+      // A correction naming its turns in its text, as the save handler reads it: the reference leaves the text.
+      const named = namedIn("Deploys need a changeset and a green gate [mac:ses_b/msg_7]")
+      expect(named.text).toBe("Deploys need a changeset and a green gate")
+      yield* model.save("ses_a", { id: 1, text: named.text }, Option.none(), named.range)
       const found = foundText("deploys", yield* model.search("ses_a", { query: "deploys" }))
-      expect(found).toMatch(/^1 note for "deploys":\n#1 \[project\] Deploys need a changeset and a green gate \[mac:ses_a\/msg_3\.\.msg_4\] \[mac:ses_b\/msg_7\.\.msg_7\] · updated \d{4}-\d{2}-\d{2}$/)
+      const [heading, line, open, ...rest] = found.split("\n")
+      expect([heading, open, rest]).toEqual(['1 note for "deploys":', OPEN_LINE, []])
+      expect(line).toMatch(/^#1 \[project\] Deploys need a changeset and a green gate \[mac:ses_a\/msg_3\.\.msg_4\] \[mac:ses_b\/msg_7\.\.msg_7\] · updated \d{4}-\d{2}-\d{2}$/)
+      // A result set with no note that names its turns prints as before: no line on how to open one.
+      yield* model.save("ses_a", { text: "Lint with oxlint" })
+      expect(foundText("oxlint", yield* model.search("ses_a", { query: "oxlint" }))).not.toContain(OPEN_LINE)
       // A save whose turn is not among its session's messages keeps no range.
       expect(savedRange("mac", "ses_a", turns, "msg_9")).toEqual(Option.none())
-      expect(namedRange("ses_b")).toEqual(Option.none())
+      // Brackets that hold no reference stay in the text and name nothing.
+      expect(namedIn("Use [bun] not npm")).toEqual({ text: "Use [bun] not npm", range: Option.none() })
     }).pipe(Effect.provide(layer)),
   )
 
