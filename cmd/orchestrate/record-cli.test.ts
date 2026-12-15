@@ -278,7 +278,7 @@ simulationTest(
     (held) =>
       Effect.gen(function* () {
         register(`${held.path}/register.db`, [...ROWS, { id: "c-bad", state: "landed", owner: "u4" }], EVENTS)
-        expect(yield* imported(held.path)).toEqual({ out: "", err: "commitments: ergo-register: row c-bad, column landed_commit: a landed row needs the commit on the default branch", code: 1 })
+        expect(yield* imported(held.path)).toEqual({ out: "", err: expect.stringContaining("commitments: ergo-register: row c-bad, column landed_commit: a landed row needs the commit on the default branch. Field: from. A call that passes: commitments({ action: \"import\""), code: 1 })
         expect((yield* cli(held.path, "list")).out).toBe("commitments: none match.")
       }),
     (held) => Effect.sync(() => held[Symbol.dispose]()),
@@ -320,7 +320,7 @@ simulationTest(
           [1, expect.stringContaining("reason_class")],
           [0, expect.stringMatching(/^commitments: invariant one-writer declared: docs\/record\.md#one-writer at [0-9a-f]{12}; /)],
           [0, "commitments: a1 closed by decision, guarantee invariant/one-writer."],
-          [1, "commitments: a measurement orders work, it never closes it: decide takes a guarantee; defer takes a measurement"],
+          [1, expect.stringContaining("commitments: a measurement orders work, it never closes it: decide takes a guarantee; defer takes a measurement")],
           [0, "commitments: a2 stays open, waiting on measured receipt/tmp/orchestrate/r1/red.json."],
           [0, "follow_up: filed f1, unowned, waiting on measured receipt/tmp/orchestrate/r1/red.json; the root owns or decides it."],
           [1, "follow_up: the receipt does not exist"],
@@ -331,7 +331,7 @@ simulationTest(
         yield* Effect.promise(() => write(`${held.path}/outside/r1/red.json`, fieldsJson(envelope)))
         expect(spawnSync(["mv", `${checkout}/tmp/orchestrate`, `${held.path}/moved`]).exitCode).toBe(0)
         expect(spawnSync(["ln", "-s", `${held.path}/outside`, `${checkout}/tmp/orchestrate`]).exitCode).toBe(0)
-        expect(yield* run("defer", { id: "a2", ...receipt })).toEqual([1, "commitments: the checkout's tmp/orchestrate/ is reached through a link: it is not an approved root"])
+        expect(yield* run("defer", { id: "a2", ...receipt })).toEqual([1, expect.stringContaining("commitments: the checkout's tmp/orchestrate/ is reached through a link: it is not an approved root")])
       }),
     (held) => Effect.sync(() => held[Symbol.dispose]()),
   ),
@@ -446,7 +446,7 @@ simulationTest(
       Effect.gen(function* () {
         const add = fieldsJson({ source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "a1", title: "one" }] })
         expect((yield* cli(held.path, "add", "--json", add)).code).toBe(0)
-        expect(yield* cli(held.path, "decide", "--json", fieldsJson({ id: "a1" }))).toEqual({ out: "", err: "commitments: decide needs why.", code: 1 })
+        expect(yield* cli(held.path, "decide", "--json", fieldsJson({ id: "a1" }))).toEqual({ out: "", err: expect.stringContaining("commitments: decide needs why. Field: why. A call that passes: commitments({ action: \"decide\""), code: 1 })
         // The file made read-only as a host that may not write it sees it (no Effect platform layer types against the mods' effect).
         expect(spawnSync(["chmod", "444", `${held.path}/record.db`]).exitCode).toBe(0)
         expect((yield* cli(held.path, "list", "--checkout", "/nonexistent/loop-probe-x")).out).toBe("commitments: 1\na1 [unowned] -: one (plan-part plan.md:1; default)")

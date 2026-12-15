@@ -63,7 +63,7 @@ describe("harmless extras", () => {
       expect(one[0]?.text).toContain("source_ref ses_root/msg_1")
       const newest = yield* calls([add], [message("msg_1"), message("msg_2")])
       expect(newest[0]?.text).toContain("source_ref ses_root/msg_2")
-      const refused = (answers: ReadonlyArray<{ readonly ok: boolean; readonly text: string }>) => expect(answers.map((each) => [each.ok, each.text.split("\n")[0]])).toEqual([[false, "commitments: add needs source_ref."]])
+      const refused = (answers: ReadonlyArray<{ readonly ok: boolean; readonly text: string }>) => expect(answers.map((each) => [each.ok, each.text.split(" Field: ")[0]])).toEqual([[false, "commitments: add needs source_ref."]])
       refused(yield* calls([add], []))
       refused(yield* calls([{ ...add, source_kind: "plan-part" }], [message("msg_1")]))
     }),

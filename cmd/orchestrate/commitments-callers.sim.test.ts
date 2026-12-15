@@ -76,11 +76,11 @@ seeded("a worker cannot file a follow-up without a checked reason, nor the root 
         [true, 'commitments: the dependency "nothing" is no commitment of this repository\'s record'],
         [true, "follow_up: this host reads no receipts"],
         [true, expect.stringContaining("takes no key at position 5 of its 5 (1 refused); a key's text is not repeated")],
-        [true, "commitments: a measurement orders work, it never closes it: decide takes a guarantee; defer takes a measurement"],
+        [true, expect.stringContaining("commitments: a measurement orders work, it never closes it: decide takes a guarantee; defer takes a measurement")],
         [true, expect.stringContaining("the invariant never-declared is not declared")],
-        [true, "commitments: a spec-item referent is not available yet: it ships with spec-items (unit C)"],
-        [true, "commitments: delayed-piece cannot wait on itself"],
-        [true, "commitments: this host reads no documents"],
+        [true, expect.stringContaining("commitments: a spec-item referent is not available yet: it ships with spec-items (unit C)")],
+        [true, expect.stringContaining("commitments: delayed-piece cannot wait on itself")],
+        [true, expect.stringContaining("commitments: this host reads no documents")],
         [true, expect.stringContaining(PARENT_REFUSAL)],
       ])
       // Nothing of it was written: the row is open with no reason.

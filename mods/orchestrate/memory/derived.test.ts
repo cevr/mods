@@ -215,3 +215,39 @@ describe("what stays refused", () => {
     }),
   )
 })
+
+describe("every refusal that remains", () => {
+  // One call per cause the failures show that stays refused, each after the setup it needs, with the field it is about.
+  const owner: CommitmentsInput = { action: "add", source_kind: "owner-ask", source_ref: `${ROOT.id}/msg_1`, parts: [{ id: "o1", title: "the owner's ask" }] }
+  const host: Host = { messages: [user("msg_1", T0 - 1000)], questions: new Map() }
+  const CASES: ReadonlyArray<readonly [CommitmentsInput, string, Host]> = [
+    [{ action: "add", source_kind: "owner-ask", parts: [{ id: "x1", title: "t" }] }, "source_ref", NO_HOST],
+    [{ action: "add", source_kind: "plan-part", source_ref: "plan.md:1" }, "parts", NO_HOST],
+    [{ action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "a1", title: "again" }] }, "parts[].id", NO_HOST],
+    [{ action: "assign", id: "a1", owner_session: "ses_other" }, "owner_lane", NO_HOST],
+    [{ action: "assign", id: "no-such", owner_lane: "lane-a" }, "id", NO_HOST],
+    [{ action: "assign", id: "a1", owner_lane: "lane-a", after: [{ kind: "manual", ref: "two words" }] }, "after", NO_HOST],
+    [{ action: "order" }, "owner_lane", NO_HOST],
+    [{ action: "decide", id: "a1", why: "done" }, "referent", NO_HOST],
+    [{ action: "decide", id: "a1", why: "done", reason_class: "measured", referent: { kind: "receipt", path: RECEIPT } }, "reason_class", NO_HOST],
+    [{ action: "decide", id: "a1", why: "done", reason_class: "measured", referent: { kind: "unit", id: "u1" } }, "referent.kind", NO_HOST],
+    [{ action: "decide", id: "a1", why: "done", reason_class: "guarantee", referent: { kind: "commitment", id: "a1" } }, "referent.kind", NO_HOST],
+    [{ action: "decide", id: "a1", why: "done", reason_class: "guarantee", referent: { kind: "owner-question", id: "q63" } }, "referent.id", NO_HOST],
+    [{ action: "defer", id: "a1", reason_class: "dependency", referent: { kind: "unit", id: "u1" } }, "referent.kind", NO_HOST],
+    [{ action: "defer", id: "a1", reason_class: "measured", referent: { kind: "receipt", path: "/nonexistent/elsewhere/r.json" } }, "referent.path", NO_HOST],
+    [{ action: "decide", id: "o1", why: "done", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }, "ref", host],
+    [{ action: "landed", id: "a1" }, "head", NO_HOST],
+    [{ action: "word", word: "two words" }, "word", NO_HOST],
+  ]
+
+  it.effect("names the exact field it is about and ends with a filled call of its action that passes", () =>
+    Effect.gen(function* () {
+      for (const [input, field, around] of CASES) {
+        const answers = (yield* played([plan(["a1"]), owner, input], around)).answers
+        const refusal = Option.getOrElse(Option.map(Arr.get(answers, 2), (each) => each.text), () => "")
+        expect({ input, ok: Option.map(Arr.get(answers, 2), (each) => each.ok) }).toEqual({ input, ok: Option.some(false) })
+        expect({ input, refusal }).toEqual({ input, refusal: expect.stringContaining(` Field: ${field}. A call that passes: commitments({ action: "${input.action}"`) })
+      }
+    }),
+  )
+})

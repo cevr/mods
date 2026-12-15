@@ -977,6 +977,76 @@ const seenOf = (actor: Actor, now: number, ids: ReadonlyArray<string>) =>
     return printed`${TOOL}: seen ${namesOf(marked)}.${Arr.match(rest, { onEmpty: () => EMPTY_LINE, onNonEmpty: noSightOf })}`
   })
 
+// ── A refusal's help ──
+
+/** The id a filled example names: the caller's own when it is a slug, else a made-up one. */
+const exampleId = (input: CommitmentsInput): string => Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.id), (id) => KEY.test(id)), () => "ship-dock-row")
+
+/** A filled call of `input`'s action that its fields would pass with: what a refusal ends with, so the retry needs no docs read. */
+export const exampleOf = (input: CommitmentsInput): string => {
+  const id = printableJson(exampleId(input))
+  const owner = Predicate.isNotUndefined(input.source_kind) && OWNER_KINDS.includes(input.source_kind)
+  const fields: Readonly<Record<Action, ReadonlyArray<readonly [string, string]>>> = {
+    add: [
+      ["source_kind", Option.getOrElse(Option.map(Option.filter(Option.fromUndefinedOr(input.source_kind), () => owner), (kind) => `"${kind}"`), () => '"plan-part"')],
+      ...Arr.filter([["source_ref", '"plan.md:12"'] as const], () => !owner),
+      ["parts", `[{ id: ${id}, title: "Ship the dock row" }]`],
+    ],
+    assign: [["id", id], ["owner_lane", '"root"']],
+    order: [["owner_lane", '"root"'], ["ids", `[${id}]`]],
+    release: [["id", id]],
+    decide: [["id", id], ["why", '"the owner dropped it"'], ["reason_class", '"guarantee"'], ["referent", '{ kind: "owner-question", id: "q3" }']],
+    defer: [["id", id], ["reason_class", '"dependency"'], ["referent", '{ kind: "commitment", id: "auth-1" }']],
+    reopen: [["id", id]],
+    seen: [["ids", `[${id}]`]],
+    word: [["word", '"go"']],
+    route: [["hand_back", "1"], ["as", '"routed"']],
+    landed: [["id", id], ["head", '"0123abcd"']],
+    invariant: [["id", '"one-writer"'], ["doc_path", '"docs/record.md"'], ["anchor", '"one-writer"']],
+    list: [],
+    history: [["id", id]],
+    import: [["from", '"register-copy.db"'], ["map", '"ergo-register"']],
+  }
+  return callOf(input.action, fields[input.action])
+}
+
+/** The field a refusal is about, read from its words: the first rule whose words match. */
+const FIELD_OF: ReadonlyArray<readonly [RegExp, (action: Action) => string]> = [
+  [/needs (\w+)\./, () => ""],
+  [/register/, () => "from"],
+  [/each (?:claimed )?id must be/, () => "ids"],
+  [/source_ref|names no user turn|his later word|not later than/, () => "ref"],
+  [/the receipt/, () => "referent.path"],
+  [/a measurement orders work|a dependency is work still owed|a guarantee is a close's reason|reason_class/, () => "reason_class"],
+  [/takes a referent of kind|referent is not available yet|canonical referent/, () => "referent.kind"],
+  [/owner question|owner-question|invariant .* is not declared|is no commitment|wait on itself|dependency/, () => "referent.id"],
+  [/the owner\b|owner_lane/, () => "owner_lane"],
+  [/the session\b/, () => "owner_session"],
+  [/is not an open commitment|is not an owned open commitment|is not a decided commitment|is unowned|the id\b|is taken/, (action) => Match.value(action).pipe(Match.when("add", () => "parts[].id"), Match.orElse(() => "id"))],
+  [/review_by|ISO time/, () => "review_by"],
+  [/wait/, () => "after"],
+  [/commit \(7 to 40|head/, () => "head"],
+  [/the word/, () => "word"],
+  [/hand-back/, () => "hand_back"],
+  [/document/, () => "doc_path"],
+  [/anchor/, () => "anchor"],
+  [/quote/, () => "quote"],
+  [/part/, () => "parts"],
+]
+
+/** The field a refusal of `action` names, or why it names none: who calls, not what. */
+export const fieldOfRefusal = (action: Action, why: string): string =>
+  Option.getOrElse(
+    Arr.findFirst(FIELD_OF, ([words]) => words.test(why)).pipe(
+      Option.map(([words, field]) => Option.getOrElse(Option.flatMap(Option.fromNullishOr(words.exec(why)), (found) => Arr.get(found, 1)), () => field(action))),
+    ),
+    () => "none (who calls, not a field)",
+  )
+
+/** A refusal of `input` with the field it is about and a filled call that passes. */
+export const helpedRefusal = (input: CommitmentsInput, why: Printable): Printable =>
+  printed`${why}${printable(Option.getOrElse(Option.as(Option.liftPredicate(why, (text) => !/[.!?]$/.test(text)), "."), () => ""))} Field: ${printable(fieldOfRefusal(input.action, why))}. A call that passes: ${printable(exampleOf(input))}`
+
 /**
  * A `commitments` call by `actor`: its answer, or why it is refused. The handler both the plugin's tool and the CLI
  * run, so a host with no plugin gets the same refusals.
@@ -995,7 +1065,7 @@ export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, rea
       ...Arr.match(unused, { onEmpty: () => [], onNonEmpty: (fields) => [printed`${TOOL}: ignored ${printable(fields.join(", "))}, which ${printable(input.action)} does not take (it takes ${printable(FIELDS[input.action].join(", "))}).`] }),
     ]
     return Arr.match(notes, { onEmpty: () => answer, onNonEmpty: (lines) => joined([answer, ...lines], printable("\n")) })
-  })
+  }).pipe(Effect.mapError((why) => helpedRefusal(input, why)))
 
 /** `f` over an optional field's value when the call gave one; an absent one stays absent. */
 const given =
