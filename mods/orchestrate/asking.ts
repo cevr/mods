@@ -26,6 +26,7 @@
 import { Match, Option, Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import type { QuestionSeen } from "./reasons.ts"
+import type { AnsweredSeen } from "./commitments-tool.ts"
 
 export const ASK_ORCHESTRATOR = "ask_orchestrator"
 export const ANSWER_SUBAGENT = "answer_subagent"
@@ -170,6 +171,15 @@ export const Answered = Schema.Union([
 export type Answered = typeof Answered.Type
 /** `answered`'s output read at the RPC's boundary: none when it does not decode, so it is never taken as an answer. */
 export const decodeAnswered = Schema.decodeUnknownOption(Answered)
+
+/** What the questions plugin's `kept` answers: the session's answered owner questions, each its id, answer and when. */
+export const Kept = Schema.Struct({ answered: Schema.Array(Schema.Struct({ id: Schema.String, question: Schema.String, at: Schema.Number })) })
+/** `kept`'s output read at the RPC's boundary: none when it does not decode, so nothing is taken as an answer. */
+export const decodeKept = Schema.decodeUnknownOption(Kept)
+
+/** The answered owner questions of `sessionID` as a refusal's help reads them, from what `kept` said: their refs, texts and when. */
+export const keptSeenOf = (sessionID: string, read: typeof Kept.Type): ReadonlyArray<AnsweredSeen> =>
+  read.answered.map((each) => ({ ref: `${sessionID}:${each.id}`, question: each.question, at: each.at }))
 
 /** The session and question id an owner question's ref (`<session>:<q id>`) names, for the questions plugin's `answered`. */
 export const answeredInput = (ref: string) => {

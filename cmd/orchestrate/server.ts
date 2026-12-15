@@ -230,7 +230,7 @@ import * as RetentionIndex from "@dotfiles/opencode-orchestrate/retention-index"
 import * as SqliteRecord from "@dotfiles/opencode-orchestrate/sqlite/record"
 import { failureText, printed, type Printable, printable } from "@dotfiles/opencode-orchestrate/printable"
 import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
-import { answeredInput, decodeAnswered, questionSeenOf, Subagents } from "@dotfiles/opencode-orchestrate/asking"
+import { answeredInput, decodeAnswered, decodeKept, keptSeenOf, questionSeenOf, Subagents } from "@dotfiles/opencode-orchestrate/asking"
 import * as Asking from "@dotfiles/opencode-orchestrate/opencode/asking"
 import * as DocumentsLive from "@dotfiles/opencode-orchestrate/node/documents"
 import type { Look } from "@dotfiles/opencode-orchestrate/documents"
@@ -2344,6 +2344,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             Effect.map((output) => Option.flatMap(decodeAnswered(output), (read) => questionSeenOf(ref, read))),
             Effect.mapError(() => printable("the questions plugin did not answer, so the owner question cannot be read now; try again")),
           ),
+        // The session's answered owner questions, for a refusal's call that cites one; none when the plugin does not answer.
+        answered: ctx.rpc(QUESTIONS).kept({ sessionID }).pipe(
+          Effect.timeout("5 seconds"),
+          Effect.map((output) => Option.match(decodeKept(output), { onNone: () => [], onSome: (read) => keptSeenOf(sessionID, read) })),
+          Effect.orElseSucceed((): ReturnType<typeof keptSeenOf> => []),
+        ),
         // The caller's user turn (or its newest) from the host's session store: never a synthetic message (Commitments.userTurnOf).
         turn: (ref) =>
           Schema.decodeEffect(LatchChild)(sessionID).pipe(

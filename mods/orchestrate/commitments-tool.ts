@@ -3,7 +3,7 @@
 // `orchestrate status`, every land and the queue check say of the record). The plugin (cmd/orchestrate/server.ts) runs
 // the commands on the CommitmentRecord and reads the facts a standing needs (`factsOf`) at each call; nothing of a run
 // is kept between calls. Nothing here reads prose: every field is the call's own.
-import { Array as Arr, Effect, Exit, flow, Hash, Match, Option, Order, Predicate, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation, Struct } from "effect"
+import { Array as Arr, Effect, Exit, flow, Hash, Match, Option, Order, Predicate, Ref, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation, Struct } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { joined, prefixOf, printed, type Printable, printable, printableJson, secretFree } from "./printable.ts"
 import {
@@ -551,7 +551,7 @@ const landedOf = (input: CommitmentsInput, actor: Actor, now: number, reads: Rea
     if (actor.role !== ROOT) return yield* Effect.fail(printed`${TOOL}: only the root says where a commitment's work landed`)
     const row = Option.filter(Option.fromUndefinedOr((yield* record.read).commitments.get(id)), (each) => each.state === "open")
     if (Option.isNone(row)) return yield* Effect.fail(printed`${TOOL}: ${printable(id)} is not an open commitment`)
-    if (Option.isNone(row.value.ownerLane)) return yield* Effect.fail(printed`${TOOL}: ${printable(id)} is unowned; own it first: ${printable(callOf("assign"))}`)
+    if (Option.isNone(row.value.ownerLane)) return yield* Effect.fail(printed`${TOOL}: ${printable(id)} is unowned; own it first: ${printable(callOf("assign", [["id", String(printableJson(id))], ["owner_lane", `"${ROOT}"`]]))}`)
     const claims = Arr.filter([{ id, run: row.value.run, owner: row.value.ownerLane.value, head }], () => !Option.contains(row.value.head, head))
     const after = yield* claimsRecorded(claims, "landed", actor.id, actor, now, reads.facts)
     const landed = Option.exists(Option.fromUndefinedOr(after.commitments.get(id)), (each) => each.state === "landed")
@@ -810,6 +810,18 @@ export interface Reads {
    * synthetic message. A host that supplies none keeps the model's quote and source_ref, and its decide needs no turn.
    */
   readonly turn?: (ref: Option.Option<string>) => Effect.Effect<Option.Option<Turn>, Printable>
+  /**
+   * The calling session's owner questions he answered (oldest first), where the host keeps them: a refusal offers the
+   * decide that cites one about the commitment. A host that supplies none offers none.
+   */
+  readonly answered?: Effect.Effect<ReadonlyArray<AnsweredSeen>>
+}
+
+/** An owner question he answered, as the questions plugin keeps it: its ref (`<session>:<q id>`), its text and when. */
+export interface AnsweredSeen {
+  readonly ref: string
+  readonly question: string
+  readonly at: number
 }
 
 /** One user turn as the host's session store holds it: its reference, its text and when it was written (epoch ms). */
@@ -984,6 +996,10 @@ const seenOf = (actor: Actor, now: number, ids: ReadonlyArray<string>) =>
 
 /** The words a refusal says when no call of its kind passes as the record stands: its example is the first thing to do. */
 export const FIRST_STEP = "No call passes yet:"
+/** Before the call a first step leads to, spelled out in full: after the first step, that call passes. */
+export const THEN = "Then:"
+/** The words a refusal says when nothing the caller can call makes it pass: why follows, then the read that shows the record. */
+export const NO_CALL = "Nothing makes this call pass:"
 
 /** A call a refusal ends with: a commitments call, or the first step on the questions tool. */
 export type Step = { readonly tool: typeof COMMITMENTS; readonly input: CommitmentsInput } | { readonly tool: "ask_user_async"; readonly input: { readonly questions: ReadonlyArray<{ readonly question: string; readonly assume: string }> } }
@@ -1010,12 +1026,54 @@ const freshId = (taken: ReadonlySet<string>, wanted: string): string => {
   return Option.getOrElse(Arr.findFirst([base, ...Arr.range(2, 99).map((n) => `${base}-${n}`)], (id) => !taken.has(id)), () => base)
 }
 
+/** What a refusal's help reads besides the call: the record as it stands, the owner's answered questions, the documents an invariant may cite. */
+interface Help {
+  readonly snapshot: Snapshot
+  readonly answered: ReadonlyArray<AnsweredSeen>
+  readonly session: string
+}
+
+/** The documents an invariant is offered in, first those that hold one already, then the commitment's own source file, then the usual ones; the evidence reader takes only a committed one. */
+const DOCS = ["AGENTS.md", "README.md"]
+const docsOf = (snapshot: Snapshot, row: Option.Option<Commitment>): ReadonlyArray<string> =>
+  Arr.dedupe([
+    ...[...snapshot.invariants.values()].map((each) => each.docPath),
+    ...Option.toArray(Option.filter(Option.map(row, (each) => each.sourceRef.replace(/:\d+$/, "")), (path) => /^[A-Za-z0-9_.][^:\s]*\.[A-Za-z0-9]+$/.test(path))),
+    ...DOCS,
+  ])
+
+/** A call's words as a slug: what an invariant it rests on is called when the call names none. */
+const slugOf = (text: string): string =>
+  text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
+    .replace(/-+$/, "")
+
+/** Whether the owner's question `text` is about `row`: it names its id, or its title. */
+const isAbout = (text: string, row: Commitment): boolean =>
+  text.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === row.id) || (row.title.trim().length >= 3 && text.toLowerCase().includes(row.title.trim().toLowerCase()))
+
+/** The owner questions he answered about `row`, newest first, as a referent names them: bare when asked in this session. */
+const questionsOf = (help: Help, row: Option.Option<Commitment>): ReadonlyArray<ReferentInput> =>
+  Option.match(row, {
+    onNone: () => [],
+    onSome: (each) =>
+      help.answered
+        .filter((question) => isAbout(question.question, each))
+        .toReversed()
+        .map((question): ReferentInput => ({ kind: "owner-question", id: Option.getOrElse(Option.map(Option.liftPredicate(question.ref, (ref) => ref.startsWith(`${help.session}:`)), (ref) => ref.slice(help.session.length + 1)), () => question.ref) })),
+  })
+
 /**
  * The calls a refused `input` could have been, from what the record holds now: its own fields where they are good, the
- * rest from real rows (an open id, a declared invariant, an unrouted hand-back, a free id), never a placeholder. The
- * help tries each against the record as it stands and keeps the first that passes.
+ * rest from real rows (an open id, an owner question he answered about it, a declared invariant, an unrouted hand-back,
+ * a free id, a committed document), never a placeholder. The help tries each against the record as it stands and keeps
+ * the first that passes.
  */
-const candidatesOf = (input: CommitmentsInput, snapshot: Snapshot): ReadonlyArray<CommitmentsInput> => {
+const candidatesOf = (input: CommitmentsInput, help: Help): ReadonlyArray<CommitmentsInput> => {
+  const snapshot = help.snapshot
   const calls = (made: ReadonlyArray<CommitmentsInput>) => made
   const row = openId(snapshot, Option.fromUndefinedOr(input.id))
   const id = Option.map(row, (each) => each.id)
@@ -1023,6 +1081,7 @@ const candidatesOf = (input: CommitmentsInput, snapshot: Snapshot): ReadonlyArra
   const why = Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.why), (text) => text.trim() !== ""), () => "decided")
   const referents: ReadonlyArray<ReferentInput> = [
     ...Option.toArray(Option.fromUndefinedOr(input.referent)),
+    ...questionsOf(help, row),
     ...[...snapshot.invariants.keys()].map((each): ReferentInput => ({ kind: "invariant", id: each })),
   ]
   const lanes = Arr.dedupe([...Option.toArray(Option.filter(Option.fromUndefinedOr(input.owner_lane), (lane) => KEY.test(lane))), ROOT])
@@ -1056,37 +1115,70 @@ const candidatesOf = (input: CommitmentsInput, snapshot: Snapshot): ReadonlyArra
     Match.when("word", () => calls([{ action: "word", ...Option.getOrElse(Option.map(Option.fromUndefinedOr(input.run), (run) => ({ run })), () => ({})), word: Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.word), (word) => KEY.test(word)), () => "go") }])),
     Match.when("route", () => [...snapshot.handBacks.values()].flatMap((each) => calls(Arr.filter([{ action: "route", hand_back: each.id, as: input.as ?? "routed" }], () => each.routing === "unrouted")))),
     Match.when("landed", () => ids((each) => Option.toArray(Option.map(Option.fromUndefinedOr(input.head), (head): CommitmentsInput => ({ action: "landed", id: each, head }))))),
+    Match.when("invariant", () => {
+      const named = Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.id ?? input.anchor), (each) => KEY.test(each)), () => freshId(new Set(snapshot.invariants.keys()), "invariant"))
+      const docs = Option.match(Option.fromUndefinedOr(input.doc_path), { onNone: () => docsOf(snapshot, Option.none()), onSome: (doc) => [doc] })
+      return docs.map((doc_path): CommitmentsInput => ({ action: "invariant", id: named, doc_path, anchor: input.anchor ?? named }))
+    }),
     Match.orElse(() => calls([input])),
   )
 }
 
-/**
- * The first step of a refusal no call of its kind passes now, in plain words: an id the record does not hold is listed
- * first; an owner's commitment closes on his word, so he is asked first; else what the record holds is listed.
- */
-const firstStepOf = (input: CommitmentsInput, why: string, snapshot: Snapshot): { readonly words: string; readonly step: Step } => {
-  const list: Step = { tool: COMMITMENTS, input: { action: "list" } }
-  const owners = Option.filter(openId(snapshot, Option.fromUndefinedOr(input.id)), (row) => OWNER_KINDS.includes(row.sourceKind))
-  const ask: Step = { tool: "ask_user_async", input: { questions: [{ question: `May I drop ${input.id ?? ""}: ${Option.getOrElse(Option.map(owners, (row) => row.title), () => "")}?`, assume: "it stays open" }] } }
-  return Match.value(why).pipe(
-    Match.when(
-      () => Option.isSome(owners) && input.action === "decide",
-      () => ({
-        words: `${input.id ?? ""} is the owner's: it closes on his word. Ask him (ask_user_async); once he answers, decide it with referent { kind: "owner-question", id: <the answered question's id> }.`,
-        step: ask,
-      }),
-    ),
-    Match.when(
-      () => Predicate.isUndefined(input.id) && Arr.contains<string>(REQUIRED[input.action], "id"),
-      () => ({ words: "the call names no commitment: list them first, then call it with one's id.", step: list }),
-    ),
-    Match.when(
-      () => input.action !== "add" && Predicate.isNotUndefined(input.id) && Option.isNone(openId(snapshot, Option.fromUndefinedOr(input.id))) && !(input.action === "reopen" && snapshot.commitments.has(input.id)) && input.action !== "history" && input.action !== "invariant",
-      () => ({ words: "no open commitment has this id: list them first.", step: list }),
-    ),
-    Match.orElse(() => ({ words: `nothing the record holds now lets a ${input.action} pass: list what it holds first.`, step: list })),
-  )
+/** A first step that unblocks a call, and the words that say why it comes first. */
+interface Unblock {
+  readonly step: CommitmentsInput
+  readonly words: string
 }
+
+/**
+ * The single calls after which a refused `input` on an open commitment can pass, from what it lacks: an owner (an
+ * unowned one is owned as the root's first), or the guarantee a decide rests on (the invariant it names, or one the
+ * root declares, in a committed document). The help runs each, then the call.
+ */
+const unblocksOf = (input: CommitmentsInput, help: Help): ReadonlyArray<Unblock> =>
+  Option.match(openId(help.snapshot, Option.fromUndefinedOr(input.id)), {
+    onNone: () => [],
+    onSome: (row) => {
+      const owns = Arr.filter([{ step: { action: "assign", id: row.id, owner_lane: ROOT } satisfies CommitmentsInput, words: `${row.id} is unowned: own it first (as the root's, or name its lane), then the ${input.action} passes.` }], () => Option.isNone(row.ownerLane) && input.action === "landed")
+      const undeclared = Option.filter(
+        Option.flatMap(Option.fromUndefinedOr(input.referent), (referent) => Option.map(Option.liftPredicate(referent, (each): each is Extract<ReferentInput, { readonly id: string }> => "id" in each && each.kind === "invariant"), (each) => each.id)),
+        (id) => !help.snapshot.invariants.has(id),
+      )
+      const invariant = Option.orElse(undeclared, () => Option.liftPredicate(freshId(new Set(help.snapshot.invariants.keys()), Option.getOrElse(Option.liftPredicate(slugOf(input.why ?? ""), (slug) => slug !== ""), () => `${row.id}-holds`)), () => input.action === "decide"))
+      const declares = Option.match(invariant, {
+        onNone: () => [],
+        onSome: (id) =>
+          docsOf(help.snapshot, Option.some(row)).map((doc_path): Unblock => ({
+            step: { action: "invariant", id, doc_path, anchor: id },
+            words: Option.match(undeclared, {
+              onSome: () => `the invariant ${id} is not declared: the root declares it first (doc_path the committed document that states it, anchor its heading), then the ${input.action} passes.`,
+              onNone: () => `a decide closes on a guarantee, an invariant of this repository or an owner question he answered about it, and the record holds neither for ${row.id}: declare the invariant the close rests on first (doc_path the committed document that states it, anchor its heading), then the decide passes.`,
+            }),
+          })),
+      })
+      return [...owns, ...declares]
+    },
+  })
+
+/** The words of a refusal nothing makes pass: an id that names no open commitment, a call that names none, or the reason above, which no single call changes. */
+const unpassableOf = (input: CommitmentsInput, snapshot: Snapshot): string =>
+  Match.value(input).pipe(
+    Match.when(
+      (each) => Predicate.isUndefined(each.id) && Arr.contains<string>(REQUIRED[each.action], "id"),
+      () => `the call names no commitment, and no commitment the record holds takes this ${input.action}.`,
+    ),
+    Match.when(
+      (each) => Arr.contains<string>(FIELDS[each.action], "id") && each.action !== "history" && each.action !== "invariant" && each.action !== "reopen" && Predicate.isNotUndefined(each.id) && Option.isNone(openId(snapshot, Option.some(each.id))),
+      (each) => `no open commitment has the id ${each.id ?? ""} (it is closed, or the record never held it), and a ${input.action} acts on an open one.`,
+    ),
+    Match.orElse(() => `as the record stands, and after any one call that adds to it (an owner, a declared invariant), this ${input.action} is refused for the reason above.`),
+  )
+
+/** The ask an owner's commitment closes on: his word, asked for. */
+const askOf = (row: Commitment) => ({
+  words: `${row.id} is the owner's: it closes on his word. Ask him (ask_user_async); once he answers, decide it with referent { kind: "owner-question", id: <the answered question's id> }.`,
+  step: { tool: "ask_user_async", input: { questions: [{ question: `May I drop ${row.id}: ${row.title}?`, assume: "it stays open" }] } } satisfies Step,
+})
 
 /** The field a refusal is about, read from its words: the first rule whose words match. */
 const FIELD_OF: ReadonlyArray<readonly [RegExp, (action: Action) => string]> = [
@@ -1098,6 +1190,7 @@ const FIELD_OF: ReadonlyArray<readonly [RegExp, (action: Action) => string]> = [
   [/a measurement orders work|a dependency is work still owed|a guarantee is a close's reason|reason_class/, () => "reason_class"],
   [/takes a referent of kind|referent is not available yet|canonical referent/, () => "referent.kind"],
   [/owner question|owner-question|invariant .* is not declared|is no commitment|wait on itself|dependency/, () => "referent.id"],
+  [/is unowned;/, () => "id"],
   [/the owner\b|owner_lane/, () => "owner_lane"],
   [/the session\b/, () => "owner_session"],
   [/is not an open commitment|is not an owned open commitment|is not a decided commitment|is unowned|the id\b|is taken/, (action) => Match.value(action).pipe(Match.when("add", () => "parts[].id"), Match.orElse(() => "id"))],
@@ -1121,42 +1214,94 @@ export const fieldOfRefusal = (action: Action, why: string): string =>
     () => "none (who calls, not a field)",
   )
 
-/** A record that decides as the real one does, over `snapshot`, and keeps nothing: where a refusal's help tries a call. */
-const dryRecord = (snapshot: Snapshot): CommitmentRecord["Service"] =>
+/**
+ * A record that decides as the real one does, over the snapshot `kept` holds, and keeps its runs there only: where a
+ * refusal's help tries a call. A call's runs build on each other (a landed's hand-back, then its route), as on the real one.
+ */
+const dryRecord = (kept: Ref.Ref<Snapshot>): CommitmentRecord["Service"] =>
   CommitmentRecord.of({
     run: (command, context) =>
-      Result.match(decideCommand(snapshot, command, contextForFiling(context, command, (text) => (Hash.string(text) >>> 0).toString(16).padStart(64, "0"))), {
-        onFailure: Effect.fail,
-        onSuccess: (events) => Effect.succeed({ events, snapshot: fold(snapshot, events) }),
-      }),
+      Effect.flatMap(Ref.get(kept), (snapshot) =>
+        Result.match(decideCommand(snapshot, command, contextForFiling(context, command, (text) => (Hash.string(text) >>> 0).toString(16).padStart(64, "0"))), {
+          onFailure: Effect.fail,
+          onSuccess: (events) => Effect.as(Ref.set(kept, fold(snapshot, events)), { events, snapshot: fold(snapshot, events) }),
+        }),
+      ),
     replayed: () => Effect.succeed(false),
-    read: Effect.succeed(snapshot),
+    read: Ref.get(kept),
     history: () => Effect.succeed([]),
     events: Effect.succeed([]),
   })
 
 /**
- * A refusal of `input` with the field it is about and a call that passes, pasted back as it stands: the first call
- * built from what the record holds that the record, as it stands, takes; else the words that no call passes yet and the
- * one thing to do first, as that call.
+ * A refusal of `input` with the field it is about and what to call, pasted back as it stands. In order:
+ * - a call that passes now and does what `input` meant (its action, on its commitment): the first call built from
+ *   what the record holds that the record, as it stands, takes;
+ * - an owner's commitment decided without his word: ask him first; once he answers, the decide citing it passes;
+ * - a first step after which the call passes, and that call spelled out in full (`input` itself when it passes then):
+ *   own an unowned one, declare the invariant a decide rests on, or, for a call that names no commitment, list them
+ *   and call it with one's id;
+ * - else the words that nothing makes this call pass, and why, with the read that shows what the record holds.
  */
 const helped = (input: CommitmentsInput, why: Printable, actor: Actor, now: number, reads: Reads) =>
   Effect.gen(function* () {
     const snapshot = yield* Effect.orElseSucceed((yield* CommitmentRecord).read, () => EMPTY)
-    const tried = yield* Effect.forEach(Arr.take(candidatesOf(input, snapshot), 24), (candidate) =>
-      Effect.map(Effect.exit(Effect.provideService(answerCore(candidate, actor, now, reads), CommitmentRecord, dryRecord(snapshot))), (exit) => Option.as(Option.liftPredicate(exit, Exit.isSuccess), candidate)),
-    )
-    const passing = Arr.findFirst(tried, Option.isSome).pipe(Option.flatten)
+    const answered = yield* Option.match(Option.fromUndefinedOr(reads.answered), { onNone: () => Effect.succeed<ReadonlyArray<AnsweredSeen>>([]), onSome: (read) => read })
+    const help: Help = { snapshot, answered: answered.filter((each) => each.at <= now), session: actor.id }
+    const asked: CommitmentsInput = Option.match(Option.fromUndefinedOr(input.id), { onNone: () => input, onSome: (id) => ({ ...input, id: id.trim() }) })
+    /** The snapshot `call` leaves on `at`, none when it is refused. */
+    const after = (at: Snapshot, call: CommitmentsInput) =>
+      Effect.gen(function* () {
+        const kept = yield* Ref.make(at)
+        const exit = yield* Effect.exit(Effect.provideService(answerCore(call, actor, now, reads), CommitmentRecord, dryRecord(kept)))
+        return Option.as(Option.liftPredicate(exit, Exit.isSuccess), yield* Ref.get(kept))
+      })
+    /** The first of `calls` that `at` takes. */
+    const firstOf = (at: Snapshot, calls: ReadonlyArray<CommitmentsInput>) => firstSome(Arr.take(calls, 24), (call) => Effect.map(after(at, call), (made) => Option.as(made, call)))
     const end = Option.getOrElse(Option.as(Option.liftPredicate(why, (text) => !/[.!?]$/.test(text)), "."), () => "")
-    const field = fieldOfRefusal(input.action, why)
-    return Option.match(passing, {
-      onSome: (candidate) => printed`${why}${printable(end)} Field: ${printable(field)}. A call that passes: ${printable(stepText({ tool: COMMITMENTS, input: candidate }))}`,
-      onNone: () => {
-        const first = firstStepOf(input, why, snapshot)
-        return printed`${why}${printable(end)} Field: ${printable(field)}. ${printable(FIRST_STEP)} ${printable(first.words)} First: ${printable(stepText(first.step))}`
-      },
-    })
+    const head = printed`${why}${printable(end)} Field: ${printable(fieldOfRefusal(input.action, why))}.`
+    const twoStep = (words: string, first: CommitmentsInput, then: CommitmentsInput) =>
+      printed`${head} ${printable(FIRST_STEP)} ${printable(words)} First: ${printable(stepText({ tool: COMMITMENTS, input: first }))} ${printable(THEN)} ${printable(stepText({ tool: COMMITMENTS, input: then }))}`
+    /** `named` after one of its first steps, as the first of `calls(named, after it)` that passes then. */
+    const through = (named: CommitmentsInput, calls: (at: Help) => ReadonlyArray<CommitmentsInput>, words: (unblock: Unblock) => string) =>
+      firstSome(unblocksOf(named, help), (unblock) =>
+        Effect.flatMap(
+          after(snapshot, unblock.step),
+          Option.match({
+            onNone: () => Effect.succeed(Option.none<Printable>()),
+            onSome: (made) => Effect.map(firstOf(made, calls({ ...help, snapshot: made })), Option.map((then) => twoStep(words(unblock), unblock.step, then))),
+          }),
+        ),
+      )
+    // A call that names no commitment: the first row it passes on, listed first, or after that row's first step.
+    const unnamed = Arr.filter([...open(snapshot), ...[...snapshot.commitments.values()].filter((row) => row.state !== "open")], () => Predicate.isUndefined(asked.id) && Arr.contains<string>(REQUIRED[asked.action], "id") && asked.action !== "invariant")
+    const listedFirst = firstSome(Arr.take(unnamed, 12), (row) => Effect.map(firstOf(snapshot, candidatesOf({ ...asked, id: row.id }, help)), Option.map((then) => twoStep(UNNAMED, { action: "list" }, then))))
+    const steppedFirst = firstSome(Arr.take(unnamed.filter((row) => row.state === "open"), 12), (row) =>
+      through({ ...asked, id: row.id }, (at) => candidatesOf({ ...asked, id: row.id }, at), (unblock) => `the call names no commitment; called on ${row.id} (list them to choose another): ${unblock.words}`),
+    )
+    const owners = Option.filter(openId(snapshot, Option.fromUndefinedOr(asked.id)), (row) => OWNER_KINDS.includes(row.sourceKind) && asked.action === "decide")
+    const ways: ReadonlyArray<Effect.Effect<Option.Option<Printable>, never, Evidence>> = [
+      Effect.map(firstOf(snapshot, candidatesOf(asked, help)), Option.map((call) => printed`${head} A call that passes: ${printable(stepText({ tool: COMMITMENTS, input: call }))}`)),
+      Effect.succeed(Option.map(owners, (row) => printed`${head} ${printable(FIRST_STEP)} ${printable(askOf(row).words)} First: ${printable(stepText(askOf(row).step))}`)),
+      through(asked, (at) => [input, ...candidatesOf(asked, at)], (unblock) => unblock.words),
+      listedFirst,
+      steppedFirst,
+    ]
+    return Option.getOrElse(yield* firstSome(ways, (way) => way), () => printed`${head} ${printable(NO_CALL)} ${printable(unpassableOf(asked, snapshot))} What it holds: ${printable(stepText({ tool: COMMITMENTS, input: { action: "list" } }))}`)
   })
+
+/** The first of `items` whose `f` is some, tried in order: the rest are not tried. */
+const firstSome = <A, B, E, R>(items: Iterable<A>, f: (item: A) => Effect.Effect<Option.Option<B>, E, R>): Effect.Effect<Option.Option<B>, E, R> =>
+  Effect.gen(function* () {
+    for (const item of items) {
+      const found = yield* f(item)
+      if (Option.isSome(found)) return found
+    }
+    return Option.none<B>()
+  })
+
+/** The words of a call that names no commitment, listed first and then called on one. */
+const UNNAMED = "the call names no commitment: list them first, then call it with the id of the one you mean, as here."
 
 /**
  * A `commitments` call by `actor`: its answer, or why it is refused. The handler both the plugin's tool and the CLI

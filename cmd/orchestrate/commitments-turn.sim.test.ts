@@ -86,3 +86,21 @@ seeded("an owner-answer add is refused, and nothing stored, when the questions p
     }),
   ),
 )
+
+seeded("a refused decide offers the decide citing the owner's answered question about it, read from the questions plugin, and it passes", ({ seed, expect }) =>
+  onRecord(seed, (run) =>
+    Effect.gen(function* () {
+      yield* run.world.load(Plugins.questions, { directory: WORK })
+      const root = yield* run.world.session(WORK)
+      const plan = yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] })
+      expect(plan.error).toBe(false)
+      yield* run.world.tool(root, "ask_user_async", { questions: [{ question: "May I drop p3?", assume: "it stays open" }] })
+      yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q1", answer: "yes, drop it" }] })
+      const refused = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it" })
+      expect(refused.error).toBe(true)
+      expect(refused.text).toContain('A call that passes: commitments({ action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q1" } })')
+      const pasted = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q1" } })
+      expect([pasted.error, pasted.text]).toEqual([false, expect.stringContaining("commitments: p3 closed by decision")])
+    }),
+  ),
+)

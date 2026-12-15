@@ -240,14 +240,14 @@ describe("every refusal that remains", () => {
     [{ action: "word", word: "two words" }, "word", NO_HOST],
   ]
 
-  it.effect("names the exact field it is about and ends with a call that passes, or the first step when none does", () =>
+  it.effect("names the exact field it is about and ends with a call that passes, or the first step when none does, or why nothing does", () =>
     Effect.gen(function* () {
       for (const [input, field, around] of CASES) {
         const answers = (yield* played([plan(["a1"]), owner, input], around)).answers
         const refusal = Option.getOrElse(Option.map(Arr.get(answers, 2), (each) => each.text), () => "")
         expect({ input, ok: Option.map(Arr.get(answers, 2), (each) => each.ok) }).toEqual({ input, ok: Option.some(false) })
         expect({ input, refusal }).toEqual({ input, refusal: expect.stringContaining(` Field: ${field}. `) })
-        expect({ input, ends: refusal.includes(" A call that passes: commitments({ ") || refusal.includes(" No call passes yet: ") }).toEqual({ input, ends: true })
+        expect({ input, ends: refusal.includes(" A call that passes: commitments({ ") || refusal.includes(" No call passes yet: ") || refusal.includes(" Nothing makes this call pass: ") }).toEqual({ input, ends: true })
       }
     }),
   )
