@@ -829,6 +829,18 @@ export const usageStoreLaws = (name: string, make: () => StoreProbe) => {
         expect(yield* store.latest(P2, B)).toEqual([])
       }))
 
+    law("a provider's revision holds while nothing is written, and moves with each write of its records", (_, store) =>
+      Effect.gen(function* () {
+        const before = yield* store.revision(P1)
+        expect(yield* store.revision(P1)).toBe(before)
+        yield* store.record([record(T0, 0.1)])
+        const first = yield* store.revision(P1)
+        expect(first).not.toBe(before)
+        expect(yield* store.revision(P1)).toBe(first)
+        yield* store.record([record(T0 + HOUR, 0.2)])
+        expect(yield* store.revision(P1)).not.toBe(first)
+      }))
+
     law("a store that cannot be read fails UsageStoreUnavailable and says why; readable again, it holds what it held", (probe, store) =>
       Effect.gen(function* () {
         yield* store.record([record(T0, 0.1)])
@@ -1046,6 +1058,18 @@ export const spendStoreLaws = (name: string, make: () => SpendProbe) => {
         yield* store.record([newest])
         yield* store.record([first])
         expect(yield* store.since(P1, 0)).toEqual([edge, third, newest])
+      }))
+
+    law("a provider's revision holds while nothing is written, and moves with each write of its spends", (_, store) =>
+      Effect.gen(function* () {
+        const before = yield* store.revision(P1)
+        expect(yield* store.revision(P1)).toBe(before)
+        yield* store.record([first])
+        const once = yield* store.revision(P1)
+        expect(once).not.toBe(before)
+        expect(yield* store.revision(P1)).toBe(once)
+        yield* store.record([second])
+        expect(yield* store.revision(P1)).not.toBe(once)
       }))
 
     law("a store that cannot be read fails UsageStoreUnavailable and says why; readable again, it holds what it held", (probe, store) =>
