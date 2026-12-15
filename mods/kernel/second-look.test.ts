@@ -1,12 +1,14 @@
 // Law (wait-without-polling 2): a second look ends the turn. (looks so far, new output?, running?) -> answer | end-turn.
 import { describe, expect, test } from "bun:test"
-import { Option } from "effect"
+import { Array as Arr, Option, type Schema } from "effect"
 import {
   after,
   decide,
   LOOK_WINDOW_MS,
   lookOf,
   LOOKS_IN_A_ROW,
+  kindOf,
+  LOOK_POLL_REFUSED,
   LOOP_REFUSED,
   makeLooks,
   pollEndsText,
@@ -320,9 +322,10 @@ describe("a foreground wait refused before it sleeps (law: waits without sleep p
       { command: "until curl -sf localhost:3000; do sleep 1; done" },
       { command: "while [ $i -lt 100 ]; do bun snap.ts > out/$i.txt; i=$((i+1)); sleep 30; done" },
       { command: "sleep 280" },
-      { command: "sleep 240; tail -5 gate.log" },
     ])
       expect(refusal(input), input.command).toBeUndefined()
+    // A first sleep-then-look of 10 s or more is refused (it was allowed before the 2026-12-15 data).
+    expect(refusal({ command: "sleep 240; tail -5 gate.log" })).toStartWith(LOOK_POLL_REFUSED)
   })
 
   test("a repeated sleep or sleep-then-look is refused before it sleeps: in the same turn, or within the repeat window", () => {
@@ -340,8 +343,8 @@ describe("a foreground wait refused before it sleeps (law: waits without sleep p
     const text = Option.getOrUndefined(other.refuse("ses_a", { command: "sleep 230; tail -3 gate2.log" }, 250_000))
     expect(text).toStartWith(POLL_REFUSED)
     expect(text).toContain("background: true")
-    // Past the window, in a later turn, it runs.
-    expect(Option.isNone(other.refuse("ses_a", { command: "sleep 230; tail -3 gate2.log" }, 240_000 + 2 * 240_000 + 1))).toBe(true)
+    // Past the window, in a later turn, a bare sleep runs (a sleep-then-look of 10 s or more is refused at its first use).
+    expect(Option.isNone(other.refuse("ses_a", { command: "sleep 230" }, 240_000 + 2 * 240_000 + 1))).toBe(true)
     // A look with no sleep is never refused before it runs.
     expect(Option.isNone(other.refuse("ses_a", { command: "tail -3 gate2.log" }, 250_000))).toBe(true)
   })
@@ -349,5 +352,114 @@ describe("a foreground wait refused before it sleeps (law: waits without sleep p
   test("the riff's wider lookers count: stat, sed, awk, cut, jq, sqlite3 after a sleep make a poll", () => {
     for (const look of ["stat out.bin", "sed -n 1,5p run.log", "awk '/ok/' run.log", "cut -c1-80 run.log", "jq .state run.json", "sqlite3 db.sqlite 'select 1'"])
       expect(Option.isSome(pollOf({ command: `sleep 30; ${look}` })), look).toBe(true)
+  })
+})
+
+describe("a poll hidden in a shell's -c script, a gh watch, a first look-poll (law: second look unwraps shell quotes)", () => {
+  const refusal = (input: Schema.Json) => Option.getOrUndefined(makeLooks().refuse("ses_a", input, 0))
+  const single = (script: string) => `'${script.replaceAll("'", "'\\''")}'`
+  const double = (script: string) => `"${script.replaceAll(/[\\"$`]/g, (char) => `\\${char}`)}"`
+  const wraps: ReadonlyArray<readonly [string, (script: string) => string]> = [
+    ["sh -c single", (script) => `sh -c ${single(script)}`],
+    ["bash -c double", (script) => `bash -c ${double(script)}`],
+    ["zsh -c single", (script) => `zsh -c ${single(script)}`],
+    ["bash -lc", (script) => `bash -lc ${single(script)}`],
+    ["/bin/sh -ec", (script) => `/bin/sh -ec ${double(script)}`],
+    ["an env prefix", (script) => `CI=1 FORCE_COLOR=0 bash -c ${single(script)}`],
+    ["env with a flag", (script) => `env -i PATH=/usr/bin sh -c ${double(script)}`],
+    ["a cd && before it", (script) => `cd /nonexistent/loop-probe-x && bash -c ${single(script)}`],
+    ["nested once", (script) => `bash -c ${double(`sh -c ${single(script)}`)}`],
+    ["nested once, inside out", (script) => `sh -c ${single(`bash -c ${double(script)}`)}`],
+  ]
+  const loops = [
+    "while ! grep -q '^EXIT' run.log; do sleep 20; done",
+    "for i in $(seq 1 30); do pgrep -f gate.ts >/dev/null || break; sleep 30; done",
+    "until gh run view 123 --json status --jq .status | grep -q completed; do sleep 30; done",
+    "until gh pr checks 42; do sleep 30; done",
+    'while [ "$(gh api repos/o/r/actions/runs/1 --jq .status)" != completed ]; do sleep 20; done',
+    "while kill -0 $pid 2>/dev/null; do sleep 15; done",
+    "while kill -0 80966; do sleep 20; done; echo done",
+  ]
+  const watches = ["gh run watch 123", "gh run watch --exit-status", "gh pr checks 42 --watch", "gh pr checks --watch --interval 30"]
+  const lookPolls = ["sleep 30; tail -5 x.log", "sleep 60 && ps aux | grep bun", "sleep 10; gh run view 123", "sleep 45; cat status.json"]
+
+  test("a loop or a gh watch is refused at once, bare or wrapped in any shell's -c, with the same words", () => {
+    for (const bare of [...loops, ...watches]) {
+      expect(refusal({ command: bare }), bare).toStartWith(LOOP_REFUSED)
+      for (const [name, wrap] of wraps) {
+        const command = wrap(bare)
+        expect(kindOf({ command }), `${name}: ${command}`).toEqual(kindOf({ command: bare }))
+        expect(refusal({ command }), `${name}: ${command}`).toBe(refusal({ command: bare }))
+      }
+    }
+  })
+
+  test("a sleep of 10 s or more and then a look is refused at its first use, naming background and the turn's end, wrapped or not", () => {
+    for (const bare of lookPolls) {
+      const text = refusal({ command: bare })
+      expect(text, bare).toStartWith(LOOK_POLL_REFUSED)
+      for (const words of ["background: true", "end your turn", "monitor"]) expect(text, bare).toContain(words)
+      for (const [name, wrap] of wraps) expect(refusal({ command: wrap(bare) }), `${name}: ${bare}`).toBe(text)
+    }
+  })
+
+  test("stays allowed: quoted text that names a sleep, a short sleep, a bare first sleep, a first look-poll under 10 s, background, a script file", () => {
+    const allowed: ReadonlyArray<{ readonly command: string; readonly background?: boolean }> = [
+      { command: 'echo "sleep 5"' },
+      { command: "echo 'while true; do sleep 30; tail x; done' > notes.md" },
+      { command: 'grep -rn "sleep 30; tail" src' },
+      { command: `git commit -m "fix: bash -c 'while true; do sleep 30; tail x; done' is refused"` },
+      { command: `gh pr create --title "watch: gh run watch" --body "sleep 30; tail x"` },
+      { command: "sh -c 'sleep 2; tail -5 server.log'" },
+      { command: 'bash -c "sleep 0.5 && pgrep -f vite"' },
+      { command: "sleep 240" },
+      { command: "bash -c 'sleep 240'" },
+      { command: "sleep 8; tail -5 gate.log" },
+      { command: "bash -c 'while ! grep -q DONE run.log; do sleep 20; done'", background: true },
+      { command: "gh run watch 123", background: true },
+      { command: "sh ./tests/slow.sh; tail -5 out.log" },
+      { command: "bash -c 'bun test scenarios/wait.test.ts'" },
+      { command: "bash -c \"echo 'sleep 30; tail x' > notes.txt\"" },
+      { command: "gh run view 123 --log-failed" },
+    ]
+    for (const input of allowed) expect(refusal(input), input.command).toBeUndefined()
+    // A job's wait or a monitor's input is no shell command.
+    expect(refusal({ action: "wait", id: "job_1", ms: 60_000 })).toBeUndefined()
+    expect(refusal({ pattern: "EXIT", path: "run.log" })).toBeUndefined()
+  })
+
+  test("property: wrapping any command C in sh -c <C quoted> never changes C's verdict", () => {
+    const pieces = [
+      ...loops,
+      ...watches,
+      ...lookPolls,
+      "sleep 30",
+      "sleep 3",
+      "sleep 8; tail x.log",
+      "tail -3 x.log",
+      'echo "sleep 5"',
+      "printf '%s\\n' \"it's done\"",
+      "awk '/ok/ { print $1 }' run.log",
+      "bun test x.test.ts",
+      "nohup bun server.ts > server.log 2>&1 &",
+      "bash -c 'sleep 20; tail -1 y.log'",
+      "kill -0 12",
+      "echo `date` $HOME",
+    ]
+    const joins = ["; ", " && ", " || ", "\n", " | "]
+    let seed = 7
+    const next = (bound: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      return seed % bound
+    }
+    const pick = (items: ReadonlyArray<string>) => Option.getOrThrow(Arr.get(items, next(items.length)))
+    for (let round = 0; round < 400; round += 1) {
+      const count = 1 + next(3)
+      const command = Array.from({ length: count }, () => pick(pieces)).reduce((line, piece) => `${line}${pick(joins)}${piece}`)
+      for (const wrapped of [`sh -c ${single(command)}`, `sh -c ${double(command)}`]) {
+        expect(kindOf({ command: wrapped }), wrapped).toEqual(kindOf({ command }))
+        expect(refusal({ command: wrapped }), wrapped).toBe(refusal({ command }))
+      }
+    }
   })
 })
