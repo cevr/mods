@@ -1,6 +1,6 @@
 // The lifetime table is data: these pin today's defaults, so a unit that changes one changes this test with it.
 import { describe, expect, test } from "bun:test"
-import { Option } from "effect"
+import { Array as Arr, Match, Option } from "effect"
 import { Choice, chooseLifetime, chosenLifetime, DEFAULTS, defaultLifetime, grownLifetime, LIFETIME_MS, OFFERED, roleLifetime } from "./lifetimes.ts"
 
 const FIVE = Option.some<"5m" | "1h">("5m")
@@ -44,7 +44,10 @@ const DAY = [
 
 /** The lifetime a session of `role` at `tokens` writes at its next paid write on Anthropic. */
 const earned = (role: string, tokens: number): "5m" | "1h" =>
-  Option.exists(grownLifetime("anthropic", role), (grown) => tokens >= grown.atTokens && grown.lifeMs === LIFETIME_MS["1h"]) ? "1h" : "5m"
+  Match.value(Option.exists(grownLifetime("anthropic", role), (grown) => tokens >= grown.atTokens && grown.lifeMs === LIFETIME_MS["1h"])).pipe(
+    Match.when(true, () => "1h" as const),
+    Match.orElse(() => "5m" as const),
+  )
 
 describe("the lifetime a grown session earns, against the daily riff's prices (input-equivalent tokens, millions)", () => {
   test("an Anthropic implementor earns the hour from 80k tokens; no other role, and no other provider, earns one", () => {
@@ -60,7 +63,7 @@ describe("the lifetime a grown session earns, against the daily riff's prices (i
   })
 
   test("the day under the rule: the implementor bands it moves to the hour save what the day priced", () => {
-    const priced = DAY.map((band) => (earned(band.role, band.from) === "1h" ? band.hour : band.keepWarm))
+    const priced = DAY.map((band) => Math.min(band.keepWarm, ...Arr.filter([band.hour], () => earned(band.role, band.from) === "1h")))
     const sum = (values: ReadonlyArray<number>) => Math.round(values.reduce((total, value) => total + value, 0) * 100) / 100
     expect({ keptWarm: sum(DAY.map((band) => band.keepWarm)), underTheRule: sum(priced) }).toEqual({ keptWarm: 336.27, underTheRule: 328.06 })
   })

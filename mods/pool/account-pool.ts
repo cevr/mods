@@ -914,7 +914,7 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
           steps: [...state.steps, event.step],
           recent: {
             ...state.recent,
-            [event.step.sessionID]: cacheMark({ credentialID: event.step.credentialID, at: event.step.at, ...(event.tokens === undefined ? {} : { tokens: event.tokens }) }, event),
+            [event.step.sessionID]: cacheMark({ credentialID: event.step.credentialID, at: event.step.at, ...Option.match(Option.fromUndefinedOr(event.tokens), { onNone: () => ({}), onSome: (tokens) => ({ tokens }) }) }, event),
           },
         }
       case "RunReleased":

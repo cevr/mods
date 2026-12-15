@@ -3,7 +3,7 @@
 // pool's server places them (`grownLifetime` of the provider's data). The provider is modelled beside it: a request
 // that names another lifetime than its warm prefix's reads none of it and writes it all again.
 import { describe, expect, it } from "effect-bun-test"
-import { Array as Arr, Effect, Option } from "effect"
+import { Array as Arr, Effect, Match, Option } from "effect"
 import { AccountPool, type AccountPoolState, type Command, empty, LoginsListed, PlaceRequest, RecordStep, type RequestPlaced } from "../account-pool.ts"
 import type { RequestKind, Rules } from "../accounts.ts"
 import { type Grown, grownLifetime } from "../lifetimes.ts"
@@ -100,7 +100,11 @@ const session = (seed: number, grown: boolean) =>
         compacted = false
       }
       // The step ends as the provider answers: its cache mark is the request's.
-      yield* send(RecordStep.make({ sessionID: "s", cost: 0, ...(kind === "generate" ? { keepWarm: true as const } : { promptTokens: tokens }) }))
+      const reported = Match.value(kind).pipe(
+        Match.when("generate", () => ({ keepWarm: true as const })),
+        Match.orElse(() => ({ promptTokens: tokens })),
+      )
+      yield* send(RecordStep.make({ sessionID: "s", cost: 0, ...reported }))
       now += 2_000
     }
     return { role, earned, asked }
