@@ -4,8 +4,8 @@
 // Idle compaction in real OpenCode (the fork, through its SDK) on the scripted
 // model, on a 20 s cache and a 5 s margin, for what rests on host behaviour no
 // host law pins yet (tests/parity.json says which): a session whose background
-// shell outlives the cache is compacted through OpenCode's own compaction
-// before the shell's notice wakes it, and one whose summary the host held is
+// shell outlives the cache is not compacted while it waits on it, the shell's
+// notice waking it, and one whose summary the host held is
 // compacted on it. The plain idle run and its recorded reason run on the
 // simulated host (cmd/idle-compact/idle-compact.sim.test.ts), with the host's
 // compaction pinned by sim/host-laws.ts. Its due time counts from the request's start as the host saw it, the
@@ -121,27 +121,15 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
   )
 
   test(
-    "a session idle behind a background shell that outlives its cache is compacted a margin from expiry, before the shell's notice wakes it",
+    "a session idle behind its own background shell that outlives its cache is never compacted while it waits: the shell's notice wakes it",
     async () => {
       const result = await run("background", { background: true })
-      const compaction = result.seen.find((item) => item.kind === "compaction")
-      expect(compaction).toBeDefined()
-      // The cache's last refresh: the turn's last request before the compaction, the one after the shell started.
+      // The shell's notice woke the session once it ended, past the cache's lifetime.
       const turns = result.seen.filter((item) => item.kind === "turn")
-      expect(turns.filter((item) => item.at < (compaction?.at ?? 0))).toHaveLength(2)
-      const compacting = result.started.find((item) => item.kind === "compaction")
-      const due = dueAfter(result.started.filter((item) => item.kind === "primary" && item.at < (compacting?.at ?? 0)).at(-1))
-      const startedAt = compaction?.at ?? Number.NaN
-      measured("background shell does not move idle compaction before its due time", ">= 0 ms", ({ sample }) => sample(startedAt - due))
-      measured("idle compaction with a live background shell starts by the due-time grace", "< 5000 ms", ({ sample }) => sample(startedAt - due))
-      // The shell was still running then: its notice woke the session afterwards, onto the summary.
-      const wake = turns.find((item) => item.at > (compaction?.at ?? 0))
+      const wake = turns.find((item) => item.at >= (turns[0]?.at ?? 0) + BACKGROUND_SECONDS * 1_000)
       expect(wake).toBeDefined()
-      expect(wake?.at).toBeGreaterThanOrEqual((turns[0]?.at ?? 0) + BACKGROUND_SECONDS * 1_000)
-      expect(result.seen.filter((item) => item.kind === "compaction")).toHaveLength(1)
-      const [summary] = compactions(result.late)
-      expect(summary?.status).toBe("completed")
-      expect(JSON.stringify(result.late)).toContain(`sleep ${BACKGROUND_SECONDS}`)
+      // Nothing compacted it while it waited on the shell.
+      expect(result.seen.filter((item) => item.kind === "compaction" && item.at < (wake?.at ?? 0))).toEqual([])
     },
     hangGuard("installer"),
   )

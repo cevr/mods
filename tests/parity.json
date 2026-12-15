@@ -35,8 +35,8 @@
           "why": "real too: the host's held background summary is no law yet"
         },
         {
-          "name": "a session idle behind a background shell that outlives its cache is compacted a margin from expiry, before the shell's notice wakes it",
-          "expects": 9,
+          "name": "a session idle behind its own background shell that outlives its cache is never compacted while it waits: the shell's notice wakes it",
+          "expects": 2,
           "carried": "both",
           "why": "real too: the host's background shells and their notice are no law yet"
         }

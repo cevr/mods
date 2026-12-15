@@ -72,7 +72,8 @@ const hostRef = (model: ModelRef) =>
   })
 
 export const fromContext = (ctx: Plugin.Context): Layer.Layer<Sessions> => {
-  const cacheReads = CacheReads.fromContext(ctx)
+  // Only the last request and whether it compacted are read here (`cache` below), never what the session waits on.
+  const cacheReads = CacheReads.fromContext(ctx, () => Effect.succeed(false))
   return Layer.effect(
     Sessions,
     Effect.gen(function* () {

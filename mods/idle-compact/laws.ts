@@ -51,6 +51,8 @@ export interface World {
   readonly agents: Readonly<Record<string, { readonly cacheTTL?: string }>>
   /** Sessions whose compaction the host refuses. */
   readonly refuse?: ReadonlyArray<string>
+  /** Sessions whose start the pool holds. */
+  readonly held?: ReadonlyArray<string>
   /** How a session of each agent compacts, as the orchestrate plugin answers; for any other agent the answer fails. */
   readonly checkpoint: Readonly<Record<string, "summary" | "derived">>
 }
@@ -73,6 +75,7 @@ const WORLD: World = {
   location: { directory: "/work" },
   sessions: {
     idle: { title: "Idle", messages: [{ kind: "user" }, request(1_000, { input: 2_000, read: 70_000, write: 3_000 })] },
+    "idle-held": { title: "Idle, its start held", messages: [{ kind: "user" }, request(1_000, { input: 2_000, read: 70_000, write: 3_000 })] },
     compacted: { messages: [request(1_000, { input: 10, read: 90_000, write: 0 }), { kind: "compaction" }] },
     again: { messages: [{ kind: "compaction" }, request(5_000, { input: 10, read: 0, write: 8_000 }, "openai", "gpt-5.6")] },
     fresh: { messages: [{ kind: "user" }] },
@@ -119,6 +122,7 @@ const WORLD: World = {
   ],
   agents: { build: {}, verifier: { cacheTTL: "5m" } },
   refuse: ["refused"],
+  held: ["idle-held"],
   checkpoint: { build: "summary", verifier: "summary", orchestrator: "derived" },
 }
 
@@ -206,11 +210,14 @@ export const sessionsLaws = (name: string, bench: (world: World) => Effect.Effec
         }),
       ))
 
-    test("a running execution, a running subagent and a subagent's own session are told", () =>
+    test("a running execution, a running subagent, a held start and a subagent's own session are told", () =>
       check(bench, () =>
         Effect.gen(function* () {
           expect((yield* facts("turn")).running).toBe(true)
           expect((yield* facts("parent")).busy).toEqual(["subagent worker"])
+          // A start the pool holds is waited on as the work is.
+          expect((yield* facts("idle-held")).busy).toEqual(["a start the pool holds"])
+          expect((yield* facts("idle")).busy).toEqual([])
           expect((yield* facts("done")).child).toBe(true)
         }),
       ))

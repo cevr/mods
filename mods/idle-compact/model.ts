@@ -18,9 +18,9 @@
 //   reads an orchestrator's hundreds of subagent ends would each make.
 // - The timer fires: the facts are read again, and the session compacts only
 //   if nothing woke it while they were read.
-// - Background work as the session goes idle (`background`) is kept to log
-//   with the decision; it does not hold the timer back (idle.ts). Its notice
-//   wakes the session (`woke`), which cancels the timer if it comes first.
+// - Background work of its own as the session goes idle (`background`) is what
+//   it waits on: no timer is set while it runs (idle.ts). Its notice wakes the
+//   session (`woke`), and the settle after decides again.
 //
 // Each decision is one line: scheduled (in how long, the lifetime, the
 // prompt's tokens), compacting, or not compacting and why, with the trigger,

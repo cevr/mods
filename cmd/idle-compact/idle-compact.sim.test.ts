@@ -215,26 +215,15 @@ seeded("with background compaction on, the idle compaction swaps in the summary 
 )
 
 seeded(
-  "a session idle behind a background shell that outlives its cache is compacted a margin from expiry, before the shell's notice wakes it",
+  "a session idle behind its own background shell that outlives its cache is never compacted while it waits: the shell's notice wakes it",
   ({ seed, expect }) =>
     Effect.gen(function* () {
       const result = yield* run(seed, { background: true })
-      const compaction = result.seen.find((item) => item.kind === "compaction")
-      expect(compaction).toBeDefined()
-      // The cache's last refresh: the turn's last request before the compaction, the one after the shell started.
+      // The shell's notice woke the session once it ended, past the cache's lifetime.
       const turns = result.seen.filter((item) => item.kind === "turn")
-      expect(turns.filter((item) => item.at < (compaction?.at ?? 0))).toHaveLength(2)
-      const compacting = result.started.find((item) => item.kind === "compaction")
-      const due = dueAfter(result.started.filter((item) => item.kind === "primary" && item.at < (compacting?.at ?? 0)))
-      expect(compaction?.at).toBeGreaterThanOrEqual(due)
-      expect(compaction?.at).toBeLessThan(due + 5_000)
-      // The shell was still running then: its notice woke the session afterwards, onto the summary.
-      const wake = turns.find((item) => item.at > (compaction?.at ?? 0))
+      const wake = turns.find((item) => item.at >= (turns[0]?.at ?? 0) + BACKGROUND_SECONDS * 1_000)
       expect(wake).toBeDefined()
-      expect(wake?.at).toBeGreaterThanOrEqual((turns[0]?.at ?? 0) + BACKGROUND_SECONDS * 1_000)
-      expect(result.seen.filter((item) => item.kind === "compaction")).toHaveLength(1)
-      const [summary] = compactions(result.late)
-      expect(summary?.status).toBe("completed")
-      expect(line(result.late)).toContain(`sleep ${BACKGROUND_SECONDS}`)
+      // Nothing compacted it while it waited on the shell.
+      expect(result.seen.filter((item) => item.kind === "compaction" && item.at < (wake?.at ?? 0))).toEqual([])
     }),
 )

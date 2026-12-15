@@ -81,6 +81,7 @@ const host = (world: World, compacted: Array<string>): Host => {
         onNone: () => Effect.fail(`no way for ${agent}`),
         onSome: Effect.succeed,
       }),
+    held: (id) => Effect.succeed((world.held ?? []).includes(id)),
   }
 }
 

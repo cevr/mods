@@ -81,11 +81,12 @@ describe("when an idle session compacts", () => {
     expect(due(facts({ child: true }), 0, { ...POLICY, subagents: true })._tag).toBe("Due")
   })
 
-  test("background subagents and jobs do not hold an idle session back: it is due as if none ran", () => {
-    // Their notice would wake the session after the cache expired; a notice that comes first cancels the timer instead.
-    const background = ["subagent reviewer", "shell codex-bridge wait"]
-    expect(due(facts({ busy: background }, { ttl: Option.some(HOUR) }), 0, POLICY)).toEqual(due(facts({}, { ttl: Option.some(HOUR) }), 0, POLICY))
-    expect(at(due(facts({ busy: background }, { ttl: Option.some(HOUR) }), 0, POLICY))).toBe(55 * MINUTE)
+  test("never while it waits on its own background work or a held start, at any time in its cache's lifetime", () => {
+    // That work wakes it when it ends, keep-warm holding its cache warm till then: compacted, the wake writes it whole.
+    for (const busy of [["subagent reviewer"], ["shell codex-bridge wait"], ["a start the pool holds"]]) {
+      for (const now of [0, 30 * MINUTE, 55 * MINUTE, HOUR - 1]) expect(reason(due(facts({ busy }, { ttl: Option.some(HOUR) }), now, POLICY))).toBe("waiting")
+    }
+    expect(at(due(facts({}, { ttl: Option.some(HOUR) }), 0, POLICY))).toBe(55 * MINUTE)
   })
 
   test("never twice for one cache, and not before a first request", () => {

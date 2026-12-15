@@ -36,7 +36,7 @@ import { mkdirSync, writeFileSync } from "node:fs"
 import { testHostOptions } from "../../scripts/test-host.ts"
 import { join } from "node:path"
 import { externalInput, matchingInput, readScratchFileSync, scratchInput } from "../read-path.ts"
-import { BACKGROUND_TASK, EARLY_MS, LATE_MS, MARGIN_SECONDS, PRECOMPUTE_TASK, serve, TASK, TTL_SECONDS, WAKE_MS, type Seen } from "./sim.ts"
+import { BACKGROUND_SECONDS, BACKGROUND_TASK, EARLY_MS, LATE_MS, MARGIN_SECONDS, PRECOMPUTE_TASK, serve, TASK, TTL_SECONDS, WAKE_MS, type Seen } from "./sim.ts"
 import { stamp, watchdog } from "../hang-guard.ts"
 
 export interface Spec {
@@ -169,12 +169,10 @@ try {
   await sleep(turn + EARLY_MS - stamp())
   const early = await opencode.sessions.context({ sessionID: session.id })
   let late = early
-  // The background run waits on past the compaction for the shell's notice to wake the session.
-  const woke = () => {
-    const compaction = sim.seen.find((item) => item.kind === "compaction")
-    return compaction !== undefined && sim.seen.some((item) => item.kind === "turn" && item.at > compaction.at)
-  }
-  const done = () => (spec.background ? compacted(late) && woke() : compacted(late))
+  // The background run waits for the shell's notice to wake the session: it waits on the shell uncompacted.
+  const first = sim.seen.find((item) => item.kind === "turn")?.at ?? turn
+  const woke = () => sim.seen.some((item) => item.kind === "turn" && item.at >= first + BACKGROUND_SECONDS * 1_000)
+  const done = () => (spec.background ? woke() : compacted(late))
   const deadline = watchdog(Math.max(0, turn + (spec.background ? WAKE_MS : LATE_MS) - stamp()))
   while (!deadline.expired() && !done()) {
     await sleep(500)

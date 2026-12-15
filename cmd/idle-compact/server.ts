@@ -17,10 +17,9 @@
  *   background summary of an idle session, which no settle follows) refreshes
  *   the cache without cancelling: a timer set is set again from it.
  * - `session.inbox.enqueued`, `session.execution.started`: the timer is cancelled.
- * - `experimental.idle`: the background work still running as the session
- *   goes idle, logged with the decision. It does not hold the timer back: its
- *   notice would wake the session after the cache expired, so the session
- *   compacts on time, and a notice that comes first cancels the timer.
+ * - `experimental.idle`: the background work of its own still running as the
+ *   session goes idle (a descendant's wakes that descendant, not it): the
+ *   session waits on it, and is not compacted while it waits (idle.ts).
  * - `session.execution.succeeded`/`failed`/`interrupted`: decide, set the timer.
  * - `session.deleted`: the session is forgotten. Disposing the plugin ends every timer.
  * - At start, and on `provider.updated`, `model.updated` or `agent.updated` of
@@ -72,6 +71,7 @@ import * as OpenCodeMoves from "@dotfiles/opencode-idle-compact/opencode/moves"
 import * as OpenCodeSessions from "@dotfiles/opencode-idle-compact/opencode/sessions"
 import type { Policy } from "@dotfiles/opencode-idle-compact/idle"
 import type { MoveQuestion, Moves, Sessions } from "@dotfiles/opencode-idle-compact/service"
+import { readHeldSend } from "@dotfiles/opencode-pool/refuse"
 import { type MoveAnswer, POOL_STATUS } from "@dotfiles/opencode-pool/status"
 
 /**
@@ -119,9 +119,15 @@ export const askPool = (ctx: Pick<Plugin.Context, "rpc">) => (question: MoveQues
     ),
   )
 
+/** Whether the pool holds the session's start (its `heldSend` answers `held`); the pool then wakes it. */
+export const heldByPool = (ctx: Pick<Plugin.Context, "rpc">) => (sessionID: string) =>
+  ctx.rpc(POOL_STATUS).heldSend({ sessionID }).pipe(
+    Effect.map((answer) => Option.exists(readHeldSend(answer), (read) => read.state === "held")),
+  )
+
 /** The outside systems as OpenCode provides them. */
 export const live = (ctx: Plugin.Context): Layer.Layer<Externals> =>
-  Layer.merge(OpenCodeSessions.fromContext(ctx), OpenCodeMoves.layer(askPool(ctx)))
+  Layer.merge(OpenCodeSessions.fromContext(ctx, heldByPool(ctx)), OpenCodeMoves.layer(askPool(ctx)))
 
 const WAKES = ["session.inbox.enqueued", "session.execution.started"] as const
 const ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
@@ -185,7 +191,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       yield* ctx.session.hook("experimental.idle", (event) =>
         compactor.background(
           event.sessionID,
-          event.background.map((job) => {
+          event.background.filter((job) => String(job.sessionID) === String(event.sessionID)).map((job) => {
             if (job.kind === "subagent") return `subagent ${job.agent}: ${job.description}`
             if (job.kind === "shell") return `shell ${job.command}`
             if (job.kind === "image") return `image ${job.path}`

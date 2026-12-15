@@ -10,6 +10,11 @@
 // - it is a main session, not a subagent's (unless the policy says so);
 // - no execution runs: no turn, no tool, no permission or question awaited
 //   (a foreground subagent is its parent's running tool call, so it counts);
+// - it waits on nothing of its own: no background subagent or shell it started
+//   still runs, and the pool holds no start of it. Such work wakes the session
+//   when it ends, and keep-warm holds the cache warm for that wake (the cache
+//   mod); compacted in the middle of the wait, the wake would write the new
+//   prefix whole (the daily riff of 2026-12-15);
 // - it made a request since its last compaction, which wrote that cache, and
 //   that request is not the first on top of the compaction's summary: the
 //   summary request is no model request of the session's, and the first one
@@ -23,13 +28,6 @@
 // - compacting costs less than the next request writing the whole prompt
 //   again (price.ts), when the catalog prices the model. An unpriced model
 //   compacts on the threshold alone.
-//
-// Background work does not hold it back. A subagent or shell the session
-// started in the background, still running while the session sits idle, wakes
-// it with a notice when it ends; if that is after the cache expires, the wake
-// writes the whole context again. So the timer runs as for any idle session,
-// and a notice that comes first wakes the session and cancels it. The work is
-// kept in the facts only to be logged with the decision.
 import { Data, Match, Option } from "effect"
 import { marginOf, type Margins } from "./cache.ts"
 import { type Bill, billOf, type Price } from "./price.ts"
@@ -89,7 +87,7 @@ export interface Facts {
   readonly child: boolean
   /** An execution runs: a turn, a tool, or a permission or question it awaits. */
   readonly running: boolean
-  /** Its background subagents and jobs still running, described: logged with the decision, never a reason to wait. */
+  /** What it waits on, described: its own background subagents and jobs still running, a start the pool holds. */
   readonly busy: ReadonlyArray<string>
   /** The last request since the last compaction, if any. */
   readonly last: Option.Option<LastRequest>
@@ -119,6 +117,7 @@ export interface Policy {
 export type Reason =
   | "subagent-session"
   | "running"
+  | "waiting"
   | "no-request"
   | "compacted"
   | "no-new-work"
@@ -227,6 +226,7 @@ export const beforeMove = (facts: Pick<Facts, "last" | "compacted" | "onSummary"
 export const due = (facts: Facts, now: number, policy: Policy): Decision => {
   const out = ruledOut(facts, policy)
   if (Option.isSome(out)) return skip(out.value)
+  if (facts.busy.length > 0) return skip("waiting")
   if (facts.compacted) return skip("compacted")
   if (Option.isNone(facts.last)) return skip("no-request")
   if (facts.onSummary) return skip("no-new-work")

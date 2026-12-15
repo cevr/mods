@@ -8,7 +8,8 @@
 //   while busy is later than idle.
 // - child: `Session.Info.parentID` (session.ts:34).
 // - busy: the session's newest children (`session.list({ parentID })`, a
-//   page of `CHILDREN`) that run, for the log.
+//   page of `CHILDREN`) that run, and a start of its own the pool holds (the
+//   pool's `heldSend`, asked by the plugin): what it waits on.
 // - catalog: the location's model, provider and agent lists (`model.list`,
 //   `provider.list`, `agent.list`), the fields the reads below take of them,
 //   as one key that tells a real catalog change from the host publishing an
@@ -58,7 +59,7 @@
 // normalized, with no trailing separator, and the same workspace.
 import { posix } from "node:path"
 import { Agent, type Plugin } from "@opencode/plugin/effect"
-import { Cause, DateTime, Duration, Effect, Layer, Option, Schema } from "effect"
+import { Array as Arr, Cause, DateTime, Duration, Effect, Layer, Option, Schema } from "effect"
 import { parseTTL, ttlOf } from "../cache.ts"
 import { CHECKPOINT_WAY, type Way, WayAnswer } from "../../orchestrate/checkpoint-way.ts"
 import type { Checkpoint, Facts, LastRequest } from "../idle.ts"
@@ -153,6 +154,8 @@ export interface Host {
   readonly compact: (sessionID: string) => Effect.Effect<void, unknown>
   /** How a session of `agent` compacts, as the orchestrate plugin decides it; fails when it cannot be asked. */
   readonly checkpoint: (agent: string) => Effect.Effect<Way, unknown>
+  /** Whether the pool holds the session's start (its `heldSend`): the pool wakes it when it opens. */
+  readonly held: (sessionID: string) => Effect.Effect<boolean, unknown>
 }
 
 /** How long the checkpoint's way may take to read before it stands unread: an in-process rpc answers at once. */
@@ -234,8 +237,14 @@ export const layer = (host: Host) =>
         ),
       facts: Effect.fn("Sessions.facts")(function* (sessionID: string) {
         const unreadable = (cause: unknown) => new SessionUnreadable({ sessionID, message: messageOf(cause) })
-        const [session, messages, children] = yield* Effect.all(
-          [host.session(sessionID), host.messages(sessionID), host.children(sessionID, CHILDREN)],
+        const [session, messages, children, held] = yield* Effect.all(
+          [
+            host.session(sessionID),
+            host.messages(sessionID),
+            host.children(sessionID, CHILDREN),
+            // A pool that cannot be asked holds nothing it can tell of.
+            host.held(sessionID).pipe(Effect.orElseSucceed(() => false)),
+          ],
           { concurrency: "unbounded" },
         ).pipe(Effect.mapError(unreadable))
         const found = lastRequest(messages)
@@ -287,7 +296,10 @@ export const layer = (host: Host) =>
         return {
           child: isChild(session),
           running: running(session),
-          busy: children.filter(running).map((child) => `subagent ${child.title ?? child.id}`),
+          busy: [
+            ...children.filter(running).map((child) => `subagent ${child.title ?? child.id}`),
+            ...Arr.filter(["a start the pool holds"], () => held),
+          ],
           last,
           compacted: found.compacted,
           onSummary: found.onSummary,
@@ -462,7 +474,7 @@ interface CompactHost {
 const RECENT = 50
 
 /** The host's reads and compaction through the plugin context. */
-export const hostOf = (ctx: Reads): Host => {
+export const hostOf = (ctx: Reads, held: Host["held"]): Host => {
   const location = { directory: ctx.location.directory }
   return {
     location: { directory: ctx.location.directory, workspaceID: ctx.location.workspaceID },
@@ -513,8 +525,9 @@ export const hostOf = (ctx: Reads): Host => {
         Effect.flatMap(Schema.decodeUnknownEffect(WayAnswer)),
         Effect.map((answer) => answer.way),
       ),
+    held,
   }
 }
 
-/** The OpenCode Sessions through the plugin context. */
-export const fromContext = (ctx: Reads) => layer(hostOf(ctx))
+/** The OpenCode Sessions through the plugin context, the pool's held starts read through `held`. */
+export const fromContext = (ctx: Reads, held: Host["held"]) => layer(hostOf(ctx, held))
