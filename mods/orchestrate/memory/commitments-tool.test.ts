@@ -1,5 +1,5 @@
 // The commitments handler over a memory record: a field its verb does not use is ignored and named in the answer; a
-// missing source_ref of an owner add is the session's user turn only when it holds exactly one; a value that would
+// missing source_ref of an owner add is the session's newest user turn; a value that would
 // change meaning (an id the record does not hold, a reason_class it does not know) is still refused.
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Layer, Option, Schema } from "effect"
@@ -55,16 +55,17 @@ describe("harmless extras", () => {
     }),
   )
 
-  it.effect("a missing source_ref is the session's user turn only when it holds exactly one; else the same refusal as before", () =>
+  it.effect("a missing source_ref is the session's newest user turn; with no user turn, or for a plan's add, the field is refused", () =>
     Effect.gen(function* () {
       const add: CommitmentsInput = { action: "add", source_kind: "owner-ask", parts: parts(["o1"]) }
       const one = yield* calls([add], [message("msg_1"), message("msg_2", "synthetic"), message("msg_3", "assistant")])
       expect(one.map((each) => each.ok)).toEqual([true])
       expect(one[0]?.text).toContain("source_ref ses_root/msg_1")
-      const refused = [{ ok: false, text: "commitments: add needs source_ref." }]
-      expect(yield* calls([add], [message("msg_1"), message("msg_2")])).toEqual(refused)
-      expect(yield* calls([add], [])).toEqual(refused)
-      expect(yield* calls([{ ...add, source_kind: "plan-part" }], [message("msg_1")])).toEqual(refused)
+      const newest = yield* calls([add], [message("msg_1"), message("msg_2")])
+      expect(newest[0]?.text).toContain("source_ref ses_root/msg_2")
+      const refused = (answers: ReadonlyArray<{ readonly ok: boolean; readonly text: string }>) => expect(answers.map((each) => [each.ok, each.text.split("\n")[0]])).toEqual([[false, "commitments: add needs source_ref."]])
+      refused(yield* calls([add], []))
+      refused(yield* calls([{ ...add, source_kind: "plan-part" }], [message("msg_1")]))
     }),
   )
 })

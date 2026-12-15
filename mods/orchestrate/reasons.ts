@@ -75,6 +75,24 @@ const isQuestionRef = (ref: string): boolean => {
 /** A canonical pointer: `<kind>/<slug>`, `owner-question/<session>:<q id>`, or `receipt/<path under the evidence root>`. */
 const POINTER = new RegExp(`^(?:(?:invariant|spec-item|commitment|unit)/${SLUG}|owner-question/${SLUG}:${SLUG}|receipt/${EVIDENCE_ROOT}/(?!(?:${SEGMENT}/)*\\.{1,2}(?:/|$))${SEGMENT}(?:/${SEGMENT})*)$`)
 
+/**
+ * A receipt's path as the record takes it, from the forms a caller writes it in: trimmed, a leading `./` dropped, and an
+ * absolute path inside `checkout` made relative to it. A path outside the checkout stays as given and is refused by name.
+ */
+export const receiptPathOf = (path: string, checkout: string): string => {
+  const given = path.trim()
+  const top = checkout.replace(/\/+$/, "")
+  const inside = Option.getOrElse(Option.map(Option.liftPredicate(given, (each) => top !== "" && each.startsWith(`${top}/`)), (each) => each.slice(top.length + 1)), () => given)
+  return inside.replace(/^(?:\.\/)+/, "")
+}
+
+/** A referent as the record takes it: its id trimmed, or its receipt's path in the checkout's form (`receiptPathOf`). */
+export const referentIn = (referent: ReferentInput, checkout: string): ReferentInput =>
+  Match.value(referent).pipe(
+    Match.when({ kind: "receipt" }, (receipt) => ({ ...receipt, path: receiptPathOf(receipt.path, checkout) })),
+    Match.orElse((named) => ({ ...named, id: named.id.trim() })),
+  )
+
 /** A referent, decoded: one of the six kinds, each with its own field. */
 export type Referent =
   | { readonly kind: "invariant" | "spec-item" | "commitment" | "unit" | "owner-question"; readonly id: string }

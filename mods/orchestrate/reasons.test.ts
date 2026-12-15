@@ -3,7 +3,7 @@
 // is node/evidence.test.ts (the domain fence keeps node:*, bun and the test helpers out of the root).
 import { describe, expect, test } from "bun:test"
 import { Option, Result } from "effect"
-import { EVIDENCE_ROOT, pointerOf, type Referent, type ReferentInput, reasonFrom, referentOf } from "./reasons.ts"
+import { EVIDENCE_ROOT, pointerOf, receiptPathOf, type Referent, type ReferentInput, reasonFrom, referentIn, referentOf } from "./reasons.ts"
 
 const why = <A>(result: Result.Result<A, string>) => Result.match(result, { onFailure: (reason) => reason, onSuccess: () => "taken" })
 
@@ -62,3 +62,15 @@ describe("the reason payload", () => {
   })
 })
 
+
+describe("a receipt's path in the checkout's form", () => {
+  const checkout = "/nonexistent/receipt-checkout"
+  test("an absolute path inside the checkout, a leading ./ and spaces are the checkout-relative path; one outside stays as given and is refused", () => {
+    const inside = `${EVIDENCE_ROOT}/r1/receipt.json`
+    for (const written of [`${checkout}/${inside}`, `${checkout}//${inside}`.replace("//", "/"), `./${inside}`, `././${inside}`, ` ${inside}`]) expect(receiptPathOf(written, `${checkout}/`)).toBe(inside)
+    const outside = `/nonexistent/elsewhere/${inside}`
+    expect(receiptPathOf(outside, checkout)).toBe(outside)
+    expect(why(reasonFrom("measured", { kind: "receipt", path: receiptPathOf(outside, checkout) }))).toContain("checkout-relative path")
+    expect(referentIn({ kind: "commitment", id: " a1 " }, checkout)).toEqual({ kind: "commitment", id: "a1" })
+  })
+})

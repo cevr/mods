@@ -93,7 +93,10 @@ describe("decodeRefusal", () => {
   const refusalOf = <A>(input: A) =>
     Result.match(Schema.decodeUnknownResult(CommitmentsSchema)(input), { onFailure: (error) => error.message, onSuccess: () => "decoded" })
   test("names a stray key by its position, a declared field by its name, and repeats no key or value the caller wrote", () => {
-    expect(refusalOf({ action: "release", id: "a", validated: true, [token]: 1 })).toBe("the call takes no key at position 3, 4 of its 4 (2 refused); a key's text is not repeated")
+    // The root's call ignores a key its top level does not know (never read); the worker's follow_up still refuses one.
+    expect(refusalOf({ action: "release", id: "a", validated: true, [token]: 1 })).toBe("decoded")
+    const followUpRefusal = Result.match(Schema.decodeUnknownResult(FollowUpInput)({ id: "a", title: "t", reason_class: "dependency", referent: { kind: "commitment", id: "b" }, validated: true, [token]: 1 }), { onFailure: (error) => error.message, onSuccess: () => "decoded" })
+    expect(followUpRefusal).toBe("the call takes no key at position 5, 6 of its 6 (2 refused); a key's text is not repeated")
     expect(refusalOf({ action: "add", source_kind: "plan-part", source_ref: "p", parts: [{ id: "x", [token]: 1 }] })).toBe(
       "the call's parts[0] takes no key at position 2 of its 2 (1 refused); a key's text is not repeated; the call's parts[0].title is missing",
     )

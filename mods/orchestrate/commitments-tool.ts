@@ -15,6 +15,7 @@ import {
 
   msOf,
   noticesOf,
+  laneOf,
   OWNER_KINDS,
   RANKS,
   ROOT,
@@ -28,7 +29,7 @@ import {
   TEXT_MAX,
 } from "./record.ts"
 import { CommitmentRecord, Evidence, type EvidenceRefused, type MainLine, type RecordFailed } from "./service.ts"
-import { dataOf, EVIDENCE_ROOT, KINDS_OF, lineOf, type QuestionSeen, type Reason, REASON_CLASSES, type ReasonClass, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom } from "./reasons.ts"
+import { dataOf, EVIDENCE_ROOT, KINDS_OF, lineOf, type QuestionSeen, type Reason, REASON_CLASSES, type ReasonClass, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom, referentIn } from "./reasons.ts"
 import { type Lane, lanesOf } from "./tools.ts"
 import { asked, type Facts, LISTED, ownersOf, type Standing, STANDINGS, standingOf, standingsOf, unroutedOf } from "./standing.ts"
 
@@ -104,8 +105,10 @@ export const decodeRefusal = (issue: SchemaIssue.Issue, keysAt: (path: ReadonlyA
  * A tool input that refuses a key its struct does not take, where a plain one drops it: a caller's `validated: true` or
  * any word of its own beside a reason is refused, never read as part of one (reasons.ts). Its JSON Schema is the struct's.
  * Every refusal of its decode is `decodeRefusal`'s, on the tool and the CLI alike: no key or value the caller wrote.
+ * With `topLevel` "ignore", a key the call's top level does not know is dropped before the decode, never read: it
+ * changes nothing the call does (the root's `commitments`); a key inside a value (a referent, a part) is still refused.
  */
-const exactInput = <S extends Schema.Struct<Schema.Struct.Fields>>(struct: S) =>
+const exactInput = <S extends Schema.Struct<Schema.Struct.Fields>>(struct: S, topLevel: "refuse" | "ignore" = "refuse") =>
   Schema.declareConstructor<S["Type"], S["Encoded"]>()(
     [toolInput(struct)],
     ([codec]) => {
@@ -115,8 +118,13 @@ const exactInput = <S extends Schema.Struct<Schema.Struct.Fields>>(struct: S) =>
             Option.filter(Predicate.isObject),
             Option.match({ onNone: () => [], onSome: (held) => Object.keys(held) }),
           )
+        const known = Object.keys(struct.fields)
+        const taken = Option.match(Option.liftPredicate(input, (value): value is object => topLevel === "ignore" && Predicate.isObject(value) && !Array.isArray(value)), {
+          onNone: () => input,
+          onSome: (held) => Object.fromEntries(Object.entries(held).filter(([key]) => known.includes(key))),
+        })
         return Effect.mapError(
-          SchemaParser.decodeUnknownEffect(codec)(input, { ...options, onExcessProperty: "error", errors: "all" }),
+          SchemaParser.decodeUnknownEffect(codec)(taken, { ...options, onExcessProperty: "error", errors: "all" }),
           (issue) => new SchemaIssue.InvalidValue({ message: decodeRefusal(issue, keysAt) }),
         )
       }
@@ -135,10 +143,10 @@ export const CommitmentsInput = exactInput(
     }),
     run: Schema.optional(Schema.String).annotate({ description: `add, word, list: the run (default "${DEFAULT_RUN}").` }),
     source_kind: Schema.optional(Schema.Literals(SOURCE_KINDS)).annotate({ description: "add: where the commitments come from. owner-answer and owner-ask are the owner's: closing one by decision tells the owner." }),
-    source_ref: Schema.optional(Schema.String).annotate({ description: "add: a pointer to the source: `<session>:<question id>`, `plan.md:12`, a spec's path." }),
+    source_ref: Schema.optional(Schema.String).annotate({ description: "add: a pointer to the source: `<session>:<question id>`, `plan.md:12`, a spec's path. An owner-ask or owner-answer with none: your newest user turn (or the turn ref names)." }),
     quote: Schema.optional(Schema.String).annotate({ description: "add: the owner's words, one line of at most 200 characters (owner-answer, owner-ask only). Where this host reads the session's turns, the words are read from his turn (ref) or his answer (source_ref a question) and this field is not used." }),
     ref: Schema.optional(Schema.String).annotate({
-      description: "add (owner-ask, owner-answer): his turn the words are from, `<session>/<message>`; default your newest user turn. decide of an owner's commitment: his later word that drops it, a user turn `<session>/<message>` or a question he answered (q<n> or `<session>:q<n>`).",
+      description: "add (owner-ask, owner-answer): his turn the words are from, `<session>/<message>`; default your newest user turn. decide of an owner's commitment: his later word that drops it, a user turn `<session>/<message>` or a question he answered (q<n> or `<session>:q<n>`); default: the referent, when it is an owner question.",
     }),
     plan: Schema.optional(Schema.String).annotate({ description: "add: the plan or placeholder commitment the parts split." }),
     parts: Schema.optional(Schema.Array(Part)).annotate({
@@ -146,7 +154,7 @@ export const CommitmentsInput = exactInput(
     }),
     id: Schema.optional(Schema.String).annotate({ description: "assign, release, decide, reopen, landed, history: the commitment." }),
     head: Schema.optional(Schema.String).annotate({ description: "landed: the commit (7 to 40 hex digits) that holds its work; it lands once git has it on the default branch." }),
-    owner_lane: Schema.optional(Schema.String).annotate({ description: "assign, order: the owner (a unit, or `root`)." }),
+    owner_lane: Schema.optional(Schema.String).annotate({ description: "assign, order: the owner (a unit, or `root`; a lane's workspace path names its unit). assign by the root with none: `root`." }),
     owner_session: Schema.optional(Schema.String).annotate({ description: "assign: the owner's session, when one holds it." }),
     after: Schema.optional(Schema.Array(AfterItem)).annotate({
       description: "assign: what it waits on, each { kind: commit-on-main | commitment-closed | date | manual, ref }; empty: due now.",
@@ -172,6 +180,7 @@ export const CommitmentsInput = exactInput(
     from: Schema.optional(Schema.String).annotate({ description: "import: the register's SQLite file (a copy)." }),
     map: Schema.optional(Schema.Literals(["ergo-register"])).annotate({ description: "import: the mapping, ergo-register." }),
   }),
+  "ignore",
 )
 export type CommitmentsInput = typeof CommitmentsInput.Type
 type Field = Exclude<keyof CommitmentsInput, "action">
@@ -199,8 +208,9 @@ export const REQUIRED = {
   assign: ["id", "owner_lane"],
   order: ["owner_lane", "ids"],
   release: ["id"],
-  decide: ["id", "why", "reason_class", "referent"],
-  defer: ["id", "reason_class", "referent"],
+  // reason_class is the one its referent allows when not named (`classOf`): a referent is what a reason needs.
+  decide: ["id", "why", "referent"],
+  defer: ["id", "referent"],
   reopen: ["id"],
   seen: ["ids"],
   word: ["word"],
@@ -974,29 +984,64 @@ const seenOf = (actor: Actor, now: number, ids: ReadonlyArray<string>) =>
 export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, reads: Reads) =>
   Effect.gen(function* () {
     const unused = unusedOf(input)
-    const used = usedOf(input, unused)
-    const sourced = yield* sourcedOf(used, reads)
+    const derived = derivedOf(usedOf(input, unused), actor, reads.checkout)
+    const sourced = yield* sourcedOf(derived.input, reads)
     const refused = inputRefusal(sourced.input)
     if (Option.isSome(refused)) return yield* Effect.fail(printable(refused.value))
     const answer = yield* answerUsed(sourced.input, actor, now, reads)
     const notes = [
-      ...Option.toArray(Option.map(sourced.ref, (ref) => printed`No source_ref was given: the session's one user turn is its source, source_ref ${printable(ref)}.`)),
+      ...Option.toArray(Option.map(sourced.ref, (ref) => printed`No source_ref was given: the session's newest user turn is its source, source_ref ${printable(ref)}.`)),
+      ...derived.notes,
       ...Arr.match(unused, { onEmpty: () => [], onNonEmpty: (fields) => [printed`${TOOL}: ignored ${printable(fields.join(", "))}, which ${printable(input.action)} does not take (it takes ${printable(FIELDS[input.action].join(", "))}).`] }),
     ]
     return Arr.match(notes, { onEmpty: () => answer, onNonEmpty: (lines) => joined([answer, ...lines], printable("\n")) })
   })
 
+/** `f` over an optional field's value when the call gave one; an absent one stays absent. */
+const given =
+  <A>(f: (value: NonNullable<A>) => NonNullable<A>) =>
+  (value: A) =>
+    Option.getOrUndefined(Option.map(Option.fromNullishOr(value), f))
+
 /**
- * An owner add with no source_ref, where the host reads turns: its source is the session's user turn when the session
- * holds exactly one, so nothing is guessed; else the call as it is, which the missing field refuses as before.
+ * A call with the fields the tool can derive itself filled in, each named in a note, and the forms a caller writes a
+ * value in normalised: what a fully spelled call would have said, never a guess. An assign by the root with no owner
+ * owns it as the root's (its session the caller's or none); a decide whose referent is an owner question takes that
+ * question as his word (ref); an owner given as its workspace's path is that lane's unit; ids are trimmed; a receipt's
+ * path is the checkout's (reasons.ts `receiptPathOf`).
+ */
+export const derivedOf = (input: CommitmentsInput, actor: Actor, checkout: string) => {
+  const trim = (id: string) => id.trim()
+  const lanes = Struct.evolve(input, {
+    id: given<CommitmentsInput["id"]>(trim),
+    ids: given<CommitmentsInput["ids"]>((ids) => ids.map(trim)),
+    owner_lane: given<CommitmentsInput["owner_lane"]>(laneOf),
+    parts: given<CommitmentsInput["parts"]>((parts) => parts.map((part) => Struct.evolve(part, { owner_lane: given<typeof part.owner_lane>(laneOf) }))),
+    referent: given<CommitmentsInput["referent"]>((referent) => referentIn(referent, checkout)),
+  })
+  const ownsItself = lanes.action === "assign" && Predicate.isUndefined(lanes.owner_lane) && actor.role === ROOT && (Predicate.isUndefined(lanes.owner_session) || lanes.owner_session === actor.id)
+  const owned = Option.match(Option.liftPredicate(lanes, () => ownsItself), { onNone: () => lanes, onSome: (each) => ({ ...each, owner_lane: ROOT }) })
+  const question = Option.filter(
+    Option.flatMap(Option.fromUndefinedOr(owned.referent), Option.liftPredicate((referent): referent is Extract<ReferentInput, { readonly id: string }> => "id" in referent && referent.kind === "owner-question")),
+    () => owned.action === "decide" && Predicate.isUndefined(owned.ref),
+  )
+  return {
+    input: Option.match(question, { onNone: () => owned, onSome: (referent) => ({ ...owned, ref: referent.id }) }),
+    notes: Arr.filter([printed`No owner_lane was given: the root owns it, owner_lane ${printable(ROOT)}.`], () => ownsItself),
+  }
+}
+
+/**
+ * An owner add with no source_ref, where the host reads turns: its source is the session's newest user turn, the turn a
+ * quote is read from when no ref is named; else the call as it is, which the missing field refuses as before.
  */
 const sourcedOf = (input: CommitmentsInput, reads: Reads): Effect.Effect<{ readonly input: CommitmentsInput; readonly ref: Option.Option<string> }> => {
   const unsourced = { input, ref: Option.none<string>() }
   if (input.action !== "add" || Predicate.isNotUndefined(input.source_ref) || Predicate.isUndefined(input.source_kind) || !OWNER_KINDS.includes(input.source_kind) || Predicate.isUndefined(reads.turn)) return Effect.succeed(unsourced)
-  return Effect.map(Effect.orElseSucceed(reads.turn(Option.none()), () => Option.none<Turn>()), (newest) =>
-    Option.match(Option.filter(newest, (turn) => turn.among === 1), {
+  return Effect.map(Effect.orElseSucceed(reads.turn(Option.fromUndefinedOr(input.ref)), () => Option.none<Turn>()), (turn) =>
+    Option.match(turn, {
       onNone: () => unsourced,
-      onSome: (turn) => ({ input: { ...input, source_ref: turn.ref }, ref: Option.some(turn.ref) }),
+      onSome: (each) => ({ input: { ...input, source_ref: each.ref }, ref: Option.some(each.ref) }),
     }),
   )
 }

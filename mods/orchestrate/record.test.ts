@@ -1,7 +1,7 @@
 // The record's domain: who may make each move, what each refuses, and what the fold keeps, without a store.
 import { describe, expect, test } from "bun:test"
 import { Hash, Option, Result } from "effect"
-import { type Actor, closeKindOf, type Command, type Commitment, Command as Commands, type Context, contextForFiling, decide, EMPTY, fold, PartInput, type Snapshot } from "./record.ts"
+import { type Actor, closeKindOf, type Command, type Commitment, Command as Commands, type Context, contextForFiling, decide, EMPTY, fold, laneOf, PartInput, type Snapshot, tokenRefusal } from "./record.ts"
 import type { ReasonData } from "./reasons.ts"
 import { decideCommand as decideBounded } from "./standing.ts"
 
@@ -280,5 +280,14 @@ describe("reasons", () => {
     // A plan that is no open owner-answer closes nothing.
     const plain = after([[add(["p"])], [Commands.cases.add.make({ ...split, plan: Option.some("p") })]])
     expect(Option.map(row(plain, "p"), (each) => each.state)).toEqual(Option.some("open"))
+  })
+})
+
+describe("a lane named by its workspace's path", () => {
+  test("is the unit its last segment names; a name is kept as given, trimmed; a bare root path is still refused as an owner", () => {
+    for (const written of ["/nonexistent/.work/mods/lane-x", "/nonexistent/.work/mods/lane-x/", "~/Developer/.work/mods/lane-x", " lane-x "]) expect(laneOf(written)).toBe("lane-x")
+    expect(laneOf("root")).toBe("root")
+    expect(Option.isSome(tokenRefusal("the owner", laneOf("/")))).toBe(true)
+    expect(Option.isSome(tokenRefusal("the owner", laneOf("~")))).toBe(true)
   })
 })

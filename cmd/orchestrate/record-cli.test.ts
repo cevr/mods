@@ -316,7 +316,7 @@ simulationTest(
         ]
         expect(outcomes).toEqual([
           [0, "commitments: added a1, a2. Unowned until assigned: a1, a2."],
-          [1, "commitments: decide needs reason_class."],
+          [1, expect.stringContaining("commitments: decide needs referent.")],
           [1, expect.stringContaining("reason_class")],
           [0, expect.stringMatching(/^commitments: invariant one-writer declared: docs\/record\.md#one-writer at [0-9a-f]{12}; /)],
           [0, "commitments: a1 closed by decision, guarantee invariant/one-writer."],

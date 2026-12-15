@@ -593,6 +593,16 @@ const when = (refused: boolean, reason: string): Option.Option<string> => Option
 
 /** A slug id, or why not. */
 export const idRefusal = (id: string): Option.Option<string> => when(!ID.test(id), `the id is not a slug (letters, digits, ".", "_", "-", at most 80, starting with a letter or digit); the value is not repeated`)
+/**
+ * A lane as the record names it: a path to its workspace (absolute, or under `~`) names the unit its last segment is, the
+ * name the lane hook gave it; anything else as given, trimmed. A path's segment that is no token is still refused, as
+ * any owner is (`tokenRefusal`).
+ */
+export const laneOf = (value: string): string => {
+  const given = value.trim()
+  if (!/^[/~]/.test(given)) return given
+  return Option.getOrElse(Arr.last(given.split("/").filter((segment) => segment !== "")), () => given)
+}
 /** A one-token name (a lane, a session, a commit, a word), or why not. */
 export const tokenRefusal = (what: string, value: string): Option.Option<string> => when(!TOKEN.test(value), `${what} is not one token of at most 120 characters; the value is not repeated`)
 /** One line of at most `max` characters that says something, or why not. */

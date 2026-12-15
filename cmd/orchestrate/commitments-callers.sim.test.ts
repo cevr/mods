@@ -55,7 +55,7 @@ seeded("a worker cannot file a follow-up without a checked reason, nor the root 
       expect([bare.error, bare.text.includes("reason")]).toEqual([true, true])
       expect((yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "plan-part", source_ref: "plan-a", parts: [{ id: "delayed-piece", title: "Retain a result for retry", rank: "D" }] })).error).toBe(false)
       const prose = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "skip a check" })
-      expect([prose.error, prose.text.replace(/^Error: /, "")]).toEqual([true, "commitments: decide needs reason_class."])
+      expect([prose.error, prose.text.replace(/^Error: /, "")]).toEqual([true, expect.stringContaining("commitments: decide needs referent.")])
       const outcomes = yield* Effect.forEach(
         [
           [child, FOLLOW_UP, { id: "s1", title: "t", reason_class: "dependency", referent: { kind: "unit", id: "u1" } }],
