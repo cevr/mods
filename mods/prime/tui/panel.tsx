@@ -20,7 +20,7 @@ import { markAt, Words } from "./words.tsx"
 import { roleColor, toneColor } from "./tone.ts"
 
 /** A width read from the box that draws it, the terminal's less the dock's caret column until the first layout. */
-function useWidth(report?: (width: number) => void) {
+export function useWidth(report?: (width: number) => void) {
   const terminal = useTerminalDimensions()
   const [measured, setMeasured] = createSignal(0)
   return {

@@ -9,7 +9,7 @@ import { pendingIn } from "@dotfiles/opencode-model-next/pending"
 import { isLive as isPaneWorkerLive } from "@dotfiles/opencode-pane-agent/worker"
 import type { BoxRenderable, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { Option } from "effect"
+import { Boolean as Bool, Option } from "effect"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
 import {
   cost,
@@ -17,16 +17,14 @@ import {
   plural,
   splashAgent,
   splashModel,
-  trayModel,
-  trayModelQueued,
-  usageLabel,
 } from "../chrome.ts"
-import { inboxOf, LEADER_REST, leaderLabel, loader, loaderWord, queuedRow, SEND_COMMAND, sendHint, waitingPrompts } from "../pending.ts"
+import { type HintLeft, hintRow, type Run, runsText, trayRow } from "../composer-rows.ts"
+import { inboxOf, loader, loaderWord, queuedRow, SEND_COMMAND, sendHint, waitingPrompts } from "../pending.ts"
 import { elapsed } from "../clock.ts"
 import { GOAL_LINGER_MS, goalLine, goalShown, type Goal } from "../goal.ts"
 import { startingLine } from "../starting.ts"
 import { dockSegments, jobRows, jobsOf, runningRows } from "../jobs.ts"
-import { type HintMove, navigationHint, neighbour, othersWorking, subagentOrder, topTitle } from "../subagent.ts"
+import { type HintMove, neighbour, othersWorking, subagentOrder, topTitle } from "../subagent.ts"
 import { UPDATE_LEAD, UPDATE_REST, upstreamNotice } from "../update.ts"
 import { AUTOMATIONS_TAB } from "../wakes.ts"
 import { markText, type Piece, type TabCounts, tabLine } from "../tabline.ts"
@@ -35,6 +33,7 @@ import { useWorking, working } from "./family.ts"
 import type { Host } from "./host.ts"
 import { HOME_TAB } from "../dock.ts"
 import { HintText } from "./dock.tsx"
+import { useWidth } from "./panel.tsx"
 import { shellsOf } from "./jobs.tsx"
 import { Words } from "./words.tsx"
 import { DockBody, useDockNav } from "./dock-nav.tsx"
@@ -178,45 +177,67 @@ export function Splash(props: { host: Host; sessionID: string }) {
  * never jumps.
  */
 export function HintLine(props: { host: Host; sessionID: string }) {
-  const send = createMemo(() =>
-    sendHint({
-      shortcut: props.host.shortcut(SEND_COMMAND),
-      running: props.host.status(props.sessionID) === "running",
-      waiting: waitingPrompts(inboxOf(props.host, props.sessionID)).length,
-    }),
+  const theme = () => props.host.theme()
+  const now = useNow(() => Option.isSome(props.host.starting()))
+  // While a leader chord waits for its next key, that takes the hint's place, until the chord completes, is
+  // cancelled or times out; while the service or its plugins start, that does: a prompt sent then waits for it.
+  const left = createMemo(
+    (): HintLeft =>
+      Option.match(props.host.leader(), {
+        onSome: (keys) => ({ kind: "leader", keys }),
+        onNone: () =>
+          Bool.match(Option.isSome(props.host.starting()), {
+            onTrue: () => ({ kind: "starting", line: startingLine(props.host.starting(), now()) }),
+            onFalse: () => ({
+              kind: "send",
+              hint: sendHint({
+                shortcut: props.host.shortcut(SEND_COMMAND),
+                running: props.host.status(props.sessionID) === "running",
+                waiting: waitingPrompts(inboxOf(props.host, props.sessionID)).length,
+              }),
+            }),
+          }),
+      }),
+  )
+  const { width, measure } = useWidth()
+  // Fitted to its own width (../composer-rows.ts `hintRow`): short forms, then whole segments dropped, never a cut.
+  const row = createMemo(() =>
+    hintRow(width(), { left: left(), update: props.host.update(), upstream: Option.fromNullishOr(upstreamNotice(props.host.upstream(), props.host.installed())) }),
+  )
+  // A lead reads brighter: a leader's keys in the accent, a notice's lead muted, the rest faint.
+  const runs = (shown: ReadonlyArray<Run>, lead: RGBA) => (
+    <For each={shown}>{(run) => <span style={{ fg: Bool.match(run.tone === "lead", { onTrue: () => lead, onFalse: () => theme().text.faint }) }}>{run.text}</span>}</For>
   )
   return (
-    <box flexDirection="row" justifyContent="space-between" gap={2} height={1} marginTop={1} flexShrink={0}>
-      {/* While a leader chord waits for its next key, that takes the hint's place, until the chord completes, is
-          cancelled or times out. */}
+    <box
+      flexDirection="row"
+      justifyContent="space-between"
+      gap={2}
+      height={1}
+      marginTop={1}
+      flexShrink={0}
+      onSizeChange={measure}
+    >
       <Show
-        when={Option.getOrUndefined(props.host.leader())}
+        when={left().kind === "starting"}
         fallback={
-          /* While the service or its plugins start, that takes the hint's place: a prompt sent then waits for it. */
-          <Show
-            when={Option.isSome(props.host.starting())}
-            fallback={
-              // opentui before 0.9 never painted a text's own left padding: these cells only reserved room on the right.
-              <text wrapMode="none" truncate fg={props.host.theme().text.faint} paddingRight={GUTTER}>
-                {send()}
-              </text>
-            }
-          >
-            <box paddingLeft={GUTTER} flexShrink={1}>
-              <StartingNotice host={props.host} />
-            </box>
-          </Show>
+          // opentui before 0.9 never painted a text's own left padding: these cells only reserved room on the right.
+          <text wrapMode="none" flexShrink={0} fg={theme().text.faint} paddingRight={GUTTER}>
+            {runs(row().left, theme().hue.accent[300])}
+          </text>
         }
       >
-        {(keys) => (
-          // Drawn where the send hint is, so the same right-hand reserve (see above).
-          <text wrapMode="none" truncate fg={props.host.theme().text.faint} paddingRight={GUTTER}>
-            <span style={{ fg: props.host.theme().hue.accent[300] }}>{leaderLabel(keys())}</span>
-            {LEADER_REST}
+        <box paddingLeft={GUTTER} flexShrink={0}>
+          <text wrapMode="none" flexShrink={0} fg={theme().text.faint}>
+            {runs(row().left, theme().text.muted)}
           </text>
-        )}
+        </box>
       </Show>
-      <UpdateNotice host={props.host} />
+      <Show when={row().right.length > 0}>
+        <text wrapMode="none" flexShrink={0} fg={theme().text.faint}>
+          {runs(row().right, theme().text.muted)}
+        </text>
+      </Show>
     </box>
   )
 }
@@ -301,14 +322,12 @@ const DOCK_SEP = "  ·  "
 
 export function Dock(props: { host: Host; sessionID?: string }) {
   const theme = () => props.host.theme()
-  const usage = createMemo(() => (props.sessionID ? usageLabel(props.host.usage(props.sessionID)) : undefined))
   // A switch queued for the session (mods/model-next, in its metadata) shows beside the model until it applies.
   const queuedNext = () =>
     Option.map(
       Option.flatMap(Option.flatMap(Option.fromNullishOr(props.sessionID), (id) => Option.fromNullishOr(props.host.session(id))), pendingIn),
-      (queued) => trayModel({ providerID: queued.model.providerID, modelID: queued.model.id, variant: queued.model.variant }),
+      (queued) => ({ providerID: queued.model.providerID, modelID: queued.model.id, variant: queued.model.variant }),
     )
-  const model = createMemo(() => trayModelQueued(trayModel(props.host.model()), queuedNext()))
   // A subagent waiting on a shell or subagent of its own that still runs is idle to the host but counts, as its row does.
   const busy = useWorking(props.host, () => Option.fromNullishOr(props.sessionID))
   const paneWorkers = props.host.paneAgents(() => Option.fromNullishOr(props.sessionID))
@@ -356,6 +375,18 @@ export function Dock(props: { host: Host; sessionID?: string }) {
       notices: notices(),
     }),
   )
+  // The tray's row at its own width: the way to move, the model and the usage (../composer-rows.ts `trayRow`).
+  const trayWidth = useWidth()
+  const tray = createMemo(() =>
+    trayRow(trayWidth.width(), {
+      model: Option.fromNullishOr(props.host.model()),
+      queued: queuedNext(),
+      usage: Option.flatMap(Option.fromNullishOr(props.sessionID), (id) => Option.fromNullishOr(props.host.usage(id))),
+      child: child(),
+      others: others(),
+      counted: shown() && subagents() > 0,
+    }),
+  )
   // Each count is a tab of the dock, and a click on it gives the dock the keys there (Pressable, brighter under the
   // pointer), as Down from the prompt and ←/→ do.
   const nav = useDockNav(props.host, {
@@ -383,15 +414,21 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   return (
     <box flexDirection="column" flexGrow={1} flexShrink={1}>
       {/* Right under the composer: the way to move (in a session down to its subagents, in a subagent back to its parent and across), then the model and usage at the right. */}
-      <box flexDirection="row" height={1} gap={2}>
+      {/* Fitted to its own width (../composer-rows.ts `trayRow`): short forms, then whole segments dropped, never a cut. */}
+      <box
+        flexDirection="row"
+        height={1}
+        gap={2}
+        onSizeChange={trayWidth.measure}
+      >
         {/* A click on the way back or on an arrow across moves as its key does. */}
-        <box flexDirection="row" flexShrink={1}>
-          <For each={navigationHint({ child: child(), others: others() })}>
+        <box flexDirection="row" flexShrink={0}>
+          <For each={tray().left}>
             {(part) => (
               <Show
                 when={part.move}
                 fallback={
-                  <text wrapMode="none" truncate fg={theme().text.faint} flexShrink={1}>
+                  <text wrapMode="none" fg={theme().text.faint} flexShrink={0}>
                     {part.text}
                   </text>
                 }
@@ -402,8 +439,8 @@ export function Dock(props: { host: Host; sessionID?: string }) {
           </For>
         </box>
         <box flexGrow={1} />
-        <text wrapMode="none" truncate fg={theme().text.faint}>
-          {[model(), usage()].filter(Boolean).join(" · ")}
+        <text wrapMode="none" flexShrink={0} fg={theme().text.faint}>
+          {runsText(tray().right)}
         </text>
       </box>
       <box height={1} border={["top"]} borderColor={theme().border.base} />

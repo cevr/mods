@@ -49,6 +49,38 @@ export function usageLabel(usage: Usage | undefined) {
   return usage.cache === undefined ? context : `${context} · cache ${usage.cache}%`
 }
 
+/**
+ * The usage's short form: `42%/99%`, the context share then the latest turn's cache share; `42%` with no cache
+ * figure yet, and the token count (`64k/0%`) where the host does not know the window.
+ */
+export function usageShort(usage: Usage) {
+  const context = Option.match(Option.fromNullishOr(usage.percent), { onNone: () => compactTokens(usage.tokens), onSome: (percent) => `${percent}%` })
+  return Option.match(Option.fromNullishOr(usage.cache), { onNone: () => context, onSome: (cache) => `${context}/${cache}%` })
+}
+
+/** The families a model id names, its short form: the first of these that is a whole part of the id. */
+const FAMILIES = ["fable", "opus", "sonnet", "haiku", "mythos", "gemini", "grok", "kimi", "glm", "qwen", "deepseek", "llama", "mistral"]
+
+/** Parts of an id that say nothing of the model: versions, dates and release words. */
+const NOISE = /^(v?\d[\d.]*[a-z]?|latest|preview|instruct|chat|exp|experimental|thinking|beta|alpha|it|hf|fp\d+)$/
+
+/**
+ * A model id's short form, one word: its family where it names one (`claude-fable-5-2` → `fable`,
+ * `gemini-2.5-pro` → `gemini`), `gpt-` with its version for OpenAI's (`gpt-5.1-codex` → `gpt-5.1`), else its
+ * last part that is not a version, a date or a release word, whole (`acme/models/nova-max-instruct-2025-11-01` →
+ * `max`).
+ */
+export function modelWord(modelID: string) {
+  const name = modelID.slice(modelID.lastIndexOf("/") + 1).toLowerCase()
+  const parts = name.split(/[-_:\s]+/).filter(Boolean)
+  return Option.firstSomeOf([
+    Option.map(Option.fromNullishOr(/(?:^|[^a-z])gpt-(\d+(?:\.\d+)?[a-z]?)(?=$|[^a-z0-9.])/.exec(name)), (gpt) => `gpt-${gpt[1]}`),
+    Option.fromNullishOr(FAMILIES.find((word) => parts.includes(word))),
+    Option.fromNullishOr(parts.filter((part) => !NOISE.test(part)).at(-1)),
+    Option.fromNullishOr(parts.at(-1)),
+  ]).pipe(Option.getOrElse(() => name))
+}
+
 /** The tray's model: `claude-opus:high` with a variant, else the model alone. */
 export function trayModel(current: CurrentModel | undefined) {
   if (!current) return ""
