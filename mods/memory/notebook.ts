@@ -40,6 +40,9 @@ export const SaveInput = toolInput(Schema.Struct({
   }),
   tags: Schema.optional(Tags).annotate({ description: `Up to ${MAX_TAGS} one-word tags that help a later search` }),
   id: Schema.optional(Schema.Int).annotate({ description: "A note's id (#12 → 12) to correct it in place; its text and tags are replaced" }),
+  range: Schema.optional(Schema.String).annotate({
+    description: "The turns the note was drawn from, as sessions_read takes them (<host>:ses_…/msg_… or <host>:ses_…/msg_…..msg_…); default the turns since the user's last message",
+  }),
 }))
 export type SaveInput = typeof SaveInput.Type
 
@@ -71,7 +74,7 @@ export const SAVE_DESCRIPTION = [
 
 export const SEARCH_DESCRIPTION = [
   "Search long-term memory: the notes earlier sessions saved with memory_save, this project's and the global ones, ranked by how well they match.",
-  "Search before you ask the user something they may have told an earlier session, and when the start-of-session memory block hints there is more. Past conversations themselves are not here; this holds only the saved notes.",
+  "Search before you ask the user something they may have told an earlier session, and when the start-of-session memory block hints there is more. Past conversations themselves are not here, but a note names the turns it was drawn from as [<host>:ses_…/msg_…..msg_…], which sessions_read({ ref }) opens verbatim.",
 ].join("\n\n")
 
 export const FORGET_DESCRIPTION =
@@ -79,9 +82,9 @@ export const FORGET_DESCRIPTION =
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
-/** A note as a result line. */
+/** A note as a result line: the turns it was drawn from after its text and tags, one [range] each, for sessions_read. */
 export const resultLine = (note: Note): string =>
-  `#${note.id} [${note.scope}] ${note.text}${note.tags.length === 0 ? "" : ` [${note.tags.join(", ")}]`} · updated ${day(note.updated)}`
+  `#${note.id} [${note.scope}] ${note.text}${note.tags.length === 0 ? "" : ` [${note.tags.join(", ")}]`}${(note.ranges ?? []).map((range) => ` [${range}]`).join("")} · updated ${day(note.updated)}`
 
 /** What a save did. */
 export type Saved =

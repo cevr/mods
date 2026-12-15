@@ -91,6 +91,8 @@ export class RetentionLedger extends Context.Service<
     /** Where the last pass stopped among the stale trees (the last tree it looked at), none to start from the oldest. */
     readonly cursor: Effect.Effect<Option.Option<Cursor>, MemoryStoreFailed>
     readonly advance: (cursor: Option.Option<Cursor>) => Effect.Effect<void, MemoryStoreFailed>
+    /** The sessions a kept memory note was drawn from (its ranges'): their trees stay while the note does. */
+    readonly noted: Effect.Effect<ReadonlySet<string>, MemoryStoreFailed>
   }
 >()("dotfiles-opencode/memory/RetentionLedger") {}
 

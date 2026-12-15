@@ -13,7 +13,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { main } from "../cmd/memory/cli.ts"
 import type { Result, Spec } from "./memory/run.ts"
-import { CITE_TASK, CITED, DEPLOY, DEPLOY_FIXED, STRINGS_TASK } from "./memory/sim.ts"
+import { CITE_TASK, CITED, DEPLOY, DEPLOY_FIXED, newestRange, RANGE_TASK, STRINGS_TASK } from "./memory/sim.ts"
 import { Database } from "bun:sqlite"
 import { scratch as scratchDir } from "./scratch.ts"
 import { readScratchFileSync as readFileSync, scratchExistsSync as existsSync } from "./read-path.ts"
@@ -66,13 +66,15 @@ const toolParts = (messages: unknown): ToolPart[] =>
     .filter((message) => message.type === "assistant")
     .flatMap((message) => message.content ?? [])
     .filter((part): part is ToolPart => part.type === "tool")
+/** A call's whole state as text: an error's message included. */
+const stateOf = (part: Partial<ToolPart> = {}) => JSON.stringify(part.state)
 const said = (part: ToolPart | undefined) => (part?.state.content ?? []).map((item) => item.text ?? "").join("\n")
 
 describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
   test(
-    "an id, a limit and tags sent as strings are read as the number and the list; a word for an id is refused; a note keeps the user turn it was saved under, which sessions_read of its ref returns",
+    "an id, a limit and tags sent as strings are read as the number and the list; a word for an id is refused; a note keeps the user turn it was saved under, which sessions_read of its ref returns; it keeps the turns it was drawn from, which memory_search prints and sessions_read opens, and says when they are elsewhere or gone",
     async () => {
-      const result = await run("strings", [STRINGS_TASK, CITE_TASK])
+      const result = await run("strings", [STRINGS_TASK, CITE_TASK, RANGE_TASK])
       const [saved, corrected, searched, forgot, refused, ...rest] = toolParts(result.messages[STRINGS_TASK])
       expect(rest).toEqual([])
       expect(said(saved)).toBe("Saved #1 (project).")
@@ -81,10 +83,10 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       expect(forgot?.state.status).toBe("completed")
       expect(said(forgot)).toBe(`Forgot #1: "${DEPLOY_FIXED}".`)
       expect(refused?.state.status).toBe("error")
-      expect(JSON.stringify(refused?.state)).toContain('Invalid arguments for tool \\"memory_forget\\":\\n- id: Expected number')
+      expect(stateOf(refused)).toContain('Invalid arguments for tool \\"memory_forget\\":\\n- id: Expected number')
 
       const stats = await main(["stats", "--json"], { db: result.db, now: stamp() })
-      expect(JSON.parse(stats.out).total).toBe(1)
+      expect(JSON.parse(stats.out).total).toBe(2)
 
       // The cited note: its ref names the turn it was saved under, and sessions_read of the ref returns that turn.
       const file = new Database(result.db, { readonly: true })
@@ -99,6 +101,24 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       // The read's message at that ref is the user turn the save was made under, word for word.
       expect(said(read)).toContain(`{"ref":"${ref}","messageID":"${ref.split("/")[1]}","type":"user",`)
       expect(said(read)).toMatch(new RegExp(`"ref":"${ref}"[^}]*"text":"${CITE_TASK}"}`))
+
+      // The ranged note: its range runs from the user turn to the saving turn of its session; the search prints it in
+      // brackets; sessions_read of it returns those turns; one on another host or of a session gone says so.
+      const range = newestRange(result.db)
+      const [, session = "", first = "", last = ""] = /^memtest:(ses_[A-Za-z0-9]+)\/(msg_[A-Za-z0-9]+)\.\.(msg_[A-Za-z0-9]+)$/.exec(range) ?? []
+      expect(session).not.toBe("")
+      const [ranged, searched2, opened, elsewhere, gone, ...more] = toolParts(result.messages[RANGE_TASK])
+      expect(more).toEqual([])
+      expect(said(ranged)).toBe("Saved #3 (project).")
+      expect(said(searched2)).toContain(`[${range}]`)
+      expect(opened?.state.status).toBe("completed")
+      expect(said(opened)).toContain(`{"ref":"memtest:${session}/${first}","messageID":"${first}","type":"user",`)
+      expect(said(opened)).toContain(`"messageID":"${last}","type":"assistant"`)
+      expect(said(opened)).toContain("memory_save")
+      expect(elsewhere?.state.status).toBe("error")
+      expect(stateOf(elsewhere)).toContain("The turns this note was drawn from are on another host: hel.")
+      expect(gone?.state.status).toBe("error")
+      expect(stateOf(gone)).toContain("The turns this note was drawn from are no longer kept.")
     },
     hangGuard("fork-turn"),
   )

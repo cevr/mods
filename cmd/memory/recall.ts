@@ -234,6 +234,42 @@ const removedTarget = (ctx: Plugin.Context, idOf: IdOf, removed: RemovedAt, sess
     }),
   )
 
+/**
+ * A memory note's range read: its first turn, then the turns after it up to its last. A root reads it in any project
+ * (the note was shown to it); a subagent within its subtree. A session the host no longer has, or a first turn it no
+ * longer holds, is told as such, never as an empty read.
+ */
+const rangeOf = Effect.fn("Recall.rangeOf")(function* (
+  ctx: Plugin.Context,
+  idOf: IdOf,
+  host: string,
+  fork: Info,
+  removed: RemovedAt,
+  caller: Recall.SessionNode,
+  sessionID: string,
+  first: string,
+  until: string,
+  input: Recall.ReadInput,
+  context: Tool.Context,
+) {
+  if (Option.isNone(yield* nodeOf(ctx, idOf, sessionID))) {
+    const at = yield* removed(sessionID)
+    return yield* failure(Option.match(at, { onNone: () => `${Recall.GONE}.`, onSome: (when) => `${Recall.GONE}: ${Retention.removedText(sessionID, when)}` }))
+  }
+  const grant = yield* grantFor(ctx, idOf, caller, sessionID, true)
+  yield* refuse(grant)
+  const full = Recall.fullFor(grant, input.full === true)
+  const [headInput, afterInput] = Recall.rangeReadInputs(sessionID, first, input, full)
+  const gone = () => failure(`${Recall.GONE}: turn ${first} is not in session ${sessionID}.`)
+  const head = yield* runRead(fork, headInput, context).pipe(Effect.catchIf((error) => /message\b[^]*not found|MessageNotFound/i.test(error.message), gone))
+  const after = yield* runRead(fork, afterInput, context)
+  const read = Recall.rangeRead(head, after, until)
+  const note = Option.some(
+    [`The turns this note was drawn from (${Recall.rangeRefOf(host, sessionID, first, until)}).`, ...Option.toArray(Option.as(Option.fromUndefinedOr(read.newer), 'It goes on: read on from newer with direction "after".')), ...Option.toArray(Recall.readNote(host, sessionID, Option.none(), input.full === true, full))].join(" "),
+  )
+  return { output: Recall.readView(read, { host, own: sessionID === caller.id, direction: "after", note }) }
+})
+
 /** The read tool over the fork's `read`. */
 const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, removed: RemovedAt): Tool.Info => ({
   name: Recall.SESSIONS_READ,
@@ -246,6 +282,7 @@ const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, rem
       const caller = yield* callerOf(ctx, idOf, context.sessionID)
       const target = Recall.readTarget(caller.id, host, input)
       if (Recall.Target.$is("Refused")(target)) return yield* failure(target.reason)
+      if (Option.isSome(target.until)) return yield* rangeOf(ctx, idOf, host, fork, removed, caller, target.sessionID, Option.getOrElse(target.messageID, () => ""), target.until.value, input, context)
       yield* removedTarget(ctx, idOf, removed, target.sessionID)
       const grant = yield* grantFor(ctx, idOf, caller, target.sessionID, input.all === true)
       yield* refuse(grant)

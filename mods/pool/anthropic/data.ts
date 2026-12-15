@@ -47,6 +47,8 @@ export const PROVIDER: Provider = {
   },
   admission: { placement: "pool", gated: false },
   // A breakpoint names 5 minutes (written at 1.25x input) or an hour (2x); a read refreshes either. A role works in one
-  // burst and then stops, so its requests write five minutes (the main session keeps the configured lifetime).
-  cache: { lifetimes: ["5m", "1h"], role: "5m" },
+  // burst and then stops, so its requests write five minutes (the main session keeps the configured lifetime). An
+  // implementor whose prompt has grown to 80k tokens waits on long shells and tests between requests: the hour's 2x
+  // write costs it less than the pings and rewrites of five minutes (the daily riff of 2026-12-15), so it earns the hour.
+  cache: { lifetimes: ["5m", "1h"], role: "5m", grown: { lifetime: "1h", atTokens: 80_000, roles: ["implementor"] } },
 }

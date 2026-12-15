@@ -494,6 +494,28 @@ describe("the cache ledger plugin", () => {
         }),
       ))
 
+    test("a session the pool wrote for the hour over its agent's five minutes is pinged on the hour's schedule: none before 54 minutes", () =>
+      onTestClock(
+        Effect.gen(function* () {
+          const short = { ...body("Friday", 3), system: [{ type: "text", text: "You are a coding agent.", cache_control: { type: "ephemeral", ttl: "5m" } }] }
+          const plugin = yield* start(Memory.make(), Option.some({ body: { ...short, messages: [...short.messages, { role: "user", content: "ping" }] }, ttl: "1h" }))
+          yield* plugin.send("ses_root", short, { ttl: "1h" })
+          yield* plugin.ended("ses_root", "msg_1", 0, 90_000)
+          plugin.running.add("ses_child_1")
+          yield* plugin.emit("session.execution.succeeded", { sessionID: "ses_root" })
+          for (let minute = 1; minute <= 54; minute++) {
+            yield* TestClock.adjust(MINUTE)
+            yield* settle
+          }
+          expect(plugin.pings).toEqual([])
+          yield* TestClock.adjust(MINUTE)
+          yield* settle
+          yield* settle
+          yield* settle
+          expect(plugin.pings).toEqual([{ headers: { [CACHE_TTL_HEADER]: "1h", [KEEP_WARM_HEADER]: "1" }, refused: false }])
+        }),
+      ))
+
     test("a ping the pool would send for another lifetime is refused: it would write a new cache (mods/cache/ping-guard.test.ts has every case)", () =>
       onTestClock(
         Effect.gen(function* () {

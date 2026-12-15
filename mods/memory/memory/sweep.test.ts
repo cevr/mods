@@ -6,7 +6,7 @@ import { Effect, Layer, Option } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { DAY_MS, previewText, type SessionFact, Summary, summaryLine } from "../retention.ts"
-import { RetentionLedger } from "../service.ts"
+import { NoteStore, RetentionLedger } from "../service.ts"
 import * as SqliteStore from "../sqlite/store.ts"
 import { LOOKS_PER_TREE, pass, preview, type Settings } from "../sweep.ts"
 import * as MemoryHost from "./retention.ts"
@@ -49,7 +49,7 @@ describe("a retention pass", () => {
       w,
       Effect.gen(function* () {
         const said = yield* pass(SETTINGS, "copy-a")
-        expect(done(said)).toEqual(Option.some("memory retention: removed 1 trees (3 sessions), kept: protected 2, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting"))
+        expect(done(said)).toEqual(Option.some("memory retention: removed 1 trees (3 sessions), kept: protected 2, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting, noted 0"))
         expect(w.removes).toEqual(["ses_old"])
         expect([...w.sessions.keys()].sort()).toEqual(["ses_asked", "ses_asked_kid", "ses_live", "ses_live_kid", "ses_new", "ses_shelved"])
         const ledger = yield* RetentionLedger
@@ -63,7 +63,7 @@ describe("a retention pass", () => {
     return run(
       w,
       Effect.gen(function* () {
-        expect(done(yield* pass({ ...SETTINGS, trees: 3 }, "copy-a"))).toEqual(Option.some("memory retention: removed 3 trees (3 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 5 waiting"))
+        expect(done(yield* pass({ ...SETTINGS, trees: 3 }, "copy-a"))).toEqual(Option.some("memory retention: removed 3 trees (3 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 5 waiting, noted 0"))
         expect(w.removes).toEqual(["ses_7", "ses_6", "ses_5"])
       }),
     )
@@ -77,7 +77,7 @@ describe("a retention pass", () => {
         expect(yield* pass(SETTINGS, "copy-a")).toEqual(Option.some(Summary.Busy({ busy: 3 })))
         expect(yield* pass(SETTINGS, "copy-b")).toEqual(Option.none())
         w.sessions.delete("ses_run_a")
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting, noted 0"))
         expect(w.removes).toEqual(["ses_old"])
       }),
     )
@@ -89,7 +89,7 @@ describe("a retention pass", () => {
     return run(
       w,
       Effect.gen(function* () {
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 1 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 1 failed, 0 waiting, noted 0"))
         expect([...w.sessions.keys()]).toEqual(["ses_a"])
       }),
     )
@@ -102,12 +102,12 @@ describe("a retention pass", () => {
       w,
       Effect.gen(function* () {
         const ledger = yield* RetentionLedger
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 0 trees (0 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 1 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 0 trees (0 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 1 failed, 0 waiting, noted 0"))
         expect(yield* ledger.unfinished).toEqual([{ root: "ses_a", ids: ["ses_a_grandkid", "ses_a_kid"] }])
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (2 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (2 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting, noted 0"))
         expect(w.removes).toEqual(["ses_a", "ses_a_kid"])
         expect(w.sessions.size).toBe(0)
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 0 trees (0 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 0 trees (0 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting, noted 0"))
         expect(yield* ledger.unfinished).toEqual([])
         expect(yield* ledger.removedAt("ses_a_grandkid")).toEqual(Option.some(NOW))
       }),
@@ -123,7 +123,7 @@ describe("the dry run", () => {
       w,
       Effect.gen(function* () {
         const seen = yield* preview({ ...SETTINGS, on: false })
-        expect(seen).toEqual({ days: 30, on: false, trees: 2, sessions: 3, kept: { protected: 1, incomplete: 0, projectNotIndexed: 0, ledgerUnread: 0, noProject: 0 }, oldest: Option.some(NOW - 70 * DAY_MS), newest: Option.some(NOW - 40 * DAY_MS) })
+        expect(seen).toEqual({ days: 30, on: false, trees: 2, sessions: 3, kept: { protected: 1, incomplete: 0, projectNotIndexed: 0, ledgerUnread: 0, noProject: 0, noted: 0 }, oldest: Option.some(NOW - 70 * DAY_MS), newest: Option.some(NOW - 40 * DAY_MS) })
         expect(w.removes).toEqual([])
       }),
     )
@@ -139,12 +139,12 @@ describe("the dry run", () => {
       w,
       Effect.gen(function* () {
         const seen = yield* preview({ ...SETTINGS, on: false })
-        expect(seen.kept).toEqual({ protected: 1, incomplete: 2, projectNotIndexed: 1, ledgerUnread: 0, noProject: 0 })
+        expect(seen.kept).toEqual({ protected: 1, incomplete: 2, projectNotIndexed: 1, ledgerUnread: 0, noProject: 0, noted: 0 })
         expect(previewText(seen)).toContain("Kept though old: 4 trees: protected 1 (")
         expect(previewText(seen)).toContain("incomplete 2 (")
         expect(previewText(seen)).toContain("project-not-indexed 1 (")
         // The pass decides the same of each tree: one decision, two callers.
-        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 1, incomplete 2, project-not-indexed 1, ledger-unread 0, no-project 0, 0 failed, 0 waiting"))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 1, incomplete 2, project-not-indexed 1, ledger-unread 0, no-project 0, 0 failed, 0 waiting, noted 0"))
       }),
     )
   })
@@ -196,6 +196,50 @@ describe("the walk past kept trees", () => {
             expect({ seed, after: w.sessions.size }).toEqual({ seed, after: 0 })
           }),
         )
+      },
+      { discard: true },
+    ),
+  )
+})
+
+/** The ids of the sessions `keep` holds, in order. */
+const idsWhere = (sessions: ReadonlyArray<SessionFact>, keep: (session: SessionFact) => boolean): ReadonlyArray<string> =>
+  sessions.flatMap((session) => Option.toArray(Option.liftPredicate(session.id, () => keep(session))))
+
+describe("trees a memory note was drawn from", () => {
+  // The law (model-based): for any sessions with ages and any kept notes drawn from some of them, the passes remove
+  // exactly the old trees no kept note's range names; the dry run counts the old trees kept for a note; forgetting a
+  // note lets its tree go at the next pass.
+  it.effect("the sweep removes exactly the old trees no kept note was drawn from, and forgetting the note releases its tree", () =>
+    Effect.forEach(
+      Array.from({ length: 30 }, (_, seed) => seed),
+      (seed) => {
+        const random = randomOf(seed + 101)
+        const roots = Array.from({ length: 1 + random(12) }, (_, i) => fact(`ses_r${i}`, random(80)))
+        const kids = roots.flatMap((root, i) => Array.from({ length: random(3) }, (_, k) => fact(`ses_r${i}k${k}`, random(80), { parent: root.id })))
+        const sessions = [...roots, ...kids]
+        const w = MemoryHost.world(sessions)
+        const rootOf = (id: string) => (sessions.find((each) => each.id === id)?.parentID.pipe(Option.getOrElse(() => id)) ?? id)
+        const drawn = idsWhere(sessions, () => random(4) === 0)
+        const cutoff = NOW - SETTINGS.days * DAY_MS
+        const stale = idsWhere(roots, (root) => sessions.every((each) => rootOf(each.id) !== root.id || each.activity < cutoff))
+        const noted = new Set(drawn.map(rootOf))
+        return Effect.gen(function* () {
+          yield* TestClock.setTime(NOW)
+          const store = yield* NoteStore
+          const notes = yield* Effect.forEach(drawn, (id, at) =>
+            store.add({ scope: "project", project: "p1", text: `note ${at}`, tags: [], created: NOW, updated: NOW, uses: 0, shown: 0, used: 0, session: "ses_saver", place: "/w", ranges: [`mac:${id}/msg_1..msg_2`] }),
+          )
+          const seen = yield* preview({ ...SETTINGS, on: false })
+          expect({ seed, noted: seen.kept.noted }).toEqual({ seed, noted: stale.filter((root) => noted.has(root)).length })
+          for (let i = 0; i < 4; i += 1) yield* pass({ ...SETTINGS, trees: 1_000 }, "copy-a")
+          const gone = idsWhere(roots, (root) => !w.sessions.has(root.id))
+          expect({ seed, gone }).toEqual({ seed, gone: stale.filter((root) => !noted.has(root)) })
+          // Forgetting every note lets the old trees they held go.
+          for (const note of notes) yield* store.remove(note.id)
+          for (let i = 0; i < 4; i += 1) yield* pass({ ...SETTINGS, trees: 1_000 }, "copy-a")
+          expect({ seed, left: idsWhere(roots, (root) => w.sessions.has(root.id)) }).toEqual({ seed, left: roots.map((root) => root.id).filter((id) => !stale.includes(id)) })
+        }).pipe(Effect.provide(Layer.merge(MemoryHost.layer(w), SqliteStore.layer(":memory:"))))
       },
       { discard: true },
     ),

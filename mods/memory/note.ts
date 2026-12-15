@@ -43,6 +43,23 @@ export interface Note extends Bucket {
    * before the saving call. None for a note saved before notes kept it, or where the host could not read the turn.
    */
   readonly ref?: string
+  /**
+   * The turns it was drawn from, each `<host>:ses_…/msg_…..msg_…` (the first turn to the last, sessions_read opens it):
+   * one for each save of it, oldest first. None for a note saved before notes kept them.
+   */
+  readonly ranges?: ReadonlyArray<string>
+}
+
+/** The ranges a note keeps; empty for one saved before notes kept them. */
+export const rangesOf = (note: Pick<Note, "ranges">): ReadonlyArray<string> => Option.getOrElse(Option.fromUndefinedOr(note.ranges), (): ReadonlyArray<string> => [])
+
+/** `ranges` with `range` added at the end, unless it is there already. */
+export const withRange = (ranges: ReadonlyArray<string>, range: Option.Option<string>): ReadonlyArray<string> => Arr.dedupe([...ranges, ...Option.toArray(range)])
+
+/** `note` with `ranges`; none drops the field, so a note without them is stored and read as before. */
+export const drawnFrom = (note: Draft, ranges: ReadonlyArray<string>): Draft => {
+  const { ranges: _were, ...rest } = note
+  return Arr.match(ranges, { onEmpty: (): Draft => rest, onNonEmpty: (all): Draft => ({ ...rest, ranges: all }) })
 }
 
 /** `note` citing `ref`, the turn it is saved under now; none drops the turn it cited before, which is no longer its. */
@@ -66,6 +83,20 @@ export const turnOf = (messages: ReadonlyArray<MessageView>, caller: string): Op
     Option.match(Arr.findFirstIndex(messages, (message) => message.id === caller), { onNone: () => messages, onSome: (at) => messages.slice(0, at) }),
     (message) => message.type === "user",
   )
+
+/**
+ * The turns a save in message `caller` is drawn from: since the session's last owner turn (the newest `user` message
+ * before `caller`, or the session's first message when it has none) up to `caller` itself. None when `caller` is not
+ * among the messages: no range then names the saving turn.
+ */
+export const rangeOf = (messages: ReadonlyArray<MessageView>, caller: string): Option.Option<{ readonly first: string; readonly last: string }> =>
+  Option.map(Arr.findFirstIndex(messages, (message) => message.id === caller), (at) => ({
+    first: Option.getOrElse(
+      Option.orElse(Arr.findLast(messages.slice(0, at), (message) => message.type === "user"), () => Arr.head(messages)),
+      (): MessageView => ({ id: caller, type: "" }),
+    ).id,
+    last: caller,
+  }))
 
 /** What a save stores, before the store gives it an id. */
 export type Draft = Omit<Note, "id">

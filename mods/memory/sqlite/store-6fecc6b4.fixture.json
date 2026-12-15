@@ -1,0 +1,21 @@
+{
+  "build": "6fecc6b4",
+  "source": "mods/memory/sqlite/store.ts at 6fecc6b4: its statements, verbatim",
+  "schema": [
+    "PRAGMA journal_mode = WAL",
+    "PRAGMA busy_timeout = 5000",
+    "CREATE TABLE IF NOT EXISTS notes (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    scope TEXT NOT NULL CHECK (scope IN ('global', 'project')),\n    project TEXT NOT NULL,\n    text TEXT NOT NULL,\n    tags TEXT NOT NULL DEFAULT '[]',\n    created INTEGER NOT NULL,\n    updated INTEGER NOT NULL,\n    uses INTEGER NOT NULL DEFAULT 0,\n    shown INTEGER NOT NULL DEFAULT 0,\n    used INTEGER NOT NULL DEFAULT 0,\n    session TEXT NOT NULL,\n    place TEXT NOT NULL DEFAULT '',\n    ref TEXT NOT NULL DEFAULT ''\n  )",
+    "CREATE INDEX IF NOT EXISTS notes_bucket ON notes (scope, project, updated)",
+    "CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(text, tags, content = 'notes', content_rowid = 'id', tokenize = 'porter unicode61')",
+    "CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN\n    INSERT INTO notes_fts (rowid, text, tags) VALUES (new.id, new.text, new.tags);\n  END",
+    "CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN\n    INSERT INTO notes_fts (notes_fts, rowid, text, tags) VALUES ('delete', old.id, old.text, old.tags);\n  END",
+    "CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE OF text, tags ON notes BEGIN\n    INSERT INTO notes_fts (notes_fts, rowid, text, tags) VALUES ('delete', old.id, old.text, old.tags);\n    INSERT INTO notes_fts (rowid, text, tags) VALUES (new.id, new.text, new.tags);\n  END",
+    "CREATE TABLE IF NOT EXISTS digests (session TEXT PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL)"
+  ],
+  "added": [
+    "ALTER TABLE notes ADD COLUMN ref TEXT NOT NULL DEFAULT ''"
+  ],
+  "insert": "INSERT INTO notes (scope, project, text, tags, created, updated, uses, shown, used, session, place, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+  "update": "UPDATE notes SET scope = ?, project = ?, text = ?, tags = ?, created = ?, updated = ?, uses = ?, shown = ?, used = ?, session = ?, place = ?, ref = ? WHERE id = ?",
+  "get": "SELECT * FROM notes WHERE id = ?"
+}

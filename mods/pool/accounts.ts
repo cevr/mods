@@ -21,6 +21,7 @@
 //   says. A window read as exhausted holds it until that reset.
 import { Option, Schema } from "effect"
 import type { AccountPoolState } from "./account-pool.ts"
+import type { Grown } from "./lifetimes.ts"
 import { rankPlacement, type PlacementSlot } from "./placement.ts"
 import type { AccountStatus, Hold, SessionAccount } from "./status.ts"
 import type { QuotaReading } from "./quota.ts"
@@ -113,6 +114,8 @@ export const Mark = Schema.Struct({
   at: Schema.Number,
   lifeMs: Schema.optionalKey(Schema.Number),
   outlived: Schema.optionalKey(Schema.Boolean),
+  /** The prompt the session's newest step sent (input, cache read and write tokens); none after a compaction, until a step reports again. */
+  tokens: Schema.optionalKey(Schema.Number),
 })
 export type Mark = typeof Mark.Type
 
@@ -141,14 +144,21 @@ export interface RequestCache {
  * for another reads none of it (the ledger, 2026-11: 13 of 13 requests that
  * raised five minutes to an hour within the five minutes wrote the whole
  * prompt again).
+ *
+ * A session whose prompt has grown to `grown.atTokens` (its newest step's,
+ * `Mark.tokens`) earns `grown.lifeMs` (lifetimes.ts `grownLifetime`): only
+ * at a write that is paid anyway, once its cache has expired; while it lives,
+ * the lifetime it was written with stands.
  */
-export const requestCache = (rules: Rules, last: Mark | undefined, declared: number | undefined, now: number): RequestCache => {
+export const requestCache = (rules: Rules, last: Mark | undefined, declared: number | undefined, now: number, grown: Option.Option<Grown> = Option.none()): RequestCache => {
   if (declared === undefined) return {}
-  if (declared >= rules.cacheLifeMs || last === undefined) return { lifeMs: declared }
+  if (last === undefined) return { lifeMs: declared }
   const gap = now - last.at
-  if (gap >= rules.cacheLifeMs) return { lifeMs: declared }
   const lastLifeMs = last.lifeMs ?? rules.cacheLifeMs
   if (gap < lastLifeMs) return { lifeMs: lastLifeMs, ...(last.outlived === true ? { outlived: true } : {}) }
+  const earned = grown.pipe(Option.filter((each) => each.lifeMs > declared && (last.tokens ?? 0) >= each.atTokens))
+  if (Option.isSome(earned)) return { lifeMs: earned.value.lifeMs }
+  if (declared >= rules.cacheLifeMs || gap >= rules.cacheLifeMs) return { lifeMs: declared }
   return { lifeMs: rules.cacheLifeMs, outlived: true }
 }
 
