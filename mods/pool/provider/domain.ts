@@ -376,6 +376,22 @@ export type Models = typeof Models.Type
 export const CacheLifetime = Schema.Literals(["5m", "1h"])
 export type CacheLifetime = typeof CacheLifetime.Type
 
+/** The roles a cache lifetime is kept for: the orchestration roles, and the session that starts them. */
+export const LifetimeRole = Schema.Literals(["main", "implementor", "verifier", "worker"])
+export type LifetimeRole = typeof LifetimeRole.Type
+
+/**
+ * The lifetime a role's session earns once its prompt has grown to `atTokens`: written at the session's next write
+ * that is paid anyway (its first, or one after its cache expired), never over a warm prefix (mods/pool/accounts.ts
+ * `requestCache`). Re-tuned from the daily riff's per-band prices (mods/pool/lifetimes.test.ts).
+ */
+export const GrownLifetime = Schema.Struct({
+  lifetime: CacheLifetime,
+  atTokens: Schema.Int.check(Schema.isGreaterThan(0)),
+  roles: Schema.NonEmptyArray(LifetimeRole),
+})
+export type GrownLifetime = typeof GrownLifetime.Type
+
 export const Provider = Schema.Struct({
   id: ProviderId,
   /** As its renew line and the status name it to a person. */
@@ -412,7 +428,7 @@ export const Provider = Schema.Struct({
    * The prompt-cache lifetimes a request to it may name (mods/pool/lifetimes.ts), and the one an orchestration role's
    * requests name by default. None for a provider that caches on its own rules: a request cannot choose.
    */
-  cache: Schema.optionalKey(Schema.Struct({ lifetimes: Schema.NonEmptyArray(CacheLifetime), role: CacheLifetime })),
+  cache: Schema.optionalKey(Schema.Struct({ lifetimes: Schema.NonEmptyArray(CacheLifetime), role: CacheLifetime, grown: Schema.optionalKey(GrownLifetime) })),
   /**
    * How long it keeps a prompt cache by its own rule, one no request chooses (ms): the pool keeps a session on its
    * login that long, whatever lifetime the session's agent keeps on a provider that lets it choose. Absent: the pool's

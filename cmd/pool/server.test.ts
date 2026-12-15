@@ -1616,6 +1616,40 @@ describe("a session's cache", () => {
       }),
     ))
 
+  test("of an Anthropic implementor grown to 80k tokens asks for the hour at its next paid write, never over its warm prefix", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = roles()
+        state.agents.set("verifier", "5m")
+        const plugin = yield* start({ sweepMinutes: 0, cacheLifeMs: HOUR }, state)
+        const opus = { providerID: "anthropic", id: "claude-opus-5-5" }
+        let message = 0
+        const step = (sessionID: string, prompt: number) =>
+          Effect.gen(function* () {
+            const assistantMessageID = `msg_${++message}`
+            yield* plugin.emit({ type: "session.step.started", data: { sessionID, assistantMessageID, model: opus } })
+            yield* plugin.emit({ type: "session.step.ended", data: { sessionID, cost: 1, assistantMessageID, tokens: { input: 2_000, output: 500, reasoning: 0, cache: { read: prompt - 3_000, write: 1_000 } } } })
+          })
+        const ask = (sessionID: string, agent: string) => Effect.map(plugin.send(sessionID, "anthropic", "primary", agent), (headers) => Option.fromUndefinedOr(headers[CACHE_TTL_HEADER]))
+        const hour = Option.some("1h")
+        for (const [sessionID, agent, prompt] of [["s1", "implementor", 90_000], ["s2", "verifier", 90_000], ["s3", "implementor", 60_000]] as const) {
+          expect(yield* ask(sessionID, agent)).toEqual(Option.none())
+          yield* step(sessionID, prompt)
+        }
+        // Grown past 80k inside its five minutes: the warm prefix is read at the lifetime it was written with.
+        yield* TestClock.adjust(MINUTE)
+        expect(yield* ask("s1", "implementor")).toEqual(Option.none())
+        yield* step("s1", 95_000)
+        // Back after more than an hour: every cache expired, so each writes its prompt again; only the grown implementor's is the hour.
+        yield* TestClock.adjust(HOUR + MINUTE)
+        expect([yield* ask("s1", "implementor"), yield* ask("s2", "verifier"), yield* ask("s3", "implementor")]).toEqual([hour, Option.none(), Option.none()])
+        yield* step("s1", 100_000)
+        // ... and its next request reads that hour.
+        yield* TestClock.adjust(20 * MINUTE)
+        expect(yield* ask("s1", "implementor")).toEqual(hour)
+      }),
+    ))
+
   test("of a main session never names a lifetime: its agent keeps the provider's", () =>
     onTestClock(
       Effect.gen(function* () {

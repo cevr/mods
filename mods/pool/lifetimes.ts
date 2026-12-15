@@ -11,14 +11,14 @@
 //   (cmd/orchestrate), which the auth plugin writes only over a lifetime the
 //   model's or provider's settings name; the main session's is `undefined`:
 //   it keeps the provider's (scripts/daily.ts configures an hour).
+// - A role's session whose prompt has grown past the provider's `grown`
+//   threshold earns its longer lifetime (`grownLifetime`): the pool writes it at
+//   the session's next write that is paid anyway (accounts.ts `requestCache`).
 import { flow, Option, Record, Schema } from "effect"
 import { PROVIDERS } from "./provider/catalog.ts"
-import { CacheLifetime } from "./provider/domain.ts"
+import { CacheLifetime, type LifetimeRole } from "./provider/domain.ts"
 
-export { CacheLifetime } from "./provider/domain.ts"
-
-/** The roles a default is kept for: the orchestration roles, and the session that starts them. */
-export type LifetimeRole = "main" | "implementor" | "verifier" | "worker"
+export { CacheLifetime, type LifetimeRole } from "./provider/domain.ts"
 
 /** A provider's default per role: none keeps the provider's own (configured) lifetime. */
 export type RoleDefaults = Readonly<Record<LifetimeRole, Option.Option<CacheLifetime>>>
@@ -46,6 +46,22 @@ export const defaultLifetime = (providerID: string, role: LifetimeRole): Option.
  */
 export const roleLifetime = (role: Exclude<LifetimeRole, "main">): Option.Option<CacheLifetime> =>
   Option.firstSomeOf(Object.values(DEFAULTS).map((defaults) => defaults[role]))
+
+/** Each lifetime a request can name, in ms. */
+export const LIFETIME_MS: Readonly<Record<CacheLifetime, number>> = { "5m": 5 * 60_000, "1h": 60 * 60_000 }
+
+/** The lifetime a session earns once its prompt reaches `atTokens` (ms): what the pool's `requestCache` reads. */
+export interface Grown {
+  readonly atTokens: number
+  readonly lifeMs: number
+}
+
+/** The longer lifetime `agent`'s sessions on `providerID` earn once their prompt has grown; none for a role or provider the data names none for. */
+export const grownLifetime = (providerID: string, agent: string): Option.Option<Grown> =>
+  Option.fromUndefinedOr(PROVIDERS.find((provider) => provider.id === providerID)?.cache?.grown).pipe(
+    Option.filter((grown) => grown.roles.some((role) => role === agent)),
+    Option.map((grown): Grown => ({ atTokens: grown.atTokens, lifeMs: LIFETIME_MS[grown.lifetime] })),
+  )
 
 /** What a lifetime asked of a provider comes to: the one chosen, or why it is refused (the refusal names what it offers). */
 export const Choice = Schema.TaggedUnion({

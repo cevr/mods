@@ -40,6 +40,7 @@ import {
   PoolId,
   type RequestPlaced,
 } from "./account-pool.ts"
+import type { Grown } from "./lifetimes.ts"
 import { answeredOn, cachedOn, held, heldFor, liveHold, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
 import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
@@ -304,6 +305,8 @@ export interface PlaceInput {
   readonly kind: RequestKind
   readonly model?: string
   readonly cacheLifeMs?: number
+  /** The longer lifetime the session earns once its prompt has grown (lifetimes.ts `grownLifetime`). */
+  readonly grown?: Grown
   readonly cacheOf?: string
   /** An already signed ping cannot move to a different login. */
   readonly keepalive?: boolean
@@ -523,7 +526,7 @@ export const layer = (config: Config) =>
       /** A request's placement on pool `id`: an agent's own lifetime names nothing on a provider that keeps its own. */
       const ownLifetime = (id: PoolId, input: PlaceInput): PlaceInput => {
         if (Option.isNone(ownLife(id))) return input
-        const { cacheLifeMs: _agents, ...placed } = input
+        const { cacheLifeMs: _agents, grown: _grown, ...placed } = input
         return placed
       }
       const fleetConfig = config.fleet ?? DEFAULT_FLEET
@@ -1334,6 +1337,11 @@ export const layer = (config: Config) =>
 
       const stepEnded = Effect.fn("Pool.stepEnded")(function* (sessionID: string, cost: number, messageID?: string, usage?: StepUsage) {
         if (messageID !== undefined && usage !== undefined) yield* tallyStep(sessionID, messageID, usage)
+        // The prompt the step sent: what the session's size is judged by (accounts.ts `requestCache`).
+        const prompt = Option.match(Option.fromUndefinedOr(usage), {
+          onNone: () => ({}),
+          onSome: ({ tokens }) => ({ promptTokens: tokens.input + tokens.cacheRead + tokens.cacheWrite }),
+        })
         // The step's event names no model: it belongs to the pool that placed the session's newest request.
         const where = yield* newest(sessionID)
         if (where === undefined) {
@@ -1344,12 +1352,12 @@ export const layer = (config: Config) =>
           const refreshed = yield* refresh(measured.value, false).pipe(Effect.option)
           if (Option.isNone(refreshed)) return
           yield* apply(measured.value.pool, measured.value.id, RecordStep.make({
-            sessionID, cost, credentialID: named.value.credentialID,
+            sessionID, cost, credentialID: named.value.credentialID, ...prompt,
             ...Option.match(Option.fromUndefinedOr(messageID), { onNone: () => ({}), onSome: (messageID) => ({ messageID }) }),
           }))
           return
         }
-        yield* apply(where.pool, where.id, RecordStep.make({ sessionID, cost, ...(messageID === undefined ? {} : { messageID }) }))
+        yield* apply(where.pool, where.id, RecordStep.make({ sessionID, cost, ...prompt, ...(messageID === undefined ? {} : { messageID }) }))
       })
 
       const keepWarmSpent = Effect.fn("Pool.keepWarmSpent")(function* (sessionID: string, cost: number, login: Option.Option<string>) {
