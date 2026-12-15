@@ -46,7 +46,7 @@ const writes = (from: string): ReadonlyArray<readonly [string, Input]> => [
   ["word", { word: "go" }],
   ["route", { hand_back: 1, as: "routed" }],
   ["landed", { id: "base", head: CHECKOUT }],
-  ["invariant", { id: "new-guard", doc_path: "docs/record.md", anchor: "guard" }],
+  ["invariant", { id: "new-guard", doc_path: "docs/record.md", anchor: "fixture-guard" }],
   ["import", { from, map: "ergo-register" }],
   ["follow_up", dependency("finding", "base")],
 ]
@@ -56,7 +56,7 @@ simulationTest("every CLI and registered commitments write refuses a future file
   const path = `${dir.path}/record.db`
   const from = `${dir.path}/register.db`
   const docPath = "docs/record.md"
-  const observed = { path: docPath, blob: "b".repeat(40), commit: CHECKOUT }
+  const observed = { path: docPath, blob: "b".repeat(40), commit: CHECKOUT, anchors: ["guard", "fixture-guard"] }
   {
     using register = new Database(from)
     register.run("CREATE TABLE commitment (id TEXT); CREATE TABLE event (seq INTEGER); CREATE TABLE prerequisite (ref TEXT)")

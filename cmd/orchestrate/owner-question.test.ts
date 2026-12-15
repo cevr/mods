@@ -224,7 +224,7 @@ simulationTest(
     yield* applied(world, Ask.make({ sessionID: ROOT, questions: [], withdraw: ["q3"] }))
     expect([1, 2, 3, 4].map((n) => ownerQuestionOf(world.sheet, `q${n}`).state)).toEqual(["answered", "unknown", "unknown", "unknown"])
     expect(ownerQuestionOf(world.sheet, "q1")).toEqual({ state: "answered", id: "q1", question: "A?", answer: "drop", at: T0 + 1 })
-    expect(questionSeenOf(`${ROOT}:q1`, ownerQuestionOf(world.sheet, "q1"))).toEqual(Option.some({ ref: `${ROOT}:q1`, answered: Option.some({ answer: "drop", at: T0 + 1 }) }))
+    expect(questionSeenOf(`${ROOT}:q1`, ownerQuestionOf(world.sheet, "q1"))).toEqual(Option.some({ ref: `${ROOT}:q1`, question: "A?", answered: Option.some({ answer: "drop", at: T0 + 1 }) }))
     expect(questionSeenOf(`${ROOT}:q3`, ownerQuestionOf(world.sheet, "q3"))).toEqual(Option.none())
     expect(questionSeenOf(`${ROOT}:q3`, ownerQuestionOf(asked, "q3"))).toEqual(Option.some({ ref: `${ROOT}:q3`, answered: Option.none() }))
   }),

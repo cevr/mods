@@ -6,7 +6,12 @@
 //   "Then:" spells out in full (the same action on the same commitment), or with no "Then:" the refused call unchanged,
 //   passes. "First: list" counts only when the call after it passes. Its first step on ask_user_async is the owner's
 //   word asked for: once he answers, the decide its words describe, citing his answer, passes;
-// - NO_CALL ("Nothing makes this call pass:") the words why; its read passes, and the refused call is still refused.
+// - NO_CALL ("Nothing makes this call pass:") the words why; its read passes, and the refused call is still refused;
+// - AUTHORED ("First, a shape you complete, not a call to paste:") the one first step the caller authors, an invariant's
+//   declaration: pasted as shown it is refused; filled with a real heading of a committed document it passes, and then
+//   its "Then:" (filled the same way), or with none the declaration itself, does what the refused call meant.
+// A call the help offers names no referent the caller did not: only the caller's own, an owner question he answered
+// about that commitment, or the commitment's own reason's referent.
 // The calls are enumerated from the tool's own tables:
 // - every required field of every action (REQUIRED) dropped from a full call;
 // - every reason class against every referent kind (REASON_CLASSES x REFERENT_KINDS, the kinds KINDS_OF and UNAVAILABLE
@@ -16,67 +21,23 @@
 // declared invariant or none, an owner question he answered about the owner's row or none. The cases the verifiers
 // proved are kept as plain tests with their inputs.
 import { describe, expect } from "bun:test"
-import { Array as Arr, Effect, Exit, Layer, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Effect, Exit, Layer, Match, Option, Predicate, Schema } from "effect"
 import { it } from "effect-bun-test"
 import { AskInput } from "@dotfiles/opencode-questions/ask"
-import { ACTIONS, type AnsweredSeen, answerOf, CommitmentsInput, FIELDS, type MessageSeen, type Reads, REQUIRED, userTurnOf } from "@dotfiles/opencode-orchestrate/commitments-tool"
+import { answerOf, CommitmentsInput, FIELDS } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
-import { evidenceOf, type QuestionSeen, REASON_CLASSES, REFERENT_KINDS, type ReferentInput } from "@dotfiles/opencode-orchestrate/reasons"
-import { printable } from "@dotfiles/opencode-orchestrate/printable"
+import type { ReferentInput } from "@dotfiles/opencode-orchestrate/reasons"
+import { answer, asked, DOC, drawn, EVIDENCE, HEADING, missing, type Pick, random, READS, reasons, RECEIPT, ROOT, SETUP, T0, world } from "./commitments-calls.fixture.ts"
 import { CommitmentRecord, Evidence } from "@dotfiles/opencode-orchestrate/service"
 
 /** The words a refusal says (commitments-tool.ts FIRST_STEP, THEN, NO_CALL), spelled here so the law reads the words a caller reads. */
 const FIRST_STEP = "No call passes yet:"
 const THEN = " Then: "
 const NO_CALL = "Nothing makes this call pass:"
-const T0 = Date.parse("2026-12-15T10:00:00.000Z")
-const ROOT = { id: "ses_root", role: "root" } as const
-const RECEIPT = "tmp/orchestrate/r1/receipt.json"
-const document = (path: string) => [path, { path, blob: "d".repeat(40), commit: "e".repeat(40) }] as const
-const EVIDENCE = evidenceOf(
-  new Map([[RECEIPT, { path: RECEIPT, receiptSha: "a".repeat(64), outputSha: "b".repeat(64), exit: 0, run: "r1", checkout: "c".repeat(40) }]]),
-  new Map([document("docs/record.md"), document("README.md")]),
-)
-/** The owner's questions as the questions plugin holds them now: what a decide reads, and what a refusal's help lists. */
-const world = { questions: new Map<string, QuestionSeen & { readonly question: string }>() }
-/** q1 answered (about the owner's row o1), q2 open: the questions a run starts with, or none. */
-const asked = (answered: boolean) => {
-  world.questions = new Map(
-    Arr.filter(
-      [
-        ["ses_root:q1", { ref: "ses_root:q1", question: "May I drop o1: the dock row?", answered: Option.some({ answer: "drop it", at: T0 + 60_000 }) }],
-        ["ses_root:q2", { ref: "ses_root:q2", question: "Which port?", answered: Option.none() }],
-      ] satisfies ReadonlyArray<readonly [string, QuestionSeen & { readonly question: string }]>,
-      () => answered,
-    ),
-  )
-}
-const answer = (ref: string, question: string, at: number) => world.questions.set(ref, { ref, question, answered: Option.some({ answer: "yes, drop it", at }) })
-const MESSAGES: ReadonlyArray<MessageSeen> = [{ id: "msg_1", type: "user", text: "ship the dock row", at: T0 - 1000 }]
-const READS: Reads = {
-  facts: () => Effect.succeed({ now: T0, onMain: new Set(), gone: new Set() }),
-  register: () => Effect.fail(printable("the register is not a readable SQLite file")),
-  checkout: "/nonexistent/refusal-examples",
-  question: (ref) => Effect.sync(() => Option.map(Option.fromUndefinedOr(world.questions.get(ref)), ({ ref, answered }): QuestionSeen => ({ ref, answered }))),
-  turn: (ref) => Effect.succeed(userTurnOf(MESSAGES, ROOT.id, ref)),
-  answered: Effect.sync(() => [...world.questions.values()].flatMap((each): ReadonlyArray<AnsweredSeen> => Option.match(each.answered, { onNone: () => [], onSome: ({ at }) => [{ ref: each.ref, question: each.question, at }] }))),
-}
+const AUTHORED = "First, a shape you complete, not a call to paste:"
 const decode = Schema.decodeUnknownSync(CommitmentsInput)
 const decodeAsk = Schema.decodeUnknownExit(AskInput)
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))
-
-/** mulberry32: a seeded generator. */
-const random = (seed: number) => {
-  let state = seed >>> 0
-  return (below: number) => {
-    state = (state + 0x6d2b79f5) >>> 0
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
-    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
-    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
-  }
-}
-type Pick = ReturnType<typeof random>
-const oneOf = <A>(pick: Pick, items: ReadonlyArray<A>): A => Option.getOrThrow(Arr.get(items, pick(items.length)))
 
 /** A call's answer: ok and its text, or its refusal's text. */
 const call = (input: Schema.Json, now: number) =>
@@ -88,73 +49,6 @@ const call = (input: Schema.Json, now: number) =>
 const parsed = (text: string) => {
   const open = text.indexOf("(")
   return { tool: text.slice(0, open), input: decodeJson(text.slice(open + 1, text.lastIndexOf(")")).replace(/([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:/g, '$1"$2":')) }
-}
-
-/** The record states the calls run over: three plan rows and an owner's row; some of them owned, decided or deferred; a declared invariant or none. */
-const SETUP = (pick: Pick): ReadonlyArray<Schema.Json> => {
-  const declared = pick(3) !== 0
-  return [
-    ...Arr.filter([{ action: "invariant", id: "one-writer", doc_path: "docs/record.md", anchor: "one-writer" }], () => declared),
-    { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] },
-    { action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o1", title: "the dock row" }] },
-    ...Arr.filter([{ action: "assign", id: "p1", owner_lane: "lane-a" }], () => pick(2) === 0),
-    ...Arr.filter([{ action: "decide", id: "p2", why: "held", referent: { kind: "invariant", id: "one-writer" } }], () => declared && pick(2) === 0),
-    ...Arr.filter([{ action: "defer", id: "p3", referent: { kind: "commitment", id: "p1" } }], () => pick(3) === 0),
-  ]
-}
-
-const FULL: Readonly<Record<(typeof ACTIONS)[number], Schema.JsonObject>> = {
-  add: { action: "add", source_kind: "plan-part", source_ref: "plan.md:2", parts: [{ id: "n1", title: "new" }] },
-  assign: { action: "assign", id: "p1", owner_lane: "lane-b" },
-  order: { action: "order", owner_lane: "lane-a", ids: ["p1"] },
-  release: { action: "release", id: "p1" },
-  decide: { action: "decide", id: "p3", why: "held", referent: { kind: "invariant", id: "one-writer" } },
-  defer: { action: "defer", id: "p3", referent: { kind: "commitment", id: "p1" } },
-  reopen: { action: "reopen", id: "p2" },
-  seen: { action: "seen", ids: ["p2"] },
-  word: { action: "word", word: "go" },
-  route: { action: "route", hand_back: 1, as: "routed" },
-  landed: { action: "landed", id: "p1", head: "abc1234" },
-  invariant: { action: "invariant", id: "inv-2", doc_path: "docs/record.md", anchor: "inv-2" },
-  list: { action: "list" },
-  history: { action: "history", id: "p1" },
-  import: { action: "import", from: "register-copy.db", map: "ergo-register" },
-}
-
-const REFERENT: Readonly<Record<(typeof REFERENT_KINDS)[number], ReferentInput>> = {
-  invariant: { kind: "invariant", id: "one-writer" },
-  "spec-item": { kind: "spec-item", id: "s1" },
-  commitment: { kind: "commitment", id: "p1" },
-  unit: { kind: "unit", id: "u1" },
-  "owner-question": { kind: "owner-question", id: "q1" },
-  receipt: { kind: "receipt", path: RECEIPT },
-}
-
-/** Every required field of every action, dropped from its full call. */
-const missing: ReadonlyArray<Schema.Json> = ACTIONS.flatMap((action) => REQUIRED[action].map((field) => Object.fromEntries(Object.entries(FULL[action]).filter(([key]) => key !== field))))
-/** Every class against every kind, as a decide and a defer, on a plan's row and an owner's. */
-const reasons: ReadonlyArray<Schema.Json> = ["p3", "o1"].flatMap((id) =>
-  REASON_CLASSES.flatMap((reason_class) => REFERENT_KINDS.flatMap((kind): ReadonlyArray<Schema.JsonObject> => [{ action: "decide", id, why: "x", reason_class, referent: REFERENT[kind] }, { action: "defer", id, reason_class, referent: REFERENT[kind] }])),
-)
-/** Calls drawn from pools of real and unreal values. */
-const drawn = (pick: Pick): Schema.Json => {
-  const id = oneOf(pick, ["p1", "p2", "p3", "o1", "nope", " p1 "])
-  const referent = oneOf<Schema.Json>(pick, [...Object.values(REFERENT), { kind: "invariant", id: "never-declared" }, { kind: "owner-question", id: "q2" }, { kind: "owner-question", id: "q9" }, { kind: "receipt", path: "/nonexistent/elsewhere/r.json" }, { kind: "commitment", id: "nope" }])
-  const fields: ReadonlyArray<Schema.JsonObject> = [
-    { id },
-    { owner_lane: oneOf(pick, ["lane-a", "/nonexistent/.work/mods/lane-c", "two words", "root"]) },
-    { reason_class: oneOf(pick, REASON_CLASSES) },
-    { referent },
-    { why: oneOf(pick, ["done", ""]) },
-    { ref: oneOf(pick, ["q1", "q2", "ses_root/msg_1", "ses_root/msg_9"]) },
-    { head: oneOf(pick, ["abc1234", "not-a-commit"]) },
-    { ids: [oneOf(pick, ["p1", "nope"])] },
-    { word: oneOf(pick, ["go", "two words"]) },
-    { after: [{ kind: oneOf(pick, ["manual", "commitment-closed"]), ref: oneOf(pick, ["go", "nope", "p1"]) }] },
-    { source_kind: oneOf(pick, ["plan-part", "owner-ask", "owner-answer"]) },
-    { parts: [{ id: oneOf(pick, ["p1", "n2"]), title: "a part" }] },
-  ]
-  return Object.fromEntries([["action", oneOf(pick, ACTIONS)], ...fields.filter(() => pick(3) === 0).flatMap((each) => Object.entries(each))])
 }
 
 /** Whether `next` does what `input` meant: its action, on its commitment when it named one its action takes. */
@@ -170,6 +64,44 @@ const commitmentsCall = (refusal: string, text: string) => {
   expect({ refusal, tool: next.tool }).toEqual({ refusal, tool: "commitments" })
   return next.input
 }
+
+/** A shape's holes filled as its caller would: `id` for the invariant it names, a committed document and a real heading of it. */
+let authored = 0
+const HOLES: ReadonlyMap<string, string> = new Map([["doc_path", DOC], ["anchor", HEADING]])
+const filled = (sketch: Schema.Json, id: string): Schema.Json => {
+  const fill = (key: string, value: Schema.Json): Schema.Json =>
+    Match.value(value).pipe(
+      Match.when(
+        (text: Schema.Json): text is string => Predicate.isString(text) && text.startsWith("<"),
+        () => Option.getOrElse(Option.fromUndefinedOr(HOLES.get(key)), () => id),
+      ),
+      Match.when(
+        (inner: Schema.Json): inner is Schema.JsonObject => Predicate.isObjectKeyword(inner) && !Arr.isArray(inner),
+        (inner) => Object.fromEntries(Object.entries(inner).map(([each, field]) => [each, fill(each, field)])),
+      ),
+      Match.orElse((other) => other),
+    )
+  return fill("", sketch)
+}
+
+/** Whether `next`'s referent is one the help may offer: the caller's own, an owner question he answered about that commitment, or the commitment's own reason's. */
+const namedReferent = (input: Schema.Json, next: Schema.Json) =>
+  Effect.gen(function* () {
+    const offered = decode(next).referent
+    if (Predicate.isUndefined(offered)) return true
+    const pointer = (referent: ReferentInput) =>
+      Match.value(referent).pipe(
+        Match.when({ kind: "receipt" }, (receipt) => `receipt/${receipt.path}`),
+        Match.when({ kind: "owner-question" }, (question) => `owner-question/${Option.getOrElse(Option.liftPredicate(question.id, (id) => id.includes(":")), () => `ses_root:${question.id}`)}`),
+        Match.orElse((named) => `${named.kind}/${named.id}`),
+      )
+    const wanted = decode(input)
+    const row = Option.fromUndefinedOr((yield* (yield* CommitmentRecord).read).commitments.get(decode(next).id ?? ""))
+    const own = Option.exists(Option.flatMap(row, (each) => each.reason), (reason) => reason.referent === pointer(offered))
+    const caller = Predicate.isNotUndefined(wanted.referent) && pointer(wanted.referent) === pointer(offered)
+    const about = offered.kind === "owner-question" && Option.exists(Option.fromUndefinedOr(world.questions.get(pointer(offered).slice("owner-question/".length))), (question) => Option.isSome(question.answered) && Option.exists(row, (each) => question.question.includes(each.id) || question.question.includes(each.title)))
+    return own || caller || about
+  })
 
 /** A decide that passed, reopened: the calls after it find the record's rows open as before. */
 const restored = (done: Schema.Json, now: number) =>
@@ -187,10 +119,27 @@ const pastedBack = (input: Schema.Json, refusal: string, now: number) =>
     if (passes >= 0) {
       const next = commitmentsCall(refusal, refusal.slice(passes + " A call that passes: ".length))
       expect({ refusal, next, intent: sameIntent(input, next) }).toEqual({ refusal, next, intent: true })
+      expect({ refusal, next, named: yield* namedReferent(input, next) }).toEqual({ refusal, next, named: true })
       const answer = yield* call(next, now)
       expect({ refusal, answer }).toEqual({ refusal, answer: { ok: true, text: answer.text } })
       yield* restored(next, now + 1)
       return "passes"
+    }
+    const draft = refusal.indexOf(` ${AUTHORED} `)
+    if (draft >= 0) {
+      const then = refusal.indexOf(THEN)
+      const text = refusal.slice(draft + AUTHORED.length + 2, Option.getOrElse(Option.liftPredicate(then, (at) => at >= 0), () => refusal.length))
+      const first = commitmentsCall(refusal, text)
+      expect({ refusal, pasted: (yield* call(first, now)).ok }).toEqual({ refusal, pasted: false })
+      const id = `authored-${(authored += 1)}`
+      const declared = yield* call(filled(first, id), now)
+      expect({ refusal, declared }).toEqual({ refusal, declared: { ok: true, text: declared.text } })
+      const next = Option.match(Option.liftPredicate(then, (at) => at >= 0), { onNone: () => filled(first, id), onSome: (at) => filled(commitmentsCall(refusal, refusal.slice(at + THEN.length)), id) })
+      expect({ refusal, next, intent: sameIntent(input, next) }).toEqual({ refusal, next, intent: true })
+      const after = yield* Option.match(Option.liftPredicate(then, (at) => at >= 0), { onNone: () => Effect.succeed(declared), onSome: () => call(next, now + 1) })
+      expect({ refusal, after }).toEqual({ refusal, after: { ok: true, text: after.text } })
+      yield* restored(next, now + 2)
+      return "authored"
     }
     if (none >= 0) {
       const look = commitmentsCall(refusal, refusal.slice(refusal.indexOf(" What it holds: ") + " What it holds: ".length))
@@ -231,7 +180,7 @@ const RECORD = Layer.merge(MemoryRecord.layer, Layer.succeed(Evidence, EVIDENCE)
 const seeded = (seed: number, calls: (pick: Pick) => ReadonlyArray<Schema.Json>) =>
   Effect.gen(function* () {
     const pick = random(seed)
-    asked(pick(2) === 0)
+    asked(pick)
     const ways: Array<string> = []
     for (const [at, setup] of SETUP(pick).entries()) expect((yield* call(setup, T0 + at)).ok).toBe(true)
     for (const [at, input] of calls(pick).entries()) {
@@ -255,7 +204,7 @@ describe("a commitments refusal leads the caller to what it wanted", () => {
   it.effect("for every required field of every action", () =>
     Effect.gen(function* () {
       const ways = yield* lawOver(8, () => missing)
-      expect([...ways.keys()].every((way) => ["passes", "first, then", "unpassable"].includes(way))).toBe(true)
+      expect([...ways.keys()].every((way) => ["passes", "first, then", "unpassable", "authored"].includes(way))).toBe(true)
       expect(ways.get("passes")).toBeGreaterThan(0)
       expect(ways.get("first, then")).toBeGreaterThan(0)
     }),
@@ -266,7 +215,8 @@ describe("a commitments refusal leads the caller to what it wanted", () => {
       const ways = yield* lawOver(8, () => reasons)
       expect(ways.get("passes")).toBeGreaterThan(0)
       expect(ways.get("first: ask")).toBeGreaterThan(0)
-      expect(ways.get("first, then")).toBeGreaterThan(0)
+      expect(ways.get("authored")).toBeGreaterThan(0)
+      expect(ways.get("unpassable")).toBeGreaterThan(0)
     }),
   )
 
@@ -276,13 +226,16 @@ describe("a commitments refusal leads the caller to what it wanted", () => {
       expect([...ways.values()].reduce((sum, each) => sum + each, 0)).toBeGreaterThan(100)
       expect(ways.get("first, then")).toBeGreaterThan(0)
       expect(ways.get("unpassable")).toBeGreaterThan(0)
+      expect(ways.get("authored")).toBeGreaterThan(0)
     }),
   )
 })
 
 describe("the cases the verifiers proved", () => {
-  const onRecord = <A, E>(body: Effect.Effect<A, E, CommitmentRecord | Evidence>) => Effect.provide(Effect.andThen(Effect.sync(() => asked(false)), body), RECORD)
+  const onRecord = <A, E>(body: Effect.Effect<A, E, CommitmentRecord | Evidence>) => Effect.provide(Effect.andThen(Effect.sync(() => asked(() => 1)), body), RECORD)
   const plan = { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] }
+  const draftOfDecide = (id: string, why: string) =>
+    `${AUTHORED} commitments({ action: "invariant", id: "<invariant id>", doc_path: "<a committed document that states it>", anchor: "<the anchor of its heading that states it>" }) Then: commitments({ action: "decide", id: "${id}", why: "${why}", referent: { kind: "invariant", id: "<invariant id>" } })`
 
   it.effect("an unknown id: no commitment has it, so nothing makes the call pass, and the refusal says so", () =>
     onRecord(
@@ -322,39 +275,80 @@ describe("the cases the verifiers proved", () => {
     ),
   )
 
-  it.effect("I2a: a decide of a plan part with no invariant declared: declare the one it rests on first, then the decide passes", () =>
+  it.effect("I2-1: an owner's commitment never closes on his answer to a question about another commitment", () =>
     onRecord(
       Effect.gen(function* () {
-        expect((yield* call(plan, T0)).ok).toBe(true)
-        const refused = yield* call({ action: "decide", id: "p2", why: "not needed" }, T0 + 1000)
-        expect(refused.ok).toBe(false)
-        expect(refused.text).toContain(
-          `${FIRST_STEP} a decide closes on a guarantee, an invariant of this repository or an owner question he answered about it, and the record holds neither for p2: declare the invariant the close rests on first (doc_path the committed document that states it, anchor its heading), then the decide passes. First: commitments({ action: "invariant", id: "not-needed", doc_path: "README.md", anchor: "not-needed" }) Then: commitments({ action: "decide", id: "p2", why: "not needed", referent: { kind: "invariant", id: "not-needed" } })`,
-        )
-        expect(yield* pastedBack({ action: "decide", id: "p2", why: "not needed" }, refused.text, T0 + 2000)).toBe("first, then")
-        // The verifier's retry, with the invariant now declared: its call passes as pasted.
-        const retried = yield* call({ action: "decide", id: "p2", why: "not needed", reason_class: "guarantee" }, T0 + 4000)
-        expect(retried.ok).toBe(false)
-        expect(yield* pastedBack({ action: "decide", id: "p2", why: "not needed", reason_class: "guarantee" }, retried.text, T0 + 5000)).toBe("passes")
+        expect((yield* call({ action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o4", title: "the owner asked for the dock row" }, { id: "o5", title: "the owner asked for the badge" }] }, T0)).ok).toBe(true)
+        answer("ses_root:q1", "May I drop o4: the owner asked for the dock row?", T0 + 60_000)
+        const helped = yield* call({ action: "decide", id: "o5", why: "dropped" }, T0 + 90_000)
+        expect(helped.text).not.toContain('id: "q1"')
+        const across: ReadonlyArray<Schema.JsonObject> = [
+          { action: "decide", id: "o5", why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } },
+          { action: "decide", id: "o5", why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" }, ref: "q1" },
+          { action: "decide", id: "o5", why: "dropped", referent: { kind: "owner-question", id: "q1" } },
+        ]
+        for (const input of across) {
+          const refused = yield* call(input, T0 + 90_000)
+          expect({ input, ok: refused.ok }).toEqual({ input, ok: false })
+          expect(refused.text).toContain("q1 does not ask about o5")
+        }
+        const own = yield* call({ action: "decide", id: "o4", why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }, T0 + 91_000)
+        expect([own.ok, own.text]).toEqual([true, expect.stringContaining("o4 closed by decision")])
       }),
     ),
   )
 
-  it.effect("I2a: a decide naming an undeclared invariant, and an invariant short of its fields, lead to the declaration", () =>
+  it.effect("I2a and I2-2: a decide of a plan part with no invariant shows the declaration's shape, and no pasted help call closes or defers on a made-up guarantee", () =>
+    onRecord(
+      Effect.gen(function* () {
+        expect((yield* call({ ...plan, parts: [...plan.parts, { id: "a5", title: "five" }, { id: "a11", title: "eleven" }, { id: "a12", title: "twelve" }] }, T0)).ok).toBe(true)
+        const refused = yield* call({ action: "decide", id: "p2", why: "not needed" }, T0 + 1000)
+        expect(refused.ok).toBe(false)
+        expect(refused.text).toContain(`${FIRST_STEP} a guarantee rests on an invariant declared first at a real heading of a committed document that states it.`)
+        expect(refused.text).toContain(draftOfDecide("p2", "not needed"))
+        expect(refused.text).not.toContain("not-needed")
+        expect(yield* pastedBack({ action: "decide", id: "p2", why: "not needed" }, refused.text, T0 + 2000)).toBe("authored")
+        // The verifier's later calls, with an invariant now declared: none is offered a referent it did not name.
+        const later: ReadonlyArray<Schema.JsonObject> = [
+          { action: "decide", id: "a5", why: "measured fast enough", reason_class: "measured", referent: { kind: "receipt", path: RECEIPT } },
+          { action: "defer", id: "a11", reason_class: "dependency", referent: { kind: "receipt", path: RECEIPT } },
+          { action: "decide", id: "a12", why: "x", reason_class: "guarantee", referent: { kind: "commitment", id: "p1" } },
+          { action: "defer", id: "p3", referent: { kind: "unit", id: "u1" } },
+          { action: "decide", id: "p3", why: "x" },
+          { action: "defer", id: "p3" },
+        ]
+        for (const [at, input] of later.entries()) {
+          const answer = yield* call(input, T0 + 10_000 + at * 1000)
+          expect({ input, ok: answer.ok }).toEqual({ input, ok: false })
+          expect({ input, made: /kind: "invariant", id: "authored-/.test(answer.text) }).toEqual({ input, made: false })
+          yield* pastedBack(input, answer.text, T0 + 10_000 + at * 1000)
+        }
+        const measured = yield* call(later[0] ?? {}, T0 + 20_000)
+        expect(measured.text).toContain(NO_CALL)
+      }),
+    ),
+  )
+
+  it.effect("I2a: a decide naming an undeclared invariant, and an invariant short of its fields or at no heading, show the declaration's shape", () =>
     onRecord(
       Effect.gen(function* () {
         expect((yield* call(plan, T0)).ok).toBe(true)
         const named = { action: "decide", id: "p2", why: "not needed", referent: { kind: "invariant", id: "one-writer" } }
         const refused = yield* call(named, T0 + 1000)
-        expect(refused.text).toContain(`First: commitments({ action: "invariant", id: "one-writer", doc_path: "README.md", anchor: "one-writer" }) Then: commitments({ action: "decide", id: "p2", why: "not needed", referent: { kind: "invariant", id: "one-writer" } })`)
-        const bare = yield* call({ action: "invariant", id: "two-writers" }, T0 + 2000)
-        expect(bare.text).toContain(`A call that passes: commitments({ action: "invariant", id: "two-writers", doc_path: "README.md", anchor: "two-writers" })`)
-        expect(yield* pastedBack({ action: "invariant", id: "two-writers" }, bare.text, T0 + 3000)).toBe("passes")
+        expect(refused.text).toContain(`${AUTHORED} commitments({ action: "invariant", id: "one-writer", doc_path: "<a committed document that states it>", anchor: "<the anchor of its heading that states it>" }) Then: commitments({ action: "decide", id: "p2", why: "not needed", referent: { kind: "invariant", id: "one-writer" } })`)
+        const bare = { action: "invariant", id: "two-writers" }
+        const drafted = yield* call(bare, T0 + 2000)
+        expect(drafted.text).toContain(`${AUTHORED} commitments({ action: "invariant", id: "two-writers", doc_path: "<a committed document that states it>", anchor: "<the anchor of its heading that states it>" })`)
+        expect(yield* pastedBack(bare, drafted.text, T0 + 3000)).toBe("authored")
+        const ghost = { action: "invariant", id: "ghost", doc_path: "README.md", anchor: "ghost" }
+        const noHeading = yield* call(ghost, T0 + 4000)
+        expect(noHeading.text).toContain("commitments: ghost is not a heading's anchor in README.md at HEAD; its headings: scratch-project")
+        expect(noHeading.text).toContain(`${AUTHORED} commitments({ action: "invariant", id: "ghost", doc_path: "README.md", anchor: "<the anchor of its heading that states it, as scratch-project>" })`)
         const uncommitted = { action: "invariant", id: "three", doc_path: "docs/none.md", anchor: "three" }
-        const refusedDoc = yield* call(uncommitted, T0 + 4000)
+        const refusedDoc = yield* call(uncommitted, T0 + 5000)
         expect(refusedDoc.text).toContain(NO_CALL)
-        expect(yield* pastedBack(uncommitted, refusedDoc.text, T0 + 5000)).toBe("unpassable")
-        expect(yield* pastedBack(named, refused.text, T0 + 6000)).toBe("first, then")
+        expect(yield* pastedBack(uncommitted, refusedDoc.text, T0 + 6000)).toBe("unpassable")
+        expect(yield* pastedBack(named, refused.text, T0 + 7000)).toBe("authored")
       }),
     ),
   )

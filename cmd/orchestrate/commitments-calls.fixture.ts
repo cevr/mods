@@ -1,0 +1,132 @@
+// The record states and calls the commitments laws run over (refusal-examples.test.ts, installed-model.test.ts): a
+// seeded generator, the setups, every action's full call, and the owner's questions the questions plugin holds, some
+// answered about this commitment and some about another.
+import { Array as Arr, Effect, Option, type Schema } from "effect"
+import { ACTIONS, type AnsweredSeen, type MessageSeen, type QuestionRead, type Reads, REQUIRED, userTurnOf } from "@dotfiles/opencode-orchestrate/commitments-tool"
+import { type DocumentRead, evidenceOf, REASON_CLASSES, REFERENT_KINDS, type ReceiptSeen, type ReferentInput } from "@dotfiles/opencode-orchestrate/reasons"
+import { printable } from "@dotfiles/opencode-orchestrate/printable"
+
+export const T0 = Date.parse("2026-12-15T10:00:00.000Z")
+export const ROOT = { id: "ses_root", role: "root" } as const
+export const RECEIPT = "tmp/orchestrate/r1/receipt.json"
+/** The committed documents: docs/record.md states the guarantees (its headings), README.md only its title. */
+export const DOC = "docs/record.md"
+export const HEADING = "the-guarantee"
+const document = (path: string, anchors: ReadonlyArray<string>) => [path, { path, blob: "d".repeat(40), commit: "e".repeat(40), anchors }] as const
+export const RECEIPTS: ReadonlyMap<string, ReceiptSeen> = new Map([[RECEIPT, { path: RECEIPT, receiptSha: "a".repeat(64), outputSha: "b".repeat(64), exit: 0, run: "r1", checkout: "c".repeat(40) }]])
+export const DOCUMENTS: ReadonlyMap<string, DocumentRead> = new Map([document(DOC, ["one-writer", "inv-2", HEADING]), document("README.md", ["scratch-project"])])
+export const EVIDENCE = evidenceOf(RECEIPTS, DOCUMENTS)
+
+type Held = QuestionRead & { readonly question: string }
+/** The owner's questions as the questions plugin holds them now: what a decide reads, and what a refusal's help lists. */
+export const world = { questions: new Map<string, Held>() }
+const held = (id: string, question: string, answered: boolean): readonly [string, Held] => [
+  `ses_root:${id}`,
+  { ref: `ses_root:${id}`, question, answered: Option.as(Option.liftPredicate(answered, Boolean), { answer: "drop it", at: T0 + 60_000 }) },
+]
+/**
+ * The questions a run starts with: none, or a draw of q1 (about the owner's o1), q5 (about the owner's o2) and q3
+ * (about the plan's p3), answered, and q2, open.
+ */
+export const asked = (pick: (below: number) => number) => {
+  const answering = pick(2) === 0
+  world.questions = new Map(
+    Arr.filter(
+      [held("q1", "May I drop o1: the dock row?", true), held("q5", "May I drop o2: the badge?", true), held("q3", "May I drop p3?", true), held("q2", "Which port?", false)],
+      () => answering && pick(3) !== 0,
+    ),
+  )
+}
+export const answer = (ref: string, question: string, at: number) => world.questions.set(ref, { ref, question, answered: Option.some({ answer: "yes, drop it", at }) })
+export const MESSAGES: ReadonlyArray<MessageSeen> = [{ id: "msg_1", type: "user", text: "ship the dock row", at: T0 - 1000 }]
+export const READS: Reads = {
+  facts: () => Effect.succeed({ now: T0, onMain: new Set(), gone: new Set() }),
+  register: () => Effect.fail(printable("the register is not a readable SQLite file")),
+  checkout: "/nonexistent/refusal-examples",
+  question: (ref) => Effect.sync(() => Option.fromUndefinedOr(world.questions.get(ref))),
+  turn: (ref) => Effect.succeed(userTurnOf(MESSAGES, ROOT.id, ref)),
+  answered: Effect.sync(() => [...world.questions.values()].flatMap((each): ReadonlyArray<AnsweredSeen> => Option.match(each.answered, { onNone: () => [], onSome: ({ at }) => [{ ref: each.ref, question: each.question, at }] }))),
+}
+
+/** mulberry32: a seeded generator. */
+export const random = (seed: number) => {
+  let state = seed >>> 0
+  return (below: number) => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
+  }
+}
+export type Pick = ReturnType<typeof random>
+export const oneOf = <A>(pick: Pick, items: ReadonlyArray<A>): A => Option.getOrThrow(Arr.get(items, pick(items.length)))
+
+/** The titles of the rows SETUP adds, by id. */
+export const TITLES: ReadonlyMap<string, string> = new Map([["p1", "one"], ["p2", "two"], ["p3", "three"], ["o1", "the dock row"], ["o2", "the badge"]])
+
+/** The record states the calls run over: three plan rows and an owner's row; some of them owned, decided or deferred; a declared invariant or none. */
+export const SETUP = (pick: Pick): ReadonlyArray<Schema.Json> => {
+  const declared = pick(3) !== 0
+  return [
+    ...Arr.filter([{ action: "invariant", id: "one-writer", doc_path: "docs/record.md", anchor: "one-writer" }], () => declared),
+    { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] },
+    { action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o1", title: "the dock row" }, { id: "o2", title: "the badge" }] },
+    ...Arr.filter([{ action: "assign", id: "p1", owner_lane: "lane-a" }], () => pick(2) === 0),
+    ...Arr.filter([{ action: "decide", id: "p2", why: "held", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }], () => declared && pick(2) === 0),
+    ...Arr.filter([{ action: "defer", id: "p3", reason_class: "dependency", referent: { kind: "commitment", id: "p1" } }], () => pick(3) === 0),
+  ]
+}
+
+export const FULL: Readonly<Record<(typeof ACTIONS)[number], Schema.JsonObject>> = {
+  add: { action: "add", source_kind: "plan-part", source_ref: "plan.md:2", parts: [{ id: "n1", title: "new" }] },
+  assign: { action: "assign", id: "p1", owner_lane: "lane-b" },
+  order: { action: "order", owner_lane: "lane-a", ids: ["p1"] },
+  release: { action: "release", id: "p1" },
+  decide: { action: "decide", id: "p3", why: "held", referent: { kind: "invariant", id: "one-writer" } },
+  defer: { action: "defer", id: "p3", referent: { kind: "commitment", id: "p1" } },
+  reopen: { action: "reopen", id: "p2" },
+  seen: { action: "seen", ids: ["p2"] },
+  word: { action: "word", word: "go" },
+  route: { action: "route", hand_back: 1, as: "routed" },
+  landed: { action: "landed", id: "p1", head: "abc1234" },
+  invariant: { action: "invariant", id: "inv-2", doc_path: "docs/record.md", anchor: "inv-2" },
+  list: { action: "list" },
+  history: { action: "history", id: "p1" },
+  import: { action: "import", from: "register-copy.db", map: "ergo-register" },
+}
+
+export const REFERENT: Readonly<Record<(typeof REFERENT_KINDS)[number], ReferentInput>> = {
+  invariant: { kind: "invariant", id: "one-writer" },
+  "spec-item": { kind: "spec-item", id: "s1" },
+  commitment: { kind: "commitment", id: "p1" },
+  unit: { kind: "unit", id: "u1" },
+  "owner-question": { kind: "owner-question", id: "q1" },
+  receipt: { kind: "receipt", path: RECEIPT },
+}
+
+/** Every required field of every action, dropped from its full call. */
+export const missing: ReadonlyArray<Schema.Json> = ACTIONS.flatMap((action) => REQUIRED[action].map((field) => Object.fromEntries(Object.entries(FULL[action]).filter(([key]) => key !== field))))
+/** Every class against every kind, as a decide and a defer, on a plan's row and an owner's. */
+export const reasons: ReadonlyArray<Schema.Json> = ["p3", "o1", "o2"].flatMap((id) =>
+  REASON_CLASSES.flatMap((reason_class) => REFERENT_KINDS.flatMap((kind): ReadonlyArray<Schema.JsonObject> => [{ action: "decide", id, why: "x", reason_class, referent: REFERENT[kind] }, { action: "defer", id, reason_class, referent: REFERENT[kind] }])),
+)
+/** Calls drawn from pools of real and unreal values. */
+export const drawn = (pick: Pick): Schema.Json => {
+  const id = oneOf(pick, ["p1", "p2", "p3", "o1", "o2", "nope", " p1 "])
+  const referent = oneOf<Schema.Json>(pick, [...Object.values(REFERENT), { kind: "invariant", id: "never-declared" }, { kind: "owner-question", id: "q2" }, { kind: "owner-question", id: "q3" }, { kind: "owner-question", id: "q5" }, { kind: "owner-question", id: "q9" }, { kind: "receipt", path: "/nonexistent/elsewhere/r.json" }, { kind: "commitment", id: "nope" }])
+  const fields: ReadonlyArray<Schema.JsonObject> = [
+    { id },
+    { owner_lane: oneOf(pick, ["lane-a", "/nonexistent/.work/mods/lane-c", "two words", "root"]) },
+    { reason_class: oneOf(pick, REASON_CLASSES) },
+    { referent },
+    { why: oneOf(pick, ["done", ""]) },
+    { ref: oneOf(pick, ["q1", "q2", "q3", "q5", "ses_root/msg_1", "ses_root/msg_9"]) },
+    { head: oneOf(pick, ["abc1234", "not-a-commit"]) },
+    { ids: [oneOf(pick, ["p1", "nope"])] },
+    { word: oneOf(pick, ["go", "two words"]) },
+    { after: [{ kind: oneOf(pick, ["manual", "commitment-closed"]), ref: oneOf(pick, ["go", "nope", "p1"]) }] },
+    { source_kind: oneOf(pick, ["plan-part", "owner-ask", "owner-answer"]) },
+    { parts: [{ id: oneOf(pick, ["p1", "n2"]), title: "a part" }] },
+  ]
+  return Object.fromEntries([["action", oneOf(pick, ACTIONS)], ...fields.filter(() => pick(3) === 0).flatMap((each) => Object.entries(each))])
+}
