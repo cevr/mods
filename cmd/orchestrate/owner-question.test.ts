@@ -106,7 +106,7 @@ const ask = (world: World) =>
 /** The owner answers `id`; half the time its letter is delivered and the row goes, which the kept answer must outlive. */
 const answer = (world: World, id: string, held: Option.Option<Held>) =>
   Effect.gen(function* () {
-    const about = Option.getOrElse(Option.flatMap(held, (each) => Option.fromUndefinedOr("about" in each ? each.about : undefined)), () => "drop-a")
+    const about = Option.getOrElse(Option.flatMap(held, (each) => Match.value(each).pipe(Match.when({ state: "gone" }, () => Option.none<string>()), Match.orElse((asked) => Option.some(asked.about)))), () => "drop-a")
     // His pick of the approving option, of the keeping one, or words of his own.
     const given = [`Yes, drop ${about}`, `No, keep ${about}`, `Drop it (${world.step})`][world.pick(3)] ?? ""
     const delivery = `d${String(world.step).padStart(4, "0")}`

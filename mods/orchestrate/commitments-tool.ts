@@ -400,7 +400,7 @@ const guaranteeFor = (action: "decide" | "defer", reason: Reason, asked: Option.
     Option.zipWith(Option.filter(asked, (seen) => reason.reasonClass === "guarantee" && Option.isSome(seen.answered)), Option.filter(row, (each) => each.state === "open"), (seen, each) => ({ seen, each })),
     {
       onNone: () => Result.void,
-      onSome: ({ seen, each }) => approvalOf(action === "decide" ? seen : { ...seen, answered: Option.none() }, each),
+      onSome: ({ seen, each }) => approvalOf(Match.value(action).pipe(Match.when("decide", () => seen), Match.orElse(() => ({ ...seen, answered: Option.none() }))), each),
     },
   )
 
@@ -1276,7 +1276,7 @@ const unpassableOf = (input: CommitmentsInput, snapshot: Snapshot): string =>
 
 /** The ask an owner's commitment closes on: his word, asked for. */
 const askOf = (row: Commitment) => ({
-  words: `${row.id} ${OWNER_KINDS.includes(row.sourceKind) ? "is the owner's: it closes on his word" : "cites an owner question: it closes only on his approval"}. Ask him (ask_user_async) in these words, with these options; once he answers "${approving(row.id)}", decide it with referent { kind: "owner-question", id: <the answered question's id> }. Any other answer is not his approval.`,
+  words: `${row.id} ${Match.value(OWNER_KINDS.includes(row.sourceKind)).pipe(Match.when(true, () => "is the owner's: it closes on his word"), Match.orElse(() => "cites an owner question: it closes only on his approval"))}. Ask him (ask_user_async) in these words, with these options; once he answers "${approving(row.id)}", decide it with referent { kind: "owner-question", id: <the answered question's id> }. Any other answer is not his approval.`,
   step: { tool: "ask_user_async", input: { questions: [dropAskOf(row)] } } satisfies Step,
 })
 

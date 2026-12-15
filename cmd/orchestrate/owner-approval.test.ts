@@ -7,7 +7,7 @@
 // caller reads them. The verifiers' cases (an owner's "no, keep it"; a plan part on another session's question about
 // another commitment, generated cases 90 and 202) are kept as plain tests with their inputs.
 import { describe, expect } from "bun:test"
-import { Effect, Exit, Layer, Option, Schema } from "effect"
+import { Effect, Exit, Layer, Match, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
 import { answerOf, CommitmentsInput } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
@@ -35,60 +35,62 @@ const SETUP: ReadonlyArray<Schema.Json> = [
 ]
 
 /** One decide on a fresh record after SETUP, with his answer `given` to `question` asked in `session`: whether it passed, and its words. */
-const closes = (id: string, question: string, given: string, session: string, shape: (ref: string) => Schema.JsonObject) =>
+const closes = (id: string, question: string, given: string, session: string, citing: (ref: string) => Schema.JsonObject) =>
   Effect.provide(
     Effect.gen(function* () {
       world.questions = new Map()
       for (const [at, setup] of SETUP.entries()) expect((yield* call(setup, T0 + at)).ok).toBe(true)
       answer(`${session}:q1`, question, T0 + 60_000, given)
-      return yield* call({ action: "decide", id, why: "dropped", ...shape(session === "ses_root" ? "q1" : `${session}:q1`) }, T0 + 90_000)
+      return yield* call({ action: "decide", id, why: "dropped", ...citing(Match.value(session).pipe(Match.when("ses_root", () => "q1"), Match.orElse(() => `${session}:q1`))) }, T0 + 90_000)
     }),
     RECORD,
   )
 
-const SHAPES: ReadonlyArray<(ref: string) => Schema.JsonObject> = [
+const CITINGS: ReadonlyArray<(ref: string) => Schema.JsonObject> = [
   (ref) => ({ referent: { kind: "owner-question", id: ref } }),
   (ref) => ({ reason_class: "guarantee", referent: { kind: "owner-question", id: ref } }),
   (ref) => ({ reason_class: "guarantee", referent: { kind: "owner-question", id: ref }, ref }),
 ]
 
+/**
+ * Whether one decide went as the rule says: it passes iff the question is the drop ask of that commitment and his answer
+ * is its approving option; a refusal of his answer to that ask quotes what he said instead.
+ */
+const judged = (each: { readonly row: (typeof ROWS)[number]; readonly question: string; readonly given: string; readonly session: string; readonly citing: (ref: string) => Schema.JsonObject }) =>
+  Effect.map(closes(each.row.id, each.question, each.given, each.session, each.citing), (seen) => {
+    const asked = each.question === form(each.row)
+    const quoted = !asked || seen.ok || each.given === keeping(each.row.id) || seen.text.includes(`"${each.given}"`)
+    return seen.ok === (asked && each.given === approving(each.row.id)) && quoted
+  })
+
 describe("his answer closes a commitment only when it approves dropping that commitment", () => {
   it.effect("over his answers, the commitments and the questions, asked in this session and in another", () =>
     Effect.gen(function* () {
-      const wrong: Array<unknown> = []
-      let cases = 0
-      for (const row of ROWS) {
-        const questions = [form(row), form(OTHER), `May I drop ${row.id}?`, `May I drop ${row.id}: ${row.title}? (or keep it)`, "Which port?"]
-        const answers = [approving(row.id), keeping(row.id), approving(OTHER.id), "yes", "ok go", "no", "", "👍", "no, keep it", `${approving(row.id)} (note: wait)`, "Yes, drop it"]
-        for (const question of questions)
-          for (const given of answers)
-            for (const session of ["ses_root", "ses_other"])
-              for (const shape of SHAPES) {
-                cases += 1
-                const seen = yield* closes(row.id, question, given, session, shape)
-                const approves = question === form(row) && given === approving(row.id)
-                if (seen.ok !== approves) wrong.push({ id: row.id, question, given, session, input: shape("q1"), ok: seen.ok, text: seen.text })
-                // A refusal of his answer to the drop ask quotes what he said instead.
-                if (!seen.ok && question === form(row) && given !== keeping(row.id)) expect({ given, text: seen.text.includes(JSON.stringify(given)) }).toEqual({ given, text: true })
-              }
-      }
-      expect(wrong).toEqual([])
-      expect(cases).toBeGreaterThan(600)
+      const cases = ROWS.flatMap((row) =>
+        [form(row), form(OTHER), `May I drop ${row.id}?`, `May I drop ${row.id}: ${row.title}? (or keep it)`, "Which port?"].flatMap((question) =>
+          [approving(row.id), keeping(row.id), approving(OTHER.id), "yes", "ok go", "no", "", "👍", "no, keep it", `${approving(row.id)} (note: wait)`, "Yes, drop it"].flatMap((given) =>
+            ["ses_root", "ses_other"].flatMap((session) => CITINGS.map((citing) => ({ row, question, given, session, citing }))),
+          ),
+        ),
+      )
+      const wrong = yield* Effect.filter(cases, (each) => Effect.map(judged(each), (fits) => !fits))
+      expect(wrong.map((each) => ({ id: each.row.id, question: each.question, given: each.given, session: each.session, input: each.citing("q1") }))).toEqual([])
+      expect(cases.length).toBeGreaterThan(600)
     }),
   )
 
   it.effect("the verifier's case: his \"no, keep it\" to the drop ask of his commitment does not close it", () =>
     Effect.gen(function* () {
-      for (const shape of SHAPES) {
-        const seen = yield* closes("o1", form(ROWS[0]), "no, keep it", "ses_root", shape)
+      for (const citing of CITINGS) {
+        const seen = yield* closes("o1", form(ROWS[0]), "no, keep it", "ses_root", citing)
         expect(seen.ok).toBe(false)
         expect(seen.text).not.toContain("The owner approved it")
         expect(seen.text).toContain('the owner did not approve dropping o1: he answered ses_root:q1 "no, keep it"')
         expect(seen.text).toContain(`ask_user_async({ questions: [{ question: "May I drop o1: the dock row?", options: [{ label: "Yes, drop o1" }, { label: "No, keep o1" }], assume: "No, keep o1" }] })`)
       }
-      const kept = yield* closes("o1", form(ROWS[0]), keeping("o1"), "ses_root", SHAPES[0] ?? ((ref) => ({ ref })))
+      const kept = yield* closes("o1", form(ROWS[0]), keeping("o1"), "ses_root", CITINGS[0] ?? ((ref) => ({ ref })))
       expect(kept.text).toContain('the owner did not approve dropping o1: he answered ses_root:q1 "No, keep o1", not "Yes, drop o1"')
-      const yes = yield* closes("o1", form(ROWS[0]), approving("o1"), "ses_root", SHAPES[0] ?? ((ref) => ({ ref })))
+      const yes = yield* closes("o1", form(ROWS[0]), approving("o1"), "ses_root", CITINGS[0] ?? ((ref) => ({ ref })))
       expect([yes.ok, yes.text]).toEqual([true, expect.stringContaining("o1 closed by decision, guarantee owner-question/ses_root:q1. The owner approved it")])
     }),
   )
@@ -100,13 +102,13 @@ describe("his answer closes a commitment only when it approves dropping that com
         ["case 90 bare", { referent: { kind: "owner-question", id: "ses_other:q1" }, ref: "q5" }],
         ["case 202", { referent: { kind: "owner-question", id: "ses_other:q1" }, ref: "nope" }],
       ]
-      for (const [name, shape] of cases)
+      for (const [name, citing] of cases)
         for (const given of ["yes", approving(OTHER.id)]) {
-          const seen = yield* closes("p3", form(OTHER), given, "ses_other", () => shape)
+          const seen = yield* closes("p3", form(OTHER), given, "ses_other", () => citing)
           expect({ name, given, ok: seen.ok }).toEqual({ name, given, ok: false })
           // The same words an owner's commitment gets.
           expect(seen.text).toContain("ses_other:q1 does not ask about p3 (its words do not name that id): his answer drops only the commitment its question asks about")
-          const owners = yield* closes("o1", form(OTHER), given, "ses_other", () => shape)
+          const owners = yield* closes("o1", form(OTHER), given, "ses_other", () => citing)
           expect(owners.text).toContain("ses_other:q1 does not ask about o1 (its words do not name that id): his answer drops only the commitment its question asks about")
         }
       const own = yield* closes("p3", form(ROWS[1]), approving("p3"), "ses_other", () => ({ referent: { kind: "owner-question", id: "ses_other:q1" } }))
