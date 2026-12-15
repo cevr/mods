@@ -153,6 +153,20 @@ export const requestCache = (rules: Rules, last: Mark | undefined, declared: num
 }
 
 /**
+ * The lifetime a keep-warm ping (a `generate` request) of a session asks for: the one its cached prefix was written
+ * with (`last`), however long the wait before it. The ping only reads that prefix: a ping placed after its agent's
+ * lifetime has passed (held by the pace, or tried again) that asked for the provider's would read none of it, and the
+ * cache mod's ping guard refuses it (the daily riff, 2026-12-15: 24 refusals on one host, the caches then expired).
+ * A session with no mark asks as any request does (`asked`: `requestCache`).
+ */
+export const pingCache = (written: Option.Option<Mark>, asked: () => RequestCache): RequestCache =>
+  Option.match(written, {
+    onNone: asked,
+    // The mark carries the lifetime its prefix was written with, and whether that was the session's outliving one.
+    onSome: (mark): RequestCache => mark,
+  })
+
+/**
  * Whether a cache mark is kept at `now`: while it lives, and at least for the
  * provider's lifetime, so a session that outlives its agent's shorter one is
  * known when it comes back (`requestCache`).

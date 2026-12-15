@@ -24,6 +24,7 @@ import {
   placedKey,
   placedOn,
   rank,
+  pingCache,
   requestCache,
   type RequestCache,
   RequestKind,
@@ -288,7 +289,11 @@ const placeRequest = (
   if (choice === undefined) return Effect.fail(new NoAccount({ sessionID: command.sessionID, kind: command.kind }))
   // Placement ranks held accounts last: a held choice means every account is held.
   if (held(state, choice, now)) return Effect.fail(heldPool(state, command.sessionID, command.kind, now))
-  const cache = requestCache(rules, state.recent[command.sessionID], command.cacheLifeMs, now)
+  const asked = () => requestCache(rules, state.recent[command.sessionID], command.cacheLifeMs, now)
+  const cache = Match.value(command.kind).pipe(
+    Match.when("generate", () => pingCache(Option.fromUndefinedOr(state.recent[command.sessionID]), asked)),
+    Match.orElse(asked),
+  )
   return Effect.succeed([
     RequestPlaced.make({ sessionID: command.sessionID, kind: command.kind, credentialID: choice, at: now, ...cacheFields(cache) }),
   ])
