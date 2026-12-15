@@ -3,7 +3,7 @@
 // `orchestrate status`, every land and the queue check say of the record). The plugin (cmd/orchestrate/server.ts) runs
 // the commands on the CommitmentRecord and reads the facts a standing needs (`factsOf`) at each call; nothing of a run
 // is kept between calls. Nothing here reads prose: every field is the call's own.
-import { Array as Arr, Effect, flow, Match, Option, Order, Predicate, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation, Struct } from "effect"
+import { Array as Arr, Effect, Exit, flow, Hash, Match, Option, Order, Predicate, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation, Struct } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { joined, prefixOf, printed, type Printable, printable, printableJson, secretFree } from "./printable.ts"
 import {
@@ -22,6 +22,9 @@ import {
   type RecordEvent,
   type RecordRefused,
   type Actor,
+  contextForFiling,
+  EMPTY,
+  fold,
 
   type Snapshot,
   SOURCE_KINDS,
@@ -31,7 +34,7 @@ import {
 import { CommitmentRecord, Evidence, type EvidenceRefused, type MainLine, type RecordFailed } from "./service.ts"
 import { dataOf, EVIDENCE_ROOT, KINDS_OF, lineOf, type QuestionSeen, type Reason, REASON_CLASSES, type ReasonClass, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom, referentIn } from "./reasons.ts"
 import { type Lane, lanesOf } from "./tools.ts"
-import { asked, type Facts, LISTED, ownersOf, type Standing, STANDINGS, standingOf, standingsOf, unroutedOf } from "./standing.ts"
+import { asked, decideCommand, type Facts, LISTED, ownersOf, type Standing, STANDINGS, standingOf, standingsOf, unroutedOf } from "./standing.ts"
 
 export const COMMITMENTS = "commitments"
 export const FOLLOW_UP = "follow_up"
@@ -979,35 +982,110 @@ const seenOf = (actor: Actor, now: number, ids: ReadonlyArray<string>) =>
 
 // ── A refusal's help ──
 
-/** The id a filled example names: the caller's own when it is a slug, else a made-up one. */
-const exampleId = (input: CommitmentsInput): string => Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.id), (id) => KEY.test(id)), () => "ship-dock-row")
+/** The words a refusal says when no call of its kind passes as the record stands: its example is the first thing to do. */
+export const FIRST_STEP = "No call passes yet:"
 
-/** A filled call of `input`'s action that its fields would pass with: what a refusal ends with, so the retry needs no docs read. */
-export const exampleOf = (input: CommitmentsInput): string => {
-  const id = printableJson(exampleId(input))
-  const owner = Predicate.isNotUndefined(input.source_kind) && OWNER_KINDS.includes(input.source_kind)
-  const fields: Readonly<Record<Action, ReadonlyArray<readonly [string, string]>>> = {
-    add: [
-      ["source_kind", Option.getOrElse(Option.map(Option.filter(Option.fromUndefinedOr(input.source_kind), () => owner), (kind) => `"${kind}"`), () => '"plan-part"')],
-      ...Arr.filter([["source_ref", '"plan.md:12"'] as const], () => !owner),
-      ["parts", `[{ id: ${id}, title: "Ship the dock row" }]`],
-    ],
-    assign: [["id", id], ["owner_lane", '"root"']],
-    order: [["owner_lane", '"root"'], ["ids", `[${id}]`]],
-    release: [["id", id]],
-    decide: [["id", id], ["why", '"the owner dropped it"'], ["reason_class", '"guarantee"'], ["referent", '{ kind: "owner-question", id: "q3" }']],
-    defer: [["id", id], ["reason_class", '"dependency"'], ["referent", '{ kind: "commitment", id: "auth-1" }']],
-    reopen: [["id", id]],
-    seen: [["ids", `[${id}]`]],
-    word: [["word", '"go"']],
-    route: [["hand_back", "1"], ["as", '"routed"']],
-    landed: [["id", id], ["head", '"0123abcd"']],
-    invariant: [["id", '"one-writer"'], ["doc_path", '"docs/record.md"'], ["anchor", '"one-writer"']],
-    list: [],
-    history: [["id", id]],
-    import: [["from", '"register-copy.db"'], ["map", '"ergo-register"']],
-  }
-  return callOf(input.action, fields[input.action])
+/** A call a refusal ends with: a commitments call, or the first step on the questions tool. */
+export type Step = { readonly tool: typeof COMMITMENTS; readonly input: CommitmentsInput } | { readonly tool: "ask_user_async"; readonly input: { readonly questions: ReadonlyArray<{ readonly question: string; readonly assume: string }> } }
+
+/** A value as a call's argument is written: JSON, its keys bare. */
+const rendered = (value: Schema.Json): string => {
+  if (!Predicate.isObjectKeyword(value)) return String(printableJson(value))
+  if (Arr.isArray<Schema.JsonArray | Schema.JsonObject>(value)) return `[${value.map(rendered).join(", ")}]`
+  return `{ ${Object.entries(value).map(([key, inner]) => `${key}: ${rendered(inner)}`).join(", ")} }`
+}
+
+const decodeJson = Schema.decodeUnknownSync(Schema.Json)
+
+/** A step as it is written: `tool({ … })`, pasted back as it stands. */
+export const stepText = (step: Step): string => `${step.tool}(${rendered(decodeJson(step.input))})`
+
+const open = (snapshot: Snapshot): ReadonlyArray<Commitment> => [...snapshot.commitments.values()].filter((row) => row.state === "open")
+const openId = (snapshot: Snapshot, id: Option.Option<string>): Option.Option<Commitment> =>
+  Option.filter(Option.flatMap(id, (each) => Option.fromUndefinedOr(snapshot.commitments.get(each))), (row) => row.state === "open")
+
+/** A slug none of `taken` is: `wanted` when free, else it with the first free suffix. */
+const freshId = (taken: ReadonlySet<string>, wanted: string): string => {
+  const base = Option.getOrElse(Option.liftPredicate(wanted.trim(), (id) => KEY.test(id) && id.length <= 72), () => "new-commitment")
+  return Option.getOrElse(Arr.findFirst([base, ...Arr.range(2, 99).map((n) => `${base}-${n}`)], (id) => !taken.has(id)), () => base)
+}
+
+/**
+ * The calls a refused `input` could have been, from what the record holds now: its own fields where they are good, the
+ * rest from real rows (an open id, a declared invariant, an unrouted hand-back, a free id), never a placeholder. The
+ * help tries each against the record as it stands and keeps the first that passes.
+ */
+const candidatesOf = (input: CommitmentsInput, snapshot: Snapshot): ReadonlyArray<CommitmentsInput> => {
+  const calls = (made: ReadonlyArray<CommitmentsInput>) => made
+  const row = openId(snapshot, Option.fromUndefinedOr(input.id))
+  const id = Option.map(row, (each) => each.id)
+  const ids = (make: (id: string) => ReadonlyArray<CommitmentsInput>) => Option.getOrElse(Option.map(id, make), () => [])
+  const why = Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.why), (text) => text.trim() !== ""), () => "decided")
+  const referents: ReadonlyArray<ReferentInput> = [
+    ...Option.toArray(Option.fromUndefinedOr(input.referent)),
+    ...[...snapshot.invariants.keys()].map((each): ReferentInput => ({ kind: "invariant", id: each })),
+  ]
+  const lanes = Arr.dedupe([...Option.toArray(Option.filter(Option.fromUndefinedOr(input.owner_lane), (lane) => KEY.test(lane))), ROOT])
+  return Match.value(input.action).pipe(
+    Match.when("add", () => {
+      const parts = Arr.match(input.parts ?? [], { onEmpty: () => [{ id: "new-commitment", title: "the promised outcome" }], onNonEmpty: (given) => given.map((part) => ({ id: part.id, title: Option.getOrElse(Option.filter(Option.some(part.title), (title) => title.trim() !== "" && !/[\n\r]/.test(title) && title.length <= TEXT_MAX), () => "the promised outcome") })) })
+      const taken = new Set(snapshot.commitments.keys())
+      const fresh = parts.map((part) => {
+        const id = freshId(taken, part.id)
+        taken.add(id)
+        return { ...part, id }
+      })
+      return calls([{ ...input, parts: fresh }, { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: fresh }])
+    }),
+    Match.when("assign", () => ids((each) => lanes.flatMap((lane) => calls([{ ...input, id: each, owner_lane: lane }, { action: "assign", id: each, owner_lane: lane }])))),
+    Match.when("order", () => {
+      const owned = open(snapshot).filter((each) => Option.isSome(each.ownerLane))
+      const byLane = Arr.dedupe(owned.flatMap((each) => Option.toArray(each.ownerLane)))
+      return [...lanes, ...byLane].map((lane): CommitmentsInput => ({ action: "order", owner_lane: lane, ids: owned.filter((each) => Option.contains(each.ownerLane, lane)).map((each) => each.id) }))
+    }),
+    Match.when("release", () => ids((each) => calls([{ action: "release", id: each }]))),
+    Match.when("decide", () => ids((each) => referents.map((referent): CommitmentsInput => ({ action: "decide", id: each, why, referent })))),
+    Match.when("defer", () =>
+      ids((each) => [
+        ...referents.map((referent): CommitmentsInput => ({ action: "defer", id: each, referent })),
+        ...open(snapshot).filter((other) => other.id !== each).map((other): CommitmentsInput => ({ action: "defer", id: each, reason_class: "dependency", referent: { kind: "commitment", id: other.id } })),
+      ]),
+    ),
+    Match.when("reopen", () => Option.match(Option.filter(Option.fromNullishOr(snapshot.commitments.get(input.id ?? "")), (each) => each.state !== "open"), { onNone: () => [], onSome: (each) => calls([{ action: "reopen", id: each.id }]) })),
+    Match.when("seen", () => calls([{ action: "seen", ids: [...snapshot.commitments.values()].flatMap((each) => Option.toArray(Option.as(each.noticeUntil, each.id))) }])),
+    Match.when("word", () => calls([{ action: "word", ...Option.getOrElse(Option.map(Option.fromUndefinedOr(input.run), (run) => ({ run })), () => ({})), word: Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.word), (word) => KEY.test(word)), () => "go") }])),
+    Match.when("route", () => [...snapshot.handBacks.values()].flatMap((each) => calls(Arr.filter([{ action: "route", hand_back: each.id, as: input.as ?? "routed" }], () => each.routing === "unrouted")))),
+    Match.when("landed", () => ids((each) => Option.toArray(Option.map(Option.fromUndefinedOr(input.head), (head): CommitmentsInput => ({ action: "landed", id: each, head }))))),
+    Match.orElse(() => calls([input])),
+  )
+}
+
+/**
+ * The first step of a refusal no call of its kind passes now, in plain words: an id the record does not hold is listed
+ * first; an owner's commitment closes on his word, so he is asked first; else what the record holds is listed.
+ */
+const firstStepOf = (input: CommitmentsInput, why: string, snapshot: Snapshot): { readonly words: string; readonly step: Step } => {
+  const list: Step = { tool: COMMITMENTS, input: { action: "list" } }
+  const owners = Option.filter(openId(snapshot, Option.fromUndefinedOr(input.id)), (row) => OWNER_KINDS.includes(row.sourceKind))
+  const ask: Step = { tool: "ask_user_async", input: { questions: [{ question: `May I drop ${input.id ?? ""}: ${Option.getOrElse(Option.map(owners, (row) => row.title), () => "")}?`, assume: "it stays open" }] } }
+  return Match.value(why).pipe(
+    Match.when(
+      () => Option.isSome(owners) && input.action === "decide",
+      () => ({
+        words: `${input.id ?? ""} is the owner's: it closes on his word. Ask him (ask_user_async); once he answers, decide it with referent { kind: "owner-question", id: <the answered question's id> }.`,
+        step: ask,
+      }),
+    ),
+    Match.when(
+      () => Predicate.isUndefined(input.id) && Arr.contains<string>(REQUIRED[input.action], "id"),
+      () => ({ words: "the call names no commitment: list them first, then call it with one's id.", step: list }),
+    ),
+    Match.when(
+      () => input.action !== "add" && Predicate.isNotUndefined(input.id) && Option.isNone(openId(snapshot, Option.fromUndefinedOr(input.id))) && !(input.action === "reopen" && snapshot.commitments.has(input.id)) && input.action !== "history" && input.action !== "invariant",
+      () => ({ words: "no open commitment has this id: list them first.", step: list }),
+    ),
+    Match.orElse(() => ({ words: `nothing the record holds now lets a ${input.action} pass: list what it holds first.`, step: list })),
+  )
 }
 
 /** The field a refusal is about, read from its words: the first rule whose words match. */
@@ -1043,15 +1121,52 @@ export const fieldOfRefusal = (action: Action, why: string): string =>
     () => "none (who calls, not a field)",
   )
 
-/** A refusal of `input` with the field it is about and a filled call that passes. */
-export const helpedRefusal = (input: CommitmentsInput, why: Printable): Printable =>
-  printed`${why}${printable(Option.getOrElse(Option.as(Option.liftPredicate(why, (text) => !/[.!?]$/.test(text)), "."), () => ""))} Field: ${printable(fieldOfRefusal(input.action, why))}. A call that passes: ${printable(exampleOf(input))}`
+/** A record that decides as the real one does, over `snapshot`, and keeps nothing: where a refusal's help tries a call. */
+const dryRecord = (snapshot: Snapshot): CommitmentRecord["Service"] =>
+  CommitmentRecord.of({
+    run: (command, context) =>
+      Result.match(decideCommand(snapshot, command, contextForFiling(context, command, (text) => (Hash.string(text) >>> 0).toString(16).padStart(64, "0"))), {
+        onFailure: Effect.fail,
+        onSuccess: (events) => Effect.succeed({ events, snapshot: fold(snapshot, events) }),
+      }),
+    replayed: () => Effect.succeed(false),
+    read: Effect.succeed(snapshot),
+    history: () => Effect.succeed([]),
+    events: Effect.succeed([]),
+  })
+
+/**
+ * A refusal of `input` with the field it is about and a call that passes, pasted back as it stands: the first call
+ * built from what the record holds that the record, as it stands, takes; else the words that no call passes yet and the
+ * one thing to do first, as that call.
+ */
+const helped = (input: CommitmentsInput, why: Printable, actor: Actor, now: number, reads: Reads) =>
+  Effect.gen(function* () {
+    const snapshot = yield* Effect.orElseSucceed((yield* CommitmentRecord).read, () => EMPTY)
+    const tried = yield* Effect.forEach(Arr.take(candidatesOf(input, snapshot), 24), (candidate) =>
+      Effect.map(Effect.exit(Effect.provideService(answerCore(candidate, actor, now, reads), CommitmentRecord, dryRecord(snapshot))), (exit) => Option.as(Option.liftPredicate(exit, Exit.isSuccess), candidate)),
+    )
+    const passing = Arr.findFirst(tried, Option.isSome).pipe(Option.flatten)
+    const end = Option.getOrElse(Option.as(Option.liftPredicate(why, (text) => !/[.!?]$/.test(text)), "."), () => "")
+    const field = fieldOfRefusal(input.action, why)
+    return Option.match(passing, {
+      onSome: (candidate) => printed`${why}${printable(end)} Field: ${printable(field)}. A call that passes: ${printable(stepText({ tool: COMMITMENTS, input: candidate }))}`,
+      onNone: () => {
+        const first = firstStepOf(input, why, snapshot)
+        return printed`${why}${printable(end)} Field: ${printable(field)}. ${printable(FIRST_STEP)} ${printable(first.words)} First: ${printable(stepText(first.step))}`
+      },
+    })
+  })
 
 /**
  * A `commitments` call by `actor`: its answer, or why it is refused. The handler both the plugin's tool and the CLI
  * run, so a host with no plugin gets the same refusals.
  */
 export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, reads: Reads) =>
+  Effect.catch(answerCore(input, actor, now, reads), (why) => Effect.flatMap(helped(input, why, actor, now, reads), Effect.fail))
+
+/** A call's answer or its bare refusal, before any help: what the help tries its candidate calls with. */
+const answerCore = (input: CommitmentsInput, actor: Actor, now: number, reads: Reads) =>
   Effect.gen(function* () {
     const unused = unusedOf(input)
     const derived = derivedOf(usedOf(input, unused), actor, reads.checkout)
@@ -1065,7 +1180,7 @@ export const answerOf = (input: CommitmentsInput, actor: Actor, now: number, rea
       ...Arr.match(unused, { onEmpty: () => [], onNonEmpty: (fields) => [printed`${TOOL}: ignored ${printable(fields.join(", "))}, which ${printable(input.action)} does not take (it takes ${printable(FIELDS[input.action].join(", "))}).`] }),
     ]
     return Arr.match(notes, { onEmpty: () => answer, onNonEmpty: (lines) => joined([answer, ...lines], printable("\n")) })
-  }).pipe(Effect.mapError((why) => helpedRefusal(input, why)))
+  })
 
 /** `f` over an optional field's value when the call gave one; an absent one stays absent. */
 const given =

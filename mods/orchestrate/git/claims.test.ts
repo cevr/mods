@@ -421,7 +421,7 @@ inRepository("the root's landed of a head git does not have on main claims it an
     const said = yield* record.explicitly("u1", work)
     expect<string>(said).toBe(`commitments: u1 claims ${work}; it lands once git has ${work} on the default branch (it does not now).`)
     const refused = yield* Effect.flip(record.explicitly("nope", work))
-    expect<string>(refused).toStartWith("commitments: nope is not an open commitment. Field: id. A call that passes: ")
+    expect<string>(refused).toStartWith('commitments: nope is not an open commitment. Field: id. No call passes yet: no open commitment has this id: list them first. First: commitments({ action: "list" })')
     yield* record.added("loose")
     const unowned = yield* Effect.flip(record.explicitly("loose", work))
     expect<string>(unowned).toStartWith('commitments: loose is unowned; own it first: commitments({ action: "assign" }). Field: id.')

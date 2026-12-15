@@ -278,7 +278,7 @@ simulationTest(
     (held) =>
       Effect.gen(function* () {
         register(`${held.path}/register.db`, [...ROWS, { id: "c-bad", state: "landed", owner: "u4" }], EVENTS)
-        expect(yield* imported(held.path)).toEqual({ out: "", err: expect.stringContaining("commitments: ergo-register: row c-bad, column landed_commit: a landed row needs the commit on the default branch. Field: from. A call that passes: commitments({ action: \"import\""), code: 1 })
+        expect(yield* imported(held.path)).toEqual({ out: "", err: expect.stringContaining("commitments: ergo-register: row c-bad, column landed_commit: a landed row needs the commit on the default branch. Field: from. "), code: 1 })
         expect((yield* cli(held.path, "list")).out).toBe("commitments: none match.")
       }),
     (held) => Effect.sync(() => held[Symbol.dispose]()),
@@ -446,7 +446,7 @@ simulationTest(
       Effect.gen(function* () {
         const add = fieldsJson({ source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "a1", title: "one" }] })
         expect((yield* cli(held.path, "add", "--json", add)).code).toBe(0)
-        expect(yield* cli(held.path, "decide", "--json", fieldsJson({ id: "a1" }))).toEqual({ out: "", err: expect.stringContaining("commitments: decide needs why. Field: why. A call that passes: commitments({ action: \"decide\""), code: 1 })
+        expect(yield* cli(held.path, "decide", "--json", fieldsJson({ id: "a1" }))).toEqual({ out: "", err: expect.stringContaining("commitments: decide needs why. Field: why. "), code: 1 })
         // The file made read-only as a host that may not write it sees it (no Effect platform layer types against the mods' effect).
         expect(spawnSync(["chmod", "444", `${held.path}/record.db`]).exitCode).toBe(0)
         expect((yield* cli(held.path, "list", "--checkout", "/nonexistent/loop-probe-x")).out).toBe("commitments: 1\na1 [unowned] -: one (plan-part plan.md:1; default)")
