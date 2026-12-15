@@ -404,8 +404,11 @@ const dryRunSpendStore = (spendsPath: string) =>
     SpendStore,
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
+      /** The file may be written by others while a dry run reads it: every read is a new revision, so nothing is kept across reads. */
+      const reads = { count: 0 }
       return SpendStore.of({
         record: () => Effect.void,
+        revision: () => Effect.sync(() => String((reads.count += 1))),
         since: (provider, since) =>
           Effect.scoped(readSpendsReadOnly(spendsPath, provider)).pipe(
             Effect.provideService(FileSystem.FileSystem, fs),

@@ -79,6 +79,7 @@ describe("pool_available live-host laws", () => {
       const kept = SpendStore.of({
         record: () => Effect.void,
         since: () => Effect.succeed(spends),
+        revision: () => Effect.succeed("0"),
       })
       const kind = (n: number) => ({ rate: n, low: n * 0.9, high: n * 1.1, tokens: 100_000 })
       const learnedRate: Learned = {
@@ -131,6 +132,7 @@ describe("pool_available live-host laws", () => {
           record: baseUsage.record,
           latest: (p, a) => Ref.update(latestReads, (n) => n + 1).pipe(Effect.andThen(baseUsage.latest(p, a))),
           history: (k, since) => Ref.update(historyReads, (n) => n + 1).pipe(Effect.andThen(baseUsage.history(k, since))),
+          revision: baseUsage.revision,
         }),
       )
       const countedSpends = Layer.succeed(
@@ -138,6 +140,7 @@ describe("pool_available live-host laws", () => {
         SpendStore.of({
           record: () => Effect.void,
           since: (_p, since) => Ref.update(spendReads, (n) => n + 1).pipe(Effect.as(spends.filter((s) => s.at >= since))),
+          revision: () => Effect.succeed("0"),
         }),
       )
       const worth = Context.get(yield* Layer.build(WorthLive.layer(PROVIDERS).pipe(Layer.provide(Layer.merge(countedUsage, countedSpends)))), Worth)
@@ -154,7 +157,9 @@ describe("pool_available live-host laws", () => {
       yield* Ref.set(historyReads, 0)
       yield* Ref.set(latestReads, 0)
 
-      const batched = yield* worth.standings(provider, accounts, windows, NOW)
+      // A Worth that has read nothing yet: the one above keeps what it read while the stores are unchanged.
+      const cold = Context.get(yield* Layer.build(WorthLive.layer(PROVIDERS).pipe(Layer.provide(Layer.merge(countedUsage, countedSpends)))), Worth)
+      const batched = yield* cold.standings(provider, accounts, windows, NOW)
       expect(batched).toEqual(expected)
       expect(yield* Ref.get(spendReads)).toBe(1)
       expect(yield* Ref.get(historyReads)).toBe(accounts.length * windows.length)
@@ -311,6 +316,7 @@ describe("pool_available live-host laws", () => {
       const store = SpendStore.of({
         record: () => Ref.update(writes, (n) => n + 1),
         since: () => Effect.succeed([]),
+        revision: () => Effect.succeed("0"),
       })
       const kept: AgyLogins.Readings = {
         labels: Effect.succeed(["main"]),

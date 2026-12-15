@@ -13,6 +13,15 @@ export interface Memory {
 
 export const empty = (): Memory => ({ records: new Map(), broken: Option.none() })
 
+/** Each memory's writes by provider, whichever Layer over it wrote them. */
+const revisions = new WeakMap<Memory, Map<string, number>>()
+const revisionsOf = (memory: Memory) =>
+  Option.getOrElse(Option.fromUndefinedOr(revisions.get(memory)), () => {
+    const made = new Map<string, number>()
+    revisions.set(memory, made)
+    return made
+  })
+
 const SEP = "\u0000"
 const keyOf = (key: UsageKey) => [key.provider, key.account, key.window].join(SEP)
 const byTime = Order.mapInput(Order.Number, (record: UsageRecord) => record.at)
@@ -43,7 +52,10 @@ export const layer = (memory: Memory) => {
           if (record.at < newest - USAGE_RETAIN_MS) continue
           kept.set(record.at, Option.match(Option.fromUndefinedOr(kept.get(record.at)), { onNone: () => record, onSome: (before) => Order.max(byReading)(before, record) }))
         }
+        const written = revisionsOf(memory)
+        for (const provider of new Set(records.map((record) => record.provider))) written.set(provider, Option.getOrElse(Option.fromUndefinedOr(written.get(provider)), () => 0) + 1)
       }),
+    revision: (provider) => open(() => String(Option.getOrElse(Option.fromUndefinedOr(revisionsOf(memory).get(provider)), () => 0))),
     latest: (provider, account) =>
       open(() =>
         Arr.sort(

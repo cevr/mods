@@ -9,22 +9,28 @@
 // newest one: a read answers only those, and a write removes the older ones it
 // finds (at most once a day of a window's records per copy), so the store stops
 // growing and what it answers depends on the records alone. A copy writes a
-// window's unchanged reading at most once a minute.
-import { Array as Arr, Effect, Layer, Option, Order, Schema } from "effect"
+// window's unchanged reading at most once a minute. After its records, a write
+// sets the provider's revision (`usage-revision/<provider>/`, a fresh token),
+// so a reader can tell, reading one key, that nothing was written since.
+import { Array as Arr, Clock, Effect, Layer, Option, Order, Random, Schema } from "effect"
 import type { AccountId, ProviderId, UsageKey } from "../provider/domain.ts"
 import { USAGE_RETAIN_MS, UsageRecord } from "../provider/domain.ts"
 import { UsageStore, UsageStoreUnavailable } from "../provider/service.ts"
 import { PAGE, type Storage } from "./ledger.ts"
 
 const ROOT = "usage/"
+/** A provider's revision, `usage-revision/<provider>/`: set after every write of its records, by whichever copy wrote. */
+const REVISION = "usage-revision/"
 
 const part = (text: string | number) => encodeURIComponent(String(text))
 const accountPrefix = (provider: ProviderId, account: AccountId) => `${ROOT}${part(provider)}/${part(account)}/`
 const windowPrefix = (key: UsageKey) => `${accountPrefix(key.provider, key.account)}${part(key.window)}/`
+const revisionKey = (provider: ProviderId) => `${REVISION}${part(provider)}/`
 const recordKey = (record: UsageRecord) =>
   `${windowPrefix(record)}${part(record.at)}/${part(record.reading.used)}/${part(Option.getOrElse(Option.fromUndefinedOr(record.reading.resetsAt), () => "-"))}`
 
 const decodeRecord = Schema.decodeUnknownOption(UsageRecord)
+const decodeToken = Schema.decodeUnknownOption(Schema.String)
 const encodeRecord = Schema.encodeSync(Schema.toCodecJson(UsageRecord))
 
 const unavailable = (what: string) => () => new UsageStoreUnavailable({ message: `the usage store could not be ${what}` })
@@ -107,7 +113,12 @@ export const layer = (storage: Storage) => {
           const fresh = records.filter(news)
           yield* Effect.forEach(fresh, (record) => Effect.andThen(storage.set(recordKey(record), encodeRecord(record)), Effect.sync(() => void written.set(windowPrefix(record), record))), { discard: true })
           yield* Effect.forEach(Arr.dedupeWith(fresh.filter(due), (one, other) => windowPrefix(one) === windowPrefix(other)), sweep, { discard: true })
+          // After the records, never before: a reader that sees the new revision sees what was written under it.
+          const token = `${yield* Clock.currentTimeMillis}-${yield* Random.nextInt}`
+          yield* Effect.forEach(Arr.dedupe(fresh.map((record) => record.provider)), (provider) => storage.set(revisionKey(provider), token), { discard: true })
         }).pipe(Effect.mapError(unavailable("written"))),
+      revision: (provider) =>
+        Effect.map(storage.scan({ prefix: revisionKey(provider), limit: 1 }), (page) => Option.getOrElse(Option.flatMap(Arr.head(page.entries), (entry) => decodeToken(entry.value)), () => "none")).pipe(Effect.mapError(unavailable("read"))),
       latest: (provider, account) =>
         Effect.map(scan(accountPrefix(provider, account)), (records) =>
           Arr.sort(

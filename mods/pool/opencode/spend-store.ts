@@ -10,7 +10,9 @@
 // USAGE_RETAIN_MS from its newest one: a write removes the older ones of each
 // account it touched. A process that stops in the middle of a write loses that
 // write alone (SQLite rolls the open transaction back when the file is next
-// opened), and recording it again adds it once.
+// opened), and recording it again adds it once. Each write moves its
+// providers' revisions in the same transaction, so a reader can tell, reading
+// one row, that no spend of a provider changed since.
 //
 // The file is opened for each call and closed after it, so a file another copy
 // replaced, or one that cannot be opened for a while, is read as it is now. Its
@@ -53,6 +55,17 @@ const UPSERT = `INSERT INTO spends (id, provider, account, family, at, input, ca
     input = excluded.input, cache_write = excluded.cache_write, cache_read = excluded.cache_read, output = excluded.output, total = excluded.total
   WHERE (excluded.total, excluded.at, excluded.account, excluded.family, excluded.input, excluded.cache_write, excluded.cache_read, excluded.output)
       > (spends.total, spends.at, spends.account, spends.family, spends.input, spends.cache_write, spends.cache_read, spends.output)`
+
+/**
+ * Each provider's revision, moved in the transaction of every write of its
+ * spends: a reader that sees it unchanged sees the spends unchanged. Made by
+ * the first write that needs it, so a file of this version from before it
+ * reads as revision 0 until then.
+ */
+const REVISION_TABLE = "CREATE TABLE IF NOT EXISTS revision (provider TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID"
+const BUMP = "INSERT INTO revision (provider, n) VALUES ($provider, 1) ON CONFLICT (provider) DO UPDATE SET n = n + 1"
+const REVISION_OF = "SELECT n FROM revision WHERE provider = $provider"
+const HAS_REVISION = "SELECT count(*) AS found FROM sqlite_master WHERE type = 'table' AND name = 'revision'"
 
 /** An account's spends older than the retention of its newest one. */
 const FORGET = `DELETE FROM spends WHERE provider = $provider AND account = $account
@@ -138,6 +151,9 @@ const make = (locate: (paths: Path.Path) => string) =>
                 const upsert = db.prepare(UPSERT)
                 const forget = db.prepare(FORGET)
                 db.transaction(() => {
+                  db.run(REVISION_TABLE)
+                  const bump = db.prepare(BUMP)
+                  for (const provider of Arr.dedupe(some.map((spend) => spend.provider))) bump.run({ provider })
                   for (const spend of some)
                     upsert.run({
                       id: spend.id, provider: spend.provider, account: spend.account, family: spend.family, at: spend.at,
@@ -149,6 +165,13 @@ const make = (locate: (paths: Path.Path) => string) =>
                 }).immediate()
               }),
             { discard: true },
+          ),
+        revision: (provider) =>
+          using("read", (db) =>
+            Option.match(Option.liftPredicate(Option.getOrElse(Option.map(Option.fromNullishOr(db.query<{ readonly found: number }, []>(HAS_REVISION).get()), (row) => row.found), () => 0), (found) => found > 0), {
+              onNone: () => "0",
+              onSome: () => String(Option.getOrElse(Option.map(Option.fromNullishOr(db.query<{ readonly n: number }, [{ provider: string }]>(REVISION_OF).get({ provider })), (row) => row.n), () => 0)),
+            }),
           ),
         since: (provider, since) =>
           using("read", (db) =>

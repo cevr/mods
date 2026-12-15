@@ -191,6 +191,8 @@ export class UsageStore extends Context.Service<
     readonly latest: (provider: ProviderId, account: AccountId) => Effect.Effect<ReadonlyArray<UsageRecord>, UsageStoreUnavailable>
     /** One window's records from `since` on, oldest first. */
     readonly history: (key: UsageKey, since: number) => Effect.Effect<ReadonlyArray<UsageRecord>, UsageStoreUnavailable>
+    /** A provider's revision: another value after every write that may change what `latest` or `history` answer of it, whoever wrote. Reads no record. */
+    readonly revision: (provider: ProviderId) => Effect.Effect<string, UsageStoreUnavailable>
   }
 >()("dotfiles-opencode/pool/provider/UsageStore") {}
 
@@ -209,6 +211,8 @@ export class SpendStore extends Context.Service<
     readonly record: (spends: ReadonlyArray<Spend>) => Effect.Effect<void, UsageStoreUnavailable>
     /** A provider's spends from `since` on, of every account, oldest first (then by id). */
     readonly since: (provider: ProviderId, since: number) => Effect.Effect<ReadonlyArray<Spend>, UsageStoreUnavailable>
+    /** A provider's revision: another value after every write that may change what `since` answers of it, whoever wrote. Reads no spend. */
+    readonly revision: (provider: ProviderId) => Effect.Effect<string, UsageStoreUnavailable>
   }
 >()("dotfiles-opencode/pool/provider/SpendStore") {}
 

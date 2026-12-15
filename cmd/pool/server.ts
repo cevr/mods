@@ -769,6 +769,7 @@ export const make = <R = never,>(
       const keptSpends = SpendStore.of({
         record: (spends) => Effect.flatMap(spendStore, (store) => store.record(spends)),
         since: (provider, since) => Effect.flatMap(spendStore, (store) => store.since(provider, since)),
+        revision: (provider) => Effect.flatMap(spendStore, (store) => store.revision(provider)),
       })
       let active = true
       yield* Effect.addFinalizer(() => Effect.sync(() => { active = false }))

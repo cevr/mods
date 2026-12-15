@@ -13,6 +13,15 @@ export interface Memory {
 
 export const empty = (): Memory => ({ spends: new Map(), broken: Option.none() })
 
+/** Each memory's writes by provider, whichever Layer over it wrote them. */
+const revisions = new WeakMap<Memory, Map<string, number>>()
+const revisionsOf = (memory: Memory) =>
+  Option.getOrElse(Option.fromUndefinedOr(revisions.get(memory)), () => {
+    const made = new Map<string, number>()
+    revisions.set(memory, made)
+    return made
+  })
+
 const total = (spend: Spend) => TOKEN_KINDS.reduce((sum, kind) => sum + spend.tokens[kind], 0)
 /** Two copies of one spend: the one with more tokens, then the later, then by account and family, whichever came first. */
 const byCopy = Order.combineAll([
@@ -31,13 +40,18 @@ export const layer = (memory: Memory) => {
         onSome: (message) => Effect.fail(new UsageStoreUnavailable({ message })),
       }),
     )
-  const newestOf = (spend: Spend) => Math.max(...[...memory.spends.values()].flatMap((each) => Option.toArray(Option.liftPredicate(each.at, () => each.provider === spend.provider && each.account === spend.account))))
+  const accountOf = (spend: Spend) => `${spend.provider}\u0000${spend.account}`
   return Layer.succeed(SpendStore, SpendStore.of({
     record: (spends) =>
       open(() => {
         for (const spend of spends) memory.spends.set(spend.id, Option.match(Option.fromUndefinedOr(memory.spends.get(spend.id)), { onNone: () => spend, onSome: (before) => Order.max(byCopy)(before, spend) }))
-        for (const spend of [...memory.spends.values()].filter((each) => each.at < newestOf(each) - USAGE_RETAIN_MS)) memory.spends.delete(spend.id)
+        const newest = new Map<string, number>()
+        for (const each of memory.spends.values()) newest.set(accountOf(each), Math.max(each.at, Option.getOrElse(Option.fromUndefinedOr(newest.get(accountOf(each))), () => Number.NEGATIVE_INFINITY)))
+        for (const spend of [...memory.spends.values()].filter((each) => each.at < Option.getOrElse(Option.fromUndefinedOr(newest.get(accountOf(each))), () => each.at) - USAGE_RETAIN_MS)) memory.spends.delete(spend.id)
+        const written = revisionsOf(memory)
+        for (const provider of new Set(spends.map((spend) => spend.provider))) written.set(provider, Option.getOrElse(Option.fromUndefinedOr(written.get(provider)), () => 0) + 1)
       }),
+    revision: (provider) => open(() => String(Option.getOrElse(Option.fromUndefinedOr(revisionsOf(memory).get(provider)), () => 0))),
     since: (provider, since) => open(() => Arr.sort([...memory.spends.values()].filter((spend) => spend.provider === provider && spend.at >= since), oldestFirst)),
   }))
 }
