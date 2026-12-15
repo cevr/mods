@@ -1,6 +1,6 @@
 ------------------------------ MODULE RootTurn ------------------------------
 (*
- * A root that orchestrates (its subagents, shells, monitors, mail) receives
+ * A root that orchestrates (its subagents, shells, monitors, jobs) receives
  * background events at any moment, interleaved with its own model steps and
  * the end of each turn; its user writes at any moment too. The promises, in
  * the user's words: the root's turn stays short however many events keep
@@ -40,7 +40,9 @@
  * the next arrival wakes it.
  *
  * Steps:
- *   Arrive      an event arrives (a subagent's report, a shell's end, a monitor's match, mail, a wake)
+ *   Arrive      an event arrives (a subagent's report, a shell's end, a monitor's match, a job's end, a wake;
+ *               a cross-session message, a question's answer, a queue or Leaf verdict is the sender's or the
+ *               owner's word and stays a steer)
  *   Write       the user writes
  *   Begin       a waking root starts a turn on what waits
  *   Continue    the model takes another step of its own (it called a tool)

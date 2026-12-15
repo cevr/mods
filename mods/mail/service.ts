@@ -22,8 +22,7 @@ export class DeliveryRefused extends Schema.TaggedError<DeliveryRefused>()("Deli
  * - `list`: the newest sessions by last activity, archived ones left out; main
  *   sessions only unless `children`.
  * - `deliver`: the letter into the session's inbox as a synthetic message
- *   delivered as a background result (a running subagent reads it at its next step, a running root when its turn
- *   ends); `wake`
+ *   delivered as a steer (read at its running execution's next step); `wake`
  *   starts an idle session to read it, and without it the letter waits for
  *   the session's next turn.
  */

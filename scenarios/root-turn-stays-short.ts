@@ -1,7 +1,7 @@
 // A root's turn under a stream of background events that never pauses, against OpenCode with a scripted model.
 //
 // The world an orchestrating root lives in: while each of its model steps runs, background results arrive (a
-// subagent's report, a shell's end, a monitor's match, a message from another session). Here each one is a synthetic
+// subagent's report, a shell's end, a monitor's match, a job's end). Here each one is a synthetic
 // inbox item admitted the way every courier admits it (`session.synthetic`, `metadata.background`, `resume: true`,
 // no delivery: the host picks it; before the fix a courier steered it, `delivery: "steer"`, and the host steers a
 // background result too):

@@ -2,17 +2,10 @@
 // views `fromContext` hands it, with the host's `Session.NotFoundError` for a
 // session it does not have.
 import { describe, expect, test } from "bun:test"
-import { Effect, Option } from "effect"
+import { Effect } from "effect"
 import { type Delivered, sessionsLaws, type World } from "../laws.ts"
 import { Sessions } from "../service.ts"
 import { cardOf, type Host, layer, messageOf, notFound, running, type SessionView } from "./sessions.ts"
-
-/** The letter's metadata as the mail gave it: `background` is the host's mark that it is a background result. */
-const letterOf = (metadata: Parameters<Host["synthetic"]>[0]["metadata"]) => {
-  const given = Object.entries(Option.getOrElse(Option.fromUndefinedOr(metadata), () => ({})))
-  expect(given.filter(([key]) => key === "background")).toEqual([["background", true]])
-  return Object.fromEntries(given.filter(([key]) => key !== "background"))
-}
 
 const missing = (sessionID: string) => ({ _tag: "Session.NotFoundError", sessionID })
 
@@ -47,7 +40,7 @@ const host = (world: World, delivered: Array<Delivered>): Host => {
       world.sessions[input.sessionID] === undefined
         ? Effect.fail(missing(input.sessionID))
         : Effect.sync(() =>
-            delivered.push({ sessionID: input.sessionID, text: input.text, description: input.description, metadata: letterOf(input.metadata), wake: input.resume }),
+            delivered.push({ sessionID: input.sessionID, text: input.text, description: input.description, metadata: input.metadata, wake: input.resume }),
           ),
   }
 }

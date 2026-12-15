@@ -27,7 +27,7 @@ export const MessageInput = toolInput(Schema.Struct({
   }),
   text: Schema.String.annotate({ description: "What to tell it. It arrives as a message from your session, not from the user." }),
   wake: Schema.optional(Schema.Boolean).annotate({
-    description: "Default true: an idle session starts a turn to read it. false leaves it for that session's next turn. A running session reads it either way: a subagent at its next step, an orchestrator (a session with no parent) when its turn ends.",
+    description: "Default true: an idle session starts a turn to read it. false leaves it for that session's next turn. A running session reads it at its next step either way.",
   }),
   replyTo: Schema.optional(Schema.String).annotate({
     description: "The session the receiver should answer (an id or a title). Default: your session.",
@@ -37,7 +37,7 @@ export type MessageInput = typeof MessageInput.Type
 
 export const MESSAGE_DESCRIPTION = [
   "Send a message to another OpenCode session (find it with the sessions tool), to coordinate with it without the owner relaying. It arrives in that session as a message from you, with your session's id and title and how to answer.",
-  "A running subagent reads it at its next step, a running orchestrator (a session with no parent) when its turn ends; an idle one wakes to read it (wake: false leaves it for its next turn). Answers come back the same way, as a message in your session. A session on a host paired with this one (listed `on <host>`) is reached by its id. You cannot write to your own session.",
+  "A running session reads it at its next step; an idle one wakes to read it (wake: false leaves it for its next turn). Answers come back the same way, as a message in your session. A session on a host paired with this one (listed `on <host>`) is reached by its id. You cannot write to your own session.",
   "Answer a message only when it asks for something, so two sessions do not reply to each other forever.",
 ].join("\n\n")
 
@@ -92,10 +92,7 @@ export const compose = (from: Party, replyTo: Party, body: string): Letter => ({
   metadata: { source: "mail", from: signed(from), replyTo: signed(replyTo) },
 })
 
-/**
- * How the receiver gets it: while it runs (a subagent at its next step, an orchestrator when its turn ends), woken now
- * (idle), or at its next turn (idle, not woken).
- */
+/** How the receiver gets it: at its next step (running), woken now (idle), or at its next turn (idle, not woken). */
 export type Delivery = "steered" | "woke" | "queued"
 
 export const deliveryOf = (running: boolean, wake: boolean): Delivery => (running ? "steered" : wake ? "woke" : "queued")
@@ -103,8 +100,7 @@ export const deliveryOf = (running: boolean, wake: boolean): Delivery => (runnin
 /** What the sender reads once it is delivered. */
 export const receipt = (to: Party, delivery: Delivery): string => {
   const target = named(to)
-  if (delivery === "steered")
-    return `Delivered to ${target}. It is running and reads it at its next step if it is a subagent, when its turn ends if it is an orchestrator.`
+  if (delivery === "steered") return `Delivered to ${target}. It is running and reads it at its next step.`
   if (delivery === "woke") return `Delivered to ${target}. It was idle and is now reading it.`
   return `Delivered to ${target}. It is idle and reads it at its next turn (not woken).`
 }
