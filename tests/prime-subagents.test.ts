@@ -31,7 +31,6 @@ const WORKERS = [
   { title: "Fix month padding", brief: "Worker brief C." },
 ]
 const PARENT = "three workers"
-const DOWN = "↓ subagents"
 const INSIDE = "↑ back to parent · ←/→ other subagents"
 
 /** The worker whose session a frame shows, by its top bar. */
@@ -47,10 +46,10 @@ const under = (frame: ReadonlyArray<string>) => frame[frame.findLastIndex((line)
 /** The composer's last rail row. */
 const railEnd = (frame: ReadonlyArray<string>) => frame.findLastIndex((line) => line.startsWith(" ┃"))
 
-/** In the main session the way down sits under the composer, the model at the line's right, and the line above it holds no hint. */
+/** In the main session the tray under the composer holds the model at its right and no way down (the dock's count is that), nor does the line above it. */
 function expectDownUnder(frame: ReadonlyArray<string>) {
-  expect(under(frame)).toMatch(/^↓ subagents +gpt-sim-model$/)
-  expect(hint(frame) ?? "").not.toContain(DOWN)
+  expect(under(frame)).toBe("gpt-sim-model")
+  expect(hint(frame) ?? "").not.toContain("↓")
 }
 
 /** A subagent's frame reads like the main session's: its brief, its own steps, its loader, the way back. */

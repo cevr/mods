@@ -7,7 +7,7 @@
 // dock the keys; ←/→ walk the tabs, ↑/↓ the tab line and the rows, Enter and
 // the row's other keys act on the caret's row, Escape (or ↑ from the tab
 // line, or a typed character, which types in the prompt) gives them back. A
-// click on a count and the hint line's `↓ subagents` give the dock the keys
+// click on a count gives the dock the keys
 // on their tab (Host `openTab`). On the Subagents tab ctrl+o shows the landed
 // and done units, and hides them again. The rows under the line take the lines of the
 // tallest tab (`height`), so moving through the tabs moves nothing.
@@ -182,7 +182,7 @@ export function useDockNav(
     if (isFocused()) leave()
   })
 
-  // A tab asked for (a click on a count, `↓ subagents`, /queue): the dock takes the keys on it, when it shows it.
+  // A tab asked for (a click on a count, /queue): the dock takes the keys on it, when it shows it.
   createEffect(
     on(host.wantedTab, (wanted) =>
       Option.map(wanted, (id) => {

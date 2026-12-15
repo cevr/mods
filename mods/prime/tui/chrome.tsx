@@ -338,11 +338,9 @@ export function Dock(props: { host: Host; sessionID?: string }) {
   const others = createMemo(() => othersWorking(busy(), props.sessionID ?? "", () => true))
   // A subagent's view keeps the session's layout: its way back and across, and its family's rows, sit where a session's way down and rows do.
   const child = createMemo(() => Boolean(props.sessionID && props.host.session(props.sessionID)?.parentID))
-  // Where a click on the hint goes: the parent, as ↑ and Escape do there, or the subagent ← / → moves to; in a
-  // session, what ↓ does there (the caret on the dock's Subagents tab).
+  // Where a click on the hint goes: the parent, as ↑ and Escape do there, or the subagent ← / → moves to.
   const family = useFamily(props.host, () => props.sessionID)
   const move = (to: HintMove) => {
-    if (to === "subagents") return props.host.openTab(HOME_TAB)
     const target = { parent: family.parentID, previous: () => family.step(-1), next: () => family.step(1) }[to]()
     if (target) props.host.open(target)
   }
@@ -384,7 +382,6 @@ export function Dock(props: { host: Host; sessionID?: string }) {
       usage: Option.flatMap(Option.fromNullishOr(props.sessionID), (id) => Option.fromNullishOr(props.host.usage(id))),
       child: child(),
       others: others(),
-      counted: shown() && subagents() > 0,
     }),
   )
   // Each count is a tab of the dock, and a click on it gives the dock the keys there (Pressable, brighter under the

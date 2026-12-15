@@ -75,11 +75,8 @@ export function neighbour(
   return cycle[(at + step + cycle.length) % cycle.length]
 }
 
-/**
- * Where a click on a part of the navigation hint goes: the parent, as ↑ does, the subagent ← / → moves to, or,
- * in a session, down to its subagents as ↓ does.
- */
-export type HintMove = "parent" | "previous" | "next" | "subagents"
+/** Where a click on a part of the navigation hint goes: the parent, as ↑ does, or the subagent ← / → moves to. */
+export type HintMove = "parent" | "previous" | "next"
 
 /** A run of the navigation hint; one with a move is pressable. */
 export type HintPart = { readonly text: string; readonly move?: HintMove }
@@ -87,11 +84,12 @@ export type HintPart = { readonly text: string; readonly move?: HintMove }
 /**
  * The hint that says how to move, on the dock's first line under the
  * composer, in parts: in a subagent, the way back and, when another subagent
- * runs, the way across, each arrow its own pressable part; in a session with
- * subagents running, the way down to them. None otherwise.
+ * runs, the way across, each arrow its own pressable part. None in a session:
+ * the dock line's subagent count under it says what ↓ reaches, and a click on
+ * it opens the same tab.
  */
 export function navigationHint(input: { readonly child: boolean; readonly others: number }): ReadonlyArray<HintPart> {
-  if (!input.child) return input.others > 0 ? [{ text: "↓ subagents", move: "subagents" }] : []
+  if (!input.child) return []
   const back: HintPart = { text: "↑ back to parent", move: "parent" }
   if (input.others === 0) return [back]
   return [back, { text: " · " }, { text: "←", move: "previous" }, { text: "/" }, { text: "→", move: "next" }, { text: " other subagents" }]

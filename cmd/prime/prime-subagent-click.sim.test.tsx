@@ -28,7 +28,6 @@ const MONEY = { id: "call_money", title: "Fix money parsing", brief: "Worker bri
 const DATES = { id: "call_dates", title: "Fix date parsing", brief: "Worker brief: fix date parsing.", working: "Reading the calendar" }
 const CENTS = { id: "call_cents", title: "Check the cents", brief: "Worker brief: check the cents.", working: "Counting cents" }
 const BACK = "↑ back to parent"
-const DOWN = "↓ subagents"
 const NAMES = ["grandchild", "grandchild-up", "next", "previous", "hover", "parent", "down-rest", "down-hover", "down", "dates", "dates-up"] as const
 type Name = (typeof NAMES)[number]
 type Shot = { readonly text: ReadonlyArray<string>; readonly frame: App.Frame }
@@ -52,7 +51,9 @@ const cellOf = (frame: ReadonlyArray<string>, shown: string) => {
   const line = frame[y] ?? ""
   return { x: Array.from(line.slice(0, line.indexOf(shown))).length, y }
 }
-/** The colour a hint (the way back, the way down) is drawn in. */
+/** The dock line's subagent count (`3 subagents`): in a session, the way down to them. */
+const countOf = (frame: ReadonlyArray<string>) => /\d+ subagents?/.exec(frame[tabLine(frame)] ?? "")?.[0] ?? "no count"
+/** The colour a hint (the way back, the dock's count) is drawn in. */
 const colorOf = (shot: Shot, shown: string) => {
   const { y } = cellOf(shot.text, shown)
   return (shot.frame.lines[y]?.spans ?? []).find((span) => span.text.includes(shown.slice(2)))?.fg ?? "none"
@@ -124,12 +125,12 @@ const play = (seed: number) => {
       yield* tui.until("parent", (frame) => !inside(frame) && has(ASK)(frame), 10_000)
       yield* tui.advance(1_000)
       yield* save("parent")
-      // In the session, the pointer off the way down and then over it brightens it; a click gives the dock the keys,
-      // as ↓ does there. Escape gives them back.
+      // In the session, the pointer off the dock's subagent count and then over it brightens it; a click gives the
+      // dock the keys on its Subagents tab, as ↓ does there. Escape gives them back.
       yield* tui.mouse({ action: "move", x: 0, y: 3 })
       yield* tui.advance(200)
       yield* save("down-rest")
-      const down = cellOf(tui.text(), DOWN)
+      const down = cellOf(tui.text(), countOf(tui.text()))
       yield* tui.mouse({ action: "move", x: down.x + 3, y: down.y })
       yield* tui.advance(200)
       yield* save("down-hover")
@@ -205,10 +206,14 @@ seeded("a click on the dock's way back goes to the session, the pointer over it 
   }),
 )
 
-seeded("a click on the session's way down gives its dock the keys, as ↓ does, the pointer over it brightening it in place", ({ seed, expect }) =>
+seeded("a click on the session's subagent count gives its dock the keys, as ↓ does, the pointer over it brightening it in place; no way down shows", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
-    expect(has(DOWN)(shots["down-rest"].text)).toBe(true)
+    const DOWN = countOf(shots["down-rest"].text)
+    expect(DOWN).toMatch(/^\d+ subagents?$/)
+    // The tray (the model at its right) holds no way down.
+    expect(shots["down-rest"].text.filter((line) => line.includes("gpt-sim-model")).some((line) => line.includes("↓"))).toBe(false)
+    expect(shots["down-rest"].text.some((line) => line.includes("gpt-sim-model"))).toBe(true)
     expect(colorOf(shots["down-hover"], DOWN)).not.toBe(colorOf(shots["down-rest"], DOWN))
     expect(cellOf(shots["down-hover"].text, DOWN)).toEqual(cellOf(shots["down-rest"].text, DOWN))
     expect(isPanel(shots["down-rest"].text)).toBe(false)

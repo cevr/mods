@@ -13,36 +13,27 @@ import { UPDATE_LEAD, UPDATE_REST } from "./update.ts"
 /** A run of a row's text: a part a click moves by (`move`), and its tone (a notice's lead is brighter). */
 export type Run = { readonly text: string; readonly move?: HintMove; readonly tone?: "lead" }
 
-export type SegmentKey = "leader" | "starting" | "send" | "update" | "upstream" | "back" | "across" | "down" | "model" | "usage"
+export type SegmentKey = "leader" | "starting" | "send" | "update" | "upstream" | "back" | "across" | "model" | "usage"
 
 /** A segment in its two forms, the short one tried before the segment drops. */
 export type Segment = { readonly key: SegmentKey; readonly long: ReadonlyArray<Run>; readonly short: ReadonlyArray<Run> }
 
 /**
  * Which segment a row too narrow for its short forms keeps longest: the higher, the later it drops. One table for
- * both rows. The way down to the subagents goes first (the dock's count under it says the same), then the way
- * across, the upstream notice, the update notice, the send key, the way back; the model before the usage, whose
+ * both rows. The way across goes first, then the upstream notice, the update notice, the send key, the way back; the model before the usage, whose
  * context share is the live figure; the starting notice and a leader chord waiting for its key last.
  */
 export const KEEP: Readonly<Record<SegmentKey, number>> = {
-  down: 0,
-  across: 1,
-  upstream: 2,
-  update: 3,
-  send: 4,
-  back: 5,
-  model: 6,
-  usage: 7,
-  starting: 8,
-  leader: 9,
+  across: 0,
+  upstream: 1,
+  update: 2,
+  send: 3,
+  back: 4,
+  model: 5,
+  usage: 6,
+  starting: 7,
+  leader: 8,
 }
-
-/**
- * Whether the way down to the subagents drops as soon as the tray is tight (its long forms do not fit) while the
- * dock line under it shows the subagent count, even when its short form would fit: `↓ sub` says less than `4 sub`
- * right under it.
- */
-export const DOWN_DROPS_WHEN_TIGHT = true
 
 /**
  * A row's layout: cells before the left side, cells its boxes keep after the left side whatever shows (`pad`), and
@@ -62,7 +53,7 @@ export const runsText = (runs: ReadonlyArray<Run>) => runs.map((run) => run.text
 const side = (segments: ReadonlyArray<Segment>, form: "long" | "short", sep: string): ReadonlyArray<Run> =>
   segments.flatMap((segment, index) => Bool.match(index === 0, { onTrue: () => segment[form], onFalse: () => [{ text: sep }, ...segment[form]] }))
 
-function fit(width: number, left: ReadonlyArray<Segment>, right: ReadonlyArray<Segment>, layout: Layout, tight: (key: SegmentKey) => boolean): Fitted {
+function fit(width: number, left: ReadonlyArray<Segment>, right: ReadonlyArray<Segment>, layout: Layout): Fitted {
   const draw = (form: "long" | "short", dropped: ReadonlySet<SegmentKey>): Fitted => ({
     left: side(
       left.filter((segment) => !dropped.has(segment.key)),
@@ -83,7 +74,7 @@ function fit(width: number, left: ReadonlyArray<Segment>, right: ReadonlyArray<S
   const long = draw("long", new Set())
   if (fits(long)) return long
   const keys = [...left, ...right].map((segment) => segment.key)
-  const dropped = new Set(keys.values().filter(tight))
+  const dropped = new Set<SegmentKey>()
   // Every segment short first, then one more dropped at a time, the one `KEEP` holds least first.
   for (const key of [Option.none<SegmentKey>(), ...keys.toSorted((a, b) => KEEP[a] - KEEP[b]).map(Option.some)]) {
     Option.map(key, (drop) => dropped.add(drop))
@@ -107,17 +98,14 @@ export type TrayInput = {
   readonly usage: Option.Option<Usage>
   readonly child: boolean
   readonly others: number
-  /** Whether the dock line under the tray shows the subagent count. */
-  readonly counted: boolean
 }
 
 const segment = (key: SegmentKey, long: ReadonlyArray<Run>, short: ReadonlyArray<Run>): Segment => ({ key, long, short })
 
-/** The way to move: down (`↓ sub`), or back (`↑ back`) and across (`←/→`) from a subagent. */
+/** The way to move from a subagent: back (`↑ back`) and across (`←/→`); none in a session (subagent.ts `navigationHint`). */
 function hintSegments(input: { readonly child: boolean; readonly others: number }): ReadonlyArray<Segment> {
   const parts: ReadonlyArray<HintPart> = navigationHint(input)
   if (parts.length === 0) return []
-  if (!input.child) return [segment("down", parts, [{ text: "↓ sub", move: "subagents" }])]
   const back = segment("back", parts.slice(0, 1), [{ text: "↑ back", move: "parent" }])
   // `navigationHint` gives the way across behind its ` · `: the row puts that separator between the segments.
   const across = parts.slice(2)
@@ -125,8 +113,8 @@ function hintSegments(input: { readonly child: boolean; readonly others: number 
 }
 
 /**
- * The tray under the composer at `width`: the way to move on the left (`↓ subagents`, short `↓ sub`; `↑ back to
- * parent · ←/→ other subagents`, short `↑ back · ←/→`), the model and the usage on the right (`claude-fable-5-2 ·
+ * The tray under the composer at `width`: in a subagent the way to move on the left (`↑ back to parent · ←/→ other
+ * subagents`, short `↑ back · ←/→`), the model and the usage on the right (`claude-fable-5-2 ·
  * 207k (42%) · cache 99%`, short `fable · 42%/99%`). The row's boxes keep 4 cells after the left side (two gaps of 2).
  */
 export function trayRow(width: number, input: TrayInput): Fitted {
@@ -145,9 +133,7 @@ export function trayRow(width: number, input: TrayInput): Fitted {
       Option.map(Option.fromNullishOr(usageLabel(shown)), (label) => segment("usage", [{ text: label }], [{ text: usageShort(shown) }])),
     ),
   )
-  return fit(width, hintSegments(input), [...model, ...usage], { indent: 0, pad: 4, gap: 0, leftSep: " · ", rightSep: " · " }, (key) =>
-    DOWN_DROPS_WHEN_TIGHT && input.counted && key === "down",
-  )
+  return fit(width, hintSegments(input), [...model, ...usage], { indent: 0, pad: 4, gap: 0, leftSep: " · ", rightSep: " · " })
 }
 
 /** A notice in two runs, its lead brighter: update.ts `upstreamNotice`, starting.ts `startingLine`. */
@@ -203,5 +189,5 @@ export function hintRow(width: number, input: HintInput): Fitted {
   const update = Arr.filter([segment("update", [{ text: UPDATE_LEAD, tone: "lead" }, { text: UPDATE_REST }], [{ text: "restart to update", tone: "lead" }])], () => input.update)
   const upstream = Option.toArray(Option.map(input.upstream, (notice) => segment("upstream", noticeRuns(notice), noticeRuns(upstreamShort(notice)))))
   const indent = Bool.match(starting, { onTrue: () => GUTTER, onFalse: () => 0 })
-  return fit(width, leftSegments(input.left), [...update, ...upstream], { indent, pad: GUTTER - indent, gap: 2, leftSep: "", rightSep: "  ·  " }, () => false)
+  return fit(width, leftSegments(input.left), [...update, ...upstream], { indent, pad: GUTTER - indent, gap: 2, leftSep: "", rightSep: "  ·  " })
 }

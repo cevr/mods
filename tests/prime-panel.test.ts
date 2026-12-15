@@ -88,17 +88,17 @@ function expectSubagents(wide: Shown, narrow: Shown) {
 }
 
 /**
- * The frame with the prompt holding the keys: `↓ subagents` is the dock's
- * first line, right under the composer's rail with the model at its right,
- * the line above the composer no longer holds it, and no hint line shows.
+ * The frame with the prompt holding the keys: right under the composer's rail
+ * the tray, the model at its right and no way down (the dock's count is
+ * that), the line above the composer empty, and no hint line shows.
  */
 function expectDownUnder(frame: string) {
   const lines = frame.split("\n")
   const rail = lines.findLastIndex((line) => line.startsWith(" ┃"))
   const first = lines.findIndex((line) => line.startsWith(" ┃"))
-  expect(lines[rail + 1]?.trim()).toMatch(/^↓ subagents +gpt-sim-model(?: {2}|$)/)
+  expect(lines[rail + 1]?.trim()).toMatch(/^gpt-sim-model(?: {2}|$)/)
   expect(lines[first - 1]?.trim()).toBe("")
-  expect(lines.filter((line) => line.includes("↓ subagents"))).toHaveLength(1)
+  expect(lines.filter((line) => line.includes("↓"))).toHaveLength(0)
   expect(lines[rail + 3]?.trim()).toStartWith("◆ 5 subagents  ·  2 jobs")
   expect(dockOf(lines).open).toBe(false)
 }

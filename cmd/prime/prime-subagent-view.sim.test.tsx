@@ -132,13 +132,13 @@ seeded("the subagent's view keeps the parent's layout: the composer on the same 
     const child = composerRow(frames.entered)
     expect(parent).toBeGreaterThan(0)
     expect(child).toBe(parent)
-    // The way back is the dock's first line, right under the composer, where the parent's way down is.
+    // The way back is the dock's first line, right under the composer: the parent's tray, the model at its right
+    // and no way down (the dock's count under it is that), sits on the same row.
     const back = rowsOf(frames.entered, "↑ back to parent")
-    const down = rowsOf(frames.parent, "↓ subagents")
     expect(back).toHaveLength(1)
-    expect(down).toHaveLength(1)
-    expect(back[0]).toBe(down[0])
     expect(back[0]!).toBeGreaterThan(child)
+    expect(frames.parent[back[0]!]).toContain("gpt-sim-model")
+    expect(frames.parent[back[0]!]).not.toContain("↓")
     // The family's row (the worker's, marked in its own view) is under the composer in both views, on the same row.
     const row = (frame: ReadonlyArray<string>) => rowsOf(frame, "Fix money parsing").filter((y) => y > composerRow(frame))
     expect(row(frames.entered)).toHaveLength(1)

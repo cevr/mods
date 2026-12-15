@@ -11,7 +11,7 @@
 // It writes, under SCENARIO_OUT, `panel-<cols>-<tab>.txt` and `.json` for each
 // tab at each width (`subagents`, `jobs`, `automations`),
 // `panel-<cols>-dock`: the session with the prompt holding the keys, its
-// `↓ subagents` hint and dock, and `panel-160-tick`: the Subagents tab again
+// tray and dock, and `panel-160-tick`: the Subagents tab again
 // once its rows' times moved on. It waits on what the frame shows, never on a
 // clock: Jobs, Wakes and Monitors are kept only once their rows match `ROWS`
 // (scenarios/prime-panel-rows.ts), what tests/prime-panel.test.ts asserts; a
@@ -121,7 +121,7 @@ export default OpenCodeDriver.use(
         Effect.gen(function* () {
           yield* ui.resize({ cols, rows: 40 })
           yield* until(`${cols}-resized`, (frame) => frame.split("\n").every((line) => Array.from(line).length <= cols) && !dockOf(frame.split("\n")).open)
-          yield* until(`${cols}-dock`, (frame) => frame.includes("↓ subagents") && frame.includes("5 subagents") && frame.includes("2 automations"))
+          yield* until(`${cols}-dock`, (frame) => frame.includes("5 subagents") && frame.includes("2 automations"))
           yield* keep(`${cols}-dock`)
           // Down: the caret's highlight on the tab line, the Subagents tab's rows under it, kept once all five are in.
           yield* ui.press("down")

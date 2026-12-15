@@ -76,10 +76,9 @@ describe("the hints", () => {
       .filter((part) => part.move)
       .map((part) => [part.text, part.move])
 
-  test("a session with subagents running points down to them, pressable as ↓; one without says nothing", () => {
-    expect(hint({ child: false, others: 3 })).toBe("↓ subagents")
+  test("a session says nothing, subagents running or not: the dock's count under it is the way down", () => {
+    expect(hint({ child: false, others: 3 })).toBe("")
     expect(hint({ child: false, others: 0 })).toBe("")
-    expect(pressable({ child: false, others: 3 })).toEqual([["↓ subagents", "subagents"]])
   })
 
   test("a subagent points back up, and across while another runs", () => {

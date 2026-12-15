@@ -1,8 +1,9 @@
 // The rows around the composer at every width: never an ellipsis, never wider than the row, never part of a word;
-// short forms before a segment drops; and, where the long forms fit, the very rows origin/main drew
-// (composer-rows.fixture.ts, captured from origin/main's own words and layout at 100, 140 and 200 columns).
+// short forms before a segment drops; no way down (`↓`) in the tray, ever; and, where the long forms fit, the very
+// rows origin/main 6d5f9bce drew (composer-rows.fixture.ts, captured from its own words and layout at 100, 140 and
+// 200 columns) less its `↓ subagents`, everything else in the same columns.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Boolean as Bool, Option } from "effect"
 import { type CurrentModel, modelWord, type Usage, usageShort } from "./chrome.ts"
 import { type Fitted, hintRow, type HintInput, type HintLeft, rowText, runsText, trayRow, type TrayInput, upstreamShort } from "./composer-rows.ts"
 import { HINT, TRAY } from "./composer-rows.fixture.ts"
@@ -61,7 +62,7 @@ function broken(row: Fitted, width: number, known: ReadonlySet<string>) {
 describe("the tray under the composer", () => {
   test("at every width 20..200, for every model, usage and hint, drops whole segments and never cuts one", () => {
     const inputs: ReadonlyArray<TrayInput> = MODELS.flatMap((model) =>
-      QUEUED.flatMap((queued) => USAGES.flatMap((usage) => HINTS.flatMap((hint) => [false, true].map((counted) => ({ model, queued, usage, ...hint, counted }))))),
+      QUEUED.flatMap((queued) => USAGES.flatMap((usage) => HINTS.map((hint) => ({ model, queued, usage, ...hint })))),
     )
     const bad = inputs.flatMap((input) => {
       // The words a whole segment can show: its long forms, and its short ones as chrome.ts says them.
@@ -69,44 +70,63 @@ describe("the tray under the composer", () => {
         Option.match(input.model, { onNone: () => "?", onSome: (model) => modelWord(model.modelID) }),
         ...Option.toArray(Option.map(input.queued, (next) => `→ ${modelWord(next.modelID)}`)),
         ...Option.toArray(Option.map(input.usage, usageShort)),
-        "↓ sub · ↑ back · ←/→",
+        "↑ back · ←/→",
       ]
       const known = new Set([...words([trayRow(10_000, input)]), ...split(short.join(" "))])
       return WIDTHS.flatMap((width) => Arr.filter([`${width} ${input.child} ${input.others} → ${rowText(trayRow(width, input), width)}`], () => broken(trayRow(width, input), width, known)))
     })
-    expect(inputs.length).toBe(5 * 2 * 18 * 4 * 2)
+    expect(inputs.length).toBe(5 * 2 * 18 * 4)
     expect(bad.slice(0, 5)).toEqual([])
+  })
+
+  test("never shows the way down, at any width 20..200, for any model, usage, hint or subagent count", () => {
+    const down = MODELS.flatMap((model) =>
+      QUEUED.flatMap((queued) =>
+        USAGES.flatMap((usage) =>
+          HINTS.flatMap((hint) =>
+            WIDTHS.flatMap((width) => Arr.filter([`${width} ${hint.child} ${hint.others}`], () => rowText(trayRow(width, { model, queued, usage, ...hint }), width).includes("↓"))),
+          ),
+        ),
+      ),
+    )
+    expect(down.slice(0, 5)).toEqual([])
   })
 
   test("reads the model as its family word and the usage as context%/cache% once it is tight", () => {
     const fable = { model: FABLE, queued: Option.none(), usage: FABLE_USAGE, child: false, others: 4 }
-    expect(rowText(trayRow(37, { ...fable, counted: true }), 37)).toBe(" ".repeat(22) + "fable · 42%/99%")
-    expect(rowText(trayRow(37, { ...fable, counted: false }), 37)).toBe("↓ sub" + " ".repeat(17) + "fable · 42%/99%")
-    expect(rowText(trayRow(100, { ...fable, counted: true }), 100)).toBe("↓ subagents" + " ".repeat(49) + "claude-fable-5-2 · 84k (42%) · cache 99%")
-    expect(rowText(trayRow(30, { ...fable, usage: Option.some({ tokens: 84_000, percent: 42 }), counted: true }), 30)).toBe(" ".repeat(19) + "fable · 42%")
+    expect(rowText(trayRow(37, fable), 37)).toBe(" ".repeat(22) + "fable · 42%/99%")
+    expect(rowText(trayRow(100, fable), 100)).toBe(" ".repeat(60) + "claude-fable-5-2 · 84k (42%) · cache 99%")
+    expect(rowText(trayRow(30, { ...fable, usage: Option.some({ tokens: 84_000, percent: 42 }) }), 30)).toBe(" ".repeat(19) + "fable · 42%")
   })
 
-  test("drops the way down first, then the model, keeping the context share longest", () => {
-    const input = { model: FABLE, queued: Option.none(), usage: FABLE_USAGE, child: false, others: 4, counted: false }
-    expect(rowText(trayRow(24, input), 24)).toBe("↓ sub    fable · 42%/99%")
-    expect(rowText(trayRow(23, input), 23)).toBe("        fable · 42%/99%")
+  test("drops the way across first, then the way back, then the model, keeping the context share longest", () => {
+    const input = { model: FABLE, queued: Option.none(), usage: FABLE_USAGE, child: true, others: 2 }
+    expect(rowText(trayRow(31, input), 31)).toBe("↑ back · ←/→    fable · 42%/99%")
+    expect(rowText(trayRow(30, input), 30)).toBe("↑ back         fable · 42%/99%")
+    expect(rowText(trayRow(24, input), 24)).toBe("         fable · 42%/99%")
     expect(rowText(trayRow(18, input), 18)).toBe(" ".repeat(11) + "42%/99%")
   })
 
   test("keeps every pressable part over exactly its text, in short forms too", () => {
     const none = { model: Option.none(), queued: Option.none(), usage: Option.none() }
-    expect(trayRow(30, { ...none, child: true, others: 2, counted: true }).left).toEqual([
+    expect(trayRow(30, { ...none, child: true, others: 2 }).left).toEqual([
       { text: "↑ back", move: "parent" },
       { text: " · " },
       { text: "←", move: "previous" },
       { text: "/" },
       { text: "→", move: "next" },
     ])
-    expect(trayRow(30, { ...none, child: false, others: 3, counted: false }).left).toEqual([{ text: "↓ subagents", move: "subagents" }])
-    expect(trayRow(24, { ...none, model: FABLE, usage: FABLE_USAGE, child: false, others: 3, counted: false }).left).toEqual([{ text: "↓ sub", move: "subagents" }])
+    expect(trayRow(30, { ...none, child: true, others: 0 }).left).toEqual([{ text: "↑ back to parent", move: "parent" }])
+    expect(trayRow(30, { ...none, child: false, others: 3 }).left).toEqual([])
   })
 
-  test("is the row origin/main drew wherever its long forms fit (100, 140, 200 columns)", () => {
+  test("is the row origin/main 6d5f9bce drew wherever its long forms fit (100, 140, 200 columns), less its way down", () => {
+    // That row with its `↓ subagents` blanked: the way back and across, the model and the usage stay in their columns.
+    const DOWN = "↓ subagents"
+    const expected = TRAY.map((shown) =>
+      Bool.match(shown.row.startsWith(DOWN), { onTrue: () => (" ".repeat(DOWN.length) + shown.row.slice(DOWN.length)).trimEnd(), onFalse: () => shown.row }),
+    )
+    expect(TRAY.filter((shown) => shown.row.startsWith(DOWN)).length).toBeGreaterThan(100)
     const drawn = TRAY.map((shown) =>
       rowText(
         trayRow(shown.width, {
@@ -115,13 +135,12 @@ describe("the tray under the composer", () => {
           usage: Option.fromNullishOr(shown.usage),
           child: shown.child,
           others: shown.others,
-          counted: shown.others > 0,
         }),
         shown.width,
       ),
     )
     expect(TRAY.length).toBeGreaterThan(400)
-    expect(drawn).toEqual(TRAY.map((shown) => shown.row))
+    expect(drawn).toEqual(expected)
   })
 })
 
