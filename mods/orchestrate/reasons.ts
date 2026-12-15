@@ -27,7 +27,7 @@
 // Nothing else is accepted (no `validated` field, no extra key). The reader checks that the receipt and its output
 // file are regular files inside the root after every link is resolved, and bounded; it hashes both (SHA-256) and the
 // record keeps the hashes, the exit, the run and the commit: pointers and hashes, never the output or the command.
-import { Effect, Layer, Match, Option, Predicate, Result, Schema, Stream } from "effect"
+import { Array as Arr, Effect, Layer, Match, Option, Predicate, Result, Schema, Stream } from "effect"
 import { Digest } from "effect/crypto"
 import { FileSystem, Path } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -198,6 +198,28 @@ export interface ReceiptSeen extends Schema.Schema.Type<typeof ReceiptSeen> {}
 /** A declared invariant's document as git holds it: its path, its blob at the checkout's HEAD, and that HEAD. */
 export const DocumentSeen = Schema.Struct({ path: Schema.String, blob: Schema.String, commit: Schema.String })
 export interface DocumentSeen extends Schema.Schema.Type<typeof DocumentSeen> {}
+/** A document as the evidence reader read it: what the record keeps, and the anchors of its headings at HEAD (never kept). */
+export interface DocumentRead extends DocumentSeen {
+  readonly anchors: ReadonlyArray<string>
+}
+
+/** A heading's anchor as a Markdown renderer makes it: lower case, its punctuation dropped, its spaces dashes. */
+export const anchorOf = (heading: string): string =>
+  heading
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+    .replace(/\s/g, "-")
+
+/** The anchors of a Markdown text's headings, in order, outside fenced code. */
+export const anchorsOf = (text: string): ReadonlyArray<string> =>
+  Arr.reduce(text.split(/\r?\n/), { fenced: false, anchors: Arr.empty<string>() }, (at, line) =>
+    Match.value(line).pipe(
+      Match.when((each) => /^\s*(```|~~~)/.test(each), () => ({ ...at, fenced: !at.fenced })),
+      Match.when((each) => !at.fenced && /^#{1,6}\s+\S/.test(each), (each) => ({ ...at, anchors: [...at.anchors, anchorOf(each.replace(/^#{1,6}\s+/, "").replace(/\s+#+\s*$/, ""))] })),
+      Match.orElse(() => at),
+    ),
+  ).anchors
 
 /**
  * An owner question as the questions plugin answered for it at the call: its ref, and the owner's answer and when he
@@ -337,9 +359,10 @@ export const evidenceLayer = Layer.effect(
           yield* regularIn(top, path, "the document", Number.MAX_SAFE_INTEGER)
           const commit = yield* gitOut(spawner, top, ["rev-parse", "--verify", "HEAD"])
           const blob = yield* gitOut(spawner, top, ["rev-parse", "--verify", `HEAD:${path}`])
+          const text = yield* gitOut(spawner, top, ["show", `HEAD:${path}`])
           return yield* Option.match(Option.all([blob, commit]), {
             onNone: () => Effect.fail(refused("the document is not in git at HEAD: commit it, then declare the invariant")),
-            onSome: ([held, at]) => Effect.succeed({ path, blob: held, commit: at }),
+            onSome: ([held, at]): Effect.Effect<DocumentRead> => Effect.succeed({ path, blob: held, commit: at, anchors: anchorsOf(Option.getOrElse(text, () => "")) }),
           })
         }),
     })
@@ -356,7 +379,7 @@ export const noEvidence = Layer.succeed(
 )
 
 /** A reader over maps: what a model or a stand-in says the host's files hold, by checkout-relative path. */
-export const evidenceOf = (receipts: ReadonlyMap<string, ReceiptSeen>, documents: ReadonlyMap<string, DocumentSeen>) =>
+export const evidenceOf = (receipts: ReadonlyMap<string, ReceiptSeen>, documents: ReadonlyMap<string, DocumentRead>) =>
   Evidence.of({
     receipt: (_checkout, path) => Option.match(Option.fromUndefinedOr(receipts.get(path)), { onNone: () => Effect.fail(refused("the receipt does not exist")), onSome: Effect.succeed }),
     document: (_checkout, path) => Option.match(Option.fromUndefinedOr(documents.get(path)), { onNone: () => Effect.fail(refused("the document does not exist")), onSome: Effect.succeed }),

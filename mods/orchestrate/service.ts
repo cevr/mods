@@ -14,7 +14,7 @@ import type { Hold } from "./tool-call.ts"
 import type { HeadSeen, LaneStatus } from "./lost.ts"
 import type { AcceptedVerdict, Merge, UnitDocs, Verified } from "./tools.ts"
 import type { Command, Context as RecordContext, RecordEvent, RecordRefused, Snapshot, StoredEvent, SubjectKind } from "./record.ts"
-import type { DocumentSeen, ReceiptSeen } from "./reasons.ts"
+import type { DocumentRead, ReceiptSeen } from "./reasons.ts"
 import type { LedgerWrite, PlanStep, SessionFilter, SessionRow, StepRoot, UnitRow } from "./ledger-store.ts"
 import type { Where } from "./session-reports.ts"
 
@@ -554,7 +554,7 @@ export class Evidence extends Context.Service<
   Evidence,
   {
     readonly receipt: (checkout: string, path: string) => Effect.Effect<ReceiptSeen, EvidenceRefused>
-    readonly document: (checkout: string, path: string) => Effect.Effect<DocumentSeen, EvidenceRefused>
+    readonly document: (checkout: string, path: string) => Effect.Effect<DocumentRead, EvidenceRefused>
   }
 >()("dotfiles-opencode/orchestrate/Evidence") {}
 

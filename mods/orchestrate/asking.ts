@@ -25,8 +25,7 @@
 // what `answered` says of an owner question a decision names (`questionSeenOf`).
 import { Match, Option, Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
-import type { QuestionSeen } from "./reasons.ts"
-import type { AnsweredSeen } from "./commitments-tool.ts"
+import type { AnsweredSeen, QuestionRead } from "./commitments-tool.ts"
 
 export const ASK_ORCHESTRATOR = "ask_orchestrator"
 export const ANSWER_SUBAGENT = "answer_subagent"
@@ -165,7 +164,7 @@ export type Reply = typeof Reply.Type
 
 /** What the questions plugin's `answered` answers (its `OwnerQuestion`): the owner question answered, open or unknown. */
 export const Answered = Schema.Union([
-  Schema.Struct({ state: Schema.Literal("answered"), answer: Schema.String, at: Schema.Number }),
+  Schema.Struct({ state: Schema.Literal("answered"), answer: Schema.String, at: Schema.Number, question: Schema.optional(Schema.String) }),
   Schema.Struct({ state: Schema.Literals(["open", "unknown"]) }),
 ])
 export type Answered = typeof Answered.Type
@@ -188,11 +187,11 @@ export const answeredInput = (ref: string) => {
 }
 
 /** The owner question `ref` as a decision takes it from what `answered` said: answered with the owner's answer and when, open, or none for an unknown one. */
-export const questionSeenOf = (ref: string, read: Answered): Option.Option<QuestionSeen> =>
+export const questionSeenOf = (ref: string, read: Answered): Option.Option<QuestionRead> =>
   Match.value(read).pipe(
-    Match.when({ state: "answered" }, (given) => Option.some<QuestionSeen>({ ref, answered: Option.some({ answer: given.answer, at: given.at }) })),
-    Match.when({ state: "open" }, () => Option.some<QuestionSeen>({ ref, answered: Option.none() })),
-    Match.orElse(() => Option.none<QuestionSeen>()),
+    Match.when({ state: "answered" }, (given) => Option.some<QuestionRead>({ ref, answered: Option.some({ answer: given.answer, at: given.at }), ...Option.getOrElse(Option.map(Option.fromUndefinedOr(given.question), (question) => ({ question })), () => ({})) })),
+    Match.when({ state: "open" }, () => Option.some<QuestionRead>({ ref, answered: Option.none() })),
+    Match.orElse(() => Option.none<QuestionRead>()),
   )
 
 const CLOSED: ReadonlyArray<readonly [string, string]> = [

@@ -3,7 +3,7 @@
 // is node/evidence.test.ts (the domain fence keeps node:*, bun and the test helpers out of the root).
 import { describe, expect, test } from "bun:test"
 import { Option, Result } from "effect"
-import { EVIDENCE_ROOT, pointerOf, receiptPathOf, type Referent, type ReferentInput, reasonFrom, referentIn, referentOf } from "./reasons.ts"
+import { anchorsOf, EVIDENCE_ROOT, pointerOf, receiptPathOf, type Referent, type ReferentInput, reasonFrom, referentIn, referentOf } from "./reasons.ts"
 
 const why = <A>(result: Result.Result<A, string>) => Result.match(result, { onFailure: (reason) => reason, onSuccess: () => "taken" })
 
@@ -72,5 +72,12 @@ describe("a receipt's path in the checkout's form", () => {
     expect(receiptPathOf(outside, checkout)).toBe(outside)
     expect(why(reasonFrom("measured", { kind: "receipt", path: receiptPathOf(outside, checkout) }))).toContain("checkout-relative path")
     expect(referentIn({ kind: "commitment", id: " a1 " }, checkout)).toEqual({ kind: "commitment", id: "a1" })
+  })
+})
+
+describe("a declared document's headings, as an invariant's anchor names one", () => {
+  test("are the anchors a Markdown renderer makes, outside fenced code", () => {
+    const text = ["# Scratch project", "text", "## One writer, always!", "```", "# not a heading", "```", "### The guarantee ###", "#no-space", "  # indented"].join("\n")
+    expect(anchorsOf(text)).toEqual(["scratch-project", "one-writer-always", "the-guarantee"])
   })
 })
