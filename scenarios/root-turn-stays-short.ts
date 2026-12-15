@@ -2,7 +2,9 @@
 //
 // The world an orchestrating root lives in: while each of its model steps runs, background results arrive (a
 // subagent's report, a shell's end, a monitor's match, a message from another session). Here each one is a synthetic
-// inbox item admitted the way every courier admits it (`session.synthetic`, `delivery: "steer"`, `resume: true`):
+// inbox item admitted the way every courier admits it (`session.synthetic`, `metadata.background`, `resume: true`,
+// no delivery: the host picks it; before the fix a courier steered it, `delivery: "steer"`, and the host steers a
+// background result too):
 // RATE of them during each model step, until K have arrived. The model stops at every step (it answers in text, no
 // tool call), so every turn is the model's to end after one step. During the third step the user writes too (a
 // prompt, delivered as the composer sends it). Counted, not timed: the events ride on the model's steps, so the run
@@ -12,11 +14,11 @@
 // It writes, under SCENARIO_OUT, root-turn-<K>.json: the events in admission order (with the user's prompt among
 // them), what each model step was sent after its last answer, and the session's messages; the laws read it
 // (tests/root-turn-stays-short.test.ts).
-import { Effect, Option, Queue, Schedule, Schema, Stream } from "effect"
+import { Effect, Match, Option, Queue, Schedule, Schema, Stream } from "effect"
 import { writeFileSync } from "node:fs"
 import { Llm, OpenCodeDriver, type Driver } from "./test-driver.ts"
 
-type SessionID = Parameters<Driver["opencode"]["session"]["context"]>[0]["sessionID"]
+type Request = Parameters<Parameters<Driver["llm"]["serve"]>[0]>[0]
 
 const out = process.env.SCENARIO_OUT ?? "out"
 const K = Number(process.env.ROOT_TURN_K ?? "5")
@@ -28,25 +30,27 @@ export const ANSWER = "Lane seven is green."
 export const NOTED = "Noted."
 export const eventId = (n: number) => `ev-${String(n).padStart(3, "0")}`
 
-const encode = (value: unknown) => JSON.stringify(value)
 const Message = Schema.Struct({ role: Schema.String })
 const Body = Schema.Struct({ messages: Schema.Array(Schema.Unknown) })
 const Wrapped = Schema.Struct({ body: Body })
 const isMessage = Schema.is(Message)
-const isBody = Schema.is(Body)
-const isWrapped = Schema.is(Wrapped)
 
 /** What a model request carries after the model's last answer: the input this step was given. */
-const fresh = (request: unknown): string => {
-  const messages = isWrapped(request) ? request.body.messages : isBody(request) ? request.messages : []
+export const fresh = (request: Request): string => {
+  const messages = Schema.decodeUnknownOption(Wrapped)(request).pipe(
+    Option.map((wrapped) => wrapped.body.messages),
+    Option.orElse(() => Option.map(Schema.decodeUnknownOption(Body)(request), (body) => body.messages)),
+    Option.getOrElse((): ReadonlyArray<unknown> => []),
+  )
   const last = messages.findLastIndex((message) => isMessage(message) && message.role === "assistant")
-  return encode(messages.slice(last + 1))
+  return JSON.stringify(messages.slice(last + 1))
 }
 
 export default OpenCodeDriver.use(
   {
-    opencode: { dev: process.env.OPENCODE_DEV! },
-    config: { autoupdate: false, username: "Demo" },
+    opencode: { dev: process.env.OPENCODE_DEV ?? "" },
+    // The escape mod's server plugin writes the digest of queued results and the user-waiting notice.
+    config: { autoupdate: false, username: "Demo", plugins: [{ package: `${process.cwd()}/cmd/escape` }] },
     tuiConfig: { animations: false, tabs: { mode: "off" } },
     tui: { viewport: { cols: 110, rows: 40 } },
     project: { git: true },
@@ -60,14 +64,14 @@ export default OpenCodeDriver.use(
         opencode.event.subscribe().pipe(Stream.retry(Schedule.recurs(1_000)), Stream.runForEach((event) => Queue.offer(changes, event.type))),
         { startImmediately: true },
       )
-      // The one session: the root the first prompt made, active while its step runs.
-      let rootID: SessionID | undefined
-      const root = Effect.suspend(() =>
-        rootID !== undefined
-          ? Effect.succeed({ id: rootID })
-          : opencode.session.active().pipe(
-              Effect.flatMap((active) => Option.match(Option.fromUndefinedOr(Object.keys(active)[0]), { onNone: () => Effect.fail(`no root session: ${encode(active)}`), onSome: (id) => Effect.sync(() => ({ id: (rootID = id as SessionID) })) })),
-            ),
+      // The one session: the root the first prompt made.
+      const root = opencode.session.list().pipe(
+        Effect.flatMap((page) =>
+          Option.match(Option.fromUndefinedOr(page.data.find((session) => Option.isNone(Option.fromNullishOr(session.parentID)))), {
+            onNone: () => Effect.fail("no root session yet"),
+            onSome: Effect.succeed,
+          }),
+        ),
       )
       let sent = 0
       /** The events that arrive while this step runs, and the user's prompt during the USER_AT-th step. */
@@ -82,7 +86,7 @@ export default OpenCodeDriver.use(
               sessionID: session.id,
               text: `<event id="${id}">background result ${id}</event>`,
               description: `background result ${id}`,
-              delivery: "steer",
+              metadata: { background: true },
               resume: true,
             })
           }
@@ -92,25 +96,33 @@ export default OpenCodeDriver.use(
           }
         })
       yield* llm.serve((request) => {
-        const s = encode(request)
+        const s = JSON.stringify(request)
         if (s.includes("You name conversations")) return Stream.make(Llm.text("Root turn"), Llm.finish())
         const input = fresh(request)
         steps.push({ fresh: input, admittedBefore: admitted.length })
-        const reply = input.includes(USER) ? ANSWER : NOTED
+        const reply = Match.value(input.includes(USER)).pipe(
+          Match.when(true, () => ANSWER),
+          Match.orElse(() => NOTED),
+        )
         return Stream.concat(Stream.fromEffect(Effect.orDie(arrive(steps.length).pipe(Effect.mapError((e) => `${String(e)} for ${s.slice(0, 1500)}`)))).pipe(Stream.drain), Stream.make(Llm.text(reply), Llm.finish()))
       })
       const messages = root.pipe(Effect.flatMap((session) => opencode.session.context({ sessionID: session.id })))
       const done = Effect.all([opencode.session.active(), messages]).pipe(
-        Effect.map(([active, list]) => Object.keys(active).length === 0 && sent >= K && encode(list).includes(eventId(K)) && encode(list).includes(ANSWER)),
+        Effect.map(([active, list]) => Object.keys(active).length === 0 && sent >= K && JSON.stringify(list).includes(eventId(K)) && JSON.stringify(list).includes(ANSWER)),
         Effect.orElseSucceed(() => false),
       )
       const until = (probe: Effect.Effect<boolean, unknown>): Effect.Effect<void, unknown> =>
         Queue.clear(changes).pipe(
           Effect.andThen(probe),
-          Effect.flatMap((held) => (held ? Effect.void : Queue.take(changes).pipe(Effect.andThen(Effect.suspend(() => until(probe)))))),
+          Effect.flatMap((held) =>
+            Match.value(held).pipe(
+              Match.when(true, () => Effect.void),
+              Match.orElse(() => Queue.take(changes).pipe(Effect.andThen(Effect.suspend(() => until(probe))))),
+            ),
+          ),
         )
       yield* ui.submit(FIRST)
       yield* until(done).pipe(Effect.timeoutOrElse({ duration: "3 minutes", orElse: () => Effect.void }))
-      writeFileSync(`${out}/root-turn-${K}.json`, encode({ K, RATE, USER_AT, admitted, steps, messages: yield* messages }))
+      writeFileSync(`${out}/root-turn-${K}.json`, JSON.stringify({ K, RATE, USER_AT, admitted, steps, messages: yield* messages }))
     }),
 )
