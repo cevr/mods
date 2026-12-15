@@ -32,7 +32,7 @@
 
 
  ┃
- ↓ subagents                                                                                gpt-sim-model
+                                                                                            gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ 1 subagent
  Fix money parsing  ●──◆──○  implement  gpt-sim-model      3s  Reading the parser

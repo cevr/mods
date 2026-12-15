@@ -32,7 +32,7 @@
 
 
  ┃
- ↓ subagents                                                                                            gpt-sim-model
+                                                                                                        gpt-sim-model
  ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  ◆ 1 subagent
  Fix money parsing  ●──◆──○  implement  gpt-sim-model      0s  Check the money parser first.                            /tmp/opencode/packages/tui:main
