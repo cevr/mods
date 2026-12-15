@@ -11,17 +11,25 @@
  *   `'["deploy"]'`), saves, corrects, searches and forgets; then forgets `"one"`.
  * - `memory cite`: saves a note, then reads back the turn the note cites:
  *   sessions_read with the ref the memory file keeps on the newest note.
+ * - `memory range`: saves a note, searches it, reads the turns it was drawn
+ *   from (sessions_read of the range the memory file keeps on it), then a
+ *   range on another host and one of a session this host does not have.
  *
  * @module
  */
 
 import { Database } from "bun:sqlite"
+import { Option, Schema } from "effect"
 
 export const SAVE_TASK = "memory save"
 export const RECALL_TASK = "memory recall"
 export const AGAIN_TASK = "memory again"
 export const STRINGS_TASK = "memory strings"
 export const CITE_TASK = "memory cite"
+export const RANGE_TASK = "memory range"
+/** A range on another host, and one of a session the host does not have. */
+export const ELSEWHERE = "hel:ses_elsewhere/msg_a..msg_b"
+export const GONE = "memtest:ses_gone/msg_a..msg_b"
 export const DONE = "sim: memory done"
 
 export const FACT = "The user prefers bun over npm"
@@ -30,6 +38,7 @@ export const LATE = "Run the gate before every push"
 export const DEPLOY = "Deploys need a changeset"
 export const DEPLOY_FIXED = "Deploys need a changeset and a green gate"
 export const CITED = "Owner rule: commit by exact path"
+export const RANGED = "Owner rule: push nothing from a unit"
 
 interface ChatMessage {
   readonly role: string
@@ -72,7 +81,29 @@ export const SCRIPTS: Readonly<Record<string, ReadonlyArray<Reply>>> = {
   ],
   // The save; its read back (sessions_read of the note's ref) comes from the memory file, by `serve`'s `db`.
   [CITE_TASK]: [{ kind: "tool", name: "memory_save", input: { text: CITED } }],
+  // The save and its search; the read of its range comes from the memory file, by `serve`'s `db`, then the two that cannot be read.
+  [RANGE_TASK]: [
+    { kind: "tool", name: "memory_save", input: { text: RANGED } },
+    { kind: "tool", name: "memory_search", input: { query: "push unit" } },
+  ],
 }
+
+/** The read calls `memory range` makes after its save and search: the newest note's range, then the two that cannot be read. */
+const rangeReads = (db: string): ReadonlyArray<Reply> => [
+  { kind: "tool", name: "sessions_read", input: { ref: newestRange(db) } },
+  { kind: "tool", name: "sessions_read", input: { ref: ELSEWHERE } },
+  { kind: "tool", name: "sessions_read", input: { ref: GONE } },
+]
+
+/** The first range the memory file keeps on its newest note; empty for none. */
+export const newestRange = (db: string): string => {
+  const file = new Database(db, { readonly: true })
+  const kept = file.query<{ ranges: string }, []>("SELECT ranges FROM notes ORDER BY id DESC LIMIT 1").all().map((row) => row.ranges)
+  file.close()
+  return Option.getOrElse(Option.flatMap(decodeRanges(kept.join("")), (ranges) => Option.fromUndefinedOr(ranges[0])), () => "")
+}
+
+const decodeRanges = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Array(Schema.String)))
 
 /** The ref the memory file keeps on its newest note; empty for none. */
 const newestRef = (db: string): string => {
@@ -118,6 +149,7 @@ export const serve = (db = "") => {
     ;(systems[name] ??= []).push(system)
     const results = messages.filter((message) => message.role === "tool").length
     if (name === CITE_TASK && results === 1 && db !== "") return { kind: "tool", name: "sessions_read", input: { ref: newestRef(db) } }
+    if (name === RANGE_TASK && results >= 2 && db !== "") return rangeReads(db)[results - 2] ?? { kind: "text", text: DONE }
     return SCRIPTS[name]![results] ?? { kind: "text", text: DONE }
   }
   const server = Bun.serve({

@@ -272,6 +272,24 @@ describe("masking and the cap", () => {
     expect(Recall.parseRef("ses_abc")).toEqual(Option.none())
   })
 
+  test("a note's range reads from its first turn to its last; on another host it says where, never an empty read", () => {
+    const range = Recall.rangeRefOf("mac", "ses_abc", "msg_1", "msg_4")
+    expect(range).toBe("mac:ses_abc/msg_1..msg_4")
+    expect(Recall.readTarget("ses_me", "mac", { ref: range })).toEqual(Recall.Target.Target({ sessionID: "ses_abc", messageID: Option.some("msg_1"), bare: false, until: Option.some("msg_4") }))
+    expect(Recall.readTarget("ses_me", "mac", { ref: "hel:ses_abc/msg_1..msg_4" })).toEqual(Recall.Target.Refused({ reason: "The turns this note was drawn from are on another host: hel." }))
+    // One turn's reference still reads around it.
+    expect(Recall.readTarget("ses_me", "mac", { ref: "mac:ses_abc/msg_1" })).toEqual(Recall.Target.Target({ sessionID: "ses_abc", messageID: Option.some("msg_1"), bare: false, until: Option.none() }))
+    const session = { sessionID: "ses_abc", title: "t", directory: "/w", created: "c", updated: "u" }
+    const turn = (id: string) => ({ messageID: id, type: "assistant", time: "t" })
+    const head: Recall.ForkRead = { session, messages: [turn("msg_1")] }
+    const after: Recall.ForkRead = { session, newer: "msg_6", messages: [turn("msg_2"), turn("msg_4"), turn("msg_5"), turn("msg_6")] }
+    expect(Recall.rangeRead(head, after, "msg_4").messages.map((message) => message.messageID)).toEqual(["msg_1", "msg_2", "msg_4"])
+    expect(Recall.rangeRead(head, after, "msg_4").newer).toBeUndefined()
+    expect(Recall.rangeRead(head, after, "msg_1").messages.map((message) => message.messageID)).toEqual(["msg_1"])
+    // Cut short by the limit: the newer cursor reads on.
+    expect(Recall.rangeRead(head, after, "msg_9").newer).toBe("msg_6")
+  })
+
   test("a bare read anchors on the newest checkpoint of the page", () => {
     const page: Recall.ForkRead = {
       session: { sessionID: "ses_a", title: "t", directory: "/w", created: "c", updated: "u" },

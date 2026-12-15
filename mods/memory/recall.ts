@@ -105,7 +105,7 @@ export type SearchInput = typeof SearchInput.Type
 
 export const ReadInput = toolInput(
   Schema.Struct({
-    ref: Schema.optional(Schema.String).annotate({ description: "A reference from sessions_search or a read, <host>:ses_…/msg_…: reads around that turn." }),
+    ref: Schema.optional(Schema.String).annotate({ description: "A reference from sessions_search or a read, <host>:ses_…/msg_…: reads around that turn; a memory note's <host>:ses_…/msg_…..msg_… reads the turns it was drawn from." }),
     sessionID: Schema.optional(Schema.String).annotate({ description: "The session to read; default your own." }),
     messageID: Schema.optional(Schema.String).annotate({ description: "Anchor turn, from a search or a cursor (older, newer)." }),
     direction: Schema.optional(Schema.Literals(["around", "before", "after"])).annotate({
@@ -228,7 +228,8 @@ export interface ForkReadInput {
 
 /** The session and turn a read asks for, or why it cannot be read. */
 export type Target = Data.TaggedEnum<{
-  Target: { readonly sessionID: string; readonly messageID: Option.Option<string>; readonly bare: boolean }
+  /** `until`: the last turn of a note's range, read from `messageID` on up to it. */
+  Target: { readonly sessionID: string; readonly messageID: Option.Option<string>; readonly bare: boolean; readonly until: Option.Option<string> }
   Refused: { readonly reason: string }
 }>
 export const Target = Data.taggedEnum<Target>()
@@ -241,17 +242,29 @@ export const readTarget = (callerID: string, host: string, input: ReadInput): Ta
         sessionID: Option.getOrElse(Option.fromUndefinedOr(input.sessionID), () => callerID),
         messageID: Option.fromUndefinedOr(input.messageID),
         bare: Option.isNone(Option.fromUndefinedOr(input.sessionID)) && Option.isNone(Option.fromUndefinedOr(input.messageID)),
+        until: Option.none(),
       }),
     onSome: (text) =>
+      Option.match(Option.filter(parseRange(text), () => isRange(text)), {
+        onSome: (range) =>
+          Bool.match(range.host === host, {
+            onFalse: () => Target.Refused({ reason: elsewhere(range.host) }),
+            onTrue: () => Target.Target({ sessionID: range.sessionID, messageID: Option.some(range.first), bare: false, until: Option.some(range.last) }),
+          }),
+        onNone: () => turnTarget(host, text),
+      }),
+  })
+
+/** What a read of one turn's reference asks for. */
+const turnTarget = (host: string, text: string): Target =>
       Option.match(parseRef(text), {
         onNone: () => Target.Refused({ reason: `ref "${text}" is not a reference (<host>:ses_…/msg_…).` }),
         onSome: (ref) =>
           Bool.match(ref.host === host, {
             onFalse: () => Target.Refused({ reason: `${text} is on ${ref.host}; this host is ${host}, and reads across hosts are not offered.` }),
-            onTrue: () => Target.Target({ sessionID: ref.sessionID, messageID: ref.messageID, bare: false }),
+            onTrue: () => Target.Target({ sessionID: ref.sessionID, messageID: ref.messageID, bare: false, until: Option.none() }),
           }),
-      }),
-  })
+      })
 
 /** The fork's read input: at `anchor`, before it when it is the caller's checkpoint and no direction was asked. */
 export const forkReadInput = (sessionID: string, anchor: Option.Option<string>, checkpoint: boolean, input: ReadInput, full: boolean): ForkReadInput => ({
@@ -261,6 +274,32 @@ export const forkReadInput = (sessionID: string, anchor: Option.Option<string>, 
   limit: input.limit,
   full,
 })
+
+/** The most turns one read of a note's range answers; the rest is read on from its newer cursor. */
+export const RANGE_TURNS = 50
+
+/** The two fork reads a note's range takes: its first turn alone, then the turns after it. */
+export const rangeReadInputs = (sessionID: string, first: string, input: ReadInput, full: boolean): readonly [ForkReadInput, ForkReadInput] => [
+  { sessionID, messageID: first, direction: "around", limit: 1, full },
+  { sessionID, messageID: first, direction: "after", limit: Math.max(1, Math.min(RANGE_TURNS, Math.floor(Option.getOrElse(Option.fromUndefinedOr(input.limit), () => RANGE_TURNS))) - 1), full },
+]
+
+/**
+ * A note's range from its two reads: the first turn, then the turns after it up to `until`, which ends it. When `until`
+ * is not among them the read stopped short (the limit) and its newer cursor reads on; past the session's end, nothing
+ * more is.
+ */
+export const rangeRead = (head: ForkRead, after: ForkRead, until: string): ForkRead => {
+  const alone = head.messages.some((message) => message.messageID === until)
+  const end = Arr.findFirstIndex(after.messages, (message) => message.messageID === until)
+  const rest = Bool.match(alone, {
+    onTrue: (): ReadonlyArray<ForkMessage> => [],
+    onFalse: () => Option.match(end, { onNone: () => after.messages, onSome: (at) => after.messages.slice(0, at + 1) }),
+  })
+  const reached = alone || Option.isSome(end)
+  const newer = Option.filter(Option.fromUndefinedOr(after.newer), () => !reached)
+  return { session: head.session, messages: [...head.messages, ...rest], ...Option.match(newer, { onNone: () => ({}), onSome: (cursor) => ({ newer: cursor }) }) }
+}
 
 /** The note a read answers with: the checkpoint it read before, and full refused outside the family. */
 export const readNote = (host: string, sessionID: string, checkpoint: Option.Option<string>, askedFull: boolean, full: boolean): Option.Option<string> =>
@@ -310,6 +349,13 @@ export const savedRange = (host: string, sessionID: string, messages: ReadonlyAr
 
 /** A range a caller names, as a note keeps it (one turn's reference becomes that turn's range); none when it is neither. */
 export const namedRange = (text: string): Option.Option<string> => Option.map(parseRange(text), (range) => rangeRefOf(range.host, range.sessionID, range.first, range.last))
+
+/** Whether `text` is a note's range (two turns joined by `..`), not one turn's reference. */
+export const isRange = (text: string): boolean => Option.isSome(parseRange(text)) && text.includes("..")
+
+/** What a read of a note's range says when its turns cannot be read here. */
+export const GONE = "The turns this note was drawn from are no longer kept"
+export const elsewhere = (host: string): string => `The turns this note was drawn from are on another host: ${host}.`
 
 /** A parsed reference. */
 export interface Ref {
