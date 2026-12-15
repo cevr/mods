@@ -73,6 +73,8 @@ import {
   type Given,
   openOf,
   type OwnerQuestion,
+  type Kept,
+  keptIn,
   ownerQuestionOf,
   type Question,
   questionOf,
@@ -193,6 +195,8 @@ export class QuestionsModel extends Context.Service<
     readonly withdrawFor: (from: From) => Effect.Effect<void>
     /** The owner question `id` of `sessionID`: answered (its kept answer), open, or unknown; a sheet that cannot be read, unknown. */
     readonly answered: (sessionID: string, id: string) => Effect.Effect<OwnerQuestion>
+    /** The owner questions of `sessionID` he answered, as kept (oldest first); a sheet that cannot be read, none. */
+    readonly kept: (sessionID: string) => Effect.Effect<ReadonlyArray<Kept>>
     /**
      * The due pass at the clock: every open owner question work waits on, last put to the owner REASK_MS ago or more,
      * is put to him again (the tray and the digest show it afresh) and its asker gets one line; never during the rest.
@@ -736,6 +740,11 @@ export const layer = Layer.effect(
         store.read(sessionID).pipe(
           Effect.map((sheet) => ownerQuestionOf(sheet, id)),
           Effect.orElseSucceed((): OwnerQuestion => ({ state: "unknown", id })),
+        ),
+      kept: (sessionID) =>
+        store.read(sessionID).pipe(
+          Effect.map(keptIn),
+          Effect.orElseSucceed((): ReadonlyArray<Kept> => []),
         ),
     }
   }),

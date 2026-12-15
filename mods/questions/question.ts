@@ -645,7 +645,7 @@ const keptOf = (state: Sheet, event: QuestionAnswered): Pick<Sheet, "kept"> =>
   )
 
 /** The sheet's kept answers, none for a sheet stored before it kept any. */
-const keptIn = (sheet: Sheet): ReadonlyArray<Kept> => Option.getOrElse(Option.fromUndefinedOr(sheet.kept), (): ReadonlyArray<Kept> => [])
+export const keptIn = (sheet: Sheet): ReadonlyArray<Kept> => Option.getOrElse(Option.fromUndefinedOr(sheet.kept), (): ReadonlyArray<Kept> => [])
 
 /**
  * An owner question as a decision reads it (the RPC's `answered`): answered, with its text, the answer and when; open,
@@ -736,6 +736,9 @@ const text = { type: "string" } as const
  * - `answered({ sessionID, id })`: the owner question `id` of that session as
  *   a decision reads it, answered (kept after it closes), open or unknown
  *   (`OwnerQuestion`). The orchestrate plugin's `commitments` decide calls it.
+ * - `kept({ sessionID })`: that session's answered owner questions, the kept
+ *   answers oldest first (`{ answered: Kept[] }`). The orchestrate plugin's
+ *   `commitments` refusals read it to offer the decide that cites one.
  * - `withdrawFor({ plugin, key })`: the plugin's question under `key` goes,
  *   open or answered (the plugin read its answer); `Reply`.
  * - `put({ sessionID, to, nudge, questions?, withdraw?, block? })`: a subagent
@@ -770,6 +773,7 @@ export const QUESTIONS = {
     },
     asked: { input: object({ plugin: text }, ["plugin"]), output: { type: "object" } },
     answered: { input: object({ sessionID: text, id: text }, ["sessionID", "id"]), output: { type: "object" } },
+    kept: { input: object({ sessionID: text }, ["sessionID"]), output: { type: "object" } },
     withdrawFor: { input: object({ plugin: text, key: text }, ["plugin", "key"]), output: { type: "object" } },
     open: { input: object({ sessionIDs: { type: "array", items: text } }, ["sessionIDs"]), output: { type: "object" } },
     answer: {

@@ -30,6 +30,7 @@
  * - `answered({ sessionID, id })` for the orchestrate plugin: the owner
  *   question as a decision reads it; the sheet keeps the owner's answers
  *   (id, question, answer, time; the newest `MAX_KEPT`) after they are sent.
+ *   `kept({ sessionID })` lists them, for a commitments refusal's call.
  * - A deleted or archived session's questions go, its kept answers with them.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
@@ -103,6 +104,8 @@ const AnswerInput = Schema.Struct({ sessionID: Schema.String, answers: Schema.Ar
 const DismissInput = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
 /** One question of one session, by its id: what `answered` reads. */
 const AnsweredInput = DismissInput
+/** One session: what `kept` reads. */
+const KeptInput = Schema.Struct({ sessionID: Schema.String })
 const AskForInput = Schema.Struct({
   sessionID: Schema.String,
   plugin: Schema.String,
@@ -719,6 +722,12 @@ export const make = (
                 onFailure: () => Effect.succeed<OwnerQuestion>({ state: "unknown", id: "" }),
                 onSuccess: ({ sessionID, id }) => questions.answered(sessionID, id),
               }),
+            ),
+          kept: (input) =>
+            Schema.decodeUnknownEffect(KeptInput)(input).pipe(
+              Effect.flatMap(({ sessionID }) => questions.kept(sessionID)),
+              Effect.map((answered) => ({ answered: [...answered] })),
+              Effect.orElseSucceed(() => ({ answered: [] })),
             ),
           withdrawFor: (input) =>
             Schema.decodeUnknownEffect(WithdrawForInput)(input).pipe(
