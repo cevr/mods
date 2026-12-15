@@ -7,7 +7,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
 import { Option, Schema } from "effect"
-import { LOOP_REFUSED, makeLooks, POLL_ENDS, POLL_REFUSED, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
+import { LOOK_POLL_REFUSED, LOOP_REFUSED, makeLooks, POLL_ENDS, POLL_REFUSED, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
 import { judge, screen } from "./second-look.ts"
 
 /** A finished check of sh_1 that shows nothing new while it runs, as the shell tool answers it. */
@@ -87,9 +87,14 @@ describe("the second look before a shell call runs (law: waits without sleep pol
 
   test("a repeat sleep-then-look is refused before it sleeps, after the first ran to its end", () => {
     const looks = makeLooks()
-    const sleepTail = { command: "sleep 240; tail -5 gate.log" }
+    const sleepTail = { command: "sleep 8; tail -5 gate.log" }
     expect(Option.isNone(screen(looks, before(sleepTail), 0))).toBe(true)
-    judge(looks, { ...check(), input: sleepTail }, 240_000)
-    expect(Option.getOrUndefined(screen(looks, before(sleepTail), 241_000))).toStartWith(POLL_REFUSED)
+    judge(looks, { ...check(), input: sleepTail }, 8_000)
+    expect(Option.getOrUndefined(screen(looks, before(sleepTail), 9_000))).toStartWith(POLL_REFUSED)
+  })
+
+  test("a sleep of 10 s or more and then a look, wrapped in bash -c, is refused at its first use", () => {
+    const sleepTail = { command: "bash -c 'sleep 240; tail -5 gate.log'" }
+    expect(Option.getOrUndefined(screen(makeLooks(), before(sleepTail), 0))).toStartWith(LOOK_POLL_REFUSED)
   })
 })

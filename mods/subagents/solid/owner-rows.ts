@@ -66,15 +66,35 @@ export const rowView = ({ child, mark, observation, at, attention }: OwnerAnswer
 export type ReadRows<E> = (children: ReadonlyArray<string>) => Effect.Effect<RowsReply, E>
 
 /**
- * How a family's children follow the owner's answers: read them now and again
- * on each event that may change them, and publish each whole answer. An owner
- * notification establishes the RPC's presence, not a row's phase.
+ * How a family's children (every session of the root's family but the root) follow the owner's answers. A child's row
+ * is the owner's answer judged by the shell registry as it stood when that answer arrived, so it changes only when an
+ * answer is read again; the events that may bring a new answer, and what each reads:
+ * - the owner's change notice for a child (its own facts, or a descendant's, `invalidate` in child-lifecycle.ts): that child;
+ * - a child's metadata update: that child;
+ * - host work of a child: its shell's start, end and deletion (an end and a deletion name only the shell: the child
+ *   that started it, as this reader saw), its job, execution, inbox, permission or form: that child;
+ * - host work of the family's root (a prompt it queues, its own shells and turns), or of a session of the same root
+ *   the family list does not hold yet: every child, as the reader always did (a newer answer is read on the root's
+ *   next host event);
+ * - host work that names no session, or a shell this reader did not see start, and a reconnect: every child;
+ * - host work of another root's session: none (no row of this family depends on it).
+ * Each answer is merged into the rows shown and the whole list published. So a busy family of hundreds of children
+ * costs one row per event of a child, not every row. An owner notification establishes the RPC's presence, not a
+ * row's phase.
  */
 export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, children, publish) => {
     const abort = new AbortController()
-    const groups = Array.from({ length: Math.ceil(children.length / 512) }, (_, index) => children.slice(index * 512, (index + 1) * 512))
+    const family = new Set(children)
+    const groupsOf = (wanted: ReadonlyArray<string>) =>
+      Array.from({ length: Math.ceil(wanted.length / 512) }, (_, index) => wanted.slice(index * 512, (index + 1) * 512))
     let reading = false
-    let dirty = false
+    // What the next read reads: every child, or only these.
+    let all = true
+    // The last read went unanswered: the next event that reads any row reads them all.
+    let ownerSilent = false
+    const pending = new Set<string>()
+    /** The session each shell this reader saw start belongs to (`shell.exited` and `shell.deleted` name only the shell). */
+    const shellSessions = new Map<string, string>()
     const revisions = new Map<string, number>()
     const revisionOf = (child: string) => Option.getOrElse(Option.fromUndefinedOr(revisions.get(child)), () => 0)
     // The answer shown, by child. A refetch replaces it only with a whole new
@@ -83,31 +103,37 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
     // ago) in between, nor drops a live one.
     const shown = new Map<string, OwnedRow>()
     const refresh = () => {
-      if (abort.signal.aborted) return
-      if (reading) {
-        dirty = true
-        return
-      }
+      if (abort.signal.aborted || reading || (!all && pending.size === 0)) return
       reading = true
-      Effect.forEach(groups, (group) => readOwner(group), { concurrency: 2 }).pipe(
+      const whole = all
+      const wanted = Option.getOrElse(Option.liftPredicate(children, () => whole), () => children.filter((child) => pending.has(child)))
+      const asked = new Set(wanted)
+      all = false
+      pending.clear()
+      Effect.forEach(groupsOf(wanted), (group) => readOwner(group), { concurrency: 2 }).pipe(
         Effect.timeout(OWNER_READ_DEADLINE),
         Effect.option,
         Effect.tap((result) => Effect.sync(() => {
             if (abort.signal.aborted) return
             if (Option.isNone(result)) {
+              // The owner did not answer: the native rows stand, and the next event that may change a row reads them
+              // all again (not at once: an owner that cannot answer is not asked again in a loop).
               shown.clear()
+              ownerSilent = true
               publish([])
               return
             }
             // An answer read while newer events arrived is still newer than the
-            // one shown; the coalesced read that follows (`dirty`) replaces it in
-            // turn. A child it answers below the revision a notification named
-            // keeps the answer shown, else reads unknown.
+            // one shown; the coalesced read that follows replaces it in turn. A
+            // child it answers below the revision a notification named keeps the
+            // answer shown, else reads unknown. A child this read did not ask for
+            // keeps the answer shown.
             const received = new Map(result.value.flatMap((reply) =>
               Option.toArray(readRows(reply)).flatMap(({ rows }) => rows.map((row) => [row.child, row] as const))))
             const views = children.map((child) => {
-              const row = received.get(child)
               const floor = revisionOf(child)
+              if (!whole && !asked.has(child)) return shown.get(child) ?? unanswered(child, floor)
+              const row = received.get(child)
               if (!row || row.observation.child !== child) return unanswered(child, floor)
               if (row.observation.revision < floor) return shown.get(child) ?? unanswered(child, floor)
               revisions.set(child, row.observation.revision)
@@ -118,27 +144,60 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
         })),
         Effect.ensuring(Effect.sync(() => {
           reading = false
-          if (!dirty) return
-          dirty = false
           refresh()
         })),
         (read) => Effect.runFork(read, { signal: abort.signal }),
       )
     }
+    /** Whether `session` belongs to this family's root: the root itself, or one of its sessions the family list lacks. */
+    const ofThisRoot = (session: string) =>
+      Option.exists(Option.fromUndefinedOr(children[0]), (child) => reads.session.root(session) === reads.session.root(child))
+    const mark = (child: string) => {
+      if (family.has(child)) pending.add(child)
+    }
     const unlisten = reads.listen?.(({ details }) => {
+      if (ownerSilent) {
+        ownerSilent = false
+        all = true
+      }
       const changed = rowsChanged(details)
-      if (Option.isSome(changed) && children.includes(changed.value.data.child)) {
+      if (Option.isSome(changed) && family.has(changed.value.data.child)) {
         const { child, revision } = changed.value.data
         const provided = Option.fromUndefinedOr(revision)
         if (Option.isSome(provided)) {
           if (provided.value < revisionOf(child)) return
           revisions.set(child, provided.value)
         }
-        refresh()
-        return
+        mark(child)
+        return refresh()
       }
-      if (Option.exists(metadataChanged(details), ({ data }) => children.includes(data.sessionID))
-          || Option.isSome(connected(details)) || Option.isSome(hostWork(details))) refresh()
+      const metadata = metadataChanged(details)
+      if (Option.isSome(metadata)) {
+        mark(metadata.value.data.sessionID)
+        return refresh()
+      }
+      if (Option.isSome(connected(details))) {
+        all = true
+        return refresh()
+      }
+      if (Option.isNone(hostWork(details))) return
+      // The session the host work belongs to: the one it names, the job's, the shell's that started (kept), or the one
+      // a shell this reader saw start belongs to (forgotten once it is deleted); none when it names none.
+      const started = startsShell(details)
+      const shell = namesShell(details)
+      Option.map(started, ({ data: { info } }) => shellSessions.set(info.id, info.metadata.sessionID))
+      const session = Option.firstSomeOf([
+        Option.map(started, ({ data: { info } }) => info.metadata.sessionID),
+        Option.flatMap(shell, ({ data }) => Option.fromUndefinedOr(shellSessions.get(data.id))),
+        Option.map(namesSession(details), ({ data }) => data.sessionID),
+        Option.map(namesJob(details), ({ data }) => data.info.sessionID),
+      ])
+      Option.map(Option.filter(shell, ({ type }) => type === "shell.deleted"), ({ data }) => shellSessions.delete(data.id))
+      // Placed in the family: that child. The family's root (or a session the family list does not hold yet, of the same
+      // root), or no session at all: every child, as before. Another root's session: none.
+      if (Option.isSome(session) && family.has(session.value)) mark(session.value)
+      else if (Option.isNone(session) || ofThisRoot(session.value)) all = true
+      refresh()
     })
     refresh()
     return () => {
@@ -146,6 +205,19 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
       unlisten?.()
     }
 }
+
+const NamesSession = Schema.Struct({ data: Schema.Struct({ sessionID: Schema.String }) })
+const NamesJob = Schema.Struct({ data: Schema.Struct({ info: Schema.Struct({ sessionID: Schema.String }) }) })
+const StartsShell = Schema.Struct({
+  type: Schema.Literal("shell.created"),
+  data: Schema.Struct({ info: Schema.Struct({ id: Schema.String, metadata: Schema.Struct({ sessionID: Schema.String }) }) }),
+})
+const NamesShell = Schema.Struct({ type: Schema.Literals(["shell.exited", "shell.deleted"]), data: Schema.Struct({ id: Schema.String }) })
+const namesSession = Schema.decodeUnknownOption(NamesSession)
+const namesJob = Schema.decodeUnknownOption(NamesJob)
+const startsShell = Schema.decodeUnknownOption(StartsShell)
+const namesShell = Schema.decodeUnknownOption(NamesShell)
+
 
 /** The family reader over the owner's answers, one per host data. */
 export const ownerRows = (context: {

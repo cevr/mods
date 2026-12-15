@@ -110,6 +110,8 @@ const sessionID = Schema.decodeUnknownOption(SessionID)
 const readProjection = Schema.decodeUnknownOption(Projection)
 const markerOf = ({ time }: Info) => Option.map(Option.fromUndefinedOr(time.created), DateTime.toEpochMillis)
 const prefix = "child-lifecycle:"
+/** How many stored projections a location keeps in memory (each a few hundred bytes to a few KB). */
+const STORED_KEPT = 4096
 const sampleKey = Schema.encodeSync(Schema.fromJsonString(Schema.Struct({
   view: Observation.mapFields(({ version, child, started, phase, diagnostic, basis }) => ({ version, child, started, phase, diagnostic, basis })),
   mark: MarkRead, at: Schema.Finite, attention: Schema.optionalKey(Schema.Literals(["permission", "question"])),
@@ -275,7 +277,20 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
   const activation = 1 + Option.getOrElse(readEpoch(lastEpoch), () => 0)
   yield* ctx.storage.set(epoch, activation)
 
-  const stored = (child: string) => ctx.storage.get(keyOf(child)).pipe(Effect.map(readProjection))
+  // Every stored projection this location read or wrote, the newest STORED_KEPT of them: this subscriber is the only
+  // writer of its location's records (as the index below already holds), so the value it last read or wrote is the
+  // stored one, and a host event's position, a row's read and a record's fold read memory, not the store. A write
+  // another writer raced is refused by `setIf` and read again (`save`).
+  const kept = new Map<string, Option.Option<Projection>>()
+  const keep = (key: string, value: Option.Option<Projection>) => {
+    kept.delete(key)
+    kept.set(key, value)
+    if (kept.size > STORED_KEPT) kept.delete(kept.keys().next().value!)
+  }
+  const fresh = (child: string) =>
+    ctx.storage.get(keyOf(child)).pipe(Effect.map(readProjection), Effect.tap((value) => Effect.sync(() => keep(keyOf(child), value))))
+  const stored = (child: string) =>
+    Option.match(Option.fromUndefinedOr(kept.get(keyOf(child))), { onNone: () => fresh(child), onSome: Effect.succeed })
   const load = (child: string, parent: string, info: Info) =>
     stored(child).pipe(
       Effect.map((value) => forIncarnation(Option.getOrElse(value, () => initial(child, parent)), parent, markerOf(info))),
@@ -331,8 +346,8 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
       onNone: () => ctx.storage.setIf(keyOf(current.child), next),
       onSome: (rev) => ctx.storage.setIf(keyOf(current.child), next, rev),
     }).pipe(Effect.tap((written) => {
-      if (written) return note(keyOf(next.child), Option.some(next))
-      return stored(current.child).pipe(Effect.flatMap((state) => note(keyOf(current.child), state)))
+      if (written) return Effect.andThen(Effect.sync(() => keep(keyOf(next.child), Option.some(next))), note(keyOf(next.child), Option.some(next)))
+      return fresh(current.child).pipe(Effect.flatMap((state) => note(keyOf(current.child), state)))
     }))
   const infoOf = Effect.fn("ChildLifecycle.info")(function* (child: string) {
     const id = yield* Effect.fromOption(sessionID(child))

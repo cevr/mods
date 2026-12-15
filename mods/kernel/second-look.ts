@@ -113,7 +113,9 @@ export const rowEndsText = (id: string) =>
 /**
  * A sleep-then-look poll: one foreground shell command that sleeps (POLL_MIN_SECONDS or more in all) and then looks at
  * work's state (ps, pgrep, tail, cat of a log), or loops over a sleep and a look. Polled again in the same turn, or
- * within LOOK_WINDOW_MS of the last poll's end in a later turn, it ends the turn as a second look does. A command that
+ * within LOOK_WINDOW_MS of the last poll's end in a later turn, it ends the turn as a second look does; one that sleeps
+ * LOOK_POLL_SECONDS or more before its look, outside a loop, is refused at its first use. A shell's `-c` script is read
+ * as the command it runs (`unwrapped`), and `gh run watch` or `gh pr checks --watch` is a wait-until loop. A command that
  * runs a script file holds no sleep of its own; a short backoff and a command that starts a detached daemon (nohup,
  * setsid, disown, a trailing `&`, or `background: true`) and then looks at it are no poll.
  */
@@ -141,6 +143,16 @@ export const LOOP_REFUSED = "a foreground wait-until loop; refused before it ran
 /** The refusal of a wait-until loop: the same loop with background: true is what to run. */
 export const loopRefusedText = (seconds: number) =>
   `${LOOP_REFUSED} (it sleeps ${seconds} s a round until a look passes, holding your turn while nothing can wake you early). Run the same loop with background: true and end your turn: it ends when the look passes, and its end notice wakes you. Or ${WAKE_TOOLS}`
+
+/** The least sleep, in seconds, after which a look in the same command is refused at its first use. */
+export const LOOK_POLL_SECONDS = 10
+
+/** The first words of a look-poll's refusal: a sleep of LOOK_POLL_SECONDS or more and then a look, in one command. */
+export const LOOK_POLL_REFUSED = "a foreground sleep-then-look; refused before it slept"
+
+/** The refusal of a first look-poll: the way that works, in the same breath. */
+export const lookPollRefusedText = (seconds: number) =>
+  `${LOOK_POLL_REFUSED} (it sleeps ${seconds} s and then reads what the work shows, holding your turn while nothing can wake you early). Run the work with background: true and end your turn: its end notice wakes you. Or ${WAKE_TOOLS}`
 
 /** The first words of a repeated poll's refusal. */
 export const POLL_REFUSED = "a repeated sleep-then-look; refused before it slept"
@@ -178,9 +190,47 @@ const LOOKERS = new Set([
 /** The commands inside a loop that do no work of their own: a loop of only these and looks and sleeps waits. */
 const IDLE = new Set(["for", "done", "fi", "break", "continue", "true", "false", ":", "echo", "printf", "date"])
 
+/** The gh subcommands' verbs that read CI or a pull request's state. */
+const GH_READS = new Set(["view", "list", "checks", "status"])
+/** The `gh api` flags that make it write rather than read. */
+const GH_WRITES = /^(?:-X|--method|-f|-F|--field|--raw-field|--input)/
+
+/** Whether a gh command reads state: `gh run view`, `gh pr checks`, a `gh api` GET. */
+const ghReads = (words: ReadonlyArray<string>) =>
+  Option.exists(Arr.get(words, 1), (group) => {
+    if (group === "api") return !words.some((word) => GH_WRITES.test(word))
+    return Option.exists(Arr.get(words, 2), (verb) => GH_READS.has(verb))
+  })
+
 /** Whether a segment's words (its command first) look at work's state. */
 const isLook = (words: ReadonlyArray<string>) =>
-  Option.exists(Arr.head(words), (name) => LOOKERS.has(name) || (name === "kill" && Option.exists(Arr.get(words, 1), (flag) => flag === "-0")))
+  Option.exists(
+    Arr.head(words),
+    (name) =>
+      LOOKERS.has(name) || (name === "kill" && Option.exists(Arr.get(words, 1), (flag) => flag === "-0")) || (name === "gh" && ghReads(words)),
+  )
+
+/** A gh command's `-i`/`--interval` in seconds, if it names one. */
+const intervalOf = (words: ReadonlyArray<string>): Option.Option<number> =>
+  Arr.findFirst(words, (word, index) => {
+    if (word.startsWith("--interval=")) return Option.some(sleepSeconds(word.slice("--interval=".length)))
+    if (word === "-i" || word === "--interval") return Option.map(Arr.get(words, index + 1), sleepSeconds)
+    return Option.none()
+  })
+
+/**
+ * A gh command that is itself a wait-until loop on CI (`gh run watch`, `gh pr checks --watch`): the seconds it sleeps a
+ * round, its interval or gh's default (3 s and 10 s).
+ */
+const ghWatch = (words: ReadonlyArray<string>): Option.Option<number> => {
+  if (!Option.exists(Arr.head(words), (name) => name === "gh")) return Option.none()
+  const [group, verb] = [Arr.get(words, 1), Arr.get(words, 2)]
+  const is = (want: string, got: Option.Option<string>) => Option.exists(got, (word) => word === want)
+  const interval = (seconds: number) => Option.some(Option.getOrElse(intervalOf(words), () => seconds))
+  if (is("run", group) && is("watch", verb)) return interval(3)
+  if (is("pr", group) && is("checks", verb) && words.includes("--watch")) return interval(10)
+  return Option.none()
+}
 /** The commands that detach what they start. */
 const DETACHERS = new Set(["nohup", "setsid", "disown", "daemonize"])
 /** The words that open a loop. */
@@ -211,7 +261,10 @@ const decodeRun = Schema.decodeUnknownOption(RunInput)
  * `sleep` of POLL_MIN_SECONDS or more and nothing else; a `look` that sleeps not at all; or `other` (a background run,
  * a real command, a backoff). `seconds` is a loop's sleep a round.
  */
-export type RunKind = { readonly is: "poll" | "sleep" | "loop"; readonly seconds: number } | { readonly is: "look" | "other" }
+export type RunKind =
+  | { readonly is: "poll"; readonly seconds: number; readonly loops: boolean }
+  | { readonly is: "sleep" | "loop"; readonly seconds: number }
+  | { readonly is: "look" | "other" }
 
 const OTHER: RunKind = { is: "other" }
 
@@ -229,9 +282,216 @@ export const pollOf = (input: Schema.Json): Option.Option<Poll> => {
   return Option.none()
 }
 
+/** One token of a command line: a word (its text with quotes taken off, and its span in the line) or a control operator. */
+interface Token {
+  readonly op: boolean
+  readonly text: string
+  readonly start: number
+  readonly end: number
+}
+
+/** The control operators, longest first. */
+const OPERATORS = ["&&", "||", ";;", "|&", ";", "|", "&", "\n", "(", ")"]
+/** The characters that end an unquoted word. */
+const BREAKS = new Set([" ", "\t", "\n", ";", "&", "|", "(", ")"])
+/** The characters a backslash escapes inside double quotes. */
+const DOUBLE_ESCAPES = new Set(["$", "`", '"', "\\", "\n"])
+/** The escapes an ANSI-C quoted word ($'...') takes. */
+const ANSI = new Map([
+  ["n", "\n"],
+  ["t", "\t"],
+  ["'", "'"],
+  ['"', '"'],
+  ["\\", "\\"],
+])
+
+/** Where char next stands in line at or after from, else the line's end. */
+const indexOrEnd = (line: string, char: string, from: number) => {
+  const found = line.indexOf(char, from)
+  if (found < 0) return line.length
+  return found
+}
+
+/** The index just past a command substitution whose dollar sign is at from, quotes inside it skipped. */
+const substitutionEnd = (line: string, from: number) => {
+  let depth = 0
+  let index = from + 1
+  while (index < line.length) {
+    const char = line.charAt(index)
+    if (char === "'" || char === '"') {
+      index = indexOrEnd(line, char, index + 1) + 1
+      continue
+    }
+    if (char === "(") depth += 1
+    if (char === ")") depth -= 1
+    index += 1
+    if (depth === 0) break
+  }
+  return index
+}
+
+/** One part of a word: its text unquoted, and the index just past it in the line. */
+interface Part {
+  readonly text: string
+  readonly end: number
+}
+const Part = { make: (text: string, end: number): Part => ({ text, end }) }
+
+/** The text up to the closing quote at or after from, each backslash pair read by escape: the text and the index past the quote. */
+const quotedAt = (line: string, from: number, close: string, escape: (char: string) => Option.Option<string>) => {
+  let text = ""
+  let index = from
+  while (index < line.length && line.charAt(index) !== close) {
+    const escaped = Option.flatMap(
+      Option.filter(Option.some(line.charAt(index)), (char) => char === "\\"),
+      () => escape(line.charAt(index + 1)),
+    )
+    text += Option.getOrElse(escaped, () => line.charAt(index))
+    index += Option.match(escaped, { onNone: () => 1, onSome: () => 2 })
+  }
+  return Part.make(text, index + 1)
+}
+
+/** One part of a word that starts at index: its text unquoted (single, double, ANSI-C quotes, a backslash) and where it ends. */
+const partAt = (line: string, index: number): Part => {
+  const char = line.charAt(index)
+  const next = line.charAt(index + 1)
+  /** An escaped newline joins lines: it reads as nothing. */
+  const joined = (escaped: string) => escaped.replace("\n", "")
+  if (char === "'") {
+    const end = indexOrEnd(line, "'", index + 1)
+    return Part.make(line.slice(index + 1, end), end + 1)
+  }
+  if (char === "$" && next === "'") return quotedAt(line, index + 2, "'", (escaped) => Option.fromUndefinedOr(ANSI.get(escaped)))
+  if (char === '"') return quotedAt(line, index + 1, '"', (escaped) => Option.map(Option.filter(Option.some(escaped), (each) => DOUBLE_ESCAPES.has(each)), joined))
+  if (char === "\\") return Part.make(joined(next), index + 2)
+  if (char === "$" && next === "(") {
+    const end = substitutionEnd(line, index)
+    return Part.make(line.slice(index, end), end)
+  }
+  return Part.make(char, index + 1)
+}
+
+/** Whether the character at index ends an unquoted word: a blank or an operator, not a redirect's ampersand (>&, <&, &>). */
+const breaksAt = (line: string, index: number, text: string) => {
+  const char = line.charAt(index)
+  if (char === "&" && (text.endsWith(">") || text.endsWith("<") || line.charAt(index + 1) === ">")) return false
+  return BREAKS.has(char)
+}
+
+/** A command line's tokens, quotes honoured: what a shell would split it into, comments dropped. */
+export const tokensOf = (line: string): ReadonlyArray<Token> => {
+  const tokens: Array<Token> = []
+  let index = 0
+  while (index < line.length) {
+    const char = line.charAt(index)
+    if (char === " " || char === "\t") {
+      index += 1
+      continue
+    }
+    if (char === "#") {
+      index = indexOrEnd(line, "\n", index)
+      continue
+    }
+    const op = Arr.findFirst(OPERATORS, (each) => line.startsWith(each, index) && !(each === "&" && line.charAt(index + 1) === ">"))
+    if (Option.isSome(op)) {
+      tokens.push({ op: true, text: op.value, start: index, end: index + op.value.length })
+      index += op.value.length
+      continue
+    }
+    const start = index
+    let text = ""
+    while (index < line.length && !breaksAt(line, index, text)) {
+      const part = partAt(line, index)
+      text += part.text
+      index = Math.min(part.end, line.length)
+    }
+    tokens.push({ op: false, text, start, end: index })
+  }
+  return tokens
+}
+
+/** The shells whose -c script a command runs. */
+const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"])
+/** The words that may stand before a command and run it: env (its flags and assignments too), exec and the like. */
+const RUNNERS = new Set(["env", "exec", "command", "nohup", "setsid", "time"])
+/** How many -c scripts a command is unwrapped through, nested or side by side. */
+export const UNWRAPS = 4
+
+/** The shell named by a word, a path to one too (/bin/sh). */
+const shellNamed = (word: string) => SHELLS.has(word.slice(word.lastIndexOf("/") + 1))
+
+/** Where a shell's -c script sits in tokens, given the shell's index: the script's index, if it has one. */
+const scriptIndex = (tokens: ReadonlyArray<Token>, shell: number): Option.Option<number> => {
+  /** The word at an index, if one stands there. */
+  const wordAt = (at: number) => Option.filter(Option.fromUndefinedOr(tokens[at]), (token) => !token.op)
+  let index = shell + 1
+  let script = false
+  for (let flag = Option.filter(wordAt(index), (token) => /^[-+]/.test(token.text)); Option.isSome(flag); flag = Option.filter(wordAt(index), (token) => /^[-+]/.test(token.text))) {
+    const { text } = flag.value
+    index += 1
+    if (text === "--") break
+    if (/^[-+]o$/.test(text)) index += 1
+    else if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(text)) script = true
+  }
+  return Option.filter(Option.some(index), () => script && Option.isSome(wordAt(index)))
+}
+
+/** A span of a line, and the script that runs in its place. */
+interface Wrap {
+  readonly start: number
+  readonly end: number
+  readonly script: string
+}
+
+/** The first sh -c script in a line: the span from the shell through its last argument, and the script unquoted. */
+const firstWrap = (line: string): Option.Option<Wrap> => {
+  const tokens = tokensOf(line)
+  let starts = true
+  let runner = false
+  for (const [index, token] of tokens.entries()) {
+    if (token.op) {
+      starts = true
+      runner = false
+      continue
+    }
+    if (!starts) continue
+    if (LEADERS.has(token.text) || ASSIGNMENT.test(token.text) || RUNNERS.has(token.text) || (runner && token.text.startsWith("-"))) {
+      runner ||= RUNNERS.has(token.text)
+      continue
+    }
+    starts = false
+    const script = Option.flatMap(
+      Option.filter(Option.some(index), () => shellNamed(token.text)),
+      (shell) => Option.flatMap(scriptIndex(tokens, shell), (at) => Option.fromUndefinedOr(tokens[at])),
+    )
+    if (Option.isNone(script)) continue
+    const args = Arr.takeWhile(tokens.slice(index), (each) => !each.op)
+    const end = Option.match(Arr.last(args), { onNone: () => token.end, onSome: (each) => each.end })
+    return Option.some({ start: token.start, end, script: script.value.text })
+  }
+  return Option.none()
+}
+
+/**
+ * A line with each sh -c script (bash, zsh, after env prefixes, a cd and && or a leader) put in place of its shell,
+ * unquoted, up to UNWRAPS times, nested ones too: the script is what runs, so it is what the poll rule reads.
+ */
+export const unwrapped = (line: string): string => {
+  let current = line
+  for (let round = 0; round < UNWRAPS; round += 1) {
+    const wrap = firstWrap(current)
+    if (Option.isNone(wrap)) break
+    const { start, end, script } = wrap.value
+    current = current.slice(0, start) + script + current.slice(end)
+  }
+  return current
+}
+
 /** One segment's part in a command: its command's name, what it sleeps, whether it looks or works, and whether it opens or closes a loop. */
 const segmentOf = (words: ReadonlyArray<string>) => {
-  const rest = Arr.dropWhile(words, (word) => LEADERS.has(word) || ASSIGNMENT.test(word))
+  // A runner (env, exec, nohup) and its flags stand before the command it runs.
+  const rest = Arr.dropWhile(words, (word) => LEADERS.has(word) || ASSIGNMENT.test(word) || RUNNERS.has(word) || word.startsWith("-"))
   const name = Arr.head(rest)
   const sleeps = Option.exists(name, (word) => word === "sleep")
   const looks = !sleeps && isLook(rest)
@@ -240,6 +500,7 @@ const segmentOf = (words: ReadonlyArray<string>) => {
     slept: Option.match(Option.filter(Arr.get(rest, 1), () => sleeps), { onNone: () => 0, onSome: sleepSeconds }),
     looks,
     works: !sleeps && !looks && Option.exists(name, (word) => !IDLE.has(word)),
+    watches: ghWatch(rest),
     opens: words.some((word) => LOOPS.has(word)),
     closes: words.includes("done"),
   }
@@ -247,14 +508,16 @@ const segmentOf = (words: ReadonlyArray<string>) => {
 
 /** What a command runs: a poll when it sleeps POLL_MIN_SECONDS or more and looks after (or loops). */
 const kindOfCommand = (command: string): RunKind => {
-  // Quoted text (an echo, a file written) runs nothing; a redirect's `&` is no background job.
-  const plain = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, " Q ").replace(/\d*>&\d*|&>/g, " R ")
+  // Quoted text (an echo, a file written) runs nothing, save a shell's `-c` script, which runs; a redirect's `&` is no background job.
+  const plain = unwrapped(command).replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, " Q ").replace(/\d*>&\d*|&>/g, " R ")
   // Segments at even indexes, each followed by its separator.
   const parts = plain.split(/(&&|\|\||[;|&\n])/)
   let seconds = 0
   let looked = false
   let loops = false
   let detached = false
+  let looks = false
+  let watch = Option.none<number>()
   /** The loops open at this segment, and what the segments inside loops did: slept, looked, worked. */
   let depth = 0
   const loop = { seconds: 0, looked: false, worked: false }
@@ -271,6 +534,8 @@ const kindOfCommand = (command: string): RunKind => {
     if (words.some((word) => DETACHERS.has(word)) || Option.exists(Arr.get(parts, index + 1), (next) => next === "&")) detached = true
     Option.map(segment.name, (word) => names.push(word))
     seconds += segment.slept
+    looks ||= segment.looks
+    if (Option.isSome(segment.watches)) watch = segment.watches
     if (segment.looks && (seconds > 0 || loops)) looked = true
     if (depth > 0) {
       loop.seconds += segment.slept
@@ -279,7 +544,7 @@ const kindOfCommand = (command: string): RunKind => {
     }
     if (segment.closes) depth = Math.max(0, depth - 1)
   }
-  return kindOfRun({ seconds, looked, loops, detached, names, loop })
+  return kindOfRun({ seconds, looked, loops, detached, looks, watch, names, loop })
 }
 
 /** What one command's segments run, by what they slept, looked at, looped, detached and named, and what its loops did. */
@@ -288,15 +553,18 @@ const kindOfRun = (run: {
   readonly looked: boolean
   readonly loops: boolean
   readonly detached: boolean
+  readonly looks: boolean
+  readonly watch: Option.Option<number>
   readonly names: ReadonlyArray<string>
   readonly loop: { readonly seconds: number; readonly looked: boolean; readonly worked: boolean }
 }): RunKind => {
   const { seconds, loop } = run
   if (run.detached) return OTHER
+  if (Option.isSome(run.watch)) return { is: "loop", seconds: run.watch.value }
   if (loop.looked && !loop.worked && loop.seconds >= POLL_MIN_SECONDS) return { is: "loop", seconds: loop.seconds }
-  if (run.looked && seconds >= POLL_MIN_SECONDS) return { is: "poll", seconds }
+  if (run.looked && seconds >= POLL_MIN_SECONDS) return { is: "poll", seconds, loops: run.loops }
   if (run.names.every((name) => name === "sleep") && seconds >= POLL_MIN_SECONDS) return { is: "sleep", seconds }
-  if (run.names.some((name) => LOOKERS.has(name)) && seconds === 0 && !run.loops) return { is: "look" }
+  if (run.looks && seconds === 0 && !run.loops) return { is: "look" }
   return OTHER
 }
 
@@ -376,7 +644,8 @@ export const makeLooks = () => {
       return Option.map(found, (poll) => ({ poll, verdict: pollOnce(sessionID, poll, at).verdict }))
     },
     /**
-     * A foreground shell call about to run, judged before it sleeps: a wait-until loop is refused at once; a sleep or a
+     * A foreground shell call about to run, judged before it sleeps: a wait-until loop is refused at once, and so is a
+     * sleep of LOOK_POLL_SECONDS or more and then a look outside a loop; a sleep or a
      * sleep-then-look that repeats the session's last poll or bare sleep (the same turn, or starting within
      * `repeatWindow` of its end) is refused before it sleeps. The refusal's words, or none.
      */
@@ -387,7 +656,9 @@ export const makeLooks = () => {
       const turn = turnOf(sessionID)
       const lasts = Arr.getSomes([Option.fromUndefinedOr(polls.get(sessionID)), Option.fromUndefinedOr(slept.get(sessionID))])
       const repeated = Arr.findFirst(lasts, (last) => last.turn === turn || at - last.at <= repeatWindow(Math.max(kind.seconds, last.seconds)))
-      return Option.map(repeated, pollRefusedText)
+      if (Option.isSome(repeated)) return Option.some(pollRefusedText(repeated.value))
+      if (kind.is === "poll" && !kind.loops && kind.seconds >= LOOK_POLL_SECONDS) return Option.some(lookPollRefusedText(kind.seconds))
+      return Option.none()
     },
     /** One look at shell `id`: the verdict, and the last answered look it was judged against. */
     look: (sessionID: string, id: string, seen: Seen, at: number) => {

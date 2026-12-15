@@ -257,3 +257,28 @@ test("a cut child continues on its running shell; a stopped child's job does not
   const job = Fact.cases.Work.make({ child, parent, id: "job_fixture", work: { kind: "Child", at: 50, backgrounded: false, native: false, running: true, startEvent: "evt_job" } })
   expect(phaseOf([start(1), job, end(3, "interrupted")])).toMatchObject(Phase.cases.Settled.make({ outcome: "interrupted", cause: "Unknown" }))
 })
+
+// The law of a long child's record (server-reads-per-session): a child that runs shell after shell keeps a stored
+// record of the same size whether it ran 50 or 500, its running work whole and only its newest ended items, so a
+// host event that reads the record costs the same late in a long run as early.
+test("a child's record does not grow with the shells it ran", () => {
+  const ran = (count: number) => {
+    let state = evolve(initial(child, parent), { ...start(1), seenIn: 1 })
+    for (let n = 0; n < count; n++) {
+      const id = `sh_${n}`
+      state = evolve(state, { ...Fact.cases.Work.make({ child, parent, id, work: { kind: "Shell", running: true, at: 200 + n, native: true, backgrounded: false } }), seenIn: 1 })
+      state = evolve(state, { ...Fact.cases.ShellRemoved.make({ child, parent, id }), seenIn: 1 })
+    }
+    return state
+  }
+  const size = (count: number) => Schema.encodeSync(Schema.fromJsonString(Projection))(ran(count)).length
+  expect(size(500)).toBeLessThanOrEqual(size(50) + 64)
+  // A running item is never dropped, however many ended after it.
+  const live = evolve(ran(0), { ...Fact.cases.Work.make({ child, parent, id: "sh_live", work: { kind: "Shell", running: true, at: 150, native: true, backgrounded: false } }), seenIn: 1 })
+  let state = live
+  for (let n = 0; n < 100; n++) {
+    state = evolve(state, { ...Fact.cases.Work.make({ child, parent, id: `sh_${n}`, work: { kind: "Shell", running: true, at: 200 + n, native: true, backgrounded: false } }), seenIn: 1 })
+    state = evolve(state, { ...Fact.cases.ShellRemoved.make({ child, parent, id: `sh_${n}` }), seenIn: 1 })
+  }
+  expect(state.work?.["sh_live"]?.running).toBe(true)
+})

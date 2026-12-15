@@ -448,7 +448,22 @@ export const evolve = (state: Projection, fact: Fact & Stamp): Projection => {
       return { ...state, rev: state.rev + 1, noted: { ...note, ...stamp } }
     },
   }))
-  return Option.getOrElse(Option.map(positionOf(fact), (seq) => extendPrefix(state, reduced, seq)), () => reduced)
+  return finishedKept(state, Option.getOrElse(Option.map(positionOf(fact), (seq) => extendPrefix(state, reduced, seq)), () => reduced))
+}
+
+/** How many ended work items (shells, jobs) a projection keeps: its newest, so a late repeat of one is still known. */
+export const FINISHED_KEPT = 16
+
+/**
+ * A changed projection keeps every running work item and only the newest FINISHED_KEPT ended ones, so a child that ran
+ * thousands of shells has a record the size of one that ran a few: every host event and every row reads it whole.
+ */
+const finishedKept = (state: Projection, next: Projection): Projection => {
+  if (next === state || !next.work) return next
+  const ended = Object.entries(next.work).filter(([, item]) => !item.running)
+  if (ended.length <= FINISHED_KEPT) return next
+  const dropped = new Set(ended.toSorted(([, a], [, b]) => b.at - a.at).slice(FINISHED_KEPT).map(([id]) => id))
+  return { ...next, work: Object.fromEntries(Object.entries(next.work).filter(([id]) => !dropped.has(id))) }
 }
 
 export interface Snapshot {
