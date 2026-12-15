@@ -136,6 +136,8 @@ export const PlaceRequest = Schema.TaggedStruct("PlaceRequest", {
   kind: RequestKind,
   /** How long its agent keeps the request's cache when it keeps its own lifetime (ms); else the provider's. */
   cacheLifeMs: Schema.optionalKey(Schema.Number),
+  /** The longer lifetime its agent's session earns once its prompt has grown (lifetimes.ts `grownLifetime`). */
+  grown: Schema.optionalKey(Schema.Struct({ atTokens: Schema.Number, lifeMs: Schema.Number })),
   /** The session whose cache the request reads when the session has none of its own: a fork's source. */
   cacheOf: Schema.optionalKey(Schema.String),
   /**
@@ -289,7 +291,7 @@ const placeRequest = (
   if (choice === undefined) return Effect.fail(new NoAccount({ sessionID: command.sessionID, kind: command.kind }))
   // Placement ranks held accounts last: a held choice means every account is held.
   if (held(state, choice, now)) return Effect.fail(heldPool(state, command.sessionID, command.kind, now))
-  const asked = () => requestCache(rules, state.recent[command.sessionID], command.cacheLifeMs, now)
+  const asked = () => requestCache(rules, state.recent[command.sessionID], command.cacheLifeMs, now, Option.fromUndefinedOr(command.grown))
   const cache = Match.value(command.kind).pipe(
     Match.when("generate", () => pingCache(Option.fromUndefinedOr(state.recent[command.sessionID]), asked)),
     Match.orElse(asked),
@@ -567,6 +569,8 @@ export const RecordStep = Schema.TaggedStruct("RecordStep", {
   credentialID: Schema.optionalKey(Schema.String),
   /** A keep-warm ping's cost, recorded as such: never a turn's step. */
   keepWarm: Schema.optionalKey(Schema.Literal(true)),
+  /** The prompt the step sent (input, cache read and write tokens), when the host reported its usage. */
+  promptTokens: Schema.optionalKey(Schema.Number),
 })
 export interface RecordStep extends Schema.Schema.Type<typeof RecordStep> {}
 
@@ -578,6 +582,8 @@ export const StepRecorded = Schema.TaggedStruct("StepRecorded", {
   step: Step,
   cacheLifeMs: Schema.optionalKey(Schema.Number),
   outlived: Schema.optionalKey(Schema.Boolean),
+  /** The session's prompt size: the step's, else the one its cache mark kept. */
+  tokens: Schema.optionalKey(Schema.Number),
 })
 export interface StepRecorded extends Schema.Schema.Type<typeof StepRecorded> {}
 
@@ -595,10 +601,12 @@ const recordStep = (
   const credentialID = Option.getOrUndefined(Option.filter(Option.orElse(Option.fromUndefinedOr(command.credentialID), () => Option.fromUndefinedOr(placedOn(state, sessionID, "primary") ?? state.runs[sessionID]?.credentialID)), (id) => state.credentials.includes(id)))
   if (credentialID === undefined || !Number.isFinite(cost) || cost < 0) return Effect.succeed([])
   const recent = state.recent[sessionID]
+  const tokens = Option.orElse(Option.fromUndefinedOr(command.promptTokens), () => Option.fromUndefinedOr(recent?.tokens))
   return Effect.succeed([
     StepRecorded.make({
       step: { at: now, sessionID, credentialID, cost, ...(messageID === undefined ? {} : { messageID }), ...Option.match(Option.fromUndefinedOr(command.keepWarm), { onNone: () => ({}), onSome: (keepWarm) => ({ keepWarm }) }) },
       ...(recent === undefined ? {} : cacheFields(recent)),
+      ...Option.match(tokens, { onNone: () => ({}), onSome: (tokens) => ({ tokens }) }),
     }),
   ])
 }
@@ -863,7 +871,9 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
       case "LoginsListed":
         return { ...state, credentials: event.credentials }
       case "RequestPlaced": {
-        const mark = { credentialID: event.credentialID, at: event.at }
+        // A compaction replaces the prompt: the size the session's next step reports is its own.
+        const tokens = Option.filter(Option.fromUndefinedOr(state.recent[event.sessionID]?.tokens), () => event.kind !== "compaction")
+        const mark = { credentialID: event.credentialID, at: event.at, ...Option.match(tokens, { onNone: () => ({}), onSome: (tokens) => ({ tokens }) }) }
         return {
           ...state,
           runs: { ...state.runs, [event.sessionID]: mark },
@@ -904,7 +914,7 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
           steps: [...state.steps, event.step],
           recent: {
             ...state.recent,
-            [event.step.sessionID]: cacheMark({ credentialID: event.step.credentialID, at: event.step.at }, event),
+            [event.step.sessionID]: cacheMark({ credentialID: event.step.credentialID, at: event.step.at, ...(event.tokens === undefined ? {} : { tokens: event.tokens }) }, event),
           },
         }
       case "RunReleased":

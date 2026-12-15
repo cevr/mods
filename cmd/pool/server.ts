@@ -141,7 +141,7 @@ import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld,
 import { compactionRetry, deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, rememberSentPlacement, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
-import { chosenLifetime } from "@dotfiles/opencode-pool/lifetimes"
+import { chosenLifetime, grownLifetime } from "@dotfiles/opencode-pool/lifetimes"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
 import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
 import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
@@ -198,6 +198,9 @@ export const CREDENTIAL_HEADER = "x-opencode-credential-id"
  * lifetime on the request's cache breakpoints.
  */
 export const CACHE_TTL_HEADER = "x-opencode-cache-ttl"
+
+/** A request's cache terms from its session and agent: the lifetime it keeps, and the longer one its session earns once grown. */
+type CacheTerms = Pick<Model.PlaceInput, "cacheLifeMs" | "grown">
 
 /**
  * An option that takes `fallback` when absent. A present value must decode.
@@ -1329,19 +1332,28 @@ export const make = <R = never,>(
       // outlives it: the pool then gives it the provider's lifetime, which the request asks for
       // through CACHE_TTL_HEADER. An agent the host cannot name keeps the provider's lifetime.
       // A session that chose its own lifetime (the subagent tool's `cacheLifetime`, kept in its metadata,
-      // mods/pool/lifetimes.ts) holds that one instead of its agent's.
-      const agentCacheLife = (agentID: string, sessionID: string) =>
+      // mods/pool/lifetimes.ts) holds that one instead of its agent's. An agent's own lifetime comes with the longer
+      // one its session earns on the provider once its prompt has grown (`grownLifetime`); a chosen one never grows.
+      const cacheTerms = (agentID: string, sessionID: string, providerID: string) =>
         Effect.gen(function* () {
           const chosen = yield* Schema.decodeUnknownEffect(HostSessionID)(sessionID).pipe(
             Effect.flatMap((session) => ctx.session.get({ sessionID: session })),
             Effect.map((info) => Option.flatMap(chosenLifetime(info.metadata), (lifetime) => Option.fromUndefinedOr(ttlMs(lifetime)))),
             Effect.orElseSucceed(() => Option.none()),
           )
-          if (Option.isSome(chosen)) return chosen.value
-          return yield* ctx.agent.get({ agentID: Agent.ID.make(agentID) }).pipe(
-            Effect.map((agent) => ttlMs(agent.data.request.settings?.["cacheTTL"])),
-            Effect.orElseSucceed(() => undefined),
+          if (Option.isSome(chosen)) {
+            const terms: CacheTerms = { cacheLifeMs: chosen.value }
+            return terms
+          }
+          const own = yield* ctx.agent.get({ agentID: Agent.ID.make(agentID) }).pipe(
+            Effect.map((agent) => Option.fromUndefinedOr(ttlMs(agent.data.request.settings?.["cacheTTL"]))),
+            Effect.orElseSucceed(() => Option.none<number>()),
           )
+          const terms: CacheTerms = {
+            ...Option.match(own, { onNone: () => ({}), onSome: (cacheLifeMs) => ({ cacheLifeMs }) }),
+            ...Option.match(grownLifetime(providerID, agentID), { onNone: () => ({}), onSome: (grown) => ({ grown }) }),
+          }
+          return terms
         })
 
       // A fork's requests read its source's cache (the host keys the cache by the source), so a
@@ -1407,8 +1419,8 @@ export const make = <R = never,>(
         },
         withHandoff: boolean,
       ) =>
-        untilAdmitted(event, Effect.all([agentCacheLife(event.agent, event.sessionID), cacheOf(event.sessionID), priorityOf(event)]).pipe(
-          Effect.flatMap(([cacheLifeMs, source, priority]) =>
+        untilAdmitted(event, Effect.all([cacheTerms(event.agent, event.sessionID, event.model.providerID), cacheOf(event.sessionID), priorityOf(event)]).pipe(
+          Effect.flatMap(([terms, source, priority]) =>
             withPool((pool) =>
               pool.place({
                 priority,
@@ -1416,7 +1428,7 @@ export const make = <R = never,>(
                 sessionID: event.sessionID,
                 kind: event.kind,
                 model: event.model.id,
-                ...(cacheLifeMs === undefined ? {} : { cacheLifeMs }),
+                ...terms,
                 ...(source === undefined ? {} : { cacheOf: source }),
               }),
             ).pipe(
@@ -1424,7 +1436,7 @@ export const make = <R = never,>(
                 if (chosen === undefined) return
                 event.headers[CREDENTIAL_HEADER] = chosen.credentialID
                 if (withHandoff) event.headers[HANDOFF_HEADER] = "1"
-                if (withHandoff && chosen.cacheLifeMs !== undefined && chosen.cacheLifeMs !== cacheLifeMs)
+                if (withHandoff && chosen.cacheLifeMs !== undefined && chosen.cacheLifeMs !== terms.cacheLifeMs)
                   event.headers[CACHE_TTL_HEADER] = ttlOf(chosen.cacheLifeMs)
               }),
               Effect.as(Option.none<SendHold>()),
@@ -1560,8 +1572,8 @@ export const make = <R = never,>(
 
           const placeOnce = (): Effect.Effect<Option.Option<Unplaced>> =>
             Effect.gen(function* () {
-              const [cacheLifeMs, source, priority] = yield* Effect.all([
-                agentCacheLife(event.agent, event.sessionID),
+              const [terms, source, priority] = yield* Effect.all([
+                cacheTerms(event.agent, event.sessionID, event.model.providerID),
                 cacheOf(event.sessionID),
                 priorityOf(event),
               ])
@@ -1570,7 +1582,7 @@ export const make = <R = never,>(
                   pool.place({
                     priority,
                     ...inputBase,
-                    ...Option.match(Option.fromUndefinedOr(cacheLifeMs), { onNone: () => ({}), onSome: (ms) => ({ cacheLifeMs: ms }) }),
+                    ...terms,
                     ...Option.match(Option.fromUndefinedOr(source), { onNone: () => ({}), onSome: (of) => ({ cacheOf: of }) }),
                   }),
                 ).pipe(
@@ -2002,12 +2014,13 @@ export const make = <R = never,>(
             return yield* handoffUnavailable(request.sessionID)
           }
           if (request.keepalive === true) return Handoff.cases.Held.make({ message: "the keepalive's prepared login is held or no longer registered" })
-          const cacheLife = Option.fromUndefinedOr(yield* agentCacheLife(agent, request.sessionID))
+          const terms = yield* cacheTerms(agent, request.sessionID, request.providerID)
+          const cacheLife = Option.fromUndefinedOr(terms.cacheLifeMs)
           const source = Option.fromUndefinedOr(yield* cacheOf(HostSessionID.make(request.sessionID)))
           const placed = yield* pool.place({
             priority,
             ...request,
-            ...Option.match(cacheLife, { onNone: () => ({}), onSome: (cacheLifeMs) => ({ cacheLifeMs }) }),
+            ...terms,
             ...Option.match(source, { onNone: () => ({}), onSome: (cacheOf) => ({ cacheOf }) }),
           })
           const placement = Option.fromUndefinedOr(placed)
@@ -2123,9 +2136,9 @@ export const make = <R = never,>(
           // The cache mod's keep-warm ping, priced: a keep-warm step on the session's login (Step.keepWarm), never a turn's.
           keepWarm: (spent) => withPool((pool) => pool.keepWarmSpent(spent.sessionID, spent.cost, Option.fromUndefinedOr(spent.login))).pipe(Effect.as({})),
           move: (query) => Effect.gen(function* () {
-            const cacheLife = yield* Option.match(Option.fromUndefinedOr(query.agent), {
-              onNone: () => Effect.succeed(Option.none<number>()),
-              onSome: (agent) => agentCacheLife(agent, query.sessionID).pipe(Effect.map(Option.fromUndefinedOr)),
+            const terms = yield* Option.match(Option.fromUndefinedOr(query.agent), {
+              onNone: () => Effect.succeed<CacheTerms>({}),
+              onSome: (agent) => cacheTerms(agent, query.sessionID, query.providerID),
             })
             const source = yield* Option.match(Schema.decodeUnknownOption(HostSessionID)(query.sessionID), {
               onNone: () => Effect.succeed(Option.none<string>()),
@@ -2136,7 +2149,7 @@ export const make = <R = never,>(
             const move = yield* withPool((pool) => pool.moving({
               priority,
               ...request,
-              ...Option.match(cacheLife, { onNone: () => ({}), onSome: (cacheLifeMs) => ({ cacheLifeMs }) }),
+              ...terms,
               ...Option.match(source, { onNone: () => ({}), onSome: (cacheOf) => ({ cacheOf }) }),
             }))
             return Option.match(move, {
