@@ -90,6 +90,8 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
     let reading = false
     // What the next read reads: every child, or only these.
     let all = true
+    // The last read went unanswered: the next event that reads any row reads them all.
+    let ownerSilent = false
     const pending = new Set<string>()
     /** The session each shell this reader saw start belongs to (`shell.exited` and `shell.deleted` name only the shell). */
     const shellSessions = new Map<string, string>()
@@ -114,8 +116,10 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
         Effect.tap((result) => Effect.sync(() => {
             if (abort.signal.aborted) return
             if (Option.isNone(result)) {
+              // The owner did not answer: the native rows stand, and the next event that may change a row reads them
+              // all again (not at once: an owner that cannot answer is not asked again in a loop).
               shown.clear()
-              all = true
+              ownerSilent = true
               publish([])
               return
             }
@@ -152,6 +156,10 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
       if (family.has(child)) pending.add(child)
     }
     const unlisten = reads.listen?.(({ details }) => {
+      if (ownerSilent) {
+        ownerSilent = false
+        all = true
+      }
       const changed = rowsChanged(details)
       if (Option.isSome(changed) && family.has(changed.value.data.child)) {
         const { child, revision } = changed.value.data

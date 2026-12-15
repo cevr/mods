@@ -243,6 +243,46 @@ it.effect("a lost shell's child is read again on the root's next host event", ()
     expect(asked.slice(before).some((wanted) => wanted.includes(child))).toBe(true)
   }),
 )
+// An owner that cannot answer (no rows RPC, as in a sim with no owner) is not asked again in a loop: the read that
+// went unanswered leaves the native rows, and only the next event that may change a row reads them all again.
+it.effect("an owner that cannot answer is asked once per event, not in a loop", () =>
+  Effect.gen(function* () {
+    const children = OLD.slice(0, 5)
+    const handlers = new Set<(event: { readonly details: object }) => void>()
+    const reads: Reads<typeof LOCATION> = {
+      listen: (handler) => {
+        handlers.add(handler)
+        return () => handlers.delete(handler)
+      },
+      session: {
+        get: (id) => infos.get(id),
+        root: () => "root",
+        family: () => ["root", ...children],
+        status: () => "idle" as const,
+        permission: { list: () => [] },
+        form: { list: () => [] },
+        message: { list: () => [] },
+      },
+      shell: { list: () => [] },
+    }
+    let asked = 0
+    const readRows: ReadRows<string> = () => Effect.suspend(() => {
+      asked++
+      return Effect.fail("no owner")
+    })
+    const stop = followOwner(readRows)(reads, children, () => {})
+    const settle = Effect.gen(function* () {
+      for (let i = 0; i < 50; i++) yield* Effect.yieldNow
+    })
+    yield* settle
+    const first = asked
+    yield* Effect.sync(() => handlers.forEach((handler) => handler({ details: { type: "session.execution.started", data: { sessionID: children[0] } } })))
+    yield* settle
+    yield* Effect.sync(stop)
+    expect(first).toBe(1)
+    expect(asked).toBe(2)
+  }),
+)
 type LostShellField = string | { readonly [key: string]: LostShellField }
 type LostShellEvent = { readonly type: string; readonly data: { readonly [key: string]: LostShellField } }
 
