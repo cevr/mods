@@ -143,7 +143,8 @@ describe("a family's reads per event do not grow with its children", () => {
         },
         session: {
           get: (id) => infos.get(id),
-          root: () => "root",
+          // Another root's session is its own root; every other session is this family's.
+          root: (id) => Option.getOrElse(Option.liftPredicate(id, (each) => each === "ses_elsewhere"), () => "root"),
           family: () => ["root", ...children],
           status: () => "idle" as const,
           permission: { list: () => [] },
@@ -192,6 +193,58 @@ describe("a family's reads per event do not grow with its children", () => {
     }),
   )
 })
+
+// The law of a lost shell under a long family (server-reads-per-session r2; cmd/prime/prime-dock-lost-shell.sim.test.tsx
+// is its sim): a child's shell starts, the owner's answer is shown, the shell is lost (its end and its deletion), and a
+// newer answer comes on the root's next host event (a prompt the root queues): that event reads the child's row again,
+// so the newer answer, judged by the registry without the shell, replaces the one shown.
+it.effect("a lost shell's child is read again on the root's next host event", () =>
+  Effect.gen(function* () {
+    const child = LIVE[0]
+    const children = [...OLD.slice(0, 10), child]
+    const handlers = new Set<(event: { readonly details: object }) => void>()
+    const reads: Reads<typeof LOCATION> = {
+      listen: (handler) => {
+        handlers.add(handler)
+        return () => handlers.delete(handler)
+      },
+      session: {
+        get: (id) => infos.get(id),
+        root: () => "root",
+        family: () => ["root", ...children],
+        status: () => "idle" as const,
+        permission: { list: () => [] },
+        form: { list: () => [] },
+        message: { list: () => [] },
+      },
+      shell: { list: () => [] },
+    }
+    const asked: Array<ReadonlyArray<string>> = []
+    const published = yield* Queue.unbounded<ReadonlyArray<OwnedRow>>()
+    const readRows: ReadRows<never> = (wanted) => Effect.sync((): RowsReply => {
+      asked.push(wanted)
+      return { rows: wanted.map((each) => answer(each, asked.length)) }
+    })
+    const stop = followOwner(readRows)(reads, children, (rows) => Queue.offerUnsafe(published, rows))
+    const settle = Effect.gen(function* () {
+      for (let i = 0; i < 20; i++) yield* Effect.yieldNow
+    })
+    const send = (details: LostShellEvent) => Effect.sync(() => handlers.forEach((handler) => handler({ details })))
+    yield* settle
+    yield* send({ type: "shell.created", data: { info: { id: "sh_lost", metadata: { sessionID: child } } } })
+    yield* settle
+    yield* send({ type: "shell.exited", data: { id: "sh_lost" } })
+    yield* send({ type: "shell.deleted", data: { id: "sh_lost" } })
+    yield* settle
+    const before = asked.length
+    yield* send({ type: "session.inbox.enqueued", data: { sessionID: "root" } })
+    yield* settle
+    yield* Effect.sync(stop)
+    expect(asked.slice(before).some((wanted) => wanted.includes(child))).toBe(true)
+  }),
+)
+type LostShellField = string | { readonly [key: string]: LostShellField }
+type LostShellEvent = { readonly type: string; readonly data: { readonly [key: string]: LostShellField } }
 
 // The dock's row of a running subagent whose request the pool holds on its Step (the owner's `Held` phase): it reads
 // as a held start does, `held: <what holds it>`, never working. One law per reason the pool holds a Step for

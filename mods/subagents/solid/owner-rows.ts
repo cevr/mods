@@ -66,13 +66,21 @@ export const rowView = ({ child, mark, observation, at, attention }: OwnerAnswer
 export type ReadRows<E> = (children: ReadonlyArray<string>) => Effect.Effect<RowsReply, E>
 
 /**
- * How a family's children follow the owner's answers: read them all now and on a reconnect, and on each later event
- * that may change one, read again only the children it names (a row's change, a child's metadata, host work of a
- * child's session or of a shell a child started); host work that names no session this reader can place reads them
- * all, as before. Each answer is merged into the rows shown and the whole list published. An event of a session
- * outside the family reads nothing: a descendant's work reaches its ancestor's row as the owner's change notice
- * (child-lifecycle.ts `invalidate`). So a family of hundreds of children (most finished weeks ago) costs one row
- * per event, not every row. An owner notification establishes the RPC's presence, not a row's phase.
+ * How a family's children (every session of the root's family but the root) follow the owner's answers. A child's row
+ * is the owner's answer judged by the shell registry as it stood when that answer arrived, so it changes only when an
+ * answer is read again; the events that may bring a new answer, and what each reads:
+ * - the owner's change notice for a child (its own facts, or a descendant's, `invalidate` in child-lifecycle.ts): that child;
+ * - a child's metadata update: that child;
+ * - host work of a child: its shell's start, end and deletion (an end and a deletion name only the shell: the child
+ *   that started it, as this reader saw), its job, execution, inbox, permission or form: that child;
+ * - host work of the family's root (a prompt it queues, its own shells and turns), or of a session of the same root
+ *   the family list does not hold yet: every child, as the reader always did (a newer answer is read on the root's
+ *   next host event);
+ * - host work that names no session, or a shell this reader did not see start, and a reconnect: every child;
+ * - host work of another root's session: none (no row of this family depends on it).
+ * Each answer is merged into the rows shown and the whole list published. So a busy family of hundreds of children
+ * costs one row per event of a child, not every row. An owner notification establishes the RPC's presence, not a
+ * row's phase.
  */
 export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, children, publish) => {
     const abort = new AbortController()
@@ -137,6 +145,9 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
         (read) => Effect.runFork(read, { signal: abort.signal }),
       )
     }
+    /** Whether `session` belongs to this family's root: the root itself, or one of its sessions the family list lacks. */
+    const ofThisRoot = (session: string) =>
+      Option.exists(Option.fromUndefinedOr(children[0]), (child) => reads.session.root(session) === reads.session.root(child))
     const mark = (child: string) => {
       if (family.has(child)) pending.add(child)
     }
@@ -174,8 +185,10 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
         Option.map(namesJob(details), ({ data }) => data.info.sessionID),
       ])
       Option.map(Option.filter(shell, ({ type }) => type === "shell.deleted"), ({ data }) => shellSessions.delete(data.id))
-      if (Option.isNone(session)) all = true
-      else mark(session.value)
+      // Placed in the family: that child. The family's root (or a session the family list does not hold yet, of the same
+      // root), or no session at all: every child, as before. Another root's session: none.
+      if (Option.isSome(session) && family.has(session.value)) mark(session.value)
+      else if (Option.isNone(session) || ofThisRoot(session.value)) all = true
       refresh()
     })
     refresh()
