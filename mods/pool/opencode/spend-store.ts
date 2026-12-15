@@ -10,9 +10,10 @@
 // USAGE_RETAIN_MS from its newest one: a write removes the older ones of each
 // account it touched. A process that stops in the middle of a write loses that
 // write alone (SQLite rolls the open transaction back when the file is next
-// opened), and recording it again adds it once. Each write moves its
-// providers' revisions in the same transaction, so a reader can tell, reading
-// one row, that no spend of a provider changed since.
+// opened), and recording it again adds it once. The store's revision is
+// SQLite's own data_version, read on one connection held open for it: every
+// commit by any writer moves it, so a reader can tell that nothing changed
+// without reading a spend.
 //
 // The file is opened for each call and closed after it, so a file another copy
 // replaced, or one that cannot be opened for a while, is read as it is now. Its
@@ -57,15 +58,16 @@ const UPSERT = `INSERT INTO spends (id, provider, account, family, at, input, ca
       > (spends.total, spends.at, spends.account, spends.family, spends.input, spends.cache_write, spends.cache_read, spends.output)`
 
 /**
- * Each provider's revision, moved in the transaction of every write of its
- * spends: a reader that sees it unchanged sees the spends unchanged. Made by
- * the first write that needs it, so a file of this version from before it
- * reads as revision 0 until then.
+ * A count of writes by provider, moved in the transaction of every write of
+ * its spends. This store no longer reads it (see `revision`: a writer that
+ * does not move it, an older one or a hand's DELETE, would be missed); it is
+ * still moved for the readers of mods 47ad3f1a, which read it, while any of
+ * them still runs on a host. No reader needs it once none does.
  */
 const REVISION_TABLE = "CREATE TABLE IF NOT EXISTS revision (provider TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID"
 const BUMP = "INSERT INTO revision (provider, n) VALUES ($provider, 1) ON CONFLICT (provider) DO UPDATE SET n = n + 1"
-const REVISION_OF = "SELECT n FROM revision WHERE provider = $provider"
-const HAS_REVISION = "SELECT count(*) AS found FROM sqlite_master WHERE type = 'table' AND name = 'revision'"
+/** Moves, on one connection, each time any other connection commits to the file: SQLite's own count, which every writer moves. */
+const DATA_VERSION = "PRAGMA data_version"
 
 /** An account's spends older than the retention of its newest one. */
 const FORGET = `DELETE FROM spends WHERE provider = $provider AND account = $account
@@ -142,6 +144,43 @@ const make = (locate: (paths: Path.Path) => string) =>
           }),
         ).pipe(Effect.mapError((cause) => new UsageStoreUnavailable({ message: `the spend store ${named} could not be ${what}: ${messageOf(cause)}` })))
 
+      /**
+       * The revision: SQLite's data_version on one connection held open for
+       * it, which writes nothing. Any commit by any other connection to the
+       * file (this store's writes, an older plugin's, a hand's DELETE, another
+       * process's) moves it, so the same value means the same rows. The file's
+       * identity (device, inode) is read each time: another file at the path
+       * (replaced, or made anew) opens a new connection, and the count of
+       * connections opened is part of the value, so no two files share one.
+       * No file yet: "absent", until there is one.
+       */
+      const watched = { at: Option.none<{ readonly identity: string; readonly db: Database }>(), opened: 0 }
+      const unwatch = () => {
+        Option.match(watched.at, { onNone: () => {}, onSome: ({ db }) => db.close() })
+        watched.at = Option.none()
+      }
+      yield* Effect.addFinalizer(() => Effect.sync(unwatch))
+      const revision: Effect.Effect<string, UsageStoreUnavailable> = Effect.gen(function* () {
+        const { fs } = yield* Effect.fromOption(host).pipe(Effect.mapError(() => "the host gives the plugin no file system"))
+        const info = yield* Effect.option(fs.stat(named))
+        return yield* Option.match(info, {
+          onNone: () => Effect.succeed("absent"),
+          onSome: (file) =>
+            Effect.try(() => {
+              const identity = `${file.dev}:${Option.getOrElse(Option.map(file.ino, String), () => "-")}`
+              const db = Option.getOrElse(Option.filter(watched.at, (each) => each.identity === identity), () => {
+                unwatch()
+                const opened = { identity, db: new Database(named, { create: false, strict: true }) }
+                watched.at = Option.some(opened)
+                watched.opened += 1
+                return opened
+              }).db
+              const version = Option.getOrElse(Option.map(Option.fromNullishOr(db.query<{ readonly data_version: number }, []>(DATA_VERSION).get()), (row) => row.data_version), () => 0)
+              return `${watched.opened}:${version}`
+            }),
+        })
+      }).pipe(Effect.mapError((cause) => new UsageStoreUnavailable({ message: `the spend store ${named} could not be read: ${messageOf(cause)}` })))
+
       return SpendStore.of({
         record: (spends) =>
           Effect.forEach(
@@ -166,13 +205,7 @@ const make = (locate: (paths: Path.Path) => string) =>
               }),
             { discard: true },
           ),
-        revision: (provider) =>
-          using("read", (db) =>
-            Option.match(Option.liftPredicate(Option.getOrElse(Option.map(Option.fromNullishOr(db.query<{ readonly found: number }, []>(HAS_REVISION).get()), (row) => row.found), () => 0), (found) => found > 0), {
-              onNone: () => "0",
-              onSome: () => String(Option.getOrElse(Option.map(Option.fromNullishOr(db.query<{ readonly n: number }, [{ provider: string }]>(REVISION_OF).get({ provider })), (row) => row.n), () => 0)),
-            }),
-          ),
+        revision: () => revision,
         since: (provider, since) =>
           using("read", (db) =>
             Arr.sort(db.query<Row, [{ provider: string; since: number }]>(SINCE).all({ provider, since }).flatMap((row) => Option.toArray(spendOf(row))), oldestFirst),
