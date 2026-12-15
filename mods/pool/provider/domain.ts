@@ -413,6 +413,12 @@ export const Provider = Schema.Struct({
    * requests name by default. None for a provider that caches on its own rules: a request cannot choose.
    */
   cache: Schema.optionalKey(Schema.Struct({ lifetimes: Schema.NonEmptyArray(CacheLifetime), role: CacheLifetime })),
+  /**
+   * How long it keeps a prompt cache by its own rule, one no request chooses (ms): the pool keeps a session on its
+   * login that long, whatever lifetime the session's agent keeps on a provider that lets it choose. Absent: the pool's
+   * own `cacheLifeMs`, and an agent's lifetime where the request names one.
+   */
+  cacheLifeMs: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThan(0))),
 })
 export type Provider = typeof Provider.Type
 

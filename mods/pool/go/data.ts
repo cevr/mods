@@ -42,4 +42,6 @@ export const PROVIDER: Provider = {
     kinds: ["input", "cacheRead", "output"],
   },
   admission: { placement: "client", gated: false, silentPeer: "passes" },
+  // Go keeps a prompt's cache 30 minutes on the key that wrote it; no request names a lifetime.
+  cacheLifeMs: 30 * 60_000,
 }

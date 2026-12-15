@@ -508,7 +508,24 @@ export const layer = (config: Config) =>
       const peers = yield* Peers
       const fleetStore = yield* FleetStore
       const rules: Rules = { cacheLifeMs: config.cacheLifeMs }
-      const decider = AccountPool(rules)
+      // A provider that keeps its prompt cache by its own rule (its data's `cacheLifeMs`) keeps a session on its login
+      // that long, whatever lifetime the agent keeps on another provider (the daily riff of 2026-12-15: sessions held
+      // only an agent's five minutes on such a provider moved between two logins mid-cache).
+      const ownLife = (id: PoolId) => Option.flatMap(Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(id)), (provider) => Option.fromUndefinedOr(provider.cacheLifeMs))
+      const rulesOf = (id: PoolId): Rules => Option.match(ownLife(id), { onNone: () => rules, onSome: (cacheLifeMs) => ({ cacheLifeMs }) })
+      const deciders = new Map<PoolId, ReturnType<typeof AccountPool>>()
+      const deciderOf = (id: PoolId) =>
+        Option.getOrElse(Option.fromUndefinedOr(deciders.get(id)), () => {
+          const made = AccountPool(rulesOf(id))
+          deciders.set(id, made)
+          return made
+        })
+      /** A request's placement on pool `id`: an agent's own lifetime names nothing on a provider that keeps its own. */
+      const ownLifetime = (id: PoolId, input: PlaceInput): PlaceInput => {
+        if (Option.isNone(ownLife(id))) return input
+        const { cacheLifeMs: _agents, ...placed } = input
+        return placed
+      }
       const fleetConfig = config.fleet ?? DEFAULT_FLEET
       const resetsStore = yield* ResetsStore
       const owner = yield* Owner
@@ -576,9 +593,9 @@ export const layer = (config: Config) =>
                 shared = Option.some("unknown")
               }
             }
-            const events = yield* decider.decide(current, command, yield* Clock.currentTimeMillis)
+            const events = yield* deciderOf(id).decide(current, command, yield* Clock.currentTimeMillis)
             const firstRead = events.some((event) => event._tag === "ReadingTaken" && Option.isNone(Option.fromUndefinedOr(current.readings[event.credentialID])))
-            return [{ events, shared, firstRead }, fold(decider, events, current)] as const
+            return [{ events, shared, firstRead }, fold(deciderOf(id), events, current)] as const
           }),
         ).pipe(
           Effect.tap(({ events, shared }) => Option.match(shared, {
@@ -786,7 +803,7 @@ export const layer = (config: Config) =>
         if (where === undefined) return undefined
         const answer = yield* admission(input)
         const now = yield* Clock.currentTimeMillis
-        const command = placeRequest(input, input.kind, answer)
+        const command = placeRequest(ownLifetime(where.id, input), input.kind, answer)
         const events = yield* send(where.pool, where.id, command).pipe(
           Effect.catchTags({ NoAccount: () => Effect.succeed([]), NotLifted: Effect.die }),
         )
@@ -819,9 +836,9 @@ export const layer = (config: Config) =>
         if (Option.isNone(answer)) return Option.none<Move>()
         const state = yield* SynchronizedRef.get(where.value.pool)
         const now = yield* Clock.currentTimeMillis
-        const from = cachedOn(state, input.sessionID, now, rules, Option.fromUndefinedOr(input.cacheOf))
+        const from = cachedOn(state, input.sessionID, now, rulesOf(where.value.id), Option.fromUndefinedOr(input.cacheOf))
         if (Option.isNone(from)) return Option.none<Move>()
-        const events = yield* Effect.option(decider.decide(state, placeRequest(input, "primary", answer.value), now))
+        const events = yield* Effect.option(deciderOf(where.value.id).decide(state, placeRequest(ownLifetime(where.value.id, input), "primary", answer.value), now))
         const to = Option.flatMap(events, (placed) => Arr.findFirst(placed, (event): event is RequestPlaced => event._tag === "RequestPlaced")).pipe(
           Option.map((event) => event.credentialID),
         )
@@ -848,7 +865,7 @@ export const layer = (config: Config) =>
         return yield* checkSend(input, currentHolds(where.value), (current, now) => {
           const allowed = (input.keepalive === true || placedOn(current, input.sessionID, input.kind) === candidate) &&
             !held(current, candidate, now) &&
-            status(current, now, rules).some((account) => account.credentialID === candidate && !needsSignIn(account))
+            status(current, now, rulesOf(where.value.id)).some((account) => account.credentialID === candidate && !needsSignIn(account))
           if (!allowed) return Effect.succeed(false)
           return Effect.as(onAdmission, true)
         })
@@ -969,7 +986,7 @@ export const layer = (config: Config) =>
           // The login's account and its pool's reset provider, and the claim whose room the request is admitted on.
           const found = Option.all([
             Option.fromUndefinedOr(config.resets?.[where.id]),
-            Arr.findFirst(status(yield* SynchronizedRef.get(where.pool), now, rules), (item) => item.credentialID === credentialID),
+            Arr.findFirst(status(yield* SynchronizedRef.get(where.pool), now, rulesOf(where.id)), (item) => item.credentialID === credentialID),
           ]).pipe(
             Option.flatMap(([provider, account]) =>
               Option.fromUndefinedOr(ResetsModel.pacePlans(provider, [account], before.claims, now, before.spends, false, before.resets)[credentialID]).pipe(
@@ -1402,7 +1419,7 @@ export const layer = (config: Config) =>
       const session = Effect.fn("Pool.session")(function* (query: SessionQuery) {
         const where = query.providerID === undefined ? yield* newest(query.sessionID) : pooled(query.providerID)
         if (where === undefined) return {}
-        const found = sessionAccount(yield* SynchronizedRef.get(where.pool), query.sessionID, yield* Clock.currentTimeMillis, rules)
+        const found = sessionAccount(yield* SynchronizedRef.get(where.pool), query.sessionID, yield* Clock.currentTimeMillis, rulesOf(where.id))
         if (found === undefined) return {}
         return { account: { pool: where.id, label: yield* logins.label(where.id, found.credentialID), ...found } }
       })
@@ -1488,7 +1505,7 @@ export const layer = (config: Config) =>
         for (const [id, provider] of Object.entries(config.resets ?? {})) {
           const where = poolOf(PoolId.make(id))
           if (where === undefined) continue
-          const accounts = status(yield* SynchronizedRef.get(where.pool), now, rules)
+          const accounts = status(yield* SynchronizedRef.get(where.pool), now, rulesOf(where.id))
           const labels: Record<string, string> = {}
           const burns: Record<string, Readonly<Record<string, number>>> = {}
           const averaged: Record<string, ReadonlyArray<string>> = {}
@@ -1562,7 +1579,7 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           const state = yield* resetsStore.read
-          const held = Arr.findFirst(status(yield* SynchronizedRef.get(where.pool), now, rules), (item) => item.credentialID === reset.credentialID)
+          const held = Arr.findFirst(status(yield* SynchronizedRef.get(where.pool), now, rulesOf(where.id)), (item) => item.credentialID === reset.credentialID)
           const kept = Option.flatMap(Option.filter(held, () => reuse), (account) => ResetsModel.reusableReading(state, reset, account, now))
           const read: UsageRead = yield* Option.match(kept, { onSome: (reading) => Effect.succeed(Result.succeed(reading)), onNone: () => quota.usage(where.id, reset.credentialID) })
           if (Result.isFailure(read)) {
@@ -1573,7 +1590,7 @@ export const layer = (config: Config) =>
           if (Option.isNone(kept)) yield* take(where, reset.credentialID, fresh)
           const at = yield* Clock.currentTimeMillis
           const view = (yield* resetViews).find((item) => item.id === reset.pool)
-          const account = status(yield* SynchronizedRef.get(where.pool), at, rules).find((item) => item.credentialID === reset.credentialID)
+          const account = status(yield* SynchronizedRef.get(where.pool), at, rulesOf(where.id)).find((item) => item.credentialID === reset.credentialID)
           const why =
             view === undefined || account === undefined
               ? "the account is no longer in the pool"
@@ -2312,7 +2329,7 @@ export const layer = (config: Config) =>
       const dueReads = (paced: Pooled, current: AccountPoolState, before: number, model?: string, dispatch?: boolean) => Effect.gen(function* () {
         const dispatches = dispatch === true || Option.isSome(Option.fromUndefinedOr(model))
         if (!dispatches && !Object.values(current.holds).some((hold) => hold.kind === "record-unreadable")) return []
-        const listed = status(current, before, rules)
+        const listed = status(current, before, rulesOf(paced.id))
         const required = requiredScopes(listed, model)
         const again = yield* signedInAgain(paced, listed.filter((account) => dispatches && account.hold?.kind === "signin").map((account) => account.credentialID))
         return listed.filter((account) => Option.match(Option.fromUndefinedOr(account.hold), {
@@ -2370,7 +2387,7 @@ export const layer = (config: Config) =>
         const now = yield* Clock.currentTimeMillis
         // At a send's admission, a login of a pool the pool only paces that its first measure could not read is
         // "unmeasured", with that failure (as the pool's status says it): it sends on no reading until a measure answers.
-        const accounts = yield* Effect.forEach(status(yield* SynchronizedRef.get(paced.pool), now, rules), (account) =>
+        const accounts = yield* Effect.forEach(status(yield* SynchronizedRef.get(paced.pool), now, rulesOf(paced.id)), (account) =>
           Match.value(dispatch === true && !placedPools.has(paced.id) && Option.isNone(Option.fromUndefinedOr(account.reading))).pipe(
             Match.when(true, () => Effect.map(ledger.firstReadingFailure(paced.id, account.credentialID), Option.match({
               onNone: () => account,
@@ -2538,7 +2555,7 @@ export const layer = (config: Config) =>
             const mine = providers.filter((id) => Option.contains(ownerOf(id), where.id))
             const poolLabel = mine.join(", ")
             return Effect.gen(function* () {
-              const accounts = status(yield* SynchronizedRef.get(where.pool), now, rules)
+              const accounts = status(yield* SynchronizedRef.get(where.pool), now, rulesOf(where.id))
               const names = yield* Effect.forEach(accounts, (account) => Effect.map(logins.label(where.id, account.credentialID), (label) => [account.credentialID, label]))
               const started = fleet.starts.flatMap((start) => Option.toArray(Option.map(Option.fromUndefinedOr(start.model), (model) => ({ providerID: start.providerID, model }))))
               const keys = Arr.dedupe([...asked, ...started].flatMap((each) =>
@@ -2947,7 +2964,7 @@ export const layer = (config: Config) =>
           const pacedOnly = !placedPools.has(id)
           if (pacedOnly) yield* refresh(where, false).pipe(Effect.ignore)
           const now = yield* Clock.currentTimeMillis
-          const snapshot = status(yield* SynchronizedRef.get(pool), now, rules)
+          const snapshot = status(yield* SynchronizedRef.get(pool), now, rulesOf(id))
           const accounts = yield* Match.value(pacedOnly).pipe(
             Match.when(false, () => Effect.succeed(snapshot)),
             Match.orElse(() => Effect.forEach(snapshot, (account) => Effect.gen(function* () {
