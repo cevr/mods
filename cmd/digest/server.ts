@@ -145,7 +145,15 @@ export const handlersOf = (
 ): Listener.Handlers => {
   const marks = FileMarks.make(dirOf(options))
   const zone = zoneOf(options)
-  const state = Effect.map(lines.read, (log) => fold(EMPTY, decodeLines(log).events))
+  // The log as last folded: a view, a peer's view or an answer on an unchanged log reuses its fold, never decoding
+  // every line of the month's log again on each request.
+  let folded = Option.none<{ readonly log: string; readonly state: ReturnType<typeof fold> }>()
+  const state = Effect.map(lines.read, (log) =>
+    Option.getOrElse(Option.map(Option.filter(folded, (kept) => kept.log === log), (kept) => kept.state), () => {
+      const next = { log, state: fold(EMPTY, decodeLines(log).events) }
+      folded = Option.some(next)
+      return next.state
+    }))
   const local = Effect.gen(function* () {
     const page = pageOf(yield* state, { names: new Map() })
     return viewOf(page, yield* marks.read, yield* Clock.currentTimeMillis, zone)
