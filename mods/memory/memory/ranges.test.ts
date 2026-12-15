@@ -2,15 +2,17 @@
 // save's range made as the plugin makes it (recall.ts `savedRange`) from its session's messages, which grow as a
 // generated run of turns and saves goes. The law: each saved note's every range names turns that exist, of the saving
 // session, the saving turn among them, and no owner turn after the first (the smallest range since his last turn); a
-// correction by id keeps the old ranges and adds the new one.
-import { describe, expect } from "bun:test"
+// correction by id keeps the old ranges and adds the new one. And memory_search's lines print each range in brackets,
+// as sessions_read takes it, while the start-of-session block is the same text with ranges as without.
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Option } from "effect"
 import { it } from "effect-bun-test"
+import { digestOf } from "../digest.ts"
 import * as Model from "../model.ts"
-import { type MessageView, rangesOf } from "../note.ts"
-import type { Saved } from "../notebook.ts"
+import { type MessageView, type Note, rangesOf } from "../note.ts"
+import { foundText, type Saved } from "../notebook.ts"
 import * as OpenCodeSessions from "../opencode/sessions.ts"
-import { parseRange, savedRange } from "../recall.ts"
+import { namedRange, parseRange, savedRange } from "../recall.ts"
 import { NoteStore } from "../service.ts"
 import * as SqliteStore from "../sqlite/store.ts"
 
@@ -49,6 +51,7 @@ const lawful = (range: string, saving: Saving, messages: ReadonlyMap<string, Rea
   })
 
 const TYPES = ["user", "synthetic", "assistant"] as const
+const SCOPES = ["global", "project"] as const
 
 /** One generated run: its turns and saves, then every note checked against where each of its saves was made. */
 const runOf = (seed: number) =>
@@ -85,4 +88,41 @@ describe("a note carries the turns it was drawn from", () => {
       }),
     ),
   )
+
+  it.effect("a save keeps its range, a correction adds another, and a search line prints each in brackets", () =>
+    Effect.gen(function* () {
+      const model = yield* Model.MemoryModel
+      const turns: ReadonlyArray<MessageView> = [{ id: "msg_1", type: "user" }, { id: "msg_2", type: "assistant" }, { id: "msg_3", type: "user" }, { id: "msg_4", type: "assistant" }]
+      yield* model.save("ses_a", { text: "Deploys need a changeset" }, Option.none(), savedRange("mac", "ses_a", turns, "msg_4"))
+      yield* model.save("ses_a", { id: 1, text: "Deploys need a changeset and a green gate" }, Option.none(), namedRange("mac:ses_b/msg_7"))
+      const found = foundText("deploys", yield* model.search("ses_a", { query: "deploys" }))
+      expect(found).toMatch(/^1 note for "deploys":\n#1 \[project\] Deploys need a changeset and a green gate \[mac:ses_a\/msg_3\.\.msg_4\] \[mac:ses_b\/msg_7\.\.msg_7\] · updated \d{4}-\d{2}-\d{2}$/)
+      // A save whose turn is not among its session's messages keeps no range.
+      expect(savedRange("mac", "ses_a", turns, "msg_9")).toEqual(Option.none())
+      expect(namedRange("ses_b")).toEqual(Option.none())
+    }).pipe(Effect.provide(layer)),
+  )
+
+  test("the start-of-session block is the same text for a store's notes with their ranges as without", () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const draw = randomOf(seed)
+      const notes: ReadonlyArray<Note> = Array.from({ length: 1 + draw(40) }, (_, at) => ({
+        id: at + 1,
+        scope: SCOPES[draw(2)] ?? "project",
+        project: "p1",
+        text: `note ${at} ${"w".repeat(draw(300))}`,
+        tags: Array.from({ length: draw(2) }, () => "t"),
+        created: 0,
+        updated: draw(1_000_000_000),
+        uses: draw(9),
+        shown: draw(9),
+        used: 0,
+        session: "ses_a",
+        place: "/work/p1",
+        ranges: Array.from({ length: draw(3) }, (_, k) => `mac:ses_a/msg_${at}..msg_${at + k}`),
+      }))
+      const bare = notes.map(({ ranges: _ranges, ...note }) => note)
+      expect(digestOf(notes, 2_000_000_000).text).toBe(digestOf(bare, 2_000_000_000).text)
+    }
+  })
 })
