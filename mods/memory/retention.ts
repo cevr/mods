@@ -27,8 +27,14 @@ export const PASS_EVERY_MS = 60_000
  */
 export const START_QUIET_MS = 180_000
 
-/** A pass is skipped while this many sessions run a turn. */
+/**
+ * While this many sessions run a turn a pass is busy: it still removes at most one tree, and at most one such pass
+ * runs a minute (BUSY_PASS_EVERY_MS); the other busy passes are skipped and answer Busy.
+ */
 export const BUSY_RUNNING = 3
+
+/** The shortest gap between two passes that run while the host is busy, ms: one a minute. */
+export const BUSY_PASS_EVERY_MS = 60_000
 
 export const DAY_MS = 86_400_000
 
@@ -171,7 +177,7 @@ export const keptCounts = (keeps: ReadonlyArray<Keep>): KeptCounts => ({
   noted: keeps.filter((keep) => keep === "noted").length,
 })
 
-/** What one pass did, or that it was skipped while `busy` sessions ran. */
+/** What one pass did, or that it was skipped while `busy` sessions ran (a busy pass already ran that minute). */
 export type Summary = Data.TaggedEnum<{
   Done: {
     readonly removedTrees: number

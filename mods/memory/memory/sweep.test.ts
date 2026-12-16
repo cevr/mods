@@ -69,16 +69,17 @@ describe("a retention pass", () => {
     )
   })
 
-  it.effect("is skipped while the host is busy, and runs only in the copy holding the lease", () => {
-    const w = MemoryHost.world([fact("ses_old", 40), ...["a", "b", "c"].map((id) => fact(`ses_run_${id}`, 0, { running: true }))])
+  it.effect("while the host is busy removes one tree and runs only in the copy holding the lease", () => {
+    const w = MemoryHost.world([fact("ses_old", 50), fact("ses_newer", 40), ...["a", "b", "c"].map((id) => fact(`ses_run_${id}`, 0, { running: true }))])
     return run(
       w,
       Effect.gen(function* () {
-        expect(yield* pass(SETTINGS, "copy-a")).toEqual(Option.some(Summary.Busy({ busy: 3 })))
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 1 waiting, noted 0"))
         expect(yield* pass(SETTINGS, "copy-b")).toEqual(Option.none())
+        expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: skipped, 3 sessions running"))
         w.sessions.delete("ses_run_a")
         expect(done(yield* pass(SETTINGS, "copy-a"))).toEqual(Option.some("memory retention: removed 1 trees (1 sessions), kept: protected 0, incomplete 0, project-not-indexed 0, ledger-unread 0, no-project 0, 0 failed, 0 waiting, noted 0"))
-        expect(w.removes).toEqual(["ses_old"])
+        expect(w.removes).toEqual(["ses_old", "ses_newer"])
       }),
     )
   })

@@ -18,6 +18,8 @@ export const LEDGER_SCHEMA = [
   "CREATE INDEX IF NOT EXISTS retention_removed_root ON retention_removed (root)",
   // Where the last pass stopped among the stale trees; no row starts from the oldest.
   "CREATE TABLE IF NOT EXISTS retention_cursor (id INTEGER PRIMARY KEY CHECK (id = 1), newest INTEGER NOT NULL, root TEXT NOT NULL)",
+  // When the last pass ran while the host was busy; none runs one a minute at most.
+  "CREATE TABLE IF NOT EXISTS retention_busy (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL)",
 ]
 
 const messageOf = (cause: unknown) => String(cause)
@@ -74,6 +76,11 @@ export const make = (db: Database): RetentionLedger["Service"] => {
           onNone: () => void db.query("DELETE FROM retention_cursor").run(),
           onSome: (at) => void db.query("INSERT INTO retention_cursor (id, newest, root) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET newest = excluded.newest, root = excluded.root").run(at.newest, at.root),
         }),
+      ),
+    busyAt: run("busyAt", () => Option.map(Option.fromNullishOr(db.query<{ at: number }, []>("SELECT at FROM retention_busy WHERE id = 1").get()), (row) => row.at)),
+    markBusy: (at) =>
+      run("markBusy", () =>
+        void db.query("INSERT INTO retention_busy (id, at) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET at = excluded.at").run(at),
       ),
     noted: run("noted", () => {
       const rows = db.query<{ ranges: string }, []>("SELECT ranges FROM notes WHERE ranges != ''").all()
