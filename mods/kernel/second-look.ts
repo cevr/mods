@@ -117,7 +117,8 @@ export const rowEndsText = (id: string) =>
  * LOOK_POLL_SECONDS or more before its look, outside a loop, is refused at its first use. A shell's `-c` script is read
  * as the command it runs (`unwrapped`), and `gh run watch` or `gh pr checks --watch` is a wait-until loop. A command that
  * runs a script file holds no sleep of its own; a short backoff and a command that starts a detached daemon (nohup,
- * setsid, disown, a trailing `&`, or `background: true`) and then looks at it are no poll.
+ * setsid, disown, a trailing `&`, or `background: true`) and then looks at it are no poll, save a loop sleeping
+ * POLL_MIN_SECONDS or more a round on that work's PID, which is refused as a wait-until loop; `watch` is one too.
  */
 export interface Poll {
   readonly seconds: number
@@ -143,6 +144,21 @@ export const LOOP_REFUSED = "a foreground wait-until loop; refused before it ran
 /** The refusal of a wait-until loop: the same loop with background: true is what to run. */
 export const loopRefusedText = (seconds: number) =>
   `${LOOP_REFUSED} (it sleeps ${seconds} s a round until a look passes, holding your turn while nothing can wake you early). Run the same loop with background: true and end your turn: it ends when the look passes, and its end notice wakes you. Or ${WAKE_TOOLS}`
+
+/** The refusal of a `watch`: it reruns its command every round and never ends. */
+export const watchRefusedText = (seconds: number) =>
+  `${LOOP_REFUSED} (watch reruns its command every ${seconds} s and never ends, holding your turn until something kills it). Run the command once to look; to wait for a change, run a loop that ends when it sees it with background: true and end your turn: its end notice wakes you. Or ${WAKE_TOOLS}`
+
+/** The refusal of a loop polling a PID the same command started in the background. */
+export const startedLoopRefusedText = (seconds: number) =>
+  `${LOOP_REFUSED} (it starts work in the background, then sleeps ${seconds} s a round until its process ends, holding your turn while nothing can wake you early). Run the whole command with background: true and end your turn, or wait on its handle (h.wait(ms) in a cell, { action: "wait", id, ms } outside one): its end is the work's end. Or ${WAKE_TOOLS}`
+
+/** The words a wait-until loop's refusal says, by its form. */
+const loopRefusal = (kind: { readonly seconds: number; readonly form?: LoopForm }) => {
+  if (kind.form === "watch") return watchRefusedText(kind.seconds)
+  if (kind.form === "started") return startedLoopRefusedText(kind.seconds)
+  return loopRefusedText(kind.seconds)
+}
 
 /** The first words of a background PID-watcher loop's refusal. */
 export const PID_WATCH_REFUSED = "a background PID-watcher loop; refused before it ran"
@@ -245,6 +261,21 @@ const ghWatch = (words: ReadonlyArray<string>): Option.Option<number> => {
   if (is("pr", group) && is("checks", verb) && words.includes("--watch")) return interval(10)
   return Option.none()
 }
+/** watch's interval when it names none, in seconds. */
+const WATCH_DEFAULT_SECONDS = 2
+
+/** A `watch` command's interval in seconds (-n N, -nN, --interval N, --interval=N, else watch's default): it reruns its command and never ends. */
+const watchOf = (words: ReadonlyArray<string>): Option.Option<number> => {
+  if (!Option.exists(Arr.head(words), (name) => name === "watch")) return Option.none()
+  const named = Arr.findFirst(words, (word, index) => {
+    if (word.startsWith("--interval=")) return Option.some(sleepSeconds(word.slice("--interval=".length)))
+    if (word === "-n" || word === "--interval") return Option.map(Arr.get(words, index + 1), sleepSeconds)
+    if (/^-n\d/.test(word)) return Option.some(sleepSeconds(word.slice(2)))
+    return Option.none()
+  })
+  return Option.some(Option.getOrElse(named, () => WATCH_DEFAULT_SECONDS))
+}
+
 /** The commands that detach what they start. */
 const DETACHERS = new Set(["nohup", "setsid", "disown", "daemonize"])
 /** The words that open a loop. */
@@ -279,9 +310,16 @@ const decodeRun = Schema.decodeUnknownOption(RunInput)
  */
 export type RunKind =
   | { readonly is: "poll"; readonly seconds: number; readonly loops: boolean }
-  | { readonly is: "sleep" | "loop"; readonly seconds: number }
+  | { readonly is: "sleep"; readonly seconds: number }
+  | { readonly is: "loop"; readonly seconds: number; readonly form?: LoopForm }
   | { readonly is: "pid-watch" }
   | { readonly is: "look" | "other" }
+
+/**
+ * A loop the refusal names apart: `watch`, which reruns its command and never ends; `started`, a loop polling a PID
+ * the same command started in the background (`cmd & while kill -0 $!; do sleep 10; done`).
+ */
+export type LoopForm = "watch" | "started"
 
 const OTHER: RunKind = { is: "other" }
 
@@ -446,6 +484,23 @@ const TIMEOUT_VALUE_FLAGS = new Set(["-s", "-k", "--signal", "--kill-after"])
 const ENV_VALUE_FLAGS = new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"])
 /** Whether a word is a timeout duration like 30, 5s or 1.5m. */
 const isDuration = (word: string) => /^\d+(?:\.\d+)?[smhd]?$/.test(word)
+/** A timeout duration in seconds (d is a day). */
+const durationSeconds = (word: string) => {
+  if (word.endsWith("d")) return Number.parseFloat(word) * 86_400
+  return sleepSeconds(word)
+}
+
+/** The least of the durations of the timeout prefixes before a segment's command: the longest it can run, if bounded. */
+const boundOf = (words: ReadonlyArray<string>): Option.Option<number> => {
+  const rest = commandRest(words).length
+  const prefix = words.slice(0, words.length - rest)
+  const bounds = Arr.flatMap(prefix, (word, index) => {
+    if (word !== "timeout") return []
+    const past = pastTimeout(prefix, index)
+    return Option.toArray(Option.map(Option.filter(Arr.get(prefix, past - 1), (last) => past - 1 > index && isDuration(last)), durationSeconds))
+  })
+  return Arr.match(bounds, { onEmpty: () => Option.none(), onNonEmpty: (some) => Option.some(Math.min(...some)) })
+}
 /** How many -c scripts a command is unwrapped through, nested or side by side. */
 export const UNWRAPS = 4
 
@@ -625,6 +680,8 @@ const segmentOf = (words: ReadonlyArray<string>) => {
     looks,
     works: !sleeps && !looks && Option.exists(name, (word) => !IDLE.has(word)),
     watches: ghWatch(rest),
+    endless: Option.filter(watchOf(rest), () => !Option.exists(boundOf(words), (bound) => bound < LOOK_POLL_SECONDS)),
+    pidLooks: isPidLook(rest),
     opens: words.some((word) => LOOPS.has(word)),
     closes: words.includes("done"),
   }
@@ -687,9 +744,10 @@ const kindOfCommand = (command: string): RunKind => {
   let detached = false
   let looks = false
   let watch = Option.none<number>()
-  /** The loops open at this segment, and what the segments inside loops did: slept, looked, worked. */
+  let endless = Option.none<number>()
+  /** The loops open at this segment, and what the segments inside loops did: slept, looked, looked at a PID, worked. */
   let depth = 0
-  const loop = { seconds: 0, looked: false, worked: false }
+  const loop = { seconds: 0, looked: false, pid: false, worked: false }
   /** Each segment's command name. */
   const names: Array<string> = []
   for (const [index, part] of parts.entries()) {
@@ -705,15 +763,17 @@ const kindOfCommand = (command: string): RunKind => {
     seconds += segment.slept
     looks ||= segment.looks
     if (Option.isSome(segment.watches)) watch = segment.watches
+    if (Option.isSome(segment.endless)) endless = segment.endless
     if (segment.looks && (seconds > 0 || loops)) looked = true
     if (depth > 0) {
       loop.seconds += segment.slept
       loop.looked ||= segment.looks
+      loop.pid ||= segment.pidLooks
       loop.worked ||= segment.works
     }
     if (segment.closes) depth = Math.max(0, depth - 1)
   }
-  return kindOfRun({ seconds, looked, loops, detached, looks, watch, names, loop })
+  return kindOfRun({ seconds, looked, loops, detached, looks, watch, endless, names, loop })
 }
 
 /** What one command's segments run, by what they slept, looked at, looped, detached and named, and what its loops did. */
@@ -724,13 +784,18 @@ const kindOfRun = (run: {
   readonly detached: boolean
   readonly looks: boolean
   readonly watch: Option.Option<number>
+  readonly endless: Option.Option<number>
   readonly names: ReadonlyArray<string>
-  readonly loop: { readonly seconds: number; readonly looked: boolean; readonly worked: boolean }
+  readonly loop: { readonly seconds: number; readonly looked: boolean; readonly pid: boolean; readonly worked: boolean }
 }): RunKind => {
   const { seconds, loop } = run
+  const polls = loop.looked && !loop.worked && loop.seconds >= POLL_MIN_SECONDS
+  // Work started in the background and looked at once runs; a loop polling its PID holds the turn as any PID poll does.
+  if (run.detached && polls && loop.pid) return { is: "loop", seconds: loop.seconds, form: "started" }
   if (run.detached) return OTHER
+  if (Option.isSome(run.endless)) return { is: "loop", seconds: run.endless.value, form: "watch" }
   if (Option.isSome(run.watch)) return { is: "loop", seconds: run.watch.value }
-  if (loop.looked && !loop.worked && loop.seconds >= POLL_MIN_SECONDS) return { is: "loop", seconds: loop.seconds }
+  if (polls) return { is: "loop", seconds: loop.seconds }
   if (run.looked && seconds >= POLL_MIN_SECONDS) return { is: "poll", seconds, loops: run.loops }
   if (run.names.every((name) => name === "sleep" || IDLE.has(name)) && seconds >= POLL_MIN_SECONDS) return { is: "sleep", seconds }
   if (run.looks && seconds === 0 && !run.loops) return { is: "look" }
@@ -822,7 +887,7 @@ export const makeLooks = () => {
     refuse: (sessionID: string, input: Schema.Json, at: number): Option.Option<string> => {
       const kind = kindOf(input)
       if (kind.is === "pid-watch") return Option.some(pidWatchRefusedText())
-      if (kind.is === "loop") return Option.some(loopRefusedText(kind.seconds))
+      if (kind.is === "loop") return Option.some(loopRefusal(kind))
       if (kind.is !== "poll" && kind.is !== "sleep") return Option.none()
       const turn = turnOf(sessionID)
       const lasts = Arr.getSomes([Option.fromUndefinedOr(polls.get(sessionID)), Option.fromUndefinedOr(slept.get(sessionID))])
