@@ -114,8 +114,11 @@ describe.skipIf(!fork)("background questions", () => {
 
       // One submit: the idle root wakes once on one letter with both its answers, beside the notice of its subagent's
       // answer; the blank one stays open.
+      // The two notices fold into one tallied line (f2c5a2b3), which the scenario opens; several answers read each as its
+      // id, its answer and its mark against the assumption (ad5634a8).
       const answered = lines(read("answered.txt"))
-      expect(answered.filter((line) => line.startsWith("◈ answered"))).toEqual([expect.stringMatching(/^◈ answered 2 · Which database should the cac… → Redis · /)])
+      expect(answered).toContain("◈ 2 questions")
+      expect(answered.filter((line) => line.startsWith("◈ answered"))).toEqual(["◈ answered 2 · q1 Redis ≠ · q2 Drop it after this release ≠"])
       expect(answered).toContain("◈ Runner check (general)'s question q1 answered · Which test runner should the suite use? → vitest")
       expect(answered).toContain("Root switched to Redis and dropped the endpoint")
       expect(answered).toContain("? 1 open question · Log format · assuming JSON · shift+← /answer")

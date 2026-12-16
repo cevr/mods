@@ -191,6 +191,15 @@ export default OpenCodeDriver.use(
       // One letter wakes the root, which reads the notice of its subagent's answer; the subagent wakes on its own letter.
       yield* until((frame) => frame.includes("Root switched to Redis and dropped the endpoint") && frame.includes("1 open question"))
       yield* Deferred.await(subagentAnswered)
+      // The two notices fold into one tallied line (mods/prime/notices.ts, f2c5a2b3); a click on it opens each one's row.
+      const tally = text(yield* ui.capture()).split("\n")
+      const at = tally.findIndex((line) => line.includes("◈ 2 questions"))
+      if (at < 0) return yield* Effect.fail("no line contains ◈ 2 questions")
+      const x = tally[at]!.indexOf("2 questions")
+      yield* ui.mouse({ action: "move", x, y: at })
+      yield* ui.mouse({ action: "down", x, y: at, button: "left" })
+      yield* ui.mouse({ action: "up", x, y: at, button: "left" })
+      yield* until((frame) => frame.includes("◈ answered 2 · "))
       yield* keep("answered")
       console.log("screenshot:", yield* ui.screenshot(`${label}-answered`))
 

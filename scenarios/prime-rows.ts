@@ -155,7 +155,8 @@ export default OpenCodeDriver.use(
         "rows-done",
         (frame) =>
           rows(frame, /Fix money parsing +[●◆○]──/) === 0 &&
-          frame.includes("Worker finished · Fix money parsing") &&
+          // Its stop notice, folded into the notice line (90424caf).
+          frame.includes("● 1 agent finished") &&
           rows(frame, /Fix CSV quoting +●──◆──○  implement  gpt-sim-model +\d+s  .+$/) === 1,
       )
       yield* save("rows-done")

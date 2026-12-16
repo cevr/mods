@@ -71,7 +71,7 @@ export default defineScript({
           writeFileSync(`${out}/wake-downtime-${name}.json`, JSON.stringify(frame))
           console.log("screenshot:", yield* ui.screenshot(`wake-downtime-${name}`))
         })
-      const tray = (frame: string) => frame.split("\n").map((line) => line.trim()).find((line) => /^◆ \d+ subagents?/.test(line))?.split("  ·  ").slice(1).join("  ·  ").split(" ".repeat(4))[0] ?? ""
+      const tray = (frame: string) => frame.split("\n").map((line) => line.trim()).find((line) => /^◆ \d+ subagents?/.test(line))?.split(" ".repeat(4))[0]?.split(/ +· +/).slice(1).join(" · ") ?? ""
 
       yield* server.launch()
       const tui = yield* tuis.launch("before")
@@ -95,6 +95,10 @@ export default defineScript({
       yield* until(after.ui, (frame) => /Sessions for|Search sessions in/.test(frame) && (frame.includes("Downtime fixture") || frame.includes("New session -")))
       yield* after.ui.press("return")
       yield* until(after.ui, (frame) => frame.includes("Woke late on zeta.") || frame.includes("Woke on zeta, not late."), 600)
+      // Ctrl+O's last level (open, two presses since c42926ac) draws each notice's own row under its tallied line (f2c5a2b3).
+      yield* after.ui.press("o", { ctrl: true })
+      yield* after.ui.press("o", { ctrl: true })
+      yield* until(after.ui, (frame) => /◈ wake w[0-9a-z]+ · /.test(frame))
       yield* keep(after.ui, "late")
 
       writeFileSync(`${out}/wake-downtime-requests.json`, JSON.stringify(requests, null, 2))

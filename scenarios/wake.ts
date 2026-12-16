@@ -154,9 +154,12 @@ export default OpenCodeDriver.use(
           writeFileSync(`${out}/wake-${name}.json`, JSON.stringify(frame))
           if (screenshot) console.log("screenshot:", yield* ui.screenshot(`wake-${name}`))
         })
-      const tray = (frame: string) => frame.split("\n").map((line) => line.trim()).find((line) => /^◆ \d+ subagents?/.test(line))?.split("  ·  ").slice(1).join("  ·  ").split(" ".repeat(4))[0] ?? ""
+      const tray = (frame: string) => frame.split("\n").map((line) => line.trim()).find((line) => /^◆ \d+ subagents?/.test(line))?.split(" ".repeat(4))[0]?.split(/ +· +/).slice(1).join(" · ") ?? ""
 
       // A 10 min alarm wakes the idle session with its note.
+      // Ctrl+O's last level (open, two presses since c42926ac): each notice's own row draws under its tallied line (f2c5a2b3).
+      yield* ui.press("o", { ctrl: true })
+      yield* ui.press("o", { ctrl: true })
       yield* ui.submit("step-wake")
       yield* until((frame) => frame.includes("Alpha alarm set.") && tray(frame).includes("1 automation"))
       yield* keep("pending", true)

@@ -402,13 +402,13 @@ describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn"
   it.live("they leave it when the TUI's first read of what runs after the reconnect fails", () => scenario("failed-read", { failActiveReads: 1 }), hangGuard("fork-session"))
 
   // The dock counts exactly the children with work in flight; each is a unit of its own (its description): the
-  // finished child's unit (no lane) is done and hides, its end read in the parent's transcript ("Subagent finished ·
-  // …"); the running one's says what it does. A fresh TUI reads both from the same service.
+  // finished child's unit (no lane) is done and hides, its end read in the parent's transcript, folded into the notice
+  // line since 90424caf ("● 1 agent finished"); the running one's says what it does. A fresh TUI reads both from the same service.
   it.live("a fresh TUI reads the running child's row and the finished child's end from the same service", () => Effect.gen(function* () {
     yield* Effect.promise(kept.test(() => {}))
     const { client, service, title, parent } = yield* parentOf("mixed")
     const showsBoth = (text: string, activity: string) =>
-      !/^ Streaming child one +[●◆○]──/m.test(text) && text.includes("Subagent finished · Streaming child one") &&
+      !/^ Streaming child one +[●◆○]──/m.test(text) && text.includes("● 1 agent finished") &&
       text.split("\n").some((line) => /^ Streaming child two  ●──◆──○  implement /.test(line) && new RegExp(` \\d+s  ${activity}`).test(line)) &&
       /◆ 1 subagent\b/.test(text) && !text.includes("Checking")
     yield* withTui("mixed-first", service, parent.id, (screen) => Effect.gen(function* () {
