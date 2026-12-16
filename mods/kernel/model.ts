@@ -724,6 +724,7 @@ export const layer = (config: Config) =>
                   // What the snapshot wrote against what the session holds: the worker's own file's, else the whole entry the host stored.
                   written: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.match(Option.fromUndefinedOr(snapshot.kept), { onNone: () => Option.getOrElse(Option.fromUndefinedOr(snapshot.bytes), () => 0), onSome: (report) => report.written }) }),
                   held: Option.match(kept, { onNone: () => Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.getOrElse(Option.fromUndefinedOr(snapshot.bytes), () => 0) }), onSome: (report) => report.held }),
+                  crossed: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.getOrElse(Option.fromUndefinedOr(snapshot.crossed), () => 0) }),
                 }),
               )
               yield* FiberMap.run(idle, session, Effect.sleep(config.idleMs).pipe(Effect.andThen(stop(session, "idle"))))

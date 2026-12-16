@@ -1,24 +1,69 @@
-// What a cell's end costs the server loop, against the bindings the session holds: the workers keep them in their
-// own files (mods/kernel/worker/kept.ts), so no read or write of them runs on the host's loop, a cell that changes
-// nothing writes nothing, and a restart restores them in the worker. The law of the unit "kernel snapshot writes
-// are bounded"; it bounds the loop's widest gap, measured in this process, which is the host's.
+// What a cell's end and a restart cost the server's host, against the bytes of bindings the session holds: the workers
+// keep them in their own files (mods/kernel/worker/kept.ts), so no binding crosses to the host, a cell that changes
+// nothing writes nothing, and a restart restores them in the worker. The law of the unit "kernel snapshot writes are
+// bounded". It judges what the host itself does, which a busy machine does not change: the bytes of the frames between
+// the host and the worker (the cell-ended line's `crossed`) and the CPU time of this process, which is the host's
+// (the worker is a process of its own). The loop's widest gap is a wall-clock time that other processes stretch, so it
+// is reported, never judged.
 import { BunServices } from "@effect/platform-bun"
 import { describe, expect } from "bun:test"
-import { Clock, Effect, Fiber, Ref } from "effect"
+import { Clock, Effect, Fiber, Logger, Ref } from "effect"
 import { it } from "effect-bun-test"
 import { start } from "./host.fixture.ts"
 
-const MiB = 1024 * 1024
+const KiB = 1024
+const MiB = 1024 * KiB
 
-/** A cell that binds `count` strings of one MiB each, every one its own. */
-const binding = (count: number) => `${Array.from({ length: count }, (_, i) => `var b${i} = "${i}".padEnd(${MiB}, "x")`).join("\n")}\n0`
+/** The bindings of each side: as many of them, so the names and counts that cross are the same, of different sizes. */
+const COUNT = 100
+const SMALL = 10 * KiB
+const LARGE = MiB
+
+/** A cell that binds COUNT strings of `size` bytes each, every one its own. */
+const binding = (size: number) => `${Array.from({ length: COUNT }, (_, i) => `var b${i} = "${i}".padEnd(${size}, "x")`).join("\n")}\n0`
+
+/** How many bytes the frames of a cell may differ by between 1 MiB and 100 MiB of bindings: a few numbers' digits. */
+const CROSSED_WITHIN = 256
+/**
+ * How much more of the host's CPU a cell may take at 100 MiB than at 1 MiB, in ms. Before the files the host parsed,
+ * encoded and stored the whole snapshot at each cell's end, and encoded the whole restore at a restart: tens of ms of
+ * its CPU at 100 MiB.
+ */
+const CPU_WITHIN_MS = 15
 
 /** The ms since the clock's origin, to the microsecond. */
 const now = Clock.currentTimeNanos.pipe(Effect.map((nanos) => Number(nanos) / 1e6))
 
+/** The CPU time this process spent, user and system, in ms. */
+const cpu = Effect.sync(() => {
+  const used = process.cpuUsage()
+  return (used.user + used.system) / 1000
+})
+
+/** The cell-ended lines the plugin logs, kept as they come, beside the loggers already there. */
+const endLines = Effect.gen(function* () {
+  const lines: Array<string> = []
+  const capture = Logger.make(({ message }) => {
+    const text = String(message)
+    if (text.startsWith("kernel: cell ended")) lines.push(text)
+  })
+  const loggers = new Set([...(yield* Logger.CurrentLoggers), capture])
+  /** The `crossed` of the last cell-ended line. */
+  const crossed = Effect.sync(() => Number(/ crossed=(\d+)/.exec(lines.at(-1) ?? "")?.[1] ?? -1))
+  return { loggers, crossed }
+})
+
+/** `work`'s value, the CPU time this process spent on it, and the `crossed` of the cell it ended. */
+const costOf = <A, E, R>(work: Effect.Effect<A, E, R>, crossed: Effect.Effect<number>) =>
+  Effect.gen(function* () {
+    const began = yield* cpu
+    const value = yield* work
+    return { value, cpuMs: (yield* cpu) - began, crossed: yield* crossed }
+  })
+
 /**
  * `work`'s value, and the longest the loop went without a turn while it ran, in ms: a fiber that yields to the
- * scheduler without end, and the widest gap between two of its turns.
+ * scheduler without end, and the widest gap between two of its turns. Reported only: a busy machine widens it.
  */
 const blocked = <A, E, R>(work: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
@@ -36,57 +81,67 @@ const blocked = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     return { value, ms: yield* Ref.get(widest) }
   })
 
-/** The widest loop gap of one small cell's end, after binding `count` MiB, as the median of five cells. */
-const smallCellEnd = (count: number) =>
+/** The middle of `values`: a pause of this process's own (its collector) lands in one run, a cost of the bindings in each. */
+const median = (values: ReadonlyArray<number>) => values.toSorted((left, right) => left - right)[Math.floor(values.length / 2)] ?? 0
+
+/** A small cell's end after binding COUNT strings of `size`: its `crossed` and its CPU, the median of five, and one loop gap. */
+const smallCellEnd = (size: number, crossed: Effect.Effect<number>) =>
   Effect.gen(function* () {
     const { call } = yield* start()
-    expect(yield* call(binding(count))).toContain("0")
-    const runs = yield* Effect.forEach([1, 2, 3, 4, 5], () => Effect.map(blocked(call("1 + 1")), (run) => run.ms))
-    // The median: a pause of this process's own (its collector) lands in one cell, a cost of the bindings in each.
-    return runs.toSorted((left, right) => left - right)[2] ?? 0
+    expect(yield* call(binding(size))).toContain("0")
+    const runs = yield* Effect.forEach([1, 2, 3, 4, 5], () => costOf(call("1 + 1"), crossed))
+    const gap = yield* blocked(call("1 + 1"))
+    return { crossed: median(runs.map((run) => run.crossed)), cpuMs: median(runs.map((run) => run.cpuMs)), gapMs: gap.ms }
   })
 
-/** The widest loop gap of a restarted plugin's first cell, which restores `count` MiB of bindings, and that cell's answer. */
-const restartedCell = (count: number) =>
+/** A restarted plugin's first cell, which restores COUNT strings of `size`: its answers, `crossed` and CPU (the median of three restarts), and one loop gap. */
+const restartedCell = (size: number, crossed: Effect.Effect<number>) =>
   Effect.gen(function* () {
     const before = yield* start()
-    yield* before.call(binding(count))
+    yield* before.call(binding(size))
     // A plugin started again on the same storage, as after a server restart: its first cell starts a worker that restores.
-    const after = yield* start({}, {}, new Map(), before.entries)
-    return yield* blocked(after.call(`b${count - 1}.length`))
+    const restarted = Effect.flatMap(start({}, {}, new Map(), before.entries), (after) => after.call(`b${COUNT - 1}.length`))
+    const runs = yield* Effect.forEach([1, 2, 3], () => costOf(restarted, crossed))
+    const gap = yield* blocked(restarted)
+    return { values: runs.map((run) => run.value), crossed: median(runs.map((run) => run.crossed)), cpuMs: median(runs.map((run) => run.cpuMs)), gapMs: gap.ms }
   })
 
-/** How much longer the loop may stand still at 100 MiB than at 1 MiB, and at most at 100 MiB, in ms. */
-const SAME_WITHIN_MS = 25
-const AT_MOST_MS = 50
+/** One line of what was measured: the judged bytes and CPU, and the loop's gap as reported. */
+const report = (what: string, small: { crossed: number; cpuMs: number; gapMs: number }, large: { crossed: number; cpuMs: number; gapMs: number }) =>
+  Effect.logInfo(
+    `${what}: 1 MiB crossed=${small.crossed} cpuMs=${small.cpuMs.toFixed(1)} loopGapMs=${small.gapMs.toFixed(1)}; 100 MiB crossed=${large.crossed} cpuMs=${large.cpuMs.toFixed(1)} loopGapMs=${large.gapMs.toFixed(1)}`,
+  )
 
 describe("a kernel cell's end", () => {
   it.scopedLive.layer(BunServices.layer)(
-    "costs the loop the same at 1 MiB and at 100 MiB of unchanged bindings",
+    "crosses the same bytes to the host and costs it the same CPU at 1 MiB and at 100 MiB of unchanged bindings",
     () =>
       Effect.gen(function* () {
-        const small = yield* smallCellEnd(1)
-        const large = yield* smallCellEnd(100)
-        yield* Effect.logInfo(`loop blocked at a small cell's end: 1 MiB ${small.toFixed(1)} ms, 100 MiB ${large.toFixed(1)} ms`)
-        expect(large).toBeLessThan(small + SAME_WITHIN_MS)
-        expect(large).toBeLessThan(AT_MOST_MS)
+        const log = yield* endLines
+        const small = yield* smallCellEnd(SMALL, log.crossed).pipe(Effect.provideService(Logger.CurrentLoggers, log.loggers))
+        const large = yield* smallCellEnd(LARGE, log.crossed).pipe(Effect.provideService(Logger.CurrentLoggers, log.loggers))
+        yield* report("a small cell's end", small, large)
+        expect(small.crossed).toBeGreaterThan(0)
+        expect(Math.abs(large.crossed - small.crossed)).toBeLessThanOrEqual(CROSSED_WITHIN)
+        expect(large.cpuMs).toBeLessThan(small.cpuMs + CPU_WITHIN_MS)
       }),
     120_000,
   )
 
   it.scopedLive.layer(BunServices.layer)(
-    "after a restart, restores 100 MiB of bindings at their latest values, holding the loop no longer than for 1 MiB",
+    "after a restart, restores 100 MiB of bindings at their latest values, crossing the same bytes and costing the host the same CPU as 1 MiB",
     () =>
       Effect.gen(function* () {
-        // The first cell after a restart spawns its worker too, whatever it restores: the loop's gap is compared with
-        // the same restart of 1 MiB.
-        const small = yield* restartedCell(1)
-        const large = yield* restartedCell(100)
-        yield* Effect.logInfo(`loop blocked at a restart's first cell: restoring 1 MiB ${small.ms.toFixed(1)} ms, 100 MiB ${large.ms.toFixed(1)} ms`)
-        expect(small.value).toContain(String(MiB))
-        expect(large.value).toContain(String(MiB))
-        expect(large.value).not.toContain("lost")
-        expect(large.ms).toBeLessThan(small.ms + SAME_WITHIN_MS)
+        const log = yield* endLines
+        const small = yield* restartedCell(SMALL, log.crossed).pipe(Effect.provideService(Logger.CurrentLoggers, log.loggers))
+        const large = yield* restartedCell(LARGE, log.crossed).pipe(Effect.provideService(Logger.CurrentLoggers, log.loggers))
+        yield* report("a restart's first cell", small, large)
+        for (const value of small.values) expect(value).toEndWith(String(SMALL))
+        for (const value of large.values) expect(value).toEndWith(String(LARGE))
+        for (const value of large.values) expect(value).not.toContain("lost")
+        expect(small.crossed).toBeGreaterThan(0)
+        expect(Math.abs(large.crossed - small.crossed)).toBeLessThanOrEqual(CROSSED_WITHIN)
+        expect(large.cpuMs).toBeLessThan(small.cpuMs + CPU_WITHIN_MS)
       }),
     120_000,
   )
@@ -94,7 +149,7 @@ describe("a kernel cell's end", () => {
   it.scopedLive.layer(BunServices.layer)("names how much the kernel holds when it is over 20 MB, and the largest bindings, so the session can drop them", () =>
     Effect.gen(function* () {
       const { call } = yield* start()
-      expect(yield* call(binding(1))).not.toContain("this kernel holds")
+      expect(yield* call(`var b0 = "0".padEnd(${MiB}, "x")`)).not.toContain("this kernel holds")
       yield* call(`var huge = "h".padEnd(${15 * MiB}, "x"); var large = "l".padEnd(${10 * MiB}, "x")`)
       expect(yield* call("1 + 1")).toMatch(/\[this kernel holds 3\d MB of bindings; the largest: huge, large, b0\]/)
       yield* call("huge = undefined; large = undefined")

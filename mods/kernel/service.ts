@@ -16,9 +16,13 @@ import type { CallFailed, Rule } from "./tools.ts"
 /** The session's worker is gone: it exited, used its compute, did not start, broke the protocol or was stopped. */
 export class WorkerLost extends Schema.TaggedError<WorkerLost>()("WorkerLost", { message: Schema.String }) {}
 
-/** A snapshot as the host took it: the bytes its frame took, when the worker sent one, for the log. */
+/**
+ * A snapshot as the host took it, for the log: the bytes its frame took, when the worker sent one, and the bytes of
+ * every frame between the host and the worker since the snapshot before it (`crossed`).
+ */
 export interface Taken extends Snapshot {
   readonly bytes?: number
+  readonly crossed?: number
 }
 
 /** What a reopened worker found in its session's own file: the names it held, and the names the worker defined of them. */

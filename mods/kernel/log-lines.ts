@@ -29,10 +29,12 @@ export const readyLine = (input: { readonly session: string; readonly readyMs: n
 /**
  * A cell's end: the ms its bindings took to take and store (`saved` 0 when they took past its wait and were not
  * stored), how many bindings and bytes the snapshot frame held, and the bytes of bindings it wrote against the bytes
- * the session holds: a cell that changed nothing writes none.
+ * the session holds: a cell that changed nothing writes none. `crossed`: the bytes of the frames between the host and
+ * the worker for the cell (its restore, when it started the worker, its run, its calls and its snapshot), which do
+ * not grow with the bindings the session holds.
  */
-export const endLine = (input: { readonly session: string; readonly snapshotMs: number; readonly bindings: number; readonly bytes: number; readonly saved: boolean; readonly written: number; readonly held: number }) =>
-  `kernel: cell ended session=${input.session} ${counts({ snapshotMs: input.snapshotMs, bindings: input.bindings, bytes: input.bytes, saved: Number(input.saved), written: input.written, held: input.held })}`
+export const endLine = (input: { readonly session: string; readonly snapshotMs: number; readonly bindings: number; readonly bytes: number; readonly saved: boolean; readonly written: number; readonly held: number; readonly crossed: number }) =>
+  `kernel: cell ended session=${input.session} ${counts({ snapshotMs: input.snapshotMs, bindings: input.bindings, bytes: input.bytes, saved: Number(input.saved), written: input.written, held: input.held, crossed: input.crossed })}`
 
 /**
  * A cell ended at its compute limit: the ms charged to compute, the ms its calls held it (paused), the ms before its

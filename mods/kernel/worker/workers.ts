@@ -199,6 +199,11 @@ interface Handle {
   saving: Option.Option<Deferred.Deferred<Response, WorkerLost>>
   /** The characters of its last snapshot frame, for the log. */
   snapshotBytes: number
+  /**
+   * The bytes of the frames the host sent it and read from it since its last snapshot (a restore, a cell, its calls,
+   * the snapshot itself): what crossed the host's loop for one cell, for the log.
+   */
+  crossed: number
 }
 
 const lost = (cause: unknown) => new WorkerLost({ message: messageOf(cause) })
@@ -248,6 +253,7 @@ const send = (handle: Handle, frame: Request): Effect.Effect<void> =>
     if (encoded._tag === "Oversized") return kill(handle, `Cannot send to the kernel worker: ${oversized(encoded.size)}`)
     return Effect.try({
       try: () => {
+        handle.crossed += encoded.bytes.byteLength
         handle.writer.write(encoded.bytes)
         void Promise.resolve(handle.writer.flush()).catch(() => undefined)
       },
@@ -1086,6 +1092,7 @@ export const layer = (config: Config) =>
                 const launches: Array<Effect.Effect<void>> = []
                 const clocks: Array<Effect.Effect<void>> = []
                 for (const text of read.frames) {
+                  handle.crossed += Buffer.byteLength(text)
                   const frame = yield* decodeFrame(text).pipe(Effect.mapError((error) => error.message))
                   if (frame.type === "snapshot") handle.snapshotBytes = text.length
                   if (frame.type !== "call") yield* Effect.andThen(startedFirst(launches, clocks), receive(handle, frame))
@@ -1182,6 +1189,7 @@ export const layer = (config: Config) =>
             waitedMs: 0,
             saving: Option.none(),
             snapshotBytes: 0,
+            crossed: 0,
           }
           yield* Scope.addFinalizer(handle.scope, Effect.sync(() => {
               if (Option.isNone(handle.ended)) killGroup(child)
@@ -1325,7 +1333,9 @@ export const layer = (config: Config) =>
         const frame = answered.value
         if (frame.type !== "snapshot") return yield* new WorkerLost({ message: `Expected a snapshot, got ${frame.type}` })
         carry(session, frame)
-        return { bindings: frame.bindings, omitted: frame.omitted, bytes: handle.snapshotBytes, ...Option.match(Option.fromUndefinedOr(frame.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }) }
+        const crossed = handle.crossed
+        handle.crossed = 0
+        return { bindings: frame.bindings, omitted: frame.omitted, bytes: handle.snapshotBytes, crossed, ...Option.match(Option.fromUndefinedOr(frame.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }) }
       })
 
       const restore = (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, cellWaitMs?: number) =>
