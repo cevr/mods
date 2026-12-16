@@ -99,7 +99,7 @@ describe("a new kernel's notice", () => {
 
 describe("the lost names", () => {
   test("are the stored names the new worker did not define, once each; a bare import has none", () => {
-    const stored = ["", "f", "kept", "big", "f"].map((name) => ({ name, value: 0 }))
+    const stored = ["", "f", "kept", "big", "f"]
     expect(lostOf(stored, ["f", "kept"])).toEqual(["big"])
     expect(lostOf(stored, ["f", "kept", "big"])).toEqual([])
   })

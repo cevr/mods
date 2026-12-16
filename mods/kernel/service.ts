@@ -21,6 +21,12 @@ export interface Taken extends Snapshot {
   readonly bytes?: number
 }
 
+/** What a reopened worker found in its session's own file: the names it held, and the names the worker defined of them. */
+export interface Reopened {
+  readonly kept: ReadonlyArray<string>
+  readonly restored: ReadonlyArray<string>
+}
+
 /** A snapshot that took past the wait it was given (`withinMs`): the worker lives on, its bindings held, none stored this time. */
 export class SnapshotLate extends Schema.TaggedError<SnapshotLate>()("SnapshotLate", { withinMs: Schema.Number }) {}
 
@@ -177,6 +183,13 @@ export class Workers extends Context.Service<
      * limit; the next cell's wait is charged its time.
      */
     readonly restore: (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, waitMs?: number) => Effect.Effect<ReadonlyArray<string>, WorkerLost>
+    /**
+     * Has a new worker open the session's own file of bindings (worker/kept.ts), take it over from any earlier worker
+     * and restore what it holds, bounded as `restore` is: the names the file held and the names the worker defined.
+     * From then on the worker stores each snapshot there itself, and the snapshot carries no binding (`Taken.kept`).
+     * None: these workers keep no file, or the file holds no snapshot yet (the store's entry, `Snapshots`, is restored).
+     */
+    readonly reopen: (session: KernelSessionId, waitMs?: number) => Effect.Effect<Option.Option<Reopened>, WorkerLost>
     /** Kills the session's worker, if it has one. */
     readonly stop: (session: KernelSessionId) => Effect.Effect<void>
   }

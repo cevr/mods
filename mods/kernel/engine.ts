@@ -200,6 +200,7 @@ export const routedWorkers = (layers: Partial<Record<Engine, Layer.Layer<Workers
       evaluate: (session, cell) => of(session).evaluate(session, cell),
       snapshot: (session, waitMs) => of(session).snapshot(session, waitMs),
       restore: (session, bindings, waitMs) => of(session).restore(session, bindings, waitMs),
+      reopen: (session, waitMs) => of(session).reopen(session, waitMs),
       stop: (session) => of(session).stop(session),
     }),
   )

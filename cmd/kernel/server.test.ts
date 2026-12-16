@@ -20,13 +20,12 @@ import { GRACE_MS } from "@dotfiles/opencode-kernel/waiting"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
 import type { Reached } from "@dotfiles/opencode-kernel/tools"
-import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
 import { description } from "@dotfiles/opencode-kernel/description"
 import { Options, settled } from "./server.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { localTestProcess, parentEnv } from "../../tests/scratch.ts"
 
-import { type Listed, type Runtime, standInRegistry, start } from "./host.fixture.ts"
+import { keptScratch, type Listed, type Runtime, standInRegistry, start } from "./host.fixture.ts"
 
 /** A stored value's bytes, as the host's storage keeps it: its JSON text. */
 const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
@@ -48,20 +47,37 @@ const subagentTool: Listed = {
   execute: () => Effect.succeed({ content: "started" }),
 }
 
-const names = (entry: Json | undefined) =>
-  Schema.decodeUnknownSync(OpenCodeSnapshots.Stored)(entry).bindings.map((binding) => binding.name)
-
 describe("the kernel tool", () => {
-  test("keeps state across calls in the session's storage entry, and reset clears both", () =>
+  test("keeps state across calls and restarts in the session's own file, never in its storage entry, and reset clears it", () =>
     scenario(
       Effect.gen(function* () {
-        const { call, fail, entries } = yield* start()
+        const { call, entries } = yield* start()
         yield* call("let x = 1")
         expect(yield* call("x + 1")).toBe("2")
-        expect(names(entries.get("kernel:ses_1"))).toEqual(["x"])
-        expect(yield* call("typeof x", { reset: true })).toBe("[kernel reset]\nundefined")
-        expect(entries.get("kernel:ses_1")).toEqual({ bindings: [] })
-        expect(yield* fail("x")).toContain("ReferenceError")
+        expect(entries.has("kernel:ses_1")).toBe(false)
+        // A plugin started again on the same storage, as after a server restart.
+        const after = yield* start({}, {}, new Map(), entries)
+        expect(yield* after.call("x + 1")).toBe("2")
+        expect(yield* after.call("typeof x", { reset: true })).toBe("[kernel reset]\nundefined")
+        expect(yield* after.fail("x")).toContain("ReferenceError")
+        const again = yield* start({}, {}, new Map(), entries)
+        expect(yield* again.fail("x")).toContain("ReferenceError")
+        expect(entries.has("kernel:ses_1")).toBe(false)
+      }),
+    ))
+
+  test("restores a session an earlier version stored in its storage entry, once, and keeps it in its own file from then on", () =>
+    scenario(
+      Effect.gen(function* () {
+        // The entry as an earlier version wrote it, for a session this one has no file of.
+        const written = yield* start()
+        written.entries.set("kernel:ses_1", { bindings: [{ name: "y", value: 41 }] })
+        expect(yield* written.call("y + 1")).toBe("42")
+        expect(yield* written.call("y = 43")).toBe("43")
+        // The entry stays as the earlier version wrote it; the session's file holds what it binds now.
+        expect(written.entries.get("kernel:ses_1")).toEqual({ bindings: [{ name: "y", value: 41 }] })
+        const restarted = yield* start({}, {}, new Map(), written.entries)
+        expect(yield* restarted.call("y")).toBe("43")
       }),
     ))
 
@@ -249,7 +265,6 @@ describe("the kernel tool", () => {
       Effect.gen(function* () {
         const { call, entries, deleteSession } = yield* start()
         yield* call("let gone = 1")
-        expect(entries.has("kernel:ses_1")).toBe(true)
         expect(yield* deleteSession("ses_1")).toBe("kernel:ses_1")
         expect(entries.has("kernel:ses_1")).toBe(false)
         expect(yield* call("typeof gone")).toBe("undefined")
@@ -1054,12 +1069,14 @@ describe("the engine per session, by its agent", () => {
         const LUAU_ROW: Json = { engine: "luau", bindings: [{ name: "lx", value: { data: 5 } }, { name: "ly", value: { data: "hello" } }] }
         const kept = new Map<string, Json>([["kernel-engine:ses_luau", "luau"]])
         const entries = new Map<string, Json>([["kernel:ses_luau", LUAU_ROW]])
+        // The workers' files outlive each start, as the store does.
+        const files = Option.some(yield* keptScratch)
         const bytes = () => [jsonText(kept.get("kernel-engine:ses_luau")), jsonText(entries.get("kernel:ses_luau"))]
         const before = bytes()
         const at = { session: "ses_luau", agent: "luau" }
         const first = yield* Effect.scoped(
           Effect.gen(function* () {
-            const { call } = yield* start({}, { others: { ses_luau: {} } }, kept, entries)
+            const { call } = yield* start({}, { others: { ses_luau: {} } }, kept, entries, files)
             const answers = [yield* call("const onBun = 7; typeof lx", at), yield* call("onBun", at)]
             expect(bytes()).toEqual(before)
             return answers
@@ -1070,14 +1087,15 @@ describe("the engine per session, by its agent", () => {
         for (const _ of [1, 2])
           yield* Effect.scoped(
             Effect.gen(function* () {
-              const { call } = yield* start({}, { others: { ses_luau: {} } }, kept, entries)
+              const { call } = yield* start({}, { others: { ses_luau: {} } }, kept, entries, files)
               const answer = yield* call("onBun + 1", at)
               expect(answer).not.toContain("Luau was retired")
               expect(answer).toEndWith("8")
             }),
           )
         expect(bytes()).toEqual(before)
-        expect([...entries.keys()].filter((key) => key.endsWith("ses_luau") && key !== "kernel:ses_luau").length).toBe(1)
+        // Its Bun bindings live beside the Luau rows in the session's own file, not in the store.
+        expect([...entries.keys()].filter((key) => key.endsWith("ses_luau") && key !== "kernel:ses_luau").length).toBe(0)
       }),
     ), hangGuard("process-fixture"))
 
@@ -1219,18 +1237,20 @@ describe("the engine per session, by its agent", () => {
         const LUAU_ROW: Json = { engine: "luau", bindings: [{ name: "lx", value: { data: 5 } }] }
         const kept = new Map<string, Json>([["kernel-engine:ses_luau", "luau"]])
         const entries = new Map<string, Json>([["kernel:ses_luau", LUAU_ROW]])
+        // The workers' files outlive each start, as the store does.
+        const files = Option.some(yield* keptScratch)
         const bytes = () => [jsonText(kept.get("kernel-engine:ses_luau")), jsonText(entries.get("kernel:ses_luau"))]
         const before = bytes()
         const at = { session: "ses_luau", agent: "luau" }
         const first = yield* Effect.scoped(
           Effect.gen(function* () {
-            const { call } = yield* start(INSTALLED, { others: { ses_luau: {} } }, kept, entries)
+            const { call } = yield* start(INSTALLED, { others: { ses_luau: {} } }, kept, entries, files)
             return [yield* call(`const moved = 7; [${PROXY}, typeof lx].join(" ")`, at), yield* call("moved", at)]
           }),
         )
         expect(first).toEqual(["[Luau was retired; this session's kernel now runs on psychoscript]\n[new kernel; 0 bindings restored, 1 lost: lx; kernel.bindings() lists what it holds]\nundefined undefined", "7"])
         expect(bytes()).toEqual(before)
-        const again = yield* Effect.scoped(Effect.flatMap(start(INSTALLED, { others: { ses_luau: {} } }, kept, entries), ({ call }) => call(`[${PROXY}, moved + 1].join(" ")`, at)))
+        const again = yield* Effect.scoped(Effect.flatMap(start(INSTALLED, { others: { ses_luau: {} } }, kept, entries, files), ({ call }) => call(`[${PROXY}, moved + 1].join(" ")`, at)))
         expect(again).not.toContain("Luau was retired")
         expect(again).toEndWith("undefined 8")
         expect(bytes()).toEqual(before)

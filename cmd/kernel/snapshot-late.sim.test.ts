@@ -27,6 +27,7 @@ const lateWorkers = Layer.sync(Workers, () => {
     evaluate: () => Effect.succeed({ ok: true, output: "wrote three files\n", display: "'all written'", truncated: false, bindings: ["report"], attached: [] }),
     snapshot: () => Effect.fail(new SnapshotLate({ withinMs: 30_000 })),
     restore: () => Effect.succeed([]),
+    reopen: () => Effect.succeedNone,
     stop: (session) => Effect.sync(() => void alive.delete(session)),
   })
 })

@@ -94,6 +94,10 @@ export interface CutNote extends Schema.Schema.Type<typeof CutNote> {}
  * worker lived on and its snapshot was stored: every binding the snapshot
  * left out.
  */
+/** The bytes a session's bindings hold, and the largest of them by name, largest first. */
+export const Held = Schema.Struct({ bytes: Schema.Number, largest: Schema.Array(Schema.String) })
+export interface Held extends Schema.Schema.Type<typeof Held> {}
+
 export const RecordCell = Schema.TaggedStruct("RecordCell", {
   session: KernelSessionId,
   ok: Schema.Boolean,
@@ -107,6 +111,8 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
   kept: Schema.optional(Schema.Array(NamedHandle)),
   /** Its bindings were not stored this time: storing them took past this bound, in ms (the cell's wait). */
   unsaved: Schema.optional(Schema.Number),
+  /** What the session's bindings hold now, as its worker's own file stores them: the bytes, and the largest by name. */
+  held: Schema.optional(Held),
 })
 export interface RecordCell extends Schema.Schema.Type<typeof RecordCell> {}
 
@@ -128,6 +134,8 @@ export const CellRan = Schema.TaggedStruct("CellRan", {
   kept: Schema.optional(Schema.Array(NamedHandle)),
   /** Its bindings were not stored this time: storing them took past this bound, in ms. */
   unsaved: Schema.optional(Schema.Number),
+  /** What the session's bindings hold now: the bytes, and the largest by name. */
+  held: Schema.optional(Held),
 })
 export interface CellRan extends Schema.Schema.Type<typeof CellRan> {}
 
@@ -206,6 +214,7 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
             ...Option.match(Option.fromUndefinedOr(command.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
             ...Option.match(Option.fromUndefinedOr(command.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }),
             ...Option.match(Option.fromUndefinedOr(command.unsaved), { onNone: () => ({}), onSome: (unsaved) => ({ unsaved }) }),
+            ...Option.match(Option.fromUndefinedOr(command.held), { onNone: () => ({}), onSome: (held) => ({ held }) }),
           }),
         ])
       case "LoseKernel":

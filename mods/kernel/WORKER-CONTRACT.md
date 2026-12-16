@@ -63,7 +63,11 @@ The host (`workers.ts` `spawn`) runs, per session, on the first cell or after th
 - Its own process group (`detached`): every kill is `SIGKILL` to the group, so processes a cell started die
   with it.
 - The worker has `READY_MS` (10 s) to send `ready`, else it is killed and the cell fails.
-- Then, when the session has stored bindings, the host sends `restore` before the first `evaluate`.
+- Then, before the first `evaluate`, the host sends `restore` with `store`, the session's own file of bindings
+  (`worker/kept.ts`, `<data>/opencode/kernel/<engine>/<session>.sqlite`): the worker opens it, takes it over from
+  any earlier worker of the session, and restores what it holds. A file that holds no snapshot yet (a session an
+  earlier version stored in the host's entry, `kernel:<session>`) answers no `kept`, and the host then sends a
+  second `restore` with the entry's bindings, when it has any.
 
 ## The wire
 
@@ -87,8 +91,8 @@ Host to worker (`Request`):
 | `reply` | `call`, `ok: true`, `value`, `running?` | a call's result; with `running` the call runs on past its hold as that handle |
 | `reply` | `call`, `ok: false`, `message` | a call failed (refused, errored, over `MAX_REPLY_BYTES`) |
 | `cut` | `id`, `reason: waiting\|idle\|started\|asking\|status`, `calls: {call, state: finished\|pending\|interrupted\|started, handle?}[]` | the host decided to end the running cell; where each call stood |
-| `snapshot` | `id` | send the bindings for the store |
-| `restore` | `id`, `bindings: {name, value}[]` | put stored bindings back |
+| `snapshot` | `id` | store the bindings (in the worker's own file once a restore opened one), or send them for the store |
+| `restore` | `id`, `bindings: {name, value}[]`, `store?` | open and take over the session's own file (`store`) and restore what it holds, then put `bindings` back |
 
 Worker to host (`Response`):
 
@@ -97,8 +101,8 @@ Worker to host (`Response`):
 | `ready` | | started, serving requests |
 | `call` | `call`, `name`, `input`, `explicit` | run tool `name` with `input`; `call` unique in the worker; `explicit` when the cell asked for the call's handle or did not await it in the turn it made it |
 | `evaluated` | `id`, `ok`, `display`, `truncated`, `bindings: string[]`, `attached: string[]` | the cell ended: console output then the last value or the error; the names it added or rebound; the files it attached |
-| `snapshot` | `id`, `bindings: {name, value}[]`, `omitted: {name, reason}[]` | the bindings, each value opaque JSON the worker alone reads back; each one left out with its reason (`function`, `live`, `unsupported`, `too-deep`, `too-large`, `instance of X`) |
-| `restored` | `id`, `names: string[]` | the names the restore defined |
+| `snapshot` | `id`, `bindings: {name, value}[]`, `omitted: {name, reason}[]`, `kept?: {held, written, count, largest}` | the bindings, each value opaque JSON the worker alone reads back, none when the worker stored them in its own file (`kept`: the bytes it holds, the bytes this snapshot wrote, only what changed, and the largest); each one left out with its reason (`function`, `live`, `unsupported`, `too-deep`, `too-large`, `instance of X`) |
+| `restored` | `id`, `names: string[]`, `kept?: string[]` | the names the restore defined; the names the worker's own file held, when it held a snapshot |
 | `cutting` | `id` | the cut was heard; its answer follows |
 | `cut` | `id`, `ok`, `display`, `truncated`, `bindings`, `attached`, `snapshot: {bindings, omitted}`, `maps: MapRecord[]`, `sleeps` | the cell as it stood, its bindings for the store, its `tools.map` runs in flight, how many timers it awaited |
 
@@ -125,8 +129,8 @@ time (it is computing and never yields) is killed, and every binding since the l
 automation's cell is never cut: its compute limit kills the worker.
 
 **Restart.** Any end of the worker (idle timeout, abort, a kill, a crash, a plugin reload) loses only the
-process: the next cell starts a new worker, sends `restore` with the stored bindings, and the plugin compares
-`restored.names` with what was stored to tell the model what was lost (`model.ts` `lostOf`).
+process: the next cell starts a new worker, which restores its file (or the entry), and the plugin compares
+`restored.names` with what was stored (`kept`, or the entry's names) to tell the model what was lost (`model.ts` `lostOf`).
 
 **Reset.** The host kills the worker and drops the stored bindings (`model.ts` `run`, `call.reset`); the
 worker sees only the kill, and the next cell starts an empty one.

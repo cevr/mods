@@ -51,6 +51,28 @@ interface AgentEditor {
 const jsonText = Schema.fromJsonString(Schema.Json)
 const cloneJson = (value: Json): Json => Schema.decodeSync(jsonText)(Schema.encodeSync(jsonText)(value))
 
+/**
+ * Where the workers keep each session's bindings (worker/kept.ts), one scratch directory per host storage
+ * (`entries`, or the plugin's own, `stored`): a plugin started again on either, as after a restart, finds what the
+ * one before kept.
+ * It lives in the scope of the first plugin on the storage: a test that restarts the plugin in scopes of their own
+ * makes the directory in its outer scope (`keptScratch`) and gives it to each start, as a store outlives a server.
+ */
+const keptRoots = new WeakMap<Map<string, Json>, string>()
+
+/** A scratch directory for the workers' files, removed when the scope that made it closes. */
+export const keptScratch = FileSystem.FileSystem.pipe(
+  Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "kernel-kept-" })),
+  Effect.provide(BunServices.layer),
+  Effect.orDie,
+)
+
+const keptRootOf = (storages: ReadonlyArray<Map<string, Json>>, given: Option.Option<string>) =>
+  Option.match(Option.orElse(given, () => Option.flatMap(Arr.findFirst(storages, (storage) => keptRoots.has(storage)), (known) => Option.fromUndefinedOr(keptRoots.get(known)))), {
+    onSome: (known) => Effect.succeed(known),
+    onNone: () => keptScratch.pipe(Effect.tap((made) => Effect.sync(() => storages.forEach((storage) => void keptRoots.set(storage, made))))),
+  })
+
 /** The kernel tool as the host's editor receives it: only what the tests read. */
 export interface Added {
   readonly name: string
@@ -138,7 +160,7 @@ export const standInRegistry = Effect.gen(function* () {
  * it, the storage's entries, the build agent's rules, and a way to delete a
  * session.
  */
-export const start = (options: Host["options"] = {}, world: World = {}, stored: Map<string, Json> = new Map(), entries: Map<string, Json> = new Map()) =>
+export const start = (options: Host["options"] = {}, world: World = {}, stored: Map<string, Json> = new Map(), entries: Map<string, Json> = new Map(), kept: Option.Option<string> = Option.none()) =>
   Effect.gen(function* () {
     const work = yield* scratchWork
     const times = new Map<string, Json>()
@@ -204,6 +226,7 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
           Effect.sync(() => void synthetics.push(input)).pipe(Effect.andThen(Queue.offer(announced, void 0))),
       },
     })
+    const keptRoot = yield* keptRootOf([entries, stored], kept)
     // The host's storage: JSON in, JSON out; a removal is reported once it is done.
     const snapshotStore: OpenCodeSnapshots.Store = {
       get: (key) => Effect.sync(() => entries.get(key)),
@@ -213,8 +236,8 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
     yield* make((_ctx, decoded) =>
       Layer.mergeAll(
         // The plugin's own workers and stored bindings, each session's on its engine (the `engines` option).
-        workersOf(decoded),
-        snapshotsOf(snapshotStore, decoded),
+        workersOf(decoded, keptRoot),
+        snapshotsOf(snapshotStore, keptRoot),
         MemorySessions.layer({ sessions: Option.match(Option.liftPredicate(world, (each) => each.noSessions !== true), { onNone: () => ({}), onSome: () => ({ ses_1: { directory: work, ...Option.match(Option.fromUndefinedOr(world.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }) }, ...Rec.map(Option.getOrElse(Option.fromUndefinedOr(world.others), () => ({})), (other) => ({ directory: work, ...other })) }) }), agents: {} }),
         FileStoreFiles.layer,
         // The cells' times in a store of their own; cmd/kernel/cell-time.sim.test.ts checks them and their notice.

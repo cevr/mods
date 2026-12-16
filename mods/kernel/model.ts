@@ -9,7 +9,7 @@ import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Fib
 import { fold } from "@dotfiles/decider/decider"
 import { cellAnswerOf, read, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
-import type { Json, SnapshotBinding } from "./frame.ts"
+import type { Json, Snapshot } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
 import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
@@ -128,10 +128,14 @@ export const ABORTED = "Aborted: the kernel worker was stopped and its state sin
  * What a restore lost: each name the last snapshot stored that the new worker
  * did not define, once, in the snapshot's order. A bare import has no name.
  */
-export const lostOf = (stored: ReadonlyArray<SnapshotBinding>, restored: ReadonlyArray<string>): ReadonlyArray<string> => {
+export const lostOf = (stored: ReadonlyArray<string>, restored: ReadonlyArray<string>): ReadonlyArray<string> => {
   const kept = new Set(restored)
-  return [...new Set(stored.map((binding) => binding.name))].filter((name) => name !== "" && !kept.has(name))
+  return [...new Set(stored)].filter((name) => name !== "" && !kept.has(name))
 }
+
+/** The session's bindings as a cell's record names them, when its worker keeps them in its own file: their bytes and the largest. */
+const heldOf = (snapshot: Option.Option<Snapshot>) =>
+  Option.match(Option.flatMap(snapshot, (each) => Option.fromUndefinedOr(each.kept)), { onNone: () => ({}), onSome: (report) => ({ held: { bytes: report.held, largest: report.largest.map((each) => each.name) } }) })
 
 /** One kernel call, as the model takes it. */
 export interface Call {
@@ -252,6 +256,10 @@ export const layer = (config: Config) =>
         })
 
       /** Have the aggregate decide a command against the session's state, and fold what it records in. */
+      /** Stores a snapshot's bindings in the store's entry, unless its worker stored them in its own file. */
+      const keep = (session: KernelSessionId, snapshot: Snapshot) =>
+        Option.match(Option.fromUndefinedOr(snapshot.kept), { onNone: () => snapshots.save(session, snapshot.bindings), onSome: () => Effect.void })
+
       const send = (entry: Entry, command: Command) =>
         SynchronizedRef.modifyEffect(entry.state, (state) =>
           Clock.currentTimeMillis.pipe(
@@ -632,9 +640,19 @@ export const layer = (config: Config) =>
                 const spawned = yield* Clock.currentTimeMillis
                 yield* workers.start(session, scope.directory)
                 const ready = yield* Clock.currentTimeMillis
-                const stored = yield* snapshots.load(session)
+                const wait = Option.getOrUndefined(waitOf(role))
                 const loaded = yield* Clock.currentTimeMillis
-                const restored = stored.length === 0 ? [] : yield* workers.restore(session, stored, Option.getOrUndefined(waitOf(role)))
+                // The worker's own file first; one that holds no snapshot yet (a session last stored by an earlier
+                // version, in the store's entry) restores the entry, once: the worker's next snapshot goes to its file.
+                const { stored, restored } = yield* Option.match(yield* workers.reopen(session, wait), {
+                  onSome: (reopened) => Effect.succeed({ stored: reopened.kept, restored: reopened.restored }),
+                  onNone: () =>
+                    snapshots.load(session).pipe(
+                      Effect.flatMap((entry) =>
+                        (entry.length === 0 ? Effect.succeed([]) : workers.restore(session, entry, wait)).pipe(Effect.map((names) => ({ stored: entry.map((binding) => binding.name), restored: names }))),
+                      ),
+                    ),
+                })
                 const lost = lostOf(stored, restored)
                 const restoredAt = yield* Clock.currentTimeMillis
                 yield* Effect.logInfo(readyLine({ session, readyMs: ready - spawned, restoreMs: restoredAt - loaded, restored: restored.length, lost: lost.length }))
@@ -678,9 +696,9 @@ export const layer = (config: Config) =>
                 entry.lastCut = Option.some(recordOf(result.cut))
                 const omitted = yield* Option.match(Option.fromUndefinedOr(result.snapshot), {
                   onNone: () => Effect.succeed([]),
-                  onSome: (snapshot) => snapshots.save(session, snapshot.bindings).pipe(Effect.as(snapshot.omitted)),
+                  onSome: (snapshot) => keep(session, snapshot).pipe(Effect.as(snapshot.omitted)),
                 })
-                return yield* record(RecordCell.make({ ...cell, omitted, cut: note }))
+                return yield* record(RecordCell.make({ ...cell, omitted, cut: note, ...heldOf(Option.fromUndefinedOr(result.snapshot)) }))
               }
               if (!(yield* workers.alive(session))) return yield* record(RecordCell.make(cell))
               // Taking and storing the bindings is waited on within the cell's wait, never its compute: past it the cell's
@@ -691,17 +709,21 @@ export const layer = (config: Config) =>
                 Effect.catchTag("SnapshotLate", (late) => record(RecordCell.make({ ...cell, unsaved: late.withinMs })).pipe(Effect.as(Option.none()))),
               )
               for (const snapshot of Option.toArray(saved)) {
-                yield* snapshots.save(session, snapshot.bindings)
-                yield* record(RecordCell.make({ ...cell, omitted: snapshot.omitted }))
+                yield* keep(session, snapshot)
+                yield* record(RecordCell.make({ ...cell, omitted: snapshot.omitted, ...heldOf(Option.some(snapshot)) }))
               }
               const savedAt = yield* Clock.currentTimeMillis
+              const kept = Option.flatMap(saved, (snapshot) => Option.fromUndefinedOr(snapshot.kept))
               yield* Effect.logInfo(
                 endLine({
                   session,
                   snapshotMs: savedAt - saving,
-                  bindings: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => snapshot.bindings.length }),
+                  bindings: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.match(Option.fromUndefinedOr(snapshot.kept), { onNone: () => snapshot.bindings.length, onSome: (report) => report.count }) }),
                   bytes: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.getOrElse(Option.fromUndefinedOr(snapshot.bytes), () => 0) }),
                   saved: Option.isSome(saved),
+                  // What the snapshot wrote against what the session holds: the worker's own file's, else the whole entry the host stored.
+                  written: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.match(Option.fromUndefinedOr(snapshot.kept), { onNone: () => Option.getOrElse(Option.fromUndefinedOr(snapshot.bytes), () => 0), onSome: (report) => report.written }) }),
+                  held: Option.match(kept, { onNone: () => Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.getOrElse(Option.fromUndefinedOr(snapshot.bytes), () => 0) }), onSome: (report) => report.held }),
                 }),
               )
               yield* FiberMap.run(idle, session, Effect.sleep(config.idleMs).pipe(Effect.andThen(stop(session, "idle"))))

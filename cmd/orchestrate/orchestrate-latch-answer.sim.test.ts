@@ -110,6 +110,7 @@ const handleWorkers = Layer.sync(Workers, () => {
       })),
     snapshot: () => Effect.succeed({ bindings: [], omitted: [] }),
     restore: () => Effect.succeed([]),
+    reopen: () => Effect.succeedNone,
     stop: (session) => Effect.sync(() => void alive.delete(session)),
   })
 })

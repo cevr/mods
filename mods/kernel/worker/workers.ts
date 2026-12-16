@@ -28,7 +28,8 @@ import { Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema,
 import { ABORTED } from "../model.ts"
 import { CALL_LOST, CutReason, Evaluation, Response, type CallState, type ContinuationOutcome, type Json, type Request, type SnapshotBinding, type Withheld } from "../frame.ts"
 import type { KernelSessionId } from "../session.ts"
-import { SnapshotLate, Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type ContinuationEnd, type Cut } from "../service.ts"
+import { SnapshotLate, Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type ContinuationEnd, type Cut, type Reopened } from "../service.ts"
+import { keptFile } from "./kept.ts"
 import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { CallFailed, messageOf } from "../tools.ts"
@@ -69,6 +70,11 @@ export interface Config {
   readonly runtime?: string
   /** The worker program; `WORKER` (the Bun engine) when absent. */
   readonly program?: string
+  /**
+   * Where each session's worker keeps its bindings, one file per session (kept.ts): the worker writes and reads them
+   * itself, never the host. Absent: the worker hands each snapshot to the host to store (`Snapshots`).
+   */
+  readonly keptDir?: string
   /**
    * Told once when a cell's continuation ends (an engine whose cell answers at its top level: psychoscript), with the
    * handle the cell's answer named it by (`kept`), how it ended, and what it wrote after the cell answered.
@@ -386,8 +392,8 @@ export const layer = (config: Config) =>
       const savingSpent = (within: number) =>
         `The kernel's save of the last cell's bindings was still running past the ${within / 1000} s this cell may wait, so the worker was killed before the cell ran; the next call restores the bindings stored before`
       /** Why a restore past its bound killed the worker: the restore's own time, before any cell ran. */
-      const restoreSpent = (count: number, within: number) =>
-        `The kernel's restore of ${count} stored bindings took past the ${within / 1000} s the cell may wait, so the worker was killed before the cell ran; the next call restores them again`
+      const restoreSpent = (what: string, within: number) =>
+        `The kernel's restore of ${what} took past the ${within / 1000} s the cell may wait, so the worker was killed before the cell ran; the next call restores them again`
       const cutSpent = `The cut cell's bindings took past the ${config.timeoutMs / 1000} s compute limit to store; the worker was killed and its state since the last call is lost`
       const waitSpent = `The cell's calls waited its ${waitMs / 1000} s, and the worker did not answer the cut within ${graceMs / 1000} s (it was computing); the worker was killed and its state since the last call is lost`
 
@@ -1319,10 +1325,24 @@ export const layer = (config: Config) =>
         const frame = answered.value
         if (frame.type !== "snapshot") return yield* new WorkerLost({ message: `Expected a snapshot, got ${frame.type}` })
         carry(session, frame)
-        return { bindings: frame.bindings, omitted: frame.omitted, bytes: handle.snapshotBytes }
+        return { bindings: frame.bindings, omitted: frame.omitted, bytes: handle.snapshotBytes, ...Option.match(Option.fromUndefinedOr(frame.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }) }
       })
 
-      const restore = Effect.fn("Workers.restore")(function* (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, cellWaitMs?: number) {
+      const restore = (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, cellWaitMs?: number) =>
+        restoring(session, bindings, Option.none(), cellWaitMs).pipe(Effect.map((frame) => frame.names))
+
+      const reopen = Effect.fn("Workers.reopen")(function* (session: KernelSessionId, cellWaitMs?: number) {
+        const dir = Option.fromUndefinedOr(config.keptDir)
+        if (Option.isNone(dir)) return Option.none<Reopened>()
+        const frame = yield* restoring(session, [], Option.some(keptFile(dir.value, session)), cellWaitMs)
+        return Option.map(Option.fromUndefinedOr(frame.kept), (kept): Reopened => ({ kept, restored: frame.names }))
+      })
+
+      /**
+       * Asks the worker to restore `bindings`, after what its own file holds when `store` names it. A parked continuation
+       * the restore did not resume is lost, once a snapshot was restored: an empty file leaves them for the store's.
+       */
+      const restoring = Effect.fnUntraced(function* (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, store: Option.Option<string>, cellWaitMs?: number) {
         const handle = yield* live(session)
         // Waited on as a call is: within the waiting budget, never the compute limit, and the next cell's wait pays for it.
         const within = Math.min(waitMs, cellWaitMs ?? waitMs)
@@ -1330,19 +1350,23 @@ export const layer = (config: Config) =>
         const ended = Option.getOrElse(Option.fromUndefinedOr(told.get(session)), (): ReadonlyArray<string> => [])
         // Only the continuations parked here are served; any other the snapshot carries ran under an earlier host.
         const keep = [...Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>()).keys()]
-        const asked = yield* Effect.andThen(config.beforeRestore ?? Effect.void, request(handle, { type: "restore", id: nextId(handle), bindings, ended, keep })).pipe(Effect.timeoutOption(within))
+        const file = Option.match(store, { onNone: () => ({}), onSome: (path) => ({ store: path }) })
+        const asked = yield* Effect.andThen(config.beforeRestore ?? Effect.void, request(handle, { type: "restore", id: nextId(handle), bindings, ...file, ended, keep })).pipe(Effect.timeoutOption(within))
         if (Option.isNone(asked)) {
-          const spent = restoreSpent(bindings.length, within)
+          const spent = restoreSpent(Option.match(store, { onSome: () => "its stored bindings", onNone: () => `${bindings.length} stored bindings` }), within)
           yield* retire(handle, session, "restore", spent, began)
           return yield* Effect.fail(endedOr(handle, spent))
         }
         const frame = asked.value
-        handle.waitedMs += (yield* Clock.currentTimeMillis) - began
+        const spentMs = (yield* Clock.currentTimeMillis) - began
         if (frame.type !== "restored") return yield* new WorkerLost({ message: `Expected a restore, got ${frame.type}` })
+        // A file that held nothing restored nothing: its opening is not charged to the next cell's wait, as no restore was.
+        if (Option.isSome(store) && Option.isNone(Option.fromUndefinedOr(frame.kept))) return frame
+        handle.waitedMs += spentMs
         // A parked continuation the restore did not resume (its `resumed` came first) is lost, by name.
         for (const running of Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>()).values()) yield* over(running, "lost", "")
         parked.delete(session)
-        return frame.names
+        return frame
       })
 
       const alive = (session: KernelSessionId) =>
@@ -1351,6 +1375,6 @@ export const layer = (config: Config) =>
           return handle !== undefined && Option.isNone(handle.ended)
         })
 
-      return Workers.of({ alive, start, evaluate, snapshot, restore, stop })
+      return Workers.of({ alive, start, evaluate, snapshot, restore, reopen, stop })
     }),
   )

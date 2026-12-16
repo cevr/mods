@@ -39,11 +39,27 @@ export interface SnapshotBinding extends Schema.Schema.Type<typeof SnapshotBindi
 export const Omission = Schema.Struct({ name: Schema.String, reason: OmissionReason })
 export interface Omission extends Schema.Schema.Type<typeof Omission> {}
 
+/**
+ * What a worker that keeps its session's bindings in its own file (worker/kept.ts) stored of one snapshot: the bytes
+ * it holds there in all, the bytes this snapshot wrote (only the bindings that changed), how many bindings it holds,
+ * and the largest by name, largest first.
+ */
+export const KeptReport = Schema.Struct({
+  held: Schema.Number,
+  written: Schema.Number,
+  count: Schema.Number,
+  largest: Schema.Array(Schema.Struct({ name: Schema.String, bytes: Schema.Number })),
+})
+export interface KeptReport extends Schema.Schema.Type<typeof KeptReport> {}
+
 const snapshotFields = {
+  /** The bindings, for the host to store; none when the worker stored them in its own file (`kept`). */
   bindings: Schema.Array(SnapshotBinding),
   omitted: Schema.Array(Omission),
   /** The continuations the snapshot carries, suspended, by their cell's id: a restore resumes them (psychoscript). */
   continuations: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The worker stored the bindings in its own file, and what that took. */
+  kept: Schema.optionalKey(KeptReport),
 }
 export const Snapshot = Schema.Struct(snapshotFields)
 export interface Snapshot extends Schema.Schema.Type<typeof Snapshot> {}
@@ -131,6 +147,11 @@ export const Request = Schema.Union([
     type: Schema.Literal("restore"),
     id: Schema.String,
     bindings: Schema.Array(SnapshotBinding),
+    /**
+     * The file the worker keeps the session's bindings in (worker/kept.ts): it opens it, takes it over from any earlier
+     * worker, restores what it holds before `bindings`, and stores every snapshot there from then on.
+     */
+    store: Schema.optionalKey(Schema.String),
     ended: Schema.optionalKey(Schema.Array(Schema.String)),
     keep: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
@@ -162,7 +183,8 @@ export const Response = Schema.Union([
    */
   Schema.Struct({ type: Schema.Literal("resting"), id: Schema.String, resting: Schema.Boolean }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, ...snapshotFields }),
-  Schema.Struct({ type: Schema.Literal("restored"), id: Schema.String, names: Schema.Array(Schema.String) }),
+  /** `kept`: the names the worker's own file held, when it held a snapshot (a restore that opened one, `store`). */
+  Schema.Struct({ type: Schema.Literal("restored"), id: Schema.String, names: Schema.Array(Schema.String), kept: Schema.optionalKey(Schema.Array(Schema.String)) }),
   /** A call the cell made; `explicit` when the cell asked for its handle (`tools.start`, or a promise it did not await in the tick it made it). */
   /**
    * `cell`: the id of the cell whose program made it, from an engine whose cells run on as continuations (psychoscript);

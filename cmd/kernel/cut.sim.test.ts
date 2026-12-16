@@ -94,6 +94,7 @@ const cuttingWorkers = (kept: Array<Kept>, prefix: string) =>
         }),
       snapshot: () => Effect.succeed({ bindings: [], omitted: [] }),
       restore: () => Effect.succeed([]),
+      reopen: () => Effect.succeedNone,
       stop: (session) => Effect.sync(() => void alive.delete(session)),
     })
   })

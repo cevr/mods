@@ -58,7 +58,8 @@
  *   once in its first answer (engine.ts `retiredNotice`). A `worker` option, which only Luau read, is ignored.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, type JsonSchema, Layer, Option, Predicate, Schema, Stream } from "effect"
+import { BunServices } from "@effect/platform-bun"
+import { Config, Context, Effect, type JsonSchema, Layer, Option, Predicate, Schema, Stream } from "effect"
 import { description, KernelInput } from "@dotfiles/opencode-kernel/description"
 import { TITLE_KEY, titledMetadata, titleOf } from "@dotfiles/opencode-kernel/header"
 import { Engine, enginesOf, guardForeign, Named, settle, routedSnapshots, routedWorkers, SessionEngines } from "@dotfiles/opencode-kernel/engine"
@@ -159,9 +160,27 @@ export type Contracts = Workers | Snapshots | Sessions | Files | CellTimes | Not
 /** The worker program of each engine that runs in a process of this module's workers (workers.ts). */
 const PROGRAMS: Readonly<Record<Engine, string>> = { bun: ProcessWorkers.WORKER, psychoscript: ProcessWorkers.PSYCHO_WORKER }
 
-/** The session workers of one engine; neither is ever handed the other's stored bindings. */
-const workersOn = (engine: Engine, options: Options): Layer.Layer<Workers> =>
-  guardForeign(ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound, program: PROGRAMS[engine] }))
+/**
+ * Where each session's workers keep its bindings, one file per session (worker/kept.ts), an engine's under its own
+ * directory: OpenCode's data directory's `kernel/<engine>` (`$XDG_DATA_HOME/opencode`, else `~/.local/share/opencode`).
+ */
+export const dataKeptRoot = Effect.gen(function* () {
+  const home = yield* Config.String("HOME").pipe(Config.withDefault(""))
+  const data = yield* Config.String("XDG_DATA_HOME").pipe(Config.withDefault(`${home}/.local/share`))
+  return `${data}/opencode/kernel`
+}).pipe(Effect.orDie)
+
+/** The directory of `engine`'s session files under `root`. */
+const keptOn = (root: string, engine: Engine) => `${root}/${engine}`
+
+/** The session workers of one engine, keeping their bindings under `keptRoot`; neither is ever handed the other's stored bindings. */
+const workersOn = (engine: Engine, options: Options, keptRoot: string): Layer.Layer<Workers> =>
+  guardForeign(
+    OpenCodeSnapshots.keptWorkers(
+      keptOn(keptRoot, engine),
+      ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound, program: PROGRAMS[engine], keptDir: keptOn(keptRoot, engine) }),
+    ).pipe(Layer.provide(BunServices.layer)),
+  )
 
 /**
  * Each engine's value of `of`: Bun and psychoscript always (they need nothing configured), so a session keeps the
@@ -170,20 +189,27 @@ const workersOn = (engine: Engine, options: Options): Layer.Layer<Workers> =>
 const perEngine = <A>(of: (engine: Engine) => A): Partial<Record<Engine, A>> => Object.fromEntries(Engine.literals.map((engine) => [engine, of(engine)]))
 
 /** The session workers, each session's on its own engine (engine.ts `SessionEngines`). */
-export const workersOf = (options: Options): Layer.Layer<Workers, never, SessionEngines> => routedWorkers(perEngine((engine) => workersOn(engine, options)))
+export const workersOf = (options: Options, keptRoot: string): Layer.Layer<Workers, never, SessionEngines> => routedWorkers(perEngine((engine) => workersOn(engine, options, keptRoot)))
 
-/** Each session's stored bindings, in its own engine's entry; a session the store keeps on Luau beside its Luau entry (opencode/snapshots.ts). */
-export const snapshotsOf = (store: OpenCodeSnapshots.Store, options: Options): Layer.Layer<Snapshots, never, SessionEngines> =>
+/**
+ * Each session's stored bindings: in its workers' own file under `keptRoot`, which a drop removes; and, for a session
+ * an earlier version stored, its own engine's entry, or beside its Luau entry for one the store keeps on Luau
+ * (opencode/snapshots.ts).
+ */
+export const snapshotsOf = (store: OpenCodeSnapshots.Store, keptRoot: string): Layer.Layer<Snapshots, never, SessionEngines> =>
   routedSnapshots(
-    perEngine((engine) => OpenCodeSnapshots.layer(store, engine)),
-    perEngine((engine) => OpenCodeSnapshots.moved(store, engine)),
+    perEngine((engine) => OpenCodeSnapshots.keptIn(keptOn(keptRoot, engine), OpenCodeSnapshots.layer(store, engine)).pipe(Layer.provide(BunServices.layer))),
+    perEngine((engine) => OpenCodeSnapshots.keptIn(keptOn(keptRoot, engine), OpenCodeSnapshots.moved(store, engine)).pipe(Layer.provide(BunServices.layer))),
   )
 
 /** One implementation of each contract, as OpenCode and Bun provide them. */
 export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contracts, never, SessionEngines> =>
+  Layer.unwrap(dataKeptRoot.pipe(Effect.map((root) => liveIn(ctx, options, root))))
+
+const liveIn = (ctx: Plugin.Context, options: Options, keptRoot: string): Layer.Layer<Contracts, never, SessionEngines> =>
   Layer.mergeAll(
-    workersOf(options),
-    snapshotsOf(ctx.storage, options),
+    workersOf(options, keptRoot),
+    snapshotsOf(ctx.storage, keptRoot),
     OpenCodeSessions.fromContext(ctx),
     FileStoreFiles.layer,
     OpenCodeCellTimes.layer(ctx.storage),

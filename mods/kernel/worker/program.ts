@@ -56,6 +56,7 @@ import { handleOf, listShells, runShell } from "./shell-handle.ts"
 import { handlesOf } from "./handles.ts"
 import { HeldReply, liveCall, runtimeOf, settledCall, valueOf, type CallHandle, type CallHandles } from "./call-handle.ts"
 import { listSubagents, runSubagent, subagentHandleOf } from "./subagent-handle.ts"
+import { type Kept, openKept } from "./kept.ts"
 
 /** Uncaught errors kept for the next cell; later ones between two cells are dropped. */
 const MAX_STRAY_ERRORS = 20
@@ -1214,12 +1215,39 @@ export const runWorker = async (
   }
   let ending: ReadonlyArray<string> = []
   let keeping = Option.none<ReadonlyArray<string>>()
-  /** Restores `request`'s bindings, the continuations the host saw end (`ended`) and serves (`keep`) named to it, and answers their names. */
+  /** The session's own file of bindings (kept.ts), once a restore opened it: every snapshot is stored there. */
+  let kept = Option.none<Kept>()
+  /**
+   * Restores `request`'s bindings (after what the session's own file holds, when it names one), the continuations the
+   * host saw end (`ended`) and serves (`keep`) named to it, and answers their names.
+   */
   const restored = (request: Extract<Request, { type: "restore" }>) => {
     ending = Option.getOrElse(Option.fromUndefinedOr(request.ended), (): ReadonlyArray<string> => [])
     keeping = Option.fromUndefinedOr(request.keep)
-    return evaluator.restore(request.bindings).then((names) => transport.send({ type: "restored", id: request.id, names }))
+    // A file that cannot be opened keeps nothing: the snapshots go to the host's store, as before the file.
+    const opening = Option.match(Option.fromUndefinedOr(request.store), {
+      onNone: () => Effect.succeedNone,
+      onSome: (path) => Effect.option(openKept(path)),
+    })
+    return Effect.runPromise(opening).then((opened) => {
+      if (Option.isSome(opened)) kept = opened
+      const held = Option.flatMap(opened, (each) => each.held)
+      const bindings = [...Option.getOrElse(held, (): ReadonlyArray<SnapshotBinding> => []), ...request.bindings]
+      const names = Option.match(held, { onNone: () => ({}), onSome: (each) => ({ kept: each.map((binding) => binding.name) }) })
+      return evaluator.restore(bindings).then((restoredNames) => transport.send({ type: "restored", id: request.id, names: restoredNames, ...names }))
+    })
   }
+  /**
+   * The snapshot as the host gets it: stored in the session's own file when the worker opened one (only what changed
+   * is written), the frame then carrying no binding but what the store took; else the bindings, for the host to store.
+   * A write that fails ends the worker, a stale one whose file the next worker took over too (`Superseded`): the
+   * next worker restores the last snapshot written.
+   */
+  const stored = (snapshot: Snapshot): Snapshot | Promise<Snapshot> =>
+    Option.match(kept, {
+      onNone: (): Snapshot | Promise<Snapshot> => snapshot,
+      onSome: (file) => Effect.runPromise(Effect.map(file.write(snapshot.bindings), (report): Snapshot => ({ ...snapshot, bindings: [], kept: report }))),
+    })
   const evaluator = evaluatorOf(
     {
       call: (name, input, mark, cell, key) => {
@@ -1286,7 +1314,7 @@ export const runWorker = async (
               Option.toArray(Option.filter(mark.item, (item) => item.ledger === ledger)).map((item) => ({ index: item.index, started: startedOf(told, call) })),
             )
           const maps = stood.ledgers.map((ledger) => mapRecord(ledger, itemsOf(ledger)))
-          return after(evaluator.snapshot(), (snapshot) => {
+          return after(after(evaluator.snapshot(), stored), (snapshot) => {
             const answer = () => transport.send({ type: "cut", id: request.id, ...evaluation, snapshot, maps, sleeps: stood.sleeps })
             // A cell still running closes its output first; one that ended (and waits on its calls) closed it then.
             return Option.match(
@@ -1313,7 +1341,7 @@ export const runWorker = async (
       // A cut or a continuation's stop: served whether a cell runs or not.
     } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell runs`))
     else if (request.type === "evaluate") evaluate(request).catch(die)
-    else if (request.type === "snapshot") await after(evaluator.snapshot(), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
+    else if (request.type === "snapshot") await after(after(evaluator.snapshot(), stored), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
     else await restored(request)
   }
 }

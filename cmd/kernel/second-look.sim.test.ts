@@ -33,6 +33,7 @@ const idleWorkers = Layer.succeed(
     evaluate: () => Effect.die("no cell runs in this test"),
     snapshot: () => Effect.succeed({ bindings: [], omitted: [] }),
     restore: () => Effect.succeed([]),
+    reopen: () => Effect.succeedNone,
     stop: () => Effect.void,
   }),
 )

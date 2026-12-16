@@ -28,10 +28,11 @@ export const readyLine = (input: { readonly session: string; readonly readyMs: n
 
 /**
  * A cell's end: the ms its bindings took to take and store (`saved` 0 when they took past its wait and were not
- * stored), and how many bindings and bytes the snapshot held.
+ * stored), how many bindings and bytes the snapshot frame held, and the bytes of bindings it wrote against the bytes
+ * the session holds: a cell that changed nothing writes none.
  */
-export const endLine = (input: { readonly session: string; readonly snapshotMs: number; readonly bindings: number; readonly bytes: number; readonly saved: boolean }) =>
-  `kernel: cell ended session=${input.session} ${counts({ snapshotMs: input.snapshotMs, bindings: input.bindings, bytes: input.bytes, saved: Number(input.saved) })}`
+export const endLine = (input: { readonly session: string; readonly snapshotMs: number; readonly bindings: number; readonly bytes: number; readonly saved: boolean; readonly written: number; readonly held: number }) =>
+  `kernel: cell ended session=${input.session} ${counts({ snapshotMs: input.snapshotMs, bindings: input.bindings, bytes: input.bytes, saved: Number(input.saved), written: input.written, held: input.held })}`
 
 /**
  * A cell ended at its compute limit: the ms charged to compute, the ms its calls held it (paused), the ms before its

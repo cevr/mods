@@ -32,6 +32,7 @@ const sleepingWorkers = Layer.sync(Workers, () => {
       Effect.sleep(Number(cell.source)).pipe(Effect.as({ ok: true, output: "", display: "slept", truncated: false, bindings: [], attached: [] })),
     snapshot: () => Effect.succeed({ bindings: [], omitted: [] }),
     restore: () => Effect.succeed([]),
+    reopen: () => Effect.succeedNone,
     stop: (session) => Effect.sync(() => void alive.delete(session)),
   })
 })

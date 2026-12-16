@@ -75,6 +75,7 @@ const recording = (asked: Array<ReadonlyArray<SnapshotBinding>>) =>
           asked.push(bindings)
           return bindings.map((binding) => binding.name)
         }),
+      reopen: () => Effect.succeedNone,
       stop: () => Effect.void,
     }),
   )

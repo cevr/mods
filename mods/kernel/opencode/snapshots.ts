@@ -9,10 +9,11 @@
 // engine is never restored: its bindings load with no value (`unrestorable`), so
 // the guard (engine.ts `guardForeign`) keeps them from the worker and the new
 // kernel names each one lost, once.
-import { Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { SnapshotBinding, type Json } from "../frame.ts"
-import { Snapshots } from "../service.ts"
+import { Snapshots, Workers } from "../service.ts"
 import { type Engine, unrestorable } from "../engine.ts"
+import { removeKept } from "../worker/kept.ts"
 
 export const STORAGE_PREFIX = "kernel:"
 
@@ -73,6 +74,41 @@ export const moved = (store: Store, engine: Engine) =>
         ),
       save: (session, bindings) => store.set(MOVED_PREFIX + session, entryOf(engine, bindings)).pipe(Effect.withSpan("Snapshots.save")),
       drop: (session) => store.set(MOVED_PREFIX + session, entryOf(engine, [])).pipe(Effect.withSpan("Snapshots.drop")),
+    }),
+  )
+
+/**
+ * `entries` beside the sessions' own files of bindings under `dir` (worker/kept.ts), where the workers keep them since
+ * this version: a drop removes the session's file too (its worker is stopped first; a file it still held open goes
+ * with it). The entries are then only read, for a session whose file holds no snapshot yet (one an earlier version
+ * stored), and never written again: an earlier version that runs after this one restores what its entry held when
+ * this version took over.
+ */
+export const keptIn = (dir: string, entries: Layer.Layer<Snapshots>) =>
+  Layer.effect(
+    Snapshots,
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const inner = Context.get(yield* Layer.build(entries), Snapshots)
+      const removed = (session: string) =>
+        removeKept(dir, session).pipe(Effect.catch((cause) => Effect.logWarning("kernel: could not remove a session's kept bindings", { session, cause })), Effect.provideService(FileSystem.FileSystem, fs))
+      return Snapshots.of({ ...inner, drop: (session) => inner.drop(session).pipe(Effect.andThen(removed(session))) })
+    }),
+  )
+
+/**
+ * `workers`, whose files of bindings are under `dir` (`ProcessWorkers.Config.keptDir`): the directory is made before
+ * each new worker opens its file. One that cannot be made leaves the worker without its file: it hands each snapshot
+ * to the store's entry, as before the files.
+ */
+export const keptWorkers = (dir: string, workers: Layer.Layer<Workers>) =>
+  Layer.effect(
+    Workers,
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const inner = Context.get(yield* Layer.build(workers), Workers)
+      const made = fs.makeDirectory(dir, { recursive: true }).pipe(Effect.catch((cause) => Effect.logWarning("kernel: could not make the directory of kept bindings", { dir, cause })))
+      return Workers.of({ ...inner, reopen: (session, waitMs) => Effect.andThen(made, inner.reopen(session, waitMs)) })
     }),
   )
 
