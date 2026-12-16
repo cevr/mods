@@ -720,26 +720,36 @@ export const layer = (config: Config) =>
        * is then held again by itself at the new opening, never refused.
        */
       const turnstile = yield* Semaphore.make(1)
-      const queued: Array<{ readonly setAt: number; readonly order: number; readonly decide: Effect.Effect<void> }> = []
+      const queued: Array<{ readonly setAt: number; readonly order: number; readonly latch: LatchOpen; readonly answer: Deferred.Deferred<OpenAnswer> }> = []
       let arrived = 0
       const openLatch = (latch: LatchOpen): Effect.Effect<OpenAnswer> =>
         Effect.gen(function* () {
           const answer = yield* Deferred.make<OpenAnswer>()
-          const entry = { setAt: latch.setAt, order: arrived++, decide: Effect.flatMap(Effect.exit(decideOpen(latch)), (exit) => Deferred.done(answer, exit)).pipe(Effect.asVoid) }
+          const entry = { setAt: latch.setAt, order: arrived++, latch, answer }
           queued.push(entry)
+          // A caller that goes away before its entry is decided takes nothing with it: its entry leaves the queue,
+          // and a decision another caller has already taken is uninterruptible and finishes its own answer.
           const leave = Effect.sync(() => {
             const at = queued.indexOf(entry)
             if (at >= 0) queued.splice(at, 1)
           })
-          yield* Effect.sleep(Duration.millis(OPEN_GATHER_MS)).pipe(Effect.onInterrupt(() => leave))
-          // Each open that came decides the earliest held one waiting, so every one is decided once, in order.
-          yield* turnstile.withPermits(1)(
-            Effect.suspend(() => {
-              queued.sort((left, right) => left.setAt - right.setAt || left.order - right.order)
-              return Option.match(Option.fromUndefinedOr(queued.shift()), { onNone: () => Effect.void, onSome: (next) => next.decide })
-            }),
-          )
-          return yield* Deferred.await(answer)
+          return yield* Effect.gen(function* () {
+            yield* Effect.sleep(Duration.millis(OPEN_GATHER_MS))
+            // Each open that came decides the earliest held one waiting, so every one is decided once, in order.
+            yield* turnstile.withPermits(1)(
+              Effect.suspend(() => {
+                queued.sort((left, right) => left.setAt - right.setAt || left.order - right.order)
+                return Option.match(Option.fromUndefinedOr(queued.shift()), {
+                  onNone: () => Effect.void,
+                  onSome: (next) =>
+                    Effect.uninterruptible(
+                      Effect.flatMap(Effect.exit(decideOpen(next.latch)), (exit) => Deferred.done(next.answer, exit)),
+                    ).pipe(Effect.asVoid),
+                })
+              }),
+            )
+            return yield* Deferred.await(answer)
+          }).pipe(Effect.onInterrupt(() => leave))
         })
 
       const decideOpen = Effect.fn("Orchestrate.openLatch")(function* (latch: LatchOpen): Effect.fn.Return<OpenAnswer> {
