@@ -170,16 +170,23 @@ const withinBound = (hold: Hold, now: number) =>
   hold.until <= clampHoldEnd(hold.until, now) &&
   !Option.exists(Option.fromUndefinedOr(hold.refusedUntil), (end) => end > hold.until)
 
+/** A restored hold always names its cause; older records that kept none say so. */
+const withCause = (hold: Hold): Hold =>
+  Option.match(Option.filter(Option.fromUndefinedOr(hold.cause), (cause) => cause !== ""), {
+    onNone: () => ({ ...hold, cause: "recorded before holds kept their cause" }),
+    onSome: () => hold,
+  })
+
 /** Recovery metadata is storage-only. A compatible build prefers the untouched original. */
 const storedHold = ({ value }: { readonly value: unknown }, now: number) => {
   const decoded = Option.filter(decodeHold(value), (hold) => withinBound(hold, now))
   if (Option.isSome(decoded) && decoded.value.kind !== "record-unreadable")
-    return { hold: decoded.value, replacement: Option.none<Hold>() }
+    return { hold: withCause(decoded.value), replacement: Option.none<Hold>() }
   const raw = Option.map(decodeRaw(value), (record) => record.raw)
   if (Option.isSome(decoded)) {
     const original = Option.filter(Option.flatMap(raw, decodeHold), (hold) =>
       hold.kind !== "record-unreadable" && withinBound(hold, decoded.value.at))
-    return { hold: Option.getOrElse(original, () => decoded.value), replacement: Option.none<Hold>() }
+    return { hold: withCause(Option.getOrElse(original, () => decoded.value)), replacement: Option.none<Hold>() }
   }
   const fields = recoveryFields(value)
   const kind = Option.flatMap(fields, (entry) => decodeKindText(entry.kind))
@@ -192,7 +199,7 @@ const storedHold = ({ value }: { readonly value: unknown }, now: number) => {
     Option.flatMap(fields, (entry) => Result.getSuccess(Result.flatMap(decodeCandidate(entry[field]), (at) => decodeTime(clampHoldEnd(at, now)))))
   const until = Math.max(Option.getOrElse(end("until"), () => clampHoldEnd(now + delay, now)),
     Option.getOrElse(end("refusedUntil"), () => 0))
-  const hold: Hold = { kind: "record-unreadable", until, at: now,
+  const hold: Hold = { kind: "record-unreadable", until, at: now, cause: "the stored hold record could not be read",
     ...Option.match(rawKind, { onNone: () => ({}), onSome: (rawKind) => ({ rawKind }) }),
   }
   const replacement = { ...hold, ...Option.match(Option.orElse(raw, () => decodeJson(value)), {
@@ -276,14 +283,22 @@ const boundedStore = <A, E>(operation: Effect.Effect<A, E>) =>
 
 /** Two refusals observed while the store was unread: never lift either. */
 const retainBoth = (before: Hold, next: Hold): Hold => {
+  const stronger = before.kind === "record-unreadable" || before.kind === "signin" || (next.kind !== "signin" && before.until > next.until)
   let kind = next.kind
-  if (before.kind === "record-unreadable" || before.kind === "signin" || (next.kind !== "signin" && before.until > next.until)) kind = before.kind
+  if (stronger) kind = before.kind
   const refusedUntil = Math.max(
     Option.getOrElse(Option.fromUndefinedOr(before.refusedUntil), () => 0),
     Option.getOrElse(Option.fromUndefinedOr(next.refusedUntil), () => 0),
   )
   return {
     kind, at: Math.max(before.at, next.at), until: Math.max(before.until, next.until),
+    cause: Option.getOrElse(
+      Option.orElse(
+        Option.fromUndefinedOr(Option.match(Option.liftPredicate(before, () => stronger), { onNone: () => next.cause, onSome: (hold) => hold.cause })),
+        () => Option.orElse(Option.fromUndefinedOr(before.cause), () => Option.fromUndefinedOr(next.cause)),
+      ),
+      () => "recorded before holds kept their cause",
+    ),
     ...Option.match(Option.fromUndefinedOr(before.rawKind), { onNone: () => ({}), onSome: (rawKind) => ({ rawKind }) }),
     ...Option.match(Option.filter(Option.some(refusedUntil), (end) => end > 0), { onNone: () => ({}), onSome: (end) => ({ refusedUntil: end }) }),
   }
@@ -525,7 +540,7 @@ export const layer = (storage: Storage, steps: Steps = ownSteps(storage), author
       for (const write of writes.filter(isHold)) {
         const key = `${pool}/${write.key}`
         const credentialID = write.key.slice("hold/".length)
-        const next = Option.flatMap(Option.liftPredicate(write, (entry) => Predicate.isTagged(entry, "Put")), (put) => decodeHold(put.value))
+        const next = Option.flatMap(Option.liftPredicate(write, (entry) => Predicate.isTagged(entry, "Put")), (put) => Option.map(decodeHold(put.value), withCause))
         if (shared === "unknown") {
           // The authoritative read failed. An old copy's expiration or
           // removal cannot clear a refusal it has not seen. Publish new

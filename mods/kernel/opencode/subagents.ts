@@ -25,6 +25,7 @@
 import { type Plugin, Tool } from "@opencode/plugin/effect"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionID as HostSessionID } from "@opencode/schema/session-id"
+import { holdCause } from "@dotfiles/decider/hold-reason"
 import { DateTime, Effect, Match, Option, Schema } from "effect"
 import { Diagnostic, type Observation, Phase, signInHold } from "../child-lifecycle.ts"
 import { Listed, make, type Host, type Session, type Subagents, type View } from "../subagents.ts"
@@ -190,10 +191,10 @@ const phaseOf = Match.type<Phase>().pipe(Match.tagsExhaustive({
     return "unknown (no current settlement)"
   },
   Running: () => "running",
-  // What holds it, as a held start reads: a sign-in, else until when; the pool's words follow the line.
+  // What holds it, as a held start reads: a sign-in, else the cause the hold records, until when; the pool's words follow.
   Held: ({ reason, until }) => {
     if (signInHold(reason)) return "held: sign-in"
-    return `held: rate limit${timed("until", Option.some(until))}`
+    return `held: ${holdCause(reason)}${timed("until", Option.some(until))}`
   },
   Settled: ({ outcome, cause }) => {
     if (cause === "Unknown") return `settled: ${outcome}`

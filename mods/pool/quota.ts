@@ -158,10 +158,11 @@ export const rateLimitHeaderNames = (names: Iterable<string>): ReadonlyArray<str
 
 export type RefusalKind = typeof RefusalKind.Type
 
-/** Why an account cannot take a request now, and until when (epoch ms). */
+/** Why an account cannot take a request now, until when (epoch ms), and the cause in a few words when known. */
 export const QuotaRefusal = Schema.Struct({
   kind: RefusalKind,
   until: Schema.optionalKey(Schema.Number),
+  cause: Schema.optionalKey(Schema.String),
 })
 export type QuotaRefusal = typeof QuotaRefusal.Type
 
@@ -427,6 +428,7 @@ const asUsage = Schema.decodeUnknownOption(UsageEvidence)
 const asFinite = Schema.decodeUnknownOption(Schema.Finite)
 const asAbsent = Schema.decodeUnknownOption(Schema.Array(AbsentWindow))
 const asNames = Schema.decodeUnknownOption(Schema.Array(Schema.String))
+const asCause = Schema.decodeUnknownOption(Schema.NonEmptyString)
 
 /**
  * The absences an RPC reading claims, each of a tracked window, none after the
@@ -507,7 +509,7 @@ export function asReading(value: unknown): QuotaReading | undefined {
     ...(isStatus(status) ? { status } : {}),
     windows,
     ...(isRecord(refusal) && isRefusalKind(refusal.kind)
-      ? { refusal: { kind: refusal.kind, ...(finite(refusal.until) ? { until: refusal.until } : {}) } }
+      ? { refusal: { kind: refusal.kind, ...(finite(refusal.until) ? { until: refusal.until } : {}), ...Option.match(asCause(refusal.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) } }
       : {}),
     ...(resets === undefined ? {} : { resets }),
   }

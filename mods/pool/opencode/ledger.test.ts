@@ -73,7 +73,7 @@ effectTest("a newer process slot cannot read for a send until the older slot dra
     const closed = yield* Effect.option(read)
     expect(Option.isNone(closed)).toBe(true)
     yield* Scope.close(prior, Exit.void)
-    expect(yield* read).toEqual({ a: { kind: "rate-limit", at: 0, until: 90_000 } })
+    expect(yield* read).toEqual({ a: { kind: "rate-limit", at: 0, until: 90_000, cause: "recorded before holds kept their cause" } })
   }).pipe(Effect.provide(virtual))), hangGuard("unit-law"))
 
 effectTest("a stored reading written at 04287dc0 with fiveHourAbsentAt restores with 5h ABSENT",

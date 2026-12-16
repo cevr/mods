@@ -2035,6 +2035,7 @@ describe("on the live adapters", () => {
     )
     const state = world()
     const hold = { kind: "usage-limit" as const, until: HOUR, at: 0 }
+    const migrated = { ...hold, cause: "recorded before holds kept their cause" }
     state.storage.set(`anthropic/hold/${LEGACY_PREFIX}work`, hold)
     return onTestClock(
       Effect.gen(function* () {
@@ -2043,7 +2044,7 @@ describe("on the live adapters", () => {
         expect(yield* plugin.request("ses_1")).not.toBe("store:work")
         const status = yield* plugin.status
         const work = status.anthropic?.accounts.find((account) => account.credentialID === "store:work")
-        expect(work?.hold).toEqual(hold)
+        expect(work?.hold).toEqual(migrated)
         expect(state.storage.has(`anthropic/hold/${LEGACY_PREFIX}work`)).toBe(false)
         expect(state.storage.get("anthropic/hold/store:work")).toEqual(hold)
       }).pipe(Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true })))),

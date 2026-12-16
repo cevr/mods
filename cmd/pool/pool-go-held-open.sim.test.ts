@@ -4,7 +4,7 @@
 // or lost. The Go pool holds the start on its unreadable usage meter; when the hold ends the opener's own start of the
 // child takes longer than the wake's 60 s opener timeout, so the first answers are lost to the wake. The opener decides
 // once, not once per retry, and the wakes ask again five seconds later and see the child already started.
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import { Plugin } from "@opencode/plugin/effect"
 import type { CallLine } from "../../mods/orchestrate/call-line.ts"
 import * as Go from "../../sim/go.ts"
@@ -103,7 +103,10 @@ seeded("a held Go start whose hold ends opens within one opener interval althoug
       SLOW_START_MS + 1_000,
     )
     expect(openedIn).toBeLessThanOrEqual(SLOW_START_MS + 1_000)
-    const settledIn = yield* world.until(() => world.sessions.get(child)?.metadata["latch"] === undefined, SETTLE_MS)
+    const settledIn = yield* world.until(
+      () => Option.match(Option.fromUndefinedOr(world.sessions.get(child)), { onNone: () => true, onSome: (session) => !("latch" in session.metadata) }),
+      SETTLE_MS,
+    )
     expect(settledIn).toBeLessThanOrEqual(SETTLE_MS)
   }),
 )

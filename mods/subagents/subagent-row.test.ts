@@ -445,15 +445,15 @@ describe("what a live row that does not work waits on", () => {
   const OPENS = Date.parse("2026-11-04T14:20:00Z")
   const SATURDAY = Date.parse("2026-11-07T22:12:00Z")
 
-  test("a hold: the rate limit until it opens, the Sabbath until it ends, a sign-in with no time", () => {
-    expect(read(held({})).map((row) => row.wait)).toEqual([{ on: "held", what: "rate limit", until: OPENS }])
+  test("a hold: the cause it records until it opens, the Sabbath until it ends, a sign-in with no time", () => {
+    expect(read(held({})).map((row) => row.wait)).toEqual([{ on: "held", what: "5h window at 92%", until: OPENS }])
     expect(read(held({ hold: "sabbath", opensAt: SATURDAY })).map((row) => row.wait)).toEqual([{ on: "held", what: "Sabbath", until: SATURDAY }])
     expect(read(held({ reason: "every pool account needs a new sign-in (a). Sign in to them again" })).map((row) => row.wait)).toEqual([{ on: "held", what: "sign-in" }])
   })
 
   test("a hold's clock words, for a reader that does not tick: what holds it until its clock time, its weekday on another day", () => {
     const words = (over: Partial<Latch>) => heldOf(latch(over), "UTC")
-    expect(words({})).toBe("rate limit until 14:20")
+    expect(words({})).toBe("5h window at 92% until 14:20")
     expect(words({ hold: "sabbath", opensAt: SATURDAY })).toBe("Sabbath until Sat 22:12")
     expect(words({ reason: "every pool account needs a new sign-in (a). Sign in to them again" })).toBe("sign-in")
     expect(words({ hold: "pool", reason: "4 agy workers already run; this one starts when one ends." })).toBe("4 agy workers already run")

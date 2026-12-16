@@ -181,6 +181,13 @@ const unreadablePace = (now: number, times: ReadonlyArray<number>): HeldPace => 
   retryAt: nextRetryAt(now, times),
 })
 
+/** The causes the held accounts record, deduped, for the all-held reason the row shows. */
+const heldCauseText = (accounts: ReadonlyArray<AccountStatus>): string => {
+  const causes = Arr.dedupe(accounts.flatMap((account) => Option.toArray(Option.map(Option.fromUndefinedOr(account.hold?.cause), (cause) => cause))))
+  if (causes.length === 0) return ""
+  return `: ${causes.join("; ")}`
+}
+
 const fromAccountHolds = (accounts: ReadonlyArray<AccountStatus>, now: number, required: ReadonlyArray<string> = [], renew = Option.none<string>()): Option.Option<HeldPace> => {
   if (accounts.length === 0) return Option.none()
   const signIn = accounts.values().filter((a) => a.hold?.kind !== "record-unreadable" && needsSignIn(a)).map((a) => a.credentialID).toArray().sort()
@@ -201,7 +208,7 @@ const fromAccountHolds = (accounts: ReadonlyArray<AccountStatus>, now: number, r
   if (unreadable.length > 0 && Math.min(...unreadable) <= Math.min(...ends)) return Option.some(unreadablePace(now, unreadable))
   return Option.some({
     ok: false, measured: true, admission: "held", eligible: [], reasonCode: "account-held", signIn: [],
-    reason: "all pool accounts are held", retryAt: nextRetryAt(now, ends),
+    reason: `all pool accounts are held${heldCauseText(accounts)}`, retryAt: nextRetryAt(now, ends),
   })
 }
 
@@ -457,7 +464,7 @@ function budgetPace(
     return {
       ok: false,
       measured: true,
-      reason: scoped ? modelHeldReason(accounts, now, retryAt, model) : "all pool accounts are held",
+      reason: scoped ? modelHeldReason(accounts, now, retryAt, model) : `all pool accounts are held${heldCauseText(accounts)}`,
       retryAt,
       reasonCode: Match.value(scoped).pipe(Match.when(true, () => "model-limit" as const), Match.orElse(() => "account-held" as const)),
       admission: "held",

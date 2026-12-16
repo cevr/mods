@@ -314,6 +314,8 @@ export const TakeReading = Schema.TaggedStruct("TakeReading", {
   recovery: Schema.optionalKey(RecoveryAttempt),
   credentialID: Schema.String,
   reading: QuotaReading,
+  /** Why the reading holds the login, in a few words the hold keeps. */
+  cause: Schema.optionalKey(Schema.String),
 })
 export interface TakeReading extends Schema.Schema.Type<typeof TakeReading> {}
 
@@ -339,9 +341,10 @@ const refusalEnd = (hold: Option.Option<Hold>): number =>
 
 const readingHold = (
   current: Option.Option<Hold>,
-  refused: Option.Option<{ readonly kind: Hold["kind"]; readonly until: number }>,
+  refused: Option.Option<{ readonly kind: Hold["kind"]; readonly until: number; readonly cause?: string }>,
   until: number,
   now: number,
+  cause: string,
 ): Option.Option<Hold> => {
   const previous = Option.getOrElse(Option.map(current, (hold) => hold.until), () => 0)
   const before = refusalEnd(current)
@@ -353,10 +356,15 @@ const readingHold = (
     Option.map(Option.filter(current, (hold) => hold.kind === "signin" || hold.kind === "record-unreadable" || !grows), (hold) => hold.kind).pipe(Option.orElse(() => Option.map(refused, (hold) => hold.kind))),
     (): Hold["kind"] => "usage-limit",
   )
+  const why = Option.match(refused, {
+    onNone: () => Option.getOrElse(Option.flatMap(current, (hold) => Option.fromUndefinedOr(hold.cause)), () => cause),
+    onSome: (entry) => Option.getOrElse(Option.fromUndefinedOr(entry.cause), () => cause),
+  })
   return Option.some(Hold.make({
     kind,
     at: now,
     until: Math.max(previous, until),
+    cause: why,
     ...Option.match(Option.flatMap(current, (hold) => Option.fromUndefinedOr(hold.rawKind)), {
       onNone: () => ({}), onSome: (rawKind) => ({ rawKind }),
     }),
@@ -372,9 +380,10 @@ const takeReading = (
   const { credentialID } = command
   const reading = carryOver(state.readings[credentialID], command.reading)
   const refusal = reading.refusal
+  const cause = Option.getOrElse(Option.fromUndefinedOr(command.cause), () => "its reading")
   const refused =
     refusal !== undefined && (refusal.until === undefined || refusal.until > now)
-      ? { kind: refusal.kind, until: refusal.until ?? now + DEFAULT_HOLD_MS }
+      ? { kind: refusal.kind, until: refusal.until ?? now + DEFAULT_HOLD_MS, ...Option.match(Option.fromUndefinedOr(refusal.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) }
       : undefined
   // Only a REPORTED tracked window holds the account, until its own reset: a
   // window of one model's own (`7d:<model>`) never does (the other models'
@@ -419,8 +428,8 @@ const takeReading = (
     onNone: () => Option.none<Hold>(),
     onSome: (entry) =>
       Option.orElse(
-        Option.map(shrunk, () => Hold.make({ kind: "usage-limit", at: now, until })),
-        () => readingHold(entry, Option.fromUndefinedOr(refused), until, now),
+        Option.map(shrunk, () => Hold.make({ kind: "usage-limit", at: now, until, cause: command.cause ?? Option.getOrUndefined(Option.flatMap(entry, (hold) => Option.fromUndefinedOr(hold.cause))) ?? cause })),
+        () => readingHold(entry, Option.fromUndefinedOr(refused), until, now, cause),
       ),
   })
   const lifts = Option.isNone(hold) && (signedIn || repaired ||
@@ -429,7 +438,7 @@ const takeReading = (
     const reported = Option.getOrElse(Option.fromUndefinedOr(command.reading.refusal?.until), () => now + recoveryDelay(refusal.kind))
     const end = clampHoldEnd(reported, now)
     if (end <= now) return Option.none()
-    return Option.some(RecoveryScheduled.make({ credentialID, hold: { ...hold, until: end } }))
+    return Option.some(RecoveryScheduled.make({ credentialID, hold: { ...hold, until: end, cause: hold.cause ?? "the hold record needs fresh usage" } }))
   }))
   return Effect.succeed([
     ReadingTaken.make({
@@ -453,7 +462,7 @@ export type RecoveryScheduled = typeof RecoveryScheduled.Type
 const reserveRecovery = (state: AccountPoolState, command: ReserveRecovery, now: number) =>
   Effect.succeed(Option.toArray(Option.fromUndefinedOr(state.holds[command.credentialID]).pipe(
     Option.filter((hold) => (hold.kind === "record-unreadable" || (command.signIn === true && hold.kind === "signin")) && holdRecheckAt(hold) <= now),
-    Option.map((hold) => RecoveryScheduled.make({ credentialID: command.credentialID, hold: { ...hold, until: pendingRecoveryAt(now) } })),
+    Option.map((hold) => RecoveryScheduled.make({ credentialID: command.credentialID, hold: { ...hold, until: pendingRecoveryAt(now), cause: hold.cause ?? "the hold record needs fresh usage" } })),
   )))
 
 // ── RefuseRequest ──
@@ -475,6 +484,8 @@ export const RefuseRequest = Schema.TaggedStruct("RefuseRequest", {
   scope: Schema.optionalKey(RefusalScope),
   /** How long the provider said the refusal lasts (its `retry-after`), in ms. */
   retryAfterMs: Schema.optionalKey(Schema.Finite),
+  /** What refused the request, in a few words the hold keeps. */
+  cause: Schema.optionalKey(Schema.String),
 })
 export interface RefuseRequest extends Schema.Schema.Type<typeof RefuseRequest> {}
 
@@ -516,7 +527,7 @@ const refuseRequest = (
     // A limit on the model is a rate limit; the login refused the model (it may not use it) is not.
     return Effect.succeed([ModelRefused.make({
       credentialID: command.credentialID, model,
-      hold: { kind: command.kind, until, at: now, refusedUntil: until },
+      hold: { kind: command.kind, until, at: now, refusedUntil: until, cause: command.cause ?? "the provider refused the model on this login" },
     })])
   }
   const current = Option.filter(Option.fromUndefinedOr(state.holds[command.credentialID]), (hold) => liveHold(hold, now))
@@ -528,12 +539,12 @@ const refuseRequest = (
     const refusedUntil = now + DEFAULT_HOLD_MS
     return Effect.succeed([RequestRefused.make({
       credentialID: command.credentialID,
-      hold: { ...hold, until: Math.max(hold.until, refusedUntil), refusedUntil, at: now },
+      hold: { ...hold, until: Math.max(hold.until, refusedUntil), refusedUntil, at: now, cause: command.cause ?? hold.cause ?? "the provider refused the request" },
     })])
   }
   const until = now + DEFAULT_HOLD_MS
   return Effect.succeed([
-    RequestRefused.make({ credentialID: command.credentialID, hold: { kind: command.kind, until, at: now, refusedUntil: until } }),
+    RequestRefused.make({ credentialID: command.credentialID, hold: { kind: command.kind, until, at: now, refusedUntil: until, cause: command.cause ?? "the provider refused the request" } }),
   ])
 }
 

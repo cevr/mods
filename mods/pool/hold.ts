@@ -11,13 +11,14 @@ const LAST_EPOCH_MS = 8.64e15
 export const HoldTime = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: LAST_EPOCH_MS }))
 export const clampHoldEnd = (end: number, now: number): number => Math.min(end, now + MAX_REFUSAL, LAST_EPOCH_MS)
 
-/** An account refusal; `until` is an appointment, not permission to send, for recovery and sign-in. */
+/** An account refusal; `until` is an appointment, not permission to send, for recovery and sign-in; `cause` is why. */
 export const Hold = Schema.Struct({
   kind: Schema.Union([RefusalKind, Schema.Literal("record-unreadable")]),
   until: HoldTime,
   at: HoldTime,
   rawKind: Schema.optionalKey(Schema.String),
   refusedUntil: Schema.optionalKey(HoldTime),
+  cause: Schema.optionalKey(Schema.String),
 })
 export type Hold = typeof Hold.Type
 

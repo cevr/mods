@@ -52,8 +52,8 @@ export const fromUsage = (answer: Answer, now: number): Option.Option<QuotaReadi
   const ends = read.filter((each) => each.limited).flatMap((each) => Option.toArray(Option.fromUndefinedOr(each.shown.resetAt)))
   const base: QuotaReading = { at: now, windows, usage: { at: now, samples: 1 } }
   const refusal = Arr.match(ends, {
-    onEmpty: (): QuotaReading["refusal"] => ({ kind: "usage-limit" }),
-    onNonEmpty: (all): QuotaReading["refusal"] => ({ kind: "usage-limit", until: Math.max(...all) }),
+    onEmpty: (): QuotaReading["refusal"] => ({ kind: "usage-limit", cause: "the OpenCode Go usage meter reads a window at its limit" }),
+    onNonEmpty: (all): QuotaReading["refusal"] => ({ kind: "usage-limit", until: Math.max(...all), cause: "the OpenCode Go usage meter reads a window at its limit" }),
   })
   return Option.map(Option.liftPredicate(read, (all) => all.length > 0), (all) =>
     Match.value(all.some((each) => each.limited)).pipe(

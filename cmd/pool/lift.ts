@@ -55,6 +55,7 @@ const Row = Schema.Struct({
   kind: Schema.String,
   until: Schema.Number,
   learned: Schema.optionalKey(Schema.Number),
+  cause: Schema.optionalKey(Schema.String),
 })
 type Row = typeof Row.Type
 const decodeHolds = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ output: Schema.Struct({ holds: Schema.Array(Row) }) })))
@@ -72,7 +73,11 @@ export const rowText = (row: Row): string => {
     onNone: () => "",
     onSome: (learned) => ` (unavailable from this host on every login, learned ${DateTime.formatIso(DateTime.makeUnsafe(learned))})`,
   })
-  return `${row.pool} ${row.account} ${model} ${row.kind}${region} until ${DateTime.formatIso(DateTime.makeUnsafe(row.until))}`
+  const cause = Option.match(Option.fromUndefinedOr(row.cause), {
+    onNone: () => "",
+    onSome: (cause) => ` (${cause})`,
+  })
+  return `${row.pool} ${row.account} ${model} ${row.kind}${region}${cause} until ${DateTime.formatIso(DateTime.makeUnsafe(row.until))}`
 }
 
 /** What the command prints, and its exit code. */

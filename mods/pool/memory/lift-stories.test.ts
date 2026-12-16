@@ -25,9 +25,9 @@ const pool = AccountPool(DEFAULT_RULES)
 const story = Story.make(pool)
 const recorded = Story.then
 const accounts = (...credentials: ReadonlyArray<string>) => Story.given(LoginsListed.make({ credentials }))
-const refusedHold: Hold = { kind: "unauthorized", until: T0 + MODEL_REFUSAL_MS, at: T0, refusedUntil: T0 + MODEL_REFUSAL_MS }
+const refusedHold: Hold = { kind: "unauthorized", until: T0 + MODEL_REFUSAL_MS, at: T0, refusedUntil: T0 + MODEL_REFUSAL_MS, cause: "the provider refused the model on this login" }
 const refuseModel = (credentialID: string, model = "m") => RefuseRequest.make({ credentialID, kind: "unauthorized", model, scope: "model", retryAfterMs: MODEL_REFUSAL_MS })
-const rateHold = (at: number): Hold => ({ kind: "rate-limit", until: at + DEFAULT_HOLD_MS, at, refusedUntil: at + DEFAULT_HOLD_MS })
+const rateHold = (at: number): Hold => ({ kind: "rate-limit", until: at + DEFAULT_HOLD_MS, at, refusedUntil: at + DEFAULT_HOLD_MS, cause: "the provider refused the request" })
 
 describe("a hold is lifted by hand", () => {
   it.effect("a login's own hold goes, and the next refusing answer holds the login again at once", () =>

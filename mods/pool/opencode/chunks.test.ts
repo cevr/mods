@@ -346,7 +346,7 @@ describe("the readers on both shapes", () => {
         expect(sorted(after.steps)).toEqual(sorted(before.steps))
         expect(after).toEqual({ ...before, steps: after.steps })
         expect(before.steps).toHaveLength(250)
-        expect(before.holds).toEqual({ "cred-a": { kind: "usage-limit", until: NOW + DAY, at: NOW } })
+        expect(before.holds).toEqual({ "cred-a": { kind: "usage-limit", until: NOW + DAY, at: NOW, cause: "recorded before holds kept their cause" } })
       }),
     ),
     hangGuard("local-fixture"),

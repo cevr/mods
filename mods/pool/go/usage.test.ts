@@ -38,7 +38,7 @@ describe("OpenCode Go usage readings", () => {
         { name: "7d", utilization: 1, resetAt: weekly },
         { name: "1mo", utilization: 0.5, resetAt: monthly },
       ],
-      refusal: { kind: "usage-limit", until: weekly },
+      refusal: { kind: "usage-limit", until: weekly, cause: "the OpenCode Go usage meter reads a window at its limit" },
     }))
   })
 

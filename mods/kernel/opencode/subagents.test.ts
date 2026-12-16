@@ -38,12 +38,12 @@ describe("the subagents tool", () => {
   const UNTIL = Date.UTC(2026, 11, 1, 19, 20, 0)
   const POOL_HOLDS: ReadonlyArray<readonly [string, string]> = [
     ["dotfiles-opencode.pool: every pool account needs a new sign-in (store:a, store:b). Sign in to them again; it may go again at Dec 1, 2026, 2:21:00 PM EST if a login is signed in.", "held: sign-in"],
-    ["dotfiles-opencode.pool: all pool accounts are held; it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: rate limit until 2026-12-01T19:20:00.000Z"],
-    ["dotfiles-opencode.pool: every pool account is held or refused claude-x (the provider's refusal of that model; its other models still go out); it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: rate limit until 2026-12-01T19:20:00.000Z"],
-    ["held by the pool until Dec 1, 2026, 2:20:00 PM EST: not an error of the task; retry at or after that time. dotfiles-opencode.pool: the request is held: the week's pace is ahead of its even line", "held: rate limit until 2026-12-01T19:20:00.000Z"],
-    ["dotfiles-opencode.pool: the request is held: the pool could not confirm its current holds; retry the hold store read; it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: rate limit until 2026-12-01T19:20:00.000Z"],
-    ["dotfiles-opencode.pool: the request is held: a login's hold record is unreadable; the pool checks fresh authenticated usage after its recheck time; it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: rate limit until 2026-12-01T19:20:00.000Z"],
-    ["dotfiles-opencode.pool: the request is held: no login that passed the dispatch check is still available; it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: rate limit until 2026-12-01T19:20:00.000Z"],
+    ["dotfiles-opencode.pool: all pool accounts are held; it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: all pool accounts are held until 2026-12-01T19:20:00.000Z"],
+    ["dotfiles-opencode.pool: every pool account is held or refused claude-x (the provider's refusal of that model; its other models still go out); it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: every pool account is held or refused claude-x until 2026-12-01T19:20:00.000Z"],
+    ["held by the pool until Dec 1, 2026, 2:20:00 PM EST: not an error of the task; retry at or after that time. dotfiles-opencode.pool: the request is held: the week's pace is ahead of its even line", "held: the week's pace is ahead of its even line until 2026-12-01T19:20:00.000Z"],
+    ["dotfiles-opencode.pool: the request is held: the pool could not confirm its current holds; retry the hold store read; it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: the pool could not confirm its current holds until 2026-12-01T19:20:00.000Z"],
+    ["dotfiles-opencode.pool: the request is held: a login's hold record is unreadable; the pool checks fresh authenticated usage after its recheck time; it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: a login's hold record is unreadable until 2026-12-01T19:20:00.000Z"],
+    ["dotfiles-opencode.pool: the request is held: no login that passed the dispatch check is still available; it may go again at Dec 1, 2026, 2:20:00 PM EST", "held: no login that passed the dispatch check is still available until 2026-12-01T19:20:00.000Z"],
   ]
   for (const [reason, reads] of POOL_HOLDS)
     test(`a subagent whose Step the pool holds reads "${reads}" with the pool's words: ${reason.slice(0, 60)}…`, () => {

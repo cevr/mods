@@ -278,6 +278,8 @@ export interface HeldRow {
   readonly until: number
   /** A region mark's: when the pool learned it. */
   readonly learned?: number
+  /** Why the hold holds, in the words the hold recorded; the row shows it. */
+  readonly cause?: string
 }
 
 /** The account a region mark's row names: it is on no login alone. */
@@ -658,15 +660,16 @@ export const layer = (config: Config) =>
       const take = ({ id, pool }: Pooled, credentialID: string, reading: QuotaReading | undefined, freshUsage = false, more: { readonly recovery?: RecoveryAttempt; readonly cause?: string } = {}) =>
         reading === undefined
           ? Effect.void
-          : apply(pool, id, TakeReading.make({ credentialID, reading, freshUsage,
-              ...Option.match(Option.fromUndefinedOr(more.recovery), { onNone: () => ({}), onSome: (recovery) => ({ recovery }) }),
-            })).pipe(
-              Effect.flatMap((events) => {
-                const cause = Option.getOrElse(Option.fromUndefinedOr(more.cause), () => "its reading")
-                return logHolds({ id, pool }, events, Option.match(Option.fromUndefinedOr(reading.refusal), {
-                  onNone: () => cause, onSome: (refusal) => `${cause}; the reading refuses the login (${refusal.kind})`,
-                }))
-              }),
+          : Effect.gen(function* () {
+              const refusedCause = Option.flatMap(Option.fromUndefinedOr(reading.refusal), (refusal) => Option.fromUndefinedOr(refusal.cause))
+              const cause = Option.getOrElse(Option.orElse(refusedCause, () => Option.fromUndefinedOr(more.cause)), () => "its reading")
+              const events = yield* apply(pool, id, TakeReading.make({ credentialID, reading, freshUsage, cause,
+                ...Option.match(Option.fromUndefinedOr(more.recovery), { onNone: () => ({}), onSome: (recovery) => ({ recovery }) }),
+              }))
+              yield* logHolds({ id, pool }, events, Option.match(Option.fromUndefinedOr(reading.refusal), {
+                onNone: () => cause, onSome: (refusal) => `${cause}; the reading refuses the login (${refusal.kind})`,
+              }))
+            }).pipe(
               Effect.andThen(tellSignIn(id, credentialID, saidOf(Option.fromUndefinedOr(reading.refusal?.kind)), reading.at)),
               Effect.andThen(limits?.observe(id, credentialID, reading) ?? Effect.void),
               Effect.andThen(observeClaim(id, credentialID, reading)),
@@ -892,8 +895,8 @@ export const layer = (config: Config) =>
           reason: Option.match(hold, {
             onNone: () => "the active login has a spent window",
             // A sign-in only the owner can renew: the request says how, in the one line a latched start says too.
-            onSome: ({ kind }) => Option.match(Option.filter(Option.fromUndefinedOr(measuredBy(config, input.providerID)), () => kind === "signin"), {
-              onNone: () => `the active login is held (${kind})`,
+            onSome: (hold) => Option.match(Option.filter(Option.fromUndefinedOr(measuredBy(config, input.providerID)), () => hold.kind === "signin"), {
+              onNone: () => Option.match(Option.fromUndefinedOr(hold.cause), { onNone: () => `the active login is held (${hold.kind})`, onSome: (cause) => `the active login is held (${hold.kind}): ${cause}` }),
               onSome: renewOf,
             }),
           }),
@@ -1043,6 +1046,7 @@ export const layer = (config: Config) =>
         }
         const refused = yield* apply(where.pool, where.id, RefuseRequest.make({
           credentialID, kind: "unauthorized", model: model.value, scope: "model", retryAfterMs: MODEL_REFUSAL_MS,
+          cause: `${said}: the account refuses the model`,
         }))
         yield* logHolds(where, refused, `${said}: the account refuses the model`)
         return everyHeld(yield* SynchronizedRef.get(where.pool), input.sessionID, input.kind, yield* Clock.currentTimeMillis, model)
@@ -1096,6 +1100,7 @@ export const layer = (config: Config) =>
           credentialID, kind: limit.value.kind, scope: limit.value.scope,
           ...Option.match(Option.fromUndefinedOr(input.model), { onNone: () => ({}), onSome: (model) => ({ model }) }),
           ...Option.match(lasts, { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }),
+          cause,
         }))
         yield* logHolds(where, refused, cause)
         return everyHeld(yield* SynchronizedRef.get(where.pool), input.sessionID, input.kind, yield* Clock.currentTimeMillis, Option.fromUndefinedOr(input.model))
@@ -1128,7 +1133,7 @@ export const layer = (config: Config) =>
         const refusedKind = Option.fromNullishOr(REFUSED_KIND.get(input.error ?? ""))
         // A plain rate limit (`RateLimit`) with no headers marks no account window rejected: it holds nothing here.
         if (Option.isSome(refusedKind) && input.error !== "RateLimit" && !(yield* heldNow)) {
-          const refused = yield* apply(where.pool, where.id, RefuseRequest.make({ credentialID, kind: refusedKind.value }))
+          const refused = yield* apply(where.pool, where.id, RefuseRequest.make({ credentialID, kind: refusedKind.value, cause: `the host reported ${input.error}` }))
           yield* logHolds(where, refused, `the host reported ${input.error}`)
         }
         return yield* heldNow
@@ -1146,12 +1151,12 @@ export const layer = (config: Config) =>
           const state = yield* SynchronizedRef.get(where.pool)
           const shared = Option.getOrElse(yield* Effect.option(ledger.holds(where.id)), () => state.holds)
           for (const [credentialID, hold] of Object.entries(shared))
-            if (liveHold(hold, now)) rows.push({ pool: where.id, account: logAccount(credentialID), kind: hold.kind, until: hold.until })
+            if (liveHold(hold, now)) rows.push({ pool: where.id, account: logAccount(credentialID), kind: hold.kind, until: hold.until, ...Option.match(Option.fromUndefinedOr(hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) })
           for (const [credentialID, byModel] of Object.entries(state.modelHolds))
             for (const [model, hold] of Object.entries(byModel))
-              if (hold.until > now) rows.push({ pool: where.id, account: logAccount(credentialID), model, kind: hold.kind, until: hold.until })
+              if (hold.until > now) rows.push({ pool: where.id, account: logAccount(credentialID), model, kind: hold.kind, until: hold.until, ...Option.match(Option.fromUndefinedOr(hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) })
           for (const [model, mark] of Object.entries(state.regions))
-            if (mark.until > now) rows.push({ pool: where.id, account: EVERY_LOGIN, model, kind: "region", until: mark.until, learned: mark.at })
+            if (mark.until > now) rows.push({ pool: where.id, account: EVERY_LOGIN, model, kind: "region", until: mark.until, learned: mark.at, cause: "unavailable from this host's region" })
         }
         return rows
       })
@@ -1212,7 +1217,7 @@ export const layer = (config: Config) =>
             continue
           }
           for (const event of outcome.success) {
-            const row: HeldRow = { pool: where.id, account, ...Option.match(Option.fromUndefinedOr(event.model), { onNone: () => ({}), onSome: (id) => ({ model: id }) }), kind: event.hold.kind, until: event.hold.until }
+            const row: HeldRow = { pool: where.id, account, ...Option.match(Option.fromUndefinedOr(event.model), { onNone: () => ({}), onSome: (id) => ({ model: id }) }), kind: event.hold.kind, until: event.hold.until, ...Option.match(Option.fromUndefinedOr(event.hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) }
             lifted.push(row)
             const whose = Option.getOrElse(Option.fromUndefinedOr(row.model), () => "own")
             if (!quiet)
@@ -2893,7 +2898,7 @@ export const layer = (config: Config) =>
         if (held !== undefined && held.at >= shared.reading.at) return
         const reading = Option.fromUndefinedOr(asReading(shared.reading))
         if (Option.isNone(reading)) return
-        yield* apply(target.pool, target.id, TakeReading.make({ credentialID: shared.credentialID, reading: reading.value }))
+        yield* apply(target.pool, target.id, TakeReading.make({ credentialID: shared.credentialID, reading: reading.value, cause: reading.value.refusal?.cause ?? "the fleet reported this reading" }))
         if (limits !== undefined) yield* limits.observe(target.id, shared.credentialID, reading.value)
       })
 

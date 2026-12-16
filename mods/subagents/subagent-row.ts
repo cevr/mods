@@ -131,6 +131,42 @@ export type Held = Extract<Wait, { readonly on: "held" }>
 /** A hold the acp-agent plugin gave an agy start: its reasons name agy. */
 const AGY = /\bagy\b/
 
+/** The first clause of `text`, stopping at a stop, colon or parenthetical outside parentheses. */
+const firstClause = (text: string): string => {
+  let depth = 0
+  for (let at = 0; at < text.length; at++) {
+    const ch = text[at]!
+    if (ch === "(") {
+      if (depth === 0 && at > 0 && text.slice(0, at).trim() !== "") return text.slice(0, at).trim()
+      depth += 1
+    } else if (ch === ")") depth = Math.max(0, depth - 1)
+    else if (depth === 0) {
+      if (ch === ";" || ch === ":") return text.slice(0, at).trim()
+      if (ch === "." && (at + 1 === text.length || /\s/u.test(text[at + 1]!))) return text.slice(0, at).trim()
+    }
+  }
+  return text.trim()
+}
+
+/** The cause a hold's recorded reason names, in the few words a row shows (the same rule as decider/hold-reason.ts). */
+const holdCause = (reason: string): string => {
+  let text = reason.trim()
+  for (let pass = 0; pass < 3; pass++) {
+    const before = text
+    text = text
+      .replace(/^dotfiles-opencode\.pool:\s*/i, "")
+      .replace(/^held by the pool until .*?: not an error of the task; retry at or after that time\.\s*/i, "")
+      .replace(/^the request is held:\s*/i, "")
+    if (text === before) break
+  }
+  const allHeld = /^all pool accounts are held:\s*(.+)$/i.exec(text)
+  let lead = text
+  if (allHeld) lead = allHeld[1]!
+  const clause = firstClause(lead)
+  if (clause === "") return reason
+  return clause
+}
+
 /**
  * A latch's hold as a row carries it: `sign-in` when only a new sign-in clears it (no time), else what holds it and the
  * time it opens (`until`). An agy start keeps its own words, up to the first stop, with a time only for a quota or pace.
@@ -144,7 +180,7 @@ export function heldWait(latch: Latch): Held {
     if (/quota|pace/.test(words)) return { ...until, what: words }
     return { on: "held", what: words }
   }
-  return { ...until, what: "rate limit" }
+  return { ...until, what: holdCause(latch.reason) }
 }
 
 /**

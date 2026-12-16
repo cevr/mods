@@ -35,7 +35,7 @@ const reading = (at: number, utilization: number): QuotaReading => ({
 
 // ── Ledger ──
 
-const hold = { kind: "rate-limit", until: 2_000, at: 1_000 } as const
+const hold = { kind: "rate-limit", until: 2_000, at: 1_000, cause: "test hold" } as const
 const step = (at: number, sessionID = "ses_law") => ({ at, sessionID, credentialID: "cred-a", cost: 0.25 })
 
 const EMPTY = { holds: {}, readings: {}, steps: [], recent: {} }

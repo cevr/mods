@@ -148,7 +148,7 @@ export const accountOf = (seen: LoginSeen, now: number): AccountStatus => {
     live: 0,
     noRoom: false,
     ...Option.match(reading, { onNone: () => ({}), onSome: (read) => ({ reading: read }) }),
-    ...Option.match(Option.liftPredicate(now, () => signedOut), { onNone: () => ({}), onSome: (at) => ({ hold: { kind: "signin" as const, at, until: at + READ_EVERY_MS } }) }),
+    ...Option.match(Option.liftPredicate(now, () => signedOut), { onNone: () => ({}), onSome: (at) => ({ hold: { kind: "signin" as const, at, until: at + READ_EVERY_MS, cause: "the agy login needs a sign-in" } }) }),
     ...Option.match(failed, { onNone: () => ({}), onSome: (usageReadFailure) => ({ usageReadFailure }) }),
   }
 }

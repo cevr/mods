@@ -292,15 +292,15 @@ type LostShellEvent = { readonly type: string; readonly data: { readonly [key: s
 describe("a subagent the pool holds on its Step, in the dock", () => {
   const AT = Date.parse("2026-11-04T13:00:00Z")
   const OPENS = Date.parse("2026-11-04T14:20:00Z")
-  const RATE_LIMIT = { on: "held", what: "rate limit", until: OPENS } as const
+  const cause = (what: string) => ({ on: "held", what, until: OPENS }) as const
   const POOL_HOLDS: ReadonlyArray<readonly [string, Wait]> = [
     ["dotfiles-opencode.pool: every pool account needs a new sign-in (store:a, store:b). Sign in to them again; it may go again at Nov 4, 2026, 9:21:00 AM EST if a login is signed in.", { on: "held", what: "sign-in" }],
-    ["dotfiles-opencode.pool: all pool accounts are held; it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
-    ["dotfiles-opencode.pool: every pool account is held or refused claude-x (the provider's refusal of that model; its other models still go out); it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
-    ["held by the pool until Nov 4, 2026, 9:20:00 AM EST: not an error of the task; retry at or after that time. dotfiles-opencode.pool: the request is held: the week's pace is ahead of its even line", RATE_LIMIT],
-    ["dotfiles-opencode.pool: the request is held: the pool could not confirm its current holds; retry the hold store read; it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
-    ["dotfiles-opencode.pool: the request is held: a login's hold record is unreadable; the pool checks fresh authenticated usage after its recheck time; it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
-    ["dotfiles-opencode.pool: the request is held: no login that passed the dispatch check is still available; it may go again at Nov 4, 2026, 9:20:00 AM EST", RATE_LIMIT],
+    ["dotfiles-opencode.pool: all pool accounts are held; it may go again at Nov 4, 2026, 9:20:00 AM EST", cause("all pool accounts are held")],
+    ["dotfiles-opencode.pool: every pool account is held or refused claude-x (the provider's refusal of that model; its other models still go out); it may go again at Nov 4, 2026, 9:20:00 AM EST", cause("every pool account is held or refused claude-x")],
+    ["held by the pool until Nov 4, 2026, 9:20:00 AM EST: not an error of the task; retry at or after that time. dotfiles-opencode.pool: the request is held: the week's pace is ahead of its even line", cause("the week's pace is ahead of its even line")],
+    ["dotfiles-opencode.pool: the request is held: the pool could not confirm its current holds; retry the hold store read; it may go again at Nov 4, 2026, 9:20:00 AM EST", cause("the pool could not confirm its current holds")],
+    ["dotfiles-opencode.pool: the request is held: a login's hold record is unreadable; the pool checks fresh authenticated usage after its recheck time; it may go again at Nov 4, 2026, 9:20:00 AM EST", cause("a login's hold record is unreadable")],
+    ["dotfiles-opencode.pool: the request is held: no login that passed the dispatch check is still available; it may go again at Nov 4, 2026, 9:20:00 AM EST", cause("no login that passed the dispatch check is still available")],
   ]
   const dock = (reason: string) => {
     const answer = {
