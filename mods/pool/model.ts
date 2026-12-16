@@ -677,27 +677,41 @@ export const layer = (config: Config) =>
               Effect.andThen(observeClaim(id, credentialID, reading)),
             )
 
-      /** A usage read that came back with no reading, logged with its cause by the login's hashed id (never a label, email, or token), and told to the host. */
+      /** A usage read that came back with no reading, logged with its cause by the login's hashed id (never a label, email, or token). */
+      const unreadWarning = (where: Pooled, credentialID: string, unread: UsageUnread) =>
+        Effect.logWarning(`pool: the usage read of ${logAccount(credentialID)} on ${where.id} came back unread: ${ResetsModel.unreadText(unread)}`)
       const unreadLogged = (where: Pooled, credentialID: string, unread: UsageUnread) =>
-        Effect.logWarning(`pool: the usage read of ${logAccount(credentialID)} on ${where.id} came back unread: ${ResetsModel.unreadText(unread)}`).pipe(
-          Effect.andThen(tellUnread(where.id, credentialID, unread)),
-        )
+        unreadWarning(where, credentialID, unread).pipe(Effect.andThen(tellUnread(where.id, credentialID, unread)))
 
       const readUsage = (where: Pooled, credentialID: string, recovery: boolean, signIn = Option.none<true>()) => {
         if (!recovery)
-          return quota.usage(where.id, credentialID).pipe(
-            Effect.flatMap((read) =>
-              Result.match(read, {
-                // The read's cause is kept: a rate limit is tried again once the wait it asked for has passed.
-                onFailure: (unread) =>
-                  unreadLogged(where, credentialID, unread).pipe(
-                    Effect.andThen(apply(where.pool, where.id, FailUsageRead.make({ credentialID, ...Option.match(Option.fromUndefinedOr(unread.retryAfterMs), { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }) }))),
-                    Effect.asVoid,
-                  ),
-                onSuccess: (value) => take(where, credentialID, value, true),
-              }),
-            ),
-          )
+          return Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis
+            const current = yield* SynchronizedRef.get(where.pool)
+            if (Option.exists(Option.fromUndefinedOr(current.usageReadFailures[credentialID]), (failure) => Option.isSome(Option.fromUndefinedOr(failure.tries)) && failure.nextTryAt > now)) return
+            const read = yield* quota.usage(where.id, credentialID)
+            yield* Result.match(read, {
+              // The read's cause is kept: a rate limit is tried again once the wait it asked for has passed.
+              onFailure: (unread) =>
+                Effect.gen(function* () {
+                  const events = yield* apply(where.pool, where.id, Match.value(unread.cause).pipe(
+                    Match.when("rate-limited", () => FailUsageRead.make({
+                      credentialID,
+                      rateLimited: true,
+                      ...Option.match(Option.fromUndefinedOr(unread.retryAfterMs), { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }),
+                    })),
+                    Match.orElse(() => FailUsageRead.make({
+                      credentialID,
+                      ...Option.match(Option.fromUndefinedOr(unread.retryAfterMs), { onNone: () => ({}), onSome: (retryAfterMs) => ({ retryAfterMs }) }),
+                    })),
+                  ))
+                  // A failed read inside a back-off step already recorded logs nothing until the next step.
+                  if (events.some((event) => event._tag === "UsageReadFailed")) yield* unreadWarning(where, credentialID, unread)
+                  yield* tellUnread(where.id, credentialID, unread)
+                }),
+              onSuccess: (value) => take(where, credentialID, value, true),
+            })
+          })
         return Effect.gen(function* () {
           // Reserve the appointment in the shared ledger before leaving its lock for provider I/O.
           const input = Option.match(signIn, { onNone: () => ({ credentialID }), onSome: (signIn) => ({ credentialID, signIn }) })
