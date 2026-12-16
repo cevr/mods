@@ -10,7 +10,7 @@
 // with 1500 cached), so the uncached input is input less cache reads; thinking
 // is billed as output. agy reports no cache writes.
 import { Array as Arr, Option } from "effect"
-import { AccountId, familyOf, reported, type Spend, type Tokens } from "../provider/domain.ts"
+import { AccountId, counted, familyOf, type Spend, type Tokens } from "../provider/domain.ts"
 import { PROVIDER } from "./data.ts"
 
 /** One counted turn as the agent's `turns` answer carries it (the fields the pool reads). */
@@ -38,7 +38,7 @@ export const turnSpends = (turns: ReadonlyArray<AgyTurn>): ReadonlyArray<Spend> 
         account: AccountId.make(login),
         family: familyOf([PROVIDER], turn.model),
         at: turn.at,
-        tokens: reported(PROVIDER, {
+        tokens: counted(PROVIDER, turn.model, {
           input: Math.max(turn.tokens.input - turn.tokens.cacheRead, 0),
           cacheWrite: turn.tokens.cacheWrite,
           cacheRead: turn.tokens.cacheRead,

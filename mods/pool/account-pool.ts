@@ -36,7 +36,7 @@ import {
 import { carryOver, causeOnlyMark, failedUsageReadCause, QuotaReading, RefusalScope, TRACKED_WINDOWS, UsageReadFailure, usageBackoffMs, windowReading } from "./quota.ts"
 import { SIGN_IN_REASON, tryAgainAt } from "./usage-text.ts"
 import { Hold } from "./status.ts"
-import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay } from "./hold.ts"
+import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay, spentWindowCause, spentWindowOf } from "./hold.ts"
 
 /** One pool: the integration whose logins it holds (its id). Several providers may share one. */
 export const PoolId = Schema.String.pipe(Schema.brand("PoolId"))
@@ -429,7 +429,7 @@ const takeReading = (
       until > now &&
       until < entry.until,
   )
-  const hold = Option.match(Option.filter(Option.some(prior), () => !waitingForRecovery), {
+  const made = Option.match(Option.filter(Option.some(prior), () => !waitingForRecovery), {
     onNone: () => Option.none<Hold>(),
     onSome: (entry) =>
       Option.orElse(
@@ -437,6 +437,15 @@ const takeReading = (
         () => readingHold(entry, Option.fromUndefinedOr(refused), until, now, cause),
       ),
   })
+  // A usage-limit hold that waits out a spent window names it and its reset, and keeps it: the window's reset, not
+  // MAX_REFUSAL, bounds it when it is read back (hold.ts `withinWindow`), so a spent month's hold reads back whole.
+  const hold = Option.map(made, (entry) => Option.match(Option.filter(
+    Option.orElse(spentWindowOf(reading, entry.until), () => Option.filter(Option.flatMap(current, (before) => Option.fromUndefinedOr(before.window)), (window) => window.resetAt >= entry.until)),
+    () => entry.kind === "usage-limit",
+  ), {
+    onNone: () => entry,
+    onSome: (window): Hold => ({ ...entry, window, cause: spentWindowCause(window, Option.flatMap(Option.fromUndefinedOr(refused), (refusal) => Option.fromUndefinedOr(refusal.cause))) }),
+  }))
   const lifts = Option.isNone(hold) && (signedIn || repaired ||
     (until <= now && refusalEnd(current) <= now && Option.exists(current, (hold) => hold.kind === "usage-limit" && command.reading.at > hold.at)))
   const next = Option.flatMap(reservation, (hold) => Option.flatMap(Option.fromUndefinedOr(refused), (refusal) => {

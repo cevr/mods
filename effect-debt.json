@@ -709,7 +709,7 @@
     "mods/prime/goal.test.ts": {"effect/noNullish":1},
     "mods/prime/goal.ts": {"effect/noNullish":4,"effect/noTernary":10},
     "mods/prime/group.test.ts": {"effect/noAs":2,"effect/noConditionalEmptyObjectSpread":2,"effect/noNullish":1,"effect/noTernary":5},
-    "mods/prime/group.ts": {"complexity":1,"effect/noKnownValueWidening":5,"effect/noNullish":8,"effect/noRuntimeTypeof":3,"effect/noTernary":28},
+    "mods/prime/group.ts": {"complexity":1,"effect/noKnownValueWidening":5,"effect/noNullish":8,"effect/noRuntimeTypeof":3,"effect/noTernary":26},
     "mods/prime/kernel.test.ts": {"effect/noConditionalEmptyObjectSpread":3,"effect/noNullish":15,"effect/noTernary":7,"effect/noUnknownParameters":1,"effect/noUnsafeDictionaryType":2},
     "mods/prime/kernel.ts": {"effect/noConditionalEmptyObjectSpread":4,"effect/noNullish":6,"effect/noRuntimeTypeof":5,"effect/noTernary":14},
     "mods/prime/notice.ts": {"effect/noConditionalEmptyObjectSpread":1,"effect/noNullish":9,"effect/noRuntimeTypeof":2,"effect/noTernary":18},

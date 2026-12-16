@@ -78,7 +78,7 @@ describe("agy workers", () => {
         expect(yield* Fiber.join(one.fiber)).toMatchObject({ tokens: { input: 1200, output: 300 } })
         expect(yield* Ref.get(one.written)).toEqual(["Wrote it."])
         const turns = yield* Ref.get(seen.turns)
-        expect(turns.map((turn) => [turn.sessionID, turn.model, turn.tokens.input, turn.tokens.output])).toEqual([["ses_kid", "gemini-test", 1200, 300]])
+        expect(turns.map((turn) => [turn.sessionID, turn.model, turn.tokens.input, turn.tokens.output])).toEqual([["ses_kid", "gemini-4-neon-high", 1200, 300]])
         expect(yield* Ref.get(seen.pool)).toEqual(["started ses_kid", "ended ses_kid"])
         expect(yield* Ref.get(seen.open)).toBe(1)
         const line = Option.getOrThrow(Arr.findFirst(yield* workers.lines, (row) => row.startsWith("agy (")))

@@ -8,7 +8,7 @@
 // both sets, so nothing here depends on the order anything arrived in.
 import { Array as Arr, Data, Match, Option, Order, Schema } from "effect"
 import { nnls } from "../limits.ts"
-import { type AccountId, type Price, type Provider, reported, type Span, type Spend, TOKEN_KINDS, type TokenKind, type Tokens, type UsageRecord, familyOf, modelId, priceOf } from "./domain.ts"
+import { type AccountId, type Price, type Provider, type Span, type Spend, TOKEN_KINDS, type TokenKind, type Tokens, type UsageRecord, counted, familyOf, modelId, priceOf } from "./domain.ts"
 
 // The spend and what a provider reports of a request's tokens are the domain's (domain.ts): a file at the pool's root reads them there.
 export { kindsOf, reported, Spend } from "./domain.ts"
@@ -66,7 +66,7 @@ export const spendOf = (providers: ReadonlyArray<Provider>, provider: Provider, 
     account,
     family: familyOf(providers, message.model),
     at: message.at,
-    tokens: reported(provider, message.tokens),
+    tokens: counted(provider, message.model, message.tokens),
   }))
 
 // ── Rows: the intervals between consecutive readings ──

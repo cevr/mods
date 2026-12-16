@@ -36,31 +36,52 @@ const shell = (state: string) => notice("bun run build", { source: "shell", stat
 const agent = (state: string) => notice("Fix the parser", { source: "subagent", state, agent: "implementor" })
 
 describe("a run of notices", () => {
-  test("letters next to each other read as one line with their handles summed, the plural right", () => {
+  test("letters next to each other read as one line with their calls summed, the plural right, never as handles", () => {
     const run = [handles(3), handles(1), handles(1)]
     const [first, ...rest] = run.map((each) => fold(run, each))
     expect(first).toEqual({
       drawn: true,
       glyph: { char: "◈", tone: "muted" },
-      header: [{ text: "5 handles", tone: "muted" }],
-      rows: run.map((each) => ({ id: each.id, stop: false, glyph: "◈", text: `${each.description}` })),
+      header: [{ text: "5 calls ended", tone: "muted" }],
+      rows: run.map((each, at) => ({ id: each.id, stop: false, glyph: "◈", text: ["3 background calls ended", "1 background call ended", "1 background call ended"][at] })),
     })
     expect(rest.map((each) => each.drawn)).toEqual([false, false])
   })
 
   test("eleven one-handle letters are one line of eleven", () => {
     const run = Array.from({ length: 11 }, () => handles(1))
-    expect(words(fold(run, run[0]!))).toBe("11 handles")
+    expect(words(fold(run, run[0]!))).toBe("11 calls ended")
   })
 
   test("a single notice folds too, as a single call does; one handle is singular", () => {
     const one = [handles(1)]
-    expect(fold(one, one[0]!)).toMatchObject({ drawn: true, header: [{ text: "1 handle" }], rows: [{ glyph: "◈", text: "1 handle settled" }] })
+    expect(fold(one, one[0]!)).toMatchObject({ drawn: true, header: [{ text: "1 call ended" }], rows: [{ glyph: "◈", text: "1 background call ended" }] })
+  })
+
+  test("a letter that names its calls reads as the work they were and how each ended, never as handles", () => {
+    const letter = notice("3 handles settled", {
+      source: "handles",
+      handles: [
+        { id: "h_1", kind: "call", disposition: "succeeded", at: 1, record: { tool: "shell", status: "completed", input: { command: "bun test" } } },
+        { id: "h_2", kind: "call", disposition: "failed", at: 2, tool: "orchestrate", note: "land u" },
+        { id: "h_3", kind: "call", disposition: "lost", at: 3, tool: "subagent" },
+      ],
+      more: 2,
+    })
+    const line = fold([letter], letter)
+    expect(Option.getOrThrow(activityWords(letter))).toEqual([
+      { one: "shell finished", other: "shells finished", count: 1 },
+      { one: "call failed", other: "calls failed", count: 1, tone: "error" },
+      { one: "agent failed", other: "agents failed", count: 1, tone: "error" },
+      { one: "call ended", other: "calls ended", count: 2 },
+    ])
+    expect(line.rows.map((row) => row.text)).toEqual(["shell bun test finished · orchestrate land u failed · subagent lost · +2 more"])
+    expect([words(line), ...line.rows.map((row) => row.text)].join(" ")).not.toMatch(/\bhandles?\b/)
   })
 
   test("kinds mix in one run, the largest count first; a different notice does not break it", () => {
     const run = [handles(1), monitor(), handles(2), notice("Message from a session", { source: "mail" }), notice("verifier r1 · narrow", { source: "orchestrate" })]
-    expect(words(fold(run.slice(0, 4), run[0]!))).toBe("3 handles, 1 monitor, 1 message")
+    expect(words(fold(run.slice(0, 4), run[0]!))).toBe("3 calls ended, 1 monitor, 1 message")
     expect(noticeRun(run, run[3]!.id)).toHaveLength(5)
     expect(fold(run, run[4]!)).toMatchObject({ drawn: false, header: [{ text: "5 notices" }] })
   })
@@ -70,17 +91,17 @@ describe("a run of notices", () => {
       const messages = [handles(1), handles(1), between, handles(1)]
       const elsewhere = (each: SyntheticMessage) => each.id === between.id
       expect(noticeRun(messages, messages[0]!.id, elsewhere)).toHaveLength(2)
-      expect(fold(messages, messages[3]!, elsewhere)).toMatchObject({ drawn: true, header: [{ text: "1 handle" }] })
+      expect(fold(messages, messages[3]!, elsewhere)).toMatchObject({ drawn: true, header: [{ text: "1 call ended" }] })
     }
   })
 
   test("a stop notice beside other notices folds into their run, counted by actor and ending", () => {
     const messages = [handles(2), shell("completed"), handles(1)]
-    expect(words(fold(messages, messages[0]!))).toBe("3 handles, 1 shell finished")
+    expect(words(fold(messages, messages[0]!))).toBe("3 calls ended, 1 shell finished")
     expect(fold(messages, messages[1]!).drawn).toBe(false)
     expect(fold(messages, messages[0]!).rows.map((row) => row.stop)).toEqual([false, true, false])
     const beside = [handles(1), stop()]
-    expect(words(fold(beside, beside[1]!))).toBe("1 handle, 1 agent finished")
+    expect(words(fold(beside, beside[1]!))).toBe("1 call ended, 1 agent finished")
   })
 
   test("stop notices alone read as the worker group does: the glyph ●, `2 agents finished`", () => {
@@ -93,7 +114,7 @@ describe("a run of notices", () => {
     const line = fold(messages, messages[0]!)
     expect(line.glyph).toEqual({ char: "✗", tone: "error" })
     expect(line.header).toEqual([
-      { text: "1 handle", tone: "muted" },
+      { text: "1 call ended", tone: "muted" },
       { text: ", ", tone: "muted" },
       { text: "1 shell failed", tone: "error" },
     ])
@@ -118,7 +139,7 @@ describe("a run of notices", () => {
 
   test("what draws no row does not break it: an idle marker, an untitled notice", () => {
     const messages = [handles(1), idle(), notice("  ", { source: "handles" }), handles(1)]
-    expect(words(fold(messages, messages[0]!))).toBe("2 handles")
+    expect(words(fold(messages, messages[0]!))).toBe("2 calls ended")
     expect(fold(messages, messages[3]!).drawn).toBe(false)
   })
 
@@ -157,7 +178,7 @@ describe("a run of notices", () => {
 describe("a notice in the host's activity row", () => {
   test("counts with the run's own nouns: handles summed, wakes by kind, a failure in the error tone, a cancel in the warning tone", () => {
     const words = (message: Message) => Option.getOrThrow(activityWords(message))
-    expect(words(handles(3))).toEqual([{ one: "handle", other: "handles", count: 3 }])
+    expect(words(handles(3))).toEqual([{ one: "call ended", other: "calls ended", count: 3 }])
     expect(words(monitor())).toEqual([{ one: "monitor", other: "monitors", count: 1 }])
     expect(words(shell("completed"))).toEqual([{ one: "shell finished", other: "shells finished", count: 1 }])
     expect(words(shell("error"))).toEqual([{ one: "shell failed", other: "shells failed", count: 1, tone: "error" }])
@@ -165,7 +186,7 @@ describe("a notice in the host's activity row", () => {
   })
 
   test("the host gets one noun for a notice of one kind, which a host from before the stretch fold reads too", () => {
-    expect(activityItem(handles(3))).toEqual({ one: "handle", other: "handles", count: 3 })
+    expect(activityItem(handles(3))).toEqual({ one: "call ended", other: "calls ended", count: 3 })
     expect(activityItem(shell("error"))).toEqual({ one: "shell failed", other: "shells failed", count: 1, tone: "error" })
     expect(activityItem(user("hi"))).toBeUndefined()
   })
