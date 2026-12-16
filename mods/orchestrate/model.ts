@@ -455,10 +455,14 @@ export const layer = (config: Config) =>
           return { ...event, fast: CallLine.fastLine(onFast, on) }
         })
 
-      /** A start or latch says on its line and in its answer what came of its force (`forceOf`). */
+      /**
+       * A start or latch says on its line and in its answer what came of its force (`forceOf`). An orchestrator's forced
+       * start that latched is held by a hold force never passes: its force is kept for the run (`FORCED_HELD`).
+       */
       const saidForce = (event: Event, force: Option.Option<string>): Event => {
         if (event._tag !== "SubagentStarted" && event._tag !== "SubagentLatched") return event
-        return Option.match(force, { onNone: () => event, onSome: (said) => ({ ...event, force: said }) })
+        const held = (said: string) => Option.getOrElse(Option.as(Option.filter(Option.some(said), (forced) => event._tag === "SubagentLatched" && forced === CallLine.FORCED), CallLine.FORCED_HELD), () => said)
+        return Option.match(force, { onNone: () => event, onSome: (said) => ({ ...event, force: held(said) }) })
       }
 
       /**
@@ -957,6 +961,8 @@ export const layer = (config: Config) =>
         yield* log.append(CallLine.started(started, yield* at, asked))
         const on = started.model ?? latch.model
         const start = Effect.gen(function* (): Effect.fn.Return<OpenAnswer> {
+        // A forced latch's run is told to the pool before its child is prompted: its first request is forced too.
+        if (force) yield* forceStarted(call, { ...started, child: latch.child }, Option.flatMap(Option.fromNullishOr(paced), (each) => Option.fromNullishOr(each.ref)))
         const failed = yield* latches
           .start({
             parent: latch.parent,
@@ -974,10 +980,9 @@ export const layer = (config: Config) =>
             Effect.catchTag("StartFailed", (failed) => Effect.succeed(failed)),
           )
         yield* finish({ call, child: latch.child, status: failed === undefined ? "running" : "error" })
-        if (failed === undefined) {
-          yield* moveOnStart(started)
-          if (force) yield* forceStarted(call, { ...started, child: latch.child }, Option.flatMap(Option.fromNullishOr(paced), (each) => Option.fromNullishOr(each.ref)))
-        }
+        if (failed === undefined) yield* moveOnStart(started)
+        // A forced latch that did not start runs nothing: its force ends.
+        if (failed !== undefined && force) yield* pool.endForce(latch.child)
         return failed === undefined ? { outcome: "opened" } : { outcome: "failed", message: failed.message }
         })
         return { outcome: "starting", start } satisfies Starting

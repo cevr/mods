@@ -21,6 +21,9 @@ export const OPENS_AT = World.START + 4 * DAY
 export const FORCED_MONTH = "past the month's even line by its orchestrator's force"
 /** What a forced start's line says (call-line.ts `FORCED`) and a worker's ignored force (`FORCE_IGNORED`). */
 export const FORCED = "forced by its orchestrator: this run passes the pool's spend-evenly lines (the month's and the week's) until it hands back or is stopped; every other hold still holds"
+/** An orchestrator's forced start that latched on a hold force never passes (call-line.ts `FORCED_HELD`): its force is kept. */
+export const FORCED_HELD =
+  "forced by its orchestrator, and held now by a hold force never passes (below): once it opens, this run passes the pool's spend-evenly lines (the month's and the week's) until it hands back or is stopped"
 export const FORCE_IGNORED = "force ignored: only an orchestrator (a root session or the orchestrator agent) may force a start, so this one is paced as any other"
 
 const decodePace = Schema.decodeUnknownSync(Pace)

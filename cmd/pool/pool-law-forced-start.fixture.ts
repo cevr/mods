@@ -98,7 +98,15 @@ export const forcedWorld = (seed: number, options: { readonly now?: string; read
     if (world.messages(child).slice(before).some((message) => message.type === "error")) return "held"
     return "ran"
   })
-  return { world, root, lineOf, ran, childOf, afterHold, refusing, follow, backend }
+  /** The subagent tool's answer in `session` to the start `description` names, once it is given. */
+  const answerOf = (session: string, description: string) => Effect.gen(function* () {
+    const line = yield* lineOf(description)
+    const answer = () => Arr.findFirst(world.messages(session), (message): message is Extract<World.Message, { readonly type: "tool" }> =>
+      message.type === "tool" && message.callID === line.callID)
+    yield* world.until(() => Option.isSome(answer()), 60_000)
+    return Option.getOrThrow(answer()).output
+  })
+  return { world, root, calls, lineOf, ran, childOf, afterHold, answerOf, refusing, follow, backend }
 })
 
 
