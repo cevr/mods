@@ -197,8 +197,8 @@ export const causeOnlyMark = (causeOnly?: boolean): { readonly causeOnly?: true 
   })
 
 /**
- * Whether a cause is one a provider's usage meter records for a failed read (the
- * words of its usage reader's causeText): holds and readings written before they
+ * Whether a cause is one a provider's usage meter records for a failed read
+ * (its usage reader's causeText): holds and readings written before they
  * carried causeOnly keep their kind from the failed read, not a provider refusal.
  */
 export const failedUsageReadCause = (cause?: string): boolean =>

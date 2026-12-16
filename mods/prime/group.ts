@@ -9,6 +9,7 @@ import {
   agentReplySlot,
   background,
   canonical,
+  codeLine,
   editedFiles,
   latched,
   movedToBackground,
@@ -24,7 +25,7 @@ import {
 } from "./call.ts"
 import { blink } from "./clock.ts"
 import type { Detail } from "./detail.ts"
-import { cellCalls, expand, operations, toolsInCode } from "./kernel.ts"
+import { asPart, cellCalls, expand, operations, toolsInCode } from "./kernel.ts"
 import { words, type AssistantMessage, type Fields, type Message, type Part, type ToolPart } from "./session.ts"
 
 /** Whether a part draws a transcript row: a call, or text or reasoning with words in it. */
@@ -222,7 +223,7 @@ function builtInKind(tool: string, part?: ToolPart): Kind {
     return { key: "shell_list", past: "Listed", running: "Listing", unit: (count) => (count === 1 ? "shells" : `shells ${count}×`) }
   if (tool === "shell_read") return { key: "shell_read", past: "Read", running: "Reading", unit: plural("shell output") }
   if (tool === "shell_kill") return { key: "shell_kill", past: "Killed", running: "Killing", unit: plural("command") }
-  if (tool === "kernel") return { key: "kernel", past: "Ran", running: "Running", unit: plural("cell") }
+  if (tool === "kernel") return { ...CODE, key: "kernel" }
   if (tool === "subagent" && part && latched(part))
     return { key: "subagent-latch", past: "Latched", running: "Latching", unit: plural("agent") }
   if (tool === "subagent" && part && background(part))
@@ -588,11 +589,13 @@ export function listed(subjects: ReadonlyArray<string>, width = Number.POSITIVE_
 /** A row's subject: what its calls touched, as one line of at most `width` columns' worth of subjects. */
 export function subject(row: Row, width = Number.POSITIVE_INFINITY): string {
   const first = row.calls[0]
-  // Cells that recorded no calls (kernel.ts): their count, and the tools their code spells out, once each.
+  // Kernel calls that recorded no calls (kernel.ts): the tools their code spells out, once each, else their code's first lines.
   if (row.tool === "kernel") {
-    const names = [...new Set(row.calls.flatMap((part) => toolsInCode(String(toolInput(part).code ?? ""))))]
-    const cells = row.calls.length === 1 ? "a cell" : `${row.calls.length} cells`
-    return names.length > 0 ? `${cells} calling ${names.join(", ")}` : cells
+    const codes = row.calls.map((part) => String(toolInput(part).code ?? ""))
+    const names = [...new Set(codes.flatMap(toolsInCode))]
+    if (names.length > 0) return `code calling ${names.join(", ")}`
+    const firsts = codes.map((code) => codeLine(code).replace(/^code ?/, "")).filter((line) => line !== "")
+    return Arr.match(firsts, { onEmpty: () => "code", onNonEmpty: (lines) => `code ${listed(lines, width - 5)}` })
   }
   if (row.tool === "grep") {
     const input = toolInput(first)
@@ -643,6 +646,26 @@ export function verb(row: Row) {
   const which = kind(row.tool, row.calls[0])
   if (!which.past) return row.tool
   return row.outcome === "running" ? which.running : which.past
+}
+
+/**
+ * What a kernel call does now, in words: the call it has running (`Running bun test`), `Writing code` while its
+ * code streams in, else `Running code`; none once it ended.
+ */
+export function kernelWork(part: ToolPart): Option.Option<string> {
+  if (part.state.status === "streaming") return Option.some("Writing code")
+  if (part.state.status !== "running") return Option.none()
+  const kernel = part
+  return Option.some(
+    Option.match(Arr.findLast(operations(part), (operation) => operation.status === "running"), {
+      onNone: () => "Running code",
+      onSome: (operation) => {
+        const tool = canonical(operation.tool)
+        const which = kind(tool, asPart(kernel, operation))
+        return [which.running || tool, toolPreview(tool, operation.input ?? {})].filter((word) => word !== "").join(" ")
+      },
+    }),
+  )
 }
 
 /** Whether a row draws its edited files and their counts in place of a subject. */

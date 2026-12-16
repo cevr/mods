@@ -3,7 +3,7 @@
 // holds an account, a step counts on its account, a run ends, a restored pool
 // keeps each cache where it was, and the ledger forgets what has expired.
 import { describe, expect, test } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import * as Story from "@dotfiles/decider/story"
 import {
   AccountPool,
@@ -33,7 +33,7 @@ import {
 } from "./account-pool.ts"
 import { CACHE_LIFE_MS, DEFAULT_HOLD_MS, DEFAULT_RULES, PIN_IDLE_MS, WINDOW_MS, type RequestKind } from "./accounts.ts"
 import { dispatchPace, eligibleFor } from "./pace.ts"
-import { Hold } from "./hold.ts"
+import { Hold, spentWindowCause } from "./hold.ts"
 import { MODEL_REFUSAL_MS, type QuotaReading } from "./quota.ts"
 
 const MINUTE = 60_000
@@ -548,6 +548,9 @@ describe("a restored pool", () => {
     ))
 })
 
+/** A hold that waits out a spent window names it and its reset (hold.ts `spentWindowCause`). */
+const spent = (name: string, resetAt: number) => ({ window: { name, resetAt }, cause: spentWindowCause({ name, resetAt }, Option.none()) })
+
 describe("an account is held", () => {
   test("by a plan-limit refusal until its window resets, then freed", () => {
     const reset = T0 + 3 * HOUR
@@ -560,7 +563,7 @@ describe("an account is held", () => {
       accounts("a", "b"),
       Story.clock(T0),
       Story.when(TakeReading.make({ credentialID: "a", reading: refusal })),
-      Story.then(ReadingTaken.make({ credentialID: "a", reading: refusal, hold: { kind: "usage-limit", until: reset, at: T0, refusedUntil: reset, cause: "its reading" } })),
+      Story.then(ReadingTaken.make({ credentialID: "a", reading: refusal, hold: { kind: "usage-limit", until: reset, at: T0, refusedUntil: reset, ...spent("5h", reset) } })),
       Story.clock(T0 + MINUTE),
       // Headers that carry no window keep the spent one, with its own reading time, until it resets.
       ...readAs("a", reading({ at: T0 + MINUTE, status: "allowed" }), reading({
@@ -580,7 +583,7 @@ describe("an account is held", () => {
       Story.clock(T0),
       Story.when(TakeReading.make({ credentialID: "a", reading: exhausted })),
       Story.then(
-        ReadingTaken.make({ credentialID: "a", reading: exhausted, hold: { kind: "usage-limit", until: T0 + 40 * HOUR, at: T0, cause: "its reading" } }),
+        ReadingTaken.make({ credentialID: "a", reading: exhausted, hold: { kind: "usage-limit", until: T0 + 40 * HOUR, at: T0, ...spent("7d", T0 + 40 * HOUR) } }),
       ),
       ...placed("s1", "b", T0),
     )
@@ -599,7 +602,7 @@ describe("an account is held", () => {
       Story.when(TakeReading.make({ credentialID: "a", reading: exhausted })),
       recorded(ReadingTaken.make({
         credentialID: "a", reading: exhausted,
-        hold: { kind: "usage-limit", until: T0 + 40 * HOUR, at: T0 + MINUTE, refusedUntil: reset, cause: "its reading" },
+        hold: { kind: "usage-limit", until: T0 + 40 * HOUR, at: T0 + MINUTE, refusedUntil: reset, ...spent("7d", T0 + 40 * HOUR) },
       })),
       Story.clock(reset - MINUTE),
       // The week the next readings report has room; the confirmed refusal still holds until its own end.
@@ -630,10 +633,10 @@ describe("an account is held", () => {
       accounts("a", "b"),
       Story.clock(T0),
       Story.when(TakeReading.make({ credentialID: "a", reading: bothSpent })),
-      recorded(ReadingTaken.make({ credentialID: "a", reading: bothSpent, hold: { kind: "usage-limit", until: shortReset, at: T0, cause: "its reading" } })),
+      recorded(ReadingTaken.make({ credentialID: "a", reading: bothSpent, hold: { kind: "usage-limit", until: shortReset, at: T0, ...spent("5h", shortReset) } })),
       Story.clock(T0 + MINUTE),
       Story.when(TakeReading.make({ credentialID: "a", reading: removed })),
-      recorded(ReadingTaken.make({ credentialID: "a", reading: removed, hold: { kind: "usage-limit", until: weekReset, at: T0 + MINUTE, cause: "its reading" } })),
+      recorded(ReadingTaken.make({ credentialID: "a", reading: removed, hold: { kind: "usage-limit", until: weekReset, at: T0 + MINUTE, ...spent("7d", weekReset) } })),
     )
   })
 
@@ -658,7 +661,7 @@ describe("an account is held", () => {
       accounts("a", "b"),
       Story.clock(T0),
       Story.when(TakeReading.make({ credentialID: "a", reading: refused })),
-      recorded(ReadingTaken.make({ credentialID: "a", reading: refused, hold: { kind: "usage-limit", until: shortReset, at: T0, refusedUntil: shortReset, cause: "its reading" } })),
+      recorded(ReadingTaken.make({ credentialID: "a", reading: refused, hold: { kind: "usage-limit", until: shortReset, at: T0, refusedUntil: shortReset, ...spent("5h", shortReset) } })),
       Story.clock(T0 + MINUTE),
       Story.when(TakeReading.make({ credentialID: "a", reading: removed })),
       recorded(ReadingTaken.make({ credentialID: "a", reading: removed })),

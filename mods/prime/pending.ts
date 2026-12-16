@@ -3,7 +3,9 @@
 // until the runner takes them, and when the loader shows and what it times.
 import { Array as Arr, Match, Option } from "effect"
 import { oneLine } from "./ask.ts"
-import type { Message } from "./session.ts"
+import { canonical } from "./call.ts"
+import { kernelWork } from "./group.ts"
+import type { Message, ToolPart } from "./session.ts"
 
 /**
  * One item of the session's inbox, as the host lists it (`data.session.pending`):
@@ -171,13 +173,33 @@ export function pendingActions(delivery: WaitingPrompt["delivery"]): ReadonlyArr
  * Since when the loader counts (undefined: from when it saw the run), and whether the model is thinking: the run's
  * newest part is a thought still being written. It reads `Thinking` then, else `Executing`.
  */
-export type Loader = { readonly since: number | undefined; readonly thinking: boolean }
+export type Loader = {
+  readonly since: number | undefined
+  readonly thinking: boolean
+  /** The work a kernel call has in flight, when the run's newest part is one (group.ts `kernelWork`): `Running bun test`. */
+  readonly work: Option.Option<string>
+}
 
-/** The loader's word: `Thinking` while the model writes a thought, else `Executing`. */
+/** The most characters of the work the loader names; the time after it stays on screen. */
+const WORK_CHARS = 60
+
+/** The loader's word: `Thinking` while the model writes a thought, else the kernel call's work in flight, else `Executing`. */
 export const loaderWord = (shown: Loader) =>
   Match.value(shown.thinking).pipe(
     Match.when(true, () => "Thinking"),
-    Match.orElse(() => "Executing"),
+    Match.orElse(() =>
+      Option.getOrElse(shown.work, () => "Executing"),
+    ),
+  )
+
+/** The work of the run's newest part when it is a kernel call in flight (group.ts `kernelWork`). */
+const workIn = (run: ReadonlyArray<Message>): Option.Option<string> =>
+  Option.fromUndefinedOr(run.findLast((message) => message.type === "assistant")).pipe(
+    Option.filter((message) => message.type === "assistant"),
+    Option.flatMap((message) => Option.fromUndefinedOr(message.content.findLast((part) => part.type === "tool" || part.text.trim() !== ""))),
+    Option.filter((part): part is ToolPart => part.type === "tool" && canonical(part.name) === "kernel"),
+    Option.flatMap(kernelWork),
+    Option.map((work) => oneLine(work, WORK_CHARS)),
   )
 
 /** Whether the newest part of run `run` is a thought still being written. */
@@ -222,8 +244,8 @@ export function loader(messages: ReadonlyArray<Message>, pending: ReadonlyArray<
   if (compaction?.type === "compaction" && compaction.status === "running") return undefined
   const thinking = thinkingIn(run)
   const step = run.find((message) => message.type === "assistant")
-  if (step) return { since: step.time.created, thinking }
+  if (step) return { since: step.time.created, thinking, work: workIn(run) }
   const taken = run.filter((message) => message.type === "user" && !untaken(pending, message.id))
   const prompt = taken.at(-1)
-  return { since: prompt?.time.created, thinking }
+  return { since: prompt?.time.created, thinking, work: Option.none() }
 }

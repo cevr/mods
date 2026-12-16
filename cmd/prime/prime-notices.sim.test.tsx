@@ -2,9 +2,9 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // The notices other programs put in a session (the host's `◈` notice row: a settled-handles letter, a monitor's
 // fire, mail) in the Prime transcript on the simulated TUI (sim-tui/), on a phone's 40 columns, at its first SEEDS
-// seeds: a run of them with nothing else drawn between reads as one line that tallies them by kind, the handles
-// summed (`◈ 5 handles, 1 monitor, 1 message`); a prompt or a reply breaks the run; a lone letter folds too
-// (`◈ 1 handle`); a click on the line opens each notice's own row under it, and the next closes it
+// seeds: a run of them with nothing else drawn between reads as one line that tallies them by kind, the calls
+// summed, never as handles (`◈ 5 calls ended, 1 monitor, 1 message`); a prompt or a reply breaks the run; a lone letter folds too
+// (`◈ 1 call ended`); a click on the line opens each notice's own row under it, and the next closes it
 // (mods/prime/notices.ts). Drawing only: the session keeps every message as it was delivered.
 import { Effect, Match, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
@@ -32,7 +32,7 @@ const handles = (count: number) => {
 }
 const MONITOR = { text: "Monitor w000005 changed.", description: "monitor w000005 changed · The deploy", metadata: asJson({ source: "wake", kind: "monitor" }) }
 const MAIL = { text: "✉ Message from a session.", description: "Message from the builder", metadata: asJson({ source: "mail" }) }
-const LINE = "◈ 5 handles, 1 monitor, 1 message"
+const LINE = "◈ 5 calls ended, 1 monitor, 1 message"
 /** When each turn ended, in the double's clock (tui/notice.tsx StepEnd). */
 const ENDED = "10:00 AM ET · 15:00 UTC"
 
@@ -62,7 +62,7 @@ seeded("a run of notices is one line tallying them by kind; a prompt breaks it; 
       yield* tui.until("the notices", has("Done."))
       yield* tui.advance(1_000)
       const folded = transcript(tui.text())
-      expect(folded).toEqual(["┃ Start.", "Begun.", ENDED, LINE, "┃ Next.", "Done.", ENDED, "◈ 1 handle"])
+      expect(folded).toEqual(["┃ Start.", "Begun.", ENDED, LINE, "┃ Next.", "Done.", ENDED, "◈ 1 call ended"])
       // Every line fits the phone's row.
       expect(tui.text().every((line) => Array.from(line.trimEnd()).length <= 40)).toBe(true)
 
@@ -71,30 +71,30 @@ seeded("a run of notices is one line tallying them by kind; a prompt breaks it; 
       yield* tui.advance(200)
       yield* tui.mouse({ action: "down", ...at })
       yield* tui.mouse({ action: "up", ...at })
-      yield* tui.until("the run opened", has("3 handles settled"))
+      yield* tui.until("the run opened", has("3 background calls ended"))
       yield* tui.advance(300)
       expect(transcript(tui.text())).toEqual([
         "┃ Start.",
         "Begun.",
         ENDED,
         LINE,
-        "◈ 3 handles settled",
-        "◈ 1 handle settled",
-        "◈ 1 handle settled",
+        "◈ 3 background calls ended",
+        "◈ 1 background call ended",
+        "◈ 1 background call ended",
         "◈ monitor w000005 changed · The",
         "deploy",
         "✉ Message from the builder",
         "┃ Next.",
         "Done.",
         ENDED,
-        "◈ 1 handle",
+        "◈ 1 call ended",
       ])
       const again = cellOf(tui.text(), LINE.slice(2))
       yield* tui.mouse({ action: "move", ...again })
       yield* tui.advance(200)
       yield* tui.mouse({ action: "down", ...again })
       yield* tui.mouse({ action: "up", ...again })
-      yield* tui.until("the run closed", (frame) => !has("3 handles settled")(frame))
+      yield* tui.until("the run closed", (frame) => !has("3 background calls ended")(frame))
       expect(transcript(tui.text())).toEqual(folded)
     }),
   ),
