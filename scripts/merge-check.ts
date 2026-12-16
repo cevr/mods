@@ -3,18 +3,19 @@
 // - `bun test --changed=<base>` over the test roots: the tests whose imports reach a changed file;
 // - the tests it cannot see (`affected`): every test of a package whose package.json names a changed package (an
 //   import through a workspace link, as cmd/orchestrate/server.test.ts imports @dotfiles/opencode-orchestrate); every
-//   `@reads all` test of a changed package; every test whose narrow `@reads` globs match a changed path; and a changed
-//   test itself.
+//   `@reads all` test, of any package, on any change; every test whose narrow `@reads` globs match a changed path;
+//   every test whose load reach (scripts/reach.ts `loadReach`: imports, files named by path, plugin folders loaded by
+//   path) holds a changed path; and a changed test itself.
 // A file changes a package only inside a workspace package or a test root's folder (scripts/, testbeds/). A root file
 // (bun.lock, package.json, effect-debt.json, …), a document (`*.md`), tests/ (`bun run accept`) and scenarios/
-// change none: they add no test to `affected`. Changed code anywhere (scenarios/ and tests/ included) still runs the
+// change none: they add no test to `affected` but the `@reads all` tests and those that load them. Changed code anywhere (scenarios/ and tests/ included) still runs the
 // `--changed` run, which finds the tests importing it, and typechecks the root project, which checks it or imports it.
 // A package.json change is its package's. effect-debt.json runs the debt ratchet.
 // The acceptance tests a change owes are named in the tests leg's note (`owedAccepts`): each changed one, and each whose
 // relative imports reach a changed file (scripts/reach.ts `importReach`), as tests/cli-tree.test.ts reaches
 // mods/update/trees.ts, the registry of plain-Bun commands.
 // The run after the land (`gate.ts --deep`) runs every test and every repo law, and a red is reported, not a block.
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Option, Schema } from "effect"
 import { ALL_READS, readMatcher } from "./read-declarations.ts"
 
 /** A workspace package: its folder, its name and the names of the workspace packages it depends on. */
@@ -32,6 +33,8 @@ export interface Repo {
   readonly packages: ReadonlyArray<Package>
   readonly tests: ReadonlyArray<string>
   readonly reads: (test: string) => ReadonlyArray<string>
+  /** The files a test loads (scripts/reach.ts `loadReach`): its imports, the files its code names, the plugin folders it loads. */
+  readonly loads: (test: string) => Pick<ReadonlySet<string>, "has">
   readonly accepts: ReadonlyArray<string>
   readonly reaches: (accept: string) => ReadonlySet<string>
 }
@@ -77,8 +80,12 @@ export const dependents = (packages: ReadonlyArray<Package>, changed: ReadonlySe
   return new Set(packages.flatMap((each) => Arr.filter([each.dir], () => each.deps.some((dep) => names.has(dep)))))
 }
 
-/** The tests `bun test --changed` cannot see that the change affects, sorted. */
-export const affected = (repo: Repo, changed: ReadonlyArray<string>): ReadonlyArray<string> => {
+/**
+ * The tests a package's change selects (the rule before 2026-12-16, kept whole so the selection only widens): a changed
+ * test, the tests of each package that names a changed one, a `@reads all` test of a changed package, and a narrow
+ * `@reads` that matches. Sorted.
+ */
+export const packageAffected = (repo: Repo, changed: ReadonlyArray<string>): ReadonlyArray<string> => {
   const own = changedPackages(repo.packages, changed)
   const down = dependents(repo.packages, own)
   const within = (test: string, dirs: ReadonlySet<string>) => Option.exists(packageOf(repo.packages, test), (dir) => dirs.has(dir))
@@ -89,6 +96,54 @@ export const affected = (repo: Repo, changed: ReadonlyArray<string>): ReadonlyAr
   }
   return repo.tests.filter((test) => changed.includes(test) || within(test, down) || matched(test)).toSorted()
 }
+
+/**
+ * The tests `bun test --changed` cannot see that the change can break, sorted: `packageAffected`'s, every `@reads all`
+ * test (its scope is not known, so no change is outside it), and every test whose load reach (`Repo.loads`) holds a
+ * changed path. The hold-cause land (528d020d..1dd77e09) changed mods/subagents/subagent-row.ts, which
+ * cmd/prime/prime-dock-held.sim.test.tsx reaches only through the plugin folder the simulated TUI loads by path.
+ */
+export const affected = (repo: Repo, changed: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const old = new Set(packageAffected(repo, changed))
+  const reads = (test: string) => repo.reads(test).includes(ALL_READS) || changed.some((file) => repo.loads(test).has(file))
+  return repo.tests.filter((test) => old.has(test) || reads(test)).toSorted()
+}
+
+/** The test files a Bun junit report (`bun test --reporter=junit`) says failed, from the repository's root, sorted. */
+export const failedFiles = (xml: string): ReadonlyArray<string> =>
+  [...new Set([...xml.matchAll(/<testsuite\b([^>]*)>/g)].flatMap((match) => {
+    const attrs = String(match[1])
+    const count = (name: string) => Number(Option.getOrElse(Option.fromNullishOr(new RegExp(`\\b${name}="(\\d+)"`).exec(attrs)), () => ["", "0"])[1])
+    const file = Option.map(Option.fromNullishOr(/\bfile="([^"]+)"/.exec(attrs)), (found) => String(found[1]).replace(/^\.\//, ""))
+    return Option.toArray(Option.filter(file, () => count("failures") + count("errors") > 0))
+  }))].toSorted()
+
+/** A deep run's outcome at a commit: `gate.ts --deep` writes one after each land, the merge check reads its base's. */
+export const Health = Schema.Struct({ commit: Schema.String, failed: Schema.Array(Schema.String) })
+export type Health = typeof Health.Type
+const HealthJson = Schema.fromJsonString(Health)
+export const encodeHealth = Schema.encodeSync(HealthJson)
+export const decodeHealth = Schema.decodeUnknownOption(HealthJson)
+
+/**
+ * What the merge check says of its base, from the latest deep run at the base or an ancestor (`behind` commits back):
+ * the base's red files the selection holds (`selected`), so a red the change did not make is named as the base's, and
+ * no deep run at all is said too. Main must not stay red unseen behind green land gates.
+ */
+export const baseNote = (base: string, found: Option.Option<{ readonly health: Health; readonly behind: number }>, selected: ReadonlyArray<string>): string =>
+  Option.match(found, {
+    onNone: () => `no deep run recorded at the base ${base}`,
+    onSome: ({ health, behind }) => {
+      const at = [`${health.commit.slice(0, 8)}, ${behind} commits before the base`, `the base ${health.commit.slice(0, 8)}`][Number(behind === 0)]
+      const chosen = new Set(selected)
+      const ours = health.failed.filter((file) => chosen.has(file))
+      const others = health.failed.length - ours.length
+      if (health.failed.length === 0) return `deep run green at ${at}`
+      const named = Arr.match(ours, { onEmpty: () => "", onNonEmpty: (some) => ` on ${some.length} selected: ${some.join(" ")}` })
+      const rest = ["", `${[" ", "; "][Number(ours.length > 0)]}${others} more outside the selection`][Number(others > 0)]
+      return `BASE RED: the deep run at ${at} failed${named}${rest}`
+    },
+  })
 
 /** The merge check's two test runs, as argv lists: `--changed=<base>` over the roots, then the affected files, if any. */
 export const landRuns = (bun: string, base: string, files: ReadonlyArray<string>): ReadonlyArray<ReadonlyArray<string>> => [
@@ -143,7 +198,7 @@ export const mergeLegs = (base: string, changed: ReadonlyArray<string>, repo: Re
     onNonEmpty: (some) => ({ name: "types", argv: [...tools.typecheck(some), "--no-pretty"], note: `${some.length} projects` }),
   })
   // Code outside the packages (scenarios/, tests/) is still what tests import: `--changed` finds them.
-  const run = Arr.match([...own, ...code], {
+  const run = Arr.match([...own, ...code, ...tests], {
     onEmpty: () => skipped("tests", `no changed package or code${owed}`),
     onNonEmpty: () => ({ name: "tests", argv: [tools.bun, "scripts/gate.ts", "--tests", base, ...tests], note: `--changed=${base} + ${tests.length} affected${owed}` }),
   })

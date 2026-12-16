@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { it } from "effect-bun-test"
-import { affected, mergeLegs, owedAccepts, type Repo } from "./merge-check.ts"
+import { mergeLegs, owedAccepts, packageAffected, type Repo } from "./merge-check.ts"
 import * as Reach from "./reach.ts"
 
 const repo: Repo = {
@@ -30,6 +30,7 @@ const repo: Repo = {
       "scripts/daily.test.ts": ["all"],
       "scripts/verify-docs-reader.test.ts": [".claude/skills/**"],
     })[test] ?? [],
+  loads: () => new Set(),
   accepts: [],
   reaches: () => new Set(),
 }
@@ -38,34 +39,35 @@ const tools = { bun: "bun", oxlint: "oxlint", typecheck: (projects: ReadonlyArra
 
 test("a package's change runs the tests of each package whose package.json names it, and its own @reads all tests", () => {
   // cmd/orchestrate/server.test.ts imports @dotfiles/opencode-orchestrate, which `bun test --changed` does not follow.
-  expect(affected(repo, ["mods/orchestrate/primary.ts"])).toEqual(["cmd/orchestrate/server.test.ts", "mods/orchestrate/sqlite/boundary.test.ts"])
+  expect(packageAffected(repo, ["mods/orchestrate/primary.ts"])).toEqual(["cmd/orchestrate/server.test.ts", "mods/orchestrate/sqlite/boundary.test.ts"])
 })
 
 test("a package two workspace links away is not the land's: the full run after the land has it", () => {
-  expect(affected(repo, ["mods/orchestrate/primary.ts"])).not.toContain("sim/world.test.ts")
-  expect(affected(repo, ["cmd/orchestrate/server.ts"])).toEqual(["sim/world.test.ts"])
+  expect(packageAffected(repo, ["mods/orchestrate/primary.ts"])).not.toContain("sim/world.test.ts")
+  expect(packageAffected(repo, ["cmd/orchestrate/server.ts"])).toEqual(["sim/world.test.ts"])
 })
 
 test("a change no package depends on runs only what imports it and its own @reads all tests", () => {
-  expect(affected(repo, ["mods/prime/tui/table.ts"])).toEqual(["mods/prime/emphasis.test.ts"])
+  expect(packageAffected(repo, ["mods/prime/tui/table.ts"])).toEqual(["mods/prime/emphasis.test.ts"])
 })
 
 test("outside the packages a test root's folder is its own: scripts/ runs its @reads all tests, tests/ runs none", () => {
-  expect(affected(repo, ["tests/primaries/run.ts"])).toEqual([])
-  expect(affected(repo, ["scripts/daily.ts"])).toEqual(["scripts/daily.test.ts"])
+  expect(packageAffected(repo, ["tests/primaries/run.ts"])).toEqual([])
+  expect(packageAffected(repo, ["scripts/daily.ts"])).toEqual(["scripts/daily.test.ts"])
 })
 
 test("a narrow @reads runs its test only when it matches", () => {
-  expect(affected(repo, [".claude/skills/verify-opencode/SKILL.ts"])).toEqual(["scripts/verify-docs-reader.test.ts"])
+  expect(packageAffected(repo, [".claude/skills/verify-opencode/SKILL.ts"])).toEqual(["scripts/verify-docs-reader.test.ts"])
 })
 
-test("a docs-only change selects no test and runs no leg", () => {
-  expect(affected(repo, ["README.md", "AGENTS.md", "mods/prime/README.md"])).toEqual([])
-  expect(mergeLegs("base", ["README.md", "AGENTS.md"], repo, tools).map((leg) => [leg.name, leg.argv[0]])).toEqual([["lint", "true"], ["debt", "true"], ["types", "true"], ["tests", "true"]])
+test("a docs-only change selects no package's test and runs no leg but the @reads all tests, which read anything", () => {
+  expect(packageAffected(repo, ["README.md", "AGENTS.md", "mods/prime/README.md"])).toEqual([])
+  expect(mergeLegs("base", ["README.md", "AGENTS.md"], repo, tools).map((leg) => [leg.name, leg.argv[0]])).toEqual([["lint", "true"], ["debt", "true"], ["types", "true"], ["tests", "bun"]])
+  expect(mergeLegs("base", ["README.md", "AGENTS.md"], repo, tools).find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base", "mods/orchestrate/sqlite/boundary.test.ts", "mods/prime/emphasis.test.ts", "scripts/daily.test.ts"])
 })
 
 test("a root file, tests/ and scenarios/ select no test; the run after the land has them", () => {
-  expect(affected(repo, ["bun.lock", "package.json", "tsconfig.json", "effect-debt.json", "tests/primaries.test.ts", "scenarios/pool.ts"])).toEqual([])
+  expect(packageAffected(repo, ["bun.lock", "package.json", "tsconfig.json", "effect-debt.json", "tests/primaries.test.ts", "scenarios/pool.ts"])).toEqual([])
 })
 
 test("the pool panel land (4690871f..dd97f197) selects mods/status, its direct dependents and the changed tests", () => {
@@ -79,6 +81,7 @@ test("the pool panel land (4690871f..dd97f197) selects mods/status, its direct d
       { dir: "sim", name: "@dotfiles/opencode-sim", deps: ["@dotfiles/opencode-cmd-status", "@dotfiles/opencode-cmd-pool", "@dotfiles/opencode-status"] },
       { dir: "mods/prime", name: "@dotfiles/opencode-prime", deps: [] },
     ],
+    loads: () => new Set(),
     tests: [
       "mods/pool/fleet.test.ts",
       "mods/status/pane.test.ts",
@@ -111,7 +114,7 @@ test("the pool panel land (4690871f..dd97f197) selects mods/status, its direct d
     "scenarios/pool.ts",
     "tests/pool-fleet.test.ts",
   ]
-  expect(affected(status, changed)).toEqual([
+  expect(packageAffected(status, changed)).toEqual([
     "cmd/orchestrate/server.test.ts",
     "cmd/pool/server.test.ts",
     "cmd/pool/usage-wording.test.ts",
@@ -157,14 +160,14 @@ it.effect("on this repository, a new COMMANDS entry owes tests/cli-tree.test.ts,
     expect(owedAccepts(here, ["mods/leaf/model.ts"])).not.toContain("tests/cli-tree.test.ts")
   }))
 
-test("effect-debt.json alone runs the debt ratchet and nothing else", () => {
-  expect(mergeLegs("base", ["effect-debt.json"], repo, tools).map((leg) => [leg.name, leg.argv[0]])).toEqual([["lint", "true"], ["debt", "bun"], ["types", "true"], ["tests", "true"]])
+test("effect-debt.json alone runs the debt ratchet and the @reads all tests, nothing else", () => {
+  expect(mergeLegs("base", ["effect-debt.json"], repo, tools).map((leg) => [leg.name, leg.argv[0]])).toEqual([["lint", "true"], ["debt", "bun"], ["types", "true"], ["tests", "bun"]])
 })
 
 test("the legs typecheck the changed and dependent projects, the root's for a test root's folder outside the packages", () => {
   const legs = mergeLegs("base", ["mods/orchestrate/primary.ts", "scripts/daily.ts"], repo, tools)
   expect(legs.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "mods/orchestrate", "cmd/orchestrate", "--no-pretty"])
-  expect(legs.find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base", "cmd/orchestrate/server.test.ts", "mods/orchestrate/sqlite/boundary.test.ts", "scripts/daily.test.ts"])
+  expect(legs.find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base", "cmd/orchestrate/server.test.ts", "mods/orchestrate/sqlite/boundary.test.ts", "mods/prime/emphasis.test.ts", "scripts/daily.test.ts"])
 })
 
 // Two reds landed on main because their change selected neither leg (2026-12-02): the runner's FAIL line (d6948ad1,
@@ -173,7 +176,7 @@ test("the legs typecheck the changed and dependent projects, the root's for a te
 // noUncheckedIndexedAccess it did not pass. Both plans said "no changed package".
 test("a change to scenarios/ runs the --changed tests and typechecks the root project", () => {
   const runner = mergeLegs("base", ["scenarios/runner/main.ts"], repo, tools)
-  expect(runner.find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base"])
+  expect(runner.find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base", "mods/orchestrate/sqlite/boundary.test.ts", "mods/prime/emphasis.test.ts", "scripts/daily.test.ts"])
   expect(runner.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "--no-pretty"])
   const kept = mergeLegs("base", ["scenarios/kept/index.ts", "scenarios/kept/verify-machine.ts"], repo, tools)
   expect(kept.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "--no-pretty"])
