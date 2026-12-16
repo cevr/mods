@@ -107,7 +107,8 @@ const stoppedChild = (result: Result) => {
   const [cell] = toolParts(result.messages)
   expect(cell?.state.status).toBe("completed")
   expect((cell?.state.content ?? []).map((part) => part.text ?? "").join("")).toMatch(
-    /^read: running\nstopped: stopped, stopped\nagain: stopped, it was not running \(stopped\)\nlater: stopped\nlate file: none\nother: .*ses_\w+ is not a subagent of this session: a session reaches only its own subagents\.$/,
+    // Its handles are live: a restart gives them back dead, and the answer says so first (286da2d6).
+    /^\[not kept across restarts: h \(live\), late \(live\)\]\nread: running\nstopped: stopped, stopped\nagain: stopped, it was not running \(stopped\)\nlater: stopped\nlate file: none\nother: .*ses_\w+ is not a subagent of this session: a session reaches only its own subagents\.$/,
   )
   const notices = noticesOf(result).flatMap((text) => envelopes(text)).filter((each) => each.kind === "subagent")
   expect(notices).toHaveLength(1)
@@ -197,8 +198,11 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       const [cell] = toolParts(result.messages)
       expect(cell?.state.status).toBe("completed")
       const text = (cell?.state.content ?? []).map((part) => part.text ?? "").join("")
-      // The cell's last value is the JSON of what each handle's output was after each call.
-      const seen = JSON.parse(text) as Record<string, string>
+      // The answer names first the live handles a restart gives back dead (286da2d6); then the cell's last value, the
+      // JSON of what each handle's output was after each call.
+      const [note = "", ...value] = text.split("\n")
+      expect(note).toBe("[not kept across restarts: fg (live), bg (live), quick (live), both (live)]")
+      const seen = JSON.parse(value.join("\n")) as Record<string, string>
       expect(seen).toEqual({
         // A foreground command ended within the call: its handle carries the output, and a wait or a refresh after
         // it, which see nothing new, keep it.
