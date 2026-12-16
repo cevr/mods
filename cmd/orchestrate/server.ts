@@ -637,8 +637,29 @@ type HeldTiming = Pick<Mark, "hold" | "reason" | "opensAt"> & {
 }
 
 /** Render a confirmed hold, or an explicit legacy Wake receipt in a standalone install. */
+/**
+ * A latched start's answer, as the parent reads it: what came of its force first when it asked force (`forceNote`, as a
+ * started one's), then the latch, its hold's words, when it opens and what to do meanwhile.
+ */
+export const latchedText = (
+  latched: { readonly id: string; readonly child: string; readonly latched: { readonly force?: string } },
+  place: Place,
+  timing: { readonly opensAt: number; readonly recheck: Option.Option<number>; readonly words: string },
+): string => {
+  const { opensAt, recheck, words } = timing
+  return [
+    ...Option.toArray(Option.map(Option.fromUndefinedOr(latched.latched.force), forceNote)),
+    `The subagent is latched (sessionID: ${latched.child}, latch ${latched.id}). ${words}`,
+    `It starts by itself in the background when the latch opens, about ${timeOf(opensAt, place)}${Option.getOrElse(
+      Option.map(Option.filter(recheck, (at) => at < opensAt), (at) => `, or sooner: it is decided again at ${timeOf(at, place)}`),
+      () => "",
+    )}. You will be woken with its result, as for a background subagent.`,
+    "Go on with other work, or end your turn. Do not start it again, poll or wait for it. wake_list shows the latch; wake_cancel cancels it.",
+  ].join("\n")
+}
+
 const latchedResult = (latched: Model.LatchedStart, place: Place, timing: HeldTiming, observation: Option.Option<Observation>) => {
-  const { hold, reason, opensAt, recheck, words } = timing
+  const { hold, reason, opensAt, recheck } = timing
   const latch = {
     id: latched.id,
     hold,
@@ -648,14 +669,7 @@ const latchedResult = (latched: Model.LatchedStart, place: Place, timing: HeldTi
     opens: new Date(opensAt).toISOString(),
     local: local(opensAt, place),
   }
-  const output = [
-    `The subagent is latched (sessionID: ${latched.child}, latch ${latched.id}). ${words}`,
-    `It starts by itself in the background when the latch opens, about ${timeOf(opensAt, place)}${Option.getOrElse(
-      Option.map(Option.filter(recheck, (at) => at < opensAt), (at) => `, or sooner: it is decided again at ${timeOf(at, place)}`),
-      () => "",
-    )}. You will be woken with its result, as for a background subagent.`,
-    "Go on with other work, or end your turn. Do not start it again, poll or wait for it. wake_list shows the latch; wake_cancel cancels it.",
-  ].join("\n")
+  const output = latchedText(latched, place, timing)
   return {
     // `note` and `model` are what a kernel cell's handle reads of the answer (mods/kernel/worker/subagent-handle.ts).
     output: { sessionID: latched.child, status: "latched" as const, output, latch, ...tellingOf({ note: output, model: latched.latched.model }),

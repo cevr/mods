@@ -62,6 +62,14 @@ export const fastNotAsked = (model: string): string => `standard: ${model} is a 
 /** What a forced start says: an orchestrator's force, and the lines it passes, for this run alone. */
 export const FORCED = "forced by its orchestrator: this run passes the pool's spend-evenly lines (the month's and the week's) until it hands back or is stopped; every other hold still holds"
 
+/**
+ * What an orchestrator's forced start says when it latched on a hold force never passes (the 5-hour line, a provider's
+ * limit, a missing reading, a sign-in, the launch agreement, the Sabbath): the force is kept for its run, and passes
+ * the even lines once that hold opens.
+ */
+export const FORCED_HELD =
+  "forced by its orchestrator, and held now by a hold force never passes (below): once it opens, this run passes the pool's spend-evenly lines (the month's and the week's) until it hands back or is stopped"
+
 /** What a worker's force says: it is ignored. */
 export const FORCE_IGNORED = "force ignored: only an orchestrator (a root session or the orchestrator agent) may force a start, so this one is paced as any other"
 
