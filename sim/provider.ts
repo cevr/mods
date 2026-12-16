@@ -87,8 +87,10 @@ export interface Options {
   readonly quota?: (account: string) => FakeQuota
   /** The answer to each refresh of a known refresh token. Default: rotate at once; a `delayMs` is waited on the world's clock. */
   readonly token?: (account: string) => FakeTokenAnswer
-  /** Whether the usage endpoint answers an account's read with a 429 that names no end. Default never. */
+  /** Whether the usage endpoint answers an account's read with a 429; it names no end unless `usageRetryAfter` gives one. Default never. */
   readonly usageRefused?: (account: string) => boolean
+  /** The `retry-after` header a refused usage read answers with, as sent; none names none. Default none. */
+  readonly usageRetryAfter?: (account: string) => Option.Option<string>
   /** The reset grants the usage endpoint lists for an account (asked with `?cedar_ember=1`). Default none. */
   readonly grants?: (account: string) => ReadonlyArray<FakeGrant>
   /** The answer to a claim of a grant. Default `reset`, and `already_used` for a request id claimed before. */
@@ -367,7 +369,11 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
     }
     if (options.usageRefused?.(account) === true) {
       record(request, path, account, 429)
-      return json(errorBody("rate_limit_error", "Rate limited."), 429, { "anthropic-ratelimit-requests-remaining": "0" })
+      const retryAfter = Option.flatMap(Option.fromUndefinedOr(options.usageRetryAfter), (ask) => ask(account))
+      return json(errorBody("rate_limit_error", "Rate limited."), 429, {
+        "anthropic-ratelimit-requests-remaining": "0",
+        ...Option.match(retryAfter, { onNone: () => ({}), onSome: (value) => ({ "retry-after": value }) }),
+      })
     }
     record(request, path, account, 200)
     const quota = quotaOf(account)

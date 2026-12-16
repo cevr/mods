@@ -79,8 +79,29 @@ export const unreadOfStatus = (status: number): UnreadCause =>
   )
 
 /** A login last failed to return a usage reading; `nextTryAt` bounds when the next read is tried. */
-export const UsageReadFailure = Schema.Struct({ failedAt: Schema.Finite, nextTryAt: Schema.Finite })
+export const UsageReadFailure = Schema.Struct({
+  failedAt: Schema.Finite,
+  nextTryAt: Schema.Finite,
+  /** Consecutive rate-limited usage reads behind this failure, from 1; absent for another cause or an older record. */
+  tries: Schema.optionalKey(Schema.Number),
+})
 export type UsageReadFailure = typeof UsageReadFailure.Type
+
+/** The longest back-off floor between consecutive rate-limited usage reads: 120 s. */
+export const USAGE_BACKOFF_MAX_MS = 2 * FIRST_USAGE_RETRY_MS
+
+/**
+ * How long a failed usage read waits before the next one. A rate-limited read
+ * waits for the longer of what its endpoint asked (`asked`, its `retry-after`)
+ * and its back-off floor: 60 s after the first in a row (`tries` from 1),
+ * doubling to 120 s after the next and capped there. Any other cause waits what
+ * it asked for, else 60 s, as before.
+ */
+export const usageBackoffMs = (asked: Option.Option<number>, tries: number, rateLimited: boolean): number => {
+  if (!rateLimited) return Option.getOrElse(asked, () => FIRST_USAGE_RETRY_MS)
+  const floor = Math.min(FIRST_USAGE_RETRY_MS * 2 ** Math.max(tries - 1, 0), USAGE_BACKOFF_MAX_MS)
+  return Math.max(Option.getOrElse(asked, () => 0), floor)
+}
 
 export const QuotaStatus = Schema.Literals(["allowed", "allowed_warning", "rejected"])
 export type QuotaStatus = typeof QuotaStatus.Type

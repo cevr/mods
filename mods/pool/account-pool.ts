@@ -33,7 +33,7 @@ import {
   stepIdentity,
   WINDOW_MS,
 } from "./accounts.ts"
-import { carryOver, causeOnlyMark, failedUsageReadCause, FIRST_USAGE_RETRY_MS, QuotaReading, RefusalScope, TRACKED_WINDOWS, UsageReadFailure, windowReading } from "./quota.ts"
+import { carryOver, causeOnlyMark, failedUsageReadCause, QuotaReading, RefusalScope, TRACKED_WINDOWS, UsageReadFailure, usageBackoffMs, windowReading } from "./quota.ts"
 import { SIGN_IN_REASON, tryAgainAt } from "./usage-text.ts"
 import { Hold } from "./status.ts"
 import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay } from "./hold.ts"
@@ -804,6 +804,8 @@ const liftRegion = (state: AccountPoolState, command: LiftRegion, now: number): 
 export const FailUsageRead = Schema.TaggedStruct("FailUsageRead", {
   credentialID: Schema.String,
   retryAfterMs: Schema.optionalKey(Schema.Finite),
+  /** The failed answer was a rate limit (429): its read backs off at least 60 s, then 120 s. */
+  rateLimited: Schema.optionalKey(Schema.Boolean),
 })
 export interface FailUsageRead extends Schema.Schema.Type<typeof FailUsageRead> {}
 
@@ -817,13 +819,27 @@ export declare namespace FailUsageRead {
   export type Rejections = never
 }
 
-const failUsageRead = (command: FailUsageRead, now: number): Effect.Effect<ReadonlyArray<UsageReadFailed>> =>
-  Effect.succeed([
+const failUsageRead = (state: AccountPoolState, command: FailUsageRead, now: number): Effect.Effect<ReadonlyArray<UsageReadFailed>> => {
+  const previous = Option.fromUndefinedOr(state.usageReadFailures[command.credentialID])
+  // A failed attempt inside a rate-limited wait already set changes nothing: the next read waits for it.
+  if (Option.exists(previous, (failure) => Option.isSome(Option.fromUndefinedOr(failure.tries)) && failure.nextTryAt > now)) return Effect.succeed([])
+  const retryAfterMs = Option.fromUndefinedOr(command.retryAfterMs)
+  if (command.rateLimited !== true) {
+    return Effect.succeed([
+      UsageReadFailed.make({
+        credentialID: command.credentialID,
+        failure: { failedAt: now, nextTryAt: now + usageBackoffMs(retryAfterMs, 0, false) },
+      }),
+    ])
+  }
+  const tries = Option.getOrElse(Option.flatMap(previous, (failure) => Option.fromUndefinedOr(failure.tries)), () => 0) + 1
+  return Effect.succeed([
     UsageReadFailed.make({
       credentialID: command.credentialID,
-      failure: { failedAt: now, nextTryAt: now + Option.getOrElse(Option.fromUndefinedOr(command.retryAfterMs), () => FIRST_USAGE_RETRY_MS) },
+      failure: { failedAt: now, nextTryAt: now + usageBackoffMs(retryAfterMs, tries, true), tries },
     }),
   ])
+}
 
 // ── The aggregate ──
 
@@ -861,7 +877,7 @@ export const AccountPool = (rules: Rules): Decider<AccountPoolState, Command, Ev
       case "TakeReading":
         return takeReading(state, command, now)
       case "FailUsageRead":
-        return failUsageRead(command, now)
+        return failUsageRead(state, command, now)
       case "RefuseRequest":
         return refuseRequest(state, command, now)
       case "RecordStep":
