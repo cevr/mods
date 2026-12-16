@@ -2,7 +2,7 @@
 // look at a shell; a second one answers TURN_ENDS in place of the handle's text, and marks the result's metadata
 // `turnEnds: true` (TURN_ENDS_KEY): the host then ends the turn once the result is recorded (the fork's
 // session/runner/step.ts `TURN_ENDS`), and a cell's call throws the answer (./toolbox.ts). Each session's turn starts at its
-// `experimental.wake`; a repeated sleep-then-look poll (`run`: one command, or a bare sleep and the next call's look) ends the turn the same way, POLL_ENDS its answer. Its `execute.before` refuses a foreground wait-until loop, and a
+// `experimental.wake`; a repeated sleep-then-look poll (`run`: one command, or a bare sleep and the next call's look) ends the turn the same way, POLL_ENDS its answer. Its `execute.before` refuses a foreground wait-until loop, a foreground sleep of 10 s or more, and a background PID-watcher loop, and a
 // sleep that repeats the last poll, before it sleeps (`screen`); a deleted session's looks go (`forget`, from the plugin's own `session.deleted` handler).
 import { type Plugin, Tool } from "@opencode/plugin/effect"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"

@@ -144,8 +144,22 @@ export const LOOP_REFUSED = "a foreground wait-until loop; refused before it ran
 export const loopRefusedText = (seconds: number) =>
   `${LOOP_REFUSED} (it sleeps ${seconds} s a round until a look passes, holding your turn while nothing can wake you early). Run the same loop with background: true and end your turn: it ends when the look passes, and its end notice wakes you. Or ${WAKE_TOOLS}`
 
+/** The first words of a background PID-watcher loop's refusal. */
+export const PID_WATCH_REFUSED = "a background PID-watcher loop; refused before it ran"
+
+/** The refusal of a background loop that polls a PID with sleep: wait on the shell or job instead. */
+export const pidWatchRefusedText = () =>
+  `${PID_WATCH_REFUSED} (it loops over a process ID with a sleep, holding a background shell while the work can be waited on). Wait for the shell or job instead: use h.wait() in a cell ({ action: "wait", id, ms } outside one), or the job's wait, or start a monitor that wakes you when the work ends; then end your turn.`
+
 /** The least sleep, in seconds, after which a look in the same command is refused at its first use. */
 export const LOOK_POLL_SECONDS = 10
+
+/** The first words of a foreground sleep's refusal: a sleep of LOOK_POLL_SECONDS or more, alone or beside only idle commands. */
+export const SLEEP_REFUSED = "a foreground sleep; refused before it slept"
+
+/** The refusal of a first foreground sleep: the way that works, in the same breath. */
+export const sleepRefusedText = (seconds: number) =>
+  `${SLEEP_REFUSED} (it sleeps ${seconds} s, holding your turn while nothing can wake you early). Do not sleep to wait: ${WAKE_TOOLS}`
 
 /** The first words of a look-poll's refusal: a sleep of LOOK_POLL_SECONDS or more and then a look, in one command. */
 export const LOOK_POLL_REFUSED = "a foreground sleep-then-look; refused before it slept"
@@ -159,7 +173,7 @@ export const POLL_REFUSED = "a repeated sleep-then-look; refused before it slept
 
 /** The refusal of a repeated sleep or sleep-then-look, naming the last poll's sleep. */
 export const pollRefusedText = (last: Poll) =>
-  `${POLL_REFUSED} (you slept ${last.seconds} s and looked a moment ago). End your turn instead of sleeping again: ${WAKE_TOOLS}`
+  `${POLL_REFUSED} (you slept ${last.seconds} s a moment ago). End your turn instead of sleeping again: ${WAKE_TOOLS}`
 
 /** The commands that look at work's state (`kill -0` too: `isLook`). */
 const LOOKERS = new Set([
@@ -257,13 +271,16 @@ const decodeRun = Schema.decodeUnknownOption(RunInput)
 
 /**
  * What a foreground shell call runs, for the poll rule: a wait-until `loop` (a loop of looks and sleeps alone, sleeping
- * POLL_MIN_SECONDS or more a round: `while ! grep -q DONE log; do sleep 15; done`); a sleep-then-look `poll`; a bare
- * `sleep` of POLL_MIN_SECONDS or more and nothing else; a `look` that sleeps not at all; or `other` (a background run,
- * a real command, a backoff). `seconds` is a loop's sleep a round.
+ * POLL_MIN_SECONDS or more a round: `while ! grep -q DONE log; do sleep 15; done`); a sleep-then-look `poll`; a
+ * `sleep` of POLL_MIN_SECONDS or more, alone or beside only idle commands (`sleep 90; echo waited`); a `look` that
+ * sleeps not at all; or `other` (a real command, a backoff). A background run is `pid-watch` when it is a
+ * while/until loop over kill -0, ps -p or pgrep with a sleep in its body, and `other` otherwise. `seconds` is a
+ * loop's sleep a round and a sleep's length.
  */
 export type RunKind =
   | { readonly is: "poll"; readonly seconds: number; readonly loops: boolean }
   | { readonly is: "sleep" | "loop"; readonly seconds: number }
+  | { readonly is: "pid-watch" }
   | { readonly is: "look" | "other" }
 
 const OTHER: RunKind = { is: "other" }
@@ -271,8 +288,16 @@ const OTHER: RunKind = { is: "other" }
 /** What a shell call's input runs. */
 export const kindOf = (input: Schema.Json): RunKind =>
   decodeRun(input).pipe(
-    Option.filter((run) => run.background !== true),
-    Option.match({ onNone: () => OTHER, onSome: (run) => kindOfCommand(run.command) }),
+    Option.match({
+      onNone: () => OTHER,
+      onSome: (run) => {
+        if (run.background === true) {
+          if (isPidWatcher(run.command)) return { is: "pid-watch" }
+          return OTHER
+        }
+        return kindOfCommand(run.command)
+      },
+    }),
   )
 
 /** The poll a shell call's input runs, if it is one. */
@@ -415,8 +440,72 @@ export const tokensOf = (line: string): ReadonlyArray<Token> => {
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"])
 /** The words that may stand before a command and run it: env (its flags and assignments too), exec and the like. */
 const RUNNERS = new Set(["env", "exec", "command", "nohup", "setsid", "time"])
+/** The flags of timeout that take a value in the next word. */
+const TIMEOUT_VALUE_FLAGS = new Set(["-s", "-k", "--signal", "--kill-after"])
+/** The flags of env that take a value in the next word. */
+const ENV_VALUE_FLAGS = new Set(["-u", "-C", "-S", "--unset", "--chdir", "--split-string"])
+/** Whether a word is a timeout duration like 30, 5s or 1.5m. */
+const isDuration = (word: string) => /^\d+(?:\.\d+)?[smhd]?$/.test(word)
 /** How many -c scripts a command is unwrapped through, nested or side by side. */
 export const UNWRAPS = 4
+
+/**
+ * The command and its arguments after any prefix words, leaders, assignments, flags and runners: timeout's options
+ * and duration and env's options and assignments are leaders, not the command, so `timeout 30 gh run watch` and
+ * `env X=1 gh run watch` run `gh run watch`.
+ */
+/** The index past timeout at this word: its flags, their values and its duration. */
+const pastTimeout = (words: ReadonlyArray<string>, at: number): number => {
+  let index = at + 1
+  while (index < words.length && words[index]!.startsWith("-")) {
+    const flag = words[index]!
+    index += 1
+    if (TIMEOUT_VALUE_FLAGS.has(flag)) index += 1
+  }
+  if (index < words.length && isDuration(words[index]!)) index += 1
+  return index
+}
+
+/** The index past env at this word: its flags, their values and its assignments. */
+const pastEnv = (words: ReadonlyArray<string>, at: number): number => {
+  let index = at + 1
+  while (index < words.length) {
+    const arg = words[index]!
+    if (arg === "--") return index + 1
+    if (arg.startsWith("-")) {
+      index += 1
+      if (ENV_VALUE_FLAGS.has(arg)) index += 1
+      continue
+    }
+    if (ASSIGNMENT.test(arg)) {
+      index += 1
+      continue
+    }
+    return index
+  }
+  return index
+}
+
+const commandRest = (words: ReadonlyArray<string>): ReadonlyArray<string> => {
+  let index = 0
+  while (index < words.length) {
+    const word = words[index]!
+    if (word === "timeout") {
+      index = pastTimeout(words, index)
+      continue
+    }
+    if (word === "env") {
+      index = pastEnv(words, index)
+      continue
+    }
+    if (LEADERS.has(word) || ASSIGNMENT.test(word) || RUNNERS.has(word) || word.startsWith("-")) {
+      index += 1
+      continue
+    }
+    break
+  }
+  return Arr.drop(words, index)
+}
 
 /** The shell named by a word, a path to one too (/bin/sh). */
 const shellNamed = (word: string) => SHELLS.has(word.slice(word.lastIndexOf("/") + 1))
@@ -444,20 +533,53 @@ interface Wrap {
   readonly script: string
 }
 
+/** The index past a timeout prefix at this token: its flags, their values and its duration. */
+const timeoutEnd = (tokens: ReadonlyArray<Token>, at: number): number => {
+  let index = at + 1
+  let value = false
+  while (index < tokens.length && !tokens[index]!.op) {
+    const token = tokens[index]!
+    if (value) {
+      value = false
+      index += 1
+      continue
+    }
+    if (token.text.startsWith("-")) {
+      value = TIMEOUT_VALUE_FLAGS.has(token.text)
+      index += 1
+      continue
+    }
+    if (isDuration(token.text)) index += 1
+    return index
+  }
+  return index
+}
+
 /** The first sh -c script in a line: the span from the shell through its last argument, and the script unquoted. */
 const firstWrap = (line: string): Option.Option<Wrap> => {
   const tokens = tokensOf(line)
   let starts = true
   let runner = false
-  for (const [index, token] of tokens.entries()) {
+  let index = 0
+  while (index < tokens.length) {
+    const token = tokens[index]!
     if (token.op) {
       starts = true
       runner = false
+      index += 1
       continue
     }
-    if (!starts) continue
+    if (!starts) {
+      index += 1
+      continue
+    }
+    if (token.text === "timeout") {
+      index = timeoutEnd(tokens, index)
+      continue
+    }
     if (LEADERS.has(token.text) || ASSIGNMENT.test(token.text) || RUNNERS.has(token.text) || (runner && token.text.startsWith("-"))) {
       runner ||= RUNNERS.has(token.text)
+      index += 1
       continue
     }
     starts = false
@@ -465,10 +587,12 @@ const firstWrap = (line: string): Option.Option<Wrap> => {
       Option.filter(Option.some(index), () => shellNamed(token.text)),
       (shell) => Option.flatMap(scriptIndex(tokens, shell), (at) => Option.fromUndefinedOr(tokens[at])),
     )
-    if (Option.isNone(script)) continue
-    const args = Arr.takeWhile(tokens.slice(index), (each) => !each.op)
-    const end = Option.match(Arr.last(args), { onNone: () => token.end, onSome: (each) => each.end })
-    return Option.some({ start: token.start, end, script: script.value.text })
+    if (Option.isSome(script)) {
+      const args = Arr.takeWhile(tokens.slice(index), (each) => !each.op)
+      const end = Option.match(Arr.last(args), { onNone: () => token.end, onSome: (each) => each.end })
+      return Option.some({ start: token.start, end, script: script.value.text })
+    }
+    index += 1
   }
   return Option.none()
 }
@@ -490,8 +614,8 @@ export const unwrapped = (line: string): string => {
 
 /** One segment's part in a command: its command's name, what it sleeps, whether it looks or works, and whether it opens or closes a loop. */
 const segmentOf = (words: ReadonlyArray<string>) => {
-  // A runner (env, exec, nohup) and its flags stand before the command it runs.
-  const rest = Arr.dropWhile(words, (word) => LEADERS.has(word) || ASSIGNMENT.test(word) || RUNNERS.has(word) || word.startsWith("-"))
+  // A runner (env, timeout, exec, nohup) and its flags, assignments and duration stand before the command it runs.
+  const rest = commandRest(words)
   const name = Arr.head(rest)
   const sleeps = Option.exists(name, (word) => word === "sleep")
   const looks = !sleeps && isLook(rest)
@@ -506,10 +630,55 @@ const segmentOf = (words: ReadonlyArray<string>) => {
   }
 }
 
+/** A segment's words, after trimming. */
+const wordsOf = (part: string): ReadonlyArray<string> => part.trim().split(/\s+/).filter((word) => word.length > 0)
+
+/**
+ * A command line unwrapped from shell -c scripts, its quoted text blanked (an echo, a file written runs nothing) and
+ * its redirects blanked so a redirect's `&` is no background job.
+ */
+const plainOf = (command: string) =>
+  unwrapped(command).replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, " Q ").replace(/\d*>&\d*|&>/g, " R ")
+
+/** Whether a segment's command waits on a PID: kill -0, ps -p or pgrep. */
+const isPidLook = (rest: ReadonlyArray<string>): boolean =>
+  Option.match(Arr.head(rest), {
+    onNone: () => false,
+    onSome: (name) => {
+      if (name === "pgrep") return true
+      if (name === "kill") return Option.exists(Arr.get(rest, 1), (flag) => flag === "-0")
+      if (name === "ps") return rest.some((word) => word === "-p" || (word.startsWith("-p") && word.length > 2))
+      return false
+    },
+  })
+
+/** Whether a command is a while/until loop over a PID (kill -0, ps -p, pgrep) with a sleep in its body. */
+const isPidWatcher = (command: string): boolean => {
+  const parts = plainOf(command).split(/(&&|\|\||[;|&\n])/)
+  let depth = 0
+  let opened = false
+  let pid = false
+  let slept = false
+  for (const [index, part] of parts.entries()) {
+    if (index % 2 === 1) continue
+    const words = wordsOf(part)
+    const segment = segmentOf(words)
+    if (segment.opens) {
+      depth += 1
+      opened ||= words.some((word) => word === "while" || word === "until")
+    }
+    if (depth > 0) {
+      if (isPidLook(commandRest(words))) pid = true
+      if (Option.exists(segment.name, (name) => name === "sleep")) slept = true
+    }
+    if (segment.closes) depth = Math.max(0, depth - 1)
+  }
+  return opened && pid && slept
+}
+
 /** What a command runs: a poll when it sleeps POLL_MIN_SECONDS or more and looks after (or loops). */
 const kindOfCommand = (command: string): RunKind => {
-  // Quoted text (an echo, a file written) runs nothing, save a shell's `-c` script, which runs; a redirect's `&` is no background job.
-  const plain = unwrapped(command).replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, " Q ").replace(/\d*>&\d*|&>/g, " R ")
+  const plain = plainOf(command)
   // Segments at even indexes, each followed by its separator.
   const parts = plain.split(/(&&|\|\||[;|&\n])/)
   let seconds = 0
@@ -525,7 +694,7 @@ const kindOfCommand = (command: string): RunKind => {
   const names: Array<string> = []
   for (const [index, part] of parts.entries()) {
     if (index % 2 === 1) continue
-    const words = part.trim().split(/\s+/).filter((word) => word.length > 0)
+    const words = wordsOf(part)
     const segment = segmentOf(words)
     if (segment.opens) {
       loops = true
@@ -563,7 +732,7 @@ const kindOfRun = (run: {
   if (Option.isSome(run.watch)) return { is: "loop", seconds: run.watch.value }
   if (loop.looked && !loop.worked && loop.seconds >= POLL_MIN_SECONDS) return { is: "loop", seconds: loop.seconds }
   if (run.looked && seconds >= POLL_MIN_SECONDS) return { is: "poll", seconds, loops: run.loops }
-  if (run.names.every((name) => name === "sleep") && seconds >= POLL_MIN_SECONDS) return { is: "sleep", seconds }
+  if (run.names.every((name) => name === "sleep" || IDLE.has(name)) && seconds >= POLL_MIN_SECONDS) return { is: "sleep", seconds }
   if (run.looks && seconds === 0 && !run.loops) return { is: "look" }
   return OTHER
 }
@@ -645,18 +814,21 @@ export const makeLooks = () => {
     },
     /**
      * A foreground shell call about to run, judged before it sleeps: a wait-until loop is refused at once, and so is a
-     * sleep of LOOK_POLL_SECONDS or more and then a look outside a loop; a sleep or a
-     * sleep-then-look that repeats the session's last poll or bare sleep (the same turn, or starting within
+     * foreground sleep of LOOK_POLL_SECONDS or more (alone, or beside only idle commands) and a sleep of
+     * LOOK_POLL_SECONDS or more and then a look outside a loop; a background PID-watcher loop is refused at once; a
+     * sleep or a sleep-then-look that repeats the session's last poll or bare sleep (the same turn, or starting within
      * `repeatWindow` of its end) is refused before it sleeps. The refusal's words, or none.
      */
     refuse: (sessionID: string, input: Schema.Json, at: number): Option.Option<string> => {
       const kind = kindOf(input)
+      if (kind.is === "pid-watch") return Option.some(pidWatchRefusedText())
       if (kind.is === "loop") return Option.some(loopRefusedText(kind.seconds))
       if (kind.is !== "poll" && kind.is !== "sleep") return Option.none()
       const turn = turnOf(sessionID)
       const lasts = Arr.getSomes([Option.fromUndefinedOr(polls.get(sessionID)), Option.fromUndefinedOr(slept.get(sessionID))])
       const repeated = Arr.findFirst(lasts, (last) => last.turn === turn || at - last.at <= repeatWindow(Math.max(kind.seconds, last.seconds)))
       if (Option.isSome(repeated)) return Option.some(pollRefusedText(repeated.value))
+      if (kind.is === "sleep" && kind.seconds >= LOOK_POLL_SECONDS) return Option.some(sleepRefusedText(kind.seconds))
       if (kind.is === "poll" && !kind.loops && kind.seconds >= LOOK_POLL_SECONDS) return Option.some(lookPollRefusedText(kind.seconds))
       return Option.none()
     },

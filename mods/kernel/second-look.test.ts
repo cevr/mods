@@ -11,13 +11,16 @@ import {
   LOOK_POLL_REFUSED,
   LOOP_REFUSED,
   makeLooks,
+  PID_WATCH_REFUSED,
   pollEndsText,
   POLL_ENDS,
   pollOf,
   POLL_REFUSED,
   rowEndsText,
   seenOf,
+  SLEEP_REFUSED,
   TURN_ENDS,
+  type RunKind,
   turnEndsText,
   type Look,
   type Sight,
@@ -321,7 +324,7 @@ describe("a foreground wait refused before it sleeps (law: waits without sleep p
       { command: "while ! grep -q '^EXIT' run.log; do sleep 20; done; tail -3 run.log", background: true },
       { command: "until curl -sf localhost:3000; do sleep 1; done" },
       { command: "while [ $i -lt 100 ]; do bun snap.ts > out/$i.txt; i=$((i+1)); sleep 30; done" },
-      { command: "sleep 280" },
+      { command: "sleep 9" },
     ])
       expect(refusal(input), input.command).toBeUndefined()
     // A first sleep-then-look of 10 s or more is refused (it was allowed before the 2026-12-15 data).
@@ -331,7 +334,7 @@ describe("a foreground wait refused before it sleeps (law: waits without sleep p
   test("a repeated sleep or sleep-then-look is refused before it sleeps: in the same turn, or within the repeat window", () => {
     const looks = makeLooks()
     looks.woke("ses_a")
-    expect(Option.isNone(looks.refuse("ses_a", { command: "sleep 280" }, 0))).toBe(true)
+    expect(Option.getOrUndefined(looks.refuse("ses_a", { command: "sleep 280" }, 0))).toStartWith(SLEEP_REFUSED)
     looks.run("ses_a", { command: "sleep 280" }, 280_000)
     looks.woke("ses_a")
     // The WB session's sleep 280 then sleep 240: the second never sleeps.
@@ -343,8 +346,8 @@ describe("a foreground wait refused before it sleeps (law: waits without sleep p
     const text = Option.getOrUndefined(other.refuse("ses_a", { command: "sleep 230; tail -3 gate2.log" }, 250_000))
     expect(text).toStartWith(POLL_REFUSED)
     expect(text).toContain("background: true")
-    // Past the window, in a later turn, a bare sleep runs (a sleep-then-look of 10 s or more is refused at its first use).
-    expect(Option.isNone(other.refuse("ses_a", { command: "sleep 230" }, 240_000 + 2 * 240_000 + 1))).toBe(true)
+    // Past the window, in a later turn, a bare sleep is refused as a sleep, not as a repeat.
+    expect(Option.getOrUndefined(other.refuse("ses_a", { command: "sleep 230" }, 240_000 + 2 * 240_000 + 1))).toStartWith(SLEEP_REFUSED)
     // A look with no sleep is never refused before it runs.
     expect(Option.isNone(other.refuse("ses_a", { command: "tail -3 gate2.log" }, 250_000))).toBe(true)
   })
@@ -403,7 +406,7 @@ describe("a poll hidden in a shell's -c script, a gh watch, a first look-poll (l
     }
   })
 
-  test("stays allowed: quoted text that names a sleep, a short sleep, a bare first sleep, a first look-poll under 10 s, background, a script file", () => {
+  test("stays allowed: quoted text that names a sleep, a short sleep, a bare first short sleep, a first look-poll under 10 s, background, a script file", () => {
     const allowed: ReadonlyArray<{ readonly command: string; readonly background?: boolean }> = [
       { command: 'echo "sleep 5"' },
       { command: "echo 'while true; do sleep 30; tail x; done' > notes.md" },
@@ -412,8 +415,8 @@ describe("a poll hidden in a shell's -c script, a gh watch, a first look-poll (l
       { command: `gh pr create --title "watch: gh run watch" --body "sleep 30; tail x"` },
       { command: "sh -c 'sleep 2; tail -5 server.log'" },
       { command: 'bash -c "sleep 0.5 && pgrep -f vite"' },
-      { command: "sleep 240" },
-      { command: "bash -c 'sleep 240'" },
+      { command: "sleep 9" },
+      { command: "bash -c 'sleep 9'" },
       { command: "sleep 8; tail -5 gate.log" },
       { command: "bash -c 'while ! grep -q DONE run.log; do sleep 20; done'", background: true },
       { command: "gh run watch 123", background: true },
@@ -460,6 +463,149 @@ describe("a poll hidden in a shell's -c script, a gh watch, a first look-poll (l
         expect(kindOf({ command: wrapped }), wrapped).toEqual(kindOf({ command }))
         expect(refusal({ command: wrapped }), wrapped).toBe(refusal({ command }))
       }
+    }
+  })
+})
+
+describe("a padded sleep, a wrapped watch and a background PID watcher (law: second look catches padded sleeps)", () => {
+  const refusal = (input: Schema.Json) => Option.getOrUndefined(makeLooks().refuse("ses_a", input, 0))
+  const single = (script: string) => `'${script.replaceAll("'", "'\\''")}'`
+  const double = (script: string) => `"${script.replaceAll(/[\\"$`]/g, (char) => `\\${char}`)}"`
+  const wraps: ReadonlyArray<readonly [string, (script: string) => string]> = [
+    ["sh -c single", (script) => `sh -c ${single(script)}`],
+    ["sh -c double", (script) => `sh -c ${double(script)}`],
+    ["bash -lc single", (script) => `bash -lc ${single(script)}`],
+    ["bash -c double", (script) => `bash -c ${double(script)}`],
+  ]
+
+  type SleepCase =
+    | { readonly command: string; readonly verdict: "sleep-refused"; readonly seconds: number }
+    | { readonly command: string; readonly verdict: "allowed" }
+  const sleepCases: ReadonlyArray<SleepCase> = [
+    // (1) a foreground sleep of 10 s or more, alone or with only idle companions, at any position and join.
+    { command: "sleep 10", verdict: "sleep-refused", seconds: 10 },
+    { command: "sleep 90; echo waited", verdict: "sleep-refused", seconds: 90 },
+    { command: "sleep 120; date", verdict: "sleep-refused", seconds: 120 },
+    { command: "echo waited; sleep 90", verdict: "sleep-refused", seconds: 90 },
+    { command: "date && sleep 120", verdict: "sleep-refused", seconds: 120 },
+    { command: "sleep 15 && true", verdict: "sleep-refused", seconds: 15 },
+    { command: "date\nsleep 15\nprintf done", verdict: "sleep-refused", seconds: 15 },
+    { command: "true; sleep 20; :; printf '%s\\n' ok; echo waited; date", verdict: "sleep-refused", seconds: 20 },
+    // (4) still allowed: a sleep under 10 s, and a sleep beside a real command.
+    { command: "sleep 5", verdict: "allowed" },
+    { command: "sleep 9; echo waited", verdict: "allowed" },
+    { command: "sleep 0.5 && date", verdict: "allowed" },
+    { command: "sleep 5; curl -sf localhost:3000", verdict: "allowed" },
+    { command: "sleep 5; bun run build", verdict: "allowed" },
+    { command: "sleep 15; bun run build", verdict: "allowed" },
+    { command: "sleep 15; bun test x.test.ts", verdict: "allowed" },
+    { command: "echo start; sleep 15; git status", verdict: "allowed" },
+  ]
+
+  test("table: a foreground sleep of 10 s or more, alone or with only idle companions, is refused as a sleep; short sleeps and sleeps beside real work stay allowed", () => {
+    for (const row of sleepCases) {
+      const text = refusal({ command: row.command })
+      if (row.verdict === "allowed") {
+        expect(text, row.command).toBeUndefined()
+        continue
+      }
+      expect(kindOf({ command: row.command }), row.command).toEqual({ is: "sleep", seconds: row.seconds })
+      expect(text, row.command).toStartWith(SLEEP_REFUSED)
+      for (const words of ["background: true", "end your turn", "h.wait", "monitor", "job"]) expect(text, row.command).toContain(words)
+    }
+  })
+
+  test("a padded sleep wrapped in sh -c or bash -lc quotes is refused with the same words", () => {
+    for (const row of sleepCases) {
+      if (row.verdict !== "sleep-refused") continue
+      for (const [name, wrap] of wraps) {
+        const command = wrap(row.command)
+        expect(kindOf({ command }), `${name}: ${command}`).toEqual({ is: "sleep", seconds: row.seconds })
+        expect(refusal({ command }), `${name}: ${command}`).toBe(refusal({ command: row.command }))
+      }
+    }
+  })
+
+  const watchCases: ReadonlyArray<{ readonly command: string; readonly base: string }> = [
+    { command: "timeout 5400 gh pr checks 22660 --watch", base: "gh pr checks 22660 --watch" },
+    { command: "timeout 30 gh run watch 123", base: "gh run watch 123" },
+    { command: "env X=1 gh pr checks 42 --watch", base: "gh pr checks 42 --watch" },
+    { command: "env X=1 gh run watch 123", base: "gh run watch 123" },
+    { command: "timeout 5400 env X=1 gh pr checks 42 --watch", base: "gh pr checks 42 --watch" },
+    { command: "env X=1 timeout 30 gh run watch 123", base: "gh run watch 123" },
+  ]
+
+  test("table: timeout <dur> and env X=1 are leaders, so a wrapped watch is refused as a loop exactly as the bare watch is; timeout around a real command stays allowed", () => {
+    for (const row of watchCases) {
+      const text = refusal({ command: row.command })
+      expect(kindOf({ command: row.command }), row.command).toEqual(kindOf({ command: row.base }))
+      expect(text, row.command).toBe(refusal({ command: row.base }))
+      expect(text, row.command).toStartWith(LOOP_REFUSED)
+      for (const [name, wrap] of wraps) {
+        const command = wrap(row.command)
+        expect(kindOf({ command }), `${name}: ${command}`).toEqual(kindOf({ command: row.base }))
+        expect(refusal({ command }), `${name}: ${command}`).toBe(refusal({ command: row.base }))
+      }
+    }
+    for (const command of ["timeout 30 some-test", "timeout 30 bun test", "env X=1 bun test x.test.ts", "timeout 30 env X=1 some-test"])
+      expect(refusal({ command }), command).toBeUndefined()
+  })
+
+  const pidWatchers = [
+    "while kill -0 $pid; do sleep 5; done",
+    "while kill -0 12345 2>/dev/null; do sleep 15; done",
+    "until ! kill -0 $pid 2>/dev/null; do sleep 10; done",
+    "while ps -p 12345 >/dev/null; do sleep 10; done",
+    "until ps -p $pid >/dev/null; do sleep 20; done",
+    "while pgrep -f server >/dev/null; do sleep 30; done",
+    "until pgrep -f build; do sleep 5; done",
+    "while true; do kill -0 $pid || break; sleep 10; done",
+  ]
+
+  test("table: a background while/until PID watcher with a sleep is refused, naming h.wait(), monitor and job; a background file or URL poll stays allowed", () => {
+    for (const command of pidWatchers) {
+      const text = refusal({ command, background: true })
+      expect(text, command).toStartWith(PID_WATCH_REFUSED)
+      for (const words of ["h.wait()", "monitor", "job"]) expect(text, command).toContain(words)
+      expect(refusal({ command }), command).toStartWith(LOOP_REFUSED)
+      for (const [name, wrap] of wraps) {
+        const wrapped = wrap(command)
+        expect(refusal({ command: wrapped, background: true }), `${name}: ${wrapped}`).toBe(text)
+      }
+    }
+    for (const input of [
+      { command: "while ! grep -q '^DONE' run.log; do sleep 15; done", background: true },
+      { command: "until curl -sf localhost:3000; do sleep 5; done", background: true },
+      { command: "while [ ! -f out/ready ]; do sleep 10; done", background: true },
+      { command: "until test -s done.flag; do sleep 10; done", background: true },
+    ])
+      expect(refusal(input), input.command).toBeUndefined()
+  })
+
+  test("property: generated foreground sleep shapes of 10 s or more with idle padding are always refused as a sleep, wrapped or not", () => {
+    const companions = ["echo waited", "date", "true", ":", "printf done", "echo ok"]
+    const joins = ["; ", " && ", "\n"]
+    let seed = 11
+    const next = (bound: number) => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+      return seed % bound
+    }
+    const pick = <T,>(items: ReadonlyArray<T>): T => Option.getOrThrow(Arr.get(items, next(items.length)))
+    for (let round = 0; round < 300; round += 1) {
+      const seconds = 10 + next(291)
+      const count = next(4)
+      const pieces = Array.from({ length: count }, () => pick(companions))
+      pieces.splice(next(count + 1), 0, `sleep ${seconds}`)
+      let command = pieces[0] ?? `sleep ${seconds}`
+      for (const piece of pieces.slice(1)) command += `${pick(joins)}${piece}`
+      const expected: RunKind = { is: "sleep", seconds }
+      expect(kindOf({ command }), command).toEqual(expected)
+      const text = refusal({ command })
+      expect(text, command).toStartWith(SLEEP_REFUSED)
+      const [name, wrap] = pick(wraps)
+      const wrapped = wrap(command)
+      expect(kindOf({ command: wrapped }), `${name}: ${wrapped}`).toEqual(expected)
+      expect(refusal({ command: wrapped }), `${name}: ${wrapped}`).toBe(text)
     }
   })
 })
