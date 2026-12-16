@@ -38,6 +38,10 @@ export const PROVIDER: Provider = {
     },
     kinds: ["input", "cacheRead", "output"],
     groups: { gemini: "^gemini", "claude-gpt": "^(?!gemini)" },
+    // The Gemini group's three models draw it down at their own API prices (reported December 2026: input $1.50,
+    // $3 and $4 per million tokens for Hydrogen, Neon and Carbon; output five times input for each): counted in
+    // Neon's units, Neon the default. Argon and the Claude & GPT group have no weight here and count as they did.
+    weights: { "gemini-4-hydrogen": 1 / 2, "gemini-4-carbon": 4 / 3 },
   },
 }
 
