@@ -58,7 +58,7 @@ const put = (world: World.World, handle: Handles.Handle) => {
   const space = world.storage.get(WAKES.id)
   const key = `${OpenCodeStore.HANDLE}${handle.id}`
   space?.set(key, Schema.encodeSync(Schema.toCodecJson(Handles.Handle))(handle))
-  space?.set(OpenCodeStore.STAMP, OpenCodeStore.stamped(space.get(OpenCodeStore.STAMP), key))
+  space?.set(OpenCodeStore.STAMP, OpenCodeStore.stamped(Option.fromUndefinedOr(space.get(OpenCodeStore.STAMP)), key))
 }
 /** A handle written as a build from before the stamp writes one: the handle alone. */
 const putUnstamped = (world: World.World, handle: Handles.Handle) =>

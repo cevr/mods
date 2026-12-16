@@ -56,6 +56,6 @@ export const layer = (memory: Memory) => {
     byIds: (provider, ids, since) =>
       open(() => Arr.sort(Arr.dedupe(ids).flatMap((id) => Option.toArray(Option.filter(Option.fromUndefinedOr(memory.spends.get(id)), (spend) => spend.provider === provider && spend.at >= since))), oldestFirst)),
     accounts: (provider, since) =>
-      open(() => Arr.sort(Arr.dedupe([...memory.spends.values()].filter((spend) => spend.provider === provider && spend.at >= since).map((spend) => spend.account)), Order.String)),
+      open(() => Arr.sort(Arr.dedupe([...memory.spends.values()].flatMap((spend) => Option.toArray(Option.map(Option.liftPredicate(spend, (each) => each.provider === provider && each.at >= since), (each) => each.account)))), Order.String)),
   }))
 }

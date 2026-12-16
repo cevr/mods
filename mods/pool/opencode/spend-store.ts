@@ -75,6 +75,7 @@ const FORGET = `DELETE FROM spends WHERE provider = $provider AND account = $acc
 
 const SINCE = "SELECT id, provider, account, family, at, input, cache_write, cache_read, output FROM spends WHERE provider = $provider AND at >= $since"
 /** The spends under the ids (a JSON array), each read by its key. */
+const idsText = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
 const BY_IDS = `SELECT spends.id, spends.provider, spends.account, spends.family, spends.at, spends.input, spends.cache_write, spends.cache_read, spends.output
   FROM json_each($ids) AS asked CROSS JOIN spends ON spends.id = asked.value WHERE spends.provider = $provider AND spends.at >= $since`
 /**
@@ -236,7 +237,7 @@ const make = (locate: (paths: Path.Path) => string) =>
         byIds: (provider, ids, since) =>
           using("read", (db) =>
             Arr.sort(
-              db.query<Row, [{ provider: string; ids: string; since: number }]>(BY_IDS).all({ provider, ids: JSON.stringify(Arr.dedupe(ids)), since }).flatMap((row) => Option.toArray(spendOf(row))),
+              db.query<Row, [{ provider: string; ids: string; since: number }]>(BY_IDS).all({ provider, ids: idsText(Arr.dedupe(ids)), since }).flatMap((row) => Option.toArray(spendOf(row))),
               oldestFirst,
             ),
           ),

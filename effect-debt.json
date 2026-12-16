@@ -869,7 +869,6 @@
     "mods/wake/opencode/opener.test.ts": {"effect/noAsyncFunction":2,"effect/noEffectRunInTests":1,"effect/noNewError":1,"effect/noNullish":1,"effect/noTernary":1},
     "mods/wake/opencode/opener.ts": {"effect/noTernary":1,"effect/preferServiceOf":1},
     "mods/wake/opencode/store.test.ts": {"effect/noAsyncFunction":2,"effect/noConditionalEmptyObjectSpread":1,"effect/noEffectRunInTests":1,"effect/noNullish":2,"effect/noTernary":1},
-    "mods/wake/opencode/store.ts": {"effect/noConditionalEmptyObjectSpread":1,"effect/noNullish":5,"effect/noTernary":1,"effect/preferServiceOf":1},
     "mods/wake/process/checks.test.ts": {"effect/noEffectRunInTests":1,"effect/noGlobals":2,"effect/noNodeBuiltinImport":2,"effect/noTryCatch":1},
     "mods/wake/process/checks.ts": {"effect/noAs":1,"effect/noAsyncFunction":3,"effect/noGlobals":2,"effect/noNewPromise":1,"effect/noNullish":3,"effect/noTernary":5,"effect/noTryCatch":3,"effect/preferServiceOf":1},
     "mods/wake/process/runner.test.ts": {"effect/noEffectRunInTests":2,"effect/noGlobals":3,"effect/noModulePathFacts":1,"effect/noNodeBuiltinImport":2,"effect/noNullish":6},
