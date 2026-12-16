@@ -582,6 +582,16 @@ describe("a padded sleep, a wrapped watch and a background PID watcher (law: sec
       expect(refusal(input), input.command).toBeUndefined()
   })
 
+  test("a started-PID loop's refusal names only ways that run: the work alone in the background, never the whole loop", () => {
+    const command = "sleep 12 & P=$!; while kill -0 $P; do sleep 10; done; echo done"
+    const text = refusal({ command })
+    expect(text).toStartWith(LOOP_REFUSED)
+    expect(refusal({ command, background: true })).toStartWith(PID_WATCH_REFUSED)
+    expect(text).not.toContain("whole command")
+    expect(text).toContain("Run the work alone, without the loop, with background: true")
+    expect(refusal({ command: "sleep 12", background: true })).toBeUndefined()
+  })
+
   test("property: generated foreground sleep shapes of 10 s or more with idle padding are always refused as a sleep, wrapped or not", () => {
     const companions = ["echo waited", "date", "true", ":", "printf done", "echo ok"]
     const joins = ["; ", " && ", "\n"]
@@ -607,5 +617,64 @@ describe("a padded sleep, a wrapped watch and a background PID watcher (law: sec
       expect(kindOf({ command: wrapped }), `${name}: ${wrapped}`).toEqual(expected)
       expect(refusal({ command: wrapped }), `${name}: ${wrapped}`).toBe(text)
     }
+  })
+})
+
+
+describe("a loop on a PID the same command started, and watch (law: second look catches padded sleeps, round 2)", () => {
+  const refusal = (input: Schema.Json) => Option.getOrUndefined(makeLooks().refuse("ses_a", input, 0))
+  const single = (script: string) => `'${script.replaceAll("'", "'\\''")}'`
+  const wraps: ReadonlyArray<readonly [string, (script: string) => string]> = [
+    ["sh -c", (script) => `sh -c ${single(script)}`],
+    ["bash -lc", (script) => `bash -lc ${single(script)}`],
+    ["env", (script) => `env X=1 sh -c ${single(script)}`],
+  ]
+  const startedLoops = [
+    "sleep 12 & P=$!; while kill -0 $P 2>/dev/null; do sleep 10; done; echo pid-gone",
+    "bun run build & P=$!; while kill -0 $P; do sleep 15; done",
+    "./server & until ! ps -p $! >/dev/null; do sleep 10; done",
+    "make test & while pgrep -f make >/dev/null; do sleep 20; done; echo done",
+    "nohup bun gate.ts > gate.log 2>&1 & P=$!\nwhile kill -0 $P; do sleep 30; done",
+  ]
+  const watches = ["watch -n 10 ls", "watch -n10 ls", "watch --interval 30 git status", "watch --interval=15 ls", "watch ls", "watch -n 2 ls", "env X=1 watch -n 10 ls", "timeout 30 watch -n 10 ls", "timeout 60 env X=1 watch ls"]
+
+  test("table: a foreground loop polling a PID the same command started, sleeping a round, is refused, naming the work alone with background: true and the handle's wait", () => {
+    for (const command of startedLoops) {
+      const text = refusal({ command })
+      expect(text, command).toStartWith(LOOP_REFUSED)
+      for (const words of ["Run the work alone, without the loop, with background: true", "h.wait(ms)"]) expect(text, command).toContain(words)
+      for (const [name, wrap] of wraps) expect(refusal({ command: wrap(command) }), `${name}: ${command}`).toBe(text)
+    }
+  })
+
+  test("table: watch in any wrapper is refused like the other watch forms, saying it never ends", () => {
+    for (const command of watches) {
+      const text = refusal({ command })
+      expect(text, command).toStartWith(LOOP_REFUSED)
+      expect(text, command).toContain("never ends")
+      for (const [name, wrap] of wraps) expect(refusal({ command: wrap(command) }), `${name}: ${command}`).toBe(text)
+    }
+  })
+
+  test("still run: round 1's list, a one-shot look at started work, waits under 10 s, a watch bounded under 10 s by timeout", () => {
+    const allowed: ReadonlyArray<{ readonly command: string; readonly background?: boolean }> = [
+      { command: "sleep 9" },
+      { command: "sleep 5; curl -sf localhost:3000" },
+      { command: "curl -sf localhost:3000 || (sleep 3; curl -sf localhost:3000)" },
+      { command: "timeout 30 bun test x.test.ts" },
+      { command: "while [ ! -f out/ready ]; do sleep 10; done", background: true },
+      { command: "bun run build & wait" },
+      { command: "bun run build & P=$!; wait $P; echo done" },
+      { command: "./server & P=$!; sleep 2; kill -0 $P && echo up" },
+      { command: "nohup bun server.ts > server.log 2>&1 & sleep 8; tail server.log" },
+      { command: "./server & P=$!; while kill -0 $P; do sleep 1; done" },
+      { command: "./server & until curl -sf localhost:3000; do sleep 5; done" },
+      { command: "timeout 5 watch -n 10 ls" },
+      { command: "timeout 9s watch ls" },
+      { command: "sh -c 'timeout 5 watch -n 1 ls'" },
+      { command: "grep -rn watch src" },
+      { command: "bun run watch" },
+    ]
+    for (const input of allowed) expect(refusal(input), input.command).toBeUndefined()
   })
 })

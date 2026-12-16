@@ -140,7 +140,7 @@ seeded("the pool's status, its push plan and its log show OpenCode Go's three me
     ] } }] } })
     const plan = decodePlan(yield* world.rpc(POOL, "push", { action: "plan" }))
     expect(plan.text).toContain("Pool opencode-go: 5h 99%")
-    expect(plan.text).toContain("It has no resets to claim: a push lifts only its weekly spend-evenly line there")
+    expect(plan.text).toContain("It has no resets to claim: a push lifts its weekly spend-evenly line there, and its month's even line only when the push names the pool (month)")
     const alerts = yield* world.rpc(POOL, "alerts", {})
     // With no push active, its status names the pool with its meters, each with its reset.
     const idle = decodePlan(yield* world.rpc(POOL, "push", { action: "status" }))
