@@ -7,7 +7,8 @@
 import { describe, expect, test } from "bun:test"
 import { chmodSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { Duration, Effect, Option } from "effect"
+import { Array as Arr, Duration, Effect, Fiber, Option } from "effect"
+import { TestClock } from "effect/testing"
 import { scratch } from "../../../tests/scratch.ts"
 import { StatusRead } from "../bind.ts"
 import { CLIS, statusFrom, statusOf } from "./tailnet.ts"
@@ -68,12 +69,24 @@ describe("the Tailscale CLI", () => {
     const hanging = fake("hanging", "exec sleep 5")
     const nonsense = fake("nonsense", "echo 'Warning: client version differs'")
     const missing = join(held.path, "missing")
-    const read = (clis: ReadonlyArray<string>) => Effect.runPromise(statusFrom(clis, Duration.millis(300)))
+    // On a test clock: no read times out however slowly a loaded host starts its CLI; the hanging one times out when its
+    // 300 ms are moved on, once its read waits on them (the fiber registers its timeout before it first suspends).
+    const onTestClock = <A>(body: Effect.Effect<A>) => Effect.runPromise(body.pipe(Effect.provide(TestClock.layer())))
+    const read = (clis: ReadonlyArray<string>) => onTestClock(statusFrom(clis, Duration.millis(300)))
+    const readHanging = (clis: ReadonlyArray<string>) =>
+      onTestClock(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(statusFrom(clis, Duration.millis(300)))
+          yield* Effect.forEach(Arr.range(1, 10), () => Effect.yieldNow, { discard: true })
+          yield* TestClock.adjust(Duration.millis(300))
+          return yield* Fiber.join(fiber)
+        }),
+      )
     expect(await read([missing, good])).toEqual(StatusRead.Read({ status: { backendState: "Running", dnsName: Option.some("harbor.example-tailnet.ts.net"), ips: ["100.101.102.103", "fd7a:115c:a1e0::42"], ...BARE } }))
     expect(await read([missing])).toEqual(StatusRead.Unread({ why: "no-cli" }))
     // The first that exists is the CLI: a failing one is not passed over for another.
     expect(await read([failing, good])).toEqual(StatusRead.Unread({ why: "cli-failed" }))
-    expect(await read([hanging])).toEqual(StatusRead.Unread({ why: "cli-timeout" }))
+    expect(await readHanging([hanging])).toEqual(StatusRead.Unread({ why: "cli-timeout" }))
     expect(await read([nonsense])).toEqual(StatusRead.Unread({ why: "unparseable" }))
   })
 })
