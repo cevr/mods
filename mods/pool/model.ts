@@ -46,7 +46,7 @@ import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
 import * as LaunchCost from "./launch-cost.ts"
-import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, noFreshEvidence, poolPace, regionPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace, type Standings } from "./pace.ts"
+import { dispatchPace, FORCED_WEEK, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, noFreshEvidence, poolPace, regionPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace, type Standings } from "./pace.ts"
 import { activeHeldReason, type Hold, holdRecheckAt, type RecoveryAttempt, shownKind, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts"
@@ -260,6 +260,19 @@ export interface StepUsage {
   readonly credentialID?: string
 }
 
+/** The forceRun method's question: the child's session, the provider its start runs on, and whether it is forced. */
+export const ForceRunInput = Schema.Struct({
+  providerID: Schema.String,
+  sessionID: Schema.String,
+  /** false: a new start of the session that did not ask force; its run is unforced from now (default true). */
+  force: Schema.optionalKey(Schema.Boolean),
+})
+export type ForceRunInput = typeof ForceRunInput.Type
+/** The forceRun method's answer: the pool the run is forced on, none when no pool here paces the provider. */
+export interface ForceRunAnswer {
+  readonly pool?: string
+}
+
 /** The limits method's answer: the tally and its line, when the pool keeps one. */
 export interface LimitsAnswer {
   readonly tally?: Tally
@@ -388,8 +401,13 @@ export class Pool extends Context.Service<
      * (`Authentication`, `RateLimit`, `QuotaExceeded`, ...); `model`, the request's model.
      */
     readonly retry: (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string; readonly kind?: RequestKind }) => Effect.Effect<boolean>
-    /** A session went idle: its run ends in every pool. */
-    readonly release: (sessionID: string) => Effect.Effect<void>
+    /**
+     * A session went idle: its run ends in every pool. `held`: its turn ended on the pool's own hold, which resumes it
+     * by itself; the run goes on then, so a forced run keeps its force.
+     */
+    readonly release: (sessionID: string, held?: boolean) => Effect.Effect<void>
+    /** The session's run is no longer forced: it was removed, or started again without force. */
+    readonly endForce: (sessionID: string) => Effect.Effect<void>
     /**
      * A step of a session ended with its price, in USD as the host reported it,
      * writing the assistant message `messageID`; with `usage`, its tokens count
@@ -413,7 +431,7 @@ export class Pool extends Context.Service<
      * named, so a window of that model's own (`7d:<model>`) can hold it too. With `dispatch`, the pace of a
      * request about to go out (`place`): the fleet's unsettled starts are not counted again.
      */
-    readonly pace: (providerID: string, model?: string, sessionID?: string, dispatch?: boolean) => Effect.Effect<Pace, LoginsUnavailable>
+    readonly pace: (providerID: string, model?: string, sessionID?: string, dispatch?: boolean, policy?: Pick<DispatchPolicy, "forced">) => Effect.Effect<Pace, LoginsUnavailable>
     /** Each pool's accounts, holds and readings, and its outside stores. */
     readonly status: Effect.Effect<PoolsStatus, LoginsUnavailable>
     /** The account a session is on, with its label, hold and reading; nothing when the pool has none to name. */
@@ -445,6 +463,12 @@ export class Pool extends Context.Service<
     /** Negotiate and durably reserve one new worker before its tool executes. */
     readonly reserveLaunch: (input: LaunchRequest) => Effect.Effect<Pace>
     readonly bindLaunch: (launchID: string, sessionID: string) => Effect.Effect<void>
+    /**
+     * An orchestrator's forced start ran as `sessionID` on the provider (orchestrate decides who may force): that run's
+     * requests pass the spend-evenly lines of the pool that paces the provider until the run ends (`release`), and the
+     * day's forced starts there count one more. A provider no pool paces forces nothing.
+     */
+    readonly forceRun: (input: ForceRunInput) => Effect.Effect<ForceRunAnswer>
     /**
      * A step of a session started on the provider: the session is busy, an agent running, until it goes idle (`release`).
      * `from` "session" when a session's own step did (not a gated provider's start): one on a provider no pool paces is named in a push's status.
@@ -1301,7 +1325,8 @@ export const layer = (config: Config) =>
         return [...busySessions.values()].map((entry) => entry.providerID)
       }
 
-      const release = (sessionID: string) =>
+      const endForce = (sessionID: string) => sendFleet(FleetModel.EndForce.make({ sessionID })).pipe(Effect.asVoid)
+      const release = (sessionID: string, held = false) =>
         Effect.gen(function* () {
           busySessions.delete(sessionID)
           const messages = new Set<string>()
@@ -1309,6 +1334,9 @@ export const layer = (config: Config) =>
             if (step.sessionID === sessionID) Option.match(Option.fromUndefinedOr(step.messageID), { onNone: () => {}, onSome: (id) => { messages.add(id) } })
           }
           if (messages.size > 0) yield* sendFleet(FleetModel.CompleteWork.make({ sessionID, messageIDs: [...messages] }))
+          // A forced run ends with its run: a later round is forced only when its own start is. A turn the pool's own
+          // hold ended is the same run when the pool resumes it: its force stays.
+          if (!held) yield* endForce(sessionID)
           yield* Effect.forEach(every, ({ id, pool }) => apply(pool, id, ReleaseRun.make({ sessionID })), { discard: true })
         })
 
@@ -1360,6 +1388,12 @@ export const layer = (config: Config) =>
 
       const stepEnded = Effect.fn("Pool.stepEnded")(function* (sessionID: string, cost: number, messageID?: string, usage?: StepUsage) {
         if (messageID !== undefined && usage !== undefined) yield* tallyStep(sessionID, messageID, usage)
+        // A forced run's step counts its tokens on its pool's day (fleet.ts `CountForced`; a step on another pool counts none).
+        for (const spent of Option.toArray(Option.fromUndefinedOr(usage))) {
+          const pool = Option.fromUndefinedOr(measuredBy(config, spent.providerID))
+          const { input, output, cacheRead, cacheWrite } = spent.tokens
+          if (Option.isSome(pool)) yield* sendFleet(FleetModel.CountForced.make({ sessionID, pool: pool.value, tokens: input + output + cacheRead + cacheWrite }))
+        }
         // The prompt the step sent: what the session's size is judged by (accounts.ts `requestCache`).
         const prompt = Option.match(Option.fromUndefinedOr(usage), {
           onNone: () => ({}),
@@ -1568,7 +1602,6 @@ export const layer = (config: Config) =>
       const unresetViews = (untracked: ReadonlySet<string>) => Effect.gen(function* () {
         const views: Array<PushModel.UnresetPool> = []
         const now = yield* Clock.currentTimeMillis
-        const active = PushModel.activeOn(yield* pushStore.read, fleetConfig.host, now)
         for (const id of new Set(Object.values(config.paced ?? {}))) {
           const where = Option.fromUndefinedOr(poolOf(id))
           if (Option.isNone(where) || Object.hasOwn(config.resets ?? {}, id) || placedPools.has(id)) continue
@@ -1580,7 +1613,6 @@ export const layer = (config: Config) =>
             samples.set(key, kept)
             return Option.filter(Option.fromUndefinedOr(Burn.burnsOf(kept, now)[MONTH_WINDOW]), () => !Burn.averagedOf(kept).includes(MONTH_WINDOW))
           }
-          const lift = Arr.findFirst(active, (push) => PushModel.liftsMonth(push, id))
           views.push({
             id, credentials: state.credentials, signIn: Option.getOrElse(Option.map(Option.fromUndefinedOr(config.signInOf), (named) => named(id)), () => id), untracked: untracked.has(id),
             accounts: state.credentials.map((credentialID) => {
@@ -1591,7 +1623,6 @@ export const layer = (config: Config) =>
                 ...Option.match(Option.filter(burn, () => name === MONTH_WINDOW), { onNone: () => ({}), onSome: (each) => ({ burn: each }) }),
               }))
             }),
-            ...Option.match(lift, { onNone: () => ({}), onSome: (push) => ({ monthLift: { push: push.id, until: push.endsAt } }) }),
           })
         }
         return views
@@ -2014,9 +2045,14 @@ export const layer = (config: Config) =>
               // The pools with no reset are named all the same: their meters, and what a push would do there.
               // So is a provider in use that no pool paces: nothing here holds it at its limits.
               const unpaced = unpacedNow(now).map((provider) => PushModel.unpacedText(provider, host))
-              if (active.length === 0) return yield* answered(true, [`No push is active on ${host}.`, ...(yield* unresetViews(untracked)).map(PushModel.unresetText), ...unpaced].join("\n"))
+              // What orchestrators forced today on each pool that paces only, with its accounts' run-out past their month line.
+              const views = yield* unresetViews(untracked)
+              const today = FleetModel.dayOf(now)
+              const forced = Object.entries((yield* fleetStore.read).forcedDays?.[today] ?? {}).map(([pool, tally]) =>
+                PushModel.forcedText({ pool, day: today, tally, view: Option.fromUndefinedOr(views.find((view) => view.id === pool)) }, now))
+              if (active.length === 0) return yield* answered(true, [`No push is active on ${host}.`, ...views.map(PushModel.unresetText), ...forced, ...unpaced].join("\n"))
               const texts = yield* Effect.forEach(active, (item) => describe(item, untracked))
-              return yield* answered(true, [texts.join("\n\n"), ...unpaced].join("\n"))
+              return yield* answered(true, [texts.join("\n\n"), ...forced, ...unpaced].join("\n"))
             }
             case "end": {
               const ending = request.id === undefined ? active : active.filter((item) => item.id === request.id)
@@ -2039,11 +2075,6 @@ export const layer = (config: Config) =>
             case "start": {
               const goal = request.goal?.trim() ?? ""
               if (goal === "") return yield* answered(false, "A push needs a goal: say what the work is.")
-              // A month lift names pools paced here: a name that is none would lift nothing, and is refused rather than kept.
-              const months = Option.getOrElse(Option.fromUndefinedOr(request.month), (): ReadonlyArray<string> => [])
-              const unknownMonths = months.filter((id) => Option.isNone(Option.fromUndefinedOr(poolOf(PoolId.make(id)))))
-              if (unknownMonths.length > 0)
-                return yield* answered(false, `No pool ${unknownMonths.join(", ")} on ${host}: a push lifts the month's spend-evenly line only of a pool paced here (${every.map((where) => where.id).join(", ") || "none"}). Nothing started.`)
               // Resets asked on pools that hold none, and nowhere else, have nothing to claim: the push is refused.
               const unresetAsked = Option.filter(PushModel.unresetOnly(request.accounts ?? [], yield* unresetViews(untracked)), () => allowanceOf(request).max > 0)
               if (Option.isSome(unresetAsked))
@@ -2067,7 +2098,6 @@ export const layer = (config: Config) =>
                   allowance: allowanceOf(request),
                   by: "asked",
                   ...(request.sessionID === undefined ? {} : { sessionID: request.sessionID }),
-                  ...Arr.match(months, { onEmpty: () => ({}), onNonEmpty: (month) => ({ month }) }),
                 }),
               )
               yield* carryPush(events)
@@ -2140,6 +2170,16 @@ export const layer = (config: Config) =>
         return { ...lifted, reason } satisfies Pace
       })
 
+      /** A forced start's or run's pace past the week's even line (`liftEvenLine`), as a push's (`liftPace`): its words say the force. */
+      const forcedPace = Effect.fn("Pool.forcedPace")(function* (question: PaceQuestion, answer: Pace) {
+        const { providerID, model, dispatch, policy, work, authority, evidence = "read", shared } = question
+        const reason = `${FORCED_WEEK} (${answer.reason})`
+        if (dispatch !== true && Option.isNone(Option.fromUndefinedOr(model))) return { ok: true, measured: true, reason } satisfies Pace
+        const lifted = yield* paceOf(providerID, model, true, { ...policy, liftEvenLine: true }, work, authority, evidence, shared)
+        if (!lifted.ok) return lifted
+        return { ...lifted, reason: `${reason}; ${lifted.reason}` } satisfies Pace
+      })
+
       type CostHistory = ReadonlyArray<{ readonly model: string; readonly at: number; readonly cost: number }>
       const EMPTY_HISTORY: CostHistory = []
 
@@ -2209,18 +2249,17 @@ export const layer = (config: Config) =>
       }
       const paceAsked = Effect.fnUntraced(function* (question: PaceQuestion) {
         const { providerID, model, sessionID, dispatch, work, authority, evidence, shared } = question
-        // A push active on this host covers the start when its scope names no session, or the root of the start's.
-        const asking = yield* Clock.currentTimeMillis
-        const active = PushModel.activeOn(yield* pushStore.read, fleetConfig.host, asking)
-        const root = yield* Option.match(Option.filter(Option.fromUndefinedOr(sessionID), () => active.length > 0), {
-          onNone: () => Effect.succeedNone, onSome: (session) => Effect.map(owner.root(session), Option.fromUndefinedOr),
+        // The spend-evenly lines hold unless an orchestrator forced this: a start asked with its force (`policy.forced`,
+        // which orchestrate sends only for an orchestrator's start), or a request of a run forced on this pool (fleet.ts
+        // `forcedOn`). A start is never forced by its asker's own run, nor a request by a run on another pool.
+        const pool = Option.fromUndefinedOr(measuredBy(config, providerID))
+        const run = yield* Option.match(Option.filter(Option.all({ pool, session: Option.fromUndefinedOr(sessionID) }), () => work === "existing-request" && question.policy.forced !== true), {
+          onNone: () => Effect.succeedNone,
+          onSome: ({ pool, session }) => Effect.map(fleetStore.read, (fleet) => FleetModel.forcedOn(fleet, session, pool)),
         })
-        // The month's spend-evenly line holds unless a push covering the start names this pool's month (`Push.month`).
-        const monthPush = Option.flatMap(Option.fromUndefinedOr(measuredBy(config, providerID)), (pool) => PushModel.monthPushOf(active, root, pool))
-        const policy: DispatchPolicy = Option.match(monthPush, {
-          onNone: () => question.policy,
-          onSome: (push) => ({ ...question.policy, liftMonth: { push: push.id, until: push.endsAt } }),
-        })
+        const { forced: asked, ...unforced } = question.policy
+        const forced = Option.isSome(run) || (asked === true && Option.isSome(pool))
+        const policy: DispatchPolicy = Option.match(Option.liftPredicate(forced, Boolean), { onNone: () => unforced, onSome: () => ({ ...unforced, forced }) })
         const paced = yield* paceOf(providerID, model, dispatch, policy, work, authority, evidence, shared)
         const id = Option.fromUndefinedOr(measuredBy(config, providerID))
         const session = Option.fromUndefinedOr(sessionID)
@@ -2233,12 +2272,14 @@ export const layer = (config: Config) =>
       type Asked = Effect.Success<ReturnType<typeof paceAsked>>
       const paceAnswered = Effect.fnUntraced(function* (asked: Asked, question: PaceQuestion) {
         const { providerID, model, sessionID, dispatch, work, authority, evidence } = question
-        // The policy the pace was asked on: with a month push's lift (`paceAsked`), the weekly lift keeps it.
+        // The policy the pace was asked on: with an orchestrator's force (`paceAsked`), the weekly lift keeps it.
         const { paced, id, session, resetting, now, policy } = asked
         const noWait = (answer: Pace) => ({ answer, wait: Option.none<typeof ResetsModel.NoteWait.Type>() })
         const answer = yield* withPending(paced, id, now)
         if (answer.ok) return noWait(answer)
         if (!answer.measured) return { answer, wait: unmeasuredWait(resetting, answer.reasonCode, session, Option.fromUndefinedOr(model)) }
+        // An orchestrator's force passes the week's spend-evenly line too (a soft hold): nothing harder, and no reset is asked.
+        if (answer.soft === true && policy.forced === true) return noWait(yield* forcedPace({ ...question, policy }, answer))
         // A push active on this host covers the start when its scope names no session, or the root of the start's.
         const active = PushModel.activeOn(yield* pushStore.read, fleetConfig.host, now)
         const root = yield* Option.match(Option.filter(session, () => active.length > 0), {
@@ -2745,7 +2786,8 @@ export const layer = (config: Config) =>
           }
           for (const [peer, why] of round.skipped) skipped.set(peer, why)
           const live = { starts: yield* fleetStore.starts, peers: Object.fromEntries(round.replies) } satisfies FleetModel.FleetState
-          const paced = yield* pace(input.providerID, input.model, input.sessionID, true, {}, "new-work", Option.some(live), "held")
+          // An orchestrator's forced start (`LaunchRequest.force`) is decided past the pool's spend-evenly lines, nothing else.
+          const paced = yield* pace(input.providerID, input.model, input.sessionID, true, { forced: input.force === true }, "new-work", Option.some(live), "held")
           const [answer, queued] = LaunchQueue.settle(launchQueues.get(poolID.value) ?? LaunchQueue.EMPTY, paced, yield* Clock.currentTimeMillis)
           launchQueues.set(poolID.value, queued)
           if (!answer.ok) return { ...answer, retryAt: nextRetryAt(yield* Clock.currentTimeMillis, [answer.retryAt]) }
@@ -3089,6 +3131,7 @@ export const layer = (config: Config) =>
         responded,
         retry,
         release,
+        endForce,
         stepEnded,
         keepWarmSpent,
         limits: limitsAnswer,
@@ -3106,6 +3149,11 @@ export const layer = (config: Config) =>
         holds: heldRows,
         lift,
         bindLaunch: (launchID, sessionID) => sendFleet(FleetModel.BindStart.make({ id: launchKey(launchID), sessionID })).pipe(Effect.asVoid),
+        forceRun: ({ providerID, sessionID, force }) => Option.match(Option.filter(Option.fromUndefinedOr(measuredBy(config, providerID)), () => force !== false), {
+          // A new start that did not ask force unforces the run; a provider no pool paces forces nothing.
+          onNone: () => Effect.as(Option.match(Option.liftPredicate(force === false, Boolean), { onNone: () => Effect.void, onSome: () => endForce(sessionID) }), {} satisfies ForceRunAnswer),
+          onSome: (pool) => sendFleet(FleetModel.ForceRun.make({ sessionID, pool })).pipe(Effect.as<ForceRunAnswer>({ pool })),
+        }),
         stepStarted,
         busy: Effect.map(Clock.currentTimeMillis, busyNow),
         report,

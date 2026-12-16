@@ -168,11 +168,22 @@ export class PoolPace extends Context.Service<
      * `sessionID` is the session whose start would wait: the pool asks the
      * owner there (in its tree's root) when a reset could lift the hold.
      */
-    readonly pace: (providerID: string, model?: string, sessionID?: string) => Effect.Effect<PaceReply>
+    /**
+     * `force`: an orchestrator's forced start (model.ts decides who may force): the pool decides it past its
+     * spend-evenly lines, the month's and the week's, and nothing else.
+     */
+    readonly pace: (providerID: string, model?: string, sessionID?: string, force?: boolean) => Effect.Effect<PaceReply>
     /** A new agent started on the provider: the pool counts it until its spend shows. Telling never fails. */
     readonly started: (providerID: string) => Effect.Effect<void>
-    readonly reserveLaunch: (providerID: string, model: string, sessionID: string, launchID: string) => Effect.Effect<PaceReply>
+    readonly reserveLaunch: (providerID: string, model: string, sessionID: string, launchID: string, force?: boolean) => Effect.Effect<PaceReply>
     readonly bindLaunch: (launchID: string, sessionID: string) => Effect.Effect<void>
+    /**
+     * A forced start runs as `child` on the provider: its run's requests pass the pool's spend-evenly lines until it
+     * ends. Telling never fails; a pool that does not answer forces nothing (the run is paced as any other).
+     */
+    readonly forceRun: (providerID: string, child: string) => Effect.Effect<void>
+    /** A new start of `child` did not ask force: its run is paced as any other from now. Telling never fails. */
+    readonly endForce: (child: string) => Effect.Effect<void>
   }
 >()("dotfiles-opencode/orchestrate/PoolPace") {}
 

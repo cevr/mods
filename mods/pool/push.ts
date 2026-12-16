@@ -34,7 +34,7 @@ import { kindLabel, resetKinds, type ResetKind } from "./provider/domain.ts"
 import { accountWindow, MONTH_WINDOW, SIGN_IN_COMMAND } from "./quota.ts"
 import { type PoolView, type PushGrant, pushOptions, rankPush, spanOf, sparesOf } from "./resets.ts"
 import { byCount, percent, perHour, used as usedOf } from "./usage-text.ts"
-import { monthBefore } from "./weekly-pace.ts"
+import { monthBefore, monthLineOf } from "./weekly-pace.ts"
 
 /** Every kind a provider gives, in the order a person is told them: the tool's schema and its words. */
 const RESET_KINDS = resetKinds(PROVIDERS)
@@ -94,12 +94,6 @@ export const Push = Schema.Struct({
   by: PushBy,
   /** The session the owner started it from, or answered in. */
   sessionID: Schema.optionalKey(Schema.String),
-  /**
-   * The pools (their ids) whose month spend-evenly line the push lifts too, as the owner named them: none, the month
-   * holds as without a push. Optional, so an older build reads a push stored with it (its line holds there) and this
-   * build reads an older one (no month lifted).
-   */
-  month: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type Push = typeof Push.Type
 
@@ -126,13 +120,6 @@ export const activeOn = (state: PushState, host: string, now: number): ReadonlyA
 /** Whether a push covers a start from a session whose tree's root is `root`. */
 export const covers = (push: Push, root: string | undefined) => push.scope.sessionID === undefined || push.scope.sessionID === root
 
-/** Whether a push lifts the month spend-evenly line of the pool `pool`: only when it names that pool, never by its other lifts. */
-export const liftsMonth = (push: Push, pool: string) => (push.month ?? []).includes(pool)
-
-/** The first push of `active` that covers a start from the tree `root` (none: a session of no tree) and lifts the month line of `pool`. */
-export const monthPushOf = (active: ReadonlyArray<Push>, root: Option.Option<string>, pool: string): Option.Option<Push> =>
-  Option.fromUndefinedOr(active.find((push) => covers(push, Option.getOrUndefined(root)) && liftsMonth(push, pool)))
-
 /** A push as the resets review reads it. */
 export const grantOf = (push: Push): PushGrant => ({
   id: push.id,
@@ -154,8 +141,6 @@ export const StartPush = Schema.TaggedStruct("StartPush", {
   allowance: Allowance,
   by: PushBy,
   sessionID: Schema.optionalKey(Schema.String),
-  /** The pools whose month spend-evenly line the push lifts too (`Push.month`). */
-  month: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export interface StartPush extends Schema.Schema.Type<typeof StartPush> {}
 
@@ -195,7 +180,6 @@ const startPush = (state: PushState, command: Omit<StartPush, "_tag">, now: numb
     allowance: { ...command.allowance, max: Math.max(0, Math.floor(command.allowance.max)) },
     by: command.by,
     ...(command.sessionID === undefined ? {} : { sessionID: command.sessionID }),
-    ...Option.match(Option.filter(Option.fromUndefinedOr(command.month), (pools) => pools.length > 0), { onNone: () => ({}), onSome: (pools) => ({ month: [...new Set(pools)] }) }),
   }
   return [...ended, PushStarted.make({ push })]
 }
@@ -249,8 +233,7 @@ export const evolve = (state: PushState, event: Event): PushState => {
  * run that tree drives, which ends the push when it closes. `until`: an ISO time, or `"done"` (the
  * default) for until the work is done; `hours` instead of `until`. `resets`:
  * how many resets the owner approves, `asNeeded` when said "as needed up to
- * N"; `kinds` and `accounts` narrow which. `month` names the pools whose month
- * even line it lifts too (none by default).
+ * N"; `kinds` and `accounts` narrow which.
  */
 const requestFields = {
   action: Schema.Literals(["start", "status", "end", "plan"]).annotate({
@@ -267,9 +250,6 @@ const requestFields = {
   kinds: Schema.optionalKey(Schema.Array(ResetKindSchema)).annotate({ description: `Only these reset kinds (${RESET_KINDS.map((kind) => kind.kind).join(", ")}); default any the owner approved.` }),
   accounts: Schema.optionalKey(Schema.Array(Schema.String)).annotate({ description: "Only resets on these accounts (labels or ids); default any." }),
   units: Schema.optionalKey(Schema.Finite).annotate({ description: "For plan: how many units of work are queued." }),
-  month: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
-    description: "Pools (their ids, e.g. opencode-go) whose month spend-evenly line the push lifts too, only when the owner approved it: their accounts may then be spent before their month resets, and nothing runs on them until that date. Default none: the month line holds.",
-  }),
   id: Schema.optionalKey(Schema.String).annotate({ description: "For end: the push to end; default every push of the host." }),
 }
 
@@ -281,7 +261,6 @@ export type PushToolInput = typeof PushToolInput.Type
 export const PUSH_DESCRIPTION = [
   "Start, read, end or plan a push: an owner-approved, time-boxed spend plan that uses rate-limit resets to get a body of work done. Call it only when the owner asked for a push: the pool spends resets on its own without one, and a push caps or shapes that for its work.",
   "While a push is active in its scope (a whole host, or this session's tree, which a run's push also is), agents start without the spend-evenly hold (planners and verifiers stay on their strongest model), and a start held for real lack of quota claims one of the push's approved resets (the most valuable first, one at a time, through the fleet's lease) and goes on. Outside the scope nothing changes. It ends by itself at its end time, when its run closes, or on end.",
-  "With month (pool ids the owner named), the push lifts those pools' month spend-evenly line too: an account may be spent before its month resets, and then nothing runs on it until that date. Without it the month line holds, push or not.",
   "Answers with the plan, measured from the pool: what the scope can spend before its windows reset by themselves, what each approved reset adds, when each would likely be claimed at the current burn, and the host's load against its cores (a push raises no CPU gate).",
 ].join("\n\n")
 
@@ -371,8 +350,6 @@ export interface UnresetPool {
   readonly untracked?: boolean
   /** Each account's meters; `burn`: its use per hour measured over its recent readings (burn.ts), when they measure one. */
   readonly accounts: ReadonlyArray<ReadonlyArray<{ readonly name: string; readonly utilization: number; readonly resetAt?: number; readonly burn?: number }>>
-  /** The active push that lifts the pool's month spend-evenly line here (`Push.month`), and its end. */
-  readonly monthLift?: { readonly push: string; readonly until: number }
 }
 
 /** A meter's use, and its reset when it names one. */
@@ -403,14 +380,10 @@ export const unresetText = (pool: UnresetPool): string => {
     Match.when(true, () => ` is not tracked: no ${pool.signIn ?? pool.id} key or login is signed in on this host, so starts on it run unpaced. To track it, sign in: ${SIGN_IN_COMMAND}`),
     Match.orElse(() => Option.match(Option.liftPredicate(meters, (text) => text !== ""), { onNone: () => " (unread: its meters are read at the next start on it)", onSome: (text) => `: ${text}` })),
   )
-  const month = Option.match(Option.fromUndefinedOr(pool.monthLift), {
-    onNone: () => "a push lifts its weekly spend-evenly line there, and its month's even line only when the push names the pool (month); the 5-hour hold line",
-    onSome: (lift) => `a push lifts its weekly spend-evenly line there, and the month's even line is lifted by push ${lift.push} until ${formatNotificationTime(lift.until)}; the 5-hour hold line`,
-  })
-  return `Pool ${pool.id}${read}. It has no resets to claim: ${month} and the provider's limits still hold, and each window ends only by itself.`
+  return `Pool ${pool.id}${read}. It has no resets to claim: a push lifts only its weekly spend-evenly line there; the month's even line, the 5-hour hold line and the provider's limits still hold, and each window ends only by itself. Only an orchestrator's forced start passes its month's and week's even lines, for that run.`
 }
 
-/** One account's month as a month push risks it: its use and reset, and when it runs out at the current rate if before its reset. */
+/** One account's month as a forced start risks it: its use and reset, and when it runs out at the current rate if before its reset. */
 const monthRunOut = (window: UnresetPool["accounts"][number][number], resetAt: number, at: number): string => {
   // The rate: measured over the recent readings, else the month's own so far (its use over the time since it began).
   const measured = Option.fromUndefinedOr(window.burn)
@@ -426,18 +399,40 @@ const monthRunOut = (window: UnresetPool["accounts"][number][number], resetAt: n
   )
 }
 
+/** Whether a month meter is at or past its even line at `at` (weekly-pace.ts `monthLineOf`, the line pace.ts holds a start on). */
+const pastMonthLine = (window: UnresetPool["accounts"][number][number], resetAt: number, at: number) => window.utilization >= monthLineOf(resetAt, at)
+
 /**
- * What a month push risks on a pool whose accounts report a month (`1mo`): its spend-evenly line lifted, an account
- * may be spent before its month resets, and then nothing runs on it until that date; each account's projected run-out
- * at the current rate when the readings give one. None for a pool that reports no month.
+ * What forced starts risk on a pool whose accounts report a month (`1mo`): an orchestrator's force passes its month's
+ * spend-evenly line, so an account may be spent before its month resets, and then nothing runs on it until that date;
+ * each account's projected run-out at the current rate (`past`: only the accounts past their month line). None for a
+ * pool that reports no month, or with `past` none past it.
  */
-export const monthRiskText = (pool: UnresetPool, at: number): Option.Option<string> => {
+export const monthRiskText = (pool: UnresetPool, at: number, past = false): Option.Option<string> => {
   const months = pool.accounts.flatMap((windows, index) =>
     windows.flatMap((window) =>
-      Option.toArray(Option.filter(Option.fromUndefinedOr(window.resetAt), (resetAt) => window.name === MONTH_WINDOW && resetAt > at)).map((resetAt) => `account ${index + 1}: ${monthRunOut(window, resetAt, at)}`)))
+      Option.toArray(Option.filter(Option.fromUndefinedOr(window.resetAt), (resetAt) => window.name === MONTH_WINDOW && resetAt > at && (!past || pastMonthLine(window, resetAt, at))))
+        .map((resetAt) => `account ${index + 1}: ${monthRunOut(window, resetAt, at)}`)))
   if (months.length === 0) return Option.none()
-  const lifted = Option.match(Option.fromUndefinedOr(pool.monthLift), { onNone: () => "A month push on", onSome: (lift) => `Push ${lift.push} lifts until ${formatNotificationTime(lift.until)}, as a month push does on` })
-  return Option.some(`${lifted} ${pool.id} its month spend-evenly line: an account may be spent before its month resets, and then nothing runs on it until that date. ${months.join("; ")}.`)
+  return Option.some(`A forced start on ${pool.id} passes its month spend-evenly line: an account may be spent before its month resets, and then nothing runs on it until that date. ${months.join("; ")}.`)
+}
+
+/** What orchestrators forced on one pool in one UTC day (fleet.ts `ForcedTally`), with the pool's meters when it paces only. */
+export interface ForcedDay {
+  readonly pool: string
+  readonly day: string
+  readonly tally: { readonly starts: number; readonly tokens: number }
+  readonly view: Option.Option<UnresetPool>
+}
+
+/**
+ * What orchestrators forced on a pool today: its forced starts and their tokens (the count the daily riff reads), and
+ * each account past its month line with its projected run-out (`monthRiskText`).
+ */
+export const forcedText = (forced: ForcedDay, at: number): string => {
+  const risk = Option.match(Option.flatMap(forced.view, (view) => monthRiskText(view, at, true)), { onNone: () => "", onSome: (text) => ` ${text}` })
+  const { starts, tokens } = forced.tally
+  return `Forced on ${forced.pool} on ${forced.day} (UTC): ${starts} ${byCount(starts, "start", "starts")} and ${tokens} tokens of runs forced past its spend-evenly lines (the month's and the week's) by their orchestrators.${risk}`
 }
 
 /** A provider sessions ran on in the last hour that no pool on the host paces: its id and how many sessions. */
@@ -717,9 +712,12 @@ export const pushText = (push: Push, used: number, now: number): string => {
   const kinds = push.allowance.kinds === undefined ? "" : ` (${push.allowance.kinds.map((kind) => kindLabel(PROVIDERS, kind)).join(", ")})`
   const accounts = push.allowance.accounts === undefined ? "" : ` on ${push.allowance.accounts.join(", ")}`
   const resets = `${push.allowance.asNeeded ? "as needed, up to" : "up to"} ${push.allowance.max} reset${push.allowance.max === 1 ? "" : "s"}${kinds}${accounts}, ${used} spent`
-  const month = Option.match(Option.filter(Option.fromUndefinedOr(push.month), (pools) => pools.length > 0), {
-    onNone: () => "",
-    onSome: (pools) => ` The month's spend-evenly line on ${pools.join(", ")} is lifted by push ${push.id} until ${formatNotificationTime(push.endsAt)}: an account there may be spent before its month resets, and then nothing runs on it until that date.`,
-  })
-  return `Push ${push.id} "${push.goal}" (${push.by}): ${scope}; ${end}, ${spanOf(Math.max(0, push.endsAt - now))} left; ${resets}.${month}`
+  return `Push ${push.id} "${push.goal}" (${push.by}): ${scope}; ${end}, ${leftOf(Math.max(0, push.endsAt - now))} left; ${resets}.`
 }
+
+/** How long a push has left: under an hour in minutes (a push of 0.03 hours has 2 min, not 1 h), else as `spanOf` says. */
+export const leftOf = (ms: number): string =>
+  Option.match(Option.liftPredicate(ms, (short) => short < HOUR), {
+    onNone: () => spanOf(ms),
+    onSome: (short) => `${Math.ceil(short / MINUTE)} min`,
+  })

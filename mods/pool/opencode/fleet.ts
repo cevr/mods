@@ -5,8 +5,10 @@
 // `fleet/start/<at, 15 digits>/<random>` and `fleet/peer/<name, URI-encoded>`.
 // A peer's report that tells no tokens by kind leaves its blind spans, one key
 // per peer and login: `fleet/blind/<peer>/<pool|login>`, each URI-encoded.
+// A forced run (fleet.ts `ForcedRun`) is one key per session, `fleet/forced/<session>`, gone when its run ends; each
+// day's forced tally one key per day and pool, `fleet/forced-day/<YYYY-MM-DD>/<pool>` (URI-encoded).
 import { Clock, Effect, Layer, Option, Random, Schema, Semaphore } from "effect"
-import { type BlindSpan, blindOf, BUCKETS_KEEP_MS, bucketsFrom, bucketsOf, Completion, type Event, type FleetState, Peer } from "../fleet.ts"
+import { type BlindSpan, blindOf, BUCKETS_KEEP_MS, bucketsFrom, bucketsOf, Completion, type Event, ForcedRun, ForcedTally, type FleetState, keptForced, Peer } from "../fleet.ts"
 import { AccountId, type ProviderId, type Spend, USAGE_RETAIN_MS } from "../provider/domain.ts"
 import { SpendStore } from "../provider/service.ts"
 import { FleetStore, LaunchStoreUnavailable } from "../service.ts"
@@ -30,6 +32,10 @@ const startId = Effect.all(Array.from({ length: 4 }, () => Random.nextIntBetween
 const PEERS = "fleet/peer/"
 const COMPLETIONS = "fleet/completed/"
 const BLIND = "fleet/blind/"
+const FORCED = "fleet/forced/"
+const FORCED_DAYS = "fleet/forced-day/"
+const forcedKey = (sessionID: string) => `${FORCED}${encodeURIComponent(sessionID)}`
+const forcedDayKey = (day: string, pool: string) => `${FORCED_DAYS}${day}/${encodeURIComponent(pool)}`
 const blindKey = (peer: string, pool: string, account: string) => `${BLIND}${encodeURIComponent(peer)}/${encodeURIComponent(`${pool}|${account}`)}`
 
 /** One peer's blind spans on one login, merged where they meet, the newest last. */
@@ -157,6 +163,36 @@ const make = (storage: Storage, lock: Semaphore.Semaphore, spendStore: Option.Op
     }
     return result
   }).pipe(Effect.mapError(() => new LaunchStoreUnavailable({ message: "launch reservations could not be read" })))
+  /** The forced runs and the days' forced tallies the storage keeps; none of either leaves its key out. */
+  const forcedOf = Effect.gen(function* () {
+    const runs: Record<string, ForcedRun> = {}
+    for (const { key, value } of yield* scanAll(storage, FORCED)) {
+      const run = Schema.decodeUnknownOption(ForcedRun)(value)
+      if (Option.isSome(run)) runs[decodeURIComponent(key.slice(FORCED.length))] = run.value
+    }
+    const days: Record<string, Record<string, ForcedTally>> = {}
+    for (const { key, value } of yield* scanAll(storage, FORCED_DAYS)) {
+      const tally = Schema.decodeUnknownOption(ForcedTally)(value)
+      const named = key.slice(FORCED_DAYS.length).split("/")
+      const [day = "", pool = ""] = named
+      if (Option.isSome(tally) && named.length === 2) days[day] = { ...days[day], [decodeURIComponent(pool)]: tally.value }
+    }
+    const some = <A extends object>(each: A) => Option.liftPredicate(each, (found) => Object.keys(found).length > 0)
+    return {
+      ...Option.match(some(runs), { onNone: () => ({}), onSome: (forced) => ({ forced }) }),
+      ...Option.match(some(days), { onNone: () => ({}), onSome: (forcedDays) => ({ forcedDays }) }),
+    }
+  })
+  /** The forced keys the fleet no longer keeps at `now` (fleet.ts `keptForced`), removed. */
+  const forgetForced = (now: number) => Effect.gen(function* () {
+    const state: FleetState = { starts: [], peers: {}, ...yield* forcedOf }
+    const kept = keptForced(state, now)
+    const keptRuns = new Set(Object.keys({ ...kept.forced }))
+    const keptDays = new Set(Object.keys({ ...kept.forcedDays }))
+    for (const sessionID of Object.keys({ ...state.forced }).filter((id) => !keptRuns.has(id))) yield* storage.remove(forcedKey(sessionID))
+    for (const [day, pools] of Object.entries({ ...state.forcedDays }).filter(([day]) => !keptDays.has(day)))
+      for (const pool of Object.keys(pools)) yield* storage.remove(forcedDayKey(day, pool))
+  })
   return FleetStore.of({
     withState: (operation) => lock.withPermits(1)(operation),
     starts,
@@ -187,8 +223,9 @@ const make = (storage: Storage, lock: Semaphore.Semaphore, spendStore: Option.Op
         if (peer !== undefined) peers[decodeURIComponent(key.slice(PEERS.length))] = peer
       }
       const spends = Option.match(yield* ownBuckets, { onNone: () => ({}), onSome: (buckets) => ({ spends: buckets }) })
-      if (Object.keys(completions).length > 0) return { starts: kept, peers, completions, ...spends } satisfies FleetState
-      return { starts: kept, peers, ...spends } satisfies FleetState
+      const forced = yield* forcedOf
+      if (Object.keys(completions).length > 0) return { starts: kept, peers, completions, ...spends, ...forced } satisfies FleetState
+      return { starts: kept, peers, ...spends, ...forced } satisfies FleetState
     }).pipe(
       Effect.catchCause(() => Effect.succeed<FleetState>({ starts: [], peers: {} })),
       Effect.withSpan("FleetStore.read"),
@@ -227,6 +264,15 @@ const make = (storage: Storage, lock: Semaphore.Semaphore, spendStore: Option.Op
                 Effect.andThen(Option.match(Option.fromUndefinedOr(peer), { onNone: () => Effect.void, onSome: (held) => storage.set(peerKey(event.peer), encodePeer({ ...held, report })) })),
               )
             }
+            case "RunForced":
+              return forgetForced(event.run.at).pipe(
+                Effect.andThen(storage.set(forcedKey(event.sessionID), Schema.encodeSync(ForcedRun)(event.run))),
+                Effect.andThen(storage.set(forcedDayKey(event.day, event.run.pool), Schema.encodeSync(ForcedTally)(event.tally))),
+              )
+            case "ForceEnded":
+              return storage.remove(forcedKey(event.sessionID))
+            case "ForcedCounted":
+              return storage.set(forcedDayKey(event.day, event.pool), Schema.encodeSync(ForcedTally)(event.tally))
             case "PeerMissed":
             case "PollClaimed": {
               const peer = state.peers[event.peer]

@@ -19,6 +19,8 @@ import { Spend as TokenSpend } from "./provider/domain.ts"
 import type { Worth } from "./provider/service.ts"
 export const LaunchRequest = Schema.Struct({
   providerID: Schema.String, model: Schema.String, sessionID: Schema.String, launchID: Schema.String,
+  /** An orchestrator's forced start (orchestrate decides who may force): decided past the pool's spend-evenly lines alone. */
+  force: Schema.optionalKey(Schema.Boolean),
   /**
    * The next try of a start whose last reservation went unanswered (its caller gave up waiting): a peer this host found
    * silent and has not heard since passes at once, however long ago it was found so. A silent peer costs a start one
@@ -60,7 +62,7 @@ export const POOL_STATUS = {
     pace: {
       input: {
         type: "object",
-        properties: { providerID: { type: "string" }, model: { type: "string" }, sessionID: { type: "string" }, dispatch: { type: "boolean" } },
+        properties: { providerID: { type: "string" }, model: { type: "string" }, sessionID: { type: "string" }, dispatch: { type: "boolean" }, force: { type: "boolean" } },
         required: ["providerID"],
       },
       output: { type: "object" },
@@ -98,6 +100,11 @@ export const POOL_STATUS = {
     started: { input: { type: "object", properties: { providerID: { type: "string" }, model: { type: "string" }, launchID: { type: "string" }, sessionID: { type: "string" } }, required: ["providerID"] }, output: { type: "object" } },
     reserveLaunch: { input: Schema.toStandardSchemaV1(LaunchRequest), output: { type: "object" } },
     bindLaunch: { input: { type: "object", properties: { launchID: { type: "string" }, sessionID: { type: "string" } }, required: ["launchID", "sessionID"] }, output: { type: "object" } },
+    /**
+     * An orchestrator's forced start ran as `sessionID` on `providerID` (model.ts `forceRun`); the answer names the pool it is
+     * forced on. `force: false`: a new start of the session did not ask force, and its run is unforced.
+     */
+    forceRun: { input: { type: "object", properties: { providerID: { type: "string" }, sessionID: { type: "string" }, force: { type: "boolean" } }, required: ["providerID", "sessionID"] }, output: { type: "object" } },
     report: { input: { type: "object" }, output: { type: "object" } },
     fleet: { input: { type: "object" }, output: { type: "object" } },
     resets: { input: { type: "object" }, output: { type: "object" } },

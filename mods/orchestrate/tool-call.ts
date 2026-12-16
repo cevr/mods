@@ -97,6 +97,8 @@ export const SubagentStarted = Schema.TaggedStruct("SubagentStarted", {
   dropped: Schema.optionalKey(Schema.String),
   /** The start asked fast, and what came of it (`fastLine`): `fast, as asked`, or why it runs standard. */
   fast: Schema.optionalKey(Schema.String),
+  /** The start asked force, and what came of it (call-line.ts `FORCED`, `FORCE_IGNORED`). */
+  force: Schema.optionalKey(Schema.String),
 })
 export interface SubagentStarted extends Schema.Schema.Type<typeof SubagentStarted> {}
 
@@ -125,6 +127,8 @@ export const SubagentLatched = Schema.TaggedStruct("SubagentLatched", {
   dropped: Schema.optionalKey(Schema.String),
   /** The start asked fast, and what came of it (`fastLine`). */
   fast: Schema.optionalKey(Schema.String),
+  /** The start asked force, and what came of it (call-line.ts `FORCED`, `FORCE_IGNORED`). */
+  force: Schema.optionalKey(Schema.String),
   hold: Hold,
   /** The pace's owner, for a pace hold. */
   whose: Schema.optionalKey(Whose),

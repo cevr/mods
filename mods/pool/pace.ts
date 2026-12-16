@@ -353,9 +353,10 @@ const monthBinding = (account: AccountStatus, now: number): Option.Option<Bindin
   )
 
 /**
- * The account's REPORTED 5-hour and weekly windows at their hold lines, and its month at its even line unless a push
- * lifts it (`liftMonth`, DispatchPolicy); an ABSENT or UNKNOWN one holds nothing. A lift moves the month's even line
- * alone: the 5-hour and weekly hold lines, the evidence and every limit the provider reports hold as without it.
+ * The account's REPORTED 5-hour and weekly windows at their hold lines, and its month at its even line unless an
+ * orchestrator's force lifts it (`liftMonth`, DispatchPolicy `forced`); an ABSENT or UNKNOWN one holds nothing. A lift
+ * moves the month's even line alone: the 5-hour and weekly hold lines, the evidence and every limit the provider reports
+ * hold as without it.
  */
 const atHoldLines = (account: AccountStatus, now: number, liftMonth = false): ReadonlyArray<Binding> => [
   ...TRACKED_WINDOWS.flatMap((name) => Option.toArray(bindingOf(accountWindow(account, name), now, atHoldLine))),
@@ -583,7 +584,7 @@ export function poolPace(
   policy: DispatchPolicy = {},
 ): Pace {
   return Option.match(Option.fromUndefinedOr(model), {
-    onNone: () => Option.getOrElse(Option.orElse(fromAccountHolds(accounts, now, [], Option.fromUndefinedOr(policy.renew)), () => worthHold(accounts, now, [], Option.fromUndefinedOr(policy.standings))), (): Pace => withMonthLift(budgetPace(accounts.filter((a) => !needsSignIn(a)), now, inflight, model, plans, Option.isSome(Option.fromUndefinedOr(policy.liftMonth))), accounts, now, policy)),
+    onNone: () => Option.getOrElse(Option.orElse(fromAccountHolds(accounts, now, [], Option.fromUndefinedOr(policy.renew)), () => worthHold(accounts, now, [], Option.fromUndefinedOr(policy.standings))), (): Pace => withForce(budgetPace(accounts.filter((a) => !needsSignIn(a)), now, inflight, model, plans, policy.forced === true), accounts, now, policy)),
     onSome: (id) => dispatchPace(accounts, now, plans, inflight.cost, id, { ...policy, inflight }),
   })
 }
@@ -745,26 +746,24 @@ const gapText = (gap: Gap) => Match.value(gap).pipe(Match.tagsExhaustive({
 
 const alternate = "Use another model or login; time alone will not clear this hold. The retry time is the next usage refresh, not an opening time."
 
-/** A push's lift of a pool's month spend-evenly line: the push and when it ends. */
-export interface MonthLift {
-  readonly push: string
-  readonly until: number
-}
+/** What a forced start's words say of the month's even line: it passes it, by its orchestrator's force. */
+export const FORCED_MONTH = "past the month's even line by its orchestrator's force"
+/** ... and of the week's. */
+export const FORCED_WEEK = "past the week's even line by its orchestrator's force"
 
 /**
- * What a lifted month line adds to an answer's words when it moved something: an account past its month's even line
- * that the lift lets take work. None without a lift, or when no account is past the line.
+ * What a forced start or run adds to an answer's words when its force moved something: an account past its month's
+ * even line that it lets take work. None without a force, or when no account is past the line.
  */
-const monthLiftWords = (accounts: ReadonlyArray<AccountStatus>, now: number, lift: Option.Option<MonthLift>): Option.Option<string> =>
-  Option.flatMap(lift, (each) => {
-    const past = accounts.filter((a) => Option.isSome(monthBinding(a, now))).length
-    if (past === 0) return Option.none()
-    return Option.some(`the month's spend-evenly line is lifted by push ${each.push} until ${formatNotificationTime(each.until)} (${past} ${byCount(past, "account is", "accounts are")} past it; an account may be spent before its month resets, and then nothing runs on it until that date)`)
-  })
+const forcedMonthWords = (accounts: ReadonlyArray<AccountStatus>, now: number, forced: boolean): Option.Option<string> => {
+  const past = accounts.filter((a) => Option.isSome(monthBinding(a, now))).length
+  if (!forced || past === 0) return Option.none()
+  return Option.some(`${FORCED_MONTH} (${past} ${byCount(past, "account is", "accounts are")} past it; an account may be spent before its month resets, and then nothing runs on it until that date)`)
+}
 
-/** The answer with the lift's words (`monthLiftWords`) added to its reason, when the lift moved something. */
-const withMonthLift = (answer: Pace, accounts: ReadonlyArray<AccountStatus>, now: number, policy: DispatchPolicy): Pace =>
-  Option.match(monthLiftWords(accounts, now, Option.fromUndefinedOr(policy.liftMonth)), {
+/** The answer with the force's words (`forcedMonthWords`) added to its reason, when the force moved something and it goes. */
+const withForce = (answer: Pace, accounts: ReadonlyArray<AccountStatus>, now: number, policy: DispatchPolicy): Pace =>
+  Option.match(forcedMonthWords(accounts, now, policy.forced === true && answer.ok), {
     onNone: () => answer,
     onSome: (words) => ({ ...answer, reason: `${answer.reason}; ${words}` }),
   })
@@ -775,10 +774,11 @@ export interface DispatchPolicy {
   readonly auxiliary?: Exclude<RequestKind, "primary" | "compaction">
   readonly liftEvenLine?: boolean
   /**
-   * An active push that names the pool's month (push.ts `Push.month`): its id and end. The month's spend-evenly line
-   * holds no account then (`atHoldLines`); the 5-hour and weekly lines, the evidence and every hard limit still do.
+   * An orchestrator's force on this start, or on the run the request is of (model.ts `paceAsked`). The month's
+   * spend-evenly line holds no account then (`atHoldLines`), and the week's even line is lifted (`liftEvenLine`, by the
+   * pool on a soft hold); the 5-hour and weekly hold lines, the evidence and every hard limit still hold.
    */
-  readonly liftMonth?: MonthLift
+  readonly forced?: boolean
   /** Fleet starts not yet visible in the readings, when quoting a new start; an existing request already counted its launch. */
   readonly inflight?: Inflight
   /** What a hold for a sign-in says, when every login needs one: the pool's renew line (quota.ts `renewLine`). */
@@ -928,7 +928,7 @@ export function dispatchPace(
   model?: string,
   policy: DispatchPolicy = {},
 ): Pace {
-  return withMonthLift(dispatchPaceOf(accounts, now, plans, cost, model, policy), accounts, now, policy)
+  return withForce(dispatchPaceOf(accounts, now, plans, cost, model, policy), accounts, now, policy)
 }
 
 function dispatchPaceOf(
@@ -939,7 +939,7 @@ function dispatchPaceOf(
   model?: string,
   policy: DispatchPolicy = {},
 ): Pace {
-  const liftMonth = Option.isSome(Option.fromUndefinedOr(policy.liftMonth))
+  const liftMonth = policy.forced === true
   const required = requiredScopes(accounts, model)
   const refusal = Option.orElse(fromAccountHolds(accounts, now, required, Option.fromUndefinedOr(policy.renew)), () => worthHold(accounts, now, required, Option.fromUndefinedOr(policy.standings)))
   if (Option.isSome(refusal)) return refusal.value

@@ -40,7 +40,7 @@ import {
   unitsOf,
 } from "./idle.ts"
 import { formatRef, namesModel, neverOpens, PaceHeld, paceOfReply, parseModel, type ModelRef, type PaceHold, type PaceReply } from "./pace.ts"
-import { effort, IMPLEMENTOR, isCodexModel, isRole, Reason, roleModels, verificationModel, WORKER } from "./role.ts"
+import { effort, IMPLEMENTOR, isCodexModel, isRole, ORCHESTRATOR, Reason, roleModels, verificationModel, WORKER } from "./role.ts"
 import { resumesAt, SabbathRest, type Place } from "./sabbath.ts"
 import {
   CallLog,
@@ -182,6 +182,11 @@ export class Orchestrate extends Context.Service<
       readonly status: Status
     }) => Effect.Effect<void>
     /**
+     * The host named the child of a `subagent` call (its progress, before the child is prompted): a forced start's run
+     * is told to the pool then, so its first request is forced too. Never fails.
+     */
+    readonly forceChild: (input: { readonly call: ToolCallId; readonly description: string; readonly child: string }) => Effect.Effect<void>
+    /**
      * A session went idle: when it is a role's subagent whose last answer opens
      * with its hand-back line, its unit moves as the machine says (unit-moves.ts).
      */
@@ -207,15 +212,39 @@ export const layer = (config: Config) =>
       const pool = yield* PoolPace
       const launchIds = new Map<string, string>()
       const launchCallKey = (call: ToolCallId) => `${call.sessionID}/${call.callID}`
+      /**
+       * The forced starts whose child the host had not named yet, by call and description (`forcedKey`: a kernel cell's
+       * calls share one id) to the provider the start runs on: told to the pool when the host names the child
+       * (`forceChild`, before the child is prompted), else at `finish`.
+       */
+      const forcedCalls = new Map<string, string>()
+      const forcedKey = (call: ToolCallId, description: string) => `${launchCallKey(call)}/${description}`
+      /**
+       * A forced start ran (`forceOf`): its child's run is told to the pool on the provider it runs on, which passes that
+       * run's requests past its spend-evenly lines until the run ends; a child the host has not named yet, at `finish`.
+       */
+      const forceStarted = Effect.fnUntraced(function* (call: ToolCallId, started: SubagentStarted, base: Option.Option<ModelRef>) {
+        const runsOn = yield* Option.match(Option.fromUndefinedOr(parseModel(started.model)), {
+          onSome: (ref) => Effect.succeed(Option.some(ref)),
+          onNone: () => Option.match(Option.fromUndefinedOr(started.child), {
+            onNone: () => Effect.succeed(base),
+            onSome: (child) => Effect.map(models.current(child), (current) => Option.orElse(current, () => base)),
+          }),
+        })
+        if (Option.isNone(runsOn)) return
+        const child = Option.fromUndefinedOr(started.child)
+        if (Option.isSome(child)) return yield* pool.forceRun(runsOn.value.providerID, child.value)
+        forcedCalls.set(forcedKey(call, started.description ?? ""), runsOn.value.providerID)
+      })
       const negotiate = Effect.fn("Orchestrate.negotiateLaunch")(function* (
-        events: ReadonlyArray<Event>, call: ToolCallId, fresh: boolean, base: Option.Option<ModelRef>,
+        events: ReadonlyArray<Event>, call: ToolCallId, fresh: boolean, base: Option.Option<ModelRef>, force = false,
       ) {
         const begun = events.find((event) => event._tag === "SubagentStarted")
         if (!fresh || begun === undefined || begun._tag !== "SubagentStarted") return Option.none<{ readonly model: string; readonly reply: PaceReply; readonly hold: Option.Option<PaceHold> }>()
         const ref = Option.orElse(Option.fromUndefinedOr(parseModel(begun.model)), () => base)
         if (Option.isNone(ref)) return Option.none<{ readonly model: string; readonly reply: PaceReply; readonly hold: Option.Option<PaceHold> }>()
         const launchID = `${launchCallKey(call)}/${yield* Clock.currentTimeMillis}`
-        const reply = yield* pool.reserveLaunch(ref.value.providerID, ref.value.id, call.sessionID, launchID)
+        const reply = yield* pool.reserveLaunch(ref.value.providerID, ref.value.id, call.sessionID, launchID, force)
         if (reply._tag === "Answered" && !reply.pace.ok) return Option.some({
           model: formatRef(ref.value), reply,
           hold: Option.some<PaceHold>({ whose: "pool", reason: reply.pace.reason, ...Option.match(Option.fromUndefinedOr(reply.pace.retryAt), { onNone: () => ({}), onSome: (retryAt) => ({ retryAt }) }) }),
@@ -348,9 +377,10 @@ export const layer = (config: Config) =>
        * was refused. Every command is decided on its own inputs against the
        * aggregate's initial state (see tool-call.ts).
        */
-      const decide = (command: Command, now: number, tool: string, asked?: Asked, fast: Option.Option<boolean> = Option.none(), unasked: Option.Option<string> = Option.none()) =>
+      const decide = (command: Command, now: number, tool: string, asked?: Asked, fast: Option.Option<boolean> = Option.none(), unasked: Option.Option<string> = Option.none(), force: Option.Option<string> = Option.none()) =>
         ToolCall.decide(ToolCall.initial, command, now).pipe(
           Effect.flatMap((events) => Effect.forEach(events, (event) => saidFast(command.call.sessionID, event, fast, unasked))),
+          Effect.map((events) => events.map((event) => saidForce(event, force))),
           // A latch is logged once the wakes keep it, with its child; or as the call's refusal when they cannot.
           Effect.tap((events) =>
             Effect.forEach(events, (event) =>
@@ -425,16 +455,35 @@ export const layer = (config: Config) =>
           return { ...event, fast: CallLine.fastLine(onFast, on) }
         })
 
+      /** A start or latch says on its line and in its answer what came of its force (`forceOf`). */
+      const saidForce = (event: Event, force: Option.Option<string>): Event => {
+        if (event._tag !== "SubagentStarted" && event._tag !== "SubagentLatched") return event
+        return Option.match(force, { onNone: () => event, onSome: (said) => ({ ...event, force: said }) })
+      }
+
+      /**
+       * Whether a start is forced (owner, 2026-12-16: "allowing like a force option ... when starting subagents through a
+       * pool, and then the orchestrator can be the one that decides whether to hold the line or not"): it asked `force`,
+       * and its caller is an orchestrator, a root session or the orchestrator agent. A worker's force is ignored, and its
+       * line and answer say so; a start that did not ask says nothing of it.
+       */
+      const forceOf = Effect.fnUntraced(function* (sessionID: string, asked: boolean) {
+        if (!asked) return { forced: false, said: Option.none<string>() }
+        const root = Option.isNone(Option.fromUndefinedOr(yield* sessions.parentOf(sessionID)))
+        if (root || (yield* sessions.agentOf(sessionID)) === ORCHESTRATOR) return { forced: true, said: Option.some(CallLine.FORCED) }
+        return { forced: false, said: Option.some(CallLine.FORCE_IGNORED) }
+      })
+
       /**
        * The model a new agent runs on (`model`, else the agent's), and the
        * pace's hold on it, if any. A Codex provider's pace is the admission
        * script's, or with `codex.pool` the pool's when the pool measures it.
        */
-      const paceOf = Effect.fnUntraced(function* (sessionID: string, agent: string, model: string | undefined) {
+      const paceOf = Effect.fnUntraced(function* (sessionID: string, agent: string, model: string | undefined, force = false) {
         const ref = parseModel(model) ?? (yield* models.base(sessionID, agent))
         const none: Asked = {}
         if (ref === undefined) return { ref, hold: undefined, asked: none }
-        const { hold, replies } = yield* holdOf(ref, agent, sessionID)
+        const { hold, replies } = yield* holdOf(ref, agent, sessionID, force)
         const asked: Asked = {
           ...(replies.pool === undefined ? {} : { pace: replies.pool }),
           ...(replies.codex === undefined ? {} : { codex: replies.codex }),
@@ -446,20 +495,20 @@ export const layer = (config: Config) =>
        * A follow-up's pace, on the model its child runs on: the pool's only, as its requests' dispatch would answer
        * (a Codex child keeps the Codex admission's own boundary, which counts starts). None when nothing paces it.
        */
-      const followUpOf = Effect.fnUntraced(function* (sessionID: string, agent: string, model?: string) {
+      const followUpOf = Effect.fnUntraced(function* (sessionID: string, agent: string, model?: string, force = false) {
         const ref = yield* Option.match(Option.fromUndefinedOr(parseModel(model)), {
           onNone: () => models.base(sessionID, agent).pipe(Effect.map(Option.fromUndefinedOr)),
           onSome: (named) => Effect.succeed(Option.some(named)),
         })
         const pooled = Option.filter(ref, (each) => !Option.exists(Option.fromUndefinedOr(config.codex), (codex) => codex.providers.includes(each.providerID)))
         if (Option.isNone(pooled)) return Option.none<Effect.Success<ReturnType<typeof paceOf>>>()
-        return Option.some(yield* paceOf(sessionID, agent, formatRef(pooled.value)))
+        return Option.some(yield* paceOf(sessionID, agent, formatRef(pooled.value), force))
       })
 
       /** The hold on a model, if any, with each pace's reply as asked: the pool's, the Codex admission's. */
-      const holdOf = Effect.fnUntraced(function* (ref: ModelRef, agent: string, sessionID: string) {
+      const holdOf = Effect.fnUntraced(function* (ref: ModelRef, agent: string, sessionID: string, force = false) {
         const whose = config.codex?.providers.includes(ref.providerID) ? "codex" : "pool"
-        const poolReply = whose === "pool" || config.codex?.pool === true ? yield* pool.pace(ref.providerID, ref.id, sessionID) : undefined
+        const poolReply = whose === "pool" || config.codex?.pool === true ? yield* pool.pace(ref.providerID, ref.id, sessionID, force) : undefined
         const pooled = poolReply === undefined ? undefined : paceOfReply(poolReply)
         const codexReply =
           whose === "codex" && (pooled === undefined || !pooled.measured) ? yield* codex.admit(ref.id, isRole(agent) ? agent : "none") : undefined
@@ -583,6 +632,10 @@ export const layer = (config: Config) =>
           Option.fromUndefinedOr(typeof fields.model === "string" && fields.model !== "" ? fields.model : undefined),
         )
         const asks = fastAsk.asks
+        // An orchestrator's force passes the pool's spend-evenly lines for this start and its run; a worker's is ignored.
+        const forceAsk = yield* forceOf(call.sessionID, fields.force === true)
+        // A new start of a child that is not forced ends its run's force: a round is forced only if its own start is.
+        yield* Option.match(Option.filter(Option.fromUndefinedOr(child), () => !forceAsk.forced), { onNone: () => Effect.void, onSome: pool.endForce })
         // A new role start naming the role's own model (any variant or none) runs as if it named none: the
         // orchestrator meant the role, and only an unnamed start gets the role's effort and the latch.
         const bound = policy.kind !== "verification" && asks !== undefined && child === undefined && isRole(routed.agent) ? yield* models.base(call.sessionID, routed.agent) : undefined
@@ -617,7 +670,7 @@ export const layer = (config: Config) =>
           child === undefined && !external
             ? resting
               ? { ref: parseModel(model) ?? (yield* models.base(call.sessionID, routed.agent)), hold: undefined, asked: {} }
-              : yield* paceOf(call.sessionID, routed.agent, model)
+              : yield* paceOf(call.sessionID, routed.agent, model, forceAsk.forced)
             : undefined
         // A follow-up asks its model's pace too: held, it is refused with when it opens (its requests would be held at
         // the pool's dispatch anyway). It counts no new start: its child keeps its model.
@@ -625,7 +678,7 @@ export const layer = (config: Config) =>
         const following = Option.filter(Option.fromUndefinedOr(child), () => !resting && !external)
         const followed = yield* Option.match(following, {
           onNone: () => Effect.succeed(Option.none<Effect.Success<ReturnType<typeof paceOf>>>()),
-          onSome: () => followUpOf(call.sessionID, routed.agent, model),
+          onSome: () => followUpOf(call.sessionID, routed.agent, model, forceAsk.forced),
         })
         const hold = Option.getOrUndefined(Option.orElse(Option.fromUndefinedOr(paced?.hold), () => Option.flatMap(followed, (each) => Option.fromUndefinedOr(each.hold))))
         // The model it would run on, named.
@@ -658,12 +711,12 @@ export const layer = (config: Config) =>
           ...(childLatched === undefined ? {} : { childLatched }),
           ...Option.match(off.refused, { onNone: () => ({}), onSome: (codex) => ({ codex }) }),
         })
-        const agreement = yield* negotiate(yield* ToolCall.decide(ToolCall.initial, command, now), call, fresh, Option.fromUndefinedOr(paced?.ref))
+        const agreement = yield* negotiate(yield* ToolCall.decide(ToolCall.initial, command, now), call, fresh, Option.fromUndefinedOr(paced?.ref), forceAsk.forced)
         if (Option.isSome(agreement)) {
           asked = { ...asked, pace: agreement.value.reply }
           if (Option.isSome(agreement.value.hold)) command = StartSubagent.make({ ...command, model: agreement.value.model, hold: agreement.value.hold.value })
         }
-        const events = yield* decide(command, now, SUBAGENT, asked, fastAsk.fast, unasked)
+        const events = yield* decide(command, now, SUBAGENT, asked, fastAsk.fast, unasked, forceAsk.said)
         const latched = events.find((event) => event._tag === "SubagentLatched")
         if (latched !== undefined) {
           // The host checks ownership before prompting an existing child; check it here too before marking a latch.
@@ -695,6 +748,8 @@ export const layer = (config: Config) =>
                 ...Option.match(Option.fromUndefinedOr(child), { onNone: () => ({}), onSome: () => ({ continuation: true }) }),
                 // A latch keeps its fast ask: its open runs on the fast mode of the model it opens on.
                 ...Option.match(fastAsk.fast, { onNone: () => ({}), onSome: (fast) => ({ fast }) }),
+                // A latch keeps its orchestrator's force: its open is decided, and its run forced, as the start was.
+                ...Option.match(Option.liftPredicate(forceAsk.forced, Boolean), { onNone: () => ({}), onSome: (force) => ({ force }) }),
                 // A latch of a start that named a Codex model opens on it (`offCodex`); any other keeps its model anyway.
                 ...Option.match(Option.filter(Option.fromUndefinedOr(asks), (each) => named && isCodexModel(each, codexProviders)), { onNone: () => ({}), onSome: () => ({ named: true }) }),
               },
@@ -716,7 +771,13 @@ export const layer = (config: Config) =>
         const started = events.find((event) => event._tag === "SubagentStarted")
         // A new agent counts on the pace of the provider it started on, here and on the owner's other hosts, until its spend shows.
         if (started !== undefined) yield* moveOnStart(started)
-        return Option.fromNullishOr(started)
+        // A forced start's run passes the pool's spend-evenly lines until it ends.
+        const ran = Option.fromNullishOr(started)
+        if (forceAsk.forced && Option.isSome(ran)) {
+          const ref = Option.orElse(Option.flatMap(Option.fromNullishOr(paced), (each) => Option.fromNullishOr(each.ref)), () => Option.flatMap(followed, (each) => Option.fromNullishOr(each.ref)))
+          yield* forceStarted(call, ran.value, ref)
+        }
+        return ran
       })
 
       /**
@@ -849,8 +910,10 @@ export const layer = (config: Config) =>
         }
         // A continued round asks its follow-up's pace (the pool's, counting no new start), a new one a new agent's.
         let paced: Effect.Success<ReturnType<typeof paceOf>> | undefined
-        if (!resting && !ran && continued) paced = Option.getOrUndefined(yield* followUpOf(latch.parent, latch.agent, primary))
-        if (!resting && !ran && !continued) paced = yield* paceOf(latch.parent, latch.agent, primary)
+        // A latch of a forced start opens forced (its context keeps the force only for an orchestrator's start).
+        const force = latch.context.force === true
+        if (!resting && !ran && continued) paced = Option.getOrUndefined(yield* followUpOf(latch.parent, latch.agent, primary, force))
+        if (!resting && !ran && !continued) paced = yield* paceOf(latch.parent, latch.agent, primary, force)
         let asked: Asked = { ...paced?.asked }
         const reason = Schema.decodeUnknownOption(Reason)(latch.context.reason)
         // A latch opens on the model that admits it as its start asked (`asAsked`): fast only when that start asked fast.
@@ -870,7 +933,7 @@ export const layer = (config: Config) =>
             ...(paced?.hold === undefined ? {} : { hold: paced.hold }),
             started: ran,
           })
-        const agreement = yield* negotiate(yield* ToolCall.decide(ToolCall.initial, command, now).pipe(Effect.orDie), call, fresh, Option.fromUndefinedOr(paced?.ref))
+        const agreement = yield* negotiate(yield* ToolCall.decide(ToolCall.initial, command, now).pipe(Effect.orDie), call, fresh, Option.fromUndefinedOr(paced?.ref), force)
         if (Option.isSome(agreement)) {
           asked = { ...asked, pace: agreement.value.reply }
           if (Option.isSome(agreement.value.hold)) command = OpenLatch.make({ ...command, model: agreement.value.model, hold: agreement.value.hold.value })
@@ -878,6 +941,7 @@ export const layer = (config: Config) =>
         const events = yield* ToolCall.decide(ToolCall.initial, command, now).pipe(
           Effect.orDie, // The model has already been checked; the open latches again or starts.
           Effect.flatMap((decided) => Effect.forEach(decided, (event) => saidFast(latch.parent, event, fast, unasked))),
+          Effect.map((decided) => decided.map((event) => saidForce(event, Option.liftPredicate(CallLine.FORCED, () => force)))),
         )
         const latched = events.find((event) => event._tag === "SubagentLatched")
         if (latched !== undefined) {
@@ -910,7 +974,10 @@ export const layer = (config: Config) =>
             Effect.catchTag("StartFailed", (failed) => Effect.succeed(failed)),
           )
         yield* finish({ call, child: latch.child, status: failed === undefined ? "running" : "error" })
-        if (failed === undefined) yield* moveOnStart(started)
+        if (failed === undefined) {
+          yield* moveOnStart(started)
+          if (force) yield* forceStarted(call, { ...started, child: latch.child }, Option.flatMap(Option.fromNullishOr(paced), (each) => Option.fromNullishOr(each.ref)))
+        }
         return failed === undefined ? { outcome: "opened" } : { outcome: "failed", message: failed.message }
         })
         return { outcome: "starting", start } satisfies Starting
@@ -940,12 +1007,27 @@ export const layer = (config: Config) =>
         const now = yield* sabbathNow
         const key = launchCallKey(input.call)
         const launchID = Option.fromUndefinedOr(launchIds.get(key))
-        if (Option.isSome(launchID) && input.child !== undefined) yield* pool.bindLaunch(launchID.value, input.child)
+        const child = Option.fromUndefinedOr(input.child)
+        if (Option.isSome(launchID) && Option.isSome(child)) yield* pool.bindLaunch(launchID.value, child.value)
         launchIds.delete(key)
+        // A forced start whose child the host named without its progress (`forceChild`): its call's one forced start.
+        const pending = [...forcedCalls.entries()].filter(([each]) => each.startsWith(`${key}/`))
+        const one = Option.filter(Arr.head(pending), () => pending.length === 1 && input.status !== "error")
+        if (Option.isSome(one) && Option.isSome(child)) yield* pool.forceRun(one.value[1], child.value)
+        for (const [each] of pending) forcedCalls.delete(each)
         yield* decide(FinishSubagent.make(input), now, SUBAGENT).pipe(Effect.orDie)
       })
 
-      return { startSubagent, openLatch, useTool, finishSubagent: finish, handBack }
+      /** The host named a forced start's child (its call's progress, before the child is prompted): its run is forced now. */
+      const forceChild = Effect.fn("Orchestrate.forceChild")(function* (input: { readonly call: ToolCallId; readonly description: string; readonly child: string }) {
+        const key = forcedKey(input.call, input.description)
+        const providerID = Option.fromUndefinedOr(forcedCalls.get(key))
+        if (Option.isNone(providerID)) return
+        forcedCalls.delete(key)
+        yield* pool.forceRun(providerID.value, input.child)
+      })
+
+      return { startSubagent, openLatch, useTool, finishSubagent: finish, handBack, forceChild }
     }),
   )
 

@@ -550,6 +550,7 @@ export const hosted = (ctx: Plugin.Context, start: LatchesLive.Start): Layer.Lay
       (input) => ctx.rpc(POOL_STATUS).started(input),
       Option.some((input) => ctx.rpc(POOL_STATUS).reserveLaunch(input)),
       Option.some((input) => ctx.rpc(POOL_STATUS).bindLaunch(input)),
+      Option.some((input) => ctx.rpc(POOL_STATUS).forceRun(input)),
     ),
     LatchesLive.layer((ask) => ctx.rpc(WAKES).latch(ask), start),
     RunsLive.layer(() => ctx.rpc(STATUS).status({})),
@@ -784,13 +785,29 @@ const FastField = Schema.optionalKey(Schema.Boolean).annotate({
     "Only when the owner asked for fast for this work: true runs it on the fast mode of the model it would run on, a Codex Sol model's only (Claude never runs fast). A follow-up keeps its mode unless set.",
 })
 
+/**
+ * The subagent tool's `force` field (owner, 2026-12-16: "allowing like a force option ... when starting subagents through
+ * a pool, and then the orchestrator can be the one that decides whether to hold the line or not"). Only an orchestrator's
+ * force counts (a root session's, the orchestrator agent's); a worker's is ignored and its answer says so.
+ */
+/** A subagent start's description, as its progress names its child (`forceChild`). */
+const Described = Schema.Struct({ description: Schema.String })
+
+const ForceField = Schema.optionalKey(Schema.Boolean).annotate({
+  description:
+    "Orchestrators only, default false: true lets this start, and its child's requests until it hands back or is stopped, pass the spend-evenly lines (the month's and the week's) of the pool it runs on. Nothing else is passed: the 5-hour hold line, spent windows, provider refusals and every other limit still hold. A later round is forced only if it says so again. A worker's force is ignored.",
+})
+
+/** A message the parent reads first in a start's answer: what came of its force (call-line.ts `FORCED`, `FORCE_IGNORED`). */
+const forceNote = (force: string) => `orchestrate: ${force}.`
+
 /** A tool's input that is a struct schema (the host's subagent input is one), which fields can be added to. */
 const isStruct = (input: Tool.Info["input"]): input is Schema.Struct<{ readonly [field: string]: Schema.Codec<unknown, unknown> }> =>
   Schema.isSchema(input) && "mapFields" in input && "fields" in input
 
-/** The subagent tool's input with `fast`, when the host's input is a struct; any other input is kept as it is. */
+/** The subagent tool's input with `fast` and `force`, when the host's input is a struct; any other input is kept as it is. */
 const withFast = (input: Tool.Info["input"]): Tool.Info["input"] => {
-  if (isStruct(input)) return input.mapFields((fields) => ({ ...fields, fast: FastField }))
+  if (isStruct(input)) return input.mapFields((fields) => ({ ...fields, fast: FastField, force: ForceField }))
   return input
 }
 
@@ -1891,11 +1908,23 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             const child = isObject(input) && typeof input.sessionID === "string" ? input.sessionID : undefined
             const answer = child === undefined ? undefined : latched.get(child)
             const key = noteKey(context.sessionID, context.id, input)
+            // The host names a new child in its progress before prompting it: a forced start's run is forced then.
+            const description = Option.match(Schema.decodeUnknownOption(Described)(input), { onNone: () => "", onSome: (named) => named.description })
+            const progressed: typeof context = {
+              ...context,
+              progress: (update) => Effect.andThen(
+                Option.match(Option.liftPredicate(update.sessionID, Predicate.isString), {
+                  onNone: () => Effect.void,
+                  onSome: (named) => orchestrate.forceChild({ call: { sessionID: context.sessionID, callID: context.id }, description, child: named }),
+                }),
+                context.progress(update),
+              ),
+            }
             const tells = tellings.get(key)
             if (tells !== undefined) {
               tellings.delete(key)
               const said = (text: string) => [tells.note, text].filter(Predicate.isString).join("\n")
-              return executeOwned(input, context).pipe(
+              return executeOwned(input, progressed).pipe(
                 Effect.map((result) => ({
                   ...result,
                   output: isObject(result.output) && typeof result.output.output === "string"
@@ -1905,7 +1934,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                 })),
               )
             }
-            if (child === undefined || answer === undefined) return executeOwned(input, context)
+            if (child === undefined || answer === undefined) return executeOwned(input, progressed)
             latched.delete(child)
             return heldAnswer(ctx, answer, options.place)
           }
@@ -2571,6 +2600,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             const input: Record<string, unknown> = { ...event.input, agent: routed.agent }
             // Fast is decided here (the model it runs on says it): the host's own tool never sees the field.
             delete input.fast
+            // So is the force (model.ts `forceOf`): the pool hears it, the host's tool does not.
+            delete input.force
             if (routed.model !== undefined) input.model = routed.model
             // A named model was dropped (the role's own, or a Codex model an implementor named): with no variant chosen,
             // the role runs on its own model, a follow-up on its child's.
@@ -2581,6 +2612,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               const said = [
                 ...(outcome.value.lowered === undefined ? [] : [effortNote(outcome.value)]),
                 ...Option.match(Option.fromUndefinedOr(outcome.value.fast), { onNone: () => [], onSome: (fast) => [fastNote(Option.fromUndefinedOr(routed.model), fast)] }),
+                ...Option.match(Option.fromUndefinedOr(outcome.value.force), { onNone: () => [], onSome: (force) => [forceNote(force)] }),
               ]
               tellings.set(key, tellingOf({ note: said.join("\n"), model: outcome.value.model }))
             }

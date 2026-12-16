@@ -59,6 +59,15 @@ export const fastOff = (model: string): string => `standard: ${model} is a fast 
 /** What a new start that did not ask fast says when the model it would run on (a parent's, a default, a config's) is a fast mode. */
 export const fastNotAsked = (model: string): string => `standard: ${model} is a fast mode, and this start did not ask fast`
 
+/** What a forced start says: an orchestrator's force, and the lines it passes, for this run alone. */
+export const FORCED = "forced by its orchestrator: this run passes the pool's spend-evenly lines (the month's and the week's) until it hands back or is stopped; every other hold still holds"
+
+/** What a worker's force says: it is ignored. */
+export const FORCE_IGNORED = "force ignored: only an orchestrator (a root session or the orchestrator agent) may force a start, so this one is paced as any other"
+
+/** A line's `force` field, when its start asked force. */
+const forceOf = (force: SubagentStarted["force"]) => Option.match(Option.fromUndefinedOr(force), { onNone: () => ({}), onSome: (said) => ({ force: said }) })
+
 /** A line's `fast` field, when its start said something of fast. */
 const fastOf = (fast: SubagentStarted["fast"]) => Option.match(Option.fromUndefinedOr(fast), { onNone: () => ({}), onSome: (said) => ({ fast: said }) })
 
@@ -81,6 +90,8 @@ export type CallLine =
       readonly lowered?: string
       /** It asked fast: `fast, as asked`, or why it runs standard. */
       readonly fast?: string
+      /** It asked force: `FORCED`, or `FORCE_IGNORED`. */
+      readonly force?: string
     } & Admissions)
   | {
       readonly kind: "done"
@@ -106,6 +117,8 @@ export type CallLine =
       readonly lowered?: string
       /** It asked fast: `fast, as asked`, or why it runs standard. */
       readonly fast?: string
+      /** It asked force: `FORCED`, or `FORCE_IGNORED`. */
+      readonly force?: string
     } & Admissions & {
       readonly hold: Hold
       readonly why: string
@@ -139,6 +152,7 @@ export const started = (event: SubagentStarted, at: string, asked?: Asked): Call
   ...(event.description === undefined ? {} : { description: event.description }),
   ...(event.lowered === undefined ? {} : { lowered: event.lowered }),
   ...fastOf(event.fast),
+  ...forceOf(event.force),
   ...admissions(asked),
 })
 
@@ -157,6 +171,7 @@ export const latched = (event: SubagentLatched, at: string, asked?: Asked): Call
   ...(event.description === undefined ? {} : { description: event.description }),
   ...(event.lowered === undefined ? {} : { lowered: event.lowered }),
   ...fastOf(event.fast),
+  ...forceOf(event.force),
   ...admissions(asked),
   hold: event.hold,
   why: event.why,

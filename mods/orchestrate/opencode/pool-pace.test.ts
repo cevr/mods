@@ -171,3 +171,29 @@ it.effect("an agreement the pool cannot give holds its starts with the cause and
     "orchestrate: opencode-go: the pool answers launch agreements again (3 starts were held on: the pool failed: error: rpc.internal: store down)",
   ])
 }).pipe(Effect.scoped, Effect.provide(logged)))
+
+// A forced start (an orchestrator's force passes the pool's spend-evenly lines, never the launch agreement) whose
+// reservation goes unanswered waits and retries exactly as an unforced one: held with the same cause and next try,
+// another start held on it at once, and its next try a retry; each try carries its force.
+it.effect("a forced start whose reservation goes unanswered waits and retries as an unforced one", () => Effect.gen(function* () {
+  const asked: Array<{ readonly retry: boolean; readonly force: boolean }> = []
+  const answers: Array<"hang" | "ok"> = ["hang", "ok"]
+  const reserve: OpenCodePoolPace.Reserve = (input) => Effect.suspend(() => {
+    asked.push({ retry: input.retry === true, force: input.force === true })
+    if (answers.shift() === "hang") return Effect.never
+    return Effect.succeed({ ok: true, measured: true, reason: "reserved" })
+  })
+  const pace = Context.get(yield* Layer.build(OpenCodePoolPace.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
+  const launch = (id: string, force: boolean) => pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4.1-flash", "parent", `parent/${id}`, force)
+  const first = yield* Effect.forkChild(launch("call_forced/1", true))
+  yield* TestClock.adjust("25 seconds")
+  const held = Answered.make({ pace: { ok: false, measured: true, reason: "launch agreement is unavailable: the pool did not answer in 25 seconds; no worker was started", retryAt: 25_000 + OpenCodePoolPace.UNANSWERED_RETRY_MS } })
+  expect(yield* Fiber.join(first)).toEqual(held)
+  // Before its next try another forced start is held on it at once, the pool not asked.
+  expect(yield* launch("call_other/1", true)).toEqual(held)
+  expect(asked).toHaveLength(1)
+  // At its next try it asks again as a retry, with its force.
+  yield* TestClock.adjust(OpenCodePoolPace.UNANSWERED_RETRY_MS)
+  expect(yield* launch("call_forced/2", true)).toMatchObject({ pace: { ok: true } })
+  expect(asked).toEqual([{ retry: false, force: true }, { retry: true, force: true }])
+}).pipe(Effect.scoped, Effect.provide(Logger.layer([]))))

@@ -12,7 +12,7 @@ import { PoolPace } from "../service.ts"
  * model's own window (`7d:Fable`) against, and from the session whose start
  * would wait, where the pool asks the owner about a reset.
  */
-export type Ask = (input: { readonly providerID: string; readonly model?: string; readonly sessionID?: string }) => Effect.Effect<unknown, unknown>
+export type Ask = (input: { readonly providerID: string; readonly model?: string; readonly sessionID?: string; readonly force?: boolean }) => Effect.Effect<unknown, unknown>
 
 /** The pool's `started` method. */
 export type Tell = (input: { readonly providerID: string }) => Effect.Effect<unknown, unknown>
@@ -32,9 +32,11 @@ const absent = (cause: Cause.Cause<unknown>) => Option.exists(
   (failure) => ABSENT.has(failure.type),
 )
 
-/** The pool's `reserveLaunch`; `retry` marks the next try after an unanswered one (pool status.ts `LaunchRequest`). */
-export type Reserve = (input: { readonly providerID: string; readonly model: string; readonly sessionID: string; readonly launchID: string; readonly retry?: boolean }) => Effect.Effect<unknown, unknown>
+/** The pool's `reserveLaunch`; `retry` marks the next try after an unanswered one (pool status.ts `LaunchRequest`), `force` an orchestrator's forced start. */
+export type Reserve = (input: { readonly providerID: string; readonly model: string; readonly sessionID: string; readonly launchID: string; readonly retry?: boolean; readonly force?: boolean }) => Effect.Effect<unknown, unknown>
 export type Bind = (input: { readonly launchID: string; readonly sessionID: string }) => Effect.Effect<unknown, unknown>
+/** The pool's `forceRun` method: a forced start runs as `sessionID`. */
+export type Force = (input: { readonly providerID: string; readonly sessionID: string; readonly force?: boolean }) => Effect.Effect<unknown, unknown>
 
 /**
  * How long a reservation the pool does not answer in time holds its provider's starts. The next try is marked a retry
@@ -49,7 +51,11 @@ export const FAILED_RETRY_MS = 60_000
 /** Why the pool's launch agreement could not be had, until when the provider's starts are held on it, and how many were. */
 interface Outage { readonly cause: string; readonly until: number; held: number; readonly unanswered: boolean }
 
-export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bind = Option.none<Bind>()) => {
+/** A start's force as the pool's methods take it: the field only when forced, so an unforced question is as before. */
+const forced = (force?: boolean) =>
+  Option.match(Option.liftPredicate(force, (asked) => asked === true), { onNone: () => ({}), onSome: () => ({ force: true }) })
+
+export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bind = Option.none<Bind>(), force = Option.none<Force>()) => {
   /**
    * The agreement each provider could not have, with its cause and its next try. A reservation the pool did not answer
    * in time holds the provider's starts at once until then (one wait for the lot, never one each behind the opener's
@@ -83,8 +89,9 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
       }),
     )
   return Layer.succeed(PoolPace, {
-    reserveLaunch: Effect.fn("PoolPace.reserveLaunch")(function* (providerID: string, model: string, sessionID: string, launchID: string) {
-      const input = { providerID, model: bareId(model), sessionID, launchID }
+    reserveLaunch: Effect.fn("PoolPace.reserveLaunch")(function* (providerID: string, model: string, sessionID: string, launchID: string, force?: boolean) {
+      // A forced start asks with its force; its reservation waits and retries as any other (force passes no agreement).
+      const input = { providerID, model: bareId(model), sessionID, launchID, ...forced(force) }
       // The orchestrator already obtained the legacy quote (or Codex's own
       // admission) before this call. Record that start once; do not ask a
       // different legacy authority again and change the selected fallback.
@@ -117,13 +124,29 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
       onNone: () => Effect.void,
       onSome: (run) => run({ launchID, sessionID }).pipe(Effect.timeoutOption(TIMEOUT), Effect.asVoid, Effect.ignoreCause),
     }),
+    forceRun: (providerID, child) => Option.match(force, {
+      onNone: () => Effect.void,
+      onSome: (run) => run({ providerID, sessionID: child }).pipe(
+        Effect.timeoutOption(TIMEOUT), Effect.asVoid,
+        Effect.catchCause((cause) => Effect.logWarning("orchestrate: the pool was not told of a forced run", cause)),
+      ),
+    }),
+    // The provider is the pool's question only for a forced run: an unforced one ends on every pool.
+    endForce: (child) => Option.match(force, {
+      onNone: () => Effect.void,
+      onSome: (run) => run({ providerID: "", sessionID: child, force: false }).pipe(
+        Effect.timeoutOption(TIMEOUT), Effect.asVoid,
+        Effect.catchCause((cause) => Effect.logWarning("orchestrate: the pool was not told a run is unforced", cause)),
+      ),
+    }),
     pace: Effect.fn("PoolPace.pace")(
-      function* (providerID: string, model?: string, sessionID?: string) {
+      function* (providerID: string, model?: string, sessionID?: string, force?: boolean) {
         const id = model === undefined ? undefined : bareId(model)
         const answer = yield* ask({
           providerID,
           ...(id === undefined || id === "" ? {} : { model: id }),
           ...(sessionID === undefined ? {} : { sessionID }),
+          ...forced(force),
         }).pipe(Effect.timeoutOption(TIMEOUT))
         if (answer._tag === "None") return FailedOpen.make({ why: `timeout: no answer in ${TIMEOUT}` })
         const pace = decode(answer.value)
