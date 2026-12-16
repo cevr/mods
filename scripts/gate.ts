@@ -57,7 +57,7 @@ const elapsed = (from: number) => `${((now() - from) / 1000).toFixed(2)}s`
 const SPEC_BUDGET_MS = 5_000
 
 /** The gamut fixture: the one ignored path that is not a law. */
-const FIXTURE = "testbeds/gamut/fixture/**"
+export const FIXTURE = "testbeds/gamut/fixture/**"
 
 /** The law files, from the repository's root. */
 export const LAWS: ReadonlyArray<string> = bunfig.test.pathIgnorePatterns.filter((pattern: string) => pattern !== FIXTURE)

@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason subprocess reads at tests/accept-clock.test.ts: ChildProcess.make("bun", ["test", "./scripts/accept.test.ts", "-t", TIMED_RUNS], { env: { ACCEP
+// @reads-reason subprocess reads at tests/accept-clock.test.ts: ChildProcess.make("bun", ["test", `--path-ignore-patterns=${FIXTURE}`, "./scripts/accept.test.ts", "-t", TIMED_RUNS], { env: { ACCEP
 // accept: one at a time (it bounds by the clock how soon a deep run gives the accept lock up and takes it back).
 // The wall-clock bounds of scripts/accept.test.ts's real runs of scripts/accept.ts. In the gate those runs
 // judge what happened and in what order, never how fast: a loaded host stretches real time many times over,
@@ -12,6 +12,7 @@ import { Effect, FileSystem, Stream } from "effect"
 import { describe, expect, it } from "effect-bun-test"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { timedCounts, timedFilter } from "../scripts/accept-plan.ts"
+import { FIXTURE } from "../scripts/gate.ts"
 import { hangGuard } from "./hang-guard.ts"
 
 /** The real runs of scripts/accept.test.ts that carry a clock bound (scripts/accept-plan.ts `TIMED_RUNS`). */
@@ -27,11 +28,15 @@ const timedCount = Effect.gen(function* () {
   return timedCounts(yield* fs.readFileString("scripts/accept.test.ts")).reduce((sum, each) => sum + each.tests, 0)
 })
 
-/** The timed runs' bun test, from opencode/, with its output and its exit code. */
+/**
+ * The timed runs' bun test, with its output and its exit code. scripts/accept.test.ts is a repo law, which
+ * bunfig.toml's pathIgnorePatterns keep out of a plain `bun test` (e0932830): the run narrows the list to the gamut
+ * fixture, as the gate's laws run does, so the file loads.
+ */
 const timedRuns = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
   const child = yield* spawner.spawn(
-    ChildProcess.make("bun", ["test", "./scripts/accept.test.ts", "-t", TIMED_RUNS], { env: { ACCEPT_TIMED: "1" }, extendEnv: true, stdin: "ignore", forceKillAfter: "3 seconds" }),
+    ChildProcess.make("bun", ["test", `--path-ignore-patterns=${FIXTURE}`, "./scripts/accept.test.ts", "-t", TIMED_RUNS], { env: { ACCEPT_TIMED: "1" }, extendEnv: true, stdin: "ignore", forceKillAfter: "3 seconds" }),
   )
   const out = yield* child.all.pipe(Stream.decodeText(), Stream.mkString)
   const code = yield* child.exitCode
