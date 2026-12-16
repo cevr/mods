@@ -27,7 +27,9 @@
 //   ended still knows the prefix its first call waits with.
 //
 // KeepWarm.tla models the schedule against turns, login moves, stops and two
-// sessions.
+// sessions; KeepWarmVerify.tla models an implementor's hand-back while its unit
+// is in verify (the per-hand-back cap, the verdict/turn/unknown/hold checks and
+// the send-step recheck).
 import { Clock, Context, Effect, FiberMap, Layer, Option, type Scope } from "effect"
 import { keepWarm, type Verification, WaitingOn } from "./keep-warm.ts"
 import { WarmHost, type WarmSchedule, WarmSchedules } from "./service.ts"
@@ -99,6 +101,14 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
         // A held call is dropped, not queued behind the pool's hold.
         if (yield* heldOf(schedule.sessionID)) return yield* end(schedule.sessionID, "pool holds the call")
         if (yield* host.moved(schedule)) return yield* end(schedule.sessionID, "login moved")
+        // The send step re-reads the unit state after the sleep (KeepWarmVerify.tla's Send): the verdict, a close, a
+        // drop, an unreadable ledger or a new round during the wait drops the ping and ends the schedule.
+        const verifyRound = Option.fromUndefinedOr(schedule.verifyRound)
+        if (Option.isSome(verifyRound)) {
+          const still = yield* verifyOf(schedule.sessionID)
+          const same = Option.match(still, { onNone: () => false, onSome: (each) => each.round === verifyRound.value })
+          if (!same) return yield* end(schedule.sessionID, "verification ended")
+        }
         yield* schedules.put({ ...schedule, at: now, pings: schedule.pings + 1 })
         pinging.add(schedule.sessionID)
         const usage = yield* host.ping(schedule.sessionID).pipe(Effect.ensuring(Effect.sync(() => pinging.delete(schedule.sessionID))))

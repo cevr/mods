@@ -11,6 +11,9 @@
  * turn has begun, never on a login the session has left (the cache went with
  * it), and a schedule a stop interrupts is armed again at the start.
  *
+ * Verification hand-backs (an implementor session whose unit is in verify, at
+ * most six pings per hand-back) are modelled beside this in KeepWarmVerify.tla.
+ *
  * Steps, each atomic in the design:
  *   Begin  a real turn begins (a wake, a prompt, a child's report): its timer
  *          and a ping about to go are cancelled;

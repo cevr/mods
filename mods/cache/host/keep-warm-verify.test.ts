@@ -26,6 +26,7 @@ const world = (priced: boolean) => {
   const pings: Array<{ readonly sessionID: string; readonly at: number }> = []
   const verify = new Map<string, number>()
   const pool = { held: false }
+  const hooks = { beforeSend: (): void => {} }
   const now = Clock.currentTimeMillis
   const host = WarmHost.of({
     waiting: (sessionID) =>
@@ -35,7 +36,11 @@ const world = (priced: boolean) => {
       if (!priced) return Effect.succeed(Option.none<Prices>())
       return Effect.succeed(Option.some(OPUS))
     },
-    moved: () => Effect.succeed(false),
+    moved: () =>
+      Effect.sync(() => {
+        hooks.beforeSend()
+        return false
+      }),
     ping: (sessionID) =>
       Effect.map(now, (at) => {
         pings.push({ sessionID, at })
@@ -51,7 +56,7 @@ const world = (priced: boolean) => {
     remove: (sessionID) => Effect.sync(() => void schedules.delete(sessionID)),
     list: Effect.sync(() => [...schedules.values()]),
   })
-  return { schedules, running, waits, pings, verify, pool, host, store }
+  return { schedules, running, waits, pings, verify, pool, hooks, host, store }
 }
 type World = ReturnType<typeof world>
 
@@ -187,6 +192,20 @@ describe("keep-warm for an implementor whose unit is in verify", () => {
         w.pool.held = false
         yield* step.wait(30 * MINUTE)
         expect(w.pings).toEqual([])
+      }),
+    ))
+
+  it.effect("rechecks the unit state at send: a verdict accepted between the read and the send drops the ping and ends the schedule", () =>
+    against(WEDNESDAY, true, (keep, w) =>
+      Effect.gen(function* () {
+        const step = steps(keep, w)
+        yield* step.begin()
+        yield* step.verify(1)
+        yield* step.end()
+        w.hooks.beforeSend = () => void w.verify.delete(S)
+        yield* step.wait(6 * MINUTE)
+        expect(w.pings).toEqual([])
+        expect(w.schedules.has(S)).toBe(false)
       }),
     ))
 })
