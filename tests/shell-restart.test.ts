@@ -73,8 +73,9 @@ const readable = (body: string) => body.replaceAll("\\n", "\n").replaceAll('\\"'
 const TIME = String.raw`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ`
 /** The fork's notice that a shell was lost with its server (a stop or a SIGKILL). */
 const notice = (command: string) => new RegExp(`state="cancelled" command="${command}">[^<]*cancelled because the server restarted[^<]*Nothing was rerun`)
-/** The fork's notice of a shell's end, with its exit code. */
-const ended = (command: string, code: number) => new RegExp(`state="completed" command="${command}">[^<]*exited ${code}\\b`)
+/** The fork's notice of a shell's end, with its exit code: `completed` for 0, `error` for any other (the fork's 472be3af5a). */
+const ended = (command: string, code: number) =>
+  new RegExp(`state="${Option.getOrElse(Option.liftPredicate("completed", () => code === 0), () => "error")}" command="${command}">[^<]*exited ${code}\\b`)
 /** Any handle's letter of a lost call (mods/wake/handle.ts): none is written for a shell the fork owns. */
 const LETTER = new RegExp(`- h_\\w+ call \\w+ \`[^\`]*\` started ${TIME}: lost at ${TIME}`, "g")
 /** The foreground call's answer: the fork's running handle, backgrounded by the hold's limit after `runtimeMs`. */
