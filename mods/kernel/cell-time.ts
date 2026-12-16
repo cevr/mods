@@ -175,7 +175,8 @@ export const noticeText = (read: Reading): string =>
     "Start a long wait in the background (a background shell, a monitor or a background subagent) and let it wake you.]",
   ].join(" ")
 
-export const NOTICE_DESCRIPTION = "Cells over the hour's bound"
+/** The notice's row in the owner's transcript: the work, never the plumbing it ran in. */
+export const NOTICE_DESCRIPTION = "Code ran over the hour's bound"
 
 // ── The RPC ──
 

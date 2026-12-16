@@ -51,7 +51,7 @@ export function operations(part: ToolPart): Operation[] {
 }
 
 /** An operation as a call of its own tool, in the kernel call's slot. */
-function asPart(kernel: ToolPart, operation: Operation): ToolPart {
+export function asPart(kernel: ToolPart, operation: Operation): ToolPart {
   const content: ReadonlyArray<ToolContent> = operation.output === undefined ? [] : [{ type: "text", text: operation.output }]
   const input = operation.input ?? {}
   const metadata = operation.metadata ?? {}

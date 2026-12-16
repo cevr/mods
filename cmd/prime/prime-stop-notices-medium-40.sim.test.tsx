@@ -18,7 +18,7 @@ const BOOT: App.BootOptions = { file: FILE, plugins: ["cmd/prime"], width: 40, h
 App.bootTest(BOOT)
 
 /** Each case's line to wait on and click. */
-const LINES = { finished: "1 shell finished", failed: "1 shell failed", beside: "3 notices", inRow: "1 handle" }
+const LINES = { finished: "1 shell finished", failed: "1 shell failed", beside: "3 notices", inRow: "1 call ended" }
 
 seeded("a stop notice with nothing to join folds into the notice line; a failure keeps its tone; a click opens it", ({ seed, expect }) =>
   Effect.gen(function* () {
@@ -107,7 +107,7 @@ const EXPECTED = {
       "                10:00 AM ET · 15:00 UTC",
       "",
       "  ◈ 3 notices",
-      "    ◈ 1 handle settled",
+      "    ◈ 1 background call ended",
       "    ● Shell finished...p/turn-a.sh 2>&1",
       "    └ 1 failure vitr...s (LATEST, 1, 7)",
       "      {",
@@ -135,7 +135,7 @@ const EXPECTED = {
       "    line 5",
       "    … +2 lines (ctrl+o)",
       "",
-      "  ◈ 1 handle"
+      "  ◈ 1 call ended"
     ],
     "opened": [
       " ┃ Run it, then go on.",
@@ -152,8 +152,8 @@ const EXPECTED = {
       "    line 5",
       "    … +2 lines (ctrl+o)",
       "",
-      "  ◈ 1 handle",
-      "    ◈ 1 handle settled"
+      "  ◈ 1 call ended",
+      "    ◈ 1 background call ended"
     ]
   }
 }

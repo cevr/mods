@@ -4,7 +4,7 @@
 // (service.ts) that answers in these shapes; pacing, holds, status, alerts, push
 // and the usage record read these and never a provider's own answer. Nothing
 // here names a provider (core-law.ts holds that for the whole pool).
-import { Array as Arr, Data, Match, Option, Result, Schema } from "effect"
+import { Array as Arr, Data, Match, Option, Order, Result, Schema } from "effect"
 import { ClaimAnswer, QuotaResets, QuotaStatus, RefusalKind, RefusalScope, SCOPE_REPORT_SAMPLES, UnreadCause } from "../quota.ts"
 
 /** A provider's own id: its folder's name and the first key of every usage record. */
@@ -368,6 +368,13 @@ export const Models = Schema.Struct({
    * gives no meter for (one not in `windows`), which is then paced by tokens alone.
    */
   allowance: Schema.optionalKey(Schema.Array(Schema.Struct({ window: WindowKey, mtok: Schema.Finite.check(Schema.isGreaterThan(0)) }))),
+  /**
+   * For a provider whose one meter draws its models of a family down at their
+   * own prices: how many of the family's tokens one token of a model counts as,
+   * by model id (any effort suffix after it, `-high`, is the same model). A
+   * model with no weight counts 1, as every model of a provider without these does.
+   */
+  weights: Schema.optionalKey(Schema.Record(Schema.String, Schema.Finite.check(Schema.isGreaterThan(0)))),
 })
 export type Models = typeof Models.Type
 
@@ -743,6 +750,21 @@ export const kindsOf = (provider: Provider): ReadonlyArray<TokenKind> =>
 export const reported = (provider: Provider, tokens: Tokens): Tokens => {
   const seen = (kind: TokenKind) => Option.getOrElse(Option.liftPredicate(tokens[kind], () => kindsOf(provider).includes(kind)), () => 0)
   return { input: seen("input"), cacheWrite: seen("cacheWrite"), cacheRead: seen("cacheRead"), output: seen("output") }
+}
+
+/** A model's weight in its family (`Models.weights`): its own id's, else the longest id it extends with `-`; else 1. */
+export const weightOf = (provider: Provider, model: string): number => {
+  const id = modelId(model).toLowerCase()
+  const weights = Object.entries(Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(provider.models), (models) => Option.fromUndefinedOr(models.weights)), () => ({})))
+  const found = weights.filter(([key]) => id === key || id.startsWith(`${key}-`))
+  return Option.getOrElse(Option.map(Arr.head(Arr.sort(found, Order.mapInput(Order.Number, ([key]: readonly [string, number]) => -key.length))), ([, weight]) => weight), () => 1)
+}
+
+/** A request's tokens as the pool counts them: as the provider reports them (`reported`), each in its family's units (`weightOf`). */
+export const counted = (provider: Provider, model: string, tokens: Tokens): Tokens => {
+  const kept = reported(provider, tokens)
+  const weight = weightOf(provider, model)
+  return { input: kept.input * weight, cacheWrite: kept.cacheWrite * weight, cacheRead: kept.cacheRead * weight, output: kept.output * weight }
 }
 
 // ── The sign-in mark ──

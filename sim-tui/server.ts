@@ -56,6 +56,11 @@ export const Step = Schema.TaggedUnion({
    * of the text file at `path` holding `output`, each answered as the fork's tool answers it.
    */
   Ran: { id: Schema.String, tool: Schema.Literals(["shell", "read"]), target: Schema.String, output: Schema.String },
+  /**
+   * A call of `tool` that runs, its progress `metadata` published as the tool's own does (a kernel call's record of the
+   * calls it has running), held until the test `exit`s it as a held shell call is.
+   */
+  Held: { id: Schema.String, tool: Schema.String, input: Schema.Record(Schema.String, Schema.Json), metadata: Schema.Record(Schema.String, Schema.Json) },
   /** Any other tool called with `input`, answered within its step with `output` as its text and `metadata` (none by default). */
   Called: {
     id: Schema.String,
@@ -118,6 +123,9 @@ export const called = (input: {
 
 export const ranRead = (input: { readonly id: string; readonly path: string; readonly output: string }): Step =>
   Step.cases.Ran.make({ id: input.id, tool: "read", target: input.path, output: input.output })
+/** A call that runs with `metadata` as its progress until the test `exit`s it. */
+export const held = (input: { readonly id: string; readonly tool: string; readonly input: Readonly<Record<string, Schema.Json>>; readonly metadata: Readonly<Record<string, Schema.Json>> }): Step =>
+  Step.cases.Held.make(input)
 /** A background subagent call. */
 export const subagent = (input: Omit<Subagent, "_tag">): Step => Step.cases.Subagent.make(input)
 
@@ -153,7 +161,7 @@ type Tokens = { readonly input: number; readonly output: number; readonly reason
 type ErrorInfo = { readonly type: string; readonly message: string }
 
 type ToolState =
-  | { readonly status: "running"; readonly input: Input; readonly metadata: Readonly<Record<string, string>> }
+  | { readonly status: "running"; readonly input: Input; readonly metadata: Metadata }
   | { readonly status: "completed"; readonly input: Input; readonly content: ReadonlyArray<{ readonly type: "text"; readonly text: string }>; readonly metadata: Metadata }
   | { readonly status: "error"; readonly input: Input; readonly error: ErrorInfo }
 
@@ -854,6 +862,18 @@ export const make = (options: Options) => {
         run.shell = Option.some(part)
         return
       }
+      if (step._tag === "Held") {
+        const part = toolPart(own(step.id), step.tool, step.input)
+        run.message.content.push(part)
+        called(run, part, step.input)
+        endText(run)
+        emit("session.step.streamed", { sessionID: run.sessionID, assistantMessageID: run.message.id })
+        part.state = { status: "running", input: step.input, metadata: step.metadata }
+        emit("session.tool.progress", { sessionID: run.sessionID, assistantMessageID: run.message.id, id: part.id, metadata: step.metadata })
+        run.hold = "shell"
+        run.shell = Option.some(part)
+        return
+      }
       if (step._tag === "Subagent") spawn(run, { ...step, id: own(step.id) })
     }
     endStep(run, FINISHES[Number(steps.some(callsTool))] ?? "stop")
@@ -902,7 +922,7 @@ export const make = (options: Options) => {
   const shellOf = (part: ToolPart) =>
     Option.some(part.state).pipe(
       Option.filter((state): state is Extract<ToolState, { readonly status: "running" }> => state.status === "running"),
-      Option.flatMap((state) => Option.fromUndefinedOr(state.metadata.shellID)),
+      Option.flatMap((state) => Option.liftPredicate(state.metadata.shellID, Predicate.isString)),
     )
 
   /** The call's answer: its part completed and its success sent. */
@@ -1409,6 +1429,8 @@ export const make = (options: Options) => {
       Option.map(run.shell, (part) => {
         const named = shellOf(part)
         Option.map(named, exitShell)
+        // A held call of another tool (`held`) ends with `output` and the progress it published as its metadata.
+        if (part.name !== "shell" && part.state.status === "running") return answered(run, part, { content: [textPart(output)], metadata: part.state.metadata })
         answered(run, part, shellAnswer(Option.getOrElse(named, () => id("sh")), output, now() - part.time.ran))
       })
       run.hold = "none"
