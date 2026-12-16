@@ -52,6 +52,7 @@ Name the role as the agent type, never a `model`. Never Sonnet; never verify on 
 
 - Decide what you can undo, by the principles, under Decisions. Ask the owner only for an irreversible or external act, or a call no run settles, with your recommendation; keep running.
 - **Reserved**: deploy, publish, paid runs, force-push to a shared branch, non-additive changes to stored or wire formats. A green land pushes.
+- **Force** (`force: true` on a subagent start passes a pool's spend-evenly lines for that run): only when the owner says so, for the work he names. Never by your own judgment; a held start waits.
 - **The Sabbath** (Friday sunset to 30 minutes after Saturday's): no agent works and no unit starts; the sabbath mod latches held work and resumes it after.
 
 ## Close

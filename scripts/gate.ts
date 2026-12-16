@@ -8,7 +8,16 @@
 // `--merge <base>` is a land's merge check (`rift.mergeCheck`): the link, then the legs scripts/merge-check.ts names
 // over the paths changed since <base>: lint, debt and typecheck of what changed, the TLA+ specs it affects (5 s in all), the timed-wait ratchet,
 // and only the tests the change affects (`--tests`). No repo law runs there. After the land, scripts/post-land.ts runs `--deep`: every test outside
-// tests/ and every law, where a red is reported, not a block.
+// tests/ and every law, where a red is reported, not a block, and its failed files are kept by commit (GATE_HEALTH_DIR).
+//
+// The merge check's selection rule: a test runs when the change touches a file it reads. It reads what it imports
+// (`bun test --changed=<base>` follows those, and scripts/reach.ts `loadReach` too, through @dotfiles/* exports), what
+// it loads by path (a file its code names, and the entries of each plugin folder it names, as the simulated TUI loads
+// `cmd/prime`), what its `@reads` globs name, and, by the package rule (`packageAffected`), every file of a package its
+// package.json names. A `@reads all` test reads anything, so it is in every merge check's set, a document's change
+// included. The set only widens: what the package rule selects stays in it. The merge check names the base's reds
+// on that set from the deep run kept at the base (or the latest before it), and says when none is kept: main never
+// stays red behind green land gates unseen.
 //
 // The repo laws are tests about the repository or about other tests: bunfig.toml's pathIgnorePatterns past the gamut
 // fixture, so a plain `bun test` never runs them. `--laws` runs them.
@@ -21,14 +30,15 @@
 //        bun scripts/gate.ts --tests <base> [test file …]  (`bun test --changed=<base>` over the roots, then the files)
 //        bun scripts/gate.ts --laws   (the repo laws)
 //        bun scripts/gate.ts --deep   (every test outside tests/, then the laws)
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { $ } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Effect, Layer, Option } from "effect"
 import { hostLocks, ledgerLayer, scriptReceipt } from "../mods/work/process/landing.ts"
 import bunfig from "../bunfig.toml"
-import { landRuns, mergeLegs, ROOTS, type LegSpec, type Repo } from "./merge-check.ts"
+import { affected, baseNote, decodeHealth, encodeHealth, failedFiles, landRuns, mergeLegs, ROOTS, type LegSpec, type Repo } from "./merge-check.ts"
 import * as Reach from "./reach.ts"
 import { readsOf } from "./read-declarations.ts"
 import { checkCommand, projects, root as ROOT } from "./typecheck.ts"
@@ -131,10 +141,43 @@ const gate = () =>
   )
 
 /** The laws' run: the ignore list narrowed to the fixture, so the laws themselves load. */
-const laws = () => inherit([bun, "test", "--parallel=4", "--timeout", "300000", `--path-ignore-patterns=${FIXTURE}`, ...LAWS.map((file) => `./${file}`)])
+const laws = (report: ReadonlyArray<string> = []) =>
+  inherit([bun, "test", "--parallel=4", "--timeout", "300000", ...report, `--path-ignore-patterns=${FIXTURE}`, ...LAWS.map((file) => `./${file}`)])
 
-/** Every test outside tests/, then the laws: what a land leaves to the run after it; non-zero when either fails. */
-const deep = () => Math.max(inherit([bun, "test", "--parallel=4", "--timeout", "300000", ...ROOTS]), laws())
+/** Where the deep runs' outcomes are kept, one file per commit (GATE_HEALTH_DIR, else the user's state folder). */
+const healthDir = () => ENV.GATE_HEALTH_DIR || path.join(ENV.XDG_STATE_HOME || path.join(homedir(), ".local/state"), "opencode-gate/health")
+const healthFile = (commit: string) => path.join(healthDir(), `${commit}.json`)
+
+/**
+ * Every test outside tests/, then the laws: what a land leaves to the run after it; non-zero when either fails. Its
+ * outcome at HEAD (the failed files, from Bun's junit reports) is kept for the next merge check, whose base it is.
+ */
+const deep = () => {
+  const reports = mkdtempSync(path.join(tmpdir(), "gate-deep-"))
+  const junit = (name: string) => ["--reporter=junit", `--reporter-outfile=${path.join(reports, name)}`]
+  const code = Math.max(inherit([bun, "test", "--parallel=4", "--timeout", "300000", ...junit("tests.xml"), ...ROOTS]), laws(junit("laws.xml")))
+  const read = (name: string) => Option.match(Option.liftPredicate(path.join(reports, name), existsSync), { onNone: () => "", onSome: (file) => readFileSync(file, "utf8") })
+  const named = failedFiles(`${read("tests.xml")}\n${read("laws.xml")}`)
+  rmSync(reports, { recursive: true, force: true })
+  // A red run whose report names no file (a worker that died) is still red.
+  const failed = [named, [`(deep run exited ${code}, no failing file named)`]][Number(code !== 0 && named.length === 0)]!
+  return $`git rev-parse HEAD`.cwd(ROOT).quiet().text().then((out) => {
+    const commit = out.trim()
+    mkdirSync(healthDir(), { recursive: true })
+    writeFileSync(healthFile(commit), `${encodeHealth({ commit, failed })}\n`)
+    return code
+  })
+}
+
+/** The latest deep run's outcome at `base` or one of its last 200 ancestors, with how many commits back it is. */
+const baseHealth = (base: string) =>
+  $`git rev-list --max-count=200 ${base} --`.cwd(ROOT).quiet().nothrow().text().then((out) => {
+    const commits = out.split("\n").filter(Boolean)
+    const behind = commits.findIndex((commit) => existsSync(healthFile(commit)))
+    return Option.flatMap(Option.liftPredicate(behind, (index) => index >= 0), (index) =>
+      Option.map(decodeHealth(readFileSync(healthFile(String(commits[index])), "utf8").trim()), (health) => ({ health, behind: index })),
+    )
+  })
 
 /** The merge check's tests: both runs, one after the other; non-zero when either fails. */
 const tests = (base: string, files: ReadonlyArray<string>) => Math.max(0, ...landRuns(bun, base, files).map(inherit))
@@ -142,7 +185,7 @@ const tests = (base: string, files: ReadonlyArray<string>) => Math.max(0, ...lan
 const isTest = (file: string) => /\.test\.tsx?$/.test(file) && !file.startsWith("tests/") && !file.startsWith("testbeds/gamut/fixture/")
 
 /** The repository as the merge check reads it: its packages, its test files past tests/ and the laws, their `@reads`. */
-const repoOf = () =>
+export const repoOf = () =>
   Effect.runPromise(packagesOf(ROOT).pipe(Effect.provide(BunServices.layer))).then((packages) =>
     $`git ls-files -co --exclude-standard`.cwd(ROOT).quiet().text().then((out) => Reach.load().then((workspace): Repo => {
     const lawSet = new Set(LAWS)
@@ -150,10 +193,19 @@ const repoOf = () =>
     const reads = new Map(listed.map((file) => [file, readsOf(readFileSync(path.join(ROOT, file), "utf8"))]))
     // What each acceptance test's imports reach, as `--changed` reads the other tests' (scripts/reach.ts).
     const known = new Set(workspace.files)
+    // What each test loads, file by file (scripts/reach.ts `loadReach`), shared across the tests and read once each.
+    const memo = new Map<string, ReadonlyArray<string>>()
+    const loaded = new Map<string, ReadonlySet<string>>()
+    const loads = (file: string) => Option.getOrElse(Option.fromUndefinedOr(loaded.get(file)), () => {
+      const reached = Reach.loadReach(workspace, file, memo, known)
+      loaded.set(file, reached)
+      return reached
+    })
     return {
       packages,
       tests: listed,
       reads: (file) => Option.getOrElse(Option.fromUndefinedOr(reads.get(file)), () => []),
+      loads,
       accepts: Reach.acceptanceTests(workspace),
       reaches: (accept) => Reach.importReach(workspace, accept, known),
     }
@@ -166,7 +218,7 @@ const changesSince = (base: string) =>
 /** A land's merge check: the link, then lint, debt and types at once, then the affected tests. */
 const mergeCheck = (base: string, runner: Runner) =>
   changesSince(base).then((changed) =>
-    repoOf().then((repo) => {
+    baseHealth(base).then((health) => repoOf().then((repo) => {
       const legs = mergeLegs(base, changed, repo, {
         bun,
         oxlint,
@@ -178,8 +230,12 @@ const mergeCheck = (base: string, runner: Runner) =>
       const specs = { name: "specs", argv: [bun, "scripts/spec.ts", "--changed", `${base}..HEAD`, "--budget", String(SPEC_BUDGET_MS)], note: "the specs the change affects" }
       // The timed-wait ratchet (scripts/no-wait.ts): whole-repo, a count per file against its budget, under a second.
       const waits = { name: "waits", argv: [bun, "scripts/no-wait.ts", "--check"], note: "timed waits in scenarios/ and tests/" }
-      return linked("merge check", runner, [...legs.filter((leg) => leg.name !== "tests"), specs, waits], legs.filter((leg) => leg.name === "tests"))
-    }),
+      // The base's own reds on the selection, from the deep run after its land: a red the change did not make is the base's.
+      const said = baseNote(base, health, affected(repo, changed))
+      say(said)
+      const tests = legs.filter((leg) => leg.name === "tests").map((leg) => ({ ...leg, note: `${leg.note}; ${said}` }))
+      return linked("merge check", runner, [...legs.filter((leg) => leg.name !== "tests"), specs, waits], tests)
+    })),
   )
 
 /** The full gate: by hand, its `round` receipt written; under a land (RIFT_LAND_CHECK set), the land writes its own. */
