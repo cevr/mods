@@ -24,6 +24,7 @@ export const FORCED = "forced by its orchestrator: this run passes the pool's sp
 export const FORCE_IGNORED = "force ignored: only an orchestrator (a root session or the orchestrator agent) may force a start, so this one is paced as any other"
 
 const decodePace = Schema.decodeUnknownSync(Pace)
+const json = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 const decodeText = Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Boolean, text: Schema.String }))
 const decodeForced = Schema.decodeUnknownSync(Schema.Struct({ pool: Schema.optionalKey(Schema.String) }))
 
@@ -35,9 +36,9 @@ export const pastMonth = (backend: ReturnType<typeof Go.make>, rolling: Go.Accou
 
 /** The provider's answer to a request: a message of 1200 input tokens, so a forced run's step counts its tokens. */
 const ANSWER = [
-  `data: ${JSON.stringify({ type: "message_start", message: { id: "msg_sim", type: "message", role: "assistant", model: "deepseek-v4.1-flash", content: [], usage: { input_tokens: 1200, output_tokens: 1 } } })}`,
-  `data: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } })}`,
-  `data: ${JSON.stringify({ type: "message_stop" })}`,
+  `data: ${json({ type: "message_start", message: { id: "msg_sim", type: "message", role: "assistant", model: "deepseek-v4.1-flash", content: [], usage: { input_tokens: 1200, output_tokens: 1 } } })}`,
+  `data: ${json({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } })}`,
+  `data: ${json({ type: "message_stop" })}`,
   "",
 ].join("\n\n")
 
@@ -48,7 +49,7 @@ export const goWorld = (seed: number) => Effect.gen(function* () {
   const world = World.make({
     seed, model: MODEL, latency: [1, 10], script: () => World.say("done"),
     provider: { id: "opencode-go", baseURL: "http://127.0.0.1:11", handle: () => Effect.sync(() => {
-      if (refusing.on) return new Response(JSON.stringify({ error: { type: "rate_limit_error", message: "rate limited" } }), { status: 429, headers: { "retry-after": "3600", "content-type": "application/json" } })
+      if (refusing.on) return new Response(json({ error: { type: "rate_limit_error", message: "rate limited" } }), { status: 429, headers: { "retry-after": "3600", "content-type": "application/json" } })
       return new Response(ANSWER)
     }) },
     integrations: { "opencode-go": [
@@ -63,12 +64,14 @@ export const goWorld = (seed: number) => Effect.gen(function* () {
       usageURLs: { "opencode-go": Go.USAGE_URL }, limitsFile: "/nonexistent/sim/limits.json", fleet: { startCost: 0.0005 } },
   })
   const parent = yield* world.session(DIRECTORY, { title: "orchestrator" })
+  /** The force field a start sends: only when forced, as orchestrate sends it. */
+  const asked = (force: "forced" | "unforced") => Match.value(force).pipe(Match.when("forced", () => ({ force: true })), Match.orElse(() => ({})))
   /** A start's pace, as orchestrate asks it from the orchestrator's session: forced or not. */
   const startPace = (force: "forced" | "unforced" = "unforced") =>
-    world.rpc(POOL, "pace", { providerID: MODEL.providerID, model: MODEL.id, sessionID: parent, ...(force === "forced" ? { force: true } : {}) }).pipe(Effect.map(decodePace))
+    world.rpc(POOL, "pace", { providerID: MODEL.providerID, model: MODEL.id, sessionID: parent, ...asked(force) }).pipe(Effect.map(decodePace))
   let launches = 0
   const launch = (force: "forced" | "unforced", launchID = `forced-law-${(launches += 1)}`, model = MODEL.id) =>
-    world.rpc(POOL, "reserveLaunch", { providerID: MODEL.providerID, model, sessionID: parent, launchID, ...(force === "forced" ? { force: true } : {}) }).pipe(Effect.map(decodePace))
+    world.rpc(POOL, "reserveLaunch", { providerID: MODEL.providerID, model, sessionID: parent, launchID, ...asked(force) }).pipe(Effect.map(decodePace))
   const child = () => world.session(DIRECTORY, { parentID: parent, title: "a start", model: MODEL })
   const forceRun = (sessionID: string, providerID = MODEL.providerID) => world.rpc(POOL, "forceRun", { providerID, sessionID }).pipe(Effect.map(decodeForced))
   /**
@@ -81,7 +84,8 @@ export const goWorld = (seed: number) => Effect.gen(function* () {
     yield* world.advance(2 * MINUTE)
     const after = world.messages(session).slice(before)
     if (after.some((message) => message.type === "error" && message.message.startsWith("dotfiles-opencode.pool: "))) return "held"
-    if (after.some((message) => message.type === "error")) return `failed: ${after.flatMap((message) => (message.type === "error" ? [message.message] : [])).join("; ")}`
+    const failures = after.flatMap((message) => Match.value(message).pipe(Match.when({ type: "error" }, (error) => [error.message]), Match.orElse(() => [])))
+    if (failures.length > 0) return `failed: ${failures.join("; ")}`
     return "ran"
   })
   const status = () => world.rpc(POOL, "push", { action: "status" }).pipe(Effect.map(decodeText))

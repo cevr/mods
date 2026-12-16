@@ -2157,11 +2157,8 @@ export const layer = (config: Config) =>
       })
 
       /** A forced start's or run's pace past the week's even line (`liftEvenLine`), as a push's (`liftPace`): its words say the force. */
-      const forcedPace = Effect.fn("Pool.forcedPace")(function* (
-        providerID: string, model: string | undefined, dispatch: boolean | undefined, policy: DispatchPolicy,
-        answer: Pace, work: "new-work" | "existing-request", authority: Option.Option<FleetModel.FleetState>, evidence: Evidence = "read",
-        shared?: PoolSnapshot,
-      ) {
+      const forcedPace = Effect.fn("Pool.forcedPace")(function* (question: PaceQuestion, answer: Pace) {
+        const { providerID, model, dispatch, policy, work, authority, evidence = "read", shared } = question
         const reason = `${FORCED_WEEK} (${answer.reason})`
         if (dispatch !== true && Option.isNone(Option.fromUndefinedOr(model))) return { ok: true, measured: true, reason } satisfies Pace
         const lifted = yield* paceOf(providerID, model, true, { ...policy, liftEvenLine: true }, work, authority, evidence, shared)
@@ -2248,7 +2245,7 @@ export const layer = (config: Config) =>
         })
         const { forced: asked, ...unforced } = question.policy
         const forced = Option.isSome(run) || (asked === true && Option.isSome(pool))
-        const policy: DispatchPolicy = forced ? { ...unforced, forced } : unforced
+        const policy: DispatchPolicy = Option.match(Option.liftPredicate(forced, Boolean), { onNone: () => unforced, onSome: () => ({ ...unforced, forced }) })
         const paced = yield* paceOf(providerID, model, dispatch, policy, work, authority, evidence, shared)
         const id = Option.fromUndefinedOr(measuredBy(config, providerID))
         const session = Option.fromUndefinedOr(sessionID)
@@ -2268,7 +2265,7 @@ export const layer = (config: Config) =>
         if (answer.ok) return noWait(answer)
         if (!answer.measured) return { answer, wait: unmeasuredWait(resetting, answer.reasonCode, session, Option.fromUndefinedOr(model)) }
         // An orchestrator's force passes the week's spend-evenly line too (a soft hold): nothing harder, and no reset is asked.
-        if (answer.soft === true && policy.forced === true) return noWait(yield* forcedPace(providerID, model, dispatch, policy, answer, work, authority, evidence, question.shared))
+        if (answer.soft === true && policy.forced === true) return noWait(yield* forcedPace({ ...question, policy }, answer))
         // A push active on this host covers the start when its scope names no session, or the root of the start's.
         const active = PushModel.activeOn(yield* pushStore.read, fleetConfig.host, now)
         const root = yield* Option.match(Option.filter(session, () => active.length > 0), {
@@ -2774,7 +2771,7 @@ export const layer = (config: Config) =>
           for (const [peer, why] of round.skipped) skipped.set(peer, why)
           const live = { starts: yield* fleetStore.starts, peers: Object.fromEntries(round.replies) } satisfies FleetModel.FleetState
           // An orchestrator's forced start (`LaunchRequest.force`) is decided past the pool's spend-evenly lines, nothing else.
-          const paced = yield* pace(input.providerID, input.model, input.sessionID, true, input.force === true ? { forced: true } : {}, "new-work", Option.some(live), "held")
+          const paced = yield* pace(input.providerID, input.model, input.sessionID, true, { forced: input.force === true }, "new-work", Option.some(live), "held")
           const [answer, queued] = LaunchQueue.settle(launchQueues.get(poolID.value) ?? LaunchQueue.EMPTY, paced, yield* Clock.currentTimeMillis)
           launchQueues.set(poolID.value, queued)
           if (!answer.ok) return { ...answer, retryAt: nextRetryAt(yield* Clock.currentTimeMillis, [answer.retryAt]) }

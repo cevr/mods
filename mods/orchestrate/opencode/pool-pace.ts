@@ -38,7 +38,8 @@ export type Bind = (input: { readonly launchID: string; readonly sessionID: stri
 export type Force = (input: { readonly providerID: string; readonly sessionID: string }) => Effect.Effect<unknown, unknown>
 
 /** A start's force as the pool's methods take it: the field only when forced, so an unforced question is as before. */
-const forced = (force: boolean | undefined) => (force === true ? { force: true } : {})
+const forced = (force?: boolean) =>
+  Option.match(Option.liftPredicate(force, (asked) => asked === true), { onNone: () => ({}), onSome: () => ({ force: true }) })
 
 export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bind = Option.none<Bind>(), force = Option.none<Force>()) =>
   Layer.succeed(PoolPace, {

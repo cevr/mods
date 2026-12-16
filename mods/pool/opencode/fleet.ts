@@ -173,20 +173,24 @@ const make = (storage: Storage, lock: Semaphore.Semaphore, spendStore: Option.Op
     const days: Record<string, Record<string, ForcedTally>> = {}
     for (const { key, value } of yield* scanAll(storage, FORCED_DAYS)) {
       const tally = Schema.decodeUnknownOption(ForcedTally)(value)
-      const [day, pool] = key.slice(FORCED_DAYS.length).split("/")
-      if (Option.isSome(tally) && day !== undefined && pool !== undefined) days[day] = { ...days[day], [decodeURIComponent(pool)]: tally.value }
+      const named = key.slice(FORCED_DAYS.length).split("/")
+      const [day = "", pool = ""] = named
+      if (Option.isSome(tally) && named.length === 2) days[day] = { ...days[day], [decodeURIComponent(pool)]: tally.value }
     }
+    const some = <A extends object>(each: A) => Option.liftPredicate(each, (found) => Object.keys(found).length > 0)
     return {
-      ...(Object.keys(runs).length > 0 ? { forced: runs } : {}),
-      ...(Object.keys(days).length > 0 ? { forcedDays: days } : {}),
+      ...Option.match(some(runs), { onNone: () => ({}), onSome: (forced) => ({ forced }) }),
+      ...Option.match(some(days), { onNone: () => ({}), onSome: (forcedDays) => ({ forcedDays }) }),
     }
   })
   /** The forced keys the fleet no longer keeps at `now` (fleet.ts `keptForced`), removed. */
   const forgetForced = (now: number) => Effect.gen(function* () {
     const state: FleetState = { starts: [], peers: {}, ...yield* forcedOf }
     const kept = keptForced(state, now)
-    for (const [sessionID] of Object.entries(state.forced ?? {}).filter(([id]) => kept.forced?.[id] === undefined)) yield* storage.remove(forcedKey(sessionID))
-    for (const [day, pools] of Object.entries(state.forcedDays ?? {}).filter(([day]) => kept.forcedDays?.[day] === undefined))
+    const keptRuns = new Set(Object.keys({ ...kept.forced }))
+    const keptDays = new Set(Object.keys({ ...kept.forcedDays }))
+    for (const sessionID of Object.keys({ ...state.forced }).filter((id) => !keptRuns.has(id))) yield* storage.remove(forcedKey(sessionID))
+    for (const [day, pools] of Object.entries({ ...state.forcedDays }).filter(([day]) => !keptDays.has(day)))
       for (const pool of Object.keys(pools)) yield* storage.remove(forcedDayKey(day, pool))
   })
   return FleetStore.of({

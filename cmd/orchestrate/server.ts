@@ -790,6 +790,9 @@ const FastField = Schema.optionalKey(Schema.Boolean).annotate({
  * a pool, and then the orchestrator can be the one that decides whether to hold the line or not"). Only an orchestrator's
  * force counts (a root session's, the orchestrator agent's); a worker's is ignored and its answer says so.
  */
+/** A subagent start's description, as its progress names its child (`forceChild`). */
+const Described = Schema.Struct({ description: Schema.String })
+
 const ForceField = Schema.optionalKey(Schema.Boolean).annotate({
   description:
     "Orchestrators only, default false: true lets this start, and its child's requests until it hands back or is stopped, pass the spend-evenly lines (the month's and the week's) of the pool it runs on. Nothing else is passed: the 5-hour hold line, spent windows, provider refusals and every other limit still hold. A later round is forced only if it says so again. A worker's force is ignored.",
@@ -1906,7 +1909,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             const answer = child === undefined ? undefined : latched.get(child)
             const key = noteKey(context.sessionID, context.id, input)
             // The host names a new child in its progress before prompting it: a forced start's run is forced then.
-            const description = isObject(input) && typeof input.description === "string" ? input.description : ""
+            const description = Option.match(Schema.decodeUnknownOption(Described)(input), { onNone: () => "", onSome: (named) => named.description })
             const progressed: typeof context = {
               ...context,
               progress: (update) => Effect.andThen(

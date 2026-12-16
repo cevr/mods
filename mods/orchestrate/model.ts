@@ -464,8 +464,8 @@ export const layer = (config: Config) =>
       const forceOf = Effect.fnUntraced(function* (sessionID: string, asked: boolean) {
         if (!asked) return { forced: false, said: Option.none<string>() }
         const root = Option.isNone(Option.fromUndefinedOr(yield* sessions.parentOf(sessionID)))
-        const orchestrator = root || (yield* sessions.agentOf(sessionID)) === ORCHESTRATOR
-        return { forced: orchestrator, said: Option.some(orchestrator ? CallLine.FORCED : CallLine.FORCE_IGNORED) }
+        if (root || (yield* sessions.agentOf(sessionID)) === ORCHESTRATOR) return { forced: true, said: Option.some(CallLine.FORCED) }
+        return { forced: false, said: Option.some(CallLine.FORCE_IGNORED) }
       })
 
       /**
@@ -741,7 +741,7 @@ export const layer = (config: Config) =>
                 // A latch keeps its fast ask: its open runs on the fast mode of the model it opens on.
                 ...Option.match(fastAsk.fast, { onNone: () => ({}), onSome: (fast) => ({ fast }) }),
                 // A latch keeps its orchestrator's force: its open is decided, and its run forced, as the start was.
-                ...(forceAsk.forced ? { force: true } : {}),
+                ...Option.match(Option.liftPredicate(forceAsk.forced, Boolean), { onNone: () => ({}), onSome: (force) => ({ force }) }),
                 // A latch of a start that named a Codex model opens on it (`offCodex`); any other keeps its model anyway.
                 ...Option.match(Option.filter(Option.fromUndefinedOr(asks), (each) => named && isCodexModel(each, codexProviders)), { onNone: () => ({}), onSome: () => ({ named: true }) }),
               },
@@ -764,8 +764,12 @@ export const layer = (config: Config) =>
         // A new agent counts on the pace of the provider it started on, here and on the owner's other hosts, until its spend shows.
         if (started !== undefined) yield* moveOnStart(started)
         // A forced start's run passes the pool's spend-evenly lines until it ends.
-        if (started !== undefined && forceAsk.forced) yield* forceStarted(call, started, Option.orElse(Option.fromUndefinedOr(paced?.ref), () => Option.flatMap(followed, (each) => Option.fromUndefinedOr(each.ref))))
-        return Option.fromNullishOr(started)
+        const ran = Option.fromNullishOr(started)
+        if (forceAsk.forced && Option.isSome(ran)) {
+          const ref = Option.orElse(Option.flatMap(Option.fromNullishOr(paced), (each) => Option.fromNullishOr(each.ref)), () => Option.flatMap(followed, (each) => Option.fromNullishOr(each.ref)))
+          yield* forceStarted(call, ran.value, ref)
+        }
+        return ran
       })
 
       /**
@@ -895,8 +899,10 @@ export const layer = (config: Config) =>
             Effect.catchTag("StartFailed", (failed) => Effect.succeed(failed)),
           )
         yield* finish({ call, child: latch.child, status: failed === undefined ? "running" : "error" })
-        if (failed === undefined) yield* moveOnStart(started)
-        if (failed === undefined && force) yield* forceStarted(call, { ...started, child: latch.child }, Option.fromUndefinedOr(paced?.ref))
+        if (failed === undefined) {
+          yield* moveOnStart(started)
+          if (force) yield* forceStarted(call, { ...started, child: latch.child }, Option.flatMap(Option.fromNullishOr(paced), (each) => Option.fromNullishOr(each.ref)))
+        }
         return failed === undefined ? { outcome: "opened" } : { outcome: "failed", message: failed.message }
       })
 
@@ -924,11 +930,13 @@ export const layer = (config: Config) =>
         const now = yield* sabbathNow
         const key = launchCallKey(input.call)
         const launchID = Option.fromUndefinedOr(launchIds.get(key))
-        if (Option.isSome(launchID) && input.child !== undefined) yield* pool.bindLaunch(launchID.value, input.child)
+        const child = Option.fromUndefinedOr(input.child)
+        if (Option.isSome(launchID) && Option.isSome(child)) yield* pool.bindLaunch(launchID.value, child.value)
         launchIds.delete(key)
         // A forced start whose child the host named without its progress (`forceChild`): its call's one forced start.
         const pending = [...forcedCalls.entries()].filter(([each]) => each.startsWith(`${key}/`))
-        if (pending.length === 1 && input.child !== undefined && input.status !== "error") yield* pool.forceRun(pending[0]![1], input.child)
+        const one = Option.filter(Arr.head(pending), () => pending.length === 1 && input.status !== "error")
+        if (Option.isSome(one) && Option.isSome(child)) yield* pool.forceRun(one.value[1], child.value)
         for (const [each] of pending) forcedCalls.delete(each)
         yield* decide(FinishSubagent.make(input), now, SUBAGENT).pipe(Effect.orDie)
       })

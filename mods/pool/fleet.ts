@@ -11,7 +11,7 @@
 // it (the FleetStore, in the plugin's storage): a start admitted in one
 // project counts on the pace in all of them, and the report a peer reads is
 // the host's whole.
-import { Array as Arr, Effect, Option, Order, Schema } from "effect"
+import { Array as Arr, DateTime, Effect, Match, Option, Order, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { REPORT_FIELDS } from "./provider/catalog.ts"
 import { AccountId, Spend, type Tokens } from "./provider/domain.ts"
@@ -148,7 +148,7 @@ export const CountForced = Schema.TaggedStruct("CountForced", { sessionID: Schem
 export const ForcedCounted = Schema.TaggedStruct("ForcedCounted", { pool: Schema.String, day: Schema.String, tally: ForcedTally })
 
 /** The UTC day of `at`, as the forced tally keys it. */
-export const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10)
+export const dayOf = (at: number): string => DateTime.formatIsoDateUtc(DateTime.makeUnsafe(at))
 
 const NO_TALLY: ForcedTally = { starts: 0, tokens: 0 }
 /** The tally of `pool` on `day`; none counted yet is zero. */
@@ -163,9 +163,37 @@ export const forcedOn = (state: FleetState, sessionID: string, pool: string): Op
 export type Command = RecordStart | typeof BindStart.Type | typeof CompleteWork.Type | TakeReport | MissPeer | ClaimPoll | typeof ForceRun.Type | typeof EndForce.Type | typeof CountForced.Type
 export type Event = StartRecorded | typeof StartBound.Type | typeof WorkCompleted.Type | StartsExpired | PeerReported | PeerMissed | PollClaimed | typeof RunForced.Type | typeof ForceEnded.Type | typeof ForcedCounted.Type
 
+/** The forced-run commands: a forced start's run, its end, and its step's tokens. */
+export type ForceCommand = typeof ForceRun.Type | typeof EndForce.Type | typeof CountForced.Type
+const FORCE_COMMANDS: ReadonlySet<string> = new Set(["ForceRun", "EndForce", "CountForced"])
+const forceCommand = (command: Command): command is ForceCommand => FORCE_COMMANDS.has(command._tag)
+
+/** What a forced-run command decides at `now`, as `Fleet.decide` does (its events alone). */
+export const forceEvents = (state: FleetState, command: ForceCommand, now: number): ReadonlyArray<Event> => {
+  const day = dayOf(now)
+  return Match.value(command).pipe(
+    Match.tagsExhaustive({
+      ForceRun: (force): ReadonlyArray<Event> => {
+        const counted = tallyOf(state, day, force.pool)
+        return [RunForced.make({ sessionID: force.sessionID, run: { pool: force.pool, at: now }, day, tally: { ...counted, starts: counted.starts + 1 } })]
+      },
+      EndForce: (end): ReadonlyArray<Event> => Option.match(Option.fromUndefinedOr(state.forced?.[end.sessionID]), {
+        onNone: () => [],
+        onSome: () => [ForceEnded.make({ sessionID: end.sessionID })],
+      }),
+      CountForced: (count): ReadonlyArray<Event> => {
+        if (Option.isNone(forcedOn(state, count.sessionID, count.pool)) || !(count.tokens > 0)) return []
+        const counted = tallyOf(state, day, count.pool)
+        return [ForcedCounted.make({ pool: count.pool, day, tally: { ...counted, tokens: counted.tokens + count.tokens } })]
+      },
+    }),
+  )
+}
+
 export const Fleet: Decider<FleetState, Command, Event> = {
   initial: empty,
   decide: (state, command, now) => {
+    if (forceCommand(command)) return Effect.succeed(forceEvents(state, command, now))
     switch (command._tag) {
       case "RecordStart": {
         if (Option.exists(Option.fromUndefinedOr(command.id), (id) => state.starts.some((start) => start.id === id))) return Effect.succeed([])
@@ -200,22 +228,6 @@ export const Fleet: Decider<FleetState, Command, Event> = {
             ? [PeerMissed.make({ peer: command.peer, at: now, message: command.message })]
             : [],
         )
-      case "ForceRun": {
-        const day = dayOf(now)
-        const counted = tallyOf(state, day, command.pool)
-        return Effect.succeed([RunForced.make({ sessionID: command.sessionID, run: { pool: command.pool, at: now }, day, tally: { ...counted, starts: counted.starts + 1 } })])
-      }
-      case "EndForce":
-        return Effect.succeed(Option.match(Option.fromUndefinedOr(state.forced?.[command.sessionID]), {
-          onNone: () => [],
-          onSome: () => [ForceEnded.make({ sessionID: command.sessionID })],
-        }))
-      case "CountForced": {
-        if (Option.isNone(forcedOn(state, command.sessionID, command.pool)) || !(command.tokens > 0)) return Effect.succeed([])
-        const day = dayOf(now)
-        const counted = tallyOf(state, day, command.pool)
-        return Effect.succeed([ForcedCounted.make({ pool: command.pool, day, tally: { ...counted, tokens: counted.tokens + command.tokens } })])
-      }
       case "ClaimPoll": {
         const polledAt = state.peers[command.peer]?.polledAt
         return Effect.succeed(polledAt === undefined || polledAt <= now - command.everyMs ? [PollClaimed.make({ peer: command.peer, at: now })] : [])

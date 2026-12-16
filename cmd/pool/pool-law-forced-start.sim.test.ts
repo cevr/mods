@@ -3,7 +3,7 @@
 // lines (pool-law-forced.fixture.ts). A root's forced start runs where its unforced one latches, and its child's turn
 // runs; so does the orchestrator agent's below a root. A worker's force is ignored: its start latches as any other, and
 // its line and answer say why. Over the Sabbath a forced start rests as any other.
-import { Effect, Option } from "effect"
+import { Array as Arr, Effect, Option } from "effect"
 import type { CallLine } from "../../mods/orchestrate/call-line.ts"
 import * as Go from "../../sim/go.ts"
 import * as Plugins from "../../sim/plugins.ts"
@@ -20,7 +20,7 @@ const GO_MODEL = "opencode-go/deepseek-v4.1-flash"
 const SABBATH = "2026-11-07T17:00:00Z"
 
 /** What each session's turn asks: a start on Go, forced or not, by the words its prompt carries. */
-const STARTS: Readonly<Record<string, { readonly description: string; readonly force: boolean }>> = {
+const STARTS = {
   "Start the forced Go worker.": { description: "forced go", force: true },
   "Start the plain Go worker.": { description: "plain go", force: false },
   "Worker: start a forced Go helper.": { description: "worker forced go", force: true },
@@ -34,10 +34,14 @@ const forcedWorld = (seed: number, now: Option.Option<string> = Option.none()) =
   const asked = new Set<string>()
   const script: World.Script = (request) => {
     if (request.kind === "title") return World.say("go work")
-    const start = Object.entries(STARTS).find(([text]) => request.text.includes(text) && !asked.has(text))
-    if (start === undefined) return World.say("ok")
-    asked.add(start[0])
-    return World.call(`call_${asked.size}`, "subagent", { agent: "worker", description: start[1].description, prompt: "Go brief", model: GO_MODEL, ...(start[1].force ? { force: true } : {}) })
+    return Option.match(Arr.findFirst(Object.entries(STARTS), ([text]) => request.text.includes(text) && !asked.has(text)), {
+      onNone: () => World.say("ok"),
+      onSome: ([text, start]) => {
+        asked.add(text)
+        const force = Option.match(Option.liftPredicate(start.force, Boolean), { onNone: () => ({}), onSome: () => ({ force: true }) })
+        return World.call(`call_${asked.size}`, "subagent", { agent: "worker", description: start.description, prompt: "Go brief", model: GO_MODEL, ...force })
+      },
+    })
   }
   const world = World.make({
     seed,
@@ -68,8 +72,11 @@ const forcedWorld = (seed: number, now: Option.Option<string> = Option.none()) =
   })
   /** A started child's turn on Go (its child as the call's done line names it): it ran when its answer came back and nothing held it. */
   const ran = (started: { readonly sessionID: string; readonly callID: string }) => Effect.gen(function* () {
-    yield* world.until(() => calls.some((line) => line.kind === "done" && line.callID === started.callID && line.sessionID === started.sessionID && line.child !== undefined), 60_000)
-    const child = calls.flatMap((line) => (line.kind === "done" && line.callID === started.callID && line.sessionID === started.sessionID && line.child !== undefined ? [line.child] : []))[0]!
+    const done = (line: CallLine): line is Extract<CallLine, { readonly kind: "done" }> =>
+      line.kind === "done" && line.callID === started.callID && line.sessionID === started.sessionID
+    const childOf = () => Option.flatMap(Arr.findFirst(calls, done), (line) => Option.fromUndefinedOr(line.child))
+    yield* world.until(() => Option.isSome(childOf()), 60_000)
+    const child = Option.getOrThrow(childOf())
     yield* world.until(() => world.messages(child).some((message) => message.type === "assistant" || message.type === "error"), 60_000)
     return world.messages(child).every((message) => message.type !== "error")
   })
@@ -85,7 +92,7 @@ seeded("an orchestrator's forced start runs past the month line where its unforc
     expect(forced.kind).toBe("call")
     expect(forced.force).toBe(FORCED)
     expect(forced.pace).toMatchObject({ ok: true })
-    expect(JSON.stringify(forced.pace)).toContain(FORCED_MONTH)
+    expect(forced.pace).toMatchObject({ reason: expect.stringContaining(FORCED_MONTH) })
     expect(yield* ran(forced)).toBe(true)
     // The same start unforced latches on the month line, as before.
     yield* world.prompt(root, "Start the plain Go worker.")

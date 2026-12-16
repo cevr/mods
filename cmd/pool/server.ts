@@ -2062,7 +2062,7 @@ export const make = <R = never,>(
               })
               if (Option.isSome(tracking)) return tracking.value
             }
-            return yield* withPool((pool) => pool.pace(provider, modelOf(input), sessionOf(input), dispatchOf(input), forceOf(input) ? { forced: true } : {}))
+            return yield* withPool((pool) => pool.pace(provider, modelOf(input), sessionOf(input), dispatchOf(input), { forced: forceOf(input) }))
           }).pipe(Effect.orDie),
           heldSend: ({ sessionID }) => heldSend(sessionID),
           handoff: (input) => handoff(decodeHandoff(input)),

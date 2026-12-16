@@ -5,9 +5,9 @@
 // A push no longer lifts the month: an older stored push that named one still reads, as a push without it. The fleet
 // keeps the forced runs (one per session, on one pool, until its run ends) and each day's forced starts and tokens.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Effect, Match, Option, Schema } from "effect"
+import { Array as Arr, Match, Option, Schema } from "effect"
 import { fold } from "@dotfiles/decider/decider"
-import { dayOf, empty, EndForce, Fleet, type FleetState, forcedOn, ForceRun, CountForced, KEEP_MS, keptForced, tallyOf } from "./fleet.ts"
+import { CountForced, dayOf, empty, EndForce, type Event, Fleet, type FleetState, type ForceCommand, ForceEnded, ForcedCounted, forceEvents, forcedOn, ForceRun, KEEP_MS, keptForced, RunForced, tallyOf } from "./fleet.ts"
 import { dispatchPace, FORCED_MONTH, NO_INFLIGHT, type Pace, poolPace } from "./pace.ts"
 import { forcedText, monthRiskText, Push, unresetText } from "./push.ts"
 import type { QuotaWindow } from "./quota.ts"
@@ -127,37 +127,57 @@ describe("an orchestrator's force passes the month's spend-evenly line, and noth
 })
 
 const at = Date.parse("2026-11-10T12:00:00Z")
-const decide = (state: FleetState, command: Parameters<typeof Fleet.decide>[1], now: number) =>
-  fold(Fleet, Effect.runSync(Fleet.decide(state, command, now)), state)
+/** Each command in turn at `at`: the events each decided, and the state they leave. */
+const decided = (commands: ReadonlyArray<ForceCommand>) =>
+  commands.reduce<{ readonly state: FleetState; readonly events: ReadonlyArray<ReadonlyArray<Event>> }>((so, command) => {
+    const events = forceEvents(so.state, command, at)
+    return { state: fold(Fleet, events, so.state), events: [...so.events, events] }
+  }, { state: empty, events: [] })
+const ran = (sessionID: string, starts: number) =>
+  RunForced.make({ sessionID, run: { pool: "opencode-go", at }, day: dayOf(at), tally: { starts, tokens: 0 } })
 
 describe("the fleet keeps a forced run on its pool until its run ends, and counts each day's", () => {
   test("a forced run is its session's on its pool alone; it ends with its run; a later round is forced only when forced again", () => {
-    const forced = decide(empty, ForceRun.make({ sessionID: "ses_child", pool: "opencode-go" }), at)
+    const forced = fold(Fleet, [ran("ses_child", 1)], empty)
     expect(Option.isSome(forcedOn(forced, "ses_child", "opencode-go"))).toBe(true)
     // Never another session, never another pool.
     expect(Option.isNone(forcedOn(forced, "ses_sibling", "opencode-go"))).toBe(true)
     expect(Option.isNone(forcedOn(forced, "ses_child", "anthropic"))).toBe(true)
-    const ended = decide(forced, EndForce.make({ sessionID: "ses_child" }), at + HOUR)
-    expect(Option.isNone(forcedOn(ended, "ses_child", "opencode-go"))).toBe(true)
-    // An end with no forced run changes nothing.
-    expect(Effect.runSync(Fleet.decide(ended, EndForce.make({ sessionID: "ses_child" }), at + HOUR))).toEqual([])
     // A run whose end was lost is forgotten past KEEP_MS.
     expect(Option.isNone(forcedOn(keptForced(forced, at + KEEP_MS + 1), "ses_child", "opencode-go"))).toBe(true)
+    const story = decided([
+      ForceRun.make({ sessionID: "ses_child", pool: "opencode-go" }),
+      EndForce.make({ sessionID: "ses_child" }),
+      // An end with no forced run changes nothing.
+      EndForce.make({ sessionID: "ses_child" }),
+    ])
+    expect(story.events).toEqual([[ran("ses_child", 1)], [ForceEnded.make({ sessionID: "ses_child" })], []])
+    expect(Option.isNone(forcedOn(story.state, "ses_child", "opencode-go"))).toBe(true)
   })
 
   test("each day's forced starts count once per forced run, and its tokens only while the run is forced, on its own pool", () => {
-    const day = dayOf(at)
-    let state = decide(empty, ForceRun.make({ sessionID: "ses_a", pool: "opencode-go" }), at)
-    state = decide(state, ForceRun.make({ sessionID: "ses_b", pool: "opencode-go" }), at + 1)
-    state = decide(state, CountForced.make({ sessionID: "ses_a", pool: "opencode-go", tokens: 1200 }), at + 2)
-    // A step on another pool, or of an unforced session, counts nothing.
-    state = decide(state, CountForced.make({ sessionID: "ses_a", pool: "anthropic", tokens: 999 }), at + 3)
-    state = decide(state, CountForced.make({ sessionID: "ses_other", pool: "opencode-go", tokens: 999 }), at + 4)
-    expect(tallyOf(state, day, "opencode-go")).toEqual({ starts: 2, tokens: 1200 })
-    expect(tallyOf(state, day, "anthropic")).toEqual({ starts: 0, tokens: 0 })
-    state = decide(state, EndForce.make({ sessionID: "ses_a" }), at + 5)
-    state = decide(state, CountForced.make({ sessionID: "ses_a", pool: "opencode-go", tokens: 50 }), at + 6)
-    expect(tallyOf(state, day, "opencode-go")).toEqual({ starts: 2, tokens: 1200 })
+    const story = decided([
+      ForceRun.make({ sessionID: "ses_a", pool: "opencode-go" }),
+      ForceRun.make({ sessionID: "ses_b", pool: "opencode-go" }),
+      CountForced.make({ sessionID: "ses_a", pool: "opencode-go", tokens: 1200 }),
+      // A step on another pool, or of an unforced session, counts nothing.
+      CountForced.make({ sessionID: "ses_a", pool: "anthropic", tokens: 999 }),
+      CountForced.make({ sessionID: "ses_other", pool: "opencode-go", tokens: 999 }),
+      // Once its run ends, its steps count nothing.
+      EndForce.make({ sessionID: "ses_a" }),
+      CountForced.make({ sessionID: "ses_a", pool: "opencode-go", tokens: 50 }),
+    ])
+    expect(story.events).toEqual([
+      [ran("ses_a", 1)],
+      [ran("ses_b", 2)],
+      [ForcedCounted.make({ pool: "opencode-go", day: dayOf(at), tally: { starts: 2, tokens: 1200 } })],
+      [],
+      [],
+      [ForceEnded.make({ sessionID: "ses_a" })],
+      [],
+    ])
+    expect(tallyOf(story.state, dayOf(at), "opencode-go")).toEqual({ starts: 2, tokens: 1200 })
+    expect(tallyOf(story.state, dayOf(at), "anthropic")).toEqual({ starts: 0, tokens: 0 })
   })
 })
 
