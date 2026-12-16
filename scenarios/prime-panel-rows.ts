@@ -37,10 +37,12 @@ export const ROWS = {
     /^ {2}watching src$/,
   ],
   // The Automations tab's rows, soonest next time first: the alarm's note, its mode and repeat, `pending` and how
-  // long until it is due; then the monitor's command, its newest output, `watching`, how long, and when it checked.
+  // long until it is due; then the monitor's command, its newest output, `watching`, how long, and, where it fits (at
+  // 160 columns, not at 80), when it checked.
+  // Both kinds share the tab's columns (62dfa79c): a shorter name or state is padded to the column's width.
   automations: [
-    /^◇ Check the deploy: the canary {2}wake · once +pending {2}in 9m \d\ds$/,
-    /^[◆◇] echo still-waiting {2}still-waiting +watching +\d+s {2}checked \d+s ago$/,
+    /^◇ Check the deploy: the canary {2}wake · once +pending +in 9m \d\ds$/,
+    /^[◆◇] echo still-waiting {2,}still-waiting +watching +\d+s(?: {2}checked \d+s ago)?$/,
   ],
 } as const
 
