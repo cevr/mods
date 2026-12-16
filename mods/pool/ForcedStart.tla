@@ -51,7 +51,7 @@ VARIABLES
   agreed,   \* the launch agreement is given
   forced,   \* [Sessions -> Pools \cup {"none"}]: the pool a session's run is forced on
   running,  \* [Sessions -> BOOLEAN]: the session's run goes on
-  held,     \* [Sessions -> Pools \cup {"none", "unforced"}]: the run's turn a hold ended, and the pool it was forced on then
+  held,     \* [Sessions -> BOOLEAN]: the run's turn a hold ended; the pool resumes it by itself
   broken    \* the rules some admission broke
 
 vars == <<even, never, sabbath, agreed, forced, running, held, broken>>
@@ -94,7 +94,7 @@ TypeOK ==
   /\ agreed \in BOOLEAN
   /\ forced \in [Sessions -> Pools \cup {"none"}]
   /\ running \in [Sessions -> BOOLEAN]
-  /\ held \in [Sessions -> Pools \cup {"none", "unforced"}]
+  /\ held \in [Sessions -> BOOLEAN]
   /\ broken \subseteq {"even", "pool", "never", "worker", "latch", "resume"}
 
 Init ==
@@ -104,12 +104,13 @@ Init ==
   /\ agreed = TRUE
   /\ forced = [s \in Sessions |-> "none"]
   /\ running = [s \in Sessions |-> FALSE]
-  /\ held = [s \in Sessions |-> "none"]
+  /\ held = [s \in Sessions |-> FALSE]
   /\ broken = {}
 
-\* A reading, a refusal or a sign-in moves an account's lines; the clock moves the Sabbath; a peer moves the agreement.
+\* A reading, a refusal or a sign-in moves an account's lines (the NEVER list on "go" alone: each guard needs one pool); the clock moves the Sabbath; a peer moves the agreement.
 Read ==
   /\ \E p \in Pools, e \in BOOLEAN, n \in Never \cup {"none"} :
+       /\ p = "go" \/ n = "none"
        /\ even' = [even EXCEPT ![p] = e]
        /\ never' = [never EXCEPT ![p] = n]
   /\ UNCHANGED <<sabbath, agreed, forced, running, held, broken>>
@@ -129,7 +130,7 @@ Start ==
        /\ Takes(p, force)
        /\ forced' = [forced EXCEPT ![s] = IF force THEN p ELSE "none"]
        /\ running' = [running EXCEPT ![s] = TRUE]
-       /\ held' = [held EXCEPT ![s] = "none"]
+       /\ held' = [held EXCEPT ![s] = FALSE]
        /\ broken' = broken \cup Breaks(p, force, force, force /\ caller = "worker", ~sabbath /\ agreed)
   /\ UNCHANGED <<even, never, sabbath, agreed>>
 
@@ -137,34 +138,35 @@ Start ==
 Request ==
   /\ \E s \in Sessions, p \in Pools :
        /\ running[s]
-       /\ held[s] = "none"
+       /\ ~held[s]
        /\ Takes(p, RunForced(s, p))
        /\ broken' = broken \cup Breaks(p, RunForced(s, p), forced[s] = p, FALSE, TRUE)
   /\ UNCHANGED <<even, never, sabbath, agreed, forced, running, held>>
 
-\* A hold the force never passes ends the run's turn; the pool resumes it by itself ("release": the force ends there).
+\* A hold the force never passes ends the run's turn; the pool resumes it by itself, the same run with the same force
+\* ("release": the force ends there, which breaks "resume").
 Hold ==
   /\ \E s \in Sessions :
        /\ running[s]
-       /\ held[s] = "none"
-       /\ held' = [held EXCEPT ![s] = IF forced[s] = "none" THEN "unforced" ELSE forced[s]]
+       /\ ~held[s]
+       /\ held' = [held EXCEPT ![s] = TRUE]
        /\ forced' = IF Mutant = "release" THEN [forced EXCEPT ![s] = "none"] ELSE forced
-  /\ UNCHANGED <<even, never, sabbath, agreed, running, broken>>
+       /\ broken' = broken \cup {r \in {"resume"} : forced'[s] # forced[s]}
+  /\ UNCHANGED <<even, never, sabbath, agreed, running>>
 
-\* The hold opens by itself: the same run goes on, forced on the pool it was forced on before its hold.
+\* The hold opens by itself: the same run goes on.
 Resume ==
   /\ \E s \in Sessions :
-       /\ held[s] # "none"
-       /\ held' = [held EXCEPT ![s] = "none"]
-       /\ broken' = broken \cup {r \in {"resume"} : forced[s] # (IF held[s] = "unforced" THEN "none" ELSE held[s])}
-  /\ UNCHANGED <<even, never, sabbath, agreed, forced, running>>
+       /\ held[s]
+       /\ held' = [held EXCEPT ![s] = FALSE]
+  /\ UNCHANGED <<even, never, sabbath, agreed, forced, running, broken>>
 
 \* The child hands back or is stopped: its run ends, and its force with it ("noend": the force stays).
 End ==
   /\ \E s \in Sessions :
        /\ running[s]
        /\ running' = [running EXCEPT ![s] = FALSE]
-       /\ held' = [held EXCEPT ![s] = "none"]
+       /\ held' = [held EXCEPT ![s] = FALSE]
        /\ forced' = IF Mutant = "noend" THEN forced ELSE [forced EXCEPT ![s] = "none"]
   /\ UNCHANGED <<even, never, sabbath, agreed, broken>>
 

@@ -147,7 +147,8 @@ export const makeRuntime = (options: RuntimeOptions) => {
           const millis = Duration.toMillis(duration)
           if (!(millis > 0)) return resume(Effect.void)
           if (!Number.isFinite(millis)) return Effect.void
-          const timer: Timer = { at: now + millis, owner, resume: () => resume(Effect.void) }
+          // A clock reads whole milliseconds, as the host's does: a fractional sleep (a sunset's end) wakes at the next one.
+          const timer: Timer = { at: now + Math.ceil(millis), owner, resume: () => resume(Effect.void) }
           timers.add(timer)
           return Effect.sync(() => void timers.delete(timer))
         })
