@@ -236,6 +236,8 @@ import * as DocumentsLive from "@dotfiles/opencode-orchestrate/node/documents"
 import type { Look } from "@dotfiles/opencode-orchestrate/documents"
 import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from "@dotfiles/opencode-work/rpc"
 import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
+import { NOT_VERIFYING, verifyWaitOf } from "@dotfiles/opencode-orchestrate/verify-wait"
+import { UNIT_WAIT, type UnitWaitQuery } from "../../mods/cache/service.ts"
 import { definitions, ORCHESTRATOR, orchestrator, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
 import { roleLifetime } from "@dotfiles/opencode-pool/lifetimes"
 import { AGY, type Step } from "@dotfiles/opencode-orchestrate/described"
@@ -1784,6 +1786,20 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const checkpointOption = Option.fromUndefinedOr(options.checkpoint)
       const wayOf = CheckpointWay.wayFor(checkpointOption)
       yield* ctx.rpc.register(CheckpointWay.CHECKPOINT_WAY, CheckpointWay.handlers(checkpointOption)).pipe(Effect.orDie)
+      // Keep-warm asks whether a session is an implementor handed back whose unit is in verify awaiting a verdict: read
+      // from the ledger's session and unit rows, never invented; an unreadable ledger is unknown (not waiting).
+      yield* ctx.rpc
+        .register(UNIT_WAIT, {
+          unit: (input: UnitWaitQuery) =>
+            Effect.gen(function* () {
+              const rows = yield* ledgerStore.sessions(LedgerStoreData.sessionsWhere({ id: input.sessionID }))
+              const row = Arr.last(rows)
+              if (Option.isNone(row)) return NOT_VERIFYING
+              const repo = Option.getOrElse(row.value.repo, () => ledgerPlace.repo)
+              return verifyWaitOf(row, yield* ledgerStore.units(repo))
+            }).pipe(Effect.catchCause(() => Effect.succeed(NOT_VERIFYING))),
+        })
+        .pipe(Effect.orDie)
       yield* ctx.session.hook("compaction", (event) =>
         Match.value(wayOf(event.agent)).pipe(
           Match.when("derived", () =>

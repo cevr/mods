@@ -2,7 +2,7 @@
 // file its lines go to, and each session's newest judged request kept beside
 // it. `laws.ts` states what every implementation of the log owes.
 import { Context, type Effect, type Option, Schema } from "effect"
-import type { Prices, WaitingOn } from "./keep-warm.ts"
+import type { Prices, Verification, WaitingOn } from "./keep-warm.ts"
 import type { Kept, LedgerLine } from "./request-log.ts"
 
 /** The ledger could not be written or read. */
@@ -27,6 +27,27 @@ export class RequestLog extends Context.Service<
 
 // ── Keep-warm ──
 
+/** The orchestrate plugin's unit-wait query: the session keep-warm asks about. */
+export const UnitWaitQuery = Schema.Struct({ sessionID: Schema.String })
+export type UnitWaitQuery = typeof UnitWaitQuery.Type
+
+export const UnitWait = Schema.Struct({
+  verifying: Schema.Boolean,
+  round: Schema.Number,
+})
+export type UnitWait = typeof UnitWait.Type
+
+/**
+ * The orchestrate plugin's RPC: whether a session is an implementor handed back whose unit is in verify awaiting a
+ * verdict, and the hand-back's round (so the six-ping cap is counted per hand-back). Unknown or unreadable is
+ * `{ verifying: false, round: 0 }`.
+ */
+export const UNIT_WAIT = {
+  id: "dotfiles-opencode.orchestrate.unit",
+  methods: { unit: { input: Schema.toStandardSchemaV1(UnitWaitQuery), output: Schema.toStandardSchemaV1(UnitWait) } },
+  events: {},
+} as const
+
 /**
  * A session's cache as keep-warm keeps it: its newest request (a real one or a
  * ping) and what it cached. Durable, so a schedule a stop interrupts is armed
@@ -49,6 +70,9 @@ export const WarmSchedule = Schema.Struct({
   cachedTokens: Schema.Number,
   /** Pings sent since the newest real request. */
   pings: Schema.Number,
+  /** The hand-back round the schedule is pinging for, and the pings sent for it (the six-ping cap). */
+  verifyRound: Schema.optionalKey(Schema.Number),
+  verifyPings: Schema.optionalKey(Schema.Number),
 })
 export type WarmSchedule = typeof WarmSchedule.Type
 
@@ -75,6 +99,10 @@ export class WarmHost extends Context.Service<
     readonly prices: (model: string, ttlMs: number, tokens: number) => Effect.Effect<Option.Option<Prices>>
     /** Whether the session's next request would leave the login its cache is on (the pool's `move`); false without a pool. */
     readonly moved: (schedule: WarmSchedule) => Effect.Effect<boolean>
+    /** The implementor hand-back whose unit awaits verification, when there is one; none when not, unknown or unreadable. */
+    readonly verifying?: (sessionID: string) => Effect.Effect<Option.Option<Verification>>
+    /** Whether the pool's existing admission rules hold the session's next send: a held ping is dropped, not queued. */
+    readonly held?: (sessionID: string) => Effect.Effect<boolean>
     /** One minimal request that reads the session's cached prefix and writes no history: its usage, none when it failed. */
     readonly ping: (sessionID: string) => Effect.Effect<Option.Option<PingUsage>>
     /** The ping's cost, told to the pool as a keep-warm request of the session (never a turn). */

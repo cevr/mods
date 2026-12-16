@@ -23,9 +23,10 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Clock, DateTime, Effect, Layer, Option, Schema } from "effect"
 import { KNOWLTON, type Place, rest } from "@dotfiles/decider/sabbath"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
-import { WaitingOn } from "../keep-warm.ts"
+import { readHeldSend } from "@dotfiles/opencode-pool/refuse"
+import { type Verification, WaitingOn } from "../keep-warm.ts"
 import { rateFor, writeRate } from "../price.ts"
-import { type PingUsage, WarmHost, WarmSchedule, WarmSchedules } from "../service.ts"
+import { type PingUsage, UNIT_WAIT, UnitWait, WarmHost, WarmSchedule, WarmSchedules } from "../service.ts"
 import { familyOf } from "../ttl.ts"
 
 /** The prompt a ping sends after the session's context; its answer is read for its usage and dropped. */
@@ -322,6 +323,26 @@ const movedOf = (ctx: Plugin.Context, schedule: WarmSchedule) => {
   )
 }
 
+/** The implementor hand-back whose unit is in verify, from the orchestrate plugin's ledger answer; none when unreadable. */
+const verifyingOf = (ctx: Plugin.Context, sessionID: string) =>
+  Effect.suspend(() => ctx.rpc(UNIT_WAIT).unit({ sessionID })).pipe(
+    Effect.map((answer) =>
+      Option.match(Schema.decodeUnknownOption(UnitWait)(answer), {
+        onNone: () => Option.none<Verification>(),
+        onSome: (wait) => Option.liftPredicate({ round: wait.round }, () => wait.verifying && wait.round > 0),
+      }),
+    ),
+    // No orchestrate plugin, or a ledger that cannot answer: the unit state is unknown, never waiting.
+    Effect.catchCause(() => Effect.succeed(Option.none<Verification>())),
+  )
+
+/** Whether the pool's existing admission rules hold the session's next send; a held ping is dropped, not queued. */
+const heldOf = (ctx: Plugin.Context, sessionID: string) =>
+  Effect.suspend(() => ctx.rpc(POOL_STATUS).heldSend({ sessionID })).pipe(
+    Effect.map((answer) => Option.match(readHeldSend(answer), { onNone: () => false, onSome: (held) => held.state === "held" })),
+    Effect.catchCause(() => Effect.succeed(false)),
+  )
+
 /** The ping as the host sends it: the session's own request with one short prompt (`session.generate`), its usage read. */
 export const generatePing = (ctx: Plugin.Context) => (sessionID: string): Effect.Effect<Option.Option<PingUsage>> =>
   decodeSessionID(sessionID).pipe(
@@ -352,6 +373,8 @@ export const hostFrom = (
         ),
       prices: (model, ttlMs, tokens) => pricesOf(ctx, model, ttlMs, tokens),
       moved: (schedule) => movedOf(ctx, schedule),
+      verifying: (sessionID) => verifyingOf(ctx, sessionID),
+      held: (sessionID) => heldOf(ctx, sessionID),
       ping: Option.getOrElse(Option.fromUndefinedOr(replace.ping), () => generatePing(ctx)),
       spent: Option.getOrElse(Option.fromUndefinedOr(replace.spent), () => (sessionID: string, usage: PingUsage, login: Option.Option<string>) =>
         Effect.suspend(() => ctx.rpc(POOL_STATUS).keepWarm({ sessionID, cost: usage.cost, ...Option.match(login, { onNone: () => ({}), onSome: (each) => ({ login: each }) }) })).pipe(

@@ -29,7 +29,7 @@
 // KeepWarm.tla models the schedule against turns, login moves, stops and two
 // sessions.
 import { Clock, Context, Effect, FiberMap, Layer, Option, type Scope } from "effect"
-import { keepWarm } from "./keep-warm.ts"
+import { keepWarm, type Verification, WaitingOn } from "./keep-warm.ts"
 import { WarmHost, type WarmSchedule, WarmSchedules } from "./service.ts"
 
 export class KeepWarm extends Context.Service<
@@ -66,9 +66,38 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
     const end = (sessionID: string, why: string) =>
       schedules.remove(sessionID).pipe(Effect.andThen(Effect.logDebug("keep-warm: schedule ends", { sessionID, why })))
 
+    /** The hand-back whose unit awaits verification; unknown when the host cannot read it or has no verifier. */
+    const verifyOf = (sessionID: string): Effect.Effect<Option.Option<Verification>> =>
+      Option.match(Option.fromUndefinedOr(host.verifying), {
+        onNone: () => Effect.succeed(Option.none<Verification>()),
+        onSome: (read) => read(sessionID),
+      }).pipe(Effect.orElseSucceed(() => Option.none<Verification>()))
+
+    /** Whether the pool's existing admission rules hold this session's next send. */
+    const heldOf = (sessionID: string): Effect.Effect<boolean> =>
+      Option.match(Option.fromUndefinedOr(host.held), {
+        onNone: () => Effect.succeed(false),
+        onSome: (read) => read(sessionID),
+      }).pipe(Effect.orElseSucceed(() => false))
+
+    /** The schedule with no verification hand-back counted (a waiting wait's pings clear the round's fields). */
+    const withoutVerify = (schedule: WarmSchedule): WarmSchedule => ({
+      sessionID: schedule.sessionID,
+      location: schedule.location,
+      at: schedule.at,
+      ttlMs: schedule.ttlMs,
+      model: schedule.model,
+      agent: schedule.agent,
+      login: schedule.login,
+      cachedTokens: schedule.cachedTokens,
+      pings: schedule.pings,
+    })
+
     /** One ping of the window `schedule` opened: the next window written first, then the request. */
     const ping = (schedule: WarmSchedule, now: number) =>
       Effect.gen(function* () {
+        // A held call is dropped, not queued behind the pool's hold.
+        if (yield* heldOf(schedule.sessionID)) return yield* end(schedule.sessionID, "pool holds the call")
         if (yield* host.moved(schedule)) return yield* end(schedule.sessionID, "login moved")
         yield* schedules.put({ ...schedule, at: now, pings: schedule.pings + 1 })
         pinging.add(schedule.sessionID)
@@ -95,14 +124,30 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
         }
         const prices = yield* host.prices(schedule.model, schedule.ttlMs, schedule.cachedTokens)
         if (Option.isNone(prices)) return
+        const waited = yield* host.waiting(sessionID)
+        let verification = Option.none<Verification>()
+        if (waited._tag === "Nothing") verification = yield* verifyOf(sessionID)
+        const waitingOn: WaitingOn = Option.match(verification, {
+          onNone: () => waited,
+          onSome: (each) => WaitingOn.cases.Verify.make({ round: each.round }),
+        })
+        const verifyPings = Option.match(verification, {
+          onNone: () => 0,
+          onSome: (each) =>
+            Option.match(Option.filter(Option.fromUndefinedOr(schedule.verifyPings), () => schedule.verifyRound === each.round), {
+              onNone: () => 0,
+              onSome: (sent) => sent,
+            }),
+        })
         const decision = keepWarm({
           now,
           lastRequestAt: schedule.at,
           lifetimeMs: schedule.ttlMs,
           cachedTokens: schedule.cachedTokens,
           prices: prices.value,
-          waitingOn: yield* host.waiting(sessionID),
+          waitingOn,
           pings: schedule.pings,
+          verifyPings,
           // Nothing tells keep-warm yet when a running subagent ends.
           expectedResumeAt: Option.none(),
         })
@@ -110,16 +155,28 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
           lapsed.set(sessionID, schedule)
           return yield* end(sessionID, "nothing pending")
         }
+        if (decision._tag === "LetLapse" && decision.reason === "verify-cap") {
+          lapsed.delete(sessionID)
+          return yield* end(sessionID, "verification ping cap")
+        }
         if (decision._tag !== "PingAt") return
+        const marked = Option.match(verification, {
+          onNone: () => withoutVerify(schedule),
+          onSome: (each) => ({ ...schedule, verifyRound: each.round, verifyPings }),
+        })
         if (!stored) {
           lapsed.delete(sessionID)
-          yield* schedules.put(schedule)
+          yield* schedules.put(marked)
         }
         if (decision.at > now) {
           yield* Effect.sleep(decision.at - now)
           return yield* run(sessionID)
         }
-        return yield* ping(schedule, now)
+        const send = Option.match(verification, {
+          onNone: () => withoutVerify(schedule),
+          onSome: (each) => ({ ...schedule, verifyRound: each.round, verifyPings: verifyPings + 1 }),
+        })
+        return yield* ping(send, now)
       })
 
     const arm = (sessionID: string) => FiberMap.run(timers, sessionID, run(sessionID)).pipe(Effect.asVoid)

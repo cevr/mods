@@ -61,8 +61,22 @@ export const WaitingOn = Schema.TaggedUnion({
   Nothing: {},
   /** Work that will resume it runs (a subagent, a kept call): `count` of them. */
   Work: { count: Schema.Number },
+  /** An implementor handed back and its unit is in verify awaiting a verdict (`round`): bounded per hand-back. */
+  Verify: { round: Schema.Number },
 })
 export type WaitingOn = typeof WaitingOn.Type
+
+/** One implementor hand-back a session waits to resume: its round. */
+export interface Verification {
+  readonly round: number
+}
+
+/**
+ * How many pings one implementor hand-back may keep its cache warm through verification: on a five-minute cache six
+ * pings cover about 30 minutes (due every 4 minutes). Six pings cost at most about 0.6 of one cache write; a round-2
+ * rewrite costs about 2.
+ */
+export const VERIFICATION_PINGS = 6
 
 export interface Window {
   readonly now: number
@@ -75,12 +89,14 @@ export interface Window {
   readonly waitingOn: WaitingOn
   /** Pings sent since the session's newest real request: what this wait spent already. */
   readonly pings: number
+  /** Pings sent for this hand-back's verification wait (when `waitingOn` is Verify). */
+  readonly verifyPings?: number
   /** When the session is expected to resume, when anything says so. */
   readonly expectedResumeAt: Option.Option<number>
 }
 
 /** Why a cache is let lapse. */
-export const LapseReason = Schema.Literals(["cold", "nothing-pending", "nothing-cached", "costlier"])
+export const LapseReason = Schema.Literals(["cold", "nothing-pending", "nothing-cached", "costlier", "verify-cap"])
 export type LapseReason = typeof LapseReason.Type
 
 export const Decision = Schema.TaggedUnion({
@@ -114,7 +130,8 @@ export const keepWarm = (window: Window): Decision => {
   const { now, lastRequestAt, lifetimeMs, cachedTokens, prices, waitingOn } = window
   if (waitingOn._tag === "Turn") return NONE
   if (!(lifetimeMs > 0) || now >= lastRequestAt + lifetimeMs) return lapse("cold")
-  if (waitingOn._tag === "Nothing" || waitingOn.count <= 0) return lapse("nothing-pending")
+  if (waitingOn._tag === "Nothing" || (waitingOn._tag === "Work" && waitingOn.count <= 0)) return lapse("nothing-pending")
+  if (waitingOn._tag === "Verify" && (window.verifyPings ?? 0) + 1 > VERIFICATION_PINGS) return lapse("verify-cap")
   if (!(cachedTokens > 0)) return lapse("nothing-cached")
   const ping = pingCostUsd(cachedTokens, prices)
   const rewrite = rewriteCostUsd(cachedTokens, prices)
