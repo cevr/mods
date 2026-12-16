@@ -1,0 +1,95 @@
+// The forced-start law's world (pool-law-forced*.sim.test.ts): OpenCode Go's two keys on the world's fake usage endpoint
+// (sim/go.ts; nothing reaches opencode.ai), both past their month lines, and the pool's RPC as orchestrate asks it.
+import { Effect, Match, Schema } from "effect"
+import { Pace } from "@dotfiles/opencode-pool/pace"
+import * as Go from "../../sim/go.ts"
+import * as Plugins from "../../sim/plugins.ts"
+import * as Provider from "../../sim/provider.ts"
+import * as World from "../../sim/world.ts"
+
+const DIRECTORY = "/scratch/go-forced"
+const POOL = "dotfiles-opencode.pool"
+export const MODEL = { providerID: "opencode-go", id: "deepseek-v4.1-flash" }
+export const KEYS = { a: "sim-go-forced-key-a", b: "sim-go-forced-key-b" } as const
+export const MINUTE = 60_000
+export const HOUR = 60 * MINUTE
+export const DAY = 24 * HOUR
+export const MONTH_RESET = World.START + 25 * DAY
+/** When the unforced start opens, as the build before force held it (key b, 37% used, meets its month line). */
+export const OPENS_AT = World.START + 4 * DAY
+/** What a forced start's words say of the month's even line it passed (pace.ts `FORCED_MONTH`), as the law reads them. */
+export const FORCED_MONTH = "past the month's even line by its orchestrator's force"
+/** What a forced start's line says (call-line.ts `FORCED`) and a worker's ignored force (`FORCE_IGNORED`). */
+export const FORCED = "forced by its orchestrator: this run passes the pool's spend-evenly lines (the month's and the week's) until it hands back or is stopped; every other hold still holds"
+export const FORCE_IGNORED = "force ignored: only an orchestrator (a root session or the orchestrator agent) may force a start, so this one is paced as any other"
+
+const decodePace = Schema.decodeUnknownSync(Pace)
+const decodeText = Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Boolean, text: Schema.String }))
+const decodeForced = Schema.decodeUnknownSync(Schema.Struct({ pool: Schema.optionalKey(Schema.String) }))
+
+/** Both keys past their own month lines (46% and 37% used, about a sixth of the month gone), every other window usable. */
+export const pastMonth = (backend: ReturnType<typeof Go.make>, rolling: Go.Account["rolling"] = Go.meter(5, World.START + 4 * HOUR)) => {
+  backend.accounts.set(KEYS.a, { rolling, weekly: Go.meter(5, World.START + 4 * DAY), monthly: Go.meter(46, MONTH_RESET) })
+  backend.accounts.set(KEYS.b, { rolling, weekly: Go.meter(5, World.START + 4 * DAY), monthly: Go.meter(37, MONTH_RESET) })
+}
+
+/** The provider's answer to a request: a message of 1200 input tokens, so a forced run's step counts its tokens. */
+const ANSWER = [
+  `data: ${JSON.stringify({ type: "message_start", message: { id: "msg_sim", type: "message", role: "assistant", model: "deepseek-v4.1-flash", content: [], usage: { input_tokens: 1200, output_tokens: 1 } } })}`,
+  `data: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } })}`,
+  `data: ${JSON.stringify({ type: "message_stop" })}`,
+  "",
+].join("\n\n")
+
+export const goWorld = (seed: number) => Effect.gen(function* () {
+  const backend = Go.make()
+  pastMonth(backend)
+  const refusing = { on: false }
+  const world = World.make({
+    seed, model: MODEL, latency: [1, 10], script: () => World.say("done"),
+    provider: { id: "opencode-go", baseURL: "http://127.0.0.1:11", handle: () => Effect.sync(() => {
+      if (refusing.on) return new Response(JSON.stringify({ error: { type: "rate_limit_error", message: "rate limited" } }), { status: 429, headers: { "retry-after": "3600", "content-type": "application/json" } })
+      return new Response(ANSWER)
+    }) },
+    integrations: { "opencode-go": [
+      { id: "cred_go_a", label: "Go A", access: KEYS.a, refresh: "", expires: World.START + 30 * DAY, method: "key" },
+      { id: "cred_go_b", label: "Go B", access: KEYS.b, refresh: "", expires: World.START + 30 * DAY, method: "key" },
+    ] },
+  })
+  const network = Provider.make({ seed, accounts: {}, backends: [backend] }, world.runtime)
+  yield* world.load(Plugins.pool(new Map(), Plugins.network(network)), {
+    directory: DIRECTORY,
+    options: { providers: {}, paced: { "opencode-go": "opencode-go", "zen-other": "zen-other" }, sweepMinutes: 0, resets: false,
+      usageURLs: { "opencode-go": Go.USAGE_URL }, limitsFile: "/nonexistent/sim/limits.json", fleet: { startCost: 0.0005 } },
+  })
+  const parent = yield* world.session(DIRECTORY, { title: "orchestrator" })
+  /** A start's pace, as orchestrate asks it from the orchestrator's session: forced or not. */
+  const startPace = (force: "forced" | "unforced" = "unforced") =>
+    world.rpc(POOL, "pace", { providerID: MODEL.providerID, model: MODEL.id, sessionID: parent, ...(force === "forced" ? { force: true } : {}) }).pipe(Effect.map(decodePace))
+  let launches = 0
+  const launch = (force: "forced" | "unforced", launchID = `forced-law-${(launches += 1)}`, model = MODEL.id) =>
+    world.rpc(POOL, "reserveLaunch", { providerID: MODEL.providerID, model, sessionID: parent, launchID, ...(force === "forced" ? { force: true } : {}) }).pipe(Effect.map(decodePace))
+  const child = () => world.session(DIRECTORY, { parentID: parent, title: "a start", model: MODEL })
+  const forceRun = (sessionID: string, providerID = MODEL.providerID) => world.rpc(POOL, "forceRun", { providerID, sessionID }).pipe(Effect.map(decodeForced))
+  /**
+   * One turn of `session` on Go: `ran` when its request went out and was answered, `held` when the pool held it
+   * (the turn ends on the pool's words), else `failed` with the words it failed on.
+   */
+  const turn = (session: string) => Effect.gen(function* () {
+    const before = world.messages(session).length
+    yield* world.prompt(session, "work")
+    yield* world.advance(2 * MINUTE)
+    const after = world.messages(session).slice(before)
+    if (after.some((message) => message.type === "error" && message.message.startsWith("dotfiles-opencode.pool: "))) return "held"
+    if (after.some((message) => message.type === "error")) return `failed: ${after.flatMap((message) => (message.type === "error" ? [message.message] : [])).join("; ")}`
+    return "ran"
+  })
+  const status = () => world.rpc(POOL, "push", { action: "status" }).pipe(Effect.map(decodeText))
+  return { backend, world, refusing, parent, startPace, launch, child, forceRun, turn, status }
+})
+
+export const verdict = (pace: typeof Pace.Type) => Match.value(pace).pipe(
+  Match.when({ ok: false }, (held) => ({ ok: false, retryAt: held.retryAt, reasonCode: held.reasonCode })),
+  Match.orElse(() => ({ ok: true, retryAt: 0, reasonCode: "" })),
+)
+

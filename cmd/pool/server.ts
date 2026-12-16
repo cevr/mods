@@ -2062,7 +2062,7 @@ export const make = <R = never,>(
               })
               if (Option.isSome(tracking)) return tracking.value
             }
-            return yield* withPool((pool) => pool.pace(provider, modelOf(input), sessionOf(input), dispatchOf(input)))
+            return yield* withPool((pool) => pool.pace(provider, modelOf(input), sessionOf(input), dispatchOf(input), forceOf(input) ? { forced: true } : {}))
           }).pipe(Effect.orDie),
           heldSend: ({ sessionID }) => heldSend(sessionID),
           handoff: (input) => handoff(decodeHandoff(input)),
@@ -2107,6 +2107,10 @@ export const make = <R = never,>(
           ),
           bindLaunch: (input) => Schema.decodeUnknownEffect(Schema.Struct({ launchID: Schema.String, sessionID: Schema.String }))(input).pipe(
             Effect.flatMap(({ launchID, sessionID }) => withPool((pool) => pool.bindLaunch(launchID, sessionID))), Effect.as({}), Effect.orDie,
+          ),
+          // A malformed question forces nothing.
+          forceRun: (input) => Schema.decodeUnknownEffect(Model.ForceRunInput)(input).pipe(
+            Effect.flatMap((request) => withPool((pool) => pool.forceRun(request))), Effect.orDie,
           ),
           report: () => withPool((pool) => pool.report),
           fleet: () => withPool((pool) => pool.fleet),
@@ -2177,6 +2181,8 @@ const modelOf = (input: unknown) =>
 
 /** Whether a pace question is a request's at its dispatch (a send outside the host's hooks, the cache's keepalive), not a start's. */
 const dispatchOf = Schema.is(Schema.Struct({ dispatch: Schema.Literal(true) }))
+/** A start's pace asked with its orchestrator's force (orchestrate sends it only for an orchestrator's start). */
+const forceOf = Schema.is(Schema.Struct({ force: Schema.Literal(true) }))
 
 /** The session a pace question comes from, if it names one: the one whose start waits when the pace holds it. */
 const sessionOf = (input: unknown) =>

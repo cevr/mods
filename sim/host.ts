@@ -1617,6 +1617,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
             }),
         })
         child.job = Option.some({ parentID: parent.id, agent: agent.name, description: input.description })
+        // The call names its child before the child is prompted, as the fork's does: a plugin's progress hook hears it first.
+        yield* context.progress({ sessionID: child.id, status: "running" })
         let text = input.prompt
         if (Option.isNone(existing)) text = `${SPAWNED}\n${input.prompt}`
         yield* admit(child, { id: mint("msg_"), type: "prompt", text, resume: true })

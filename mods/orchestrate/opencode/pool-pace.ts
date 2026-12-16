@@ -12,7 +12,7 @@ import { PoolPace } from "../service.ts"
  * model's own window (`7d:Fable`) against, and from the session whose start
  * would wait, where the pool asks the owner about a reset.
  */
-export type Ask = (input: { readonly providerID: string; readonly model?: string; readonly sessionID?: string }) => Effect.Effect<unknown, unknown>
+export type Ask = (input: { readonly providerID: string; readonly model?: string; readonly sessionID?: string; readonly force?: boolean }) => Effect.Effect<unknown, unknown>
 
 /** The pool's `started` method. */
 export type Tell = (input: { readonly providerID: string }) => Effect.Effect<unknown, unknown>
@@ -32,13 +32,18 @@ const absent = (cause: Cause.Cause<unknown>) => Option.exists(
   (failure) => ABSENT.has(failure.type),
 )
 
-export type Reserve = (input: { readonly providerID: string; readonly model: string; readonly sessionID: string; readonly launchID: string }) => Effect.Effect<unknown, unknown>
+export type Reserve = (input: { readonly providerID: string; readonly model: string; readonly sessionID: string; readonly launchID: string; readonly force?: boolean }) => Effect.Effect<unknown, unknown>
 export type Bind = (input: { readonly launchID: string; readonly sessionID: string }) => Effect.Effect<unknown, unknown>
+/** The pool's `forceRun` method: a forced start runs as `sessionID`. */
+export type Force = (input: { readonly providerID: string; readonly sessionID: string }) => Effect.Effect<unknown, unknown>
 
-export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bind = Option.none<Bind>()) =>
+/** A start's force as the pool's methods take it: the field only when forced, so an unforced question is as before. */
+const forced = (force: boolean | undefined) => (force === true ? { force: true } : {})
+
+export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bind = Option.none<Bind>(), force = Option.none<Force>()) =>
   Layer.succeed(PoolPace, {
-    reserveLaunch: Effect.fn("PoolPace.reserveLaunch")(function* (providerID: string, model: string, sessionID: string, launchID: string) {
-      const input = { providerID, model: bareId(model), sessionID, launchID }
+    reserveLaunch: Effect.fn("PoolPace.reserveLaunch")(function* (providerID: string, model: string, sessionID: string, launchID: string, force?: boolean) {
+      const input = { providerID, model: bareId(model), sessionID, launchID, ...forced(force) }
       // The orchestrator already obtained the legacy quote (or Codex's own
       // admission) before this call. Record that start once; do not ask a
       // different legacy authority again and change the selected fallback.
@@ -62,13 +67,21 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
       onNone: () => Effect.void,
       onSome: (run) => run({ launchID, sessionID }).pipe(Effect.timeoutOption(TIMEOUT), Effect.asVoid, Effect.ignoreCause),
     }),
+    forceRun: (providerID, child) => Option.match(force, {
+      onNone: () => Effect.void,
+      onSome: (run) => run({ providerID, sessionID: child }).pipe(
+        Effect.timeoutOption(TIMEOUT), Effect.asVoid,
+        Effect.catchCause((cause) => Effect.logWarning("orchestrate: the pool was not told of a forced run", cause)),
+      ),
+    }),
     pace: Effect.fn("PoolPace.pace")(
-      function* (providerID: string, model?: string, sessionID?: string) {
+      function* (providerID: string, model?: string, sessionID?: string, force?: boolean) {
         const id = model === undefined ? undefined : bareId(model)
         const answer = yield* ask({
           providerID,
           ...(id === undefined || id === "" ? {} : { model: id }),
           ...(sessionID === undefined ? {} : { sessionID }),
+          ...forced(force),
         }).pipe(Effect.timeoutOption(TIMEOUT))
         if (answer._tag === "None") return FailedOpen.make({ why: `timeout: no answer in ${TIMEOUT}` })
         const pace = decode(answer.value)
