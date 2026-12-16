@@ -519,10 +519,21 @@ const cleanStartProperty = (seed: number, cases: number) =>
         for (const each of changes) yield* changeLane(made, tools, lane, each.kind, each.file, n)
         const told = { ...label, changes }
         const workspace = yield* rifts.inspect(lane)
+        // git status less the untracked lines that are the base's own: every file under the line untracked in the base
+        // too, the same bytes (cf380895, 5ca6baaf); any other line is the lane's.
         const plainStatus = lines(yield* made.sh(lane, "git", "status", "--porcelain"))
-        // Every change shows in git status, and inspect hides none of it.
-        expect({ ...told, changed: [...plainStatus].sort().join("\n") !== [...freshLines].sort().join("\n") }).toEqual({ ...told, changed: true })
-        expect({ ...told, uncommitted: workspace.uncommitted }).toEqual({ ...told, uncommitted: plainStatus })
+        const untrackedIn = (path: string) => tools.status(path).pipe(Effect.map((out) => zEntries(out).filter((entry) => entry.line.startsWith("?? ")).map((entry) => entry.file)))
+        const here = yield* untrackedIn(lane)
+        const inBase = new Set(yield* untrackedIn(made.base))
+        const ownStatus: Array<string> = []
+        for (const line of plainStatus) {
+          const under = here.filter((file) => line.startsWith("?? ") && (file === line.slice(3) || (line.endsWith("/") && file.startsWith(line.slice(3)))))
+          const theBase = yield* Effect.forEach(under, (file) => Effect.map(tools.sameIn(lane, made.base, file), (same) => same && inBase.has(file)))
+          if (!line.startsWith("?? ") || under.length === 0 || theBase.includes(false)) ownStatus.push(line)
+        }
+        // Every change shows in the lane's own status, and inspect hides none of it.
+        expect({ ...told, changed: [...ownStatus].sort().join("\n") !== [...freshLines].sort().join("\n") }).toEqual({ ...told, changed: true })
+        expect({ ...told, uncommitted: workspace.uncommitted }).toEqual({ ...told, uncommitted: ownStatus })
         const refused = yield* Effect.flip(removal(workspace, { force: false, sessionDirectory: made.root }))
         expect({ ...told, refused: refused._tag }).toEqual({ ...told, refused: "WorkUnsaved" })
         // The land's refusal: each entry whose file reads otherwise than the base's (f957c17e's rule, OB1 unchanged).
@@ -653,8 +664,8 @@ describe("process Rifts on work", () => {
           expect(yield* out(made, lane, "cat", "notes/untracked.md")).toBe("the base's notes")
           expect(yield* out(made, made.base, "git", "status", "--porcelain")).toBe(before)
           expect(yield* out(made, made.base, "git", "show", ":README.md")).toBe("staged by a tool in the base")
-          // After the create every change is the lane's own, the base's untracked copy too, as at f957c17e.
-          expect(yield* rifts.inspect(lane)).toMatchObject({ uncommitted: ["?? notes/"], unpushed: [] })
+          // After the create the lane holds no change of its own: the base's untracked copy, the same bytes, is the base's (cf380895, 5ca6baaf).
+          expect(yield* rifts.inspect(lane)).toMatchObject({ uncommitted: [], unpushed: [] })
         }),
       ),
     hangGuard("process-fixture"),
