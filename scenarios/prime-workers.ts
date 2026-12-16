@@ -28,7 +28,9 @@ const WORKERS = [
 export default OpenCodeDriver.use(
   {
     opencode: process.env.OPENCODE_DEV ? { dev: process.env.OPENCODE_DEV } : undefined,
-    config: { autoupdate: false, username: "Demo" },
+    // The escape mod's server half: a root's background results wait for its turn's end (the fork's 1d71a9c8bb) and
+    // arrive as one digest (dd061858), as the owner runs it; without it each would start a turn of its own.
+    config: { autoupdate: false, username: "Demo", plugins: [`${process.cwd()}/cmd/escape`] },
     tuiConfig: {
       animations: false,
       tabs: { mode: "off" },
