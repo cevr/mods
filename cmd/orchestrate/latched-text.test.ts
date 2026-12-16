@@ -8,7 +8,7 @@ import { latchedText } from "./server.ts"
 const PLACE = { name: "Lisbon", lat: 38.7, lon: -9.1, timeZone: "Europe/Lisbon" }
 const OPENS = Date.UTC(2026, 11, 16, 18, 0)
 const timing = { opensAt: OPENS, recheck: Option.some(OPENS - 30 * 60_000), words: "the pool's pace holds this agent: its 5-hour window is at its hold line." }
-const latched = (force?: string) => ({ id: "latch_1", child: "ses_child", latched: force === undefined ? {} : { force } })
+const latched = (force?: string) => ({ id: "latch_1", child: "ses_child", latched: Option.match(Option.fromUndefinedOr(force), { onNone: () => ({}), onSome: (said) => ({ force: said }) }) })
 
 /** The answer an unforced latched start gave before force was said on a latch (at ba75418c), for the same start. */
 const BEFORE = [

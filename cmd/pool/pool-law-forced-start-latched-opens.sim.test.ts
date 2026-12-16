@@ -2,7 +2,7 @@
 // pool-law-forced-start-latched.sim.test.ts): an orchestrator's start held by a hold force never passes (here the 5-hour
 // line) says first that its force is kept; when the latch opens it runs forced past the month line, its line says so,
 // and its parent was told of the force once, in the latched answer.
-import { Effect } from "effect"
+import { Effect, Predicate } from "effect"
 import * as Go from "../../sim/go.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
@@ -32,6 +32,7 @@ seeded("an orchestrator's forced start the 5-hour line latches keeps its force: 
     const child = latched.child
     expect(yield* forced.afterHold(String(child), 1, HOUR)).toBe("ran")
     // The parent heard of the force once: in the latched answer.
-    const told = forced.world.messages(forced.root).filter((message) => JSON.stringify(message).includes("forced by its orchestrator"))
+    const told = forced.world.messages(forced.root).filter((message) =>
+      Object.values(message).some((value) => Predicate.isString(value) && value.includes("forced by its orchestrator")))
     expect(told).toHaveLength(1)
   }))

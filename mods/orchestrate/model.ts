@@ -980,10 +980,13 @@ export const layer = (config: Config) =>
             Effect.catchTag("StartFailed", (failed) => Effect.succeed(failed)),
           )
         yield* finish({ call, child: latch.child, status: failed === undefined ? "running" : "error" })
-        if (failed === undefined) yield* moveOnStart(started)
+        if (failed === undefined) {
+          yield* moveOnStart(started)
+          return { outcome: "opened" }
+        }
         // A forced latch that did not start runs nothing: its force ends.
-        if (failed !== undefined && force) yield* pool.endForce(latch.child)
-        return failed === undefined ? { outcome: "opened" } : { outcome: "failed", message: failed.message }
+        if (force) yield* pool.endForce(latch.child)
+        return { outcome: "failed", message: failed.message }
         })
         return { outcome: "starting", start } satisfies Starting
       })
