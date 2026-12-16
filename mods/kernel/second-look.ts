@@ -151,7 +151,7 @@ export const watchRefusedText = (seconds: number) =>
 
 /** The refusal of a loop polling a PID the same command started in the background. */
 export const startedLoopRefusedText = (seconds: number) =>
-  `${LOOP_REFUSED} (it starts work in the background, then sleeps ${seconds} s a round until its process ends, holding your turn while nothing can wake you early). Run the whole command with background: true and end your turn, or wait on its handle (h.wait(ms) in a cell, { action: "wait", id, ms } outside one): its end is the work's end. Or ${WAKE_TOOLS}`
+  `${LOOP_REFUSED} (it starts work in the background, then sleeps ${seconds} s a round until its process ends, holding your turn while nothing can wake you early). Run the work alone, without the loop, with background: true and end your turn: its end notice wakes you. Or wait on its handle (h.wait(ms) in a cell, { action: "wait", id, ms } outside one): its end is the work's end. The loop itself is refused in the background too. Other ways: ${WAKE_TOOLS}`
 
 /** The words a wait-until loop's refusal says, by its form. */
 const loopRefusal = (kind: { readonly seconds: number; readonly form?: LoopForm }) => {
