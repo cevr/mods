@@ -7,7 +7,8 @@ import { TestClock } from "effect/testing"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { PoolId, RequestRefused } from "../account-pool.ts"
-import type { Hold } from "../hold.ts"
+import { formatNotificationTime } from "@dotfiles/decider/notification-time"
+import { type Hold, spentWindowCause } from "../hold.ts"
 import { windowReading } from "../quota.ts"
 import { ledgerLaws } from "../laws.ts"
 import { Ledger } from "../service.ts"
@@ -95,68 +96,67 @@ effectTest("a stored reading written at 04287dc0 with fiveHourAbsentAt restores 
 // A reading hold is bounded by its spent window's reset, the reset by the window's own length; a refusal hold by
 // MAX_REFUSAL. An older build's spent-window hold, which names no window, is named by the login's stored reading.
 const DAY = 24 * 60 * 60_000
-const stored = (hold: Schema.Json, reading?: Schema.Json) => {
-  const entries = new Map<string, Schema.Json>([["p/hold/a", hold]])
-  if (reading !== undefined) entries.set("p/reading/a", reading)
-  return Effect.runPromise(Effect.gen(function* () {
+const NOW = 1_800_000_000_000
+/** The hold `hold` (beside `reading`, when given) reads back as: restored, confirmed for a send, and as left in the store. */
+const stored = (hold: Schema.Json, reading: Option.Option<Schema.Json> = Option.none()) => {
+  const entries = new Map<string, Schema.Json>([["p/hold/a", hold], ...Option.toArray(Option.map(reading, (value): [string, Schema.Json] => ["p/reading/a", value]))])
+  return Effect.gen(function* () {
+    yield* TestClock.setTime(NOW)
     const ledger = yield* Ledger
     const pool = PoolId.make("p")
-    const restored = (yield* ledger.restore(pool)).holds["a"]
-    const confirmed = (yield* ledger.holds(pool, "a"))["a"]
-    return { restored, confirmed, written: entries.get("p/hold/a") }
-  }).pipe(Effect.provide(OpenCodeLedger.layer(pagedByOne(entries)))))
+    const restored = Option.fromUndefinedOr((yield* ledger.restore(pool)).holds["a"])
+    const confirmed = Option.fromUndefinedOr((yield* ledger.holds(pool, "a"))["a"])
+    return { restored, confirmed, written: Option.fromUndefinedOr(entries.get("p/hold/a")) }
+  }).pipe(Effect.provide(OpenCodeLedger.layer(pagedByOne(entries))), Effect.provide(virtual))
 }
-const spentMonth = (now: number, resetAt: number) => ({ at: now, windows: [{ name: "1mo", utilization: 1, resetAt }, { name: "7d", utilization: 0.2, resetAt: now + 3 * DAY }] })
+const spentMonth = (resetAt: number) => ({ at: NOW, windows: [{ name: "1mo", utilization: 1, resetAt }, { name: "7d", utilization: 0.2, resetAt: NOW + 3 * DAY }] })
+const kindOf = (hold: Option.Option<Hold>) => Option.map(hold, (each) => each.kind)
 
-test("a spent month's hold, 25 days long and naming its window, reads back whole, restored and confirmed", async () => {
-  const now = Date.now()
-  const hold: Hold = { kind: "usage-limit", until: now + 25 * DAY, at: now, cause: "its month window is spent", window: { name: "1mo", resetAt: now + 25 * DAY } }
-  const { restored, confirmed } = await stored(hold)
-  expect(restored).toEqual(hold)
-  expect(confirmed).toEqual(hold)
-})
+effectTest("a spent month's hold, 25 days long and naming its window, reads back whole, restored and confirmed",
+  Effect.gen(function* () {
+    const hold: Hold = { kind: "usage-limit", until: NOW + 25 * DAY, at: NOW, cause: "its month window is spent", window: { name: "1mo", resetAt: NOW + 25 * DAY } }
+    const { restored, confirmed } = yield* stored(hold)
+    expect([restored, confirmed]).toEqual([Option.some(hold), Option.some(hold)])
+  }), hangGuard("unit-law"))
 
-test("a hold past its own window's reset, a reset no such window can have, an unknown window or no window past 7 days reads as unreadable", async () => {
-  const now = Date.now()
-  const corrupt: ReadonlyArray<Schema.Json> = [
-    { kind: "usage-limit", until: now + 25 * DAY, at: now, cause: "c", window: { name: "1mo", resetAt: now + 20 * DAY } },
-    { kind: "usage-limit", until: now + 40 * DAY, at: now, cause: "c", window: { name: "1mo", resetAt: now + 40 * DAY } },
-    { kind: "usage-limit", until: now + 8 * DAY, at: now, cause: "c", window: { name: "7d", resetAt: now + 8 * DAY } },
-    { kind: "usage-limit", until: now + 25 * DAY, at: now, cause: "c", window: { name: "1y", resetAt: now + 25 * DAY } },
-    { kind: "rate-limit", until: now + 8 * DAY, at: now, cause: "c" },
-  ]
-  for (const hold of corrupt) {
-    const { restored, confirmed } = await stored(hold)
-    expect([restored?.kind, confirmed?.kind]).toEqual(["record-unreadable", "record-unreadable"])
+const CORRUPT: ReadonlyArray<Schema.Json> = [
+  { kind: "usage-limit", until: NOW + 25 * DAY, at: NOW, cause: "c", window: { name: "1mo", resetAt: NOW + 20 * DAY } },
+    { kind: "usage-limit", until: NOW + 40 * DAY, at: NOW, cause: "c", window: { name: "1mo", resetAt: NOW + 40 * DAY } },
+    { kind: "usage-limit", until: NOW + 8 * DAY, at: NOW, cause: "c", window: { name: "7d", resetAt: NOW + 8 * DAY } },
+    { kind: "usage-limit", until: NOW + 25 * DAY, at: NOW, cause: "c", window: { name: "1y", resetAt: NOW + 25 * DAY } },
+    { kind: "rate-limit", until: NOW + 8 * DAY, at: NOW, cause: "c" },
+]
+effectTest("a hold past its own window's reset, a reset no such window can have, an unknown window or no window past 7 days reads as unreadable",
+  Effect.forEach(CORRUPT, (hold) => Effect.gen(function* () {
+    const { restored, confirmed } = yield* stored(hold)
+    expect([kindOf(restored), kindOf(confirmed)]).toEqual([Option.some("record-unreadable"), Option.some("record-unreadable")])
     // Held no shorter than the bound allows: to its 7-day clamp.
-    expect(confirmed!.until).toBeGreaterThanOrEqual(now + 7 * DAY)
-  }
-})
+    expect(Option.map(confirmed, (each) => each.until)).toEqual(Option.some(NOW + 7 * DAY))
+  })), hangGuard("unit-law"))
 
-test("an older build's spent-month hold, naming no window, is named by the login's stored reading, and written back named", async () => {
-  const now = Date.now()
-  const reset = now + 25 * DAY
-  const legacy = { kind: "usage-limit", until: reset, at: now, refusedUntil: reset, cause: "the meter reads a window at its limit" }
-  for (const hold of [legacy, { kind: "record-unreadable", until: now + 7 * DAY, at: now, cause: "the stored hold record could not be read", rawKind: "usage-limit", raw: legacy }]) {
-    const { restored, confirmed, written } = await stored(hold, spentMonth(now, reset))
-    for (const each of [restored, confirmed]) {
-      expect(each).toMatchObject({ kind: "usage-limit", until: reset, window: { name: "1mo", resetAt: reset } })
-      expect(each?.cause).toStartWith("its month window is spent until ")
-      expect(each?.cause).toEndWith(" (the meter reads a window at its limit)")
+effectTest("an older build's spent-month hold, naming no window, is named by the login's stored reading, and written back named",
+  Effect.gen(function* () {
+    const reset = NOW + 25 * DAY
+    const legacy = { kind: "usage-limit", until: reset, at: NOW, refusedUntil: reset, cause: "the meter reads a window at its limit" }
+    const replaced = { kind: "record-unreadable", until: NOW + 7 * DAY, at: NOW, cause: "the stored hold record could not be read", rawKind: "usage-limit", raw: legacy }
+    for (const hold of [legacy, replaced]) {
+      const { restored, confirmed, written } = yield* stored(hold, Option.some(spentMonth(reset)))
+      const named: Hold = { ...legacy, kind: "usage-limit", window: { name: "1mo", resetAt: reset }, cause: spentWindowCause({ name: "1mo", resetAt: reset }, Option.some(legacy.cause)) }
+      expect([restored, confirmed, written]).toEqual([Option.some(named), Option.some(named), Option.some(named)])
     }
-    expect(written).toEqual(confirmed)
-  }
-})
+  }), hangGuard("unit-law"))
 
-test("an older build's long hold whose reading names no spent window says so, held no shorter than before", async () => {
-  const now = Date.now()
-  const legacy = { kind: "usage-limit", until: now + 25 * DAY, at: now, cause: "c" }
-  for (const reading of [undefined, spentMonth(now, now + 20 * DAY), { at: now, windows: [{ name: "1mo", utilization: 0.4, resetAt: now + 25 * DAY }] }]) {
-    const { restored, confirmed } = await stored(legacy, reading)
+effectTest("an older build's long hold whose reading names no spent window says so, held no shorter than before",
+  Effect.forEach([
+    Option.none(),
+    Option.some(spentMonth(NOW + 20 * DAY)),
+    Option.some({ at: NOW, windows: [{ name: "1mo", utilization: 0.4, resetAt: NOW + 25 * DAY }] }),
+  ], (reading) => Effect.gen(function* () {
+    const { restored, confirmed } = yield* stored({ kind: "usage-limit", until: NOW + 25 * DAY, at: NOW, cause: "c" }, reading)
     for (const each of [restored, confirmed]) {
-      expect(each?.kind).toBe("record-unreadable")
-      expect(each?.cause).toContain("past its bound, and no spent window of the login's stored reading bounds it")
-      expect(each!.until).toBeGreaterThanOrEqual(now + 7 * DAY)
+      expect(kindOf(each)).toEqual(Option.some("record-unreadable"))
+      expect(Option.map(each, (hold) => hold.until)).toEqual(Option.some(NOW + 7 * DAY))
+      expect(Option.flatMap(each, (hold) => Option.fromUndefinedOr(hold.cause))).toEqual(Option.some(
+        `the stored usage-limit hold ends ${formatNotificationTime(NOW + 25 * DAY)}, past its bound, and no spent window of the login's stored reading bounds it`))
     }
-  }
-})
+  })), hangGuard("unit-law"))

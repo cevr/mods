@@ -36,14 +36,12 @@ const SPENT: ReadonlyArray<Spent> = [
   { meter: "rolling", words: "5-hour window", resetIn: 3 * HOUR },
 ]
 
+/** The three meters with `spent`'s at 100% until its reset, the others with room. */
 const meters = (spent: Spent) => {
-  const reset = World.START + spent.resetIn
-  return {
-    rolling: Go.meter(spent.meter === "rolling" ? 100 : 0, spent.meter === "rolling" ? reset : World.START + 5 * 60_000),
-    weekly: Go.meter(spent.meter === "weekly" ? 100 : 15, spent.meter === "weekly" ? reset : World.START + 4 * DAY),
-    monthly: Go.meter(spent.meter === "monthly" ? 100 : 5, spent.meter === "monthly" ? reset : World.START + 25 * DAY),
-  }
+  const room = { rolling: Go.meter(0, World.START + 5 * 60_000), weekly: Go.meter(15, World.START + 4 * DAY), monthly: Go.meter(5, World.START + 25 * DAY) }
+  return { ...room, [spent.meter]: Go.meter(100, World.START + spent.resetIn) }
 }
+const printed = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
 /** What the start, the request, the row and the status say of the login, and when the start may go again. */
 const said = (world: World.World, launch: () => Effect.Effect<ReturnType<typeof decode>, unknown>) =>
@@ -51,25 +49,25 @@ const said = (world: World.World, launch: () => Effect.Effect<ReturnType<typeof 
     const start = yield* launch()
     const request = decode(yield* world.rpc(POOL, "pace", { providerID: MODEL.providerID, model: MODEL.id, dispatch: true }))
     const holds = Holds(yield* world.rpc(HAND, "holds", {}))
-    const row = holds.holds.find((each) => each.model === undefined)
-    const status = JSON.stringify(yield* world.rpc(POOL, "status", {}))
+    const row = Option.fromUndefinedOr(holds.holds.find((each) => !("model" in each)))
+    const status = printed(yield* world.rpc(POOL, "status", {}))
     return {
-      texts: { start: start.reason, request: request.reason, row: Option.getOrElse(Option.map(Option.fromUndefinedOr(row), rowText), () => "no row"), status },
+      texts: { start: start.reason, request: request.reason, row: Option.getOrElse(Option.map(row, rowText), () => "no row"), status },
       retry: retryOf(start),
-      until: row?.until,
+      until: Option.map(row, (each) => each.until),
     }
   })
 
-const expectNamed = (expect: typeof import("bun:test").expect, seen: { readonly texts: Record<string, string>; readonly retry: Option.Option<number>; readonly until: number | undefined }, spent: Spent) => {
+const expectNamed = (expect: typeof import("bun:test").expect, seen: { readonly texts: Record<string, string>; readonly retry: Option.Option<number>; readonly until: Option.Option<number> }, spent: Spent) => {
   const reset = World.START + spent.resetIn
   for (const [where, text] of Object.entries(seen.texts)) {
     const named = text.includes(spent.words) && text.includes(formatNotificationTime(reset))
-    expect({ where, named, text: named ? "" : text }).toEqual({ where, named: true, text: "" })
+    expect({ where, text: Option.getOrElse(Option.liftPredicate(text, () => !named), () => "named") }).toEqual({ where, text: "named" })
     expect({ where, unreadable: text.includes("unreadable") || text.includes("could not be read") }).toEqual({ where, unreadable: false })
   }
   // The start asks again at the reset, rounded up to the second the pace names (pace.ts `nextRetryAt`).
   expect(Option.map(seen.retry, (at) => at >= reset && at <= reset + 1_000)).toEqual(Option.some(true))
-  expect(seen.until).toBe(reset)
+  expect(seen.until).toEqual(Option.some(reset))
 }
 
 for (const spent of SPENT) {

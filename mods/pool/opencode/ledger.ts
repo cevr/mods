@@ -12,7 +12,7 @@
 // process may have kept a step per key, `<pool>/step/<at, 15 digits>/<sessionID>`:
 // those are read too, and folded into chunks. A ledger from before caches were
 // kept has no cache key and restores none.
-import { Clock, Deferred, Effect, Exit, Fiber, Function as Fn, Layer, Option, Predicate, Result, Schema, Semaphore } from "effect"
+import { Clock, Deferred, Effect, Exit, Fiber, Function as Fn, Layer, Match, Option, Predicate, Result, Schema, Semaphore } from "effect"
 import { cacheMark, type Event, type LedgerState, type PoolId, RegionMark } from "../account-pool.ts"
 import { Mark, Step, WINDOW_MS } from "../accounts.ts"
 import { HOLD_STORE_RETRY_MS } from "../handoff.ts"
@@ -188,7 +188,7 @@ const withCause = (hold: Hold): Hold =>
  */
 const namedByReading = (hold: Hold, reading: Option.Option<QuotaReading>, now: number): Option.Option<Hold> =>
   Option.filter(
-    Option.flatMap(Option.filter(reading, () => hold.kind === "usage-limit" && hold.window === undefined), (taken) =>
+    Option.flatMap(Option.filter(reading, () => hold.kind === "usage-limit" && !("window" in hold)), (taken) =>
       Option.map(spentWindowOf(taken, hold.until), (window): Hold => ({
         ...hold, window, cause: spentWindowCause(window, Option.filter(Option.fromUndefinedOr(hold.cause), (cause) => cause !== "")),
       }))),
@@ -336,7 +336,7 @@ const retainBoth = (before: Hold, next: Hold): Hold => {
     ...Option.match(Option.fromUndefinedOr(before.rawKind), { onNone: () => ({}), onSome: (rawKind) => ({ rawKind }) }),
     ...Option.match(Option.filter(Option.some(refusedUntil), (end) => end > 0), { onNone: () => ({}), onSome: (end) => ({ refusedUntil: end }) }),
     // The later end keeps the spent window that bounds it; a refusal's end has none.
-    ...Option.match(Option.fromUndefinedOr((before.until >= next.until ? before : next).window), { onNone: () => ({}), onSome: (window) => ({ window }) }),
+    ...Option.match(Option.fromUndefinedOr(Match.value(before.until >= next.until).pipe(Match.when(true, () => before), Match.orElse(() => next)).window), { onNone: () => ({}), onSome: (window) => ({ window }) }),
   }
 }
 
@@ -377,9 +377,10 @@ const scanHolds = (storage: Storage, prefix: string, now: number, key: Option.Op
         if (Option.exists(key, (exact) => entry.key !== exact)) continue
         const first = storedHold(entry, now)
         // A hold that does not read back may be an older build's spent-window hold: the login's reading names its window.
-        const { hold, replacement } = first.hold.kind === "record-unreadable"
-          ? storedHold(entry, now, yield* readingOf(storage, entry.key))
-          : first
+        const { hold, replacement } = yield* Option.match(Option.liftPredicate(first, (read) => read.hold.kind === "record-unreadable"), {
+          onNone: () => Effect.succeed(first),
+          onSome: () => Effect.map(readingOf(storage, entry.key), (reading) => storedHold(entry, now, reading)),
+        })
         if (hold.kind === "record-unreadable") {
           const original = Option.flatMap(Option.orElse(replacement, () => Option.some(entry.value)), decodeRaw)
           if (Option.isSome(original)) rawByKey.set(entry.key, original.value.raw)
@@ -466,8 +467,10 @@ const ledgerOf = (entries: ReadonlyArray<{ readonly key: string; readonly value:
   }
   for (const { key, value } of entries) {
     const [kind, id] = key.split("/", 2)
-    if (kind !== "hold" || id === undefined) continue
-    Object.defineProperty(holds, id, { value: storedHold({ value }, now, Option.fromUndefinedOr(readings[id])).hold, configurable: true, enumerable: true, writable: true })
+    Option.match(Option.filter(Option.fromUndefinedOr(id), () => kind === "hold"), {
+      onNone: () => {},
+      onSome: (id) => Object.defineProperty(holds, id, { value: storedHold({ value }, now, Option.fromUndefinedOr(readings[id])).hold, configurable: true, enumerable: true, writable: true }),
+    })
   }
   return {
     holds, readings, steps: [...steps], recent,
