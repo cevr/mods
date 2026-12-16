@@ -473,6 +473,24 @@ const changeLane = (made: Bench, tools: ReturnType<typeof cleanTools>, lane: str
   }
 }
 
+/**
+ * A lane's `git status --porcelain` less the untracked lines that are its base's own: every file under the line
+ * untracked in the base too, with the same bytes (cf380895, 5ca6baaf). Any other line is the lane's.
+ */
+const ownStatusOf = (made: Bench, tools: ReturnType<typeof cleanTools>, lane: string) =>
+  Effect.gen(function* () {
+    const plainStatus = lines(yield* made.sh(lane, "git", "status", "--porcelain"))
+    const untrackedIn = (path: string) => tools.status(path).pipe(Effect.map((out) => zEntries(out).filter((entry) => entry.line.startsWith("?? ")).map((entry) => entry.file)))
+    const here = yield* untrackedIn(lane)
+    const inBase = new Set(yield* untrackedIn(made.base))
+    const theBase = (line: string) => {
+      const under = here.filter((file) => file === line.slice(3) || (line.endsWith("/") && file.startsWith(line.slice(3))))
+      const each = Effect.forEach(under, (file) => Effect.map(tools.sameIn(lane, made.base, file), (same) => same && inBase.has(file)))
+      return Effect.map(each, (found) => line.startsWith("?? ") && under.length > 0 && !found.includes(false))
+    }
+    return yield* Effect.filter(plainStatus, (line) => Effect.map(theBase(line), (base) => !base))
+  })
+
 /** `count` of `pool`'s items, drawn without repeats. */
 const drawSome = <A>(random: () => number, pool: ReadonlyArray<A>, count: number): ReadonlyArray<A> => {
   const left = [...pool]
@@ -519,18 +537,7 @@ const cleanStartProperty = (seed: number, cases: number) =>
         for (const each of changes) yield* changeLane(made, tools, lane, each.kind, each.file, n)
         const told = { ...label, changes }
         const workspace = yield* rifts.inspect(lane)
-        // git status less the untracked lines that are the base's own: every file under the line untracked in the base
-        // too, the same bytes (cf380895, 5ca6baaf); any other line is the lane's.
-        const plainStatus = lines(yield* made.sh(lane, "git", "status", "--porcelain"))
-        const untrackedIn = (path: string) => tools.status(path).pipe(Effect.map((out) => zEntries(out).filter((entry) => entry.line.startsWith("?? ")).map((entry) => entry.file)))
-        const here = yield* untrackedIn(lane)
-        const inBase = new Set(yield* untrackedIn(made.base))
-        const ownStatus: Array<string> = []
-        for (const line of plainStatus) {
-          const under = here.filter((file) => line.startsWith("?? ") && (file === line.slice(3) || (line.endsWith("/") && file.startsWith(line.slice(3)))))
-          const theBase = yield* Effect.forEach(under, (file) => Effect.map(tools.sameIn(lane, made.base, file), (same) => same && inBase.has(file)))
-          if (!line.startsWith("?? ") || under.length === 0 || theBase.includes(false)) ownStatus.push(line)
-        }
+        const ownStatus = yield* ownStatusOf(made, tools, lane)
         // Every change shows in the lane's own status, and inspect hides none of it.
         expect({ ...told, changed: [...ownStatus].sort().join("\n") !== [...freshLines].sort().join("\n") }).toEqual({ ...told, changed: true })
         expect({ ...told, uncommitted: workspace.uncommitted }).toEqual({ ...told, uncommitted: ownStatus })
