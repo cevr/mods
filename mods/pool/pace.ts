@@ -329,8 +329,8 @@ const spentOwn = (account: AccountStatus, now: number, model?: string): Readonly
  * week under TARGET. Placement chooses among these alone, the cache's account
  * too, so the pace and the request boundary read one rule.
  */
-export const eligibleFor = (accounts: ReadonlyArray<AccountStatus>, now: number, model?: string): ReadonlyArray<AccountStatus> =>
-  accounts.filter((a) => Option.isNone(Option.fromUndefinedOr(blockedUntil(a, now, model))) && Option.isNone(shortUntil(a, now)))
+export const eligibleFor = (accounts: ReadonlyArray<AccountStatus>, now: number, model?: string, liftMonth = false): ReadonlyArray<AccountStatus> =>
+  accounts.filter((a) => Option.isNone(Option.fromUndefinedOr(blockedUntil(a, now, model))) && Option.isNone(shortUntil(a, now, liftMonth)))
 
 /** Whether a window holds a start at its hold line: the 5-hour at SHORT_5H, the week at TARGET. */
 const atHoldLine = (w: { readonly name: string; readonly utilization: number }) =>
@@ -352,23 +352,27 @@ const monthBinding = (account: AccountStatus, now: number): Option.Option<Bindin
     Match.orElse(() => Option.none()),
   )
 
-/** The account's REPORTED 5-hour and weekly windows at their hold lines, and its month at its even line; an ABSENT or UNKNOWN one holds nothing. */
-const atHoldLines = (account: AccountStatus, now: number): ReadonlyArray<Binding> => [
+/**
+ * The account's REPORTED 5-hour and weekly windows at their hold lines, and its month at its even line unless a push
+ * lifts it (`liftMonth`, DispatchPolicy); an ABSENT or UNKNOWN one holds nothing. A lift moves the month's even line
+ * alone: the 5-hour and weekly hold lines, the evidence and every limit the provider reports hold as without it.
+ */
+const atHoldLines = (account: AccountStatus, now: number, liftMonth = false): ReadonlyArray<Binding> => [
   ...TRACKED_WINDOWS.flatMap((name) => Option.toArray(bindingOf(accountWindow(account, name), now, atHoldLine))),
-  ...Option.toArray(monthBinding(account, now)),
+  ...Option.toArray(Option.filter(monthBinding(account, now), () => !liftMonth)),
 ]
 
 /** Until when an account's 5-hour or weekly window holds a start at its hold line; none when neither does. */
-const shortUntil = (account: AccountStatus, now: number): Option.Option<FutureRetryAt> =>
-  Arr.match(atHoldLines(account, now), {
+const shortUntil = (account: AccountStatus, now: number, liftMonth = false): Option.Option<FutureRetryAt> =>
+  Arr.match(atHoldLines(account, now, liftMonth), {
     onEmpty: () => Option.none(),
     onNonEmpty: (bindings) => Option.some(Arr.max(bindings, byReset).resetAt),
   })
 const byReset = Order.mapInput(Order.Number, (binding: Binding) => binding.resetAt)
 
 /** The hold lines the accounts are at, only those of windows they report: a weekly-only account is never told of a 5-hour window. */
-const holdLinesText = (accounts: ReadonlyArray<AccountStatus>, now: number): string => {
-  const names = new Set(accounts.flatMap((a) => atHoldLines(a, now).map((binding) => binding.name)))
+const holdLinesText = (accounts: ReadonlyArray<AccountStatus>, now: number, liftMonth = false): string => {
+  const names = new Set(accounts.flatMap((a) => atHoldLines(a, now, liftMonth).map((binding) => binding.name)))
   const lines = [
     ...Arr.filter([`its 5-hour window at ${used(SHORT_5H)} or more`], () => names.has("5h")),
     ...Arr.filter([`its week at ${used(TARGET)} or more`], () => names.has("7d")),
@@ -451,6 +455,7 @@ function budgetPace(
   inflight: Inflight = NO_INFLIGHT,
   model?: string,
   plans: Readonly<Record<string, PacePlan>> = {},
+  liftMonth = false,
 ): Pace {
   if (!accounts.length) return { ok: true, measured: false, reason: "no pooled account readings" }
   const available = accounts.filter((a) => blockedUntil(a, now, model) === undefined)
@@ -472,7 +477,7 @@ function budgetPace(
   }
   // Only accounts that can take this model now supply pacing room. A spent
   // week, short-window limit or refusal contributes neither room nor debt.
-  const known = eligibleFor(accounts, now, model).flatMap((a) =>
+  const known = eligibleFor(accounts, now, model, liftMonth).flatMap((a) =>
     Match.value(accountWindow(a, "7d")).pipe(
       Match.tag("Reported", ({ window: w }) =>
         Option.toArray(Option.map(validWeekReset(w, now), (resetAt) => ({ credentialID: a.credentialID, used: usedOf(w.utilization, plans[a.credentialID]), resetAt, plan: plans[a.credentialID] }))),
@@ -480,19 +485,19 @@ function budgetPace(
       Match.orElse(() => []),
     ),
   )
-  const short = available.flatMap((a) => Option.toArray(shortUntil(a, now)))
+  const short = available.flatMap((a) => Option.toArray(shortUntil(a, now, liftMonth)))
   if (short.length === available.length) {
     const retryAt = nextRetryAt(now, short)
     return {
       ok: false,
       measured: true,
-      reason: `every pool account is at a hold line: ${holdLinesText(available, now)}; the first resets ${formatNotificationTime(retryAt)}`,
+      reason: `every pool account is at a hold line: ${holdLinesText(available, now, liftMonth)}; the first resets ${formatNotificationTime(retryAt)}`,
       retryAt,
       reasonCode: "quota-limit",
       admission: "held",
     }
   }
-  const open = available.filter((a) => Option.isNone(evidenceGap(a, now)) && Option.isNone(shortUntil(a, now)))
+  const open = available.filter((a) => Option.isNone(evidenceGap(a, now)) && Option.isNone(shortUntil(a, now, liftMonth)))
   // Each open account is classified solely by the decoder-established WindowReading states and failed-read fallback:
   // - failedRead: tracked windows rely on a bounded failed usage read (never unlimited, always unmeasured)
   // - absentWeek: 7d is freshly ABSENT and 5h is not UNKNOWN (so nothing is unknown)
@@ -578,7 +583,7 @@ export function poolPace(
   policy: DispatchPolicy = {},
 ): Pace {
   return Option.match(Option.fromUndefinedOr(model), {
-    onNone: () => Option.getOrElse(Option.orElse(fromAccountHolds(accounts, now, [], Option.fromUndefinedOr(policy.renew)), () => worthHold(accounts, now, [], Option.fromUndefinedOr(policy.standings))), (): Pace => budgetPace(accounts.filter((a) => !needsSignIn(a)), now, inflight, model, plans)),
+    onNone: () => Option.getOrElse(Option.orElse(fromAccountHolds(accounts, now, [], Option.fromUndefinedOr(policy.renew)), () => worthHold(accounts, now, [], Option.fromUndefinedOr(policy.standings))), (): Pace => withMonthLift(budgetPace(accounts.filter((a) => !needsSignIn(a)), now, inflight, model, plans, Option.isSome(Option.fromUndefinedOr(policy.liftMonth))), accounts, now, policy)),
     onSome: (id) => dispatchPace(accounts, now, plans, inflight.cost, id, { ...policy, inflight }),
   })
 }
@@ -740,11 +745,40 @@ const gapText = (gap: Gap) => Match.value(gap).pipe(Match.tagsExhaustive({
 
 const alternate = "Use another model or login; time alone will not clear this hold. The retry time is the next usage refresh, not an opening time."
 
+/** A push's lift of a pool's month spend-evenly line: the push and when it ends. */
+export interface MonthLift {
+  readonly push: string
+  readonly until: number
+}
+
+/**
+ * What a lifted month line adds to an answer's words when it moved something: an account past its month's even line
+ * that the lift lets take work. None without a lift, or when no account is past the line.
+ */
+const monthLiftWords = (accounts: ReadonlyArray<AccountStatus>, now: number, lift: Option.Option<MonthLift>): Option.Option<string> =>
+  Option.flatMap(lift, (each) => {
+    const past = accounts.filter((a) => Option.isSome(monthBinding(a, now))).length
+    if (past === 0) return Option.none()
+    return Option.some(`the month's spend-evenly line is lifted by push ${each.push} until ${formatNotificationTime(each.until)} (${past} ${byCount(past, "account is", "accounts are")} past it; an account may be spent before its month resets, and then nothing runs on it until that date)`)
+  })
+
+/** The answer with the lift's words (`monthLiftWords`) added to its reason, when the lift moved something. */
+const withMonthLift = (answer: Pace, accounts: ReadonlyArray<AccountStatus>, now: number, policy: DispatchPolicy): Pace =>
+  Option.match(monthLiftWords(accounts, now, Option.fromUndefinedOr(policy.liftMonth)), {
+    onNone: () => answer,
+    onSome: (words) => ({ ...answer, reason: `${answer.reason}; ${words}` }),
+  })
+
 export interface DispatchPolicy {
   /** Trusted root primary/compaction traffic may spend the worker safety margin while real quota remains. */
   readonly priority?: boolean
   readonly auxiliary?: Exclude<RequestKind, "primary" | "compaction">
   readonly liftEvenLine?: boolean
+  /**
+   * An active push that names the pool's month (push.ts `Push.month`): its id and end. The month's spend-evenly line
+   * holds no account then (`atHoldLines`); the 5-hour and weekly lines, the evidence and every hard limit still do.
+   */
+  readonly liftMonth?: MonthLift
   /** Fleet starts not yet visible in the readings, when quoting a new start; an existing request already counted its launch. */
   readonly inflight?: Inflight
   /** What a hold for a sign-in says, when every login needs one: the pool's renew line (quota.ts `renewLine`). */
@@ -830,11 +864,11 @@ const splitEvidence = (accounts: ReadonlyArray<AccountStatus>, now: number, requ
  * names (`dispatchPace`'s `eligible`) are these, within the pace's even line;
  * the room the reset review counts (`hasRoom`) is these on a trusted reading.
  */
-export const takesWork = (account: AccountStatus, now: number, model?: string, required: ReadonlyArray<string> = requiredScopes([account], model)): boolean =>
+export const takesWork = (account: AccountStatus, now: number, model?: string, required: ReadonlyArray<string> = requiredScopes([account], model), liftMonth = false): boolean =>
   !needsSignIn(account) &&
   account.hold?.kind !== "record-unreadable" &&
   Option.isNone(evidenceGap(account, now, required)) &&
-  eligibleFor([account], now, model).length > 0
+  eligibleFor([account], now, model, liftMonth).length > 0
 
 /**
  * Whether the account is room for the running work, as the reset review reads
@@ -894,6 +928,18 @@ export function dispatchPace(
   model?: string,
   policy: DispatchPolicy = {},
 ): Pace {
+  return withMonthLift(dispatchPaceOf(accounts, now, plans, cost, model, policy), accounts, now, policy)
+}
+
+function dispatchPaceOf(
+  accounts: ReadonlyArray<AccountStatus>,
+  now: number,
+  plans: Readonly<Record<string, PacePlan>>,
+  cost: number,
+  model?: string,
+  policy: DispatchPolicy = {},
+): Pace {
+  const liftMonth = Option.isSome(Option.fromUndefinedOr(policy.liftMonth))
   const required = requiredScopes(accounts, model)
   const refusal = Option.orElse(fromAccountHolds(accounts, now, required, Option.fromUndefinedOr(policy.renew)), () => worthHold(accounts, now, required, Option.fromUndefinedOr(policy.standings)))
   if (Option.isSome(refusal)) return refusal.value
@@ -936,8 +982,8 @@ export function dispatchPace(
   if (fresh.length === 0 && Option.isSome(unreadHold)) return selectHold(unreadHold.value, waitForLoginOrRepair)
   const alternatives = [...Option.toArray(unreadHold), ...waitForLoginOrRepair]
   const inflight = Option.getOrElse(Option.fromUndefinedOr(policy.inflight), () => NO_INFLIGHT)
-  const answer = budgetPace(fresh, now, inflight, model, plans)
-  const open = accounts.filter((account) => takesWork(account, now, model, required))
+  const answer = budgetPace(fresh, now, inflight, model, plans, liftMonth)
+  const open = accounts.filter((account) => takesWork(account, now, model, required, liftMonth))
   if (policy.priority === true && Option.isNone(Option.fromUndefinedOr(policy.auxiliary))) {
     const priority = fresh.filter((account) =>
       Option.isNone(Option.fromUndefinedOr(blockedUntil(account, now, model))) &&
@@ -960,7 +1006,7 @@ export function dispatchPace(
       ...Option.toArray(Option.map(freshWeek(a, now), (week) => week.resetAt)),
       ...Option.toArray(Option.map(Option.fromUndefinedOr(a.hold), (hold) => hold.until)),
       ...spentOwn(a, now, model).map((w) => w.resetAt),
-      ...atHoldLines(a, now).map((binding) => binding.resetAt),
+      ...atHoldLines(a, now, liftMonth).map((binding) => binding.resetAt),
     ])
     return nextRetryAt(now, [...times, ...windows, ...evidenceTime])
   }
@@ -969,7 +1015,7 @@ export function dispatchPace(
     return `${reason}; ${gaps.length} ${byCount(gaps.length, "account", "accounts")} more ${byCount(gaps.length, "has", "have")} no reading it may go out on (${needs}): ${lacking}`
   }
   const ordinaryCatchUp = () => Option.toArray(Option.fromUndefinedOr(budgetPace(fresh, now, inflight, model,
-    Object.fromEntries(Object.entries(plans).map(([id, plan]) => [id, ordinaryPlan(plan)]))).retryAt))
+    Object.fromEntries(Object.entries(plans).map(([id, plan]) => [id, ordinaryPlan(plan)])), liftMonth).retryAt))
   // A limit the read accounts REPORT is what a person is told: the unread accounts are named in its reason
   // (`reasonWithGaps`) and their next read is in its retry (`evidenceTime`), so an unread login never hides a spent week.
   // A hold of another kind keeps the remedy order, where a read comes first.

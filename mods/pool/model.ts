@@ -53,7 +53,7 @@ import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts
 import * as LaunchQueue from "./launch-queue.ts"
 import * as Available from "./available.ts"
 import { lineOf, type PacePlan } from "./weekly-pace.ts"
-import { asReading, causeOnlyMark, ClaimAnswer, MODEL_REFUSAL_MS, QuotaWindow, Refusal, regionWords, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, retryAfterMs, type UsageRead } from "./quota.ts"
+import { asReading, causeOnlyMark, ClaimAnswer, MODEL_REFUSAL_MS, MONTH_WINDOW, QuotaWindow, Refusal, regionWords, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
@@ -1565,14 +1565,31 @@ export const layer = (config: Config) =>
       /** The pools paced here that hold no reset, with their accounts' meters, for a push's plan. */
       const unresetViews = (untracked: ReadonlySet<string>) => Effect.gen(function* () {
         const views: Array<PushModel.UnresetPool> = []
+        const now = yield* Clock.currentTimeMillis
+        const active = PushModel.activeOn(yield* pushStore.read, fleetConfig.host, now)
         for (const id of new Set(Object.values(config.paced ?? {}))) {
           const where = Option.fromUndefinedOr(poolOf(id))
           if (Option.isNone(where) || Object.hasOwn(config.resets ?? {}, id) || placedPools.has(id)) continue
           const state = yield* SynchronizedRef.get(where.value.pool)
+          // The month's burn, measured over the readings kept as the reset pools' are (burn.ts); none when they measure none.
+          const burnOf = (credentialID: string) => {
+            const key = `${id}/${credentialID}`
+            const kept = Burn.remember(samples.get(key) ?? [], Option.fromUndefinedOr(state.readings[credentialID]), now)
+            samples.set(key, kept)
+            return Option.filter(Option.fromUndefinedOr(Burn.burnsOf(kept, now)[MONTH_WINDOW]), () => !Burn.averagedOf(kept).includes(MONTH_WINDOW))
+          }
+          const lift = Arr.findFirst(active, (push) => PushModel.liftsMonth(push, id))
           views.push({
             id, credentials: state.credentials, signIn: Option.getOrElse(Option.map(Option.fromUndefinedOr(config.signInOf), (named) => named(id)), () => id), untracked: untracked.has(id),
-            accounts: state.credentials.map((credentialID) => (state.readings[credentialID]?.windows ?? []).map(({ name, utilization, resetAt }) =>
-              Option.match(Option.fromUndefinedOr(resetAt), { onNone: () => ({ name, utilization }), onSome: (at) => ({ name, utilization, resetAt: at }) }))),
+            accounts: state.credentials.map((credentialID) => {
+              const burn = burnOf(credentialID)
+              return (state.readings[credentialID]?.windows ?? []).map(({ name, utilization, resetAt }) => ({
+                name, utilization,
+                ...Option.match(Option.fromUndefinedOr(resetAt), { onNone: () => ({}), onSome: (at) => ({ resetAt: at }) }),
+                ...Option.match(Option.filter(burn, () => name === MONTH_WINDOW), { onNone: () => ({}), onSome: (each) => ({ burn: each }) }),
+              }))
+            }),
+            ...Option.match(lift, { onNone: () => ({}), onSome: (push) => ({ monthLift: { push: push.id, until: push.endsAt } }) }),
           })
         }
         return views
@@ -2020,6 +2037,11 @@ export const layer = (config: Config) =>
             case "start": {
               const goal = request.goal?.trim() ?? ""
               if (goal === "") return yield* answered(false, "A push needs a goal: say what the work is.")
+              // A month lift names pools paced here: a name that is none would lift nothing, and is refused rather than kept.
+              const months = Option.getOrElse(Option.fromUndefinedOr(request.month), (): ReadonlyArray<string> => [])
+              const unknownMonths = months.filter((id) => Option.isNone(Option.fromUndefinedOr(poolOf(PoolId.make(id)))))
+              if (unknownMonths.length > 0)
+                return yield* answered(false, `No pool ${unknownMonths.join(", ")} on ${host}: a push lifts the month's spend-evenly line only of a pool paced here (${every.map((where) => where.id).join(", ") || "none"}). Nothing started.`)
               // Resets asked on pools that hold none, and nowhere else, have nothing to claim: the push is refused.
               const unresetAsked = Option.filter(PushModel.unresetOnly(request.accounts ?? [], yield* unresetViews(untracked)), () => allowanceOf(request).max > 0)
               if (Option.isSome(unresetAsked))
@@ -2043,6 +2065,7 @@ export const layer = (config: Config) =>
                   allowance: allowanceOf(request),
                   by: "asked",
                   ...(request.sessionID === undefined ? {} : { sessionID: request.sessionID }),
+                  ...Arr.match(months, { onEmpty: () => ({}), onNonEmpty: (month) => ({ month }) }),
                 }),
               )
               yield* carryPush(events)
@@ -2183,7 +2206,19 @@ export const layer = (config: Config) =>
         readonly shared?: PoolSnapshot
       }
       const paceAsked = Effect.fnUntraced(function* (question: PaceQuestion) {
-        const { providerID, model, sessionID, dispatch, policy, work, authority, evidence, shared } = question
+        const { providerID, model, sessionID, dispatch, work, authority, evidence, shared } = question
+        // A push active on this host covers the start when its scope names no session, or the root of the start's.
+        const asking = yield* Clock.currentTimeMillis
+        const active = PushModel.activeOn(yield* pushStore.read, fleetConfig.host, asking)
+        const root = yield* Option.match(Option.filter(Option.fromUndefinedOr(sessionID), () => active.length > 0), {
+          onNone: () => Effect.succeedNone, onSome: (session) => Effect.map(owner.root(session), Option.fromUndefinedOr),
+        })
+        // The month's spend-evenly line holds unless a push covering the start names this pool's month (`Push.month`).
+        const monthPush = Option.flatMap(Option.fromUndefinedOr(measuredBy(config, providerID)), (pool) => PushModel.monthPushOf(active, root, pool))
+        const policy: DispatchPolicy = Option.match(monthPush, {
+          onNone: () => question.policy,
+          onSome: (push) => ({ ...question.policy, liftMonth: { push: push.id, until: push.endsAt } }),
+        })
         const paced = yield* paceOf(providerID, model, dispatch, policy, work, authority, evidence, shared)
         const id = Option.fromUndefinedOr(measuredBy(config, providerID))
         const session = Option.fromUndefinedOr(sessionID)
@@ -2191,12 +2226,13 @@ export const layer = (config: Config) =>
         const resetting = Option.filter(id, (pool) => Option.isNone(Option.fromUndefinedOr(policy.auxiliary)) && Option.isSome(resetProvider(pool)))
         const now = yield* Clock.currentTimeMillis
         const asker = Option.map(Option.all({ pool: resetting, sessionID: session }), (named) => ({ ...named, at: now }))
-        return { paced, id, session, resetting, now, asker }
+        return { paced, id, session, resetting, now, asker, policy }
       })
       type Asked = Effect.Success<ReturnType<typeof paceAsked>>
       const paceAnswered = Effect.fnUntraced(function* (asked: Asked, question: PaceQuestion) {
-        const { providerID, model, sessionID, dispatch, policy, work, authority, evidence } = question
-        const { paced, id, session, resetting, now } = asked
+        const { providerID, model, sessionID, dispatch, work, authority, evidence } = question
+        // The policy the pace was asked on: with a month push's lift (`paceAsked`), the weekly lift keeps it.
+        const { paced, id, session, resetting, now, policy } = asked
         const noWait = (answer: Pace) => ({ answer, wait: Option.none<typeof ResetsModel.NoteWait.Type>() })
         const answer = yield* withPending(paced, id, now)
         if (answer.ok) return noWait(answer)

@@ -1847,6 +1847,17 @@ its properties over generated weeks of steady burn, and against the same
 weeks with no reset spent. TLA+ models (`mods/pool/DynamicPace.tla`, `mods/pool/ResetPolicy.tla`) and snapshot replay cover admission and
 caller-ready reset decisions; `verify-pool-pace` documents their exact bounds.
 
+A month no reset can move (OpenCode Go's `1mo`) holds a start on its own
+spend-evenly line, push or not, unless the owner approves a push that names
+that pool's month (`pool_push` start with `month: ["opencode-go"]`): while
+that push lasts, on its host and in its scope, an account past its month line
+takes starts and requests; the 5-hour and weekly hold lines, the evidence a
+request goes out on and every limit the provider reports hold as before. Such
+an account may be spent before its month resets, and then nothing runs on it
+until that date: the push plan says so with each account's projected run-out
+at the current rate, and the pace's words and `pool_push` status name the
+push and its end. `mods/pool/MonthLift.tla` models the lift and its guards.
+
 ### Antigravity quota
 
 `mods/pool/antigravity` tracks Antigravity's (agy's) quota groups, Gemini and the
