@@ -32,6 +32,8 @@ export interface Seen {
   readonly signedOut: Ref.Ref<ReadonlyArray<string>>
   /** What `agy models` answers: none for the double's own list (OFFERED), else a set state (not installed, signed out). */
   readonly models: Ref.Ref<Option.Option<ModelsRead>>
+  /** The model agy opens a conversation on when none is named (its default). */
+  readonly current: Ref.Ref<string>
   /** The home each agent opened in, in order. */
   readonly homes: Ref.Ref<ReadonlyArray<string>>
   /** The folder every session the host made sits in (an external agent's child runs there). */
@@ -65,6 +67,7 @@ export const makeSeen = Effect.gen(function* () {
     reads: yield* Ref.make<ReadonlyArray<string>>([]),
     signedOut: yield* Ref.make<ReadonlyArray<string>>([]),
     models: yield* Ref.make<Option.Option<ModelsRead>>(Option.none()),
+    current: yield* Ref.make("gemini-4-neon-high"),
     homes: yield* Ref.make<ReadonlyArray<string>>([]),
     lane: yield* Ref.make("/lane"),
   signedInAt: yield* Ref.make<ReadonlyMap<string, number>>(new Map()),
@@ -99,7 +102,7 @@ export const exhausted = (resetAt: string): TurnEnd => ({
  * once it runs out) after `gate` opens, so a test can hold a worker mid-turn; each open counts while its scope lasts.
  */
 /** The models the double's agy offers. */
-export const OFFERED: ReadonlyArray<string> = ["gemini-test", "gemini-4-neon-high"]
+export const OFFERED: ReadonlyArray<string> = ["gemini-4-neon-high", "gemini-4-hydrogen-high"]
 
 export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.Effect<void> = Effect.void) => {
   const next = Ref.makeUnsafe(0)
@@ -114,7 +117,7 @@ export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.E
           yield* Effect.addFinalizer(() => Ref.update(seen.open, (n) => n - 1))
           return {
             conversationId: "conv-1",
-            model: Option.getOrElse(where.model, () => "gemini-test"),
+            model: yield* Option.match(where.model, { onSome: Effect.succeed, onNone: () => Ref.get(seen.current) }),
             tier: Option.some("Pro"),
             models: OFFERED,
             resumed: Option.isSome(where.resume),

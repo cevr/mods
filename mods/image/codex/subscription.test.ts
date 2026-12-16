@@ -56,10 +56,11 @@ const fake = (answer: Answer) =>
 /** A scratch home holding `files` (relative path, text), removed with the scope. */
 const home = (files: ReadonlyArray<readonly [string, string]>) =>
   Effect.acquireRelease(
-    Effect.sync(() => {
+    Effect.gen(function* () {
       const dir = spawnSync(["mktemp", "-d", "-t", "image-codex"]).stdout.toString().trim()
       spawnSync(["mkdir", "-p", `${dir}/.codex`])
-      files.forEach(([path, text]) => Bun.write(`${dir}/${path}`, text))
+      // Awaited: an unawaited Bun.write let the route read a home with no login yet.
+      yield* Effect.forEach(files, ([path, text]) => Effect.promise(() => Bun.write(`${dir}/${path}`, text)))
       return dir
     }),
     (dir) => Effect.sync(() => void spawnSync(["rm", "-rf", dir])),

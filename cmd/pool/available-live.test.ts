@@ -79,6 +79,8 @@ describe("pool_available live-host laws", () => {
       const kept = SpendStore.of({
         record: () => Effect.void,
         since: () => Effect.succeed(spends),
+        byIds: (_p, ids) => Effect.succeed(spends.filter((spend) => ids.includes(spend.id))),
+        accounts: () => Effect.succeed([...new Set(spends.map((spend) => spend.account))].toSorted()),
         revision: () => Effect.succeed("0"),
       })
       const kind = (n: number) => ({ rate: n, low: n * 0.9, high: n * 1.1, tokens: 100_000 })
@@ -140,6 +142,8 @@ describe("pool_available live-host laws", () => {
         SpendStore.of({
           record: () => Effect.void,
           since: (_p, since) => Ref.update(spendReads, (n) => n + 1).pipe(Effect.as(spends.filter((s) => s.at >= since))),
+          byIds: (_p, ids, since) => Ref.update(spendReads, (n) => n + 1).pipe(Effect.as(spends.filter((s) => s.at >= since && ids.includes(s.id)))),
+          accounts: (_p, since) => Ref.update(spendReads, (n) => n + 1).pipe(Effect.as([...new Set(spends.filter((s) => s.at >= since).map((s) => s.account))].toSorted())),
           revision: () => Effect.succeed("0"),
         }),
       )
@@ -316,6 +320,8 @@ describe("pool_available live-host laws", () => {
       const store = SpendStore.of({
         record: () => Ref.update(writes, (n) => n + 1),
         since: () => Effect.succeed([]),
+        byIds: () => Effect.succeed([]),
+        accounts: () => Effect.succeed([]),
         revision: () => Effect.succeed("0"),
       })
       const kept: AgyLogins.Readings = {

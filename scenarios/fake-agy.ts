@@ -212,7 +212,7 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
         if (message.method === "initialize") return client.send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
         if (message.method === "session/new")
           return Match.value(signed).pipe(
-            Match.when(true, () => client.send({ id, result: { sessionId: conversation, models: { currentModelId: "gemini-fake", availableModels: offered.map((modelId) => ({ modelId, name: modelId })) }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
+            Match.when(true, () => client.send({ id, result: { sessionId: conversation, models: { currentModelId: "gemini-4-neon-high", availableModels: offered.map((modelId) => ({ modelId, name: modelId })) }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
             Match.orElse(() => client.send({ id, error: { code: -32000, message: "Authentication required" } })),
           )
         if (message.method === "session/set_model")
@@ -228,7 +228,7 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
                 yield* log({ load: said.sessionId })
                 const known = yield* fs.exists(kept(said.sessionId)).pipe(Effect.orElseSucceed(() => false))
                 if (!signed || !known) return yield* client.send({ id, error: { code: -32002, message: `no conversation ${said.sessionId}` } })
-                return yield* client.send({ id, result: { models: { currentModelId: "gemini-fake", availableModels: offered.map((modelId) => ({ modelId, name: modelId })) } } })
+                return yield* client.send({ id, result: { models: { currentModelId: "gemini-4-neon-high", availableModels: offered.map((modelId) => ({ modelId, name: modelId })) } } })
               }),
           })
         if (message.method === "session/prompt")

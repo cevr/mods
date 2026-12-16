@@ -20,7 +20,7 @@
 // directory is made through the host's file system.
 import { Database } from "bun:sqlite"
 import { Array as Arr, Effect, FileSystem, Layer, Option, Order, Path, Predicate, Schema } from "effect"
-import { Spend, TOKEN_KINDS, USAGE_RETAIN_MS } from "../provider/domain.ts"
+import { AccountId, Spend, TOKEN_KINDS, USAGE_RETAIN_MS } from "../provider/domain.ts"
 import { SpendStore, UsageStoreUnavailable } from "../provider/service.ts"
 
 /** The store's file name, in the directory of the limit tally's file: one per host, as the tally's is. */
@@ -74,6 +74,29 @@ const FORGET = `DELETE FROM spends WHERE provider = $provider AND account = $acc
   AND at < (SELECT MAX(at) FROM spends WHERE provider = $provider AND account = $account) - $retain`
 
 const SINCE = "SELECT id, provider, account, family, at, input, cache_write, cache_read, output FROM spends WHERE provider = $provider AND at >= $since"
+/** The spends under the ids (a JSON array), each read by its key. */
+const idsText = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)))
+const BY_IDS = `SELECT spends.id, spends.provider, spends.account, spends.family, spends.at, spends.input, spends.cache_write, spends.cache_read, spends.output
+  FROM json_each($ids) AS asked CROSS JOIN spends ON spends.id = asked.value WHERE spends.provider = $provider AND spends.at >= $since`
+/**
+ * The accounts with a spend from `since` on, by seeks in the index (provider, account, at): the next account after
+ * each, then its newest spend's time. No row of a spend is read, and the cost is the accounts', not the spends'.
+ */
+const ACCOUNTS = `WITH RECURSIVE seen(account) AS (
+    SELECT MIN(account) FROM spends WHERE provider = $provider
+    UNION ALL
+    SELECT (SELECT MIN(account) FROM spends WHERE provider = $provider AND account > seen.account) FROM seen WHERE seen.account IS NOT NULL
+  )
+  SELECT account FROM seen WHERE account IS NOT NULL
+    AND (SELECT MAX(at) FROM spends WHERE provider = $provider AND account = seen.account) >= $since
+  ORDER BY account`
+
+/**
+ * A provider's spends by time, so a span (`since`) reads its own rows and no others: without it a read of the last
+ * minute read every spend of the provider's 35 days (measured: 68 ms for none of 200k). An index only, which a build
+ * from before neither reads nor needs: the file's version stays.
+ */
+const BY_TIME = "CREATE INDEX IF NOT EXISTS spends_by_time ON spends (provider, at)"
 
 interface Row {
   readonly id: string
@@ -140,6 +163,7 @@ const make = (locate: (paths: Path.Path) => string) =>
             const db = yield* Effect.acquireRelease(Effect.try(() => new Database(named, { create: true, strict: true })), (open) => Effect.sync(() => open.close()))
             const version = yield* prepare(db)
             yield* Effect.filterOrFail(Effect.succeed(version), (each) => each === VERSION, (each) => `the file is of version ${each}, not ${VERSION}`)
+            yield* Effect.try(() => db.run(BY_TIME))
             return yield* Effect.try(() => work(db))
           }),
         ).pipe(Effect.mapError((cause) => new UsageStoreUnavailable({ message: `the spend store ${named} could not be ${what}: ${messageOf(cause)}` })))
@@ -210,6 +234,15 @@ const make = (locate: (paths: Path.Path) => string) =>
           using("read", (db) =>
             Arr.sort(db.query<Row, [{ provider: string; since: number }]>(SINCE).all({ provider, since }).flatMap((row) => Option.toArray(spendOf(row))), oldestFirst),
           ),
+        byIds: (provider, ids, since) =>
+          using("read", (db) =>
+            Arr.sort(
+              db.query<Row, [{ provider: string; ids: string; since: number }]>(BY_IDS).all({ provider, ids: idsText(Arr.dedupe(ids)), since }).flatMap((row) => Option.toArray(spendOf(row))),
+              oldestFirst,
+            ),
+          ),
+        accounts: (provider, since) =>
+          using("read", (db) => db.query<{ readonly account: string }, [{ provider: string; since: number }]>(ACCOUNTS).all({ provider, since }).map((row) => AccountId.make(row.account))),
       })
     }),
   )

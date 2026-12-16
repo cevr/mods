@@ -7,6 +7,7 @@ import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { gateText } from "./gate.ts"
 import { recordRefusalText, validateRecordAt } from "./limit.ts"
+import { planRefusal } from "@dotfiles/decider/agy-models"
 import type { Source } from "./source.ts"
 import { openDecisionText } from "./text.ts"
 
@@ -74,7 +75,7 @@ export const answer = Effect.fn("Antigravity.tool")(function* (source: Option.Op
       }),
     ),
     Match.when("gate", () =>
-      Effect.map(
+      Option.match(Option.flatMap(Option.fromUndefinedOr(input.model), planRefusal), { onSome: (words) => Effect.succeed(words), onNone: () => Effect.map(
         agy.gate({
           ...Option.match(Option.fromUndefinedOr(input.group), { onNone: () => ({}), onSome: (group) => ({ group }) }),
           ...Option.match(Option.fromUndefinedOr(input.model), { onNone: () => ({}), onSome: (model) => ({ model }) }),
@@ -84,7 +85,7 @@ export const answer = Effect.fn("Antigravity.tool")(function* (source: Option.Op
           ...Option.match(Option.fromUndefinedOr(input.recordStart), { onNone: () => ({}), onSome: (recordStart) => ({ recordStart }) }),
         }),
         gateText,
-      ),
+      ) }),
     ),
     Match.when("heartbeat", () =>
       Option.match(Option.fromUndefinedOr(input.paneId), {

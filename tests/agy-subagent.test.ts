@@ -88,7 +88,7 @@ describe.skipIf(Option.isNone(fork))("agy as a subagent (OPENCODE_DEV, a fork wi
       expect(yield* read("left.txt")).toBe("")
       // A model agy lacks is refused with agy's list; the one named reached agy (session/set_model), and every agy
       // started kept its sign-in in a file.
-      expect(request).toContain('refused: agy offers no model \\"gemini-9-nope\\". It offers: gemini-fake, gemini-4-neon-high, gemini-4-hydrogen-high.')
+      expect(request).toContain('refused: agy offers no model \\"gemini-4-carbon-high\\". It offers: gemini-fake, gemini-4-neon-high, gemini-4-hydrogen-high.')
       const starts = readFakeAgyLog(yield* read("fake-agy.log"))
       expect(starts.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.setModel)))).toEqual(["gemini-4-neon-high"])
       expect([...new Set(starts.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.tokens))))]).toEqual(["file"])

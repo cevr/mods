@@ -83,7 +83,7 @@ for (const n of [1, 2, 3]) {
 const answer = (s: string): Stream.Stream<Llm.Output> => {
   if (s.includes("You name conversations")) return say("agy subagent")
   // A model agy does not offer is refused with the list it offers; one it offers is the one the child runs on.
-  if (!s.includes("call_bad")) return cell("call_bad", `await tools.subagent(${encode({ agent: "agy", model: "gemini-9-nope", description: "a model agy lacks", prompt: "1" })}).then(() => "taken", (error) => "refused: " + error.message)`)
+  if (!s.includes("call_bad")) return cell("call_bad", `await tools.subagent(${encode({ agent: "agy", model: "gemini-4-carbon-high", description: "a model agy lacks", prompt: "1" })}).then(() => "taken", (error) => "refused: " + error.message)`)
   if (!s.includes("call_agy")) return cell("call_agy", `await tools.subagent(${encode({ agent: "agy", model: "gemini-4-neon-high", description: "write the file", prompt: CODE })})`)
   if (!LETTER.test(s)) return say(STARTED)
   // The child's binding is not the parent's: its cell ran in the child's own kernel.

@@ -65,7 +65,7 @@ const play = (sequence: ReadonlyArray<Run>) =>
             const started = yield* Ref.updateAndGet(starts, (n) => n + 1)
             return {
               conversationId: "conv-law",
-              model: "gemini-test",
+              model: "gemini-4-neon-high",
               tier: Option.none(),
               models: [],
               resumed: started > 1,
@@ -126,7 +126,7 @@ const playWithResult = (sequence: ReadonlyArray<Run>) =>
             yield* Effect.addFinalizer(() => Ref.update(seen.open, (n) => n - 1))
             return {
               conversationId: "conv-law",
-              model: "gemini-test",
+              model: "gemini-4-neon-high",
               tier: Option.none(),
               models: [],
               resumed: true,

@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Cause, Clock, Console, Effect, Exit, Fiber, FileSystem, Latch, Layer, Option, Order, Path, Queue, Result, Schedule, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Console, Effect, Exit, Fiber, FileSystem, Latch, Layer, Match, Option, Order, Path, Queue, Ref, Result, Schedule, Schema, Scope, Stream, SubscriptionRef } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { GateDecision } from "@dotfiles/opencode-pool/antigravity/gate"
 import type * as AgyLive from "@dotfiles/opencode-pool/antigravity/live"
@@ -259,10 +259,30 @@ const quietUsage = Layer.effect(
   }),
 )
 
-const testLayers = (state: World, published: Queue.Dequeue<PublishedReading>, root: string) => () =>
+/**
+ * The readings a test publishes, and how many times the pool has asked for the next one. The pool asks for the next
+ * only once it has taken in the one before (its consumer runs each to its end, then pulls), so a publish waits on that
+ * ask, never on a timer.
+ */
+interface Published {
+  readonly queue: Queue.Queue<PublishedReading>
+  readonly pulls: SubscriptionRef.SubscriptionRef<number>
+}
+
+const makePublished = Effect.all({ queue: Queue.unbounded<PublishedReading>(), pulls: SubscriptionRef.make(0) })
+
+/** The published readings one at a time, each ask for the next counted. */
+const publishedStream = (published: Published) =>
+  Stream.fromEffectRepeat(Effect.andThen(SubscriptionRef.update(published.pulls, (n) => n + 1), Queue.take(published.queue)))
+
+/** The memory quota's readings of Anthropic: the test's published ones (`publishedStream`). */
+const publishedQuota = (published: Published) =>
+  Layer.effect(Quota, Effect.map(Quota, (base) => Quota.of({ ...base, readings: (pool) => Match.value(pool).pipe(Match.when(ANTHROPIC, () => publishedStream(published)), Match.orElse(() => base.readings(pool))) })))
+
+const testLayers = (state: World, published: Published, root: string) => () =>
   Layer.mergeAll(
     LoginsTest.layer(state.integration),
-    quietUsage.pipe(Layer.provide(QuotaTest.layer(new Map([[ANTHROPIC, state.readings]]), new Map([[ANTHROPIC, published]])))),
+    publishedQuota(published).pipe(Layer.provide(quietUsage), Layer.provide(QuotaTest.layer(new Map([[ANTHROPIC, state.readings]])))),
     LedgerTest.layer(state.storage),
     PeersTest.layer(state.peers),
     FleetTest.layer(state.storage),
@@ -303,7 +323,9 @@ const start = <R = never,>(
     const quotaIDs: Array<string> = []
     const statuses: Array<{ readonly credentialID: unknown; readonly status: unknown }> = []
     const events = yield* Queue.unbounded<SessionEvent>()
-    const published = yield* Queue.unbounded<PublishedReading>()
+    const published = yield* makePublished
+    /** How many readings the test has published. */
+    const offered = yield* Ref.make(0)
     const answer = ({ credentialID }: { readonly credentialID: string }) =>
       Effect.sync(() => ({ reading: state.readings.get(credentialID) ?? null }))
     // A usage read of a login the test gave no reading: a fresh, quiet week (`quiet`).
@@ -454,7 +476,7 @@ const start = <R = never,>(
         (definition: { readonly id: string }) => {
           if (definition.id === "dotfiles-opencode.questions") return questionsRpc
           quotaIDs.push(definition.id)
-          return { reading: answer, usage, claim: claimOf, events: { subscribe: () => Stream.fromQueue(published) } }
+          return { reading: answer, usage, claim: claimOf, events: { subscribe: () => publishedStream(published) } }
         },
         {
           register: (definition: { readonly id: string }, handlers: Record<string, Handler>) =>
@@ -558,7 +580,12 @@ const start = <R = never,>(
     })
     /** A host event or a published reading, taken in before the test goes on. */
     const emit = (event: SessionEvent) => Queue.offer(events, event).pipe(Effect.andThen(settle))
-    const publish = (reading: PublishedReading) => Queue.offer(published, reading).pipe(Effect.andThen(settle))
+    const publish = Effect.fn("PoolServerTest.publish")(function* (reading: PublishedReading) {
+      yield* Queue.offer(published.queue, reading)
+      const nth = yield* Ref.updateAndGet(offered, (n) => n + 1)
+      // Taken in once the pool asks for the one after it.
+      yield* SubscriptionRef.changes(published.pulls).pipe(Stream.filter((pulls) => pulls > nth), Stream.take(1), Stream.runDrain)
+    })
     const alerts = Effect.gen(function* () {
       return (yield* (yield* method("alerts"))({})) as Alerts
     })
@@ -1690,7 +1717,7 @@ describe("the ledger", () => {
         const storage = LedgerTest.storage(state.storage)
         const slow = LedgerLive.layer({ ...storage, scan: (options) => Effect.sync(() => void scans++).pipe(Effect.andThen(open.await), Effect.andThen(storage.scan(options))) })
         const root = yield* scratchRoot
-        const published = yield* Queue.unbounded<PublishedReading>()
+        const published = yield* makePublished
         const plugin = yield* start({ sweepMinutes: 0 }, state, () => Layer.merge(testLayers(state, published, root)(), slow), false)
         expect(Object.keys(plugin.hooks).sort()).toEqual(["experimental.model.resolve", "experimental.ws.handshake", "experimental.ws.send", "http.request", "http.response", "model.request", "retry"])
         yield* waitFor("the ledger read", () => scans > 0)

@@ -772,6 +772,8 @@ export const make = <R = never,>(
       const keptSpends = SpendStore.of({
         record: (spends) => Effect.flatMap(spendStore, (store) => store.record(spends)),
         since: (provider, since) => Effect.flatMap(spendStore, (store) => store.since(provider, since)),
+        byIds: (provider, ids, since) => Effect.flatMap(spendStore, (store) => store.byIds(provider, ids, since)),
+        accounts: (provider, since) => Effect.flatMap(spendStore, (store) => store.accounts(provider, since)),
         revision: (provider) => Effect.flatMap(spendStore, (store) => store.revision(provider)),
       })
       let active = true

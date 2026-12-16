@@ -72,7 +72,9 @@ export const worthCosts = (kept: SpendStore["Service"], rated: Worth["Service"],
   Effect.forEach(Option.toArray(Arr.findFirst(PROVIDERS, (provider) => provider.integrations.includes(pool))), (provider) =>
     Effect.gen(function* () {
       if (groups.length === 0) return {}
-      const spends = new Map((yield* kept.since(provider.id, now - USE_KEPT_MS)).map((spend) => [spend.id, spend] as const))
+      // The groups' own messages, read by id: the week's spends are not read for them.
+      const asked = groups.flatMap((group) => group.messageIDs)
+      const spends = new Map((yield* kept.byIds(provider.id, asked, now - USE_KEPT_MS)).map((spend) => [spend.id, spend] as const))
       const priced = groups.flatMap((group) => {
         const ids = Arr.dedupe(group.messageIDs)
         const found = ids.flatMap((id) => Option.toArray(Option.fromUndefinedOr(spends.get(id))))

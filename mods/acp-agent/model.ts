@@ -23,6 +23,7 @@ import { admit, Admission, holdUntil, type PoolWidth, QUOTA_RECHECK_MS, type Quo
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
 import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, RESTART_NOTICE, Sessions, SessionFailed, type SessionMessage, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
 import * as Transcript from "./transcript.ts"
+import { planRefusal } from "@dotfiles/decider/agy-models"
 import type { Said } from "./acp.ts"
 
 /** The ids a models read listed: none when it listed none or could not list (a sign-in it needs says so elsewhere). */
@@ -674,6 +675,10 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
                 Effect.catchTag("AgentExited", (exited) => Effect.fail(new AgentFailed({ message: exited.message }))),
               )
               const { conversation } = made
+              // Only the three run (decider/agy-models.ts): a conversation agy opened or loaded on another model (its
+              // default, or a worker's from before the rule) is refused before its prompt is sent.
+              const off = Option.flatMap(Option.liftPredicate(conversation.model, (one) => one !== ""), planRefusal)
+              if (Option.isSome(off)) return yield* new AgentFailed({ message: off.value })
               // The worker's own conversation (kept from its last turn, or loaded again) has what came before; a new one
               // is given the prompt's fresh form.
               const asked = Option.match(Option.liftPredicate(prompt.text, () => Option.contains(had, made) || conversation.resumed), { onSome: (text) => text, onNone: () => prompt.fresh })
@@ -835,6 +840,8 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
        */
       const checkModel = Effect.fn("AcpWorkers.checkModel")(function* (asked: Option.Option<string>) {
         if (Option.isNone(asked)) return
+        const refused = planRefusal(asked.value)
+        if (Option.isSome(refused)) return yield* new SessionFailed({ message: refused.value })
         const listed = () => Effect.map(Ref.get(offered), (map) => [...new Set([...map.values()].flat())])
         if ((yield* listed()).length === 0) {
           const labels = yield* homes.labels.pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
