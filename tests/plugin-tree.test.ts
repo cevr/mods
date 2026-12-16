@@ -87,8 +87,18 @@ describe.skipIf(!forkRuns)("a build's plugin tree, loaded by real OpenCode", () 
         const tui = (yield* decodeOverlay(cli)).plugins.map(pathOf).filter((entry) => !entry.startsWith("-"))
         expect(tui.every((entry) => entry.startsWith(`${tree}/opencode/cmd/`))).toBe(true)
         // Beside the entries, the settings the build carries (scripts/daily.ts `treeSettings`; tests/settings-follow.test.ts folds them).
-        const settings = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ agents: Schema.Record(Schema.String, Schema.Struct({ model: Schema.String })), providers: Schema.Unknown })))(yield* fs.readFileString(`${tree}/config/opencode.json`))
-        expect(Object.keys(settings.agents).toSorted()).toEqual(["implementor", "verifier", "worker"])
+        // The roles carry their models; beside them stand the kernel's engine agent and the agents kept for stored
+        // sessions (scripts/daily.ts `treeOverlay`, since e7b16150, on every host since c32fc900), primary and modelless.
+        const Agent = Schema.Struct({ model: Schema.optionalKey(Schema.String), mode: Schema.optionalKey(Schema.String) })
+        const settings = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ agents: Schema.Record(Schema.String, Agent), providers: Schema.Unknown })))(yield* fs.readFileString(`${tree}/config/opencode.json`))
+        const withModel = Object.entries(settings.agents).filter(([, agent]) => agent.model !== undefined)
+        expect(withModel.map(([id]) => id).toSorted()).toEqual(["implementor", "verifier", "worker"])
+        expect(withModel.every(([, agent]) => agent.model!.length > 0)).toBe(true)
+        expect(Object.entries(settings.agents).filter(([, agent]) => agent.model === undefined).map(([id, agent]) => [id, agent.mode]).toSorted()).toEqual([
+          ["bun", "primary"],
+          ["luau", "primary"],
+          ["psycho", "primary"],
+        ])
         expect(settings.providers).toEqual({ anthropic: { settings: { cache: { ttl: "1h" } } } })
         // The TUI overlay lists plugins alone: the theme and the tab scope are the owner's, picked in the TUI.
         expect(Object.keys(Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)))(cli))).toEqual(["plugins"])
