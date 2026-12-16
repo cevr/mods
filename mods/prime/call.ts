@@ -1,7 +1,7 @@
 // One tool call as a transcript row reads it, without rendering: its tool
 // under the host's canonical name, how it stands, the words that stand for
 // it (its preview, its line counts, its time) and what it touched.
-import { Option } from "effect"
+import { Array as Arr, Option } from "effect"
 import { unwrap } from "@dotfiles/opencode-subagents/envelope"
 import { shellAction } from "@dotfiles/opencode-subagents/shell"
 import { readLaunchStatus } from "@dotfiles/opencode-kernel/launch-status"
@@ -150,14 +150,15 @@ export function toolSource(tool: string, input: Fields) {
 }
 
 /**
- * The words a call's row shows for it. A kernel cell is named by the tools
- * its code calls, never by its code: the calls it recorded draw in its place
- * when it has them (kernel.ts).
+ * The words a call's row shows for it. A kernel call is its work: the calls it
+ * recorded draw in its place when it has them (kernel.ts); else the tools its
+ * code calls (`code calling read, shell`), else `code` and its code's first line.
  */
 export function toolPreview(tool: string, input: Fields) {
   if (tool === "kernel") {
-    const names = toolsInCode(text(input.code) ?? "")
-    return names.length > 0 ? `cell calling ${names.join(", ")}` : "cell"
+    const code = text(input.code) ?? ""
+    const names = toolsInCode(code)
+    return names.length > 0 ? `code calling ${names.join(", ")}` : codeLine(code)
   }
   if (tool === "patch") {
     const files = [...toolSource(tool, input).matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm)].map(
@@ -172,6 +173,26 @@ export function toolPreview(tool: string, input: Fields) {
   return rest.some((line) => line.trim()) ? `${first}…` : first
 }
 
+/** A kernel call that called no tool, as the owner reads it: `code` and its code's first line with words in it. */
+export function codeLine(code: string) {
+  return Option.match(Arr.findFirst(code.split("\n").map((line) => line.trim()), (line) => line !== ""), {
+    onNone: () => "code",
+    onSome: (line) => `code ${line}`,
+  })
+}
+
+/**
+ * A call's name and words on its own row: a kernel call that called no tool is its code (`code` and its first line,
+ * or the tools its code calls), never the tool's name; any other call its tool and preview.
+ */
+export function callLabel(tool: string, input: Fields): { readonly name: string; readonly words: string } {
+  const words = toolPreview(tool, input)
+  return Option.getOrElse(
+    Option.map(Option.liftPredicate(tool, (name) => name === "kernel"), () => ({ name: "code", words: words.replace(/^code ?/, "") })),
+    () => ({ name: tool, words }),
+  )
+}
+
 /**
  * The handle header a shell result leads with (`sh_… · exited 0 · 0.2 s`),
  * as its own text part or, in a kernel cell's record, the first line of its
@@ -179,11 +200,17 @@ export function toolPreview(tool: string, input: Fields) {
  */
 const SHELL_HEADER = /^sh_\w+ · [^\n]*(\n|$)/
 
+/**
+ * What a kernel answer tells the model of its plumbing, which the owner's row never shows: the line naming the
+ * handles a call left running (mods/kernel/answer.ts), and the `→ h…` a call kept running reads as.
+ */
+const PLUMBING = /^(?:\[still running, each a handle[^\n]*\]|→ h_?\w+)(?:\n|$)/gm
+
 export function toolOutput(part: ToolPart) {
   if (part.state.status === "streaming" || part.state.status === "running") return ""
   const joined = (part.state.content ?? []).flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
   const handle = typeof part.state.metadata?.id === "string" && part.state.metadata.id.startsWith("sh_")
-  const output = handle ? joined.replace(SHELL_HEADER, "") : joined
+  const output = (handle ? joined.replace(SHELL_HEADER, "") : joined).replaceAll(PLUMBING, "")
   // A subagent's answer may arrive in the host's envelope (either form, envelope.ts); show the message only.
   return unwrap(output, "subagent")
 }

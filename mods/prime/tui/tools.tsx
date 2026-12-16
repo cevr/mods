@@ -20,6 +20,7 @@ import { createMemo, For, Match, Show, Switch, type Accessor, type JSX } from "s
 import {
   background,
   callGlyph,
+  callLabel,
   countLabel,
   duration,
   errorName,
@@ -31,7 +32,6 @@ import {
   subagentName,
   toolInput,
   toolOutput,
-  toolPreview,
   type Call,
 } from "../call.ts"
 import { elapsed } from "../clock.ts"
@@ -440,7 +440,10 @@ function Glyph(props: { host: Host; part: ToolPart }) {
  */
 function CallRow(props: { host: Host; connector?: string; rail: boolean; tool: string; part: ToolPart }) {
   const theme = () => props.host.theme()
-  const preview = createMemo(() => toolPreview(props.tool, toolInput(props.part)))
+  // A kernel call that called no tool is its code: `code · const x = 1`, never the tool's name.
+  const named = createMemo(() => callLabel(props.tool, toolInput(props.part)))
+  const label = () => named().name
+  const preview = () => named().words
   const counts = createMemo(() => countLabel(lineCounts(props.tool, props.part)))
   const body = createMemo(() => callBody({ tool: props.tool, part: props.part }))
   const tail = createMemo(() =>
@@ -456,7 +459,7 @@ function CallRow(props: { host: Host; connector?: string; rail: boolean; tool: s
         <text flexShrink={0} wrapMode="none">
           <Show when={props.connector}>{(lead) => <span style={{ fg: theme().text.muted }}>{lead()} </span>}</Show>
           <Glyph host={props.host} part={props.part} />
-          <span style={{ fg: link.hover() ? theme().text.base : theme().text.muted }}>{props.tool}</span>
+          <span style={{ fg: link.hover() ? theme().text.base : theme().text.muted }}>{label()}</span>
           <Show when={preview()}>{sep()}</Show>
         </text>
         <text flexShrink={1} wrapMode="none" truncate fg={theme().text.faint}>
