@@ -26,7 +26,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { createHash } from "node:crypto"
 import path from "node:path"
 import { $ } from "bun"
-import { Effect, Option } from "effect"
+import { Array as Arr, Effect, Option, Schema } from "effect"
 import { acceptKey, acceptSharedFrom } from "./accept-key.ts"
 import { decodeGitPaths, nulFields } from "./git-paths.ts"
 import { ALL_READS, readMatcher } from "./read-declarations.ts"
@@ -359,6 +359,106 @@ export const importReach = (workspace: Workspace, seed: string, known: ReadonlyS
     }
   }
   return seen
+}
+
+/** A package manifest's entries: an `exports` map of subpath → path, an `exports` path, or a `main`. */
+const ExportsMap = Schema.Struct({ exports: Schema.Record(Schema.String, Schema.String) })
+const ExportsPath = Schema.Struct({ exports: Schema.String })
+const Main = Schema.Struct({ main: Schema.String })
+const decodeExportsMap = Schema.decodeUnknownOption(Schema.fromJsonString(ExportsMap))
+const decodeExportsPath = Schema.decodeUnknownOption(Schema.fromJsonString(ExportsPath))
+const decodeMain = Schema.decodeUnknownOption(Schema.fromJsonString(Main))
+const entry = (subpath: string, target: string): readonly [string, string] => [subpath, target]
+
+/** A package's exports as subpath → target pairs; none when its manifest holds only conditions or nothing. */
+const exportsOf = (dir: string): ReadonlyArray<readonly [string, string]> => {
+  const text = sourceText(`${dir}/package.json`)
+  return [
+    ...Option.match(decodeExportsMap(text), { onNone: () => [], onSome: (manifest) => Object.entries(manifest.exports).map(([key, target]) => entry(key, target)) }),
+    ...Option.toArray(Option.map(decodeExportsPath(text), (manifest) => entry(".", manifest.exports))),
+    ...Option.toArray(Option.map(decodeMain(text), (manifest) => entry(".", manifest.main))),
+  ]
+}
+
+/** Every file of package `dir` but its tests: what `reach` takes for a package. */
+const wholePackage = (workspace: Workspace, dir: string): ReadonlyArray<string> =>
+  Option.match(Option.fromUndefinedOr(workspace.packages.get(dir)), { onNone: () => [], onSome: (pkg) => pkg.files.filter((file) => !TEST.test(file)) })
+
+/** The files found, else the whole package: a package whose entries cannot be read never loads fewer files than it has. */
+const orWhole = (workspace: Workspace, dir: string, found: ReadonlyArray<string>) => Arr.match(found, { onEmpty: () => wholePackage(workspace, dir), onNonEmpty: (some) => some })
+
+/** `target` with its `*` taken from `subpath`, when `key` (one `*`) matches it. */
+const starTarget = (key: string, target: string, subpath: string): Option.Option<string> => {
+  const [head = "", tail = "", ...rest] = key.split("*")
+  const fits = rest.length === 0 && key.includes("*") && subpath.length >= head.length + tail.length && subpath.startsWith(head) && subpath.endsWith(tail)
+  return Option.map(Option.liftPredicate(subpath, () => fits), (path) => target.replace("*", path.slice(head.length, path.length - tail.length)))
+}
+
+/** The files of package `dir` that `subpath` names through its exports ("." for the bare name), else its index. */
+const exportedFiles = (workspace: Workspace, known: ReadonlySet<string>, dir: string, subpath: string): ReadonlyArray<string> => {
+  const resolve = (target: string) => Option.fromUndefinedOr(resolveLocal(known, `${dir}/package.json`, [`./${target}`, target][Number(target.startsWith("."))]!))
+  const pairs = exportsOf(dir)
+  const exact = pairs.filter(([key]) => key === subpath).map(([, target]) => target)
+  const wild = pairs.flatMap(([key, target]) => Option.toArray(starTarget(key, target, subpath)))
+  const direct = [[subpath], ["./index"]][Number(subpath === ".")]!
+  return orWhole(workspace, dir, [...exact, ...wild, ...direct].flatMap((target) => Option.toArray(resolve(target))))
+}
+
+/** The entries a loader by path opens in package `dir`: each fixed export (a plugin's ./server, ./tui), else the whole package. */
+const pluginEntries = (workspace: Workspace, known: ReadonlySet<string>, dir: string): ReadonlyArray<string> =>
+  orWhole(workspace, dir, exportsOf(dir).filter(([key, target]) => !key.includes("*") && !target.includes("*")).flatMap(([key]) => exportedFiles(workspace, known, dir, key)))
+
+/**
+ * The files `seed` loads, file by file: what it imports (by a relative path, or as @dotfiles/* through that
+ * package's exports), every `.ts`/`.tsx`/`.json` file a string of its code names, and the entries of every
+ * `cmd/<name>`/`mods/<name>` package its code names (all of them for `"cmd"` or `"mods"`), as the simulated TUI
+ * loads a plugin by its folder; and again from each file so reached. Narrower than `reach`, which takes whole
+ * packages, and wider than `bun test --changed`, which follows imports alone: the merge check's by-path reach.
+ */
+export const loadReach = (workspace: Workspace, seed: string, memo = new Map<string, ReadonlyArray<string>>(), known: ReadonlySet<string> = new Set(workspace.files)): ReadonlySet<string> => {
+  const seen = new Set([seed])
+  // A for-of over an array also visits what is pushed onto it while it runs: a walk in order of discovery.
+  const order = [seed]
+  const edgesOf = (file: string) =>
+    Option.getOrElse(Option.fromUndefinedOr(memo.get(file)), () => {
+      const edges = [[], loadEdges(workspace, known, file)][Number(SOURCE.test(file))]!
+      memo.set(file, edges)
+      return edges
+    })
+  for (const file of order) {
+    for (const edge of edgesOf(file).filter((each) => !seen.has(each) && known.has(each))) {
+      seen.add(edge)
+      order.push(edge)
+    }
+  }
+  return seen
+}
+
+const byName = (workspace: Workspace, name: string) => [...workspace.packages.keys()].filter((dir) => packageName(dir) === name)
+
+/** What an import specifier loads: a relative path's file, or a @dotfiles/* package's exported files. */
+const importEdges = (workspace: Workspace, known: ReadonlySet<string>, file: string, specifier: string): ReadonlyArray<string> => {
+  if (specifier.startsWith(".")) return Option.toArray(Option.fromUndefinedOr(resolveLocal(known, file, specifier, workspace.links)))
+  if (!specifier.startsWith("@dotfiles/")) return []
+  const parts = specifier.split("/")
+  const subpath = [".", `./${parts.slice(2).join("/")}`][Number(parts.length > 2)]!
+  return byName(workspace, parts.slice(0, 2).join("/")).flatMap((dir) => exportedFiles(workspace, known, dir, subpath))
+}
+
+/** What a file's code names by path: plugin folders (one, or a whole group) and files. */
+const namedEdges = (workspace: Workspace, known: ReadonlySet<string>, file: string, code: string): ReadonlyArray<string> => [
+  ...[...code.matchAll(NAMED_PACKAGE)].flatMap((match) => Option.toArray(Option.liftPredicate(`${match[1]}/${match[2]}`, (dir) => workspace.packages.has(dir)))).flatMap((dir) => pluginEntries(workspace, known, dir)),
+  ...[...code.matchAll(NAMED_GROUP)].flatMap((match) => [...workspace.packages.keys()].filter((dir) => dir.startsWith(`${match[1]}/`))).flatMap((dir) => pluginEntries(workspace, known, dir)),
+  ...[...code.matchAll(NAMED_FILE)].flatMap((match) => {
+    const named = String(match[1])
+    const relative = [`./${named}`, named][Number(named.startsWith("."))]!
+    return Option.toArray(Option.orElse(Option.fromUndefinedOr(resolveLocal(known, file, relative)), () => Option.liftPredicate(named, (each) => known.has(each))))
+  }),
+]
+
+const loadEdges = (workspace: Workspace, known: ReadonlySet<string>, file: string): ReadonlyArray<string> => {
+  const { imports, code } = scan(file, sourceText(file))
+  return [...imports.flatMap((specifier) => importEdges(workspace, known, file, specifier)), ...namedEdges(workspace, known, file, code)]
 }
 
 /** A file's edges: workspace files, or package directories. */
