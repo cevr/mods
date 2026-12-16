@@ -12,7 +12,7 @@
 // each from inside the tree and none with a TUI part (each server entry is the plugin's server alone);
 // the TUI's own plugins dialog shows its plugins, from the tree, with none failed.
 import { describe } from "bun:test"
-import { Data, Effect, FileSystem, Match, Option, Schedule, Schema } from "effect"
+import { Data, Effect, FileSystem, Match, Option, Predicate, Schedule, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { Base64 } from "effect/encoding"
 import { HttpClient, HttpClientRequest } from "effect/http"
@@ -91,10 +91,10 @@ describe.skipIf(!forkRuns)("a build's plugin tree, loaded by real OpenCode", () 
         // sessions (scripts/daily.ts `treeOverlay`, since e7b16150, on every host since c32fc900), primary and modelless.
         const Agent = Schema.Struct({ model: Schema.optionalKey(Schema.String), mode: Schema.optionalKey(Schema.String) })
         const settings = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ agents: Schema.Record(Schema.String, Agent), providers: Schema.Unknown })))(yield* fs.readFileString(`${tree}/config/opencode.json`))
-        const withModel = Object.entries(settings.agents).filter(([, agent]) => agent.model !== undefined)
+        const withModel = Object.entries(settings.agents).filter(([, agent]) => Predicate.isString(agent.model))
         expect(withModel.map(([id]) => id).toSorted()).toEqual(["implementor", "verifier", "worker"])
-        expect(withModel.every(([, agent]) => agent.model!.length > 0)).toBe(true)
-        expect(Object.entries(settings.agents).filter(([, agent]) => agent.model === undefined).map(([id, agent]) => [id, agent.mode]).toSorted()).toEqual([
+        expect(withModel.every(([, agent]) => Predicate.isString(agent.model) && agent.model.length > 0)).toBe(true)
+        expect(Object.entries(settings.agents).filter(([, agent]) => !Predicate.isString(agent.model)).map(([id, agent]) => [id, agent.mode]).toSorted()).toEqual([
           ["bun", "primary"],
           ["luau", "primary"],
           ["psycho", "primary"],
