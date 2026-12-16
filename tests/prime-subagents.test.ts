@@ -57,8 +57,8 @@ function expectSubagent(frame: ReadonlyArray<string>, worker: (typeof WORKERS)[n
   const text = frame.join("\n")
   expect(text).toContain("You are a subagent spawned by another session.")
   expect(text).toContain(worker.brief)
-  // Its thought is the first node of its step's tree, as in the main session.
-  expect(text).toContain(`  ● Thought\n  └ thinking  Check ${worker.title.toLowerCase()} first.`)
+  // Its thought stands before the calls it led to, a `∴` block, as in the main session (13660b87).
+  expect(text).toContain(`  ∴ Check ${worker.title.toLowerCase()} first.`)
   expect(text).toContain(`Looking at ${worker.title.toLowerCase()}.`)
   expect(text).toContain(`● Ran printf '${worker.brief}\\n'`)
   expect(text).toMatch(/Executing · \d+s/)
