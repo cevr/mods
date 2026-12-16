@@ -58,6 +58,11 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
    * answers again, which ends it at once.
    */
   const outages = new Map<string, Outage>()
+  /**
+   * The starts (by call: a launch id less its last part, its try's time) held because the pool did not answer: each
+   * one's next reservation is a retry, so the pool passes a peer it found silent, and no start waits on one twice.
+   */
+  const unanswered = new Set<string>()
   const heldOn = (providerID: string, cause: string, retryMs: number, unanswered: boolean) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
@@ -87,18 +92,20 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
       if (Option.isNone(reserve)) return yield* legacy
       const now = yield* Clock.currentTimeMillis
       const outage = outages.get(providerID)
+      const call = callOf(launchID)
       if (outage?.unanswered === true && now < outage.until) {
         outage.held += 1
+        unanswered.add(call)
         return heldReply(outage.cause, outage.until)
       }
-      return yield* reserve.value(outage?.unanswered === true ? { ...input, retry: true } : input).pipe(
+      return yield* reserve.value(unanswered.has(call) ? { ...input, retry: true } : input).pipe(
         Effect.timeoutOption(RESERVE_TIMEOUT),
         Effect.flatMap((answer): Effect.Effect<PaceReply> => Option.match(answer, {
-          onNone: () => heldOn(providerID, `the pool did not answer in ${RESERVE_TIMEOUT}`, UNANSWERED_RETRY_MS, true),
-          onSome: (value) => Option.match(decode(value), {
+          onNone: () => Effect.andThen(Effect.sync(() => unanswered.add(call)), heldOn(providerID, `the pool did not answer in ${RESERVE_TIMEOUT}`, UNANSWERED_RETRY_MS, true)),
+          onSome: (value) => Effect.andThen(Effect.sync(() => unanswered.delete(call)), Option.match(decode(value), {
             onNone: () => heldOn(providerID, `the pool's answer is not one: ${clip(JSON.stringify(value) ?? String(value))}`, FAILED_RETRY_MS, false),
             onSome: (pace) => Effect.as(answered(providerID), Answered.make({ pace })),
-          }),
+          })),
         })),
         Effect.catchCause((cause): Effect.Effect<PaceReply> => { if (absent(cause)) return legacy; return heldOn(providerID, `the pool failed: ${whyOf(cause)}`, FAILED_RETRY_MS, false) }),
       )
@@ -129,6 +136,9 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
     ),
   })
 }
+
+/** A start's call, the same on each of its tries: its launch id less its last part (the try's time, orchestrate model.ts `negotiate`). */
+const callOf = (launchID: string) => launchID.slice(0, Math.max(0, launchID.lastIndexOf("/"))) || launchID
 
 /** How long the pool has to answer a launch reservation: it may wait on a silent peer's lease answer (10 s) first. */
 const RESERVE_TIMEOUT = "25 seconds"
