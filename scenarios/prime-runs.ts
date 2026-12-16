@@ -8,7 +8,7 @@
 // It writes, under SCENARIO_OUT:
 // - `runs-running`: the long command runs, after the text;
 // - `runs`: the finished turn, in Details mode;
-// - `runs-all` and `runs-overview` after each Ctrl+O.
+// - `runs-all` at Ctrl+O's last level (open: two presses since c42926ac; the packed overview level went in 030b3d5b).
 // Each frame is a `.txt` of its text and a `.json` of its styled lines.
 import { Deferred, Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
@@ -97,10 +97,9 @@ export default OpenCodeDriver.use(
       yield* until("runs", (frame) => frame.includes("the notes say ship it") && !frame.includes("Executing"))
       yield* Effect.sleep("500 millis")
       yield* save("runs")
-      for (const mode of ["all", "overview"]) {
-        yield* ui.press("o", { ctrl: true })
-        yield* Effect.sleep("300 millis")
-        yield* save(`runs-${mode}`)
-      }
+      yield* ui.press("o", { ctrl: true })
+      yield* ui.press("o", { ctrl: true })
+      yield* until("runs-all", (frame) => frame.includes("✓ read · notes.md"))
+      yield* save("runs-all")
     }),
 )

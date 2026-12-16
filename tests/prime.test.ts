@@ -6,7 +6,6 @@ import { readScratchFileSync as readFileSync } from "./read-path.ts"
 import { join } from "node:path"
 import { owned } from "./owned.ts"
 import { keptScratch } from "./scratch.ts"
-import { timedRows, withoutTurnTime } from "./turn-time.ts"
 import { hangGuard } from "./hang-guard.ts"
 
 const fork = process.env.OPENCODE_DEV
@@ -23,7 +22,7 @@ type Saved = { text: string; lines: ReadonlyArray<string>; frame: Frame }
 
 const root = join(import.meta.dir, "..")
 const label = "prime"
-const frames: Record<"running" | "details" | "all" | "overview", Saved> = {} as never
+const frames: Record<"running" | "details" | "all", Saved> = {} as never
 
 // Prime's palette, from prime-agent-ui.md and the measured render.
 const ERROR = "#d06f82"
@@ -105,7 +104,6 @@ describe.skipIf(!fork)("the Prime look on the demo scenario (OPENCODE_DEV)", () 
     frames.running = load(out, `${label}-running`)
     frames.details = load(out, label)
     frames.all = load(out, `${label}-all`)
-    frames.overview = load(out, `${label}-overview`)
   }), hangGuard("acceptance"))
 
   test("the top bar centres the title and the cost", kept.test(() => {
@@ -136,26 +134,18 @@ describe.skipIf(!fork)("the Prime look on the demo scenario (OPENCODE_DEV)", () 
     expect((span?.attributes ?? 0) & 1).toBe(1)
   }))
 
-  test("one blank row parts the prompt from what follows, at every level but Overview", kept.test(() => {
+  test("one blank row parts the prompt from what follows, at every level", kept.test(() => {
     const prompt = (saved: Saved) => indexOf(saved, /^ ┃ \S.*always on the last attempt\.$/)
-    // The first step thought, then answered: its thought is a one-node group under the prompt.
-    expect(frames.details.lines.slice(prompt(frames.details) + 1, prompt(frames.details) + 3)).toEqual([
-      "",
-      "  ● Thought",
-    ])
-    expect(frames.all.lines.slice(prompt(frames.all) + 1, prompt(frames.all) + 3)).toEqual([
-      "",
-      "  ● Thought",
-    ])
-    expect(frames.overview.lines[prompt(frames.overview) + 1]).toBe("  Reading the retry test and its helper.")
+    // The first step thought, then answered: its thought is a `∴` block under the prompt (13660b87).
+    for (const saved of [frames.details, frames.all])
+      expect(saved.lines.slice(prompt(saved) + 1, prompt(saved) + 3)).toEqual(["", "  ∴ Look at the test first, then spawn a reviewer."])
   }))
 
   test("Details: each model step is a group of its own; a step's calls share its header; a lone call is one line", kept.test(() => {
     const details = frames.details
     const rows = [
-      // A step that thought, then answered: a one-node tree, its thought folded to a line, faint.
-      "  ● Thought",
-      "  └ thinking  Look at the test first, then spawn a reviewer.",
+      // A step that thought, then answered: the thought a faint `∴` block before what it led to (13660b87).
+      "  ∴ Look at the test first, then spawn a reviewer.",
       "  Reading the retry test and its helper.",
       "  ● Ran printf 'test_net.py F\\n1 failed\\n'",
       "    │ test_net.py F",
@@ -169,9 +159,9 @@ describe.skipIf(!fork)("the Prime look on the demo scenario (OPENCODE_DEV)", () 
       "      3           try:",
       "  ● Ran code-reviewer",
       "    │ ✉ Agent message · ↓ code-reviewer",
-      // OpenCode runs every subagent in the background: its answer comes back as a completion notice group,
-      // its header alone below All (the owner's scrawl of 2026-11-12).
-      "  ● General finished · code-reviewer",
+      // OpenCode runs every subagent in the background: its answer comes back as a completion notice, one more
+      // member of the notice line below All (90424caf).
+      "  ● 1 agent finished",
       // The step that made two calls in parallel: one header, a tree row per call.
       "  ✗ Searched 1 pattern · read 1 file · 1 failed",
       "  ├ Searched /retries/ in src",
@@ -186,19 +176,17 @@ describe.skipIf(!fork)("the Prime look on the demo scenario (OPENCODE_DEV)", () 
     })
     expect(at).toEqual([...at].sort((a, b) => a - b))
     // Each step's group stacks tight; the next step's group opens a blank row below it.
-    expect(at[1]).toBe(at[0]! + 1)
-    expect(at.slice(7, 12)).toEqual(Array.from({ length: 5 }, (_, index) => at[7]! + index))
-    expect(at.slice(15, 19)).toEqual(Array.from({ length: 4 }, (_, index) => at[15]! + index))
-    expect(details.lines[at[12]! - 1]).toBe("")
+    expect(at.slice(6, 11)).toEqual(Array.from({ length: 5 }, (_, index) => at[6]! + index))
+    expect(at.slice(14, 18)).toEqual(Array.from({ length: 4 }, (_, index) => at[14]! + index))
+    expect(details.lines[at[11]! - 1]).toBe("")
+    expect(details.lines[at[13]! - 1]).toBe("")
     expect(details.lines[at[14]! - 1]).toBe("")
-    expect(details.lines[at[15]! - 1]).toBe("")
     expect(details.text).not.toContain("Approved: the loop now makes every attempt.")
-    // Answer text and a group sit a blank row apart.
-    expect(details.lines[at[2]! - 1]).toBe("")
-    expect(details.lines[at[7]! - 1]).toBe("")
-    expect(details.lines[at[19]! - 1]).toBe("")
-    // The thought's label reads as a call row's verb does; its words are faint.
-    expect(cell(details, "└ thinking", 2).fg).toBe(MUTED)
+    // Answer text, a thought and a group sit a blank row apart.
+    expect(details.lines[at[1]! - 1]).toBe("")
+    expect(details.lines[at[6]! - 1]).toBe("")
+    expect(details.lines[at[18]! - 1]).toBe("")
+    // The thought's words are faint.
     expect(cell(details, "Look at the test first").fg).toBe(FAINT)
     // Details keeps the diff's far context collapsed, and the call's background-start answer.
     expect(details.text).not.toContain("backoff(i)")
@@ -258,8 +246,10 @@ describe.skipIf(!fork)("the Prime look on the demo scenario (OPENCODE_DEV)", () 
       // The call's own answer is OpenCode's background-start note; the reviewer's answer is its completion notice.
       "  ✓ subagent · Review the diff in src/net.py. · ↑ 1 ↓ 4 lines · <t>",
       "    │ ✉ Agent message · ↓ code-reviewer",
-      "  ● General finished · code-reviewer",
-      "  └ Approved: the loop now makes every attempt.",
+      // At All the notice line opens: the notice's own row, the reviewer's answer under it (90424caf).
+      "  ● 1 agent finished",
+      "    ● General finished · code-reviewer",
+      "    └ Approved: the loop now makes every attempt.",
       // The step with two parallel calls keeps its header and tree.
       "  ✗ Searched 1 pattern · read 1 file · 1 failed",
       "  ├ ✓ grep · retries in src · ↑ 1 ↓ 5 lines · <t>",
@@ -273,48 +263,17 @@ describe.skipIf(!fork)("the Prime look on the demo scenario (OPENCODE_DEV)", () 
     })
     expect(at).toEqual([...at].sort((a, b) => a - b))
     // The rail runs unbroken from the group's first row to its last, through every body, and stops there.
-    const first = at[11]!
-    const last = at[13]!
+    const first = at[12]!
+    const last = at[14]!
     for (const line of all.lines.slice(first, last + 1)) expect(line).toMatch(/^ {2}[├│└](?: |$)/)
     expect(all.lines[last + 1]).toBe("")
-    // All opens the thought whole, hung under its node as a call's body hangs.
-    const thought = indexOf(all, row("  └ thinking"))
-    expect(all.lines.slice(thought - 1, thought + 2)).toEqual([
-      "  ● Thought",
-      "  └ thinking",
-      "    Look at the test first, then spawn a reviewer.",
-    ])
+    // All opens the thought whole: it is short, so it reads as below All.
+    expect(all.lines).toContain("  ∴ Look at the test first, then spawn a reviewer.")
     // The subagent's result envelope never shows.
     expect(all.text).not.toContain("<subagent")
     expect(all.text).not.toContain("<background-result")
   }))
 
-  test("Overview: each group is its header, plus a row per failure; no thinking, no diffs, no blank rows", kept.test(() => {
-    const overview = frames.overview
-    expect(overview.text).not.toContain("Ctrl+O to")
-    expect(overview.text).not.toContain("Look at the test first")
-    expect(overview.text).not.toContain("range(retries - 1)")
-    const rows = [
-      "  Reading the retry test and its helper.",
-      "  ● Ran 1 command",
-      "  The backoff loop exits one attempt early. Patching it.",
-      // A header per step.
-      "  ● Edited 1 file",
-      "  ● Ran 1 agent",
-      "  ● General finished · code-reviewer",
-      "  ✗ Searched 1 pattern · read 1 file · 1 failed",
-      // The failure row: what failed, its failure word, then the reason.
-      "  └ Read out/traces.jsonl · failed · File not found: out/traces.jsonl",
-      "  The fix is in. 1 file changed, reviewer approved.",
-    ]
-    // Each turn's end time (tests/turn-time.ts) shows once its completion arrives: the frame may hold it or not.
-    const shown = withoutTurnTime(overview.lines)
-    const first = shown.findIndex((line) => row(rows[0]!).test(line))
-    expect(first).toBeGreaterThan(0)
-    rows.forEach((line, index) => expect(shown[first + index]).toMatch(row(line)))
-    // Where one shows, it closes a turn: the parent's, once the reviewer starts, and the last.
-    for (const end of timedRows(overview.lines)) expect(["  ● Ran 1 agent", rows.at(-1)]).toContain(end)
-  }))
 
   test("the splash stays on screen in every mode", kept.test(() => {
     for (const saved of Object.values(frames)) {

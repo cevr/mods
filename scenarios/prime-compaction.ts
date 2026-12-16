@@ -6,8 +6,9 @@
 // Run: OPENCODE_DEV=<opencode checkout> OPENCODE_DRIVE_MEDIA_DIR=<dir> bunx opencode-drive run scenarios/prime-compaction.ts
 //
 // It writes, under SCENARIO_OUT:
-// - `compaction`: the compacted session, in Details mode;
-// - `compaction-all` and `compaction-overview` after each Ctrl+O.
+// - `compaction`: the compacted session, at Ctrl+O's first level (collapsed);
+// - `compaction-all` at its last (open, two presses: collapsed, thoughts, open since c42926ac), and
+//   `compaction-overview` one press on, back at the first.
 // Each frame is a `.txt` of its text and a `.json` of its styled lines.
 import { Effect, Schedule, Stream } from "effect"
 import { readFileSync, writeFileSync } from "node:fs"
@@ -78,6 +79,7 @@ export default OpenCodeDriver.use(
       yield* until("compaction", (frame) => /◇ Compacted · .* · \d/.test(frame))
       yield* Effect.sleep("500 millis")
       yield* save("compaction")
+      yield* ui.press("o", { ctrl: true })
       yield* ui.press("o", { ctrl: true })
       yield* until("compaction-all", (frame) => frame.includes(SUMMARY_LINE))
       yield* save("compaction-all")

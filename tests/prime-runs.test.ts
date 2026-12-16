@@ -18,9 +18,9 @@ const fork = process.env.OPENCODE_DEV
 if (!fork) console.warn("tests/prime-runs.test.ts: skipped. Set OPENCODE_DEV to the prime-look fork to run it.")
 
 const root = join(import.meta.dir, "..")
-const names = ["running", "details", "all", "overview"] as const
-const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { running: [], details: [], all: [], overview: [] }
-const files = { running: "runs-running", details: "runs", all: "runs-all", overview: "runs-overview" }
+const names = ["running", "details", "all"] as const
+const frames: Record<(typeof names)[number], ReadonlyArray<string>> = { running: [], details: [], all: [] }
+const files = { running: "runs-running", details: "runs", all: "runs-all" }
 
 /** The hint line's index: the row right above the composer's rail, the frame's last run of ` ┃` rows. */
 function hintAt(frame: ReadonlyArray<string>) {
@@ -112,17 +112,4 @@ describe.skipIf(!fork)("a message between two calls starts a new group in the Pr
     expect(at).toEqual([...at].sort((a, b) => a - b))
   }))
 
-  test("Overview: a header per group, between the messages that end them", kept.test(() => {
-    expect(transcript(frames.overview)).toEqual([
-      " ┃ Check the build, then run the long suite.",
-      "  ● Ran 2 commands",
-      "  ● Ran 1 command",
-      "  Both builds pass. Running the long suite.",
-      "  ● Ran 1 command",
-      " ┃ Also read the notes file.",
-      "  ● Read 1 file",
-      "  Suite passed; the notes say ship it.",
-    ])
-    for (const end of timedRows(rows(frames.overview))) expect(end).toBe("  Suite passed; the notes say ship it.")
-  }))
 })

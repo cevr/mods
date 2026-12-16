@@ -4,7 +4,7 @@
 // It writes, under SCENARIO_OUT and named by SCENARIO_LABEL:
 // - `<label>-running`: while the reviewer subagent works;
 // - `<label>`: the finished turn, in Details mode;
-// - with SCENARIO_CYCLE=1, `<label>-all` and `<label>-overview` after each Ctrl+O.
+// - with SCENARIO_CYCLE=1, `<label>-all` at Ctrl+O's last level (open).
 // With SCENARIO_WINDOW=<tokens>, each primary agent compacts at that window (see `WINDOW`).
 // Each frame is a `.txt` of its text and a `.json` of its styled lines.
 import { Deferred, Effect, Schedule, Stream } from "effect"
@@ -54,6 +54,9 @@ export default OpenCodeDriver.use(
     config: {
       autoupdate: false,
       username: "Demo",
+      // The model calls shell, grep and read directly: the fork's full Code Mode, on by default in a dev build since its
+      // upstream merge 0e81def729, would run them inside execute and hide grep (tool/model-policy.ts).
+      experimental: { full_codemode: false },
       providers: { simulation: { models: { "gpt-sim-model": { limit: { context: 262_144, output: 16_000 } } } } },
     },
     tuiConfig: {
@@ -196,12 +199,13 @@ export default OpenCodeDriver.use(
       }).pipe(Effect.ignore)
       yield* Effect.sleep("500 millis")
       yield* save(label)
-      // SCENARIO_CYCLE=1 presses Ctrl+O twice: Details -> All -> Overview.
-      if (process.env.SCENARIO_CYCLE)
-        for (const mode of ["all", "overview"]) {
-          yield* ui.press("o", { ctrl: true })
-          yield* Effect.sleep("300 millis")
-          yield* save(`${label}-${mode}`)
-        }
+      // SCENARIO_CYCLE=1 presses Ctrl+O twice, to its last level (collapsed -> thoughts -> open since c42926ac; the
+      // packed overview level went in 030b3d5b): All.
+      if (process.env.SCENARIO_CYCLE) {
+        yield* ui.press("o", { ctrl: true })
+        yield* ui.press("o", { ctrl: true })
+        yield* until(`${label}-all`, (frame) => text(frame).includes("✓ patch · src/net.py"))
+        yield* save(`${label}-all`)
+      }
     }),
 )
