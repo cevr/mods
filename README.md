@@ -639,27 +639,13 @@ boots (`opencode/build.ts`, `filestore/upstream.ts`); never per frame.
 `tests/update-badge.test.ts` proves both on a real TUI.
 
 A model step's tool calls are one group: a header over a `├`/`└` tree,
-ended early by answer text. The step's thought is the tree's first node, its
-label in a tool name's colour and its first line faint; at All (Ctrl+O) the
-whole thought hangs under it. A step that only thinks is a one-node group
-headed `Thought` (`Thinking` while it streams, the glyph blinking in the
-accent). The Overview shows no thoughts. A finished worker's notice is a
-group too, its result the body; below All it is its header alone until a
-click opens the whole answer in place (the next click closes it; Enter on
-the worker's row in the dock opens its session), and All hangs every body:
-
-```
-● Read 1 file · ran 1 command
-├ thinking  Planning the check
-├ Read money.py
-└ Ran printf '1 passed\n'
-
-● General finished · Fix CSV quoting
-└ CSV quoting fixed.
-  Quoted fields keep their commas.
-```
-
-`tests/prime-thoughts.test.ts` runs `scenarios/prime-thoughts.ts` for both.
+ended early by answer text. A thought stands between the runs of calls it
+came between as a short faint block led by `∴`, cut at two lines below All
+and whole at All (`group.ts` `thoughtBlock`, `tui/tools.tsx`). A finished
+worker's notice is one more member of the notice line that tallies a run of
+notices (`● 1 agent finished`, `notices.ts`); a click or Ctrl+O's last
+level opens each notice's own row and the worker's answer under it.
+`cmd/prime/prime-thoughts.sim.test.tsx` and `tests/prime.test.ts` hold both.
 
 A compaction reads as one line below All, such as
 `◇ Compacted automatically · 171k → 6k tokens · 12.0s` (`compaction.ts`,
