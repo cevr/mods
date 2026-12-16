@@ -1,3 +1,5 @@
+// @reads all
+// @reads-reason computed read at mods/pool/provider/core-law.ts: const entries = (yield* fs.readDirectory(whole)).filter((entry) => entry !== "node_modules")
 // The core law holds at zero in the gate: no core file of the pool names a
 // provider, and the host list reads only what it may (core-law.ts `program`,
 // over the repository as `bun mods/pool/provider/core-law.ts` reads it).
