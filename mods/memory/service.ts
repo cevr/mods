@@ -79,6 +79,8 @@ export class Sessions extends Context.Service<
  * - `intend` records a tree about to be removed; `unfinished` answers, by tree, oldest first, its sessions not yet `gone`.
  * - `gone` marks sessions of intended trees removed at `now`; `removedAt` answers when one went, none for one never
  *   intended or not yet gone.
+ * - `busyAt` answers when the last pass ran while the host was busy (running >= busy), none for never;
+ *   `markBusy` records `at` as that time, so at most one busy pass runs a minute.
  */
 export class RetentionLedger extends Context.Service<
   RetentionLedger,
@@ -91,6 +93,9 @@ export class RetentionLedger extends Context.Service<
     /** Where the last pass stopped among the stale trees (the last tree it looked at), none to start from the oldest. */
     readonly cursor: Effect.Effect<Option.Option<Cursor>, MemoryStoreFailed>
     readonly advance: (cursor: Option.Option<Cursor>) => Effect.Effect<void, MemoryStoreFailed>
+    /** When the last pass ran while the host was busy, none for never; at most one such pass a minute runs. */
+    readonly busyAt: Effect.Effect<Option.Option<number>, MemoryStoreFailed>
+    readonly markBusy: (at: number) => Effect.Effect<void, MemoryStoreFailed>
     /** The sessions a kept memory note was drawn from (its ranges'): their trees stay while the note does. */
     readonly noted: Effect.Effect<ReadonlySet<string>, MemoryStoreFailed>
   }
