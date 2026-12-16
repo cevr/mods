@@ -462,7 +462,13 @@ const listingOf = (entry: Entry, now: number): string => {
       `- ${entry.id}: latch · the ${entry.subagent.agent} subagent "${entry.subagent.description}" (sessionID: ${entry.child})`,
       `held by ${holdOf(entry)}: ${entry.reason}`,
       `opens ${inOf(entry.opensAt, now)}`,
-      ...(entry.recheckAt < entry.opensAt ? [`asked again ${inOf(entry.recheckAt, now)}`] : []),
+      ...Option.match(Option.fromUndefinedOr(entry.unasked), {
+        onNone: () => (entry.recheckAt < entry.opensAt ? [`asked again ${inOf(entry.recheckAt, now)}`] : []),
+        onSome: (unasked) => [
+          `its opener could not be asked ${unasked.count === 1 ? "once" : `${unasked.count} times`} since ${formatNotificationTime(unasked.since)}: ${unasked.why}`,
+          `asked again ${inOf(unasked.nextAt, now)}`,
+        ],
+      }),
     ].join(" · ")
   if (entry.kind === "job")
     return `- ${entry.id}: job · \`${entry.command}\` in ${entry.cwd} · started ${formatNotificationTime(entry.setAt)} · note: ${entry.note} · job({ action: "check", id: "${entry.id}" }) reads it`

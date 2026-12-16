@@ -50,6 +50,11 @@ export const Latch = Schema.Struct({
   recheckAt: Schema.Number,
   /** The opener's own, kept as it gave it and handed back on each open. */
   context: Schema.Record(Schema.String, Schema.Json),
+  /**
+   * The opener could not be asked of it since it was last decided: how many times in a row, since when, why the last
+   * time, and when it is asked again. None once the opener answers.
+   */
+  unasked: Schema.optionalKey(Schema.Struct({ count: Schema.Number, since: Schema.Number, why: Schema.String, nextAt: Schema.Number })),
 })
 export type Latch = typeof Latch.Type
 

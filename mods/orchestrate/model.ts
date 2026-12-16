@@ -24,7 +24,7 @@
 // read or write (the Sabbath's, a pace's) is on that fixed clock, so the
 // times a latch hands the wakes are moved onto the system's by how far the
 // fixed clock is behind it at that moment. Without one, they move by nothing.
-import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Layer, Match, Option, Predicate, Result, Schema, Semaphore } from "effect"
+import { Array as Arr, Clock, Context, Deferred, Duration, Effect, Exit, FiberSet, Layer, Match, Option, Predicate, Result, Schema, Semaphore } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import * as CallLine from "./call-line.ts"
 import {
@@ -144,6 +144,8 @@ export interface LatchOpen {
   readonly description: string
   readonly prompt: string
   readonly model?: string
+  /** The wake's `recheckAt` when it asked: an ask at or before the last decision is that decision's again. */
+  readonly recheckAt?: number
   /** The context `startSubagent` kept with the latch. */
   readonly context: { readonly [key: string]: unknown }
 }
@@ -190,6 +192,10 @@ export class Orchestrate extends Context.Service<
 const SUBAGENT = "subagent"
 /** How long an open waits for the others the wakes hand in at the same opening, before the earliest held is decided. */
 const OPEN_GATHER_MS = 250
+/** How long a latch's last answer is kept for its wake to read again (an answer lost on the way, a stalled loop). */
+const KEPT_MS = 10 * 60_000
+/** An admitted open: its child's start, run after the decision, outside the turnstile. */
+interface Starting { readonly outcome: "starting"; readonly start: Effect.Effect<OpenAnswer> }
 
 export const layer = (config: Config) =>
   Layer.effect(
@@ -718,41 +724,104 @@ export const layer = (config: Config) =>
        * starts and continued rounds alike: the opens the wakes hand in at one opening are gathered for `OPEN_GATHER_MS`,
        * then decided one at a time, earliest held first. A start the first one makes can move the pace's line: the next
        * is then held again by itself at the new opening, never refused.
+       *
+       * An open is idempotent and its answer is kept (`decided`), so a due latch never depends on a round trip a
+       * stalled loop loses: an ask of a latch already waiting or being decided joins it; an ask whose wake state
+       * predates the last decision (its `recheckAt` at or before it: the wake never applied that answer) gets that
+       * answer again, decided once; a caller that goes away (the wake's timeout, a stall) leaves its latch waiting in its
+       * place, decided all the same. A latch told it is held until a time, whose wake has not come back by then (its
+       * answer lost), is decided in its place when an open runs, so a later-held one never opens before it. The
+       * admission is decided under the turnstile, in order; the child's start (a prompt, which a stalled loop makes
+       * slow) runs after it, outside, so it holds no other latch's decision.
        */
       const turnstile = yield* Semaphore.make(1)
-      const queued: Array<{ readonly setAt: number; readonly order: number; readonly latch: LatchOpen; readonly answer: Deferred.Deferred<OpenAnswer> }> = []
+      interface Waiting { readonly setAt: number; readonly order: number; readonly latch: LatchOpen; readonly answer: Deferred.Deferred<OpenAnswer> }
+      interface Decided { readonly at: number; readonly answer: OpenAnswer; readonly latch: LatchOpen }
+      /** Latches waiting for their decision, or being decided or started, by child: one each. */
+      const waiting = new Map<string, Waiting>()
+      /** The queue of waiting latches not yet taken for a decision. */
+      const queued: Array<Waiting> = []
+      /** Each latch's last answer, by child, kept for its wake to read again until `KEPT_MS` after it. */
+      const decided = new Map<string, Decided>()
       let arrived = 0
+      const wait = (latch: LatchOpen) => {
+        const known = waiting.get(latch.child)
+        if (known !== undefined) return known
+        const entry: Waiting = { setAt: latch.setAt, order: arrived++, latch, answer: Deferred.makeUnsafe<OpenAnswer>() }
+        waiting.set(latch.child, entry)
+        queued.push(entry)
+        return entry
+      }
+      /** When each latch's wake last asked, by child: a latch whose wake stopped asking (withdrawn, moved, gone) is let go. */
+      const askedAt = new Map<string, number>()
+      /** Each held latch's own time at the opener: it is decided then, asked or not (`due`); a timer a later decision replaced does nothing. */
+      const timers = yield* FiberSet.make()
+      const times = new Map<string, number>()
+      let timed = 0
+      const prune = (now: number) =>
+        Effect.sync(() => {
+          for (const [child, kept] of decided) if (kept.at + KEPT_MS <= now) decided.delete(child)
+          for (const [child, at] of askedAt) if (at + KEPT_MS <= now && !waiting.has(child)) askedAt.delete(child)
+        })
+      /**
+       * A held latch's time came: decided in its place, in its turn, whether its wake asks or not (its answer lost, its
+       * loop stalled), so it never waits on a round trip and a later-held one never opens before it. Its wake reads the
+       * answer when it asks. A latch whose wake has not asked for KEPT_MS is let go.
+       */
+      const due = (latch: LatchOpen) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          if ((askedAt.get(latch.child) ?? Number.NEGATIVE_INFINITY) + KEPT_MS <= now) return
+          const entry = wait(latch)
+          yield* Effect.sleep(Duration.millis(OPEN_GATHER_MS))
+          yield* drive(entry)
+        })
+      /** The entry's answer: kept and handed to its callers; a decision that died is handed on as it died, and kept not. A held one is decided again at its time. */
+      const settle = (entry: Waiting, exit: Exit.Exit<OpenAnswer>) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          if (Exit.isSuccess(exit)) decided.set(entry.latch.child, { at: now, answer: exit.value, latch: entry.latch })
+          if (waiting.get(entry.latch.child) === entry) waiting.delete(entry.latch.child)
+          yield* Deferred.done(entry.answer, exit)
+          const mine = ++timed
+          times.set(entry.latch.child, mine)
+          if (Exit.isSuccess(exit) && exit.value.outcome === "held") {
+            const wait = Duration.millis(Math.max(0, exit.value.recheckAt - now))
+            yield* FiberSet.run(timers, Effect.andThen(Effect.sleep(wait), Effect.suspend(() => (times.get(entry.latch.child) === mine ? due(entry.latch) : Effect.void))))
+          } else times.delete(entry.latch.child)
+        })
+      /** Decide the earliest waiting latch under the turnstile; an admitted one's start runs on, outside it. */
+      const decideNext = turnstile.withPermits(1)(
+        Effect.gen(function* () {
+          yield* prune(yield* Clock.currentTimeMillis)
+          queued.sort((left, right) => left.setAt - right.setAt || left.order - right.order)
+          const next = queued.shift()
+          if (next === undefined) return
+          const decision = yield* Effect.exit(decideOpen(next.latch))
+          if (Exit.isFailure(decision)) return yield* settle(next, Exit.failCause(decision.cause))
+          if (decision.value.outcome !== "starting") return yield* settle(next, Exit.succeed(decision.value))
+          yield* Effect.forkDetach(Effect.flatMap(Effect.exit(decision.value.start), (exit) => settle(next, exit)))
+        }).pipe(Effect.uninterruptible),
+      )
+      /** Decide the earliest waiting ones until `entry` is decided: each decided once, in order. */
+      const drive = (entry: Waiting): Effect.Effect<OpenAnswer> =>
+        Effect.gen(function* () {
+          while (!(yield* Deferred.isDone(entry.answer)) && queued.includes(entry)) yield* decideNext
+          return yield* Deferred.await(entry.answer)
+        })
       const openLatch = (latch: LatchOpen): Effect.Effect<OpenAnswer> =>
         Effect.gen(function* () {
-          const answer = yield* Deferred.make<OpenAnswer>()
-          const entry = { setAt: latch.setAt, order: arrived++, latch, answer }
-          queued.push(entry)
-          // A caller that goes away before its entry is decided takes nothing with it: its entry leaves the queue,
-          // and a decision another caller has already taken is uninterruptible and finishes its own answer.
-          const leave = Effect.sync(() => {
-            const at = queued.indexOf(entry)
-            if (at >= 0) queued.splice(at, 1)
-          })
-          return yield* Effect.gen(function* () {
-            yield* Effect.sleep(Duration.millis(OPEN_GATHER_MS))
-            // Each open that came decides the earliest held one waiting, so every one is decided once, in order.
-            yield* turnstile.withPermits(1)(
-              Effect.suspend(() => {
-                queued.sort((left, right) => left.setAt - right.setAt || left.order - right.order)
-                return Option.match(Option.fromUndefinedOr(queued.shift()), {
-                  onNone: () => Effect.void,
-                  onSome: (next) =>
-                    Effect.uninterruptible(
-                      Effect.flatMap(Effect.exit(decideOpen(next.latch)), (exit) => Deferred.done(next.answer, exit)),
-                    ).pipe(Effect.asVoid),
-                })
-              }),
-            )
-            return yield* Deferred.await(answer)
-          }).pipe(Effect.onInterrupt(() => leave))
+          const now = yield* Clock.currentTimeMillis
+          askedAt.set(latch.child, now)
+          const kept = decided.get(latch.child)
+          // The wake never applied this answer (it would have moved its recheck past the decision): the same answer.
+          if (kept !== undefined && !waiting.has(latch.child) && latch.recheckAt !== undefined && latch.recheckAt <= kept.at && kept.at + KEPT_MS > now) return kept.answer
+          const entry = wait(latch)
+          yield* Effect.sleep(Duration.millis(OPEN_GATHER_MS))
+          return yield* drive(entry)
         })
 
-      const decideOpen = Effect.fn("Orchestrate.openLatch")(function* (latch: LatchOpen): Effect.fn.Return<OpenAnswer> {
+      const decideOpen = Effect.fn("Orchestrate.openLatch")(function* (latch: LatchOpen): Effect.fn.Return<OpenAnswer | Starting> {
         const call = { sessionID: latch.parent, callID: latch.callID }
         // An open asked twice (the wakes lost the first answer) starts nothing twice.
         const since = Option.getOrUndefined(Option.liftPredicate(latch.setAt, () => latch.context.continuation === true))
@@ -820,6 +889,7 @@ export const layer = (config: Config) =>
         if (yield* sessions.withdrawnOf(latch.child)) return { outcome: "failed", message: "orchestrate: its start was withdrawn before it opened" }
         yield* log.append(CallLine.started(started, yield* at, asked))
         const on = started.model ?? latch.model
+        const start = Effect.gen(function* (): Effect.fn.Return<OpenAnswer> {
         const failed = yield* latches
           .start({
             parent: latch.parent,
@@ -839,6 +909,8 @@ export const layer = (config: Config) =>
         yield* finish({ call, child: latch.child, status: failed === undefined ? "running" : "error" })
         if (failed === undefined) yield* moveOnStart(started)
         return failed === undefined ? { outcome: "opened" } : { outcome: "failed", message: failed.message }
+        })
+        return { outcome: "starting", start } satisfies Starting
       })
 
       const useTool = Effect.fn("Orchestrate.useTool")(function* ({

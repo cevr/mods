@@ -20,7 +20,7 @@ import { Hold } from "@dotfiles/opencode-pool/status"
 import { sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { contextFor, isContext, type Loaded } from "./context.ts"
 import * as Forms from "./forms.ts"
-import { type Asked, type Login, type Message, makeHost, type ModelRef, type RpcFault, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
+import { type Asked, type Login, type Message, makeHost, type ModelRef, type RpcFaults, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
 import * as Provider from "./provider.ts"
 import { type JsonObject, type LogLine, makeRuntime, Owner, type Runtime, SimError } from "./runtime.ts"
 
@@ -33,6 +33,7 @@ export {
   type Message,
   type ModelRef,
   type RpcFault,
+  type RpcFaults,
   type Options,
   type Process,
   type Reply,
@@ -367,9 +368,9 @@ export const make = (worldOptions: WorldOptions) => {
      * A fault on one RPC method, from now on: its handler dies (the call fails, host law: RPC faults) or never answers
      * (the call waits on the caller's own timeout); `none` clears it.
      */
-    rpcFault: (id: string, method: string, fault: RpcFault | "none") =>
+    rpcFault: (id: string, method: string, fault: RpcFaults | "none") =>
       Effect.sync(() => {
-        host.record("rpc-fault", { id, method, fault })
+        host.record("rpc-fault", { id, method, fault: typeof fault === "function" ? "script" : fault })
         if (fault === "none") host.rpcFaults.delete(`${id}.${method}`)
         else host.rpcFaults.set(`${id}.${method}`, fault)
       }),
@@ -381,6 +382,8 @@ export const make = (worldOptions: WorldOptions) => {
       sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.runTool(session, host.mint("msg_"), { id: host.mint("call_"), name, input })))),
     /** Moves virtual time on by `ms`, every timer due on the way firing at its instant. */
     advance: (ms: number) => runtime.advance(ms).pipe(Effect.andThen(unmodelled)),
+    /** The server's event loop stalls for `ms`: nothing runs, then every timer due in it fires late (runtime `stall`). */
+    stall: (ms: number) => runtime.stall(ms).pipe(Effect.andThen(unmodelled)),
     until,
   }
 }

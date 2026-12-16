@@ -35,8 +35,38 @@ const absent = (cause: Cause.Cause<unknown>) => Option.exists(
 export type Reserve = (input: { readonly providerID: string; readonly model: string; readonly sessionID: string; readonly launchID: string }) => Effect.Effect<unknown, unknown>
 export type Bind = (input: { readonly launchID: string; readonly sessionID: string }) => Effect.Effect<unknown, unknown>
 
-export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bind = Option.none<Bind>()) =>
-  Layer.succeed(PoolPace, {
+/** How long a reservation the pool does not answer in time holds its start: inside the pool's memory of a silent peer (pool SILENT_PEER_MS, 30 s from its lease wait), so the next try passes that peer at once. */
+export const UNANSWERED_RETRY_MS = 10_000
+/** How long a reservation the pool failed or answered with no pace holds its start. */
+export const FAILED_RETRY_MS = 60_000
+
+/** Why the pool's launch agreement could not be had, until when the provider's starts are held on it, and how many were. */
+interface Outage { readonly cause: string; readonly until: number; held: number }
+
+export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bind = Option.none<Bind>()) => {
+  /**
+   * The agreement each provider could not have, with its cause: a start while it lasts is held on it at once, its
+   * next try at its end (one wait for the pool's answer for the lot, never one each behind the opener's turnstile);
+   * the first start after it asks again. Logged once when it begins (its cause), and once when the pool answers again.
+   */
+  const outages = new Map<string, Outage>()
+  const heldOn = (providerID: string, cause: string, retryMs: number) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      const known = outages.get(providerID)
+      const until = now + retryMs
+      if (known?.cause !== cause) yield* Effect.logWarning(`orchestrate: ${providerID}: launch agreement is unavailable: ${cause}; its starts are held and it is asked again at ${new Date(until).toISOString()}`)
+      outages.set(providerID, { cause, until, held: (known?.held ?? 0) + 1 })
+      return heldReply(cause, until)
+    })
+  const answered = (providerID: string) =>
+    Effect.suspend(() => {
+      const known = outages.get(providerID)
+      if (known === undefined) return Effect.void
+      outages.delete(providerID)
+      return Effect.logInfo(`orchestrate: ${providerID}: the pool answers launch agreements again (${known.held} starts were held on: ${known.cause})`)
+    })
+  return Layer.succeed(PoolPace, {
     reserveLaunch: Effect.fn("PoolPace.reserveLaunch")(function* (providerID: string, model: string, sessionID: string, launchID: string) {
       const input = { providerID, model: bareId(model), sessionID, launchID }
       // The orchestrator already obtained the legacy quote (or Codex's own
@@ -46,16 +76,23 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
         Effect.timeoutOption(TIMEOUT), Effect.ignoreCause,
         Effect.as(FailedOpen.make({ why: "pool does not support negotiated launches; kept the prior admission" })),
       )
-      const held = Clock.currentTimeMillis.pipe(Effect.map((now) => Answered.make({ pace: {
-        ok: false, measured: true, reason: "launch agreement is unavailable; no worker was started", retryAt: now + 60_000,
-      } })))
       if (Option.isNone(reserve)) return yield* legacy
+      const now = yield* Clock.currentTimeMillis
+      const outage = outages.get(providerID)
+      if (outage !== undefined && now < outage.until) {
+        outage.held += 1
+        return heldReply(outage.cause, outage.until)
+      }
       return yield* reserve.value(input).pipe(
-        Effect.timeoutOption("25 seconds"),
-        Effect.flatMap((answer): Effect.Effect<PaceReply> => Option.match(Option.flatMap(answer, decode), {
-          onNone: () => held, onSome: (pace) => Effect.succeed(Answered.make({ pace })),
+        Effect.timeoutOption(RESERVE_TIMEOUT),
+        Effect.flatMap((answer): Effect.Effect<PaceReply> => Option.match(answer, {
+          onNone: () => heldOn(providerID, `the pool did not answer in ${RESERVE_TIMEOUT}`, UNANSWERED_RETRY_MS),
+          onSome: (value) => Option.match(decode(value), {
+            onNone: () => heldOn(providerID, `the pool's answer is not one: ${clip(JSON.stringify(value) ?? String(value))}`, FAILED_RETRY_MS),
+            onSome: (pace) => Effect.as(answered(providerID), Answered.make({ pace })),
+          }),
         })),
-        Effect.catchCause((cause): Effect.Effect<PaceReply> => { if (absent(cause)) return legacy; return held }),
+        Effect.catchCause((cause): Effect.Effect<PaceReply> => { if (absent(cause)) return legacy; return heldOn(providerID, `the pool failed: ${whyOf(cause)}`, FAILED_RETRY_MS) }),
       )
     }),
     bindLaunch: (launchID, sessionID) => Option.match(bind, {
@@ -83,6 +120,14 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
       Effect.catchCause((cause) => Effect.logWarning("orchestrate: the pool was not told of a start", cause)),
     ),
   })
+}
+
+/** How long the pool has to answer a launch reservation: it may wait on a silent peer's lease answer (10 s) first. */
+const RESERVE_TIMEOUT = "25 seconds"
+
+/** A start held because the launch agreement could not be had: why, and its next try. */
+const heldReply = (cause: string, retryAt: number): PaceReply =>
+  Answered.make({ pace: { ok: false, measured: true, reason: `launch agreement is unavailable: ${cause}; no worker was started`, retryAt } })
 
 /** A model's bare id: `anthropic/claude-fable-5-2#high` → `claude-fable-5-2`. */
 const bareId = (model: string) => model.slice(model.indexOf("/") + 1).split("#")[0]!

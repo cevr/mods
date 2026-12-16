@@ -2,7 +2,7 @@
 // answers that fail open (no pool, a timeout, a failure, an answer that is
 // not a pace), each saying why.
 import { expect, test } from "bun:test"
-import { Effect, Fiber, Option } from "effect"
+import { Context, Effect, Fiber, Layer, Logger, Option } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { poolPaceLaws } from "../laws.ts"
@@ -122,3 +122,44 @@ test("a pool that does not answer in 8 seconds fails open as a timeout", () =>
       expect(yield* Fiber.join(reply)).toEqual({ _tag: "FailedOpen", why: "timeout: no answer in 8 seconds" })
     }).pipe(Effect.provide(TestClock.layer())),
   ))
+
+// An agreement the pool cannot give (it does not answer in 25 s, it fails, its answer is no pace) holds the start with
+// its cause and a real next try: logged once per cause, the starts meanwhile held on it at once (one wait for the lot,
+// not one each), and the first start at its end asks the pool again. A pool that does not answer is tried again inside
+// its memory of a silent peer (10 s), so that try passes the peer at once.
+it.effect("an agreement the pool cannot give holds its starts with the cause and a real next try, logged once, and is asked again then", () => Effect.gen(function* () {
+  const logs: Array<string> = []
+  let calls = 0
+  const answers: Array<"hang" | "fail" | "ok"> = ["hang", "fail", "ok"]
+  const reserve: OpenCodePoolPace.Reserve = () => Effect.suspend(() => {
+    calls += 1
+    const next = answers.shift() ?? "ok"
+    if (next === "hang") return Effect.never
+    if (next === "fail") return Effect.fail({ type: "rpc.internal", message: "store down" })
+    return Effect.succeed({ ok: true, measured: true, reason: "reserved" })
+  })
+  const pace = Context.get(yield* Layer.build(OpenCodePoolPace.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
+  const launch = (id: string) => pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4.1-flash", "parent", id)
+  const logged = Logger.layer([Logger.make((entry) => void logs.push(String(Array.isArray(entry.message) ? entry.message[0] : entry.message)))])
+  const first = yield* Effect.forkChild(launch("one").pipe(Effect.provide(logged)))
+  yield* TestClock.adjust("25 seconds")
+  const held = yield* Fiber.join(first)
+  const now = 25_000
+  expect(held).toEqual({ _tag: "Answered", pace: { ok: false, measured: true, reason: "launch agreement is unavailable: the pool did not answer in 25 seconds; no worker was started", retryAt: now + OpenCodePoolPace.UNANSWERED_RETRY_MS } })
+  // Meanwhile another start is held on the same cause at once, with the same next try, and the pool is not asked.
+  expect(yield* launch("two").pipe(Effect.provide(logged))).toEqual(held)
+  expect(calls).toBe(1)
+  // At its next try the pool is asked again; it fails: a new cause, logged, and its own next try.
+  yield* TestClock.adjust(OpenCodePoolPace.UNANSWERED_RETRY_MS)
+  const failed = yield* launch("three").pipe(Effect.provide(logged))
+  expect(failed).toMatchObject({ pace: { ok: false, reason: "launch agreement is unavailable: the pool failed: error: rpc.internal: store down; no worker was started", retryAt: now + OpenCodePoolPace.UNANSWERED_RETRY_MS + OpenCodePoolPace.FAILED_RETRY_MS } })
+  expect(calls).toBe(2)
+  yield* TestClock.adjust(OpenCodePoolPace.FAILED_RETRY_MS)
+  expect(yield* launch("four").pipe(Effect.provide(logged))).toMatchObject({ pace: { ok: true } })
+  expect(calls).toBe(3)
+  expect(logs).toEqual([
+    "orchestrate: opencode-go: launch agreement is unavailable: the pool did not answer in 25 seconds; its starts are held and it is asked again at 1970-01-01T00:00:35.000Z",
+    "orchestrate: opencode-go: launch agreement is unavailable: the pool failed: error: rpc.internal: store down; its starts are held and it is asked again at 1970-01-01T00:01:35.000Z",
+    "orchestrate: opencode-go: the pool answers launch agreements again (3 starts were held on: the pool failed: error: rpc.internal: store down)",
+  ])
+}).pipe(Effect.scoped))

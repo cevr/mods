@@ -250,6 +250,50 @@ it.effect("parallel Go starts past a peer that never answers all answer inside t
   expect(asked.third).toBe(2)
 }).pipe(Effect.scoped))
 
+// A stalled loop makes a Go start's reservation pass the orchestrator's 25 s deadline (its first 20 s lost to stalls,
+// then the silent peer's 10 s lease wait): the start is held with that cause, and its next try comes inside the pool's
+// memory of the silent peer (SILENT_PEER_MS from when it was found so), so the second try passes the peer at once. A
+// peer that cannot be reached holds the start for one try more, never more; it is asked once. (The orchestrator used to
+// try again only after 60 s, past that memory, so every try waited on the peer again and, stalled, timed out again.)
+it.effect("a Go start whose reservation passes the deadline on a stalled loop is held with that cause, and its next try passes the silent peer", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const launch = yield* silentPeerWorld("hangs")
+  let tries = 0
+  const reserve: PoolPaceLive.Reserve = (input) => Effect.suspend(() => {
+    tries += 1
+    const stalled = tries === 1 ? Effect.sleep("20 seconds") : Effect.void
+    return Effect.andThen(stalled, launch(input.providerID, input.model, input.launchID))
+  })
+  const pace = Context.get(yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
+  const first = yield* Effect.forkChild(pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4-pro", "parent", "one"))
+  yield* TestClock.adjust("25 seconds")
+  const held = yield* Fiber.join(first)
+  expect(held).toMatchObject({ pace: { ok: false, reason: "launch agreement is unavailable: the pool did not answer in 25 seconds; no worker was started", retryAt: NOW + 25_000 + PoolPaceLive.UNANSWERED_RETRY_MS } })
+  // The pool's round goes on and finds the peer silent; the next try, at its time, passes it at once.
+  yield* TestClock.adjust(PoolPaceLive.UNANSWERED_RETRY_MS)
+  const second = yield* Effect.forkChild(pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4-pro", "parent", "two"))
+  yield* TestClock.adjust("1 second")
+  expect(yield* Fiber.join(second)).toMatchObject({ pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third") } })
+  expect(asked.third).toBe(1)
+  expect(tries).toBe(2)
+}).pipe(Effect.scoped))
+
+// A lease holds only its own provider's launches: another host's Claude lease (a reset claim, a Claude launch round)
+// never holds a Go start, whose provider keeps no reset lease of its own (it used to take the default integration's
+// key, so a peer's claude lease held it: "<host> holds the claude lease until <time>" on an opencode-go start). A
+// Claude start is still held by it.
+it.effect("another host's claude lease holds a claude start and never a Go start", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const launch = yield* silentPeerWorld("agrees")
+  const mac = launch.pools.get("mac")!
+  const lent = yield* mac.lease(Lease.LeaseAsk.make({ host: "workbox", id: "claim-1", provider: "claude", grants: [], readAt: NOW, requestedAt: NOW, holdMs: 120_000 }))
+  expect(lent).toEqual({ granted: true })
+  const go = yield* launch("opencode-go", "deepseek-v4-pro")
+  expect(go).toMatchObject({ ok: true })
+  expect(go.reason).not.toContain("lease")
+  expect(yield* launch("anthropic", "claude-opus-5-5")).toMatchObject({ ok: false, reason: expect.stringContaining("workbox holds the claude lease until") })
+}).pipe(Effect.scoped))
+
 // The real path, timed: the orchestrator's PoolPace (its own 25 s deadline) over the pool, whose third peer is reached
 // through the SSH peers layer and runs, connected, and never writes a byte (as an ssh session whose host's pool hangs;
 // `sleep` past every timeout, killed by the layer's own). The silence costs the lease wait once; the report read does

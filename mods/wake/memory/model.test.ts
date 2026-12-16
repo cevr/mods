@@ -10,7 +10,8 @@ import { ENDED_SHOWN_MS } from "../job.ts"
 import type { LatchAsk } from "../latch.ts"
 import { alarm as alarmFixture, latch as latchFixture } from "../laws.ts"
 import * as Model from "../model.ts"
-import { OPEN_RETRY_MS, RETRY_MS, WakesModel } from "../model.ts"
+import { OPEN_RETRY_MAX_MS, OPEN_RETRY_MS, RETRY_MS, WakesModel } from "../model.ts"
+import { listing } from "../message.ts"
 import { Changes } from "../service.ts"
 import type { Alarm, Entry } from "../wake.ts"
 import * as MemoryAutomations from "./automations.ts"
@@ -71,6 +72,9 @@ const server = (w: World, directory = DIR) =>
 
 const run = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) =>
   Effect.runPromise(Effect.scoped(body.pipe(Effect.provide(TestClock.layer()), Effect.provide(Logger.layer([])))))
+
+/** The messages logged by a test that captures them. */
+const logs: Array<string> = []
 
 const inbox = (w: World, sessionID = "ses_a") => w.sessions.inboxes.get(sessionID) ?? []
 const texts = (w: World, sessionID = "ses_a") => inbox(w, sessionID).map((message) => message.letter.text)
@@ -768,6 +772,42 @@ describe("a latch", () => {
         expect(w.opener.asked).toHaveLength(2)
         expect(w.store.entries.has(latched.id)).toBe(false)
       }),
+    ))
+
+  // An opener that cannot be asked again and again (a stalled loop that loses its answers): the latch keeps why, how
+  // many times, and its next ask, which backs off 5, 10, 20 s and on, bounded; the row says so, never "opens in 0s"
+  // alone; the failure is logged once, and its end once with the count.
+  test("an opener that cannot be asked is asked again backing off, bounded, with why on the latch and its row, logged once", () =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const w = world("ses_a")
+          const { model } = yield* server(w)
+          const latched = yield* model.latch(ask)
+          yield* until(2 * MINUTE)
+          const asks = [2 * MINUTE]
+          for (const step of [OPEN_RETRY_MS, 2 * OPEN_RETRY_MS, 4 * OPEN_RETRY_MS, 8 * OPEN_RETRY_MS, OPEN_RETRY_MAX_MS, OPEN_RETRY_MAX_MS]) {
+            asks.push(asks.at(-1)! + step)
+            yield* until(asks.at(-1)! - 1)
+            expect(w.opener.asked).toHaveLength(asks.length - 1)
+            yield* until(asks.at(-1)!)
+            expect(w.opener.asked).toHaveLength(asks.length)
+          }
+          const kept = w.store.entries.get(latched.id)
+          expect(kept?.kind === "latch" ? kept.unasked : undefined).toEqual({ count: 7, since: 2 * MINUTE, why: "no opener", nextAt: asks.at(-1)! + OPEN_RETRY_MAX_MS })
+          const row = listing((yield* model.list("ses_a")).entries, [], yield* now)
+          expect(row).toContain("its opener could not be asked 7 times since")
+          expect(row).toContain(": no opener · asked again")
+          w.opener.answer = () => ({ outcome: "held", hold: "pace", reason: "still held", opensAt: 30 * MINUTE, recheckAt: 30 * MINUTE })
+          yield* until(asks.at(-1)! + OPEN_RETRY_MAX_MS)
+          const held = w.store.entries.get(latched.id)
+          expect(held?.kind === "latch" ? [held.reason, held.unasked] : undefined).toEqual(["still held", undefined])
+          expect(logs.filter((line) => line.includes("opener"))).toEqual([
+            "wake: the opener could not be asked; the latch asks again, backing off",
+            "wake: the opener answered the latch again",
+          ])
+        }).pipe(Effect.provide(TestClock.layer()), Effect.provide(Logger.layer([Logger.make((entry) => void logs.push(String(Array.isArray(entry.message) ? entry.message[0] : entry.message)))]))),
+      ),
     ))
 
   test("failed: it goes, its child reads failed, and its parent is told why", () =>

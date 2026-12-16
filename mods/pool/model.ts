@@ -2680,7 +2680,9 @@ export const layer = (config: Config) =>
             Effect.catchTag("LaunchStoreUnavailable", (error) => held(error.message, "fleet-unavailable")),
           )
         }
-        const provider = Option.getOrElse(resetProvider(poolID.value), () => Option.getOrElse(Option.orElse(resetKeyOf(input.providerID), () => resetKeyOf(DEFAULTS.integration)), () => input.providerID))
+        // The lease a launch round takes is its own provider's: its reset key, else its pool's own id (a provider with no
+        // reset policy, Go's), never the default integration's, whose lease another host's claim or launch holds.
+        const provider = Option.getOrElse(resetProvider(poolID.value), () => Option.getOrElse(resetKeyOf(input.providerID), (): ResetKey => poolID.value))
         // The pace's evidence is read first, outside the provider's lock (usage reads go out); under it the start is
         // decided on what the pool then holds, its reservation written, and nothing goes out.
         const admission = (round: AgreedRound) => Effect.gen(function* () {
