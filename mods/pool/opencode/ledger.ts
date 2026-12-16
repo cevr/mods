@@ -16,9 +16,10 @@ import { Clock, Deferred, Effect, Exit, Fiber, Function as Fn, Layer, Option, Pr
 import { cacheMark, type Event, type LedgerState, type PoolId, RegionMark } from "../account-pool.ts"
 import { Mark, Step, WINDOW_MS } from "../accounts.ts"
 import { HOLD_STORE_RETRY_MS } from "../handoff.ts"
-import { clampHoldEnd, Hold, HoldTime, recoveryDelay, UNREADABLE_HOLD_MS } from "../hold.ts"
+import { clampHoldEnd, Hold, HoldTime, recoveryDelay, spentWindowCause, spentWindowOf, UNREADABLE_HOLD_MS, withinWindow } from "../hold.ts"
 import { asReading, causeOnlyMark, failedUsageReadCause, FIRST_USAGE_RETRY_MS, FIRST_USAGE_WAIT_MS, type QuotaReading, RefusalKind, type UsageReadFailure } from "../quota.ts"
 import { HoldStoreUnavailable, Ledger } from "../service.ts"
+import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import * as Chunks from "./chunks.ts"
 export { UNREADABLE_HOLD_MS } from "../hold.ts"
 
@@ -166,8 +167,12 @@ const decodeJson = Schema.decodeUnknownOption(Schema.Json)
 const decodeRaw = Schema.decodeUnknownOption(Schema.Struct({
   kind: Schema.Literal("record-unreadable"), raw: Schema.Json,
 }))
+/** A stored hold within its bound (hold.ts `withinWindow`): its spent window's reset when it names one, else MAX_REFUSAL. */
 const withinBound = (hold: Hold, now: number) =>
-  hold.until <= clampHoldEnd(hold.until, now) &&
+  Option.match(Option.fromUndefinedOr(hold.window), {
+    onNone: () => hold.until <= clampHoldEnd(hold.until, now),
+    onSome: () => withinWindow(hold, now),
+  }) &&
   !Option.exists(Option.fromUndefinedOr(hold.refusedUntil), (end) => end > hold.until)
 
 /** A restored hold always names its cause; older records that kept none say so. */
@@ -177,12 +182,34 @@ const withCause = (hold: Hold): Hold =>
     onSome: (cause) => ({ ...hold, ...causeOnlyMark(hold.causeOnly === true || (hold.kind === "rate-limit" && failedUsageReadCause(cause))) }),
   })
 
-/** Recovery metadata is storage-only. A compatible build prefers the untouched original. */
-const storedHold = ({ value }: { readonly value: unknown }, now: number) => {
-  const decoded = Option.filter(decodeHold(value), (hold) => withinBound(hold, now))
+/**
+ * An older build's spent-window hold, which names no window and so reads past MAX_REFUSAL, named by the window of
+ * the login's stored reading it waits out; none when the reading names no such window within its bound.
+ */
+const namedByReading = (hold: Hold, reading: Option.Option<QuotaReading>, now: number): Option.Option<Hold> =>
+  Option.filter(
+    Option.flatMap(Option.filter(reading, () => hold.kind === "usage-limit" && hold.window === undefined), (taken) =>
+      Option.map(spentWindowOf(taken, hold.until), (window): Hold => ({
+        ...hold, window, cause: spentWindowCause(window, Option.filter(Option.fromUndefinedOr(hold.cause), (cause) => cause !== "")),
+      }))),
+    (named) => withinBound(named, now),
+  )
+
+/**
+ * Recovery metadata is storage-only. A compatible build prefers the untouched original. `reading` is the login's
+ * stored reading, which names the window of an older build's spent-window hold (`namedByReading`).
+ */
+const storedHold = ({ value }: { readonly value: unknown }, now: number, reading = Option.none<QuotaReading>()) => {
+  const parsed = decodeHold(value)
+  const decoded = Option.filter(parsed, (hold) => withinBound(hold, now))
   if (Option.isSome(decoded) && decoded.value.kind !== "record-unreadable")
     return { hold: withCause(decoded.value), replacement: Option.none<Hold>() }
   const raw = Option.map(decodeRaw(value), (record) => record.raw)
+  const named = Option.orElse(
+    Option.flatMap(Option.filter(parsed, (hold) => hold.kind !== "record-unreadable"), (hold) => namedByReading(hold, reading, now)),
+    () => Option.flatMap(Option.flatMap(raw, decodeHold), (hold) => namedByReading(hold, reading, now)),
+  )
+  if (Option.isSome(named)) return { hold: withCause(named.value), replacement: named }
   if (Option.isSome(decoded)) {
     const original = Option.filter(Option.flatMap(raw, decodeHold), (hold) =>
       hold.kind !== "record-unreadable" && withinBound(hold, decoded.value.at))
@@ -199,7 +226,12 @@ const storedHold = ({ value }: { readonly value: unknown }, now: number) => {
     Option.flatMap(fields, (entry) => Result.getSuccess(Result.flatMap(decodeCandidate(entry[field]), (at) => decodeTime(clampHoldEnd(at, now)))))
   const until = Math.max(Option.getOrElse(end("until"), () => clampHoldEnd(now + delay, now)),
     Option.getOrElse(end("refusedUntil"), () => 0))
-  const hold: Hold = { kind: "record-unreadable", until, at: now, cause: "the stored hold record could not be read",
+  // A whole hold past its bound says so; only a record that does not read is "could not be read".
+  const cause = Option.match(Option.filter(parsed, (hold) => hold.kind !== "record-unreadable"), {
+    onNone: () => "the stored hold record could not be read",
+    onSome: (hold) => `the stored ${hold.kind} hold ends ${formatNotificationTime(hold.until)}, past its bound, and no spent window of the login's stored reading bounds it`,
+  })
+  const hold: Hold = { kind: "record-unreadable", until, at: now, cause,
     ...Option.match(rawKind, { onNone: () => ({}), onSome: (rawKind) => ({ rawKind }) }),
   }
   const replacement = { ...hold, ...Option.match(Option.orElse(raw, () => decodeJson(value)), {
@@ -303,6 +335,8 @@ const retainBoth = (before: Hold, next: Hold): Hold => {
     ),
     ...Option.match(Option.fromUndefinedOr(before.rawKind), { onNone: () => ({}), onSome: (rawKind) => ({ rawKind }) }),
     ...Option.match(Option.filter(Option.some(refusedUntil), (end) => end > 0), { onNone: () => ({}), onSome: (end) => ({ refusedUntil: end }) }),
+    // The later end keeps the spent window that bounds it; a refusal's end has none.
+    ...Option.match(Option.fromUndefinedOr((before.until >= next.until ? before : next).window), { onNone: () => ({}), onSome: (window) => ({ window }) }),
   }
 }
 
@@ -320,6 +354,15 @@ const settleRecordedHold = (storage: Storage, key: string, next: Option.Option<H
   })
 }
 
+/** The stored reading beside the hold at `key` (`<pool>/hold/<id>`); none when it is missing or the store fails. */
+const readingOf = (storage: Storage, key: string) => {
+  const exact = key.replace(/\/hold\/(?=[^/]*$)/u, "/reading/")
+  return boundedStore(storage.scan({ prefix: exact, limit: 1 })).pipe(
+    Effect.map((page) => Option.flatMap(Option.fromUndefinedOr(page.entries.find((entry) => entry.key === exact)), (entry) => decodeReading(entry.value))),
+    Effect.orElseSucceed(() => Option.none<QuotaReading>()),
+  )
+}
+
 const scanHolds = (storage: Storage, prefix: string, now: number, key: Option.Option<string>) =>
   Effect.gen(function* () {
     const snapshot: Record<string, Hold> = {}
@@ -332,7 +375,11 @@ const scanHolds = (storage: Storage, prefix: string, now: number, key: Option.Op
       }))
       for (const entry of page.entries) {
         if (Option.exists(key, (exact) => entry.key !== exact)) continue
-        const { hold, replacement } = storedHold(entry, now)
+        const first = storedHold(entry, now)
+        // A hold that does not read back may be an older build's spent-window hold: the login's reading names its window.
+        const { hold, replacement } = first.hold.kind === "record-unreadable"
+          ? storedHold(entry, now, yield* readingOf(storage, entry.key))
+          : first
         if (hold.kind === "record-unreadable") {
           const original = Option.flatMap(Option.orElse(replacement, () => Option.some(entry.value)), decodeRaw)
           if (Option.isSome(original)) rawByKey.set(entry.key, original.value.raw)
@@ -407,7 +454,8 @@ const ledgerOf = (entries: ReadonlyArray<{ readonly key: string; readonly value:
         onSome: (mark) => Object.defineProperty(regions, decodeURIComponent(id), { value: mark, configurable: true, enumerable: true, writable: true }),
       })
     } else if (kind === "hold") {
-      Object.defineProperty(holds, id, { value: storedHold({ value }, now).hold, configurable: true, enumerable: true, writable: true })
+      // A hold is read once the readings are, which name an older build's spent window (`namedByReading`).
+      continue
     } else if (kind === "reading") {
       const reading = Option.getOrUndefined(decodeReading(value))
       if (reading !== undefined) readings[id] = reading
@@ -415,6 +463,11 @@ const ledgerOf = (entries: ReadonlyArray<{ readonly key: string; readonly value:
       const mark = Option.getOrUndefined(decodeMark(value))
       if (mark !== undefined) recent[id] = mark
     }
+  }
+  for (const { key, value } of entries) {
+    const [kind, id] = key.split("/", 2)
+    if (kind !== "hold" || id === undefined) continue
+    Object.defineProperty(holds, id, { value: storedHold({ value }, now, Option.fromUndefinedOr(readings[id])).hold, configurable: true, enumerable: true, writable: true })
   }
   return {
     holds, readings, steps: [...steps], recent,

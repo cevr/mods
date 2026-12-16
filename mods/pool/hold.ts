@@ -1,7 +1,8 @@
-import { Option, Schema } from "effect"
-import { RefusalKind } from "./quota.ts"
+import { Array as Arr, Option, Order, Schema } from "effect"
+import { formatNotificationTime } from "@dotfiles/decider/notification-time"
+import { type QuotaReading, RefusalKind } from "./quota.ts"
 
-/** No recovered refusal is allowed to extend beyond a weekly window. */
+/** No recovered refusal is allowed to extend beyond a weekly window; a spent window's hold is bounded by its reset instead (`withinWindow`). */
 export const MAX_REFUSAL = 7 * 24 * 60 * 60_000
 export const DEFAULT_HOLD_MS = 5 * 60_000
 export const UNREADABLE_HOLD_MS = 60_000
@@ -10,6 +11,43 @@ export const UNREADABLE_HOLD_MS = 60_000
 const LAST_EPOCH_MS = 8.64e15
 export const HoldTime = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: LAST_EPOCH_MS }))
 export const clampHoldEnd = (end: number, now: number): number => Math.min(end, now + MAX_REFUSAL, LAST_EPOCH_MS)
+
+/** The window a reading hold waits out: its name and its reset, which the hold never outlasts. */
+export const HoldWindow = Schema.Struct({ name: Schema.String, resetAt: HoldTime })
+export type HoldWindow = typeof HoldWindow.Type
+
+/** The windows a hold may wait out, each with the longest a window of it can run: past that, a reset is absurd. */
+const WINDOW_SPANS = new Map<string, { readonly words: string; readonly span: number }>([
+  ["5h", { words: "5-hour", span: 5 * 60 * 60_000 }],
+  ["7d", { words: "weekly", span: 7 * 24 * 60 * 60_000 }],
+  ["1mo", { words: "month", span: 31 * 24 * 60 * 60_000 }],
+])
+
+/** Whether `window` is one a hold may wait out, and its reset is one such a window can have, counted from `from`. */
+const resetsWithin = (window: HoldWindow, from: number): boolean =>
+  Option.exists(Option.fromUndefinedOr(WINDOW_SPANS.get(window.name)), ({ span }) => window.resetAt <= from + span)
+
+/**
+ * The rule a stored hold is read back by: a reading hold (one that names its spent window) is bounded by that
+ * window's reset, and the reset by the window's own length from when the hold was made (or now, if earlier); a
+ * refusal hold (no window) by MAX_REFUSAL from now. A hold past its bound is a corrupt record.
+ */
+export const withinWindow = (hold: { readonly until: number; readonly at: number; readonly window?: HoldWindow }, now: number): boolean =>
+  Option.exists(Option.fromUndefinedOr(hold.window), (window) => hold.until <= window.resetAt && resetsWithin(window, Math.min(hold.at, now)))
+
+/** The spent window of `reading` a hold until `until` waits out: the earliest reset at or after it. */
+export const spentWindowOf = (reading: QuotaReading, until: number): Option.Option<HoldWindow> =>
+  Arr.head(Arr.sort(
+    reading.windows.flatMap((window) => Option.toArray(Option.filter(
+      Option.map(Option.fromUndefinedOr(window.resetAt), (resetAt): HoldWindow => ({ name: window.name, resetAt })),
+      (named) => window.utilization >= 1 && named.resetAt >= until && resetsWithin(named, reading.at),
+    ))),
+    Order.mapInput(Order.Number, (window: HoldWindow) => window.resetAt),
+  ))
+
+/** Why a spent window holds the login, naming the window and its reset; `also` is the provider's own cause. */
+export const spentWindowCause = (window: HoldWindow, also: Option.Option<string>): string =>
+  `its ${Option.getOrElse(Option.map(Option.fromUndefinedOr(WINDOW_SPANS.get(window.name)), ({ words }) => words), () => window.name)} window is spent until ${formatNotificationTime(window.resetAt)}${Option.match(also, { onNone: () => "", onSome: (cause) => ` (${cause})` })}`
 
 /** An account refusal; `until` is an appointment, not permission to send, for recovery and sign-in; `cause` is why. */
 export const Hold = Schema.Struct({
@@ -21,6 +59,8 @@ export const Hold = Schema.Struct({
   cause: Schema.optionalKey(Schema.String),
   /** True when no provider refusal recorded the kind (a failed usage read): rows show the cause alone. */
   causeOnly: Schema.optionalKey(Schema.Boolean),
+  /** The spent window the hold waits out, when a reading's window made it: it bounds the hold in place of MAX_REFUSAL. */
+  window: Schema.optionalKey(HoldWindow),
 })
 export type Hold = typeof Hold.Type
 
