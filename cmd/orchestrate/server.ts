@@ -1950,6 +1950,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                 (latch): Effect.Effect<Opened> =>
                   orchestrate.openLatch({
                     setAt: latch.setAt,
+                    recheckAt: latch.recheckAt,
                     parent: latch.sessionID,
                     from: latch.subagent.from,
                     messageID: latch.subagent.messageID,

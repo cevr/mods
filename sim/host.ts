@@ -323,11 +323,19 @@ export class RpcNotFound extends Data.TaggedError("RpcNotFoundError")<{ readonly
 /** An RPC whose handler died: the call fails, as the fork's `rpc.internal`. */
 export class RpcInternal extends Data.TaggedError("RpcInternalError")<{ readonly message: string }> { readonly type = "rpc.internal" }
 
-/** A fault the world sets on one RPC method: its handler dies, or never answers. */
-export type RpcFault = "die" | "hang"
-const RPC_FAULTS: Record<RpcFault, ReturnType<Handler>> = {
-  die: Effect.die(new Error("sim: the RPC handler died (a world fault)")),
-  hang: Effect.never,
+/**
+ * A fault the world sets on one RPC method: its handler dies, never answers, runs to its end and its answer is lost on
+ * the way back (`lost`: the call waits on the caller's own timeout), or its answer reaches the caller `late` ms after
+ * the handler ended (a stalled loop). A script picks a fault for each call by its number on the method (from 1).
+ */
+export type RpcFault = "die" | "hang" | "lost" | { readonly late: number }
+/** A fault for each call of a method, by its number on the method (from 1); `none` lets that call through. */
+export type RpcFaults = (call: number) => RpcFault | "none"
+const faulted = (fault: RpcFault, answer: ReturnType<Handler>): ReturnType<Handler> => {
+  if (fault === "die") return Effect.die(new Error("sim: the RPC handler died (a world fault)"))
+  if (fault === "hang") return Effect.never
+  if (fault === "lost") return Effect.andThen(answer, Effect.never)
+  return Effect.tap(answer, () => Effect.sleep(fault.late))
 }
 
 /** An HTTP hook that died, as the request carries it out of the hooks: its message, as an error's or the value's own. */
@@ -878,7 +886,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   const updates = new Map<number, Array<{ readonly id: string; readonly change: (tool: Types.Mutable<Tool.Info>) => void }>>()
   const rpcs = new Map<string, ReadonlyArray<{ readonly directory: string; readonly methods: Readonly<Record<string, Handler>> }>>()
   /** The faults set on RPC methods, by `<id>.<method>`. */
-  const rpcFaults = new Map<string, RpcFault>()
+  const rpcFaults = new Map<string, RpcFaults>()
+  /** How many calls each faulted method took, by `<id>.<method>`: a script's call number. */
+  const rpcCalls = new Map<string, number>()
   const subscribers = new Set<Subscriber>()
   const directories = new Map<number, string>()
   const fibers = new Set<Fiber.Fiber<unknown, unknown>>()
@@ -2157,10 +2167,14 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const entries = rpcs.get(id)
       const handler = (entries?.findLast((entry) => entry.directory === directory) ?? entries?.at(-1))?.methods[method]
       if (handler === void 0) return Effect.fail(new RpcNotFound({ message: `no RPC ${id}.${method}` }))
-      const fault = Option.fromUndefinedOr(rpcFaults.get(`${id}.${method}`))
-      const answered = Option.match(fault, {
+      const key = `${id}.${method}`
+      const script = Option.fromUndefinedOr(rpcFaults.get(key))
+      const call = (rpcCalls.get(key) ?? 0) + 1
+      if (Option.isSome(script)) rpcCalls.set(key, call)
+      const picked = Option.flatMap(script, (faultOf) => Option.liftPredicate(faultOf(call), (fault): fault is RpcFault => fault !== "none"))
+      const answered = Option.match(picked, {
         onNone: () => handler(plain(input)),
-        onSome: (kind) => RPC_FAULTS[kind],
+        onSome: (kind) => faulted(kind, Effect.suspend(() => handler(plain(input)))),
       })
       return answered.pipe(
         Effect.map(plain),

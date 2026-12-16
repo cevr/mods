@@ -20,7 +20,7 @@ import { Hold } from "@dotfiles/opencode-pool/status"
 import { sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { contextFor, isContext, type Loaded } from "./context.ts"
 import * as Forms from "./forms.ts"
-import { type Asked, type Login, type Message, makeHost, type ModelRef, type RpcFault, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
+import { type Asked, type Login, type Message, makeHost, type ModelRef, type RpcFault, type RpcFaults, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
 import * as Provider from "./provider.ts"
 import { type JsonObject, type LogLine, makeRuntime, Owner, type Runtime, SimError } from "./runtime.ts"
 
@@ -33,6 +33,7 @@ export {
   type Message,
   type ModelRef,
   type RpcFault,
+  type RpcFaults,
   type Options,
   type Process,
   type Reply,
@@ -371,7 +372,13 @@ export const make = (worldOptions: WorldOptions) => {
       Effect.sync(() => {
         host.record("rpc-fault", { id, method, fault })
         if (fault === "none") host.rpcFaults.delete(`${id}.${method}`)
-        else host.rpcFaults.set(`${id}.${method}`, fault)
+        else host.rpcFaults.set(`${id}.${method}`, () => fault)
+      }),
+    /** A fault for each call of one RPC method from now on, by the call's number on it (`RpcFaults`): late, lost, or through. */
+    rpcFaultScript: (id: string, method: string, script: RpcFaults) =>
+      Effect.sync(() => {
+        host.record("rpc-fault", { id, method, fault: "script" })
+        host.rpcFaults.set(`${id}.${method}`, script)
       }),
     /** The same tool call again: the message and call ids a first attempt had, as a host replays a call after a restart. */
     toolAgain: (sessionID: string, call: { readonly messageID: string; readonly callID: string }, name: string, input: Schema.Json) =>
@@ -381,6 +388,8 @@ export const make = (worldOptions: WorldOptions) => {
       sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.runTool(session, host.mint("msg_"), { id: host.mint("call_"), name, input })))),
     /** Moves virtual time on by `ms`, every timer due on the way firing at its instant. */
     advance: (ms: number) => runtime.advance(ms).pipe(Effect.andThen(unmodelled)),
+    /** The server's event loop stalls for `ms`: nothing runs, then every timer due in it fires late (runtime `stall`). */
+    stall: (ms: number) => runtime.stall(ms).pipe(Effect.andThen(unmodelled)),
     until,
   }
 }

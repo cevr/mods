@@ -75,7 +75,10 @@ export const silentPeerWorld = (third: Third, now = NOW, via = Option.none<Peers
   yield* boot("workbox", ["mac", "third"])
   yield* boot("third", ["mac", "workbox"])
   const mac = yield* boot("mac", ["workbox", "third"])
-  return (providerID: string, model: string, launchID = "one") => mac.reserveLaunch({ providerID, model, sessionID: "parent", launchID: `${providerID}-${launchID}` })
+  const launch = (providerID: string, model: string, launchID = "one", retry = false) =>
+    mac.reserveLaunch({ providerID, model, sessionID: "parent", launchID: `${providerID}-${launchID}`, retry })
+  /** Each host's pool, by name: a case that asks one of them as a peer would. */
+  return Object.assign(launch, { pools })
 })
 
 

@@ -191,6 +191,8 @@ export const MAX_JOBS = 20
 export const RETRY_MS = 30_000
 /** An opener that could not be asked (its plugin still loading, say) is asked again after this long. */
 export const OPEN_RETRY_MS = 5_000
+/** An opener that could not be asked again and again is asked no less often than this. */
+export const OPEN_RETRY_MAX_MS = 60_000
 /** A latch is asked again no sooner than this after an answer. */
 export const MIN_RECHECK_MS = 1_000
 /** A monitor's one check is stopped past this long. */
@@ -1536,6 +1538,30 @@ export const layer = (config: Config) =>
         | { readonly outcome: "failed"; readonly latch: Latch; readonly message: string }
         | { readonly outcome: "gone" }
 
+      /**
+       * The opener could not be asked of a due latch (no answer in time, a failure): the latch keeps why, how many
+       * times, and its next ask, which backs off (OPEN_RETRY_MS, doubling, at most OPEN_RETRY_MAX_MS), so its row says
+       * why it waits and when it is asked again; logged once a run of failures, at its first, with its count when it ends.
+       * Asked again of the same state, the opener answers what it decided, or decides it once (orchestrate `openLatch`).
+       */
+      const unasked = (due: Latch, why: string) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const count = (due.unasked?.count ?? 0) + 1
+          const nextAt = now + Math.min(OPEN_RETRY_MS * 2 ** (count - 1), OPEN_RETRY_MAX_MS)
+          if (count === 1) yield* Effect.logWarning("wake: the opener could not be asked; the latch asks again, backing off", { id: due.id, message: why })
+          const kept = yield* locked(
+            Effect.gen(function* () {
+              const current = yield* store.read(due.id)
+              if (current?.kind !== "latch" || current.directory !== due.directory || current.recheckAt !== due.recheckAt) return false
+              yield* store.write({ ...current, unasked: { count, since: current.unasked?.since ?? now, why, nextAt } })
+              return true
+            }),
+          )
+          if (kept) yield* changes.changed(due.sessionID)
+          yield* sleepUntil(nextAt)
+        })
+
       /** A latch's timer: wait for its time, ask the opener, and settle by the answer; held goes round again at its new time. */
       const runLatch = (id: string): Effect.Effect<void> =>
         Effect.gen(function* () {
@@ -1549,22 +1575,22 @@ export const layer = (config: Config) =>
             if (due?.kind !== "latch" || due.directory !== entry.directory) return
             if (due.recheckAt > entry.recheckAt) continue
             const opened = yield* opener.open(due).pipe(
-              Effect.catchTag("OpenerUnavailable", (unavailable) =>
-                Effect.logWarning("wake: the opener could not be asked; the latch asks again", { id, message: unavailable.message }).pipe(Effect.as(undefined)),
-              ),
+              Effect.catchTag("OpenerUnavailable", (unavailable) => unasked(due, unavailable.message).pipe(Effect.as(undefined))),
             )
-            if (opened === undefined) {
-              yield* Effect.sleep(Duration.millis(OPEN_RETRY_MS))
-              continue
-            }
+            if (opened === undefined) continue
+            yield* Option.match(Option.fromUndefinedOr(due.unasked), {
+              onNone: () => Effect.void,
+              onSome: (was) => Effect.logInfo("wake: the opener answered the latch again", { id, failed: was.count, message: was.why }),
+            })
             const settled = yield* locked(
               Effect.gen(function* (): Effect.fn.Return<Settled> {
                 const current = yield* store.read(id)
                 if (current?.kind !== "latch" || current.directory !== due.directory) return { outcome: "gone" }
                 if (opened.outcome === "held") {
                   const now = yield* Clock.currentTimeMillis
+                  const { unasked: _answered, ...asked } = current
                   const next: Latch = {
-                    ...current,
+                    ...asked,
                     hold: opened.hold,
                     reason: opened.reason,
                     opensAt: opened.opensAt,

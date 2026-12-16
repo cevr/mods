@@ -127,16 +127,22 @@ export const swarmOf = Effect.gen(function* () {
 export class SeedFailed extends Data.TaggedError("SeedFailed")<{ readonly message: string }> {}
 
 /**
- * The seeds a run uses: `SIM_SEED` alone, one under `SIM_EXPECTS`, else 1 to `SEEDS` and then the file's past
- * failing seeds (`past`), each once.
+ * The seeds a run uses: `SIM_SEED` alone, one under `SIM_EXPECTS`, else 1 to `SEEDS` (or the file's own fixed
+ * seeds, `fixed`: a world so large that twenty would pass its CPU budget, which a swarm still explores past) and then
+ * the file's past failing seeds (`past`), each once.
  */
-export const seedsOf = (past: ReadonlyArray<number>) =>
+export const seedsOf = (past: ReadonlyArray<number>, own?: ReadonlyArray<number>) =>
   Effect.gen(function* () {
     const one = yield* Config.option(Config.Int("SIM_SEED"))
     if (Option.isSome(one)) return [one.value]
     if (Option.isSome(yield* Config.option(Config.String("SIM_EXPECTS")))) return [1]
-    const fixed = Array.from({ length: SEEDS }, (_, index) => index + 1)
-    return [...fixed, ...[...new Set(past)].filter((seed) => seed > SEEDS).sort((a, b) => a - b)]
+    return Option.match(Option.fromUndefinedOr(own), {
+      onSome: (seeds) => [...new Set([...seeds, ...past])],
+      onNone: () => {
+        const fixed = Array.from({ length: SEEDS }, (_, index) => index + 1)
+        return [...fixed, ...[...new Set(past)].filter((seed) => seed > SEEDS).sort((a, b) => a - b)]
+      },
+    })
   })
 
 /** `seedsOf` a file with no past failing seeds. */
@@ -246,9 +252,12 @@ export const once = <E>(
  * `body` on every seed, within the file's budget. `past` holds the seeds past 1 to `SEEDS` that once failed the file
  * (a wider sweep found them): every run replays them too.
  */
-export const simulationRunner = (file: string, options: { readonly past?: ReadonlyArray<number>; readonly budget?: ReturnType<typeof simulationBudget> } = {}) => {
+export const simulationRunner = (
+  file: string,
+  options: { readonly past?: ReadonlyArray<number>; readonly budget?: ReturnType<typeof simulationBudget>; readonly seeds?: ReadonlyArray<number> } = {},
+) => {
   const spent: Spent = { cpu: 0, wall: 0 }
-  const runSeeds = seedsOf([...(options.past ?? []), ...(FOUND[file] ?? [])])
+  const runSeeds = seedsOf([...(options.past ?? []), ...(FOUND[file] ?? [])], options.seeds)
   const swarm = Effect.runSync(swarmOf)
   // The file's seeded tests, counted as they register (all before the first runs): a swarm's box is shared among them.
   const registered = { tests: 0 }

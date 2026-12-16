@@ -21,6 +21,12 @@ export const LaunchRequest = Schema.Struct({
   providerID: Schema.String, model: Schema.String, sessionID: Schema.String, launchID: Schema.String,
   /** An orchestrator's forced start (orchestrate decides who may force): decided past the pool's spend-evenly lines alone. */
   force: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The next try of a start whose last reservation went unanswered (its caller gave up waiting): a peer this host found
+   * silent and has not heard since passes at once, however long ago it was found so. A silent peer costs a start one
+   * wait, not one each try, whatever a stalled loop does to the time between them.
+   */
+  retry: Schema.optionalKey(Schema.Boolean),
 })
 export type LaunchRequest = typeof LaunchRequest.Type
 export { Hold } from "./hold.ts"

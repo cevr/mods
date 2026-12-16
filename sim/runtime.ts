@@ -234,7 +234,8 @@ export const makeRuntime = (options: RuntimeOptions) => {
     const due = [...timers].filter((timer) => timer.at === at)
     const timer = due[below(world, due.length)]
     timers.delete(timer)
-    now = at
+    // A timer a stall made late fires at the time the stall ended: the clock never goes back.
+    now = Math.max(now, at)
     options.fired(timer.owner)
     timer.resume()
   }
@@ -252,6 +253,20 @@ export const makeRuntime = (options: RuntimeOptions) => {
       yield* settle
     })
 
+  /**
+   * The event loop stalls for `ms`: the clock jumps on and nothing runs meanwhile; then every timer that fell due in
+   * the stall fires late, in time order (ties by the seed), settling after each.
+   */
+  const stall = (ms: number) =>
+    Effect.gen(function* () {
+      yield* settle
+      now += Math.max(0, ms)
+      for (let at = nextDue(now); Option.isSome(at); at = nextDue(now)) {
+        fire(at.value)
+        yield* settle
+      }
+    })
+
   return {
     clock,
     /** The plugins' seeded random. */
@@ -266,6 +281,7 @@ export const makeRuntime = (options: RuntimeOptions) => {
     run,
     settle,
     advance,
+    stall,
   }
 }
 
