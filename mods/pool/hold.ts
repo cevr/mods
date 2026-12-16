@@ -19,8 +19,28 @@ export const Hold = Schema.Struct({
   rawKind: Schema.optionalKey(Schema.String),
   refusedUntil: Schema.optionalKey(HoldTime),
   cause: Schema.optionalKey(Schema.String),
+  /** True when no provider refusal recorded the kind (a failed usage read): rows show the cause alone. */
+  causeOnly: Schema.optionalKey(Schema.Boolean),
 })
 export type Hold = typeof Hold.Type
+
+/** The kind a row shows: its cause alone when no provider refusal recorded the kind. */
+export const shownKind = (hold: { readonly kind: string; readonly cause?: string; readonly causeOnly?: boolean }): string =>
+  Option.match(Option.filter(Option.fromUndefinedOr(hold.cause), () => hold.causeOnly === true), {
+    onNone: () => hold.kind,
+    onSome: (cause) => cause,
+  })
+
+/** The reason an active login is held: kind and cause, or the cause alone when no provider refusal recorded the kind. */
+export const activeHeldReason = (hold: Hold): string =>
+  Option.match(Option.filter(Option.fromUndefinedOr(hold.cause), () => hold.causeOnly === true), {
+    onNone: () =>
+      Option.match(Option.fromUndefinedOr(hold.cause), {
+        onNone: () => `the active login is held (${hold.kind})`,
+        onSome: (cause) => `the active login is held (${hold.kind}): ${cause}`,
+      }),
+    onSome: (cause) => cause,
+  })
 
 /** Pace names precisely the time at which dispatch will seek new evidence. */
 export const holdRecheckAt = (hold: Hold): number => hold.until

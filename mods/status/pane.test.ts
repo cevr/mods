@@ -23,6 +23,14 @@ describe("panelLines", () => {
     expect(lines[2]).toContain("20%")
   })
 
+  test("a hold made by a failed usage read shows its cause, never a rate-limit word", () => {
+    const pane = { readAt: NOW, pools: { "opencode-go": { accounts: [{ credentialID: "cred_go", live: 0, load: 0, noRoom: false, hold: { kind: "rate-limit", until: NOW + 3_600_000, cause: "the usage endpoint answered 500", causeOnly: true } }] } } }
+    const lines = panelLines(pane, NOW, 80).map(textOf).join("\n")
+    expect(lines).toContain("the usage endpoint answered 500")
+    expect(lines).not.toContain("rate-limit")
+    expect(lines).not.toContain("rate-limited")
+  })
+
   test("an even pace: a bar per account with the pace's tick, the time to its reset, the fleet", () => {
     expect(drawn("even")).toEqual([
       "Account pool                                          0s ago",

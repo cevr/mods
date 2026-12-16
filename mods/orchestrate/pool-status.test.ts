@@ -25,6 +25,17 @@ describe("orchestrate pool status rows", () => {
     expect(poolStatusRows(pools, Option.none())[0]).toContain(`· ${meter} ·`)
   })
 
+  test("a failed usage read's hold shows its cause alone; a provider refusal shows its kind and cause", () => {
+    const cause = "the usage endpoint answered 500"
+    const failed = decodePools({ "opencode-go": { accounts: [{ credentialID: "cred_go", hold: { kind: "rate-limit", until: NOW, cause, causeOnly: true } }] } })
+    const failedRow = poolStatusRows(failed, Option.none())[0] ?? ""
+    expect(failedRow).toContain(`held (${cause}) until`)
+    expect(failedRow).not.toContain("rate-limit")
+    const refused = decodePools({ "opencode-go": { accounts: [{ credentialID: "cred_go", hold: { kind: "rate-limit", until: NOW, cause: "the provider refused the request" } }] } })
+    const refusedRow = poolStatusRows(refused, Option.none())[0] ?? ""
+    expect(refusedRow).toContain("held (rate-limit) until")
+  })
+
   test("shows Antigravity per group beside Claude and OpenAI, rows only", () => {
     const pools = decodePools({
       anthropic: {

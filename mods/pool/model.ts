@@ -47,13 +47,13 @@ import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
 import * as LaunchCost from "./launch-cost.ts"
 import { dispatchPace, type HoldReason, LACKS_LOGIN, needsSignIn, needsUsageRefresh, nextRetryAt, noFreshEvidence, poolPace, regionPace, RequestHeld, requiredScopes, staleTracked, storeHeld, UNPOOLED, UNREAD_RETRY_MS, type DispatchPolicy, type Pace, type Standings } from "./pace.ts"
-import { type Hold, holdRecheckAt, type RecoveryAttempt, UNREADABLE_HOLD_MS } from "./hold.ts"
+import { activeHeldReason, type Hold, holdRecheckAt, type RecoveryAttempt, shownKind, UNREADABLE_HOLD_MS } from "./hold.ts"
 import { limitsLine, weeklyRatios, type Tally, type Tokens } from "./limits.ts"
 import { type AccountStanding, type AccountStatus, worthLine } from "./status.ts"
 import * as LaunchQueue from "./launch-queue.ts"
 import * as Available from "./available.ts"
 import { lineOf, type PacePlan } from "./weekly-pace.ts"
-import { asReading, ClaimAnswer, MODEL_REFUSAL_MS, QuotaWindow, Refusal, regionWords, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, retryAfterMs, type UsageRead } from "./quota.ts"
+import { asReading, causeOnlyMark, ClaimAnswer, MODEL_REFUSAL_MS, QuotaWindow, Refusal, regionWords, renewLine, type SignInProvider, USAGE_TIMEOUT_MS, UsageUnread, type QuotaReading, retryAfterMs, type UsageRead } from "./quota.ts"
 import * as Lease from "./lease.ts"
 import type { LeaseAnswer, LeaseMessage } from "./lease.ts"
 import * as ResetsModel from "./resets.ts"
@@ -280,6 +280,8 @@ export interface HeldRow {
   readonly learned?: number
   /** Why the hold holds, in the words the hold recorded; the row shows it. */
   readonly cause?: string
+  /** True when no provider refusal recorded the kind: the row shows the cause alone. */
+  readonly causeOnly?: boolean
 }
 
 /** The account a region mark's row names: it is on no login alone. */
@@ -667,7 +669,7 @@ export const layer = (config: Config) =>
                 ...Option.match(Option.fromUndefinedOr(more.recovery), { onNone: () => ({}), onSome: (recovery) => ({ recovery }) }),
               }))
               yield* logHolds({ id, pool }, events, Option.match(Option.fromUndefinedOr(reading.refusal), {
-                onNone: () => cause, onSome: (refusal) => `${cause}; the reading refuses the login (${refusal.kind})`,
+                onNone: () => cause, onSome: (refusal) => Match.value(refusal.causeOnly === true).pipe(Match.when(true, () => cause), Match.orElse(() => `${cause}; the reading refuses the login (${refusal.kind})`)),
               }))
             }).pipe(
               Effect.andThen(tellSignIn(id, credentialID, saidOf(Option.fromUndefinedOr(reading.refusal?.kind)), reading.at)),
@@ -896,7 +898,7 @@ export const layer = (config: Config) =>
             onNone: () => "the active login has a spent window",
             // A sign-in only the owner can renew: the request says how, in the one line a latched start says too.
             onSome: (hold) => Option.match(Option.filter(Option.fromUndefinedOr(measuredBy(config, input.providerID)), () => hold.kind === "signin"), {
-              onNone: () => Option.match(Option.fromUndefinedOr(hold.cause), { onNone: () => `the active login is held (${hold.kind})`, onSome: (cause) => `the active login is held (${hold.kind}): ${cause}` }),
+              onNone: () => activeHeldReason(hold),
               onSome: renewOf,
             }),
           }),
@@ -1151,10 +1153,10 @@ export const layer = (config: Config) =>
           const state = yield* SynchronizedRef.get(where.pool)
           const shared = Option.getOrElse(yield* Effect.option(ledger.holds(where.id)), () => state.holds)
           for (const [credentialID, hold] of Object.entries(shared))
-            if (liveHold(hold, now)) rows.push({ pool: where.id, account: logAccount(credentialID), kind: hold.kind, until: hold.until, ...Option.match(Option.fromUndefinedOr(hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) })
+            if (liveHold(hold, now)) rows.push({ pool: where.id, account: logAccount(credentialID), kind: hold.kind, until: hold.until, ...Option.match(Option.fromUndefinedOr(hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }), ...causeOnlyMark(hold.causeOnly) })
           for (const [credentialID, byModel] of Object.entries(state.modelHolds))
             for (const [model, hold] of Object.entries(byModel))
-              if (hold.until > now) rows.push({ pool: where.id, account: logAccount(credentialID), model, kind: hold.kind, until: hold.until, ...Option.match(Option.fromUndefinedOr(hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) })
+              if (hold.until > now) rows.push({ pool: where.id, account: logAccount(credentialID), model, kind: hold.kind, until: hold.until, ...Option.match(Option.fromUndefinedOr(hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }), ...causeOnlyMark(hold.causeOnly) })
           for (const [model, mark] of Object.entries(state.regions))
             if (mark.until > now) rows.push({ pool: where.id, account: EVERY_LOGIN, model, kind: "region", until: mark.until, learned: mark.at, cause: "unavailable from this host's region" })
         }
@@ -1217,11 +1219,11 @@ export const layer = (config: Config) =>
             continue
           }
           for (const event of outcome.success) {
-            const row: HeldRow = { pool: where.id, account, ...Option.match(Option.fromUndefinedOr(event.model), { onNone: () => ({}), onSome: (id) => ({ model: id }) }), kind: event.hold.kind, until: event.hold.until, ...Option.match(Option.fromUndefinedOr(event.hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) }
+            const row: HeldRow = { pool: where.id, account, ...Option.match(Option.fromUndefinedOr(event.model), { onNone: () => ({}), onSome: (id) => ({ model: id }) }), kind: event.hold.kind, until: event.hold.until, ...Option.match(Option.fromUndefinedOr(event.hold.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }), ...causeOnlyMark(event.hold.causeOnly) }
             lifted.push(row)
             const whose = Option.getOrElse(Option.fromUndefinedOr(row.model), () => "own")
             if (!quiet)
-              yield* Effect.logWarning(`pool: by hand: lifted ${account}'s ${whose} hold on ${where.id} (${row.kind}, until ${DateTime.formatIso(DateTime.makeUnsafe(row.until))}); the login is not trusted: the next refusal or reading holds it again`)
+              yield* Effect.logWarning(`pool: by hand: lifted ${account}'s ${whose} hold on ${where.id} (${shownKind(row)}, until ${DateTime.formatIso(DateTime.makeUnsafe(row.until))}); the login is not trusted: the next refusal or reading holds it again`)
           }
         }
         return { lifted, refused }
@@ -1239,7 +1241,7 @@ export const layer = (config: Config) =>
           return Option.match(held, {
             onNone: () => Effect.void,
             onSome: ({ credentialID, hold, what }) =>
-              Effect.logWarning(`pool: held ${logAccount(credentialID)} on ${where.id} for ${what} (${hold.kind}) until ${DateTime.formatIso(DateTime.makeUnsafe(hold.until))}: ${cause}`),
+              Effect.logWarning(`pool: held ${logAccount(credentialID)} on ${where.id} for ${what} (${shownKind(hold)}) until ${DateTime.formatIso(DateTime.makeUnsafe(hold.until))}: ${cause}`),
           })
         }, { discard: true })
 

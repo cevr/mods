@@ -5,7 +5,7 @@ import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 
 const AccountRow = Schema.Struct({
   credentialID: Schema.String,
-  hold: Schema.optionalKey(Schema.Struct({ kind: Schema.String, until: Schema.Number })),
+  hold: Schema.optionalKey(Schema.Struct({ kind: Schema.String, until: Schema.Number, cause: Schema.optionalKey(Schema.String), causeOnly: Schema.optionalKey(Schema.Boolean) })),
   /** The account's meter when it cannot be read, in the pool's words (OpenCode Go's). */
   meter: Schema.optionalKey(Schema.String),
   reading: Schema.optionalKey(
@@ -65,7 +65,13 @@ const accountLines = (pools: PoolSnapshot): ReadonlyArray<string> =>
     entry.accounts.map((account) => {
       const state = Option.match(Option.fromUndefinedOr(account.hold), {
         onNone: () => "available",
-        onSome: (hold) => `held (${hold.kind}) until ${formatNotificationTime(hold.until)}`,
+        onSome: (hold) => {
+          const shown = Option.match(Option.filter(Option.fromUndefinedOr(hold.cause), () => hold.causeOnly === true), {
+            onNone: () => hold.kind,
+            onSome: (cause) => cause,
+          })
+          return `held (${shown}) until ${formatNotificationTime(hold.until)}`
+        },
       })
       const meter = Option.match(Option.fromUndefinedOr(account.meter), { onNone: () => "", onSome: (text) => ` · ${text}` })
       return `${pool} / ${account.credentialID} · ${state}${meter} · ${windowSummary(account)}`

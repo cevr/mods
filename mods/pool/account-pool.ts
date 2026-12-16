@@ -33,7 +33,7 @@ import {
   stepIdentity,
   WINDOW_MS,
 } from "./accounts.ts"
-import { carryOver, FIRST_USAGE_RETRY_MS, QuotaReading, RefusalScope, TRACKED_WINDOWS, UsageReadFailure, windowReading } from "./quota.ts"
+import { carryOver, causeOnlyMark, failedUsageReadCause, FIRST_USAGE_RETRY_MS, QuotaReading, RefusalScope, TRACKED_WINDOWS, UsageReadFailure, windowReading } from "./quota.ts"
 import { SIGN_IN_REASON, tryAgainAt } from "./usage-text.ts"
 import { Hold } from "./status.ts"
 import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay } from "./hold.ts"
@@ -341,7 +341,7 @@ const refusalEnd = (hold: Option.Option<Hold>): number =>
 
 const readingHold = (
   current: Option.Option<Hold>,
-  refused: Option.Option<{ readonly kind: Hold["kind"]; readonly until: number; readonly cause?: string }>,
+  refused: Option.Option<{ readonly kind: Hold["kind"]; readonly until: number; readonly cause?: string; readonly causeOnly?: boolean }>,
   until: number,
   now: number,
   cause: string,
@@ -360,11 +360,16 @@ const readingHold = (
     onNone: () => Option.getOrElse(Option.flatMap(current, (hold) => Option.fromUndefinedOr(hold.cause)), () => cause),
     onSome: (entry) => Option.getOrElse(Option.fromUndefinedOr(entry.cause), () => cause),
   })
+  const causeOnly = Option.match(refused, {
+    onNone: () => Option.exists(current, (hold) => hold.causeOnly === true),
+    onSome: (entry) => entry.causeOnly === true,
+  })
   return Option.some(Hold.make({
     kind,
     at: now,
     until: Math.max(previous, until),
     cause: why,
+    ...causeOnlyMark(causeOnly || failedUsageReadCause(why)),
     ...Option.match(Option.flatMap(current, (hold) => Option.fromUndefinedOr(hold.rawKind)), {
       onNone: () => ({}), onSome: (rawKind) => ({ rawKind }),
     }),
@@ -383,7 +388,7 @@ const takeReading = (
   const cause = Option.getOrElse(Option.fromUndefinedOr(command.cause), () => "its reading")
   const refused =
     refusal !== undefined && (refusal.until === undefined || refusal.until > now)
-      ? { kind: refusal.kind, until: refusal.until ?? now + DEFAULT_HOLD_MS, ...Option.match(Option.fromUndefinedOr(refusal.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) }
+      ? { kind: refusal.kind, until: refusal.until ?? now + DEFAULT_HOLD_MS, ...Option.match(Option.fromUndefinedOr(refusal.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }), ...causeOnlyMark(refusal.causeOnly === true) }
       : undefined
   // Only a REPORTED tracked window holds the account, until its own reset: a
   // window of one model's own (`7d:<model>`) never does (the other models'

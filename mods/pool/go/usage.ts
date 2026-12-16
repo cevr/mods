@@ -316,7 +316,7 @@ export const make = (options: Options) =>
           Option.filter(Option.map(Option.fromUndefinedOr(failed.get(meter)), (failure) => failure.recheckAt), (at) => at > now),
           () => now + USAGE_TIMEOUT_MS,
         )
-        const holding: QuotaReading = { at: now, windows: [], status: "rejected", refusal: { kind: "rate-limit", until: recheckAt, cause: causeText(read.failure) } }
+        const holding: QuotaReading = { at: now, windows: [], status: "rejected", refusal: { kind: "rate-limit", until: recheckAt, cause: causeText(read.failure), causeOnly: true } }
         return { reading: holding }
       })
 

@@ -163,8 +163,32 @@ export const QuotaRefusal = Schema.Struct({
   kind: RefusalKind,
   until: Schema.optionalKey(Schema.Number),
   cause: Schema.optionalKey(Schema.String),
+  /** True when no provider refusal recorded the kind: rows show the cause alone. */
+  causeOnly: Schema.optionalKey(Schema.Boolean),
 })
 export type QuotaRefusal = typeof QuotaRefusal.Type
+
+/** The stored marker for a hold whose kind no provider refusal recorded, when true; an empty object otherwise. */
+export const causeOnlyMark = (causeOnly?: boolean): { readonly causeOnly?: true } =>
+  Option.match(Option.filter(Option.some(true as const), () => causeOnly === true), {
+    onNone: () => ({}),
+    onSome: () => ({ causeOnly: true as const }),
+  })
+
+/**
+ * Whether a cause is one the OpenCode Go usage meter records for a failed read
+ * (`mods/pool/go/usage.ts` causeText): holds and readings written before they
+ * carried causeOnly keep their kind from the failed read, not a provider refusal.
+ */
+export const failedUsageReadCause = (cause?: string): boolean =>
+  Option.match(Option.fromUndefinedOr(cause), {
+    onNone: () => false,
+    onSome: (text) =>
+      text.startsWith("the usage endpoint answered ") ||
+      text === "the usage answer did not read" ||
+      text.startsWith("no answer from the usage endpoint in ") ||
+      text.startsWith("the usage read failed ("),
+  })
 
 /**
  * A reset's kind as it is stored: a name the core does not know (`provider/domain.ts`
@@ -509,7 +533,7 @@ export function asReading(value: unknown): QuotaReading | undefined {
     ...(isStatus(status) ? { status } : {}),
     windows,
     ...(isRecord(refusal) && isRefusalKind(refusal.kind)
-      ? { refusal: { kind: refusal.kind, ...(finite(refusal.until) ? { until: refusal.until } : {}), ...Option.match(asCause(refusal.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }) } }
+      ? { refusal: { kind: refusal.kind, ...(finite(refusal.until) ? { until: refusal.until } : {}), ...Option.match(asCause(refusal.cause), { onNone: () => ({}), onSome: (cause) => ({ cause }) }), ...causeOnlyMark(refusal.causeOnly === true || failedUsageReadCause(asCause(refusal.cause).pipe(Option.getOrUndefined))) } }
       : {}),
     ...(resets === undefined ? {} : { resets }),
   }

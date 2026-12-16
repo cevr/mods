@@ -18,7 +18,7 @@ import { Array as Arr, Match, Option, Order, Schema } from "effect"
  */
 export const PaneAccount = Schema.Struct({
   credentialID: Schema.String,
-  hold: Schema.optionalKey(Schema.Struct({ kind: Schema.String, until: Schema.Number })),
+  hold: Schema.optionalKey(Schema.Struct({ kind: Schema.String, until: Schema.Number, cause: Schema.optionalKey(Schema.String), causeOnly: Schema.optionalKey(Schema.Boolean) })),
   reading: Schema.optionalKey(
     Schema.Struct({
       windows: Schema.Array(
@@ -211,9 +211,12 @@ const HOLDS: Readonly<Record<string, string>> = { signin: "needs sign-in", unaut
 
 /** A held account's reason, in place of its bars. */
 const holdSpan = (hold: NonNullable<PaneAccount["hold"]>, now: number): Span =>
-  Option.match(Option.fromUndefinedOr(HOLDS[hold.kind]), {
-    onSome: (text): Span => ({ text, tone: "danger" }),
-    onNone: (): Span => ({ text: `${hold.kind === "rate-limit" ? "rate-limited" : "limited"} · back in ${duration(hold.until - now)}`, tone: "warn" }),
+  Option.match(Option.filter(Option.fromUndefinedOr(hold.cause), () => hold.causeOnly === true), {
+    onSome: (cause): Span => ({ text: `${cause} · back in ${duration(hold.until - now)}`, tone: "warn" }),
+    onNone: (): Span => Option.match(Option.fromUndefinedOr(HOLDS[hold.kind]), {
+      onSome: (text): Span => ({ text, tone: "danger" }),
+      onNone: (): Span => ({ text: `${hold.kind === "rate-limit" ? "rate-limited" : "limited"} · back in ${duration(hold.until - now)}`, tone: "warn" }),
+    }),
   })
 
 /** Each model's own week (`7d:Fable`) the account shows: one with use, or one a reset it holds gives back. */

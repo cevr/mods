@@ -13,6 +13,7 @@ import * as Provider from "../../sim/provider.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
 import { rowText } from "./lift.ts"
+import { goWorld } from "./pool-go.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/pool/pool-go-hold-cause.sim.test.ts")
 
@@ -31,6 +32,7 @@ const Row = Schema.Struct({
   until: Schema.Number,
   learned: Schema.optionalKey(Schema.Number),
   cause: Schema.optionalKey(Schema.String),
+  causeOnly: Schema.optionalKey(Schema.Boolean),
 })
 const Holds = Schema.decodeUnknownSync(Schema.Struct({ holds: Schema.Array(Row) }))
 const Mark = Schema.Struct({ hold: Schema.String, reason: Schema.String, opensAt: Schema.Number, at: Schema.Number })
@@ -93,7 +95,10 @@ seeded("no hold exists without a recorded cause the row can show", ({ seed, expe
     expect(holds.holds.every((row) => Option.exists(Option.fromUndefinedOr(row.cause), (cause) => cause.includes(CAUSE)))).toBe(true)
     const row = holds.holds[0]!
     expect(row.cause).toContain(CAUSE)
-    expect(rowText(row)).toContain(CAUSE)
+    const rowWords = rowText(row)
+    expect(rowWords).toContain(CAUSE)
+    expect(rowWords).not.toContain("rate-limit")
+    expect(rowWords).not.toContain("rate limit")
     // The latch keeps the cause, and the dock's held words show it rather than a bare "rate limit".
     const latchData = Option.flatMap(Option.fromUndefinedOr(world.sessions.get(child)), (session) => Option.fromUndefinedOr(session.metadata["latch"]))
     const mark = Option.getOrThrow(Schema.decodeUnknownOption(Mark)(Option.getOrUndefined(latchData)))
@@ -102,5 +107,28 @@ seeded("no hold exists without a recorded cause the row can show", ({ seed, expe
     expect(words).toContain(CAUSE)
     expect(words).not.toContain("rate limit")
     expect(latch.why).toContain(CAUSE)
+  }),
+)
+
+seeded("a hold made by a provider 429 still shows its kind and recorded cause in the listing row", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const { backend, world, refuse, parent } = yield* goWorld(seed)
+    backend.accounts.set(KEY, {
+      rolling: Go.meter(0, World.START + 5 * 60_000),
+      weekly: Go.meter(15, World.START + 4 * DAY),
+      monthly: Go.meter(5, World.START + 25 * DAY),
+    })
+    refuse.next = true
+    yield* world.prompt(parent, "work")
+    yield* world.advance(100)
+    refuse.next = false
+    const holds = Holds(yield* world.rpc(HAND, "holds", {}))
+    const row = holds.holds.find((each) => each.kind === "rate-limit")
+    expect(row).toBeDefined()
+    const cause = row?.cause
+    expect(cause).toBeDefined()
+    const text = rowText(row!)
+    expect(text).toContain("rate-limit")
+    expect(text).toContain(cause!)
   }),
 )

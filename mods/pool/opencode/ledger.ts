@@ -17,7 +17,7 @@ import { cacheMark, type Event, type LedgerState, type PoolId, RegionMark } from
 import { Mark, Step, WINDOW_MS } from "../accounts.ts"
 import { HOLD_STORE_RETRY_MS } from "../handoff.ts"
 import { clampHoldEnd, Hold, HoldTime, recoveryDelay, UNREADABLE_HOLD_MS } from "../hold.ts"
-import { asReading, FIRST_USAGE_RETRY_MS, FIRST_USAGE_WAIT_MS, type QuotaReading, RefusalKind, type UsageReadFailure } from "../quota.ts"
+import { asReading, causeOnlyMark, failedUsageReadCause, FIRST_USAGE_RETRY_MS, FIRST_USAGE_WAIT_MS, type QuotaReading, RefusalKind, type UsageReadFailure } from "../quota.ts"
 import { HoldStoreUnavailable, Ledger } from "../service.ts"
 import * as Chunks from "./chunks.ts"
 export { UNREADABLE_HOLD_MS } from "../hold.ts"
@@ -174,7 +174,7 @@ const withinBound = (hold: Hold, now: number) =>
 const withCause = (hold: Hold): Hold =>
   Option.match(Option.filter(Option.fromUndefinedOr(hold.cause), (cause) => cause !== ""), {
     onNone: () => ({ ...hold, cause: "recorded before holds kept their cause" }),
-    onSome: () => hold,
+    onSome: (cause) => ({ ...hold, ...causeOnlyMark(hold.causeOnly === true || (hold.kind === "rate-limit" && failedUsageReadCause(cause))) }),
   })
 
 /** Recovery metadata is storage-only. A compatible build prefers the untouched original. */
@@ -290,8 +290,10 @@ const retainBoth = (before: Hold, next: Hold): Hold => {
     Option.getOrElse(Option.fromUndefinedOr(before.refusedUntil), () => 0),
     Option.getOrElse(Option.fromUndefinedOr(next.refusedUntil), () => 0),
   )
+  const causeOnly = before.causeOnly === true && next.causeOnly === true
   return {
     kind, at: Math.max(before.at, next.at), until: Math.max(before.until, next.until),
+    ...causeOnlyMark(causeOnly),
     cause: Option.getOrElse(
       Option.orElse(
         Option.fromUndefinedOr(Option.match(Option.liftPredicate(before, () => stronger), { onNone: () => next.cause, onSome: (hold) => hold.cause })),
