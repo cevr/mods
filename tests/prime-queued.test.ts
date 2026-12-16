@@ -59,9 +59,9 @@ describe.skipIf(!fork)("prompts sent during a compaction wait above the composer
 
   test("while the compaction runs: no prompt in the transcript, one list of all three, and the compaction's one timed row", kept.test(() => {
     const shown = above(frames.queued)
-    expect(shown.slice(-6)).toEqual([
+    // A command that prints nothing has no output row (the fork's 56d7611056 keeps its output empty).
+    expect(shown.slice(-5)).toEqual([
       "  ● Ran true",
-      "    │ (no output)",
       expect.stringMatching(LOADER("Automatic compaction")),
       "  ◌ queued · Also update the docs.",
       "  ◌ queued · Then bump the version.",
@@ -76,8 +76,8 @@ describe.skipIf(!fork)("prompts sent during a compaction wait above the composer
     expect(frames.queued.join("\n")).not.toContain("Executing")
     // One blank row above the compaction, its own gap: the hidden prompts' rows add none.
     expect(queued[row - 1]?.trim()).toBe("")
-    expect(queued[row - 2]).toBe("    │ (no output)")
-    for (const end of timedRows(frames.queued).filter((line) => above(frames.queued).slice(-6).includes(line))) expect(end).toBe("    │ (no output)")
+    expect(queued[row - 2]).toBe("  ● Ran true")
+    for (const end of timedRows(frames.queued).filter((line) => above(frames.queued).slice(-5).includes(line))) expect(end).toBe("  ● Ran true")
     for (const prompt of ["Also update the docs.", "Then bump the version.", "Afterwards tag the release."])
       expect(shown.some((line) => line.includes(`┃ ${prompt}`))).toBe(false)
     // The host's own queued box is replaced, not drawn beside the list.

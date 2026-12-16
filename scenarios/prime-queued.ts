@@ -45,7 +45,9 @@ const usage = (prompt: number, output: number) =>
 export default OpenCodeDriver.use(
   {
     opencode: process.env.OPENCODE_DEV ? { dev: process.env.OPENCODE_DEV } : undefined,
-    config: { autoupdate: false, username: "Demo" },
+    // The model calls shell directly: the fork's full Code Mode, on by default in a dev build since its upstream merge
+    // 0e81def729, would run it inside execute.
+    config: { autoupdate: false, username: "Demo", experimental: { full_codemode: false } },
     tuiConfig: {
       animations: false,
       tabs: { mode: "off" },
