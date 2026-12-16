@@ -59,9 +59,14 @@ const TURN = {
   grouped: "● Ran echo two, echo three",
   inline: "● Searched *.md",
   prose: "All rows drawn.",
-  stored: `◈ ${STORED}`,
-  notice: `◈ ${NOTICE}`,
+  // The two notices fold into one tallied line (f2c5a2b3), in the rows' column; the scenario opens it.
+  notice: "◈ 2 notices",
 }
+/** Each notice's own row, opened under the tallied line: one step in, as a group's nodes sit under its header. */
+const OPENED = { stored: `◈ ${STORED}`, notice: `◈ ${NOTICE}` }
+/** Where the opened rows start: two columns past the line they open from. */
+const opened = (frame: ReadonlyArray<string>, at: number) =>
+  expect(columns(frame, OPENED)).toEqual({ stored: at + 2, notice: at + 2 })
 
 describe.skipIf(!fork)("every transcript row starts in one column in the Prime look (OPENCODE_DEV)", () => {
   beforeAll(kept.test(async () => {
@@ -73,13 +78,15 @@ describe.skipIf(!fork)("every transcript row starts in one column in the Prime l
     const frame = frames["indent-medium"]!
     const call = row(frame, TURN.call).column
     expect(columns(frame, TURN)).toEqual(Object.fromEntries(Object.keys(TURN).map((kind) => [kind, call])))
+    opened(frame, call)
   }))
 
   test("low, folded: the host's `+ N commands` summary row and the notice start where the prose does", kept.test(() => {
     const frame = frames["indent-low-folded"]!
-    const kinds = { summary: /^\+ \d+ commands?/, prose: TURN.prose, stored: TURN.stored, notice: TURN.notice }
+    const kinds = { summary: /^\+ \d+ commands?/, prose: TURN.prose, notice: TURN.notice }
     const prose = row(frame, TURN.prose).column
-    expect(columns(frame, kinds)).toEqual({ summary: prose, prose, stored: prose, notice: prose })
+    expect(columns(frame, kinds)).toEqual({ summary: prose, prose, notice: prose })
+    opened(frame, prose)
   }))
 
   test("low, unfolded: the summary row, the calls it holds, the prose and the notice start in the call rows' column", kept.test(() => {
@@ -87,6 +94,7 @@ describe.skipIf(!fork)("every transcript row starts in one column in the Prime l
     const kinds = { summary: /^− \d+ commands?/, ...TURN }
     const call = row(frame, TURN.call).column
     expect(columns(frame, kinds)).toEqual(Object.fromEntries(Object.keys(kinds).map((kind) => [kind, call])))
+    opened(frame, call)
   }))
 
   test("low, unfolded: the first call sits on the row right under `− N commands`, no blank row between (the owner's pick)", kept.test(() => {
@@ -100,10 +108,10 @@ describe.skipIf(!fork)("every transcript row starts in one column in the Prime l
   }))
 })
 
-/** The turn's rows from its first call through the notice, blank rows included. */
+/** The turn's rows from its first call through the last notice's opened row, blank rows included. */
 function turn(frame: ReadonlyArray<string>) {
   const first = frame.indexOf(row(frame, TURN.call).line)
-  const last = frame.indexOf(row(frame, TURN.notice).line)
+  const last = frame.indexOf(row(frame, OPENED.notice).line)
   // The turn's end time shows once its completion arrives (tests/turn-time.ts): either frame may hold it or not.
   return withoutTurnTime(frame.slice(first, last + 1)).map((line) => line.trimEnd())
 }

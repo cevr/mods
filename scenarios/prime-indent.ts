@@ -35,7 +35,9 @@ const say = (text: string) => Stream.make(Llm.text(text), Llm.finish())
 export default OpenCodeDriver.use(
   {
     opencode: { dev: process.env.OPENCODE_DEV! },
-    config: { autoupdate: false, username: "Demo" },
+    // The model calls shell and glob directly: the fork's full Code Mode, on by default in a dev build since its upstream
+    // merge 0e81def729, would run them inside execute and hide glob (tool/model-policy.ts).
+    config: { autoupdate: false, username: "Demo", experimental: { full_codemode: false } },
     tuiConfig: {
       animations: false,
       tabs: { mode: "off" },
@@ -101,6 +103,13 @@ export default OpenCodeDriver.use(
           metadata: { rift: "land" },
           resume: false,
         })
+      // The two notices fold into one tallied line (mods/prime/notices.ts, f2c5a2b3); a click on it opens each one's row.
+      yield* until((frame) => frame.includes("◈ 2 notices"))
+      const tally = text(yield* ui.capture()).split("\n")
+      const at = tally.findIndex((line) => line.includes("◈ 2 notices"))
+      yield* ui.mouse({ action: "move", x: tally[at]!.indexOf("2 notices"), y: at })
+      yield* ui.mouse({ action: "down", x: tally[at]!.indexOf("2 notices"), y: at, button: "left" })
+      yield* ui.mouse({ action: "up", x: tally[at]!.indexOf("2 notices"), y: at, button: "left" })
       yield* until((frame) => frame.includes(STORED) && frame.includes(NOTICE))
       yield* Effect.sleep("500 millis")
 
