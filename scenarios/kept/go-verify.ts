@@ -11,7 +11,7 @@
 //   an error) and runs once the meter reads; a good reading under 10 minutes old lets a start go while the meter
 //   fails; status says the meter cannot be read, why, the last good reading and the recheck.
 // go-pace: weekly 60% early in its week holds by the even line; month ahead of its line holds though the week is not;
-//   pool_push status says the pool has no resets and a push lifts only the weekly line.
+//   pool_push status says the pool has no resets and a push lifts the weekly line, and the month's only when it names the pool.
 // go-push: plan, start, status and end each say opencode-go has no resets; a push asking resets on opencode-go alone
 //   is refused with that sentence, one naming another pool too is not.
 // go-others-restart: an anthropic start runs while Go is limited; three SIGTERM stops within 10 s, one with 5 Go
@@ -310,7 +310,7 @@ export const goPace: Scenario = {
         [held(row) && !reached, `${each.name} ahead of its line (rolling open): the start is held, no model turn (${row.join(" ").slice(0, 300)}; reached ${reached})`],
         [!/ failed /iu.test(` ${phase} `), `${each.name}: the held start is not failed (${phase.slice(0, 200)})`],
         ...Match.value(each.name).pipe(
-          Match.when("week", (): ReadonlyArray<Check> => [[/no resets/iu.test(push) && /only its weekly/iu.test(push), "pool_push status says opencode-go has no resets and a push lifts only the weekly line"]]),
+          Match.when("week", (): ReadonlyArray<Check> => [[/no resets/iu.test(push) && /lifts its weekly spend-evenly line there, and its month's even line only when the push names the pool/iu.test(push), "pool_push status says opencode-go has no resets and a push lifts the weekly line, and the month's only when it names the pool"]]),
           Match.orElse((): ReadonlyArray<Check> => []),
         ),
         noKey(logs, [push]),
@@ -392,11 +392,11 @@ export const goPush: Scenario = {
     const ended = yield* ask("GPEN", { action: "end" })
     const mixed = yield* ask("GPMX", { action: "start", goal: "verify mixed resets", hours: 1, resets: 1, accounts: ["opencode-go", "anthropic"] })
     const endedMixed = yield* ask("GPEM", { action: "end" })
-    const says = (text: string) => /opencode-go/u.test(text) && /no resets/iu.test(text) && /only its weekly/iu.test(text)
+    const says = (text: string) => /opencode-go/u.test(text) && /no resets/iu.test(text) && /lifts its weekly spend-evenly line there, and its month's even line only when the push names the pool/iu.test(text)
     const logs = yield* server.logs
     yield* restore(server)
     return outcomeOf([
-      [says(plan), "pool_push plan names opencode-go: no resets, a push lifts only its weekly line"],
+      [says(plan), "pool_push plan names opencode-go: no resets, a push lifts its weekly line, and its month line only when it names the pool"],
       [says(goOnly) && /Nothing started/u.test(goOnly), "a push asking resets on opencode-go alone is refused with its no-resets sentence"],
       [says(started) || says(status), "a started push (its answer or status) says the same for opencode-go"],
       [says(status), "pool_push status during the push says it for opencode-go"],
