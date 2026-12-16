@@ -32,31 +32,39 @@ const absent = (cause: Cause.Cause<unknown>) => Option.exists(
   (failure) => ABSENT.has(failure.type),
 )
 
-export type Reserve = (input: { readonly providerID: string; readonly model: string; readonly sessionID: string; readonly launchID: string }) => Effect.Effect<unknown, unknown>
+/** The pool's `reserveLaunch`; `retry` marks the next try after an unanswered one (pool status.ts `LaunchRequest`). */
+export type Reserve = (input: { readonly providerID: string; readonly model: string; readonly sessionID: string; readonly launchID: string; readonly retry?: boolean }) => Effect.Effect<unknown, unknown>
 export type Bind = (input: { readonly launchID: string; readonly sessionID: string }) => Effect.Effect<unknown, unknown>
 
-/** How long a reservation the pool does not answer in time holds its start: inside the pool's memory of a silent peer (pool SILENT_PEER_MS, 30 s from its lease wait), so the next try passes that peer at once. */
+/**
+ * How long a reservation the pool does not answer in time holds its provider's starts. The next try is marked a retry
+ * (`retry`), on which the pool passes a peer it found silent and has not heard since, however long ago: a silent peer
+ * costs one wait, and the bound does not rest on this time nesting inside the pool's memory of the peer (a stalled loop
+ * makes the try late). The pool's own constant is not imported: the pool depends on this package, not this one on it.
+ */
 export const UNANSWERED_RETRY_MS = 10_000
 /** How long a reservation the pool failed or answered with no pace holds its start. */
 export const FAILED_RETRY_MS = 60_000
 
 /** Why the pool's launch agreement could not be had, until when the provider's starts are held on it, and how many were. */
-interface Outage { readonly cause: string; readonly until: number; held: number }
+interface Outage { readonly cause: string; readonly until: number; held: number; readonly unanswered: boolean }
 
 export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bind = Option.none<Bind>()) => {
   /**
-   * The agreement each provider could not have, with its cause: a start while it lasts is held on it at once, its
-   * next try at its end (one wait for the pool's answer for the lot, never one each behind the opener's turnstile);
-   * the first start after it asks again. Logged once when it begins (its cause), and once when the pool answers again.
+   * The agreement each provider could not have, with its cause and its next try. A reservation the pool did not answer
+   * in time holds the provider's starts at once until then (one wait for the lot, never one each behind the opener's
+   * turnstile), and the first start after it asks again, as a retry. A failure or an answer that is no pace costs no
+   * wait: each start asks, and is held with the cause. Logged once a cause (when it begins), and once when the pool
+   * answers again, which ends it at once.
    */
   const outages = new Map<string, Outage>()
-  const heldOn = (providerID: string, cause: string, retryMs: number) =>
+  const heldOn = (providerID: string, cause: string, retryMs: number, unanswered: boolean) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
       const known = outages.get(providerID)
       const until = now + retryMs
       if (known?.cause !== cause) yield* Effect.logWarning(`orchestrate: ${providerID}: launch agreement is unavailable: ${cause}; its starts are held and it is asked again at ${new Date(until).toISOString()}`)
-      outages.set(providerID, { cause, until, held: (known?.held ?? 0) + 1 })
+      outages.set(providerID, { cause, until, held: (known?.held ?? 0) + 1, unanswered })
       return heldReply(cause, until)
     })
   const answered = (providerID: string) =>
@@ -79,20 +87,20 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
       if (Option.isNone(reserve)) return yield* legacy
       const now = yield* Clock.currentTimeMillis
       const outage = outages.get(providerID)
-      if (outage !== undefined && now < outage.until) {
+      if (outage?.unanswered === true && now < outage.until) {
         outage.held += 1
         return heldReply(outage.cause, outage.until)
       }
-      return yield* reserve.value(input).pipe(
+      return yield* reserve.value(outage?.unanswered === true ? { ...input, retry: true } : input).pipe(
         Effect.timeoutOption(RESERVE_TIMEOUT),
         Effect.flatMap((answer): Effect.Effect<PaceReply> => Option.match(answer, {
-          onNone: () => heldOn(providerID, `the pool did not answer in ${RESERVE_TIMEOUT}`, UNANSWERED_RETRY_MS),
+          onNone: () => heldOn(providerID, `the pool did not answer in ${RESERVE_TIMEOUT}`, UNANSWERED_RETRY_MS, true),
           onSome: (value) => Option.match(decode(value), {
-            onNone: () => heldOn(providerID, `the pool's answer is not one: ${clip(JSON.stringify(value) ?? String(value))}`, FAILED_RETRY_MS),
+            onNone: () => heldOn(providerID, `the pool's answer is not one: ${clip(JSON.stringify(value) ?? String(value))}`, FAILED_RETRY_MS, false),
             onSome: (pace) => Effect.as(answered(providerID), Answered.make({ pace })),
           }),
         })),
-        Effect.catchCause((cause): Effect.Effect<PaceReply> => { if (absent(cause)) return legacy; return heldOn(providerID, `the pool failed: ${whyOf(cause)}`, FAILED_RETRY_MS) }),
+        Effect.catchCause((cause): Effect.Effect<PaceReply> => { if (absent(cause)) return legacy; return heldOn(providerID, `the pool failed: ${whyOf(cause)}`, FAILED_RETRY_MS, false) }),
       )
     }),
     bindLaunch: (launchID, sessionID) => Option.match(bind, {

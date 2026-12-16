@@ -205,6 +205,8 @@ interface LaunchRound {
   settled: boolean
   closed: boolean
   readonly granted: Array<string>
+  /** A start's next try after an unanswered reservation began it (`LaunchRequest.retry`): a peer found silent and not heard since passes. */
+  readonly retry: boolean
   readonly outcome: Deferred.Deferred<RoundOutcome>
   readonly ended: Deferred.Deferred<void>
 }
@@ -2735,7 +2737,7 @@ export const layer = (config: Config) =>
         // ask and one report read of each peer for the lot), so no start waits on another's network calls.
         const agreed = Arr.match(peers.names, {
           onEmpty: () => decided(RoundOutcome.Agreed({ replies: [], skipped: new Map(), expiresAt: Number.POSITIVE_INFINITY })),
-          onNonEmpty: () => Effect.acquireUseRelease(joinRound(provider, id, passesSilence), (round) => Effect.flatMap(Deferred.await(round.outcome), decided), leaveRound),
+          onNonEmpty: () => Effect.acquireUseRelease(joinRound(provider, id, passesSilence, input.retry === true), (round) => Effect.flatMap(Deferred.await(round.outcome), decided), leaveRound),
         })
         return yield* agreed.pipe(
           Effect.catchTags({
@@ -2748,6 +2750,8 @@ export const layer = (config: Config) =>
       /** The host's launch rounds and the peers its launches found silent, shared by every instance on its leases. */
       const fleetOf = hostLaunches(leases)
       const isSilent = (peer: string, now: number) => Option.filter(Option.fromUndefinedOr(fleetOf.silent.get(peer)), (silence) => silence.until > now)
+      /** A peer found silent and not heard since, however long ago: a retry's round passes it (`LaunchRound.retry`). */
+      const wasSilent = (peer: string) => Option.fromUndefinedOr(fleetOf.silent.get(peer))
       /** A peer that answered anything (a grant, a refusal, a report) is no longer remembered as silent. */
       const heard = (peer: string) => Effect.sync(() => { fleetOf.silent.delete(peer) })
       /** A peer that gave no answer is remembered as silent for SILENT_PEER_MS from when it was found so, with why. */
@@ -2759,7 +2763,7 @@ export const layer = (config: Config) =>
        * A start's share of the provider's round: the round sought or held now, unless it is closing (its lease ends
        * within a lease wait), after which a new one begins; else a new round, begun here and sought on its own fiber.
        */
-      const joinRound = (provider: ResetKey, id: string, passesSilence: boolean): Effect.Effect<LaunchRound> => Effect.gen(function* () {
+      const joinRound = (provider: ResetKey, id: string, passesSilence: boolean, retry: boolean): Effect.Effect<LaunchRound> => Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
         const current = Option.fromUndefinedOr(fleetOf.rounds.get(provider))
         if (Option.isSome(current) && !current.value.closed && current.value.expiresAt - now > leaseWaitMs) {
@@ -2769,10 +2773,10 @@ export const layer = (config: Config) =>
         if (Option.isSome(current)) {
           current.value.closed = true
           yield* Deferred.await(current.value.ended)
-          return yield* joinRound(provider, id, passesSilence)
+          return yield* joinRound(provider, id, passesSilence, retry)
         }
         const round: LaunchRound = {
-          id, provider, requestedAt: now, expiresAt: now + leaseMs, users: 1, settled: false, closed: false, granted: [],
+          id, provider, requestedAt: now, expiresAt: now + leaseMs, users: 1, settled: false, closed: false, granted: [], retry,
           outcome: Deferred.makeUnsafe<RoundOutcome>(), ended: Deferred.makeUnsafe<void>(),
         }
         fleetOf.rounds.set(provider, round)
@@ -2820,7 +2824,7 @@ export const layer = (config: Config) =>
         if (Option.isSome(refusal)) return RoundOutcome.Held({ reason: refusal.value, reasonCode: "fleet-busy" })
         const now = yield* Clock.currentTimeMillis
         const skipped = new Map<string, string>()
-        const remembered = peers.names.flatMap((peer) => Option.toArray(Option.map(Option.filter(isSilent(peer, now), () => passesSilence), (silence) => ({ peer, silence }))))
+        const remembered = peers.names.flatMap((peer) => Option.toArray(Option.map(Option.filter(round.retry ? wasSilent(peer) : isSilent(peer, now), () => passesSilence), (silence) => ({ peer, silence }))))
         for (const { peer, silence } of remembered) skipped.set(peer, silence.why)
         const answers = yield* Effect.forEach(peers.names.filter((peer) => !skipped.has(peer)), (peer) => peers.lease(peer, Lease.LeaseAsk.make(ask)).pipe(
           Effect.timeout(leaseWaitMs),
