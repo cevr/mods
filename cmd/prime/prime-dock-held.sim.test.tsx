@@ -2,7 +2,8 @@
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // A held start's row on the dock says how long is left, not a clock time, on the simulated TUI (sim-tui/): the fork's
 // real TUI with Prime loaded by path, in front of the server double, on a virtual clock. The root holds one latched
-// implementor whose rate limit opens 90 seconds on: its row reads `held: rate limit · 2m left` (minutes round up),
+// implementor whose hold opens 90 seconds on: its row reads its recorded cause, `held: all pool accounts are held · 2m
+// left` (minutes round up),
 // and once the clock moves 40 seconds, `50s left`.
 import { Effect } from "effect"
 import * as App from "../../sim-tui/app.ts"
@@ -43,8 +44,8 @@ const play = (seed: number) =>
 seeded("a held start's row says how long is left and counts down as the clock moves, never a clock time", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { before, after } = yield* play(seed)
-    expect(before).toMatch(/held: rate limit · 2m left$/)
-    expect(after).toMatch(/held: rate limit · 50s left$/)
+    expect(before).toMatch(/held: all pool accounts are held · 2m left$/)
+    expect(after).toMatch(/held: all pool accounts are held · 50s left$/)
     expect(`${before}\n${after}`).not.toMatch(/until|\d\d:\d\d/)
   }),
 )
