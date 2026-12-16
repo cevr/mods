@@ -1,7 +1,8 @@
 // The one-row notices other programs put in a session (the host's notice
-// row: `◈ 1 handle settled`, `◈ monitor w1 changed · …`, `✉ …`, `◎ …`),
+// row: `◈ shell bun test finished`, `◈ monitor w1 changed · …`, `✉ …`, `◎ …`),
 // folded as a run of work is: a run of them with no other drawn row between
-// reads as one line that tallies them by kind (`◈ 11 handles, 2 monitors`),
+// reads as one line that tallies them by kind (`◈ 11 calls finished, 2 monitors`),
+// a settled-calls letter as the calls it names, never as handles,
 // a single one too; the first notice of the run draws it and the rest draw
 // nothing. Opened (a click, or Ctrl+O's last level) it shows each notice's own
 // row under it, as the host drew it. A worker's, shell's or script's stop
@@ -14,6 +15,7 @@
 // line. Drawing only: each message stays as it was delivered.
 import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
 import { stretch } from "./burst.ts"
+import { canonical, toolPreview } from "./call.ts"
 import type { LeadTone, Run } from "./group.ts"
 import type { Fields, Message, SyntheticMessage } from "./session.ts"
 
@@ -32,7 +34,7 @@ export type NoticeFold = {
   readonly drawn: boolean
   /** `✗` in the error tone when a member failed; `●` for stop notices alone; else the host's notice glyph. */
   readonly glyph: { readonly char: string; readonly tone: LeadTone }
-  /** The tally (`11 handles, 2 monitors`, failures last in the error tone), or the count past TALLY_WIDTH (`14 notices`). */
+  /** The tally (`11 calls finished, 2 monitors`, failures last in the error tone), or the count past TALLY_WIDTH (`14 notices`). */
   readonly header: ReadonlyArray<Run>
   /** Each notice's own row, in order, for the opened line. */
   readonly rows: ReadonlyArray<NoticeRow>
@@ -89,7 +91,6 @@ export const noticeGlyph = (message: SyntheticMessage): string =>
 type Noun = { readonly one: string; readonly other: string }
 const noun = (one: string, other = `${one}s`): Noun => ({ one, other })
 const NOUNS = {
-  handle: noun("handle"),
   wake: noun("wake"),
   monitor: noun("monitor"),
   job: noun("job"),
@@ -108,6 +109,10 @@ const NOUNS = {
   scriptFinished: noun("script finished", "scripts finished"),
   scriptCancelled: noun("script cancelled", "scripts cancelled"),
   scriptFailed: noun("script failed", "scripts failed"),
+  callFinished: noun("call finished", "calls finished"),
+  callCancelled: noun("call cancelled", "calls cancelled"),
+  callFailed: noun("call failed", "calls failed"),
+  callEnded: noun("call ended", "calls ended"),
 } satisfies Record<string, Noun>
 type Kind = keyof typeof NOUNS
 type Count = readonly [Kind, number]
@@ -136,12 +141,87 @@ const STOP_KINDS = {
   shell: { finished: "shellFinished", cancelled: "shellCancelled", failed: "shellFailed" },
   agent: { finished: "agentFinished", cancelled: "agentCancelled", failed: "agentFailed" },
   script: { finished: "scriptFinished", cancelled: "scriptCancelled", failed: "scriptFailed" },
+  call: { finished: "callFinished", cancelled: "callCancelled", failed: "callFailed" },
 } satisfies Record<string, Record<Ending, Kind>>
-const FAILED: ReadonlySet<Kind> = new Set(["shellFailed", "agentFailed", "scriptFailed"])
-const CANCELLED: ReadonlySet<Kind> = new Set(["shellCancelled", "agentCancelled", "scriptCancelled"])
+const FAILED: ReadonlySet<Kind> = new Set(["shellFailed", "agentFailed", "scriptFailed", "callFailed"])
+const CANCELLED: ReadonlySet<Kind> = new Set(["shellCancelled", "agentCancelled", "scriptCancelled", "callCancelled"])
 
-/** The settled-handles letter's count, from its title (wake/handle.ts `letterOf`: `3 handles settled`). */
+/** A background call's end as its letter tells it (wake/handle.ts `letterOf`): its tool, what it ran, and how it ended. */
+const Settled = Schema.Struct({
+  disposition: Schema.optionalKey(Schema.String),
+  tool: Schema.optionalKey(Schema.String),
+  note: Schema.optionalKey(Schema.String),
+  record: Schema.optionalKey(
+    Schema.Struct({
+      tool: Schema.optionalKey(Schema.String),
+      status: Schema.optionalKey(Schema.String),
+      input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    }),
+  ),
+})
+type Settled = typeof Settled.Type
+const settledList = Schema.decodeUnknownOption(Schema.Array(Settled))
+const moreOf = Schema.decodeUnknownOption(Schema.Number)
+
+/** The calls a settled-calls letter names, each as the work it was; none for any other notice, or a letter that names none. */
+const settledCalls = (message: SyntheticMessage): ReadonlyArray<Settled> =>
+  Option.getOrElse(
+    Option.flatMap(Option.liftPredicate(message, (notice) => sourceOf(notice) === "handles"), (notice) => settledList(fieldsOf(notice).handles)),
+    (): ReadonlyArray<Settled> => [],
+  )
+
+/** How a settled call ended, by its record when the letter kept it, else by its disposition: a loss is a failure, a refusal a cancel. */
+const settledEnding = (call: Settled): Ending =>
+  Match.value(call.record?.status ?? call.disposition ?? "").pipe(
+    Match.whenOr("error", "failed", "lost", (): Ending => "failed"),
+    Match.when("declined", (): Ending => "cancelled"),
+    Match.orElse((): Ending => "finished"),
+  )
+/** The words a settled call ends with: a lost or refused call says so. */
+const settledWord = (call: Settled): string =>
+  Match.value(call.disposition ?? "").pipe(
+    Match.when("lost", () => "lost"),
+    Match.when("declined", () => "declined"),
+    Match.orElse(() => settledEnding(call)),
+  )
+const settledTool = (call: Settled) => canonical(call.record?.tool ?? call.tool ?? "")
+/** A settled call's family, as a stop notice's: a shell, an agent, or any other call. */
+const settledKind = (call: Settled): Kind =>
+  Match.value(settledTool(call)).pipe(
+    Match.when("shell", () => STOP_KINDS.shell[settledEnding(call)]),
+    Match.when("subagent", () => STOP_KINDS.agent[settledEnding(call)]),
+    Match.orElse(() => STOP_KINDS.call[settledEnding(call)]),
+  )
+/** A settled call as the work it was: its tool and what it ran (`shell bun test finished`), else `call finished`. */
+const settledText = (call: Settled): string => {
+  const tool = settledTool(call)
+  const ran = Option.getOrElse(
+    Option.orElse(
+      Option.map(Option.fromUndefinedOr(call.record?.input), (input) => toolPreview(tool, input)),
+      () => Option.fromUndefinedOr(call.note),
+    ),
+    () => "",
+  )
+  const name = Option.getOrElse(Option.liftPredicate(tool, (each) => each !== ""), () => "call")
+  return [name, oneLineOf(ran), settledWord(call)].filter((word) => word !== "").join(" ")
+}
+const oneLineOf = (text: string) => text.replace(/\s+/g, " ").trim()
+
+/** A settled-calls letter's row: each call as the work it was, then how many more it counted. */
+const settledRow = (message: SyntheticMessage, calls: ReadonlyArray<Settled>): string => {
+  const more = Option.getOrElse(Option.filter(moreOf(fieldsOf(message).more), (count) => count > 0), () => 0)
+  return [...calls.map(settledText), ...Arr.filter([`+${more} more`], () => more > 0)].join(" · ")
+}
+
+/** A settled-calls letter that names no call: how many background calls ended, from its title (`3 handles settled`). */
 const HANDLES = /^(\d+) handles? settled$/
+const unnamedCount = (message: SyntheticMessage): number =>
+  Option.getOrElse(Option.map(Option.fromNullishOr(HANDLES.exec(titleOf(message))), (found) => Number(found[1])), () => 1)
+const unnamedRow = (message: SyntheticMessage): string =>
+  Match.value(unnamedCount(message)).pipe(
+    Match.when(1, () => "1 background call ended"),
+    Match.orElse((count) => `${count} background calls ended`),
+  )
 
 const one = (kind: Kind): ReadonlyArray<Count> => [[kind, 1]]
 
@@ -154,9 +234,12 @@ export function noticeCounts(message: SyntheticMessage): ReadonlyArray<Count> {
   const fields = fieldsOf(message)
   return Match.value(sourceOf(message)).pipe(
     Match.when("handles", () =>
-      Option.match(Option.fromNullishOr(HANDLES.exec(titleOf(message))), {
-        onNone: () => one("notice"),
-        onSome: (found): ReadonlyArray<Count> => [["handle", Number(found[1])]],
+      Arr.match(settledCalls(message), {
+        onEmpty: (): ReadonlyArray<Count> => [["callEnded", unnamedCount(message)]],
+        onNonEmpty: (calls): ReadonlyArray<Count> => {
+          const more = Option.getOrElse(Option.filter(moreOf(fields.more), (count) => count > 0), () => 0)
+          return [...calls.map((call): Count => [settledKind(call), 1]), ...Arr.filter([["callEnded", more] as const], () => more > 0)]
+        },
       }),
     ),
     Match.when("wake", () =>
@@ -231,8 +314,17 @@ export const noticeRow = (notice: SyntheticMessage): NoticeRow => ({
   id: notice.id,
   stop: stopNotice(notice),
   glyph: noticeGlyph(notice),
-  text: titleOf(notice),
+  text: noticeTitle(notice),
 })
+
+/** A notice's words: a settled-calls letter as the work it names (never its handles), any other its title. */
+const noticeTitle = (notice: SyntheticMessage): string =>
+  Match.value(sourceOf(notice)).pipe(
+    Match.when("handles", () =>
+      Arr.match(settledCalls(notice), { onEmpty: () => unnamedRow(notice), onNonEmpty: (calls) => settledRow(notice, calls) }),
+    ),
+    Match.orElse(() => titleOf(notice)),
+  )
 
 /** One kind a notice counts as in the host's activity row: its words, how many, and a failure's or a cancel's tone. */
 export type ActivityWord = { readonly one: string; readonly other: string; readonly count: number; readonly tone?: "error" | "warning" }
@@ -246,7 +338,7 @@ const toneWord = (kind: Kind): Pick<ActivityWord, "tone"> =>
 
 /**
  * What a program's notice counts as in the host's activity row (the fork's layout `transcript.activityItem`), with
- * the same nouns as a run's tally (`2 handles`, `1 shell failed` in the error tone); none for any other message and
+ * the same nouns as a run's tally (`2 calls finished`, `1 shell failed` in the error tone); none for any other message and
  * for an instruction load, which the host counts itself. The host counts each in the row of the stretch of work it
  * stands in; a stretch with no work leaves its notices to the run's line (`noticeFold`).
  */

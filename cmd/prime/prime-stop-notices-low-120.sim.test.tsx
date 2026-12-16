@@ -20,7 +20,7 @@ const BOOT: App.BootOptions = { file: FILE, plugins: ["cmd/prime"], width: 120, 
 App.bootTest(BOOT)
 
 /** Each case's line to wait on and click. */
-const LINES = { finished: "1 shell finished", failed: "1 shell failed", beside: "1 agent finished", inRow: "1 handle" }
+const LINES = { finished: "1 shell finished", failed: "1 shell failed", beside: "1 agent finished", inRow: "1 call ended" }
 
 seeded("a stop notice counts in the turn's activity row across its end; a failure keeps its tone; a click opens it", ({ seed, expect }) =>
   Effect.gen(function* () {
@@ -85,18 +85,18 @@ const EXPECTED = {
     "folded": [
       " ┃ Run it once more.",
       "",
-      "  + 1 command, 1 thought, 1 handle, 1 shell finished, 1 agent finished",
+      "  + 1 command, 1 thought, 1 call ended, 1 shell finished, 1 agent finished",
       "                                                                                                10:00 AM ET · 15:00 UTC"
     ],
     "opened": [
       " ┃ Run it once more.",
       "",
-      "  − 1 command, 1 thought, 1 handle, 1 shell finished, 1 agent finished",
+      "  − 1 command, 1 thought, 1 call ended, 1 shell finished, 1 agent finished",
       "  ∴ Start the script.",
       "  ● Ran sh /tmp/turn-a.sh 2>&1",
       "    │ started",
       "",
-      "  ◈ 1 handle settled",
+      "  ◈ 1 background call ended",
       "  ● Shell finished · sh /tmp/turn-a.sh 2>&1",
       "  └ 1 failure vitrine-storm-tests (LATEST, 1, 7)",
       "    {",
@@ -113,12 +113,12 @@ const EXPECTED = {
     "folded": [
       " ┃ Run it, then go on.",
       "",
-      "  + 1 command, 1 thought, 1 shell finished, 1 handle"
+      "  + 1 command, 1 thought, 1 shell finished, 1 call ended"
     ],
     "opened": [
       " ┃ Run it, then go on.",
       "",
-      "  − 1 command, 1 thought, 1 shell finished, 1 handle",
+      "  − 1 command, 1 thought, 1 shell finished, 1 call ended",
       "  ∴ Start the script.",
       "  ● Ran 1 command · 1 shell finished",
       "  ├ Ran sh /tmp/turn-a.sh 2>&1",
@@ -131,7 +131,7 @@ const EXPECTED = {
       "    line 5",
       "    … +2 lines (ctrl+o)",
       "",
-      "  ◈ 1 handle settled"
+      "  ◈ 1 background call ended"
     ]
   }
 }

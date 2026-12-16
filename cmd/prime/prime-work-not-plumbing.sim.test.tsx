@@ -8,7 +8,7 @@
 // background, once its letter comes, reads as the work it was and how it ended (`shell bun test finished`), counted
 // with the notices on the activity row. No frame says "cell" or "handle", and the row's counts are what opening it
 // draws (mods/prime/group.ts, kernel.ts, notices.ts, pending.ts). Drawing only: what the model reads is unchanged.
-import { Effect, Schema } from "effect"
+import { Array as Arr, Effect, Schema } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, held, MODEL_REF, type Model, reasoning, subagent, text } from "../../sim-tui/server.ts"
 
@@ -48,7 +48,8 @@ const STILL = "→ h_1\n[still running, each a handle whose end wakes this sessi
 /** The session whose turn holds a kernel call now. */
 let holding = ""
 const model: Model = ({ step, users, sessionID }) => {
-  if (!ASKS.includes(users[0] ?? "")) return step === 0 ? [text("Reviewed.")] : []
+  // A worker's session answers once.
+  if (!ASKS.includes(users[0] ?? "")) return Arr.take([text("Reviewed.")], Number(step === 0))
   if (step === 1) holding = sessionID
   return (
     [

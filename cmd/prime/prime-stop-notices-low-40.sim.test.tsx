@@ -96,7 +96,7 @@ const EXPECTED = {
       "  ● Ran sh /tmp/turn-a.sh 2>&1",
       "    │ started",
       "",
-      "  ◈ 1 handle settled",
+      "  ◈ 1 background call ended",
       "  ● Shell finished ...mp/turn-a.sh 2>&1",
       "  └ 1 failure vitri...ts (LATEST, 1, 7)",
       "    {",
@@ -131,7 +131,7 @@ const EXPECTED = {
       "    line 5",
       "    … +2 lines (ctrl+o)",
       "",
-      "  ◈ 1 handle settled"
+      "  ◈ 1 background call ended"
     ]
   }
 }

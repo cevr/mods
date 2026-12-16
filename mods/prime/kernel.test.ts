@@ -1,8 +1,9 @@
 // A kernel call in the transcript: drawn as the tool calls its cell made, as
 // fx draws calls, and never as its code.
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import { canonical, type Call } from "./call.ts"
-import { alone, headerRuns, levelNodes, rows, subject, verb } from "./group.ts"
+import { alone, headerRuns, kernelWork, levelNodes, rows, subject, verb } from "./group.ts"
 import { cellCalls, expand, toolsInCode } from "./kernel.ts"
 import type { Fields, ToolPart, ToolState } from "./session.ts"
 
@@ -77,14 +78,14 @@ describe("a kernel call", () => {
     expect(rows(calls).map((row) => row.outcome)).toEqual(["done", "failed"])
   })
 
-  test("with nothing recorded it names the tools its code calls, never the code", () => {
+  test("with nothing recorded it names the tools its code calls, else is code and its first line: never a cell", () => {
     expect(lines(drawn(kernel("completed", undefined, "const r = await tools.read({ path })\nawait tools.shell({ command: 'ls' })")))).toEqual([
-      "Ran a cell calling read, shell",
+      "Ran code calling read, shell",
     ])
-    expect(lines(drawn(kernel("completed", undefined, "console.log(await sh2(`git status`))")))).toEqual(["Ran a cell"])
-    // Record-less cells side by side fold into one row: their count, and each tool once.
+    expect(lines(drawn(kernel("completed", undefined, "\nconsole.log(await sh2(`git status`))\nmore()")))).toEqual(["Ran code console.log(await sh2(`git status`))"])
+    // Record-less calls side by side fold into one row: each tool once.
     const folded = [kernel("completed", undefined, "tools.shell(a)"), kernel("completed", undefined, "x"), kernel("completed", undefined, "tools.write(b); tools.shell(c)")]
-    expect(lines(folded.flatMap(drawn))).toEqual(["Ran 3 cells calling shell, write"])
+    expect(lines(folded.flatMap(drawn))).toEqual(["Ran code calling shell, write"])
     expect(toolsInCode("tools.read(a); tools.read(b); xtools.no(c)")).toEqual(["read"])
   })
 
@@ -94,6 +95,13 @@ describe("a kernel call", () => {
     )
     expect(header(drawn(kernel("completed", undefined, "const x = 1 + 1")))).toBe("Ran code")
     expect(header(drawn(kernel("running", undefined, "while (true) {}")))).toBe("Running code")
+  })
+
+  test("in flight it names its work: the call it has running, its code being written, else code running", () => {
+    expect(kernelWork(kernel("running", [op("read", { path: "a.ts" }), op("shell", { command: "bun test" }, "running")]))).toEqual(Option.some("Running bun test"))
+    expect(kernelWork(kernel("running", [op("read", { path: "a.ts" })]))).toEqual(Option.some("Running code"))
+    expect(kernelWork({ ...kernel("running", []), state: { status: "streaming", input: "{\"code\":\"aw" } })).toEqual(Option.some("Writing code"))
+    expect(kernelWork(kernel("completed", [op("shell", { command: "bun test" }, "running")]))).toEqual(Option.none())
   })
 
   test("the kernel call left after its recorded calls counts as code while it computes, and only as a failure once it ends", () => {
@@ -148,7 +156,7 @@ describe("a kernel call's description", () => {
     // A cell that recorded nothing still has its description over its own row.
     const bare = drawn(kernel("completed", undefined, "const x = 1", "Count the lines"))
     expect(header(bare)).toBe("Count the lines")
-    expect(lines(bare)).toEqual(["Ran a cell"])
+    expect(lines(bare)).toEqual(["Ran code const x = 1"])
   })
 })
 

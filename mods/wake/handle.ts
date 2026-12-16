@@ -520,6 +520,9 @@ export const letterOf = (handles: ReadonlyArray<Told>): Letter => {
         kind: told.kind,
         disposition: told.disposition,
         at: told.at,
+        // What it ran, for the owner's row (mods/prime/notices.ts): the work, never the handle.
+        ...Option.match(Option.fromUndefinedOr(told.tool), { onNone: () => ({}), onSome: (tool) => ({ tool: tool.slice(0, TOOL_CHARS) }) }),
+        ...Option.match(Option.fromUndefinedOr(told.note), { onNone: () => ({}), onSome: (note) => ({ note: note.replace(/\s+/g, " ").slice(0, NOTE_CHARS) }) }),
         ...Option.match(Option.fromUndefinedOr(told.record), { onNone: () => ({}), onSome: (record) => ({ record }) }),
       })),
       more,
