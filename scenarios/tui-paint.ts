@@ -179,7 +179,7 @@ export default OpenCodeDriver.use(
       yield* save("quiet")
 
       yield* ui.submit(ASK)
-      yield* until("started", (frame) => frame.includes(STARTED) && frame.includes("1 wake") && WORKERS.every((i) => frame.includes(`Fix module ${i}`)))
+      yield* until("started", (frame) => frame.includes(STARTED) && frame.includes("1 automation") && WORKERS.every((i) => frame.includes(`Fix module ${i}`)))
       const orchestrator = yield* measure
       yield* save("orchestrator")
 
