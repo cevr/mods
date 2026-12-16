@@ -1848,15 +1848,21 @@ weeks with no reset spent. TLA+ models (`mods/pool/DynamicPace.tla`, `mods/pool/
 caller-ready reset decisions; `verify-pool-pace` documents their exact bounds.
 
 A month no reset can move (OpenCode Go's `1mo`) holds a start on its own
-spend-evenly line, push or not, unless the owner approves a push that names
-that pool's month (`pool_push` start with `month: ["opencode-go"]`): while
-that push lasts, on its host and in its scope, an account past its month line
-takes starts and requests; the 5-hour and weekly hold lines, the evidence a
-request goes out on and every limit the provider reports hold as before. Such
-an account may be spent before its month resets, and then nothing runs on it
-until that date: the push plan says so with each account's projected run-out
-at the current rate, and the pace's words and `pool_push` status name the
-push and its end. `mods/pool/MonthLift.tla` models the lift and its guards.
+spend-evenly line, push or not. Only an orchestrator decides to pass it: a
+subagent start may say `force: true`, and it counts only from a root session
+or the orchestrator agent (a worker's force is ignored, and its line and
+answer say so). A forced start, and the requests of its child's run until that
+run hands back or is stopped, pass the month's and the week's spend-evenly
+lines of the pool it lands on, and nothing else: the 5-hour hold line, a
+missing reading, a provider's refusal or retry-after, a spent window, a
+sign-in, the launch agreement and the Sabbath latch hold as before. The pool
+keeps the forced run with its fleet state (a restart keeps it); a later round
+is forced only if its own start says so. The start's line, the pace's words
+and `pool_push` status say "past the month's (week's) even line by its
+orchestrator's force"; status counts each day's forced starts and tokens per
+pool, and names each account past its month line with its projected run-out.
+A push no longer names a month. `mods/pool/ForcedStart.tla` models the force
+and its guards.
 
 ### Antigravity quota
 
