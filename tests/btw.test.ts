@@ -62,11 +62,15 @@ describe.skipIf(!fork)("/btw", () => {
     for (const text of ["btw: Why is the check slow?", "It sleeps on purpose, to hold the session busy.", "The sleep in the shell call.", "ctrl+s bring back"])
       expect(reopened).toContain(text)
 
-    // ctrl+s: one notice row naming the question, and the session's answer to it.
+    // ctrl+s: one notice, folded into one tallied line as every run of notices is (f2c5a2b3), and the session's
+    // answer to it; opened, the notice's own row names the question.
     const brought = frame("btw-brought-back")
-    expect(brought).toContain("◈ btw · Which command?")
+    expect(brought).toContain("◈ 1 notice")
     expect(brought).toContain("Noted the side answer.")
     expect(brought).not.toContain("ask ›")
+    const opened = frame("btw-brought-open")
+    expect(opened).toContain("◈ btw · Which command?")
+    expect(opened).toContain("Noted the side answer.")
 
     const requests: ReadonlyArray<Request> = readFileSync(join(out, "requests.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line))
     const routes = requests.map((each) => each.route)

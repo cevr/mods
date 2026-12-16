@@ -114,8 +114,17 @@ export default OpenCodeDriver.use(
       const c = yield* opencode.session.create({ title: "Mail C" })
 
       yield* ui.submit("mail-start-a")
-      yield* until((frame) => frame.includes("A got the pong") && frame.includes("✉ from Mail B · mail-pong")).pipe(Effect.tapError(() => dump))
+      yield* until((frame) => frame.includes("A got the pong") && frame.includes("✉ 1 message")).pipe(Effect.tapError(() => dump))
       writeFileSync(`${out}/mail-exchange.txt`, text(yield* ui.capture()))
+      // The letter folds into one tallied line (mods/prime/notices.ts); a click on it opens its own row.
+      const lines = text(yield* ui.capture()).split("\n")
+      const y = lines.findIndex((line) => line.includes("✉ 1 message"))
+      const x = lines[y]!.indexOf("1 message")
+      yield* ui.mouse({ action: "move", x, y })
+      yield* ui.mouse({ action: "down", x, y, button: "left" })
+      yield* ui.mouse({ action: "up", x, y, button: "left" })
+      yield* until((frame) => frame.includes("✉ from Mail B · mail-pong")).pipe(Effect.tapError(() => dump))
+      writeFileSync(`${out}/mail-exchange-open.txt`, text(yield* ui.capture()))
 
       yield* opencode.session.prompt({ sessionID: c.id, text: "mail-start-c" })
       yield* Deferred.await(cStarted)

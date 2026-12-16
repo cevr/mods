@@ -73,6 +73,16 @@ export default OpenCodeDriver.use(
       yield* until((frame) => frame.includes("pr-notice-read"))
       writeFileSync(join(out, "pr-notice.txt"), text(yield* ui.capture()))
       console.log("screenshot:", yield* ui.screenshot("pr-notice"))
+      // The notice folds into one tallied line (mods/prime/notices.ts); a click on it opens its own row.
+      const lines = text(yield* ui.capture()).split("\n")
+      const y = lines.findIndex((line) => line.includes("◈ 1 notice"))
+      if (y < 0) return yield* Effect.fail("no line contains ◈ 1 notice")
+      const x = lines[y]!.indexOf("1 notice")
+      yield* ui.mouse({ action: "move", x, y })
+      yield* ui.mouse({ action: "down", x, y, button: "left" })
+      yield* ui.mouse({ action: "up", x, y, button: "left" })
+      yield* until((frame) => frame.includes("◈ PR biteinc/maitred#412"))
+      writeFileSync(join(out, "pr-notice-open.txt"), text(yield* ui.capture()))
       writeFileSync(join(out, "gh-calls.json"), JSON.stringify(gh.calls()))
     }),
 )

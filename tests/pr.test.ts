@@ -32,8 +32,10 @@ describe.skipIf(!fork)("the pr tool and its watcher", () => {
       "Watching biteinc/maitred#412 Pay with points until green: checks pending.\\nA notice comes into this session when it fires; end your turn or do other work, and do not poll.",
     )
 
+    // The notice folds into one tallied line as every run of notices does (f2c5a2b3); opened, its own row reads the change.
     const notice = readFileSync(join(out, "pr-notice.txt"), "utf8")
-    expect(notice).toContain("◈ PR biteinc/maitred#412: checks pending → pass")
+    expect(notice).toContain("◈ 1 notice")
+    expect(readFileSync(join(out, "pr-notice-open.txt"), "utf8")).toContain("◈ PR biteinc/maitred#412: checks pending → pass")
     // The model answered the turn the notice woke, which it does only when it read the notice's text.
     expect(notice).toContain("pr-notice-read")
 

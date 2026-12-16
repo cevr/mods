@@ -28,11 +28,14 @@ describe.skipIf(!fork)("session mail", () => {
     const timeout = join(out, "mail-timeout.txt")
     if (code !== 0) throw new Error(`mail scenario exited ${code}:\n${(stdout + stderr).slice(-5000)}\n${existsSync(timeout) ? readFileSync(timeout, "utf8") : ""}`)
 
-    const exchange = readFileSync(join(out, "mail-exchange.txt"), "utf8")
-    const row = exchange.indexOf("✉ from Mail B · mail-pong")
-    expect(row).toBeGreaterThan(exchange.indexOf("A sent the ping"))
-    expect(row).toBeLessThan(exchange.indexOf("A got the pong"))
-    expect(exchange.indexOf("A sent the ping")).toBeGreaterThanOrEqual(0)
-    expect(exchange).not.toContain("It is not the user speaking")
+    // The letter is one notice, folded into one tallied line as every run of notices is (f2c5a2b3); opened, its own row.
+    for (const [file, needle] of [["mail-exchange.txt", "✉ 1 message"], ["mail-exchange-open.txt", "✉ from Mail B · mail-pong"]] as const) {
+      const exchange = readFileSync(join(out, file), "utf8")
+      const row = exchange.indexOf(needle)
+      expect(row).toBeGreaterThan(exchange.indexOf("A sent the ping"))
+      expect(row).toBeLessThan(exchange.indexOf("A got the pong"))
+      expect(exchange.indexOf("A sent the ping")).toBeGreaterThanOrEqual(0)
+      expect(exchange).not.toContain("It is not the user speaking")
+    }
   }), hangGuard("fork-turn"))
 })

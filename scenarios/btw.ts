@@ -130,5 +130,14 @@ export default OpenCodeDriver.use(
       yield* keep("btw-reopened", yield* until("the pane again", (frame) => frame.includes(FOLLOW_ANSWER) && frame.includes("ctrl+s bring back")))
       yield* ui.press("s", { ctrl: true })
       yield* keep("btw-brought-back", yield* until("the session's answer to it", (frame) => frame.includes(NOTED) && !frame.includes("ask ›")))
+      // The notice folds into one tallied line (mods/prime/notices.ts); a click on it opens its own row.
+      const lines = text(yield* ui.capture()).split("\n")
+      const y = lines.findIndex((line) => line.includes("◈ 1 notice"))
+      if (y < 0) return yield* Effect.fail("no line contains ◈ 1 notice")
+      const x = lines[y]!.indexOf("1 notice")
+      yield* ui.mouse({ action: "move", x, y })
+      yield* ui.mouse({ action: "down", x, y, button: "left" })
+      yield* ui.mouse({ action: "up", x, y, button: "left" })
+      yield* keep("btw-brought-open", yield* until("the notice's own row", (frame) => frame.includes("btw · Which command?")))
     }),
 )
