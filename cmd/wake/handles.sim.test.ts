@@ -53,7 +53,15 @@ const stored = (world: World.World) => {
   const space = world.storage.get(WAKES.id) ?? new Map<string, Schema.Json>()
   return [...space].filter(([key]) => key.startsWith(OpenCodeStore.HANDLE)).flatMap(([, value]) => Option.toArray(Schema.decodeUnknownOption(Handles.Handle)(value)))
 }
-const put = (world: World.World, handle: Handles.Handle) =>
+/** A handle written into the store as another instance of this build writes one: the handle, then the stamp moved past it. */
+const put = (world: World.World, handle: Handles.Handle) => {
+  const space = world.storage.get(WAKES.id)
+  const key = `${OpenCodeStore.HANDLE}${handle.id}`
+  space?.set(key, Schema.encodeSync(Schema.toCodecJson(Handles.Handle))(handle))
+  space?.set(OpenCodeStore.STAMP, OpenCodeStore.stamped(space.get(OpenCodeStore.STAMP), key))
+}
+/** A handle written as a build from before the stamp writes one: the handle alone. */
+const putUnstamped = (world: World.World, handle: Handles.Handle) =>
   world.storage.get(WAKES.id)?.set(`${OpenCodeStore.HANDLE}${handle.id}`, Schema.encodeSync(Schema.toCodecJson(Handles.Handle))(handle))
 
 describe("the handle registry on the simulated host", () => {
@@ -199,6 +207,10 @@ describe("the handle registry on the simulated host", () => {
       expect(dead).toMatchObject({ state: "settled", disposition: "lost" })
       expect("value" in dead && Schema.is(Handles.Unavailable)(dead.value)).toBe(true)
       expect(yield* rpc(world, "get", { sessionID: there, id: "h_there" })).toEqual({ state: "open", kind: "call" })
+      // One written by a build from before the stamp (a handoff's old server) moves no stamp: the next whole read finds it.
+      putUnstamped(world, call("h_old", there, `4194303@Thu Jan  1 00:00:00 1970/${OTHER}/1`))
+      yield* world.advance(OpenCodeStore.RECONCILE_MS)
+      expect(yield* rpc(world, "get", { sessionID: there, id: "h_old" })).toMatchObject({ state: "settled", disposition: "lost" })
     }),
     simulationBudget(60_000),
   )

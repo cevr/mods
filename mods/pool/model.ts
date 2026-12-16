@@ -1431,8 +1431,7 @@ export const layer = (config: Config) =>
       const standings = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis
         const ofProvider = (kept: SpendStore["Service"], rated: Worth["Service"], provider: ProviderId, windows: ReadonlyArray<WindowKey>) =>
-          Effect.flatMap(kept.since(provider, now - USAGE_RETAIN_MS), (found) => {
-            const accounts = Arr.sort(Arr.dedupe(found.map((spend) => spend.account)), Order.String)
+          Effect.flatMap(kept.accounts(provider, now - USAGE_RETAIN_MS), (accounts) => {
             return Effect.map(rated.standings(provider, accounts, windows, now), (byAccount) =>
               accounts.map((account): AccountStanding => ({ provider, account, windows: Option.getOrElse(Option.fromUndefinedOr(byAccount[account]), () => []) })),
             )

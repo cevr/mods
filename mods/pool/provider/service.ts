@@ -211,6 +211,10 @@ export class SpendStore extends Context.Service<
     readonly record: (spends: ReadonlyArray<Spend>) => Effect.Effect<void, UsageStoreUnavailable>
     /** A provider's spends from `since` on, of every account, oldest first (then by id). */
     readonly since: (provider: ProviderId, since: number) => Effect.Effect<ReadonlyArray<Spend>, UsageStoreUnavailable>
+    /** Of a provider's spends from `since` on, those under `ids`, as `since` orders them: read by id, never the whole span. */
+    readonly byIds: (provider: ProviderId, ids: ReadonlyArray<string>, since: number) => Effect.Effect<ReadonlyArray<Spend>, UsageStoreUnavailable>
+    /** The accounts with a spend of the provider's from `since` on, in order: no spend is read. */
+    readonly accounts: (provider: ProviderId, since: number) => Effect.Effect<ReadonlyArray<AccountId>, UsageStoreUnavailable>
     /** A provider's revision: another value after every write that may change what `since` answers of it, whoever wrote. Reads no spend. */
     readonly revision: (provider: ProviderId) => Effect.Effect<string, UsageStoreUnavailable>
   }

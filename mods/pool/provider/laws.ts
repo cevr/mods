@@ -1032,6 +1032,18 @@ export const spendStoreLaws = (name: string, make: () => SpendProbe) => {
         expect(yield* store.since(P1, T0 + 3)).toEqual([])
       }))
 
+    law("by id and by account, a read answers what `since` answers of those, and nothing else", (_, store) =>
+      Effect.gen(function* () {
+        yield* store.record([third, other, first, second])
+        expect(yield* store.byIds(P1, [third.id, first.id, other.id, "law-none", first.id], 0)).toEqual([first, third])
+        expect(yield* store.byIds(P1, [first.id, second.id], T0 + 1)).toEqual([second])
+        expect(yield* store.byIds(P1, [], 0)).toEqual([])
+        expect(yield* store.accounts(P1, 0)).toEqual([...new Set([first, second, third].map((each) => each.account))].toSorted())
+        expect(yield* store.accounts(P1, T0 + 2)).toEqual([third.account])
+        expect(yield* store.accounts(P2, 0)).toEqual([other.account])
+        expect(yield* store.accounts(P1, T0 + 3)).toEqual([])
+      }))
+
     law("the same request twice is one: recorded again, by another host or by a backfill", (_, store) =>
       Effect.gen(function* () {
         yield* store.record([first, first])
