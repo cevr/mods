@@ -628,6 +628,8 @@ export const layer = (config: Config) =>
         const asks = fastAsk.asks
         // An orchestrator's force passes the pool's spend-evenly lines for this start and its run; a worker's is ignored.
         const forceAsk = yield* forceOf(call.sessionID, fields.force === true)
+        // A new start of a child that is not forced ends its run's force: a round is forced only if its own start is.
+        yield* Option.match(Option.filter(Option.fromUndefinedOr(child), () => !forceAsk.forced), { onNone: () => Effect.void, onSome: pool.endForce })
         // A new role start naming the role's own model (any variant or none) runs as if it named none: the
         // orchestrator meant the role, and only an unnamed start gets the role's effort and the latch.
         const bound = policy.kind !== "verification" && asks !== undefined && child === undefined && isRole(routed.agent) ? yield* models.base(call.sessionID, routed.agent) : undefined

@@ -1668,7 +1668,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           const held = requestHeldUntil(subagent, messages, at, options.place)
           if (Option.isNone(held)) return
           yield* Effect.logInfo(`orchestrate: ${event.sessionID}'s turn, ${held.value.by} in the Sabbath, waits until ${local(held.value.until, options.place)}`)
-          yield* Effect.sleep(held.value.until - at)
+          // Whole milliseconds, at or past the rest's end (a sunset time is fractional): a clock never reads part of one.
+          yield* Effect.sleep(Math.ceil(held.value.until - at))
         }),
       )
 

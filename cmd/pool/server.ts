@@ -1856,13 +1856,22 @@ export const make = <R = never,>(
                 yield* Effect.sync(() => wakeBells().forEach((ring) => ring()))
               }).pipe(Effect.ignoreCause)
             }
-            if (event.type === "session.deleted") return sendRecords.withPermits(1)(removeHeld(event.data.sessionID)).pipe(Effect.ignoreCause)
+            // A removed session's run is gone: its force with it.
+            if (event.type === "session.deleted")
+              return sendRecords.withPermits(1)(removeHeld(event.data.sessionID)).pipe(
+                Effect.andThen(withPool((pool) => pool.endForce(event.data.sessionID))), Effect.ignoreCause)
             if (event.type === "session.execution.interrupted") {
               if (event.data.reason === "shutdown") return Effect.void
               return withPool((pool) => pool.release(event.data.sessionID))
             }
-            if (event.type === "session.execution.succeeded" || event.type === "session.execution.failed")
-              return withPool((pool) => pool.release(event.data.sessionID))
+            if (event.type === "session.execution.succeeded") return withPool((pool) => pool.release(event.data.sessionID))
+            // A turn the pool's own hold ended (its held row, still held) resumes by itself: the same run goes on then.
+            if (event.type === "session.execution.failed")
+              return heldSend(event.data.sessionID).pipe(
+                Effect.map((held) => held.state === "held"),
+                Effect.orElseSucceed(() => false),
+                Effect.flatMap((held) => withPool((pool) => pool.release(event.data.sessionID, held))),
+              )
             if (event.type === "session.step.started") {
               // A step that never ends leaves its entry: past a bound, the oldest go.
               if (stepModels.size >= STEP_MODELS) stepModels.delete(stepModels.keys().next().value ?? "")

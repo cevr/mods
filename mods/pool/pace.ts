@@ -761,9 +761,9 @@ const forcedMonthWords = (accounts: ReadonlyArray<AccountStatus>, now: number, f
   return Option.some(`${FORCED_MONTH} (${past} ${byCount(past, "account is", "accounts are")} past it; an account may be spent before its month resets, and then nothing runs on it until that date)`)
 }
 
-/** The answer with the force's words (`forcedMonthWords`) added to its reason, when the force moved something. */
+/** The answer with the force's words (`forcedMonthWords`) added to its reason, when the force moved something and it goes. */
 const withForce = (answer: Pace, accounts: ReadonlyArray<AccountStatus>, now: number, policy: DispatchPolicy): Pace =>
-  Option.match(forcedMonthWords(accounts, now, policy.forced === true), {
+  Option.match(forcedMonthWords(accounts, now, policy.forced === true && answer.ok), {
     onNone: () => answer,
     onSome: (words) => ({ ...answer, reason: `${answer.reason}; ${words}` }),
   })

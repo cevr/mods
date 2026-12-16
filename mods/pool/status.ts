@@ -94,8 +94,11 @@ export const POOL_STATUS = {
     started: { input: { type: "object", properties: { providerID: { type: "string" }, model: { type: "string" }, launchID: { type: "string" }, sessionID: { type: "string" } }, required: ["providerID"] }, output: { type: "object" } },
     reserveLaunch: { input: Schema.toStandardSchemaV1(LaunchRequest), output: { type: "object" } },
     bindLaunch: { input: { type: "object", properties: { launchID: { type: "string" }, sessionID: { type: "string" } }, required: ["launchID", "sessionID"] }, output: { type: "object" } },
-    /** An orchestrator's forced start ran as `sessionID` on `providerID` (model.ts `forceRun`); the answer names the pool it is forced on. */
-    forceRun: { input: { type: "object", properties: { providerID: { type: "string" }, sessionID: { type: "string" } }, required: ["providerID", "sessionID"] }, output: { type: "object" } },
+    /**
+     * An orchestrator's forced start ran as `sessionID` on `providerID` (model.ts `forceRun`); the answer names the pool it is
+     * forced on. `force: false`: a new start of the session did not ask force, and its run is unforced.
+     */
+    forceRun: { input: { type: "object", properties: { providerID: { type: "string" }, sessionID: { type: "string" }, force: { type: "boolean" } }, required: ["providerID", "sessionID"] }, output: { type: "object" } },
     report: { input: { type: "object" }, output: { type: "object" } },
     fleet: { input: { type: "object" }, output: { type: "object" } },
     resets: { input: { type: "object" }, output: { type: "object" } },

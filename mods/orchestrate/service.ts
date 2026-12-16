@@ -182,6 +182,8 @@ export class PoolPace extends Context.Service<
      * ends. Telling never fails; a pool that does not answer forces nothing (the run is paced as any other).
      */
     readonly forceRun: (providerID: string, child: string) => Effect.Effect<void>
+    /** A new start of `child` did not ask force: its run is paced as any other from now. Telling never fails. */
+    readonly endForce: (child: string) => Effect.Effect<void>
   }
 >()("dotfiles-opencode/orchestrate/PoolPace") {}
 

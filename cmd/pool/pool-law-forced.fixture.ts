@@ -1,6 +1,6 @@
 // The forced-start law's world (pool-law-forced*.sim.test.ts): OpenCode Go's two keys on the world's fake usage endpoint
 // (sim/go.ts; nothing reaches opencode.ai), both past their month lines, and the pool's RPC as orchestrate asks it.
-import { Effect, Match, Schema } from "effect"
+import { Effect, Match, Option, Schema } from "effect"
 import { Pace } from "@dotfiles/opencode-pool/pace"
 import * as Go from "../../sim/go.ts"
 import * as Plugins from "../../sim/plugins.ts"
@@ -24,15 +24,21 @@ export const FORCED = "forced by its orchestrator: this run passes the pool's sp
 export const FORCE_IGNORED = "force ignored: only an orchestrator (a root session or the orchestrator agent) may force a start, so this one is paced as any other"
 
 const decodePace = Schema.decodeUnknownSync(Pace)
+/** Where the pool stores a forced run (mods/pool/opencode/fleet.ts). */
+const FORCED_KEY = "fleet/forced/"
 const json = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 const decodeText = Schema.decodeUnknownSync(Schema.Struct({ ok: Schema.Boolean, text: Schema.String }))
 const decodeForced = Schema.decodeUnknownSync(Schema.Struct({ pool: Schema.optionalKey(Schema.String) }))
 
 /** Both keys past their own month lines (46% and 37% used, about a sixth of the month gone), every other window usable. */
-export const pastMonth = (backend: ReturnType<typeof Go.make>, rolling: Go.Account["rolling"] = Go.meter(5, World.START + 4 * HOUR)) => {
-  backend.accounts.set(KEYS.a, { rolling, weekly: Go.meter(5, World.START + 4 * DAY), monthly: Go.meter(46, MONTH_RESET) })
-  backend.accounts.set(KEYS.b, { rolling, weekly: Go.meter(5, World.START + 4 * DAY), monthly: Go.meter(37, MONTH_RESET) })
+export const pastMonth = (backend: ReturnType<typeof Go.make>, rolling: Go.Account["rolling"] = Go.meter(5, World.START + 4 * HOUR), start = World.START) => {
+  backend.accounts.set(KEYS.a, { rolling, weekly: Go.meter(5, start + 4 * DAY), monthly: Go.meter(46, start + 25 * DAY) })
+  backend.accounts.set(KEYS.b, { rolling, weekly: Go.meter(5, start + 4 * DAY), monthly: Go.meter(37, start + 25 * DAY) })
 }
+
+/** The provider's refusal with its retry-after (an hour): the logins it refused on hold until then. */
+export const refusal = () =>
+  new Response(json({ error: { type: "rate_limit_error", message: "rate limited" } }), { status: 429, headers: { "retry-after": "3600", "content-type": "application/json" } })
 
 /** The provider's answer to a request: a message of 1200 input tokens, so a forced run's step counts its tokens. */
 const ANSWER = [
@@ -49,7 +55,7 @@ export const goWorld = (seed: number) => Effect.gen(function* () {
   const world = World.make({
     seed, model: MODEL, latency: [1, 10], script: () => World.say("done"),
     provider: { id: "opencode-go", baseURL: "http://127.0.0.1:11", handle: () => Effect.sync(() => {
-      if (refusing.on) return new Response(json({ error: { type: "rate_limit_error", message: "rate limited" } }), { status: 429, headers: { "retry-after": "3600", "content-type": "application/json" } })
+      if (refusing.on) return refusal()
       return new Response(ANSWER)
     }) },
     integrations: { "opencode-go": [
@@ -88,8 +94,27 @@ export const goWorld = (seed: number) => Effect.gen(function* () {
     if (failures.length > 0) return `failed: ${failures.join("; ")}`
     return "ran"
   })
+  /**
+   * After a turn the pool held: how the held turn went once its hold opened by itself (the pool's wake resumes it),
+   * within `limit`: `ran`, `held` again, or `idle` when nothing resumed it.
+   */
+  const resumed = (session: string, limit: number) => Effect.gen(function* () {
+    const before = world.messages(session).length
+    const answered = () => world.messages(session).slice(before).some((message) => message.type === "assistant" || message.type === "error")
+    yield* world.until(answered, limit, 5 * MINUTE).pipe(Effect.ignore)
+    const after = world.messages(session).slice(before)
+    if (!answered()) return "idle"
+    if (after.some((message) => message.type === "error")) return "held"
+    return "ran"
+  })
+  /** The sessions the pool keeps a forced run for (fleet.ts `ForcedRun`, stored under `fleet/forced/`). */
+  const forcedRuns = () =>
+    [...(world.storage.get(POOL)?.keys() ?? [])].flatMap((key) =>
+      Option.toArray(Option.map(Option.liftPredicate(key, (stored) => stored.startsWith(FORCED_KEY)), (stored) => decodeURIComponent(stored.slice(FORCED_KEY.length)))))
+  /** A new start of `sessionID` that did not ask force, as orchestrate tells the pool of it: its run is unforced. */
+  const unforce = (sessionID: string) => world.rpc(POOL, "forceRun", { providerID: MODEL.providerID, sessionID, force: false }).pipe(Effect.map(decodeForced))
   const status = () => world.rpc(POOL, "push", { action: "status" }).pipe(Effect.map(decodeText))
-  return { backend, world, refusing, parent, startPace, launch, child, forceRun, turn, status }
+  return { backend, world, refusing, parent, startPace, launch, child, forceRun, unforce, turn, resumed, forcedRuns, status }
 })
 
 export const verdict = (pace: typeof Pace.Type) => Match.value(pace).pipe(

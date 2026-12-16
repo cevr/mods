@@ -712,5 +712,12 @@ export const pushText = (push: Push, used: number, now: number): string => {
   const kinds = push.allowance.kinds === undefined ? "" : ` (${push.allowance.kinds.map((kind) => kindLabel(PROVIDERS, kind)).join(", ")})`
   const accounts = push.allowance.accounts === undefined ? "" : ` on ${push.allowance.accounts.join(", ")}`
   const resets = `${push.allowance.asNeeded ? "as needed, up to" : "up to"} ${push.allowance.max} reset${push.allowance.max === 1 ? "" : "s"}${kinds}${accounts}, ${used} spent`
-  return `Push ${push.id} "${push.goal}" (${push.by}): ${scope}; ${end}, ${spanOf(Math.max(0, push.endsAt - now))} left; ${resets}.`
+  return `Push ${push.id} "${push.goal}" (${push.by}): ${scope}; ${end}, ${leftOf(Math.max(0, push.endsAt - now))} left; ${resets}.`
 }
+
+/** How long a push has left: under an hour in minutes (a push of 0.03 hours has 2 min, not 1 h), else as `spanOf` says. */
+export const leftOf = (ms: number): string =>
+  Option.match(Option.liftPredicate(ms, (short) => short < HOUR), {
+    onNone: () => spanOf(ms),
+    onSome: (short) => `${Math.ceil(short / MINUTE)} min`,
+  })

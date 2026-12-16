@@ -1856,8 +1856,10 @@ run hands back or is stopped, pass the month's and the week's spend-evenly
 lines of the pool it lands on, and nothing else: the 5-hour hold line, a
 missing reading, a provider's refusal or retry-after, a spent window, a
 sign-in, the launch agreement and the Sabbath latch hold as before. The pool
-keeps the forced run with its fleet state (a restart keeps it); a later round
-is forced only if its own start says so. The start's line, the pace's words
+keeps the forced run with its fleet state (a restart keeps it). A turn a hold
+ended (the 5-hour line, a retry-after) is the same run when the pool resumes it,
+and keeps its force, as does a request resting over the Sabbath; a removed
+session's run is gone, and a new start that does not ask force unforces it. The start's line, the pace's words
 and `pool_push` status say "past the month's (week's) even line by its
 orchestrator's force"; status counts each day's forced starts and tokens per
 pool, and names each account past its month line with its projected run-out.

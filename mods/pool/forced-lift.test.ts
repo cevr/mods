@@ -9,7 +9,7 @@ import { Array as Arr, Match, Option, Schema } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { CountForced, dayOf, empty, EndForce, type Event, Fleet, type FleetState, type ForceCommand, ForceEnded, ForcedCounted, forceEvents, forcedOn, ForceRun, KEEP_MS, keptForced, RunForced, tallyOf } from "./fleet.ts"
 import { dispatchPace, FORCED_MONTH, NO_INFLIGHT, type Pace, poolPace } from "./pace.ts"
-import { forcedText, monthRiskText, Push, unresetText } from "./push.ts"
+import { forcedText, leftOf, monthRiskText, Push, pushText, unresetText } from "./push.ts"
 import type { QuotaWindow } from "./quota.ts"
 import type { AccountStatus } from "./status.ts"
 import { monthBefore, monthCatchUpAt, monthLineOf } from "./weekly-pace.ts"
@@ -211,5 +211,15 @@ describe("a push no longer lifts the month", () => {
     const under = { ...pool, accounts: [[{ name: "1mo", utilization: monthLineOf(MONTH_END, at) - 0.05, resetAt: MONTH_END }]] }
     expect(forcedText({ pool: "opencode-go", day: "2026-11-10", tally: { starts: 1, tokens: 0 }, view: Option.some(under) }, at)).not.toContain("account 1")
     expect(forcedText({ pool: "anthropic", day: "2026-11-10", tally: { starts: 1, tokens: 10 }, view: Option.none() }, at)).toBe("Forced on anthropic on 2026-11-10 (UTC): 1 start and 10 tokens of runs forced past its spend-evenly lines (the month's and the week's) by their orchestrators.")
+  })
+})
+
+describe("a push's time left", () => {
+  test("a push of 0.03 hours has 2 min left, not 1 h; an hour or more reads as before", () => {
+    const push = Option.getOrThrow(Schema.decodeUnknownOption(Push)({
+      id: "push-short", goal: "short", startedAt: at, endsAt: at + 0.03 * HOUR, untilDone: false, allowance: { max: 0, asNeeded: false }, by: "asked", scope: { host: "mac" },
+    }))
+    expect(pushText(push, 0, at)).toContain(", 2 min left;")
+    expect([leftOf(0), leftOf(59 * 60_000), leftOf(HOUR), leftOf(3 * HOUR), leftOf(2 * DAY)]).toEqual(["0 min", "59 min", "1 h", "3 h", "2.0 days"])
   })
 })

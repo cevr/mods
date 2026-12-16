@@ -258,8 +258,13 @@ export interface StepUsage {
   readonly credentialID?: string
 }
 
-/** The forceRun method's question: the child's session and the provider its start runs on. */
-export const ForceRunInput = Schema.Struct({ providerID: Schema.String, sessionID: Schema.String })
+/** The forceRun method's question: the child's session, the provider its start runs on, and whether it is forced. */
+export const ForceRunInput = Schema.Struct({
+  providerID: Schema.String,
+  sessionID: Schema.String,
+  /** false: a new start of the session that did not ask force; its run is unforced from now (default true). */
+  force: Schema.optionalKey(Schema.Boolean),
+})
 export type ForceRunInput = typeof ForceRunInput.Type
 /** The forceRun method's answer: the pool the run is forced on, none when no pool here paces the provider. */
 export interface ForceRunAnswer {
@@ -394,8 +399,13 @@ export class Pool extends Context.Service<
      * (`Authentication`, `RateLimit`, `QuotaExceeded`, ...); `model`, the request's model.
      */
     readonly retry: (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string; readonly kind?: RequestKind }) => Effect.Effect<boolean>
-    /** A session went idle: its run ends in every pool. */
-    readonly release: (sessionID: string) => Effect.Effect<void>
+    /**
+     * A session went idle: its run ends in every pool. `held`: its turn ended on the pool's own hold, which resumes it
+     * by itself; the run goes on then, so a forced run keeps its force.
+     */
+    readonly release: (sessionID: string, held?: boolean) => Effect.Effect<void>
+    /** The session's run is no longer forced: it was removed, or started again without force. */
+    readonly endForce: (sessionID: string) => Effect.Effect<void>
     /**
      * A step of a session ended with its price, in USD as the host reported it,
      * writing the assistant message `messageID`; with `usage`, its tokens count
@@ -1313,7 +1323,8 @@ export const layer = (config: Config) =>
         return [...busySessions.values()].map((entry) => entry.providerID)
       }
 
-      const release = (sessionID: string) =>
+      const endForce = (sessionID: string) => sendFleet(FleetModel.EndForce.make({ sessionID })).pipe(Effect.asVoid)
+      const release = (sessionID: string, held = false) =>
         Effect.gen(function* () {
           busySessions.delete(sessionID)
           const messages = new Set<string>()
@@ -1321,8 +1332,9 @@ export const layer = (config: Config) =>
             if (step.sessionID === sessionID) Option.match(Option.fromUndefinedOr(step.messageID), { onNone: () => {}, onSome: (id) => { messages.add(id) } })
           }
           if (messages.size > 0) yield* sendFleet(FleetModel.CompleteWork.make({ sessionID, messageIDs: [...messages] }))
-          // A forced run ends with its run: a later round is forced only when its own start is.
-          yield* sendFleet(FleetModel.EndForce.make({ sessionID }))
+          // A forced run ends with its run: a later round is forced only when its own start is. A turn the pool's own
+          // hold ended is the same run when the pool resumes it: its force stays.
+          if (!held) yield* endForce(sessionID)
           yield* Effect.forEach(every, ({ id, pool }) => apply(pool, id, ReleaseRun.make({ sessionID })), { discard: true })
         })
 
@@ -3110,6 +3122,7 @@ export const layer = (config: Config) =>
         responded,
         retry,
         release,
+        endForce,
         stepEnded,
         keepWarmSpent,
         limits: limitsAnswer,
@@ -3127,8 +3140,9 @@ export const layer = (config: Config) =>
         holds: heldRows,
         lift,
         bindLaunch: (launchID, sessionID) => sendFleet(FleetModel.BindStart.make({ id: launchKey(launchID), sessionID })).pipe(Effect.asVoid),
-        forceRun: ({ providerID, sessionID }) => Option.match(Option.fromUndefinedOr(measuredBy(config, providerID)), {
-          onNone: () => Effect.succeed<ForceRunAnswer>({}),
+        forceRun: ({ providerID, sessionID, force }) => Option.match(Option.filter(Option.fromUndefinedOr(measuredBy(config, providerID)), () => force !== false), {
+          // A new start that did not ask force unforces the run; a provider no pool paces forces nothing.
+          onNone: () => Effect.as(Option.match(Option.liftPredicate(force === false, Boolean), { onNone: () => Effect.void, onSome: () => endForce(sessionID) }), {} satisfies ForceRunAnswer),
           onSome: (pool) => sendFleet(FleetModel.ForceRun.make({ sessionID, pool })).pipe(Effect.as<ForceRunAnswer>({ pool })),
         }),
         stepStarted,

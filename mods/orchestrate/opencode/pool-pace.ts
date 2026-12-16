@@ -35,7 +35,7 @@ const absent = (cause: Cause.Cause<unknown>) => Option.exists(
 export type Reserve = (input: { readonly providerID: string; readonly model: string; readonly sessionID: string; readonly launchID: string; readonly force?: boolean }) => Effect.Effect<unknown, unknown>
 export type Bind = (input: { readonly launchID: string; readonly sessionID: string }) => Effect.Effect<unknown, unknown>
 /** The pool's `forceRun` method: a forced start runs as `sessionID`. */
-export type Force = (input: { readonly providerID: string; readonly sessionID: string }) => Effect.Effect<unknown, unknown>
+export type Force = (input: { readonly providerID: string; readonly sessionID: string; readonly force?: boolean }) => Effect.Effect<unknown, unknown>
 
 /** A start's force as the pool's methods take it: the field only when forced, so an unforced question is as before. */
 const forced = (force?: boolean) =>
@@ -73,6 +73,14 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
       onSome: (run) => run({ providerID, sessionID: child }).pipe(
         Effect.timeoutOption(TIMEOUT), Effect.asVoid,
         Effect.catchCause((cause) => Effect.logWarning("orchestrate: the pool was not told of a forced run", cause)),
+      ),
+    }),
+    // The provider is the pool's question only for a forced run: an unforced one ends on every pool.
+    endForce: (child) => Option.match(force, {
+      onNone: () => Effect.void,
+      onSome: (run) => run({ providerID: "", sessionID: child, force: false }).pipe(
+        Effect.timeoutOption(TIMEOUT), Effect.asVoid,
+        Effect.catchCause((cause) => Effect.logWarning("orchestrate: the pool was not told a run is unforced", cause)),
       ),
     }),
     pace: Effect.fn("PoolPace.pace")(
