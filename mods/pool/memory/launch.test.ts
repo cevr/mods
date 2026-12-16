@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Fiber, Layer, Option, Schema } from "effect"
+import { Clock, Context, Effect, Fiber, Layer, Match, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { PoolId } from "../account-pool.ts"
@@ -262,8 +262,9 @@ it.effect("a Go start whose reservation passes the deadline on a stalled loop is
   let tries = 0
   const reserve: PoolPaceLive.Reserve = (input) => Effect.suspend(() => {
     tries += 1
-    const stalled = tries === 1 ? Effect.sleep("20 seconds") : Effect.void
-    return Effect.andThen(stalled, launch(input.providerID, input.model, input.launchID, input.retry))
+    const reservation = launch(input.providerID, input.model, input.launchID, input.retry)
+    // The first try's first 20 s go to a stalled loop.
+    return Match.value(tries).pipe(Match.when(1, () => Effect.delay(reservation, "20 seconds")), Match.orElse(() => reservation))
   })
   const pace = Context.get(yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
   const first = yield* Effect.forkChild(pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4-pro", "parent", "parent/call_go/1"))

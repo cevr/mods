@@ -2,7 +2,8 @@
 // answers that fail open (no pool, a timeout, a failure, an answer that is
 // not a pace), each saying why.
 import { expect, test } from "bun:test"
-import { Context, Effect, Fiber, Layer, Logger, Option } from "effect"
+import { Array as Arr, Context, Effect, Fiber, Layer, Logger, Option } from "effect"
+import { Answered } from "../pace.ts"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { poolPaceLaws } from "../laws.ts"
@@ -31,7 +32,7 @@ it.effect("a negotiated launch is one call, fails closed on an outage, and only 
   }
   const allowed = (reply: import("../pace.ts").PaceReply) => reply._tag === "Answered" && reply.pace.ok
   expect(allowed(yield* on(ask, reserve))).toBe(true)
-  expect(calls).toEqual([{ providerID: "anthropic", model: "claude-opus-5-5", sessionID: "parent", launchID: "one" }])
+  expect(calls).toEqual([{ providerID: "anthropic", model: "claude-opus-5-5", sessionID: "parent", launchID: "one", retry: false }])
   const unavailable: OpenCodePoolPace.Reserve = () => Effect.fail({ type: "rpc.internal", message: "store down" })
   expect(allowed(yield* on(ask, unavailable))).toBe(false)
   expect(calls).toHaveLength(1)
@@ -127,8 +128,9 @@ test("a pool that does not answer in 8 seconds fails open as a timeout", () =>
 // its cause and a real next try, logged once per cause. A pool that did not answer holds its provider's starts on it at
 // once (one wait for the lot, not one each) and the first start at its end asks again as a retry (the pool then passes
 // a peer it found silent); a failure costs no wait, so each start asks; an answer ends it at once.
+const logs: Array<string> = []
+const logged = Logger.layer([Logger.make((entry) => void logs.push(String(Arr.ensure(entry.message)[0])))])
 it.effect("an agreement the pool cannot give holds its starts with the cause and a real next try, logged once, and is asked again then", () => Effect.gen(function* () {
-  const logs: Array<string> = []
   let calls = 0
   const answers: Array<"hang" | "fail" | "ok"> = ["hang", "ok", "fail", "ok"]
   const retries: Array<boolean> = []
@@ -142,25 +144,24 @@ it.effect("an agreement the pool cannot give holds its starts with the cause and
   })
   const pace = Context.get(yield* Layer.build(OpenCodePoolPace.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
   const launch = (id: string) => pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4.1-flash", "parent", `parent/${id}`)
-  const logged = Logger.layer([Logger.make((entry) => void logs.push(String(Array.isArray(entry.message) ? entry.message[0] : entry.message)))])
-  const first = yield* Effect.forkChild(launch("call_one/1").pipe(Effect.provide(logged)))
+  const first = yield* Effect.forkChild(launch("call_one/1"))
   yield* TestClock.adjust("25 seconds")
   const held = yield* Fiber.join(first)
   const now = 25_000
-  expect(held).toEqual({ _tag: "Answered", pace: { ok: false, measured: true, reason: "launch agreement is unavailable: the pool did not answer in 25 seconds; no worker was started", retryAt: now + OpenCodePoolPace.UNANSWERED_RETRY_MS } })
+  expect(held).toEqual(Answered.make({ pace: { ok: false, measured: true, reason: "launch agreement is unavailable: the pool did not answer in 25 seconds; no worker was started", retryAt: now + OpenCodePoolPace.UNANSWERED_RETRY_MS } }))
   // Meanwhile another start is held on the same cause at once, with the same next try, and the pool is not asked.
-  expect(yield* launch("call_two/1").pipe(Effect.provide(logged))).toEqual(held)
+  expect(yield* launch("call_two/1")).toEqual(held)
   expect(calls).toBe(1)
   // Another provider's start is not held by it: it asks the pool.
-  expect(yield* pace.reserveLaunch("anthropic", "anthropic/claude-opus-5-5", "parent", "claude").pipe(Effect.provide(logged))).toMatchObject({ pace: { ok: true } })
+  expect(yield* pace.reserveLaunch("anthropic", "anthropic/claude-opus-5-5", "parent", "claude")).toMatchObject({ pace: { ok: true } })
   expect(calls).toBe(2)
   // At its next try the pool is asked again; it fails: a new cause, logged, and its own next try.
   yield* TestClock.adjust(OpenCodePoolPace.UNANSWERED_RETRY_MS)
-  const failed = yield* launch("call_one/2").pipe(Effect.provide(logged))
+  const failed = yield* launch("call_one/2")
   expect(failed).toMatchObject({ pace: { ok: false, reason: "launch agreement is unavailable: the pool failed: error: rpc.internal: store down; no worker was started", retryAt: now + OpenCodePoolPace.UNANSWERED_RETRY_MS + OpenCodePoolPace.FAILED_RETRY_MS } })
   expect(calls).toBe(3)
   // A failure holds no other start: the next asks at once, the pool answers, and that ends it.
-  expect(yield* launch("call_two/2").pipe(Effect.provide(logged))).toMatchObject({ pace: { ok: true } })
+  expect(yield* launch("call_two/2")).toMatchObject({ pace: { ok: true } })
   expect(calls).toBe(4)
   // Each start held because the pool did not answer (the one that waited, and the one held on it) tries again as a retry.
   expect(retries).toEqual([false, false, true, true])
@@ -169,4 +170,4 @@ it.effect("an agreement the pool cannot give holds its starts with the cause and
     "orchestrate: opencode-go: launch agreement is unavailable: the pool failed: error: rpc.internal: store down; its starts are held and it is asked again at 1970-01-01T00:01:35.000Z",
     "orchestrate: opencode-go: the pool answers launch agreements again (3 starts were held on: the pool failed: error: rpc.internal: store down)",
   ])
-}).pipe(Effect.scoped))
+}).pipe(Effect.scoped, Effect.provide(logged)))

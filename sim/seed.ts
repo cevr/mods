@@ -136,9 +136,13 @@ export const seedsOf = (past: ReadonlyArray<number>, own?: ReadonlyArray<number>
     const one = yield* Config.option(Config.Int("SIM_SEED"))
     if (Option.isSome(one)) return [one.value]
     if (Option.isSome(yield* Config.option(Config.String("SIM_EXPECTS")))) return [1]
-    if (own !== undefined) return [...new Set([...own, ...past])]
-    const fixed = Array.from({ length: SEEDS }, (_, index) => index + 1)
-    return [...fixed, ...[...new Set(past)].filter((seed) => seed > SEEDS).sort((a, b) => a - b)]
+    return Option.match(Option.fromUndefinedOr(own), {
+      onSome: (seeds) => [...new Set([...seeds, ...past])],
+      onNone: () => {
+        const fixed = Array.from({ length: SEEDS }, (_, index) => index + 1)
+        return [...fixed, ...[...new Set(past)].filter((seed) => seed > SEEDS).sort((a, b) => a - b)]
+      },
+    })
   })
 
 /** `seedsOf` a file with no past failing seeds. */

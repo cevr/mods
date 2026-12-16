@@ -1578,8 +1578,10 @@ export const layer = (config: Config) =>
               Effect.catchTag("OpenerUnavailable", (unavailable) => unasked(due, unavailable.message).pipe(Effect.as(undefined))),
             )
             if (opened === undefined) continue
-            if (due.unasked !== undefined)
-              yield* Effect.logInfo("wake: the opener answered the latch again", { id, failed: due.unasked.count, message: due.unasked.why })
+            yield* Option.match(Option.fromUndefinedOr(due.unasked), {
+              onNone: () => Effect.void,
+              onSome: (was) => Effect.logInfo("wake: the opener answered the latch again", { id, failed: was.count, message: was.why }),
+            })
             const settled = yield* locked(
               Effect.gen(function* (): Effect.fn.Return<Settled> {
                 const current = yield* store.read(id)

@@ -2752,6 +2752,9 @@ export const layer = (config: Config) =>
       const isSilent = (peer: string, now: number) => Option.filter(Option.fromUndefinedOr(fleetOf.silent.get(peer)), (silence) => silence.until > now)
       /** A peer found silent and not heard since, however long ago: a retry's round passes it (`LaunchRound.retry`). */
       const wasSilent = (peer: string) => Option.fromUndefinedOr(fleetOf.silent.get(peer))
+      /** The silence a round passes a peer by: any the peer was found in on a retry, else one still in its memory. */
+      const silenceOf = (round: { readonly retry: boolean }, peer: string, now: number) =>
+        Match.value(round.retry).pipe(Match.when(true, () => wasSilent(peer)), Match.orElse(() => isSilent(peer, now)))
       /** A peer that answered anything (a grant, a refusal, a report) is no longer remembered as silent. */
       const heard = (peer: string) => Effect.sync(() => { fleetOf.silent.delete(peer) })
       /** A peer that gave no answer is remembered as silent for SILENT_PEER_MS from when it was found so, with why. */
@@ -2824,7 +2827,7 @@ export const layer = (config: Config) =>
         if (Option.isSome(refusal)) return RoundOutcome.Held({ reason: refusal.value, reasonCode: "fleet-busy" })
         const now = yield* Clock.currentTimeMillis
         const skipped = new Map<string, string>()
-        const remembered = peers.names.flatMap((peer) => Option.toArray(Option.map(Option.filter(round.retry ? wasSilent(peer) : isSilent(peer, now), () => passesSilence), (silence) => ({ peer, silence }))))
+        const remembered = peers.names.flatMap((peer) => Option.toArray(Option.map(Option.filter(silenceOf(round, peer, now), () => passesSilence), (silence) => ({ peer, silence }))))
         for (const { peer, silence } of remembered) skipped.set(peer, silence.why)
         const answers = yield* Effect.forEach(peers.names.filter((peer) => !skipped.has(peer)), (peer) => peers.lease(peer, Lease.LeaseAsk.make(ask)).pipe(
           Effect.timeout(leaseWaitMs),

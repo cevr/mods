@@ -394,6 +394,9 @@ const holdOf = (latch: Latch) => (latch.hold === "sabbath" ? "the Sabbath" : "th
 
 // ── Receipts ──
 
+/** How many times, in words: once, or N times. */
+const timesOf = (count: number) => Match.value(count).pipe(Match.when(1, () => "once"), Match.orElse((many) => `${many} times`))
+
 const inOf = (at: number, now: number) => `${formatNotificationTime(at)} (in ${durationOf(at - now)})`
 
 /** Said when the OS backstop could not be set: the entry still fires, but only while a server runs. */
@@ -465,7 +468,7 @@ const listingOf = (entry: Entry, now: number): string => {
       ...Option.match(Option.fromUndefinedOr(entry.unasked), {
         onNone: () => (entry.recheckAt < entry.opensAt ? [`asked again ${inOf(entry.recheckAt, now)}`] : []),
         onSome: (unasked) => [
-          `its opener could not be asked ${unasked.count === 1 ? "once" : `${unasked.count} times`} since ${formatNotificationTime(unasked.since)}: ${unasked.why}`,
+          `its opener could not be asked ${timesOf(unasked.count)} since ${formatNotificationTime(unasked.since)}: ${unasked.why}`,
           `asked again ${inOf(unasked.nextAt, now)}`,
         ],
       }),

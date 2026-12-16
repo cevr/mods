@@ -2,7 +2,7 @@
 // frozen launch estimate before the worker starts. An outage holds the launch;
 // an absent pool remains optional. Older pools use quote-and-record until both
 // hosts have upgraded. Binding the child enables completed-work learning.
-import { Cause, Clock, Effect, Layer, Option, Schema } from "effect"
+import { Cause, Clock, DateTime, Effect, Layer, Option, Schema } from "effect"
 import { Answered, FailedOpen, Pace, type PaceReply } from "../pace.ts"
 import { PoolPace } from "../service.ts"
 
@@ -68,17 +68,20 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
       const now = yield* Clock.currentTimeMillis
       const known = outages.get(providerID)
       const until = now + retryMs
-      if (known?.cause !== cause) yield* Effect.logWarning(`orchestrate: ${providerID}: launch agreement is unavailable: ${cause}; its starts are held and it is asked again at ${new Date(until).toISOString()}`)
+      if (known?.cause !== cause) yield* Effect.logWarning(`orchestrate: ${providerID}: launch agreement is unavailable: ${cause}; its starts are held and it is asked again at ${DateTime.formatIso(DateTime.makeUnsafe(until))}`)
       outages.set(providerID, { cause, until, held: (known?.held ?? 0) + 1, unanswered })
       return heldReply(cause, until)
     })
   const answered = (providerID: string) =>
-    Effect.suspend(() => {
-      const known = outages.get(providerID)
-      if (known === undefined) return Effect.void
-      outages.delete(providerID)
-      return Effect.logInfo(`orchestrate: ${providerID}: the pool answers launch agreements again (${known.held} starts were held on: ${known.cause})`)
-    })
+    Effect.suspend(() =>
+      Option.match(Option.fromUndefinedOr(outages.get(providerID)), {
+        onNone: () => Effect.void,
+        onSome: (known) => {
+          outages.delete(providerID)
+          return Effect.logInfo(`orchestrate: ${providerID}: the pool answers launch agreements again (${known.held} starts were held on: ${known.cause})`)
+        },
+      }),
+    )
   return Layer.succeed(PoolPace, {
     reserveLaunch: Effect.fn("PoolPace.reserveLaunch")(function* (providerID: string, model: string, sessionID: string, launchID: string) {
       const input = { providerID, model: bareId(model), sessionID, launchID }
@@ -98,12 +101,12 @@ export const layer = (ask: Ask, tell: Tell, reserve = Option.none<Reserve>(), bi
         unanswered.add(call)
         return heldReply(outage.cause, outage.until)
       }
-      return yield* reserve.value(unanswered.has(call) ? { ...input, retry: true } : input).pipe(
+      return yield* reserve.value({ ...input, retry: unanswered.has(call) }).pipe(
         Effect.timeoutOption(RESERVE_TIMEOUT),
         Effect.flatMap((answer): Effect.Effect<PaceReply> => Option.match(answer, {
           onNone: () => Effect.andThen(Effect.sync(() => unanswered.add(call)), heldOn(providerID, `the pool did not answer in ${RESERVE_TIMEOUT}`, UNANSWERED_RETRY_MS, true)),
           onSome: (value) => Effect.andThen(Effect.sync(() => unanswered.delete(call)), Option.match(decode(value), {
-            onNone: () => heldOn(providerID, `the pool's answer is not one: ${clip(JSON.stringify(value) ?? String(value))}`, FAILED_RETRY_MS, false),
+            onNone: () => heldOn(providerID, "the pool's answer is not a pace", FAILED_RETRY_MS, false),
             onSome: (pace) => Effect.as(answered(providerID), Answered.make({ pace })),
           })),
         })),

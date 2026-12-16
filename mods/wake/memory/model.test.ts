@@ -3,7 +3,7 @@
 // reload, a stop, and the OS backstop's call; and a latch from the moment it
 // latches to its opening, a recheck still held, a cancel, and a restart.
 import { describe, expect, test } from "bun:test"
-import { Context, Effect, Exit, Layer, Logger, Scope } from "effect"
+import { Array as Arr, Context, Effect, Exit, Layer, Logger, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { oneShot, titleOf } from "../backstop.ts"
 import { ENDED_SHOWN_MS } from "../job.ts"
@@ -70,11 +70,10 @@ const server = (w: World, directory = DIR) =>
     return { model, stop: Scope.close(scope, Exit.void) }
   })
 
-const run = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) =>
-  Effect.runPromise(Effect.scoped(body.pipe(Effect.provide(TestClock.layer()), Effect.provide(Logger.layer([])))))
-
-/** The messages logged by a test that captures them. */
+/** What the wakes logged, each message's first part: kept, never printed. */
 const logs: Array<string> = []
+const run = <A, E>(body: Effect.Effect<A, E, Scope.Scope>) =>
+  Effect.runPromise(Effect.scoped(body.pipe(Effect.provide(TestClock.layer()), Effect.provide(Logger.layer([Logger.make((entry) => void logs.push(String(Arr.ensure(entry.message)[0])))])))))
 
 const inbox = (w: World, sessionID = "ses_a") => w.sessions.inboxes.get(sessionID) ?? []
 const texts = (w: World, sessionID = "ses_a") => inbox(w, sessionID).map((message) => message.letter.text)
@@ -778,9 +777,9 @@ describe("a latch", () => {
   // many times, and its next ask, which backs off 5, 10, 20 s and on, bounded; the row says so, never "opens in 0s"
   // alone; the failure is logged once, and its end once with the count.
   test("an opener that cannot be asked is asked again backing off, bounded, with why on the latch and its row, logged once", () =>
-    Effect.runPromise(
-      Effect.scoped(
+    run(
         Effect.gen(function* () {
+          logs.length = 0
           const w = world("ses_a")
           const { model } = yield* server(w)
           const latched = yield* model.latch(ask)
@@ -793,21 +792,19 @@ describe("a latch", () => {
             yield* until(asks.at(-1)!)
             expect(w.opener.asked).toHaveLength(asks.length)
           }
-          const kept = w.store.entries.get(latched.id)
-          expect(kept?.kind === "latch" ? kept.unasked : undefined).toEqual({ count: 7, since: 2 * MINUTE, why: "no opener", nextAt: asks.at(-1)! + OPEN_RETRY_MAX_MS })
+          expect(w.store.entries.get(latched.id)).toMatchObject({ kind: "latch", unasked: { count: 7, since: 2 * MINUTE, why: "no opener", nextAt: asks.at(-1)! + OPEN_RETRY_MAX_MS } })
           const row = listing((yield* model.list("ses_a")).entries, [], yield* now)
           expect(row).toContain("its opener could not be asked 7 times since")
           expect(row).toContain(": no opener · asked again")
           w.opener.answer = () => ({ outcome: "held", hold: "pace", reason: "still held", opensAt: 30 * MINUTE, recheckAt: 30 * MINUTE })
           yield* until(asks.at(-1)! + OPEN_RETRY_MAX_MS)
-          const held = w.store.entries.get(latched.id)
-          expect(held?.kind === "latch" ? [held.reason, held.unasked] : undefined).toEqual(["still held", undefined])
+          expect(w.store.entries.get(latched.id)).toMatchObject({ kind: "latch", reason: "still held" })
+          expect(w.store.entries.get(latched.id)).not.toHaveProperty("unasked")
           expect(logs.filter((line) => line.includes("opener"))).toEqual([
             "wake: the opener could not be asked; the latch asks again, backing off",
             "wake: the opener answered the latch again",
           ])
-        }).pipe(Effect.provide(TestClock.layer()), Effect.provide(Logger.layer([Logger.make((entry) => void logs.push(String(Array.isArray(entry.message) ? entry.message[0] : entry.message)))]))),
-      ),
+        }),
     ))
 
   test("failed: it goes, its child reads failed, and its parent is told why", () =>

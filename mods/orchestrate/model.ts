@@ -744,14 +744,13 @@ export const layer = (config: Config) =>
       /** Each latch's last answer, by child, kept for its wake to read again until `KEPT_MS` after it. */
       const decided = new Map<string, Decided>()
       let arrived = 0
-      const wait = (latch: LatchOpen) => {
-        const known = waiting.get(latch.child)
-        if (known !== undefined) return known
-        const entry: Waiting = { setAt: latch.setAt, order: arrived++, latch, answer: Deferred.makeUnsafe<OpenAnswer>() }
-        waiting.set(latch.child, entry)
-        queued.push(entry)
-        return entry
-      }
+      const wait = (latch: LatchOpen): Waiting =>
+        Option.getOrElse(Option.fromUndefinedOr(waiting.get(latch.child)), () => {
+          const entry: Waiting = { setAt: latch.setAt, order: arrived++, latch, answer: Deferred.makeUnsafe<OpenAnswer>() }
+          waiting.set(latch.child, entry)
+          queued.push(entry)
+          return entry
+        })
       /** When each latch's wake last asked, by child: a latch whose wake stopped asking (withdrawn, moved, gone) is let go. */
       const askedAt = new Map<string, number>()
       /** Each held latch's own time at the opener: it is decided then, asked or not (`due`); a timer a later decision replaced does nothing. */
@@ -787,7 +786,7 @@ export const layer = (config: Config) =>
           times.set(entry.latch.child, mine)
           if (Exit.isSuccess(exit) && exit.value.outcome === "held") {
             const wait = Duration.millis(Math.max(0, exit.value.recheckAt - now))
-            yield* FiberSet.run(timers, Effect.andThen(Effect.sleep(wait), Effect.suspend(() => (times.get(entry.latch.child) === mine ? due(entry.latch) : Effect.void))))
+            yield* FiberSet.run(timers, Effect.andThen(Effect.sleep(wait), Effect.asVoid(Effect.when(due(entry.latch), Effect.sync(() => times.get(entry.latch.child) === mine)))))
           } else times.delete(entry.latch.child)
         })
       /** Decide the earliest waiting latch under the turnstile; an admitted one's start runs on, outside it. */
@@ -795,8 +794,9 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           yield* prune(yield* Clock.currentTimeMillis)
           queued.sort((left, right) => left.setAt - right.setAt || left.order - right.order)
-          const next = queued.shift()
-          if (next === undefined) return
+          const taken = Option.fromUndefinedOr(queued.shift())
+          if (Option.isNone(taken)) return
+          const next = taken.value
           const decision = yield* Effect.exit(decideOpen(next.latch))
           if (Exit.isFailure(decision)) return yield* settle(next, Exit.failCause(decision.cause))
           if (decision.value.outcome !== "starting") return yield* settle(next, Exit.succeed(decision.value))
@@ -813,9 +813,12 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           askedAt.set(latch.child, now)
-          const kept = decided.get(latch.child)
           // The wake never applied this answer (it would have moved its recheck past the decision): the same answer.
-          if (kept !== undefined && !waiting.has(latch.child) && latch.recheckAt !== undefined && latch.recheckAt <= kept.at && kept.at + KEPT_MS > now) return kept.answer
+          const kept = Option.filter(
+            Option.fromUndefinedOr(decided.get(latch.child)),
+            (last) => !waiting.has(latch.child) && last.at + KEPT_MS > now && Option.exists(Option.fromUndefinedOr(latch.recheckAt), (at) => at <= last.at),
+          )
+          if (Option.isSome(kept)) return kept.value.answer
           const entry = wait(latch)
           yield* Effect.sleep(Duration.millis(OPEN_GATHER_MS))
           return yield* drive(entry)

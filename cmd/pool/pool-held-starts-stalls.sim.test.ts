@@ -7,7 +7,7 @@
 // or are cut off with the caller mid-decision. Every start opens within one opener interval (the wake's 60 s) plus the
 // longest stall after the last hold it was given ends; none opens twice; none is asked without end; they open in the
 // order they were first held.
-import { Effect, Option } from "effect"
+import { Array as Arr, Effect, Match, Option } from "effect"
 import { Plugin } from "@opencode/plugin/effect"
 import type { CallLine } from "../../mods/orchestrate/call-line.ts"
 import { OPENER } from "../../mods/wake/latch.ts"
@@ -114,21 +114,21 @@ seeded("forty held Go starts all open within one opener interval of their hold's
     // From now on: the opener's answers are late (past the wake's timeout), lost, or come in time, by the call; the
     // pool's first launch reservations answer past the orchestrator's deadline; the loop stalls 5 s in every 30 s.
     let asks = 0
-    yield* world.rpcFault(OPENER.id, "open", (call) => {
+    yield* world.rpcFaultScript(OPENER.id, "open", (call) => {
       asks = call
       if (call % 5 === 0) return { late: OPENER_INTERVAL_MS + 10_000 }
       if (call % 3 === 0) return "lost"
       return "none"
     })
-    yield* world.rpcFault(POOL, "reserveLaunch", (call) => (call === 1 ? { late: 30_000 } : "none"))
+    yield* world.rpcFaultScript(POOL, "reserveLaunch", (call) => Match.value(call).pipe(Match.when(1, (): World.RpcFault => ({ late: 30_000 })), Match.orElse(() => "none" as const)))
     const opened = new Map<string, number>()
     const briefsOf = (child: string) => world.messages(child).filter((message) => message.type === "user" && message.text.includes("Go brief"))
     const briefs = (child: string) => briefsOf(child).length
     // When the child got its brief: its message's own time, whatever step the run takes.
     const seen = () => {
       for (const child of order) {
-        const brief = briefsOf(child)[0]
-        if (!opened.has(child) && brief !== undefined) opened.set(child, brief.created)
+        if (opened.has(child)) continue
+        for (const brief of briefsOf(child).slice(0, 1)) opened.set(child, brief.created)
       }
     }
     const started = world.now()
@@ -142,9 +142,11 @@ seeded("forty held Go starts all open within one opener interval of their hold's
     const late = order.flatMap((child) => {
       const holds = latched().filter((line) => line.child === child)
       const ends = Math.max(...holds.map((line) => Date.parse(line.opens)))
-      const at = opened.get(child)
-      if (at === undefined) return [`${child} never opened (its last hold ended ${(ends - started) / 1000}s in; ${holds.at(-1)?.why})`]
-      return at - ends > OPENER_INTERVAL_MS + STALL_MS ? [`${child} opened ${(at - ends) / 1000}s after its hold ended (${holds.at(-1)?.why})`] : []
+      const why = holds.at(-1)?.why
+      return Option.match(Option.fromUndefinedOr(opened.get(child)), {
+        onNone: () => [`${child} never opened (its last hold ended ${(ends - started) / 1000}s in; ${why})`],
+        onSome: (at) => Arr.filter([`${child} opened ${(at - ends) / 1000}s after its hold ended (${why})`], () => at - ends > OPENER_INTERVAL_MS + STALL_MS),
+      })
     })
     expect(late).toEqual([])
     // None opened twice.
@@ -154,14 +156,18 @@ seeded("forty held Go starts all open within one opener interval of their hold's
     // Earliest held first: when a start is admitted, every one held earlier and not yet admitted is held to a later time
     // by a hold of its own (the pace's launch slots move a start that missed its slot behind the others), never passed
     // over while due.
-    const admitted = new Map(calls.flatMap((line) => (line.kind === "call" && line.child !== undefined ? [[line.child, Date.parse(line.at)] as const] : [])))
+    const admitted = new Map(
+      calls
+        .filter((line): line is Extract<CallLine, { readonly kind: "call" }> => line.kind === "call")
+        .flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.child)).map((child) => [child, Date.parse(line.at)] as const)),
+    )
     const passedOver = order.flatMap((child, index) => {
       const at = admitted.get(child) ?? Number.POSITIVE_INFINITY
       return order.slice(0, index).flatMap((earlier) => {
         if ((admitted.get(earlier) ?? Number.POSITIVE_INFINITY) <= at) return []
         const holds = latched().filter((line) => line.child === earlier && Date.parse(line.at) <= at)
         const ends = Math.max(...holds.map((line) => Date.parse(line.opens)))
-        return ends < at ? [`${child} admitted ${(at - started) / 1000}s in, past ${earlier}, due since ${(ends - started) / 1000}s`] : []
+        return Arr.filter([`${child} admitted ${(at - started) / 1000}s in, past ${earlier}, due since ${(ends - started) / 1000}s`], () => ends < at)
       })
     })
     expect(passedOver).toEqual([])

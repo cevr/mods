@@ -329,7 +329,8 @@ export class RpcInternal extends Data.TaggedError("RpcInternalError")<{ readonly
  * the handler ended (a stalled loop). A script picks a fault for each call by its number on the method (from 1).
  */
 export type RpcFault = "die" | "hang" | "lost" | { readonly late: number }
-export type RpcFaults = RpcFault | ((call: number) => RpcFault | "none")
+/** A fault for each call of a method, by its number on the method (from 1); `none` lets that call through. */
+export type RpcFaults = (call: number) => RpcFault | "none"
 const faulted = (fault: RpcFault, answer: ReturnType<Handler>): ReturnType<Handler> => {
   if (fault === "die") return Effect.die(new Error("sim: the RPC handler died (a world fault)"))
   if (fault === "hang") return Effect.never
@@ -2165,11 +2166,11 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const handler = (entries?.findLast((entry) => entry.directory === directory) ?? entries?.at(-1))?.methods[method]
       if (handler === void 0) return Effect.fail(new RpcNotFound({ message: `no RPC ${id}.${method}` }))
       const key = `${id}.${method}`
-      const set = rpcFaults.get(key)
+      const script = Option.fromUndefinedOr(rpcFaults.get(key))
       const call = (rpcCalls.get(key) ?? 0) + 1
-      if (set !== undefined) rpcCalls.set(key, call)
-      const picked = typeof set === "function" ? set(call) : set
-      const answered = Option.match(Option.fromUndefinedOr(picked === "none" ? undefined : picked), {
+      if (Option.isSome(script)) rpcCalls.set(key, call)
+      const picked = Option.flatMap(script, (faultOf) => Option.liftPredicate(faultOf(call), (fault): fault is RpcFault => fault !== "none"))
+      const answered = Option.match(picked, {
         onNone: () => handler(plain(input)),
         onSome: (kind) => faulted(kind, Effect.suspend(() => handler(plain(input)))),
       })
