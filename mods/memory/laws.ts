@@ -179,5 +179,17 @@ export const retentionLedgerLaws = (name: string, fresh: () => Layer.Layer<Reten
           expect(yield* ledger.removedAt("ses_x")).toEqual(Option.none())
         }),
       ))
+
+    test("the busy-pass stamp starts none, records the last busy pass, and is replaced by a later one", () =>
+      check(
+        Effect.gen(function* () {
+          const ledger = yield* RetentionLedger
+          expect(yield* ledger.busyAt).toEqual(Option.none())
+          yield* ledger.markBusy(1_000)
+          expect(yield* ledger.busyAt).toEqual(Option.some(1_000))
+          yield* ledger.markBusy(61_000)
+          expect(yield* ledger.busyAt).toEqual(Option.some(61_000))
+        }),
+      ))
   })
 }

@@ -1,11 +1,12 @@
 // Retention's pass and its dry run, through the contracts (service.ts): the rule (retention.ts) decides, the host
 // removes. A pass runs only in the copy of the plugin that holds the host's lease, so one pass a minute runs per
-// host, whatever the servers and locations; it is skipped while the host is busy; it removes at most `trees` trees,
+// host, whatever the servers and locations; while the host is busy a pass still removes at most one tree and at most
+// one such pass a minute runs; it removes at most `trees` trees,
 // each awaited in turn, each read again just before its remove; it records each tree before removing it, so a pass a
 // restart cut short leaves sessions the next pass finds (a lost parent makes its child a root) and marks gone; and an
 // error on one tree is counted, never stops the pass.
 import { Boolean as Bool, Clock, Effect, Option } from "effect"
-import { cutoffOf, decided, type Guard, type Keep, keepOf, keptCounts, ownGuards, type Preview, previewOf, type SessionFact, staleTrees, Summary, type Tree } from "./retention.ts"
+import { BUSY_PASS_EVERY_MS, cutoffOf, decided, type Guard, type Keep, keepOf, keptCounts, ownGuards, type Preview, previewOf, type SessionFact, staleTrees, Summary, type Tree } from "./retention.ts"
 import { type Cursor, RetentionHost, RetentionLedger } from "./service.ts"
 
 /** The named settings a pass runs on (cmd/memory/server.ts options). */
@@ -14,7 +15,7 @@ export interface Settings {
   readonly days: number
   /** Trees removed per pass at most. */
   readonly trees: number
-  /** A pass is skipped while this many sessions run. */
+  /** While this many sessions run a turn a pass removes at most one tree, once a minute. */
   readonly busy: number
   /** How long a pass's lease lasts: past it another copy may take over. */
   readonly leaseMs: number
@@ -86,7 +87,14 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
   if (!(yield* ledger.claim(holder, now, settings.leaseMs))) return Option.none<Summary>()
   const sessions = yield* host.sessions
   const running = sessions.filter((session) => session.running).length
-  if (running >= settings.busy) return Option.some(Summary.Busy({ busy: running }))
+  const busy = running >= settings.busy
+  if (busy) {
+    // At most one pass that runs while busy a minute: the stamp is written before the work, so a pass cut short or
+    // another copy asking again inside the minute still cannot remove a second tree.
+    const lastBusy = yield* ledger.busyAt
+    if (Option.match(lastBusy, { onNone: () => false, onSome: (at) => now - at < BUSY_PASS_EVERY_MS })) return Option.some(Summary.Busy({ busy: running }))
+    yield* ledger.markBusy(now)
+  }
   yield* settle(now)
   const stale = staleTrees(sessions, now, settings.days)
   const byID = new Map(sessions.map((session) => [session.id, session]))
@@ -95,9 +103,10 @@ export const pass = Effect.fn("Retention.pass")(function* (settings: Settings, h
   // The pass goes on from where the last one stopped, so kept trees never hold the younger ones up: every stale tree
   // is looked at within a few passes, and a kept one again once the walk comes round to it.
   const order = fromCursor(stale, yield* ledger.cursor)
+  const most = Bool.match(busy, { onTrue: () => Math.min(1, settings.trees), onFalse: () => settings.trees })
   let last = Option.none<Tree>()
   for (const tree of order) {
-    if (counts.removedTrees >= settings.trees || counts.looked >= settings.trees * LOOKS_PER_TREE) break
+    if (counts.removedTrees >= most || counts.looked >= settings.trees * LOOKS_PER_TREE) break
     counts.looked += 1
     last = Option.some(tree)
     const outcome: Outcome = yield* removeTree(tree, byID, settings, now).pipe(
