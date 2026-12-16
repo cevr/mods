@@ -128,7 +128,8 @@ describe.skipIf(!fork)("the image tool", () => {
       const [first] = raw
       expect(first).toBeString()
       const catalog = kernelIn(`${first}`)?.function.description
-      expect(catalog).toContain("- tools.image(input: { prompt: string")
+      // Ours, in the media set the catalog folds to one line since 05771f70 (mods/kernel/tools.ts FOLDED_SETS).
+      expect(catalog).toMatch(/^- tools\.\{[^}\n]*\bimage\b[^}\n]*\} \(media, /m)
       expect(catalog).not.toContain("experimental_image_generate")
       expect(root.some((text) => /Image job j[0-9a-z]{6} started via paid: gpt-image-2\.5-flare, quality auto, n 1\. It saves to \S+\/art\/logo\.png\./.test(text))).toBe(true)
       expect(root.some((text) => /Saved via paid: gpt-image-2\.5-flare, quality auto, n 1:\n- \S+\/art\/logo\.png \(1x1\)/.test(text))).toBe(true)
