@@ -57,6 +57,10 @@ export interface Letter {
       readonly assume: string
       readonly answer: string
       readonly matches: boolean
+      /** The choices the question offered, when it offered any: a reader of the transcript shows them beside the answer. */
+      readonly options?: ReadonlyArray<Choice>
+      /** The session the question was put to (an orchestrator answered it), when it was put to one rather than the owner. */
+      readonly to?: string
     }>
     /** Optional LV-2 LogRecord v1 attached on synthetic delivery. */
     readonly record?: Schema.Json
@@ -218,6 +222,8 @@ export const letterOf = (given: ReadonlyArray<Answered>): Letter => {
         assume: question.assume,
         answer,
         matches: same[at] === true,
+        ...(question.options === undefined || question.options.length === 0 ? {} : { options: question.options }),
+        ...(question.to === undefined ? {} : { to: question.to }),
       })),
     },
   }

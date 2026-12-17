@@ -38,6 +38,13 @@ test("one answer that is the assumption tells the agent to carry on", () => {
   expect(letter.metadata.answers?.[0]).not.toHaveProperty("header")
 })
 
+test("an answer keeps the choices its question offered and whom it was put to, for a reader of the transcript", () => {
+  const offered = { ...port, options: [{ label: "8080" }, { label: "3000", description: "the box's free port" }] }
+  expect(letterOf([{ question: offered, answer: "3000" }]).metadata.answers?.[0]).toMatchObject({ options: offered.options })
+  expect(letterOf([{ question: port, answer: "3000" }]).metadata.answers?.[0]).not.toHaveProperty("to")
+  expect(letterOf([{ question: { ...port, to: "ses_root" }, answer: "3000" }]).metadata.answers?.[0]).toMatchObject({ to: "ses_root" })
+})
+
 test("an answer that is the choice the assumption names is the assumption: carry on", () => {
   const recommended = { ...port, options: [{ label: "8080 (Recommended)" }, { label: "3000" }], assume: "8080, the dev default" }
   const letter = letterOf([{ question: recommended, answer: "8080 (Recommended)" }])
