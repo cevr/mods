@@ -10,6 +10,14 @@
 // outranks the config, so a run that wants Code Mode's full tools names
 // `full_codemode` there, not in `experimental.full_codemode`.
 //
+// Since upstream a4e337e482 and 4e97712e1c (merged 2026-12-17) a local build
+// also turns on `subagent_join`: held subagent reports and persistent shells.
+// With it on, a child that ends its turn no longer sends its parent the
+// "still waiting on its own work" notice, nor the "Background work still
+// running" list of a cancelled report, and tests/questions.test.ts fails. The
+// owner's build has it off and takes the fork's own report path, so a run
+// turns it off too; a fork without the flag ignores the name.
+//
 // Every place that starts OpenCode from fork source takes its list from here,
 // through two shared seams and the two launchers outside them: a CLI started
 // as `forkLaunch(...).base` with its `env` (testbeds/gamut/gamut.ts: gamut,
@@ -32,7 +40,7 @@
 export const NO_FREE_MODELS = { OPENCODE_DISABLE_FREE_MODELS: "1" } as const
 
 /** The flags a run turns off unless its caller names them: off in the owner's build, and changing what a model is offered. */
-export const RELEASE_OFF: ReadonlyArray<string> = ["full_codemode"]
+export const RELEASE_OFF: ReadonlyArray<string> = ["full_codemode", "subagent_join"]
 
 /** The flags an `OPENCODE_FLAGS` list (`all,-media_blob`) names, on or off. */
 const named = (flags: string): ReadonlySet<string> => {

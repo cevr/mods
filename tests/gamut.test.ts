@@ -330,7 +330,7 @@ describe("the run's environment", () => {
     expect(env.BUN_OPTIONS).toContain("--preload=/fork/packages/tui/node_modules/@opentui/solid/scripts/preload.js")
     expect(launch.base).toEqual(["/bin/bun", "/fork/packages/cli/src/index.ts"])
     // The fork from source runs at the owner's build's flags (scripts/release-flags.ts).
-    expect(env.OPENCODE_FLAGS).toBe("-full_codemode")
+    expect(env.OPENCODE_FLAGS).toBe("-full_codemode,-subagent_join")
     // OpenCode's free hosted models stay hidden, live preset or sim.
     expect(env.OPENCODE_DISABLE_FREE_MODELS).toBe("1")
     // Its startup does not wait on the host's file-event daemon: no watch on any plugin module.
