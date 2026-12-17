@@ -320,3 +320,79 @@ describe("SharedStore laws (S1)", () => {
     }),
   )
 })
+
+/** `backing`'s storage, counting the bytes of every value a get or a scan returns, yielding before each call. */
+const counting = (backing: ReturnType<typeof makeBackingOracle>) => {
+  let bytesRead = 0
+  const storage: SharedStorage = {
+    get: (key) =>
+      Effect.andThen(Effect.yieldNow, backing.storage.get(key)).pipe(
+        Effect.tap((value) => Effect.sync(() => {
+          if (Option.isSome(value)) bytesRead += encodeJson(value.value).length
+        })),
+      ),
+    setIf: (key, value, expected) => Effect.andThen(Effect.yieldNow, backing.storage.setIf(key, value, expected)),
+    scan: (prefix, limit) =>
+      Effect.andThen(Effect.yieldNow, backing.storage.scan(prefix, limit)).pipe(
+        Effect.tap((rows) => Effect.sync(() => {
+          for (const row of rows) bytesRead += encodeJson(row.value).length
+        })),
+      ),
+    remove: (key) => Effect.andThen(Effect.yieldNow, backing.storage.remove(key)),
+  }
+  return { storage, bytes: () => bytesRead, reset: () => void (bytesRead = 0) }
+}
+
+/** A store as the earlier version left it: `count` values of about 64 KB under the run, and no key index. */
+const oldStore = (count: number) => {
+  const pad = "o".repeat(64 * 1024)
+  const keys = Array.from({ length: count }, (_, index) => `old-${String(index).padStart(3, "0")}`)
+  const backing = makeBackingOracle(keys.map((key, index) => [`shared:proj-old:run-1:${key}`, { rev: 1, value: { pad, index } }] as const))
+  return { backing, keys }
+}
+
+describe("SharedStore over a store the earlier version wrote (no key index)", () => {
+  it.effect("lists the old keys before any write, every key after a write and a delete, and builds the index once", () =>
+    Effect.gen(function* () {
+      const { backing, keys } = oldStore(100)
+      const seam = counting(backing)
+      const store = openStore(seam.storage, "proj-old")
+      expect((yield* store.list("run-1")).toSorted()).toEqual(keys)
+      // The one build of the index read the old values once: about 100 × 64 KB.
+      const built = seam.bytes()
+      expect(built).toBeGreaterThan(100 * 64 * 1024)
+      expect(built).toBeLessThan(2 * 100 * 64 * 1024)
+      expect((yield* store.setIf("run-1", "new-key", { n: 1 }, 0)).ok).toBe(true)
+      seam.reset()
+      expect((yield* store.list("run-1")).toSorted()).toEqual([...keys, "new-key"].toSorted())
+      expect(seam.bytes()).toBeLessThan(64 * 1024)
+      yield* store.remove("run-1", "old-000")
+      seam.reset()
+      expect((yield* store.list("run-1")).toSorted()).toEqual([...keys.slice(1), "new-key"].toSorted())
+      expect(seam.bytes()).toBeLessThan(64 * 1024)
+    }),
+  )
+
+  it.effect("a first write on an old store lists every old key beside the new one", () =>
+    Effect.gen(function* () {
+      const { backing, keys } = oldStore(100)
+      const store = openStore(counting(backing).storage, "proj-old")
+      expect((yield* store.setIf("run-1", "new-key", { n: 1 }, 0)).ok).toBe(true)
+      expect((yield* store.list("run-1")).toSorted()).toEqual([...keys, "new-key"].toSorted())
+    }),
+  )
+
+  it.effect("writers that build the index at once lose no key", () =>
+    Effect.gen(function* () {
+      const { backing, keys } = oldStore(20)
+      const writers = Array.from({ length: 8 }, (_, index) => `racer-${index}`)
+      yield* Effect.forEach(
+        writers,
+        (key) => openStore(counting(backing).storage, "proj-old").setIf("run-1", key, { key }, 0),
+        { concurrency: writers.length },
+      )
+      const listed = yield* openStore(backing.storage, "proj-old").list("run-1")
+      expect(listed.toSorted()).toEqual([...keys, ...writers].toSorted())
+    }),
+  )
+})

@@ -10,6 +10,8 @@ export const name = "shared"
 
 const PREFIX = "shared"
 const LIST_LIMIT = 500
+/** The most keys the one build of a run's index reads from an earlier store. */
+const BUILD_LIMIT = 100_000
 
 /** One reading from the shared store: absent entries have `found: false, rev: 0, value: Option.none()`. */
 export interface SharedEntry {
@@ -73,22 +75,36 @@ const decodeIndexedKeys = Schema.decodeUnknownOption(IndexedKeys)
 
 /** Builds a project-scoped, CAS-only `SharedStore` over `storage`. */
 export const make = (storage: SharedStorage, projectId: string): SharedStore => {
-  /** The run's key index: one small value per run, updated by compare-and-set after each write. */
+  /**
+   * The run's key index, as stored. Absent (a store an earlier version wrote, or a new run), it is built once from the
+   * run's stored keys and inserted only if still absent, so it is complete before anything trusts it: every write
+   * after its own value is stored adds its key to the index that then exists, and one built before that write's value
+   * was stored is completed by that write. Two builders race on the insert; the loser reads the winner's.
+   */
+  const indexOf = Effect.fn("SharedStore.indexOf")(function* (run: string) {
+    const key = indexKey(projectId, run)
+    while (true) {
+      const stored = Option.flatMap(yield* storage.get(key), decodeIndexedKeys)
+      if (Option.isSome(stored)) return stored.value
+      const prefix = runPrefix(projectId, run)
+      const rows = yield* storage.scan(prefix, BUILD_LIMIT)
+      const built = { rev: 1, value: { keys: rows.map((row) => row.key.slice(prefix.length)) } }
+      if (yield* storage.setIf(key, built, Option.none())) return built
+    }
+  })
+
+  /** The run's key index changed by `change`, by compare-and-set after the write it follows. */
   const changeIndex = Effect.fn("SharedStore.changeIndex")(function* (
     run: string,
     change: (keys: ReadonlyArray<string>) => ReadonlyArray<string>,
   ) {
     const key = indexKey(projectId, run)
-    for (let attempt = 0; attempt < 64; attempt++) {
-      const raw = yield* storage.get(key)
-      const current = Option.flatMap(raw, decodeIndexedKeys)
-      const keys = Option.match(current, { onNone: (): ReadonlyArray<string> => [], onSome: (stored) => stored.value.keys })
+    while (true) {
+      const current = yield* indexOf(run)
+      const keys = current.value.keys
       const next = change(keys)
       if (next.length === keys.length && next.every((each, index) => each === keys[index])) return
-      const rev = Option.match(current, { onNone: () => 1, onSome: (stored) => stored.rev + 1 })
-      const expected = Option.map(current, (stored) => stored.rev)
-      const won = yield* storage.setIf(key, { rev, value: { keys: next } }, expected)
-      if (won) return
+      if (yield* storage.setIf(key, { rev: current.rev + 1, value: { keys: next } }, Option.some(current.rev))) return
     }
   })
 
@@ -126,12 +142,8 @@ export const make = (storage: SharedStorage, projectId: string): SharedStore => 
   })
 
   const list = Effect.fn("SharedStore.list")(function* (run: string) {
-    const raw = yield* storage.get(indexKey(projectId, run))
-    const indexed = Option.flatMap(raw, decodeIndexedKeys)
-    if (Option.isSome(indexed)) return indexed.value.value.keys.toSorted().slice(0, LIST_LIMIT)
-    const prefix = runPrefix(projectId, run)
-    const rows = yield* storage.scan(prefix, LIST_LIMIT)
-    return rows.map((row) => row.key.slice(prefix.length))
+    const index = yield* indexOf(run)
+    return index.value.keys.toSorted().slice(0, LIST_LIMIT)
   })
 
   const remove = Effect.fn("SharedStore.remove")(function* (run: string, key: string) {

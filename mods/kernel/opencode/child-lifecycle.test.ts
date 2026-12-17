@@ -367,6 +367,31 @@ describe("a child's row", () => {
     })),
   )
 
+  it.effect("an earlier store's records stay found after the new code's first write, and after a restart", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const world = host()
+      world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+      const owners = Array.from({ length: 20 }, (_, index) => `ses_old_${String(index).padStart(2, "0")}`)
+      for (const owner of owners) world.add(owner, ROOT, "owner", 5)
+      const revOf = (child: string) => Option.map(readStored(world.store.get(`${PREFIX}${child}`)), (state) => state.rev)
+      // The first thing the new code does on the earlier store is a write: a new child's record.
+      world.sessions.set("ses_fresh", { id: "ses_fresh", parentID: ROOT, created: 5, busy: Option.some(30), idle: Option.none() })
+      const first = yield* start(world)
+      yield* first.fold({
+        id: "evt_fresh", created: 30, type: "session.execution.started", location: { directory: DIRECTORY },
+        durable: { aggregateID: "ses_fresh", seq: 1, version: 1 }, data: { sessionID: "ses_fresh" },
+      })
+      expect(Option.isSome(revOf("ses_fresh"))).toBe(true)
+      // A restart reads the index the first wrote: an old owner's shell exit still reaches the old owner's record.
+      const second = yield* start(world)
+      for (const owner of [owners[0]!, owners[19]!]) {
+        const before = revOf(owner)
+        yield* second.fold({ id: `evt_exit_${owner}`, created: 61, type: "shell.exited", location: { directory: DIRECTORY }, data: { id: `sh_${owner}` } })
+        expect(revOf(owner)).not.toEqual(before)
+      }
+    })),
+  )
+
   it.effect("and a shell's owner answer as the full scan of the stored records did", () =>
     Effect.scoped(Effect.gen(function* () {
       for (let seed = 1; seed <= 25; seed++) {
