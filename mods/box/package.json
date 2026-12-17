@@ -1,0 +1,10 @@
+{
+  "name": "@dotfiles/opencode-box",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A subagent in its own instabox box: the seam, the box-per-subagent life-cycle laws (BoxPerSubagent.tla) and the owed tests.",
+  "exports": {
+    "./*": "./*.ts"
+  }
+}

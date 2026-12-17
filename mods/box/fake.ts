@@ -1,0 +1,196 @@
+// A scripted instabox seam for the law tests: no CLI, no network, no real box. Boxes live in memory and
+// survive the server's restart; the home host has its own file map that no box call ever touches.
+import { Effect, Option } from "effect"
+import { type BoxInfo, type BoxName, type BoxSpec, type ExecResult, type Instabox, InstaboxFailure, type InstaboxFailureKind } from "./instabox.ts"
+
+export interface FakeLeft {
+  pushed: boolean
+  request: boolean
+  checked: boolean
+}
+
+export interface FakeBox {
+  readonly name: BoxName
+  readonly spec: BoxSpec
+  readonly files: Map<string, string>
+  readonly left: FakeLeft
+  paused: boolean
+}
+
+export type FakeOp = "create" | "exec" | "remove" | "list"
+
+export interface FakeCall {
+  readonly op: FakeOp
+  readonly box?: BoxName
+  readonly argv?: ReadonlyArray<string>
+  readonly spec?: BoxSpec
+}
+
+export interface FakeScript {
+  readonly createFails?: (spec: BoxSpec, attempt: number) => boolean
+  readonly removeFails?: (box: BoxName, attempt: number) => boolean
+  readonly execFails?: (box: BoxName, argv: ReadonlyArray<string>) => Option.Option<InstaboxFailureKind>
+  readonly afterCreate?: (box: BoxName) => Effect.Effect<void, never>
+  readonly afterRemove?: (box: BoxName) => Effect.Effect<void, never>
+}
+
+export interface FakeInstabox extends Instabox {
+  readonly boxes: Map<BoxName, FakeBox>
+  /** The home host's files: a box tool must never write here. */
+  readonly home: Map<string, string>
+  readonly calls: ReadonlyArray<FakeCall>
+  readonly created: ReadonlyArray<BoxSpec>
+  /** Removes called before the pushed branch, the request file and their check left the box. */
+  readonly removeViolations: ReadonlyArray<{ readonly box: BoxName; readonly left: FakeLeft }>
+  readonly pause: (box: BoxName) => void
+}
+
+const ok = (stdout: string, exitCode: number): ExecResult => ({ exitCode, stdout, stderr: "" })
+
+const GIT_PUSH = /\bgit\s+push\b/
+const CHECK = /\b(test\s+-f|ls-remote|check-left)\b/
+const REQUEST = /\brequest\b/i
+const CAT_WRITE = /^cat\s*>\s*(\S+)/
+const ECHO_WRITE = /^(?:echo|printf)\s+(.+?)\s*>\s*(\S+)/
+const CAT_READ = /^cat\s+(\S+)/
+
+const shellText = (argv: ReadonlyArray<string>): string => {
+  const isShell = argv.length >= 3 && (argv[0] === "sh" || argv[0] === "bash" || argv[0] === "/bin/sh") && argv[1] === "-c"
+  if (isShell) {
+    const script = argv[2]
+    if (script) return script
+  }
+  return argv.join(" ")
+}
+
+const runCheck = (box: FakeBox, trimmed: string): ExecResult => {
+  const parts = trimmed.match(/(?:test\s+-f|ls-remote)\s+(\S+)/g) ?? []
+  const exists = parts.every((part) => {
+    const bits = part.split(/\s+/)
+    const last = bits[bits.length - 1]
+    if (!last) return true
+    if (last === "origin") return true
+    return box.files.has(last)
+  })
+  box.left.checked = box.left.pushed && box.left.request && exists
+  if (exists) return ok("", 0)
+  return ok("", 1)
+}
+
+const runRequest = (box: FakeBox, trimmed: string, stdin: string): ExecResult => {
+  box.left.request = true
+  const write = /(?:>|>>|tee\s+)\s*(\S+)/.exec(trimmed)
+  if (write) {
+    const path = write[1]
+    if (path) box.files.set(path, stdin)
+  }
+  return ok("", 0)
+}
+
+const runWrite = (box: FakeBox, trimmed: string, stdin: string): Option.Option<ExecResult> => {
+  const catWrite = CAT_WRITE.exec(trimmed)
+  if (catWrite) {
+    const path = catWrite[1]
+    if (path) {
+      box.files.set(path, stdin)
+      return Option.some(ok("", 0))
+    }
+  }
+  const echoWrite = ECHO_WRITE.exec(trimmed)
+  if (echoWrite) {
+    const text = echoWrite[1]
+    const path = echoWrite[2]
+    if (text && path) {
+      box.files.set(path, text.replace(/^["']|["']$/g, ""))
+      return Option.some(ok("", 0))
+    }
+  }
+  return Option.none()
+}
+
+const runRead = (box: FakeBox, trimmed: string): Option.Option<ExecResult> => {
+  const catRead = CAT_READ.exec(trimmed)
+  if (!catRead) return Option.none()
+  const path = catRead[1]
+  if (!path) return Option.some(ok("", 1))
+  const found = Option.fromUndefinedOr(box.files.get(path))
+  return Option.some(Option.match(found, { onNone: () => ok("", 1), onSome: (text) => ok(text, 0) }))
+}
+
+/** The box's tiny shell: enough for a tool's write/read, a git push, a request file and a test -f check. */
+const runInBox = (box: FakeBox, argv: ReadonlyArray<string>, stdin: string): ExecResult => {
+  const trimmed = shellText(argv).trim()
+  if (GIT_PUSH.test(trimmed)) {
+    box.left.pushed = true
+    return ok("", 0)
+  }
+  if (CHECK.test(trimmed)) return runCheck(box, trimmed)
+  if (REQUEST.test(trimmed)) return runRequest(box, trimmed, stdin)
+  const wrote = runWrite(box, trimmed, stdin)
+  if (Option.isSome(wrote)) return wrote.value
+  const read = runRead(box, trimmed)
+  if (Option.isSome(read)) return read.value
+  if (trimmed === "ls" || trimmed.startsWith("ls ")) return ok([...box.files.keys()].join("\n"), 0)
+  return ok("", 0)
+}
+
+const stateOf = (box: FakeBox): BoxInfo["state"] => {
+  if (box.paused) return "paused"
+  return "ready"
+}
+
+export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
+  const boxes = new Map<BoxName, FakeBox>()
+  const home = new Map<string, string>()
+  const calls: Array<FakeCall> = []
+  const created: Array<BoxSpec> = []
+  const removeViolations: Array<{ readonly box: BoxName; readonly left: FakeLeft }> = []
+  let createAttempts = 0
+  let removeAttempts = 0
+  const pause = (box: BoxName) => {
+    const found = Option.fromUndefinedOr(boxes.get(box))
+    if (Option.isSome(found)) found.value.paused = true
+  }
+  const instabox: Instabox = {
+    create: (spec) =>
+      Effect.suspend(() => {
+        createAttempts += 1
+        calls.push({ op: "create", spec })
+        created.push(spec)
+        const fails = Option.match(Option.fromUndefinedOr(script.createFails), { onNone: () => false, onSome: (fn) => fn(spec, createAttempts) })
+        if (fails) return Effect.fail(new InstaboxFailure({ kind: "create-failed" }))
+        if (!boxes.has(spec.name)) boxes.set(spec.name, { name: spec.name, spec, files: new Map(), left: { pushed: false, request: false, checked: false }, paused: false })
+        const hook = Option.match(Option.fromUndefinedOr(script.afterCreate), { onNone: () => Effect.void, onSome: (run) => run(spec.name) })
+        return Effect.as(hook, spec.name)
+      }),
+    exec: (box, argv, stdin) =>
+      Effect.suspend(() => {
+        calls.push({ op: "exec", box, argv })
+        const found = Option.fromUndefinedOr(boxes.get(box))
+        if (Option.isNone(found)) return Effect.fail(new InstaboxFailure({ kind: "box-missing" }))
+        const failKind = Option.match(Option.fromUndefinedOr(script.execFails), { onNone: () => Option.none<InstaboxFailureKind>(), onSome: (fn) => fn(box, argv) })
+        if (Option.isSome(failKind)) return Effect.fail(new InstaboxFailure({ kind: failKind.value }))
+        found.value.paused = false
+        const input = Option.getOrElse(Option.fromUndefinedOr(stdin), () => "")
+        return Effect.succeed(runInBox(found.value, argv, input))
+      }),
+    remove: (box) =>
+      Effect.suspend(() => {
+        removeAttempts += 1
+        calls.push({ op: "remove", box })
+        const found = Option.fromUndefinedOr(boxes.get(box))
+        if (Option.isNone(found)) return Effect.fail(new InstaboxFailure({ kind: "box-missing" }))
+        if (!(found.value.left.pushed && found.value.left.request && found.value.left.checked)) removeViolations.push({ box, left: { ...found.value.left } })
+        const fails = Option.match(Option.fromUndefinedOr(script.removeFails), { onNone: () => false, onSome: (fn) => fn(box, removeAttempts) })
+        if (fails) return Effect.fail(new InstaboxFailure({ kind: "remove-failed" }))
+        boxes.delete(box)
+        return Option.match(Option.fromUndefinedOr(script.afterRemove), { onNone: () => Effect.void, onSome: (run) => run(box) })
+      }),
+    list: () =>
+      Effect.suspend(() => {
+        calls.push({ op: "list" })
+        return Effect.succeed([...boxes.values()].map((box): BoxInfo => ({ name: box.name, state: stateOf(box) })))
+      }),
+  }
+  return { ...instabox, boxes, home, calls, created, removeViolations, pause }
+}
