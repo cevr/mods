@@ -3,24 +3,49 @@
 // one line. Plain functions over the host's message list, the rows the
 // fork's session.transcript.overlay slot measures, and the session's prompts
 // read apart from the transcript (AskIndex, opencode/asks.ts reads it).
+// The owner's answer to a background question is an ask as his typed prompt
+// is (answer.ts): pinned as its reply header over the answer, two lines.
 import { fit } from "@dotfiles/opencode-subagents/line"
 import { Array as Arr, Option } from "effect"
+import { ownerAnswers, type OwnerAnswer } from "./answer.ts"
 
-/** The fields of a session message the pick reads. */
-export type Message = { readonly id: string; readonly type: string; readonly text?: string }
+/** The fields of a session message the pick reads: a notice's metadata and a step's parts tell an answer letter. */
+export type Message = { readonly id: string; readonly type: string; readonly text?: string; readonly metadata?: unknown; readonly content?: unknown }
 /** A message with the time it was written, as the host and the server hold it. */
 export type Written = Message & { readonly time?: { readonly created: number } }
 /** A mounted message's first row, relative to the viewport's top row (negative: above it). */
 export type MessageRow = { readonly messageID: string; readonly row: number }
 
 /**
- * A prompt the reader wrote: a user message with text. Mail, steers from
- * other sessions, completion and compaction notices, shell runs and skill
- * loads are other message types (synthetic, system, compaction, shell, skill).
+ * A prompt the reader wrote: a user message with text, or a letter of his
+ * answers to background questions (answer.ts `ownerAnswers`, read against
+ * `messages`, the transcript it stands in). Mail, steers from other
+ * sessions, completion and compaction notices, an orchestrator's answers,
+ * shell runs and skill loads are no asks.
  */
-export function isAsk(message: Message): boolean {
-  return message.type === "user" && (message.text ?? "").trim() !== ""
+export function isAsk(message: Message, messages: ReadonlyArray<Message> = []): boolean {
+  return (message.type === "user" && (message.text ?? "").trim() !== "") || ownerAnswers(messages, message).length > 0
 }
+
+/** The question an answer ask replies to, as its pin and index keep it. */
+export type Reply = Pick<OwnerAnswer, "id" | "question" | "matches">
+
+/**
+ * An ask's words and, for an answer letter, the answer the pin shows with the question it replies to: its last, the
+ * one nearest what follows, or, with `within` (the view's top row is inside the letter's own rows), its first, the
+ * one scrolled out above.
+ */
+function askWords(message: Message, messages: ReadonlyArray<Message>, within = false): { readonly text: string; readonly reply: Option.Option<Reply> } {
+  const answers = ownerAnswers(messages, message)
+  return Option.match(within ? Arr.head(answers) : Arr.last(answers), {
+    onNone: () => ({ text: textOf(message), reply: Option.none() }),
+    onSome: (last) => ({ text: last.answer, reply: Option.some({ id: last.id, question: last.question, matches: last.matches }) }),
+  })
+}
+
+/** A pin or a prompt with its reply when it has one. */
+const withReply = <A extends object>(value: A, reply: Option.Option<Reply>): A & { readonly reply?: Reply } =>
+  Option.match(reply, { onNone: () => value, onSome: (each) => ({ ...value, reply: each }) })
 
 /**
  * The prompt that governs the viewport's top row: the newest ask at or above
@@ -32,14 +57,14 @@ export function governingAsk(messages: ReadonlyArray<Message>, rows: ReadonlyArr
   const top = rows.filter((row) => row.row <= 0).at(-1)
   if (!top) return undefined
   const index = messages.findIndex((message) => message.id === top.messageID)
-  const ask = messages.slice(0, index + 1).findLast(isAsk)
+  const ask = messages.slice(0, index + 1).findLast((message) => isAsk(message, messages))
   if (!ask) return undefined
   if (rows.find((row) => row.messageID === ask.id)?.row === 0) return undefined
   return ask
 }
 
-/** A prompt as the side channel keeps it: its id, when it was written, and its text on one line, cut short. */
-export type Prompt = { readonly id: string; readonly time: number; readonly text: string }
+/** A prompt as the side channel keeps it: its id, when it was written, its text on one line, cut short, and the question an answer replies to. */
+export type Prompt = { readonly id: string; readonly time: number; readonly text: string; readonly reply?: Reply }
 
 /**
  * A session's prompts read apart from its transcript (the side channel), newest first: the pages
@@ -58,15 +83,26 @@ export const EMPTY_INDEX: AskIndex = { prompts: [], next: Option.none(), read: f
 /** Characters of a prompt the index keeps: more than the widest pin shows. */
 export const PROMPT_LENGTH = 200
 
-const textOf = (message: Message) => Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")
+function textOf(message: Message) {
+  return Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")
+}
 
-/** A user message as the index keeps it; none when it has no words (a prompt of attachments only is no ask). */
-export function promptOf(message: Written): Option.Option<Prompt> {
-  return Option.map(Option.liftPredicate(message, isAsk), (ask) => ({
-    id: ask.id,
-    time: Option.match(Option.fromUndefinedOr(ask.time), { onNone: () => 0, onSome: (time) => time.created }),
-    text: textOf(ask).replace(/\s+/g, " ").trim().slice(0, PROMPT_LENGTH),
-  }))
+/** An ask as the index keeps it, an answer letter with its reply; none for any other message (a prompt of attachments only is no ask). */
+export function promptOf(message: Written, messages: ReadonlyArray<Message> = []): Option.Option<Prompt> {
+  return Option.map(
+    Option.liftPredicate(message, (each) => isAsk(each, messages)),
+    (ask): Prompt => {
+      const words = askWords(ask, messages)
+      return withReply(
+        {
+          id: ask.id,
+          time: Option.match(Option.fromUndefinedOr(ask.time), { onNone: () => 0, onSome: (time) => time.created }),
+          text: words.text.replace(/\s+/g, " ").trim().slice(0, PROMPT_LENGTH),
+        },
+        words.reply,
+      )
+    },
+  )
 }
 
 /** The index with a page of older prompts (newest first) after what it holds, and the cursor after that page. */
@@ -86,13 +122,13 @@ export function withLoaded(index: AskIndex, loaded: ReadonlyArray<Written>): Ask
   const newer = (prompt: Prompt) =>
     Option.match(Arr.head(index.prompts), { onNone: () => true, onSome: (head) => prompt.time > head.time })
   const known = new Set(index.prompts.map((prompt) => prompt.id))
-  const fresh = loaded.flatMap((message) => Option.toArray(promptOf(message))).filter((prompt) => !known.has(prompt.id) && newer(prompt))
+  const fresh = loaded.flatMap((message) => Option.toArray(promptOf(message, loaded))).filter((prompt) => !known.has(prompt.id) && newer(prompt))
   if (fresh.length === 0) return index
   return { ...index, prompts: [...fresh.toReversed(), ...index.prompts] }
 }
 
-/** A pinned prompt: its id and its text. */
-export type Pinned = { readonly id: string; readonly text: string }
+/** A pinned prompt: its id, its text, and for an answer the question it replies to (drawn as its header, a line above). */
+export type Pinned = { readonly id: string; readonly text: string; readonly reply?: Reply }
 /** What the pin shows, and whether the index must read a page more to know it. */
 export type Pin = { readonly ask: Option.Option<Pinned>; readonly wants: boolean }
 
@@ -111,14 +147,17 @@ export function pinnedAsk(loaded: ReadonlyArray<Message>, rows: ReadonlyArray<Me
     onNone: () => NO_PIN,
     onSome: (top) => {
       const at = loaded.findIndex((message) => message.id === top.messageID)
-      if (loaded.slice(0, at + 1).some(isAsk)) {
-        const ask = Option.map(Option.fromUndefinedOr(governingAsk(loaded, rows)), (found) => ({ id: found.id, text: textOf(found) }))
+      if (loaded.slice(0, at + 1).some((message) => isAsk(message, loaded))) {
+        const ask = Option.map(Option.fromUndefinedOr(governingAsk(loaded, rows)), (found) => {
+          const words = askWords(found, loaded, found.id === top.messageID)
+          return withReply({ id: found.id, text: words.text }, words.reply)
+        })
         return { ask, wants: false }
       }
       const held = new Set(loaded.map((message) => message.id))
       const older = Arr.findFirst(index.prompts, (prompt) => !held.has(prompt.id))
       const wants = Option.isNone(older) && (!index.read || Option.isSome(index.next))
-      return { ask: Option.map(older, (prompt) => ({ id: prompt.id, text: prompt.text })), wants }
+      return { ask: Option.map(older, (prompt) => withReply({ id: prompt.id, text: prompt.text }, Option.fromUndefinedOr(prompt.reply))), wants }
     },
   })
 }

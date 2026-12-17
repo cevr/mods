@@ -2,6 +2,7 @@
 // in the session's inbox, the queued rows above the composer that show them
 // until the runner takes them, and when the loader shows and what it times.
 import { Array as Arr, Match, Option } from "effect"
+import { isOwnerAnswer } from "./answer.ts"
 import { oneLine } from "./ask.ts"
 import { canonical } from "./call.ts"
 import { kernelWork } from "./group.ts"
@@ -235,8 +236,9 @@ const turnStart = (messages: ReadonlyArray<Message>) => {
  * it counts from the turn's first model step, which starts when the runner
  * takes the prompt (a prompt that waited behind a compaction counts from
  * then, not from when it was sent). Before that first step it counts from
- * the run's newest prompt the runner took, and with none from when the
- * loader saw the run (undefined); a waiting prompt never moves the clock.
+ * the run's newest prompt the runner took (the owner's answer to a background
+ * question is one, answer.ts), and with none from when the loader saw the run
+ * (undefined); a waiting prompt never moves the clock.
  */
 export function loader(messages: ReadonlyArray<Message>, pending: ReadonlyArray<PendingItem>): Loader | undefined {
   const run = messages.slice(turnStart(messages))
@@ -245,7 +247,7 @@ export function loader(messages: ReadonlyArray<Message>, pending: ReadonlyArray<
   const thinking = thinkingIn(run)
   const step = run.find((message) => message.type === "assistant")
   if (step) return { since: step.time.created, thinking, work: workIn(run) }
-  const taken = run.filter((message) => message.type === "user" && !untaken(pending, message.id))
+  const taken = run.filter((message) => (message.type === "user" || isOwnerAnswer(messages, message)) && !untaken(pending, message.id))
   const prompt = taken.at(-1)
   return { since: prompt?.time.created, thinking, work: Option.none() }
 }

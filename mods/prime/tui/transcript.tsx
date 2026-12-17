@@ -2,6 +2,7 @@
 // and plain assistant text. A thought is a node of its step's group (tools.tsx).
 import { RGBA, type BoxRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js"
+import { replyHeader } from "../answer.ts"
 import { NO_PIN, oneLine, pinnedAsk } from "../ask.ts"
 import { Option } from "effect"
 import { inboxOf, isWaiting } from "../pending.ts"
@@ -52,31 +53,41 @@ export function UserBand(props: { host: Host; sessionID: string; messageID: stri
   const attached = createMemo(() => attachedLine(message()))
   // A prompt waiting behind a running turn shows in the queued rows above the composer (chrome.tsx Queued), not here; one sent to an idle session shows here at once.
   const waiting = createMemo(() => isWaiting(inboxOf(props.host, props.sessionID), props.messageID))
-  const theme = () => props.host.theme()
   return (
     <Show when={!waiting() && (text() || attached())}>
-      <box
-        width="100%"
-        flexDirection="column"
-        flexShrink={0}
-        border={["left"]}
-        borderColor={theme().text.base}
-        customBorderChars={USER_RAIL}
-        paddingLeft={1}
-        paddingRight={2}
-      >
-        <Show when={text()}>
-          <text fg={theme().text.base} wrapMode="word">
-            <span style={{ bold: true }}>{text()}</span>
-          </text>
-        </Show>
-        <Show when={attached()}>
-          <text fg={theme().text.muted} wrapMode="word">
-            {attached()}
-          </text>
-        </Show>
-      </box>
+      <PromptBand host={props.host} text={text()} attached={attached()} />
     </Show>
+  )
+}
+
+/**
+ * The band a prompt of the reader's draws in (UserBand): the rail, the text bold and wrapped, what came with it one
+ * muted line under it. The owner's answer to a background question draws its answer in it too (tui/answer.tsx).
+ */
+export function PromptBand(props: { host: Host; text: string; attached?: string }) {
+  const theme = () => props.host.theme()
+  return (
+    <box
+      width="100%"
+      flexDirection="column"
+      flexShrink={0}
+      border={["left"]}
+      borderColor={theme().text.base}
+      customBorderChars={USER_RAIL}
+      paddingLeft={1}
+      paddingRight={2}
+    >
+      <Show when={props.text}>
+        <text fg={theme().text.base} wrapMode="word">
+          <span style={{ bold: true }}>{props.text}</span>
+        </text>
+      </Show>
+      <Show when={props.attached}>
+        <text fg={theme().text.muted} wrapMode="word">
+          {props.attached}
+        </text>
+      </Show>
+    </box>
   )
 }
 
@@ -127,7 +138,9 @@ function cover(theme: Palette) {
  * top row the pin covers moves on with a one-row scroll and the transcript's
  * own first row is the splash's blank margin. A prompt older than the loaded
  * window comes from the session's prompts read apart from it (opencode/asks.ts);
- * a click on one reads the window back to it (the fork's reveal).
+ * a click on one reads the window back to it (the fork's reveal). The owner's
+ * answer to a background question pins as it draws: its reply header, the
+ * question cut to one line, over the answer's line (two lines).
  */
 export function PinnedAsk(props: { host: Host; input: Overlay }) {
   const sessionID = () => props.input.sessionID
@@ -153,13 +166,9 @@ export function PinnedAsk(props: { host: Host; input: Overlay }) {
       {(found) => (
         <box
           width="100%"
-          height={1}
+          flexDirection="column"
           flexShrink={0}
           backgroundColor={cover(theme())}
-          border={["left"]}
-          borderColor={theme().text.base}
-          customBorderChars={USER_RAIL}
-          paddingLeft={1}
           onSizeChange={function (this: BoxRenderable) {
             const value = this.width
             queueMicrotask(() => setWidth(value))
@@ -168,9 +177,18 @@ export function PinnedAsk(props: { host: Host; input: Overlay }) {
           onMouseOut={() => setHover(false)}
           onMouseUp={() => props.input.reveal(found().id)}
         >
-          <text wrapMode="none" truncate fg={hover() ? theme().text.muted : theme().text.base}>
-            <span style={{ bold: true }}>{oneLine(found().text, width() - 2)}</span>
-          </text>
+          <Show when={found().reply}>
+            {(reply) => (
+              <text height={1} wrapMode="none" truncate fg={theme().text.muted}>
+                {replyHeader(reply(), width())}
+              </text>
+            )}
+          </Show>
+          <box height={1} flexShrink={0} border={["left"]} borderColor={theme().text.base} customBorderChars={USER_RAIL} paddingLeft={1}>
+            <text wrapMode="none" truncate fg={hover() ? theme().text.muted : theme().text.base}>
+              <span style={{ bold: true }}>{oneLine(found().text, width() - 2)}</span>
+            </text>
+          </box>
         </box>
       )}
     </Show>

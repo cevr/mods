@@ -15,10 +15,11 @@ import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import type { Detail } from "../detail.ts"
 import type { Run } from "../group.ts"
 import { joinedLines, noticeApart, noticeGroup, noticeHost, noticeLines, shellAt } from "../notice.ts"
-import { hostNoticeText, isDigest, noticeFold, noticeRow, rowNotice } from "../notices.ts"
+import { hostNoticeText, isDigest, noticeFold, noticeRow, rowNotice, underAnswerRow } from "../notices.ts"
 import type { SyntheticMessage } from "../session.ts"
 import { stepEndRow } from "../step-end.ts"
 import { hostZone, turnEnd } from "../turn-time.ts"
+import { AnswerRows, useOwnerAnswers } from "./answer.tsx"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
@@ -165,16 +166,24 @@ export function Notice(props: NoticeProps) {
   const digest = createMemo(() =>
     Option.exists(Option.fromUndefinedOr(props.host.message(props.sessionID, props.messageID)), isDigest),
   )
+  // The owner's answers to background questions draw as his prompts do, each under the question it answers (tui/answer.tsx).
+  const answers = useOwnerAnswers(props.host, props.sessionID, props.messageID)
+  // A notice the host stacks tight under an answer's row stands a blank row apart from it, as from a prompt.
+  const apart = createMemo(() => !props.activity && underAnswerRow(props.host.messages(props.sessionID), props.messageID))
   return (
-    <Show
-      when={props.activity}
-      fallback={
-        <Show when={digest()} fallback={<NoticeLine {...props} />}>
-          <OwnNotice {...props} />
+    <Show when={answers().length === 0} fallback={<AnswerRows {...props} />}>
+      <box flexDirection="column" flexShrink={0} paddingTop={apart() ? 1 : 0}>
+        <Show
+          when={props.activity}
+          fallback={
+            <Show when={digest()} fallback={<NoticeLine {...props} />}>
+              <OwnNotice {...props} />
+            </Show>
+          }
+        >
+          <ActivityNotice {...props} />
         </Show>
-      }
-    >
-      <ActivityNotice {...props} />
+      </box>
     </Show>
   )
 }

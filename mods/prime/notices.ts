@@ -12,9 +12,13 @@
 // above it is no member and breaks the run. At the low verbosity a notice in
 // a stretch of work counts in the host's one activity row instead, by the
 // same nouns (`activityWords`); only a stretch with no work keeps the run's
-// line. Drawing only: each message stays as it was delivered.
+// line. The owner's answers to background questions are no notice of a run
+// and count in no activity row: they draw their own row (answer.ts), which
+// ends a run and a stretch as a prompt does. Drawing only: each message stays
+// as it was delivered.
 import { envelopes } from "@dotfiles/opencode-subagents/envelope"
 import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
+import { letterAnswers, ownerAnswers } from "./answer.ts"
 import { stretch } from "./burst.ts"
 import { canonical, toolPreview } from "./call.ts"
 import type { LeadTone, Run } from "./group.ts"
@@ -418,7 +422,7 @@ const toneWord = (kind: Kind): Pick<ActivityWord, "tone"> =>
  */
 export function activityWords(message: Message): Option.Option<ReadonlyArray<ActivityWord>> {
   return Option.liftPredicate(message, rowNotice).pipe(
-    Option.filter((notice) => !("instruction" in fieldsOf(notice))),
+    Option.filter((notice) => !("instruction" in fieldsOf(notice)) && letterAnswers(notice).length === 0),
     Option.map((notice) =>
       noticeCounts(notice).map(([kind, count]): ActivityWord => ({ one: NOUNS[kind].one, other: NOUNS[kind].other, count, ...toneWord(kind) })),
     ),
@@ -447,7 +451,8 @@ export function activityItem(message: Message) {
  * prompt, a step, a compaction, the host's own notices, a stop notice drawn elsewhere.
  */
 export function noticeRun(messages: ReadonlyArray<Message>, messageID: string, elsewhere: Elsewhere = () => false): ReadonlyArray<SyntheticMessage> {
-  const member = (message: Message): message is SyntheticMessage => rowNotice(message) && !elsewhere(message)
+  const member = (message: Message): message is SyntheticMessage =>
+    rowNotice(message) && !elsewhere(message) && ownerAnswers(messages, message).length === 0
   const drawn = messages.filter((message) => !silent(message))
   return Arr.findFirstIndex(drawn, (message) => message.id === messageID).pipe(
     Option.filter((at) => Option.exists(Arr.get(drawn, at), member)),
@@ -456,6 +461,37 @@ export function noticeRun(messages: ReadonlyArray<Message>, messageID: string, e
       onSome: (at) => stretch(drawn, at, (previous, next) => member(previous) && member(next)).filter(member),
     }),
   )
+}
+
+/**
+ * Whether the row of `messageID`, a notice's, opens with a blank row: the host stacks a notice tight under a notice's
+ * row (detail.ts `rowGap`), which suits a run's folded members but not a row that stands apart from it, as the
+ * owner's answer does (answer.ts). True when the drawn message above is a notice the host draws as its own row, not
+ * one it counts in the activity row of a stretch of work (at the low verbosity a stretch holds the counted notices
+ * back to the nearest row that is no work: a call or a thought makes it work).
+ */
+export function underNoticeRow(messages: ReadonlyArray<Message>, messageID: string): boolean {
+  const drawn = messages.filter((message) => !silent(message))
+  const at = drawn.findIndex((message) => message.id === messageID)
+  if (at < 1 || !Option.exists(Arr.get(drawn, at - 1), rowNotice)) return false
+  const before = drawn.slice(0, at).toReversed()
+  const stretchEnd = Arr.findFirst(before, (message) => Option.isNone(activityWords(message)))
+  return Option.match(stretchEnd, {
+    onNone: () => true,
+    onSome: (end) =>
+      end.type !== "assistant" ||
+      !Option.exists(
+        Arr.findLast(end.content, (part) => part.type === "tool" || (typeof part.text === "string" && part.text.trim() !== "")),
+        (part) => part.type === "tool" || part.type === "reasoning",
+      ),
+  })
+}
+
+/** Whether the drawn message just above `messageID` is a letter of the owner's answers, which the host stacks a notice tight under. */
+export function underAnswerRow(messages: ReadonlyArray<Message>, messageID: string): boolean {
+  const drawn = messages.filter((message) => !silent(message))
+  const at = drawn.findIndex((message) => message.id === messageID)
+  return at > 0 && Option.exists(Arr.get(drawn, at - 1), (above) => ownerAnswers(messages, above).length > 0)
 }
 
 /** The fold notice `messageID` draws in, as a run of work folds: its line, a single notice's too; none for any other message. */
