@@ -1,5 +1,5 @@
-// The pool's model endpoint for boxes: a box makes an ordinary provider request (OpenAI-compatible, streaming
-// included) to http://127.0.0.1:<port>/v1 inside the box; a reverse forward on the home's own ssh connection to that
+// The pool's model endpoint for boxes: a box makes an ordinary provider request (the provider's own wire
+// format, streaming included) to http://127.0.0.1:<port>/v1 inside the box; a reverse forward on the home's own ssh connection to that
 // box carries it to a home LOOPBACK listener, and this endpoint answers it through the SAME pool path a local
 // session's request takes (every account, paced, counted, held). The box's only credential is a BoxToken the home
 // mints at box start for that box's session; no account credential ever enters a box.
