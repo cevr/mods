@@ -121,6 +121,9 @@ type SnapshotService = Parameters<typeof Snapshots.of>[0]
 const use = <A>(s: ReturnType<typeof seam>, body: (snapshots: SnapshotService) => Effect.Effect<A>) =>
   Snapshots.use(body).pipe(Effect.provide(OpenCodeSnapshots.layer(s.store)))
 
+const useMoved = <A>(s: ReturnType<typeof seam>, body: (snapshots: SnapshotService) => Effect.Effect<A>) =>
+  Snapshots.use(body).pipe(Effect.provide(OpenCodeSnapshots.moved(s.store, "bun")))
+
 /** What today's main's loader reads from `entries`: the old one-value shape, or an empty kernel, never a throw. */
 const oldCodeLoad = (entries: ReadonlyMap<string, string>): ReadonlyArray<{ readonly name: string; readonly value: Json }> => {
   const parsed = Option.flatMap(Option.fromUndefinedOr(entries.get(legacyKey)), decodeJson)
@@ -215,6 +218,16 @@ describe("snapshots stay small", () => {
       expect([...s.entries.keys()].filter((key) => key.startsWith(`${legacyKey}:chunk:`)).length).toBeGreaterThan(1)
       yield* use(s, (snapshots) => snapshots.drop(session))
       expect([...s.entries.keys()].filter((key) => key.startsWith(legacyKey))).toEqual([])
+    }),
+  )
+
+  it.effect("a moved session's drop sweeps chunk keys no manifest names too", () =>
+    Effect.gen(function* () {
+      const s = seam()
+      const movedKey = `${OpenCodeSnapshots.MOVED_PREFIX}${session}`
+      s.entries.set(`${movedKey}:chunk:orphan:0`, encodeJson("orphan"))
+      yield* useMoved(s, (snapshots) => snapshots.drop(session))
+      expect([...s.entries.keys()].filter((key) => key.startsWith(`${movedKey}:chunk:`))).toEqual([])
     }),
   )
 })

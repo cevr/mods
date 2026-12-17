@@ -313,7 +313,9 @@ export const moved = (store: Store, engine: Engine) => {
     Snapshots.of({
       load: (session) => load(session).pipe(Effect.catchCause(() => Effect.succeed([]))),
       save: (session, bindings) => saveTo(store, MOVED_PREFIX + session, engine, bindings),
-      drop: (session) => saveTo(store, MOVED_PREFIX + session, engine, []),
+      drop: (session) => saveTo(store, MOVED_PREFIX + session, engine, []).pipe(
+        Effect.andThen(sweepOrphans(store, MOVED_PREFIX + session, new Set())),
+      ),
     }),
   )
 }
