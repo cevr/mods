@@ -61,7 +61,7 @@ describe("box seam laws", () => {
           if (Option.isSome(first)) {
             expect(first.value.secrets).toEqual(names)
             for (const name of Option.getOrElse(Option.fromUndefinedOr(first.value.secrets), () => [])) expect(name).toMatch(/^[A-Z][A-Z0-9_]*$/)
-            for (const key of Object.keys(first.value)) expect(["name", "snapshot", "template", "secrets", "vcpus", "memMib"]).toContain(key)
+            for (const key of Object.keys(first.value)) expect(["name", "role", "snapshot", "template", "secrets", "vcpus", "memMib"]).toContain(key)
           }
           // The seam's type: a raw value cannot be typed as a SecretName.
           // @ts-expect-error -- a Secret value is unrepresentable where a SecretName is expected

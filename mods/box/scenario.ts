@@ -3,7 +3,7 @@
 import { Effect, Option } from "effect"
 import { boxNameOf, secretName, type BoxName, type Instabox } from "./instabox.ts"
 import { fakeInstabox, type FakeInstabox, type FakeScript } from "./fake.ts"
-import { Boxes, layer, type BoxError, type BoxesService, type ToolCall, type ToolResult } from "./service.ts"
+import { Boxes, layer, Tree, treeLayer, type BoxError, type BoxesService, type ToolCall, type ToolResult, type TreeOptions, type TreeService } from "./service.ts"
 
 export type Life = "held" | "queued" | "running" | "waiting" | "handback" | "cancelled" | "deleted"
 
@@ -203,3 +203,13 @@ export const interleave = (
     }),
   )
 }
+
+/** Run `body` with a fresh Tree layer over one shared `fake` provider; the layer is provided here, at the test boundary. */
+export const withTree = <A, E>(fake: Instabox, options: TreeOptions, body: (tree: TreeService) => Effect.Effect<A, E>): Effect.Effect<A, E | BoxError> =>
+  Effect.provide(
+    Effect.gen(function* () {
+      const tree = yield* Tree
+      return yield* body(tree)
+    }),
+    treeLayer(fake, options),
+  )

@@ -8,7 +8,7 @@ The law for units 2 to 4 of the instabox mod. The model is `BoxPerSubagent.tla` 
 ## The seam
 
 `instabox.ts` is the only boundary into the provider: `create(spec)`, `exec(box, argv, stdin?)`, `remove(box)`,
-`list()` — a box is named for its session (`boxNameOf`), so the reaper finds it by listing boxes and matching names.
+`list()` — a box is named for its lineage (`boxNameOf`), so the reaper finds it by listing boxes and matching names.
 Secrets cross as names only: `SecretName` is a branded string with no public constructor, `secretName()` accepts
 only `[A-Z][A-Z0-9_]*`, and `BoxSpec.secrets` is the only secret-bearing field — no field, map or argument takes
 a value, so a value cannot be typed into the seam without a cast (and is refused at runtime).
@@ -48,3 +48,28 @@ Tools redirected from a home cell, or the cell worker process itself in the box 
 Either must keep the law: code in a cell that touches files or processes acts in the box or is refused, never on
 the home host; a tool call with no ready box waits or fails with a named reason; a home path is refused; the
 orchestrator names any snapshot or template and Secrets cross as names only.
+
+## Nesting
+
+A starter is whatever runs the mod and the server: the root host (`ROOT_HOST`) or a box started with role
+`orchestrator`, which runs its own server and is a starter too. A `worker` box starts nothing. A box's name is
+`box-<hex(root)>.<hex(parent)>.<hex(session)>`; `formatBoxName` and `parseBoxName` round-trip (`name.test.ts`), so
+the provider's `list()` alone rebuilds the tree. The create credential is the Secret NAME `INSTABOX_API_KEY`
+(`CREATE_CREDENTIAL`): `secretsForRole` adds it to orchestrator boxes only, never workers. Several starters share
+one provider; `service.ts`'s `Tree` contract (`treeLayer` stub) and `fake.ts`'s single fake provider drive
+`tree.test.ts` (owed: `not implemented: <Law>`).
+
+| Law | TLA invariant | Test |
+| --- | --- | --- |
+| OrgCapHolds | `OrgCapHolds` | `tree.test.ts`: at most N boxes in the whole tree, counted from the provider list, not one starter's memory |
+| DepthHolds | `DepthHolds` | `tree.test.ts`: no box deeper than D |
+| LineageNames | `LineageNames` | `tree.test.ts`, `name.test.ts`: every name determines root, parent and session; list() rebuilds the tree |
+| SubtreeRemoved | `SubtreeRemoved` | `tree.test.ts`: a cancelled or lost starter's subtree is removed by the nearest live ancestor's reaper |
+| LeafStartsNothing | `LeafStartsNothing` | `tree.test.ts`: a worker box has no create credential and starts nothing |
+| NoDoubleReap | `NoDoubleReap` | `tree.test.ts`: two ancestors reaping one orphan remove it once and neither fails |
+| HandBackClimbs | `HandBackClimbs` | `tree.test.ts`: a child's hand-back reaches its starter; a starter hands back only after its subtree |
+
+`BoxTree.tla` (K=2, N=2, D=2, no fault: 584 states) is checked by `bun scripts/spec.ts mods/box/BoxTree.tla`; each
+invariant is red in a mutant cfg beside it: per-starter cap (OrgCapHolds), no depth cap (DepthHolds), name from
+session only (LineageNames), reap own children only (SubtreeRemoved), key on every box (LeafStartsNothing),
+double reap (NoDoubleReap), hand back early and hand back local (HandBackClimbs).

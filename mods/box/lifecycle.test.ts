@@ -87,7 +87,7 @@ describe("box-per-subagent life-cycle laws", () => {
           (world) =>
             Effect.sync(() => {
               expect(world.fake.home.size).toBe(0)
-              const own = world.sessions.map(boxNameOf)
+              const own = world.sessions.map((session) => boxNameOf(session))
               for (const call of world.fake.calls) {
                 if (call.op === "exec") expect(Option.exists(Option.fromUndefinedOr(call.box), (box) => own.includes(box))).toBe(true)
               }
@@ -164,7 +164,7 @@ describe("box-per-subagent life-cycle laws", () => {
           seed,
           (world) =>
             Effect.sync(() => {
-              const own = world.sessions.map(boxNameOf)
+              const own = world.sessions.map((session) => boxNameOf(session))
               for (const name of world.fake.boxes.keys()) expect(own).toContain(name)
               for (const spec of world.fake.created) expect(own).toContain(spec.name)
               if (Option.isSome(world.lastTool)) {

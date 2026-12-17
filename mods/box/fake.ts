@@ -43,6 +43,8 @@ export interface FakeInstabox extends Instabox {
   /** Removes called before the pushed branch, the request file and their check left the box. */
   readonly removeViolations: ReadonlyArray<{ readonly box: BoxName; readonly left: FakeLeft }>
   readonly pause: (box: BoxName) => void
+  /** A box is lost without a remove call (its provider box crashed or was removed out of band). */
+  readonly crash: (box: BoxName) => void
 }
 
 const ok = (stdout: string, exitCode: number): ExecResult => ({ exitCode, stdout, stderr: "" })
@@ -192,5 +194,8 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
         return Effect.succeed([...boxes.values()].map((box): BoxInfo => ({ name: box.name, state: stateOf(box) })))
       }),
   }
-  return { ...instabox, boxes, home, calls, created, removeViolations, pause }
+  const crash = (box: BoxName) => {
+    boxes.delete(box)
+  }
+  return { ...instabox, boxes, home, calls, created, removeViolations, pause, crash }
 }

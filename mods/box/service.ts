@@ -2,9 +2,11 @@
 // Unit 2 implements the layer; until then every call fails with NotImplemented, which the law tests report as
 // "not implemented: <Law>".
 import { Context, Data, Effect, Layer, type Option } from "effect"
-import type { BoxName, Instabox, SecretName, SessionID, SnapshotName, TemplateName } from "./instabox.ts"
+import type { BoxInfo, BoxName, BoxRole, Instabox, SecretName, SessionID, SnapshotName, TemplateName } from "./instabox.ts"
 
 export interface BoxConfig {
+  /** A box's role; a worker by default, an orchestrator box runs its own server and may start boxes. */
+  readonly role?: BoxRole
   readonly snapshot?: SnapshotName
   readonly template?: TemplateName
   readonly secrets: ReadonlyArray<SecretName>
@@ -61,10 +63,65 @@ export interface BoxesService {
 
 export class Boxes extends Context.Service<Boxes, BoxesService>()("dotfiles-opencode/box/Boxes") {}
 
+/** A starter's id: ROOT_HOST for the root host, or the session id of an orchestrator box running its own server. */
+export type StarterID = string
+
+/** What one starter (a host or an orchestrator box) durably knows: its record, in-flight creates and hand-back notices. */
+export interface StarterState {
+  readonly id: StarterID
+  /** The starter that created this starter: ROOT_HOST for the root host or a box the root host started. */
+  readonly parent: StarterID
+  /** Depth below the root host: 0 for the root host, 1 for a box the root host started, and so on. */
+  readonly depth: number
+  /** False once a starter box is lost (its box removed or crashed); a lost starter's record is gone. */
+  readonly live: boolean
+  /** The durable record: every session this starter created a box for (written before create). */
+  readonly record: ReadonlyArray<SessionID>
+  /** Boxes this starter asked for and has not seen created or failed yet. */
+  readonly inflight: ReadonlyArray<SessionID>
+  /** Children that handed back to this starter. */
+  readonly told: ReadonlyArray<SessionID>
+}
+
+export interface TreeOptions {
+  /** Org-wide cap on boxes in the whole tree, counted from the provider's list (default DEFAULT_CAP). */
+  readonly cap?: number
+  /** Depth cap on boxes below the root host (default DEFAULT_MAX_DEPTH). */
+  readonly maxDepth?: number
+}
+
+/**
+ * The tree contract: several starters (the root host and orchestrator boxes) share one instabox provider.
+ * A box's name carries its lineage; list() alone rebuilds the tree; the cap is counted from that list; a
+ * lost or cancelled starter's whole subtree is removed by the nearest live ancestor's reaper.
+ */
+export interface TreeService {
+  /** A starter asks for a box for sessionID with config.role (worker by default); the name carries its lineage. */
+  readonly request: (starter: StarterID, sessionID: SessionID, config: BoxConfig) => Effect.Effect<void, BoxError>
+  /** One server pass of a starter: create its queued boxes in order under the org cap and depth cap, retry removals, reap its subtree's orphans. */
+  readonly reconcile: (starter: StarterID) => Effect.Effect<void, BoxError>
+  /** A starter's server restarts: it forgets its in-flight creates; its durable record and boxes live on. */
+  readonly restart: (starter: StarterID) => Effect.Effect<void, BoxError>
+  /** Hand-back of a box: a starter box only after its subtree handed back or was removed; the notice reaches its own starter. */
+  readonly handBack: (starter: StarterID, sessionID: SessionID) => Effect.Effect<void, BoxError>
+  /** Cancel a box: it and every box below it stop, at the nearest live ancestor's reaper. */
+  readonly cancel: (starter: StarterID, sessionID: SessionID) => Effect.Effect<void, BoxError>
+  /** A starter box is lost (its box removed or crashed): its record is gone and its subtree stops. */
+  readonly lose: (starter: StarterID) => Effect.Effect<void, BoxError>
+  readonly state: (starter: StarterID, sessionID: SessionID) => Effect.Effect<SessionState, BoxError>
+  readonly starterState: (starter: StarterID) => Effect.Effect<StarterState, BoxError>
+  /** The shared provider's list; box names alone rebuild the tree. */
+  readonly list: () => Effect.Effect<ReadonlyArray<BoxInfo>, BoxError>
+}
+
+export class Tree extends Context.Service<Tree, TreeService>()("dotfiles-opencode/box/Tree") {}
+
 const missing = (what: string): Effect.Effect<never, NotImplemented> => Effect.fail(new NotImplemented({ what }))
 
 /** The home server's default cap on boxes that exist or are being created. */
 export const DEFAULT_CAP = 2
+/** The default depth cap on boxes below the root host. */
+export const DEFAULT_MAX_DEPTH = 3
 
 /** The box supervisor over one instabox seam. Owed by unit 2: until then every call names the missing piece. */
 export const layer = (_instabox: Instabox, _options: { readonly cap?: number } = {}): Layer.Layer<Boxes> =>
@@ -80,4 +137,18 @@ export const layer = (_instabox: Instabox, _options: { readonly cap?: number } =
     sessionDeleted: () => missing("Boxes.sessionDeleted"),
     restart: () => missing("Boxes.restart"),
     state: () => missing("Boxes.state"),
+  }))
+
+/** The tree supervisor over one shared instabox seam. Owed by the nesting unit: until then every call names the missing piece. */
+export const treeLayer = (_instabox: Instabox, _options: TreeOptions = {}): Layer.Layer<Tree> =>
+  Layer.succeed(Tree, Tree.of({
+    request: () => missing("Tree.request"),
+    reconcile: () => missing("Tree.reconcile"),
+    restart: () => missing("Tree.restart"),
+    handBack: () => missing("Tree.handBack"),
+    cancel: () => missing("Tree.cancel"),
+    lose: () => missing("Tree.lose"),
+    state: () => missing("Tree.state"),
+    starterState: () => missing("Tree.starterState"),
+    list: () => missing("Tree.list"),
   }))
