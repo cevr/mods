@@ -79,6 +79,27 @@ const seam = (initial: ReadonlyArray<readonly [string, Json]> = []) => {
         entries.delete(key)
         operations.push({ op: "remove", key })
       }),
+    scan: (options: { readonly prefix: string; readonly after?: string; readonly limit?: number }) =>
+      Effect.sync(() => {
+        const keys = [...entries.keys()]
+          .filter((key) =>
+            key.startsWith(options.prefix) &&
+            Option.match(Option.fromUndefinedOr(options.after), { onNone: () => true, onSome: (after) => key > after }),
+          )
+          .toSorted()
+        const limit = Option.getOrElse(Option.fromUndefinedOr(options.limit), () => keys.length)
+        const page = keys.slice(0, limit)
+        for (const key of page) {
+          const text = Option.fromUndefinedOr(entries.get(key))
+          if (Option.isSome(text)) bytesRead += text.value.length
+        }
+        const last = Option.fromUndefinedOr(page[page.length - 1])
+        const next = Option.filter(last, () => page.length < keys.length)
+        return {
+          entries: page.map((key) => ({ key })),
+          ...Option.match(next, { onNone: () => ({}), onSome: (key) => ({ next: key }) }),
+        }
+      }),
   } satisfies OpenCodeSnapshots.Store
   return {
     entries,
@@ -182,6 +203,18 @@ describe("snapshots stay small", () => {
       const fresh = seam()
       yield* use(fresh, (snapshots) => snapshots.save(session, next))
       expect(oldCodeLoad(fresh.entries)).toEqual([])
+    }),
+  )
+
+  it.effect("a drop sweeps chunk keys no manifest names (a save that died before writing its manifest)", () =>
+    Effect.gen(function* () {
+      const s = seam()
+      yield* use(s, (snapshots) => snapshots.save(session, [{ name: "kept", value: "v" }]))
+      s.entries.set(`${legacyKey}:chunk:orphan:0`, encodeJson("orphan"))
+      s.entries.set(`${legacyKey}:chunk:orphan:1`, encodeJson("orphan-two"))
+      expect([...s.entries.keys()].filter((key) => key.startsWith(`${legacyKey}:chunk:`)).length).toBeGreaterThan(1)
+      yield* use(s, (snapshots) => snapshots.drop(session))
+      expect([...s.entries.keys()].filter((key) => key.startsWith(legacyKey))).toEqual([])
     }),
   )
 })

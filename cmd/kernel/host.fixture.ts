@@ -3,9 +3,10 @@
 // directory. server.test.ts checks the plugin through it, reaching the kernel tool the way OpenCode does.
 import { Tool } from "@opencode/plugin/effect"
 import { BunServices } from "@effect/platform-bun"
-import { Array as Arr, Effect, FileSystem, Layer, Match, Option, Queue, Record as Rec, Schema, Stream } from "effect"
+import { Array as Arr, Context, Effect, FileSystem, Layer, Match, Option, Queue, Record as Rec, Schema, Stream } from "effect"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
-import { Children } from "@dotfiles/opencode-kernel/service"
+import type { SessionEngines } from "@dotfiles/opencode-kernel/engine"
+import { Children, Snapshots } from "@dotfiles/opencode-kernel/service"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
 import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/child-lifecycle"
 import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
@@ -155,6 +156,27 @@ export const standInRegistry = Effect.gen(function* () {
   return { readings, client } satisfies Registry
 })
 
+/** The stored keys of a session: its base entry or any key under its prefix (manifest, chunks). */
+export const storedKeys = (entries: ReadonlyMap<string, Json>, sessionID: string): ReadonlyArray<string> => {
+  const base = `kernel:${sessionID}`
+  const prefix = `${base}:`
+  return [...entries.keys()].filter((key) => key === base || key.startsWith(prefix)).toSorted()
+}
+
+/** The snapshots layer, reporting a session's drop once it has finished (all removals and the kept file). */
+const trackedSnapshots = (
+  store: OpenCodeSnapshots.Store,
+  keptRoot: string,
+  drops: Queue.Queue<string>,
+): Layer.Layer<Snapshots, never, SessionEngines> =>
+  Layer.effect(
+    Snapshots,
+    Effect.gen(function* () {
+      const inner = Context.get(yield* Layer.build(snapshotsOf(store, keptRoot)), Snapshots)
+      return Snapshots.of({ ...inner, drop: (session) => inner.drop(session).pipe(Effect.andThen(Queue.offer(drops, session))) })
+    }),
+  )
+
 /**
  * The plugin started on a stand-in host: the kernel tool it added, a call of
  * it, the storage's entries, the build agent's rules, and a way to delete a
@@ -167,7 +189,7 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
     const hooks = new Map<string, Array<(event: RequestEvent) => Effect.Effect<void>>>()
     const synthetics: Array<{ readonly sessionID: string; readonly text: string; readonly resume?: boolean }> = []
     const announced = yield* Queue.unbounded<void>()
-    const dropped = yield* Queue.unbounded<string>()
+    const drops = yield* Queue.unbounded<string>()
     const deletions = yield* Queue.unbounded<{ readonly type: "session.deleted"; readonly data: { readonly sessionID: string } }>()
     const shellsCreated = yield* Queue.unbounded<{ readonly type: "shell.created"; readonly data: { readonly info: ShellInfo } }>()
     const agentRules: Array<Rule> = []
@@ -231,13 +253,13 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
     const snapshotStore: OpenCodeSnapshots.Store = {
       get: (key) => Effect.sync(() => entries.get(key)),
       set: (key, value) => Effect.sync(() => void entries.set(key, cloneJson(value))),
-      remove: (key) => Effect.sync(() => void entries.delete(key)).pipe(Effect.andThen(Queue.offer(dropped, key))),
+      remove: (key) => Effect.sync(() => void entries.delete(key)),
     }
     yield* make((_ctx, decoded) =>
       Layer.mergeAll(
         // The plugin's own workers and stored bindings, each session's on its engine (the `engines` option).
         workersOf(decoded, keptRoot),
-        snapshotsOf(snapshotStore, keptRoot),
+        trackedSnapshots(snapshotStore, keptRoot, drops),
         MemorySessions.layer({ sessions: Option.match(Option.liftPredicate(world, (each) => each.noSessions !== true), { onNone: () => ({}), onSome: () => ({ ses_1: { directory: work, ...Option.match(Option.fromUndefinedOr(world.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }) }, ...Rec.map(Option.getOrElse(Option.fromUndefinedOr(world.others), () => ({})), (other) => ({ directory: work, ...other })) }) }), agents: {} }),
         FileStoreFiles.layer,
         // The cells' times in a store of their own; cmd/kernel/cell-time.sim.test.ts checks them and their notice.
@@ -285,8 +307,13 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
       parts(code, extra).pipe(Effect.map((content) => content.flatMap((part) => Match.value(part).pipe(Match.when({ type: "text" }, (text) => [text.text]), Match.orElse(() => []))).join("\n")))
     const fail = (code: string, extra: { readonly runtime?: Runtime } = {}) =>
       Effect.flip(run(code, extra)).pipe(Effect.map((error) => error.message))
+    const awaitDrop = (sessionID: string): Effect.Effect<void> =>
+      Queue.take(drops).pipe(Effect.flatMap((done) => {
+        if (done === sessionID) return Effect.void
+        return awaitDrop(sessionID)
+      }))
     const deleteSession = (sessionID: string) =>
-      Queue.offer(deletions, { type: "session.deleted", data: { sessionID } }).pipe(Effect.andThen(Queue.take(dropped)))
+      Queue.offer(deletions, { type: "session.deleted", data: { sessionID } }).pipe(Effect.andThen(awaitDrop(sessionID)))
     /**
      * One model request of `sessionID` (a primary one, or a compaction) as the fork makes it: the
      * runtime describes `tools`, then the request hooks see the kernel's definition; the description

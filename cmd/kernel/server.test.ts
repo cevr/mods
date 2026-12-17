@@ -11,7 +11,7 @@ import { describe, expect, test } from "bun:test"
 import { realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Deferred, Effect, Exit, Fiber, Option, Queue, Schema, Scope } from "effect"
+import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
@@ -21,11 +21,14 @@ import * as Handles from "@dotfiles/opencode-wake/handle"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
 import type { Reached } from "@dotfiles/opencode-kernel/tools"
 import { description } from "@dotfiles/opencode-kernel/description"
+import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
+import { Snapshots } from "@dotfiles/opencode-kernel/service"
+import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
 import { Options, settled } from "./server.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { localTestProcess, parentEnv } from "../../tests/scratch.ts"
 
-import { keptScratch, type Listed, type Runtime, standInRegistry, start } from "./host.fixture.ts"
+import { keptScratch, type Listed, type Runtime, standInRegistry, start, storedKeys } from "./host.fixture.ts"
 
 /** A stored value's bytes, as the host's storage keeps it: its JSON text. */
 const jsonText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
@@ -54,7 +57,7 @@ describe("the kernel tool", () => {
         const { call, entries } = yield* start()
         yield* call("let x = 1")
         expect(yield* call("x + 1")).toBe("2")
-        expect(entries.has("kernel:ses_1")).toBe(false)
+        expect(storedKeys(entries, "ses_1")).toEqual([])
         // A plugin started again on the same storage, as after a server restart.
         const after = yield* start({}, {}, new Map(), entries)
         expect(yield* after.call("x + 1")).toBe("2")
@@ -62,7 +65,7 @@ describe("the kernel tool", () => {
         expect(yield* after.fail("x")).toContain("ReferenceError")
         const again = yield* start({}, {}, new Map(), entries)
         expect(yield* again.fail("x")).toContain("ReferenceError")
-        expect(entries.has("kernel:ses_1")).toBe(false)
+        expect(storedKeys(entries, "ses_1")).toEqual([])
       }),
     ))
 
@@ -263,10 +266,26 @@ describe("the kernel tool", () => {
   test("drops a deleted session's worker and its stored bindings", () =>
     scenario(
       Effect.gen(function* () {
-        const { call, entries, deleteSession } = yield* start()
+        const { call, entries, deleteSession } = yield* start({}, { others: { ses_2: {} } })
         yield* call("let gone = 1")
-        expect(yield* deleteSession("ses_1")).toBe("kernel:ses_1")
-        expect(entries.has("kernel:ses_1")).toBe(false)
+        // A session stored in this version's shape: a manifest and its chunks.
+        const snapshots = OpenCodeSnapshots.layer({
+          get: (key) => Effect.sync(() => entries.get(key)),
+          set: (key, value) => Effect.sync(() => void entries.set(key, value)),
+          remove: (key) => Effect.sync(() => void entries.delete(key)),
+        })
+        yield* Effect.scoped(Effect.gen(function* () {
+          const service = Context.get(yield* Layer.build(snapshots), Snapshots)
+          yield* service.save(KernelSessionId.make("ses_1"), [{ name: "a", value: "x" }])
+        }))
+        // A session stored by an earlier version in one big value.
+        entries.set("kernel:ses_2", { bindings: [{ name: "b", value: 2 }] })
+        expect(storedKeys(entries, "ses_1").length).toBeGreaterThan(1)
+        expect(storedKeys(entries, "ses_2")).toEqual(["kernel:ses_2"])
+        yield* deleteSession("ses_1")
+        yield* deleteSession("ses_2")
+        expect(storedKeys(entries, "ses_1")).toEqual([])
+        expect(storedKeys(entries, "ses_2")).toEqual([])
         expect(yield* call("typeof gone")).toBe("undefined")
       }),
     ))
@@ -1095,7 +1114,7 @@ describe("the engine per session, by its agent", () => {
           )
         expect(bytes()).toEqual(before)
         // Its Bun bindings live beside the Luau rows in the session's own file, not in the store.
-        expect([...entries.keys()].filter((key) => key.endsWith("ses_luau") && key !== "kernel:ses_luau").length).toBe(0)
+        expect(storedKeys(entries, "ses_luau")).toEqual(["kernel:ses_luau"])
       }),
     ), hangGuard("process-fixture"))
 

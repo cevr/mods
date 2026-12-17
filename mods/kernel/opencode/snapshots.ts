@@ -65,6 +65,11 @@ export interface Store {
   readonly remove: (key: string) => Effect.Effect<void>
   /** Compare-and-set by the value's top-level `rev`, when the host offers it. */
   readonly setIf?: (key: string, value: Json, rev?: number) => Effect.Effect<boolean>
+  /** Pages keys under a prefix, when the host offers it: a drop sweeps chunks no manifest names. */
+  readonly scan?: (options: { readonly prefix: string; readonly after?: string; readonly limit?: number }) => Effect.Effect<{
+    readonly entries: ReadonlyArray<{ readonly key: string }>
+    readonly next?: string
+  }>
 }
 
 const manifestKey = (base: string): string => `${base}:manifest`
@@ -206,6 +211,26 @@ const removeOrphans = (store: Store, base: string, before: ReadonlySet<string>, 
     for (const key of before) if (!after.has(key)) yield* store.remove(key)
   })
 
+/** Removes every chunk key under the session's prefix that no manifest names (a save that died before its manifest). */
+const sweepOrphans = (store: Store, base: string, named: ReadonlySet<string>): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const scan = Option.fromUndefinedOr(store.scan)
+    if (Option.isNone(scan)) return
+    const prefix = `${base}:chunk:`
+    let after = Option.none<string>()
+    while (true) {
+      const page = yield* scan.value({
+        prefix,
+        ...Option.match(after, { onNone: () => ({}), onSome: (cursor) => ({ after: cursor.value }) }),
+        limit: 128,
+      })
+      for (const entry of page.entries) if (!named.has(entry.key)) yield* store.remove(entry.key)
+      const next = Option.fromUndefinedOr(page.next)
+      if (Option.isNone(next) || page.entries.length === 0) return
+      after = next
+    }
+  })
+
 const saveOnce = (
   store: Store,
   base: string,
@@ -253,9 +278,14 @@ const saveTo = Effect.fn("Snapshots.save")(function* (
 
 const removeAll = Effect.fn("Snapshots.drop")(function* (store: Store, base: string) {
   const manifest = yield* readManifest(store, base)
+  const named = new Set<string>()
   for (const entry of Option.toArray(manifest)) {
-    for (const key of chunkKeysOf(base, entry.bindings)) yield* store.remove(key)
+    for (const key of chunkKeysOf(base, entry.bindings)) {
+      named.add(key)
+      yield* store.remove(key)
+    }
   }
+  yield* sweepOrphans(store, base, named)
   yield* store.remove(manifestKey(base))
   yield* store.remove(base)
 })
