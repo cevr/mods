@@ -73,3 +73,28 @@ enabled in Next; `Mutant = "none"` is the design. Every mutant has a green twin 
 constants; the design is red-free at K=3, N=2, D=2 where both caps bind. `OrphansRemoved` and `LostSubtreeRemoved`
 are properties in every design cfg under WF_vars(Reap(0,b)) and WF_vars(CreateOk(b)). Each `*.mutant.cfg`
 breaks one named invariant with its trace.
+
+## Pool endpoint
+
+A box reaches models as an ordinary provider: base URL `http://127.0.0.1:<boxPort>/v1` in the box, answered by its
+home's pool (every account, paced, counted). Contract: `mods/pool/box-endpoint.ts` (endpoint) and `endpoint.ts` (box
+side); model `BoxEndpoint.tla` (8 configurations: the design and one mutant per guard); owed tests
+`mods/pool/box-endpoint.test.ts`, `endpoint.test.ts`. Transport: instabox's ssh gateway refuses remote forwards, so
+the home opens a direct-tcpip channel through the gateway to the box's own sshd, signs in with a key it minted for
+that box, and holds `-R 127.0.0.1:<boxPort>:127.0.0.1:<homePort>` there; the home listener is loopback only, one
+port per box. Credential: a `bxt_` token minted per box session, read by the box's provider config as
+`{file:<tokenFile>}`; no Secret carries it and no account credential enters the box.
+
+| Law | Promise |
+| --- | --- |
+| TokenBindsToBox | a token answers only on its own box's forward; never after the box is removed or home restarts |
+| NoKeyInBox | the box holds a loopback URL, a token file and Secret NAMES only |
+| PoolCountsBoxSpend | a box request takes the local sessions' pool path: one counter; a held pool answers 429 with the hold's end |
+| RefusedWithoutToken | no token or a wrong one: 401, nothing forwarded |
+| UnknownSessionRefused | a session this home did not start gets no grant; a port no grant owns answers 401 |
+| StreamsPassThrough | chunks reach the box as they arrive; the box's abort cancels the upstream |
+| EndpointDiesWithHome | a home restart drops forwards and tokens: connection refused, the runner retries; never another path |
+
+Measured (prototype, one Linux box, 10 non-streamed DeepSeek flash requests each): through the forward, median
+1.63 s (0.82 to 1.84); home direct, median 1.26 s (1.02 to 1.64): about 0.4 s added per request. A streamed answer's
+24 chunks arrived over 0.76 s. Stock OpenCode in the box answered `opencode run` through it with no Go key set.
