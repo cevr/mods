@@ -109,7 +109,7 @@ describe("box-per-subagent life-cycle laws", () => {
     }),
   )
 
-  owedLaw("CapHolds", "at most N boxes exist or are being created; a start past the cap waits in order", () =>
+  owedLaw("CapHolds", "at most N boxes exist or are being created, creates run concurrently up to N, and a failed create takes a new ticket at the back", () =>
     Effect.gen(function* () {
       for (const seed of SEEDS) {
         yield* interleave(

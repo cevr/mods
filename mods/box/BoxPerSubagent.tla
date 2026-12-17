@@ -62,10 +62,12 @@ Exists(b) == b \in Existing
 Live(s) == sub[s].life \in {"pool", "queued", "running", "waiting"}
 Waiting(s) == sub[s].life = "queued" /\ sub[s].box = "absent"
 InUseCount == Cardinality({s \in Subs : Exists(sub[s].box)})
+\* A start with an earlier CURRENT ticket is waiting at the cap (its box is absent). Creates run concurrently up to
+\* N; a later ticket waits while this holds. A failed create moves the start to the back with a new ticket
+\* (CreateFail), so its old position cannot block a later ticket.
 EarlierWaiting(s) == \E r \in Subs : sub[r].ticket > 0 /\ sub[r].ticket < sub[s].ticket /\ Waiting(r)
-\* An earlier ticket that has not succeeded in creating yet: still absent or creating. Creates are serialized in
-\* ticket order, so a later ticket never holds a box while an earlier ticket waits or may still fail its create.
-EarlierPending(s) == \E r \in Subs : sub[r].ticket > 0 /\ sub[r].ticket < sub[s].ticket /\ sub[r].box \in {"absent", "creating"}
+\* The number of starts holding a current ticket (ranks 1..TicketCount, unique).
+TicketCount == Cardinality({r \in Subs : sub[r].ticket > 0})
 
 TypeOK ==
   /\ epoch \in 0..MaxRestarts
@@ -87,11 +89,12 @@ Admit(s) ==
   /\ sub[s].life = "pool"
   /\ sub[s].ticket = 0
   /\ sub[s].box = "absent"
-  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.life = "queued",
-                                               !.ticket = 1 + Cardinality({r \in Subs : sub[r].ticket > 0})]]
+  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.life = "queued", !.ticket = 1 + TicketCount]]
   /\ UNCHANGED epoch
 
-\* A start asks for a box: the record (and session-derived name) is written BEFORE create.
+\* A start asks for a box: the record (and session-derived name) is written BEFORE create. Creates run concurrently
+\* up to the cap N (creating counts in InUseCount); a later ticket does not create while an earlier current ticket
+\* is Waiting.
 BeginCreate(s) ==
   /\ \/ sub[s].life = "queued"
      \/ Mutant = "heldBox" /\ sub[s].life = "pool"
@@ -100,7 +103,7 @@ BeginCreate(s) ==
      \/ Mutant = "heldBox"
   /\ \/ InUseCount < N
      \/ Mutant = "noCap"
-  /\ \/ ~EarlierPending(s)
+  /\ \/ ~EarlierWaiting(s)
      \/ Mutant = "jumpQueue"
   /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT
         !.box = "creating",
@@ -127,9 +130,18 @@ CreateOk(s) ==
           /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.box = "removing", !.cert = "valid", !.users = {}]]
   /\ UNCHANGED epoch
 
+\* A failed create leaves no box; the start goes to the BACK of the queue: it takes a new ticket (the other current
+\* tickets keep their order, shifted down past the hole) before it waits again. Tickets stay ranks 1..TicketCount.
 CreateFail(s) ==
   /\ sub[s].box = "creating"
-  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.box = "absent", !.record = FALSE, !.users = {}, !.failed = FALSE]]
+  /\ sub' = [r \in Subs |->
+       IF r = s
+       THEN IF sub[s].ticket = 0
+            THEN [sub[r] EXCEPT !.box = "absent", !.record = FALSE, !.users = {}, !.failed = FALSE]
+            ELSE [sub[r] EXCEPT !.box = "absent", !.record = FALSE, !.users = {}, !.failed = FALSE, !.ticket = TicketCount]
+       ELSE IF sub[s].ticket > 0 /\ sub[r].ticket > sub[s].ticket
+            THEN [sub[r] EXCEPT !.ticket = sub[r].ticket - 1]
+            ELSE sub[r]]
   /\ UNCHANGED epoch
 
 \* The server knows the box from its record (written before create), or adopts it after a restart.
@@ -304,8 +316,9 @@ NoBoxlessRun ==
   /\ \A s \in Subs : sub[s].ran # "home"
   /\ \A s \in Subs : (sub[s].ran = "waited" \/ sub[s].ran = "failed") => sub[s].reason # "none"
 
-\* At most N boxes exist or are being created; creates are serialized in ticket order (EarlierPending), so a start
-\* past the cap waits in ticket order and an earlier waiting start holds no later box.
+\* At most N boxes exist or are being created; creates run concurrently up to N. Over CURRENT tickets, no start holds
+\* or is creating a box while a start with an earlier current ticket is waiting at the cap. A failed create takes a
+\* new ticket at the back before waiting again (CreateFail), so an old queue position cannot stay in front.
 CapHolds ==
   /\ InUseCount <= N
   /\ \A s \in Subs, t \in Subs :
@@ -324,6 +337,10 @@ OneBoxOneSubagent ==
 RemovedMeansRemoved ==
   /\ \A s \in Subs : sub[s].box = "removed" => sub[s].checked
   /\ \A s \in Subs : sub[s].failed => sub[s].box = "removing"
+
+\* Negated witness: at most one create in flight, which a serializing design satisfies. The design must VIOLATE
+\* this: two creates in flight at once is reachable (BoxPerSubagent.parallel-creates.design.cfg expects it).
+NoTwoCreatesInFlight == Cardinality({s \in Subs : sub[s].box = "creating"}) <= 1
 
 \* A removal that failed is retried until the box is gone.
 OrphansRemoved ==

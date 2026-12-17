@@ -32,6 +32,8 @@ export interface SessionState {
   readonly box: Option.Option<BoxName>
   /** The durable record for this session's box exists (written before create). */
   readonly recorded: boolean
+  /** The start's current queue ticket: a failed create takes a new ticket (goes to the back) before it waits again. */
+  readonly ticket: Option.Option<number>
 }
 
 export class NotImplemented extends Data.TaggedError("NotImplemented")<{ readonly what: string }> {}
@@ -42,9 +44,13 @@ export type BoxError = NotImplemented | HomePathRefused | BoxFailed
 export interface BoxesService {
   /** The subagent asks for a box; held: true means the pool holds it (no box yet until admit). */
   readonly request: (sessionID: SessionID, config: BoxConfig, options?: { readonly held?: boolean }) => Effect.Effect<void, BoxError>
-  /** The pool releases a held start: it queues for its box in request order. */
+  /** The pool releases a held start: it queues for its box in request order and takes the next current ticket. */
   readonly admit: (sessionID: SessionID) => Effect.Effect<void, BoxError>
-  /** One server pass: create queued boxes in order under the cap, retry removals, and reap boxes whose session is gone. */
+  /**
+   * One server pass: create queued boxes concurrently up to the cap (boxes existing or creating never exceed N; no
+   * start holds or is creating a box while a start with an earlier current ticket waits at the cap; a failed create
+   * takes a new ticket at the back before it waits again), retry removals, and reap boxes whose session is gone.
+   */
   readonly reconcile: () => Effect.Effect<void, BoxError>
   /** Run a tool call in the subagent's own box; a home path is refused; no ready box waits or fails with a named reason. */
   readonly tool: (sessionID: SessionID, call: ToolCall) => Effect.Effect<ToolResult, BoxError>
@@ -98,7 +104,7 @@ export interface TreeOptions {
 export interface TreeService {
   /** A starter asks for a box for sessionID with config.role (worker by default); the name carries its lineage. */
   readonly request: (starter: StarterID, sessionID: SessionID, config: BoxConfig) => Effect.Effect<void, BoxError>
-  /** One server pass of a starter: create its queued boxes in order under the org cap and depth cap, retry removals, reap its subtree's orphans. */
+  /** One server pass of a starter: create its queued boxes concurrently up to the org cap and depth cap, retry removals, reap its subtree's orphans. */
   readonly reconcile: (starter: StarterID) => Effect.Effect<void, BoxError>
   /** A starter's server restarts: it forgets its in-flight creates; its durable record and boxes live on. */
   readonly restart: (starter: StarterID) => Effect.Effect<void, BoxError>

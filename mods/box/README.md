@@ -31,7 +31,7 @@ The durable record is written before create; a server restart forgets everything
 | --- | --- | --- |
 | NoOrphanBox | `NoOrphanBox`, `OrphansRemoved` | `lifecycle.test.ts`: a box with no live subagent is removed, also after a restart between create and the record |
 | NoBoxlessRun | `NoBoxlessRun` | `lifecycle.test.ts`, `tools.test.ts`: no tool on the home host; no ready box waits/fails with a named reason; a write lands in the box and a home path is refused |
-| CapHolds | `CapHolds` | `lifecycle.test.ts`: at most N boxes exist or are creating; creates are serialized in ticket order (a later ticket does not create while an earlier one is absent or creating), so a start past the cap waits in order |
+| CapHolds | `CapHolds` | `lifecycle.test.ts`: at most N boxes exist or are creating and creates run concurrently up to N; over current tickets no start holds or is creating a box while an earlier ticket waits at the cap; a failed create takes a new ticket at the back before it waits again (`NoTwoCreatesInFlight` witness cfg) |
 | HeldStartsHoldNoBox | `HeldStartsHoldNoBox` | `lifecycle.test.ts`: a subagent held by the pool has no box yet (the pool holds before admission; a paused box belongs to an admitted subagent waiting on a model) |
 | OneBoxOneSubagent | `OneBoxOneSubagent` | `lifecycle.test.ts`: one box, one subagent; never shared or reused (a snapshot is the only share) |
 | RemovedMeansRemoved | `RemovedMeansRemoved` | `lifecycle.test.ts`: the pushed branch and request file are checked before remove; a failed removal stays visible and is retried |
