@@ -1,29 +1,15 @@
 // The pool endpoint's owed laws (mods/box/BoxEndpoint.tla states them as invariants): each runs now, fails with
 // "not implemented: <Law>" because box-endpoint.ts's layer is a stub, and is green in the gate as an expected
 // failure (bun's test.failing). When a law starts passing the test turns red: remove .failing then.
-import { describe, expect, test } from "bun:test"
-import { Cause, Effect, Exit, Option, Stream } from "effect"
-import { BoxEndpoint, type BoxEndpointService, type EndpointRequest, layer, NotImplemented } from "./box-endpoint.ts"
+import { describe, expect } from "bun:test"
+import { Clock, Effect, Option, Stream } from "effect"
+import { owedLaw as owed } from "./owed.ts"
+import { BoxEndpoint, type BoxEndpointService, type EndpointRequest, layer } from "./box-endpoint.ts"
 import { CHUNKS, fakePool, type FakePool, startedSessions } from "./box-endpoint.fake.ts"
 
-const owed = (law: string, description: string, body: () => Effect.Effect<void, unknown>) =>
-  test.failing(`${law}: ${description}`, () =>
-    Effect.runPromiseExit(body()).then((exit) =>
-      Exit.match(exit, {
-        onSuccess: () => undefined,
-        onFailure: (cause) => {
-          const error = Cause.squash(cause)
-          if (error instanceof NotImplemented) throw new Error(`not implemented: ${law} (${error.what})`)
-          // Any other failure is not the owed law: return so bun reports the expected failure that did not happen.
-          return undefined
-        },
-      }),
-    ),
-  )
+const BODY = new TextEncoder().encode('{"model":"law-model","stream":true,"messages":[{"role":"user","content":"say ok"}]}')
 
-const BODY = new TextEncoder().encode(JSON.stringify({ model: "deepseek-v4.1-flash", stream: true, messages: [{ role: "user", content: "say ok" }] }))
-
-const request = (homePort: number, authorization: string | undefined, signal: AbortSignal = new AbortController().signal): EndpointRequest => ({
+const request = (homePort: number, authorization: Option.Option<string>, signal: AbortSignal = new AbortController().signal): EndpointRequest => ({
   homePort,
   authorization,
   path: "/chat/completions",
@@ -40,11 +26,11 @@ describe("pool endpoint laws", () => {
     return withEndpoint(pool, (endpoint) =>
       Effect.gen(function* () {
         const grant = yield* endpoint.mint("ses_a")
-        const none = yield* endpoint.serve(request(grant.homePort, undefined))
+        const none = yield* endpoint.serve(request(grant.homePort, Option.none()))
         expect(none).toMatchObject({ kind: "refused", status: 401, reason: "no-token" })
-        const wrong = yield* endpoint.serve(request(grant.homePort, `Bearer bxt_${"0".repeat(48)}`))
+        const wrong = yield* endpoint.serve(request(grant.homePort, Option.some(`Bearer bxt_${"0".repeat(48)}`)))
         expect(wrong).toMatchObject({ kind: "refused", status: 401, reason: "wrong-token" })
-        const raw = yield* endpoint.serve(request(grant.homePort, grant.token))
+        const raw = yield* endpoint.serve(request(grant.homePort, Option.some(grant.token)))
         expect(raw).toMatchObject({ kind: "refused", status: 401 })
         expect(pool.sent).toEqual([])
       }),
@@ -58,7 +44,7 @@ describe("pool endpoint laws", () => {
         const grant = yield* endpoint.mint("ses_a")
         const refused = yield* Effect.flip(endpoint.mint("ses_elsewhere"))
         expect(refused._tag).toBe("SessionNotStarted")
-        const stray = yield* endpoint.serve(request(grant.homePort + 1, `Bearer ${grant.token}`))
+        const stray = yield* endpoint.serve(request(grant.homePort + 1, Option.some(`Bearer ${grant.token}`)))
         expect(stray).toMatchObject({ kind: "refused", status: 401, reason: "unknown-session" })
         expect(pool.sent).toEqual([])
       }),
@@ -73,12 +59,12 @@ describe("pool endpoint laws", () => {
         const b = yield* endpoint.mint("ses_b")
         expect(a.token).not.toBe(b.token)
         expect(a.homePort).not.toBe(b.homePort)
-        expect(yield* endpoint.serve(request(b.homePort, `Bearer ${a.token}`))).toMatchObject({ kind: "refused", reason: "wrong-token" })
-        expect(yield* endpoint.serve(request(a.homePort, `Bearer ${a.token}`))).toMatchObject({ kind: "stream", status: 200 })
+        expect(yield* endpoint.serve(request(b.homePort, Option.some(`Bearer ${a.token}`)))).toMatchObject({ kind: "refused", reason: "wrong-token" })
+        expect(yield* endpoint.serve(request(a.homePort, Option.some(`Bearer ${a.token}`)))).toMatchObject({ kind: "stream", status: 200 })
         yield* endpoint.revoke("ses_a")
-        expect(yield* endpoint.serve(request(a.homePort, `Bearer ${a.token}`))).toMatchObject({ kind: "refused", status: 401 })
+        expect(yield* endpoint.serve(request(a.homePort, Option.some(`Bearer ${a.token}`)))).toMatchObject({ kind: "refused", status: 401 })
         yield* endpoint.restart()
-        expect(yield* endpoint.serve(request(b.homePort, `Bearer ${b.token}`))).toMatchObject({ kind: "refused", status: 401 })
+        expect(yield* endpoint.serve(request(b.homePort, Option.some(`Bearer ${b.token}`)))).toMatchObject({ kind: "refused", status: 401 })
         expect(pool.sent.map((each) => each.session)).toEqual(["ses_a"])
       }),
     )
@@ -90,12 +76,12 @@ describe("pool endpoint laws", () => {
       Effect.gen(function* () {
         const grant = yield* endpoint.mint("ses_a")
         yield* pool.send({ session: "ses_local", path: "/chat/completions", body: BODY, signal: new AbortController().signal })
-        const answer = yield* endpoint.serve(request(grant.homePort, `Bearer ${grant.token}`))
+        const answer = yield* endpoint.serve(request(grant.homePort, Option.some(`Bearer ${grant.token}`)))
         expect(answer.kind).toBe("stream")
         expect(pool.sent.map((each) => each.session)).toEqual(["ses_local", "ses_a"])
-        const until = Date.now() + 90_000
-        pool.hold = until
-        const held = yield* endpoint.serve(request(grant.homePort, `Bearer ${grant.token}`)).pipe(Effect.timeout("1 second"))
+        const until = (yield* Clock.currentTimeMillis) + 90_000
+        pool.hold = Option.some(until)
+        const held = yield* endpoint.serve(request(grant.homePort, Option.some(`Bearer ${grant.token}`))).pipe(Effect.timeout("1 second"))
         expect(held).toMatchObject({ kind: "held", status: 429, until })
         if (held.kind === "held") expect(held.retryAfterMs).toBeGreaterThan(80_000)
         expect(pool.sent).toHaveLength(2)
@@ -109,7 +95,7 @@ describe("pool endpoint laws", () => {
       Effect.gen(function* () {
         const grant = yield* endpoint.mint("ses_a")
         const client = new AbortController()
-        const answer = yield* endpoint.serve(request(grant.homePort, `Bearer ${grant.token}`, client.signal))
+        const answer = yield* endpoint.serve(request(grant.homePort, Option.some(`Bearer ${grant.token}`), client.signal))
         if (answer.kind !== "stream") return yield* Effect.die(new Error(`expected a stream, got ${answer.kind}`))
         const first = yield* Stream.runHead(answer.chunks)
         expect(Option.map(first, (chunk) => new TextDecoder().decode(chunk))).toEqual(Option.some(CHUNKS[0]))

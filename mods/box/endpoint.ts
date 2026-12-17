@@ -7,8 +7,8 @@
 // cross as NAMES only (instabox.ts SecretName), and no account credential is reachable from the box.
 //
 // Contract only (law: BoxEndpoint.tla, endpoint.test.ts): the layer fails with NotImplemented.
-import { Context, Effect, Layer } from "effect"
-import type { BoxEndpointService, BoxToken } from "../pool/box-endpoint.ts"
+import { Context, Effect, Layer, type Option } from "effect"
+import type { BoxEndpoint } from "../pool/box-endpoint.ts"
 import type { BoxName, Instabox, SecretName, SessionID } from "./instabox.ts"
 import { NotImplemented, type BoxError } from "./service.ts"
 
@@ -28,8 +28,8 @@ export type BoxSees =
   | { readonly kind: "connection-refused" }
 
 export interface BoxRequest {
-  /** The token the box presents; undefined for none. */
-  readonly token: BoxToken | string | undefined
+  /** The token the box presents, as text (a box may present anything); none for no Authorization header. */
+  readonly token: Option.Option<string>
   readonly path: string
   readonly body: string
 }
@@ -52,7 +52,7 @@ export class BoxModels extends Context.Service<BoxModels, BoxModelsService>()("d
 const missing = (what: string): Effect.Effect<never, NotImplemented> => Effect.fail(new NotImplemented({ what }))
 
 /** The box side over one instabox seam and the home's endpoint. Owed: until then every call names the missing piece. */
-export const layer = (_instabox: Instabox, _endpoint: BoxEndpointService): Layer.Layer<BoxModels> =>
+export const layer = (_instabox: Instabox): Layer.Layer<BoxModels, never, BoxEndpoint> =>
   Layer.succeed(BoxModels, BoxModels.of({
     open: () => missing("BoxModels.open"),
     close: () => missing("BoxModels.close"),

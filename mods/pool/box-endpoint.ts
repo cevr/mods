@@ -6,7 +6,7 @@
 //
 // Contract only (the law is mods/box/BoxEndpoint.tla and box-endpoint.test.ts): the layer is a stub that fails
 // with NotImplemented until the implementing unit lands.
-import { Context, Data, Effect, Layer, Schema, type Stream } from "effect"
+import { Context, Data, Effect, Layer, type Option, Schema, type Stream } from "effect"
 
 /** A home session id, as the home server names it. */
 export type SessionID = string
@@ -31,7 +31,7 @@ export interface BoxGrant {
 /** One request as the endpoint sees it: the forward it came in on, the Authorization header as sent, the body. */
 export interface EndpointRequest {
   readonly homePort: number
-  readonly authorization: string | undefined
+  readonly authorization: Option.Option<string>
   /** The provider path below /v1, e.g. "/chat/completions". */
   readonly path: string
   readonly body: Uint8Array

@@ -1,8 +1,8 @@
 // The box side of the pool endpoint (endpoint.ts; model BoxEndpoint.tla): owed laws, red with
 // "not implemented: <Law>" until the box side's layer lands; green in the gate as expected failures.
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
-import { BoxEndpoint, layer as endpointLayer } from "../pool/box-endpoint.ts"
+import { Effect, Layer, Option } from "effect"
+import { layer as endpointLayer } from "../pool/box-endpoint.ts"
 import { fakePool, startedSessions } from "../pool/box-endpoint.fake.ts"
 import { BoxModels, type BoxModelAccess, type BoxModelsService, layer } from "./endpoint.ts"
 import { fakeInstabox, type FakeInstabox } from "./fake.ts"
@@ -17,10 +17,12 @@ type Exactly<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false
 const accessFields: Exactly<keyof BoxModelAccess, "baseURL" | "tokenFile" | "secrets"> = true
 
 const withModels = (fake: FakeInstabox, body: (models: BoxModelsService) => Effect.Effect<void, unknown>) =>
-  Effect.gen(function* () {
-    const endpoint = yield* Effect.provide(Effect.gen(function* () { return yield* BoxEndpoint }), endpointLayer(fakePool(), startedSessions(["ses_a", "ses_b"])))
-    return yield* Effect.provide(Effect.gen(function* () { return yield* body(yield* BoxModels) }), layer(fake, endpoint))
-  })
+  Effect.provide(
+    Effect.gen(function* () {
+      return yield* body(yield* BoxModels)
+    }),
+    Layer.provide(layer(fake), endpointLayer(fakePool(), startedSessions(["ses_a", "ses_b"]))),
+  )
 
 const boxed = (fake: FakeInstabox, session: string) =>
   fake.create({ name: boxNameOf(session), role: "worker", secrets: [secretName("GH_TOKEN")] })
@@ -39,7 +41,7 @@ describe("box endpoint seam laws", () => {
           expect(access.secrets).not.toContain(secretName("OPENCODE_API_KEY"))
           expect(access.secrets).not.toContain(CREATE_CREDENTIAL)
           expect(yield* models.tokenIn(box)).toMatch(/^bxt_[0-9a-f]{48}$/)
-          const reachable = [JSON.stringify(access), ...(fake.boxes.get(box)?.files.values() ?? []), ...fake.calls.flatMap((call) => call.argv ?? [])]
+          const reachable = [access.baseURL, access.tokenFile, ...access.secrets, ...(fake.boxes.get(box)?.files.values() ?? []), ...fake.calls.flatMap((call) => call.argv ?? [])]
           for (const text of reachable) expect(text.includes(ACCOUNT_KEY)).toBe(false)
         }),
       )
@@ -57,10 +59,10 @@ describe("box endpoint seam laws", () => {
           yield* models.open("ses_b", b)
           const tokenA = yield* models.tokenIn(a)
           const ask = { path: "/chat/completions", body: "{}" }
-          expect(yield* models.fromBox(a, { ...ask, token: tokenA })).toMatchObject({ kind: "http", status: 200 })
-          expect(yield* models.fromBox(b, { ...ask, token: tokenA })).toMatchObject({ kind: "http", status: 401 })
+          expect(yield* models.fromBox(a, { ...ask, token: Option.some(tokenA) })).toMatchObject({ kind: "http", status: 200 })
+          expect(yield* models.fromBox(b, { ...ask, token: Option.some(tokenA) })).toMatchObject({ kind: "http", status: 401 })
           yield* models.close("ses_a")
-          expect((yield* models.fromBox(a, { ...ask, token: tokenA })).kind).toBe("connection-refused")
+          expect((yield* models.fromBox(a, { ...ask, token: Option.some(tokenA) })).kind).toBe("connection-refused")
         }),
       )
     }),
@@ -75,7 +77,7 @@ describe("box endpoint seam laws", () => {
           yield* models.open("ses_a", a)
           const token = yield* models.tokenIn(a)
           yield* models.restartHome()
-          expect(yield* models.fromBox(a, { token, path: "/chat/completions", body: "{}" })).toEqual({ kind: "connection-refused" })
+          expect(yield* models.fromBox(a, { token: Option.some(token), path: "/chat/completions", body: "{}" })).toEqual({ kind: "connection-refused" })
           const again = yield* models.open("ses_a", a)
           expect(yield* models.tokenIn(a)).not.toBe(token)
           expect(again.baseURL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/)
