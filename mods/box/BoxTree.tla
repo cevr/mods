@@ -237,6 +237,9 @@ HandBackClimbs ==
        (bx[b].end = "handback" /\ bx[b].role = "orchestrator") =>
          \A c \in Boxes : Anc(b, c) => (bx[c].end = "handback" \/ bx[c].st \in {"absent", "removed"})
 
-\* Every box in removing is eventually removed.
+\* Every box in removing is eventually removed (under WF_vars(Reap(0, b)) for every box b).
 OrphansRemoved == \A b \in Boxes : (bx[b].st = "removing") ~> (bx[b].st = "removed")
+
+\* A lost starter's whole subtree is eventually removed (Lose moves it to removing; the root's reaper removes it).
+LostSubtreeRemoved == \A s \in Boxes, b \in Boxes : (bx[s].end = "lost" /\ Anc(s, b)) ~> (bx[b].st = "removed")
 =============================================================================

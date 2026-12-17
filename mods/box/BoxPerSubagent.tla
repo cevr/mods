@@ -27,7 +27,7 @@
  * - "noReaper": a finished subagent's box is not moved to removing (NoOrphanBox).
  * - "localFallback": a tool call with no ready box runs on the home host (NoBoxlessRun).
  * - "noCap": create ignores the cap (CapHolds).
- * - "jumpQueue": a later ticket creates while an earlier ticket waits (CapHolds).
+ * - "jumpQueue": a later ticket creates before an earlier ticket's create has succeeded (CapHolds).
  * - "heldBox": a subagent still held by the pool creates a box (HeldStartsHoldNoBox).
  * - "reuseBox": a new subagent shares a finished subagent's box (OneBoxOneSubagent).
  * - "removeUnchecked": the box is removed before the branch/request check (RemovedMeansRemoved).
@@ -63,6 +63,9 @@ Live(s) == sub[s].life \in {"pool", "queued", "running", "waiting"}
 Waiting(s) == sub[s].life = "queued" /\ sub[s].box = "absent"
 InUseCount == Cardinality({s \in Subs : Exists(sub[s].box)})
 EarlierWaiting(s) == \E r \in Subs : sub[r].ticket > 0 /\ sub[r].ticket < sub[s].ticket /\ Waiting(r)
+\* An earlier ticket that has not succeeded in creating yet: still absent or creating. Creates are serialized in
+\* ticket order, so a later ticket never holds a box while an earlier ticket waits or may still fail its create.
+EarlierPending(s) == \E r \in Subs : sub[r].ticket > 0 /\ sub[r].ticket < sub[s].ticket /\ sub[r].box \in {"absent", "creating"}
 
 TypeOK ==
   /\ epoch \in 0..MaxRestarts
@@ -97,7 +100,7 @@ BeginCreate(s) ==
      \/ Mutant = "heldBox"
   /\ \/ InUseCount < N
      \/ Mutant = "noCap"
-  /\ \/ ~EarlierWaiting(s)
+  /\ \/ ~EarlierPending(s)
      \/ Mutant = "jumpQueue"
   /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT
         !.box = "creating",
@@ -301,7 +304,8 @@ NoBoxlessRun ==
   /\ \A s \in Subs : sub[s].ran # "home"
   /\ \A s \in Subs : (sub[s].ran = "waited" \/ sub[s].ran = "failed") => sub[s].reason # "none"
 
-\* At most N boxes exist or are being created, and a start past the cap waits in ticket order.
+\* At most N boxes exist or are being created; creates are serialized in ticket order (EarlierPending), so a start
+\* past the cap waits in ticket order and an earlier waiting start holds no later box.
 CapHolds ==
   /\ InUseCount <= N
   /\ \A s \in Subs, t \in Subs :

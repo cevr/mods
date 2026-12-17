@@ -31,7 +31,7 @@ The durable record is written before create; a server restart forgets everything
 | --- | --- | --- |
 | NoOrphanBox | `NoOrphanBox`, `OrphansRemoved` | `lifecycle.test.ts`: a box with no live subagent is removed, also after a restart between create and the record |
 | NoBoxlessRun | `NoBoxlessRun` | `lifecycle.test.ts`, `tools.test.ts`: no tool on the home host; no ready box waits/fails with a named reason; a write lands in the box and a home path is refused |
-| CapHolds | `CapHolds` | `lifecycle.test.ts`: at most N boxes exist or are creating; a start past the cap waits in order |
+| CapHolds | `CapHolds` | `lifecycle.test.ts`: at most N boxes exist or are creating; creates are serialized in ticket order (a later ticket does not create while an earlier one is absent or creating), so a start past the cap waits in order |
 | HeldStartsHoldNoBox | `HeldStartsHoldNoBox` | `lifecycle.test.ts`: a subagent held by the pool has no box yet (the pool holds before admission; a paused box belongs to an admitted subagent waiting on a model) |
 | OneBoxOneSubagent | `OneBoxOneSubagent` | `lifecycle.test.ts`: one box, one subagent; never shared or reused (a snapshot is the only share) |
 | RemovedMeansRemoved | `RemovedMeansRemoved` | `lifecycle.test.ts`: the pushed branch and request file are checked before remove; a failed removal stays visible and is retried |
@@ -52,12 +52,11 @@ orchestrator names any snapshot or template and Secrets cross as names only.
 ## Nesting
 
 A starter is whatever runs the mod and the server: the root host (`ROOT_HOST`) or a box started with role
-`orchestrator`, which runs its own server and is a starter too. A `worker` box starts nothing. A box's name is
-`box-<hex(root)>.<hex(parent)>.<hex(session)>`; `formatBoxName` and `parseBoxName` round-trip (`name.test.ts`), so
-the provider's `list()` alone rebuilds the tree. The create credential is the Secret NAME `INSTABOX_API_KEY`
-(`CREATE_CREDENTIAL`): `secretsForRole` adds it to orchestrator boxes only, never workers. Several starters share
-one provider; `service.ts`'s `Tree` contract (`treeLayer` stub) and `fake.ts`'s single fake provider drive
-`tree.test.ts` (owed: `not implemented: <Law>`).
+`orchestrator`, which runs its own server and is a starter too; a `worker` box starts nothing. A box's name is
+`box-<hex(root)>.<hex(parent)>.<hex(session)>`; `formatBoxName`/`parseBoxName` round-trip (`name.test.ts`), so
+`list()` alone rebuilds the tree. `secretsForRole` puts the create credential, Secret NAME `INSTABOX_API_KEY`
+(`CREATE_CREDENTIAL`), on orchestrator boxes only, never workers. Several starters share one provider; `Tree`
+(`treeLayer` stub) and `fake.ts`'s fake provider drive `tree.test.ts` (owed: `not implemented: <Law>`).
 
 | Law | TLA invariant | Test |
 | --- | --- | --- |
@@ -69,7 +68,8 @@ one provider; `service.ts`'s `Tree` contract (`treeLayer` stub) and `fake.ts`'s 
 | NoDoubleReap | `NoDoubleReap` | `tree.test.ts`: two ancestors reaping one orphan remove it once and neither fails |
 | HandBackClimbs | `HandBackClimbs` | `tree.test.ts`: a child's hand-back reaches its starter; a starter hands back only after its subtree |
 
-`BoxTree.tla` (K=2, N=2, D=2, no fault: 584 states) is checked by `bun scripts/spec.ts mods/box/BoxTree.tla`; each
-invariant is red in a mutant cfg beside it: per-starter cap (OrgCapHolds), no depth cap (DepthHolds), name from
-session only (LineageNames), reap own children only (SubtreeRemoved), key on every box (LeafStartsNothing),
-double reap (NoDoubleReap), hand back early and hand back local (HandBackClimbs).
+Faults (Restart of any starter including the root host, Lose of an orchestrator box, CreateFail) are always
+enabled in Next; `Mutant = "none"` is the design. Every mutant has a green twin `*.design.cfg` with the same
+constants; the design is red-free at K=3, N=2, D=2 where both caps bind. `OrphansRemoved` and `LostSubtreeRemoved`
+are properties in every design cfg under WF_vars(Reap(0,b)) and WF_vars(CreateOk(b)). Each `*.mutant.cfg`
+breaks one named invariant with its trace.
