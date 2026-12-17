@@ -8,6 +8,7 @@ import { Diagnostic, Fact, Phase, Projection, Terminal, decide, evolve, executio
 import { make } from "./child-lifecycle.ts"
 
 const DIRECTORY = "/nonexistent/loop-probe-x"
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 const PREFIX = `child-lifecycle:${DIRECTORY.length}:${DIRECTORY}::`
 const ROOT = "ses_root"
 
@@ -59,7 +60,7 @@ const idleOf = (kind: Kind) => Option.map(Option.filter(Option.some(kind), (each
 const host = () => {
   const store = new Map<string, Stored>()
   const sessions = new Map<string, Session>()
-  const calls = { scan: 0, get: 0, stored: 0 }
+  const calls = { scan: 0, get: 0, stored: 0, bytesRead: 0 }
   const changed: Array<string> = []
   const infoOf = (session: Session) => ({
     id: session.id, parentID: session.parentID, location: { directory: DIRECTORY }, metadata: {},
@@ -78,7 +79,12 @@ const host = () => {
     storage: {
       get: (key: string) => Effect.sync(() => {
         calls.stored++
-        return store.get(key)
+        const value = store.get(key)
+        calls.bytesRead += Option.match(Option.fromUndefinedOr(value), {
+          onNone: () => 0,
+          onSome: (each) => encodeJson(each).length,
+        })
+        return value
       }),
       set: (key: string, value: Stored) => Effect.sync(() => void store.set(key, value)),
       setIf: (key: string, value: Stored, rev?: number) => Effect.sync(() => {
@@ -92,7 +98,10 @@ const host = () => {
         const after = Option.getOrElse(Option.fromUndefinedOr(input.after), () => "")
         const matching = [...store.entries()].filter(([key]) => key.startsWith(input.prefix) && key > after).toSorted(([left], [right]) => Order.String(left, right))
         const limit = Option.getOrElse(Option.fromUndefinedOr(input.limit), () => matching.length)
-        const entries = matching.slice(0, limit).map(([key, value]) => ({ key, value }))
+        const entries = matching.slice(0, limit).map(([key, value]) => {
+          calls.bytesRead += encodeJson(value).length
+          return { key, value }
+        })
         if (entries.length < matching.length) return { entries, next: entries[entries.length - 1].key }
         return { entries }
       }),
@@ -333,6 +342,28 @@ describe("a child's row", () => {
       // four share one: from it up, 2 reads), and no read of a record that parent does not reach
       // to the child; never a scan.
       expect({ scans: world.calls.scan / read, gets: world.calls.get / read }).toEqual({ scans: 0, gets: 1 + 2 })
+    })),
+  )
+
+  it.effect("a new subscriber's location index reads under 64 KB for 100 keys whatever their values' sizes", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const world = host()
+      world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+      for (let index = 0; index < 100; index++) world.add(`ses_big_${String(index).padStart(3, "0")}`, ROOT, "running", 5)
+      const sampled = "x".repeat(64 * 1024)
+      for (const key of world.store.keys()) {
+        if (!key.startsWith(PREFIX)) continue
+        const state = Option.flatMap(Option.fromUndefinedOr(world.store.get(key)), readStored)
+        if (Option.isSome(state)) world.store.set(key, { ...state.value, sampled })
+      }
+      // The first subscriber on the old records builds and persists the small index from its one full scan.
+      const first = yield* start(world)
+      yield* first.fold({ id: "evt_exit_prime", created: 60, type: "shell.exited", location: { directory: DIRECTORY }, data: { id: "sh_missing" } })
+      // A restart's subscriber reads only the small index.
+      const second = yield* start(world)
+      world.calls.bytesRead = 0
+      yield* second.fold({ id: "evt_exit_restart", created: 61, type: "shell.exited", location: { directory: DIRECTORY }, data: { id: "sh_missing" } })
+      expect(world.calls.bytesRead).toBeLessThan(64 * 1024)
     })),
   )
 

@@ -63,9 +63,35 @@ const ABSENT: SharedEntry = { found: false, rev: 0, value: Option.none() }
 
 const runPrefix = (projectId: string, run: string): string => `${PREFIX}:${projectId}:${run}:`
 const storageKey = (projectId: string, run: string, key: string): string => `${runPrefix(projectId, run)}${key}`
+const indexKey = (projectId: string, run: string): string => `${PREFIX}-keys:${projectId}:${run}`
+
+const IndexedKeys = Schema.Struct({
+  rev: PositiveInt,
+  value: Schema.Struct({ keys: Schema.Array(Schema.String) }),
+})
+const decodeIndexedKeys = Schema.decodeUnknownOption(IndexedKeys)
 
 /** Builds a project-scoped, CAS-only `SharedStore` over `storage`. */
 export const make = (storage: SharedStorage, projectId: string): SharedStore => {
+  /** The run's key index: one small value per run, updated by compare-and-set after each write. */
+  const changeIndex = Effect.fn("SharedStore.changeIndex")(function* (
+    run: string,
+    change: (keys: ReadonlyArray<string>) => ReadonlyArray<string>,
+  ) {
+    const key = indexKey(projectId, run)
+    for (let attempt = 0; attempt < 64; attempt++) {
+      const raw = yield* storage.get(key)
+      const current = Option.flatMap(raw, decodeIndexedKeys)
+      const keys = Option.match(current, { onNone: (): ReadonlyArray<string> => [], onSome: (stored) => stored.value.keys })
+      const next = change(keys)
+      if (next.length === keys.length && next.every((each, index) => each === keys[index])) return
+      const rev = Option.match(current, { onNone: () => 1, onSome: (stored) => stored.rev + 1 })
+      const expected = Option.map(current, (stored) => stored.rev)
+      const won = yield* storage.setIf(key, { rev, value: { keys: next } }, expected)
+      if (won) return
+    }
+  })
+
   const get = Effect.fn("SharedStore.get")(function* (run: string, key: string) {
     const raw = yield* storage.get(storageKey(projectId, run, key))
     const decoded = Option.flatMap(raw, decodeEnvelope)
@@ -89,6 +115,10 @@ export const make = (storage: SharedStorage, projectId: string): SharedStore => 
     const expected = Option.liftPredicate(expectedRev, (rev) => rev > 0)
     const won = yield* storage.setIf(storageKey(projectId, run, key), { rev: nextRev, value }, expected)
     if (won) {
+      yield* changeIndex(run, (keys) => {
+        if (keys.includes(key)) return keys
+        return [...keys, key]
+      })
       return { ok: true, found: true, rev: nextRev, value: Option.some(value) }
     }
     const current = yield* get(run, key)
@@ -96,6 +126,9 @@ export const make = (storage: SharedStorage, projectId: string): SharedStore => 
   })
 
   const list = Effect.fn("SharedStore.list")(function* (run: string) {
+    const raw = yield* storage.get(indexKey(projectId, run))
+    const indexed = Option.flatMap(raw, decodeIndexedKeys)
+    if (Option.isSome(indexed)) return indexed.value.value.keys.toSorted().slice(0, LIST_LIMIT)
     const prefix = runPrefix(projectId, run)
     const rows = yield* storage.scan(prefix, LIST_LIMIT)
     return rows.map((row) => row.key.slice(prefix.length))
@@ -103,6 +136,7 @@ export const make = (storage: SharedStorage, projectId: string): SharedStore => 
 
   const remove = Effect.fn("SharedStore.remove")(function* (run: string, key: string) {
     yield* storage.remove(storageKey(projectId, run, key))
+    yield* changeIndex(run, (keys) => keys.filter((each) => each !== key))
   })
 
   return { get, setIf, list, remove }

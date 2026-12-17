@@ -2,7 +2,7 @@
 // stand-in storage that keeps JSON as the host's does, then the entry's format,
 // which every earlier version wrote and every later one must read.
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option, Schema } from "effect"
 import type { Json } from "../frame.ts"
 import { snapshotsLaws } from "../laws.ts"
 import { Snapshots } from "../service.ts"
@@ -16,6 +16,14 @@ const storage = (entries: Map<string, unknown>): OpenCodeSnapshots.Store => ({
   remove: (key) => Effect.sync(() => void entries.delete(key)),
 })
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+const Entry = Schema.Struct({
+  format: Schema.Literal(1),
+  rev: Schema.Number,
+  bindings: Schema.Array(Schema.Struct({ name: Schema.String, hash: Schema.String, chunks: Schema.Number })),
+})
+const decodeEntry = Schema.decodeUnknownOption(Entry)
+
 snapshotsLaws("OpenCode's storage", () => OpenCodeSnapshots.layer(storage(new Map())))
 
 const session = KernelSessionId.make("ses_1")
@@ -23,13 +31,21 @@ const load = (entries: Map<string, unknown>) =>
   Effect.runPromise(Snapshots.use((snapshots) => snapshots.load(session)).pipe(Effect.provide(OpenCodeSnapshots.layer(storage(entries)))))
 
 describe("the storage entry", () => {
-  test("is `kernel:<session>` holding `{ bindings: [{ name, value }] }`", async () => {
+  test("is `kernel:<session>:manifest` beside a content-hash chunk, never the old value at `kernel:<session>`", async () => {
     const entries = new Map<string, unknown>()
     const value: Json = { $kernel: "clone", data: "AAEC" }
     await Effect.runPromise(
       Snapshots.use((snapshots) => snapshots.save(session, [{ name: "n", value }])).pipe(Effect.provide(OpenCodeSnapshots.layer(storage(entries)))),
     )
-    expect([...entries]).toEqual([["kernel:ses_1", { bindings: [{ name: "n", value }] }]])
+    expect(entries.has("kernel:ses_1")).toBe(false)
+    const manifest = decodeEntry(entries.get("kernel:ses_1:manifest"))
+    expect(Option.isSome(manifest)).toBe(true)
+    if (Option.isNone(manifest)) return
+    expect(manifest.value.format).toBe(1)
+    expect(manifest.value.rev).toBe(1)
+    expect(manifest.value.bindings.map(({ name, chunks }) => ({ name, chunks }))).toEqual([{ name: "n", chunks: 1 }])
+    const hash = manifest.value.bindings[0]?.hash
+    expect(entries.get(`kernel:ses_1:chunk:${hash}:0`)).toBe(encodeJson(value))
   })
 
   test("written by an earlier version loads as it was written", async () => {

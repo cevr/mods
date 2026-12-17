@@ -1,19 +1,23 @@
-// Each session's stored bindings, in the plugin's storage under
-// `kernel:<sessionID>` as `{ bindings: [{ name, value }] }`: the shape every
-// earlier version wrote, so stored sessions keep restoring. A value is the
-// worker codec's encoding (worker/codec.ts), stored as it came.
+// Each session's stored bindings, in the plugin's storage: one small manifest key beside a chunk key per piece of
+// each binding (a binding too large for one chunk is split across as many chunk keys as it takes). A snapshot
+// writes only the chunks whose content hash changed and the manifest, and its compare-and-set revision sits at the
+// manifest's top level, so the revision check parses only the small manifest and never a value.
 //
-// The entry carries the engine that wrote it (engine.ts): `engine` names it,
-// and an entry without one is Bun's, as every earlier version wrote it. Bun
-// writes no tag, so its entries keep that shape. An entry written by another
-// engine is never restored: its bindings load with no value (`unrestorable`), so
-// the guard (engine.ts `guardForeign`) keeps them from the worker and the new
-// kernel names each one lost, once.
+// The manifest is `<key>:manifest`, with chunks `<key>:chunk:<hash>:<index>`, where `<key>` is `kernel:<session>`.
+// An earlier version wrote one value at `<key>`: `{ bindings: [{ name, value }] }` (`Stored`). That shape still
+// loads. On a session's next save the new shape is written and read back before the old single value is removed;
+// after that an earlier version reading `<key>` finds no entry and starts an empty kernel, never an error.
+//
+// The entry carries the engine that wrote it (engine.ts): a manifest omits `engine` for Bun, as earlier entries did,
+// and names another engine. An entry written by another engine is never restored: its bindings load with no value
+// (`unrestorable`), so the guard (engine.ts `guardForeign`) keeps them from the worker and the new kernel names each
+// one lost, once.
 import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { SnapshotBinding, type Json } from "../frame.ts"
 import { Snapshots, Workers } from "../service.ts"
 import { type Engine, unrestorable } from "../engine.ts"
 import { removeKept } from "../worker/kept.ts"
+import { KernelSessionId } from "../session.ts"
 
 export const STORAGE_PREFIX = "kernel:"
 
@@ -23,59 +27,266 @@ export const STORAGE_PREFIX = "kernel:"
  */
 export const MOVED_PREFIX = "kernel-after-luau:"
 
-/** What one session's entry holds. */
+/** What one session's earlier entry holds: one big value. */
 export const Stored = Schema.Struct({ engine: Schema.optionalKey(Schema.String), bindings: Schema.Array(SnapshotBinding) })
 export interface Stored extends Schema.Schema.Type<typeof Stored> {}
+
+const FORMAT = 1
+/** Characters of a value's JSON text kept in one chunk key (about 256 KiB as UTF-16). */
+const CHUNK_CHARS = 128 * 1024
+
+const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))
+
+const ManifestEntry = Schema.Struct({
+  name: Schema.String,
+  hash: Schema.String,
+  chunks: PositiveInt,
+})
+interface ManifestEntry extends Schema.Schema.Type<typeof ManifestEntry> {}
+
+const Manifest = Schema.Struct({
+  format: Schema.Literal(FORMAT),
+  rev: PositiveInt,
+  engine: Schema.optionalKey(Schema.String),
+  bindings: Schema.Array(ManifestEntry),
+})
+interface Manifest extends Schema.Schema.Type<typeof Manifest> {}
+
+const decodeManifest = Schema.decodeUnknownOption(Manifest)
+const decodeStored = Schema.decodeUnknownOption(Stored)
+const decodeString = Schema.decodeUnknownOption(Schema.String)
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
 /** The plugin's storage, as the kernel uses it. The host's storage does not fail; a read that breaks counts as empty. */
 export interface Store {
   readonly get: (key: string) => Effect.Effect<unknown>
   readonly set: (key: string, value: Json) => Effect.Effect<void>
   readonly remove: (key: string) => Effect.Effect<void>
+  /** Compare-and-set by the value's top-level `rev`, when the host offers it. */
+  readonly setIf?: (key: string, value: Json, rev?: number) => Effect.Effect<boolean>
 }
 
-const decodeStored = Schema.decodeUnknownOption(Stored)
+const manifestKey = (base: string): string => `${base}:manifest`
+const chunkKey = (base: string, hash: string, index: number): string => `${base}:chunk:${hash}:${index}`
+const hashOf = (text: string): string => Bun.hash(text).toString(36)
 
-/** The bindings an entry gives `engine`: its own, or another engine's as names alone. */
+/** The bindings an earlier one-value entry gives `engine`: its own, or another engine's as names alone. */
 const bindingsFor = (engine: Engine, stored: Stored): ReadonlyArray<SnapshotBinding> => {
   const writer = Option.getOrElse(Option.fromUndefinedOr(stored.engine), () => "bun")
   if (writer === engine) return stored.bindings
   return stored.bindings.map(({ name }) => ({ name, value: unrestorable(writer) }))
 }
 
-/** The entry `engine` writes: Bun's without a tag, as every earlier version wrote it; another engine's tagged. */
-const entryOf = (engine: Engine, bindings: ReadonlyArray<SnapshotBinding>): Json => {
-  const list = bindings.map(({ name, value }) => ({ name, value }))
-  if (engine === "bun") return { bindings: list }
-  return { engine, bindings: list }
-}
-
-const loadFrom = (store: Store, key: string) =>
-  store.get(key).pipe(
-    Effect.map(decodeStored),
-    // An entry that cannot be read, or holds something else, holds no bindings: the kernel starts empty.
+const readManifest = (store: Store, base: string) =>
+  store.get(manifestKey(base)).pipe(
+    Effect.map((value) => Option.flatMap(Option.fromUndefinedOr(value), decodeManifest)),
     Effect.catchCause(() => Effect.succeedNone),
   )
+
+const readLegacy = (store: Store, base: string) =>
+  store.get(base).pipe(
+    Effect.map((value) => Option.flatMap(Option.fromUndefinedOr(value), decodeStored)),
+    Effect.catchCause(() => Effect.succeedNone),
+  )
+
+const readChunk = (store: Store, key: string) =>
+  store.get(key).pipe(
+    Effect.map((value) => Option.flatMap(Option.fromUndefinedOr(value), decodeString)),
+    Effect.catchCause(() => Effect.succeedNone),
+  )
+
+/** The manifest's bindings, read from its chunks; another engine's bindings load as names alone. */
+const manifestBindings = (store: Store, engine: Engine, base: string, manifest: Manifest): Effect.Effect<ReadonlyArray<SnapshotBinding>> => {
+  const writer = Option.getOrElse(Option.fromUndefinedOr(manifest.engine), () => "bun")
+  if (writer !== engine) return Effect.succeed(manifest.bindings.map(({ name }) => ({ name, value: unrestorable(writer) })))
+  return Effect.gen(function* () {
+    const bindings: Array<SnapshotBinding> = []
+    for (const entry of manifest.bindings) {
+      let text = ""
+      for (let index = 0; index < entry.chunks; index++) {
+        const chunk = yield* readChunk(store, chunkKey(base, entry.hash, index))
+        if (Option.isNone(chunk)) return []
+        text += chunk.value
+      }
+      const decoded = decodeJson(text)
+      if (Option.isNone(decoded)) return []
+      bindings.push({ name: entry.name, value: decoded.value })
+    }
+    return bindings
+  })
+}
+
+const loadNew = (store: Store, engine: Engine, base: string) =>
+  Effect.gen(function* () {
+    const manifest = yield* readManifest(store, base)
+    if (Option.isSome(manifest)) return yield* manifestBindings(store, engine, base, manifest.value)
+    const legacy = yield* readLegacy(store, base)
+    return Option.match(legacy, {
+      onNone: (): ReadonlyArray<SnapshotBinding> => [],
+      onSome: (stored) => bindingsFor(engine, stored),
+    })
+  }).pipe(Effect.catchCause(() => Effect.succeed([])))
+
+/** Reads the new shape back: every manifest entry and every chunk must decode and hash to what was written. */
+const verifyManifest = (store: Store, base: string, entries: ReadonlyArray<ManifestEntry>) =>
+  Effect.gen(function* () {
+    const manifest = yield* readManifest(store, base)
+    if (Option.isNone(manifest)) return false
+    if (manifest.value.bindings.length !== entries.length) return false
+    for (let position = 0; position < entries.length; position++) {
+      const wanted = entries[position]!
+      const found = manifest.value.bindings[position]!
+      if (found.name !== wanted.name || found.hash !== wanted.hash || found.chunks !== wanted.chunks) return false
+      let text = ""
+      for (let index = 0; index < found.chunks; index++) {
+        const chunk = yield* readChunk(store, chunkKey(base, found.hash, index))
+        if (Option.isNone(chunk)) return false
+        text += chunk.value
+      }
+      if (hashOf(text) !== found.hash || Option.isNone(decodeJson(text))) return false
+    }
+    return true
+  }).pipe(Effect.catchCause(() => Effect.succeed(false)))
+
+const chunkKeysOf = (base: string, entries: ReadonlyArray<{ readonly hash: string; readonly chunks: number }>): Set<string> => {
+  const keys = new Set<string>()
+  for (const entry of entries) for (let index = 0; index < entry.chunks; index++) keys.add(chunkKey(base, entry.hash, index))
+  return keys
+}
+
+interface Plan {
+  readonly binding: SnapshotBinding
+  readonly hash: string
+  readonly chunks: number
+}
+
+const plansOf = (bindings: ReadonlyArray<SnapshotBinding>): ReadonlyArray<Plan> =>
+  bindings.map((binding) => {
+    const text = encodeJson(binding.value)
+    return { binding, hash: hashOf(text), chunks: Math.max(1, Math.ceil(text.length / CHUNK_CHARS)) }
+  })
+
+const entriesOf = (plans: ReadonlyArray<Plan>): ReadonlyArray<ManifestEntry> =>
+  plans.map(({ binding, hash, chunks }) => ({ name: binding.name, hash, chunks }))
+
+const writeMissingChunks = (
+  store: Store,
+  base: string,
+  plans: ReadonlyArray<Plan>,
+  priorHashes: ReadonlySet<string>,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const seen = new Set<string>()
+    for (const plan of plans) {
+      if (seen.has(plan.hash)) continue
+      seen.add(plan.hash)
+      if (priorHashes.has(plan.hash)) continue
+      const text = encodeJson(plan.binding.value)
+      for (let index = 0; index < plan.chunks; index++) {
+        yield* store.set(chunkKey(base, plan.hash, index), text.slice(index * CHUNK_CHARS, (index + 1) * CHUNK_CHARS))
+      }
+    }
+  })
+
+const manifestValue = (engine: Engine, rev: number, entries: ReadonlyArray<ManifestEntry>): Json => {
+  const base: Json = { format: FORMAT, rev, bindings: entries }
+  if (engine === "bun") return base
+  return { ...base, engine }
+}
+
+const writeManifest = (store: Store, key: string, value: Json, expected: Option.Option<number>): Effect.Effect<boolean> => {
+  const setIf = Option.fromUndefinedOr(store.setIf)
+  if (Option.isSome(setIf)) return setIf.value(key, value, Option.getOrUndefined(expected))
+  return store.set(key, value).pipe(Effect.as(true))
+}
+
+const removeOrphans = (store: Store, base: string, before: ReadonlySet<string>, after: ReadonlySet<string>): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    for (const key of before) if (!after.has(key)) yield* store.remove(key)
+  })
+
+const saveOnce = (
+  store: Store,
+  base: string,
+  engine: Engine,
+  plans: ReadonlyArray<Plan>,
+  entries: ReadonlyArray<ManifestEntry>,
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const existing = yield* readManifest(store, base)
+    let legacy = Option.none<Stored>()
+    if (Option.isNone(existing)) legacy = yield* readLegacy(store, base)
+    const prior = Option.match(existing, { onNone: (): ReadonlyArray<ManifestEntry> => [], onSome: (manifest) => manifest.bindings })
+    const priorHashes = new Set(prior.map((entry) => entry.hash))
+    yield* writeMissingChunks(store, base, plans, priorHashes)
+    const rev = Option.match(existing, { onNone: () => 1, onSome: (manifest) => manifest.rev + 1 })
+    const candidate = manifestValue(engine, rev, entries)
+    const expected = Option.map(existing, (manifest) => manifest.rev)
+    const won = yield* writeManifest(store, manifestKey(base), candidate, expected)
+    if (!won) return false
+    if (Option.isSome(legacy)) {
+      const verified = yield* verifyManifest(store, base, entries)
+      if (verified) yield* store.remove(base)
+    }
+    yield* removeOrphans(store, base, chunkKeysOf(base, prior), chunkKeysOf(base, entries))
+    return true
+  })
+
+/**
+ * Writes `bindings` under `base` in the manifest-and-chunks shape. Only chunks whose hash was not in the manifest it
+ * read are written; the manifest is compare-and-set on its `rev`. When an earlier one-value entry is present, the
+ * new shape is verified by reading it back before that old value is removed.
+ */
+const saveTo = Effect.fn("Snapshots.save")(function* (
+  store: Store,
+  base: string,
+  engine: Engine,
+  bindings: ReadonlyArray<SnapshotBinding>,
+) {
+  const plans = plansOf(bindings)
+  const entries = entriesOf(plans)
+  for (let attempt = 0; attempt < 64; attempt++) {
+    if (yield* saveOnce(store, base, engine, plans, entries)) return
+  }
+})
+
+const removeAll = Effect.fn("Snapshots.drop")(function* (store: Store, base: string) {
+  const manifest = yield* readManifest(store, base)
+  for (const entry of Option.toArray(manifest)) {
+    for (const key of chunkKeysOf(base, entry.bindings)) yield* store.remove(key)
+  }
+  yield* store.remove(manifestKey(base))
+  yield* store.remove(base)
+})
 
 /**
  * The stored bindings of the sessions the store keeps on Luau, each on `engine` now: its own entry (`MOVED_PREFIX`);
  * until it has one, the Luau entry's names, each lost. The Luau entry is read, never written or removed: a dropped
  * session's own entry is emptied, so the Luau names are not told lost again.
  */
-export const moved = (store: Store, engine: Engine) =>
-  Layer.succeed(
+export const moved = (store: Store, engine: Engine) => {
+  const load = Effect.fn("Snapshots.load")(function* (session: KernelSessionId) {
+    const base = MOVED_PREFIX + session
+    const manifest = yield* readManifest(store, base)
+    if (Option.isSome(manifest)) return yield* manifestBindings(store, engine, base, manifest.value)
+    const own = yield* readLegacy(store, base)
+    if (Option.isSome(own)) return bindingsFor(engine, own.value)
+    const luau = yield* readLegacy(store, STORAGE_PREFIX + session)
+    return Option.match(luau, {
+      onNone: (): ReadonlyArray<SnapshotBinding> => [],
+      onSome: (stored) => bindingsFor(engine, stored),
+    })
+  })
+  return Layer.succeed(
     Snapshots,
     Snapshots.of({
-      load: (session) =>
-        loadFrom(store, MOVED_PREFIX + session).pipe(
-          Effect.flatMap((own) => Option.match(own, { onSome: (stored) => Effect.succeedSome(stored), onNone: () => loadFrom(store, STORAGE_PREFIX + session) })),
-          Effect.map((found): ReadonlyArray<SnapshotBinding> => Option.match(found, { onNone: () => [], onSome: (stored) => bindingsFor(engine, stored) })),
-          Effect.withSpan("Snapshots.load"),
-        ),
-      save: (session, bindings) => store.set(MOVED_PREFIX + session, entryOf(engine, bindings)).pipe(Effect.withSpan("Snapshots.save")),
-      drop: (session) => store.set(MOVED_PREFIX + session, entryOf(engine, [])).pipe(Effect.withSpan("Snapshots.drop")),
+      load: (session) => load(session).pipe(Effect.catchCause(() => Effect.succeed([]))),
+      save: (session, bindings) => saveTo(store, MOVED_PREFIX + session, engine, bindings),
+      drop: (session) => saveTo(store, MOVED_PREFIX + session, engine, []),
     }),
   )
+}
 
 /**
  * `entries` beside the sessions' own files of bindings under `dir` (worker/kept.ts), where the workers keep them since
@@ -112,18 +323,16 @@ export const keptWorkers = (dir: string, workers: Layer.Layer<Workers>) =>
     }),
   )
 
-export const layer = (store: Store, engine: Engine = "bun") =>
-  Layer.succeed(
+export const layer = (store: Store, engine: Engine = "bun") => {
+  const load = Effect.fn("Snapshots.load")(function* (session: KernelSessionId) {
+    return yield* loadNew(store, engine, STORAGE_PREFIX + session)
+  })
+  return Layer.succeed(
     Snapshots,
     Snapshots.of({
-      load: (session) =>
-        store.get(STORAGE_PREFIX + session).pipe(
-          Effect.map((value) => Option.match(decodeStored(value), { onNone: () => [], onSome: (stored) => bindingsFor(engine, stored) })),
-          // An entry that cannot be read, or holds something else, holds no bindings: the kernel starts empty.
-          Effect.catchCause(() => Effect.succeed([])),
-          Effect.withSpan("Snapshots.load"),
-        ),
-      save: (session, bindings) => store.set(STORAGE_PREFIX + session, entryOf(engine, bindings)).pipe(Effect.withSpan("Snapshots.save")),
-      drop: (session) => store.remove(STORAGE_PREFIX + session).pipe(Effect.withSpan("Snapshots.drop")),
+      load: (session) => load(session),
+      save: (session, bindings) => saveTo(store, STORAGE_PREFIX + session, engine, bindings),
+      drop: (session) => removeAll(store, STORAGE_PREFIX + session),
     }),
   )
+}

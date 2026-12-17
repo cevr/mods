@@ -4,7 +4,7 @@
 // engine tag: an entry one engine wrote is never restored into the other's
 // worker, and the new kernel names each of its bindings lost.
 import { describe, expect } from "bun:test"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
 import MAIN from "./engine-switch.fixture.json"
 import { description, KernelInput } from "../description.ts"
@@ -50,6 +50,14 @@ describe("law (a): on Bun the model reads what it read before the switch", () =>
 
 const session = KernelSessionId.make("ses_1")
 
+const Entry = Schema.Struct({
+  format: Schema.Literal(1),
+  rev: Schema.Number,
+  engine: Schema.optionalKey(Schema.String),
+  bindings: Schema.Array(Schema.Struct({ name: Schema.String, hash: Schema.String, chunks: Schema.Number })),
+})
+const decodeEntry = Schema.decodeUnknownOption(Entry)
+
 /** The host's storage over `entries`: JSON in, JSON out. */
 const storage = (entries: Map<string, unknown>): OpenCodeSnapshots.Store => ({
   get: (key) => Effect.sync(() => entries.get(key)),
@@ -84,13 +92,28 @@ const restoreThrough = (layer: Layer.Layer<Workers>, bindings: ReadonlyArray<Sna
   Effect.scoped(Effect.flatMap(Layer.build(layer), (context) => Context.get(context, Workers).restore(session, bindings)))
 
 describe("the engine tag on stored bindings", () => {
-  it.effect("Bun writes its entry untagged, as before; another engine tags its own", () =>
+  it.effect("Bun writes its manifest untagged, as before; another engine tags its own", () =>
     Effect.gen(function* () {
       const entries = new Map<string, unknown>()
       yield* saveAs(entries, "bun", [{ name: "n", value: 1 }])
-      expect(entries.get("kernel:ses_1")).toEqual({ bindings: [{ name: "n", value: 1 }] })
+      const bun = decodeEntry(entries.get("kernel:ses_1:manifest"))
+      expect(entries.has("kernel:ses_1")).toBe(false)
+      expect(Option.isSome(bun)).toBe(true)
+      if (Option.isSome(bun)) {
+        expect(bun.value.format).toBe(1)
+        expect(bun.value.rev).toBe(1)
+        expect(Option.fromUndefinedOr(bun.value.engine)).toEqual(Option.none())
+        expect(bun.value.bindings.map(({ name, chunks }) => ({ name, chunks }))).toEqual([{ name: "n", chunks: 1 }])
+      }
       yield* saveAs(entries, "psychoscript", [{ name: "n", value: 2 }])
-      expect(entries.get("kernel:ses_1")).toEqual({ engine: "psychoscript", bindings: [{ name: "n", value: 2 }] })
+      const psycho = decodeEntry(entries.get("kernel:ses_1:manifest"))
+      expect(Option.isSome(psycho)).toBe(true)
+      if (Option.isSome(psycho)) {
+        expect(psycho.value.format).toBe(1)
+        expect(psycho.value.rev).toBe(2)
+        expect(Option.fromUndefinedOr(psycho.value.engine)).toEqual(Option.some("psychoscript"))
+        expect(psycho.value.bindings.map(({ name, chunks }) => ({ name, chunks }))).toEqual([{ name: "n", chunks: 1 }])
+      }
     }),
   )
 

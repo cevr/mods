@@ -282,4 +282,41 @@ describe("SharedStore laws (S1)", () => {
       expect((yield* projB.get("run-1", "units")).found).toBe(true)
     }),
   )
+
+  it.effect("list reads a small key index, under 64 KB for 100 keys whatever the values' sizes", () =>
+    Effect.gen(function* () {
+      const backing = makeBackingOracle()
+      let bytesRead = 0
+      const counted: SharedStorage = {
+        ...backing.storage,
+        get: (key) =>
+          backing.storage.get(key).pipe(
+            Effect.tap((value) =>
+              Effect.sync(() => {
+                if (Option.isSome(value)) bytesRead += encodeJson(value.value).length
+              }),
+            ),
+          ),
+        scan: (prefix, limit) =>
+          backing.storage.scan(prefix, limit).pipe(
+            Effect.tap((rows) =>
+              Effect.sync(() => {
+                for (const row of rows) bytesRead += encodeJson(row.value).length
+              }),
+            ),
+          ),
+      }
+      const store = openStore(counted, "proj-list")
+      const big = "x".repeat(128 * 1024)
+      const keys = Array.from({ length: 100 }, (_, index) => `key-${String(index).padStart(3, "0")}`)
+      for (const [index, key] of keys.entries()) {
+        const wrote = yield* store.setIf("run-1", key, { pad: big, index }, 0)
+        expect(wrote.ok).toBe(true)
+      }
+      bytesRead = 0
+      const listed = yield* store.list("run-1")
+      expect(listed.toSorted()).toEqual(keys)
+      expect(bytesRead).toBeLessThan(64 * 1024)
+    }),
+  )
 })

@@ -110,6 +110,16 @@ const sessionID = Schema.decodeUnknownOption(SessionID)
 const readProjection = Schema.decodeUnknownOption(Projection)
 const markerOf = ({ time }: Info) => Option.map(Option.fromUndefinedOr(time.created), DateTime.toEpochMillis)
 const prefix = "child-lifecycle:"
+/** The small per-location index key: beside the location's prefix, so a value scan never returns it. */
+const indexPrefix = "child-lifecycle-index:"
+const IndexSummary = Schema.Struct({
+  child: Schema.String,
+  parent: Schema.String,
+  live: Schema.Boolean,
+  shells: Schema.Array(Schema.String),
+})
+type IndexSummary = Schema.Schema.Type<typeof IndexSummary>
+const readIndex = Schema.decodeUnknownOption(Schema.Array(IndexSummary))
 /** How many stored projections a location keeps in memory (each a few hundred bytes to a few KB). */
 const STORED_KEPT = 4096
 const sampleKey = Schema.encodeSync(Schema.fromJsonString(Schema.Struct({
@@ -271,6 +281,7 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
   const workspace = Option.getOrElse(Option.map(Option.fromUndefinedOr(workspaceID), String), () => "")
   const locationPrefix = `${prefix}${directory.length}:${directory}:${workspace}:`
   const keyOf = (child: string) => `${locationPrefix}${child}`
+  const indexKey = `${indexPrefix}${locationPrefix}`
   const epoch = `${locationPrefix}activation`
   const lastEpoch = yield* ctx.storage.get(epoch)
   const readEpoch = Schema.decodeUnknownOption(Schema.Int)
@@ -295,49 +306,95 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     stored(child).pipe(
       Effect.map((value) => forIncarnation(Option.getOrElse(value, () => initial(child, parent)), parent, markerOf(info))),
     )
-  // The stored projections a read can draw on beside its own, built from one
-  // scan at first use and kept by every save, so a row never scans the
-  // location's records: `shells` holds the keys that answer for each shell,
-  // `lineage` the liveable projections under each stored parent. A finished
-  // child is in neither, so it costs a read nothing.
-  const index = new Map<string, Projection>()
+  // The stored projections a read can draw on beside its own, kept by every
+  // save, so a row never scans the location's records: `shells` holds the keys
+  // that answer for each shell, `lineage` the liveable keys under each stored
+  // parent. A finished child is in neither, so it costs a read nothing. The
+  // same summaries live in the location's small index key, written on save or
+  // after the one scan of an earlier store, so a new subscriber reads only it.
+  const summaries = new Map<string, IndexSummary>()
   const shells = new Map<string, Set<string>>()
-  const lineage = new Map<string, Map<string, Projection>>()
+  const lineage = new Map<string, Set<string>>()
+  const loaded = new Map<string, Projection>()
   const built = yield* Ref.make(false)
-  const forget = (key: string) => Option.match(Option.fromUndefinedOr(index.get(key)), {
-    onNone: () => {},
-    onSome: (prior) => {
-      index.delete(key)
-      for (const id of shellsOf(prior)) {
-        const keys = shells.get(id)
-        keys?.delete(key)
-        if (keys?.size === 0) shells.delete(id)
-      }
-      const kin = lineage.get(prior.parent)
-      kin?.delete(key)
-      if (kin?.size === 0) lineage.delete(prior.parent)
-    },
-  })
+  let indexChecked = false
+  let indexReady = false
+  const forget = (key: string) => {
+    const prior = Option.fromUndefinedOr(summaries.get(key))
+    if (Option.isNone(prior)) return
+    summaries.delete(key)
+    for (const id of prior.value.shells) {
+      const keys = shells.get(id)
+      keys?.delete(key)
+      if (keys?.size === 0) shells.delete(id)
+    }
+    const kin = lineage.get(prior.value.parent)
+    kin?.delete(key)
+    if (kin?.size === 0) lineage.delete(prior.value.parent)
+    loaded.delete(key)
+  }
+  const rememberSummary = (key: string, summary: IndexSummary, state: Option.Option<Projection>) => {
+    summaries.set(key, summary)
+    for (const id of summary.shells) shells.set(id, (shells.get(id) ?? new Set<string>()).add(key))
+    if (summary.live) lineage.set(summary.parent, (lineage.get(summary.parent) ?? new Set<string>()).add(key))
+    if (Option.isSome(state)) loaded.set(key, state.value)
+  }
+  const childOf = (key: string, state: Projection) => {
+    if (key.startsWith(locationPrefix)) return key.slice(locationPrefix.length)
+    return state.child
+  }
   const remember = (key: string, state: Projection) => {
     const owned = shellsOf(state)
     const live = liveable(state)
+    forget(key)
     if (!live && owned.size === 0) return
-    index.set(key, state)
-    for (const id of owned) shells.set(id, (shells.get(id) ?? new Set<string>()).add(key))
-    if (live) lineage.set(state.parent, (lineage.get(state.parent) ?? new Map<string, Projection>()).set(key, state))
+    rememberSummary(key, {
+      child: childOf(key, state),
+      parent: state.parent,
+      live,
+      shells: [...owned].toSorted(),
+    }, Option.some(state))
   }
   const note = (key: string, state: Option.Option<Projection>) => Effect.sync(() => {
     forget(key)
     if (Option.isSome(state)) remember(key, state.value)
   })
+  const persistIndex = Effect.gen(function* () {
+    if (!indexReady) return
+    const entries = [...summaries.entries()]
+      .toSorted(([left], [right]) => Order.String(left, right))
+      .map(([, summary]): IndexSummary => summary)
+    yield* ctx.storage.set(indexKey, entries)
+  })
+  const loadIndex = Effect.fn("ChildLifecycle.loadIndex")(function* () {
+    if (indexChecked) return
+    indexChecked = true
+    const storedIndex = yield* ctx.storage.scan({ prefix: indexKey, limit: 1 }).pipe(
+      Effect.map((page) => Option.fromUndefinedOr(page.entries.find((each) => each.key === indexKey))),
+      Effect.catchCause(() => Effect.succeedNone),
+    )
+    const decoded = Option.flatMap(storedIndex, (entry) => readIndex(entry.value))
+    if (Option.isNone(decoded)) return
+    for (const summary of decoded.value) {
+      const key = keyOf(summary.child)
+      if (summaries.has(key)) continue
+      if (summary.live || summary.shells.length > 0) rememberSummary(key, summary, Option.none())
+    }
+    indexReady = true
+  })
   const indexed = Effect.fn("ChildLifecycle.indexed")(function* () {
     if (yield* Ref.get(built)) return
-    let page = yield* ctx.storage.scan({ prefix: locationPrefix, limit: 128 })
-    while (true) {
-      for (const entry of page.entries) yield* note(entry.key, readProjection(entry.value))
-      const after = Option.fromUndefinedOr(page.next)
-      if (Option.isNone(after)) break
-      page = yield* ctx.storage.scan({ prefix: locationPrefix, after: after.value, limit: 128 })
+    yield* loadIndex()
+    if (!indexReady) {
+      let page = yield* ctx.storage.scan({ prefix: locationPrefix, limit: 128 })
+      while (true) {
+        for (const entry of page.entries) yield* note(entry.key, readProjection(entry.value))
+        const after = Option.fromUndefinedOr(page.next)
+        if (Option.isNone(after)) break
+        page = yield* ctx.storage.scan({ prefix: locationPrefix, after: after.value, limit: 128 })
+      }
+      indexReady = true
+      yield* persistIndex
     }
     yield* Ref.set(built, true)
   })
@@ -345,10 +402,17 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     Option.match(Option.filter(Option.some(current.rev), (rev) => rev > 0), {
       onNone: () => ctx.storage.setIf(keyOf(current.child), next),
       onSome: (rev) => ctx.storage.setIf(keyOf(current.child), next, rev),
-    }).pipe(Effect.tap((written) => {
-      if (written) return Effect.andThen(Effect.sync(() => keep(keyOf(next.child), Option.some(next))), note(keyOf(next.child), Option.some(next)))
-      return fresh(current.child).pipe(Effect.flatMap((state) => note(keyOf(current.child), state)))
-    }))
+    }).pipe(Effect.tap((written) => Effect.gen(function* () {
+      yield* indexed()
+      if (written) {
+        yield* Effect.sync(() => keep(keyOf(next.child), Option.some(next)))
+        yield* note(keyOf(next.child), Option.some(next))
+        yield* persistIndex
+        return
+      }
+      yield* fresh(current.child).pipe(Effect.flatMap((state) => note(keyOf(current.child), state)))
+      yield* persistIndex
+    })))
   const infoOf = Effect.fn("ChildLifecycle.info")(function* (child: string) {
     const id = yield* Effect.fromOption(sessionID(child))
     const info = yield* ctx.session.get({ sessionID: id })
@@ -356,11 +420,22 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     return info
   })
 
+  const fullOf = (key: string) =>
+    Option.match(Option.fromUndefinedOr(loaded.get(key)), {
+      onSome: (state) => Effect.succeedSome(state),
+      onNone: () => ctx.storage.get(key).pipe(
+        Effect.map((value) => Option.flatMap(Option.fromUndefinedOr(value), readProjection)),
+        Effect.catchCause(() => Effect.succeedNone),
+        Effect.tap((state) => Effect.sync(() => {
+          if (Option.isSome(state)) loaded.set(key, state.value)
+        })),
+      ),
+    })
   /** The first stored projection, in key order, that runs or owns the shell `id`. */
-  const ownerOfShell = (id: string) => indexed().pipe(Effect.map(() => Option.flatMap(
-    Option.flatMap(Option.fromUndefinedOr(shells.get(id)), (keys) => Arr.head([...keys].toSorted())),
-    (key) => Option.fromUndefinedOr(index.get(key)),
-  )))
+  const ownerOfShell = (id: string) => indexed().pipe(Effect.flatMap(() => {
+    const key = Option.flatMap(Option.fromUndefinedOr(shells.get(id)), (keys) => Arr.head([...keys].toSorted()))
+    return Option.match(key, { onNone: () => Effect.succeedNone, onSome: (key) => fullOf(key) })
+  }))
 
   const isLive = Predicate.or(Predicate.isTagged("Running"), Predicate.isTagged("Continuing"))
   /**
@@ -389,7 +464,10 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
       return false
     })
     const candidates: Array<readonly [string, Projection]> = []
-    for (const [parent, kin] of lineage) if (yield* ownedBy(parent)) for (const entry of kin) candidates.push(entry)
+    for (const [parent, kin] of lineage) if (yield* ownedBy(parent)) for (const key of kin) {
+      const state = yield* fullOf(key)
+      if (Option.isSome(state)) candidates.push([key, state.value])
+    }
     for (const [, candidate] of candidates.toSorted(([left], [right]) => Order.String(left, right))) {
       if (candidate.child === child) continue
       const found = yield* info(candidate.child)
