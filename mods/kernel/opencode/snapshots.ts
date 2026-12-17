@@ -221,7 +221,7 @@ const sweepOrphans = (store: Store, base: string, named: ReadonlySet<string>): E
     while (true) {
       const page = yield* scan.value({
         prefix,
-        ...Option.match(after, { onNone: () => ({}), onSome: (cursor) => ({ after: cursor.value }) }),
+        ...Option.match(after, { onNone: () => ({}), onSome: (cursor) => ({ after: cursor }) }),
         limit: 128,
       })
       for (const entry of page.entries) if (!named.has(entry.key)) yield* store.remove(entry.key)
