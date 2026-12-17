@@ -563,6 +563,41 @@ describe("a notice as a tool-call group", () => {
     expect(noticeResult("User shell command failed to start:\nls")).toBe("User shell command failed to start:\nls")
   })
 
+  test("a digest of finished workers reads as their group: ● 3 agents finished, a node per worker", () => {
+    const results = [
+      { id: "msg_1", description: "Fix money parsing" },
+      { id: "msg_2", description: "Fix CSV quoting" },
+      { id: "msg_3", description: "Fix month padding" },
+    ]
+    const text = [
+      '<background-digest results="3">',
+      "3 background results arrived while you worked, oldest first:",
+      "1. subagent msg_1: Fix money parsing (full text: #1 below)",
+      "2. subagent msg_2: Fix CSV quoting (full text: #2 below)",
+      "3. subagent msg_3: Fix month padding (full text: #3 below)",
+      "</background-digest>",
+      ...results.flatMap((each, index) => [
+        `#${index + 1} subagent ${each.id}`,
+        envelope("completed", `${each.description}: done.`),
+      ]),
+    ].join("\n")
+    const made = notice("3 background results", text, {
+      digest: results.map((each) => each.id),
+      results: results.map((each) => ({ ...each, metadata: { source: "subagent", state: "completed" } })),
+    })
+    const group = noticeGroup([made], made.id)!
+    expect(group.glyph).toEqual({ char: "●", tone: "muted" })
+    expect(group.header).toEqual([{ text: "3 agents finished", tone: "muted" }])
+    expect(group.folds).toBe(true)
+    expect(group.nodes.map((node) => node.label)).toEqual(["Fix money parsing", "Fix CSV quoting", "Fix month padding"])
+    expect(noticeLines(group, "details")).toEqual([])
+    expect(drawn(noticeLines(group, "details", true))).toEqual([
+      "├ Fix money parsing · Fix money parsing: done.",
+      "├ Fix CSV quoting · Fix CSV quoting: done.",
+      "└ Fix month padding · Fix month padding: done.",
+    ])
+  })
+
   test("a finished worker reads as a group: a muted ● header naming it and its task, its answer the tree", () => {
     const group = noticeGroup([worker("completed", "Fixed money parsing.\nAll green.")], "n1")!
     expect(group.glyph).toEqual({ char: "●", tone: "muted" })

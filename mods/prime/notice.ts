@@ -13,6 +13,7 @@ import { Array as Arr, Boolean as Bool, Option } from "effect"
 import { close, stretch } from "./burst.ts"
 import type { Detail } from "./detail.ts"
 import { entryKey, groupEntries, type LeadTone, type Run, type ShellTally } from "./group.ts"
+import { digestResults, noticeGlyph, noticeTally } from "./notices.ts"
 import { words, type AssistantMessage, type Fields, type Message, type SyntheticMessage, type ToolPart } from "./session.ts"
 
 /** Whether a message is a subagent's notice that it finished well. */
@@ -164,6 +165,39 @@ export function noticeGroup(messages: ReadonlyArray<Message>, messageID: string)
     item.metadata?.source === "subagent" && typeof item.metadata.childID === "string" ? item.metadata.childID : undefined
   const result = (item: SyntheticMessage) => lines(noticeResult(item.text))
   const drawn = burst[0]?.id === messageID
+  // The fork's digest of background results: its results are the notices it folded, one node each.
+  const results = digestResults(message)
+  if (results.length > 0) {
+    const records = results.map((entry, index): SyntheticMessage => {
+      const record: SyntheticMessage = {
+        ...message,
+        id: entry.id ?? `${message.id}:${index + 1}`,
+        type: "synthetic",
+        text: entry.text,
+        metadata: entry.metadata,
+      }
+      return Option.match(Option.fromUndefinedOr(entry.description), {
+        onNone: () => record,
+        onSome: (description) => ({ ...record, description }),
+      })
+    })
+    const header = noticeTally(records)
+    const failed = header.some((run) => run.tone === "error")
+    const glyphs = Arr.dedupe(records.map(noticeGlyph))
+    const shared = Option.getOrElse(Option.filter(Arr.head(glyphs), () => glyphs.length === 1), () => "◈")
+    let glyph: NoticeGroup["glyph"] = { char: shared, tone: "muted" }
+    if (failed) glyph = { char: "✗", tone: "error" }
+    const folds = records.every(
+      (item) => item.metadata?.source === "subagent" && (item.metadata?.state ?? "completed") === "completed",
+    )
+    return {
+      drawn: true,
+      glyph,
+      header,
+      nodes: records.map((item) => ({ label: task(item), lines: result(item) })),
+      folds,
+    }
+  }
   if (burst.length > 1)
     return {
       drawn,

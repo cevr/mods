@@ -161,6 +161,28 @@ describe("a run of notices", () => {
     expect(fold(mail, mail[0]!)).toMatchObject({ glyph: { char: "✉" }, header: [{ text: "2 messages" }] })
   })
 
+  test("a digest counts its results by kind, as the notices it folded would", () => {
+    const results = [
+      { id: "msg_1", description: "Fix money parsing", metadata: { source: "subagent", state: "completed" } },
+      { id: "msg_2", description: "Fix CSV quoting", metadata: { source: "subagent", state: "completed" } },
+      { id: "msg_3", description: "Fix month padding", metadata: { source: "subagent", state: "completed" } },
+    ]
+    const made = notice("3 background results", { digest: results.map((each) => each.id), results })
+    const line = fold([made], made)
+    expect(line.glyph).toEqual({ char: "●", tone: "muted" })
+    expect(words(line)).toBe("3 agents finished")
+    expect(line.rows[0]?.stop).toBe(true)
+    expect(tally([made])).toBe("3 agents finished")
+    const mixed = notice("2 background results", {
+      digest: ["msg_1", "msg_2"],
+      results: [
+        { id: "msg_1", description: "Fix money parsing", metadata: { source: "subagent", state: "completed" } },
+        { id: "msg_2", description: "bun test", metadata: { source: "shell", state: "error" } },
+      ],
+    })
+    expect(tally([mixed])).toBe("1 agent finished, 1 shell failed")
+  })
+
   test("the folds read the messages, never change them", () => {
     const run = [handles(3), handles(1)]
     const before = structuredClone(run)

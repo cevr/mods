@@ -15,7 +15,7 @@ import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
 import type { Detail } from "../detail.ts"
 import type { Run } from "../group.ts"
 import { joinedLines, noticeApart, noticeGroup, noticeHost, noticeLines, shellAt } from "../notice.ts"
-import { hostNoticeText, noticeFold, noticeRow, rowNotice } from "../notices.ts"
+import { hostNoticeText, isDigest, noticeFold, noticeRow, rowNotice } from "../notices.ts"
 import type { SyntheticMessage } from "../session.ts"
 import { stepEndRow } from "../step-end.ts"
 import { hostZone, turnEnd } from "../turn-time.ts"
@@ -161,8 +161,19 @@ function OwnNotice(props: { host: Host; sessionID: string; messageID: string; de
  * program's (`Instructions updated`) keeps the host's row.
  */
 export function Notice(props: NoticeProps) {
+  // The fork's digest of background results is one group of the notices it folded, as a burst of them was.
+  const digest = createMemo(() =>
+    Option.exists(Option.fromUndefinedOr(props.host.message(props.sessionID, props.messageID)), isDigest),
+  )
   return (
-    <Show when={props.activity} fallback={<NoticeLine {...props} />}>
+    <Show
+      when={props.activity}
+      fallback={
+        <Show when={digest()} fallback={<NoticeLine {...props} />}>
+          <OwnNotice {...props} />
+        </Show>
+      }
+    >
       <ActivityNotice {...props} />
     </Show>
   )

@@ -13,6 +13,7 @@
 // a stretch of work counts in the host's one activity row instead, by the
 // same nouns (`activityWords`); only a stretch with no work keeps the run's
 // line. Drawing only: each message stays as it was delivered.
+import { envelopes } from "@dotfiles/opencode-subagents/envelope"
 import { Array as Arr, Match, Option, Order, Predicate, Schema } from "effect"
 import { stretch } from "./burst.ts"
 import { canonical, toolPreview } from "./call.ts"
@@ -48,13 +49,75 @@ const textOf = (fields: Fields, key: string) => Option.liftPredicate(fields[key]
 const sourceOf = (message: SyntheticMessage) => Option.getOrElse(textOf(fieldsOf(message), "source"), () => "")
 const titleOf = (message: SyntheticMessage) => Option.getOrElse(Option.fromUndefinedOr(message.description), () => "").trim()
 
+/** One result a digest carries, as the notice it was before the digest folded it. */
+export type DigestResult = {
+  readonly id?: string
+  readonly description?: string
+  readonly metadata: Fields
+  readonly text: string
+}
+
+const DigestEntry = Schema.Struct({
+  id: Schema.optionalKey(Schema.String),
+  description: Schema.optionalKey(Schema.String),
+  metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+})
+const digestEntries = Schema.decodeUnknownOption(Schema.Array(DigestEntry))
+
+/** The full texts a digest's index names, each after its `#n kind id` line, by the host's digest format. */
+const digestBlocks = (text: string): ReadonlyArray<string> => {
+  const lines = text.split("\n")
+  const starts: number[] = []
+  for (let at = 0; at < lines.length; at++) if (/^#\d+ \S+ \S+$/.test(lines[at]!)) starts.push(at + 1)
+  if (starts.length === 0) return []
+  return starts.map((start, index) => {
+    let end = lines.length
+    if (index + 1 < starts.length) end = starts[index + 1]! - 1
+    return lines.slice(start, end).join("\n").trim()
+  })
+}
+
+/**
+ * The results a digest message (`metadata.results`, the fork's background digest) carries, in order, each as the
+ * notice it would have been alone (kind and state in `metadata`, its description and full text). Empty for any other
+ * message, and for a digest stored before the host wrote them.
+ */
+export const digestResults = (message: SyntheticMessage): ReadonlyArray<DigestResult> => {
+  const entries = Option.getOrElse(digestEntries(fieldsOf(message).results), () => [])
+  if (entries.length === 0) return []
+  const blocks = digestBlocks(message.text)
+  let bodies: ReadonlyArray<string> = envelopes(message.text).map((each) => each.body)
+  if (blocks.length === entries.length) bodies = blocks
+  return entries.map((entry, index): DigestResult => {
+    const metadata = Option.getOrElse(Option.fromUndefinedOr(entry.metadata), (): Fields => ({}))
+    const text = Option.getOrElse(Option.fromUndefinedOr(bodies[index]), () => "")
+    const description = Option.fromUndefinedOr(entry.description)
+    return Option.match(Option.fromUndefinedOr(entry.id), {
+      onNone: () =>
+        Option.match(description, {
+          onNone: () => ({ metadata, text }),
+          onSome: (description) => ({ metadata, text, description }),
+        }),
+      onSome: (id) =>
+        Option.match(description, {
+          onNone: () => ({ metadata, text, id }),
+          onSome: (description) => ({ metadata, text, id, description }),
+        }),
+    })
+  })
+}
+
+/** Whether a message is the fork's digest of background results. */
+export const isDigest = (message: Message): message is SyntheticMessage =>
+  message.type === "synthetic" && digestResults(message).length > 0
+
 /** Whether a message is a notice another program put in the session, with a title: the host draws it as a row. */
 export function rowNotice(message: Message): message is SyntheticMessage {
   return message.type === "synthetic" && titleOf(message) !== ""
 }
 
 /** Whether a notice is a worker's, shell's or script's stop notice. */
-const stopNotice = (message: SyntheticMessage) => STOPS.has(sourceOf(message))
+const stopNotice = (message: SyntheticMessage) => STOPS.has(sourceOf(message)) || isDigest(message)
 
 /** An idle marker that carries an error: the host draws it as a row. */
 const failedIdle = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }))
@@ -77,8 +140,13 @@ export const hostNoticeText = (message: Option.Option<Message>): string =>
   )
 
 /** The glyph the host's notice row draws: `◎` a goal, `✉` mail, `◈` the rest. */
-export const noticeGlyph = (message: SyntheticMessage): string =>
-  Match.value(sourceOf(message)).pipe(
+export const noticeGlyph = (message: SyntheticMessage): string => {
+  const results = digestResults(message)
+  if (results.length > 0) {
+    const glyphs = Arr.dedupe(results.map((result) => noticeGlyph({ ...message, description: result.description, metadata: result.metadata })))
+    return Option.getOrElse(Option.filter(Arr.head(glyphs), () => glyphs.length === 1), () => "◈")
+  }
+  return Match.value(sourceOf(message)).pipe(
     Match.when("goal", () => "◎"),
     Match.when("mail", () => "✉"),
     Match.when("subagent", () => "●"),
@@ -86,6 +154,7 @@ export const noticeGlyph = (message: SyntheticMessage): string =>
     Match.when("codemode", () => "●"),
     Match.orElse(() => "◈"),
   )
+}
 
 /** A kind's words: one and more. */
 type Noun = { readonly one: string; readonly other: string }
@@ -231,6 +300,11 @@ const one = (kind: Kind): ReadonlyArray<Count> => [[kind, 1]]
  * its answer a question, a stop notice its actor and ending (`shell failed`, `agent finished`), anything else a notice.
  */
 export function noticeCounts(message: SyntheticMessage): ReadonlyArray<Count> {
+  const results = digestResults(message)
+  if (results.length > 0)
+    return results.flatMap((result) =>
+      noticeCounts({ ...message, description: result.description, metadata: result.metadata }),
+    )
   const fields = fieldsOf(message)
   return Match.value(sourceOf(message)).pipe(
     Match.when("handles", () =>

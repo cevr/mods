@@ -137,9 +137,16 @@ const reportResumable = (context: Plugin.Context, token: Option.Option<string>) 
   }
 }
 
-/** The terminal's resume token, taken out of this process's environment so nothing the TUI starts inherits it. */
-const takeToken = (): Option.Option<string> => {
-  const token = Option.filter(Option.fromUndefinedOr(process.env[TOKEN_VARIABLE]), (value) => value !== "")
+/**
+ * The terminal's resume token: the host hands it to TUI plugins (its plugin context, the fork's `resumeToken`, taken
+ * out of the environment before children); an older host leaves it in the environment. Either way it is taken out of
+ * this process's environment so nothing the TUI starts inherits it.
+ */
+const takeToken = (context: Plugin.Context): Option.Option<string> => {
+  const token = Option.filter(
+    Option.fromUndefinedOr(context.resumeToken ?? process.env[TOKEN_VARIABLE]),
+    (value) => value !== "",
+  )
   Reflect.deleteProperty(process.env, TOKEN_VARIABLE)
   return token
 }
@@ -151,7 +158,7 @@ export default Plugin.define({
     // A host without `ui.programStatus` (a fork older than the claim) keeps its own records.
     const state = inRex(process.env) && "programStatus" in context.ui
     // Attached to another machine's server, `opencode -s <id>` here would not bring it back; nor can a report reach a terminal through a pipe.
-    const token = Option.filter(takeToken(), () => family && process.stdout.isTTY === true)
+    const token = Option.filter(takeToken(context), () => family && process.stdout.isTTY === true)
     const resume = Option.isSome(token)
     if (!family && !state) return
     return createRoot((dispose) => {
