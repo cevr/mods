@@ -12,7 +12,7 @@
 import { testHostOptions } from "../../scripts/test-host.ts"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Clock, Config, Console, Data, Effect, FileSystem, Option, Path, Predicate, Result, Schema, Schedule, Scope, Stdio, Stream } from "effect"
+import { Clock, Config, Console, Data, Effect, FileSystem, Option, Path, Predicate, Result, Schema, Scope, Stdio, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { OpenCode as sdk } from "pool-fixture-sdk"
 import { hangGuard } from "../hang-guard.ts"
@@ -46,6 +46,7 @@ interface Client {
     readonly prompt: (input: Schema.JsonObject) => Effect.Effect<unknown, Error>
   }
   readonly experimental: { readonly session: { readonly log: (input: Schema.JsonObject) => Stream.Stream<Schema.Json, Error> } }
+  readonly events: { readonly subscribe: (input: Schema.JsonObject) => Stream.Stream<unknown, Error> }
   readonly credential: { readonly create: (input: Schema.JsonObject) => Effect.Effect<{ readonly id: string }, Error> }
   readonly rpc: { readonly call: (input: Schema.JsonObject) => Effect.Effect<typeof RpcOutput.Type, Error> }
 }
@@ -125,8 +126,22 @@ const run = (base: string, pool: string, auth: string, host: Sdk) => Effect.gen(
       Stream.runHead,
       Effect.timeout(hangGuard("local-fixture")),
     )
-    // The plugins load at the location as it is first used: the pool's RPC answers once they have.
-    yield* status.pipe(Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 50 }), Effect.tapError(() => Console.error(warnings.join("\n"))))
+    /**
+     * `read` now and again on each change it can see, until `ok` holds of an answer: each event of the host (a
+     * location's plugins loading among them) and each file written under the scratch base (the pool's spends, kept as it
+     * counts a step). No timer reads it. A read that fails is read again on the next change.
+     */
+    const onChanges = <A,>(read: Effect.Effect<A, Error>, ok: (value: A) => boolean, what: string) =>
+      Stream.mergeAll([Stream.make("now"), Stream.map(client.events.subscribe({}), () => "event"), Stream.map(fs.watch(base, { recursive: true }), () => "file")], { concurrency: 3 }).pipe(
+        Stream.mapEffect(() => Effect.option(read)),
+        Stream.filterMap((answer) => Result.fromOption(Option.filter(answer, ok), () => "not yet")),
+        Stream.runHead,
+        Effect.flatMap((answer) => Effect.mapError(Effect.fromOption(answer), () => new FixtureFailure({ message: `${what}: the changes ended first` }))),
+        Effect.timeout(hangGuard("local-fixture")),
+        Effect.tapError(() => Console.error(warnings.join("\n"))),
+      )
+    // The location's plugins load as it is first used: the pool's RPC answers once they have.
+    const start = yield* onChanges(status, () => true, "the pool's status")
     const opened = yield* call(HAND, "boxOpen", { box: BOX, session: boxSession.id, providers: ["anthropic"] })
     const port = yield* Schema.decodeUnknownEffect(Schema.Struct({ homePort: Schema.Finite }))(opened).pipe(
       Effect.mapError(() => new FixtureFailure({ message: `the box was not opened: ${serialize(opened)}` })),
@@ -134,15 +149,12 @@ const run = (base: string, pool: string, auth: string, host: Sdk) => Effect.gen(
     )
     const token = (yield* fs.readFileString(path.join(boxHome, ".config/opencode-box/token"))).trim()
     const message = (content: string, stream: boolean): Schema.JsonObject => ({ model: MODEL.id, max_tokens: 1024, stream, messages: [{ role: "user", content }] })
-    // The operator's status line (the pool's status RPC, the account's load); then one local turn, and one box message, of the same model.
-    const start = yield* status
+    // The operator's status line (the pool's status RPC, the account's load), read above; then one local turn, and one box message, of the same model.
     yield* client.session.prompt({ sessionID: session.id, text: "say ok" })
     const local = yield* ended(session.id)
-    // The host tells the pool of the step's end by its event, after the turn ends: the read waits until the load moves
-    // (a few seconds at most), so a step counted late is not read as the box's. One that never moves it reads as it is.
-    const afterLocal = yield* status.pipe(
-      Effect.repeat({ until: (now) => load(now) !== load(start), schedule: Schedule.spaced("100 millis"), times: 50 }),
-    )
+    // The host tells the pool of the step's end by its event, after the turn ends: the read waits until the pool kept
+    // its spend and the load moved, so a step counted late is not read as the box's.
+    const afterLocal = yield* onChanges(status, (now) => load(now) !== load(start), "the local step's count")
     const streamed = yield* ask(port, token, message("say ok", true), Option.none())
     const afterBox = yield* status
     const whole = yield* ask(port, token, message("say ok", false), Option.none())
