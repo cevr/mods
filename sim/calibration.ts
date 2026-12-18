@@ -16,6 +16,8 @@
 // record here as the reference. The gate (scripts/gate.ts) measures once a run and hands its tests the result in
 // `SIM_CPU_CALIBRATION`; a test run without it measures once, in a child, the first time a file passes the base.
 
+import { Data, Option } from "effect"
+
 /** CPU time a simulated file's seeds may take together, ms, on the reference host. */
 export const BASE_MS = 5_000
 /** The reference host's CPU time on the workload (`bun sim/calibrate.ts --record`), the minimum of `RUNS` runs. */
@@ -29,18 +31,27 @@ export const CAP = 2.5
 /** The variable the gate hands its tests a calibration in: `<measured ms>/<reference ms>`. */
 export const ENV = "SIM_CPU_CALIBRATION"
 
+/** What a calibration came from: the factor, this host's least CPU time on the workload and the reference host's. */
+interface Reading {
+  readonly factor: number
+  readonly measuredMs: number
+  readonly referenceMs: number
+}
+
 /** A host's calibration: its factor and the numbers it came from, or a host too slow to judge. */
-export type Calibration =
-  | { readonly _tag: "Scaled"; readonly factor: number; readonly measuredMs: number; readonly referenceMs: number }
-  | { readonly _tag: "TooSlow"; readonly factor: number; readonly measuredMs: number; readonly referenceMs: number }
+export type Calibration = Data.TaggedEnum<{ Scaled: Reading; TooSlow: Reading }>
+export const Calibration = Data.taggedEnum<Calibration>()
+
+/** The reference host's own: factor 1, nothing measured (a calibration that could not be read is this one). */
+export const UNSCALED: Calibration = Calibration.Scaled({ factor: 1, measuredMs: 0, referenceMs: 0 })
 
 /** The calibration of runs' CPU times (ms) against `referenceMs`: their minimum over it, 1 under `SAME_CLASS`. */
 export const calibrate = (runsMs: ReadonlyArray<number>, referenceMs: number = REFERENCE.cpuMs): Calibration => {
   const measuredMs = Math.min(...runsMs)
   const ratio = measuredMs / referenceMs
-  if (!Number.isFinite(ratio) || ratio < SAME_CLASS) return { _tag: "Scaled", factor: 1, measuredMs, referenceMs }
-  if (ratio > CAP) return { _tag: "TooSlow", factor: ratio, measuredMs, referenceMs }
-  return { _tag: "Scaled", factor: ratio, measuredMs, referenceMs }
+  if (!Number.isFinite(ratio) || ratio < SAME_CLASS) return Calibration.Scaled({ factor: 1, measuredMs, referenceMs })
+  if (ratio > CAP) return Calibration.TooSlow({ factor: ratio, measuredMs, referenceMs })
+  return Calibration.Scaled({ factor: ratio, measuredMs, referenceMs })
 }
 
 /** `budgetMs` on a host scaled by `factor`, whole ms. */
@@ -58,14 +69,11 @@ export const tooSlow = (calibration: Calibration) => `this host is too slow to j
 
 /** The line a measurement prints: the factor and the numbers it came from. */
 export const calibrationLine = (calibration: Calibration) =>
-  `sim-cpu-calibration: factor ${calibration.factor.toFixed(3)}${calibration._tag === "TooSlow" ? ` (${tooSlow(calibration)})` : ""}: the reference workload took ${Math.round(calibration.measuredMs)} ms of CPU here (the least of ${RUNS} runs), ${Math.round(calibration.referenceMs)} ms on the reference host (${REFERENCE.host}, ${REFERENCE.measured}); a simulated file has ${limitText(BASE_MS, calibration)}`
+  `sim-cpu-calibration: factor ${calibration.factor.toFixed(3)}${Calibration.$match(calibration, { Scaled: () => "", TooSlow: (slow) => ` (${tooSlow(slow)})` })}: the reference workload took ${Math.round(calibration.measuredMs)} ms of CPU here (the least of ${RUNS} runs), ${Math.round(calibration.referenceMs)} ms on the reference host (${REFERENCE.host}, ${REFERENCE.measured}); a simulated file has ${limitText(BASE_MS, calibration)}`
 
 /** A calibration as `ENV` holds it. */
 export const encode = (calibration: Calibration) => `${calibration.measuredMs.toFixed(1)}/${calibration.referenceMs.toFixed(1)}`
 
-/** `ENV`'s value read back, undefined when it is not one. */
-export const decode = (text: string): Calibration | undefined => {
-  const match = /^(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)$/.exec(text.trim())
-  if (match === null) return undefined
-  return calibrate([Number(match[1])], Number(match[2]))
-}
+/** `ENV`'s value read back, none when it is not one. */
+export const decode = (text: string): Option.Option<Calibration> =>
+  Option.map(Option.fromNullishOr(/^(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)$/.exec(text.trim())), (match) => calibrate([Number(match[1])], Number(match[2])))

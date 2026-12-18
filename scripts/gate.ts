@@ -114,27 +114,27 @@ const summary = (name: string, started: number, legs: ReadonlyArray<Leg>): numbe
 }
 
 /**
- * The simulated files' CPU-budget calibration (sim/calibration.ts), measured once a run before the checks load the
- * host: its line printed, its value handed to the tests in `SIM_CPU_CALIBRATION`. It fails on a host too slow to judge.
+ * The simulated files' CPU-budget calibration (sim/calibration.ts): the first test leg, measured once a run after the
+ * checks have let the host go. A host too slow to judge fails it.
  */
-const calibration = (runner: Runner) =>
-  Promise.resolve(runner({ name: "calibration", argv: [bun, "sim/calibrate.ts"], note: "the simulated files' CPU budget on this host" })).then((leg) => {
-    const lines = leg.output.split("\n")
-    if (lines[0]) say(lines[0])
-    const handed = lines.find((line) => line.startsWith(`${CALIBRATION}=`))
-    if (handed !== undefined) ENV[CALIBRATION] = handed.slice(CALIBRATION.length + 1)
-    return leg
-  })
+const CALIBRATION_LEG: LegSpec = { name: "calibration", argv: [bun, "sim/calibrate.ts"], note: "the simulated files' CPU budget on this host" }
 
-/** The link, the calibration, then the checks at once, then the test legs one after another; answers the exit code. */
+/** A leg as the next ones see it: the calibration's line printed and its value handed to the tests in `SIM_CPU_CALIBRATION`. */
+const handOff = (leg: Leg): Leg => {
+  if (leg.name !== CALIBRATION_LEG.name) return leg
+  const lines = leg.output.split("\n")
+  for (const line of lines.slice(0, 1)) say(line)
+  for (const line of lines.filter((each) => each.startsWith(`${CALIBRATION}=`))) ENV[CALIBRATION] = line.slice(CALIBRATION.length + 1)
+  return leg
+}
+
+/** The link, then the checks at once, then the calibration and the test legs one after another; answers the exit code. */
 const linked = async (name: string, runner: Runner, checks: ReadonlyArray<LegSpec>, tests: ReadonlyArray<LegSpec>): Promise<number> => {
   const started = now()
   const link = await runner({ name: "link", argv: [bun, "scripts/link-fork.ts"], note: "" })
   if (!link.ok) return summary(name, started, [link])
-  const calibrated = await calibration(runner)
-  if (!calibrated.ok) return summary(name, started, [link, calibrated])
-  const legs = [calibrated, ...(await Promise.all(checks.map(runner)))]
-  for (const leg of tests) legs.push(await runner(leg))
+  const legs = [...(await Promise.all(checks.map(runner)))]
+  for (const leg of [CALIBRATION_LEG, ...tests]) legs.push(handOff(await runner(leg)))
   return summary(name, started, legs)
 }
 

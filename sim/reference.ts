@@ -10,7 +10,7 @@
 // regular expressions over long text 1.5-1.6x; the heavy files ran 1.85-2.12x. A few long conversations (the string
 // kind) read 1.34-1.49x; many fresh worlds of few rounds each (plugin loads, layers, fibers: the files' kind), each
 // run in a fresh process as a file's seeds are, read 1.81x.
-import { Effect } from "effect"
+import { Array as Arr, Effect, Option } from "effect"
 import * as MemoryRunner from "@dotfiles/opencode-wake/memory/runner"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
 import * as Plugins from "./plugins.ts"
@@ -24,16 +24,19 @@ export const ROUNDS = 3
 const WORK = "/scratch/reference"
 
 /** An assistant's text reply, alone. */
-const replyText = (message: World.Message) => (message.type === "assistant" && message.text !== "" ? [message.text] : [])
+const replyText = (message: World.Message): ReadonlyArray<string> => {
+  if (message.type === "assistant" && message.text !== "") return [message.text]
+  return []
+}
 
 /** The model: a job for each `job-<n>` step, a kill for each `kill-<n>`, a word for a letter. */
 const reply = (text: string): World.Reply => {
   const at = (marker: string) => text.lastIndexOf(marker)
-  const step = /(job|kill)-(\d+)(?![\s\S]*(?:job|kill)-\d+)/.exec(text)
+  const step = Option.fromNullishOr(/(job|kill)-(\d+)(?![\s\S]*(?:job|kill)-\d+)/.exec(text))
   const woke = at("Note: ROUND")
   if (woke > Math.max(at("step-job"), at("step-kill"), at("call_kill"), at("call_job"))) return World.say(`Woke ${woke}.`)
-  if (step === null) return World.say("Nothing to do.")
-  const [, kind, round] = step
+  if (Option.isNone(step)) return World.say("Nothing to do.")
+  const [, kind, round] = step.value
   const called = at(`call_${kind}_${round}`)
   if (called > at(`step-${kind}-${round}`)) {
     if (kind === "kill" && at(`call_kill_${round}`) < at(`call_killed_${round}`)) return World.say(`Killed ${round}.`)
@@ -51,7 +54,13 @@ const reply = (text: string): World.Reply => {
 export const reference = (seed: number) =>
   Effect.gen(function* () {
     const runner = MemoryRunner.empty()
-    const world = World.make({ seed, script: (request) => (request.kind === "title" ? World.say("Reference") : reply(request.text)) })
+    const world = World.make({
+      seed,
+      script: (request) => {
+        if (request.kind === "title") return World.say("Reference")
+        return reply(request.text)
+      },
+    })
     yield* world.load(Plugins.wake(world, runner), { directory: WORK, options: { backstop: "off" } })
     yield* world.load(Plugins.idleCompact, { directory: WORK, options: { ttlSeconds: 20, shortMarginSeconds: 5, thresholdTokens: 50 } })
     const session = yield* world.session(WORK)
@@ -60,8 +69,9 @@ export const reference = (seed: number) =>
     for (let round = 1; round <= ROUNDS; round += 1) {
       const command = `echo round-${round}; sleep 3; exit 4`
       yield* world.prompt(session, `step-job-${round}`).pipe(Effect.andThen(world.until(() => idle() && replies().some((text) => text === `Started ${round}.`), 60_000)))
-      const job = [...runner.jobs.values()].find((each) => each.spec.command === command)
-      if (job === undefined) return yield* Effect.die(new Error(`reference: round ${round} started no job`))
+      const started = Arr.findFirst([...runner.jobs.values()], (each) => each.spec.command === command)
+      if (Option.isNone(started)) return yield* Effect.die(new Error(`reference: round ${round} started no job`))
+      const job = started.value
       MemoryRunner.running(runner, job.spec.id, world.now())
       job.log = `round-${round}\n`
       yield* world.advance(3_000)

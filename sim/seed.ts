@@ -61,9 +61,11 @@
 // a seed is that seed's.
 import { expect as bunExpect, test } from "bun:test"
 import { availableParallelism, loadavg } from "node:os"
-import { Cause, Clock, Config, Console, Data, Effect, Exit, Fiber, Option } from "effect"
+import { Array as Arr, Cause, Clock, Config, Console, Data, Effect, Exit, Fiber, Option, Path } from "effect"
 import { simulationBudget, simulationRunnerCapOf } from "./budget.ts"
-import { BASE_MS, decode, ENV, grouped, limitText, scaled, tooSlow, type Calibration } from "./calibration.ts"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { BASE_MS, Calibration, decode, ENV, grouped, limitText, scaled, tooSlow, UNSCALED } from "./calibration.ts"
 import found from "./seeds.json"
 import { wallTime } from "./wall-clock.ts"
 
@@ -82,24 +84,29 @@ export const SWARMED = "sim-swarm"
 /** The prefix of the line a CPU budget past its limit on a loaded host prints: `sim-unjudged <file> <what>` (`unjudgedLine`). */
 export const UNJUDGED = "sim-unjudged"
 
+/** This host's calibration measured in a child (`bun sim/calibrate.ts`), its line printed; none when it cannot be read. */
+const measuredCalibration = Effect.gen(function* () {
+  const path = yield* Path.Path
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const script = yield* path.fromFileUrl(new URL("./calibrate.ts", import.meta.url))
+  const lines = (yield* spawner.string(ChildProcess.make("bun", [script], { stdin: "ignore", forceKillAfter: "5 seconds" }))).split("\n")
+  yield* Effect.forEach(lines.slice(0, 1), (line) => Console.log(line), { discard: true })
+  return Option.flatMap(Arr.findFirst(lines, (line) => line.startsWith(`${ENV}=`)), (line) => decode(line.slice(ENV.length + 1)))
+}).pipe(Effect.provide(NodeServices.layer), Effect.orElseSucceed(() => Option.none<Calibration>()))
+
 /**
  * This host's CPU-budget calibration (sim/calibration.ts), read once a process: the gate's, in `SIM_CPU_CALIBRATION`,
- * else measured in a child (`bun sim/calibrate.ts`). One that cannot be read is factor 1: the base budget, unloosened.
+ * else measured in a child. One that cannot be read is factor 1: the base budget, unloosened.
  */
-export const hostCalibration: Effect.Effect<Calibration> = Effect.sync(() => {
-  if (calibrated.value !== undefined) return calibrated.value
-  const given = process.env[ENV]
-  const measured = () => {
-    const child = Bun.spawnSync([process.execPath, new URL("./calibrate.ts", import.meta.url).pathname], { stdout: "pipe", stderr: "pipe" })
-    const line = child.stdout.toString().split("\n").find((each) => each.startsWith(`${ENV}=`)) ?? ""
-    console.log(child.stdout.toString().split("\n")[0] ?? "")
-    return decode(line.slice(ENV.length + 1))
-  }
-  const read = (given === undefined ? undefined : decode(given)) ?? measured()
-  calibrated.value = read ?? { _tag: "Scaled", factor: 1, measuredMs: 0, referenceMs: 0 }
-  return calibrated.value
-})
-const calibrated: { value: Calibration | undefined } = { value: undefined }
+export const hostCalibration: Effect.Effect<Calibration> = Effect.runSync(
+  Effect.cached(
+    Effect.gen(function* () {
+      const given = Option.flatMap(yield* Config.option(Config.String(ENV)), decode)
+      const read = yield* Option.match(given, { onSome: (each) => Effect.succeed(Option.some(each)), onNone: () => measuredCalibration })
+      return Option.getOrElse(read, () => UNSCALED)
+    }).pipe(Effect.orElseSucceed(() => UNSCALED)),
+  ),
+)
 
 /** The host's 1-minute load and its cores, as a CPU budget reads them (`cpuVerdict`). */
 export interface HostLoad {
@@ -277,7 +284,7 @@ export const once = <E>(
         yield* Console.log(unjudgedLine(file, `seeds: ${grouped(spent.cpu)} ms of CPU time, past the ${grouped(budgetMs)} ms a simulated file has`, read))
       } else {
         const factor = yield* calibration
-        if (factor._tag === "TooSlow") return yield* Effect.fail(new SeedFailed({ message: `${file}: ${tooSlow(factor)}` }))
+        if (Calibration.$is("TooSlow")(factor)) return yield* Effect.fail(new SeedFailed({ message: `${file}: ${tooSlow(factor)}` }))
         if (spent.cpu > scaled(budgetMs, factor.factor)) return yield* Effect.fail(new SeedFailed({ message: overBudget(file, spent, budgetMs, factor) }))
       }
     }

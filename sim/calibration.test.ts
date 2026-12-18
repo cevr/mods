@@ -1,10 +1,12 @@
 // The CPU budget's per-host calibration (sim/calibration.ts): the rule as properties over generated hosts, and the
 // reference workload's own laws (seeded, wall-free, the same result on a replay, run through the seed runner).
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
-import { BASE_MS, CAP, calibrate, calibrationLine, decode, encode, limitText, REFERENCE, RUNS, SAME_CLASS, scaled, tooSlow } from "./calibration.ts"
+import * as NodeServices from "@effect/platform-node/NodeServices"
+import { Effect, FileSystem, Option, Path } from "effect"
+import { BASE_MS, CAP, Calibration, calibrate, calibrationLine, decode, encode, limitText, REFERENCE, RUNS, SAME_CLASS, scaled, tooSlow, UNSCALED } from "./calibration.ts"
 import { REFERENCE_SEEDS, reference } from "./reference.ts"
 import { below, generator } from "./runtime.ts"
+import { simulationTest } from "./seed.ts"
 
 /** `count` generated hosts: runs' CPU times (ms) around a reference time, from 0.5 to 3 times it. */
 const hosts = (count: number) => {
@@ -31,7 +33,7 @@ describe("a host's calibration", () => {
       const read = calibrate(runs, referenceMs)
       const ratio = Math.min(...runs) / referenceMs
       expect(read.factor).toBeGreaterThanOrEqual(1)
-      if (ratio < SAME_CLASS) expect(read).toEqual({ _tag: "Scaled", factor: 1, measuredMs: Math.min(...runs), referenceMs })
+      if (ratio < SAME_CLASS) expect(read).toEqual(Calibration.Scaled({ factor: 1, measuredMs: Math.min(...runs), referenceMs }))
       else expect(read.factor).toBe(ratio)
       expect(scaled(BASE_MS, read.factor)).toBeGreaterThanOrEqual(BASE_MS)
     }
@@ -42,7 +44,7 @@ describe("a host's calibration", () => {
   test("past 2.5 grants nothing: the host is too slow to judge CPU budgets", () => {
     for (const { referenceMs, runs } of hosts(2_000)) {
       const read = calibrate(runs, referenceMs)
-      expect(read._tag).toBe(Math.min(...runs) / referenceMs > CAP ? "TooSlow" : "Scaled")
+      expect(Calibration.$is("TooSlow")(read)).toBe(Math.min(...runs) / referenceMs > CAP)
       if (read._tag === "Scaled") expect(read.factor).toBeLessThanOrEqual(CAP)
     }
     const slow = calibrate([2_600], 1_000)
@@ -60,12 +62,12 @@ describe("a host's calibration", () => {
   test("is printed with the numbers it came from, and travels to the tests as SIM_CPU_CALIBRATION unchanged", () => {
     for (const { referenceMs, runs } of hosts(500)) {
       const read = calibrate(runs, referenceMs)
-      const back = decode(encode(read))
-      expect(back?._tag).toBe(read._tag)
-      expect(back?.factor).toBeCloseTo(read.factor, 3)
+      const back = Option.getOrElse(decode(encode(read)), () => UNSCALED)
+      expect(back._tag).toBe(read._tag)
+      expect(back.factor).toBeCloseTo(read.factor, 3)
     }
-    expect(decode("")).toBeUndefined()
-    expect(decode("fast")).toBeUndefined()
+    expect(Option.isNone(decode(""))).toBe(true)
+    expect(Option.isNone(decode("fast"))).toBe(true)
     const line = calibrationLine(calibrate([521], 500))
     expect(line).toContain("factor 1.042")
     expect(line).toContain(`the reference workload took 521 ms of CPU here (the least of ${RUNS} runs), 500 ms on the reference host (${REFERENCE.host}, ${REFERENCE.measured})`)
@@ -80,17 +82,23 @@ describe("a host's calibration", () => {
 })
 
 describe("the reference workload", () => {
-  test("is a seeded simulation with no wall time and no I/O in it", async () => {
-    const text = await Bun.file(new URL("./reference.ts", import.meta.url)).text()
-    // sim/static.test.ts scans it with the world's files for wall time.
-    expect(text).not.toMatch(/\bBun\.sleep\b|\bsetTimeout\b|\bsetInterval\b|\bDate\.now\b|\bperformance\.now\b/)
-    expect(text).not.toMatch(/node:fs|Bun\.file|Bun\.spawn|fetch\(|process\.cpuUsage|Math\.random/)
-    expect(REFERENCE_SEEDS.length).toBeGreaterThan(0)
-  })
+  simulationTest("is a seeded simulation with no wall time and no I/O in it",
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const text = yield* fs.readFileString(yield* path.fromFileUrl(new URL("./reference.ts", import.meta.url)))
+      // sim/static.test.ts scans it with the world's files for wall time.
+      expect(text).not.toMatch(/\bBun\.sleep\b|\bsetTimeout\b|\bsetInterval\b|\bDate\.now\b|\bperformance\.now\b/)
+      expect(text).not.toMatch(/node:fs|Bun\.file|Bun\.spawn|fetch\(|process\.cpuUsage|Math\.random/)
+      expect(REFERENCE_SEEDS.length).toBeGreaterThan(0)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  )
 
-  test("plays every round on each seed and settles the same on a replay", async () => {
-    const outcome = (seed: number) => Effect.runPromise(Effect.exit(reference(seed)).pipe(Effect.map((exit) => exit._tag)))
-    expect(await Promise.all(REFERENCE_SEEDS.slice(0, 2).map(outcome))).toEqual(["Success", "Success"])
-    expect(await outcome(REFERENCE_SEEDS[0] ?? 1)).toBe("Success")
-  })
+  simulationTest("plays every round on each seed and settles the same on a replay",
+    Effect.gen(function* () {
+      const outcome = (seed: number) => Effect.map(Effect.exit(reference(seed)), (exit) => exit._tag)
+      expect(yield* Effect.forEach(REFERENCE_SEEDS.slice(0, 2), outcome)).toEqual(["Success", "Success"])
+      expect(yield* outcome(1)).toBe("Success")
+    }),
+  )
 })

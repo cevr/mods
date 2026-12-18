@@ -3,9 +3,13 @@
 // seeds in a fresh `bun test` process (cold code, a heap that grows over the seeds), takes the least CPU time, and
 // prints the calibration's line, then `SIM_CPU_CALIBRATION=<measured>/<reference>`. `--record` prints only the
 // least CPU time, ms, the number `REFERENCE.cpuMs` holds when measured on the reference host; `--runs` adds each
-// run's. Exit 1 on a host too slow to judge.
-import { Effect } from "effect"
-import { calibrate, calibrationLine, encode, ENV, RUNS } from "./calibration.ts"
+// run's; `--once` is one run, in this process. It fails on a host too slow to judge.
+import * as BunRuntime from "@effect/platform-bun/BunRuntime"
+import * as BunServices from "@effect/platform-bun/BunServices"
+import { Console, Effect, Match, Path, Schema } from "effect"
+import { Command, Flag } from "effect/cli"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { Calibration, calibrate, calibrationLine, encode, ENV, RUNS, tooSlow } from "./calibration.ts"
 import { REFERENCE_SEEDS, reference } from "./reference.ts"
 import { once } from "./seed.ts"
 
@@ -19,25 +23,35 @@ const run = Effect.gen(function* () {
   return spent.cpu
 })
 
-/** One run in a fresh process: its CPU time, ms. */
-const fresh = () => {
-  const child = Bun.spawnSync([process.execPath, import.meta.path, "--once"], { stdout: "pipe", stderr: "inherit" })
-  const ms = Number(child.stdout.toString().trim())
-  if (child.exitCode !== 0 || !Number.isFinite(ms)) throw new Error(`sim/calibrate.ts: a run of the reference workload failed (exit ${child.exitCode})`)
-  return ms
-}
+/** One run in a fresh process (`--once`): its CPU time, ms. */
+const fresh = Effect.gen(function* () {
+  const path = yield* Path.Path
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const script = yield* path.fromFileUrl(new URL("./calibrate.ts", import.meta.url))
+  const out = yield* spawner.string(ChildProcess.make("bun", [script, "--once"], { stdin: "ignore", forceKillAfter: "5 seconds" }))
+  return yield* Schema.decodeUnknownEffect(Schema.NumberFromString)(out.trim())
+})
 
-if (process.argv.includes("--once")) {
-  console.log((await Effect.runPromise(run)).toFixed(1))
-} else {
-  const runs = Array.from({ length: RUNS }, fresh)
-  if (process.argv.includes("--record")) {
-    console.log(Math.min(...runs).toFixed(1))
-  } else {
+/** `RUNS` fresh runs, and what they say: the calibration's lines, or the least alone (`--record`). */
+const measure = (record: boolean, listed: boolean) =>
+  Effect.gen(function* () {
+    const runs = yield* Effect.forEach(Array.from({ length: RUNS }, (_, index) => index), () => fresh)
+    if (record) return yield* Console.log(Math.min(...runs).toFixed(1))
     const calibration = calibrate(runs)
-    console.log(calibrationLine(calibration))
-    console.log(`${ENV}=${encode(calibration)}`)
-    if (process.argv.includes("--runs")) console.log(`runs: ${runs.map((ms) => ms.toFixed(1)).join(" ")}`)
-    process.exitCode = calibration._tag === "TooSlow" ? 1 : 0
-  }
-}
+    yield* Console.log(calibrationLine(calibration))
+    yield* Console.log(`${ENV}=${encode(calibration)}`)
+    if (listed) yield* Console.log(`runs: ${runs.map((ms) => ms.toFixed(1)).join(" ")}`)
+    if (Calibration.$is("TooSlow")(calibration)) return yield* Effect.fail(tooSlow(calibration))
+  })
+
+const command = Command.make(
+  "calibrate",
+  { once: Flag.Boolean("once").pipe(Flag.withDefault(false)), record: Flag.Boolean("record").pipe(Flag.withDefault(false)), runs: Flag.Boolean("runs").pipe(Flag.withDefault(false)) },
+  (flags) =>
+    Match.value(flags).pipe(
+      Match.when({ once: true }, () => Effect.flatMap(run, (ms) => Console.log(ms.toFixed(1)))),
+      Match.orElse(() => measure(flags.record, flags.runs)),
+    ),
+)
+
+if (import.meta.main) BunRuntime.runMain(Command.run(command, { version: "1.0.0" }).pipe(Effect.provide(BunServices.layer)))
