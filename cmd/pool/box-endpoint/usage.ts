@@ -31,7 +31,7 @@ const partOf = Schema.decodeUnknownOption(Part)
 const BODY_LIMIT = 4_000_000
 
 /**
- * Tokens from a usage block, as OpenCode reads a chat-completions usage (packages/ai openai-chat.ts `usage`): the
+ * Tokens from a usage block, as OpenCode reads a chat-completions usage (its chat-completions protocol's `usage`): the
  * cached part of the prompt is a cache read, the part written to the cache a cache write, the rest input; output is
  * the completion, reasoning in it.
  */
