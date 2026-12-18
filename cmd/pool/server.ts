@@ -49,7 +49,8 @@
  *   cmd/pool/<id>/host.ts says what it reads), not from an auth plugin's RPC,
  *   and the readings its responses' headers and frames carry.
  *   `usageURL` points the meter that takes it elsewhere and `usageURLs` one
- *   pool's usage read, for tests.
+ *   pool's usage read, for tests; `boxUpstreams` where a box's request of a
+ *   provider goes upstream (cmd/pool/box-endpoint), for tests.
  * - A provider's own options stand under its id, each decoded by its host side
  *   (`options`; its host.ts says what they are): a malformed one stops the plugin.
  * - `fleet`: this host among the owner's others. `host` names it in its
@@ -183,6 +184,7 @@ import { type PoolPath, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpo
 import { BOX_UPSTREAMS, boxModelOf, decodeBoxClose, decodeBoxOpen, grantJson } from "./box-endpoint/upstreams.ts"
 import { boxServices, type BoxServices } from "./box-endpoint/compose.ts"
 import { sendUpstream } from "./box-endpoint/listen.ts"
+import { stepCost, usageReader, type CatalogCost } from "./box-endpoint/usage.ts"
 
 export { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 
@@ -250,6 +252,7 @@ export const Options = Schema.Struct({
   paced: Schema.Record(Schema.String, PoolId).pipe(withDefault<Readonly<Record<string, PoolId>>>({})),
   usageURL: Schema.optional(Schema.String),
   usageURLs: Schema.Record(Schema.String, Schema.String).pipe(withDefault<Readonly<Record<string, string>>>({})),
+  boxUpstreams: Schema.Record(Schema.String, Schema.String).pipe(withDefault<Readonly<Record<string, string>>>({})),
   fleet: FleetOption.pipe(withDefault<typeof FleetOption.Type>(Schema.decodeSync(FleetOption)({}))),
   resets: Schema.Union([Schema.Boolean, Schema.Struct({ auto: Schema.Boolean.pipe(withDefault(true)) })]).pipe(
     withDefault<boolean | { readonly auto: boolean }>(true),
@@ -1808,10 +1811,11 @@ export const make = <R = never,>(
       // `http.request` hook (account choice, pacing, holds: `pool.place` records it), is signed there, sent, and its
       // answer read by `onResponse`, as a local one's is. A hold answers the box (429 until its end): nothing is recorded
       // on the session, so no hold-wake prompts it.
+      let boxSteps = 0
       const boxPath: PoolPath = {
         send: (sent) => Effect.gen(function* () {
           const providerID = Option.getOrElse(Option.fromUndefinedOr(sent.providerID), () => "")
-          const base = Option.fromUndefinedOr(BOX_UPSTREAMS.get(providerID))
+          const base = Option.orElse(Option.fromUndefinedOr(options.boxUpstreams[providerID]), () => Option.fromUndefinedOr(BOX_UPSTREAMS.get(providerID)))
           if (Option.isNone(base) || !directSigned(providerID)) return yield* new UpstreamFailed({ reason: `${providerID} is not served to boxes here` })
           const sessionID = yield* Schema.decodeUnknownEffect(HostSessionID)(sent.session).pipe(Effect.mapError(() => new UpstreamFailed({ reason: "not a session id" })))
           const headers = new Headers(Option.getOrElse(Option.fromUndefinedOr(sent.headers), () => ({})))
@@ -1820,17 +1824,56 @@ export const make = <R = never,>(
           if (!headers.has("x-opencode-session")) headers.set("x-opencode-session", sent.session)
           const upstream = new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: sent.body.slice(), signal: sent.signal })
           const event = { kind: "primary" as const, sessionID, agent: "box", model: { providerID, id: boxModelOf(sent.body) }, request: upstream }
-          const held = yield* directPlace(event, requestCarrier(upstream))
-          if (Option.isSome(held)) return { kind: "held" as const, until: held.value.retryAt }
-          if (Option.isNone(sentPlacementOf(upstream))) return yield* new UpstreamFailed({ reason: `the pool has no ${providerID} login to send it on` })
-          const answered = { ...event, response: yield* sendUpstream(upstream, sent.body, sent.signal) }
-          yield* onResponse(answered)
-          const response = answered.response
+          // The step ends with its answer, however it ends, and counts as a local step does (session.step.ended:
+          // Model.stepEnded keeps its spend, tallies its tokens and prices its load): the tokens the provider reported,
+          // none when its usage never arrived (an aborted stream, a refusal, a hold), as a local step's tokens never reported.
+          const used = usageReader()
+          let ended = false
+          const stepEnded = Effect.gen(function* () {
+            if (ended) return
+            ended = true
+            const read = used.read()
+            const at = yield* Clock.currentTimeMillis
+            const messageID = `box_${Option.getOrElse(read.id, () => `${sessionID}_${at}_${(boxSteps += 1)}`)}`
+            const usage = Option.map(read.tokens, (tokens): Model.StepUsage => ({ providerID, model: event.model.id, tokens }))
+            // The cost a local step of this model and usage carries, from OpenCode's own source: the charge the endpoint
+            // reported, else the host's catalog price of the model (box-endpoint/usage.ts `stepCost`).
+            const catalog = yield* ctx.session.get({ sessionID }).pipe(
+              Effect.flatMap((session) => ctx.model.list({ location: { directory: session.location.directory } })),
+              Effect.map((answer) => Option.match(Arr.findFirst(answer.data, (model) => model.providerID === providerID && model.id === event.model.id), {
+                onNone: (): ReadonlyArray<CatalogCost> => [],
+                onSome: (model) => model.cost,
+              })),
+              Effect.orElseSucceed((): ReadonlyArray<CatalogCost> => []),
+            )
+            const cost = Option.match(read.tokens, { onNone: () => 0, onSome: (tokens) => stepCost(read.charged, tokens, catalog) })
+            yield* withPool((pool) => pool.stepEnded(sessionID, cost, messageID, Option.getOrUndefined(usage)))
+          })
+          // The request is a step of its session, as a local one's (session.step.started): busy until it ends.
+          yield* withPool((pool) => pool.stepStarted(sessionID, providerID, "session"))
+          const placedAnswer = yield* Effect.gen(function* () {
+            const held = yield* directPlace(event, requestCarrier(upstream))
+            if (Option.isSome(held)) return { kind: "held" as const, until: held.value.retryAt }
+            if (Option.isNone(sentPlacementOf(upstream))) return yield* new UpstreamFailed({ reason: `the pool has no ${providerID} login to send it on` })
+            const answered = { ...event, response: yield* sendUpstream(upstream, sent.body, sent.signal) }
+            yield* onResponse(answered)
+            return { kind: "answered" as const, response: answered.response }
+          }).pipe(Effect.onError(() => stepEnded.pipe(Effect.ignoreCause)))
+          if (placedAnswer.kind === "held") {
+            yield* stepEnded.pipe(Effect.ignoreCause)
+            return placedAnswer
+          }
+          const response = placedAnswer.response
           return {
             kind: "sent" as const,
             status: response.status,
             headers: Object.fromEntries(["content-type", "retry-after"].flatMap((name) => Option.toArray(Option.map(Option.fromNullishOr(response.headers.get(name)), (value) => [name, value] as const)))),
-            chunks: Stream.fromReadableStream({ evaluate: () => Option.getOrElse(Option.fromNullishOr(response.body), () => new ReadableStream<Uint8Array>()), onError: (cause) => new UpstreamFailed({ reason: String(cause) }) }),
+            chunks: Stream.fromReadableStream({ evaluate: () => Option.getOrElse(Option.fromNullishOr(response.body), () => new ReadableStream<Uint8Array>()), onError: (cause) => new UpstreamFailed({ reason: String(cause) }) }).pipe(
+              Stream.tap((chunk) => Effect.sync(() => used.feed(chunk))),
+              // Counted before the box reads the answer's end, so what it does next sees it; an abort counts it as it ends.
+              Stream.concat(Stream.drain(Stream.fromEffect(stepEnded.pipe(Effect.ignoreCause)))),
+              Stream.ensuring(stepEnded.pipe(Effect.ignoreCause)),
+            ),
           }
         }),
       }
