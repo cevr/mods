@@ -5,13 +5,13 @@ import { describe, expect } from "bun:test"
 import { Effect, FileSystem, Option, Path } from "effect"
 import { boxNameOf, secretName, type SecretName } from "./instabox.ts"
 import { fakeInstabox } from "./fake.ts"
-import { owedLaw } from "./owed.ts"
+import { law } from "./owed.ts"
 import { withBoxes } from "./scenario.ts"
 
 const REASONS = ["box-creating", "box-paused", "box-not-ready", "cert-expired", "box-removing"]
 
 describe("box seam laws", () => {
-  owedLaw("NoBoxlessRun", "a file the worker writes exists in the box and not at home; a home path is refused", () =>
+  law("NoBoxlessRun", "a file the worker writes exists in the box and not at home; a home path is refused", () =>
     Effect.gen(function* () {
       const fake = fakeInstabox()
       yield* withBoxes(fake, 2, (boxes) =>
@@ -45,7 +45,7 @@ describe("box seam laws", () => {
     }).pipe(Effect.provide(BunServices.layer)),
   )
 
-  owedLaw("SecretsByName", "Secrets are passed as names only: no value ever crosses the seam", () =>
+  law("SecretsByName", "Secrets are passed as names only: no value ever crosses the seam", () =>
     Effect.gen(function* () {
       expect(() => secretName("ghp_abc123")).toThrow()
       expect(() => secretName("GH_TOKEN=ghp_abc123")).toThrow()
@@ -72,7 +72,7 @@ describe("box seam laws", () => {
     }),
   )
 
-  owedLaw("AnySnapshotTemplate", "the orchestrator names any snapshot or template; nothing project-specific is built in", () =>
+  law("AnySnapshotTemplate", "the orchestrator names any snapshot or template; nothing project-specific is built in", () =>
     Effect.gen(function* () {
       const fakeSnapshot = fakeInstabox()
       yield* withBoxes(fakeSnapshot, 2, (boxes) =>

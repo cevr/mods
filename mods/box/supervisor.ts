@@ -1,0 +1,328 @@
+// The box supervisor (BoxPerSubagent.tla) over one instabox seam: one box per boxed subagent, named for its session,
+// recorded BEFORE its create call, created in ticket order under the cap, removed when its subagent ends only after
+// what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
+// list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
+import { Effect, Layer, Option, Schema, Semaphore } from "effect"
+import { boxNameOf, type BoxName, type BoxSpec, type Instabox, type InstaboxFailure, secretsForRole, type SessionID } from "./instabox.ts"
+import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
+import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
+
+/** Where the subagent's request file is written in its box before the box is removed. */
+export const REQUEST_FILE = ".box/request.json"
+
+/** The request file: which session's box, and how its subagent ended. */
+const RequestFile = Schema.Struct({ session: Schema.String, box: Schema.String, outcome: Schema.String })
+const requestText = Schema.encodeSync(Schema.fromJsonString(RequestFile))
+
+export interface SupervisorOptions {
+  readonly cap?: number
+  /** The durable record; a record kept in this process only when absent. */
+  readonly record?: RecordStore["Service"]
+}
+
+const failedWith = (error: InstaboxFailure): BoxFailed =>
+  new BoxFailed({ reason: Option.match(Option.fromUndefinedOr(error.message), { onNone: () => error.kind, onSome: (message) => `${error.kind}: ${message}` }) })
+
+/** A path the box tool may not take: absolute, the home's ~, or one that climbs out with "..". */
+const isHomePath = (path: string): boolean =>
+  path === "" || path.startsWith("/") || path.startsWith("~") || path.split("/").some((segment) => segment === "..")
+
+const SAFE_WORD = /^[A-Za-z0-9._/+][A-Za-z0-9._/+-]*$/
+const quoted = (word: string): string => {
+  if (SAFE_WORD.test(word)) return word
+  return `'${word.replaceAll("'", `'\\''`)}'`
+}
+
+/** The argv that writes stdin to a relative path inside the box. */
+const writeArgv = (path: string): ReadonlyArray<string> => {
+  const slash = path.lastIndexOf("/")
+  const write = `cat > ${quoted(path)}`
+  if (slash <= 0) return ["sh", "-c", write]
+  return ["sh", "-c", `mkdir -p ${quoted(path.slice(0, slash))}; ${write}`]
+}
+
+/** The create call's spec: a worker unless the orchestrator names its role; the create credential never on a worker. */
+const specOf = (name: BoxName, config: RecordedConfig): BoxSpec => {
+  const role = Option.getOrElse(Option.fromUndefinedOr(config.role), () => "worker" as const)
+  return { name, role, secrets: secretsForRole(role, config.secrets), snapshot: config.snapshot, template: config.template, vcpus: config.vcpus, memMib: config.memMib }
+}
+
+const recordedOf = (config: BoxConfig): RecordedConfig => ({
+  role: config.role,
+  snapshot: config.snapshot,
+  template: config.template,
+  secrets: [...config.secrets],
+  vcpus: config.vcpus,
+  memMib: config.memMib,
+})
+
+const isLive = (entry: BoxEntry): boolean => entry.ending === "live"
+const without = (list: ReadonlyArray<Pending>, session: SessionID) => list.filter((item) => item.session !== session)
+const entryOf = (record: BoxRecord, session: SessionID): Option.Option<BoxEntry> =>
+  Option.fromUndefinedOr(record.boxes.find((entry) => entry.session === session))
+const withEntry = (record: BoxRecord, session: SessionID, change: (entry: BoxEntry) => BoxEntry): BoxRecord => ({
+  ...record,
+  boxes: record.boxes.map((entry) => {
+    if (entry.session === session) return change(entry)
+    return entry
+  }),
+})
+const dropEntry = (record: BoxRecord, session: SessionID): BoxRecord => ({ ...record, boxes: record.boxes.filter((entry) => entry.session !== session) })
+/** A start whose box could not be had goes to the BACK of the queue with a new ticket (CreateFail); an ended one is dropped. */
+const requeue = (record: BoxRecord, session: SessionID): BoxRecord =>
+  Option.match(entryOf(record, session), {
+    onNone: () => record,
+    onSome: (entry) => {
+      const dropped = dropEntry(record, session)
+      if (!isLive(entry)) return dropped
+      return { ...dropped, queue: [...without(dropped.queue, session), { session, config: entry.config }] }
+    },
+  })
+
+const make = Effect.fnUntraced(function* (instabox: Instabox, options: SupervisorOptions) {
+  const cap = Option.getOrElse(Option.fromUndefinedOr(options.cap), () => DEFAULT_CAP)
+  const store = Option.getOrElse(Option.fromUndefinedOr(options.record), () => memoryRecord())
+  const read = Effect.mapError(store.read, (error) => new BoxFailed({ reason: `record unreadable: ${error.message}` }))
+  const permit = yield* Semaphore.make(1)
+  let record = yield* read
+  // Forgotten on a restart: which boxes this process has seen up (adopted), its creates in flight, who waits, how
+  // sessions with no box entry ended.
+  const adopted = new Set<SessionID>()
+  const inflight = new Set<SessionID>()
+  const waiting = new Set<SessionID>()
+  const ended = new Map<SessionID, Outcome>()
+
+  /** Change the record: written whole to the store first, kept in memory only once it is durable. */
+  const commit = (change: (current: BoxRecord) => BoxRecord) =>
+    permit.withPermits(1)(
+      Effect.gen(function* () {
+        const next = change(record)
+        yield* Effect.mapError(store.write(next), (error) => new BoxFailed({ reason: `record unwritable: ${error.message}` }))
+        record = next
+      }),
+    )
+
+  const listed = Effect.mapError(instabox.list(), failedWith)
+
+  const markFailed = (session: SessionID) => commit((current) => withEntry(current, session, (entry) => ({ ...entry, failed: true })))
+
+  /** RemovedMeansRemoved: the entry leaves the record only when list() no longer shows the box. */
+  const confirmGone = (entry: BoxEntry) =>
+    Effect.gen(function* () {
+      const boxes = yield* listed
+      if (boxes.some((box) => box.name === entry.name)) return yield* markFailed(entry.session)
+      adopted.delete(entry.session)
+      return yield* commit((current) => dropEntry(current, entry.session))
+    })
+
+  /** What must leave the box before it goes: the branch pushed, the request file written, both checked. */
+  const leave = (entry: BoxEntry): ReadonlyArray<{ readonly argv: ReadonlyArray<string>; readonly stdin: string }> => {
+    const branch = `refs/heads/${entry.name}`
+    const request = requestText({ session: entry.session, box: entry.name, outcome: entry.ending })
+    return [
+      { argv: ["sh", "-c", `git push origin HEAD:${branch}`], stdin: "" },
+      { argv: ["sh", "-c", `mkdir -p .box && cat > ${REQUEST_FILE}`], stdin: `${request}\n` },
+      { argv: ["sh", "-c", `git ls-remote origin ${branch} | grep -q . && test -f ${REQUEST_FILE}`], stdin: "" },
+    ]
+  }
+
+  /**
+   * Push the branch, write the request file, check both, remove, then check the box is gone. Any step that fails
+   * leaves the entry removing and marked failed (visible); the next reconcile retries it. A box already gone is
+   * confirmed by list() alone.
+   */
+  const removeBox = (entry: BoxEntry): Effect.Effect<void, BoxFailed> =>
+    Effect.gen(function* () {
+      for (const step of leave(entry)) {
+        const ran = yield* Effect.result(instabox.exec(entry.name, step.argv, step.stdin))
+        if (ran._tag === "Failure") {
+          if (ran.failure.kind === "box-missing") return yield* confirmGone(entry)
+          return yield* markFailed(entry.session)
+        }
+        if (ran.success.exitCode !== 0) return yield* markFailed(entry.session)
+      }
+      const removed = yield* Effect.result(instabox.remove(entry.name))
+      if (removed._tag === "Failure" && removed.failure.kind !== "box-missing") return yield* markFailed(entry.session)
+      return yield* confirmGone(entry)
+    }).pipe(Effect.catch((error) => Effect.andThen(Effect.ignore(markFailed(entry.session)), Effect.fail(error))))
+
+  /** The entry enters removing (written first) and its removal runs; a failed removal stays visible for the next pass. */
+  const startRemoving = (entry: BoxEntry, ending: Ending) =>
+    Effect.gen(function* () {
+      const removing: BoxEntry = { ...entry, phase: "removing", ending }
+      adopted.delete(entry.session)
+      yield* commit((current) => withEntry(current, entry.session, () => removing))
+      yield* Effect.ignore(removeBox(removing))
+    })
+
+  /** The subagent ended: a box it has enters removing now; a create in flight removes its box when it answers. */
+  const end = (session: SessionID, outcome: Outcome) =>
+    Effect.gen(function* () {
+      ended.set(session, outcome)
+      waiting.delete(session)
+      const entry = entryOf(record, session)
+      if (Option.isNone(entry)) {
+        return yield* commit((current) => ({ ...current, held: without(current.held, session), queue: without(current.queue, session) }))
+      }
+      const found = entry.value
+      if (found.phase === "removing") return
+      let ending: Ending = found.ending
+      if (isLive(found)) ending = outcome
+      if (found.phase === "creating") return yield* commit((current) => withEntry(current, session, (item) => ({ ...item, ending })))
+      return yield* startRemoving(found, ending)
+    })
+
+  const create = (entry: BoxEntry) =>
+    Effect.gen(function* () {
+      inflight.add(entry.session)
+      const made = yield* Effect.result(instabox.create(specOf(entry.name, entry.config)))
+      inflight.delete(entry.session)
+      if (made._tag === "Failure") return yield* commit((current) => requeue(current, entry.session))
+      const now = entryOf(record, entry.session)
+      if (Option.isNone(now)) return
+      if (!isLive(now.value)) return yield* startRemoving(now.value, now.value.ending)
+      adopted.add(entry.session)
+      return yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "ready" })))
+    })
+
+  /** A box the record names is adopted when list() shows it; its start is requeued when it does not (a create lost to a restart, or a lost box). */
+  const adopt = (names: ReadonlySet<BoxName>) =>
+    Effect.gen(function* () {
+      for (const entry of record.boxes) {
+        if (entry.phase === "removing" || inflight.has(entry.session)) continue
+        if (!names.has(entry.name)) {
+          adopted.delete(entry.session)
+          yield* commit((current) => requeue(current, entry.session))
+          continue
+        }
+        if (!isLive(entry)) {
+          yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "removing" })))
+          continue
+        }
+        adopted.add(entry.session)
+        if (entry.phase === "creating") yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "ready" })))
+      }
+    })
+
+  const reconcile = Effect.gen(function* () {
+    const boxes = yield* listed
+    yield* adopt(new Set(boxes.map((box) => box.name)))
+    const removing = record.boxes.filter((entry) => entry.phase === "removing")
+    yield* Effect.forEach(removing, (entry) => Effect.ignore(removeBox(entry)), { concurrency: cap, discard: true })
+    // CapHolds: boxes that exist or are being created (removing ones too) never exceed the cap; the batch is the
+    // front of the queue, so no later ticket creates while an earlier one waits. The batch is recorded before create.
+    const free = cap - record.boxes.length
+    if (free <= 0) return
+    const batch = record.queue
+      .slice(0, free)
+      .map((pending): BoxEntry => ({ session: pending.session, name: boxNameOf(pending.session), config: pending.config, phase: "creating", ending: "live", failed: false }))
+    if (batch.length === 0) return
+    const taken = new Set(batch.map((entry) => entry.session))
+    yield* commit((current) => ({ ...current, queue: current.queue.filter((pending) => !taken.has(pending.session)), boxes: [...current.boxes, ...batch] }))
+    yield* Effect.forEach(batch, create, { concurrency: cap, discard: true })
+  })
+
+  const reasonOf = (error: InstaboxFailure): Effect.Effect<ToolResult, BoxFailed> => {
+    if (error.kind === "cert-expired") return Effect.succeed({ kind: "waited", reason: "cert-expired" })
+    if (error.kind === "box-paused") return Effect.succeed({ kind: "waited", reason: "box-paused" })
+    if (error.kind === "box-missing") return Effect.succeed({ kind: "failed", reason: "box-not-ready" })
+    return Effect.fail(failedWith(error))
+  }
+
+  const execOf = (box: BoxName, call: ToolCall) => {
+    if (call.tool === "write") return instabox.exec(box, writeArgv(call.path), call.content)
+    return instabox.exec(box, call.argv)
+  }
+
+  /** NoBoxlessRun: a call runs in the session's own box or waits/fails with a named reason; never on the home host. */
+  const tool = (session: SessionID, call: ToolCall) =>
+    Effect.gen(function* () {
+      if (call.tool === "write" && isHomePath(call.path)) return yield* new HomePathRefused({ path: call.path })
+      const entry = entryOf(record, session)
+      if (Option.isNone(entry)) return { kind: "failed", reason: "box-not-ready" } satisfies ToolResult
+      if (entry.value.phase === "removing" || !isLive(entry.value)) return { kind: "failed", reason: "box-removing" } satisfies ToolResult
+      if (entry.value.phase === "creating") return { kind: "waited", reason: "box-creating" } satisfies ToolResult
+      return yield* Effect.matchEffect(execOf(entry.value.name, call), {
+        onFailure: reasonOf,
+        onSuccess: (result) => Effect.succeed<ToolResult>({ kind: "ran", exitCode: result.exitCode, stdout: result.stdout }),
+      })
+    })
+
+  const boxStatus = (session: SessionID, entry: BoxEntry): SessionStatus => {
+    if (entry.ending !== "live") return entry.ending
+    if (entry.phase === "creating") return "creating"
+    if (!adopted.has(session)) return "queued"
+    if (waiting.has(session)) return "waiting"
+    return "running"
+  }
+
+  const statusOf = (session: SessionID): SessionStatus =>
+    Option.match(Option.fromUndefinedOr(ended.get(session)), {
+      onSome: (outcome) => outcome,
+      onNone: () =>
+        Option.match(entryOf(record, session), {
+          onSome: (entry) => boxStatus(session, entry),
+          onNone: () => {
+            if (record.held.some((pending) => pending.session === session)) return "held"
+            if (record.queue.some((pending) => pending.session === session)) return "queued"
+            return "unknown"
+          },
+        }),
+    })
+
+  const state = (session: SessionID) =>
+    Effect.sync((): SessionState => {
+      const entry = entryOf(record, session)
+      const rank = record.queue.findIndex((pending) => pending.session === session)
+      return {
+        status: statusOf(session),
+        box: Option.map(entry, (found) => found.name),
+        recorded: Option.isSome(entry),
+        ticket: Option.map(Option.liftPredicate(rank, (index) => index >= 0), (index) => index + 1),
+      }
+    })
+
+  const known = (session: SessionID) =>
+    Option.isSome(entryOf(record, session)) || record.held.some((pending) => pending.session === session) || record.queue.some((pending) => pending.session === session)
+
+  return Boxes.of({
+    request: (session, config, requestOptions) =>
+      Effect.gen(function* () {
+        if (known(session)) return
+        // OneBoxOneSubagent: a session that ended never gets a box again.
+        if (ended.has(session)) return yield* new BoxFailed({ reason: `session ${session} ended` })
+        const pending: Pending = { session, config: recordedOf(config) }
+        const held = Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(requestOptions), (given) => Option.fromUndefinedOr(given.held)), () => false)
+        if (held) return yield* commit((current) => ({ ...current, held: [...current.held, pending] }))
+        return yield* commit((current) => ({ ...current, queue: [...current.queue, pending] }))
+      }),
+    admit: (session) =>
+      commit((current) =>
+        Option.match(Option.fromUndefinedOr(current.held.find((pending) => pending.session === session)), {
+          onNone: () => current,
+          onSome: (held) => ({ ...current, held: without(current.held, session), queue: [...current.queue, held] }),
+        }),
+      ),
+    reconcile: () => reconcile,
+    tool,
+    wait: (session) => Effect.sync(() => void waiting.add(session)),
+    wake: (session) => Effect.sync(() => void waiting.delete(session)),
+    handBack: (session) => end(session, "handback"),
+    cancel: (session) => end(session, "cancelled"),
+    sessionDeleted: (session) => end(session, "deleted"),
+    restart: () =>
+      permit.withPermits(1)(
+        Effect.gen(function* () {
+          record = yield* read
+          adopted.clear()
+          inflight.clear()
+          waiting.clear()
+          ended.clear()
+        }),
+      ),
+    state,
+  })
+})
+
+/** The box supervisor over one instabox seam, its record in `options.record` (in this process when absent). */
+export const layer = (instabox: Instabox, options: SupervisorOptions = {}): Layer.Layer<Boxes, BoxFailed> => Layer.effect(Boxes, make(instabox, options))

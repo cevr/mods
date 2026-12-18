@@ -98,3 +98,33 @@ RefusedWithoutToken, UnknownSessionRefused, StreamsPassThrough (abort cancels up
 Measured on one Linux box: stock `opencode run` answered "ok" through it with no key in the box; a request through the
 forward took about 0.4 s more than a direct one (median 1.63 s against 1.26 s over 10 requests); the account's `live`
 went 0 to 1 and its meters were read after the box's requests.
+
+## The supervisor (unit 2: the box's life)
+
+`supervisor.ts` implements `Boxes` over the instabox seam; `layer(instabox, { cap, record })`. Every law of
+`lifecycle.test.ts` and `tools.test.ts` now runs as a normal test (`law` in `owed.ts`) over `fake.ts` and the seeded
+interleavings of `scenario.ts`; the tree laws (`tree.test.ts`, `treeLayer`) stay owed.
+
+- A start the pool holds is kept (with its config) but has no box and no box entry; `admit` gives it the next ticket.
+- `reconcile` lists the provider, adopts each recorded box it shows (a recorded box it does not show goes to the back
+  of the queue), retries every removal, then takes the front of the queue up to the cap (boxes existing, creating or
+  removing all count), writes their entries as `creating` and only then creates them, concurrently. A failed create
+  drops the entry and takes a new ticket at the back.
+- Hand-back, cancel and session delete move a box to `removing` (written first) and remove it at once: push the
+  branch to `refs/heads/<box name>`, write `.box/request.json`, check both (`git ls-remote`, `test -f`), `remove`,
+  then `list()` must not show it; only then does the entry leave the record. Any failed step marks the entry
+  `failed` (visible in the record) and the next `reconcile` retries it. A box is never handed to another session.
+- `tool` runs a call in the session's own box over `exec`, or answers `waited`/`failed` with a named reason; a write
+  to an absolute, `~` or `..` path is refused (`HomePathRefused`). Routing the real shell and file tools onto it, the
+  subagent-start wiring and nesting are the next units.
+
+### The record
+
+`record.ts` is the durable record (held starts, the queue in ticket order, one entry per box: name, config, phase,
+ending, failed), behind the `RecordStore` service; `restart()` and a new process rebuild from it and `list()` alone.
+The house store for such a record is a mod's own owner-only JSON file under the XDG state folder, as mail keeps its
+pairs (`mods/mail/filestore/pairs.ts`): `filestore/record.ts` keeps it at `$XDG_STATE_HOME/opencode-box/record.json`
+(else `~/.local/state/opencode-box/record.json`), 0600 in a 0700 folder, written whole to a staged file renamed over
+it. A missing file is an empty record; an unreadable one fails the home rather than forget a box. Without a store the
+layer keeps the record in its process (what the law tests use); `filestore/record.test.ts` restarts the home process
+over the file.

@@ -4,7 +4,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Option } from "effect"
 import { boxNameOf, secretName, type BoxSpec } from "./instabox.ts"
 import { fakeInstabox } from "./fake.ts"
-import { owedLaw } from "./owed.ts"
+import { law } from "./owed.ts"
 import { interleave, withBoxes, type Life, type World } from "./scenario.ts"
 import type { BoxesService } from "./service.ts"
 
@@ -24,7 +24,7 @@ const script = (seed: number) => ({
 const boxConfig = { secrets: [secretName("GH_TOKEN")] }
 
 describe("box-per-subagent life-cycle laws", () => {
-  owedLaw("NoOrphanBox", "a box with no live subagent is eventually removed, also after a restart between create and the record", () =>
+  law("NoOrphanBox", "a box with no live subagent is eventually removed, also after a restart between create and the record", () =>
     Effect.gen(function* () {
       for (const seed of SEEDS) {
         yield* interleave(
@@ -79,7 +79,7 @@ describe("box-per-subagent life-cycle laws", () => {
     }),
   )
 
-  owedLaw("NoBoxlessRun", "a boxed subagent runs no tool anywhere but its box; with no ready box a call waits or fails with a named reason", () =>
+  law("NoBoxlessRun", "a boxed subagent runs no tool anywhere but its box; with no ready box a call waits or fails with a named reason", () =>
     Effect.gen(function* () {
       for (const seed of SEEDS) {
         yield* interleave(
@@ -109,7 +109,7 @@ describe("box-per-subagent life-cycle laws", () => {
     }),
   )
 
-  owedLaw("CapHolds", "at most N boxes exist or are being created, creates run concurrently up to N, and a failed create takes a new ticket at the back", () =>
+  law("CapHolds", "at most N boxes exist or are being created, creates run concurrently up to N, and a failed create takes a new ticket at the back", () =>
     Effect.gen(function* () {
       for (const seed of SEEDS) {
         yield* interleave(
@@ -133,7 +133,7 @@ describe("box-per-subagent life-cycle laws", () => {
     }),
   )
 
-  owedLaw("HeldStartsHoldNoBox", "a subagent held by the pool has no box yet", () =>
+  law("HeldStartsHoldNoBox", "a subagent held by the pool has no box yet", () =>
     Effect.gen(function* () {
       for (const seed of SEEDS) {
         yield* interleave(
@@ -157,7 +157,7 @@ describe("box-per-subagent life-cycle laws", () => {
     }),
   )
 
-  owedLaw("OneBoxOneSubagent", "one box belongs to one subagent: never shared, never reused across subagents", () =>
+  law("OneBoxOneSubagent", "one box belongs to one subagent: never shared, never reused across subagents", () =>
     Effect.gen(function* () {
       for (const seed of SEEDS) {
         yield* interleave(
@@ -194,7 +194,7 @@ describe("box-per-subagent life-cycle laws", () => {
     }),
   )
 
-  owedLaw("RemovedMeansRemoved", "hand-back or cancel removes the box only after the pushed branch and request file are checked; a failed removal is retried and visible", () =>
+  law("RemovedMeansRemoved", "hand-back or cancel removes the box only after the pushed branch and request file are checked; a failed removal is retried and visible", () =>
     Effect.gen(function* () {
       for (const seed of SEEDS) {
         yield* interleave(
