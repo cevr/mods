@@ -1,7 +1,7 @@
 // A scripted pool path for the endpoint laws: one counter shared by local and box requests, a hold that can be set,
 // and an upstream whose chunks arrive one by one and that records an abort. No network, no account.
 import { Effect, Option, Stream } from "effect"
-import type { PoolPath, SessionID, StartedSessions } from "./box-endpoint.ts"
+import type { PoolPath, SessionID, StartedSessions } from "../box-endpoint.ts"
 
 export interface FakePool extends PoolPath {
   /** Requests the pool admitted and sent upstream, local and box alike: the one counter. */

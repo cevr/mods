@@ -76,25 +76,25 @@ breaks one named invariant with its trace.
 
 ## Pool endpoint
 
-A box reaches models as an ordinary provider: base URL `http://127.0.0.1:<boxPort>/v1` in the box, answered by its
-home's pool (every account, paced, counted). Contract: `mods/pool/box-endpoint.ts` (endpoint) and `endpoint.ts` (box
-side); model `BoxEndpoint.tla` (8 configurations: the design and one mutant per guard); owed tests
-`mods/pool/box-endpoint.test.ts`, `endpoint.test.ts`. Transport: instabox's ssh gateway refuses remote forwards, so
-the home opens a direct-tcpip channel through the gateway to the box's own sshd, signs in with a key it minted for
-that box, and holds `-R 127.0.0.1:<boxPort>:127.0.0.1:<homePort>` there; the home listener is loopback only, one
-port per box. Credential: a `bxt_` token minted per box session, read by the box's provider config as
-`{file:<tokenFile>}`; no Secret carries it and no account credential enters the box.
+A box reaches models as an ordinary provider: `http://127.0.0.1:<boxPort>/v1` in the box, answered by its home's
+pool (every account, paced, counted, held). Use it from a script that starts boxes, on any home host running the server:
 
-| Law | Promise |
-| --- | --- |
-| TokenBindsToBox | a token answers only on its own box's forward; never after the box is removed or home restarts |
-| NoKeyInBox | the box holds a loopback URL, a token file and Secret NAMES only |
-| PoolCountsBoxSpend | a box request takes the local sessions' pool path: one counter; a held pool answers 429 with the hold's end |
-| RefusedWithoutToken | no token or a wrong one: 401, nothing forwarded |
-| UnknownSessionRefused | a session this home did not start gets no grant; a port no grant owns answers 401 |
-| StreamsPassThrough | chunks reach the box as they arrive; the box's abort cancels the upstream |
-| EndpointDiesWithHome | a home restart drops forwards and tokens: connection refused, the runner retries; never another path |
+    bun cmd/pool/box-endpoint.ts open <box> --session <home session id>   # JSON: ports, token file, config, run line
+    OPENCODE_CONFIG=~/.config/opencode-box/opencode.json opencode run -m home/deepseek-v4.1-flash "..."   # in the box
+    bun cmd/pool/box-endpoint.ts close <box>        # and: list
 
-Measured (prototype, one Linux box, 10 non-streamed DeepSeek flash requests each): through the forward, median
-1.63 s (0.82 to 1.84); home direct, median 1.26 s (1.02 to 1.64): about 0.4 s added per request. A streamed answer's
-24 chunks arrived over 0.76 s. Stock OpenCode in the box answered `opencode run` through it with no Go key set.
+Endpoint (`mods/pool/box-endpoint.ts`, composed in `cmd/pool/box-endpoint/`): a loopback listener per grant; port AND
+`bxt_` token checked; a request goes through `directPlace` (cmd/pool/server.ts), the function a local session's
+request takes at its `http.request` hook (`pool.place`: account, pacing, holds, the account's run), and its answer
+through `onResponse`, the local `http.response` hook's body. Only opencode-go is served; another provider is refused
+by name. Box side (`endpoint.ts`): the home makes an ed25519 key, installs it in the box (dropping any old endpoint
+line), writes the token file and the provider config (mode 600), and holds `-R 127.0.0.1:<boxPort>:127.0.0.1:<homePort>`
+on ssh to the box's own sshd through the gateway (`ssh -W`; the gateway refuses remote forwards). The ssh's remote
+command reads the home's pipe, so the forward ends with the home process; close ends the ssh, removes the key in the box
+and at home, and the token. Model `BoxEndpoint.tla`; laws `mods/pool/box/endpoint.test.ts`, `endpoint.test.ts`:
+TokenBindsToBox, NoKeyInBox, PoolCountsBoxSpend (one counter; a hold answers 429 with Retry-After at its end),
+RefusedWithoutToken, UnknownSessionRefused, StreamsPassThrough (abort cancels upstream), EndpointDiesWithHome.
+
+Measured on one Linux box: stock `opencode run` answered "ok" through it with no key in the box; a request through the
+forward took about 0.4 s more than a direct one (median 1.63 s against 1.26 s over 10 requests); the account's `live`
+went 0 to 1 and its meters were read after the box's requests.

@@ -177,6 +177,7 @@
         "@dotfiles/decider": "workspace:*",
         "@dotfiles/opencode-acp-agent": "workspace:*",
         "@dotfiles/opencode-anthropic-auth": "workspace:*",
+        "@dotfiles/opencode-box": "workspace:*",
         "@dotfiles/opencode-pool": "workspace:*",
         "@dotfiles/opencode-questions": "workspace:*",
         "@dotfiles/opencode-status": "workspace:*",
@@ -317,6 +318,10 @@
     },
     "mods/auto-title": {
       "name": "@dotfiles/opencode-auto-title",
+      "version": "0.0.0",
+    },
+    "mods/box": {
+      "name": "@dotfiles/opencode-box",
       "version": "0.0.0",
     },
     "mods/btw": {
@@ -592,6 +597,8 @@
     "@dotfiles/opencode-anthropic-auth": ["@dotfiles/opencode-anthropic-auth@workspace:mods/anthropic-auth"],
 
     "@dotfiles/opencode-auto-title": ["@dotfiles/opencode-auto-title@workspace:mods/auto-title"],
+
+    "@dotfiles/opencode-box": ["@dotfiles/opencode-box@workspace:mods/box"],
 
     "@dotfiles/opencode-btw": ["@dotfiles/opencode-btw@workspace:mods/btw"],
 

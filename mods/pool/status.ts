@@ -140,6 +140,12 @@ export const POOL_HAND = {
   methods: {
     holds: { input: { type: "object" }, output: { type: "object" } },
     lift: { input: { type: "object", properties: { pool: { type: "string" }, account: { type: "string" }, model: { type: "string" } }, required: ["pool"] }, output: { type: "object" } },
+    /** Give an instabox box the pool (cmd/pool/box-endpoint.ts): a grant, its forward, its token file and provider config. */
+    boxOpen: { input: { type: "object", properties: { box: { type: "string" }, session: { type: "string" }, provider: { type: "string" } }, required: ["box", "session"] }, output: { type: "object" } },
+    /** End a box's grant: its forward, its key in the box and at home, its token. */
+    boxClose: { input: { type: "object", properties: { box: { type: "string" } }, required: ["box"] }, output: { type: "object" } },
+    /** The grants held now. */
+    boxList: { input: { type: "object" }, output: { type: "object" } },
   },
   events: {},
 } as const

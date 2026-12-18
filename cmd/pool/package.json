@@ -11,6 +11,7 @@
     "@dotfiles/decider": "workspace:*",
     "@dotfiles/opencode-acp-agent": "workspace:*",
     "@dotfiles/opencode-anthropic-auth": "workspace:*",
+    "@dotfiles/opencode-box": "workspace:*",
     "@dotfiles/opencode-pool": "workspace:*",
     "@dotfiles/opencode-questions": "workspace:*",
     "@dotfiles/opencode-status": "workspace:*"

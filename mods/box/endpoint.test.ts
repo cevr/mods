@@ -1,13 +1,14 @@
-// The box side of the pool endpoint (endpoint.ts; model BoxEndpoint.tla): owed laws, red with
-// "not implemented: <Law>" until the box side's layer lands; green in the gate as expected failures.
+// The box side of the pool endpoint (endpoint.ts; model BoxEndpoint.tla), over the fake instabox, fake ssh seams
+// (endpoint.fake.ts) and the endpoint over a fake pool path.
 import { describe, expect } from "bun:test"
 import { Effect, Layer, Option } from "effect"
-import { layer as endpointLayer } from "../pool/box-endpoint.ts"
-import { fakePool, startedSessions } from "../pool/box-endpoint.fake.ts"
+import { BoxEndpoint, layer as endpointLayer } from "../pool/box-endpoint.ts"
+import { fakePool, startedSessions } from "../pool/box/endpoint.fake.ts"
 import { BoxModels, type BoxModelAccess, type BoxModelsService, layer } from "./endpoint.ts"
 import { fakeInstabox, type FakeInstabox } from "./fake.ts"
 import { boxNameOf, CREATE_CREDENTIAL, secretName } from "./instabox.ts"
-import { owedLaw } from "./owed.ts"
+import { it } from "effect-bun-test"
+import { fakeSeams } from "./endpoint.fake.ts"
 
 /** A stand-in for a home account credential: it must never appear in anything a box can read. */
 const ACCOUNT_KEY = "sk-home-account-0123456789abcdef"
@@ -21,14 +22,19 @@ const withModels = (fake: FakeInstabox, body: (models: BoxModelsService) => Effe
     Effect.gen(function* () {
       return yield* body(yield* BoxModels)
     }),
-    Layer.provide(layer(fake), endpointLayer(fakePool(), startedSessions(["ses_a", "ses_b"]))),
+    Layer.provide(
+      Layer.unwrap(Effect.gen(function* () {
+        return layer(fake, fakeSeams(yield* BoxEndpoint))
+      })),
+      endpointLayer(fakePool(), startedSessions(["ses_a", "ses_b"])),
+    ),
   )
 
 const boxed = (fake: FakeInstabox, session: string) =>
   fake.create({ name: boxNameOf(session), role: "worker", secrets: [secretName("GH_TOKEN")] })
 
 describe("box endpoint seam laws", () => {
-  owedLaw("NoKeyInBox", "a box holds a loopback URL, its token file and Secret names: no account credential is reachable", () =>
+  it.effect("NoKeyInBox: a box holds a loopback URL, its token file and Secret names: no account credential is reachable", () =>
     Effect.gen(function* () {
       expect(accessFields).toBe(true)
       const fake = fakeInstabox()
@@ -48,7 +54,7 @@ describe("box endpoint seam laws", () => {
     }),
   )
 
-  owedLaw("TokenBindsToBox", "a box's token works through its own forward only, and is refused once its box is closed", () =>
+  it.effect("TokenBindsToBox: a box's token works through its own forward only, and is refused once its box is closed", () =>
     Effect.gen(function* () {
       const fake = fakeInstabox()
       const a = yield* boxed(fake, "ses_a")
@@ -68,7 +74,7 @@ describe("box endpoint seam laws", () => {
     }),
   )
 
-  owedLaw("EndpointDiesWithHome", "a home restart drops the forward: the box sees connection refused, never another path", () =>
+  it.effect("EndpointDiesWithHome: a home restart drops the forward: the box sees connection refused, never another path", () =>
     Effect.gen(function* () {
       const fake = fakeInstabox()
       const a = yield* boxed(fake, "ses_a")

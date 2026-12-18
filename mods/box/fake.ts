@@ -52,7 +52,7 @@ const ok = (stdout: string, exitCode: number): ExecResult => ({ exitCode, stdout
 const GIT_PUSH = /\bgit\s+push\b/
 const CHECK = /\b(test\s+-f|ls-remote|check-left)\b/
 const REQUEST = /\brequest\b/i
-const CAT_WRITE = /^cat\s*>\s*(\S+)/
+const CAT_WRITE = /(?:^|;\s*)cat\s*>\s*(\S+)\s*$/
 const ECHO_WRITE = /^(?:echo|printf)\s+(.+?)\s*>\s*(\S+)/
 const CAT_READ = /^cat\s+(\S+)/
 

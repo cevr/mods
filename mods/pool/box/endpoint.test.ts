@@ -1,11 +1,10 @@
-// The pool endpoint's owed laws (mods/box/BoxEndpoint.tla states them as invariants): each runs now, fails with
-// "not implemented: <Law>" because box-endpoint.ts's layer is a stub, and is green in the gate as an expected
-// failure (bun's test.failing). When a law starts passing the test turns red: remove .failing then.
+// The pool endpoint's laws (mods/box/BoxEndpoint.tla states them as invariants), over a fake pool path and the
+// in-memory listener.
 import { describe, expect } from "bun:test"
 import { Clock, Effect, Option, Stream } from "effect"
-import { owedLaw as owed } from "./owed.ts"
-import { BoxEndpoint, type BoxEndpointService, type EndpointRequest, layer } from "./box-endpoint.ts"
-import { CHUNKS, fakePool, type FakePool, startedSessions } from "./box-endpoint.fake.ts"
+import { it } from "effect-bun-test"
+import { BoxEndpoint, type BoxEndpointService, type EndpointRequest, layer } from "../box-endpoint.ts"
+import { CHUNKS, fakePool, type FakePool, startedSessions } from "./endpoint.fake.ts"
 
 const BODY = new TextEncoder().encode('{"model":"law-model","stream":true,"messages":[{"role":"user","content":"say ok"}]}')
 
@@ -21,7 +20,7 @@ const withEndpoint = (pool: FakePool, body: (endpoint: BoxEndpointService) => Ef
   Effect.provide(Effect.gen(function* () { return yield* body(yield* BoxEndpoint) }), layer(pool, startedSessions(["ses_a", "ses_b"])))
 
 describe("pool endpoint laws", () => {
-  owed("RefusedWithoutToken", "no token or a wrong one answers 401 and forwards nothing", () => {
+  it.effect("RefusedWithoutToken: no token or a wrong one answers 401 and forwards nothing", () => {
     const pool = fakePool()
     return withEndpoint(pool, (endpoint) =>
       Effect.gen(function* () {
@@ -37,7 +36,7 @@ describe("pool endpoint laws", () => {
     )
   })
 
-  owed("UnknownSessionRefused", "a session this home did not start gets no grant, and a port no grant owns answers 401", () => {
+  it.effect("UnknownSessionRefused: a session this home did not start gets no grant, and a port no grant owns answers 401", () => {
     const pool = fakePool()
     return withEndpoint(pool, (endpoint) =>
       Effect.gen(function* () {
@@ -51,7 +50,7 @@ describe("pool endpoint laws", () => {
     )
   })
 
-  owed("TokenBindsToBox", "a token answers only on its own box's forward, and never after the box is removed or home restarts", () => {
+  it.effect("TokenBindsToBox: a token answers only on its own box's forward, and never after the box is removed or home restarts", () => {
     const pool = fakePool()
     return withEndpoint(pool, (endpoint) =>
       Effect.gen(function* () {
@@ -70,7 +69,7 @@ describe("pool endpoint laws", () => {
     )
   })
 
-  owed("PoolCountsBoxSpend", "a box request takes the pool path a local one takes: one counter; a held pool answers 429 with the hold's end", () => {
+  it.effect("PoolCountsBoxSpend: a box request takes the pool path a local one takes: one counter; a held pool answers 429 with the hold's end", () => {
     const pool = fakePool()
     return withEndpoint(pool, (endpoint) =>
       Effect.gen(function* () {
@@ -89,7 +88,7 @@ describe("pool endpoint laws", () => {
     )
   })
 
-  owed("StreamsPassThrough", "chunks reach the box as the upstream emits them; the box's abort cancels the upstream", () => {
+  it.effect("StreamsPassThrough: chunks reach the box as the upstream emits them; the box's abort cancels the upstream", () => {
     const pool = fakePool()
     return withEndpoint(pool, (endpoint) =>
       Effect.gen(function* () {
