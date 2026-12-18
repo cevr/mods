@@ -1,12 +1,12 @@
 // accept: deep (real OpenCode booted three times per case, one implementor turn before and one after a restart)
 // Real OpenCode (the fork's `serve --service`, from source) with an Anthropic login, the Anthropic auth plugin, the
-// pool and a scratch role (testbeds/cache-role: the implementor, its own lifetime 3 s, so its cache
-// mark is past its keep window in seconds, as the pool's 1 h is in a day), against the fake Anthropic recording each
+// pool and a scratch role (testbeds/cache-role: the implementor, its own lifetime 1 ms, so its cache
+// mark is past its keep window at once, as the pool's 1 h is in a day), against the fake Anthropic recording each
 // request's cache_control ttl. A session whose prompt has grown past the provider's size line (anthropic/data.ts
 // `cache.grown`, 80k) asks the hour on its next write after the server restarted past its mark's keep window: the
 // pool sizes it by the session's stored usage, which the restart keeps. A small session asks its own lifetime.
 import { describe } from "bun:test"
-import { Clock, Data, Effect, Exit, FileSystem, Option, Schedule, Scope, Schema, Stream } from "effect"
+import { Clock, Effect, Exit, FileSystem, Option, Scope, Schema, Stream } from "effect"
 import { expect, it } from "effect-bun-test"
 import { Base64 } from "effect/encoding"
 import { ChildProcessSpawner } from "effect/process"
@@ -21,13 +21,9 @@ import { ready } from "./service.ts"
 import { hangGuard } from "./hang-guard.ts"
 
 const HOUR = 3_600_000
-/** The scratch role's own lifetime (role-plugin/server.ts): its mark's keep window, with the pool's 1 ms. */
-const ROLE_LIFE_MS = 3_000
 /** The scratch role's plugin directory, beside the pool's in the repository. */
 const rolePlugin = `${poolPlugin}/../../testbeds/cache-role`
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
-
-class NotYet extends Data.TaggedError("NotYet")<{ readonly left: number }> {}
 
 interface Client {
   readonly session: {
@@ -124,13 +120,8 @@ const turnsAcrossRestart = (root: string, write: number) =>
     const before = turns.length
     yield* Scope.close(first.scope, Exit.void)
     yield* fs.remove(serviceFile).pipe(Effect.ignore)
-    // The mark's keep window passes while the server is down (the clock read until it has): the restarted pool prunes
-    // the mark when it starts.
-    const written = yield* Clock.currentTimeMillis
-    yield* Clock.currentTimeMillis.pipe(
-      Effect.filterOrFail((at) => at > written + ROLE_LIFE_MS + 1_000, (at) => new NotYet({ left: written + ROLE_LIFE_MS + 1_000 - at })),
-      Effect.retry({ schedule: Schedule.spaced("250 millis"), times: 40 }),
-    )
+    // The mark's keep window (the role's 1 ms) has passed by the time the server is up again: the restarted pool
+    // prunes the mark when it starts.
     const second = yield* boot
     yield* turn(second.client, session.id, "say hello again")
     yield* Scope.close(second.scope, Exit.void)
