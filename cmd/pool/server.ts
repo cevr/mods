@@ -134,7 +134,7 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Match, Option, Queue, Record as Rec, Ref, Result, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Match, Option, Queue, Record as Rec, Ref, Result, Schedule, Schema, Semaphore, Stream } from "effect"
 import { type AccountsHeld, heldMessage, type ModelUnavailable, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
 import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld, nextRetryAt } from "@dotfiles/opencode-pool/pace"
@@ -1834,19 +1834,29 @@ export const make = <R = never,>(
           }
         }),
       }
-      // In the plugin's scope: its end (the server stops) ends every grant. Built here, it starts nothing until a grant.
+      // In the plugin's scope: its end (the server stops) ends every grant. Built at the first box call, once: a server
+      // that never serves a box makes no file and runs no process for it.
       const pluginScope = yield* Effect.scope
-      const boxServicesBuilt = yield* Effect.result(boxServices(boxPath, {
+      const boxServicesMade = yield* Ref.make(Option.none<Result.Result<BoxServices, Error>>())
+      const boxServicesOnce = yield* Semaphore.make(1)
+      const buildBoxServices = Effect.result(boxServices(boxPath, {
         has: (session) => Option.match(Schema.decodeUnknownOption(HostSessionID)(session), {
           onNone: () => Effect.succeed(false),
           onSome: (sessionID) => ctx.session.get({ sessionID }).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
         }),
       }, pluginScope))
+      const boxServicesBuilt = boxServicesOnce.withPermits(1)(Effect.gen(function* () {
+        const made = yield* Ref.get(boxServicesMade)
+        if (Option.isSome(made)) return made.value
+        const built = yield* buildBoxServices
+        yield* Ref.set(boxServicesMade, Option.some(built))
+        return built
+      }))
       const boxesOr = <A>(use: (services: BoxServices) => Effect.Effect<A>) =>
-        Result.match(boxServicesBuilt, {
+        Effect.flatMap(boxServicesBuilt, (built) => Result.match(built, {
           onSuccess: use,
           onFailure: (error) => Effect.succeed<A | { readonly ok: false; readonly error: string }>({ ok: false, error: `the box endpoint cannot start here: ${error.message}` }),
-        })
+        }))
 
       if (meters.size > 0)
         yield* ctx.session.hook("experimental.ws.receive", (event) =>
