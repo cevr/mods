@@ -1,10 +1,12 @@
-// The pure lineage helpers: a box name's format and parse round-trip, so list() alone rebuilds the tree, and the
-// create credential is selected by role (orchestrators only, never leaf workers). Green now: no service needed.
+// The pure lineage helpers: a box name fits instabox's name rule for any ids, two lineages never share a name, and the
+// lineage round-trips through what a listed box shows (its name and metadata), so a box whose record is lost is still
+// known as ours; the create credential is selected by role (orchestrators only, never leaf workers).
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { boxNameOf, CREATE_CREDENTIAL, formatBoxName, parseBoxName, ROOT_HOST, secretName, secretsForRole, type Lineage } from "./instabox.ts"
+import { BOX_NAME_RULE, boxNameOf, CREATE_CREDENTIAL, formatBoxName, lineageOf, METADATA, metadataOf, ROOT_HOST, secretName, secretsForRole, type Lineage } from "./instabox.ts"
+import { sha256Hex } from "./sha256.ts"
 
-const ALPHABET = "abcXYZ019 ./-_~é"
+const ALPHABET = "abcXYZ019 ./-_~é✓\u0000"
 
 const seeded = (seed: number) => {
   let state = seed >>> 0
@@ -25,20 +27,41 @@ const randomText = (random: () => number, maxLength: number): string => {
 }
 
 describe("box lineage names", () => {
-  test("formatBoxName and parseBoxName round-trip over random lineages", () => {
-    const random = seeded(20261217)
-    for (let index = 0; index < 500; index++) {
-      const lineage: Lineage = { root: randomText(random, 12), parent: randomText(random, 12), session: randomText(random, 16) }
+  test("for any ids the name fits instabox's rule, two lineages never share one, and the lineage round-trips through a listed box", () => {
+    const random = seeded(20261218)
+    const names = new Map<string, string>()
+    // Real ids (ses_ and 26 base62), and arbitrary text up to 300 characters, the separator included.
+    const lineages: Array<Lineage> = [{ root: ROOT_HOST, parent: ROOT_HOST, session: "ses_2f8a7c1e3ffeX9qLmZt0aBcDeF" }, { root: "", parent: "", session: "" }]
+    for (let index = 0; index < 2000; index++) lineages.push({ root: randomText(random, 40), parent: randomText(random, 80), session: randomText(random, 300) })
+    for (const lineage of lineages) {
       const name = formatBoxName(lineage)
-      expect(name.startsWith("box-")).toBe(true)
-      expect(Option.getOrNull(parseBoxName(name))).toEqual(lineage)
+      expect(name).toMatch(BOX_NAME_RULE)
+      expect(name.length).toBeLessThanOrEqual(63)
       expect(boxNameOf(lineage.session, lineage.parent, lineage.root)).toBe(name)
+      const key = [lineage.root, lineage.parent, lineage.session].join("\u0000")
+      const seen = Option.fromUndefinedOr(names.get(name))
+      expect(Option.getOrElse(seen, () => key)).toBe(key)
+      names.set(name, key)
+      expect(lineageOf({ name, state: "ready", metadata: metadataOf(lineage) })).toEqual(Option.some(lineage))
     }
+    // Fields that differ only in where the separator falls still name different boxes.
+    expect(formatBoxName({ root: "a", parent: "b", session: "c" })).not.toBe(formatBoxName({ root: "a", parent: "", session: "b\u0000c" }))
   })
 
-  test("parseBoxName refuses names not made by formatBoxName", () => {
-    const bad = ["", "box-", "box-zz", "box-61.62", "box-61.62.63.64", "box-6.62.63", "box-zz.62.63", "box-.62.63", "box-61..63", "box-61.62.63 ", "BOX-61.62.63"]
-    for (const name of bad) expect(Option.isNone(parseBoxName(name))).toBe(true)
+  test("a listed box is ours only when its metadata's lineage names it: other boxes, renamed ones and edited metadata are not", () => {
+    const lineage: Lineage = { root: "h0", parent: ROOT_HOST, session: "ses_a" }
+    const name = formatBoxName(lineage)
+    expect(Option.isNone(lineageOf({ name, state: "ready" }))).toBe(true)
+    expect(Option.isNone(lineageOf({ name: "ergo-like-box", state: "ready", metadata: metadataOf(lineage) }))).toBe(true)
+    expect(Option.isNone(lineageOf({ name, state: "ready", metadata: { ...metadataOf(lineage), [METADATA.session]: "ses_b" } }))).toBe(true)
+    const { [METADATA.parent]: _dropped, ...partial } = metadataOf(lineage)
+    expect(Option.isNone(lineageOf({ name, state: "ready", metadata: partial }))).toBe(true)
+  })
+
+  test("the digest is SHA-256", () => {
+    expect(sha256Hex("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    expect(sha256Hex("a".repeat(1000))).toBe("41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3")
   })
 
   test("boxNameOf defaults to the root host as root and parent", () => {

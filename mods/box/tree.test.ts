@@ -2,7 +2,7 @@
 // fake instabox provider. A box started with role orchestrator runs its own server and is a starter too.
 import { describe, expect } from "bun:test"
 import { Effect, Option } from "effect"
-import { boxNameOf, CREATE_CREDENTIAL, parseBoxName, ROOT_HOST, secretName, type BoxName } from "./instabox.ts"
+import { boxNameOf, CREATE_CREDENTIAL, lineageOf, ROOT_HOST, secretName, type BoxName } from "./instabox.ts"
 import { fakeInstabox } from "./fake.ts"
 import { owedLaw } from "./owed.ts"
 import { withTree } from "./scenario.ts"
@@ -63,7 +63,7 @@ describe("box tree laws", () => {
     }),
   )
 
-  owedLaw("LineageNames", "every box name determines its root, parent and session, so list() alone rebuilds the tree", () =>
+  owedLaw("LineageNames", "every listed box shows its root, parent and session (its metadata, checked against its name), so list() alone rebuilds the tree", () =>
     Effect.gen(function* () {
       const fake = fakeInstabox()
       yield* withTree(fake, options, (tree) =>
@@ -74,7 +74,7 @@ describe("box tree laws", () => {
           yield* tree.reconcile("ses_a")
           const listed = yield* tree.list()
           expect(listed.length).toBe(2)
-          const parsed = listed.map((info) => parseBoxName(info.name))
+          const parsed = listed.map(lineageOf)
           expect(parsed.every(Option.isSome)).toBe(true)
           const lineages = parsed.filter(Option.isSome).map((option) => option.value)
           const a = Option.fromUndefinedOr(lineages.find((lineage) => lineage.session === "ses_a"))

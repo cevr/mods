@@ -23,12 +23,12 @@ export type ToolCall =
   | { readonly tool: "read"; readonly path: string }
   | { readonly tool: "shell"; readonly argv: ReadonlyArray<string>; readonly stdin?: string }
 
-export type ToolReason = "box-creating" | "box-paused" | "box-not-ready" | "cert-expired" | "box-removing"
+export type ToolReason = "box-creating" | "box-paused" | "box-not-ready" | "cert-expired" | "box-removing" | "create-failed"
 
 export type ToolResult =
   | { readonly kind: "ran"; readonly exitCode: number; readonly stdout: string; readonly stderr?: string; readonly bytes?: Uint8Array }
   | { readonly kind: "waited"; readonly reason: ToolReason }
-  | { readonly kind: "failed"; readonly reason: ToolReason }
+  | { readonly kind: "failed"; readonly reason: ToolReason; readonly detail?: string }
 
 export type SessionStatus = "held" | "queued" | "creating" | "running" | "waiting" | "handback" | "cancelled" | "deleted" | "unknown"
 
