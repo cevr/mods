@@ -53,8 +53,9 @@ export const main = Effect.fn("BoxImage.main")(function* (argv: ReadonlyArray<st
         const ready = yield* Clock.currentTimeMillis
         yield* Console.log(`box-image: box ready in ${seconds(started, ready)}`)
         yield* need(INSTABOX, ["push", box, path.join(root, "scripts/box-image.sh"), "/data/home/box-image.sh"], root, "instabox push")
-        const job = jobOf(yield* need(INSTABOX, ["exec", "--background", box, "--", "bash", "box-image.sh", MODS_URL, mods, FORK_URL, fork], root, "instabox exec"))
-        if (Option.isNone(job)) return yield* new Failed({ code: 2, why: "instabox exec named no job" })
+        const launched = yield* run(INSTABOX, ["exec", "--background", box, "--", "bash", "box-image.sh", MODS_URL, mods, FORK_URL, fork], root)
+        const job = jobOf(`${launched.out}${launched.err}`)
+        if (Option.isNone(job)) return yield* new Failed({ code: 2, why: `instabox exec named no job: ${launched.err.trim()}` })
         yield* runShown(INSTABOX, ["jobs", "logs", box, job.value, "-f"], root)
         const setup = yield* run(INSTABOX, ["jobs", "wait", box, job.value], root)
         if (setup.code !== 0) return yield* new Failed({ code: 1, why: `the box's setup exited ${setup.code}` })

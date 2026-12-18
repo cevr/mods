@@ -88,8 +88,9 @@ export const main = Effect.fn("CheckInBox.main")(function* (argv: ReadonlyArray<
         if (bundled) yield* need(INSTABOX, ["push", box, bundle, "/data/home/check.bundle"], root, "instabox push")
         yield* need(INSTABOX, ["push", box, path.join(root, "scripts/check-in-box.sh"), "/data/home/check-in-box.sh"], root, "instabox push")
         const args = ["bash", "check-in-box.sh", head, Option.getOrElse(base, () => "-"), baseCommit]
-        const job = jobOf(yield* need(INSTABOX, ["exec", "--background", box, "--", ...args], root, "instabox exec"))
-        if (Option.isNone(job)) return yield* new Failed({ code: 2, why: "instabox exec named no job" })
+        const launched = yield* run(INSTABOX, ["exec", "--background", box, "--", ...args], root)
+        const job = jobOf(`${launched.out}${launched.err}`)
+        if (Option.isNone(job)) return yield* new Failed({ code: 2, why: `instabox exec named no job: ${launched.err.trim()}` })
         yield* Console.log(`check-in-box: gate job ${job.value} started ${seconds(ready, yield* Clock.currentTimeMillis)} after ready`)
         const ended = yield* Effect.gen(function* () {
           yield* runShown(INSTABOX, ["jobs", "logs", box, job.value, "-f"], root)

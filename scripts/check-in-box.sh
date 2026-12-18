@@ -6,6 +6,10 @@
 set -uo pipefail
 head=$1 base=$2 base_commit=$3
 cd "$HOME/mods" || exit 2
+# Git makes an identity from the host's domain name when no config names one, as a Mac's `.local` name gives it;
+# a box's host name has no domain, so this box's gets one.
+host=$(hostname)
+grep -q " $host.box " /etc/hosts || echo "127.0.1.1 $host.box $host" | sudo tee -a /etc/hosts >/dev/null
 if [ -f "$HOME/check.bundle" ]; then
   git fetch -q "$HOME/check.bundle" '+refs/check-in-box/*:refs/check-in-box/*' || exit 2
 fi
