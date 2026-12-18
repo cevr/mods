@@ -18,7 +18,9 @@ import { runner, type Run } from "@dotfiles/opencode-box/process/run"
 import { ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
 import { Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
 import { layer } from "@dotfiles/opencode-box/supervisor"
-import { DENY_RULES, type Sessions, wire } from "./server.ts"
+import { PERMISSIONS } from "../../scripts/agents.ts"
+import { gitInit } from "../../tests/git-repo.ts"
+import { BOX_RULES, type Sessions, wire } from "./server.ts"
 
 const PARENT = "ses_parent"
 const CHILD = "ses_child"
@@ -49,7 +51,7 @@ const memorySessions = () => {
     box: (session, place) =>
       Effect.sync(() => {
         places.set(session, place)
-        rules.set(session, DENY_RULES)
+        rules.set(session, BOX_RULES)
       }),
     notify: (_session, text) => Effect.sync(() => void told.push(text)),
   }
@@ -66,7 +68,7 @@ const world = Effect.gen(function* () {
   const unit = path.join(dir, "home", "unit")
   yield* fs.makeDirectory(workspace, { recursive: true })
   yield* fs.makeDirectory(unit, { recursive: true })
-  yield* ok(run, workspace, "git", "init", "-q", "-b", "unit")
+  yield* Effect.sync(() => gitInit(workspace, ["-q", "-b", "unit"]))
   yield* ok(run, workspace, "git", "config", "user.name", "Home")
   yield* ok(run, workspace, "git", "config", "user.email", "home@example.invalid")
   yield* fs.writeFileString(path.join(workspace, "a.txt"), "one\n")
@@ -105,7 +107,21 @@ const INPUTS: Readonly<Record<RoutedTool, Readonly<Record<string, string | boole
   job: { command: "touch made-here" },
 }
 
+/** The host's permission rule match (packages/core permission/policy.ts): the LAST rule matching the action wins. */
+const allowed = (rules: ReadonlyArray<{ readonly action: string; readonly effect: string }>, action: string) =>
+  Option.exists(Option.fromUndefinedOr(rules.findLast((rule) => rule.action === "*" || rule.action === action || (rule.action.endsWith("*") && action.startsWith(rule.action.slice(0, -1))))), (rule) => rule.effect === "allow")
+
 describe("the box plugin", () => {
+  it.live("a boxed role is offered its routed tools, glob and grep with them, and never the kernel or Code Mode", () =>
+    Effect.sync(() => {
+      const rules = [...PERMISSIONS, ...BOX_RULES]
+      for (const tool of ["shell", "read", "edit", "glob", "grep", "skill"]) expect([tool, allowed(rules, tool)]).toEqual([tool, true])
+      for (const tool of ["kernel", "execute", "webfetch", "patch", "machine_list", "work"]) expect([tool, allowed(rules, tool)]).toEqual([tool, false])
+      // Without a box the role's own rules stand: no glob or grep (search goes through its shell there).
+      expect([allowed(PERMISSIONS, "glob"), allowed(PERMISSIONS, "grep"), allowed(PERMISSIONS, "kernel")]).toEqual([false, false, true])
+    }),
+  )
+
   it.live("without box nothing changes: the subagent, every routed tool and the guard act as the host's own", () =>
     Effect.gen(function* () {
       const { run, boxes, fake } = yield* world

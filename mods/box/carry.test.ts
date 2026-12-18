@@ -6,6 +6,7 @@ import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe, expect } from "bun:test"
 import { it } from "effect-bun-test"
 import { Context, Effect, FileSystem, Layer, Option, Path } from "effect"
+import { gitInit } from "../../tests/git-repo.ts"
 import { carry } from "./carry.ts"
 import { dirRunner } from "./dir.fixture.ts"
 import { fakeInstabox } from "./fake.ts"
@@ -33,7 +34,7 @@ const scratch = Effect.gen(function* () {
   const unit = path.join(dir, "home", "unit")
   yield* fs.makeDirectory(workspace, { recursive: true })
   yield* fs.makeDirectory(unit, { recursive: true })
-  yield* ok(run, workspace, "git", "init", "-q", "-b", "unit")
+  yield* Effect.sync(() => gitInit(workspace, ["-q", "-b", "unit"]))
   yield* ok(run, workspace, "git", "config", "user.name", "Home")
   yield* ok(run, workspace, "git", "config", "user.email", "home@example.invalid")
   yield* fs.writeFileString(path.join(workspace, "a.txt"), "one\n")

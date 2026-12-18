@@ -25,7 +25,7 @@ import * as Files from "@dotfiles/opencode-box/files"
 import { secretName, type SessionID } from "@dotfiles/opencode-box/instabox"
 import type { Place } from "@dotfiles/opencode-box/place"
 import { runner, type Run } from "@dotfiles/opencode-box/process/run"
-import { type Answer, allowedInBox, BoxToolRefused, DENIED, type InBox, inBox, isRouted, type Patience, ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
+import { type Answer, allowedInBox, BoxToolRefused, DENIED, type InBox, inBox, isRouted, OFFERED, type Patience, ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
 import { makeRuns, type Runs } from "@dotfiles/opencode-box/runs"
 import { type BoxConfig, Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
 import { layer as supervisor } from "@dotfiles/opencode-box/supervisor"
@@ -135,8 +135,14 @@ export const routeCall = (runs: Runs, run: InBox, session: SessionID, place: Pla
   return Effect.flatMap(decoded(GrepInput, input, tool), (given) => Files.grep(run, place, given))
 }
 
-/** The rules a boxed child's session adds: every DENIED tool denied, so the host offers its usual tools, not the kernel. */
-export const DENY_RULES = DENIED.map((action) => ({ action, resource: "*", effect: "deny" as const }))
+/**
+ * The rules a boxed child's session adds after its agent's: every DENIED tool denied (the kernel and Code Mode's execute
+ * first, so the host offers the direct tools, which are routed), and OFFERED (glob, grep) allowed, to run in its box.
+ */
+export const BOX_RULES = [
+  ...DENIED.map((action) => ({ action, resource: "*", effect: "deny" as const })),
+  ...OFFERED.map((action) => ({ action, resource: "*", effect: "allow" as const })),
+]
 
 const textOf = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim()
 
@@ -291,7 +297,7 @@ const hostSessions = (ctx: Plugin.Context): Sessions => ({
       const sessionID = yield* decodeSessionID(session)
       const found = yield* ctx.session.get({ sessionID })
       const metadata = Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({}))
-      const permissions = [...Option.getOrElse(Option.fromUndefinedOr(found.permissions), () => []), ...DENY_RULES]
+      const permissions = [...Option.getOrElse(Option.fromUndefinedOr(found.permissions), () => []), ...BOX_RULES]
       const kept = { directory: place.directory, ...Option.match(Option.fromUndefinedOr(place.unit), { onNone: () => ({}), onSome: (unit) => ({ unit }) }) }
       yield* ctx.session.update({ sessionID, metadata: { ...metadata, [BOX_KEY]: kept }, permissions })
     }).pipe(Effect.catchCause((cause) => Effect.fail(new Tool.Error({ message: `box: could not box the subagent ${session}: ${Cause.pretty(cause)}` })))),
