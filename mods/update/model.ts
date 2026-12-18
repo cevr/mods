@@ -273,10 +273,13 @@ const steps: (reason: string) => Effect.Effect<Outcome, never, Builds | Service 
 
   const restartAndRead = Effect.fn("Update.restartAndRead")(function* (stage: Stage, before: ReadonlyArray<string>) {
     yield* log.line(`handoff (${stage}): restarting the service`)
+    yield* log.line(`handoff (${stage}): ${service.environment}`)
     const restarted = yield* service.restart.pipe(Effect.as(Option.none<Health>()), Effect.catch((failed) => Effect.succeed(Option.some(failedStep("service restart")(failed)))))
     const health = yield* Option.match(restarted, { onNone: () => healthNow(before), onSome: Effect.succeed })
     yield* log.line(`handoff (${stage}): ${describeHealth(health)}`)
     yield* log.line(`handoff (${stage}): ${digestSaid(yield* service.digest)}`)
+    const session = yield* service.session
+    if (Option.isSome(session)) yield* log.line(`handoff (${stage}): session environment: ${session.value}`)
     return health
   })
 

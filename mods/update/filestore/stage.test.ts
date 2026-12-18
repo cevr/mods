@@ -207,6 +207,8 @@ describe("the launcher a stage and the handoff leave", () => {
                 }),
                 logins: Effect.succeed([]),
                 digest: Effect.succeed(Option.none()),
+                environment: "session environment: nothing added on darwin",
+                session: Effect.succeed(Option.none()),
               }),
             ),
             Layer.succeed(
@@ -377,6 +379,8 @@ describe("daily by hand on a from-scratch host", () => {
                   read: Effect.succeed({ configured: [], listed: [], accounts: Option.some(1), providers: [], logins: [], placement: Option.none() }),
                   logins: Effect.succeed([]),
                   digest: Effect.succeed(Option.none()),
+                  environment: "session environment: nothing added on darwin",
+                  session: Effect.succeed(Option.none()),
                 }),
               ),
               Layer.succeed(
@@ -530,6 +534,8 @@ describe("daily by hand on a from-scratch host", () => {
                   read: Effect.succeed({ configured: [], listed: [], accounts: Option.some(1), providers: [], logins: [], placement: Option.none() }),
                   logins: Effect.succeed([]),
                   digest: Effect.succeed(Option.none()),
+                  environment: "session environment: nothing added on darwin",
+                  session: Effect.succeed(Option.none()),
                 }),
               ),
               Layer.succeed(

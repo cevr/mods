@@ -245,6 +245,16 @@ export class Service extends Context.Service<
      * logs it and warns on a sick or silent digest; it never counts toward the build's health.
      */
     readonly digest: Effect.Effect<Option.Option<string>>
+    /**
+     * The session environment the restart gives the service (`session-env.ts` `sessionHeal`): the
+     * line that says which names it added, or why not. The handoff logs it before the restart.
+     */
+    readonly environment: string
+    /**
+     * How the running service's own environment stands on Linux (`ok`, or the session names it lacks),
+     * read from its `/proc/<pid>/environ`; none elsewhere or when it does not read. The handoff logs it.
+     */
+    readonly session: Effect.Effect<Option.Option<string>>
   }
 >()("dotfiles-opencode/update/Service") {}
 

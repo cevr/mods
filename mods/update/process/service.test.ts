@@ -1,8 +1,58 @@
 import { describe, expect, test } from "bun:test"
-import { Option } from "effect"
+import { Effect, Option } from "effect"
 import { Health, healthOf } from "../health.ts"
 import { proven, recordText } from "../record.ts"
-import { accountsOf, configuredBy, configuredOf, connectedOf, listedOf, pooledOf, providersOf, serverConfigsOf } from "./service.ts"
+import { it } from "effect-bun-test"
+import { settingsFor } from "./install.ts"
+import { accountsOf, configuredBy, configuredOf, connectedOf, listedOf, pidOf, pooledOf, providersOf, restartPlace, serverConfigsOf, sessionOf } from "./service.ts"
+
+const SETTINGS = settingsFor({ host: "h", home: "/h", state: "/h/.local/state", checkout: "/h/dotfiles", fork: "/h/opencode", bun: "/h/bin/bun", resident: "/h/resident", launcher: "/h/bin/opencode" })
+const STEP_ENV = { PATH: "/h/bin:/usr/bin", OPENCODE_DEV: "/h/opencode" }
+const LINGER = { platform: "linux", uid: Option.some(1000), present: ["/run/user/1000", "/run/user/1000/bus"] }
+
+describe("the environment the handoff gives the service's restart", () => {
+  test("a handoff run from a cron-started service gives the restart the user's session names", () => {
+    const { place, said } = restartPlace(SETTINGS, STEP_ENV, { HOME: "/h", PATH: "/usr/bin" }, LINGER)
+    expect(place).toEqual({ cwd: "/h/dotfiles", env: { ...STEP_ENV, XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" } })
+    expect(said).toBe("session environment: added XDG_RUNTIME_DIR; added DBUS_SESSION_BUS_ADDRESS")
+  })
+
+  test("names the inherited environment already has are left as they are", () => {
+    const { place, said } = restartPlace(SETTINGS, STEP_ENV, { XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:abstract=x" }, LINGER)
+    expect(place.env).toEqual(STEP_ENV)
+    expect(said).toBe("session environment: XDG_RUNTIME_DIR already set; DBUS_SESSION_BUS_ADDRESS already set")
+  })
+
+  test("no runtime directory, or macOS: nothing is added, and the line says why", () => {
+    expect(restartPlace(SETTINGS, STEP_ENV, {}, { ...LINGER, present: [] })).toEqual({
+      place: { cwd: "/h/dotfiles", env: STEP_ENV },
+      said: "session environment: XDG_RUNTIME_DIR not added: /run/user/1000 is absent; DBUS_SESSION_BUS_ADDRESS not added: /run/user/1000/bus is absent",
+    })
+    expect(restartPlace(SETTINGS, STEP_ENV, {}, { platform: "darwin", uid: Option.some(501), present: [] })).toEqual({ place: { cwd: "/h/dotfiles", env: STEP_ENV }, said: "session environment: nothing added on darwin" })
+  })
+})
+
+describe("the running service's own session environment, as the handoff reads it", () => {
+  const files = (entries: Record<string, string>) => (path: string) => Effect.succeed(Option.fromNullishOr(entries[path]))
+  const REG = "/h/.local/state/opencode/service.json"
+
+  it.effect("read from /proc/<pid>/environ of the registered service, on Linux", () =>
+    Effect.gen(function* () {
+      const read = files({ [REG]: `{"url":"http://127.0.0.1:4096","pid":4242}`, "/proc/4242/environ": "HOME=/h\0PATH=/usr/bin\0" })
+      expect(yield* sessionOf("linux", REG, read)).toEqual(Option.some("missing XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS"))
+      const healed = files({ [REG]: `{"url":"u","pid":7}`, "/proc/7/environ": "XDG_RUNTIME_DIR=/run/user/1000\0DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus\0" })
+      expect(yield* sessionOf("linux", REG, healed)).toEqual(Option.some("ok"))
+    }),
+  )
+
+  it.effect("none off Linux, or when the registration names no pid", () =>
+    Effect.gen(function* () {
+      expect(yield* sessionOf("darwin", REG, files({ [REG]: `{"pid":1}`, "/proc/1/environ": "" }))).toEqual(Option.none())
+      expect(yield* sessionOf("linux", REG, files({ [REG]: `{"url":"u"}` }))).toEqual(Option.none())
+      expect(pidOf("not json")).toEqual(Option.none())
+    }),
+  )
+})
 
 describe("what the restarted service says, as the handoff reads it", () => {
   test("its plugin list: each local plugin's directory, and the error of one that failed", () => {

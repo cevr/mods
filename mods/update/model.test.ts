@@ -62,6 +62,8 @@ interface World {
   verifiedDeaths: number
   /** What the digest page's health answers after a restart: its line, or none (silent). */
   digest: Option.Option<string>
+  /** How the restarted service's own session environment reads (`ok`, or what it lacks), or none off Linux. */
+  session: Option.Option<string>
   /** When each check was stamped (epoch ms). */
   readonly beats: Array<number>
 }
@@ -84,6 +86,7 @@ const world = (at: Partial<Omit<World, "calls" | "lines" | "beats">> = {}): Worl
   recordFault: "none",
   before: Option.some([]),
   digest: Option.some("digest ok dev host=mac events=3 last=none peers=none tailnet=yes"),
+  session: Option.none(),
   ...at,
 })
 
@@ -239,6 +242,8 @@ const fakes = (host: World, boundary: (event: ProofBoundary) => void = constVoid
         read: Effect.suspend(() => Option.match(Option.fromNullishOr(host.readings.shift()), { onNone: () => failure("read"), onSome: Effect.succeed })),
         logins: Effect.suspend(() => Option.match(host.before, { onNone: () => failure("list the integrations"), onSome: Effect.succeed })),
         digest: Effect.sync(() => host.digest),
+        environment: "session environment: added XDG_RUNTIME_DIR; added DBUS_SESSION_BUS_ADDRESS",
+        session: Effect.sync(() => host.session),
       }),
     ),
   )
@@ -470,6 +475,31 @@ describe("the digest's health, logged after each restart", () => {
         expect(yield* handOff).toBe("proven")
         expect(host.lines.filter((line) => line.startsWith("handoff (first): warning: "))).toHaveLength(1)
         expect(host.lines.some((line) => line.includes("rolled back"))).toBe(false)
+      }),
+    )
+  })
+})
+
+describe("the session environment, logged at each restart", () => {
+  test("the line of what the restart adds, and how the restarted service's own environment reads", () => {
+    const host = world({ record: stagedTarget(), readings: [healthy], session: Option.some("missing XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS") })
+    return run(
+      host,
+      Effect.gen(function* () {
+        expect(yield* handOff).toBe("proven")
+        expect(host.lines).toContain("handoff (first): session environment: added XDG_RUNTIME_DIR; added DBUS_SESSION_BUS_ADDRESS")
+        expect(host.lines).toContain("handoff (first): session environment: missing XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS")
+      }),
+    )
+  })
+
+  test("no reading of the service's own environment (off Linux): no line for it", () => {
+    const host = world({ record: stagedTarget(), readings: [healthy] })
+    return run(
+      host,
+      Effect.gen(function* () {
+        expect(yield* handOff).toBe("proven")
+        expect(host.lines.filter((line) => line.startsWith("handoff (first): session environment: "))).toHaveLength(1)
       }),
     )
   })
@@ -1246,6 +1276,8 @@ describe("plugin trees", () => {
           read: Effect.suspend(() => Option.match(Option.fromNullishOr(host.readings.shift()), { onNone: () => failure("read"), onSome: Effect.succeed })),
           logins: Effect.succeed(["anthropic"]),
           digest: Effect.succeed(Option.none()),
+          environment: "session environment: nothing added on darwin",
+          session: Effect.succeed(Option.none()),
         }),
       ),
     )

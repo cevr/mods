@@ -8,6 +8,10 @@ import { Service, UpdateFailed } from "../service.ts"
 import type { Settings } from "../settings.ts"
 import { treeOf } from "../trees.ts"
 import { run } from "./run.ts"
+import { describeSession, type Env, environOf, sessionHeal, type SessionHost } from "@dotfiles/opencode-wake/session-env"
+import { sessionHost } from "@dotfiles/opencode-wake/process/session-host"
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { env as inheritedEnv } from "bun"
 
 const PluginList = Schema.Struct({
   data: Schema.Array(
@@ -108,6 +112,35 @@ export const configuredOf = (text: string): ReadonlyArray<string> =>
 /** The registration `opencode serve --service` writes: where it listens, and its password. */
 const Registration = Schema.Struct({ url: Schema.String, password: Schema.optionalKey(Schema.String) })
 const decodeRegistration = Schema.decodeUnknownOption(Schema.fromJsonString(Registration))
+
+/**
+ * Where the restart runs and what environment it gives the service: `env` with the user's session names
+ * the inherited environment and `env` both lack (`sessionHeal`), since the restarted service and every
+ * job it starts inherit the handoff's environment, which is the old service's: one that came up from cron
+ * would otherwise pass on a cron environment at every install. `said` is the log line of the heal.
+ */
+export const restartPlace = (settings: Settings, env: Readonly<globalThis.Record<string, string>>, inherited: Env, host: SessionHost) => {
+  const heal = sessionHeal({ ...inherited, ...env }, host)
+  return { place: { cwd: settings.checkout, env: { ...env, ...heal.added } }, said: heal.said }
+}
+
+const RegisteredPid = Schema.Struct({ pid: Schema.Number })
+const decodePid = Schema.decodeUnknownOption(Schema.fromJsonString(RegisteredPid))
+
+/** The registered service's process id, from its registration text; none when it names none. */
+export const pidOf = (text: string): Option.Option<number> => Option.map(decodePid(text), (registered) => registered.pid)
+
+/**
+ * How the registered service's own environment stands (`describeSession`), from its `/proc/<pid>/environ`:
+ * on Linux only, none when the registration or the file does not read.
+ */
+export const sessionOf = (platform: string, registration: string, read: (path: string) => Effect.Effect<Option.Option<string>> = readText): Effect.Effect<Option.Option<string>> =>
+  Effect.gen(function* () {
+    if (platform !== "linux") return Option.none<string>()
+    const pid = Option.flatMap(yield* read(registration), pidOf)
+    if (Option.isNone(pid)) return Option.none<string>()
+    return Option.map(yield* read(`/proc/${pid.value}/environ`), (text) => describeSession(environOf(text)))
+  })
 
 /** The service's registration file: `${XDG_STATE_HOME ?? ~/.local/state}/opencode/service.json` (the fork's `service-probe.ts` `fallback`). */
 export const registrationFile = (state: Option.Option<string>, home: string): string => `${Option.getOrElse(state, () => `${home}/.local/state`)}/opencode/service.json`
@@ -214,12 +247,13 @@ export const digestHealth = (client: HttpClient.HttpClient, url: string = DIGEST
   )
 
 export const layer = (settings: Settings, env: Readonly<globalThis.Record<string, string>>, registration: string) => {
-  const place = { cwd: settings.checkout, env }
   const server = settings.config.find((path) => path.endsWith("/opencode.json")) ?? ""
   return Layer.effect(
     Service,
     Effect.gen(function* () {
       const client = yield* HttpClient.HttpClient
+      const host = yield* sessionHost(process.platform)
+      const { place, said } = restartPlace(settings, env, inheritedEnv, host)
       const { ask, answered } = asker(client, registration, settings.resident)
       /** An ask that may fail: its body when it succeeds, none otherwise. */
       const optional = (asked: Ask) =>
@@ -260,7 +294,9 @@ export const layer = (settings: Settings, env: Readonly<globalThis.Record<string
         }),
         logins: ready.pipe(Effect.andThen(pool), Effect.flatMap(loginsWith)),
         digest: digestHealth(client),
+        environment: said,
+        session: sessionOf(host.platform, registration),
       })
     }),
-  ).pipe(Layer.provide(FetchHttpClient.layer))
+  ).pipe(Layer.provide(Layer.merge(FetchHttpClient.layer, BunFileSystem.layer)))
 }
