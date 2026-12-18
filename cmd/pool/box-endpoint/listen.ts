@@ -1,7 +1,11 @@
 // The box endpoint's home listener: one loopback HTTP port per grant (mods/pool/box-endpoint.ts Listener), answering
 // in the provider's wire format: the upstream's status, content type and chunks as they arrive; 401, 429 and 502 in
-// the provider's error shape. Bun's server, as the mail and digest listeners are: the plugin host has no Effect one.
-import { DateTime, Effect, Option, Schema, Stream } from "effect"
+// the provider's error shape. The Effect platform's Bun HTTP server, opened in the grant's scope: closing the scope
+// closes the port. A client abort interrupts the handler (the platform's own wiring), and that aborts the request's
+// signal, which the box's upstream request is raced against.
+import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
+import { DateTime, Effect, Match, Option, Schema, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { type EndpointAnswer, type EndpointRequest, type Listener, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpoint"
 
 /** The request headers a provider reads that pass through: never Authorization (the box's token stays here). */
@@ -11,13 +15,13 @@ const ErrorBody = Schema.Struct({ error: Schema.Struct({ type: Schema.String, me
 const encodeError = Schema.encodeSync(Schema.fromJsonString(ErrorBody))
 
 const errorResponse = (status: number, type: string, message: string, headers: Record<string, string> = {}) =>
-  new Response(encodeError({ error: { type, message } }), { status, headers: { "content-type": "application/json", ...headers } })
+  HttpServerResponse.text(encodeError({ error: { type, message } }), { status, headers, contentType: "application/json" })
 
-/** An answer as an HTTP response. */
-export const responseOf = (answer: EndpointAnswer): Response => {
+/** An answer as an HTTP response; a streamed one aborts `signal` when it ends, however it ends. */
+export const responseOf = (answer: EndpointAnswer, abort: Effect.Effect<void>): HttpServerResponse.HttpServerResponse => {
   switch (answer.kind) {
     case "stream":
-      return new Response(Stream.toReadableStream(answer.chunks), { status: answer.status, headers: { ...answer.headers } })
+      return HttpServerResponse.stream(answer.chunks.pipe(Stream.ensuring(abort)), { status: answer.status, headers: { ...answer.headers } })
     case "refused":
       return errorResponse(401, "unauthorized", answer.reason)
     case "held":
@@ -29,38 +33,62 @@ export const responseOf = (answer: EndpointAnswer): Response => {
   }
 }
 
-const requestOf = (incoming: Request, homePort: number) =>
-  Effect.map(Effect.promise(() => incoming.arrayBuffer()), (buffer): EndpointRequest => {
-    const url = new URL(incoming.url)
-    return {
-      homePort,
-      authorization: Option.fromNullishOr(incoming.headers.get("authorization")),
-      path: `${url.pathname.slice("/v1".length)}${url.search}`,
-      body: new Uint8Array(buffer),
-      signal: incoming.signal,
-      headers: Object.fromEntries(PASSED_HEADERS.flatMap((name) => Option.toArray(Option.map(Option.fromNullishOr(incoming.headers.get(name)), (value) => [name, value] as const)))),
+const pathOf = (url: string) => Option.getOrElse(Option.map(Option.fromNullishOr(/^[^?#]*/.exec(url)), (match) => match[0]), () => url)
+
+/** One request on a grant's port: `/v1/...` to `serve`, anything else 404. */
+const handle = (serve: (request: EndpointRequest) => Effect.Effect<EndpointAnswer>, homePort: () => number) =>
+  Effect.gen(function* () {
+    const incoming = yield* HttpServerRequest.HttpServerRequest
+    if (!pathOf(incoming.url).startsWith("/v1/")) return errorResponse(404, "not_found", "only /v1/ is served")
+    const controller = new AbortController()
+    const abort = Effect.sync(() => controller.abort())
+    const body = yield* incoming.arrayBuffer.pipe(Effect.orElseSucceed(() => new ArrayBuffer(0)))
+    const request: EndpointRequest = {
+      homePort: homePort(),
+      authorization: Option.fromUndefinedOr(incoming.headers["authorization"]),
+      path: incoming.url.slice("/v1".length),
+      body: new Uint8Array(body),
+      signal: controller.signal,
+      headers: Object.fromEntries(PASSED_HEADERS.flatMap((name) => Option.toArray(Option.map(Option.fromUndefinedOr(incoming.headers[name]), (value) => [name, value] as const)))),
     }
+    const answer = yield* serve(request).pipe(Effect.onInterrupt(() => abort))
+    return responseOf(answer, abort)
   })
 
-/** A Bun listener on 127.0.0.1, a free port per grant; each request is answered on the opening fiber's services. */
+/** A listener on 127.0.0.1, a free port per grant, in the grant's scope. */
 export const bunListener: Listener = {
   open: (serve) => Effect.gen(function* () {
-    const context = yield* Effect.context<never>()
-    let port = 0
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      idleTimeout: 255,
-      fetch: (incoming) => Effect.runPromiseWith(context)(Option.match(Option.liftPredicate(incoming, (each) => new URL(each.url).pathname.startsWith("/v1/")), {
-        onNone: () => Effect.succeed(errorResponse(404, "not_found", "only /v1/ is served")),
-        onSome: (served) => Effect.map(Effect.flatMap(requestOf(served, port), serve), responseOf),
-      })),
-    })
-    port = Option.getOrElse(Option.fromNullishOr(server.port), () => 0)
-    return { port, close: Effect.sync(() => void server.stop(true)) }
-  }),
+    const server = yield* BunHttpServer.make({ hostname: "127.0.0.1", port: 0 })
+    const port = Match.value(server.address).pipe(Match.tag("UnixPathAddress", () => 0), Match.orElse((address) => address.port))
+    yield* server.serve(handle(serve, () => port))
+    return { port }
+  }).pipe(Effect.orDie),
 }
 
-/** A box's signed request, sent upstream on the platform's fetch; the box's abort is the request's own signal. */
-export const sendUpstream = (request: Request): Effect.Effect<Response, UpstreamFailed> =>
-  Effect.tryPromise({ try: () => fetch(request), catch: (cause) => new UpstreamFailed({ reason: String(cause) }) })
+/** Waits for `signal` to abort. */
+const aborted = (signal: AbortSignal) =>
+  Effect.callback<void>((resume) => {
+    if (signal.aborted) return resume(Effect.void)
+    const done = () => resume(Effect.void)
+    signal.addEventListener("abort", done, { once: true })
+    return Effect.sync(() => signal.removeEventListener("abort", done))
+  })
+
+/**
+ * A box's signed request (`request` as the pool signed it, its body `body`), sent upstream on the platform's HTTP
+ * client: the box's abort (`signal`) interrupts it, which aborts the upstream request, before or during its body.
+ */
+export const sendUpstream = (request: Request, body: Uint8Array, signal: AbortSignal): Effect.Effect<Response, UpstreamFailed> =>
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient
+    const outgoing = HttpClientRequest.post(request.url).pipe(
+      HttpClientRequest.setHeaders(Object.fromEntries(request.headers.entries())),
+      HttpClientRequest.bodyUint8Array(body, Option.getOrElse(Option.fromNullishOr(request.headers.get("content-type")), () => "application/json")),
+    )
+    const answered = yield* Effect.raceFirst(client.execute(outgoing), Effect.andThen(aborted(signal), Effect.fail(new UpstreamFailed({ reason: "the box aborted" }))))
+    const chunks = answered.stream.pipe(Stream.interruptWhen(aborted(signal)))
+    return new Response(Stream.toReadableStream(chunks), { status: answered.status, headers: answered.headers })
+  }).pipe(
+    Effect.mapError((cause) => Match.value(cause).pipe(Match.tag("UpstreamFailed", (failed) => failed), Match.orElse((other) => new UpstreamFailed({ reason: String(other) })))),
+    Effect.provide(FetchHttpClient.layer),
+  )

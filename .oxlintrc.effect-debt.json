@@ -303,14 +303,6 @@
     },
     {
       "files": [
-        "cmd/pool/box-endpoint/listen.ts"
-      ],
-      "rules": {
-        "effect/noGlobals": "off"
-      }
-    },
-    {
-      "files": [
         "mods/digest/http/listener.ts"
       ],
       "rules": {

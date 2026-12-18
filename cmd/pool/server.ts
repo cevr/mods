@@ -1823,7 +1823,7 @@ export const make = <R = never,>(
           const held = yield* directPlace(event, requestCarrier(upstream))
           if (Option.isSome(held)) return { kind: "held" as const, until: held.value.retryAt }
           if (Option.isNone(sentPlacementOf(upstream))) return yield* new UpstreamFailed({ reason: `the pool has no ${providerID} login to send it on` })
-          const answered = { ...event, response: yield* sendUpstream(upstream) }
+          const answered = { ...event, response: yield* sendUpstream(upstream, sent.body, sent.signal) }
           yield* onResponse(answered)
           const response = answered.response
           return {

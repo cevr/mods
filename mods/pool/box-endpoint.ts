@@ -6,7 +6,7 @@
 //
 // The law is mods/box/BoxEndpoint.tla and box-endpoint.test.ts. This layer holds the grants and answers requests; the
 // composition (cmd/pool) gives it the pool path, a loopback listener and a token source.
-import { Clock, Context, Data, Effect, Layer, Match, Option, Ref, Schema, Stream } from "effect"
+import { Clock, Context, Data, Effect, Exit, Layer, Match, Option, Ref, Schema, Scope, Stream } from "effect"
 import { SecureRandom } from "effect/crypto"
 
 /** A home session id, as the home server names it. */
@@ -101,9 +101,12 @@ export interface BoxEndpointService {
 
 export class BoxEndpoint extends Context.Service<BoxEndpoint, BoxEndpointService>()("dotfiles-opencode/pool/BoxEndpoint") {}
 
-/** A home loopback listener per grant: it answers each request that arrives on its port with `serve` (homePort its own). */
+/**
+ * A home loopback listener per grant: it answers each request that arrives on its port with `serve` (homePort its own).
+ * It is acquired in the grant's scope and released when that scope closes: ending a grant closes its port.
+ */
 export interface Listener {
-  readonly open: (serve: (request: EndpointRequest) => Effect.Effect<EndpointAnswer>) => Effect.Effect<{ readonly port: number; readonly close: Effect.Effect<void> }>
+  readonly open: (serve: (request: EndpointRequest) => Effect.Effect<EndpointAnswer>) => Effect.Effect<{ readonly port: number }, never, Scope.Scope>
 }
 
 export interface EndpointOptions {
@@ -126,7 +129,7 @@ export const DEFAULT_BOX_PORT = 18080
 /** A listener that binds nothing: ports counted from 20000 (the laws drive `serve` with them). */
 export const memoryListener = (): Listener => {
   let next = 20_000
-  return { open: () => Effect.sync(() => ({ port: next++, close: Effect.void })) }
+  return { open: () => Effect.sync(() => ({ port: next++ })) }
 }
 
 const cryptoBytes: Effect.Effect<Uint8Array> = Effect.sync(() => SecureRandom.randomBytesUnsafe(24))
@@ -142,7 +145,8 @@ export const sameText = (a: string, b: string): boolean => {
 
 interface Open {
   readonly grant: BoxGrant
-  readonly close: Effect.Effect<void>
+  /** The grant's scope: its listener lives in it. */
+  readonly scope: Scope.Closeable
 }
 
 const refused = (reason: RefusalReason): EndpointAnswer => ({ kind: "refused", status: 401, reason })
@@ -163,7 +167,7 @@ export const layer = (pool: PoolPath, started: StartedSessions, options: Endpoin
       if (Option.isNone(found)) return
       yield* Ref.update(open, (map) => { const next = new Map(map); next.delete(session); return next })
       yield* Ref.update(ended, (ports) => new Set([...ports, found.value.grant.homePort]))
-      yield* found.value.close
+      yield* Scope.close(found.value.scope, Exit.void)
     })
 
     const serve = (request: EndpointRequest): Effect.Effect<EndpointAnswer> => Effect.gen(function* () {
@@ -197,9 +201,10 @@ export const layer = (pool: PoolPath, started: StartedSessions, options: Endpoin
         if (!(yield* started.has(session))) return yield* new SessionNotStarted({ session })
         yield* end(session)
         const token = Schema.decodeUnknownSync(BoxToken)(`bxt_${hex(yield* randomBytes)}`)
-        const listening = yield* listener.open(serve)
+        const scope = yield* Scope.make()
+        const listening = yield* listener.open(serve).pipe(Scope.provide(scope))
         const grant: BoxGrant = { session, homePort: listening.port, boxPort, token, provider }
-        yield* Ref.update(open, (map) => new Map([...map, [session, { grant, close: listening.close }]]))
+        yield* Ref.update(open, (map) => new Map([...map, [session, { grant, scope }]]))
         return grant
       }),
       revoke: (session) => end(session),
