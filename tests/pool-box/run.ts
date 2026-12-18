@@ -2,15 +2,15 @@
 // spends.db, and a fake OpenCode Go (usage meters and the chat endpoint) on one loopback port; nothing reaches
 // opencode.ai. A box grant is opened through the pool's own RPC over the endpoint's real ssh seams, with the fake
 // `ssh` and `instabox` of tests/pool-box/ on PATH (the "box" is a scratch HOME on this machine). Then requests go
-// to the box's port as a box's opencode sends them: one while the key's rolling window is rate-limited (held), then a
+// to the grant's home port, where the box's forward lands, with the token the box holds, as a box's opencode sends them: one while the key's rolling window is rate-limited (held), then a
 // streamed and a non-streamed completion each with a usage block, and a stream the box aborts. It writes what it saw
 // to POOL_FIXTURE_RESULT; the test reads spends.db once the host has stopped.
 import { testHostOptions } from "../../scripts/test-host.ts"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
-import { Clock, Config, Effect, FileSystem, Match, Option, Path, Predicate, Schedule, Schema, Scope, Stream } from "effect"
-import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { Clock, Config, Data, Effect, FileSystem, Match, Option, Path, Predicate, Schedule, Schema, Scope, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { OpenCode as sdk } from "pool-fixture-sdk"
 import { make as fakeGo, meter, SYNTHETIC_KEY, USAGE_PATH } from "../fake-go.ts"
 
@@ -49,33 +49,40 @@ const chunk = (id: string, delta: Schema.JsonObject, suffix: Schema.JsonObject) 
 })
 const Asked = Schema.fromJsonString(Schema.Struct({ stream: Schema.optionalKey(Schema.Boolean), messages: Schema.Array(Schema.Struct({ content: Schema.String })) }))
 
-/** One box request: its status, its retry-after, and how many data lines its body carried (all of it, or until aborted). */
+class FixtureFailure extends Data.TaggedError("FixtureFailure")<{ readonly message: string }> {}
+
+/**
+ * One box request: its status, its retry-after, and how many data lines its body carried: all of it, or its first
+ * `abortAfter` chunks, after which the box stops reading and the request is interrupted (the box's abort).
+ */
 const ask = (port: number, token: string, body: Schema.JsonObject, abortAfter: Option.Option<number>) =>
-  Effect.promise(async () => {
-    const controller = new AbortController()
-    const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
-      method: "POST", body: serialize(body), signal: controller.signal,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-opencode-session": "ses_box_own_session" },
-    })
-    const reader = response.body?.getReader()
-    let text = ""
-    let reads = 0
-    for (;;) {
-      if (reader === undefined) break
-      if (Option.isSome(abortAfter) && reads >= abortAfter.value) { controller.abort(); break }
-      const next = await reader.read().catch(() => ({ done: true, value: undefined }))
-      if (next.done) break
-      reads += 1
-      text += new TextDecoder().decode(next.value)
+  Effect.scoped(Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient
+    const response = yield* client.execute(HttpClientRequest.post(`http://127.0.0.1:${port}/v1/chat/completions`).pipe(
+      HttpClientRequest.setHeaders({ authorization: `Bearer ${token}`, "x-opencode-session": "ses_box_own_session" }),
+      HttpClientRequest.bodyText(serialize(body), "application/json"),
+    ))
+    const read = Option.match(abortAfter, { onNone: () => response.stream, onSome: (chunks) => Stream.take(response.stream, chunks) })
+    const text = yield* read.pipe(Stream.decodeText(), Stream.mkString, Effect.orElseSucceed(() => ""))
+    return {
+      status: response.status,
+      retryAfter: Option.getOrNull(Option.fromUndefinedOr(response.headers["retry-after"])),
+      dataLines: text.split("\n").filter((line) => line.startsWith("data: {")).length,
+      json: text.startsWith("{"),
     }
-    return { status: response.status, retryAfter: response.headers.get("retry-after"), dataLines: text.split("\n").filter((line) => line.startsWith("data: {")).length, json: text.startsWith("{") }
-  })
+  })).pipe(Effect.provide(FetchHttpClient.layer))
+
+/** The account's load in a status answer. */
+const loadOf = (status: Schema.Json) => Option.match(Schema.decodeUnknownOption(Loads)(status), {
+  onNone: () => 0,
+  onSome: (read) => read["opencode-go"].accounts.reduce((total, account) => total + account.load, 0),
+})
+const Loads = Schema.Struct({ "opencode-go": Schema.Struct({ accounts: Schema.Array(Schema.Struct({ load: Schema.Finite })) }) })
 
 const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const boxHome = yield* Config.String("POOL_BOX_HOME")
-  const boxPort = Number(yield* Config.String("POOL_BOX_PORT"))
   const directory = path.join(base, "project")
   yield* fs.makeDirectory(directory)
   const began = yield* Clock.currentTimeMillis
@@ -109,10 +116,10 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
       id, object: "chat.completion", created: 1, model: MODEL.id,
       choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: USAGE,
     }), { contentType: "application/json" })
-    const slow = asked.messages.some((message) => message.content === "slow")
+    const pause = Match.value(asked.messages.some((message) => message.content === "slow")).pipe(Match.when(true, () => "300 millis" as const), Match.orElse(() => "1 millis" as const))
     const events = [chunk(id, { role: "assistant", content: "" }, {}), ...Array.from({ length: 5 }, () => chunk(id, { content: "ok " }, {})), { ...chunk(id, {}, { finish_reason: "stop" }), usage: USAGE }]
     const lines = Stream.fromIterable(events).pipe(
-      Stream.mapEffect((event) => Effect.as(Effect.sleep(slow ? "300 millis" : "1 millis"), new TextEncoder().encode(`data: ${serialize(event)}\n\n`))),
+      Stream.mapEffect((event) => Effect.as(Effect.sleep(pause), new TextEncoder().encode(`data: ${serialize(event)}\n\n`))),
       Stream.concat(Stream.make(new TextEncoder().encode("data: [DONE]\n\n"))),
     )
     return HttpServerResponse.stream(lines, { contentType: "text/event-stream" })
@@ -148,16 +155,24 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
     // The pool's RPC is up once the plugin has loaded.
     yield* call(POOL, "status", {}).pipe(Effect.retry({ times: 40, schedule: Schedule.spaced("250 millis") }))
     const opened = yield* call(HAND, "boxOpen", { box: BOX, session: session.id })
+    const port = yield* Schema.decodeUnknownEffect(Schema.Struct({ homePort: Schema.Finite }))(opened).pipe(
+      Effect.mapError(() => new FixtureFailure({ message: `the box was not opened: ${serialize(opened)}` })),
+      Effect.map((read) => read.homePort),
+    )
     const token = (yield* fs.readFileString(path.join(boxHome, ".config/opencode-box/token"))).trim()
     const message = (content: string, stream: boolean): Schema.JsonObject => ({ model: MODEL.id, stream, messages: [{ role: "user", content }] })
-    const held = yield* ask(boxPort, token, message("say ok", true), Option.none())
+    const held = yield* ask(port, token, message("say ok", true), Option.none())
     const before = yield* call(POOL, "status", {})
-    yield* Effect.sleep(`${Math.max(0, reopenAt + 1_500 - (yield* Clock.currentTimeMillis))} millis`)
-    const streamed = yield* ask(boxPort, token, message("say ok", true), Option.none())
-    const whole = yield* ask(boxPort, token, message("say ok", false), Option.none())
-    const aborted = yield* ask(boxPort, token, message("slow", true), Option.some(2))
-    yield* Effect.sleep("2 seconds")
-    const after = yield* call(POOL, "status", {})
+    // The hold ends when the window reopens: the box asks again until it is let through, as its opencode retries.
+    const streamed = yield* ask(port, token, message("say ok", true), Option.none()).pipe(
+      Effect.repeat({ schedule: Schedule.spaced("500 millis"), until: (answer) => answer.status !== 429, times: 40 }),
+    )
+    const whole = yield* ask(port, token, message("say ok", false), Option.none())
+    const aborted = yield* ask(port, token, message("slow", true), Option.some(2))
+    // Each completion's step ends as its answer ends: the status's load shows it once counted.
+    const after = yield* call(POOL, "status", {}).pipe(
+      Effect.repeat({ schedule: Schedule.spaced("250 millis"), until: (status) => loadOf(status) > loadOf(before), times: 40 }),
+    )
     const closed = yield* call(HAND, "boxClose", { box: BOX })
     return { opened, held, streamed, whole, aborted, before, after, closed }
   }))

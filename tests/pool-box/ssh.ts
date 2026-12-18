@@ -1,54 +1,49 @@
 // A fake `ssh` for the box endpoint's real ssh seams (cmd/pool/box-endpoint/ssh.ts): the "box" is a scratch HOME on
-// this machine (POOL_BOX_HOME), and the box's port (the grant's, 18080) is POOL_BOX_PORT here.
-//   ssh -F <gateway> -o BatchMode=yes instabox-<box> <command>   runs <command> in sh with HOME the box's.
-//   ssh -F <config> ... -R 127.0.0.1:<boxPort>:127.0.0.1:<homePort> box-endpoint 'cat >/dev/null'
-//                                                                 forwards POOL_BOX_PORT to <homePort> until stdin ends.
-// Nothing leaves this machine.
-const home = process.env.POOL_BOX_HOME ?? "/nonexistent/pool-box-home"
-const boxPort = process.env.POOL_BOX_PORT ?? "0"
-const args = process.argv.slice(2)
-const forward = args.find((arg) => /^127\.0\.0\.1:\d+:127\.0\.0\.1:\d+$/.test(arg))
-const local = (text: string) => text.replaceAll("127.0.0.1:18080", `127.0.0.1:${boxPort}`)
+// this machine (POOL_BOX_HOME). Nothing leaves this machine.
+//   ssh -F <gateway> -o BatchMode=yes instabox-<box> <command>   runs <command> in sh with HOME the box's; the box's
+//     port (the grant's, 18080) reads as the home port the forward holds, so a request in the box reaches the endpoint.
+//   ssh ... -R 127.0.0.1:<boxPort>:127.0.0.1:<homePort> box-endpoint 'cat >/dev/null'   holds that forward until its
+//     stdin ends (the home's end of the pipe), as the real one does.
+import * as BunRuntime from "@effect/platform-bun/BunRuntime"
+import * as BunServices from "@effect/platform-bun/BunServices"
+import { Array as Arr, Config, Effect, Exit, FileSystem, Option, Path, Stdio, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
-if (forward !== undefined) {
-  const homePort = Number(forward.split(":")[3])
-  type Pair = { peer?: import("bun").Socket<Pair>; pending: Array<Uint8Array> }
-  Bun.listen<Pair>({
-    hostname: "127.0.0.1",
-    port: Number(boxPort),
-    socket: {
-      open: (inner) => {
-        inner.data = { pending: [] }
-        Bun.connect<Pair>({
-          hostname: "127.0.0.1",
-          port: homePort,
-          socket: {
-            open: (outer) => {
-              outer.data = { peer: inner, pending: [] }
-              inner.data.peer = outer
-              for (const chunk of inner.data.pending) outer.write(chunk)
-            },
-            data: (outer, chunk) => void outer.data.peer?.write(chunk),
-            close: (outer) => outer.data.peer?.end(),
-            error: (outer) => outer.data.peer?.end(),
-          },
-        }).catch(() => inner.end())
-      },
-      data: (inner, chunk) => {
-        if (inner.data.peer === undefined) inner.data.pending.push(new Uint8Array(chunk))
-        else inner.data.peer.write(chunk)
-      },
-      close: (inner) => inner.data.peer?.end(),
-      error: (inner) => inner.data.peer?.end(),
-    },
-  })
-  await Bun.stdin.text()
-  process.exit(0)
-}
+const FORWARD = /^127\.0\.0\.1:\d+:127\.0\.0\.1:(\d+)$/
 
-const command = local(args.at(-1) ?? "true")
-const input = await Bun.stdin.text()
-const ran = Bun.spawnSync(["sh", "-c", command], { env: { ...process.env, HOME: home }, cwd: home, stdin: new TextEncoder().encode(input) })
-process.stdout.write(ran.stdout)
-process.stderr.write(ran.stderr)
-process.exit(ran.exitCode ?? 1)
+const main = Effect.gen(function* () {
+  const stdio = yield* Stdio.Stdio
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  const home = yield* Config.String("POOL_BOX_HOME")
+  const held = path.join(home, ".forward-port")
+  const args = yield* stdio.args
+  const input = stdio.stdin.pipe(Stream.decodeText(), Stream.mkString, Effect.orElseSucceed(() => ""))
+  const forward = Arr.findFirst(args, (arg) => FORWARD.test(arg))
+  if (Option.isSome(forward)) {
+    yield* fs.writeFileString(held, Option.getOrElse(Option.flatMap(Option.fromNullishOr(FORWARD.exec(forward.value)), (found) => Option.fromUndefinedOr(found[1])), () => ""))
+    yield* input
+    yield* fs.remove(held).pipe(Effect.ignore)
+    return 0
+  }
+  const port = yield* fs.readFileString(held).pipe(Effect.orElseSucceed(() => "18080"))
+  const command = Option.getOrElse(Arr.last(args), () => "true").replaceAll("127.0.0.1:18080", `127.0.0.1:${port}`)
+  const sent = yield* input
+  return yield* Effect.scoped(Effect.gen(function* () {
+    const child = yield* spawner.spawn(ChildProcess.make("sh", ["-c", command], {
+      cwd: home, env: { HOME: home }, extendEnv: true, forceKillAfter: "2 seconds", stdin: Stream.make(new TextEncoder().encode(sent)),
+    }))
+    const [, , code] = yield* Effect.all([
+      Stream.run(child.stdout, stdio.stdout({ endOnDone: false })),
+      Stream.run(child.stderr, stdio.stderr({ endOnDone: false })),
+      child.exitCode,
+    ], { concurrency: 3 })
+    return Number(code)
+  }))
+})
+
+BunRuntime.runMain(main.pipe(Effect.provide(BunServices.layer)), {
+  disableErrorReporting: true,
+  teardown: (exit, onExit) => onExit(Exit.match(exit, { onSuccess: (code) => code, onFailure: () => 255 })),
+})

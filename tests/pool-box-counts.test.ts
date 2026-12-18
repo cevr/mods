@@ -37,14 +37,6 @@ const keptSpends = (file: string) => {
   return { byProvider, rows }
 }
 
-/** A free loopback port, for the "box's" port. */
-const freePort = () => {
-  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data: () => {} } })
-  const port = probe.port
-  probe.stop(true)
-  return port
-}
-
 describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
   it.live.layer(BunServices.layer)("held, streamed, whole and aborted box requests keep the spends a local session's would", () =>
     Effect.gen(function* () {
@@ -70,7 +62,7 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
         env: {
           PATH: `${bin}:${search}`, HOME: home, XDG_CONFIG_HOME: config, XDG_DATA_HOME: data, XDG_STATE_HOME: state, XDG_CACHE_HOME: cache, TMPDIR: temp,
           OPENCODE_DISABLE_MODELS_FETCH: "1", POOL_FIXTURE_BASE: base, POOL_FIXTURE_PLUGIN: path.dirname(matchingInput("cmd/pool/package.json")),
-          POOL_FIXTURE_RESULT: result, POOL_BOX_HOME: box, POOL_BOX_PORT: String(freePort()),
+          POOL_FIXTURE_RESULT: result, POOL_BOX_HOME: box,
         },
       }))
       const [stdout, stderr, code] = yield* Effect.all([out(child.stdout), out(child.stderr), child.exitCode], { concurrency: 3 })
