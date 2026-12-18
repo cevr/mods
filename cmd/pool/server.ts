@@ -182,8 +182,7 @@ import { HOSTS, NO_ROOT, registerCredentialSource, type Root, type RootHost, liv
 import { STATUS } from "@dotfiles/opencode-status/status"
 import { type PoolPath, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpoint"
 import { BOX_UPSTREAMS, boxModelOf, decodeBoxClose, decodeBoxOpen, grantJson } from "./box-endpoint/upstreams.ts"
-import { boxServices, type BoxServices } from "./box-endpoint/compose.ts"
-import { sendUpstream } from "./box-endpoint/listen.ts"
+import { type BoxComposition, boxServices, type BoxServices, LIVE_BOX } from "./box-endpoint/compose.ts"
 import { stepCost, usageReader, type CatalogCost } from "./box-endpoint/usage.ts"
 
 export { POOL_STATUS } from "@dotfiles/opencode-pool/status"
@@ -698,6 +697,7 @@ export const make = <R = never,>(
   storeHost: StoreHost = LIVE_STORE_HOST,
   sendRecords = LedgerLive.holdAuthority().lock,
   root: Root<R> = NO_ROOT,
+  box: BoxComposition = LIVE_BOX,
 ) =>
   Plugin.define({
     id: "dotfiles-opencode.pool",
@@ -1806,24 +1806,26 @@ export const make = <R = never,>(
           )
       yield* ctx.session.hook("http.response", onResponse)
 
-      // The box endpoint's pool path (mods/pool/box-endpoint.ts, cmd/pool/box-endpoint): a box's request goes through
-      // `directPlace`, the function a local session's request of a directly signed provider goes through at its
-      // `http.request` hook (account choice, pacing, holds: `pool.place` records it), is signed there, sent, and its
-      // answer read by `onResponse`, as a local one's is. A hold answers the box (429 until its end): nothing is recorded
-      // on the session, so no hold-wake prompts it.
+      // The box endpoint's pool path (mods/pool/box-endpoint.ts, cmd/pool/box-endpoint): a box's request takes the path a
+      // local session's request of its provider takes, by the same code, and its answer is read by `onResponse` as a
+      // local one's is. A hold the pool meets placing it answers the box (429 until its end) and is recorded on no session.
+      // - A directly signed provider: `directPlace`, the function its `http.request` hook runs (account choice, pacing,
+      //   holds: `pool.place` records it), signed there.
+      // - A provider its own auth plugin signs: its side's signer (host.ts `BoxSigner`), which runs that plugin's own
+      //   request and response hooks, and asks the pool's own handoff decision (`pool.place`, then `pool.confirmed` once
+      //   signed) for the login, as a local request whose proposal was held does.
+      // Either way the request is one step of its session, started and ended here once, and counted as a local step is.
       let boxSteps = 0
       const boxPath: PoolPath = {
         send: (sent) => Effect.gen(function* () {
           const providerID = Option.getOrElse(Option.fromUndefinedOr(sent.providerID), () => "")
           const base = Option.orElse(Option.fromUndefinedOr(options.boxUpstreams[providerID]), () => Option.fromUndefinedOr(BOX_UPSTREAMS.get(providerID)))
-          if (Option.isNone(base) || !directSigned(providerID)) return yield* new UpstreamFailed({ reason: `${providerID} is not served to boxes here` })
+          const signer = Option.filter(box.signer(providerID), () => signed(providerID))
+          if (Option.isNone(base) || !(directSigned(providerID) || Option.isSome(signer))) return yield* new UpstreamFailed({ reason: `${providerID} is not served to boxes here` })
           const sessionID = yield* Schema.decodeUnknownEffect(HostSessionID)(sent.session).pipe(Effect.mapError(() => new UpstreamFailed({ reason: "not a session id" })))
           const headers = new Headers(Option.getOrElse(Option.fromUndefinedOr(sent.headers), () => ({})))
           headers.set("content-type", "application/json")
-          // The provider routes by a session header and may refuse a request without one: the box's own, else its home session.
-          if (!headers.has("x-opencode-session")) headers.set("x-opencode-session", sent.session)
-          const upstream = new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: sent.body.slice(), signal: sent.signal })
-          const event = { kind: "primary" as const, sessionID, agent: "box", model: { providerID, id: boxModelOf(sent.body) }, request: upstream }
+          const model = { providerID, id: boxModelOf(sent.body) }
           // The step ends with its answer, however it ends, and counts as a local step does (session.step.ended:
           // Model.stepEnded keeps its spend, tallies its tokens and prices its load): the tokens the provider reported,
           // none when its usage never arrived (an aborted stream, a refusal, a hold), as a local step's tokens never reported.
@@ -1835,14 +1837,14 @@ export const make = <R = never,>(
             const read = used.read()
             const at = yield* Clock.currentTimeMillis
             const messageID = `box_${Option.getOrElse(read.id, () => `${sessionID}_${at}_${(boxSteps += 1)}`)}`
-            const usage = Option.map(read.tokens, (tokens): Model.StepUsage => ({ providerID, model: event.model.id, tokens }))
+            const usage = Option.map(read.tokens, (tokens): Model.StepUsage => ({ providerID, model: model.id, tokens }))
             // The cost a local step of this model and usage carries, from OpenCode's own source: the charge the endpoint
             // reported, else the host's catalog price of the model (box-endpoint/usage.ts `stepCost`).
             const catalog = yield* ctx.session.get({ sessionID }).pipe(
               Effect.flatMap((session) => ctx.model.list({ location: { directory: session.location.directory } })),
-              Effect.map((answer) => Option.match(Arr.findFirst(answer.data, (model) => model.providerID === providerID && model.id === event.model.id), {
+              Effect.map((answer) => Option.match(Arr.findFirst(answer.data, (each) => each.providerID === providerID && each.id === model.id), {
                 onNone: (): ReadonlyArray<CatalogCost> => [],
-                onSome: (model) => model.cost,
+                onSome: (each) => each.cost,
               })),
               Effect.orElseSucceed((): ReadonlyArray<CatalogCost> => []),
             )
@@ -1851,13 +1853,29 @@ export const make = <R = never,>(
           })
           // The request is a step of its session, as a local one's (session.step.started): busy until it ends.
           yield* withPool((pool) => pool.stepStarted(sessionID, providerID, "session"))
-          const placedAnswer = yield* Effect.gen(function* () {
-            const held = yield* directPlace(event, requestCarrier(upstream))
-            if (Option.isSome(held)) return { kind: "held" as const, until: held.value.retryAt }
-            if (Option.isNone(sentPlacementOf(upstream))) return yield* new UpstreamFailed({ reason: `the pool has no ${providerID} login to send it on` })
-            const answered = { ...event, response: yield* sendUpstream(upstream, sent.body, sent.signal) }
-            yield* onResponse(answered)
-            return { kind: "answered" as const, response: answered.response }
+          const placedAnswer = yield* Option.match(signer, {
+            onSome: (signer) => signer.send({
+              // This copy's location, as an auth plugin keys its own state (a test's context may name none).
+              location: Option.map(Option.fromUndefinedOr(ctx.location), ({ directory, workspaceID }) => `${workspaceID}:${directory}`),
+              sessionID,
+              model,
+              request: new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: sent.body.slice(), signal: sent.signal }),
+              decide: (input) => handoff(Option.some(input), false),
+              send: box.send,
+              read: onResponse,
+            }),
+            onNone: () => Effect.gen(function* () {
+              // The provider routes by a session header and may refuse a request without one: the box's own, else its home session.
+              if (!headers.has("x-opencode-session")) headers.set("x-opencode-session", sent.session)
+              const upstream = new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: sent.body.slice(), signal: sent.signal })
+              const event = { kind: "primary" as const, sessionID, agent: "box", model, request: upstream }
+              const held = yield* directPlace(event, requestCarrier(upstream))
+              if (Option.isSome(held)) return { kind: "held" as const, until: held.value.retryAt }
+              if (Option.isNone(sentPlacementOf(upstream))) return yield* new UpstreamFailed({ reason: `the pool has no ${providerID} login to send it on` })
+              const answered = { ...event, response: yield* box.send(upstream, sent.body, sent.signal) }
+              yield* onResponse(answered)
+              return { kind: "answered" as const, response: answered.response }
+            }),
           }).pipe(Effect.onError(() => stepEnded.pipe(Effect.ignoreCause)))
           if (placedAnswer.kind === "held") {
             yield* stepEnded.pipe(Effect.ignoreCause)
@@ -1867,7 +1885,7 @@ export const make = <R = never,>(
           return {
             kind: "sent" as const,
             status: response.status,
-            headers: Object.fromEntries(["content-type", "retry-after"].flatMap((name) => Option.toArray(Option.map(Option.fromNullishOr(response.headers.get(name)), (value) => [name, value] as const)))),
+            headers: Object.fromEntries(["content-type", "retry-after", "x-should-retry"].flatMap((name) => Option.toArray(Option.map(Option.fromNullishOr(response.headers.get(name)), (value) => [name, value] as const)))),
             chunks: Stream.fromReadableStream({ evaluate: () => Option.getOrElse(Option.fromNullishOr(response.body), () => new ReadableStream<Uint8Array>()), onError: (cause) => new UpstreamFailed({ reason: String(cause) }) }).pipe(
               Stream.tap((chunk) => Effect.sync(() => used.feed(chunk))),
               // Counted before the box reads the answer's end, so what it does next sees it; an abort counts it as it ends.
@@ -1887,7 +1905,7 @@ export const make = <R = never,>(
           onNone: () => Effect.succeed(false),
           onSome: (sessionID) => ctx.session.get({ sessionID }).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
         }),
-      }, pluginScope))
+      }, pluginScope, box))
       const boxServicesBuilt = boxServicesOnce.withPermits(1)(Effect.gen(function* () {
         const made = yield* Ref.get(boxServicesMade)
         if (Option.isSome(made)) return made.value
@@ -2109,14 +2127,19 @@ export const make = <R = never,>(
           sessionID, ...storeHeld(now + HOLD_STORE_RETRY_MS, now),
         })), retryAt: now + HOLD_STORE_RETRY_MS }),
       ))
-      const handoff = (decoded: Option.Option<HandoffInput>) => Effect.gen(function* () {
+      // `record`: a hold the decision meets is recorded on the session's Step (a local request's), or only answered (a box's:
+      // its 429 is the answer, and nothing waits on its home session).
+      const handoff = (decoded: Option.Option<HandoffInput>, record = true) => Effect.gen(function* () {
         if (Option.isNone(decoded)) return yield* handoffUnavailable("")
         const { candidate, agent, stepID, ...request } = decoded.value
         const priority = yield* priorityOf(request)
         const scope = { ...request, ...Option.match(Option.fromUndefinedOr(stepID), { onNone: () => ({}), onSome: (stepID) => ({ stepID }) }) }
         const refused = (reason: string, reasonCode: HoldReason, retryAt: number) =>
-          recordHeld(scope, reason, reasonCode, retryAt).pipe(
-            Effect.map((hold) => Handoff.cases.Held.make({ message: hold.reason, retryAt: hold.retryAt })),
+          Match.value(record).pipe(
+            Match.when(true, () => recordHeld(scope, reason, reasonCode, retryAt).pipe(
+              Effect.map((hold) => Handoff.cases.Held.make({ message: hold.reason, retryAt: hold.retryAt })),
+            )),
+            Match.orElse(() => Effect.succeed(Handoff.cases.Held.make({ message: reason, retryAt }))),
           )
         const decision = yield* withPool((pool) => Effect.gen(function* () {
           if (!active) return yield* handoffUnavailable(request.sessionID)
@@ -2164,8 +2187,8 @@ export const make = <R = never,>(
               onSome: liftByHand,
             }),
           boxOpen: (input) => Option.match(decodeBoxOpen(input), {
-            onNone: () => Effect.succeed({ ok: false, error: "not a box open: { box, session, provider? }" }),
-            onSome: ({ box, session, provider }) => boxesOr((boxes) => boxes.models.open(session, box, provider).pipe(
+            onNone: () => Effect.succeed({ ok: false, error: "not a box open: { box, session, providers? }" }),
+            onSome: ({ box, session, provider, providers }) => boxesOr((boxes) => boxes.models.open(session, box, Option.getOrUndefined(Option.orElse(Option.fromUndefinedOr(providers), () => Option.map(Option.fromUndefinedOr(provider), (one) => [one])))).pipe(
               Effect.flatMap(() => Effect.map(boxes.models.grants(), (held) => ({ ok: true, ...grantJson(box, Option.fromUndefinedOr(held.find((each) => each.box === box))) }))),
               Effect.catch((error) => Effect.succeed({ ok: false, error: Match.value(error).pipe(Match.tag("BoxFailed", (failed) => failed.reason), Match.orElse((other) => other._tag)) })),
             )),

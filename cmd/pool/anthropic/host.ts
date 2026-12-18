@@ -18,6 +18,7 @@ import { refusal } from "@dotfiles/opencode-pool/anthropic/refusal"
 import { StoreSource, type StoreSourceOptions, registerCredentialSource } from "@dotfiles/opencode-pool/anthropic/store/store"
 import type { Side, Stores } from "../host.ts"
 import { flags, signIn } from "./signin.ts"
+import { boxSigner, processPreparations } from "./box.ts"
 
 export { registerCredentialSource, StoreSource, type StoreSourceOptions }
 
@@ -36,4 +37,11 @@ export const host = {
   signIn: { ...signIn, flags },
   stores,
   refusal,
+  // A box's Messages request is signed at home by the auth plugin's own hooks, on a login the pool places
+  // (cmd/pool/server.ts boxPath), as a local session's is.
+  boxUpstream: "https://api.anthropic.com/v1",
+  boxNpm: "@ai-sdk/anthropic",
+  boxHeaders: ["anthropic-version", "anthropic-beta"],
+  boxKeyHeader: "x-api-key",
+  boxSigner: boxSigner(processPreparations),
 } satisfies Side<unknown, StoreSource, StoreReach, unknown>

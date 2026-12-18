@@ -9,13 +9,13 @@
 // Law: BoxEndpoint.tla, endpoint.test.ts. The ssh key and the forward are seams (Keys, Tunnel): the composition
 // (cmd/pool/box-endpoint) gives the real ones over ssh, the laws fakes (endpoint.fake.ts).
 import { Context, Effect, Layer, Match, Option, Ref, Schema } from "effect"
-import { BoxEndpoint, type BoxGrant } from "../pool/box-endpoint.ts"
+import { BoxEndpoint, type BoxGrant, providerPrefix } from "../pool/box-endpoint.ts"
 import type { BoxName, Instabox, SecretName, SessionID } from "./instabox.ts"
 import { BoxFailed, type BoxError } from "./service.ts"
 
 /** Everything about models a box holds: a loopback URL, the path of its token file, Secret names. No value of an account. */
 export interface BoxModelAccess {
-  /** http://127.0.0.1:<boxPort>/v1 */
+  /** http://127.0.0.1:<boxPort>/v1: the grant's first provider; each other is below it at /<provider>. */
   readonly baseURL: string
   /** Where the BoxToken lives inside the box; the box's provider config reads it with {file:<path>}. */
   readonly tokenFile: string
@@ -37,7 +37,7 @@ export interface BoxRequest {
 
 export interface BoxModelsService {
   /** At box start, after the box is ready: mint the grant, write the token file, hold the forward. */
-  readonly open: (session: SessionID, box: BoxName, provider?: string) => Effect.Effect<BoxModelAccess, BoxError>
+  readonly open: (session: SessionID, box: BoxName, providers?: ReadonlyArray<string>) => Effect.Effect<BoxModelAccess, BoxError>
   /** At removal (hand-back, cancel, reap): revoke the token and drop the forward. */
   readonly close: (session: SessionID) => Effect.Effect<void, BoxError>
   /** A request made inside the box to its base URL, through the forward, as the box sees it. */
@@ -57,22 +57,42 @@ export const BOX_DIR = "~/.config/opencode-box"
 export const TOKEN_FILE = `${BOX_DIR}/token`
 /** The provider config the prototype proved; run the box's OpenCode with OPENCODE_CONFIG pointing here. */
 export const CONFIG_FILE = `${BOX_DIR}/opencode.json`
-/** The provider id the box's config names: `opencode run -m home/<model>`. */
+/** The provider id the box's config names for its grant's first provider: `opencode run -m home/<model>`. */
 export const BOX_PROVIDER = "home"
+/** The box client package of a provider whose side names none: an OpenAI-compatible one. */
+export const DEFAULT_NPM = "@ai-sdk/openai-compatible"
 
-/** The box's provider config: the home endpoint as an OpenAI-compatible provider whose key is the token file. */
+/** The provider id the box's config names for `provider` of a grant: `home` for its first, `home-<provider>` for each other. */
+export const boxProviderID = (providers: ReadonlyArray<string>, provider: string): string =>
+  Match.value(providers[0] === provider).pipe(Match.when(true, () => BOX_PROVIDER), Match.orElse(() => `${BOX_PROVIDER}-${provider}`))
+
+/** The box's base URL for `provider` of a grant: /v1 for its first, /v1/<provider> (providerPrefix) for each other. */
+export const boxBaseURL = (boxPort: number, providers: ReadonlyArray<string>, provider: string): string =>
+  `http://127.0.0.1:${boxPort}/v1${Match.value(providers[0] === provider).pipe(Match.when(true, () => ""), Match.orElse(() => providerPrefix(provider)))}`
+
+/** One provider of the box's config: where its client package sends, in that provider's own wire format, and its models. */
+export interface BoxProviderEntry {
+  readonly id: string
+  readonly provider: string
+  readonly npm: string
+  readonly baseURL: string
+  readonly models: ReadonlyArray<string>
+}
+
+/**
+ * The box's provider config: one provider per granted provider, each the home endpoint in its own wire format, each
+ * keyed by the token file (its client sends it in that wire's own key header). Nothing else: no login of the home's.
+ */
 const encodeConfig = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
-export const providerConfig = (baseURL: string, models: ReadonlyArray<string>): string =>
+export const providerConfig = (entries: ReadonlyArray<BoxProviderEntry>): string =>
   `${encodeConfig({
     $schema: "https://opencode.ai/config.json",
-    provider: {
-      [BOX_PROVIDER]: {
-        npm: "@ai-sdk/openai-compatible",
-        name: "Home pool",
-        options: { baseURL, apiKey: `{file:${TOKEN_FILE}}` },
-        models: Object.fromEntries(models.map((model) => [model, { name: model }])),
-      },
-    },
+    provider: Object.fromEntries(entries.map((entry) => [entry.id, {
+      npm: entry.npm,
+      name: `Home pool (${entry.provider})`,
+      options: { baseURL: entry.baseURL, apiKey: `{file:${TOKEN_FILE}}` },
+      models: Object.fromEntries(entry.models.map((model) => [model, { name: model }])),
+    }])),
   })}\n`
 
 
@@ -110,6 +130,8 @@ export interface Seams {
   readonly tunnel: Tunnel
   /** The models a box's config lists for a provider (the pool's data); none listed when absent. */
   readonly models?: (provider: string) => ReadonlyArray<string>
+  /** The box client package for a provider, in its wire format (its host side's); DEFAULT_NPM when absent. */
+  readonly npm?: (provider: string) => string
 }
 
 interface Held {
@@ -156,18 +178,25 @@ export const layer = (instabox: Instabox, seams: Seams): Layer.Layer<BoxModels, 
     const bySession = (session: SessionID) =>
       Effect.map(Ref.get(held), (map) => Option.fromUndefinedOr([...map.values()].find((entry) => entry.grant.session === session)))
 
-    const open = (session: SessionID, box: BoxName, provider?: string) => Effect.gen(function* () {
+    const open = (session: SessionID, box: BoxName, providers?: ReadonlyArray<string>) => Effect.gen(function* () {
       for (const entry of Option.toArray(Option.fromUndefinedOr((yield* Ref.get(held)).get(box)))) yield* drop(entry)
       for (const entry of Option.toArray(yield* bySession(session))) yield* drop(entry)
-      const grant = yield* endpoint.mint(session, provider).pipe(Effect.mapError((error) => new BoxFailed({ reason: `grant: ${error._tag}` })))
+      const grant = yield* endpoint.mint(session, providers).pipe(Effect.mapError((error) => new BoxFailed({ reason: `grant: ${error._tag}` })))
       const tag = keyTag(session)
-      const baseURL = `http://127.0.0.1:${grant.boxPort}/v1`
+      const baseURL = boxBaseURL(grant.boxPort, grant.providers, grant.providers[0] ?? "")
+      const entries = grant.providers.map((provider): BoxProviderEntry => ({
+        id: boxProviderID(grant.providers, provider),
+        provider,
+        npm: Option.getOrElse(Option.map(Option.fromUndefinedOr(seams.npm), (npm) => npm(provider)), () => DEFAULT_NPM),
+        baseURL: boxBaseURL(grant.boxPort, grant.providers, provider),
+        models: Option.getOrElse(Option.map(Option.fromUndefinedOr(seams.models), (models) => models(provider)), () => []),
+      }))
       const key = yield* seams.keys.make(tag).pipe(Effect.onError(() => endpoint.revoke(session).pipe(Effect.ignore)))
       const undo = Effect.all([endpoint.revoke(session).pipe(Effect.ignore), exec(box, removeKey(), "remove the box's key").pipe(Effect.ignore), key.remove], { discard: true })
       const forward = yield* Effect.gen(function* () {
         yield* exec(box, installKey(), "install the box's key", `${key.publicKey.trim()}\n`)
         yield* exec(box, writeFile(TOKEN_FILE), "write the token file", grant.token)
-        yield* exec(box, writeFile(CONFIG_FILE), "write the provider config", providerConfig(baseURL, Option.getOrElse(Option.map(Option.fromUndefinedOr(seams.models), (models) => models(grant.provider)), () => [])))
+        yield* exec(box, writeFile(CONFIG_FILE), "write the provider config", providerConfig(entries))
         return yield* seams.tunnel.open(box, { boxPort: grant.boxPort, homePort: grant.homePort }, key)
       }).pipe(Effect.onError(() => undo))
       yield* Ref.update(held, (map) => new Map([...map, [box, { box, grant, key, forward }]]))
@@ -176,7 +205,7 @@ export const layer = (instabox: Instabox, seams: Seams): Layer.Layer<BoxModels, 
     })
 
     return BoxModels.of({
-      open: (session, box, provider) => open(session, box, provider),
+      open: (session, box, providers) => open(session, box, providers),
       close: (session) => Effect.flatMap(bySession(session), (found) => Option.match(found, { onNone: () => Effect.void, onSome: drop })),
       fromBox: (box, request) => Effect.gen(function* () {
         const entry = Option.fromUndefinedOr((yield* Ref.get(held)).get(box))

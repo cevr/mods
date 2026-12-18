@@ -1,11 +1,11 @@
 // A scripted pool path for the endpoint laws: one counter shared by local and box requests, a hold that can be set,
 // and an upstream whose chunks arrive one by one and that records an abort. No network, no account.
-import { Effect, Option, Stream } from "effect"
+import { Effect, Match, Option, Stream } from "effect"
 import type { PoolPath, SessionID, StartedSessions } from "../box-endpoint.ts"
 
 export interface FakePool extends PoolPath {
-  /** Requests the pool admitted and sent upstream, local and box alike: the one counter. */
-  readonly sent: Array<{ readonly session: SessionID; readonly path: string }>
+  /** Requests the pool admitted and sent upstream, local and box alike: the one counter, with the provider each went to. */
+  readonly sent: Array<{ readonly session: SessionID; readonly path: string; readonly provider: string }>
   /** Requests whose upstream saw its signal abort. */
   readonly aborted: Array<SessionID>
   /** Chunks the upstream has emitted so far, per session. */
@@ -14,7 +14,19 @@ export interface FakePool extends PoolPath {
   hold: Option.Option<number>
 }
 
+/** A chat completions stream. */
 export const CHUNKS = ["data: {\"choices\":[{\"delta\":{\"content\":\"o\"}}]}\n\n", "data: {\"choices\":[{\"delta\":{\"content\":\"k\"}}]}\n\n", "data: [DONE]\n\n"]
+
+/** A messages stream: its server-sent events. */
+export const MESSAGE_CHUNKS = [
+  "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_law\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"law-model\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+  "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+  "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+]
+
+/** The chunks the fake upstream streams for a request on `path`, in that wire's own format. */
+export const chunksOf = (path: string): ReadonlyArray<string> =>
+  Match.value(path.endsWith("/messages")).pipe(Match.when(true, () => MESSAGE_CHUNKS), Match.orElse(() => CHUNKS))
 
 export const fakePool = (): FakePool => {
   const pool: FakePool = {
@@ -25,9 +37,10 @@ export const fakePool = (): FakePool => {
     send: (request) =>
       Effect.sync(() => {
         if (Option.isSome(pool.hold)) return { kind: "held" as const, until: pool.hold.value }
-        pool.sent.push({ session: request.session, path: request.path })
+        const provider = Option.getOrElse(Option.fromUndefinedOr(request.providerID), () => "")
+        pool.sent.push({ session: request.session, path: request.path, provider })
         request.signal.addEventListener("abort", () => pool.aborted.push(request.session), { once: true })
-        const chunks = Stream.fromIterable(CHUNKS).pipe(
+        const chunks = Stream.fromIterable(chunksOf(request.path)).pipe(
           Stream.tap(() => Effect.sync(() => pool.emitted.set(request.session, Option.getOrElse(Option.fromUndefinedOr(pool.emitted.get(request.session)), () => 0) + 1))),
           Stream.map((text) => new TextEncoder().encode(text)),
         )

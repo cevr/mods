@@ -15,6 +15,8 @@ import type { RefusedTokens, Source } from "@dotfiles/opencode-pool/provider/sou
 export type Unreadable = Effect.Success<NonNullable<Source["unreadable"]>>[number]
 import type { QuotaReading, Refusal } from "@dotfiles/opencode-pool/quota"
 import type { WireAnswer } from "@dotfiles/opencode-pool/provider/refusal"
+import type { UpstreamFailed } from "@dotfiles/opencode-pool/box-endpoint"
+import type { Handoff, HandoffInput } from "@dotfiles/opencode-pool/handoff"
 
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
 /** A login as the host resolves it: an OAuth login's tokens and metadata, an API key, and the rest. */
@@ -149,4 +151,44 @@ export interface Side<Root, Store, Reach, R = never> extends Host<Ctx, ToolSpec,
   readonly sign?: (request: Request, credential: Credential) => boolean
   /** Where an instabox box's request of this provider goes upstream (cmd/pool/box-endpoint): a provider without one is not served to boxes. */
   readonly boxUpstream?: string
+  /** The client package a box's OpenCode reaches it with, in its own wire format (an npm name its config names). */
+  readonly boxNpm?: string
+  /** A grant that names no providers names it. */
+  readonly boxDefault?: boolean
+  /** The request headers its wire reads that pass from the box upstream (never a key). */
+  readonly boxHeaders?: ReadonlyArray<string>
+  /** The header its box client sends its key in when not Authorization: the box token rides there. */
+  readonly boxKeyHeader?: string
+  /** For a provider its own auth plugin signs (its data's `admission.placement` is "pool"): how a box's request is signed at home. */
+  readonly boxSigner?: BoxSigner
+}
+
+/** A box's request as the pool hands it to a provider's signer: built for its upstream, not yet placed or signed. */
+export interface BoxSend {
+  /** The plugin copy's location (`<workspaceID>:<directory>`), as an auth plugin keys its own state; none in a context that names none. */
+  readonly location: Option.Option<string>
+  readonly sessionID: string
+  readonly model: { readonly providerID: string; readonly id: string }
+  /** POST <its box upstream><path>, the box's passed headers and body, the box's abort as its signal. */
+  readonly request: Request
+  /** The pool's own placement decision (server.ts `handoff`: a `HandoffInput` in, a `Handoff` out), recording no hold on the session. */
+  readonly decide: (input: HandoffInput) => Effect.Effect<Handoff>
+  /** Sends the signed request upstream; the box's abort cancels it. */
+  readonly send: (request: Request, body: Uint8Array, signal: AbortSignal) => Effect.Effect<Response, UpstreamFailed>
+  /** The pool reads the answer, as its `http.response` hook reads a local one's. */
+  readonly read: (answered: BoxAnswered) => Effect.Effect<void>
+}
+
+/** An answer to a box's request as the pool's response hook reads it. */
+export interface BoxAnswered {
+  readonly sessionID: string
+  readonly kind: "primary"
+  readonly model: { readonly providerID: string; readonly id: string }
+  readonly request: Request
+  response: Response
+}
+
+/** How a provider signed by its own auth plugin signs a box's request at home: its answer, or the hold's end. */
+export interface BoxSigner {
+  readonly send: (input: BoxSend) => Effect.Effect<{ readonly kind: "held"; readonly until: number } | { readonly kind: "answered"; readonly response: Response }, UpstreamFailed>
 }

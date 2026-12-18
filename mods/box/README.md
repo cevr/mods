@@ -79,15 +79,25 @@ breaks one named invariant with its trace.
 A box reaches models as an ordinary provider: `http://127.0.0.1:<boxPort>/v1` in the box, answered by its home's
 pool (every account, paced, counted, held). Use it from a script that starts boxes, on any home host running the server:
 
-    bun cmd/pool/box-endpoint.ts open <box> --session <home session id>   # JSON: ports, token file, config, run line
+    bun cmd/pool/box-endpoint.ts open <box> --session <home session id> [--providers opencode-go,anthropic]   # JSON: ports, token file, config, provider ids, run line
     OPENCODE_CONFIG=~/.config/opencode-box/opencode.json opencode run -m home/deepseek-v4.1-flash "..."   # in the box
+    OPENCODE_CONFIG=~/.config/opencode-box/opencode.json opencode run -m home-anthropic/claude-opus-5-5 "..."
     bun cmd/pool/box-endpoint.ts close <box>        # and: list
+
+A grant names its providers (default: opencode-go alone, as before). The box config holds one provider per granted
+provider, each in its own wire format and keyed by the token file: the first is `home` at `/v1`, each other
+`home-<provider>` at `/v1/<provider>` (`@ai-sdk/openai-compatible` for opencode-go, `@ai-sdk/anthropic` for anthropic;
+the listener takes the token from Authorization or Anthropic's x-api-key). A request on a served provider's prefix the
+grant does not name answers 403 naming it.
 
 Endpoint (`mods/pool/box-endpoint.ts`, composed in `cmd/pool/box-endpoint/`): a loopback listener per grant; port AND
 `bxt_` token checked; a request goes through `directPlace` (cmd/pool/server.ts), the function a local session's
 request takes at its `http.request` hook (`pool.place`: account, pacing, holds, the account's run), and its answer
-through `onResponse`, the local `http.response` hook's body. Only opencode-go is served; another provider is refused
-by name. Box side (`endpoint.ts`): the home makes an ed25519 key, installs it in the box (dropping any old endpoint
+through `onResponse`, the local `http.response` hook's body. An Anthropic request is signed at home by the auth
+plugin's own hooks on its live exchange (`pooledRequest`, `onResponse` in mods/anthropic-auth/fetch/exchange.ts: the
+login's token and refresh, Claude Code's headers, betas, identity and tool aliases), on the login the pool's own
+handoff decision places (`pool.place`, `pool.confirmed`), as a local request whose proposal was held. Only
+opencode-go and anthropic are served; another provider is refused by name. Box side (`endpoint.ts`): the home makes an ed25519 key, installs it in the box (dropping any old endpoint
 line), writes the token file and the provider config (mode 600), and holds `-R 127.0.0.1:<boxPort>:127.0.0.1:<homePort>`
 on ssh to the box's own sshd through the gateway (`ssh -W`; the gateway refuses remote forwards). The ssh's remote
 command reads the home's pipe, so the forward ends with the home process; close ends the ssh, removes the key in the box

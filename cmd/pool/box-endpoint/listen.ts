@@ -4,18 +4,31 @@
 // closes the port. A client abort interrupts the handler (the platform's own wiring), and that aborts the request's
 // signal, which the box's upstream request is raced against.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
-import { DateTime, Effect, Match, Option, Schema, Stream } from "effect"
+import { DateTime, Effect, Match, Option, Predicate, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { type EndpointAnswer, type EndpointRequest, type Listener, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpoint"
+import { BOX_HEADERS, BOX_KEY_HEADERS } from "./upstreams.ts"
 
-/** The request headers a provider reads that pass through: never Authorization (the box's token stays here). */
-export const PASSED_HEADERS = ["accept", "x-opencode-session", "x-opencode-request", "x-opencode-project"] as const
+/**
+ * The request headers a provider reads that pass through: OpenCode's session headers and those each served provider's
+ * wire reads (its side's `boxHeaders`). Never Authorization or a key header (the box's token stays here).
+ */
+export const PASSED_HEADERS: ReadonlyArray<string> = ["accept", "x-opencode-session", "x-opencode-request", "x-opencode-project", ...BOX_HEADERS]
 
-const ErrorBody = Schema.Struct({ error: Schema.Struct({ type: Schema.String, message: Schema.String }) })
+/**
+ * The box token as the endpoint checks it (`Bearer <token>`), from the header the request's wire carries its key in:
+ * Authorization, else a served provider's own key header (its side's `boxKeyHeader`).
+ */
+export const boxTokenOf = (headers: Readonly<Record<string, string>>): Option.Option<string> =>
+  Option.orElse(Option.fromUndefinedOr(headers["authorization"]), () =>
+    Option.map(Option.fromUndefinedOr(BOX_KEY_HEADERS.map((name) => headers[name]).find(Predicate.isString)), (key) => `Bearer ${key}`))
+
+// Every served wire's error envelope in one: `{ type: "error", error: { type, message } }` reads as `{ error }` too.
+const ErrorBody = Schema.Struct({ type: Schema.Literal("error"), error: Schema.Struct({ type: Schema.String, message: Schema.String }) })
 const encodeError = Schema.encodeSync(Schema.fromJsonString(ErrorBody))
 
 const errorResponse = (status: number, type: string, message: string, headers: Record<string, string> = {}) =>
-  HttpServerResponse.text(encodeError({ error: { type, message } }), { status, headers, contentType: "application/json" })
+  HttpServerResponse.text(encodeError({ type: "error", error: { type, message } }), { status, headers, contentType: "application/json" })
 
 /** An answer as an HTTP response; a streamed one aborts `signal` when it ends, however it ends. */
 export const responseOf = (answer: EndpointAnswer, abort: Effect.Effect<void>): HttpServerResponse.HttpServerResponse => {
@@ -28,6 +41,8 @@ export const responseOf = (answer: EndpointAnswer, abort: Effect.Effect<void>): 
       return errorResponse(429, "rate_limit_error", `the home pool is held until ${DateTime.formatIso(DateTime.makeUnsafe(answer.until))}`, {
         "retry-after": String(Math.max(1, Math.ceil(answer.retryAfterMs / 1000))),
       })
+    case "not-granted":
+      return errorResponse(403, "permission_error", `${answer.provider} is not granted to this box (granted: ${answer.granted.join(", ")})`)
     case "failed":
       return errorResponse(502, "upstream_error", answer.reason)
   }
@@ -45,7 +60,7 @@ const handle = (serve: (request: EndpointRequest) => Effect.Effect<EndpointAnswe
     const body = yield* incoming.arrayBuffer.pipe(Effect.orElseSucceed(() => new ArrayBuffer(0)))
     const request: EndpointRequest = {
       homePort: homePort(),
-      authorization: Option.fromUndefinedOr(incoming.headers["authorization"]),
+      authorization: boxTokenOf(incoming.headers),
       path: incoming.url.slice("/v1".length),
       body: new Uint8Array(body),
       signal: controller.signal,

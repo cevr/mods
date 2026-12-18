@@ -53,4 +53,6 @@ export const host = {
   sign,
   refusal,
   boxUpstream: "https://opencode.ai/zen/go/v1",
+  boxNpm: "@ai-sdk/openai-compatible",
+  boxDefault: true,
 } satisfies Side<unknown, never, never, unknown>

@@ -23,6 +23,8 @@ const seen = (answer: EndpointAnswer): Effect.Effect<BoxSees> => {
       return Effect.succeed({ kind: "http", status: 429, retryAfterMs: answer.retryAfterMs, body: "" })
     case "refused":
       return Effect.succeed({ kind: "http", status: 401, body: answer.reason })
+    case "not-granted":
+      return Effect.succeed({ kind: "http", status: 403, body: answer.provider })
     case "failed":
       return Effect.succeed({ kind: "http", status: 502, body: answer.reason })
   }
