@@ -93,7 +93,7 @@ describe("cmd/pool/box-endpoint/usage.ts", () => {
     const RESPONSES_TOKENS = { input: 100, cacheRead: 20, cacheWrite: 40, output: 10 }
     const event = (body: Schema.Json) => `event: ${String(Schema.decodeUnknownSync(Schema.Struct({ type: Schema.String }))(body).type)}\ndata: ${json(body)}\n\n`
     const opening = [
-      event({ type: "response.created", response: { id: "resp_1", status: "in_progress", usage: null } }),
+      event({ type: "response.created", response: { id: "resp_1", status: "in_progress" } }),
       event({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", content: [] } }),
       event({ type: "response.output_text.delta", item_id: "msg_1", delta: "ok" }),
     ]

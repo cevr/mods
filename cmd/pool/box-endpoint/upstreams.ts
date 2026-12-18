@@ -4,7 +4,7 @@
 import { Option, Predicate, Schema } from "effect"
 import { boxBaseURL, boxProviderID, CONFIG_FILE, DEFAULT_NPM, TOKEN_FILE } from "@dotfiles/opencode-box/endpoint"
 import type { BoxGrant } from "@dotfiles/opencode-pool/box-endpoint"
-import type { BoxShape, BoxSigner } from "../host.ts"
+import type { BoxPrepare, BoxSigner } from "../host.ts"
 import { HOSTS } from "../hosts.ts"
 
 const ServesBoxes = Schema.Struct({
@@ -53,11 +53,11 @@ const isSigner = (value: unknown): value is BoxSigner => Predicate.hasProperty(v
 export const boxSignerOf = (providerID: string): Option.Option<BoxSigner> =>
   Option.flatMap(sideServing(providerID), (side) => Option.filter(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(side, "boxSigner")?.value), isSigner))
 
-const isShape = (value: unknown): value is BoxShape => Predicate.isFunction(value)
+const isPrepare = (value: unknown): value is BoxPrepare => Predicate.isFunction(value)
 
-/** How a box's request of a provider the pool signs itself is shaped at home, from its side: none leaves it as the box sent it. */
-export const boxShapeOf = (providerID: string): Option.Option<BoxShape> =>
-  Option.flatMap(sideServing(providerID), (side) => Option.filter(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(side, "boxShape")?.value), isShape))
+/** How a box's request of a provider the pool signs itself is prepared at home, from its side: none leaves it as the box sent it. */
+export const boxPrepareOf = (providerID: string): Option.Option<BoxPrepare> =>
+  Option.flatMap(sideServing(providerID), (side) => Option.filter(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(side, "boxPrepare")?.value), isPrepare))
 
 const ModelOf = Schema.fromJsonString(Schema.Struct({ model: Schema.String }))
 

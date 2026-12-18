@@ -161,16 +161,16 @@ export interface Side<Root, Store, Reach, R = never> extends Host<Ctx, ToolSpec,
   readonly boxKeyHeader?: string
   /** For a provider its own auth plugin signs (its data's `admission.placement` is "pool"): how a box's request is signed at home. */
   readonly boxSigner?: BoxSigner
-  /** How a box's request of a provider the pool signs itself is shaped at home before it is placed and signed, as a local one is. */
-  readonly boxShape?: BoxShape
+  /** How a box's request of a provider the pool signs itself is prepared at home before it is placed and signed, as a local one is. */
+  readonly boxPrepare?: BoxPrepare
 }
 
 /**
- * A box's request shaped at home: the headers and body a local request of the provider carries beside its login (the
- * pool's `sign` writes that), or a refusal the box is answered with, in the provider's error shape, sending nothing.
+ * A box's request prepared at home: the headers and body a local request of the provider carries beside its login (the
+ * pool's `sign` writes that), or a refusal the box is answered with, in the provider's error envelope, sending nothing.
  */
-export type BoxShape = (request: { readonly session: string; readonly headers: Headers; readonly body: Uint8Array }) =>
-  | { readonly kind: "shaped"; readonly body: Uint8Array }
+export type BoxPrepare = (request: { readonly session: string; readonly headers: Headers; readonly body: Uint8Array }) =>
+  | { readonly kind: "prepared"; readonly body: Uint8Array }
   | { readonly kind: "refused"; readonly status: number; readonly type: string; readonly message: string }
 
 /** A box's request as the pool hands it to a provider's signer: built for its upstream, not yet placed or signed. */

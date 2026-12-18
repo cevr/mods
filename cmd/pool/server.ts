@@ -181,7 +181,7 @@ import type { Credential, Fleet, Meter, Started, Stores } from "./host.ts"
 import { HOSTS, NO_ROOT, registerCredentialSource, type Root, type RootHost, liveRoot, StoreSource, type StoreReach } from "./hosts.ts"
 import { STATUS } from "@dotfiles/opencode-status/status"
 import { type PoolPath, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpoint"
-import { BOX_UPSTREAMS, boxModelOf, boxShapeOf, decodeBoxClose, decodeBoxOpen, grantJson } from "./box-endpoint/upstreams.ts"
+import { BOX_UPSTREAMS, boxModelOf, boxPrepareOf, decodeBoxClose, decodeBoxOpen, grantJson } from "./box-endpoint/upstreams.ts"
 import { type BoxComposition, boxServices, type BoxServices, LIVE_BOX } from "./box-endpoint/compose.ts"
 import { stepCost, usageReader, wireOf, type CatalogCost } from "./box-endpoint/usage.ts"
 
@@ -1825,20 +1825,20 @@ export const make = <R = never,>(
           const sessionID = yield* Schema.decodeUnknownEffect(HostSessionID)(sent.session).pipe(Effect.mapError(() => new UpstreamFailed({ reason: "not a session id" })))
           const headers = new Headers(Option.getOrElse(Option.fromUndefinedOr(sent.headers), () => ({})))
           headers.set("content-type", "application/json")
-          // A provider the pool signs itself shapes a box's request at home as a local one is shaped (its side's
-          // `boxShape`: the headers and body beside its login), or refuses it in its error shape: nothing is sent, no step.
-          const shaped = Option.match(Option.filter(boxShapeOf(providerID), () => directSigned(providerID)), {
-            onNone: () => ({ kind: "shaped" as const, body: sent.body }),
-            onSome: (shape) => shape({ session: sent.session, headers, body: sent.body }),
+          // A provider the pool signs itself prepares a box's request at home as a local one is prepared (its side's
+          // `boxPrepare`: the headers and body beside its login), or refuses it in its error envelope: nothing is sent, no step.
+          const prepared = Option.match(Option.filter(boxPrepareOf(providerID), () => directSigned(providerID)), {
+            onNone: () => ({ kind: "prepared" as const, body: sent.body }),
+            onSome: (prepare) => prepare({ session: sent.session, headers, body: sent.body }),
           })
-          if (shaped.kind === "refused")
+          if (prepared.kind === "refused")
             return {
               kind: "sent" as const,
-              status: shaped.status,
+              status: prepared.status,
               headers: { "content-type": "application/json" },
-              chunks: Stream.make(new TextEncoder().encode(encodeRefusal({ type: "error", error: { type: shaped.type, message: shaped.message } }))),
+              chunks: Stream.make(new TextEncoder().encode(encodeRefusal({ type: "error", error: { type: prepared.type, message: prepared.message } }))),
             }
-          const body = shaped.body
+          const body = prepared.body
           const model = { providerID, id: boxModelOf(body) }
           // The step ends with its answer, however it ends, and counts as a local step does (session.step.ended:
           // Model.stepEnded keeps its spend, tallies its tokens and prices its load): the tokens the provider reported,

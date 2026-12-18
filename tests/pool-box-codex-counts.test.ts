@@ -4,7 +4,7 @@
 // operator reads them: the pool's kept spends (spends.db beside the limits file: its rows by provider) and the pool's
 // status. A real scratch server (tests/pool-box/run-codex.ts: the fork's SDK host and the real pool plugin, the
 // endpoint's real composition over its real ssh seams with a fake ssh and instabox) against a fake ChatGPT backend
-// (tests/fake-chatgpt.ts: its usage meter and Codex Responses route) on loopback: nothing reaches chatgpt.com or a box.
+// (its usage meter and Codex Responses route, in the child) on loopback: nothing reaches chatgpt.com or a box.
 // A local turn of the model keeps one spend, the count a box's must equal. Then the box's Responses requests: a streamed
 // and a whole response each keep one spend with the same tokens (uncached input, cache reads, output) and account, and
 // move the account's load by what the local turn moved it (the same Model.stepEnded, at the catalog price of the same
@@ -28,7 +28,7 @@ const Seen = Schema.fromJsonString(Schema.Struct({
   streamed: Asked, whole: Asked, aborted: Asked, refused: Asked, held: Asked,
   start: Status, afterLocal: Status, afterBox: Status, after: Status, closed: Schema.Struct({ ok: Schema.Boolean }),
   warnings: Schema.Array(Schema.String),
-  received: Schema.Array(Schema.Struct({ own: Schema.Boolean, status: Schema.Finite, stream: Schema.Boolean, originator: Schema.NullOr(Schema.String) })),
+  received: Schema.Array(Schema.Struct({ status: Schema.Finite, stream: Schema.Boolean, originator: Schema.String })),
 }))
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 const out = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.mkString)
@@ -99,9 +99,7 @@ describe.skipIf(!forkRuns)("a box's Codex requests counted by the home pool", ()
       expect(seen.closed.ok).toBe(true)
       // What reached the fake, each signed with the one login (else it answers 401): the local turn's, then the box's
       // four, the box's shaped at home as the fork shapes a local one (originator); the held one never left.
-      expect(seen.received.map((each) => [each.own, each.status, each.stream]), raw).toEqual([
-        [true, 200, true], [true, 200, true], [true, 200, false], [true, 200, true], [true, 429, true],
-      ])
+      expect(seen.received.map((each) => [each.status, each.stream]), raw).toEqual([[200, true], [200, true], [200, false], [200, true], [429, true]])
       expect(seen.received.slice(1).map((each) => each.originator)).toEqual(["opencode", "opencode", "opencode", "opencode"])
       // The kept spends, after the host stopped: the local step's, then one per box response that ended, each with the
       // tokens the backend reported.

@@ -1,6 +1,6 @@
 // ServesCodex: a box reaches the home pool's Codex models through its box endpoint as it reaches OpenCode Go and Claude.
 // A stock client's Responses request (the box's own @ai-sdk/openai: its bearer is the box token, no ChatGPT login in
-// the box) is shaped at home as a local one leaves (chatgpt/box.ts), placed by the pool on one of its ChatGPT logins
+// the box) is prepared at home as a local one leaves (chatgpt/box.ts), placed by the pool on one of its ChatGPT logins
 // and signed there by the code a local request's `http.request` hook runs (`directPlace`, the ChatGPT side's `sign`),
 // and streamed back. The pool's meter reads the simulated ChatGPT usage (sim/chatgpt.ts); nothing reaches chatgpt.com.
 // The box side runs over the fake instabox and fake forward; the endpoint over its in-memory listener.
@@ -20,7 +20,7 @@ import * as Provider from "../../sim/provider.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
 import type { BoxComposition } from "./box-endpoint/compose.ts"
-import { BETA_FEATURES, BODY_LIMIT, ORIGINATOR, OUTPUT_LIMIT, SESSION_HEADER } from "./chatgpt/box.ts"
+import { BETA_FEATURES, BODY_LIMIT, ORIGINATOR, OUTPUT_LIMIT, SESSION_HEADER } from "./chatgpt/box-facts.ts"
 import { NO_ROOT } from "./hosts.ts"
 import { liveWith, make as makePool } from "./server.ts"
 
@@ -113,7 +113,7 @@ const world = (seed: number, fiveHour: number) =>
     return { made, accounts, fake, endpoint, upstream, session, box: name, secrets, fileIn, grantOf }
   })
 
-seeded("ServesCodex: a stock Responses request from the box is shaped and signed at home on a pool ChatGPT login, and streams back", ({ seed, expect }) =>
+seeded("ServesCodex: a stock Responses request from the box is prepared and signed at home on a pool ChatGPT login, and streams back", ({ seed, expect }) =>
   Effect.gen(function* () {
     const bench = yield* world(seed, 10)
     const opened = yield* bench.made.rpc(POOL_HAND, "boxOpen", { box: bench.box, session: bench.session, providers: ["opencode-go", "openai"] })

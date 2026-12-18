@@ -1,6 +1,6 @@
 // Child process: the real SDK host and the real pool plugin on a scratch database, its spends kept in a scratch
-// spends.db, against a fake ChatGPT backend (tests/fake-chatgpt.ts: its usage meter and its Codex Responses route) on
-// loopback; nothing reaches chatgpt.com. One synthetic ChatGPT login, made at the run's start. A box grant of Codex is
+// spends.db, against a fake ChatGPT backend on loopback (its usage meter, as tests/fake-chatgpt.ts serves it, and its
+// Codex Responses route, each answering only the one login's bearer and account); nothing reaches chatgpt.com. One synthetic ChatGPT login, made at the run's start. A box grant of Codex is
 // opened through the pool's own RPC over the endpoint's real ssh seams, with the fake `ssh` and `instabox` of
 // tests/pool-box/ on PATH (the "box" is a scratch HOME on this machine). Then Responses requests go to the grant's home
 // port, where the box's forward lands, with the token the box holds as its bearer, as a box's opencode sends them.
@@ -10,13 +10,13 @@
 // refusal held the model on the only login.
 // It writes what it saw to POOL_FIXTURE_RESULT; the test reads spends.db once the host has stopped.
 import { testHostOptions } from "../../scripts/test-host.ts"
+import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Clock, Config, Data, Effect, FileSystem, Option, Path, Predicate, Result, Schema, Scope, Stream } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
+import { Clock, Config, Data, Effect, FileSystem, Match, Option, Path, Predicate, Result, Schema, Scope, Stream } from "effect"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { OpenCode as sdk } from "pool-fixture-sdk"
 import { hangGuard } from "../hang-guard.ts"
-import { quotaEpoch, startFakeChatGPT, type FakeResponsesRequest } from "../fake-chatgpt.ts"
 import { COST, MODEL, REFUSE, SLOW, USAGE } from "./codex.ts"
 
 const POOL = "dotfiles-opencode.pool"
@@ -65,30 +65,31 @@ class FixtureFailure extends Data.TaggedError("FixtureFailure")<{ readonly messa
 
 const encoder = new TextEncoder()
 const sse = (event: Schema.JsonObject) => encoder.encode(`event: ${String(event["type"])}\ndata: ${serialize(event)}\n\n`)
-let answers = 0
-/** The fake backend's answer: a usage limit's 429, a stream it never ends, a whole response, or a stream that completes with the usage. */
-const answerOf = (request: FakeResponsesRequest): Response => {
-  answers += 1
-  const id = `resp_fixture_${answers}`
-  const text = serialize(Schema.decodeUnknownSync(Schema.Json)(request.body))
+const Streamed = Schema.fromJsonString(Schema.Struct({ stream: Schema.optionalKey(Schema.Boolean) }))
+/** What the fake answered a Responses request with: never a token. */
+type Answered = { readonly status: number; readonly stream: boolean; readonly originator: string }
+
+/** The fake backend's answer to a signed Responses request: a usage limit's 429, a stream it never ends, a whole response, or a stream that completes with the usage. */
+const answerOf = (text: string, index: number) => {
+  const id = `resp_fixture_${index}`
+  const streamed = Option.exists(Schema.decodeUnknownOption(Streamed)(text), (read) => read.stream === true)
   if (text.includes(REFUSE))
-    return Response.json({ error: { type: "usage_limit_reached", message: "The usage limit has been reached" } }, { status: 429, headers: { "retry-after": "3600" } })
-  const item = { type: "message", id: `msg_${answers}`, status: "completed", role: "assistant", content: [{ type: "output_text", text: "ok", annotations: [] }] }
+    return { streamed, response: HttpServerResponse.text(serialize({ error: { type: "usage_limit_reached", message: "The usage limit has been reached" } }), { status: 429, contentType: "application/json", headers: { "retry-after": "3600" } }) }
+  const item = { type: "message", id: `msg_${index}`, status: "completed", role: "assistant", content: [{ type: "output_text", text: "ok", annotations: [] }] }
   const opening: ReadonlyArray<Schema.JsonObject> = [
     { type: "response.created", response: { id, status: "in_progress" } },
     { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
     { type: "response.output_text.delta", item_id: item.id, output_index: 0, content_index: 0, delta: "ok" },
   ]
-  if (text.includes(SLOW))
-    return new Response(new ReadableStream<Uint8Array>({ start: (controller) => { for (const event of opening) controller.enqueue(sse(event)) } }), { headers: { "content-type": "text/event-stream" } })
-  const streamed = Schema.is(Schema.Struct({ stream: Schema.Literal(true) }))(request.body)
-  if (!streamed) return Response.json({ id, object: "response", status: "completed", output: [item], usage: USAGE })
   const closing: ReadonlyArray<Schema.JsonObject> = [
     { type: "response.output_text.done", item_id: item.id, output_index: 0, content_index: 0, text: "ok" },
     { type: "response.output_item.done", output_index: 0, item },
     { type: "response.completed", response: { id, status: "completed", output: [item], usage: USAGE } },
   ]
-  return new Response(new ReadableStream<Uint8Array>({ start: (controller) => { for (const event of [...opening, ...closing]) controller.enqueue(sse(event)); controller.close() } }), { headers: { "content-type": "text/event-stream" } })
+  // A slow answer sends its opening and then nothing more until the box goes: its usage never arrives.
+  const rest = Match.value(text.includes(SLOW)).pipe(Match.when(true, () => Stream.never), Match.orElse(() => Stream.fromIterable(closing.map(sse))))
+  if (!streamed) return { streamed, response: HttpServerResponse.text(serialize({ id, object: "response", status: "completed", output: [item], usage: USAGE }), { contentType: "application/json" }) }
+  return { streamed, response: HttpServerResponse.stream(Stream.concat(Stream.fromIterable(opening.map(sse)), rest), { contentType: "text/event-stream" }) }
 }
 
 /**
@@ -119,14 +120,30 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   const boxHome = yield* Config.String("POOL_BOX_HOME")
   const directory = path.join(base, "project")
   yield* fs.makeDirectory(directory)
-  const access = `synthetic-access-${(yield* Clock.currentTimeMillis).toString(36)}`
-  const fake = yield* Effect.acquireRelease(
-    Effect.sync(() => startFakeChatGPT({ responses: answerOf })),
-    (started) => Effect.promise(() => started.stop()),
-  )
-  const now = quotaEpoch()
-  fake.accounts.set(ACCOUNT, { access, fiveHour: 10, weekly: 10, fiveHourResetAt: now + 3 * HOUR, weeklyResetAt: now + 3 * DAY, credits: [] })
-  const codex = `${fake.url}/backend-api/codex`
+  const began = yield* Clock.currentTimeMillis
+  const access = `synthetic-access-${began.toString(36)}`
+  const answered: Array<Answered> = []
+  const seconds = (at: number) => Math.round(at / 1000)
+  const window = (length: number, resetAt: number) => ({ used_percent: 10, limit_window_seconds: length, reset_at: seconds(resetAt) })
+  const backend = Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const header = (name: string) => Option.getOrElse(Option.fromUndefinedOr(request.headers[name]), () => "")
+    // Only the one login, signed as the pool signs it: its bearer and its account.
+    if (header("authorization") !== `Bearer ${access}` || header("chatgpt-account-id") !== ACCOUNT) return HttpServerResponse.text("unauthorized", { status: 401 })
+    if (request.url.startsWith("/backend-api/wham/usage"))
+      return HttpServerResponse.text(serialize({
+        plan_type: "pro",
+        rate_limit: { allowed: true, limit_reached: false, primary_window: window(18_000, began + 3 * HOUR), secondary_window: window(604_800, began + 3 * DAY) },
+        rate_limit_reset_credits: { available_count: 0 },
+      }), { contentType: "application/json" })
+    if (!request.url.startsWith("/backend-api/codex/responses")) return HttpServerResponse.text("not found", { status: 404 })
+    const { streamed, response } = answerOf(yield* request.text, answered.length + 1)
+    answered.push({ status: response.status, stream: streamed, originator: header("originator") })
+    return response
+  }).pipe(Effect.orDie)
+  yield* HttpServer.serveEffect(backend)
+  const origin = HttpServer.formatAddress((yield* HttpServer.HttpServer).address)
+  const codex = `${origin}/backend-api/codex`
   const warnings: Array<string> = []
   const outcome = yield* Effect.scoped(Effect.gen(function* () {
     const client = yield* host.create(testHostOptions({
@@ -142,7 +159,7 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
         enabled_providers: ["openai"],
         plugins: [{ package: pool, options: {
           providers: {}, paced: { openai: "openai" }, sweepMinutes: 0, resets: false,
-          usageURL: fake.usageURL,
+          usageURL: `${origin}/backend-api/wham/usage`,
           boxUpstreams: { openai: codex },
           limitsFile: path.join(base, "limits.json"),
         } }],
@@ -209,7 +226,7 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
     const closed = yield* call(HAND, "boxClose", { box: BOX })
     return { local: Option.getOrNull(local), opened, held, streamed, whole, aborted, refused, start, afterLocal, afterBox, after, closed }
   }))
-  return { ...outcome, warnings, received: fake.responses.map((each) => ({ ...each, own: each.account === ACCOUNT })) }
+  return { ...outcome, warnings, received: answered }
 })
 
 const main = Effect.gen(function* () {
@@ -220,4 +237,4 @@ const main = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   yield* fs.writeFileString(yield* Config.String("POOL_FIXTURE_RESULT"), serialize(result))
 })
-BunRuntime.runMain(main.pipe(Effect.provide(BunServices.layer)))
+BunRuntime.runMain(main.pipe(Effect.provide(BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 })), Effect.provide(BunServices.layer)))
