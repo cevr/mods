@@ -20,7 +20,7 @@ import { Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
 import { layer } from "@dotfiles/opencode-box/supervisor"
 import { PERMISSIONS } from "../../scripts/agents.ts"
 import { gitInit } from "../../tests/git-repo.ts"
-import { BOX_RULES, type Sessions, wire } from "./server.ts"
+import { BOX_RULES, onePerRecord, type Sessions, wire } from "./server.ts"
 
 const PARENT = "ses_parent"
 const CHILD = "ses_child"
@@ -199,6 +199,35 @@ describe("the box plugin", () => {
       const first = yield* Effect.forEach(early, Fiber.join)
       expect(Schema.decodeUnknownSync(Schema.Struct({ output: Schema.String }))(first[0]?.output).output).toBe(boxRoot + "/" + boxNameOf(CHILD) + "/workspace\n")
       expect([calls, fake.boxes.size]).toEqual([[], 1])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
+  it.live("a child's session deleted after a home restart removes its box: the event reaches the supervisor though no memory places it", () =>
+    Effect.gen(function* () {
+      const { run, workspace, unit, boxes, fake } = yield* world
+      const before = yield* wire(memorySessions().sessions, externalsOf(boxes, run))
+      const starting: Tool.Info["execute"] = (_input, context) =>
+        Effect.as(context.progress({ sessionID: CHILD }), { output: { sessionID: CHILD, status: "running" }, content: "running" })
+      yield* before.start(starting)({ prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
+      yield* boxes.reconcile()
+      expect(fake.boxes.size).toBe(1)
+      // The home restarts: a new plugin, a session store that no longer has the deleted child.
+      const after = yield* wire(memorySessions().sessions, externalsOf(boxes, run))
+      yield* after.event("session.deleted", CHILD)
+      yield* boxes.reconcile()
+      expect(fake.boxes.size).toBe(0)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
+  it.live("every location's plugin in one process shares one supervisor per record file", () =>
+    Effect.gen(function* () {
+      const { boxes } = yield* world
+      let made = 0
+      const make = Effect.sync(() => { made += 1; return boxes })
+      const file = "/nonexistent/loop-probe-x/record-shared.json"
+      const first = yield* onePerRecord(file, make)
+      const second = yield* onePerRecord(file, make)
+      expect([first === second, made]).toEqual([true, 1])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 

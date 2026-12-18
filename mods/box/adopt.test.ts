@@ -10,7 +10,7 @@ import { boxNameOf, InstaboxFailure, lineageOf, ROOT_HOST } from "./instabox.ts"
 import { memoryRecord } from "./record.ts"
 import { inBox } from "./route.ts"
 import { Boxes } from "./service.ts"
-import { CREATE_TRIES, layer, type SupervisorOptions } from "./supervisor.ts"
+import { CREATE_LIMIT, CREATE_TRIES, layer, type SupervisorOptions } from "./supervisor.ts"
 import type { FakeInstabox } from "./fake.ts"
 
 /** A real session id's shape: ses_ and 26 characters. */
@@ -49,6 +49,41 @@ describe("a box instabox will make, and one whose record is lost", () => {
       const restarted = yield* boxesOf(fake, { cap: 2, root: "h1", record: memoryRecord() })
       yield* restarted.reconcile()
       expect([...fake.boxes.keys()].toSorted()).toEqual([boxNameOf(SESSION, ROOT_HOST, "h2"), "someone-elses-box"].toSorted())
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("a second supervisor over the same record (another location's plugin) never removes a box the record names", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstabox()
+      const record = memoryRecord()
+      const first = yield* boxesOf(fake, { cap: 2, root: "h1", record })
+      // The second is made first, as a service's resident location loads before a project's: its memory holds no box.
+      const second = yield* boxesOf(fake, { cap: 2, root: "h1", record })
+      yield* first.request(SESSION, { secrets: [] })
+      yield* first.reconcile()
+      const name = boxNameOf(SESSION, ROOT_HOST, "h1")
+      expect([...fake.boxes.keys()]).toEqual([name])
+      yield* second.reconcile()
+      yield* first.reconcile()
+      expect([...fake.boxes.keys()]).toEqual([name])
+      expect(fake.calls.filter((call) => call.op === "create").length).toBe(1)
+      expect(fake.calls.filter((call) => call.op === "remove")).toEqual([])
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("a child whose boxes keep going away gets at most CREATE_LIMIT of them, then its start ends in words", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstabox()
+      const boxes = yield* boxesOf(fake, { cap: 2, root: "h1" })
+      yield* boxes.request(SESSION, { secrets: [] })
+      for (let round = 0; round < 3 * CREATE_LIMIT; round++) {
+        yield* Effect.ignore(boxes.reconcile())
+        for (const name of [...fake.boxes.keys()]) yield* Effect.ignore(fake.remove(name))
+      }
+      expect(fake.calls.filter((call) => call.op === "create").length).toBe(CREATE_LIMIT)
+      const answer = yield* boxes.tool(SESSION, { tool: "shell", argv: ["true"] })
+      expect(answer).toMatchObject({ kind: "failed", reason: "create-failed" })
+      expect(answer).toHaveProperty("detail", expect.stringContaining(`${CREATE_LIMIT} boxes were made for this child`))
     }).pipe(Effect.scoped),
   )
 

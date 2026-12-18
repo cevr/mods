@@ -273,13 +273,16 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
     })
 
   /** A session event: a step ended (the child worked), or the session was deleted or archived. */
+  /**
+   * A session event: a step ended (the child worked), or the session was deleted or archived. The end goes to the
+   * supervisor for every session, not only one whose place is known here: a deleted session can no longer be read, and
+   * after a home restart nothing in memory names it, while its box is in the record. The supervisor ignores a session
+   * it has no start for.
+   */
   const event = (type: string, session: string) => {
     if (type === "session.step.ended") return Effect.sync(() => void stepped.add(session))
-    return Effect.flatMap(placeOf(session), (place) => {
-      if (Option.isNone(place)) return Effect.void
-      if (type === "session.deleted") return Effect.ignore(boxes.sessionDeleted(session))
-      return Effect.ignore(boxes.cancel(session))
-    })
+    if (type === "session.deleted") return Effect.ignore(boxes.sessionDeleted(session))
+    return Effect.ignore(boxes.cancel(session))
   }
 
   return { start, routed, guard, idle, event }
@@ -362,6 +365,28 @@ const ROOT_HEX = 16
 /** How long a boxed call waits for its box: up to 10 minutes, a reconcile and 3 s between asks. */
 export const PATIENCE_TRIES = 200
 
+/** Each record file's supervisor in this process, made once. */
+const supervisors = new Map<string, Boxes["Service"]>()
+
+/**
+ * One supervisor per record file in a process. The host loads a plugin once per location (a service has its resident
+ * location and each project's), and two supervisors over one record each hold only their own boxes in memory: the one
+ * that did not make a box takes it for a lost one and removes it, and answers its child's calls "box-not-ready". So
+ * every location's plugin shares the first one's supervisor, which lives as long as the process (its scope is never
+ * closed: a location that unloads leaves the others' boxes supervised).
+ */
+export const onePerRecord = <E, R>(file: string, make: Effect.Effect<Boxes["Service"], E, R | Scope.Scope>): Effect.Effect<Boxes["Service"], E, Exclude<R, Scope.Scope>> =>
+  Effect.gen(function* () {
+    const known = Option.fromUndefinedOr(supervisors.get(file))
+    if (Option.isSome(known)) return known.value
+    const lifetime = yield* Scope.make()
+    const made = yield* Scope.provide(make, lifetime)
+    const raced = Option.fromUndefinedOr(supervisors.get(file))
+    if (Option.isSome(raced)) return raced.value
+    supervisors.set(file, made)
+    return made
+  })
+
 /** The live externals: instabox's CLI, the record file under the XDG state folder, git and tar at home. */
 export const live = (_ctx: Plugin.Context): Effect.Effect<Externals, never, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | Scope.Scope> =>
   Effect.gen(function* () {
@@ -375,8 +400,7 @@ export const live = (_ctx: Plugin.Context): Effect.Effect<Externals, never, File
     // the record is lost), different for every other home on the same instabox account, whose boxes it never reaps.
     const host = yield* home(userHome, ["hostname"])
     const root = "h" + sha256Hex(new TextDecoder().decode(host.stdout).trim() + "\u0000" + file).slice(0, ROOT_HEX)
-    const services = yield* Layer.build(supervisor(instabox, { record, carry: carry(instabox, home), root }))
-    const boxes = Context.get(services, Boxes)
+    const boxes = yield* onePerRecord(file, Effect.map(Layer.build(supervisor(instabox, { record, carry: carry(instabox, home), root })), (services) => Context.get(services, Boxes)))
     const busy = Effect.match(record.read, { onFailure: () => true, onSuccess: (now) => now.held.length + now.queue.length + now.boxes.length > 0 })
     const externals: Externals = {
       boxes,
