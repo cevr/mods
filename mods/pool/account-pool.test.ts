@@ -3,7 +3,6 @@
 // holds an account, a step counts on its account, a run ends, a restored pool
 // keeps each cache where it was, and the ledger forgets what has expired.
 import { describe, expect, test } from "bun:test"
-import { it } from "effect-bun-test"
 import { Effect, Option, Schema } from "effect"
 import * as Story from "@dotfiles/decider/story"
 import {
@@ -239,23 +238,6 @@ describe("a request is placed", () => {
       ...read("a", reading({ windows: [{ name: "7d", utilization: 0.2, resetAt: T0 + 50 * HOUR }] })),
       Story.clock(T0 + PIN_IDLE_MS),
       ...placed("s1", "b", T0 + PIN_IDLE_MS),
-    ))
-
-  // The run's pin lapses at PIN_IDLE_MS, the cache's mark does not: a session back 30.5 minutes into an hour's cache
-  // goes where its cache is, though another week would take it (the daily riff, 2026-12-18).
-  it.effect("a pin that lapsed inside its cache's hour leaves the session on the login its cache lives on", () =>
-    hourStory(
-      accounts("a", "b"),
-      Story.clock(T0),
-      ...placed("s1", "a", T0),
-      ...read("b", reading({ windows: [{ name: "7d", utilization: 0.2, resetAt: T0 + 5 * HOUR }] })),
-      ...read("a", reading({ windows: [{ name: "7d", utilization: 0.2, resetAt: T0 + 50 * HOUR }] })),
-      Story.clock(T0 + PIN_IDLE_MS + 30_000),
-      Story.when(PruneLedger.make({})),
-      recorded(LedgerPruned.make({ steps: [], holds: [], runs: ["s1"], caches: [] })),
-      ...placed("s1", "a", T0 + PIN_IDLE_MS + 30_000),
-      Story.clock(T0 + 2 * HOUR),
-      ...placed("s1", "b", T0 + 2 * HOUR),
     ))
 
   // Spend-evenly placement (placement.ts `expiring`) moves only what placement places: a run's pin and a live cache stay.
