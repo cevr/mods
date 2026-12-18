@@ -258,6 +258,8 @@ export const SERVER_PLUGINS: ReadonlyArray<string> = [
   "rex",
   "pane-agent",
   "escape",
+  // Boxed subagents (cmd/box): wraps the shell, file and job tools after every plugin that adds or wraps them.
+  "box",
   "update",
 ]
 

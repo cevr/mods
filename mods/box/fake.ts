@@ -32,6 +32,8 @@ export interface FakeScript {
   readonly execFails?: (box: BoxName, argv: ReadonlyArray<string>) => Option.Option<InstaboxFailureKind>
   readonly afterCreate?: (box: BoxName) => Effect.Effect<void, never>
   readonly afterRemove?: (box: BoxName) => Effect.Effect<void, never>
+  /** Runs a box's exec for real (a scratch directory per box, dir.fixture.ts) in place of the tiny shell below. */
+  readonly run?: (box: BoxName, argv: ReadonlyArray<string>, stdin: string) => Effect.Effect<ExecResult, InstaboxFailure>
 }
 
 export interface FakeInstabox extends Instabox {
@@ -55,6 +57,7 @@ const REQUEST = /\brequest\b/i
 const CAT_WRITE = /(?:^|;\s*)cat\s*>\s*(\S+)\s*$/
 const ECHO_WRITE = /^(?:echo|printf)\s+(.+?)\s*>\s*(\S+)/
 const CAT_READ = /^cat\s+(\S+)/
+const BASE64_READ = /^base64\s*<\s*'?([^'\s]+)'?$/
 
 const shellText = (argv: ReadonlyArray<string>): string => {
   const isShell = argv.length >= 3 && (argv[0] === "sh" || argv[0] === "bash" || argv[0] === "/bin/sh") && argv[1] === "-c"
@@ -111,6 +114,11 @@ const runWrite = (box: FakeBox, trimmed: string, stdin: string): Option.Option<E
 }
 
 const runRead = (box: FakeBox, trimmed: string): Option.Option<ExecResult> => {
+  const base64Read = BASE64_READ.exec(trimmed)
+  if (base64Read) {
+    const found = Option.fromUndefinedOr(box.files.get(base64Read[1] ?? ""))
+    return Option.some(Option.match(found, { onNone: () => ok("", 1), onSome: (text) => ok(Buffer.from(text, "utf8").toString("base64"), 0) }))
+  }
   const catRead = CAT_READ.exec(trimmed)
   if (!catRead) return Option.none()
   const path = catRead[1]
@@ -174,7 +182,10 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
         if (Option.isSome(failKind)) return Effect.fail(new InstaboxFailure({ kind: failKind.value }))
         found.value.paused = false
         const input = Option.getOrElse(Option.fromUndefinedOr(stdin), () => "")
-        return Effect.succeed(runInBox(found.value, argv, input))
+        return Option.match(Option.fromUndefinedOr(script.run), {
+          onNone: () => Effect.succeed(runInBox(found.value, argv, input)),
+          onSome: (run) => run(box, argv, input),
+        })
       }),
     remove: (box) =>
       Effect.suspend(() => {

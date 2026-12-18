@@ -1,0 +1,14 @@
+{
+  "name": "@dotfiles/opencode-cmd-box",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The box mod's OpenCode plugin: a subagent started with `box` keeps its loop at home and runs its tools in its own instabox box; the composition root of @dotfiles/opencode-box.",
+  "exports": {
+    "./server": "./server.ts"
+  },
+  "dependencies": {
+    "@dotfiles/opencode-box": "workspace:*",
+    "@dotfiles/opencode-wake": "workspace:*"
+  }
+}

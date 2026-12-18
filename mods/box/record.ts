@@ -4,6 +4,18 @@
 import { Context, Data, Effect, Layer, Schema } from "effect"
 import { SecretName } from "./instabox.ts"
 
+/**
+ * The home checkout a boxed subagent works on: its directory and branch, the branch's head when the box was asked
+ * for, and the unit directory whose files go into the box and come home at hand-back. Home paths, kept only here.
+ */
+export const BoxWorkspace = Schema.Struct({
+  directory: Schema.String,
+  branch: Schema.String,
+  head: Schema.String,
+  unit: Schema.optional(Schema.String),
+})
+export type BoxWorkspace = typeof BoxWorkspace.Type
+
 export const RecordedConfig = Schema.Struct({
   role: Schema.optional(Schema.Literals(["orchestrator", "worker"])),
   snapshot: Schema.optional(Schema.String),
@@ -11,6 +23,7 @@ export const RecordedConfig = Schema.Struct({
   secrets: Schema.Array(SecretName),
   vcpus: Schema.optional(Schema.Number),
   memMib: Schema.optional(Schema.Number),
+  workspace: Schema.optional(BoxWorkspace),
 })
 export type RecordedConfig = typeof RecordedConfig.Type
 

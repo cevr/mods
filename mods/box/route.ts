@@ -1,0 +1,120 @@
+// Routing a boxed subagent's tools: every call that would touch the host runs through Boxes.tool in the subagent's own
+// box, or is refused by name; none runs at home. The tool translations live in files.ts (read, write, edit, glob,
+// grep) and runs.ts (shell and job); this file holds what they share: a call that waits while the box is not ready, the
+// refusal the subagent reads, and the map of which tools are routed, which only talk to the home server, and which a
+// boxed subagent is denied.
+import { Data, Effect, Option } from "effect"
+import type { SessionID } from "./instabox.ts"
+import type { BoxesService, ToolCall, ToolReason } from "./service.ts"
+
+/** A boxed call the subagent cannot have, in words it reads: a home path, a box that never got ready, a failed box. */
+export class BoxToolRefused extends Data.TaggedError("BoxToolRefused")<{ readonly message: string }> {}
+
+/** A call that ran in the box. */
+export interface Ran {
+  readonly exitCode: number
+  readonly stdout: string
+  readonly stderr: string
+  readonly bytes: Uint8Array
+}
+
+/** What a routed tool answers, in the host's tool result form (output, the model's content, metadata). */
+export interface Answer {
+  readonly output?: unknown
+  readonly content: string | ReadonlyArray<{ readonly type: "text"; readonly text: string } | { readonly type: "file"; readonly uri: string; readonly mime: string; readonly name?: string }>
+}
+
+/** A call in the session's box, waiting while it is not ready. */
+export type InBox = (call: ToolCall) => Effect.Effect<Ran, BoxToolRefused>
+
+/** How long a call waits for a box that is not ready: at most `tries` answers of "waited", with `pause` between. */
+export interface Patience {
+  readonly tries: number
+  readonly pause: Effect.Effect<void>
+}
+
+const words = (reason: ToolReason): string => {
+  if (reason === "box-creating") return "its box is still being made"
+  if (reason === "box-paused") return "its box is paused"
+  if (reason === "cert-expired") return "its box's certificate is being renewed"
+  if (reason === "box-removing") return "its box is being removed: the subagent handed back or ended"
+  return "it has no box yet (held, queued, or the box is gone)"
+}
+
+/** The refusal for a call whose box answered with a named reason. */
+export const refusedFor = (reason: ToolReason, waited: boolean): BoxToolRefused => {
+  const after = Option.getOrElse(Option.liftPredicate(", and the call waited for it", () => waited), () => "")
+  return new BoxToolRefused({ message: `box: ${reason}: ${words(reason)}${after}; it never runs on the home host` })
+}
+
+/** A call through Boxes.tool for one session: a "waited" answer is asked again after `pause`, a "failed" one refuses. */
+export const inBox =
+  (boxes: BoxesService, session: SessionID, patience: Patience): InBox =>
+  (call) =>
+    Effect.gen(function* () {
+      for (let attempt = 1; ; attempt++) {
+        const answer = yield* boxes.tool(session, call).pipe(
+          Effect.catchTags({
+            HomePathRefused: (error) => Effect.fail(new BoxToolRefused({ message: `box: ${error.path} is not in the box; a boxed subagent reaches only its workspace and unit` })),
+            BoxFailed: (error) => Effect.fail(new BoxToolRefused({ message: `box: ${error.reason}` })),
+            NotImplemented: (error) => Effect.fail(new BoxToolRefused({ message: `box: ${error.what} is not implemented` })),
+          }),
+        )
+        if (answer.kind === "ran") {
+          const ran: Ran = { exitCode: answer.exitCode, stdout: answer.stdout, stderr: answer.stderr ?? "", bytes: answer.bytes ?? new TextEncoder().encode(answer.stdout) }
+          return ran
+        }
+        if (answer.kind === "failed") return yield* refusedFor(answer.reason, attempt > 1)
+        if (attempt >= patience.tries) return yield* refusedFor(answer.reason, true)
+        yield* patience.pause
+      }
+    })
+
+/**
+ * THE MAP: every tool a subagent can be offered, by where it runs for a boxed subagent.
+ * - ROUTED: touches the host's processes or files; runs in the box (files.ts, runs.ts).
+ * - HOME_SERVER: talks only to the home server (its sessions, queue, questions, memory store, skills, wakes): stays home.
+ * Any other tool (the kernel, apply_patch, cd, webfetch, MCP servers, machines, the repo, work, pane and image tools,
+ * and any tool added later) is refused for a boxed subagent by name, so a new host tool can never run at home.
+ */
+export const ROUTED = ["shell", "read", "write", "edit", "glob", "grep", "job"] as const
+export type RoutedTool = (typeof ROUTED)[number]
+
+export const HOME_SERVER: ReadonlyArray<string> = [
+  "subagent",
+  "subagents",
+  "wait",
+  "cancel",
+  "interrupt",
+  "question",
+  "ask_user_async",
+  "ask_orchestrator",
+  "answer_subagent",
+  "todowrite",
+  "skill",
+  "websearch",
+  "sessions_search",
+  "sessions_read",
+  "memory_save",
+  "memory_search",
+  "memory_forget",
+  "wake",
+  "wake_cancel",
+  "wake_list",
+  "principles",
+  "commitments",
+  "follow_up",
+  "pool_available",
+  "model_next",
+  "queue",
+  "sessions",
+  "message",
+]
+
+/** The tools a boxed subagent's session denies outright, so the host never offers them: the kernel first. */
+export const DENIED: ReadonlyArray<string> = ["kernel", "patch", "apply_patch", "cd", "webfetch", "monitor", "generate_image", "generate_video", "machine_*", "repo", "work"]
+
+export const isRouted = (tool: string): tool is RoutedTool => ROUTED.some((each) => each === tool)
+
+/** Whether a boxed subagent may call `tool` at all: routed into its box, or one that talks only to the home server. */
+export const allowedInBox = (tool: string): boolean => isRouted(tool) || HOME_SERVER.includes(tool)
