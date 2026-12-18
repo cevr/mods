@@ -52,4 +52,5 @@ export const host = {
   meter,
   sign,
   refusal,
+  boxUpstream: "https://opencode.ai/zen/go/v1",
 } satisfies Side<unknown, never, never, unknown>

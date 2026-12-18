@@ -4,7 +4,7 @@
  * makes ordinary provider requests to http://127.0.0.1:<boxPort>/v1 inside it, answered by this host's pool: every
  * account, paced, counted, held; its only credential is a token file only this grant answers to.
  *
- *   bun cmd/pool/box-endpoint.ts open <box> --session <id> [--provider opencode-go]
+ *   bun cmd/pool/box-endpoint.ts open <box> --session <id> [--provider <id>]
  *   bun cmd/pool/box-endpoint.ts close <box>
  *   bun cmd/pool/box-endpoint.ts list
  *

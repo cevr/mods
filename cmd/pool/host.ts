@@ -147,4 +147,6 @@ export interface Side<Root, Store, Reach, R = never> extends Host<Ctx, ToolSpec,
   readonly refusal: (answer: WireAnswer) => Refusal
   /** Signs an outgoing HTTP request in place with the chosen credential, for a provider placed directly without a separate auth plugin. */
   readonly sign?: (request: Request, credential: Credential) => boolean
+  /** Where an instabox box's request of this provider goes upstream (cmd/pool/box-endpoint): a provider without one is not served to boxes. */
+  readonly boxUpstream?: string
 }

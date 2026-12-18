@@ -112,12 +112,12 @@ export interface EndpointOptions {
   readonly boxPort?: number
   /** Fresh token bytes (24 random bytes); the composition gives a cryptographic source. */
   readonly randomBytes?: Effect.Effect<Uint8Array>
-  /** The providers this endpoint serves; any other is refused by name at mint. */
+  /** The providers this endpoint serves (the first is a grant's default); any other is refused by name at mint. */
   readonly providers?: ReadonlyArray<string>
 }
 
-/** The providers served to boxes now; the contract admits any, the composition implements these. */
-export const SERVED_PROVIDERS: ReadonlyArray<string> = ["opencode-go"]
+/** The provider a grant names when none is given and the options name none: the composition always names its own. */
+export const DEFAULT_PROVIDER = "default"
 /** A grant check: answered 204 after the token check, before the pool; the forward's opener asks it to know the port is its own. */
 export const GRANT_CHECK_PATH = "/.grant"
 /** The default port inside the box. */
@@ -152,7 +152,7 @@ export const layer = (pool: PoolPath, started: StartedSessions, options: Endpoin
   Layer.effect(BoxEndpoint, Effect.gen(function* () {
     const listener = Option.getOrElse(Option.fromUndefinedOr(options.listener), memoryListener)
     const randomBytes = Option.getOrElse(Option.fromUndefinedOr(options.randomBytes), () => cryptoBytes)
-    const served = Option.getOrElse(Option.fromUndefinedOr(options.providers), () => SERVED_PROVIDERS)
+    const served = Option.getOrElse(Option.fromUndefinedOr(options.providers), () => [DEFAULT_PROVIDER])
     const boxPort = Option.getOrElse(Option.fromUndefinedOr(options.boxPort), () => DEFAULT_BOX_PORT)
     const open = yield* Ref.make(new Map<SessionID, Open>())
     /** Home ports whose grant ended: a request still arriving there is refused as a removed box's. */
@@ -191,7 +191,8 @@ export const layer = (pool: PoolPath, started: StartedSessions, options: Endpoin
     })
 
     return BoxEndpoint.of({
-      mint: (session, provider = "opencode-go") => Effect.gen(function* () {
+      mint: (session, named) => Effect.gen(function* () {
+        const provider = Option.getOrElse(Option.fromUndefinedOr(named), () => Option.getOrElse(Option.fromUndefinedOr(served[0]), () => DEFAULT_PROVIDER))
         if (!served.includes(provider)) return yield* new ProviderNotServed({ provider, served })
         if (!(yield* started.has(session))) return yield* new SessionNotStarted({ session })
         yield* end(session)

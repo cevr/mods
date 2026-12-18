@@ -7,6 +7,7 @@ import { SecureRandom } from "effect/crypto"
 import { BoxModels, layer as boxModelsLayer, type BoxModelsService } from "@dotfiles/opencode-box/endpoint"
 import { BoxEndpoint, layer as endpointLayer, type BoxEndpointService, type PoolPath, type StartedSessions } from "@dotfiles/opencode-pool/box-endpoint"
 import { bunListener } from "./listen.ts"
+import { BOX_UPSTREAMS, boxModels } from "./upstreams.ts"
 import { sshSeams } from "./ssh.ts"
 
 export interface BoxServices {
@@ -21,9 +22,10 @@ export const boxServices = (pool: PoolPath, started: StartedSessions, scope: Sco
     const endpointLive = endpointLayer(pool, started, {
       listener: bunListener,
       randomBytes: Effect.sync(() => SecureRandom.randomBytesUnsafe(24)),
+      providers: [...BOX_UPSTREAMS.keys()],
     })
     const endpointContext = yield* Layer.build(endpointLive).pipe(Scope.provide(scope))
-    const modelsContext = yield* Layer.build(Layer.provide(boxModelsLayer(seams.instabox, seams), Layer.succeedContext(endpointContext))).pipe(Scope.provide(scope))
+    const modelsContext = yield* Layer.build(Layer.provide(boxModelsLayer(seams.instabox, { ...seams, models: boxModels }), Layer.succeedContext(endpointContext))).pipe(Scope.provide(scope))
     const services: BoxServices = {
       endpoint: Context.get(endpointContext, BoxEndpoint),
       models: Context.get(modelsContext, BoxModels),

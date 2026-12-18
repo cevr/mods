@@ -75,12 +75,6 @@ export const providerConfig = (baseURL: string, models: ReadonlyArray<string>): 
     },
   })}\n`
 
-/** The models the box's config lists for a provider the endpoint serves. */
-export const BOX_MODELS = {
-  "opencode-go": ["deepseek-v4.1-flash", "deepseek-v4.1", "kimi-k2.6", "glm-5.1"],
-} satisfies Readonly<Record<string, ReadonlyArray<string>>>
-const modelsOf = (provider: string): ReadonlyArray<string> =>
-  Option.getOrElse(Option.fromUndefinedOr(Object.entries(BOX_MODELS).find(([id]) => id === provider)?.[1]), () => [])
 
 /** Every endpoint key line a box holds ends with a tag of this prefix. */
 export const TAG_PREFIX = "opencode-box-"
@@ -114,6 +108,8 @@ export interface Tunnel {
 export interface Seams {
   readonly keys: Keys
   readonly tunnel: Tunnel
+  /** The models a box's config lists for a provider (the pool's data); none listed when absent. */
+  readonly models?: (provider: string) => ReadonlyArray<string>
 }
 
 interface Held {
@@ -160,7 +156,7 @@ export const layer = (instabox: Instabox, seams: Seams): Layer.Layer<BoxModels, 
     const bySession = (session: SessionID) =>
       Effect.map(Ref.get(held), (map) => Option.fromUndefinedOr([...map.values()].find((entry) => entry.grant.session === session)))
 
-    const open = (session: SessionID, box: BoxName, provider = "opencode-go") => Effect.gen(function* () {
+    const open = (session: SessionID, box: BoxName, provider?: string) => Effect.gen(function* () {
       for (const entry of Option.toArray(Option.fromUndefinedOr((yield* Ref.get(held)).get(box)))) yield* drop(entry)
       for (const entry of Option.toArray(yield* bySession(session))) yield* drop(entry)
       const grant = yield* endpoint.mint(session, provider).pipe(Effect.mapError((error) => new BoxFailed({ reason: `grant: ${error._tag}` })))
@@ -171,7 +167,7 @@ export const layer = (instabox: Instabox, seams: Seams): Layer.Layer<BoxModels, 
       const forward = yield* Effect.gen(function* () {
         yield* exec(box, installKey(), "install the box's key", `${key.publicKey.trim()}\n`)
         yield* exec(box, writeFile(TOKEN_FILE), "write the token file", grant.token)
-        yield* exec(box, writeFile(CONFIG_FILE), "write the provider config", providerConfig(baseURL, modelsOf(provider)))
+        yield* exec(box, writeFile(CONFIG_FILE), "write the provider config", providerConfig(baseURL, Option.getOrElse(Option.map(Option.fromUndefinedOr(seams.models), (models) => models(grant.provider)), () => [])))
         return yield* seams.tunnel.open(box, { boxPort: grant.boxPort, homePort: grant.homePort }, key)
       }).pipe(Effect.onError(() => undo))
       yield* Ref.update(held, (map) => new Map([...map, [box, { box, grant, key, forward }]]))

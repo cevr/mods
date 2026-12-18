@@ -1810,13 +1810,13 @@ export const make = <R = never,>(
       // on the session, so no hold-wake prompts it.
       const boxPath: PoolPath = {
         send: (sent) => Effect.gen(function* () {
-          const providerID = Option.getOrElse(Option.fromUndefinedOr(sent.providerID), () => "opencode-go")
+          const providerID = Option.getOrElse(Option.fromUndefinedOr(sent.providerID), () => "")
           const base = Option.fromUndefinedOr(BOX_UPSTREAMS.get(providerID))
           if (Option.isNone(base) || !directSigned(providerID)) return yield* new UpstreamFailed({ reason: `${providerID} is not served to boxes here` })
           const sessionID = yield* Schema.decodeUnknownEffect(HostSessionID)(sent.session).pipe(Effect.mapError(() => new UpstreamFailed({ reason: "not a session id" })))
           const headers = new Headers(Option.getOrElse(Option.fromUndefinedOr(sent.headers), () => ({})))
           headers.set("content-type", "application/json")
-          // OpenCode Go routes by a session header and refuses a request without one: the box's own, else its home session.
+          // The provider routes by a session header and may refuse a request without one: the box's own, else its home session.
           if (!headers.has("x-opencode-session")) headers.set("x-opencode-session", sent.session)
           const upstream = new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: sent.body.slice(), signal: sent.signal })
           const event = { kind: "primary" as const, sessionID, agent: "box", model: { providerID, id: boxModelOf(sent.body) }, request: upstream }
