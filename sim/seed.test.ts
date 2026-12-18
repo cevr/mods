@@ -74,17 +74,22 @@ describe("the seed runner's budget", () => {
     }),
   )
 
-  simulationTest("the factor applies first and the load rule after: past the scaled limit on a loaded host is reported, within it is within at any load",
+  simulationTest("the load rule applies first, at the base: past the base on a loaded host is reported whatever the factor, and the factor is never read",
     Effect.gen(function* () {
-      const slower = calibrate([625], 500)
-      // 80 past 75 on a loaded host: reported, not judged.
-      const loaded = yield* run(Effect.void, 40, 60, LOADED, slower)
-      expect(loaded.failed).toBe("")
-      expect(loaded.spent.unjudged).toBe(true)
-      // 80 within 84 (60 x 1.4) on a loaded host: within, not even reported.
-      const within = yield* run(Effect.void, 40, 60, LOADED, calibrate([700], 500))
-      expect(within.failed).toBe("")
-      expect(within.spent.unjudged).toBeUndefined()
+      // 80 past the base 60, within 60 x 1.4 = 84, on a loaded host: reported, not judged, as without a factor.
+      let read = 0
+      const counted = Effect.sync(() => (read += 1, calibrate([700], 500)))
+      const spent: SeedSpent = { cpu: 0, wall: 0 }
+      let readings = 0
+      const cpu = Effect.sync(() => Math.floor(++readings / 2) * 40)
+      const exit = yield* Effect.exit(Effect.forEach([1, 2], (seed) => SeedOnce(FILE, spent, "probe", seed, () => Effect.void, 60, Effect.succeed(LOADED), cpu, counted)))
+      expect(exit._tag).toBe("Success")
+      expect(spent.unjudged).toBe(true)
+      expect(read).toBe(0)
+      // The same on a settled host: within the scaled limit, so it passes, judged; not reported.
+      const settled = yield* run(Effect.void, 40, 60, SETTLED, calibrate([700], 500))
+      expect(settled.failed).toBe("")
+      expect(settled.spent.unjudged).toBeUndefined()
     }),
   )
 

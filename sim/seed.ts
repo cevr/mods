@@ -13,7 +13,9 @@
 //   fails). The test that passes it fails, saying the CPU and wall time the
 //   file took and the limit with its factor. A file within `BUDGET_MS` never
 //   needs the factor; the first that passes it reads it (`hostCalibration`).
-//   The load rule below applies after, to the scaled limit. CPU, not wall: a simulated file waits on no real clock
+//   The load rule below applies first, at the base budget: past it on a
+//   loaded host a file is reported, not judged, whatever the factor; on a
+//   settled host it is judged against the scaled limit. CPU, not wall: a simulated file waits on no real clock
 //   (sim/static.test.ts), so on a quiet host its wall time is its CPU time,
 //   and on a loaded one (the gate runs every file at once, at a load past the
 //   cores) the wall time is the host's, not the file's. The wall time is
@@ -241,8 +243,8 @@ export const overBudget = (file: string, spent: Spent, budgetMs: number, calibra
 
 /**
  * One seed of a body, its time charged to `spent`: its expect calls, or the failure naming the seed, or the file's
- * once its seeds are past `budgetMs` x the host's `calibration` factor of CPU time on a settled `host` (`cpuVerdict`, on
- * the scaled limit), or the host's own once it is too slow to judge. Past it on a loaded host the
+ * once its seeds are past `budgetMs` x the host's `calibration` factor of CPU time on a settled `host`, or the host's own
+ * once it is too slow to judge. Past `budgetMs` on a loaded host (`cpuVerdict` at the base) it is reported, the factor unread. Past it on a loaded host the
  * file is reported (`unjudgedLine`) and not judged again: its CPU time so far holds the load's.
  */
 export const once = <E>(
@@ -266,15 +268,17 @@ export const once = <E>(
     spent.seeds = (spent.seeds ?? 0) + 1
     if (Exit.isFailure(exit))
       return yield* Effect.fail(new SeedFailed({ message: `SIM_SEED=${seed} bun test ${file}: ${name}\n${Cause.pretty(exit.cause)}` }))
+    // The load rule first, at the base budget, as it always was: past it on a loaded host the file is reported, not
+    // judged. On a settled host the factor then scales the limit the file is judged against.
     if (spent.cpu > budgetMs && !spent.unjudged) {
-      const factor = yield* calibration
-      if (factor._tag === "TooSlow") return yield* Effect.fail(new SeedFailed({ message: `${file}: ${tooSlow(factor)}` }))
-      const limitMs = scaled(budgetMs, factor.factor)
-      if (spent.cpu > limitMs) {
-        const read = yield* host
-        if (cpuVerdict(spent.cpu, limitMs, read.load, read.cores) === "over") return yield* Effect.fail(new SeedFailed({ message: overBudget(file, spent, budgetMs, factor) }))
+      const read = yield* host
+      if (cpuVerdict(spent.cpu, budgetMs, read.load, read.cores) === "unjudged") {
         spent.unjudged = true
-        yield* Console.log(unjudgedLine(file, `seeds: ${grouped(spent.cpu)} ms of CPU time, past the ${limitText(budgetMs, factor)} a simulated file has`, read))
+        yield* Console.log(unjudgedLine(file, `seeds: ${grouped(spent.cpu)} ms of CPU time, past the ${grouped(budgetMs)} ms a simulated file has`, read))
+      } else {
+        const factor = yield* calibration
+        if (factor._tag === "TooSlow") return yield* Effect.fail(new SeedFailed({ message: `${file}: ${tooSlow(factor)}` }))
+        if (spent.cpu > scaled(budgetMs, factor.factor)) return yield* Effect.fail(new SeedFailed({ message: overBudget(file, spent, budgetMs, factor) }))
       }
     }
     return count.calls

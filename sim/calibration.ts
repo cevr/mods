@@ -9,8 +9,8 @@
 //   under 1: a faster host keeps the base budget, nothing is loosened there and nothing turns red.
 // - Past `CAP` (2.5) no budget is granted: the host is too slow to judge CPU budgets, and that fails.
 // - No file is exempt and no file has its own number: every file's limit is `BASE_MS` x the factor.
-// - The load rule (sim/seed.ts `cpuVerdict`) applies after: a file is judged against the scaled limit, and
-//   past it on a loaded host it is reported, not judged.
+// - The load rule (sim/seed.ts `cpuVerdict`) applies first, at the base: past it on a loaded host a file is
+//   reported, not judged, as without the factor; on a settled host it is judged against the scaled limit.
 //
 // `bun sim/calibrate.ts` measures this host and prints its line; `--record` prints the workload's CPU time to
 // record here as the reference. The gate (scripts/gate.ts) measures once a run and hands its tests the result in
