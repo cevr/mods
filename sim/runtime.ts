@@ -18,7 +18,7 @@
 // The plugins see the same clock and a seeded `Random` (Effect's
 // `Random.withSeed`); the world's own choices draw from a second generator on
 // the same seed, so a plugin's ids do not move when the world draws.
-import { Array as Arr, Clock, Context, Data, Duration, Effect, Exit, type Fiber, Logger, Option, Random, References, Scheduler, Schema } from "effect"
+import { Array as Arr, Clock, Context, Data, Duration, Effect, type Exit, type Fiber, Logger, Option, Predicate, Random, References, Scheduler, Schema } from "effect"
 import { bumpWork, copyWorkCounters, emptyWorkCounters, type WorkCounterKey, type WorkCounters } from "./counters.ts"
 import { isDigestActive, recordScheduleDecision } from "./digest.ts"
 
@@ -112,22 +112,235 @@ export interface LogLine {
   readonly annotations: { readonly [key: string]: Schema.Json }
 }
 
-const JsonText = Schema.fromJsonString(Schema.Unknown)
-const JsonValue = Schema.fromJsonString(Schema.Json)
+export type JsonObject = { readonly [key: string]: Schema.Json }
+
+/** JSON's null value, computed once at module load for fast wire cloning. */
+const JSON_NULL = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Null))("null")
+const callToJson = Option.liftThrowable(<A>(fn: (...args: ReadonlyArray<string>) => ReturnType<typeof Object.prototype.valueOf>, target: A, key: string) =>
+  fn.call(target, key),
+)
+
+const isOmitted = <A>(value: A): boolean => value === void 0 || Predicate.isFunction(value) || Predicate.isSymbol(value)
+
+const hasToJson = <A>(value: A): value is A & { readonly toJSON: (key: string) => ReturnType<typeof Object.prototype.valueOf> } =>
+  Predicate.hasProperty(value, "toJSON") && Predicate.isFunction(value.toJSON)
+
+const unwrapToJson = <A>(value: A, key: string): Option.Option<A | ReturnType<typeof Object.prototype.valueOf>> => {
+  if (!Predicate.isObject(value) && !Array.isArray(value)) return Option.some(value)
+  if (!hasToJson(value)) return Option.some(value)
+  return callToJson(value.toJSON, value, key)
+}
+
+const cloneNumber = (value: number): Schema.Json => {
+  if (!Number.isFinite(value)) return JSON_NULL
+  if (value === 0) return 0
+  return value
+}
+
+const clonePrimitive = <A>(value: A): Option.Option<Schema.Json> => {
+  if (Predicate.isString(value) || Predicate.isBoolean(value)) return Option.some(value)
+  if (Predicate.isNull(value)) return Option.some(JSON_NULL)
+  if (Predicate.isNumber(value)) return Option.some(cloneNumber(value))
+  return Option.none()
+}
+
+const unboxPrimitive = <A>(value: A): Option.Option<Schema.Json> => {
+  if (value instanceof Number) return Option.some(cloneNumber(Number(value)))
+  if (value instanceof String) return Option.some(String(value))
+  if (value instanceof Boolean) return Option.some(Boolean(value))
+  return Option.none()
+}
+
+const cloneArray = <A>(items: ReadonlyArray<A>, seen: Set<object>): Option.Option<Schema.Json> => {
+  if (seen.has(items)) return Option.none()
+  seen.add(items)
+  const out: Array<Schema.Json> = []
+  for (let index = 0; index < items.length; index += 1) {
+    const unwrapped = unwrapToJson(items[index], String(index))
+    if (Option.isNone(unwrapped)) {
+      seen.delete(items)
+      return Option.none()
+    }
+    if (isOmitted(unwrapped.value)) {
+      out.push(JSON_NULL)
+      continue
+    }
+    const cloned = cloneNode(unwrapped.value, seen)
+    if (Option.isNone(cloned)) {
+      seen.delete(items)
+      return Option.none()
+    }
+    out.push(cloned.value)
+  }
+  seen.delete(items)
+  return Option.some(out)
+}
+
+interface CloneEntry {
+  readonly keep: boolean
+  readonly value: Schema.Json
+}
+const OMIT_FIELD = Option.some<CloneEntry>({ keep: false, value: JSON_NULL })
+
+const cloneField = <A>(
+  raw: A,
+  key: string,
+  ensureSeen: () => Set<object>,
+): Option.Option<CloneEntry> => {
+  const primitive = clonePrimitive(raw)
+  if (Option.isSome(primitive)) return Option.some({ keep: true, value: primitive.value })
+  if (isOmitted(raw)) return OMIT_FIELD
+  const unwrapped = unwrapToJson(raw, key)
+  if (Option.isNone(unwrapped)) return Option.none()
+  if (isOmitted(unwrapped.value)) return OMIT_FIELD
+  const unwrappedPrimitive = clonePrimitive(unwrapped.value)
+  if (Option.isSome(unwrappedPrimitive)) return Option.some({ keep: true, value: unwrappedPrimitive.value })
+  const cloned = cloneNode(unwrapped.value, ensureSeen())
+  if (Option.isNone(cloned)) return Option.none()
+  return Option.some({ keep: true, value: cloned.value })
+}
+
+const cloneObject = <V>(target: Readonly<Record<string, V>>, seen: Option.Option<Set<object>>): Option.Option<JsonObject> => {
+  if (Option.isSome(seen) && seen.value.has(target)) return Option.none()
+  const keys = Object.keys(target)
+  if (keys.length === 0) return Option.some({})
+  let active = seen
+  const ensureSeen = () => {
+    if (Option.isSome(active)) {
+      active.value.add(target)
+      return active.value
+    }
+    const created = new Set<object>([target])
+    active = Option.some(created)
+    return created
+  }
+  const out: Record<string, Schema.Json> = {}
+  for (const key of keys) {
+    const field = cloneField(target[key], key, ensureSeen)
+    if (Option.isNone(field)) {
+      if (Option.isSome(active)) active.value.delete(target)
+      return Option.none()
+    }
+    if (field.value.keep) out[key] = field.value.value
+  }
+  if (Option.isSome(active)) active.value.delete(target)
+  return Option.some(out)
+}
+
+const cloneNode = <A>(value: A, seen: Set<object>): Option.Option<Schema.Json> => {
+  const primitive = clonePrimitive(value)
+  if (Option.isSome(primitive)) return primitive
+  if (Array.isArray(value)) return cloneArray(value, seen)
+  if (Predicate.isObject(value)) {
+    const unboxed = unboxPrimitive(value)
+    if (Option.isSome(unboxed)) return unboxed
+    return cloneObject(value, Option.some(seen))
+  }
+  return Option.none()
+}
+
+const cloneRoot = Option.liftThrowable(<A>(value: A): Option.Option<Schema.Json> => {
+  const primitive = clonePrimitive(value)
+  if (Option.isSome(primitive)) return primitive
+  const unwrapped = unwrapToJson(value, "")
+  if (Option.isNone(unwrapped)) return Option.none()
+  const current = unwrapped.value
+  const unwrappedPrimitive = clonePrimitive(current)
+  if (Option.isSome(unwrappedPrimitive)) return unwrappedPrimitive
+  if (Array.isArray(current)) return cloneArray(current, new Set<object>())
+  if (Predicate.isObject(current)) {
+    const unboxed = unboxPrimitive(current)
+    if (Option.isSome(unboxed)) return unboxed
+    return cloneObject(current, Option.none())
+  }
+  return Option.none()
+})
+
+const ESCAPE_TABLE = new Map<number, string>([
+  [0x08, "\\b"],
+  [0x09, "\\t"],
+  [0x0a, "\\n"],
+  [0x0c, "\\f"],
+  [0x0d, "\\r"],
+  [0x22, '\\"'],
+  [0x5c, "\\\\"],
+])
+
+const needsJsonEscape = (code: number): boolean => code < 0x20 || code === 0x22 || code === 0x5c || (code >= 0xd800 && code <= 0xdfff)
+
+const escapeCodeUnit = (code: number): string => {
+  const fixed = ESCAPE_TABLE.get(code)
+  if (fixed !== void 0) return fixed
+  return `\\u${code.toString(16).padStart(4, "0")}`
+}
+
+const quoteJsonString = (text: string): string => {
+  let first = -1
+  for (let index = 0; index < text.length; index += 1) {
+    if (needsJsonEscape(text.charCodeAt(index))) {
+      first = index
+      break
+    }
+  }
+  if (first === -1) return `"${text}"`
+  let out = `"${text.slice(0, first)}`
+  let start = first
+  for (let index = first; index < text.length; index += 1) {
+    const code = text.charCodeAt(index)
+    if (!needsJsonEscape(code)) continue
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(index + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        index += 1
+        continue
+      }
+    }
+    if (index > start) out += text.slice(start, index)
+    out += escapeCodeUnit(code)
+    start = index + 1
+  }
+  if (start < text.length) out += text.slice(start)
+  return `${out}"`
+}
+
+const isJsonArray = (value: Schema.Json): value is ReadonlyArray<Schema.Json> => Array.isArray(value)
+
+const formatJson = (value: Schema.Json): string => {
+  if (Predicate.isString(value)) return quoteJsonString(value)
+  if (Predicate.isNumber(value) || Predicate.isBoolean(value)) return String(value)
+  if (Predicate.isNull(value)) return "null"
+  if (isJsonArray(value)) return `[${value.map(formatJson).join(",")}]`
+  const parts: Array<string> = []
+  for (const key of Object.keys(value)) {
+    const field = value[key]
+    if (field !== void 0) parts.push(`${quoteJsonString(key)}:${formatJson(field)}`)
+  }
+  return `{${parts.join(",")}}`
+}
 
 /** A value as one line of JSON text; what JSON cannot hold (a bigint, a lone undefined) as its text. */
-export const line = <A>(value: A): string =>
-  Exit.match(Schema.encodeUnknownExit(JsonText)(value), { onSuccess: (text) => text, onFailure: () => line(String(value)) })
+export const line = <A>(value: A): string => formatJson(plain(value))
 
 /** A value as plain JSON, as it would cross the wire: what JSON drops dropped. */
-export const plain = <A>(value: A): Schema.Json =>
-  Exit.match(Schema.decodeUnknownExit(JsonValue)(line(value)), { onSuccess: (json): Schema.Json => json, onFailure: () => "" })
+export const plain = <A>(value: A): Schema.Json => {
+  const primitive = clonePrimitive(value)
+  if (Option.isSome(primitive)) return primitive.value
+  const cloned = Option.flatten(cloneRoot(value))
+  if (Option.isSome(cloned)) return cloned.value
+  return String(value)
+}
 
-const JsonObject = Schema.Record(Schema.String, Schema.Json)
-export type JsonObject = typeof JsonObject.Type
+const recordRoot = Option.liftThrowable(<A>(value: A): Option.Option<JsonObject> => {
+  const unwrapped = unwrapToJson(value, "")
+  if (Option.isNone(unwrapped)) return Option.none()
+  const current = unwrapped.value
+  if (!Predicate.isObject(current)) return Option.none()
+  if (Option.isSome(unboxPrimitive(current))) return Option.none()
+  return cloneObject(current, Option.none())
+})
 
 /** A value as a JSON object: `plain`, and an empty object for anything that is not one. */
-export const record = <A>(value: A): JsonObject => Option.getOrElse(Schema.decodeUnknownOption(JsonObject)(plain(value)), () => ({}))
+export const record = <A>(value: A): JsonObject => Option.getOrElse(Option.flatten(recordRoot(value)), () => ({}))
 
 export interface RuntimeOptions {
   readonly seed: number

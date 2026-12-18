@@ -147,4 +147,25 @@ describe("sim work counters", () => {
       expect(visited).toBeLessThan(20)
     }),
   )
+
+  simulationTest(
+    "host.record() defers trace JSON formatting until world.trace() is read",
+    Effect.gen(function* () {
+      const world = World.make({ seed: 1, script: () => World.say("ok") })
+      const beforeRecords = world.counters().traceRecords
+      const beforeWire = world.counters().wireClones
+      world.record("custom-a", { n: 1, skip: void 0 })
+      world.record("custom-b", { n: 2 })
+      expect(world.counters().traceRecords - beforeRecords).toBe(2)
+      expect(world.counters().wireClones - beforeWire).toBe(0)
+      const text = world.trace()
+      expect(text).toContain('"kind":"custom-a","n":1')
+      expect(text).toContain('"kind":"custom-b","n":2')
+      const afterFirstRead = world.counters().wireClones
+      expect(afterFirstRead - beforeWire).toBe(2)
+      // Second read does not re-format already-materialized entries.
+      expect(world.trace()).toBe(text)
+      expect(world.counters().wireClones).toBe(afterFirstRead)
+    }),
+  )
 })

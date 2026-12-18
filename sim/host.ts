@@ -874,6 +874,7 @@ const failureText = (cause: unknown) => {
 /** The host: its state, its rules, and the trace of what happened. */
 export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   const trace: Array<string> = []
+  const pendingTrace: Array<{ readonly t: number; readonly kind: string; readonly data: unknown }> = []
   const asked: Array<Asked> = []
   const sessions = new Map<string, Session>()
   /** Where each child's last report was sent: the length of its messages then (the fork's `told` mark, kept across a restart). */
@@ -1001,11 +1002,22 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   /** The model a session's requests go to: its own selection, else the host's default. */
   const modelOf = (session: Pick<Session, "model">): ModelRef => Option.getOrElse(session.model, () => model)
 
-  /** Appends one trace line: its virtual time, its kind, its data as JSON. */
+  /** Formats any unmaterialized trace entries into JSON lines on demand. */
+  const traceText = (): string => {
+    if (pendingTrace.length > 0) {
+      for (const entry of pendingTrace) {
+        runtime.bump("wireClones")
+        trace.push(line({ t: entry.t, kind: entry.kind, ...recordOf(entry.data) }))
+      }
+      pendingTrace.length = 0
+    }
+    return trace.join("\n")
+  }
+
+  /** Appends one trace record lazily; JSON formatting runs only when a law or test reads the trace. */
   const record = <A>(kind: string, data: A) => {
     runtime.bump("traceRecords")
-    runtime.bump("wireClones", 2)
-    trace.push(line({ t: runtime.now() - start, kind, ...recordOf(data) }))
+    pendingTrace.push({ t: runtime.now() - start, kind, data })
   }
 
   /**
@@ -1554,7 +1566,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
    */
   const runTool = (session: Session, messageID: string, used: ToolCall, automation: Option.Option<string> = Option.none()) =>
     Effect.gen(function* () {
-      record("tool", { sessionID: session.id, name: used.name, input: used.input })
+      record("tool", { sessionID: session.id, name: used.name, input: plain(used.input) })
       const before = yield* beforeTool(session, messageID, used)
       if (Result.isFailure(before)) {
         const refused: Answer = { output: `Error: ${before.failure}`, error: true }
@@ -2574,6 +2586,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   return {
     runtime,
     trace,
+    traceText,
     asked,
     touch,
     sessions,

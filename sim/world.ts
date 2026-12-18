@@ -175,7 +175,7 @@ export const make = (worldOptions: WorldOptions) => {
   })
   runtime.bump("worldsBuilt")
   const host = makeHost(options, runtime, start)
-  registerWorldTrace(() => host.trace.join("\n"))
+  registerWorldTrace(() => host.traceText())
   const forms = Forms.make(host)
   const counter = members.counter
 
@@ -252,7 +252,7 @@ export const make = (worldOptions: WorldOptions) => {
     faults: host.faults,
     record: host.record,
     /** The trace so far, one JSON line per record. */
-    trace: () => host.trace.join("\n"),
+    trace: () => host.traceText(),
     /** Every model request with the conversation it carried, at its virtual time (ms since the start). */
     asked: (): ReadonlyArray<Asked> => host.asked,
     /** The model requests in order: when, which session, which kind. */
