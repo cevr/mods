@@ -30,6 +30,7 @@ const world = (overrides: Partial<World> = {}): World => ({
 })
 
 const reachOf = (state: World): Reach => ({
+  host: Effect.succeed({ platform: "darwin", uid: Option.none(), present: [] }),
   readText: (file) => Effect.sync(() => Option.getOrUndefined(Option.liftPredicate(SERVICE, () => file === FILE))),
   request: (url, init) =>
     Effect.sync((): Answer => {

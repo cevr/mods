@@ -20,6 +20,7 @@ import path from "node:path"
 import { Effect, Layer, Option } from "effect"
 import { carried, type Descriptor, idOfTitle, type Job, type Schedule } from "../backstop.ts"
 import { Backstop, BackstopRefused } from "../service.ts"
+import type { Env } from "../session-env.ts"
 
 /** What a command run said. */
 export interface Ran {
@@ -171,10 +172,15 @@ export const layer = (config: Config) => {
   })
 }
 
-/** Run argv as a child process, with its output; one that cannot start reads as exit 127. */
-export const exec: Exec = (argv) =>
-  Effect.tryPromise(async () => {
-    const child = Bun.spawn([...argv], { stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
-    return { exitCode, stdout, stderr }
-  }).pipe(Effect.orElseSucceed((): Ran => ({ exitCode: 127, stdout: "", stderr: `${argv[0] ?? ""} did not start` })))
+/** Run argv as a child process in `env` (this process's when none is given), with its output; one that cannot start reads as exit 127. */
+export const execIn =
+  (env?: Env): Exec =>
+  (argv) =>
+    Effect.tryPromise(async () => {
+      const child = Bun.spawn([...argv], { env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+      const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+      return { exitCode, stdout, stderr }
+    }).pipe(Effect.orElseSucceed((): Ran => ({ exitCode: 127, stdout: "", stderr: `${argv[0] ?? ""} did not start` })))
+
+/** Run argv as a child process in this process's environment (`execIn`). */
+export const exec: Exec = execIn()

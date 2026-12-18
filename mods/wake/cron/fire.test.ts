@@ -1,8 +1,10 @@
 // The OS job's run over a stand-in world: a service file, a server that
 // answers or not, and an `opencode service start` that brings one up.
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
+import { it } from "effect-bun-test"
 import type { Descriptor } from "../backstop.ts"
+import type { SessionHost } from "../session-env.ts"
 import { type Answer, environmentOf, fire, type Reach, serviceFile } from "./fire.ts"
 
 const descriptor: Descriptor = {
@@ -31,7 +33,11 @@ interface World {
 
 const world = (overrides: Partial<World> = {}): World => ({ running: true, starts: true, booting: 0, outcome: "fired", requests: [], execs: [], ...overrides })
 
-const reachOf = (state: World): Reach => ({
+const MAC: SessionHost = { platform: "darwin", uid: Option.some(501), present: [] }
+const LINGER: SessionHost = { platform: "linux", uid: Option.some(1000), present: ["/run/user/1000", "/run/user/1000/bus"] }
+
+const reachOf = (state: World, host: SessionHost = MAC): Reach => ({
+  host: Effect.succeed(host),
   readText: (file) => Effect.sync(() => (file === FILE && state.running ? SERVICE : undefined)),
   request: (url, init) =>
     Effect.sync((): Answer | undefined => {
@@ -78,6 +84,42 @@ describe("an OS job's run", () => {
     expect(env.XDG_STATE_HOME).toBe("/state")
     expect(env.PATH?.split(":").slice(0, 2)).toEqual(["/home/me/.local/bin", "/home/me/.bun/bin"])
   })
+
+  it.effect("on Linux, from cron: starts the service inside the user manager, with the user's session names", () =>
+    Effect.gen(function* () {
+      const state = world({ running: false })
+      expect((yield* fire(descriptor, reachOf(state, LINGER), timing)).started).toBe(true)
+      expect(state.execs.map((run) => run.argv)).toEqual([["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", "/home/me/.local/bin/opencode", "service", "start"]])
+      expect(state.execs[0]?.env).toMatchObject({ XDG_RUNTIME_DIR: "/run/user/1000", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", XDG_STATE_HOME: "/state" })
+    }),
+  )
+
+  it.effect("on Linux, a user manager that refuses the scope: the service starts as it is", () =>
+    Effect.gen(function* () {
+      const state = world({ running: false })
+      const real = reachOf(state, LINGER)
+      const refused = (argv: ReadonlyArray<string>, env: Record<string, string>) =>
+        Effect.sync(() => {
+          state.execs.push({ argv, env })
+          return { exitCode: 1, output: "Failed to connect to user scope bus" }
+        })
+      const refusing: Reach = {
+        ...real,
+        exec: (argv, env) =>
+          Effect.suspend(() => {
+            if (argv[0] === "systemd-run") return refused(argv, env)
+            return real.exec(argv, env)
+          }),
+      }
+      expect((yield* fire(descriptor, refusing, timing)).started).toBe(true)
+      expect(state.execs.map((run) => run.argv[0])).toEqual(["systemd-run", "/home/me/.local/bin/opencode"])
+      // No runtime directory: no names, no scope.
+      const bare = world({ running: false })
+      yield* fire(descriptor, reachOf(bare, { ...LINGER, present: [] }), timing)
+      expect(bare.execs.map((run) => run.argv)).toEqual([["/home/me/.local/bin/opencode", "service", "start"]])
+      expect(bare.execs[0]?.env).not.toHaveProperty("XDG_RUNTIME_DIR")
+    }),
+  )
 
   test("waits for a booting instance to answer the call", async () => {
     const state = world({ booting: 3, outcome: "gone" })

@@ -22,9 +22,12 @@
 //   service. It runs only when nothing answers: with a version check it could
 //   replace a service already running.
 import path from "node:path"
-import { Duration, Effect, Option, Schema } from "effect"
+import { Duration, Effect, Option, Record as Rec, Schema } from "effect"
 import type { Descriptor } from "../backstop.ts"
 import { Due, WAKES } from "../wake.ts"
+import { sessionHeal, type SessionHost } from "../session-env.ts"
+import { sessionHost } from "../process/session-host.ts"
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 
 /** The job could not reach a server to fire through; `message` says how far it got. */
 export class BackstopUnreached extends Schema.TaggedError<BackstopUnreached>()("BackstopUnreached", { message: Schema.String }) {}
@@ -40,6 +43,8 @@ export interface Reach {
   readonly readText: (file: string) => Effect.Effect<string | undefined>
   readonly request: (url: string, init: { readonly method: "GET" | "POST"; readonly headers: Record<string, string>; readonly body?: string }) => Effect.Effect<Answer | undefined>
   readonly exec: (argv: ReadonlyArray<string>, env: Record<string, string>) => Effect.Effect<{ readonly exitCode: number; readonly output: string }>
+  /** The host the service starts on (`session-env.ts`): its platform, and the user's runtime directory as it is there. */
+  readonly host: Effect.Effect<SessionHost>
 }
 
 /** How the job went: whether it had to start OpenCode, where it reached it, and what the server said. */
@@ -74,6 +79,24 @@ export const environmentOf = (descriptor: Descriptor): Record<string, string> =>
   ...descriptor.env,
 })
 
+/**
+ * How the job starts the service: on Linux, with the user's session names (`sessionHeal`), inside the
+ * user manager first (`systemd-run --user --scope`), else as it is. A job runs from cron, and a service
+ * started there would sit in cron's own cgroup with cron's environment for good: the service can place
+ * itself in a scope of its own only from under `user.slice` (`mods/update/placement.ts`), and it hands
+ * its environment to every restart and every job it starts.
+ */
+export const startsOf = (descriptor: Descriptor, host: SessionHost) => {
+  const base = environmentOf(descriptor)
+  const plain = [descriptor.opencode, "service", "start"]
+  const env = { ...base, ...sessionHeal(base, host).added }
+  if (host.platform !== "linux" || !Rec.has(env, "XDG_RUNTIME_DIR")) return [{ argv: plain, env }]
+  return [
+    { argv: ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--", ...plain], env },
+    { argv: plain, env },
+  ]
+}
+
 export const headersOf = (service: Service): Record<string, string> => ({
   "content-type": "application/json",
   ...(service.password === undefined ? {} : { authorization: `Basic ${btoa(`opencode:${service.password}`)}` }),
@@ -107,7 +130,12 @@ export const fire = (descriptor: Descriptor, reach: Reach, timing: Timing = TIMI
     let service = yield* find(reach, file)
     let started = false
     if (service === undefined) {
-      const ran = yield* reach.exec([descriptor.opencode, "service", "start"], environmentOf(descriptor))
+      // The first start that exits 0 is taken; a refused scope falls back to a start as it is.
+      let ran = { exitCode: 1, output: "" }
+      for (const start of startsOf(descriptor, yield* reach.host)) {
+        ran = yield* reach.exec(start.argv, start.env)
+        if (ran.exitCode === 0) break
+      }
       started = true
       service = yield* poll(find(reach, file), timing.startMs, timing.pollMs)
       if (service === undefined)
@@ -126,6 +154,7 @@ export const fire = (descriptor: Descriptor, reach: Reach, timing: Timing = TIMI
 
 /** The real world: files, fetch, and child processes. */
 export const live: Reach = {
+  host: sessionHost(process.platform).pipe(Effect.provide(BunFileSystem.layer)),
   readText: (file) =>
     Effect.tryPromise(() => Bun.file(file).text()).pipe(Effect.orElseSucceed(() => undefined)),
   request: (url, init) =>

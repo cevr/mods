@@ -68,6 +68,9 @@ import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
 import * as ProcessChecks from "@dotfiles/opencode-wake/process/checks"
 import * as HandleProcesses from "@dotfiles/opencode-wake/process/handle-processes"
 import * as ProcessRunner from "@dotfiles/opencode-wake/process/runner"
+import { sessionHost } from "@dotfiles/opencode-wake/process/session-host"
+import { type Env, type SessionHost, withSession } from "@dotfiles/opencode-wake/session-env"
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { type Latched, LatchAsk } from "@dotfiles/opencode-wake/latch"
 import { type Backstop, Changes, type Checks, Courier, type Opener, Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
 import type { JobRecord } from "@dotfiles/opencode-wake/job"
@@ -130,19 +133,29 @@ export const JOB_SCRIPT = fileURLToPath(new URL("./job.ts", import.meta.url))
 
 const bunOf = (options: Options, home: string) => options.bun ?? Bun.which("bun") ?? path.join(home, ".bun", "bin", "bun")
 
-/** Where jobs run: their own processes, whose end calls the service through the backstop's script unless the backstop is off. */
-export const runnerOf = (options: Options, env: Readonly<Record<string, string | undefined>> = process.env): Layer.Layer<Runner> => {
-  const home = env.HOME ?? TuiDirs.dirs().home
-  return ProcessRunner.layer({
+/**
+ * The job runner's config. Its environment is `env` with the user's session names it lacks
+ * (`session-env.ts`): a server that came up from cron has none, and without them `systemd-run --user`
+ * cannot reach the user manager and a job's own command cannot either. The heal is read at each plugin
+ * load, so a server already running from cron starts its next jobs healed after a reload, with no restart.
+ */
+export const runnerConfigOf = (options: Options, env: Env, host: SessionHost): ProcessRunner.Config => {
+  const healed = withSession(env, host)
+  const home = Option.getOrElse(Option.fromUndefinedOr(env.HOME), () => TuiDirs.dirs().home)
+  return {
     root: path.join(env.XDG_STATE_HOME ?? path.join(home, ".local", "state"), "opencode-job"),
     bun: bunOf(options, home),
     script: JOB_SCRIPT,
     platform: process.platform,
-    env,
+    env: healed,
     opencode: options.backstop === "off" ? undefined : (options.opencode ?? path.join(home, ".local", "bin", "opencode")),
-    exec: CronBackstop.exec,
-  })
+    exec: CronBackstop.execIn(healed),
+  }
 }
+
+/** Where jobs run: their own processes, whose end calls the service through the backstop's script unless the backstop is off. */
+export const runnerOf = (options: Options, env: Readonly<Record<string, string | undefined>> = process.env): Layer.Layer<Runner> =>
+  Layer.unwrap(Effect.map(sessionHost(process.platform), (host) => ProcessRunner.layer(runnerConfigOf(options, env, host)))).pipe(Layer.provide(BunFileSystem.layer))
 
 /** The OS backstop the options pick. */
 export const backstopOf = (options: Options, env: Readonly<Record<string, string | undefined>> = process.env): Layer.Layer<Backstop> => {
