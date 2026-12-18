@@ -3,7 +3,7 @@
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe, expect } from "bun:test"
 import { Effect, FileSystem, Option, Path } from "effect"
-import { boxNameOf, secretName, type SecretName } from "./instabox.ts"
+import { boxNameOf, ROOT_HOST, secretName, type SecretName } from "./instabox.ts"
 import { fakeInstabox } from "./fake.ts"
 import { law } from "./owed.ts"
 import { withBoxes } from "./scenario.ts"
@@ -61,7 +61,9 @@ describe("box seam laws", () => {
           if (Option.isSome(first)) {
             expect(first.value.secrets).toEqual(names)
             for (const name of Option.getOrElse(Option.fromUndefinedOr(first.value.secrets), () => [])) expect(name).toMatch(/^[A-Z][A-Z0-9_]*$/)
-            for (const key of Object.keys(first.value)) expect(["name", "role", "snapshot", "template", "secrets", "vcpus", "memMib"]).toContain(key)
+            for (const key of Object.keys(first.value)) expect(["name", "role", "snapshot", "template", "secrets", "vcpus", "memMib", "lineage"]).toContain(key)
+            // The lineage (the box's metadata) is the session's ids and nothing else: no Secret rides in it.
+            expect(first.value.lineage).toEqual({ root: ROOT_HOST, parent: ROOT_HOST, session: "ses_secret" })
           }
           // The seam's type: a raw value cannot be typed as a SecretName.
           // @ts-expect-error -- a Secret value is unrepresentable where a SecretName is expected

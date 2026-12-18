@@ -38,13 +38,15 @@ const words = (reason: ToolReason): string => {
   if (reason === "box-paused") return "its box is paused"
   if (reason === "cert-expired") return "its box's certificate is being renewed"
   if (reason === "box-removing") return "its box is being removed: the subagent handed back or ended"
+  if (reason === "create-failed") return "instabox refused to make its box"
   return "it has no box yet (held, queued, or the box is gone)"
 }
 
 /** The refusal for a call whose box answered with a named reason. */
-export const refusedFor = (reason: ToolReason, waited: boolean): BoxToolRefused => {
+export const refusedFor = (reason: ToolReason, waited: boolean, detail: Option.Option<string> = Option.none()): BoxToolRefused => {
   const after = Option.getOrElse(Option.liftPredicate(", and the call waited for it", () => waited), () => "")
-  return new BoxToolRefused({ message: `box: ${reason}: ${words(reason)}${after}; it never runs on the home host` })
+  const said = Option.getOrElse(Option.map(detail, (text) => ` (${text})`), () => "")
+  return new BoxToolRefused({ message: `box: ${reason}: ${words(reason)}${said}${after}; it never runs on the home host` })
 }
 
 /** A call through Boxes.tool for one session: a "waited" answer is asked again after `pause`, a "failed" one refuses. */
@@ -64,7 +66,7 @@ export const inBox =
           const ran: Ran = { exitCode: answer.exitCode, stdout: answer.stdout, stderr: answer.stderr ?? "", bytes: answer.bytes ?? new TextEncoder().encode(answer.stdout) }
           return ran
         }
-        if (answer.kind === "failed") return yield* refusedFor(answer.reason, attempt > 1)
+        if (answer.kind === "failed") return yield* refusedFor(answer.reason, attempt > 1, Option.fromUndefinedOr(answer.detail))
         if (attempt >= patience.tries) return yield* refusedFor(answer.reason, true)
         yield* patience.pause
       }
@@ -112,7 +114,15 @@ export const HOME_SERVER: ReadonlyArray<string> = [
 ]
 
 /** The tools a boxed subagent's session denies outright, so the host never offers them: the kernel first. */
-export const DENIED: ReadonlyArray<string> = ["kernel", "patch", "apply_patch", "cd", "webfetch", "monitor", "generate_image", "generate_video", "machine_*", "repo", "work"]
+export const DENIED: ReadonlyArray<string> = ["kernel", "execute", "patch", "apply_patch", "cd", "webfetch", "monitor", "generate_image", "generate_video", "machine_*", "repo", "work"]
+
+/**
+ * The routed tools a boxed child's session allows on top of its agent's rules: a role denies glob and grep (its rules,
+ * scripts/agents.ts PERMISSIONS, send search through the shell), but in a box they run in the box like the shell, so a
+ * boxed child is offered them. job stays as the agent has it: no role is offered job (the same rules withhold it);
+ * a boxed child's background work goes through the shell's background run, which runs and ends in its box.
+ */
+export const OFFERED: ReadonlyArray<RoutedTool> = ["glob", "grep"]
 
 export const isRouted = (tool: string): tool is RoutedTool => ROUTED.some((each) => each === tool)
 

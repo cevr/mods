@@ -3,7 +3,7 @@
 // what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
 // list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
 import { Effect, Layer, Option, Schema, Semaphore } from "effect"
-import { boxNameOf, type BoxName, type BoxSpec, type ExecResult, type Instabox, type InstaboxFailure, secretsForRole, type SessionID } from "./instabox.ts"
+import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, type InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
 import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
 import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
 
@@ -29,7 +29,15 @@ export interface SupervisorOptions {
   readonly cap?: number
   /** The durable record; a record kept in this process only when absent. */
   readonly record?: RecordStore["Service"]
+  /**
+   * This home's root id in its boxes' lineage (ROOT_HOST when absent). A listed box whose metadata names this root and
+   * this home as its starter, and which the record does not name (its record was lost), is ours and is removed.
+   */
+  readonly root?: string
 }
+
+/** How many creates a start gets: a create refused this often ends its start, and its calls fail with the refusal. */
+export const CREATE_TRIES = 3
 
 const failedWith = (error: InstaboxFailure): BoxFailed =>
   new BoxFailed({ reason: Option.match(Option.fromUndefinedOr(error.message), { onNone: () => error.kind, onSome: (message) => `${error.kind}: ${message}` }) })
@@ -56,9 +64,11 @@ const writeArgv = (path: string): ReadonlyArray<string> => {
 }
 
 /** The create call's spec: a worker unless the orchestrator names its role; the create credential never on a worker. */
-const specOf = (name: BoxName, config: RecordedConfig): BoxSpec => {
+const specOf = (root: string, entry: BoxEntry): BoxSpec => {
+  const config = entry.config
   const role = Option.getOrElse(Option.fromUndefinedOr(config.role), () => "worker" as const)
-  return { name, role, secrets: secretsForRole(role, config.secrets), snapshot: config.snapshot, template: config.template, vcpus: config.vcpus, memMib: config.memMib }
+  const lineage = { root, parent: ROOT_HOST, session: entry.session }
+  return { name: entry.name, role, secrets: secretsForRole(role, config.secrets), snapshot: config.snapshot, template: config.template, vcpus: config.vcpus, memMib: config.memMib, lineage }
 }
 
 const recordedOf = (config: BoxConfig): RecordedConfig => ({
@@ -98,6 +108,7 @@ const requeue = (record: BoxRecord, session: SessionID): BoxRecord =>
 
 const make = Effect.fnUntraced(function* (instabox: Instabox, options: SupervisorOptions) {
   const cap = Option.getOrElse(Option.fromUndefinedOr(options.cap), () => DEFAULT_CAP)
+  const root = Option.getOrElse(Option.fromUndefinedOr(options.root), () => ROOT_HOST)
   const store = Option.getOrElse(Option.fromUndefinedOr(options.record), () => memoryRecord())
   const read = Effect.mapError(store.read, (error) => new BoxFailed({ reason: `record unreadable: ${error.message}` }))
   const permit = yield* Semaphore.make(1)
@@ -108,6 +119,10 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
   const inflight = new Set<SessionID>()
   const waiting = new Set<SessionID>()
   const ended = new Map<SessionID, Outcome>()
+  /** The last reconcile's provider failure (instabox could not list), until a list succeeds. */
+  let unreachable: Option.Option<string> = Option.none()
+  /** Each start's refused creates: how many, and the last refusal's words. */
+  const refusals = new Map<SessionID, { readonly count: number; readonly reason: string }>()
 
   /** Change the record: written whole to the store first, kept in memory only once it is durable. */
   const commit = (change: (current: BoxRecord) => BoxRecord) =>
@@ -222,9 +237,16 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
   const create = (entry: BoxEntry) =>
     Effect.gen(function* () {
       inflight.add(entry.session)
-      const made = yield* Effect.result(instabox.create(specOf(entry.name, entry.config)))
+      const made = yield* Effect.result(instabox.create(specOf(root, entry)))
       inflight.delete(entry.session)
-      if (made._tag === "Failure") return yield* commit((current) => requeue(current, entry.session))
+      if (made._tag === "Failure") {
+        const count = Option.getOrElse(Option.map(Option.fromUndefinedOr(refusals.get(entry.session)), (seen) => seen.count), () => 0) + 1
+        refusals.set(entry.session, { count, reason: failedWith(made.failure).reason })
+        // A start whose creates are refused CREATE_TRIES times ends: retrying a refused create forever only burns calls.
+        if (count >= CREATE_TRIES) return yield* commit((current) => dropEntry(current, entry.session))
+        return yield* commit((current) => requeue(current, entry.session))
+      }
+      refusals.delete(entry.session)
       const now = entryOf(record, entry.session)
       if (Option.isNone(now)) return
       if (!isLive(now.value)) return yield* startRemoving(now.value, now.value.ending)
@@ -253,9 +275,29 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       }
     })
 
+  /**
+   * A box whose record was lost: listed, its metadata naming this home as its root and starter (lineageOf checks the
+   * name against it), and no entry naming it. It is ours and nothing will reap it, so it is removed now.
+   */
+  const reapLost = (boxes: ReadonlyArray<BoxInfo>) =>
+    Effect.forEach(
+      boxes.filter((box) =>
+        Option.exists(lineageOf(box), (lineage) => lineage.root === root && lineage.parent === ROOT_HOST) &&
+        !record.boxes.some((entry) => entry.name === box.name) &&
+        box.state !== "removing",
+      ),
+      (box) => Effect.ignore(instabox.remove(box.name)),
+      { discard: true },
+    )
+
   const reconcile = Effect.gen(function* () {
-    const boxes = yield* listed
+    // A provider that cannot list (not signed in, unreachable) makes no box: a waiting call says so instead of waiting.
+    const boxes = yield* listed.pipe(
+      Effect.tapError((error) => Effect.sync(() => void (unreachable = Option.some(error.reason)))),
+      Effect.tap(() => Effect.sync(() => void (unreachable = Option.none()))),
+    )
     yield* adopt(new Set(boxes.map((box) => box.name)))
+    yield* reapLost(boxes)
     const removing = record.boxes.filter((entry) => entry.phase === "removing")
     yield* Effect.forEach(removing, (entry) => Effect.ignore(removeBox(entry)), { concurrency: cap, discard: true })
     // CapHolds: boxes that exist or are being created (removing ones too) never exceed the cap; the batch is the
@@ -264,7 +306,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     if (free <= 0) return
     const batch = record.queue
       .slice(0, free)
-      .map((pending): BoxEntry => ({ session: pending.session, name: boxNameOf(pending.session), config: pending.config, phase: "creating", ending: "live", failed: false }))
+      .map((pending): BoxEntry => ({ session: pending.session, name: boxNameOf(pending.session, ROOT_HOST, root), config: pending.config, phase: "creating", ending: "live", failed: false }))
     if (batch.length === 0) return
     const taken = new Set(batch.map((entry) => entry.session))
     yield* commit((current) => ({ ...current, queue: current.queue.filter((pending) => !taken.has(pending.session)), boxes: [...current.boxes, ...batch] }))
@@ -293,7 +335,18 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     Effect.gen(function* () {
       if (call.tool !== "shell" && isHomePath(call.path)) return yield* new HomePathRefused({ path: call.path })
       const entry = entryOf(record, session)
-      if (Option.isNone(entry)) return { kind: "failed", reason: "box-not-ready" } satisfies ToolResult
+      if (Option.isNone(entry))
+        return Option.match(Option.fromUndefinedOr(refusals.get(session)), {
+          // A start not yet admitted (the host runs the child before its tool answers) or waiting its turn under the
+          // cap: its box is coming, so the call waits for it.
+          onNone: (): ToolResult => {
+            const pending = [...record.held, ...record.queue].some((each) => each.session === session)
+            if (pending && Option.isSome(unreachable)) return { kind: "failed", reason: "box-not-ready", detail: unreachable.value }
+            if (pending) return { kind: "waited", reason: "box-not-ready" }
+            return { kind: "failed", reason: "box-not-ready" }
+          },
+          onSome: (refused): ToolResult => ({ kind: "failed", reason: "create-failed", detail: refused.reason }),
+        })
       if (entry.value.phase === "removing" || !isLive(entry.value)) return { kind: "failed", reason: "box-removing" } satisfies ToolResult
       if (entry.value.phase === "creating") return { kind: "waited", reason: "box-creating" } satisfies ToolResult
       return yield* Effect.matchEffect(execOf(entry.value.name, call), { onFailure: reasonOf, onSuccess: Effect.succeed })
