@@ -27,11 +27,13 @@
 //   `cpuVerdict`); past its limit on a loaded one it is reported, not judged.
 // Warm the root Effect test adapter before the fork TUI locks its plugin runtime to its own Effect copy.
 import "effect-bun-test"
+import "./solid-cache-preload.ts"
 import "@opentui/solid/preload"
 // Before the fork's preload: it reads whether the scratch home was given (scratch-home.ts).
 import * as ScratchHome from "./scratch-home.ts"
 import "@opencode-tui/test/preload.ts"
 import { jest } from "bun:test"
+import { env as bunEnv } from "bun"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Clock, Config, ConfigProvider, Console, Data, Effect, Fiber, FileSystem, Option, Path, Scheduler, Schema } from "effect"
 import { createAppFixture } from "@opencode-tui/test/fixture/app.ts"
@@ -476,11 +478,20 @@ const hold = (clock: TuiClock.Clock, host: string) => {
   const untimed = swap(() => globalThis.setTimeout, (value) => { globalThis.setTimeout = value }, capped)
   const unclock = TuiClock.install(clock)
   const undirs = TuiDirs.install(ConfigProvider.fromEnv({ env: hostEnv(host) }))
+  const unwatch = swap(
+    () => bunEnv["OPENCODE_FILEWATCHER_DISABLE"],
+    (value) => {
+      if (value === void 0) delete bunEnv["OPENCODE_FILEWATCHER_DISABLE"]
+      else bunEnv["OPENCODE_FILEWATCHER_DISABLE"] = value
+    },
+    () => "1",
+  )
   const unfetch = swap(() => globalThis.fetch, (value) => { globalThis.fetch = value }, () => Object.assign(routed, { preconnect: () => {} }))
   const unrandom = replace(crypto, "getRandomValues", fill)
   harness.release = () => {
     unrandom()
     unfetch()
+    unwatch()
     harness.local = Option.none()
     untimed()
     unbeat()
