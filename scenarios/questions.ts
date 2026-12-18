@@ -22,7 +22,9 @@
 // cursor on Redis), `typed` (an answer typed on the second), `marked` (the
 // third dismissed with ctrl+x, on the subagent's tab), `marked-tab` (back on
 // the third: dismissed), `review` (the submit tab, the third undone),
-// `answered` (the root's letter, the notice and the tray after), `again` (the
+// `answered` (the owner's answers as rows under their reply headers, the
+// root's notice of its subagent's answer opened, the tray after),
+// `reply-opened` (the first answer's reply header opened), `again` (the
 // left-over question's form), `done` (after Esc), `dismiss` (its form before
 // ctrl+x) and `dismissed` (after it, no tray); `-timeout.txt` when a wait times out; `-requests.json` (each
 // model request, by the session it came from) and `-transcripts.json`.
@@ -191,21 +193,32 @@ export default OpenCodeDriver.use(
       // One letter wakes the root, which reads the notice of its subagent's answer; the subagent wakes on its own letter.
       yield* until((frame) => frame.includes("Root switched to Redis and dropped the endpoint") && frame.includes("1 open question"))
       yield* Deferred.await(subagentAnswered)
-      // The two notices fold into one tallied line (mods/prime/notices.ts, f2c5a2b3); a click on it opens each one's row.
+      // The owner's answers draw as his prompts do, each under a reply header quoting its question (mods/prime/answer.ts);
+      // the root's notice of its subagent's answer stays a notice: one tallied line, which a click opens.
+      const click = (x: number, y: number) =>
+        Effect.all([ui.mouse({ action: "move", x, y }), ui.mouse({ action: "down", x, y, button: "left" }), ui.mouse({ action: "up", x, y, button: "left" })], { discard: true })
       const tally = text(yield* ui.capture()).split("\n")
-      const at = tally.findIndex((line) => line.includes("◈ 2 questions"))
-      if (at < 0) return yield* Effect.fail("no line contains ◈ 2 questions")
-      const x = tally[at]!.indexOf("2 questions")
-      yield* ui.mouse({ action: "move", x, y: at })
-      yield* ui.mouse({ action: "down", x, y: at, button: "left" })
-      yield* ui.mouse({ action: "up", x, y: at, button: "left" })
-      yield* until((frame) => frame.includes("◈ answered 2 · "))
+      const at = tally.findIndex((line) => line.includes("◈ 1 question"))
+      if (at < 0) return yield* Effect.fail("no line contains ◈ 1 question")
+      yield* click(tally[at]!.indexOf("1 question"), at)
+      yield* until((frame) => frame.includes("'s question q1 answered · "))
       yield* keep("answered")
       console.log("screenshot:", yield* ui.screenshot(`${label}-answered`))
+      // A click on the first answer's reply header opens the whole question, its choices and the assumption.
+      const replies = text(yield* ui.capture()).split("\n")
+      const header = replies.findIndex((line) => line.includes("╭─ q1"))
+      if (header < 0) return yield* Effect.fail("no line contains ╭─ q1")
+      yield* click(replies[header]!.indexOf("╭─ q1") + 3, header)
+      yield* until((frame) => frame.includes("assumed: SQLite"))
+      yield* keep("reply-opened")
+      // The next click closes it: one line again.
+      yield* click(replies[header]!.indexOf("╭─ q1") + 3, header)
+      yield* until((frame) => !frame.includes("assumed: SQLite"))
 
       // shift+← on the empty composer: the left-over question on its own; Esc closes it and it stays open.
       yield* ui.press("left", { shift: true })
-      yield* until((frame) => frame.includes("Should the logs be JSON?") && !frame.includes("Which database should the cache use?"))
+      // The transcript's reply header still quotes the first question; the form holds no other question's choices.
+      yield* until((frame) => frame.includes("Should the logs be JSON?") && !frame.includes("one file, no server"))
       yield* keep("again")
       yield* ui.press("escape")
       yield* until((frame) => !frame.includes("Should the logs be JSON?") && frame.includes("1 open question"))

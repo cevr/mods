@@ -67,9 +67,10 @@ const namedIn = (headers: Readonly<Record<string, string>>, ttlHeader: string): 
 
 /**
  * Keep-warm for this plugin copy, its hooks registered: the copy keeps warm the sessions whose requests its own hooks
- * saw (every copy hears every session's events). `ttlHeader` is the pool's lifetime header.
+ * saw (every copy hears every session's events). `ttlHeader` is the pool's lifetime header. `pinged` hears each ping
+ * that read the session's cache (the ledger's judge renews the cache's lifetime from it).
  */
-export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: string) =>
+export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: string, pinged: (sessionID: string) => Effect.Effect<void> = () => Effect.void) =>
   Effect.gen(function* () {
     const here = `${Option.getOrElse(Option.fromUndefinedOr(ctx.location.workspaceID), () => "")}:${ctx.location.directory}`
     const waits = yield* waitsFrom(ctx)
@@ -87,7 +88,9 @@ export const keepWarmOf = (ctx: Plugin.Context, pinging: Pinging, ttlHeader: str
       Effect.gen(function* () {
         const ends = yield* Deferred.make<void>()
         stops.set(sessionID, ends)
-        return yield* Effect.raceFirst(send(sessionID), Deferred.await(ends).pipe(Effect.as(Option.none())))
+        const usage = yield* Effect.raceFirst(send(sessionID), Deferred.await(ends).pipe(Effect.as(Option.none())))
+        if (Option.exists(usage, (each) => each.read > 0)) yield* pinged(sessionID)
+        return usage
       }).pipe(Effect.ensuring(Effect.sync(() => {
         stops.delete(sessionID)
         tried.delete(sessionID)

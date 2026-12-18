@@ -117,9 +117,24 @@ describe.skipIf(!fork)("background questions", () => {
       // The two notices fold into one tallied line (f2c5a2b3), which the scenario opens; several answers read each as its
       // id, its answer and its mark against the assumption (ad5634a8).
       const answered = lines(read("answered.txt"))
-      expect(answered).toContain("◈ 2 questions")
-      expect(answered.filter((line) => line.startsWith("◈ answered"))).toEqual(["◈ answered 2 · q1 Redis ≠ · q2 Drop it after this release ≠"])
-      expect(answered).toContain("◈ Runner check (general)'s question q1 answered · Which test runner should the suite use? → vitest")
+      // The root's notice of its subagent's answer stays a notice, its tallied line opened by a click; the owner's own
+      // answers are no notice: each draws as his prompt does, under a reply header quoting the question it answers.
+      const tally = answered.indexOf("◈ 1 question")
+      expect(answered.slice(tally, tally + 8)).toEqual([
+        "◈ 1 question",
+        "◈ Runner check (general)'s question q1 answered · Which test runner should the suite use? → vitest",
+        "",
+        "╭─ q1 · differs · Which database should the cache use?",
+        "┃ Redis",
+        "",
+        "╭─ q2 · differs · Should the old /v1 endpoint stay for a release?",
+        "┃ Drop it after this release",
+      ])
+      expect(answered.some((line) => line.startsWith("◈ answered") || line.includes("2 questions"))).toBe(false)
+      // A click on the first reply header opens the whole question, its choices and what the root assumed.
+      const opened = lines(read("reply-opened.txt"))
+      const reply = opened.indexOf("╭─ q1 · differs")
+      expect(opened.slice(reply, reply + 5)).toEqual(["╭─ q1 · differs", "Which database should the cache use?", "options: SQLite · Redis", "assumed: SQLite", "┃ Redis"])
       expect(answered).toContain("Root switched to Redis and dropped the endpoint")
       expect(answered).toContain("? 1 open question · Log format · assuming JSON · shift+← /answer")
 

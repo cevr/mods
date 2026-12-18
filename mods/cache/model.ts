@@ -20,6 +20,8 @@
 //   marked as after a compaction.
 // - The step fails (`stepFailed`): the waiting primary request is dropped; the
 //   previous one stays the reference.
+// - A keep-warm ping reads the cache (`pinged`): the previous request's cache
+//   lives its lifetime from the ping, so a move after it is `login`, not `expired`.
 //
 // The host runs a copy of the plugin per location, and every copy hears every
 // session's events, but a session's hooks reach only its own location's copy:
@@ -44,6 +46,8 @@ export class Recorder extends Context.Service<
     readonly stepEnded: (sessionID: string, messageID: string, tokens: Tokens) => Effect.Effect<void>
     readonly stepFailed: (sessionID: string) => Effect.Effect<void>
     readonly compacted: (sessionID: string, tokens: Tokens) => Effect.Effect<void>
+    /** A keep-warm ping read the session's cache; `at` is read from the clock. Its next request is judged by it. */
+    readonly pinged: (sessionID: string) => Effect.Effect<void>
     /** The session's steps judged since the plugin started, oldest first. */
     readonly steps: (sessionID: string) => Effect.Effect<SessionSteps>
   }
@@ -90,7 +94,7 @@ export const layer = (host: string) =>
         state.looked = true
         const kept = yield* log.last(sessionID).pipe(Effect.catchTag("LedgerUnavailable", (error) => unwritten(error).pipe(Effect.as(Option.none()))))
         if (Option.isNone(kept)) return false
-        state.previous = { sent: kept.value.sent, tokens: kept.value.tokens }
+        state.previous = { sent: kept.value.sent, tokens: kept.value.tokens, ...Option.match(Option.fromUndefinedOr(kept.value.warmedAt), { onNone: () => ({}), onSome: (warmedAt) => ({ warmedAt }) }) }
         state.compacted = kept.value.compacted
         return true
       })
@@ -136,6 +140,18 @@ export const layer = (host: string) =>
             if (state !== undefined) delete state.pending
           }),
         compacted: (sessionID, tokens) => settle(sessionID, "compaction", undefined, tokens),
+        pinged: Effect.fn("Recorder.pinged")(function* (sessionID) {
+          const at = yield* Clock.currentTimeMillis
+          // Only a request this copy judged is renewed: a ping follows a request its own hooks saw.
+          const previous = Option.filter(
+            Option.flatMap(Option.fromUndefinedOr(sessions.get(sessionID)), (state) => Option.fromUndefinedOr(state.previous)),
+            (previous) => at >= previous.sent.at,
+          )
+          if (Option.isNone(previous)) return
+          const state = stateOf(sessionID)
+          state.previous = { ...previous.value, warmedAt: at }
+          yield* log.keep(sessionID, { sent: previous.value.sent, tokens: previous.value.tokens, compacted: state.compacted, warmedAt: at }).pipe(Effect.catchTag("LedgerUnavailable", unwritten))
+        }),
         steps: (sessionID) => Effect.sync(() => ({ steps: [...(sessions.get(sessionID)?.steps ?? [])] })),
         clock: (sessionID) => Effect.sync(() => Option.flatMap(Option.fromUndefinedOr(sessions.get(sessionID)), (state) => state.clock)),
       })

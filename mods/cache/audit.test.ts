@@ -138,6 +138,26 @@ describe("the audit over a window", () => {
     })
   })
 
+  // The daily riff, 2026-12-18: rewrites after a login move, apart by whether the cache lived at the move, as one line.
+  test("rewrites after a login move: a move off a live cache (a ping's included) apart from a move after it expired", () => {
+    const moves = [
+      row(T0, { sessionID: "ses_m", ttlMs: 5 * MIN }),
+      cold(T0 + 30 * MIN, { sessionID: "ses_m", login: "pool:two", cause: "expired", from: "pool:one", prompt: 325_000, write: 325_000, gapMs: 30 * MIN }),
+      row(T0, { sessionID: "ses_w", ttlMs: 5 * MIN }),
+      // The server heard a ping renew the cache: its line is `login` though the gap passed the request's lifetime.
+      cold(T0 + 30 * MIN, { sessionID: "ses_w", login: "pool:two", cause: "login", from: "pool:one", gapMs: 30 * MIN }),
+      row(T0, { sessionID: "ses_s", ttlMs: 5 * MIN }),
+      cold(T0 + 30 * MIN, { sessionID: "ses_s", cause: "expired", gapMs: 30 * MIN }),
+    ]
+    const result = audit(moves, { since: T0, primary })
+    expect(result.loginMoves).toEqual({ warm: { count: 1, wasted: 100_000 }, lapsed: { count: 1, wasted: 100_000 } })
+    expect(result.breaks.byCause.map((tally) => [tally.cause, tally.count])).toEqual([
+      ["ttl-expiry", 2],
+      ["login-move", 1],
+    ])
+    expect(renderAudit(result)).toContain("rewrites after a login move: 2, 200k written again (cache warm at the move: 1, 100k; expired before it: 1, 100k)")
+  })
+
   test("a session's first request is a session start on a primary agent the caller names, else a subagent's", () => {
     const first = (sessionID: string, agent: string) => row(T0 + MIN, { sessionID, agent, cause: "first", read: 0, write: 50_000, prompt: 50_000 })
     const result = audit([first("ses_root", "root-agent"), first("ses_role", "verifier")], { since: T0, primary: new Set(["root-agent"]) })
