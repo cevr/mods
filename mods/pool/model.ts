@@ -40,7 +40,7 @@ import {
   PoolId,
   type RequestPlaced,
 } from "./account-pool.ts"
-import type { Grown } from "./lifetimes.ts"
+import { type Grown, promptSize } from "./lifetimes.ts"
 import { answeredOn, cachedOn, held, heldFor, liveHold, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
 import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
@@ -326,6 +326,8 @@ export interface PlaceInput {
   readonly cacheLifeMs?: number
   /** The longer lifetime the session earns once its prompt has grown (lifetimes.ts `grownLifetime`). */
   readonly grown?: Grown
+  /** The session's prompt size as the host's session store keeps it, read when it may earn `grown`. */
+  readonly promptTokens?: number
   readonly cacheOf?: string
   /** An already signed ping cannot move to a different login. */
   readonly keepalive?: boolean
@@ -1397,7 +1399,7 @@ export const layer = (config: Config) =>
         // The prompt the step sent: what the session's size is judged by (accounts.ts `requestCache`).
         const prompt = Option.match(Option.fromUndefinedOr(usage), {
           onNone: () => ({}),
-          onSome: ({ tokens }) => ({ promptTokens: tokens.input + tokens.cacheRead + tokens.cacheWrite }),
+          onSome: ({ tokens }) => ({ promptTokens: promptSize(tokens) }),
         })
         // The step's event names no model: it belongs to the pool that placed the session's newest request.
         const where = yield* newest(sessionID)

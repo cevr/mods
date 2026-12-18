@@ -63,8 +63,11 @@ const session = (seed: number, grown: boolean) =>
         return events
       })
     const grownOf = Option.match(earned, { onNone: () => ({}), onSome: (each: Grown) => ({ grown: each }) })
+    // The session's size as the host's store keeps it (its newest step's usage; none before its first step or after a
+    // compaction until the next step reports), passed as the pool's server reads it for a role that may grow.
+    let stored = Option.none<number>()
     const place = (kind: RequestKind) =>
-      send(PlaceRequest.make({ sessionID: "s", kind, cacheLifeMs: declared, ...grownOf })).pipe(
+      send(PlaceRequest.make({ sessionID: "s", kind, cacheLifeMs: declared, ...grownOf, ...Option.match(Option.filter(stored, () => Option.isSome(earned)), { onNone: () => ({}), onSome: (promptTokens) => ({ promptTokens }) }) })).pipe(
         Effect.map(Arr.findFirst((event): event is RequestPlaced => event._tag === "RequestPlaced")),
         Effect.flatMap(Effect.fromOption),
         Effect.orDie,
@@ -93,6 +96,7 @@ const session = (seed: number, grown: boolean) =>
       if (kind === "compaction") {
         // The compaction read the old prefix and wrote its summary: the next request writes a new, short prompt.
         prefix = Option.none()
+        stored = Option.none()
         tokens = 15_000 + Math.floor(next() * 50_000)
         compacted = true
         continue
@@ -107,6 +111,7 @@ const session = (seed: number, grown: boolean) =>
         Match.orElse(() => ({ promptTokens: tokens })),
       )
       yield* send(RecordStep.make({ sessionID: "s", cost: 0, ...reported }))
+      if (kind === "primary") stored = Option.some(tokens)
       now += 2_000
     }
     return { role, earned, asked }
@@ -139,5 +144,22 @@ describe("the cache lifetime a grown session earns", () => {
       const kept = SEEDS.flatMap((seed, index) => Option.toArray(Option.filter(Option.all([Arr.get(today, index), Arr.get(now, index)]), ([, run]) => unchanged(run))).map(([before, after]) => ({ seed, before: before.asked.map((each) => each.lifeMs), after: after.asked.map((each) => each.lifeMs) })))
       expect(kept.length).toBeGreaterThan(400)
       expect(kept.map((each) => ({ seed: each.seed, asked: each.after }))).toEqual(kept.map((each) => ({ seed: each.seed, asked: each.before })))
+    }))
+})
+
+// A restart or a pruned mark leaves the pool no mark of the session: its first write in the pool's memory is sized by
+// the store (the server's `promptTokens`), so a grown session asks the hour there, and only a grown one.
+describe("a grown session's first write in the pool's memory", () => {
+  it.effect("asks the hour at 80k tokens or more by its stored size, and its own lifetime under it", () =>
+    Effect.gen(function* () {
+      const decider = AccountPool({ cacheLifeMs: HOUR })
+      const state = decider.evolve(empty, LoginsListed.make({ credentials: ["a"] }))
+      const grown = Option.getOrThrow(grownLifetime("anthropic", "implementor"))
+      const asked = (promptTokens: number) =>
+        Effect.map(Effect.orDie(decider.decide(state, PlaceRequest.make({ sessionID: "s", kind: "primary", cacheLifeMs: 5 * MINUTE, grown, promptTokens }), T0)), (events) =>
+          events.filter((event): event is RequestPlaced => event._tag === "RequestPlaced").map((event) => event.cacheLifeMs),
+        )
+      expect(yield* asked(90_100)).toEqual([HOUR])
+      expect(yield* asked(60_000)).toEqual([5 * MINUTE])
     }))
 })

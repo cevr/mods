@@ -1,7 +1,7 @@
 // A scripted instabox seam for the law tests: no CLI, no network, no real box. Boxes live in memory and
 // survive the server's restart; the home host has its own file map that no box call ever touches.
 import { Effect, Option } from "effect"
-import { type BoxInfo, type BoxName, type BoxSpec, type ExecResult, type Instabox, InstaboxFailure, type InstaboxFailureKind } from "./instabox.ts"
+import { BOX_NAME_RULE, type BoxInfo, type BoxName, type BoxSpec, type ExecResult, type Instabox, InstaboxFailure, type InstaboxFailureKind, metadataOf } from "./instabox.ts"
 
 export interface FakeLeft {
   pushed: boolean
@@ -169,6 +169,9 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
         created.push(spec)
         const fails = Option.match(Option.fromUndefinedOr(script.createFails), { onNone: () => false, onSome: (fn) => fn(spec, createAttempts) })
         if (fails) return Effect.fail(new InstaboxFailure({ kind: "create-failed" }))
+        // As instabox does: a name outside its rule is refused, in its words.
+        if (spec.name.length > 63) return Effect.fail(new InstaboxFailure({ kind: "create-failed", message: `Names can be up to 63 characters (this one is ${spec.name.length}).` }))
+        if (!BOX_NAME_RULE.test(spec.name)) return Effect.fail(new InstaboxFailure({ kind: "create-failed", message: "Names can't have that. Use lowercase letters, digits and dashes." }))
         if (!boxes.has(spec.name)) boxes.set(spec.name, { name: spec.name, spec, files: new Map(), left: { pushed: false, request: false, checked: false }, paused: false })
         const hook = Option.match(Option.fromUndefinedOr(script.afterCreate), { onNone: () => Effect.void, onSome: (run) => run(spec.name) })
         return Effect.as(hook, spec.name)
@@ -202,7 +205,14 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
     list: () =>
       Effect.suspend(() => {
         calls.push({ op: "list" })
-        return Effect.succeed([...boxes.values()].map((box): BoxInfo => ({ name: box.name, state: stateOf(box) })))
+        return Effect.succeed(
+          [...boxes.values()].map((box): BoxInfo =>
+            Option.match(Option.fromUndefinedOr(box.spec.lineage), {
+              onNone: () => ({ name: box.name, state: stateOf(box) }),
+              onSome: (lineage) => ({ name: box.name, state: stateOf(box), metadata: metadataOf(lineage) }),
+            }),
+          ),
+        )
       }),
   }
   const crash = (box: BoxName) => {

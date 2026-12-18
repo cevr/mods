@@ -145,18 +145,22 @@ export interface RequestCache {
  * raised five minutes to an hour within the five minutes wrote the whole
  * prompt again).
  *
- * A session whose prompt has grown to `grown.atTokens` (its newest step's,
- * `Mark.tokens`) earns `grown.lifeMs` (lifetimes.ts `grownLifetime`): only
- * at a write that is paid anyway, once its cache has expired; while it lives,
- * the lifetime it was written with stands.
+ * A session whose prompt has grown to `grown.atTokens` earns `grown.lifeMs`
+ * (lifetimes.ts `grownLifetime`): only at a write that is paid anyway, its
+ * first in the pool's memory or one after its cache expired; while it lives,
+ * the lifetime it was written with stands. Its size is `stored`, the prompt
+ * of its newest step as the host's session store keeps it (the pool's server
+ * reads it: a restart or a pruned mark loses nothing), else its newest step's
+ * as this pool saw it (`Mark.tokens`, kept in memory only).
  */
-export const requestCache = (rules: Rules, last: Mark | undefined, declared: number | undefined, now: number, grown: Option.Option<Grown> = Option.none()): RequestCache => {
+export const requestCache = (rules: Rules, last: Mark | undefined, declared: number | undefined, now: number, grown: Option.Option<Grown> = Option.none(), stored: Option.Option<number> = Option.none()): RequestCache => {
   if (declared === undefined) return {}
-  if (last === undefined) return { lifeMs: declared }
+  const size = Option.orElse(stored, () => Option.flatMap(Option.fromUndefinedOr(last), (mark) => Option.fromUndefinedOr(mark.tokens)))
+  const earned = grown.pipe(Option.filter((each) => each.lifeMs > declared && Option.exists(size, (tokens) => tokens >= each.atTokens)))
+  if (last === undefined) return Option.match(earned, { onNone: () => ({ lifeMs: declared }), onSome: (each) => ({ lifeMs: each.lifeMs }) })
   const gap = now - last.at
   const lastLifeMs = last.lifeMs ?? rules.cacheLifeMs
   if (gap < lastLifeMs) return { lifeMs: lastLifeMs, ...(last.outlived === true ? { outlived: true } : {}) }
-  const earned = grown.pipe(Option.filter((each) => each.lifeMs > declared && (last.tokens ?? 0) >= each.atTokens))
   if (Option.isSome(earned)) return { lifeMs: earned.value.lifeMs }
   if (declared >= rules.cacheLifeMs || gap >= rules.cacheLifeMs) return { lifeMs: declared }
   return { lifeMs: rules.cacheLifeMs, outlived: true }
@@ -177,20 +181,13 @@ export const pingCache = (written: Option.Option<Mark>, asked: () => RequestCach
   })
 
 /**
- * How long a mark that knows its session's prompt size is kept past its cache: a resumed session's first write asks
- * the lifetime its size earns (`requestCache` `grown`), not its agent's, a round later, after a prune or a restart.
- */
-export const SIZE_KEPT_MS = 24 * 60 * MINUTE
-
-/**
  * Whether a cache mark is kept at `now`: while it lives, and at least for the
  * provider's lifetime, so a session that outlives its agent's shorter one is
- * known when it comes back (`requestCache`); a mark with the session's size for
- * `SIZE_KEPT_MS`. Where a run goes reads whether the cache lives
- * (`cacheLives`), never whether its mark is kept.
+ * known when it comes back (`requestCache`). A session's size is not kept
+ * here past that: the host's session store keeps it (`requestCache` `stored`).
  */
 export const markKept = (rules: Rules, mark: Mark, now: number): boolean =>
-  now - mark.at < Math.max(mark.lifeMs ?? rules.cacheLifeMs, rules.cacheLifeMs, Option.match(Option.fromUndefinedOr(mark.tokens), { onNone: () => 0, onSome: () => SIZE_KEPT_MS }))
+  now - mark.at < Math.max(mark.lifeMs ?? rules.cacheLifeMs, rules.cacheLifeMs)
 
 /** The key of a session's newest request of a kind. */
 export const placedKey = (sessionID: string, kind: RequestKind) => `${sessionID}:${kind}`

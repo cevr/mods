@@ -16,7 +16,7 @@
  *   is removed (mods/box/carry.ts); a deleted child's box is removed, an archived one's cancelled.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Predicate, Schedule, Schema, Scope, Stream } from "effect"
+import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Predicate, Schema, Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { carry } from "@dotfiles/opencode-box/carry"
 import { cliInstabox } from "@dotfiles/opencode-box/cli/instabox"
@@ -25,7 +25,8 @@ import * as Files from "@dotfiles/opencode-box/files"
 import { secretName, type SessionID } from "@dotfiles/opencode-box/instabox"
 import type { Place } from "@dotfiles/opencode-box/place"
 import { runner, type Run } from "@dotfiles/opencode-box/process/run"
-import { type Answer, allowedInBox, BoxToolRefused, DENIED, type InBox, inBox, isRouted, type Patience, ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
+import { sha256Hex } from "@dotfiles/opencode-box/sha256"
+import { type Answer, allowedInBox, BoxToolRefused, DENIED, type InBox, inBox, isRouted, OFFERED, type Patience, ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
 import { makeRuns, type Runs } from "@dotfiles/opencode-box/runs"
 import { type BoxConfig, Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
 import { layer as supervisor } from "@dotfiles/opencode-box/supervisor"
@@ -135,8 +136,14 @@ export const routeCall = (runs: Runs, run: InBox, session: SessionID, place: Pla
   return Effect.flatMap(decoded(GrepInput, input, tool), (given) => Files.grep(run, place, given))
 }
 
-/** The rules a boxed child's session adds: every DENIED tool denied, so the host offers its usual tools, not the kernel. */
-export const DENY_RULES = DENIED.map((action) => ({ action, resource: "*", effect: "deny" as const }))
+/**
+ * The rules a boxed child's session adds after its agent's: every DENIED tool denied (the kernel and Code Mode's execute
+ * first, so the host offers the direct tools, which are routed), and OFFERED (glob, grep) allowed, to run in its box.
+ */
+export const BOX_RULES = [
+  ...DENIED.map((action) => ({ action, resource: "*", effect: "deny" as const })),
+  ...OFFERED.map((action) => ({ action, resource: "*", effect: "allow" as const })),
+]
 
 const textOf = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim()
 
@@ -291,7 +298,7 @@ const hostSessions = (ctx: Plugin.Context): Sessions => ({
       const sessionID = yield* decodeSessionID(session)
       const found = yield* ctx.session.get({ sessionID })
       const metadata = Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({}))
-      const permissions = [...Option.getOrElse(Option.fromUndefinedOr(found.permissions), () => []), ...DENY_RULES]
+      const permissions = [...Option.getOrElse(Option.fromUndefinedOr(found.permissions), () => []), ...BOX_RULES]
       const kept = { directory: place.directory, ...Option.match(Option.fromUndefinedOr(place.unit), { onNone: () => ({}), onSome: (unit) => ({ unit }) }) }
       yield* ctx.session.update({ sessionID, metadata: { ...metadata, [BOX_KEY]: kept }, permissions })
     }).pipe(Effect.catchCause((cause) => Effect.fail(new Tool.Error({ message: `box: could not box the subagent ${session}: ${Cause.pretty(cause)}` })))),
@@ -331,17 +338,26 @@ export const make = <R>(externals: (ctx: Plugin.Context) => Effect.Effect<Extern
         ),
         { startImmediately: true },
       )
-      // The supervisor's passes (create, adopt, retry removals, reap) while the record has work.
+      // The supervisor's passes (create, adopt, retry removals, reap) while the record has work, and one at start, which
+      // also removes this home's boxes whose record was lost.
       yield* Effect.forkScoped(
-        given.busy.pipe(
-          Effect.flatMap((work) => Effect.when(Effect.ignore(given.boxes.reconcile()), Effect.succeed(work))),
-          Effect.repeat(Schedule.spaced("15 seconds")),
+        Effect.ignore(given.boxes.reconcile()).pipe(
+          Effect.andThen(
+            given.busy.pipe(
+              Effect.delay("15 seconds"),
+              Effect.flatMap((work) => Effect.when(Effect.ignore(given.boxes.reconcile()), Effect.succeed(work))),
+              Effect.forever,
+            ),
+          ),
           Effect.ignoreCause,
         ),
         { startImmediately: true },
       )
     }),
   })
+
+/** How many hex digits of a home's digest its root id carries (64 bits). */
+const ROOT_HEX = 16
 
 /** How long a boxed call waits for its box: up to 10 minutes, a reconcile and 3 s between asks. */
 export const PATIENCE_TRIES = 200
@@ -353,8 +369,13 @@ export const live = (_ctx: Plugin.Context): Effect.Effect<Externals, never, File
     const instabox = yield* cliInstabox
     const stateHome = yield* Config.option(Config.String("XDG_STATE_HOME"))
     const userHome = yield* Config.withDefault(Config.String("HOME"), "/")
-    const record = yield* fileRecord(fileOf(stateHome, userHome))
-    const services = yield* Layer.build(supervisor(instabox, { record, carry: carry(instabox, home) }))
+    const file = fileOf(stateHome, userHome)
+    const record = yield* fileRecord(file)
+    // This home's root id in its boxes' metadata: the same for this host and record file across restarts (and after
+    // the record is lost), different for every other home on the same instabox account, whose boxes it never reaps.
+    const host = yield* home(userHome, ["hostname"])
+    const root = "h" + sha256Hex(new TextDecoder().decode(host.stdout).trim() + "\u0000" + file).slice(0, ROOT_HEX)
+    const services = yield* Layer.build(supervisor(instabox, { record, carry: carry(instabox, home), root }))
     const boxes = Context.get(services, Boxes)
     const busy = Effect.match(record.read, { onFailure: () => true, onSuccess: (now) => now.held.length + now.queue.length + now.boxes.length > 0 })
     const externals: Externals = {

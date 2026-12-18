@@ -1,10 +1,11 @@
 // The instabox seam: the one boundary a box crosses into the provider. No real CLI here: the laws drive a
 // scripted fake of this interface (fake.ts), and the product calls the real one in its own layer.
 import { Data, Effect, Option, Schema } from "effect"
+import { sha256Hex } from "./sha256.ts"
 
 /** A session's id, as the home server names it. */
 export type SessionID = string
-/** A box's name: carries its lineage (root host, parent starter, session), so list() alone rebuilds the tree. */
+/** A box's name: a digest of its lineage (formatBoxName); the lineage itself is in its metadata (lineageOf). */
 export type BoxName = string
 
 /** What a box is for: an orchestrator box runs its own server and may start boxes; a worker box starts nothing. */
@@ -35,30 +36,43 @@ export type SecretName = typeof SecretName.Type
 export const secretName = (name: string): SecretName => Schema.decodeUnknownSync(SecretName)(name)
 
 const BOX_PREFIX = "box-"
-const HEX = /^[0-9a-f]+$/
+/** How many hex digits of the lineage's SHA-256 the name carries: 128 bits, so two lineages never share a name. */
+const DIGEST_HEX = 32
 
-/** The box name for a lineage: box-<hex(root)>.<hex(parent)>.<hex(session)>; deterministic and parseable. */
+/**
+ * instabox's name rule, as its CLI states it: "--name: lowercase letters, digits and dashes", "Names can be up to 63
+ * characters", "Names can't start with a dash." (its pattern ^[a-z0-9][a-z0-9-]{0,62}$).
+ */
+export const BOX_NAME_RULE = /^[a-z0-9][a-z0-9-]{0,62}$/
+
+/**
+ * The box name for a lineage: box-<the first 32 hex digits of SHA-256(root, parent, session)>, 36 characters for any
+ * ids. Deterministic (a restarted home names a recorded session's box again) and collision-safe; the ids themselves
+ * no longer fit in a name, so they travel in the box's metadata (METADATA) and the durable record is the map.
+ */
 export const formatBoxName = (lineage: Lineage): BoxName =>
-  `${BOX_PREFIX}${Buffer.from(lineage.root, "utf8").toString("hex")}.${Buffer.from(lineage.parent, "utf8").toString("hex")}.${Buffer.from(lineage.session, "utf8").toString("hex")}`
+  BOX_PREFIX + sha256Hex([lineage.root, lineage.parent, lineage.session].join("\u0000")).slice(0, DIGEST_HEX)
 
-const decodeHex = (hex: string): Option.Option<string> => {
-  if (hex.length === 0 || hex.length % 2 !== 0 || !HEX.test(hex)) return Option.none()
-  return Option.some(Buffer.from(hex, "hex").toString("utf8"))
-}
+/** The metadata keys a box carries its lineage under (instabox create --meta K=V; ls --json shows them). */
+export const METADATA = { root: "opencode_box_root", parent: "opencode_box_parent", session: "opencode_box_session" } as const
 
-const segmentAt = (parts: ReadonlyArray<string>, index: number): string =>
-  Option.getOrElse(Option.fromUndefinedOr(parts[index]), () => "")
+/** A lineage as the box's metadata. */
+export const metadataOf = (lineage: Lineage) => ({
+  [METADATA.root]: lineage.root,
+  [METADATA.parent]: lineage.parent,
+  [METADATA.session]: lineage.session,
+})
 
-/** Read a box's lineage back from its name; None for any name not made by formatBoxName. */
-export const parseBoxName = (name: BoxName): Option.Option<Lineage> => {
-  if (!name.startsWith(BOX_PREFIX)) return Option.none()
-  const parts = name.slice(BOX_PREFIX.length).split(".")
-  if (parts.length !== 3) return Option.none()
-  const root = decodeHex(segmentAt(parts, 0))
-  const parent = decodeHex(segmentAt(parts, 1))
-  const session = decodeHex(segmentAt(parts, 2))
-  if (Option.isNone(root) || Option.isNone(parent) || Option.isNone(session)) return Option.none()
-  return Option.some({ root: root.value, parent: parent.value, session: session.value })
+/**
+ * A listed box's lineage: read from its metadata and accepted only when the name is that lineage's name, so a box not
+ * made by formatBoxName (another tool's, a renamed one, metadata edited by hand) is None and never treated as ours.
+ */
+export const lineageOf = (info: BoxInfo): Option.Option<Lineage> => {
+  const metadata: Readonly<Record<string, string>> = Option.getOrElse(Option.fromUndefinedOr(info.metadata), () => ({}))
+  const read = (key: string) => Option.fromUndefinedOr(metadata[key])
+  return Option.all({ root: read(METADATA.root), parent: read(METADATA.parent), session: read(METADATA.session) }).pipe(
+    Option.filter((lineage) => formatBoxName(lineage) === info.name),
+  )
 }
 
 /** The box name derived from a session and its starter: deterministic, so the reaper finds boxes by listing them. */
@@ -86,11 +100,15 @@ export interface BoxSpec {
   readonly secrets?: ReadonlyArray<SecretName>
   readonly vcpus?: number
   readonly memMib?: number
+  /** The box's place in the tree, carried as its metadata (metadataOf) so a box whose record is lost is still known. */
+  readonly lineage?: Lineage
 }
 
 export interface BoxInfo {
   readonly name: BoxName
   readonly state: "creating" | "ready" | "paused" | "removing"
+  /** The box's metadata as listed (instabox ls --json "metadata"). */
+  readonly metadata?: Readonly<Record<string, string>>
 }
 
 export interface ExecResult {
