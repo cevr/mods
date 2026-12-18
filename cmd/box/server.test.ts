@@ -8,7 +8,7 @@ import { Tool } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { Context, Effect, Fiber, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { carry } from "@dotfiles/opencode-box/carry"
 import { dirRunner } from "@dotfiles/opencode-box/dir.fixture"
 import { fakeInstabox } from "@dotfiles/opencode-box/fake"
@@ -182,7 +182,9 @@ describe("the box plugin", () => {
     Effect.gen(function* () {
       const { run, workspace, unit, boxes, fake, boxRoot } = yield* world
       const memory = memorySessions()
-      const wired = yield* wire(memory.sessions, { ...externalsOf(boxes, run), patience: () => ({ tries: 50, pause: Effect.andThen(Effect.ignore(boxes.reconcile()), Effect.sleep("20 millis")) }) })
+      // The call's first answer is "wait": the start answers only once the call has waited for its box.
+      const waited = yield* Deferred.make<void>()
+      const wired = yield* wire(memory.sessions, { ...externalsOf(boxes, run), patience: () => ({ tries: 50, pause: Effect.andThen(Deferred.done(waited, Exit.void), Effect.ignore(boxes.reconcile())) }) })
       const calls: Array<string> = []
       // The host runs the child as soon as it starts it: its first call comes before the subagent tool answers.
       const early: Array<Fiber.Fiber<Tool.Result, Tool.Error>> = []
@@ -190,7 +192,7 @@ describe("the box plugin", () => {
         Effect.gen(function* () {
           yield* context.progress({ sessionID: CHILD })
           early.push(yield* Effect.forkDetach(wired.routed("shell", homeTool(calls, "shell"))({ command: "pwd" }, contextOf(CHILD))))
-          yield* Effect.sleep("100 millis")
+          yield* Deferred.await(waited)
           return { output: { sessionID: CHILD, status: "running" }, content: "running" }
         })
       yield* wired.start(starting)({ prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
