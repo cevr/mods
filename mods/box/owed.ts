@@ -21,3 +21,7 @@ export const owedLaw = (law: string, description: string, body: () => Effect.Eff
       }),
     ),
   )
+
+/** A law whose implementation landed: a normal test, red on any failure. */
+export const law = (law: string, description: string, body: () => Effect.Effect<void, unknown>) =>
+  test(`${law}: ${description}`, () => Effect.runPromise(body()))

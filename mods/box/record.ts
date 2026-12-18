@@ -1,0 +1,77 @@
+// The supervisor's durable record: what a home restart keeps. A box entry is written BEFORE its create call and
+// leaves only after a check that the box is gone; the queue keeps the ticket order (and held starts their config)
+// across a restart. Everything else the supervisor knows is forgotten on a restart and rebuilt from this and list().
+import { Context, Data, Effect, Layer, Schema } from "effect"
+import { SecretName } from "./instabox.ts"
+
+export const RecordedConfig = Schema.Struct({
+  role: Schema.optional(Schema.Literals(["orchestrator", "worker"])),
+  snapshot: Schema.optional(Schema.String),
+  template: Schema.optional(Schema.String),
+  secrets: Schema.Array(SecretName),
+  vcpus: Schema.optional(Schema.Number),
+  memMib: Schema.optional(Schema.Number),
+})
+export type RecordedConfig = typeof RecordedConfig.Type
+
+/** How a subagent ended: its box is removing for this reason. */
+export const Outcome = Schema.Literals(["handback", "cancelled", "deleted"])
+export type Outcome = typeof Outcome.Type
+
+/** A box entry's subagent: still live, or ended with an outcome. */
+export const Ending = Schema.Literals(["live", "handback", "cancelled", "deleted"])
+export type Ending = typeof Ending.Type
+
+/** A start waiting for its box: held by the pool (no ticket) or queued (its place in `queue` is its ticket). */
+export const Pending = Schema.Struct({ session: Schema.String, config: RecordedConfig })
+export type Pending = typeof Pending.Type
+
+/**
+ * A box this home asked for: "creating" from before the create call, "ready" once it answered, "removing" once its
+ * subagent ended (ending) until a list() shows it gone.
+ */
+export const BoxEntry = Schema.Struct({
+  session: Schema.String,
+  name: Schema.String,
+  config: RecordedConfig,
+  phase: Schema.Literals(["creating", "ready", "removing"]),
+  ending: Ending,
+  /** The last removal attempt failed: visible until a retry removes the box. */
+  failed: Schema.Boolean,
+})
+export type BoxEntry = typeof BoxEntry.Type
+
+export const BoxRecord = Schema.Struct({
+  held: Schema.Array(Pending),
+  queue: Schema.Array(Pending),
+  boxes: Schema.Array(BoxEntry),
+})
+export type BoxRecord = typeof BoxRecord.Type
+
+export const EMPTY_RECORD: BoxRecord = { held: [], queue: [], boxes: [] }
+
+/** The record could not be read or written; a home never guesses an empty record over a file it cannot read. */
+export class RecordFailed extends Data.TaggedError("RecordFailed")<{ readonly message: string }> {}
+
+/** Where the record is kept: read at start and after a restart, written whole after every change. */
+export class RecordStore extends Context.Service<
+  RecordStore,
+  {
+    readonly read: Effect.Effect<BoxRecord, RecordFailed>
+    readonly write: (record: BoxRecord) => Effect.Effect<void, RecordFailed>
+  }
+>()("dotfiles-opencode/box/RecordStore") {}
+
+/** A record kept in this process only: survives the supervisor's restart() but not the process. */
+export const memoryRecord = (initial: BoxRecord = EMPTY_RECORD): RecordStore["Service"] => {
+  let kept = initial
+  return RecordStore.of({
+    read: Effect.sync(() => kept),
+    write: (record) =>
+      Effect.sync(() => {
+        kept = record
+      }),
+  })
+}
+
+export const memoryLayer = (initial: BoxRecord = EMPTY_RECORD) => Layer.succeed(RecordStore, memoryRecord(initial))

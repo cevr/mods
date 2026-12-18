@@ -184,7 +184,7 @@ import { type PoolPath, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpo
 import { BOX_UPSTREAMS, boxModelOf, decodeBoxClose, decodeBoxOpen, grantJson } from "./box-endpoint/upstreams.ts"
 import { boxServices, type BoxServices } from "./box-endpoint/compose.ts"
 import { sendUpstream } from "./box-endpoint/listen.ts"
-import { costOf, usageReader } from "./box-endpoint/usage.ts"
+import { stepCost, usageReader, type CatalogCost } from "./box-endpoint/usage.ts"
 
 export { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 
@@ -1836,7 +1836,17 @@ export const make = <R = never,>(
             const at = yield* Clock.currentTimeMillis
             const messageID = `box_${Option.getOrElse(read.id, () => `${sessionID}_${at}_${(boxSteps += 1)}`)}`
             const usage = Option.map(read.tokens, (tokens): Model.StepUsage => ({ providerID, model: event.model.id, tokens }))
-            const cost = Option.match(read.tokens, { onNone: () => 0, onSome: (tokens) => costOf(event.model.id, tokens) })
+            // The cost a local step of this model and usage carries, from OpenCode's own source: the charge the endpoint
+            // reported, else the host's catalog price of the model (box-endpoint/usage.ts `stepCost`).
+            const catalog = yield* ctx.session.get({ sessionID }).pipe(
+              Effect.flatMap((session) => ctx.model.list({ location: { directory: session.location.directory } })),
+              Effect.map((answer) => Option.match(Arr.findFirst(answer.data, (model) => model.providerID === providerID && model.id === event.model.id), {
+                onNone: (): ReadonlyArray<CatalogCost> => [],
+                onSome: (model) => model.cost,
+              })),
+              Effect.orElseSucceed((): ReadonlyArray<CatalogCost> => []),
+            )
+            const cost = Option.match(read.tokens, { onNone: () => 0, onSome: (tokens) => stepCost(read.charged, tokens, catalog) })
             yield* withPool((pool) => pool.stepEnded(sessionID, cost, messageID, Option.getOrUndefined(usage)))
           })
           // The request is a step of its session, as a local one's (session.step.started): busy until it ends.

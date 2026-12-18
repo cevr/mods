@@ -3,7 +3,8 @@
 import { Effect, Option } from "effect"
 import { boxNameOf, secretName, type BoxName, type Instabox } from "./instabox.ts"
 import { fakeInstabox, type FakeInstabox, type FakeScript } from "./fake.ts"
-import { Boxes, layer, Tree, treeLayer, type BoxError, type BoxesService, type ToolCall, type ToolResult, type TreeOptions, type TreeService } from "./service.ts"
+import { layer } from "./supervisor.ts"
+import { Boxes, Tree, treeLayer, type BoxError, type BoxesService, type ToolCall, type ToolResult, type TreeOptions, type TreeService } from "./service.ts"
 
 export type Life = "held" | "queued" | "running" | "waiting" | "handback" | "cancelled" | "deleted"
 

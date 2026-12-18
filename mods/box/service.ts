@@ -1,6 +1,6 @@
 // The box supervisor's contract: what the laws in lifecycle.test.ts and tools.test.ts require of the mod.
-// Unit 2 implements the layer; until then every call fails with NotImplemented, which the law tests report as
-// "not implemented: <Law>".
+// supervisor.ts implements Boxes; the Tree layer is still a stub whose every call fails with NotImplemented, which
+// the law tests report as "not implemented: <Law>".
 import { Context, Data, Effect, Layer, type Option } from "effect"
 import type { BoxInfo, BoxName, BoxRole, Instabox, SecretName, SessionID, SnapshotName, TemplateName } from "./instabox.ts"
 
@@ -128,22 +128,6 @@ const missing = (what: string): Effect.Effect<never, NotImplemented> => Effect.f
 export const DEFAULT_CAP = 2
 /** The default depth cap on boxes below the root host. */
 export const DEFAULT_MAX_DEPTH = 3
-
-/** The box supervisor over one instabox seam. Owed by unit 2: until then every call names the missing piece. */
-export const layer = (_instabox: Instabox, _options: { readonly cap?: number } = {}): Layer.Layer<Boxes> =>
-  Layer.succeed(Boxes, Boxes.of({
-    request: () => missing("Boxes.request"),
-    admit: () => missing("Boxes.admit"),
-    reconcile: () => missing("Boxes.reconcile"),
-    tool: () => missing("Boxes.tool"),
-    wait: () => missing("Boxes.wait"),
-    wake: () => missing("Boxes.wake"),
-    handBack: () => missing("Boxes.handBack"),
-    cancel: () => missing("Boxes.cancel"),
-    sessionDeleted: () => missing("Boxes.sessionDeleted"),
-    restart: () => missing("Boxes.restart"),
-    state: () => missing("Boxes.state"),
-  }))
 
 /** The tree supervisor over one shared instabox seam. Owed by the nesting unit: until then every call names the missing piece. */
 export const treeLayer = (_instabox: Instabox, _options: TreeOptions = {}): Layer.Layer<Tree> =>
