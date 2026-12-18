@@ -1,0 +1,201 @@
+// The plugin's handlers (wire) over sessions kept in memory, the supervisor over scratch boxes that run every exec for
+// real (mods/box/dir.fixture.ts), the carry, and git at home in a scratch repository. Without "box" nothing changes; a
+// boxed child's tools run in its box and nowhere else; a held start gets no box; a home fallback turns a test red.
+import * as BunServices from "@effect/platform-bun/BunServices"
+import { describe, expect } from "bun:test"
+import { it } from "effect-bun-test"
+import { Tool } from "@opencode/plugin/effect"
+import { Agent } from "@opencode/schema/agent"
+import { Session } from "@opencode/schema/session"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { carry } from "@dotfiles/opencode-box/carry"
+import { dirRunner } from "@dotfiles/opencode-box/dir.fixture"
+import { fakeInstabox } from "@dotfiles/opencode-box/fake"
+import { boxNameOf } from "@dotfiles/opencode-box/instabox"
+import type { Place } from "@dotfiles/opencode-box/place"
+import { runner, type Run } from "@dotfiles/opencode-box/process/run"
+import { ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
+import { Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
+import { layer } from "@dotfiles/opencode-box/supervisor"
+import { DENY_RULES, type Sessions, wire } from "./server.ts"
+
+const PARENT = "ses_parent"
+const CHILD = "ses_child"
+
+const contextOf = (session: string, progress: Tool.Context["progress"] = () => Effect.void): Tool.Context => ({
+  sessionID: Schema.decodeUnknownSync(Session.ID)(session),
+  agent: Schema.decodeUnknownSync(Agent.ID)("worker"),
+  messageID: Schema.decodeUnknownSync(SessionMessage.ID)("msg_1"),
+  id: Schema.decodeUnknownSync(Tool.CallID)("call_1"),
+  progress,
+  tool: { call: (name) => Effect.fail(new Tool.Error({ message: "no nested call: " + name })) },
+})
+
+const ok = (run: Run, cwd: string, ...argv: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const ran = yield* run(cwd, argv)
+    if (ran.exitCode !== 0) return yield* Effect.die(argv.join(" ") + ": " + ran.stderr)
+    return new TextDecoder().decode(ran.stdout).trim()
+  })
+
+/** Sessions in memory: each boxed child's place, its added permission rules, and what it was told. */
+const memorySessions = () => {
+  const places = new Map<string, Place>()
+  const rules = new Map<string, ReadonlyArray<{ readonly action: string }>>()
+  const told: Array<string> = []
+  const sessions: Sessions = {
+    placeOf: (session) => Effect.succeed(Option.fromUndefinedOr(places.get(session))),
+    box: (session, place) =>
+      Effect.sync(() => {
+        places.set(session, place)
+        rules.set(session, DENY_RULES)
+      }),
+    notify: (_session, text) => Effect.sync(() => void told.push(text)),
+  }
+  return { sessions, places, rules, told }
+}
+
+/** A scratch home repository on branch "unit", a unit directory, a scratch box root, and the supervisor over them. */
+const world = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  const run = yield* runner
+  const dir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "box-plugin-" }))
+  const workspace = path.join(dir, "home", "workspace")
+  const unit = path.join(dir, "home", "unit")
+  yield* fs.makeDirectory(workspace, { recursive: true })
+  yield* fs.makeDirectory(unit, { recursive: true })
+  yield* ok(run, workspace, "git", "init", "-q", "-b", "unit")
+  yield* ok(run, workspace, "git", "config", "user.name", "Home")
+  yield* ok(run, workspace, "git", "config", "user.email", "home@example.invalid")
+  yield* fs.writeFileString(path.join(workspace, "a.txt"), "one\n")
+  yield* ok(run, workspace, "git", "add", "a.txt")
+  yield* ok(run, workspace, "git", "commit", "-q", "-m", "first")
+  const fake = fakeInstabox({ run: yield* dirRunner(path.join(dir, "boxes")) })
+  const services = yield* Layer.build(layer(fake, { cap: 2, carry: carry(fake, run) }))
+  const boxes = Context.get(services, Boxes)
+  return { run, workspace, unit, fake, boxes, boxRoot: path.join(dir, "boxes") }
+})
+
+const externalsOf = (boxes: BoxesService, home: Run) => ({ boxes, home, busy: Effect.succeed(false), patience: () => ({ tries: 2, pause: Effect.ignore(boxes.reconcile()) }) })
+
+/** A home tool that records every call it gets: none may come from a boxed session. */
+const homeTool = (calls: Array<string>, tool: string): Tool.Info["execute"] => (_input, context) =>
+  Effect.sync(() => {
+    calls.push(tool + " " + context.sessionID)
+    return { output: "ran at home", content: "ran at home" }
+  })
+
+/** The subagent tool as the host runs it: names the child in its progress, then answers with its status. */
+const subagentTool = (status: "running" | "held", seen: Array<unknown>): Tool.Info["execute"] => (input, context) =>
+  Effect.gen(function* () {
+    seen.push(input)
+    yield* context.progress({ sessionID: CHILD })
+    return { output: { sessionID: CHILD, status }, content: status }
+  })
+
+const INPUTS: Readonly<Record<RoutedTool, Readonly<Record<string, string | boolean | number>>>> = {
+  shell: { command: "touch made-here" },
+  read: { path: "a.txt" },
+  write: { path: "made-here", content: "x" },
+  edit: { path: "a.txt", oldString: "one", newString: "uno" },
+  glob: { pattern: "*" },
+  grep: { pattern: "one" },
+  job: { command: "touch made-here" },
+}
+
+describe("the box plugin", () => {
+  it.live("without box nothing changes: the subagent, every routed tool and the guard act as the host's own", () =>
+    Effect.gen(function* () {
+      const { run, boxes, fake } = yield* world
+      const wired = yield* wire(memorySessions().sessions, externalsOf(boxes, run))
+      const seen: Array<unknown> = []
+      const input = { agent: "worker", prompt: "go" }
+      const context = contextOf(PARENT)
+      const plain = (yield* wired.start(subagentTool("running", seen))(input, context))
+      expect(seen).toEqual([input])
+      expect(plain.output).toEqual({ sessionID: CHILD, status: "running" })
+      const calls: Array<string> = []
+      for (const tool of ROUTED) {
+        const result = yield* wired.routed(tool, homeTool(calls, tool))(INPUTS[tool], contextOf(PARENT))
+        expect(result.content).toBe("ran at home")
+      }
+      expect(calls.length).toBe(ROUTED.length)
+      for (const tool of ["kernel", "webfetch", "shell"]) yield* wired.guard({ tool, sessionID: PARENT })
+      expect(fake.calls).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
+  it.live("a boxed child: kernel denied, its box admitted once it runs, its tools in the box, its work home at hand-back", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { run, workspace, unit, boxes, fake, boxRoot } = yield* world
+      const memory = memorySessions()
+      const wired = yield* wire(memory.sessions, externalsOf(boxes, run))
+      const seen: Array<unknown> = []
+      yield* wired.start(subagentTool("running", seen))({ agent: "worker", prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
+      expect(memory.places.get(CHILD)).toEqual({ directory: workspace, unit })
+      expect(Option.getOrElse(Option.fromUndefinedOr(memory.rules.get(CHILD)), () => []).map((rule) => rule.action)).toContain("kernel")
+      expect((yield* boxes.state(CHILD)).status).toBe("running")
+      const calls: Array<string> = []
+      const routed = (tool: RoutedTool, input: Readonly<Record<string, string | boolean | number>>) => wired.routed(tool, homeTool(calls, tool))(input, contextOf(CHILD))
+      yield* routed("write", { path: workspace + "/b.txt", content: "two\n" })
+      const shell = yield* routed("shell", { command: "git add b.txt && git commit -q -m second && hostname >/dev/null && pwd" })
+      expect(Schema.decodeUnknownSync(Schema.Struct({ output: Schema.String }))(shell.output).output).toBe(boxRoot + "/" + boxNameOf(CHILD) + "/workspace\n")
+      yield* routed("write", { path: unit + "/round-1-request.md", content: "ready\n" })
+      expect(calls).toEqual([])
+      expect(yield* fs.exists(workspace + "/b.txt")).toBe(false)
+      for (const tool of ["kernel", "webfetch", "patch", "some_mcp_tool"]) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD }))).message).toContain("runs on the home host")
+      yield* wired.guard({ tool: "subagent", sessionID: CHILD })
+      yield* wired.guard({ tool: "shell", sessionID: CHILD, info: { execute: wired.routed("shell", homeTool(calls, "shell")) } })
+      // Its turn ends before it worked: no hand-back. After a step, an idle turn hands back.
+      yield* wired.idle(CHILD, 0)
+      expect(fake.boxes.size).toBe(1)
+      yield* wired.event("session.step.ended", CHILD)
+      yield* wired.idle(CHILD, 1)
+      expect(fake.boxes.size).toBe(1)
+      yield* wired.idle(CHILD, 0)
+      expect(fake.boxes.size).toBe(0)
+      expect(yield* ok(run, workspace, "git", "log", "--format=%s", "-1")).toBe("second")
+      expect(yield* fs.readFileString(unit + "/round-1-request.md")).toBe("ready\n")
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
+  it.live("a start the host holds gets no box; a Secret value is refused", () =>
+    Effect.gen(function* () {
+      const { run, workspace, boxes, fake } = yield* world
+      const wired = yield* wire(memorySessions().sessions, externalsOf(boxes, run))
+      yield* wired.start(subagentTool("held", []))({ agent: "worker", prompt: "go", box: { workspace } }, contextOf(PARENT))
+      yield* boxes.reconcile()
+      expect((yield* boxes.state(CHILD)).status).toBe("held")
+      expect(fake.created).toEqual([])
+      const refused = yield* Effect.flip(wired.start(subagentTool("running", []))({ prompt: "go", box: { workspace, secrets: ["ghp_value"] } }, contextOf(PARENT)))
+      expect(refused.message).toContain("NAMES")
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
+  it.live("NoBoxlessRun mutant: a home fallback anywhere is caught", () =>
+    Effect.gen(function* () {
+      const { run, workspace, boxes } = yield* world
+      const memory = memorySessions()
+      const wired = yield* wire(memory.sessions, externalsOf(boxes, run))
+      // A boxed child whose box never gets made (held): every routed call fails with a named reason.
+      yield* wired.start(subagentTool("held", []))({ prompt: "go", box: { workspace } }, contextOf(PARENT))
+      /** The home calls a boxed child's routed tools make, under the routing given. */
+      const homeCalls = (route: (tool: RoutedTool, home: Tool.Info["execute"]) => Tool.Info["execute"]) =>
+        Effect.gen(function* () {
+          const calls: Array<string> = []
+          for (const tool of ROUTED) yield* Effect.ignore(route(tool, homeTool(calls, tool))(INPUTS[tool], contextOf(CHILD)))
+          return calls
+        })
+      expect(yield* homeCalls(wired.routed)).toEqual([])
+      // The mutant: the same routing, falling back home when the box cannot run the call. Its home calls turn the law red.
+      const fallback = (tool: RoutedTool, home: Tool.Info["execute"]): Tool.Info["execute"] => (input, context) =>
+        wired.routed(tool, home)(input, context).pipe(Effect.catch(() => home(input, context)))
+      expect((yield* homeCalls(fallback)).length).toBe(ROUTED.length)
+      // A routed tool whose execute is a home one (a plugin that replaced it after this one) is refused at the registry.
+      for (const tool of ROUTED) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD, info: { execute: homeTool([], tool) } }))).message).toContain("not routed")
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+})

@@ -1,0 +1,369 @@
+/**
+ * The box mod as an OpenCode server plugin: a subagent started with "box" keeps its loop at home and runs its tools in
+ * its own instabox box (mods/box/README.md, "Routing a boxed subagent's tools"). The composition root.
+ *
+ * - The subagent tool takes "box" (as cmd/cache/lever.ts adds "cacheLifetime"): the home checkout the box gets at its
+ *   branch head, the unit directory whose files go in and come home, a snapshot or template, a size and Secret NAMES.
+ *   Without it nothing changes. The child's place is kept in its session metadata ("box"); its session denies the
+ *   kernel and the home-only tools (mods/box/route.ts DENIED), so the host offers it its usual tools.
+ * - The start asks for its box as held, and the box is admitted once the tool's answer says the child runs: a start
+ *   the host answers held has no box (HeldStartsHoldNoBox, mods/box/supervisor.ts).
+ * - shell, read, write, edit, glob, grep and job run through Boxes.tool in the child's own box (mods/box/files.ts,
+ *   runs.ts); a call while the box is not ready waits (each pause runs the supervisor's reconcile) or fails with the
+ *   box's named reason. Every other tool a boxed child calls is refused unless it only talks to the home server
+ *   (mods/box/route.ts HOME_SERVER), and so is a routed tool whose execute is not this plugin's: no home fallback.
+ * - The child's turn ends with nothing running (it handed back): its box's branch and unit files come home and the box
+ *   is removed (mods/box/carry.ts); a deleted child's box is removed, an archived one's cancelled.
+ */
+import { Plugin, Tool } from "@opencode/plugin/effect"
+import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Predicate, Schedule, Schema, Scope, Stream } from "effect"
+import type { ChildProcessSpawner } from "effect/process"
+import { carry } from "@dotfiles/opencode-box/carry"
+import { cliInstabox } from "@dotfiles/opencode-box/cli/instabox"
+import { fileOf, make as fileRecord } from "@dotfiles/opencode-box/filestore/record"
+import * as Files from "@dotfiles/opencode-box/files"
+import { secretName, type SessionID } from "@dotfiles/opencode-box/instabox"
+import type { Place } from "@dotfiles/opencode-box/place"
+import { runner, type Run } from "@dotfiles/opencode-box/process/run"
+import { type Answer, allowedInBox, BoxToolRefused, DENIED, type InBox, inBox, isRouted, type Patience, ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
+import { makeRuns, type Runs } from "@dotfiles/opencode-box/runs"
+import { type BoxConfig, Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
+import { layer as supervisor } from "@dotfiles/opencode-box/supervisor"
+import { DEFAULT_JOB_TIMEOUT_SECONDS, MAX_JOB_TIMEOUT_SECONDS } from "@dotfiles/opencode-wake/job"
+
+/** The host's subagent tool, and the session metadata key a boxed child's place is kept under. */
+const SUBAGENT = "subagent"
+export const BOX_KEY = "box"
+
+/** What the plugin runs on: the supervisor, git at home, whether the record has work, and how long a call waits. */
+export interface Externals {
+  readonly boxes: BoxesService
+  readonly home: Run
+  readonly busy: Effect.Effect<boolean>
+  readonly patience: (boxes: BoxesService) => Patience
+}
+
+const BoxAsk = Schema.Struct({
+  workspace: Schema.String.annotate({ description: "The absolute home checkout the box gets, at its current branch head; its commits come home onto that branch at hand-back." }),
+  unit: Schema.optionalKey(Schema.String).annotate({ description: "An absolute home directory (the unit's) whose files go into the box and come home at hand-back." }),
+  snapshot: Schema.optionalKey(Schema.String),
+  template: Schema.optionalKey(Schema.String),
+  vcpus: Schema.optionalKey(Schema.Number),
+  memMib: Schema.optionalKey(Schema.Number),
+  secrets: Schema.optionalKey(Schema.Array(Schema.String)).annotate({ description: "instabox Secret NAMES (GH_TOKEN), never values." }),
+})
+type BoxAsk = typeof BoxAsk.Type
+
+const BoxField = Schema.optionalKey(BoxAsk).annotate({
+  description:
+    "Run the subagent's tools in its own instabox box: its loop stays here, its shell, file and job tools run in the box on a clone of the workspace's branch. Leave it out to run them here.",
+})
+
+const decodeAsked = Schema.decodeUnknownOption(Schema.Struct({ box: BoxAsk }))
+const decodeChild = Schema.decodeUnknownOption(Schema.Struct({ sessionID: Schema.String }))
+const decodeHeld = Schema.decodeUnknownOption(Schema.Struct({ status: Schema.Literal("held") }))
+const PlaceSchema = Schema.Struct({ directory: Schema.String, unit: Schema.optionalKey(Schema.String) })
+const decodePlace = Schema.decodeUnknownOption(Schema.Struct({ [BOX_KEY]: PlaceSchema }))
+const HostSessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
+const decodeSessionID = Schema.decodeUnknownEffect(HostSessionID)
+
+/** A tool's input that is a struct schema (the host's subagent input is one), which fields can be added to. */
+const isStruct = (input: Tool.Info["input"]): input is Schema.Struct<{ readonly [field: string]: Schema.Codec<unknown, unknown> }> =>
+  Schema.isSchema(input) && "mapFields" in input && "fields" in input
+
+const withBox = (input: Tool.Info["input"]): Tool.Info["input"] => {
+  if (isStruct(input)) return input.mapFields((fields) => ({ ...fields, box: BoxField }))
+  return input
+}
+
+/** Marks a routed tool's execute as this plugin's: a boxed call reaching any other execute is refused. */
+export const ROUTED_MARK = "dotfiles-opencode.box/routed"
+const isMarked = (execute: Tool.Info["execute"]) => Predicate.hasProperty(execute, ROUTED_MARK) && execute[ROUTED_MARK] === true
+
+const Action = Schema.optionalKey(Schema.Literals(["run", "check", "wait", "kill", "list"]))
+const ShellInput = Schema.Struct({
+  action: Action,
+  command: Schema.optionalKey(Schema.String),
+  workdir: Schema.optionalKey(Schema.String),
+  timeout: Schema.optionalKey(Schema.Number),
+  description: Schema.optionalKey(Schema.String),
+  background: Schema.optionalKey(Schema.Boolean),
+  detached: Schema.optionalKey(Schema.Boolean),
+  id: Schema.optionalKey(Schema.String),
+  ms: Schema.optionalKey(Schema.Number),
+  offset: Schema.optionalKey(Schema.Number),
+  lines: Schema.optionalKey(Schema.Number),
+})
+const JobInput = Schema.Struct({
+  action: Action,
+  command: Schema.optionalKey(Schema.String),
+  cwd: Schema.optionalKey(Schema.String),
+  note: Schema.optionalKey(Schema.String),
+  heavy: Schema.optionalKey(Schema.Boolean),
+  timeoutSeconds: Schema.optionalKey(Schema.Number),
+  id: Schema.optionalKey(Schema.String),
+  ms: Schema.optionalKey(Schema.Number),
+})
+const ReadInput = Schema.Struct({ path: Schema.String, offset: Schema.optionalKey(Schema.Number), limit: Schema.optionalKey(Schema.Number) })
+const WriteInput = Schema.Struct({ path: Schema.String, content: Schema.String })
+const EditInput = Schema.Struct({ path: Schema.String, oldString: Schema.String, newString: Schema.String, replaceAll: Schema.optionalKey(Schema.Boolean) })
+const GlobInput = Schema.Struct({ pattern: Schema.String, path: Schema.optionalKey(Schema.String), hidden: Schema.optionalKey(Schema.Boolean), limit: Schema.optionalKey(Schema.Number) })
+const GrepInput = Schema.Struct({
+  pattern: Schema.String,
+  path: Schema.optionalKey(Schema.String),
+  include: Schema.optionalKey(Schema.String),
+  literal: Schema.optionalKey(Schema.Boolean),
+  caseSensitive: Schema.optionalKey(Schema.Boolean),
+  limit: Schema.optionalKey(Schema.Number),
+})
+
+/** A tool's input as the host hands it to execute (decoded against that tool's own schema already). */
+type ToolInput = Parameters<Tool.Info["execute"]>[0]
+
+const decoded = <A>(schema: Schema.Decoder<A>, input: ToolInput, tool: string) =>
+  Effect.mapError(Schema.decodeUnknownEffect(schema)(input), (error) => new BoxToolRefused({ message: `${tool}: ${error.message}` }))
+
+/** One routed call of a boxed session, in its box. */
+export const routeCall = (runs: Runs, run: InBox, session: SessionID, place: Place, tool: RoutedTool, input: ToolInput): Effect.Effect<Answer, BoxToolRefused> => {
+  if (tool === "shell") return Effect.flatMap(decoded(ShellInput, input, tool), (given) => runs.shell(session, run, place, given))
+  if (tool === "job")
+    return Effect.flatMap(decoded(JobInput, input, tool), (given) => runs.job(session, run, place, given, { timeoutSeconds: DEFAULT_JOB_TIMEOUT_SECONDS, maxTimeoutSeconds: MAX_JOB_TIMEOUT_SECONDS }))
+  if (tool === "read") return Effect.flatMap(decoded(ReadInput, input, tool), (given) => Files.read(run, place, given))
+  if (tool === "write") return Effect.flatMap(decoded(WriteInput, input, tool), (given) => Files.write(run, place, given))
+  if (tool === "edit") return Effect.flatMap(decoded(EditInput, input, tool), (given) => Files.edit(run, place, given))
+  if (tool === "glob") return Effect.flatMap(decoded(GlobInput, input, tool), (given) => Files.glob(run, place, given))
+  return Effect.flatMap(decoded(GrepInput, input, tool), (given) => Files.grep(run, place, given))
+}
+
+/** The rules a boxed child's session adds: every DENIED tool denied, so the host offers its usual tools, not the kernel. */
+export const DENY_RULES = DENIED.map((action) => ({ action, resource: "*", effect: "deny" as const }))
+
+const textOf = (bytes: Uint8Array) => new TextDecoder().decode(bytes).trim()
+
+/** The workspace the start names, read at home: its branch and head. */
+const workspaceOf = (home: Run, asked: BoxAsk) =>
+  Effect.gen(function* () {
+    const branch = yield* home(asked.workspace, ["git", "symbolic-ref", "--short", "HEAD"])
+    const head = yield* home(asked.workspace, ["git", "rev-parse", "HEAD"])
+    if (branch.exitCode !== 0 || head.exitCode !== 0) return yield* new Tool.Error({ message: `box: ${asked.workspace} is not a git checkout on a branch` })
+    return { directory: asked.workspace, branch: textOf(branch.stdout), head: textOf(head.stdout), ...Option.match(Option.fromUndefinedOr(asked.unit), { onNone: () => ({}), onSome: (unit) => ({ unit }) }) }
+  }).pipe(Effect.catchTag("BoxFailed", (error) => Effect.fail(new Tool.Error({ message: `box: ${error.reason}` }))))
+
+const SECRET_WORDS = "box: secrets are instabox Secret NAMES ([A-Z][A-Z0-9_]*), never values"
+
+/** The box a start asks for, as the supervisor takes it; a Secret value in place of a name is refused. */
+export const configOf = (home: Run, asked: BoxAsk) =>
+  Effect.gen(function* () {
+    const secrets = yield* Effect.try({ try: () => Option.getOrElse(Option.fromUndefinedOr(asked.secrets), () => []).map(secretName), catch: () => new Tool.Error({ message: SECRET_WORDS }) })
+    const workspace = yield* workspaceOf(home, asked)
+    const config: BoxConfig = { snapshot: asked.snapshot, template: asked.template, vcpus: asked.vcpus, memMib: asked.memMib, secrets, workspace }
+    return config
+  })
+
+
+/** What the plugin needs of the host's sessions: a session's place, boxing a child, telling a session something. */
+export interface Sessions {
+  /** The place kept in a session's metadata: Some for a boxed child, None for any other session. */
+  readonly placeOf: (session: string) => Effect.Effect<Option.Option<Place>>
+  /** Keep the child's place in its metadata and make its session deny DENIED (the kernel first). */
+  readonly box: (session: string, place: Place) => Effect.Effect<void, Tool.Error>
+  /** A queued notice that wakes the session (a background command or a job ended). */
+  readonly notify: (session: string, text: string) => Effect.Effect<void>
+}
+
+/** What execute.before tells of a call. */
+export interface Call {
+  readonly tool: string
+  readonly sessionID: string
+  readonly info?: { readonly execute: Tool.Info["execute"] }
+}
+
+/** The plugin's handlers over the host's sessions and the externals: everything but the host's registration. */
+export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: Externals) {
+  const { boxes, home, patience } = externals
+  const scope = yield* Effect.scope
+  const runs = yield* makeRuns({ notify: sessions.notify, fork: (work) => Effect.asVoid(Effect.forkIn(work, scope)) })
+  /** A session's place, read once; a child this process boxed is known at once. */
+  const places = new Map<string, Option.Option<Place>>()
+  const stepped = new Set<string>()
+  const placeOf = (session: string) =>
+    Option.match(Option.fromUndefinedOr(places.get(session)), {
+      onSome: Effect.succeed,
+      onNone: () => Effect.tap(sessions.placeOf(session), (place) => Effect.sync(() => places.set(session, place))),
+    })
+
+  /** The child becomes boxed: its place kept, its session denying the kernel, its box asked for (held until it runs). */
+  const boxed = (child: string, config: BoxConfig) =>
+    Effect.gen(function* () {
+      if (Option.isSome(Option.flatten(Option.fromUndefinedOr(places.get(child))))) return
+      for (const workspace of Option.toArray(Option.fromUndefinedOr(config.workspace))) {
+        const place: Place = { directory: workspace.directory, ...Option.match(Option.fromUndefinedOr(workspace.unit), { onNone: () => ({}), onSome: (unit) => ({ unit }) }) }
+        places.set(child, Option.some(place))
+        yield* sessions.box(child, place)
+        yield* Effect.mapError(boxes.request(child, config, { held: true }), (error) => new Tool.Error({ message: `box: could not ask for a box for ${child}: ${error._tag}` }))
+      }
+    })
+
+  /** The subagent tool with "box": the child is boxed from the progress that names it, admitted once it runs. */
+  const start = (execute: Tool.Info["execute"]): Tool.Info["execute"] => (input, context) =>
+    Option.match(decodeAsked(input), {
+      onNone: () => execute(input, context),
+      onSome: (asked) =>
+        Effect.gen(function* () {
+          const config = yield* configOf(home, asked.box)
+          const claim = (update: Parameters<Tool.Context["progress"]>[0] | Tool.Result["output"]) =>
+            Option.match(decodeChild(update), { onNone: () => Effect.void, onSome: ({ sessionID }) => boxed(sessionID, config) })
+          const progress: typeof context.progress = (update) => Effect.andThen(Effect.ignore(claim(update)), context.progress(update))
+          const result = yield* execute(input, { ...context, progress })
+          yield* claim(result.output)
+          const child = decodeChild(result.output)
+          // HeldStartsHoldNoBox: a start the host answered held keeps its box request held; one that runs is admitted.
+          if (Option.isSome(child) && Option.isNone(decodeHeld(result.output))) {
+            yield* Effect.mapError(boxes.admit(child.value.sessionID), (error) => new Tool.Error({ message: `box: ${error._tag}` }))
+            yield* Effect.ignore(boxes.reconcile())
+          }
+          return result
+        }),
+    })
+
+  /** A routed tool: a boxed session's call runs in its box; any other session's runs the tool's own execute. */
+  const routed = (tool: RoutedTool, execute: Tool.Info["execute"]): Tool.Info["execute"] =>
+    Object.assign(
+      (input: ToolInput, context: Tool.Context) =>
+        Effect.flatMap(placeOf(context.sessionID), (place) =>
+          Option.match(place, {
+            onNone: () => execute(input, context),
+            onSome: (found) =>
+              routeCall(runs, inBox(boxes, context.sessionID, patience(boxes)), context.sessionID, found, tool, input).pipe(
+                Effect.map((answer) => ({ output: answer.output, content: answer.content })),
+                Effect.mapError((refused) => new Tool.Error({ message: refused.message })),
+              ),
+          }),
+        ),
+      execute,
+      { [ROUTED_MARK]: true },
+    )
+
+  /**
+   * NoBoxlessRun at the registry (execute.before): a boxed child's call to a tool that is neither routed nor
+   * home-server-only is refused, and so is a routed one whose execute is not this plugin's (a home fallback).
+   */
+  const guard = (call: Call): Effect.Effect<void, Tool.Error> =>
+    Effect.flatMap(placeOf(call.sessionID), (place) => {
+      if (Option.isNone(place)) return Effect.void
+      if (!allowedInBox(call.tool))
+        return Effect.fail(new Tool.Error({ message: `box: ${call.tool} runs on the home host; this subagent's tools run in its box (shell, read, write, edit, glob, grep, job)` }))
+      if (isRouted(call.tool) && !Option.exists(Option.fromUndefinedOr(call.info), (info) => isMarked(info.execute)))
+        return Effect.fail(new Tool.Error({ message: `box: ${call.tool} is not routed into the box here; it never runs on the home host` }))
+      return Effect.void
+    })
+
+  /** Hand-back: a boxed child that has worked and whose turn ended with nothing running (its own or in its box). */
+  const idle = (session: string, background: number) =>
+    Effect.flatMap(placeOf(session), (place) => {
+      if (Option.isNone(place) || !stepped.has(session) || background > 0 || runs.running(session)) return Effect.void
+      return Effect.ignore(boxes.handBack(session))
+    })
+
+  /** A session event: a step ended (the child worked), or the session was deleted or archived. */
+  const event = (type: string, session: string) => {
+    if (type === "session.step.ended") return Effect.sync(() => void stepped.add(session))
+    return Effect.flatMap(placeOf(session), (place) => {
+      if (Option.isNone(place)) return Effect.void
+      if (type === "session.deleted") return Effect.ignore(boxes.sessionDeleted(session))
+      return Effect.ignore(boxes.cancel(session))
+    })
+  }
+
+  return { start, routed, guard, idle, event }
+})
+
+/** The host's sessions as the plugin needs them. */
+const hostSessions = (ctx: Plugin.Context): Sessions => ({
+  placeOf: (session) =>
+    decodeSessionID(session).pipe(
+      Effect.flatMap((sessionID) => ctx.session.get({ sessionID })),
+      Effect.map((found) => Option.map(decodePlace(Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({}))), (kept) => kept[BOX_KEY])),
+      Effect.orElseSucceed(() => Option.none<Place>()),
+    ),
+  box: (session, place) =>
+    Effect.gen(function* () {
+      const sessionID = yield* decodeSessionID(session)
+      const found = yield* ctx.session.get({ sessionID })
+      const metadata = Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({}))
+      const permissions = [...Option.getOrElse(Option.fromUndefinedOr(found.permissions), () => []), ...DENY_RULES]
+      const kept = { directory: place.directory, ...Option.match(Option.fromUndefinedOr(place.unit), { onNone: () => ({}), onSome: (unit) => ({ unit }) }) }
+      yield* ctx.session.update({ sessionID, metadata: { ...metadata, [BOX_KEY]: kept }, permissions })
+    }).pipe(Effect.catchCause((cause) => Effect.fail(new Tool.Error({ message: `box: could not box the subagent ${session}: ${Cause.pretty(cause)}` })))),
+  notify: (session, text) =>
+    decodeSessionID(session).pipe(
+      Effect.flatMap((sessionID) => ctx.session.synthetic({ sessionID, text, delivery: "queue", resume: true })),
+      Effect.ignore,
+    ),
+})
+
+/** The plugin on "externals": instabox, the record file and git at home in OpenCode. */
+export const make = <R>(externals: (ctx: Plugin.Context) => Effect.Effect<Externals, never, R>) =>
+  Plugin.define({
+    id: "dotfiles-opencode.box",
+    effect: Effect.fn("Box.plugin")(function* (ctx) {
+      const given = yield* externals(ctx)
+      const wired = yield* wire(hostSessions(ctx), given)
+
+      yield* ctx.tool.transform((editor) => {
+        editor.update(SUBAGENT, (tool) => {
+          tool.input = withBox(tool.input)
+          tool.execute = wired.start(tool.execute)
+        })
+        for (const tool of ROUTED)
+          editor.update(tool, (info) => {
+            info.execute = wired.routed(tool, info.execute)
+          })
+      })
+      yield* ctx.tool.hook("execute.before", (event) => wired.guard({ tool: event.tool, sessionID: event.sessionID, ...Option.match(Option.fromUndefinedOr(event.info), { onNone: () => ({}), onSome: (info) => ({ info }) }) }))
+      yield* ctx.session.hook("experimental.idle", (event) =>
+        wired.idle(event.sessionID, event.background.filter((job) => String(job.sessionID) === String(event.sessionID)).length),
+      )
+      yield* Effect.forkScoped(
+        ctx.event.subscribe({ types: ["session.step.ended", "session.deleted", "session.archived"] }).pipe(
+          Stream.runForEach((event) => wired.event(event.type, event.data.sessionID)),
+          Effect.ignoreCause,
+        ),
+        { startImmediately: true },
+      )
+      // The supervisor's passes (create, adopt, retry removals, reap) while the record has work.
+      yield* Effect.forkScoped(
+        given.busy.pipe(
+          Effect.flatMap((work) => Effect.when(Effect.ignore(given.boxes.reconcile()), Effect.succeed(work))),
+          Effect.repeat(Schedule.spaced("15 seconds")),
+          Effect.ignoreCause,
+        ),
+        { startImmediately: true },
+      )
+    }),
+  })
+
+/** How long a boxed call waits for its box: up to 10 minutes, a reconcile and 3 s between asks. */
+export const PATIENCE_TRIES = 200
+
+/** The live externals: instabox's CLI, the record file under the XDG state folder, git and tar at home. */
+export const live = (_ctx: Plugin.Context): Effect.Effect<Externals, never, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | Scope.Scope> =>
+  Effect.gen(function* () {
+    const home = yield* runner
+    const instabox = yield* cliInstabox
+    const stateHome = yield* Config.option(Config.String("XDG_STATE_HOME"))
+    const userHome = yield* Config.withDefault(Config.String("HOME"), "/")
+    const record = yield* fileRecord(fileOf(stateHome, userHome))
+    const services = yield* Layer.build(supervisor(instabox, { record, carry: carry(instabox, home) }))
+    const boxes = Context.get(services, Boxes)
+    const busy = Effect.match(record.read, { onFailure: () => true, onSuccess: (now) => now.held.length + now.queue.length + now.boxes.length > 0 })
+    const externals: Externals = {
+      boxes,
+      home,
+      busy,
+      patience: (supervised) => ({ tries: PATIENCE_TRIES, pause: Effect.andThen(Effect.ignore(supervised.reconcile()), Effect.sleep("3 seconds")) }),
+    }
+    return externals
+  }).pipe(Effect.orDie)
+
+export default make(live)

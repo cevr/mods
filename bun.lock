@@ -47,6 +47,14 @@
         "@dotfiles/opencode-auto-title": "workspace:*",
       },
     },
+    "cmd/box": {
+      "name": "@dotfiles/opencode-cmd-box",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/opencode-box": "workspace:*",
+        "@dotfiles/opencode-wake": "workspace:*",
+      },
+    },
     "cmd/btw": {
       "name": "@dotfiles/opencode-cmd-btw",
       "version": "0.0.0",
@@ -610,6 +618,8 @@
     "@dotfiles/opencode-cmd-anthropic-auth": ["@dotfiles/opencode-cmd-anthropic-auth@workspace:cmd/anthropic-auth"],
 
     "@dotfiles/opencode-cmd-auto-title": ["@dotfiles/opencode-cmd-auto-title@workspace:cmd/auto-title"],
+
+    "@dotfiles/opencode-cmd-box": ["@dotfiles/opencode-cmd-box@workspace:cmd/box"],
 
     "@dotfiles/opencode-cmd-btw": ["@dotfiles/opencode-cmd-btw@workspace:cmd/btw"],
 
