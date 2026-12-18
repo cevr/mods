@@ -8,6 +8,7 @@ import { Context, Effect, Layer, Option } from "effect"
 import { fakeInstabox } from "./fake.ts"
 import { boxNameOf, InstaboxFailure, lineageOf, ROOT_HOST } from "./instabox.ts"
 import { memoryRecord } from "./record.ts"
+import { inBox } from "./route.ts"
 import { Boxes } from "./service.ts"
 import { CREATE_TRIES, layer, type SupervisorOptions } from "./supervisor.ts"
 import type { FakeInstabox } from "./fake.ts"
@@ -48,6 +49,22 @@ describe("a box instabox will make, and one whose record is lost", () => {
       const restarted = yield* boxesOf(fake, { cap: 2, root: "h1", record: memoryRecord() })
       yield* restarted.reconcile()
       expect([...fake.boxes.keys()].toSorted()).toEqual([boxNameOf(SESSION, ROOT_HOST, "h2"), "someone-elses-box"].toSorted())
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("a child the host runs before its start is admitted waits for its box, and its call runs in it", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstabox()
+      const boxes = yield* boxesOf(fake, { cap: 2 })
+      yield* boxes.request(SESSION, { secrets: [] }, { held: true })
+      // The host started the child and it calls a tool before the subagent tool answered (before admit).
+      expect(yield* boxes.tool(SESSION, { tool: "shell", argv: ["true"] })).toEqual({ kind: "waited", reason: "box-not-ready" })
+      const run = inBox(boxes, SESSION, { tries: 3, pause: Effect.andThen(Effect.ignore(boxes.admit(SESSION)), Effect.ignore(boxes.reconcile())) })
+      const ran = yield* run({ tool: "shell", argv: ["echo", "in-box"] })
+      expect(ran.exitCode).toBe(0)
+      expect(fake.calls.filter((call) => call.op === "exec").length).toBe(1)
+      // A session no start asked a box for still fails at once.
+      expect(yield* boxes.tool("ses_unknown", { tool: "shell", argv: ["true"] })).toEqual({ kind: "failed", reason: "box-not-ready" })
     }).pipe(Effect.scoped),
   )
 

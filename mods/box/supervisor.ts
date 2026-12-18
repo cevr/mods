@@ -331,7 +331,13 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       const entry = entryOf(record, session)
       if (Option.isNone(entry))
         return Option.match(Option.fromUndefinedOr(refusals.get(session)), {
-          onNone: (): ToolResult => ({ kind: "failed", reason: "box-not-ready" }),
+          // A start not yet admitted (the host runs the child before its tool answers) or waiting its turn under the
+          // cap: its box is coming, so the call waits for it.
+          onNone: (): ToolResult => {
+            const pending = [...record.held, ...record.queue].some((each) => each.session === session)
+            if (pending) return { kind: "waited", reason: "box-not-ready" }
+            return { kind: "failed", reason: "box-not-ready" }
+          },
           onSome: (refused): ToolResult => ({ kind: "failed", reason: "create-failed", detail: refused.reason }),
         })
       if (entry.value.phase === "removing" || !isLive(entry.value)) return { kind: "failed", reason: "box-removing" } satisfies ToolResult
