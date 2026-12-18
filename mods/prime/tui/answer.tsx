@@ -7,20 +7,22 @@
 // asker assumed) and the next closes it, and Ctrl+O's last level opens it, as
 // a call's row opens. Two answers given together are two rows, each with its
 // own header.
-import type { BoxRenderable } from "@opentui/core"
+import { Option } from "effect"
 import { createMemo, createSignal, For, Index, Show, type Accessor } from "solid-js"
 import { ownerAnswers, replyHeader, replyOpened, type OwnerAnswer } from "../answer.ts"
 import type { Detail } from "../detail.ts"
 import { underNoticeRow } from "../notices.ts"
 import type { Host } from "./host.ts"
-import { PromptBand } from "./transcript.tsx"
+import { PromptBand, useMeasuredWidth } from "./transcript.tsx"
 
 /** The owner's answers `messageID` carries, read against its transcript; empty for any other message. */
 export function useOwnerAnswers(host: Host, sessionID: string, messageID: string): Accessor<ReadonlyArray<OwnerAnswer>> {
   return createMemo(() => {
     const messages = host.messages(sessionID)
-    const message = host.message(sessionID, messageID)
-    return message === undefined ? [] : ownerAnswers(messages, message)
+    return Option.match(Option.fromUndefinedOr(host.message(sessionID, messageID)), {
+      onNone: (): ReadonlyArray<OwnerAnswer> => [],
+      onSome: (message) => ownerAnswers(messages, message),
+    })
   })
 }
 
@@ -30,10 +32,10 @@ export function AnswerRows(props: { host: Host; sessionID: string; messageID: st
   // The host stacks a notice tight under a notice's row; the answer stands apart from one, as a prompt does.
   const apart = createMemo(() => underNoticeRow(props.host.messages(props.sessionID), props.messageID))
   return (
-    <box flexDirection="column" flexShrink={0} paddingTop={apart() ? 1 : 0}>
+    <box flexDirection="column" flexShrink={0} paddingTop={Number(apart())}>
       <Index each={[...answers()]}>
         {(answer, at) => (
-          <box flexDirection="column" flexShrink={0} paddingTop={at > 0 ? 1 : 0}>
+          <box flexDirection="column" flexShrink={0} paddingTop={Number(at > 0)}>
             <ReplyHeader host={props.host} answer={answer()} detail={props.detail} />
             <PromptBand host={props.host} text={answer().answer} />
           </box>
@@ -47,20 +49,17 @@ export function AnswerRows(props: { host: Host; sessionID: string; messageID: st
 function ReplyHeader(props: { host: Host; answer: OwnerAnswer; detail: Accessor<Detail> }) {
   const [clicked, setClicked] = createSignal(false)
   const [over, setOver] = createSignal(false)
-  // Unmeasured, the line keeps its length and the host's truncate cuts it.
-  const [width, setWidth] = createSignal(Number.POSITIVE_INFINITY)
+  const measured = useMeasuredWidth()
   const opened = () => clicked() || props.detail() === "all"
   const theme = () => props.host.theme()
-  const tone = () => (over() ? theme().text.base : theme().text.muted)
+  // Hovered, its muted words brighten to the text colour, as a call row's do.
+  const tone = () => [theme().text.muted, theme().text.base][Number(over())]
   return (
     <box
       width="100%"
       flexDirection="column"
       flexShrink={0}
-      onSizeChange={function (this: BoxRenderable) {
-        const value = this.width
-        queueMicrotask(() => setWidth(value))
-      }}
+      onSizeChange={measured.onSizeChange}
       onMouseOver={() => setOver(true)}
       onMouseOut={() => setOver(false)}
       onMouseUp={() => {
@@ -72,13 +71,13 @@ function ReplyHeader(props: { host: Host; answer: OwnerAnswer; detail: Accessor<
         when={opened()}
         fallback={
           <text wrapMode="none" truncate fg={tone()}>
-            {replyHeader(props.answer, width())}
+            {replyHeader(props.answer, measured.width())}
           </text>
         }
       >
         <For each={[...replyOpened(props.answer)]}>
           {(line, at) => (
-            <box paddingLeft={at() > 0 ? 3 : 0} flexShrink={0}>
+            <box paddingLeft={3 * Number(at() > 0)} flexShrink={0}>
               <text wrapMode="word" fg={tone()}>
                 {line}
               </text>

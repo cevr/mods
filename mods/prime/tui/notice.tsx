@@ -172,7 +172,7 @@ export function Notice(props: NoticeProps) {
   const apart = createMemo(() => !props.activity && underAnswerRow(props.host.messages(props.sessionID), props.messageID))
   return (
     <Show when={answers().length === 0} fallback={<AnswerRows {...props} />}>
-      <box flexDirection="column" flexShrink={0} paddingTop={apart() ? 1 : 0}>
+      <box flexDirection="column" flexShrink={0} paddingTop={Number(apart())}>
         <Show
           when={props.activity}
           fallback={

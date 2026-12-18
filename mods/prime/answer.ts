@@ -11,11 +11,9 @@
 // a withdrawn question's notice and a letter of dismissals alone stay
 // notices.
 import { fit } from "@dotfiles/opencode-subagents/line"
-import { Array as Arr, Option, Schema } from "effect"
+import { Array as Arr, Option, Predicate, Schema } from "effect"
 import { canonical } from "./call.ts"
 
-/** A choice the question offered. */
-export type Choice = { readonly label: string; readonly description?: string | undefined }
 
 /** One answer the owner gave, with the question it answers. */
 export type OwnerAnswer = {
@@ -32,6 +30,8 @@ export type OwnerAnswer = {
 export type Letterlike = { readonly id: string; readonly type: string; readonly metadata?: unknown; readonly content?: unknown }
 
 const ChoiceSchema = Schema.Struct({ label: Schema.String, description: Schema.optional(Schema.String) })
+/** A choice the question offered. */
+export type Choice = typeof ChoiceSchema.Type
 const AnswerSchema = Schema.Struct({
   id: Schema.String,
   question: Schema.String,
@@ -73,7 +73,7 @@ export function letterAnswers(message: Letterlike): ReadonlyArray<OwnerAnswer> {
   if (message.type !== "synthetic") return []
   return Option.getOrElse(
     Option.map(
-      Option.filter(letterOf(message.metadata), (letter) => letter.notice === undefined && letter.answers.every((each) => each.to === undefined)),
+      Option.filter(letterOf(message.metadata), (letter) => Predicate.isUndefined(letter.notice) && letter.answers.every((each) => Predicate.isUndefined(each.to))),
       (letter) =>
         letter.answers.map(
           (each): OwnerAnswer => ({ id: each.id, question: each.question, options: each.options ?? [], assume: each.assume, answer: each.answer, matches: each.matches }),
@@ -110,20 +110,16 @@ export function ownerAnswers(messages: ReadonlyArray<Letterlike>, message: Lette
   if (answers.length === 0) return []
   const calls = answers.map((each) => askingCall(messages, each.question))
   if (calls.some((call) => Option.exists(call, (found) => found.tool === ORCHESTRATOR_ASK))) return []
-  return answers.map((each, at) =>
-    each.options.length > 0
-      ? each
-      : {
-          ...each,
-          options: Option.getOrElse(
-            Option.map(
-              Option.filter(Option.flatten(Option.fromUndefinedOr(calls[at])), (call) => call.tool === OWNER_ASK),
-              (call) => call.options,
-            ),
-            (): ReadonlyArray<Choice> => [],
-          ),
-        },
-  )
+  // The letter's own choices win; else the choices of the call that asked the owner.
+  const asked = (at: number): ReadonlyArray<Choice> =>
+    Option.getOrElse(
+      Option.map(
+        Option.filter(Option.flatten(Option.fromUndefinedOr(calls[at])), (call) => call.tool === OWNER_ASK),
+        (call) => call.options,
+      ),
+      (): ReadonlyArray<Choice> => [],
+    )
+  return answers.map((each, at): OwnerAnswer => ({ ...each, options: Arr.match(each.options, { onEmpty: () => asked(at), onNonEmpty: (own) => own }) }))
 }
 
 /** Whether `message` is a letter of the owner's answers (`ownerAnswers`): an ask, as the owner's typed prompt is. */

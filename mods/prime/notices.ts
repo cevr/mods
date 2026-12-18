@@ -481,7 +481,7 @@ export function underNoticeRow(messages: ReadonlyArray<Message>, messageID: stri
     onSome: (end) =>
       end.type !== "assistant" ||
       !Option.exists(
-        Arr.findLast(end.content, (part) => part.type === "tool" || (typeof part.text === "string" && part.text.trim() !== "")),
+        Arr.findLast(end.content, (part) => part.type === "tool" || (Predicate.isString(part.text) && part.text.trim() !== "")),
         (part) => part.type === "tool" || part.type === "reasoning",
       ),
   })

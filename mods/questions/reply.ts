@@ -222,8 +222,11 @@ export const letterOf = (given: ReadonlyArray<Answered>): Letter => {
         assume: question.assume,
         answer,
         matches: same[at] === true,
-        ...(question.options === undefined || question.options.length === 0 ? {} : { options: question.options }),
-        ...(question.to === undefined ? {} : { to: question.to }),
+        ...Option.match(Option.filter(Option.fromUndefinedOr(question.options), Arr.isReadonlyArrayNonEmpty), {
+          onNone: () => ({}),
+          onSome: (options) => ({ options }),
+        }),
+        ...Option.match(Option.fromUndefinedOr(question.to), { onNone: () => ({}), onSome: (to) => ({ to }) }),
       })),
     },
   }

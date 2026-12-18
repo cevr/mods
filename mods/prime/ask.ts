@@ -6,7 +6,7 @@
 // The owner's answer to a background question is an ask as his typed prompt
 // is (answer.ts): pinned as its reply header over the answer, two lines.
 import { fit } from "@dotfiles/opencode-subagents/line"
-import { Array as Arr, Option } from "effect"
+import { Array as Arr, Match, Option } from "effect"
 import { ownerAnswers, type OwnerAnswer } from "./answer.ts"
 
 /** The fields of a session message the pick reads: a notice's metadata and a step's parts tell an answer letter. */
@@ -37,7 +37,11 @@ export type Reply = Pick<OwnerAnswer, "id" | "question" | "matches">
  */
 function askWords(message: Message, messages: ReadonlyArray<Message>, within = false): { readonly text: string; readonly reply: Option.Option<Reply> } {
   const answers = ownerAnswers(messages, message)
-  return Option.match(within ? Arr.head(answers) : Arr.last(answers), {
+  const shown = Match.value(within).pipe(
+    Match.when(true, () => Arr.head(answers)),
+    Match.orElse(() => Arr.last(answers)),
+  )
+  return Option.match(shown, {
     onNone: () => ({ text: textOf(message), reply: Option.none() }),
     onSome: (last) => ({ text: last.answer, reply: Option.some({ id: last.id, question: last.question, matches: last.matches }) }),
   })

@@ -118,6 +118,21 @@ export function AssistantText(props: PartProps & { emphasis: boolean; links: Opt
 }
 
 /**
+ * A box's width as it was laid out, for a line cut to fit it: unmeasured, Infinity, so the text keeps its length and
+ * the host's truncate cuts it. Read after layout, a microtask later, so the write does not re-enter it.
+ */
+export function useMeasuredWidth() {
+  const [width, setWidth] = createSignal(Infinity)
+  return {
+    width,
+    onSizeChange: function (this: BoxRenderable) {
+      const value = this.width
+      queueMicrotask(() => setWidth(value))
+    },
+  }
+}
+
+/**
  * The pin's fill: the terminal's own background, opaque. A cell drawn on a
  * transparent background keeps the character under it, and the Prime theme's
  * background is transparent (the terminal's), so the pin fills with the
@@ -157,8 +172,8 @@ export function PinnedAsk(props: { host: Host; input: Overlay }) {
   // Prompts that arrive join the index, so it keeps them once a re-read window no longer holds them.
   // It walks the window (tracked) only once the index is read; it stops after its own write, which changes nothing more.
   createEffect(() => props.host.learnAsks(sessionID(), props.host.messages(sessionID())))
-  // Unmeasured, the text keeps its length and the host's truncate cuts it.
-  const [width, setWidth] = createSignal(Infinity)
+  const measured = useMeasuredWidth()
+  const width = measured.width
   const [hover, setHover] = createSignal(false)
   const theme = () => props.host.theme()
   return (
@@ -169,10 +184,7 @@ export function PinnedAsk(props: { host: Host; input: Overlay }) {
           flexDirection="column"
           flexShrink={0}
           backgroundColor={cover(theme())}
-          onSizeChange={function (this: BoxRenderable) {
-            const value = this.width
-            queueMicrotask(() => setWidth(value))
-          }}
+          onSizeChange={measured.onSizeChange}
           onMouseOver={() => setHover(true)}
           onMouseOut={() => setHover(false)}
           onMouseUp={() => props.input.reveal(found().id)}
