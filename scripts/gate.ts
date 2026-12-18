@@ -114,8 +114,8 @@ const summary = (name: string, started: number, legs: ReadonlyArray<Leg>): numbe
 }
 
 /**
- * The simulated files' CPU-budget calibration (sim/calibration.ts): the first test leg, measured once a run after the
- * checks have let the host go. A host too slow to judge fails it.
+ * The simulated files' CPU-budget calibration (sim/calibration.ts): measured once a run, alone, right after the link and
+ * before the checks and the tests, so the gate's own load never makes its host busy. A host too slow to judge fails it.
  */
 const CALIBRATION_LEG: LegSpec = { name: "calibration", argv: [bun, "sim/calibrate.ts"], note: "the simulated files' CPU budget on this host" }
 
@@ -128,13 +128,14 @@ const handOff = (leg: Leg): Leg => {
   return leg
 }
 
-/** The link, then the checks at once, then the calibration and the test legs one after another; answers the exit code. */
+/** The link, the calibration alone, then the checks at once, then the test legs one after another; answers the exit code. */
 const linked = async (name: string, runner: Runner, checks: ReadonlyArray<LegSpec>, tests: ReadonlyArray<LegSpec>): Promise<number> => {
   const started = now()
   const link = await runner({ name: "link", argv: [bun, "scripts/link-fork.ts"], note: "" })
   if (!link.ok) return summary(name, started, [link])
-  const legs = [...(await Promise.all(checks.map(runner)))]
-  for (const leg of [CALIBRATION_LEG, ...tests]) legs.push(handOff(await runner(leg)))
+  const legs: Array<Leg> = []
+  for (const batch of [[CALIBRATION_LEG], checks]) legs.push(...(await Promise.all(batch.map(runner))).map(handOff))
+  for (const leg of tests) legs.push(await runner(leg))
   return summary(name, started, legs)
 }
 

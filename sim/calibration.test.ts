@@ -3,11 +3,10 @@
 import { describe, expect, test } from "bun:test"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Effect, FileSystem, Option, Path } from "effect"
-import { BASE_MS, CAP, Calibration, calibrate, calibrationLine, decode, encode, limitText, REFERENCE, RUNS, SAME_CLASS, scaled, tooSlow, UNSCALED } from "./calibration.ts"
+import { BASE_MS, CAP, Calibration, calibrate, calibrationLine, decode, encode, limitText, REFERENCE, RUNS, measuredOn, SAME_CLASS, scaled, tooSlow, UNSCALED } from "./calibration.ts"
 import { REFERENCE_SEEDS, reference } from "./reference.ts"
 import { below, generator } from "./runtime.ts"
 import { simulationTest } from "./seed.ts"
-import { settled } from "./calibrate.ts"
 
 /** `count` generated hosts: runs' CPU times (ms) around a reference time, from 0.5 to 3 times it. */
 const hosts = (count: number) => {
@@ -54,13 +53,40 @@ describe("a host's calibration", () => {
     expect(calibrate([2_500], 1_000)._tag).toBe("Scaled")
   })
 
-  test("measured on a loaded host scales nothing: its runs landed on slower cores", () => {
-    const slower = calibrate([1_300], 1_000)
-    expect(settled(slower, 8.9, 12).factor).toBe(1.3)
-    expect(settled(slower, 9, 12).factor).toBe(1)
-    expect(settled(slower, 17, 12)).toEqual(Calibration.Scaled({ factor: 1, measuredMs: 1_300, referenceMs: 1_000 }))
-    // A host too slow to judge on a loaded host is not judged too slow either: the base budget, and the load rule, hold.
-    expect(settled(calibrate([3_000], 1_000), 12, 12).factor).toBe(1)
+  test("is measured only on a quiet host whose runs agree: else factor 1, saying why", () => {
+    const runs = [1_300, 1_320, 1_310, 1_330, 1_305]
+    // Quiet: the 1-minute load under a quarter of the cores, the runs within 5% (least against median).
+    expect(measuredOn(runs, 2.9, 12, 1_000).factor).toBe(1.3)
+    // Busy: a quarter of the cores or more, as a settled-but-busy Mac (load 6.5 of 12) is.
+    const busy = measuredOn(runs, 3, 12, 1_000)
+    expect(busy.factor).toBe(1)
+    expect(Calibration.$is("Busy")(busy)).toBe(true)
+    expect(calibrationLine(busy)).toContain("host busy: factor 1 (load 3.0 of 12 cores, not under a quarter of them)")
+    expect(measuredOn(runs, 6.5, 12, 1_000).factor).toBe(1)
+    // Runs that disagree: the least more than 5% under the median.
+    const ragged = measuredOn([1_000, 1_300, 1_310, 1_320, 1_330], 1, 12, 900)
+    expect(ragged.factor).toBe(1)
+    expect(calibrationLine(ragged)).toContain("host busy: factor 1 (the runs disagree: the least 1,000 ms is 23.7% under their median 1,310 ms)")
+    expect(measuredOn([1_000, 1_040, 1_050, 1_045, 1_049], 1, 12, 900).factor).toBeCloseTo(1_000 / 900, 6)
+    // A busy host past the cap is not judged too slow either: factor 1, the base budget.
+    expect(measuredOn([3_000, 3_010, 3_020, 3_030, 3_040], 5, 8, 1_000).factor).toBe(1)
+    // A busy reading travels to the tests as factor 1.
+    expect(Option.map(decode(encode(busy)), (each) => each.factor)).toEqual(Option.some(1))
+  })
+
+  test("is property-checked: never under 1, and over 1 only on a quiet host whose runs agree", () => {
+    const random = generator("quiet")
+    for (let index = 0; index < 2_000; index += 1) {
+      const cores = 4 + below(random, 12)
+      const load = random.nextDoubleUnsafe() * cores
+      const base = 500 + below(random, 1_500)
+      const runs = Array.from({ length: RUNS }, () => base * (1 + random.nextDoubleUnsafe() * 0.12))
+      const read = measuredOn(runs, load, cores, 800)
+      const sorted = runs.toSorted((left, right) => left - right)
+      const agree = (sorted[2] ?? 0) - (sorted[0] ?? 0) <= 0.05 * (sorted[2] ?? 0)
+      expect(read.factor).toBeGreaterThanOrEqual(1)
+      if (read.factor > 1) expect(load < cores / 4 && agree).toBe(true)
+    }
   })
 
   test("is the same for every file: one factor, the base budget times it", () => {
