@@ -197,7 +197,10 @@ const readFile = (path: string): unknown => {
 }
 
 /** The file's state as `readFile` and `stateOf` read it, read again only when the file is another (each write renames a new one in). */
+const isDisabledPath = (path: string) => path === "" || path.startsWith("/nonexistent/")
+
 const fileReader = (path: string) => {
+  if (isDisabledPath(path)) return Effect.succeed(Option.none<LimitsState>())
   let held = Option.none<{ readonly stamp: string; readonly state: Option.Option<LimitsState> }>()
   return Effect.gen(function* () {
     const stamp = yield* Effect.option(
@@ -232,8 +235,9 @@ export const layer = (storage: Storage, path: string = defaultPath(), recorded: 
       const stored = fileReader(path)
       const state = yield* Ref.make(Option.getOrElse(yield* stored, () => emptyState(now)))
 
-      const write = (next: LimitsState, at: number) =>
-        Effect.flatMap(stored, (kept) => Effect.sync(() => {
+      const write = (next: LimitsState, at: number) => {
+        if (isDisabledPath(path)) return Effect.void
+        return Effect.flatMap(stored, (kept) => Effect.sync(() => {
           const merged = Option.match(kept, { onNone: () => next, onSome: (file) => merge(file, next) })
           const answer = tally(merged, at)
           mkdirSync(dirname(path), { recursive: true })
@@ -245,6 +249,7 @@ export const layer = (storage: Storage, path: string = defaultPath(), recorded: 
           Effect.flatMap((merged) => Ref.set(state, merged)),
           Effect.ignoreCause,
         )
+      }
 
       // What prices a completed agent: Worth over the kept spends, where this host keeps them. The tally prices it only
       // when Worth cannot be asked (a host with no spends, the sim's) or its stores cannot be read: then, as before.

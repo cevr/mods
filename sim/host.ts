@@ -1075,7 +1075,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   ) =>
     Effect.gen(function* () {
       record("hook", { name, sessionID: session.id, ...detail })
-      for (const hook of hooks.filter((entry) => entry.name === name && entry.directory === session.directory))
+      for (const hook of hooks.filter((entry) => entry.name === name && entry.directory === session.directory)) {
+        if (name === "http.request" || name === "http.response") runtime.noteAsync()
         yield* Effect.orDie(hook.callback(event)).pipe(
           Effect.catchDefect((defect) =>
             Effect.die(
@@ -1089,6 +1090,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
             ),
           ),
         )
+      }
     })
 
   /** Runs the hook `name` of the session's location's copies, in the order they registered; a failing hook is the host's log, not the turn's end. */
@@ -1238,7 +1240,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       if (Exit.isFailure(answered)) return Result.fail(Http.unreachable(String(answered.cause)))
       const after: HttpResponseInput = { ...scope, kind: event.kind, request: before.request, response: answered.value }
       yield* runRequestHooks("http.response", session, after)
-      const text = yield* Http.textOf(after.response)
+      const text = yield* Effect.promise(() => runtime.trackPromise(after.response.text()))
       if (!after.response.ok) return Result.fail(Http.classify(after.response.status, after.response.headers, text))
       yield* streaming
       const streamed = Http.readStream(text)
@@ -2454,7 +2456,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const input = { state, now, runs: row.runCount, args }
       const logger = { log: (...parts: ReadonlyArray<Schema.Json>) => void logs.push(parts.map(logText).join(" ")) }
       const program = programOf(row.action.code)
-      const ran = yield* Effect.tryPromise({ try: () => program(tools, input, state, now, row.runCount, args, logger), catch: (error) => String(error) }).pipe(
+      const ran = yield* Effect.tryPromise({ try: () => runtime.trackPromise(program(tools, input, state, now, row.runCount, args, logger)), catch: (error) => String(error) }).pipe(
         Effect.timeoutOption(AUTOMATION.codeTimeout),
         Effect.result,
       )

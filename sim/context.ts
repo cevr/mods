@@ -142,6 +142,54 @@ const LocationInput = Schema.Struct({ location: At })
 const SubscribeInput = Schema.Struct({ types: Schema.optional(Schema.Array(Schema.String)) })
 const AutomationDeleteInput = Schema.Struct({ automationID: Schema.String })
 
+const keyAt = (keys: ReadonlyArray<string>, index: number): string => {
+  const key = keys[index]
+  if (key === void 0) return ""
+  return key
+}
+
+const lowerBound = (keys: ReadonlyArray<string>, target: string): number => {
+  let lo = 0
+  let hi = keys.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (keyAt(keys, mid) < target) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+/** A Map that keeps its keys sorted in UTF-16 code-unit order so prefix scans are O(log N + K). */
+class SortedNamespace extends Map<string, Schema.Json> {
+  readonly sortedKeys: Array<string> = []
+  override set(key: string, value: Schema.Json): this {
+    if (!super.has(key)) {
+      const at = lowerBound(this.sortedKeys, key)
+      this.sortedKeys.splice(at, 0, key)
+    }
+    return super.set(key, value)
+  }
+  override delete(key: string): boolean {
+    if (!super.delete(key)) return false
+    const at = lowerBound(this.sortedKeys, key)
+    if (this.sortedKeys[at] === key) this.sortedKeys.splice(at, 1)
+    return true
+  }
+  override clear(): void {
+    this.sortedKeys.length = 0
+    super.clear()
+  }
+}
+
+const namespaceFor = (storage: Map<string, Map<string, Schema.Json>>, plugin: string): SortedNamespace => {
+  const existing = storage.get(plugin)
+  if (existing instanceof SortedNamespace) return existing
+  const created = new SortedNamespace()
+  if (existing !== void 0) for (const [key, value] of existing) created.set(key, value)
+  storage.set(plugin, created)
+  return created
+}
+
 /** The context for one copy of a plugin. */
 export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin: string) => {
   const wirePlain = <A>(value: A) => {
@@ -158,8 +206,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
       Schema.decodeUnknownEffect(schema)(wirePlain(input), { onExcessProperty: "error" }).pipe(
         Effect.catch((error) => Effect.die(new Error(`sim: ${operation} got an input the host refuses: ${error.message}`))),
       )
-  const namespace = host.storage.get(plugin) ?? new Map<string, Schema.Json>()
-  host.storage.set(plugin, namespace)
+  const namespace = namespaceFor(host.storage, plugin)
   host.directories.set(instance, loaded.directory)
 
   /** An unmodelled reach: recorded for the world to fail on, and a call of it dies naming it. */
@@ -222,13 +269,30 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
       }),
     scan: (input) =>
       Effect.sync(() => {
+        const keys = namespace.sortedKeys
+        const prefix = input.prefix
+        const after = Option.getOrElse(Option.fromUndefinedOr(input.after), () => "")
+        let start = prefix
+        if (after > prefix) start = after
+        let index = lowerBound(keys, start)
+        if (after !== "" && index < keys.length && keys[index] === after) index += 1
+        const entries: Array<{ readonly key: string; readonly value: Schema.Json }> = []
+        let visited = 0
+        let hasMore = false
+        for (; index < keys.length; index += 1) {
+          const key = keys[index]
+          if (key === void 0 || !key.startsWith(prefix)) break
+          visited += 1
+          if (input.limit !== void 0 && entries.length >= input.limit) {
+            hasMore = true
+            break
+          }
+          const value = namespace.get(key)
+          if (value !== void 0) entries.push({ key, value })
+        }
         host.runtime.bump("storeScans")
-        host.runtime.bump("entriesVisited", namespace.size)
-        const matching = [...namespace.entries()]
-          .filter(([key]) => key.startsWith(input.prefix) && key > (input.after ?? ""))
-          .toSorted(([left], [right]) => Order.String(left, right))
-        const entries = matching.slice(0, input.limit ?? matching.length).map(([key, value]) => ({ key, value }))
-        if (entries.length < matching.length) return { entries, next: entries.at(-1)?.key }
+        host.runtime.bump("entriesVisited", visited)
+        if (hasMore) return { entries, next: entries.at(-1)?.key }
         return { entries }
       }),
   }

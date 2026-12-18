@@ -184,4 +184,28 @@ describe("the limit store", () => {
       }).pipe(Effect.scoped),
     )
   })
+
+  test("disabled paths (empty or /nonexistent/) run in memory without writing to disk", () =>
+    runTest(
+      Effect.gen(function* () {
+        for (const path of ["", "/nonexistent/sim/limits.json"]) {
+          const entries = new Map<string, Schema.Json>()
+          const costs = yield* start(
+            entries,
+            path,
+            (limits) =>
+              Effect.gen(function* () {
+                yield* limits.use("calibration", opus(HOUR))
+                yield* limits.observe(ANTHROPIC, "a", { at: 2 * HOUR, windows: [{ name: "7d", utilization: 0.02, resetAt: 7 * DAY }] })
+                yield* limits.use("work", { ...opus(3 * HOUR), tokens: { input: 2e6, output: 0, cacheRead: 0, cacheWrite: 0 } })
+                yield* limits.flush
+                return yield* limits.workCosts(ANTHROPIC, [{ sessionID: "work", messageIDs: ["work"] }])
+              }),
+            4 * HOUR,
+          )
+          expect(costs).toEqual({ work: 0.04 })
+          if (path !== "") expect(existsSync(path)).toBe(false)
+        }
+      }),
+    ))
 })

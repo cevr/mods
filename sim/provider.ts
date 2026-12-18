@@ -204,7 +204,7 @@ export const accounts = (seed: number, names: ReadonlyArray<string>) => {
 }
 
 /** A provider on the world's clock (`now`): `handle` answers one HTTP exchange as Anthropic would; the rest is what tests read. */
-export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => {
+export const make = (options: Options, world: Pick<Runtime, "now" | "fork" | "trackPromise" | "noteAsync" | "pinEventLoop">) => {
   const now = world.now
   const random = generator(`provider:${options.seed}`)
   const quotaOf = options.quota ?? (() => defaultQuota(now()))
@@ -350,7 +350,7 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
   }
 
   const messages = (request: Request, path: string) =>
-    Effect.promise(() => request.text()).pipe(
+    Effect.promise(() => world.trackPromise(request.text())).pipe(
       Effect.map((text) => {
         const account = accountOf(request)
         const body = Option.getOrElse(decodeBody(text), (): Body => ({}))
@@ -455,18 +455,24 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
     Effect.gen(function* () {
       const url = new URL(request.url)
       const chatgpt = Option.filter(Option.fromNullishOr(options.chatgpt), (backend) => url.origin === backend.origin)
-      if (Option.isSome(chatgpt)) return yield* chatgpt.value.handle(request)
+      if (Option.isSome(chatgpt)) {
+        world.noteAsync()
+        return yield* chatgpt.value.handle(request).pipe(Effect.tap(() => Effect.sync(() => world.noteAsync())))
+      }
       const backend = Option.fromNullishOr((options.backends ?? []).find((each) => url.origin === each.origin))
-      if (Option.isSome(backend)) return yield* backend.value.handle(request)
+      if (Option.isSome(backend)) {
+        world.noteAsync()
+        return yield* backend.value.handle(request).pipe(Effect.tap(() => Effect.sync(() => world.noteAsync())))
+      }
       if (url.origin !== ORIGIN) return yield* new SimError({ message: `no route to ${url.origin}: the world's provider answers at ${ORIGIN} only` })
       const path = url.pathname
       if (request.method === "POST" && path === "/v1/messages") return yield* messages(request, path)
       if (request.method === "GET" && path === "/api/oauth/usage") return usage(request, path)
-      if (request.method === "POST" && path === "/v1/oauth/token") return yield* refreshed(request, path, yield* Effect.promise(() => request.text()))
+      if (request.method === "POST" && path === "/v1/oauth/token") return yield* refreshed(request, path, yield* Effect.promise(() => world.trackPromise(request.text())))
       if (request.method === "GET" && path === "/api/oauth/profile") return profile(request, path)
       const claimed = Option.fromNullishOr(CLAIM_PATH.exec(path)?.[1])
       if (request.method === "POST" && Option.isSome(claimed))
-        return claim(request, path, decodeURIComponent(claimed.value), yield* Effect.promise(() => request.text()))
+        return claim(request, path, decodeURIComponent(claimed.value), yield* Effect.promise(() => world.trackPromise(request.text())))
       record(request, path, accountOf(request), 404)
       return plainText("not found", 404)
     })
@@ -483,7 +489,12 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
      * `fetch` onto the provider, as a plugin's fetch option takes it: the exchange runs as a fiber of the world, on its
      * clock; a request elsewhere rejects, as an unreachable host does.
      */
-    fetch: (input: string | URL | Request, init?: RequestInit) => Effect.runPromise(Fiber.join(world.fork(handle(new Request(input, init))))),
+    fetch: (input: string | URL | Request, init?: RequestInit) =>
+      world.trackPromise(Effect.runPromise(Fiber.join(world.fork(handle(new Request(input, init)))))),
+    /** Tracks an in-world promise on the provider's runtime so settle yields while it is pending. */
+    trackPromise: <A>(promise: Promise<A>): Promise<A> => world.trackPromise(promise),
+    /** Keeps per-settle event-loop yields on this runtime when an external untracked Promise queue (storeProcess) runs inside the world. */
+    pinEventLoop: () => world.pinEventLoop(),
     received: (): ReadonlyArray<Received> => received,
     /** Every claim of a reset grant, in order. */
     claims: (): ReadonlyArray<Claim> => claims,

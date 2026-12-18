@@ -256,7 +256,15 @@ export const questions = Questions
 export const pool = (peers: ReadonlyMap<string, MemoryPeers.Answer> = new Map(), stores: StoreHost = LIVE_STORE_HOST) => {
   const leases = Layer.succeed(Lease.Leases, Lease.make())
   const externals = liveWith(() => MemoryPeers.layer(peers))
-  return makePool((...args: Parameters<typeof externals>) => Layer.merge(externals(...args), leases), stores)
+  const plugin = makePool((...args: Parameters<typeof externals>) => Layer.merge(externals(...args), leases), stores)
+  return {
+    id: plugin.id,
+    effect: (ctx: Parameters<typeof plugin.effect>[0]) => {
+      if (ctx.options.limitsFile !== void 0) return plugin.effect(ctx)
+      const options = { ...ctx.options, limitsFile: "" }
+      return plugin.effect(Object.create(ctx, { options: { value: options, enumerable: true } }))
+    },
+  }
 }
 
 /**
@@ -284,6 +292,9 @@ export const network = (provider: Provider.Provider): StoreHost => ({
 
 /** One process's stores over `slots`, fetching from the world's `provider`. */
 export const stores = (slots: MemorySlots.MemorySlots, provider: Provider.Provider): Stores => {
+  // storeProcess() serializes callers through an internal Promise chain (mods/pool/anthropic/store/store.ts)
+  // that does not pass through provider.fetch, so keep per-settle event-loop yields for worlds that attach stores.
+  provider.pinEventLoop()
   const registry = new Map<string, Set<CredentialSource>>()
   return {
     source: { files: slots.files, process: storeProcess(), fetch: (url, init) => provider.fetch(url, init) },

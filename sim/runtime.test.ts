@@ -3,7 +3,7 @@
 // and a run that waits on time says so instead of hanging.
 import { describe, expect } from "bun:test"
 import { simulationTest } from "./seed.ts"
-import { Duration, Effect, Exit, Fiber, Stream } from "effect"
+import { Duration, Effect, Exit, Fiber, References, Stream } from "effect"
 import { makeRuntime } from "./runtime.ts"
 
 /** 2026-01-01T00:00:00Z. */
@@ -88,6 +88,36 @@ describe("the runtime", () => {
       runtime.fork(Fiber.interrupt(fiber))
       yield* runtime.settle
       expect(fiber.pollUnsafe()).toBeDefined()
+    }),
+  )
+
+  simulationTest(
+    "tracing is disabled by default and opt-in via tracing: true, and pure runs build zero layers or turns",
+    Effect.gen(function* () {
+      const quiet = runtimeOf(1)
+      const flags = yield* quiet.run(
+        Effect.gen(function* () {
+          return {
+            enabled: yield* References.TracerEnabled,
+            timing: yield* References.TracerTimingEnabled,
+          }
+        }),
+      )
+      expect(flags).toEqual({ enabled: false, timing: false })
+      expect(quiet.counters().layersBuilt).toBe(0)
+      expect(quiet.counters().eventLoopTurns).toBe(0)
+
+      const traced = makeRuntime({ seed: 1, start: START, tracing: true, log: () => void 0, fired: () => void 0 })
+      const tracedFlags = yield* traced.run(
+        Effect.gen(function* () {
+          return {
+            enabled: yield* References.TracerEnabled,
+            timing: yield* References.TracerTimingEnabled,
+          }
+        }),
+      )
+      expect(tracedFlags).toEqual({ enabled: true, timing: true })
+      expect(traced.counters().layersBuilt).toBe(0)
     }),
   )
 })

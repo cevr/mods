@@ -94,4 +94,57 @@ describe("sim work counters", () => {
       expect(spent.work?.storeScans).toBe(2)
     }),
   )
+
+  simulationTest(
+    "sorted-prefix storage.scan visits only matching prefix keys across after, limit and delete",
+    Effect.gen(function* () {
+      const ScanProbe = Rpc.define({
+        id: "sim-counters.scan-probe",
+        methods: {
+          scan: {
+            input: Schema.Struct({ prefix: Schema.String, after: Schema.optional(Schema.String), limit: Schema.optional(Schema.Number) }),
+            output: Schema.Struct({ keys: Schema.Array(Schema.String), next: Schema.optional(Schema.String) }),
+          },
+          remove: { input: Schema.Struct({ key: Schema.String }), output: Schema.Struct({ ok: Schema.Boolean }) },
+        },
+        events: {},
+      })
+      const scanner = Plugin.define({
+        id: "sim-counters.scanner",
+        effect: (ctx) =>
+          Effect.gen(function* () {
+            for (let index = 0; index < 40; index += 1) yield* ctx.storage.set(`noise/${String(index).padStart(2, "0")}`, index)
+            yield* ctx.storage.set("want/b", 2)
+            yield* ctx.storage.set("want/a", 1)
+            yield* ctx.storage.set("want/d", 4)
+            yield* ctx.storage.set("want/c", 3)
+            yield* ctx.storage.set("z/tail", 99)
+            yield* ctx.rpc.register(ScanProbe, {
+              scan: (input) =>
+                ctx.storage.scan(input).pipe(
+                  Effect.map((page) => ({ keys: page.entries.map((entry) => entry.key), next: page.next })),
+                ),
+              remove: ({ key }) => ctx.storage.remove(key).pipe(Effect.as({ ok: true })),
+            })
+          }).pipe(Effect.orDie, Effect.asVoid),
+      })
+      const world = World.make({ seed: 1, script: () => World.say("ok") })
+      yield* world.load(scanner, { directory: "/work" })
+      const before = world.counters().entriesVisited
+      const page1 = yield* world.rpc(ScanProbe, "scan", { prefix: "want/", limit: 2 })
+      expect(page1).toEqual({ keys: ["want/a", "want/b"], next: "want/b" })
+      const page2 = yield* world.rpc(ScanProbe, "scan", { prefix: "want/", after: "want/b", limit: 2 })
+      expect(page2).toEqual({ keys: ["want/c", "want/d"] })
+      const zero = yield* world.rpc(ScanProbe, "scan", { prefix: "want/", limit: 0 })
+      expect(zero).toEqual({ keys: [] })
+      const earlier = yield* world.rpc(ScanProbe, "scan", { prefix: "want/", after: "aaa" })
+      expect(earlier).toEqual({ keys: ["want/a", "want/b", "want/c", "want/d"] })
+      yield* world.rpc(ScanProbe, "remove", { key: "want/b" })
+      const afterRemove = yield* world.rpc(ScanProbe, "scan", { prefix: "want/" })
+      expect(afterRemove).toEqual({ keys: ["want/a", "want/c", "want/d"] })
+      const visited = world.counters().entriesVisited - before
+      // 5 scans over 4 matching keys out of 45 total entries; never walks the 40 noise/ keys.
+      expect(visited).toBeLessThan(20)
+    }),
+  )
 })

@@ -75,6 +75,8 @@ export interface WorldOptions extends Options {
   readonly bodyMaterialization?: boolean
   /** Another host on this world's clock, scheduler and seed: a second OpenCode server beside `beside` (sim/hosts.ts). */
   readonly beside?: { readonly start: number; readonly runtime: Runtime; readonly members: Members }
+  /** Opt-in Effect span tracing inside the world (off by default). */
+  readonly tracing?: boolean
 }
 
 /** One host on a shared runtime: whose plugin copies it runs, where their log lines and stale timers go. */
@@ -105,6 +107,7 @@ export const make = (worldOptions: WorldOptions) => {
     makeRuntime({
       seed: worldOptions.seed,
       start,
+      tracing: worldOptions.tracing,
       log: (entry, owner) => memberOf(owner)?.log(entry),
       fired: (owner) => {
         if (owner === 0 || members.list.some((member) => member.owns(owner))) return

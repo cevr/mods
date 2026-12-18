@@ -137,6 +137,8 @@ export interface RuntimeOptions {
   readonly log: (line: LogLine, owner: number) => void
   /** Each timer as it fires, by the copy that set it. */
   readonly fired: (owner: number) => void
+  /** Opt-in Effect span tracing in simulated runs; off by default to avoid per-call span/stack overhead. */
+  readonly tracing?: boolean
 }
 
 export const makeRuntime = (options: RuntimeOptions) => {
@@ -183,15 +185,42 @@ export const makeRuntime = (options: RuntimeOptions) => {
     )
   })
 
-  /** The world's services under an effect: its clock, the plugins' seeded random, its logger, every level. */
-  const provide = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> => {
-    bump("layersBuilt")
-    return effect.pipe(
-      Effect.provideService(Clock.Clock, clock),
-      Effect.provideService(Random.Random, plugins),
-      Effect.provideService(References.MinimumLogLevel, "Debug"),
-      Effect.provide(Logger.layer([logger])),
-    )
+  const loggers = new Set<Logger.Logger<unknown, unknown>>([logger])
+  const tracing = options.tracing === true
+  const baseContext = Context.empty().pipe(
+    Context.add(Clock.Clock, clock),
+    Context.add(Random.Random, plugins),
+    Context.add(References.MinimumLogLevel, "Debug"),
+    Context.add(Logger.CurrentLoggers, loggers),
+    Context.add(References.TracerEnabled, tracing),
+    Context.add(References.TracerTimingEnabled, tracing),
+    Context.add(References.Scheduler, scheduler),
+  )
+  const runFork = Effect.runForkWith(baseContext)
+
+  /** The world's services under an effect: its prebuilt clock, seeded random, logger and tracing policy. */
+  const provide = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    Effect.updateContext(effect, (current) => Context.merge(current, baseContext))
+
+  const asyncState = { pending: 0, turnNeeded: false, pinned: false }
+  const pinEventLoop = () => {
+    asyncState.pinned = true
+  }
+  const enterAsync = () => {
+    asyncState.pending += 1
+    asyncState.turnNeeded = true
+  }
+  const exitAsync = () => {
+    asyncState.pending = Math.max(0, asyncState.pending - 1)
+    asyncState.turnNeeded = true
+  }
+  const noteAsync = () => {
+    asyncState.turnNeeded = true
+  }
+  const trackPromise = <A, P extends PromiseLike<A>>(promise: P): P => {
+    enterAsync()
+    void promise.then(exitAsync, exitAsync)
+    return promise
   }
 
   /** Runs the ready fibers until none has work left at this instant. */
@@ -205,33 +234,70 @@ export const makeRuntime = (options: RuntimeOptions) => {
     return eventLoopTurn
   })
 
+  const needsTurn = () => {
+    if (asyncState.pinned || asyncState.pending > 0) return true
+    if (asyncState.turnNeeded) {
+      asyncState.turnNeeded = false
+      return true
+    }
+    return false
+  }
+
   /**
-   * Runs every fiber until none has work left: drains, then gives the JS
-   * event loop one turn so a promise the plugins' code awaits on memory alone
-   * (a body read, the world's provider answering) resolves, its fiber ready
-   * again, and drains again, until a turn readies none. No clock moves in a
-   * turn; a promise that waits on real I/O stays pending, and `run` says so.
+   * Drains ready fibers synchronously, yielding to the JS event loop only while
+   * a tracked in-world promise is pending or just settled (for follow-up body reads).
+   */
+  const settleInner: Effect.Effect<void, SimError> = drain.pipe(
+    Effect.andThen(
+      Effect.suspend(() => {
+        if (!needsTurn()) return Effect.void
+        return turn.pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              if (scheduler.ready.length > 0) return settleInner
+              return Effect.void
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  /**
+   * Full settle at an external boundary (such as advance/stall entry, where outer
+   * test code may have offered into an outer-scheduler Queue): drains, takes one
+   * platform turn so outer-scheduler tasks deliver, then settles conditionally.
    */
   const settle: Effect.Effect<void, SimError> = drain.pipe(
     Effect.andThen(turn),
-    Effect.andThen(Effect.suspend(() => Effect.when(settle, Effect.sync(() => scheduler.ready.length > 0)).pipe(Effect.asVoid))),
+    Effect.andThen(
+      Effect.suspend(() => {
+        if (scheduler.ready.length > 0) return settleInner
+        return Effect.void
+      }),
+    ),
   )
 
   /** Starts `effect` as a fiber of the world; it runs when the world settles. */
   const fork = <A, E>(effect: Effect.Effect<A, E>) => {
     bump("runtimeForks")
-    return Effect.runFork(provide(effect), { scheduler })
+    return runFork(effect)
   }
 
   /** The exit of `effect` run to its end at this instant, the world settling around it; none while it waits. */
   const exitOf = <A, E>(effect: Effect.Effect<A, E>) =>
     Effect.gen(function* () {
       const fiber = fork(effect)
-      yield* settle
-      const exit = Option.fromNullishOr(fiber.pollUnsafe())
+      yield* settleInner
+      let exit = Option.fromNullishOr(fiber.pollUnsafe())
+      if (Option.isNone(exit)) {
+        yield* turn
+        if (scheduler.ready.length > 0) yield* settleInner
+        exit = Option.fromNullishOr(fiber.pollUnsafe())
+      }
       if (Option.isNone(exit)) {
         fiber.interruptUnsafe()
-        yield* settle
+        yield* settleInner
       }
       return exit
     })
@@ -278,10 +344,10 @@ export const makeRuntime = (options: RuntimeOptions) => {
       yield* settle
       for (let at = nextDue(target); Option.isSome(at); at = nextDue(target)) {
         fire(at.value)
-        yield* settle
+        yield* settleInner
       }
       now = target
-      yield* settle
+      if (asyncState.pinned || asyncState.pending > 0 || asyncState.turnNeeded) yield* settleInner
     })
 
   /**
@@ -294,7 +360,7 @@ export const makeRuntime = (options: RuntimeOptions) => {
       now += Math.max(0, ms)
       for (let at = nextDue(now); Option.isSome(at); at = nextDue(now)) {
         fire(at.value)
-        yield* settle
+        yield* settleInner
       }
     })
 
@@ -316,6 +382,11 @@ export const makeRuntime = (options: RuntimeOptions) => {
     /** Snapshot of deterministic work counters for this runtime. */
     counters: () => copyWorkCounters(counters),
     bump,
+    enterAsync,
+    exitAsync,
+    noteAsync,
+    trackPromise,
+    pinEventLoop,
   }
 }
 
