@@ -49,7 +49,8 @@
  *   cmd/pool/<id>/host.ts says what it reads), not from an auth plugin's RPC,
  *   and the readings its responses' headers and frames carry.
  *   `usageURL` points the meter that takes it elsewhere and `usageURLs` one
- *   pool's usage read, for tests.
+ *   pool's usage read, for tests; `boxUpstreams` where a box's request of a
+ *   provider goes upstream (cmd/pool/box-endpoint), for tests.
  * - A provider's own options stand under its id, each decoded by its host side
  *   (`options`; its host.ts says what they are): a malformed one stops the plugin.
  * - `fleet`: this host among the owner's others. `host` names it in its
@@ -250,6 +251,7 @@ export const Options = Schema.Struct({
   paced: Schema.Record(Schema.String, PoolId).pipe(withDefault<Readonly<Record<string, PoolId>>>({})),
   usageURL: Schema.optional(Schema.String),
   usageURLs: Schema.Record(Schema.String, Schema.String).pipe(withDefault<Readonly<Record<string, string>>>({})),
+  boxUpstreams: Schema.Record(Schema.String, Schema.String).pipe(withDefault<Readonly<Record<string, string>>>({})),
   fleet: FleetOption.pipe(withDefault<typeof FleetOption.Type>(Schema.decodeSync(FleetOption)({}))),
   resets: Schema.Union([Schema.Boolean, Schema.Struct({ auto: Schema.Boolean.pipe(withDefault(true)) })]).pipe(
     withDefault<boolean | { readonly auto: boolean }>(true),
@@ -1811,7 +1813,7 @@ export const make = <R = never,>(
       const boxPath: PoolPath = {
         send: (sent) => Effect.gen(function* () {
           const providerID = Option.getOrElse(Option.fromUndefinedOr(sent.providerID), () => "")
-          const base = Option.fromUndefinedOr(BOX_UPSTREAMS.get(providerID))
+          const base = Option.orElse(Option.fromUndefinedOr(options.boxUpstreams[providerID]), () => Option.fromUndefinedOr(BOX_UPSTREAMS.get(providerID)))
           if (Option.isNone(base) || !directSigned(providerID)) return yield* new UpstreamFailed({ reason: `${providerID} is not served to boxes here` })
           const sessionID = yield* Schema.decodeUnknownEffect(HostSessionID)(sent.session).pipe(Effect.mapError(() => new UpstreamFailed({ reason: "not a session id" })))
           const headers = new Headers(Option.getOrElse(Option.fromUndefinedOr(sent.headers), () => ({})))
