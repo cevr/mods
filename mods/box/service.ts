@@ -3,6 +3,7 @@
 // the law tests report as "not implemented: <Law>".
 import { Context, Data, Effect, Layer, type Option } from "effect"
 import type { BoxInfo, BoxName, BoxRole, Instabox, SecretName, SessionID, SnapshotName, TemplateName } from "./instabox.ts"
+import type { BoxWorkspace } from "./record.ts"
 
 export interface BoxConfig {
   /** A box's role; a worker by default, an orchestrator box runs its own server and may start boxes. */
@@ -12,16 +13,20 @@ export interface BoxConfig {
   readonly secrets: ReadonlyArray<SecretName>
   readonly vcpus?: number
   readonly memMib?: number
+  /** The home checkout the box gets at its branch head, and whose branch (and unit files) come home at hand-back. */
+  readonly workspace?: BoxWorkspace
 }
 
+/** A call in the box; a path is relative to the box user's home, and any other path is refused (HomePathRefused). */
 export type ToolCall =
   | { readonly tool: "write"; readonly path: string; readonly content: string }
-  | { readonly tool: "shell"; readonly argv: ReadonlyArray<string> }
+  | { readonly tool: "read"; readonly path: string }
+  | { readonly tool: "shell"; readonly argv: ReadonlyArray<string>; readonly stdin?: string }
 
 export type ToolReason = "box-creating" | "box-paused" | "box-not-ready" | "cert-expired" | "box-removing"
 
 export type ToolResult =
-  | { readonly kind: "ran"; readonly exitCode: number; readonly stdout: string }
+  | { readonly kind: "ran"; readonly exitCode: number; readonly stdout: string; readonly stderr?: string; readonly bytes?: Uint8Array }
   | { readonly kind: "waited"; readonly reason: ToolReason }
   | { readonly kind: "failed"; readonly reason: ToolReason }
 

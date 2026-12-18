@@ -3,7 +3,7 @@
 // what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
 // list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
 import { Effect, Layer, Option, Schema, Semaphore } from "effect"
-import { boxNameOf, type BoxName, type BoxSpec, type Instabox, type InstaboxFailure, secretsForRole, type SessionID } from "./instabox.ts"
+import { boxNameOf, type BoxName, type BoxSpec, type ExecResult, type Instabox, type InstaboxFailure, secretsForRole, type SessionID } from "./instabox.ts"
 import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
 import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
 
@@ -14,7 +14,18 @@ export const REQUEST_FILE = ".box/request.json"
 const RequestFile = Schema.Struct({ session: Schema.String, box: Schema.String, outcome: Schema.String })
 const requestText = Schema.encodeSync(Schema.fromJsonString(RequestFile))
 
+/**
+ * What moves between the home and a box: the workspace goes in after create, before the box is ready; the branch and
+ * the unit's files come home before remove. Without one the removal pushes and checks inside the box (leave below).
+ */
+export interface Carry {
+  readonly into: (box: BoxName, config: RecordedConfig) => Effect.Effect<void, BoxFailed>
+  readonly out: (box: BoxName, config: RecordedConfig) => Effect.Effect<void, BoxFailed>
+}
+
 export interface SupervisorOptions {
+  /** The workspace in and the work out; the in-box push and check when absent. */
+  readonly carry?: Carry
   readonly cap?: number
   /** The durable record; a record kept in this process only when absent. */
   readonly record?: RecordStore["Service"]
@@ -32,6 +43,9 @@ const quoted = (word: string): string => {
   if (SAFE_WORD.test(word)) return word
   return `'${word.replaceAll("'", `'\\''`)}'`
 }
+
+/** The argv that prints a relative path's bytes inside the box, as base64 (exact over a text channel). */
+const readArgv = (path: string): ReadonlyArray<string> => ["sh", "-c", `base64 < ${quoted(path)}`]
 
 /** The argv that writes stdin to a relative path inside the box. */
 const writeArgv = (path: string): ReadonlyArray<string> => {
@@ -54,7 +68,10 @@ const recordedOf = (config: BoxConfig): RecordedConfig => ({
   secrets: [...config.secrets],
   vcpus: config.vcpus,
   memMib: config.memMib,
+  workspace: config.workspace,
 })
+
+const ranOf = (result: ExecResult): ToolResult => ({ kind: "ran", exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr })
 
 const isLive = (entry: BoxEntry): boolean => entry.ending === "live"
 const without = (list: ReadonlyArray<Pending>, session: SessionID) => list.filter((item) => item.session !== session)
@@ -131,16 +148,32 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
    * leaves the entry removing and marked failed (visible); the next reconcile retries it. A box already gone is
    * confirmed by list() alone.
    */
-  const removeBox = (entry: BoxEntry): Effect.Effect<void, BoxFailed> =>
+  const leftInBox = (entry: BoxEntry): Effect.Effect<"left" | "gone" | "stuck"> =>
     Effect.gen(function* () {
       for (const step of leave(entry)) {
         const ran = yield* Effect.result(instabox.exec(entry.name, step.argv, step.stdin))
         if (ran._tag === "Failure") {
-          if (ran.failure.kind === "box-missing") return yield* confirmGone(entry)
-          return yield* markFailed(entry.session)
+          if (ran.failure.kind === "box-missing") return "gone"
+          return "stuck"
         }
-        if (ran.success.exitCode !== 0) return yield* markFailed(entry.session)
+        if (ran.success.exitCode !== 0) return "stuck"
       }
+      return "left"
+    })
+
+  /** With a carry, what must leave comes home through it; a carry that fails on a box list() no longer shows is gone. */
+  const left = (entry: BoxEntry): Effect.Effect<"left" | "gone" | "stuck"> =>
+    Option.match(Option.fromUndefinedOr(options.carry), {
+      onNone: () => leftInBox(entry),
+      onSome: (carry) => Effect.match(carry.out(entry.name, entry.config), { onFailure: () => "gone" as const, onSuccess: () => "left" as const }),
+    })
+
+  const removeBox = (entry: BoxEntry): Effect.Effect<void, BoxFailed> =>
+    Effect.gen(function* () {
+      const outcome = yield* left(entry)
+      // confirmGone drops an entry only when list() no longer shows its box, and marks a listed one failed (retried).
+      if (outcome === "gone") return yield* confirmGone(entry)
+      if (outcome === "stuck") return yield* markFailed(entry.session)
       const removed = yield* Effect.result(instabox.remove(entry.name))
       if (removed._tag === "Failure" && removed.failure.kind !== "box-missing") return yield* markFailed(entry.session)
       return yield* confirmGone(entry)
@@ -172,6 +205,20 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       return yield* startRemoving(found, ending)
     })
 
+  /**
+   * A created box is ready once the workspace is in it. A carry that fails leaves the box creating and marked failed
+   * (visible; its tools wait with box-creating), and the next reconcile carries again.
+   */
+  const ready = (entry: BoxEntry) =>
+    Effect.gen(function* () {
+      const carried = yield* Effect.result(
+        Option.match(Option.fromUndefinedOr(options.carry), { onNone: () => Effect.void, onSome: (carry) => carry.into(entry.name, entry.config) }),
+      )
+      if (carried._tag === "Failure") return yield* markFailed(entry.session)
+      adopted.add(entry.session)
+      return yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "ready", failed: false })))
+    })
+
   const create = (entry: BoxEntry) =>
     Effect.gen(function* () {
       inflight.add(entry.session)
@@ -181,8 +228,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       const now = entryOf(record, entry.session)
       if (Option.isNone(now)) return
       if (!isLive(now.value)) return yield* startRemoving(now.value, now.value.ending)
-      adopted.add(entry.session)
-      return yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "ready" })))
+      return yield* ready(entry)
     })
 
   /** A box the record names is adopted when list() shows it; its start is requeued when it does not (a create lost to a restart, or a lost box). */
@@ -199,8 +245,11 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
           yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "removing" })))
           continue
         }
+        if (entry.phase === "creating") {
+          yield* ready(entry)
+          continue
+        }
         adopted.add(entry.session)
-        if (entry.phase === "creating") yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "ready" })))
       }
     })
 
@@ -229,23 +278,25 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     return Effect.fail(failedWith(error))
   }
 
-  const execOf = (box: BoxName, call: ToolCall) => {
-    if (call.tool === "write") return instabox.exec(box, writeArgv(call.path), call.content)
-    return instabox.exec(box, call.argv)
+  const execOf = (box: BoxName, call: ToolCall): Effect.Effect<ToolResult, InstaboxFailure> => {
+    if (call.tool === "write") return Effect.map(instabox.exec(box, writeArgv(call.path), call.content), ranOf)
+    if (call.tool === "read")
+      return Effect.map(instabox.exec(box, readArgv(call.path)), (result): ToolResult => {
+        const bytes = Uint8Array.from(Buffer.from(result.stdout, "base64"))
+        return { kind: "ran", exitCode: result.exitCode, stdout: new TextDecoder().decode(bytes), stderr: result.stderr, bytes }
+      })
+    return Effect.map(instabox.exec(box, call.argv, call.stdin), ranOf)
   }
 
   /** NoBoxlessRun: a call runs in the session's own box or waits/fails with a named reason; never on the home host. */
   const tool = (session: SessionID, call: ToolCall) =>
     Effect.gen(function* () {
-      if (call.tool === "write" && isHomePath(call.path)) return yield* new HomePathRefused({ path: call.path })
+      if (call.tool !== "shell" && isHomePath(call.path)) return yield* new HomePathRefused({ path: call.path })
       const entry = entryOf(record, session)
       if (Option.isNone(entry)) return { kind: "failed", reason: "box-not-ready" } satisfies ToolResult
       if (entry.value.phase === "removing" || !isLive(entry.value)) return { kind: "failed", reason: "box-removing" } satisfies ToolResult
       if (entry.value.phase === "creating") return { kind: "waited", reason: "box-creating" } satisfies ToolResult
-      return yield* Effect.matchEffect(execOf(entry.value.name, call), {
-        onFailure: reasonOf,
-        onSuccess: (result) => Effect.succeed<ToolResult>({ kind: "ran", exitCode: result.exitCode, stdout: result.stdout }),
-      })
+      return yield* Effect.matchEffect(execOf(entry.value.name, call), { onFailure: reasonOf, onSuccess: Effect.succeed })
     })
 
   const boxStatus = (session: SessionID, entry: BoxEntry): SessionStatus => {
