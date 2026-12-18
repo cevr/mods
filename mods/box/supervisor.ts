@@ -39,6 +39,9 @@ export interface SupervisorOptions {
 /** How many creates a start gets: a create refused this often ends its start, and its calls fail with the refusal. */
 export const CREATE_TRIES = 3
 
+/** How many boxes one child gets in its life: a box that keeps going away ends the start, never a create loop. */
+export const CREATE_LIMIT = 3
+
 const failedWith = (error: InstaboxFailure): BoxFailed =>
   new BoxFailed({ reason: Option.match(Option.fromUndefinedOr(error.message), { onNone: () => error.kind, onSome: (message) => `${error.kind}: ${message}` }) })
 
@@ -121,6 +124,8 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
   const ended = new Map<SessionID, Outcome>()
   /** The last reconcile's provider failure (instabox could not list), until a list succeeds. */
   let unreachable: Option.Option<string> = Option.none()
+  /** Each child's boxes made in this process (the churn guard). */
+  const boxesMade = new Map<SessionID, number>()
   /** Each start's refused creates: how many, and the last refusal's words. */
   const refusals = new Map<SessionID, { readonly count: number; readonly reason: string }>()
 
@@ -210,6 +215,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       waiting.delete(session)
       const entry = entryOf(record, session)
       if (Option.isNone(entry)) {
+        if (![...record.held, ...record.queue].some((pending) => pending.session === session)) return
         return yield* commit((current) => ({ ...current, held: without(current.held, session), queue: without(current.queue, session) }))
       }
       const found = entry.value
@@ -236,6 +242,12 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
 
   const create = (entry: BoxEntry) =>
     Effect.gen(function* () {
+      // The churn guard: a child whose boxes keep going away gets at most CREATE_LIMIT of them, then its start ends.
+      const before = Option.getOrElse(Option.fromUndefinedOr(boxesMade.get(entry.session)), () => 0)
+      if (before >= CREATE_LIMIT) {
+        refusals.set(entry.session, { count: CREATE_TRIES, reason: `${CREATE_LIMIT} boxes were made for this child and each went away; its start ends here` })
+        return yield* commit((current) => dropEntry(current, entry.session))
+      }
       inflight.add(entry.session)
       const made = yield* Effect.result(instabox.create(specOf(root, entry)))
       inflight.delete(entry.session)
@@ -247,6 +259,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         return yield* commit((current) => requeue(current, entry.session))
       }
       refusals.delete(entry.session)
+      boxesMade.set(entry.session, before + 1)
       const now = entryOf(record, entry.session)
       if (Option.isNone(now)) return
       if (!isLive(now.value)) return yield* startRemoving(now.value, now.value.ending)
@@ -280,15 +293,23 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
    * name against it), and no entry naming it. It is ours and nothing will reap it, so it is removed now.
    */
   const reapLost = (boxes: ReadonlyArray<BoxInfo>) =>
-    Effect.forEach(
-      boxes.filter((box) =>
-        Option.exists(lineageOf(box), (lineage) => lineage.root === root && lineage.parent === ROOT_HOST) &&
-        !record.boxes.some((entry) => entry.name === box.name) &&
-        box.state !== "removing",
-      ),
-      (box) => Effect.ignore(instabox.remove(box.name)),
-      { discard: true },
-    )
+    Effect.gen(function* () {
+      const lost = boxes.filter(
+        (box) =>
+          Option.exists(lineageOf(box), (lineage) => lineage.root === root && lineage.parent === ROOT_HOST) &&
+          !record.boxes.some((entry) => entry.name === box.name) &&
+          box.state !== "removing",
+      )
+      if (lost.length === 0) return
+      // The durable record, read again: a box another supervisor over the same record (another plugin instance, a
+      // create this one has not heard of) names is never taken for lost. Only a box no record names is reaped.
+      const durable = yield* read
+      yield* Effect.forEach(
+        lost.filter((box) => !durable.boxes.some((entry) => entry.name === box.name)),
+        (box) => Effect.ignore(instabox.remove(box.name)),
+        { discard: true },
+      )
+    })
 
   const reconcile = Effect.gen(function* () {
     // A provider that cannot list (not signed in, unreachable) makes no box: a waiting call says so instead of waiting.

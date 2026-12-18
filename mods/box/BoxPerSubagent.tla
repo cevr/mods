@@ -31,6 +31,9 @@
  * - "heldBox": a subagent still held by the pool creates a box (HeldStartsHoldNoBox).
  * - "reuseBox": a new subagent shares a finished subagent's box (OneBoxOneSubagent).
  * - "removeUnchecked": the box is removed before the branch/request check (RemovedMeansRemoved).
+ * - "staleReap": the lost-box reaper trusts a supervisor's memory instead of the durable record, so a second
+ *   supervisor over the same record (another location's plugin in the same process) removes a live child's box
+ *   (LiveBoxNeverReaped). Found by the real run: create, rm 4 s later, create again, for one child.
  *
  * Check: bun scripts/spec.ts mods/box/BoxPerSubagent.tla
  *
@@ -52,7 +55,7 @@ Reasons == {"none", "box-creating", "box-paused", "box-not-ready", "cert-expired
 
 Fresh == [life |-> "pool", box |-> "absent", record |-> FALSE, cert |-> "valid", users |-> {},
           ticket |-> 0, work |-> FALSE, pushed |-> FALSE, checked |-> FALSE, failed |-> FALSE,
-          ran |-> "none", reason |-> "none"]
+          ran |-> "none", reason |-> "none", lost |-> FALSE]
 
 VARIABLES sub, epoch
 
@@ -79,6 +82,7 @@ TypeOK ==
        /\ sub[s].ticket \in 0..M
        /\ sub[s].ran \in {"none", "box", "waited", "failed", "home"}
        /\ sub[s].reason \in Reasons
+       /\ sub[s].lost \in BOOLEAN
 
 Init ==
   /\ epoch = 0
@@ -271,6 +275,15 @@ Reuse(t, s) ==
   /\ UNCHANGED epoch
 
 \* The server restarts: it forgets everything but its durable record; boxes live on.
+\* The lost-box reaper: a box of this home that the DURABLE record does not name is removed (its record was lost).
+\* A supervisor's memory is not the record: another supervisor over the same record may have made the box.
+ReapLost(s) ==
+  /\ sub[s].box \in {"creating", "ready", "inuse", "paused"}
+  /\ \/ ~sub[s].record
+     \/ Mutant = "staleReap"
+  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.box = "absent", !.users = {}, !.lost = (sub[s].lost \/ Live(s))]]
+  /\ UNCHANGED epoch
+
 Restart ==
   /\ epoch < MaxRestarts
   /\ epoch' = epoch + 1
@@ -299,6 +312,7 @@ Next ==
   \/ \E s \in Subs : RemoveFail(s)
   \/ \E s \in Subs : SessionDeleted(s)
   \/ \E s \in Subs, t \in Subs : Reuse(t, s)
+  \/ \E s \in Subs : ReapLost(s)
   \/ Restart
 
 Spec == Init /\ [][Next]_vars
@@ -341,6 +355,10 @@ RemovedMeansRemoved ==
 \* Negated witness: at most one create in flight, which a serializing design satisfies. The design must VIOLATE
 \* this: two creates in flight at once is reachable (BoxPerSubagent.parallel-creates.design.cfg expects it).
 NoTwoCreatesInFlight == Cardinality({s \in Subs : sub[s].box = "creating"}) <= 1
+
+\* A box made for a live child is never removed by anyone but that child's end (never reaped as lost).
+LiveBoxNeverReaped ==
+  \A s \in Subs : ~sub[s].lost
 
 \* A removal that failed is retried until the box is gone.
 OrphansRemoved ==
