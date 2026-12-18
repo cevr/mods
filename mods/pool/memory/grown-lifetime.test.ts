@@ -4,7 +4,7 @@
 // that names another lifetime than its warm prefix's reads none of it and writes it all again.
 import { describe, expect, it } from "effect-bun-test"
 import { Array as Arr, Effect, Match, Option } from "effect"
-import { AccountPool, type AccountPoolState, type Command, empty, LoginsListed, PlaceRequest, RecordStep, type RequestPlaced } from "../account-pool.ts"
+import { AccountPool, type AccountPoolState, type Command, empty, LoginsListed, PlaceRequest, PruneLedger, RecordStep, type RequestPlaced } from "../account-pool.ts"
 import type { RequestKind, Rules } from "../accounts.ts"
 import { type Grown, grownLifetime } from "../lifetimes.ts"
 
@@ -87,6 +87,8 @@ const session = (seed: number, grown: boolean) =>
       const kind = pick<RequestKind>(["primary", "primary", "primary", "generate", "compaction"])
       const life = Option.match(prefix, { onNone: () => rules.cacheLifeMs, onSome: (held) => held.lifeMs })
       now += 2_000 + Math.floor(next() * pick([0.5, 1.3, 2.5]) * life)
+      // The pool's server prunes its ledger as time passes: a mark past its lifetime goes, its session's size stays.
+      yield* send(PruneLedger.make({}))
       yield* request(n, kind)
       if (kind === "compaction") {
         // The compaction read the old prefix and wrote its summary: the next request writes a new, short prompt.

@@ -177,12 +177,20 @@ export const pingCache = (written: Option.Option<Mark>, asked: () => RequestCach
   })
 
 /**
+ * How long a mark that knows its session's prompt size is kept past its cache: a resumed session's first write asks
+ * the lifetime its size earns (`requestCache` `grown`), not its agent's, a round later, after a prune or a restart.
+ */
+export const SIZE_KEPT_MS = 24 * 60 * MINUTE
+
+/**
  * Whether a cache mark is kept at `now`: while it lives, and at least for the
  * provider's lifetime, so a session that outlives its agent's shorter one is
- * known when it comes back (`requestCache`).
+ * known when it comes back (`requestCache`); a mark with the session's size for
+ * `SIZE_KEPT_MS`. Where a run goes reads whether the cache lives
+ * (`cacheLives`), never whether its mark is kept.
  */
 export const markKept = (rules: Rules, mark: Mark, now: number): boolean =>
-  now - mark.at < Math.max(mark.lifeMs ?? rules.cacheLifeMs, rules.cacheLifeMs)
+  now - mark.at < Math.max(mark.lifeMs ?? rules.cacheLifeMs, rules.cacheLifeMs, Option.match(Option.fromUndefinedOr(mark.tokens), { onNone: () => 0, onSome: () => SIZE_KEPT_MS }))
 
 /** The key of a session's newest request of a kind. */
 export const placedKey = (sessionID: string, kind: RequestKind) => `${sessionID}:${kind}`
