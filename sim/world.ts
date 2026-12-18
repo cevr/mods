@@ -22,6 +22,7 @@ import { contextFor, isContext, type Loaded } from "./context.ts"
 import * as Forms from "./forms.ts"
 import { type Asked, type Login, type Message, makeHost, type ModelRef, type RpcFault, type RpcFaults, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
 import * as Provider from "./provider.ts"
+import { registerWorldTrace } from "./digest.ts"
 import { type JsonObject, type LogLine, makeRuntime, Owner, type Runtime, SimError } from "./runtime.ts"
 
 export {
@@ -171,6 +172,7 @@ export const make = (worldOptions: WorldOptions) => {
   })
   runtime.bump("worldsBuilt")
   const host = makeHost(options, runtime, start)
+  registerWorldTrace(() => host.trace.join("\n"))
   const forms = Forms.make(host)
   const counter = members.counter
 

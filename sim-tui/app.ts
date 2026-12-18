@@ -43,6 +43,7 @@ import { createTestRenderer, MockTreeSitterClient, type TestRendererSetup } from
 import { effectTest } from "./effect-test.ts"
 import * as Server from "./server.ts"
 import { simulationRunner, type Seeded as SeedSeeded, SEEDS as SeedSEEDS, type HostLoad as SeedHostLoad, cpuVerdict as SeedCpuVerdict, unjudgedLine as SeedUnjudgedLine, hostLoad as seedHostLoad } from "../sim/seed.ts"
+import { sha256Hex, TUI_DIGEST_LINE } from "../sim/digest.ts"
 import { wallTime } from "../sim/wall-clock.ts"
 import { router } from "./route/registry.ts"
 import { globalSlot } from "../tests/global-slot.ts"
@@ -951,6 +952,11 @@ export const seed = <A, E>(options: BootOptions, seedOptions: SeedOptions, body:
       app.current.close()
       // The isolation check (isolation.test.ts) reads each seed's trace from here.
       if (Option.isSome(traces)) yield* fs.writeFileString(path.join(traces.value, traceName(options.file, seedOptions)), canonical(app.trace).join("\n"))
+      if (Option.isSome(yield* Config.option(Config.String("SIM_DIGEST")))) {
+        const framesHash = sha256Hex(canonical(app.trace.filter((entry) => entry.kind === "frame")).join("\n"))
+        const textHash = sha256Hex(canonical([{ at: 0, kind: "frame", value: textOf(harness.frame).join("\n") }]).join("\n"))
+        yield* Console.log(`${TUI_DIGEST_LINE} ${options.file} ${seedOptions.seed} ${seedOptions.key} ${framesHash} ${textHash}`)
+      }
       const took = (yield* realNow) - began
       app.spent.wall += took
       app.spent.cpu += cpuNow() - cpu

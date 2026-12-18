@@ -20,6 +20,7 @@
 // the same seed, so a plugin's ids do not move when the world draws.
 import { Array as Arr, Clock, Context, Data, Duration, Effect, Exit, type Fiber, Logger, Option, Random, References, Scheduler, Schema } from "effect"
 import { bumpWork, copyWorkCounters, emptyWorkCounters, type WorkCounterKey, type WorkCounters } from "./counters.ts"
+import { isDigestActive, recordScheduleDecision } from "./digest.ts"
 
 /** A run the world cannot finish: it waits outside the world, it does not settle, or it failed. */
 export class SimError extends Data.TaggedError("SimError")<{ readonly message: string }> {}
@@ -48,7 +49,10 @@ export const DRAIN_LIMIT = 2_000_000
 
 class Dispatcher implements Scheduler.SchedulerDispatcher {
   readonly tasks: Array<() => void> = []
-  constructor(private readonly scheduler: SimScheduler) {}
+  constructor(
+    private readonly scheduler: SimScheduler,
+    readonly id: number,
+  ) {}
   scheduleTask(task: () => void, _priority: number) {
     this.tasks.push(task)
     if (this.tasks.length === 1) this.scheduler.ready.push(this)
@@ -61,6 +65,7 @@ class Dispatcher implements Scheduler.SchedulerDispatcher {
 class SimScheduler implements Scheduler.Scheduler {
   readonly executionMode = "async" as const
   readonly ready: Array<Dispatcher> = []
+  private nextId = 0
   constructor(
     private readonly random: Random.Random,
     private readonly bump: (key: WorkCounterKey, delta?: number) => void,
@@ -69,15 +74,18 @@ class SimScheduler implements Scheduler.Scheduler {
     return fiber.currentOpCount >= 2048
   }
   makeDispatcher() {
-    return new Dispatcher(this)
+    this.nextId += 1
+    return new Dispatcher(this, this.nextId)
   }
   /** Runs ready tasks, one task of a dispatcher the seed picks at a time, until none is left; false past the limit. */
   drain(): boolean {
     for (let ran = 0; this.ready.length > 0; ran += 1) {
       if (ran > DRAIN_LIMIT) return false
-      if (this.ready.length > 1) this.bump("nondetBranches")
-      const index = below(this.random, this.ready.length)
+      const readyCount = this.ready.length
+      if (readyCount > 1) this.bump("nondetBranches")
+      const index = below(this.random, readyCount)
       const dispatcher = this.ready[index]
+      if (isDigestActive()) recordScheduleDecision(`d:${readyCount}:${index}:${dispatcher.id}`)
       const task = dispatcher.tasks.shift()
       if (dispatcher.tasks.length === 0) this.ready.splice(index, 1)
       this.bump("schedulerTasks")
@@ -252,7 +260,9 @@ export const makeRuntime = (options: RuntimeOptions) => {
   const fire = (at: number) => {
     const due = [...timers].filter((timer) => timer.at === at)
     if (due.length > 1) bump("nondetBranches")
-    const timer = due[below(world, due.length)]
+    const picked = below(world, due.length)
+    const timer = due[picked]
+    if (isDigestActive()) recordScheduleDecision(`t:${at}:${due.length}:${picked}:${timer.owner}`)
     timers.delete(timer)
     // A timer a stall made late fires at the time the stall ended: the clock never goes back.
     now = Math.max(now, at)

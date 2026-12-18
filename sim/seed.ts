@@ -56,6 +56,7 @@ import { availableParallelism, loadavg } from "node:os"
 import { Cause, Clock, Config, Console, Data, Effect, Exit, Fiber, Option } from "effect"
 import { simulationBudget, simulationRunnerCapOf } from "./budget.ts"
 import { addWorkCounters, copyWorkCounters, diffWorkCounters, emptyWorkCounters, formatWorkCounters, withWorkCounters, type WorkCounters } from "./counters.ts"
+import { DIGEST_LINE, makeDigestCollector, withDigestCollector } from "./digest.ts"
 import found from "./seeds.json"
 import { wallTime } from "./wall-clock.ts"
 
@@ -236,9 +237,17 @@ export const once = <E>(
   Effect.gen(function* () {
     const count = { calls: 0 }
     const seedWork = emptyWorkCounters()
+    const collectDigest = Option.isSome(yield* Config.option(Config.String("SIM_DIGEST")))
+    const collector = Option.map(Option.liftPredicate(collectDigest, Boolean), makeDigestCollector)
     const began = yield* Clock.currentTimeMillis
     const cpuBegan = yield* cpu
-    const exit = yield* Effect.exit(withWorkCounters(seedWork, body({ seed, expect: counting(count), work: seedWork })))
+    const runBody = withWorkCounters(seedWork, body({ seed, expect: counting(count), work: seedWork }))
+    const exit = yield* Effect.exit(
+      Option.match(collector, {
+        onNone: () => runBody,
+        onSome: (active) => withDigestCollector(active, runBody),
+      }),
+    )
     spent.cpu += (yield* cpu) - cpuBegan
     spent.wall += (yield* Clock.currentTimeMillis) - began
     spent.seeds = (spent.seeds ?? 0) + 1
@@ -246,6 +255,10 @@ export const once = <E>(
     addWorkCounters(spent.work, seedWork)
     if (Exit.isFailure(exit))
       return yield* Effect.fail(new SeedFailed({ message: `SIM_SEED=${seed} bun test ${file}: ${name}\n${Cause.pretty(exit.cause)}` }))
+    if (Option.isSome(collector)) {
+      const finalized = collector.value.finalize()
+      yield* Console.log(`${DIGEST_LINE} ${file} ${seed} ${finalized.schedule} ${finalized.trace} ${name}`)
+    }
     if (spent.cpu > budgetMs && !spent.unjudged) {
       const read = yield* host
       if (cpuVerdict(spent.cpu, budgetMs, read.load, read.cores) === "over") return yield* Effect.fail(new SeedFailed({ message: overBudget(file, spent, budgetMs) }))
