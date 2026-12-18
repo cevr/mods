@@ -1,0 +1,97 @@
+import { describe, expect } from "bun:test"
+import { Plugin, Rpc } from "@opencode/plugin/effect"
+import { Effect, Schema } from "effect"
+import { emptyWorkCounters, formatWorkCounters, withWorkCounters } from "./counters.ts"
+import { once, simulationTest, type Spent } from "./seed.ts"
+import * as World from "./world.ts"
+
+const Ping = Rpc.define({
+  id: "sim-counters.ping",
+  methods: {
+    ping: { input: Schema.Struct({ key: Schema.String }), output: Schema.Struct({ count: Schema.Number }) },
+  },
+  events: {},
+})
+
+const probe = Plugin.define({
+  id: "sim-counters.probe",
+  effect: (ctx) =>
+    Effect.gen(function* () {
+      yield* ctx.storage.set("a/1", { v: 1 })
+      yield* ctx.storage.set("a/2", { v: 2 })
+      yield* ctx.storage.set("b/1", { v: 3 })
+      yield* ctx.rpc.register(Ping, {
+        ping: ({ key }) =>
+          Effect.gen(function* () {
+            const page = yield* ctx.storage.scan({ prefix: key })
+            return { count: page.entries.length }
+          }),
+      })
+    }).pipe(Effect.orDie, Effect.asVoid),
+})
+
+describe("sim work counters", () => {
+  simulationTest(
+    "world.counters() and withWorkCounters() count worlds, plugins, restarts, scheduler, timers, storage, traces and wire clones",
+    Effect.gen(function* () {
+      const sink = emptyWorkCounters()
+      const world = yield* withWorkCounters(
+        sink,
+        Effect.gen(function* () {
+          const w = World.make({ seed: 1, script: () => World.say("ok") })
+          yield* w.load(probe, { directory: "/work" })
+          yield* w.rpc(Ping, "ping", { key: "a/" })
+          w.runtime.fork(Effect.sleep("10 millis"))
+          w.runtime.fork(Effect.sleep("10 millis"))
+          w.runtime.fork(Effect.yieldNow)
+          w.runtime.fork(Effect.yieldNow)
+          yield* w.advance(10)
+          yield* w.restart
+          return w
+        }),
+      )
+      const direct = world.counters()
+      expect(sink).toEqual(direct)
+      expect(direct.worldsBuilt).toBe(1)
+      expect(direct.pluginStarts).toBe(2)
+      expect(direct.restarts).toBe(1)
+      expect(direct.runtimeForks).toBeGreaterThanOrEqual(8)
+      expect(direct.schedulerTasks).toBeGreaterThanOrEqual(2)
+      expect(direct.nondetBranches).toBeGreaterThanOrEqual(1)
+      expect(direct.timersFired).toBe(2)
+      expect(direct.storeWrites).toBe(6)
+      expect(direct.storeScans).toBe(1)
+      expect(direct.entriesVisited).toBeGreaterThanOrEqual(2)
+      expect(direct.traceRecords).toBeGreaterThan(0)
+      expect(direct.wireClones).toBeGreaterThan(0)
+      expect(formatWorkCounters(direct)).toContain("worldsBuilt=1")
+      expect(formatWorkCounters(direct)).toContain("restarts=1")
+    }),
+  )
+
+  simulationTest(
+    "once() isolates per-seed run.work and sums into spent.work across seeds",
+    Effect.gen(function* () {
+      const spent: Spent = { cpu: 0, wall: 0 }
+      const seen: Array<number> = []
+      const body = ({ seed, work }: { readonly seed: number; readonly work?: Readonly<ReturnType<typeof emptyWorkCounters>> }) =>
+        Effect.gen(function* () {
+          const w = World.make({ seed, script: () => World.say("ok") })
+          yield* w.load(probe, { directory: "/work" })
+          yield* w.rpc(Ping, "ping", { key: "a/" })
+          seen.push(work?.worldsBuilt ?? 0)
+          expect(work?.worldsBuilt).toBe(1)
+          expect(work?.pluginStarts).toBe(1)
+          expect(work?.storeWrites).toBe(3)
+          expect(work?.storeScans).toBe(1)
+        })
+      yield* once("sim/counters.test.ts", spent, "two seeds", 1, body)
+      yield* once("sim/counters.test.ts", spent, "two seeds", 2, body)
+      expect(seen).toEqual([1, 1])
+      expect(spent.work?.worldsBuilt).toBe(2)
+      expect(spent.work?.pluginStarts).toBe(2)
+      expect(spent.work?.storeWrites).toBe(6)
+      expect(spent.work?.storeScans).toBe(2)
+    }),
+  )
+})

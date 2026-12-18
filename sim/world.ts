@@ -169,6 +169,7 @@ export const make = (worldOptions: WorldOptions) => {
       }
     },
   })
+  runtime.bump("worldsBuilt")
   const host = makeHost(options, runtime, start)
   const forms = Forms.make(host)
   const counter = members.counter
@@ -185,6 +186,7 @@ export const make = (worldOptions: WorldOptions) => {
   /** Starts one copy of a plugin on its context, its fibers marked as its own. */
   const startOne = (loaded: Loaded) =>
     Effect.gen(function* () {
+      runtime.bump("pluginStarts")
       counter.instances += 1
       const number = counter.instances
       const scope = yield* Scope.make()
@@ -228,6 +230,8 @@ export const make = (worldOptions: WorldOptions) => {
     inFlightAtRefusal: () => inFlightAtRefusal.count,
     start,
     runtime,
+    /** Deterministic work counters accumulated by this world's runtime. */
+    counters: () => runtime.counters(),
     /** The hosts on this world's runtime (`beside`). */
     members,
     /** The world's Anthropic: what it received, each account's tokens. Fails a world made without one. */
@@ -280,6 +284,7 @@ export const make = (worldOptions: WorldOptions) => {
       }),
     /** Every copy closed and built again from its plugin, on the same storage and sessions: a reload. */
     restart: Effect.suspend(() => {
+      runtime.bump("restarts")
       host.record("restart", {})
       return run(closeAll).pipe(Effect.andThen(startAll))
     }),

@@ -19,6 +19,7 @@
 // `Random.withSeed`); the world's own choices draw from a second generator on
 // the same seed, so a plugin's ids do not move when the world draws.
 import { Array as Arr, Clock, Context, Data, Duration, Effect, Exit, type Fiber, Logger, Option, Random, References, Scheduler, Schema } from "effect"
+import { bumpWork, copyWorkCounters, emptyWorkCounters, type WorkCounterKey, type WorkCounters } from "./counters.ts"
 
 /** A run the world cannot finish: it waits outside the world, it does not settle, or it failed. */
 export class SimError extends Data.TaggedError("SimError")<{ readonly message: string }> {}
@@ -60,7 +61,10 @@ class Dispatcher implements Scheduler.SchedulerDispatcher {
 class SimScheduler implements Scheduler.Scheduler {
   readonly executionMode = "async" as const
   readonly ready: Array<Dispatcher> = []
-  constructor(private readonly random: Random.Random) {}
+  constructor(
+    private readonly random: Random.Random,
+    private readonly bump: (key: WorkCounterKey, delta?: number) => void,
+  ) {}
   shouldYield(fiber: Fiber.Fiber<unknown, unknown>) {
     return fiber.currentOpCount >= 2048
   }
@@ -71,10 +75,12 @@ class SimScheduler implements Scheduler.Scheduler {
   drain(): boolean {
     for (let ran = 0; this.ready.length > 0; ran += 1) {
       if (ran > DRAIN_LIMIT) return false
+      if (this.ready.length > 1) this.bump("nondetBranches")
       const index = below(this.random, this.ready.length)
       const dispatcher = this.ready[index]
       const task = dispatcher.tasks.shift()
       if (dispatcher.tasks.length === 0) this.ready.splice(index, 1)
+      this.bump("schedulerTasks")
       task?.()
     }
     return true
@@ -126,9 +132,11 @@ export interface RuntimeOptions {
 }
 
 export const makeRuntime = (options: RuntimeOptions) => {
+  const counters: WorkCounters = emptyWorkCounters()
+  const bump = (key: WorkCounterKey, delta = 1) => bumpWork(counters, key, delta)
   const world = generator(`world:${options.seed}`)
   const plugins = generator(options.seed)
-  const scheduler = new SimScheduler(world)
+  const scheduler = new SimScheduler(world, bump)
   let now = options.start
   const timers = new Set<Timer>()
 
@@ -156,6 +164,7 @@ export const makeRuntime = (options: RuntimeOptions) => {
   }
 
   const logger = Logger.make((entry) => {
+    bump("wireClones")
     options.log(
       {
         level: entry.logLevel,
@@ -167,18 +176,25 @@ export const makeRuntime = (options: RuntimeOptions) => {
   })
 
   /** The world's services under an effect: its clock, the plugins' seeded random, its logger, every level. */
-  const provide = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
-    effect.pipe(
+  const provide = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> => {
+    bump("layersBuilt")
+    return effect.pipe(
       Effect.provideService(Clock.Clock, clock),
       Effect.provideService(Random.Random, plugins),
       Effect.provideService(References.MinimumLogLevel, "Debug"),
       Effect.provide(Logger.layer([logger])),
     )
+  }
 
   /** Runs the ready fibers until none has work left at this instant. */
   const drain = Effect.suspend(() => {
     if (scheduler.drain()) return Effect.void
     return Effect.fail(new SimError({ message: `livelock: ${DRAIN_LIMIT} tasks ran without the world settling` }))
+  })
+
+  const turn = Effect.suspend(() => {
+    bump("eventLoopTurns")
+    return eventLoopTurn
   })
 
   /**
@@ -189,12 +205,15 @@ export const makeRuntime = (options: RuntimeOptions) => {
    * turn; a promise that waits on real I/O stays pending, and `run` says so.
    */
   const settle: Effect.Effect<void, SimError> = drain.pipe(
-    Effect.andThen(eventLoopTurn),
+    Effect.andThen(turn),
     Effect.andThen(Effect.suspend(() => Effect.when(settle, Effect.sync(() => scheduler.ready.length > 0)).pipe(Effect.asVoid))),
   )
 
   /** Starts `effect` as a fiber of the world; it runs when the world settles. */
-  const fork = <A, E>(effect: Effect.Effect<A, E>) => Effect.runFork(provide(effect), { scheduler })
+  const fork = <A, E>(effect: Effect.Effect<A, E>) => {
+    bump("runtimeForks")
+    return Effect.runFork(provide(effect), { scheduler })
+  }
 
   /** The exit of `effect` run to its end at this instant, the world settling around it; none while it waits. */
   const exitOf = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -232,10 +251,12 @@ export const makeRuntime = (options: RuntimeOptions) => {
   /** Fires one of the timers due at `at`, the seed choosing among them. */
   const fire = (at: number) => {
     const due = [...timers].filter((timer) => timer.at === at)
+    if (due.length > 1) bump("nondetBranches")
     const timer = due[below(world, due.length)]
     timers.delete(timer)
     // A timer a stall made late fires at the time the stall ended: the clock never goes back.
     now = Math.max(now, at)
+    bump("timersFired")
     options.fired(timer.owner)
     timer.resume()
   }
@@ -282,6 +303,9 @@ export const makeRuntime = (options: RuntimeOptions) => {
     settle,
     advance,
     stall,
+    /** Snapshot of deterministic work counters for this runtime. */
+    counters: () => copyWorkCounters(counters),
+    bump,
   }
 }
 

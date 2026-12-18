@@ -1003,6 +1003,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
 
   /** Appends one trace line: its virtual time, its kind, its data as JSON. */
   const record = <A>(kind: string, data: A) => {
+    runtime.bump("traceRecords")
+    runtime.bump("wireClones", 2)
     trace.push(line({ t: runtime.now() - start, kind, ...recordOf(data) }))
   }
 
@@ -2172,12 +2174,16 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const call = (rpcCalls.get(key) ?? 0) + 1
       if (Option.isSome(script)) rpcCalls.set(key, call)
       const picked = Option.flatMap(script, (faultOf) => Option.liftPredicate(faultOf(call), (fault): fault is RpcFault => fault !== "none"))
+      const wirePlain = <A>(value: A) => {
+        runtime.bump("wireClones")
+        return plain(value)
+      }
       const answered = Option.match(picked, {
-        onNone: () => handler(plain(input)),
-        onSome: (kind) => faulted(kind, Effect.suspend(() => handler(plain(input)))),
+        onNone: () => handler(wirePlain(input)),
+        onSome: (kind) => faulted(kind, Effect.suspend(() => handler(wirePlain(input)))),
       })
       return answered.pipe(
-        Effect.map(plain),
+        Effect.map(wirePlain),
         Effect.catchDefect(() => Effect.fail(new RpcInternal({ message: `the handler of ${id}.${method} failed` }))),
       )
     })
@@ -2564,6 +2570,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   }
 
   return {
+    runtime,
     trace,
     asked,
     touch,

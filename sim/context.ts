@@ -142,19 +142,22 @@ const LocationInput = Schema.Struct({ location: At })
 const SubscribeInput = Schema.Struct({ types: Schema.optional(Schema.Array(Schema.String)) })
 const AutomationDeleteInput = Schema.Struct({ automationID: Schema.String })
 
-/**
- * A plugin's input to an operation, parsed as the host's schema would: a malformed one is the plugin's defect. A field
- * the world does not read is refused, not dropped: the host would act on it, so the world would be kinder than it.
- */
-const parse =
-  <S extends Schema.Codec<unknown, unknown>>(schema: S, operation: string) =>
-  <I>(input: I): Effect.Effect<S["Type"]> =>
-    Schema.decodeUnknownEffect(schema)(plain(input), { onExcessProperty: "error" }).pipe(
-      Effect.catch((error) => Effect.die(new Error(`sim: ${operation} got an input the host refuses: ${error.message}`))),
-    )
-
 /** The context for one copy of a plugin. */
 export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin: string) => {
+  const wirePlain = <A>(value: A) => {
+    host.runtime.bump("wireClones")
+    return plain(value)
+  }
+  /**
+   * A plugin's input to an operation, parsed as the host's schema would: a malformed one is the plugin's defect. A field
+   * the world does not read is refused, not dropped: the host would act on it, so the world would be kinder than it.
+   */
+  const parse =
+    <S extends Schema.Codec<unknown, unknown>>(schema: S, operation: string) =>
+    <I>(input: I): Effect.Effect<S["Type"]> =>
+      Schema.decodeUnknownEffect(schema)(wirePlain(input), { onExcessProperty: "error" }).pipe(
+        Effect.catch((error) => Effect.die(new Error(`sim: ${operation} got an input the host refuses: ${error.message}`))),
+      )
   const namespace = host.storage.get(plugin) ?? new Map<string, Schema.Json>()
   host.storage.set(plugin, namespace)
   host.directories.set(instance, loaded.directory)
@@ -188,7 +191,8 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
           host.record("store-set-failed", { plugin, key })
           return Effect.die(new Error(`sim: a write of ${plugin}'s storage failed`))
         }
-        namespace.set(key, plain(value))
+        host.runtime.bump("storeWrites")
+        namespace.set(key, wirePlain(value))
         host.record("store-set", { plugin, key, value })
         return Effect.void
       }),
@@ -207,7 +211,8 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
           host.record("store-set-failed", { plugin, key })
           return Effect.die(new Error(`sim: a write of ${plugin}'s storage failed`))
         }
-        namespace.set(key, plain(value))
+        host.runtime.bump("storeWrites")
+        namespace.set(key, wirePlain(value))
         host.record("store-set", { plugin, key, value })
         return Effect.succeed(true)
       }),
@@ -217,6 +222,8 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
       }),
     scan: (input) =>
       Effect.sync(() => {
+        host.runtime.bump("storeScans")
+        host.runtime.bump("entriesVisited", namespace.size)
         const matching = [...namespace.entries()]
           .filter(([key]) => key.startsWith(input.prefix) && key > (input.after ?? ""))
           .toSorted(([left], [right]) => Order.String(left, right))
@@ -277,7 +284,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
         const emit = <D>(name: string, data: D) =>
           Effect.gen(function* () {
             host.record("rpc-event", { id: definition.id, name })
-            for (const subscriber of host.rpcEvents.get(definition.id) ?? []) if (subscriber.name === name) yield* Queue.offer(subscriber.queue, plain(data))
+            for (const subscriber of host.rpcEvents.get(definition.id) ?? []) if (subscriber.name === name) yield* Queue.offer(subscriber.queue, wirePlain(data))
           })
         const dispose = Effect.sync(() => {
           const remaining = (host.rpcs.get(definition.id) ?? []).filter((current) => current !== entry)
@@ -314,7 +321,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
         get: (_target, method) => {
           if (Predicate.isSymbol(method) || PROBES.has(method)) return void 0
           if (method === "events") return rpcEvents(definition.id)
-          return <I>(input: I) => host.callRpc(definition.id, method, plain(input), loaded.directory)
+          return <I>(input: I) => host.callRpc(definition.id, method, wirePlain(input), loaded.directory)
         },
       },
     )
@@ -393,7 +400,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
           const mark = Option.fromNullishOr(input.status)
           host.record("connection-status", { integrationID: input.integrationID, credentialID: id, status: Option.match(mark, { onNone: () => "", onSome: (set) => set.status }) })
           const held = host.integrations.get(input.integrationID)
-          Option.match(mark, { onNone: () => held?.marks.delete(id), onSome: (set) => held?.marks.set(id, plain(set)) })
+          Option.match(mark, { onNone: () => held?.marks.delete(id), onSome: (set) => held?.marks.set(id, wirePlain(set)) })
         }),
     },
   }

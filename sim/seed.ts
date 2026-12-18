@@ -55,6 +55,7 @@ import { expect as bunExpect, test } from "bun:test"
 import { availableParallelism, loadavg } from "node:os"
 import { Cause, Clock, Config, Console, Data, Effect, Exit, Fiber, Option } from "effect"
 import { simulationBudget, simulationRunnerCapOf } from "./budget.ts"
+import { addWorkCounters, copyWorkCounters, diffWorkCounters, emptyWorkCounters, formatWorkCounters, withWorkCounters, type WorkCounters } from "./counters.ts"
 import found from "./seeds.json"
 import { wallTime } from "./wall-clock.ts"
 
@@ -152,6 +153,8 @@ export interface Seeded {
   readonly seed: number
   /** Bun's `expect`, counted. */
   readonly expect: typeof bunExpect
+  /** Per-seed deterministic work counters accumulated while this seed runs. */
+  readonly work?: Readonly<WorkCounters>
 }
 
 /**
@@ -207,6 +210,8 @@ export interface Spent {
   /** How many seed runs it holds. */
   seeds?: number
   unjudged?: boolean
+  /** Deterministic work counters summed across every seed run in the file. */
+  work?: WorkCounters
 }
 
 /** The failure of a file past its budget: the CPU time judged, the wall time beside it. */
@@ -230,12 +235,15 @@ export const once = <E>(
 ) =>
   Effect.gen(function* () {
     const count = { calls: 0 }
+    const seedWork = emptyWorkCounters()
     const began = yield* Clock.currentTimeMillis
     const cpuBegan = yield* cpu
-    const exit = yield* Effect.exit(body({ seed, expect: counting(count) }))
+    const exit = yield* Effect.exit(withWorkCounters(seedWork, body({ seed, expect: counting(count), work: seedWork })))
     spent.cpu += (yield* cpu) - cpuBegan
     spent.wall += (yield* Clock.currentTimeMillis) - began
     spent.seeds = (spent.seeds ?? 0) + 1
+    if (spent.work === void 0) spent.work = emptyWorkCounters()
+    addWorkCounters(spent.work, seedWork)
     if (Exit.isFailure(exit))
       return yield* Effect.fail(new SeedFailed({ message: `SIM_SEED=${seed} bun test ${file}: ${name}\n${Cause.pretty(exit.cause)}` }))
     if (spent.cpu > budgetMs && !spent.unjudged) {
@@ -277,11 +285,15 @@ export const simulationRunner = (
             onSome: (each) => swarmed(file, spent, name, each.first, share(each), body),
             onNone: () =>
               Effect.gen(function* () {
-                const before = { cpu: spent.cpu, seeds: spent.seeds ?? 0 }
+                const before = { cpu: spent.cpu, seeds: spent.seeds ?? 0, work: copyWorkCounters(spent.work ?? emptyWorkCounters()) }
                 const calls = yield* Effect.forEach(yield* runSeeds, (seed) => once(file, spent, name, seed, body))
                 if (Option.isSome(yield* Config.option(Config.String("SIM_EXPECTS")))) yield* Console.log(`${EXPECTS} ${file} ${name} ${Math.max(0, ...calls)}`)
-                if (Option.isSome(yield* Config.option(Config.String("SIM_CPU"))))
-                  yield* Console.log(`${CPU_LINE} ${file} ${name}: ${(spent.seeds ?? 0) - before.seeds} seeds, cpu ${Math.round(spent.cpu - before.cpu)} ms; the file so far: ${budgetOf(spent, BUDGET_MS)}`)
+                if (Option.isSome(yield* Config.option(Config.String("SIM_CPU")))) {
+                  const seedCount = (spent.seeds ?? 0) - before.seeds
+                  const fileWork = spent.work ?? emptyWorkCounters()
+                  yield* Console.log(`${CPU_LINE} ${file} ${name}: ${seedCount} seeds, cpu ${Math.round(spent.cpu - before.cpu)} ms; the file so far: ${budgetOf(spent, BUDGET_MS)}`)
+                  yield* Console.log(`${WORK_LINE} ${file} ${name}: ${seedCount} seeds, ${formatWorkCounters(diffWorkCounters(fileWork, before.work))}; the file so far: ${formatWorkCounters(fileWork)}`)
+                }
               }),
           }),
         ),
@@ -293,6 +305,11 @@ export const simulationRunner = (
 
 /** The prefix of each test's line under `SIM_CPU=1`: its seeds' CPU, and the file's so far against its budget. */
 export const CPU_LINE = "sim-seeds"
+
+/** The prefix of each test's work-counter line under `SIM_CPU=1`: deterministic work per test and per file. */
+export const WORK_LINE = "sim-work"
+
+export { type WorkCounters, emptyWorkCounters, formatWorkCounters } from "./counters.ts"
 
 /** `<n> seed runs, cpu <c> ms of its <b> ms (<p>%), wall <w> ms`: what a file's seeds spent so far against its budget. */
 export const budgetOf = (spent: Spent, budgetMs: number) =>
