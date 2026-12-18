@@ -8,12 +8,14 @@ import { chunksOf, fakePool, type FakePool, startedSessions } from "./endpoint.f
 
 const GO = "opencode-go"
 const ANTHROPIC = "anthropic"
-const SERVED = [GO, ANTHROPIC]
+const OPENAI = "openai"
+const SERVED = [GO, ANTHROPIC, OPENAI]
 
 /** Each provider's request as a stock client sends it: its path below its box base URL (/v1/<provider>) and its body. */
 const WIRES = [
   { provider: GO, path: "/chat/completions", body: '{"model":"law-model","stream":true,"messages":[{"role":"user","content":"say ok"}]}' },
   { provider: ANTHROPIC, path: "/messages", body: '{"model":"law-model","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"say ok"}]}' },
+  { provider: OPENAI, path: "/responses", body: '{"model":"law-model","stream":true,"store":false,"input":[{"role":"user","content":[{"type":"input_text","text":"say ok"}]}]}' },
 ] as const
 
 const withEndpoint = (pool: FakePool, body: (endpoint: BoxEndpointService) => Effect.Effect<void, unknown>) =>
@@ -142,9 +144,11 @@ describe("pool endpoint laws", () => {
           { session: "ses_b", path: "/chat/completions", provider: GO },
           { session: "ses_b", path: "/messages", provider: ANTHROPIC },
         ])
-        const unserved = yield* Effect.flip(endpoint.mint("ses_a", [GO, "openai"]))
+        expect(yield* endpoint.serve({ homePort: both.homePort, authorization: bothAuth, path: "/openai/responses", body: new TextEncoder().encode("{}"), signal: new AbortController().signal })).toMatchObject({ kind: "not-granted", status: 403, provider: OPENAI, granted: [GO, ANTHROPIC] })
+        expect(pool.sent).toHaveLength(4)
+        const unserved = yield* Effect.flip(endpoint.mint("ses_a", [GO, "law-unserved"]))
         expect(unserved._tag).toBe("ProviderNotServed")
-        expect(unserved).toMatchObject({ provider: "openai" })
+        expect(unserved).toMatchObject({ provider: "law-unserved" })
       }),
     )
   })

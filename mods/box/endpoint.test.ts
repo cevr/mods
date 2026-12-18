@@ -15,13 +15,15 @@ const ACCOUNT_KEY = "sk-home-account-0123456789abcdef"
 
 const GO = "opencode-go"
 const ANTHROPIC = "anthropic"
+const OPENAI = "openai"
 /** Each provider's box client package: its own wire format. */
-const npmOf = (provider: string) => Match.value(provider).pipe(Match.when(ANTHROPIC, () => "@ai-sdk/anthropic"), Match.orElse(() => "@ai-sdk/openai-compatible"))
+const npmOf = (provider: string) => Match.value(provider).pipe(Match.when(ANTHROPIC, () => "@ai-sdk/anthropic"), Match.when(OPENAI, () => "@ai-sdk/openai"), Match.orElse(() => "@ai-sdk/openai-compatible"))
 const readConfig = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
 /** Each provider's request as the box's stock client sends it, below the box's /v1. */
 const ASKS = [
   { provider: GO, path: "/chat/completions" },
   { provider: ANTHROPIC, path: "/anthropic/messages" },
+  { provider: OPENAI, path: "/openai/responses" },
 ] as const
 
 /** BoxModelAccess has exactly these fields: a field that could carry a value fails to compile here. */
@@ -37,7 +39,7 @@ const withModels = (fake: FakeInstabox, body: (models: BoxModelsService) => Effe
       Layer.unwrap(Effect.gen(function* () {
         return layer(fake, { ...fakeSeams(yield* BoxEndpoint), models: (provider) => [`${provider}-law-model`], npm: npmOf })
       })),
-      endpointLayer(fakePool(), startedSessions(["ses_a", "ses_b"]), { providers: [GO, ANTHROPIC], defaults: [GO] }),
+      endpointLayer(fakePool(), startedSessions(["ses_a", "ses_b"]), { providers: [GO, ANTHROPIC, OPENAI], defaults: [GO] }),
     ),
   )
 
@@ -53,7 +55,7 @@ describe("box endpoint seam laws", () => {
       const box = yield* boxed(fake, "ses_a")
       yield* withModels(fake, (models) =>
         Effect.gen(function* () {
-          const access = yield* models.open("ses_a", box, [GO, ANTHROPIC])
+          const access = yield* models.open("ses_a", box, [GO, ANTHROPIC, OPENAI])
           expect(access.baseURL).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1$/)
           expect(access.secrets).not.toContain(secretName("OPENCODE_API_KEY"))
           expect(access.secrets).not.toContain(CREATE_CREDENTIAL)
@@ -65,6 +67,7 @@ describe("box endpoint seam laws", () => {
           expect(config).toEqual({ $schema: "https://opencode.ai/config.json", provider: {
             home: { npm: "@ai-sdk/openai-compatible", name: "Home pool (opencode-go)", options: { baseURL: access.baseURL, apiKey: `{file:${TOKEN_FILE}}` }, models: { "opencode-go-law-model": { name: "opencode-go-law-model" } } },
             "home-anthropic": { npm: "@ai-sdk/anthropic", name: "Home pool (anthropic)", options: { baseURL: `${access.baseURL}/anthropic`, apiKey: `{file:${TOKEN_FILE}}` }, models: { "anthropic-law-model": { name: "anthropic-law-model" } } },
+            "home-openai": { npm: "@ai-sdk/openai", name: "Home pool (openai)", options: { baseURL: `${access.baseURL}/openai`, apiKey: `{file:${TOKEN_FILE}}` }, models: { "openai-law-model": { name: "openai-law-model" } } },
           } })
         }),
       )

@@ -87,4 +87,41 @@ describe("cmd/pool/box-endpoint/usage.ts", () => {
       expect(readAll([json({ id: "chatcmpl_9", choices: [], usage: USAGE })], "messages").tokens).toEqual(Option.none())
     })
   })
+
+  describe("the Responses wire", () => {
+    const used = { input_tokens: 160, input_tokens_details: { cached_tokens: 20, cache_write_tokens: 40 }, output_tokens: 10, output_tokens_details: { reasoning_tokens: 4 }, total_tokens: 170 }
+    const RESPONSES_TOKENS = { input: 100, cacheRead: 20, cacheWrite: 40, output: 10 }
+    const event = (body: Schema.Json) => `event: ${String(Schema.decodeUnknownSync(Schema.Struct({ type: Schema.String }))(body).type)}\ndata: ${json(body)}\n\n`
+    const opening = [
+      event({ type: "response.created", response: { id: "resp_1", status: "in_progress", usage: null } }),
+      event({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: "msg_1", role: "assistant", content: [] } }),
+      event({ type: "response.output_text.delta", item_id: "msg_1", delta: "ok" }),
+    ]
+    test("which wire: the request's path", () => {
+      expect(wireOf("/responses")).toBe("responses")
+      expect(wireOf("/openai/responses?x=1")).toBe("responses")
+    })
+    test("a stream's closing response.completed, however the chunks cut it; reasoning is in the output", () => {
+      const body = [...opening, event({ type: "response.completed", response: { id: "resp_1", status: "completed", usage: used } })].join("")
+      for (const cut of [1, 6, 40, body.length - 3, body.length]) {
+        expect(readAll([body.slice(0, cut), body.slice(cut)], "responses")).toEqual({ id: Option.some("resp_1"), tokens: Option.some(RESPONSES_TOKENS), charged: Option.none() })
+      }
+    })
+    test("an incomplete response counts what it used; a whole response; a reported charge", () => {
+      expect(readAll([...opening, event({ type: "response.incomplete", response: { id: "resp_1", incomplete_details: { reason: "max_output_tokens" }, usage: used } })], "responses").tokens).toEqual(Option.some(RESPONSES_TOKENS))
+      expect(readAll([json({ id: "resp_2", object: "response", status: "completed", output: [], usage: used })], "responses")).toEqual({ id: Option.some("resp_2"), tokens: Option.some(RESPONSES_TOKENS), charged: Option.none() })
+      expect(readAll([json({ id: "resp_3", object: "response", output: [], usage: { ...used, cost: 0 } })], "responses").charged).toEqual(Option.some(0))
+    })
+    test("none when the answer never ended: a stream cut before its end, a failed response, a refusal", () => {
+      expect(readAll(opening, "responses")).toEqual({ id: Option.some("resp_1"), tokens: Option.none(), charged: Option.none() })
+      expect(readAll([...opening, event({ type: "response.failed", response: { id: "resp_1", status: "failed", usage: used } })], "responses").tokens).toEqual(Option.none())
+      expect(readAll([json({ error: { type: "usage_limit_reached", message: "limit" } })], "responses")).toEqual({ id: Option.none(), tokens: Option.none(), charged: Option.none() })
+    })
+    test("a Responses answer read by another wire's reader says nothing, and the reverse", () => {
+      const whole = json({ id: "resp_4", object: "response", output: [], usage: used })
+      expect(readAll([whole]).tokens).toEqual(Option.none())
+      expect(readAll([whole], "messages").tokens).toEqual(Option.none())
+      expect(readAll([json({ id: "chatcmpl_9", choices: [], usage: USAGE })], "responses").tokens).toEqual(Option.none())
+    })
+  })
 })

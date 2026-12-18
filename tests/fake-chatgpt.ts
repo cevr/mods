@@ -38,8 +38,26 @@ export interface FakeConsume {
   readonly code: string
 }
 
+/** A Codex Responses request the fake received: its account, never a token. */
+export interface FakeResponsesRequest {
+  readonly account: string
+  readonly body: unknown
+  readonly headers: Headers
+  readonly signal: AbortSignal
+}
+
+/** What the fake answered a Codex Responses request with, as a test reads it: never a token. */
+export interface FakeResponsesSeen {
+  readonly account: string
+  readonly status: number
+  readonly originator: string | null
+  readonly stream: boolean
+}
+
 export interface FakeChatGPT {
   readonly url: string
+  /** The Codex Responses requests it answered, in order (`responses` option). */
+  readonly responses: ReadonlyArray<FakeResponsesSeen>
   /** The usage endpoint, as the pool's `usageURL` option takes it. */
   readonly usageURL: string
   readonly accounts: Map<string, FakeChatGPTAccount>
@@ -62,8 +80,13 @@ export const spentAccount = (access: string, creditID: string, now = quotaEpoch(
 
 const seconds = (at: number) => Math.round(at / 1000)
 
-export const startFakeChatGPT = (options: { readonly beforeConsumeResponse?: () => Promise<void> } = {}): FakeChatGPT => {
+export const startFakeChatGPT = (options: {
+  readonly beforeConsumeResponse?: () => Promise<void>
+  /** Answers the Codex Responses route (`POST …/backend-api/codex/responses`) for a signed account; 404 without it. */
+  readonly responses?: (request: FakeResponsesRequest) => Response
+} = {}): FakeChatGPT => {
   const accounts = new Map<string, FakeChatGPTAccount>()
+  const answered: Array<FakeResponsesSeen> = []
   const consumes: Array<FakeConsume> = []
   const redeemed = new Set<string>()
 
@@ -96,6 +119,13 @@ export const startFakeChatGPT = (options: { readonly beforeConsumeResponse?: () 
       if (found === undefined) return new Response("unauthorized", { status: 401 })
       const { id, account } = found
       if (request.method === "GET" && path === "/backend-api/wham/usage") return Response.json(usage(account))
+      if (request.method === "POST" && path === "/backend-api/codex/responses" && options.responses !== undefined) {
+        const body: unknown = await request.json()
+        const response = options.responses({ account: id, body, headers: request.headers, signal: request.signal })
+        const stream = typeof body === "object" && body !== null && "stream" in body && body.stream === true
+        answered.push({ account: id, status: response.status, originator: request.headers.get("originator"), stream })
+        return response
+      }
       if (request.method === "GET" && path === "/backend-api/wham/rate-limit-reset-credits")
         return Response.json({
           available_count: account.credits.filter((credit) => credit.status === "available").length,
@@ -135,6 +165,7 @@ export const startFakeChatGPT = (options: { readonly beforeConsumeResponse?: () 
     usageURL: `${url}/backend-api/wham/usage`,
     accounts,
     consumes,
+    responses: answered,
     stop: () => server.stop(true),
   }
 }

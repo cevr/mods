@@ -24,9 +24,20 @@ export const MESSAGE_CHUNKS = [
   "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
 ]
 
+/** A Responses stream: its server-sent events. */
+export const RESPONSE_CHUNKS = [
+  "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_law\",\"status\":\"in_progress\"}}\n\n",
+  "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_law\",\"delta\":\"ok\"}\n\n",
+  "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_law\",\"status\":\"completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n",
+]
+
 /** The chunks the fake upstream streams for a request on `path`, in that wire's own format. */
 export const chunksOf = (path: string): ReadonlyArray<string> =>
-  Match.value(path.endsWith("/messages")).pipe(Match.when(true, () => MESSAGE_CHUNKS), Match.orElse(() => CHUNKS))
+  Match.value(path).pipe(
+    Match.when((each) => each.endsWith("/messages"), () => MESSAGE_CHUNKS),
+    Match.when((each) => each.endsWith("/responses"), () => RESPONSE_CHUNKS),
+    Match.orElse(() => CHUNKS),
+  )
 
 export const fakePool = (): FakePool => {
   const pool: FakePool = {
