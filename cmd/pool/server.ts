@@ -142,7 +142,7 @@ import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld,
 import { compactionRetry, deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, rememberSentPlacement, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
-import { chosenLifetime, grownLifetime } from "@dotfiles/opencode-pool/lifetimes"
+import { chosenLifetime, grownLifetime, storedSize, type StoredMessage } from "@dotfiles/opencode-pool/lifetimes"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
 import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
 import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
@@ -205,7 +205,7 @@ export const CREDENTIAL_HEADER = "x-opencode-credential-id"
 export const CACHE_TTL_HEADER = "x-opencode-cache-ttl"
 
 /** A request's cache terms from its session and agent: the lifetime it keeps, and the longer one its session earns once grown. */
-type CacheTerms = Pick<Model.PlaceInput, "cacheLifeMs" | "grown">
+type CacheTerms = Pick<Model.PlaceInput, "cacheLifeMs" | "grown" | "promptTokens">
 
 /**
  * An option that takes `fallback` when absent. A present value must decode.
@@ -1358,9 +1358,28 @@ export const make = <R = never,>(
             Effect.map((agent) => Option.fromUndefinedOr(ttlMs(agent.data.request.settings?.["cacheTTL"]))),
             Effect.orElseSucceed(() => Option.none<number>()),
           )
+          const grown = grownLifetime(providerID, agentID)
+          // A session that may earn the longer lifetime is sized by its store (its newest step's usage), which a
+          // restart or a pruned mark does not lose; one the host cannot read is sized by the pool's memory alone.
+          const stored = yield* Option.match(grown, {
+            onNone: () => Effect.succeed(Option.none<number>()),
+            onSome: () =>
+              Schema.decodeUnknownEffect(HostSessionID)(sessionID).pipe(
+                Effect.flatMap((session) => ctx.session.context({ sessionID: session })),
+                Effect.map((messages) =>
+                  storedSize(messages.map((message): StoredMessage => {
+                    if (message.type === "compaction") return { type: "compaction" }
+                    if (message.type !== "assistant") return { type: "other" }
+                    return { type: "assistant", tokens: Option.fromUndefinedOr(message.tokens) }
+                  })),
+                ),
+                Effect.orElseSucceed(() => Option.none<number>()),
+              ),
+          })
           const terms: CacheTerms = {
             ...Option.match(own, { onNone: () => ({}), onSome: (cacheLifeMs) => ({ cacheLifeMs }) }),
-            ...Option.match(grownLifetime(providerID, agentID), { onNone: () => ({}), onSome: (grown) => ({ grown }) }),
+            ...Option.match(grown, { onNone: () => ({}), onSome: (grown) => ({ grown }) }),
+            ...Option.match(stored, { onNone: () => ({}), onSome: (promptTokens) => ({ promptTokens }) }),
           }
           return terms
         })

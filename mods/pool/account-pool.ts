@@ -138,6 +138,8 @@ export const PlaceRequest = Schema.TaggedStruct("PlaceRequest", {
   cacheLifeMs: Schema.optionalKey(Schema.Number),
   /** The longer lifetime its agent's session earns once its prompt has grown (lifetimes.ts `grownLifetime`). */
   grown: Schema.optionalKey(Schema.Struct({ atTokens: Schema.Number, lifeMs: Schema.Number })),
+  /** The session's prompt size as the host's session store keeps it (its newest step's usage); `grown` is judged by it. */
+  promptTokens: Schema.optionalKey(Schema.Number),
   /** The session whose cache the request reads when the session has none of its own: a fork's source. */
   cacheOf: Schema.optionalKey(Schema.String),
   /**
@@ -291,7 +293,7 @@ const placeRequest = (
   if (choice === undefined) return Effect.fail(new NoAccount({ sessionID: command.sessionID, kind: command.kind }))
   // Placement ranks held accounts last: a held choice means every account is held.
   if (held(state, choice, now)) return Effect.fail(heldPool(state, command.sessionID, command.kind, now))
-  const asked = () => requestCache(rules, state.recent[command.sessionID], command.cacheLifeMs, now, Option.fromUndefinedOr(command.grown))
+  const asked = () => requestCache(rules, state.recent[command.sessionID], command.cacheLifeMs, now, Option.fromUndefinedOr(command.grown), Option.filter(Option.fromUndefinedOr(command.promptTokens), () => Option.isNone(Option.fromUndefinedOr(command.cacheOf))))
   const cache = Match.value(command.kind).pipe(
     Match.when("generate", () => pingCache(Option.fromUndefinedOr(state.recent[command.sessionID]), asked)),
     Match.orElse(asked),

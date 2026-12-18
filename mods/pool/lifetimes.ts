@@ -14,7 +14,7 @@
 // - A role's session whose prompt has grown past the provider's `grown`
 //   threshold earns its longer lifetime (`grownLifetime`): the pool writes it at
 //   the session's next write that is paid anyway (accounts.ts `requestCache`).
-import { flow, Option, Record, Schema } from "effect"
+import { Array as Arr, flow, Option, Record, Schema } from "effect"
 import { PROVIDERS } from "./provider/catalog.ts"
 import { CacheLifetime, type LifetimeRole } from "./provider/domain.ts"
 
@@ -95,3 +95,25 @@ export const chosenLifetime = flow(
   decodeChosen,
   Option.map((chosen) => chosen[SESSION_LIFETIME_KEY]),
 )
+
+/** A step's prompt: its input, cache read and cache write tokens. The one sum the pool sizes a session by. */
+export const promptSize = (tokens: { readonly input: number; readonly cacheRead: number; readonly cacheWrite: number }): number =>
+  tokens.input + tokens.cacheRead + tokens.cacheWrite
+
+/** A message of a session's context as the host's store keeps it, as far as its size is read. */
+export type StoredMessage =
+  | { readonly type: "compaction" }
+  | { readonly type: "assistant"; readonly tokens: Option.Option<{ readonly input: number; readonly cache: { readonly read: number; readonly write: number } }> }
+  | { readonly type: "other" }
+
+type StoredAssistant = Extract<StoredMessage, { readonly type: "assistant" }>
+const isAssistant = (message: StoredMessage): message is StoredAssistant => message.type === "assistant"
+
+/**
+ * The session's prompt size as its store keeps it: the newest assistant message's usage (`promptSize`), none when a
+ * compaction came after it or none reported usage. It outlives the pool's memory: a restart or a pruned mark keeps it.
+ */
+export const storedSize = (messages: ReadonlyArray<StoredMessage>): Option.Option<number> =>
+  Arr.findFirst(Arr.reverse(messages.slice(messages.findLastIndex((message) => message.type === "compaction") + 1)), (message) =>
+    Option.flatMap(Option.liftPredicate(message, isAssistant), (assistant) => assistant.tokens),
+  ).pipe(Option.map((tokens) => promptSize({ input: tokens.input, cacheRead: tokens.cache.read, cacheWrite: tokens.cache.write })))
