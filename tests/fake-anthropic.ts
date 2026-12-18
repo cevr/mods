@@ -118,6 +118,11 @@ export interface FakeAnthropicOptions {
   readonly quota?: (account: string) => FakeQuota
   /** Clock for the reset times the default quota names. */
   readonly now?: () => number
+  /**
+   * The requests answered with a stream that opens (`message_start` with its prompt usage, a text block) and then
+   * sends nothing more: its end never comes. Default: none.
+   */
+  readonly stalls?: (request: FakeRequestInfo) => boolean
   /** The answer to each refresh of a known refresh token. Default: rotate at once. */
   readonly token?: (account: string) => FakeTokenAnswer
   /** The `cedar_ember` reset grants the usage endpoint lists for an account (asked with `?cedar_ember=1`). Default none. */
@@ -385,6 +390,16 @@ export const startFakeAnthropic = (options: FakeAnthropicOptions): FakeAnthropic
     const answer = script({ account, index, body })
     const quota = quotaOf(account)
     const base = { "request-id": `req_fake_${index}` }
+    if (options.stalls?.({ account, index, body }) === true) {
+      record(request, path, account, 200, model, body)
+      const opening = sse([
+        { type: "message_start", message: { id: `msg_fake_stalled_${index}`, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "fake: " } },
+      ])
+      const stalled = new ReadableStream<Uint8Array>({ start: (controller) => controller.enqueue(new TextEncoder().encode(opening)) })
+      return new Response(stalled, { headers: { ...base, "content-type": "text/event-stream", ...unifiedHeaders(quota, "allowed", "five_hour") } })
+    }
     switch (answer.kind) {
       case "ok": {
         const reply = replyBody(answer, model, body.stream === true)
