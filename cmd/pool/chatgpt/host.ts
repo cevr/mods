@@ -11,6 +11,7 @@ import * as ChatGPT from "@dotfiles/opencode-pool/chatgpt/provider"
 import * as Usage from "@dotfiles/opencode-pool/chatgpt/usage"
 import { byStatus, presentRefusal } from "@dotfiles/opencode-pool/provider/refusal"
 import type { Credential, Meter, Side } from "../host.ts"
+import { boxShape } from "./box.ts"
 
 /** A ChatGPT login as its access token and account: another kind of login is none. */
 const chatgptLogin = (credential: Credential): Option.Option<Usage.Login> =>
@@ -67,4 +68,9 @@ export const host = {
   sign,
   // A 429 holds the request's model alone, any other refusal the login, as before the seam.
   refusal: presentRefusal(byStatus),
+  // A box's Responses request (its stock @ai-sdk/openai) is shaped at home as a local one is (box.ts), then placed and
+  // signed by `sign` above on a login the pool chooses (cmd/pool/server.ts boxPath).
+  boxUpstream: "https://chatgpt.com/backend-api/codex",
+  boxNpm: "@ai-sdk/openai",
+  boxShape,
 } satisfies Side<unknown, never, never, unknown>

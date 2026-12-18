@@ -1,6 +1,7 @@
 // What a box's completion used, read from the provider's answer as it passes to the box, one reader per wire: the
 // usage block a chat-completions provider sends (a non-streamed body's, or the streamed chunk that carries one), or
-// the usage a Messages provider sends (a whole message's, or a stream's `message_start` and closing `message_delta`);
+// the usage a Messages provider sends (a whole message's, or a stream's `message_start` and closing `message_delta`),
+// or the usage a Responses provider sends (a whole response's, or a stream's closing `response.completed`);
 // its completion id, and the cost it reported. The pool counts it as a local step's (Model.stepEnded), the same code, at the cost a local
 // step of the same model and usage carries: OpenCode's (`stepCost`), never a price of the pool's own.
 import { Array as Arr, Match, Option, Schema } from "effect"
@@ -58,13 +59,16 @@ export interface WireUsage {
   readonly charged: Option.Option<number>
 }
 
-/** The wire a box's request and its answer speak, read from the request's path: Messages (`…/messages`), else chat completions. */
-export type Wire = "chat-completions" | "messages"
-export const wireOf = (path: string): Wire =>
-  Match.value(path.split("?")[0]?.endsWith("/messages")).pipe(
-    Match.when(true, (): Wire => "messages"),
+/** The wire a box's request and its answer speak, read from the request's path: Messages (`…/messages`), Responses (`…/responses`), else chat completions. */
+export type Wire = "chat-completions" | "messages" | "responses"
+export const wireOf = (path: string): Wire => {
+  const route = Option.getOrElse(Option.fromUndefinedOr(path.split("?")[0]), () => "")
+  return Match.value(route).pipe(
+    Match.when((each) => each.endsWith("/messages"), (): Wire => "messages"),
+    Match.when((each) => each.endsWith("/responses"), (): Wire => "responses"),
     Match.orElse((): Wire => "chat-completions"),
   )
+}
 
 /** One wire's reading: each JSON payload of the answer (`take`: a stream's data line, or a whole body), and what it said at the end. */
 interface WireReading {
@@ -162,9 +166,71 @@ const messages = (): WireReading => {
   }
 }
 
+const ResponsesUsage = Schema.Struct({
+  input_tokens: Count,
+  output_tokens: Count,
+  input_tokens_details: Schema.optionalKey(Schema.NullOr(Schema.Struct({
+    cached_tokens: Schema.optionalKey(Schema.NullOr(Count)),
+    cache_write_tokens: Schema.optionalKey(Schema.NullOr(Count)),
+  }))),
+  /** What the endpoint says it charged, in USD, read as the chat-completions one is. */
+  cost: Schema.optionalKey(Schema.Unknown),
+})
+const ResponseBody = Schema.Struct({ id: Schema.optionalKey(Schema.NullOr(Schema.String)), usage: Schema.optionalKey(Schema.NullOr(ResponsesUsage)) })
+const ResponsesPart = Schema.fromJsonString(Schema.Struct({
+  type: Schema.optionalKey(Schema.String),
+  object: Schema.optionalKey(Schema.String),
+  id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  usage: Schema.optionalKey(Schema.NullOr(ResponsesUsage)),
+  response: Schema.optionalKey(Schema.NullOr(ResponseBody)),
+}))
+const responsesPartOf = Schema.decodeUnknownOption(ResponsesPart)
+/** The events that end a response with its usage (OpenCode's Responses protocol, `onResponseFinish`); a failure ends it with none. */
+const FINISHED = new Set(["response.completed", "response.incomplete"])
+
+/**
+ * Tokens from a Responses usage, as OpenCode reads it (its Responses protocol's `mapUsage`): the cached part of the input
+ * is a cache read, the part written to the cache a cache write, the rest input; output is the output, reasoning in it.
+ */
+export const tokensOfResponses = (usage: typeof ResponsesUsage.Type): Tokens => {
+  const details = Option.fromNullishOr(usage.input_tokens_details)
+  const cached = Option.getOrElse(Option.flatMap(details, (each) => Option.fromNullishOr(each.cached_tokens)), () => 0)
+  const written = Option.getOrElse(Option.flatMap(details, (each) => Option.fromNullishOr(each.cache_write_tokens)), () => 0)
+  const cacheRead = Math.min(cached, usage.input_tokens)
+  const cacheWrite = Math.min(written, usage.input_tokens - cacheRead)
+  return { input: usage.input_tokens - cacheRead - cacheWrite, cacheRead, cacheWrite, output: usage.output_tokens }
+}
+
+/**
+ * Responses: the usage comes once, on the event that ends the response (`response.completed` or `response.incomplete`,
+ * its `response.usage`), or in a whole response body; its id from the first event that names the response. A stream cut
+ * before its end, or one that failed, said nothing, as a local step that never finished counts none.
+ */
+const responses = (): WireReading => {
+  let id = Option.none<string>()
+  let tokens = Option.none<Tokens>()
+  let charged = Option.none<number>()
+  return {
+    take: (text) => {
+      for (const part of Option.toArray(responsesPartOf(text))) {
+        const response = Option.fromNullishOr(part.response)
+        if (Option.isNone(id)) id = Option.orElse(Option.flatMap(response, (each) => Option.fromNullishOr(each.id)), () => Option.filter(Option.fromNullishOr(part.id), () => part.object === "response"))
+        const finished = Option.match(Option.fromUndefinedOr(part.type), { onNone: () => part.object === "response", onSome: (type) => FINISHED.has(type) })
+        if (!finished) continue
+        const usage = Option.orElse(Option.flatMap(response, (each) => Option.fromNullishOr(each.usage)), () => Option.fromNullishOr(part.usage))
+        for (const used of Option.toArray(usage)) {
+          tokens = Option.some(tokensOfResponses(used))
+          charged = chargedOf(used.cost)
+        }
+      }
+    },
+    said: () => ({ id, tokens, charged }),
+  }
+}
+
 /** Reads an answer's chunks as they pass (`feed`), and what it said it used when it ends (`read`), by its wire's reader. */
 export const usageReader = (wire: Wire = "chat-completions") => {
-  const reading = Match.value(wire).pipe(Match.when("messages", messages), Match.orElse(chatCompletions))
+  const reading = Match.value(wire).pipe(Match.when("messages", messages), Match.when("responses", responses), Match.orElse(chatCompletions))
   const decoder = new TextDecoder()
   let pending = ""
   let streamed = false

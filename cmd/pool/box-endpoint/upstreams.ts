@@ -4,7 +4,7 @@
 import { Option, Predicate, Schema } from "effect"
 import { boxBaseURL, boxProviderID, CONFIG_FILE, DEFAULT_NPM, TOKEN_FILE } from "@dotfiles/opencode-box/endpoint"
 import type { BoxGrant } from "@dotfiles/opencode-pool/box-endpoint"
-import type { BoxSigner } from "../host.ts"
+import type { BoxShape, BoxSigner } from "../host.ts"
 import { HOSTS } from "../hosts.ts"
 
 const ServesBoxes = Schema.Struct({
@@ -52,6 +52,12 @@ const isSigner = (value: unknown): value is BoxSigner => Predicate.hasProperty(v
 /** The signer of a provider its own auth plugin signs, from its side: none for a provider the pool signs itself. */
 export const boxSignerOf = (providerID: string): Option.Option<BoxSigner> =>
   Option.flatMap(sideServing(providerID), (side) => Option.filter(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(side, "boxSigner")?.value), isSigner))
+
+const isShape = (value: unknown): value is BoxShape => Predicate.isFunction(value)
+
+/** How a box's request of a provider the pool signs itself is shaped at home, from its side: none leaves it as the box sent it. */
+export const boxShapeOf = (providerID: string): Option.Option<BoxShape> =>
+  Option.flatMap(sideServing(providerID), (side) => Option.filter(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(side, "boxShape")?.value), isShape))
 
 const ModelOf = Schema.fromJsonString(Schema.Struct({ model: Schema.String }))
 

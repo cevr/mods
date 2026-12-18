@@ -181,7 +181,7 @@ import type { Credential, Fleet, Meter, Started, Stores } from "./host.ts"
 import { HOSTS, NO_ROOT, registerCredentialSource, type Root, type RootHost, liveRoot, StoreSource, type StoreReach } from "./hosts.ts"
 import { STATUS } from "@dotfiles/opencode-status/status"
 import { type PoolPath, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpoint"
-import { BOX_UPSTREAMS, boxModelOf, decodeBoxClose, decodeBoxOpen, grantJson } from "./box-endpoint/upstreams.ts"
+import { BOX_UPSTREAMS, boxModelOf, boxShapeOf, decodeBoxClose, decodeBoxOpen, grantJson } from "./box-endpoint/upstreams.ts"
 import { type BoxComposition, boxServices, type BoxServices, LIVE_BOX } from "./box-endpoint/compose.ts"
 import { stepCost, usageReader, wireOf, type CatalogCost } from "./box-endpoint/usage.ts"
 
@@ -1825,7 +1825,21 @@ export const make = <R = never,>(
           const sessionID = yield* Schema.decodeUnknownEffect(HostSessionID)(sent.session).pipe(Effect.mapError(() => new UpstreamFailed({ reason: "not a session id" })))
           const headers = new Headers(Option.getOrElse(Option.fromUndefinedOr(sent.headers), () => ({})))
           headers.set("content-type", "application/json")
-          const model = { providerID, id: boxModelOf(sent.body) }
+          // A provider the pool signs itself shapes a box's request at home as a local one is shaped (its side's
+          // `boxShape`: the headers and body beside its login), or refuses it in its error shape: nothing is sent, no step.
+          const shaped = Option.match(Option.filter(boxShapeOf(providerID), () => directSigned(providerID)), {
+            onNone: () => ({ kind: "shaped" as const, body: sent.body }),
+            onSome: (shape) => shape({ session: sent.session, headers, body: sent.body }),
+          })
+          if (shaped.kind === "refused")
+            return {
+              kind: "sent" as const,
+              status: shaped.status,
+              headers: { "content-type": "application/json" },
+              chunks: Stream.make(new TextEncoder().encode(encodeRefusal({ type: "error", error: { type: shaped.type, message: shaped.message } }))),
+            }
+          const body = shaped.body
+          const model = { providerID, id: boxModelOf(body) }
           // The step ends with its answer, however it ends, and counts as a local step does (session.step.ended:
           // Model.stepEnded keeps its spend, tallies its tokens and prices its load): the tokens the provider reported,
           // none when its usage never arrived (an aborted stream, a refusal, a hold), as a local step's tokens never reported.
@@ -1859,7 +1873,7 @@ export const make = <R = never,>(
               location: Option.map(Option.fromUndefinedOr(ctx.location), ({ directory, workspaceID }) => `${workspaceID}:${directory}`),
               sessionID,
               model,
-              request: new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: sent.body.slice(), signal: sent.signal }),
+              request: new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: body.slice(), signal: sent.signal }),
               decide: (input) => handoff(Option.some(input), false),
               send: box.send,
               read: onResponse,
@@ -1867,12 +1881,12 @@ export const make = <R = never,>(
             onNone: () => Effect.gen(function* () {
               // The provider routes by a session header and may refuse a request without one: the box's own, else its home session.
               if (!headers.has("x-opencode-session")) headers.set("x-opencode-session", sent.session)
-              const upstream = new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: sent.body.slice(), signal: sent.signal })
+              const upstream = new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: body.slice(), signal: sent.signal })
               const event = { kind: "primary" as const, sessionID, agent: "box", model, request: upstream }
               const held = yield* directPlace(event, requestCarrier(upstream))
               if (Option.isSome(held)) return { kind: "held" as const, until: held.value.retryAt }
               if (Option.isNone(sentPlacementOf(upstream))) return yield* new UpstreamFailed({ reason: `the pool has no ${providerID} login to send it on` })
-              const answered = { ...event, response: yield* box.send(upstream, sent.body, sent.signal) }
+              const answered = { ...event, response: yield* box.send(upstream, body, sent.signal) }
               yield* onResponse(answered)
               return { kind: "answered" as const, response: answered.response }
             }),
