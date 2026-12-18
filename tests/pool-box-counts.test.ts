@@ -42,8 +42,15 @@ const keptSpends = (file: string) => {
   return { byProvider, rows, accounts: accounts.length }
 }
 
+/**
+ * Each pricing pricing of tests/pool-box/run.ts (`PRICINGS`), with what one step of the fixture's usage (100 input, 20 read
+ * from the cache, 30 out) costs a local turn there: the catalog's 0, the endpoint's reported 0, and the catalog row's price.
+ */
+const PRICED = (100 * 0.15 + 20 * 0.003 + 30 * 0.6) / 1_000_000
+const PRICINGS = [["catalog-zero", 0], ["reported-zero", 0], ["priced", PRICED]] as const
+
 describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
-  it.live.layer(BunServices.layer)("held, streamed, whole and aborted box requests keep the spends a local session's would", () =>
+  for (const [pricing, price] of PRICINGS) it.live.layer(BunServices.layer)(`held, streamed, whole and aborted box requests keep the spends and the cost a local session's would (${pricing})`, () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -74,7 +81,7 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
         env: {
           PATH: `${bin}:${search}`, HOME: home, XDG_CONFIG_HOME: config, XDG_DATA_HOME: data, XDG_STATE_HOME: state, XDG_CACHE_HOME: cache, TMPDIR: temp,
           OPENCODE_DISABLE_MODELS_FETCH: "1", POOL_FIXTURE_BASE: base, POOL_FIXTURE_PLUGIN: path.dirname(matchingInput("cmd/pool/package.json")),
-          POOL_FIXTURE_RESULT: result, POOL_BOX_HOME: box,
+          POOL_FIXTURE_RESULT: result, POOL_BOX_HOME: box, POOL_BOX_PRICING: pricing,
         },
       }))
       const [stdout, stderr, code] = yield* Effect.all([out(child.stdout), out(child.stderr), child.exitCode], { concurrency: 3 })
@@ -104,7 +111,7 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
       expect(kept.rows).toEqual([row, row, row, row])
       expect(kept.accounts).toBe(1)
       // The operator's status line (the pool's status RPC, the account's load): one local turn and one box completion of
-      // the same model and usage move it alike, each by its step's price.
+      // the same model and usage move it alike, each by the cost a local step of that model and usage carries.
       const load = (status: typeof Status.Type) => status["opencode-go"].accounts.reduce((total, account) => total + account.load, 0)
       // Where the work ran, each moves it by its step's price. At the resident location (the read the verifier made) neither
       // does: the load is the copy's own, each location's pool copy sums the steps it recorded (mods/pool/accounts.ts).
@@ -112,9 +119,9 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
         byLocal: load(seen.afterLocal[at]) - load(seen.start[at]),
         byBox: load(seen.afterBox[at]) - load(seen.afterLocal[at]),
       })
-      yield* Console.log(`status load moved: ${toJson({ here: moved("here"), resident: moved("resident") })}`)
+      yield* Console.log(`${pricing}: status load moved: ${toJson({ here: moved("here"), resident: moved("resident") })}`)
+      expect(moved("here").byLocal, toJson(moved("here"))).toBeCloseTo(price, 12)
       expect(moved("here").byBox, toJson(moved("here"))).toBeCloseTo(moved("here").byLocal, 12)
-      expect(moved("here").byBox).toBeGreaterThan(0)
       expect(moved("resident"), toJson(moved("resident"))).toEqual({ byLocal: 0, byBox: 0 })
     }).pipe(Effect.scoped))
 })

@@ -30,6 +30,20 @@ const HOUR = 3_600_000
 const DAY = 24 * HOUR
 /** What the fake provider reports for each completion: 120 prompt tokens, 20 of them read from its cache, 30 out. */
 export const USAGE = { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150, prompt_tokens_details: { cached_tokens: 20 } }
+/**
+ * The pricings a step of the model can have, each the same for a local turn and the box's:
+ * - catalog-zero: the catalog prices the model at 0 and the endpoint reports no charge;
+ * - reported-zero: the catalog prices it (the built-in catalog's opencode-go deepseek-v4.1-flash row: input 0.15,
+ *   cache read 0.003, output 0.6 USD per million) and the endpoint reports it charged 0, as a gateway billing a
+ *   subscription may (OpenCode takes a reported charge over the catalog, a 0 included);
+ * - priced: that catalog row, and no charge reported.
+ */
+const GO_FLASH = { input: 0.15, output: 0.6, cache: { read: 0.003, write: 0 } }
+const PRICINGS = {
+  "catalog-zero": { cost: { input: 0, output: 0, cache: { read: 0, write: 0 } }, charge: {} },
+  "reported-zero": { cost: GO_FLASH, charge: { cost: 0 } },
+  priced: { cost: GO_FLASH, charge: {} },
+}
 const serialize = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 
 const RpcOutput = Schema.Struct({ output: Schema.optionalKey(Schema.Json), data: Schema.optionalKey(Schema.Json) })
@@ -92,6 +106,9 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const boxHome = yield* Config.String("POOL_BOX_HOME")
+  const pricing = PRICINGS[yield* Config.Literals(["catalog-zero", "reported-zero", "priced"], "POOL_BOX_PRICING")]
+  // The usage every completion reports: the same for a local turn and the box's, with the pricing's charge if it reports one.
+  const usage = { ...USAGE, ...pricing.charge }
   const directory = path.join(base, "project")
   yield* fs.makeDirectory(directory)
   // Another location on the same server, as the operator's status read goes to the installed service's resident one.
@@ -127,14 +144,14 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
     const id = `chatcmpl_box_${upstream.length}`
     if (!streamed) return HttpServerResponse.text(serialize({
       id, object: "chat.completion", created: 1, model: MODEL.id,
-      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: USAGE,
+      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage,
     }), { contentType: "application/json" })
     const line = (event: Schema.Json) => new TextEncoder().encode(`data: ${serialize(event)}\n\n`)
     const opening = [chunk(id, { role: "assistant", content: "" }, {}), chunk(id, { content: "ok " }, {})]
     // A slow answer sends its opening and then nothing more until the box goes: its usage never arrives.
     const rest = Match.value(asked.messages.some((message) => message.content === "slow")).pipe(
       Match.when(true, () => Stream.never),
-      Match.orElse(() => Stream.make(line({ ...chunk(id, {}, { finish_reason: "stop" }), usage: USAGE }), new TextEncoder().encode("data: [DONE]\n\n"))),
+      Match.orElse(() => Stream.make(line({ ...chunk(id, {}, { finish_reason: "stop" }), usage }), new TextEncoder().encode("data: [DONE]\n\n"))),
     )
     return HttpServerResponse.stream(Stream.concat(Stream.fromIterable(opening.map(line)), rest), { contentType: "text/event-stream" })
   })
@@ -150,7 +167,7 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
         model: `${MODEL.providerID}/${MODEL.id}`,
         providers: { "opencode-go": {
           package: "@opencode/ai/providers/openai-compatible", settings: { baseURL: `${origin}/zen/go/v1`, transport: "http" },
-          models: { [MODEL.id]: { capabilities: { tools: true, input: ["text"], output: ["text"] }, limit: { context: 128_000, output: 16_000 } } },
+          models: { [MODEL.id]: { capabilities: { tools: true, input: ["text"], output: ["text"] }, limit: { context: 128_000, output: 16_000 }, cost: pricing.cost } },
         } },
         enabled_providers: ["opencode-go"],
         plugins: [{ package: pool, options: {
