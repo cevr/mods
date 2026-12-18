@@ -5,6 +5,8 @@
 // - factor = this host's CPU time on the workload, the MINIMUM of `RUNS` runs, each in a fresh process as a file's
 //   seeds run (noise only ever adds CPU time),
 //   over `REFERENCE.cpuMs`, the reference host's, recorded below with its date and host class.
+// - Measured on a loaded host (sim/calibrate.ts `settled`: the load `cpuVerdict` does not judge under) it is 1:
+//   such runs land on slower cores and read high.
 // - On the reference class the factor is 1 by construction: a ratio under `SAME_CLASS` (1.02) is 1. It never goes
 //   under 1: a faster host keeps the base budget, nothing is loosened there and nothing turns red.
 // - Past `CAP` (2.5) no budget is granted: the host is too slow to judge CPU budgets, and that fails.

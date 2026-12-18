@@ -7,6 +7,7 @@ import { BASE_MS, CAP, Calibration, calibrate, calibrationLine, decode, encode, 
 import { REFERENCE_SEEDS, reference } from "./reference.ts"
 import { below, generator } from "./runtime.ts"
 import { simulationTest } from "./seed.ts"
+import { settled } from "./calibrate.ts"
 
 /** `count` generated hosts: runs' CPU times (ms) around a reference time, from 0.5 to 3 times it. */
 const hosts = (count: number) => {
@@ -51,6 +52,15 @@ describe("a host's calibration", () => {
     expect(slow._tag).toBe("TooSlow")
     expect(tooSlow(slow)).toBe("this host is too slow to judge CPU budgets (factor 2.600)")
     expect(calibrate([2_500], 1_000)._tag).toBe("Scaled")
+  })
+
+  test("measured on a loaded host scales nothing: its runs landed on slower cores", () => {
+    const slower = calibrate([1_300], 1_000)
+    expect(settled(slower, 8.9, 12).factor).toBe(1.3)
+    expect(settled(slower, 9, 12).factor).toBe(1)
+    expect(settled(slower, 17, 12)).toEqual(Calibration.Scaled({ factor: 1, measuredMs: 1_300, referenceMs: 1_000 }))
+    // A host too slow to judge on a loaded host is not judged too slow either: the base budget, and the load rule, hold.
+    expect(settled(calibrate([3_000], 1_000), 12, 12).factor).toBe(1)
   })
 
   test("is the same for every file: one factor, the base budget times it", () => {
