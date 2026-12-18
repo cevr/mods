@@ -128,3 +128,35 @@ pairs (`mods/mail/filestore/pairs.ts`): `filestore/record.ts` keeps it at `$XDG_
 it. A missing file is an empty record; an unreadable one fails the home rather than forget a box. Without a store the
 layer keeps the record in its process (what the law tests use); `filestore/record.test.ts` restarts the home process
 over the file.
+
+## Routing a boxed subagent's tools (cmd/box)
+
+A subagent started with `box` keeps its loop at home; its host-touching tools run in its own box through
+`Boxes.tool`. Without `box` nothing changes.
+
+- **The start option.** cmd/box adds `box: { workspace, unit?, snapshot?, template?, vcpus?, memMib?, secrets? }` to the
+  host's subagent tool (as cmd/cache adds `cacheLifetime`). `workspace` is an absolute home checkout on a branch;
+  `unit` a home directory whose files go in and come home; `secrets` are instabox Secret NAMES. The child's place is
+  kept in its session metadata (`box`), and its session denies `DENIED` (route.ts): the kernel first, so the host
+  offers it its direct tools.
+- **Held starts.** The child is asked for as held from the progress that names it, and admitted only when the subagent
+  tool answers that it runs: a start the host holds has no box (HeldStartsHoldNoBox).
+- **The tools.** shell and job run under a POSIX runner in the box (runs.sh.ts, `.box/runs/<id>`: own process group,
+  deadline, the home shell's limits); read, write, edit, glob and grep act on the box's files (files.ts; read returns exact
+  bytes). Paths: absolute under the workspace or the unit, or relative to the workspace (place.ts); any other path is a home
+  path, refused by name. A call while the box is not ready waits (each pause runs a reconcile) or fails with the box's
+  named reason.
+- **No home fallback.** An `execute.before` guard refuses a boxed child's call to any tool not routed (ROUTED) nor
+  home-server-only (HOME_SERVER), and a routed tool whose execute is not cmd/box's (ROUTED_MARK). The kernel is denied: a
+  psychoscript cell reaches node:fs, Bun.file, fetch and processes at home (mods/kernel/worker/psycho.ts), so it cannot
+  be routed call by call.
+- **Work in and out** (carry.ts). In: a home `git bundle` of the branch is cloned to `workspace` with the home's git name;
+  the unit is tarred to `.box/unit`. Out, before the box is removed: the box's new commits come home as a bundle into
+  `refs/box/<box>` and fast-forward the branch (checked out or not); the unit's files come home and are checked by cksum. A
+  hand-back whose work cannot fast-forward keeps the box, marked failed, and the next pass retries it. Uncommitted box
+  changes do not come home.
+- **Hand-back.** A boxed child that has had a step and goes idle with nothing running (its own background work or a box
+  run) hands back; a deleted child's box is removed, an archived one's cancelled.
+- **The real seam.** cli/instabox.ts: `instabox ls --json`, `create`, `rm`, and exec over ssh with `instabox ssh-config`
+  (no output cap, bytes kept); a self-paused box is woken once. `bun cmd/box/prove.ts <existing box>` runs a shell, a write
+  and a read in an existing box with create and remove refused.
