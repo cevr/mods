@@ -463,7 +463,7 @@
     "mods/cache/price.test.ts": {"effect/noNullish":3},
     "mods/cache/price.ts": {"effect/noNullish":8,"effect/noTernary":1},
     "mods/cache/request-log.test.ts": {"effect/noGlobals":1,"effect/noNullish":1},
-    "mods/cache/request-log.ts": {"effect/noConditionalEmptyObjectSpread":8,"effect/noNullish":12,"effect/noTernary":9},
+    "mods/cache/request-log.ts": {"effect/noConditionalEmptyObjectSpread":8,"effect/noNullish":10,"effect/noTernary":9},
     "mods/cache/rules.ts": {"effect/noNullish":11,"effect/noTernary":19},
     "mods/cache/summary.ts": {"effect/noGlobals":1,"effect/noLocaleCompare":2,"effect/noNullish":3,"effect/noTernary":1},
     "mods/cache/ttl.test.ts": {"effect/noNullish":2},

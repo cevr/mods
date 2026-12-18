@@ -8,6 +8,7 @@
 // The break is found from the tokens alone, not from the ledger's `cause`, so
 // a line the server judged wrongly still counts; the cause reads the line's
 // evidence (model, kind, gap, lifetime, login, first changed segment).
+import { Option } from "effect"
 import { formatTokens } from "./line.ts"
 import { NOISE_FLOOR_TOKENS } from "./miss.ts"
 import type { LedgerLine } from "./request-log.ts"
@@ -87,7 +88,8 @@ export interface Break {
 }
 
 /** `line` went out past the lifetime `previous` asked for. */
-const expired = (previous: LedgerLine, line: LedgerLine): boolean => line.at - previous.at > previous.ttlMs
+/** Past the previous request's lifetime; never a line the server judged `login`: it heard a keep-warm ping renew the cache. */
+const expired = (previous: LedgerLine, line: LedgerLine): boolean => line.cause !== "login" && line.at - previous.at > previous.ttlMs
 
 /**
  * `line` is the first primary request after a compaction: the request before
@@ -243,6 +245,21 @@ export interface LifetimeTrade {
   readonly savedAtHour: number
 }
 
+/** Breaks of one kind: how many, and the tokens they wrote again. */
+export interface Rewrites {
+  readonly count: number
+  readonly wasted: number
+}
+
+/**
+ * The breaks of requests the pool sent on another login than the session's request before: `warm`, the cache still
+ * lived at the move (`login-move`, the move's cost); `lapsed`, it had expired first (`ttl-expiry`, the lifetime's).
+ */
+export interface LoginMoves {
+  readonly warm: Rewrites
+  readonly lapsed: Rewrites
+}
+
 export interface Audit {
   readonly since: number
   readonly overall: Usage
@@ -258,6 +275,7 @@ export interface Audit {
   /** The biggest single breaks. */
   readonly topBreaks: ReadonlyArray<Break>
   readonly shortLifetime: LifetimeTrade
+  readonly loginMoves: LoginMoves
 }
 
 const groupBy = <T, K>(items: ReadonlyArray<T>, key: (item: T) => K): Map<K, Array<T>> => {
@@ -315,6 +333,7 @@ export const audit = (lines: ReadonlyArray<LedgerLine>, options: AuditOptions): 
   const breaks: Array<Break> = []
   const colds: Array<Break> = []
   const sessions: Array<SessionTally> = []
+  const moves: Array<Break> = []
   for (const group of groupBy(scoped, (line) => `${line.host}\u0000${line.sessionID}`).values()) {
     const ordered = group.toSorted((a, b) => a.at - b.at)
     const inWindow: Array<LedgerLine> = []
@@ -330,7 +349,10 @@ export const audit = (lines: ReadonlyArray<LedgerLine>, options: AuditOptions): 
         continue
       }
       const found = detect(before, line)
-      if (found !== undefined) own.push(found)
+      if (found !== undefined) {
+        own.push(found)
+        if (movedLogin(before, line)) moves.push(found)
+      }
     }
     if (inWindow.length === 0) continue
     kept.push(...inWindow)
@@ -374,8 +396,15 @@ export const audit = (lines: ReadonlyArray<LedgerLine>, options: AuditOptions): 
       expiriesInsideHour: insideHour.length,
       savedAtHour: Math.round(insideHour.reduce((sum, entry) => sum + entry.wasted, 0) * (PRICE.write5m - PRICE.read)),
     },
+    loginMoves: { warm: rewrites(moves.filter((entry) => entry.cause === "login-move")), lapsed: rewrites(moves.filter((entry) => entry.cause === "ttl-expiry")) },
   }
 }
+
+/** The pool sent `line` on another login than `previous`. */
+const movedLogin = (previous: LedgerLine, line: LedgerLine): boolean =>
+  Option.exists(Option.all([Option.fromUndefinedOr(previous.login), Option.fromUndefinedOr(line.login)]), ([before, after]) => before !== after)
+
+const rewrites = (breaks: ReadonlyArray<Break>): Rewrites => ({ count: breaks.length, wasted: breaks.reduce((sum, entry) => sum + entry.wasted, 0) })
 
 const percent = (share: number) => `${(share * 100).toFixed(2)}%`
 
@@ -406,6 +435,7 @@ export const renderAudit = (result: Audit): string => {
     ...result.breaks.byCause.map(causeText),
     "cold starts (first request of a session):",
     ...result.coldStarts.map(causeText),
+    `rewrites after a login move: ${result.loginMoves.warm.count + result.loginMoves.lapsed.count}, ${formatTokens(result.loginMoves.warm.wasted + result.loginMoves.lapsed.wasted)} written again (cache warm at the move: ${result.loginMoves.warm.count}, ${formatTokens(result.loginMoves.warm.wasted)}; expired before it: ${result.loginMoves.lapsed.count}, ${formatTokens(result.loginMoves.lapsed.wasted)})`,
     `lifetimes under 1h: ${trade.requests} req wrote ${formatTokens(trade.write)}; at 1h they pay ${formatTokens(trade.extraAtHour)} more and save ${formatTokens(trade.savedAtHour)} on ${trade.expiriesInsideHour} expiries inside the hour (input-token equivalents)`,
     "top sessions by wasted writes:",
     ...result.topSessions.map(

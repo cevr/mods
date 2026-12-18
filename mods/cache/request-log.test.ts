@@ -39,6 +39,23 @@ describe("judge", () => {
     })
   })
 
+  // The daily riff, 2026-12-17/18: a move after a dead prefix is the lifetime's cost, a move off a prefix a keep-warm ping
+  // held is the move's. The line names the login it left either way, so the moves can be counted apart.
+  test("a move after the lifetime ran out: expired, naming the login it left; after a ping that renewed it: login", () => {
+    const moved = sent(30 * MINUTE + 30_000, { login: "b" })
+    expect(judge(previous({ ttlMs: 5 * MINUTE, login: "a" }), moved, tokens(325_000, 0, 325_000), false)).toEqual({
+      cause: "expired",
+      gapMs: 30 * MINUTE + 30_000,
+      missed: 40_000,
+      from: "a",
+    })
+    const pinged: Previous = { ...previous({ ttlMs: 5 * MINUTE, login: "a" }), warmedAt: 27 * MINUTE }
+    expect(judge(pinged, moved, tokens(325_000, 0, 325_000), false)).toEqual({ cause: "login", gapMs: 30 * MINUTE + 30_000, missed: 40_000, from: "a" })
+    // The ping renews the lifetime, not more: past it from the ping, the move is the lifetime's again.
+    expect(judge({ ...pinged, warmedAt: 20 * MINUTE }, moved, tokens(325_000, 0, 325_000), false).cause).toBe("expired")
+    expect(judge(pinged, sent(30 * MINUTE + 30_000, { login: "a" }), tokens(325_000, 324_000, 1_000), false).cause).toBe("hit")
+  })
+
   test("inside the lifetime with ~3k read: the changed segment and the tokens before it", () => {
     const judged = judge(previous(), sent(MINUTE, { segments: segments(prompt("Saturday")) }), tokens(40_000, 3_000, 37_000), false)
     expect(judged).toMatchObject({ cause: "prefix", missed: 37_000, change: { segment: "system[0] ¶2", head: "Today is Saturday." } })

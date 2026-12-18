@@ -5,7 +5,7 @@
 // causes over the `dotfiles-opencode.cache` RPC, to name which segment of a
 // changed prefix changed. The RPC definition is the wire contract, kept byte
 // for byte.
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 import { firstChange, type Change, type Segment } from "./fingerprint.ts"
 import { NOISE_FLOOR_TOKENS } from "./miss.ts"
 
@@ -43,8 +43,11 @@ export interface Tokens {
  *   lifetime. The first primary request after a compaction (its prefix is the
  *   new summary on either model) and a request past the lifetime (the old
  *   cache had expired) are judged as on the same model.
- * - `expired`: it went out after the previous request's lifetime ran out.
- * - `login`: inside the lifetime, the pool sent it on another login.
+ * - `expired`: it went out after the previous request's lifetime ran out, counted
+ *   from the newest keep-warm ping that read its cache since (`Previous.warmedAt`).
+ *   Sent on another login, the line still names the login it left (`from`): the
+ *   cache was gone before the move, so the move is not its cause.
+ * - `login`: inside the lifetime (a ping's included), the pool sent it on another login.
  * - `compaction`: inside the lifetime, it is a compaction's summary request, or
  *   the first request after a compaction.
  * - `prefix`: inside the lifetime, on one login, its prompt changed: `change`
@@ -87,7 +90,7 @@ export const LedgerLine = Schema.Struct({
   missed: Schema.optionalKey(Schema.Number),
   cause: Cause,
   change: Schema.optionalKey(ChangeSchema),
-  /** The login the previous request went out on, when the pool moved this one. */
+  /** The login the previous request went out on, when the pool moved this one (`login`, or `expired` after a move). */
   from: Schema.optionalKey(Schema.String),
   /**
    * The previous request was read back from the ledger (`Kept`): another
@@ -102,6 +105,8 @@ export type LedgerLine = typeof LedgerLine.Type
 export interface Previous {
   readonly sent: Sent
   readonly tokens: Tokens
+  /** The newest keep-warm ping that read the session's cache after `sent` went out: its lifetime runs from there. */
+  readonly warmedAt?: number
 }
 
 const SegmentSchema = Schema.Struct({
@@ -129,6 +134,7 @@ export const Kept = Schema.Struct({
   }),
   tokens: Schema.Struct({ prompt: Schema.Number, read: Schema.Number, write: Schema.Number }),
   compacted: Schema.Boolean,
+  warmedAt: Schema.optionalKey(Schema.Number),
 })
 export type Kept = typeof Kept.Type
 
@@ -151,15 +157,18 @@ export interface Judgement {
 export const judge = (previous: Previous | undefined, sent: Sent, tokens: Tokens, compacted: boolean): Judgement => {
   if (previous === undefined) return { cause: "first" }
   const gapMs = Math.max(0, sent.at - previous.sent.at)
-  if (sent.model !== previous.sent.model && !(compacted && sent.kind === "primary") && gapMs <= previous.sent.ttlMs) return { cause: "model", gapMs }
+  // A keep-warm ping that read the cache renewed it for its lifetime: the wait that counts runs from the newest one.
+  const lapsed = sent.at - Math.max(previous.sent.at, Option.getOrElse(Option.fromUndefinedOr(previous.warmedAt), () => previous.sent.at)) > previous.sent.ttlMs
+  // The login the pool moved the request from, when it moved it.
+  const left = Option.filter(Option.fromUndefinedOr(previous.sent.login), (login) => Option.exists(Option.fromUndefinedOr(sent.login), (now) => now !== login))
+  if (sent.model !== previous.sent.model && !(compacted && sent.kind === "primary") && !lapsed) return { cause: "model", gapMs }
   if (tokens.read + tokens.write === 0 && previous.tokens.read + previous.tokens.write === 0) return { cause: "uncached", gapMs }
   const missed = Math.min(previous.tokens.prompt, tokens.prompt) - tokens.read
   if (missed <= NOISE_FLOOR_TOKENS) return { cause: "hit", gapMs }
-  if (gapMs > previous.sent.ttlMs) return { cause: "expired", gapMs, missed }
+  if (lapsed) return { cause: "expired", gapMs, missed, ...Option.match(left, { onNone: () => ({}), onSome: (from) => ({ from }) }) }
   const change = firstChange(previous.sent.segments, sent.segments)
   const evidence = { gapMs, missed, ...(change === undefined ? {} : { change }) }
-  if (sent.login !== undefined && previous.sent.login !== undefined && sent.login !== previous.sent.login)
-    return { cause: "login", ...evidence, from: previous.sent.login }
+  if (Option.isSome(left)) return { cause: "login", ...evidence, from: left.value }
   if (compacted || sent.kind === "compaction") return { cause: "compaction", ...evidence }
   return { cause: change === undefined ? "unchanged" : "prefix", ...evidence }
 }

@@ -516,6 +516,33 @@ describe("the cache ledger plugin", () => {
         }),
       ))
 
+    // The daily riff, 2026-12-18: a move off a cache a ping held is the move's cost; the ledger filed it as an expiry.
+    for (const [name, pinged, cause] of [
+      ["after a ping that read its cache is a login move", true, "login"],
+      ["with no ping, past its lifetime, is an expiry naming the login it left", false, "expired"],
+    ] as const) {
+      test(`a request the pool moved 30 minutes ${name}`, () =>
+        onTestClock(
+          Effect.gen(function* () {
+            const ledger = Memory.make()
+            const plugin = yield* start(ledger, Option.some({ body: withPrompt, ttl: "1h" }))
+            yield* plugin.send("ses_root", body("Friday", 3), { ttl: "1h", login: "cred-a" })
+            yield* plugin.ended("ses_root", "msg_1", 0, 40_000)
+            if (pinged) plugin.running.add("ses_child_1")
+            yield* plugin.emit("session.execution.succeeded", { sessionID: "ses_root" })
+            yield* TestClock.adjust(55 * MINUTE)
+            yield* settle
+            yield* settle
+            yield* settle
+            expect(plugin.pings.length).toBe(Number(pinged))
+            yield* TestClock.adjust(30 * MINUTE)
+            yield* plugin.send("ses_root", body("Friday", 3), { ttl: "1h", login: "cred-b" })
+            yield* plugin.ended("ses_root", "msg_2", 0, 40_000)
+            expect(ledger.lines[1]).toMatchObject({ cause, login: "cred-b", from: "cred-a" })
+          }),
+        ))
+    }
+
     test("a ping the pool would send for another lifetime is refused: it would write a new cache (mods/cache/ping-guard.test.ts has every case)", () =>
       onTestClock(
         Effect.gen(function* () {
