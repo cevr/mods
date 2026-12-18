@@ -1824,19 +1824,14 @@ export const make = <R = never,>(
           if (!headers.has("x-opencode-session")) headers.set("x-opencode-session", sent.session)
           const upstream = new Request(`${base.value}${sent.path}`, { method: "POST", headers, body: sent.body.slice(), signal: sent.signal })
           const event = { kind: "primary" as const, sessionID, agent: "box", model: { providerID, id: boxModelOf(sent.body) }, request: upstream }
-          // The request is a step of its session, as a local one's (session.step.started): busy until it ends.
-          yield* withPool((pool) => pool.stepStarted(sessionID, providerID, "session"))
-          const held = yield* directPlace(event, requestCarrier(upstream))
-          if (Option.isSome(held)) return { kind: "held" as const, until: held.value.retryAt }
-          if (Option.isNone(sentPlacementOf(upstream))) return yield* new UpstreamFailed({ reason: `the pool has no ${providerID} login to send it on` })
-          const answered = { ...event, response: yield* sendUpstream(upstream, sent.body, sent.signal) }
-          yield* onResponse(answered)
-          const response = answered.response
           // The step ends with its answer, however it ends, and counts as a local step does (session.step.ended:
           // Model.stepEnded keeps its spend, tallies its tokens and prices its load): the tokens the provider reported,
-          // none when its usage never arrived (an aborted stream, a refusal), as a local step's tokens never reported.
+          // none when its usage never arrived (an aborted stream, a refusal, a hold), as a local step's tokens never reported.
           const used = usageReader()
+          let ended = false
           const stepEnded = Effect.gen(function* () {
+            if (ended) return
+            ended = true
             const read = used.read()
             const at = yield* Clock.currentTimeMillis
             const messageID = `box_${Option.getOrElse(read.id, () => `${sessionID}_${at}_${(boxSteps += 1)}`)}`
@@ -1844,12 +1839,29 @@ export const make = <R = never,>(
             const cost = Option.match(read.tokens, { onNone: () => 0, onSome: (tokens) => costOf(event.model.id, tokens) })
             yield* withPool((pool) => pool.stepEnded(sessionID, cost, messageID, Option.getOrUndefined(usage)))
           })
+          // The request is a step of its session, as a local one's (session.step.started): busy until it ends.
+          yield* withPool((pool) => pool.stepStarted(sessionID, providerID, "session"))
+          const placedAnswer = yield* Effect.gen(function* () {
+            const held = yield* directPlace(event, requestCarrier(upstream))
+            if (Option.isSome(held)) return { kind: "held" as const, until: held.value.retryAt }
+            if (Option.isNone(sentPlacementOf(upstream))) return yield* new UpstreamFailed({ reason: `the pool has no ${providerID} login to send it on` })
+            const answered = { ...event, response: yield* sendUpstream(upstream, sent.body, sent.signal) }
+            yield* onResponse(answered)
+            return { kind: "answered" as const, response: answered.response }
+          }).pipe(Effect.onError(() => stepEnded.pipe(Effect.ignoreCause)))
+          if (placedAnswer.kind === "held") {
+            yield* stepEnded.pipe(Effect.ignoreCause)
+            return placedAnswer
+          }
+          const response = placedAnswer.response
           return {
             kind: "sent" as const,
             status: response.status,
             headers: Object.fromEntries(["content-type", "retry-after"].flatMap((name) => Option.toArray(Option.map(Option.fromNullishOr(response.headers.get(name)), (value) => [name, value] as const)))),
             chunks: Stream.fromReadableStream({ evaluate: () => Option.getOrElse(Option.fromNullishOr(response.body), () => new ReadableStream<Uint8Array>()), onError: (cause) => new UpstreamFailed({ reason: String(cause) }) }).pipe(
               Stream.tap((chunk) => Effect.sync(() => used.feed(chunk))),
+              // Counted before the box reads the answer's end, so what it does next sees it; an abort counts it as it ends.
+              Stream.concat(Stream.drain(Stream.fromEffect(stepEnded.pipe(Effect.ignoreCause)))),
               Stream.ensuring(stepEnded.pipe(Effect.ignoreCause)),
             ),
           }

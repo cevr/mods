@@ -26,7 +26,7 @@ describe("cmd/pool/box-endpoint/usage.ts", () => {
       expect(read).toEqual({ id: Option.some("chatcmpl_1"), tokens: Option.some(TOKENS) })
     }
   })
-  test("a whole body's usage; DeepSeek's cache-hit name too", () => {
+  test("a whole body's usage; the other cache-hit name too", () => {
     expect(readAll([json({ id: "chatcmpl_2", choices: [], usage: USAGE })])).toEqual({ id: Option.some("chatcmpl_2"), tokens: Option.some(TOKENS) })
     expect(tokensOfUsage({ prompt_tokens: 50, completion_tokens: 5, prompt_cache_hit_tokens: 10 })).toEqual({ input: 40, cacheRead: 10, cacheWrite: 0, output: 5 })
   })

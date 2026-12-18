@@ -1,17 +1,17 @@
-// What a box's completion used, read from the provider's answer as it passes to the box: the usage block an
-// OpenAI-compatible provider sends (a non-streamed body's, or the streamed chunk that carries one), its completion id,
+// What a box's completion used, read from the provider's answer as it passes to the box: the usage block a
+// chat-completions provider sends (a non-streamed body's, or the streamed chunk that carries one), its completion id,
 // and its price by the pool's own data. The pool counts it as a local step's (Model.stepEnded), the same code.
 import { Option, Schema } from "effect"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
 import { priceOf } from "@dotfiles/opencode-pool/provider/domain"
-import { PROVIDERS } from "@dotfiles/opencode-pool/provider/registry"
+import { PROVIDERS } from "@dotfiles/opencode-pool/provider/catalog"
 
 const Count = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
 const Usage = Schema.Struct({
   prompt_tokens: Count,
   completion_tokens: Count,
   prompt_tokens_details: Schema.optionalKey(Schema.NullOr(Schema.Struct({ cached_tokens: Schema.optionalKey(Schema.NullOr(Count)) }))),
-  /** DeepSeek's own name for the cached part of the prompt. */
+  /** Another name some models' hosts give the cached part of the prompt. */
   prompt_cache_hit_tokens: Schema.optionalKey(Schema.NullOr(Count)),
 })
 const Part = Schema.fromJsonString(Schema.Struct({ id: Schema.optionalKey(Schema.String), usage: Schema.optionalKey(Schema.NullOr(Usage)) }))
