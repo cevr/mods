@@ -183,7 +183,7 @@ import { STATUS } from "@dotfiles/opencode-status/status"
 import { type PoolPath, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpoint"
 import { BOX_UPSTREAMS, boxModelOf, decodeBoxClose, decodeBoxOpen, grantJson } from "./box-endpoint/upstreams.ts"
 import { type BoxComposition, boxServices, type BoxServices, LIVE_BOX } from "./box-endpoint/compose.ts"
-import { stepCost, usageReader, type CatalogCost } from "./box-endpoint/usage.ts"
+import { stepCost, usageReader, wireOf, type CatalogCost } from "./box-endpoint/usage.ts"
 
 export { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 
@@ -1829,7 +1829,7 @@ export const make = <R = never,>(
           // The step ends with its answer, however it ends, and counts as a local step does (session.step.ended:
           // Model.stepEnded keeps its spend, tallies its tokens and prices its load): the tokens the provider reported,
           // none when its usage never arrived (an aborted stream, a refusal, a hold), as a local step's tokens never reported.
-          const used = usageReader()
+          const used = usageReader(wireOf(sent.path))
           let ended = false
           const stepEnded = Effect.gen(function* () {
             if (ended) return

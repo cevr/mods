@@ -13,7 +13,7 @@
 // 429 with a Retry-After, sent nowhere.
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Database } from "bun:sqlite"
-import { Config, Console, Effect, FileSystem, Match, Path, Schema, Stream } from "effect"
+import { Clock, Config, Console, Effect, FileSystem, Match, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { describe, expect, it } from "effect-bun-test"
 import { ROOT } from "../scripts/agents.ts"
@@ -32,6 +32,7 @@ const Seen = Schema.fromJsonString(Schema.Struct({
   warnings: Schema.Array(Schema.String),
 }))
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
+const bodyText = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 const out = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.mkString)
 
 /** The operator's read of the kept spends: rows by provider, and each row's tokens (spends.db, read only). */
@@ -78,12 +79,13 @@ describe.skipIf(!forkRuns)("a box's Anthropic requests counted by the home pool"
         "pool-fixture-sdk": [externalInput(path.join(fork, "packages/sdk/src/effect/index.ts"))],
       } } }))
       const account = fakeAccount()
-      const asks = (request: FakeRequestInfo, words: string) => toJson(request.body).includes(words)
+      const resetAt = (yield* Clock.currentTimeMillis) + 3 * HOUR
+      const asks = (request: FakeRequestInfo, words: string) => bodyText(request.body).includes(words)
       const fake = yield* Effect.acquireRelease(
         Effect.sync(() => startFakeAnthropic({
           accounts: { first: account },
           script: (request) => Match.value(asks(request, REFUSE)).pipe(
-            Match.when(true, () => ({ kind: "usage-429" as const, claim: "five_hour" as const, resetAt: Date.now() + 3 * HOUR })),
+            Match.when(true, () => ({ kind: "usage-429" as const, claim: "five_hour" as const, resetAt })),
             Match.orElse(() => ({ kind: "ok" as const, text: "ok", usage: USAGE })),
           ),
           stalls: (request) => asks(request, SLOW),
@@ -138,9 +140,12 @@ describe.skipIf(!forkRuns)("a box's Anthropic requests counted by the home pool"
       // The operator's status line: one local turn and one box message of the same model and usage move it alike, by the
       // catalog's price of that usage.
       const load = (status: typeof Status.Type) => status.anthropic.accounts.reduce((total, each) => total + each.load, 0)
-      const moved = { byLocal: load(seen.afterLocal) - load(seen.start), byBox: load(seen.afterBox) - load(seen.afterLocal) }
+      // The rest (the whole message, the aborted stream, the refusal, the hold) move it by the one message that ended:
+      // each step is counted once, and one that never ended or never went is counted as nothing.
+      const moved = { byLocal: load(seen.afterLocal) - load(seen.start), byBox: load(seen.afterBox) - load(seen.afterLocal), byRest: load(seen.after) - load(seen.afterBox) }
       yield* Console.log(`anthropic: status load moved: ${toJson(moved)}; price ${PRICE}`)
       expect(moved.byLocal, toJson(moved)).toBeCloseTo(PRICE, 12)
       expect(moved.byBox, toJson(moved)).toBeCloseTo(moved.byLocal, 12)
+      expect(moved.byRest, toJson(moved)).toBeCloseTo(moved.byLocal, 12)
     }).pipe(Effect.scoped))
 })

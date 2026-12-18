@@ -1,8 +1,9 @@
-// What a box's completion used, read from the provider's answer as it passes to the box: the usage block a
-// chat-completions provider sends (a non-streamed body's, or the streamed chunk that carries one), its completion id,
-// and the cost it reported. The pool counts it as a local step's (Model.stepEnded), the same code, at the cost a local
+// What a box's completion used, read from the provider's answer as it passes to the box, one reader per wire: the
+// usage block a chat-completions provider sends (a non-streamed body's, or the streamed chunk that carries one), or
+// the usage a Messages provider sends (a whole message's, or a stream's `message_start` and closing `message_delta`);
+// its completion id, and the cost it reported. The pool counts it as a local step's (Model.stepEnded), the same code, at the cost a local
 // step of the same model and usage carries: OpenCode's (`stepCost`), never a price of the pool's own.
-import { Array as Arr, Option, Schema } from "effect"
+import { Array as Arr, Match, Option, Schema } from "effect"
 import type { Tokens } from "@dotfiles/opencode-pool/limits"
 
 const Count = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
@@ -57,23 +58,116 @@ export interface WireUsage {
   readonly charged: Option.Option<number>
 }
 
-/** Reads an answer's chunks as they pass (`feed`), and what it said it used when it ends (`read`). */
-export const usageReader = () => {
-  const decoder = new TextDecoder()
-  let pending = ""
-  let streamed = false
+/** The wire a box's request and its answer speak, read from the request's path: Messages (`…/messages`), else chat completions. */
+export type Wire = "chat-completions" | "messages"
+export const wireOf = (path: string): Wire =>
+  Match.value(path.split("?")[0]?.endsWith("/messages")).pipe(
+    Match.when(true, (): Wire => "messages"),
+    Match.orElse((): Wire => "chat-completions"),
+  )
+
+/** One wire's reading: each JSON payload of the answer (`take`: a stream's data line, or a whole body), and what it said at the end. */
+interface WireReading {
+  readonly take: (text: string) => void
+  readonly said: () => WireUsage
+}
+
+const chatCompletions = (): WireReading => {
   let id = Option.none<string>()
   let tokens = Option.none<Tokens>()
   let charged = Option.none<number>()
-  const take = (text: string) => {
-    for (const part of Option.toArray(partOf(text))) {
-      if (Option.isNone(id)) id = Option.fromUndefinedOr(part.id)
-      for (const usage of Option.toArray(Option.fromNullishOr(part.usage))) {
-        tokens = Option.some(tokensOfUsage(usage))
-        charged = chargedOf(usage.cost)
+  return {
+    take: (text) => {
+      for (const part of Option.toArray(partOf(text))) {
+        if (Option.isNone(id)) id = Option.fromUndefinedOr(part.id)
+        for (const usage of Option.toArray(Option.fromNullishOr(part.usage))) {
+          tokens = Option.some(tokensOfUsage(usage))
+          charged = chargedOf(usage.cost)
+        }
       }
-    }
+    },
+    said: () => ({ id, tokens, charged }),
   }
+}
+
+const Tally = Schema.optionalKey(Schema.NullOr(Count))
+const MessagesCounts = {
+  input_tokens: Tally,
+  output_tokens: Tally,
+  cache_read_input_tokens: Tally,
+  cache_creation_input_tokens: Tally,
+}
+const MessagesUsage = Schema.Struct({
+  ...MessagesCounts,
+  /** A server-side loop's turns (a tool the provider ran, a compaction): the usage is their sum, as OpenCode reads it. */
+  iterations: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.Struct(MessagesCounts)))),
+  /** What the endpoint says it charged, in USD, read as the chat-completions one is. */
+  cost: Schema.optionalKey(Schema.Unknown),
+})
+const MessagesPart = Schema.fromJsonString(Schema.Struct({
+  type: Schema.optionalKey(Schema.String),
+  id: Schema.optionalKey(Schema.String),
+  message: Schema.optionalKey(Schema.Struct({ id: Schema.optionalKey(Schema.String), usage: Schema.optionalKey(Schema.NullOr(MessagesUsage)) })),
+  usage: Schema.optionalKey(Schema.NullOr(MessagesUsage)),
+}))
+const messagesPartOf = Schema.decodeUnknownOption(MessagesPart)
+type Counted = "input_tokens" | "output_tokens" | "cache_read_input_tokens" | "cache_creation_input_tokens"
+const COUNTED: ReadonlyArray<Counted> = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+
+/** A Messages usage's tally of `name`, the sum of its iterations' when it lists any (OpenCode's Messages protocol, `mapUsage`); none when it never names it. */
+const tallyOf = (usage: typeof MessagesUsage.Type, name: Counted) => {
+  const turns = Option.getOrElse(Option.filter(Option.fromNullishOr(usage.iterations), Arr.isReadonlyArrayNonEmpty), () => [usage])
+  const named = turns.flatMap((turn) => Option.toArray(Option.fromNullishOr(turn[name])))
+  return Option.map(Option.liftPredicate(named, Arr.isReadonlyArrayNonEmpty), (counts) => counts.reduce((total, count) => total + count, 0))
+}
+
+/**
+ * Messages: the usage comes at the stream's `message_start` (the prompt's) and again at its closing `message_delta`
+ * (the totals), each tally the latest that names it, as OpenCode merges them (its Messages protocol's `mergeUsage`); a
+ * whole message carries it once. Tokens are read once the answer ends (its `message_delta`, or a whole message), as a
+ * local step counts only a step that finished: a stream cut before its end said nothing.
+ */
+const messages = (): WireReading => {
+  let id = Option.none<string>()
+  let ended = false
+  let charged = Option.none<number>()
+  const tallies = new Map<Counted, number>()
+  const merge = (usage: typeof MessagesUsage.Type) => {
+    for (const name of COUNTED) {
+      for (const count of Option.toArray(tallyOf(usage, name))) tallies.set(name, count)
+    }
+    charged = Option.orElse(chargedOf(usage.cost), () => charged)
+  }
+  const tally = (name: Counted) => Option.getOrElse(Option.fromUndefinedOr(tallies.get(name)), () => 0)
+  return {
+    take: (text) => {
+      for (const part of Option.toArray(messagesPartOf(text))) {
+        const message = Option.fromUndefinedOr(part.message)
+        if (Option.isNone(id)) id = Option.orElse(Option.flatMap(message, (each) => Option.fromUndefinedOr(each.id)), () => Option.fromUndefinedOr(part.id))
+        for (const usage of Option.toArray(Option.flatMap(message, (each) => Option.fromNullishOr(each.usage)))) merge(usage)
+        for (const usage of Option.toArray(Option.fromNullishOr(part.usage))) merge(usage)
+        if (part.type === "message_delta" || part.type === "message") ended = true
+      }
+    },
+    said: () => ({
+      id,
+      tokens: Option.map(Option.liftPredicate(ended, (value) => value), (): Tokens => ({
+        input: tally("input_tokens"),
+        cacheRead: tally("cache_read_input_tokens"),
+        cacheWrite: tally("cache_creation_input_tokens"),
+        output: tally("output_tokens"),
+      })),
+      charged: Option.flatMap(Option.liftPredicate(ended, (value) => value), () => charged),
+    }),
+  }
+}
+
+/** Reads an answer's chunks as they pass (`feed`), and what it said it used when it ends (`read`), by its wire's reader. */
+export const usageReader = (wire: Wire = "chat-completions") => {
+  const reading = Match.value(wire).pipe(Match.when("messages", messages), Match.orElse(chatCompletions))
+  const decoder = new TextDecoder()
+  let pending = ""
+  let streamed = false
   const lines = (final: boolean) => {
     const all = pending.split("\n")
     // A last line not yet ended waits for the next chunk; at the end it is read too.
@@ -82,20 +176,22 @@ export const usageReader = () => {
     for (const line of all) {
       if (!line.startsWith("data:")) continue
       streamed = true
-      take(line.slice("data:".length).trim())
+      reading.take(line.slice("data:".length).trim())
     }
   }
+  // A stream opens with a data line, or (Messages) with its event's name before it.
+  const framed = () => streamed || pending.startsWith("data:") || pending.startsWith("event:")
   return {
     feed: (chunk: Uint8Array) => {
       pending += decoder.decode(chunk, { stream: true })
       if (pending.length > BODY_LIMIT) pending = pending.slice(-BODY_LIMIT)
-      if (streamed || pending.startsWith("data:")) lines(false)
+      if (framed()) lines(false)
     },
     read: (): WireUsage => {
       pending += decoder.decode()
-      if (streamed || pending.startsWith("data:")) lines(true)
-      else take(pending)
-      return { id, tokens, charged }
+      if (framed()) lines(true)
+      else reading.take(pending)
+      return reading.said()
     },
   }
 }

@@ -1,3 +1,4 @@
+import { Option } from "effect"
 import { stamp } from "./hang-guard.ts"
 /**
  * A fake Anthropic API on a loopback port, for the pool's deterministic
@@ -390,10 +391,10 @@ export const startFakeAnthropic = (options: FakeAnthropicOptions): FakeAnthropic
     const answer = script({ account, index, body })
     const quota = quotaOf(account)
     const base = { "request-id": `req_fake_${index}` }
-    if (options.stalls?.({ account, index, body }) === true) {
+    if (Option.getOrElse(Option.map(Option.fromUndefinedOr(options.stalls), (stalls) => stalls({ account, index, body })), () => false)) {
       record(request, path, account, 200, model, body)
       const opening = sse([
-        { type: "message_start", message: { id: `msg_fake_stalled_${index}`, type: "message", role: "assistant", model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
+        { type: "message_start", message: { id: `msg_fake_stalled_${index}`, type: "message", role: "assistant", model, content: [], usage: { input_tokens: 100, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } },
         { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
         { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "fake: " } },
       ])

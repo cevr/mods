@@ -12,7 +12,7 @@
 import { testHostOptions } from "../../scripts/test-host.ts"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Clock, Config, Data, Effect, FileSystem, Option, Path, Predicate, Result, Schema, Schedule, Scope, Stdio, Stream } from "effect"
+import { Clock, Config, Console, Data, Effect, FileSystem, Option, Path, Predicate, Result, Schema, Schedule, Scope, Stdio, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { OpenCode as sdk } from "pool-fixture-sdk"
 import { hangGuard } from "../hang-guard.ts"
@@ -126,7 +126,7 @@ const run = (base: string, pool: string, auth: string, host: Sdk) => Effect.gen(
       Effect.timeout(hangGuard("local-fixture")),
     )
     // The plugins load at the location as it is first used: the pool's RPC answers once they have.
-    yield* status.pipe(Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 50 }), Effect.tapError(() => Effect.sync(() => console.error(warnings.join("\n")))))
+    yield* status.pipe(Effect.retry({ schedule: Schedule.spaced("200 millis"), times: 50 }), Effect.tapError(() => Console.error(warnings.join("\n"))))
     const opened = yield* call(HAND, "boxOpen", { box: BOX, session: boxSession.id, providers: ["anthropic"] })
     const port = yield* Schema.decodeUnknownEffect(Schema.Struct({ homePort: Schema.Finite }))(opened).pipe(
       Effect.mapError(() => new FixtureFailure({ message: `the box was not opened: ${serialize(opened)}` })),
