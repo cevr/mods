@@ -1,8 +1,15 @@
 // The reference workload the CPU budget is calibrated by (sim/calibration.ts): a small fixed simulation, run
-// through the seed runner (`once`) as a simulated file's seeds are. A world with the wake plugin and its memory
-// runner; a session asks for a job, the job ends, its letter wakes the session, a second job is killed, over
-// `ROUNDS` rounds, on each of the seeds `REFERENCE_SEEDS`. Seeded and wall-free (the world's clock), single
-// threaded, no I/O: what it computes is the same on every host, only the CPU time it takes differs.
+// through the seed runner (`once`) as a simulated file's seeds are. A world with the wake and idle-compaction
+// plugins and the wake's memory runner; a session asks for a job, the job ends, its letter wakes the session, a second
+// job is killed, over `ROUNDS` rounds, on each of `REFERENCE_SEEDS` (each seed's world kept to the run's end by
+// sim/calibrate.ts, as a file's heap grows over its seeds). Seeded and wall-free (the world's clock), on one thread of
+// JavaScript, no I/O: what it computes is the same on every host; only the CPU time it takes differs.
+//
+// Its shape follows what the heavy simulated files spend CPU on. Measured 2026-12-18 on an 8-vCPU Linux box against
+// the reference host: allocation runs 3.2x slower there, Effect fibers 2.1-2.6x, Schema decoding 2.1x, JSON and
+// regular expressions over long text 1.5-1.6x; the heavy files ran 1.85-2.12x. A few long conversations (the string
+// kind) read 1.34-1.49x; many fresh worlds of few rounds each (plugin loads, layers, fibers: the files' kind), each
+// run in a fresh process as a file's seeds are, read 1.81x.
 import { Effect } from "effect"
 import * as MemoryRunner from "@dotfiles/opencode-wake/memory/runner"
 import { WAKES } from "@dotfiles/opencode-wake/wake"
@@ -10,9 +17,9 @@ import * as Plugins from "./plugins.ts"
 import * as World from "./world.ts"
 
 /** The seeds one run of the workload plays. */
-export const REFERENCE_SEEDS: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+export const REFERENCE_SEEDS: ReadonlyArray<number> = Array.from({ length: 32 }, (_, index) => index + 1)
 /** Job rounds a seed plays. */
-export const ROUNDS = 6
+export const ROUNDS = 3
 
 const WORK = "/scratch/reference"
 
@@ -46,6 +53,7 @@ export const reference = (seed: number) =>
     const runner = MemoryRunner.empty()
     const world = World.make({ seed, script: (request) => (request.kind === "title" ? World.say("Reference") : reply(request.text)) })
     yield* world.load(Plugins.wake(world, runner), { directory: WORK, options: { backstop: "off" } })
+    yield* world.load(Plugins.idleCompact, { directory: WORK, options: { ttlSeconds: 20, shortMarginSeconds: 5, thresholdTokens: 50 } })
     const session = yield* world.session(WORK)
     const idle = () => world.sessions.get(session)?.running !== true
     const replies = () => world.messages(session).flatMap(replyText)
@@ -64,4 +72,5 @@ export const reference = (seed: number) =>
       yield* world.prompt(session, `step-kill-${round}`).pipe(Effect.andThen(world.until(() => idle() && replies().includes(`Killed ${round}.`), 60_000)))
       yield* world.advance(12_000)
     }
+    return world
   })

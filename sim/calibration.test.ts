@@ -6,12 +6,12 @@ import { BASE_MS, CAP, calibrate, calibrationLine, decode, encode, limitText, RE
 import { REFERENCE_SEEDS, reference } from "./reference.ts"
 import { below, generator } from "./runtime.ts"
 
-/** `count` generated hosts: runs' CPU times (ms) around a reference time, from 0.5 to 2 times it. */
+/** `count` generated hosts: runs' CPU times (ms) around a reference time, from 0.5 to 3 times it. */
 const hosts = (count: number) => {
   const random = generator("calibration")
   return Array.from({ length: count }, () => {
     const referenceMs = 100 + below(random, 2_000)
-    const runs = Array.from({ length: 1 + below(random, 9) }, () => referenceMs * (0.5 + random.nextDoubleUnsafe() * 1.5))
+    const runs = Array.from({ length: 1 + below(random, 9) }, () => referenceMs * (0.5 + random.nextDoubleUnsafe() * 2.5))
     return { referenceMs, runs }
   })
 }
@@ -39,16 +39,16 @@ describe("a host's calibration", () => {
     expect(calibrate([1_020], 1_000).factor).toBe(1.02)
   })
 
-  test("past 1.5 grants nothing: the host is too slow to judge CPU budgets", () => {
+  test("past 2.5 grants nothing: the host is too slow to judge CPU budgets", () => {
     for (const { referenceMs, runs } of hosts(2_000)) {
       const read = calibrate(runs, referenceMs)
       expect(read._tag).toBe(Math.min(...runs) / referenceMs > CAP ? "TooSlow" : "Scaled")
       if (read._tag === "Scaled") expect(read.factor).toBeLessThanOrEqual(CAP)
     }
-    const slow = calibrate([1_600], 1_000)
+    const slow = calibrate([2_600], 1_000)
     expect(slow._tag).toBe("TooSlow")
-    expect(tooSlow(slow)).toBe("this host is too slow to judge CPU budgets (factor 1.600)")
-    expect(calibrate([1_500], 1_000)._tag).toBe("Scaled")
+    expect(tooSlow(slow)).toBe("this host is too slow to judge CPU budgets (factor 2.600)")
+    expect(calibrate([2_500], 1_000)._tag).toBe("Scaled")
   })
 
   test("is the same for every file: one factor, the base budget times it", () => {

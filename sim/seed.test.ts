@@ -90,9 +90,9 @@ describe("the seed runner's budget", () => {
 
   simulationTest("a host too slow to judge fails a file past the base, and a file within the base never reads the factor",
     Effect.gen(function* () {
-      const slow = calibrate([800], 500)
+      const slow = calibrate([1_300], 500)
       const { failed } = yield* run(Effect.void, 40, 60, SETTLED, slow)
-      expect(failed).toContain("sim/budget-probe.sim.test.ts: this host is too slow to judge CPU budgets (factor 1.600)")
+      expect(failed).toContain("sim/budget-probe.sim.test.ts: this host is too slow to judge CPU budgets (factor 2.600)")
       let read = 0
       const spent: SeedSpent = { cpu: 0, wall: 0 }
       let readings = 0

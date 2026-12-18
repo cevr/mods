@@ -41,6 +41,7 @@ import bunfig from "../bunfig.toml"
 import { affected, baseNote, decodeHealth, encodeHealth, failedFiles, landRuns, mergeLegs, ROOTS, type LegSpec, type Repo } from "./merge-check.ts"
 import * as Reach from "./reach.ts"
 import { readsOf } from "./read-declarations.ts"
+import { ENV as CALIBRATION } from "../sim/calibration.ts"
 import { checkCommand, projects, root as ROOT } from "./typecheck.ts"
 import { packagesOf } from "./workspace-packages.ts"
 
@@ -112,12 +113,27 @@ const summary = (name: string, started: number, legs: ReadonlyArray<Leg>): numbe
   return ok ? 0 : 1
 }
 
-/** The link, then the checks at once, then the test legs one after another; answers the exit code. */
+/**
+ * The simulated files' CPU-budget calibration (sim/calibration.ts), measured once a run before the checks load the
+ * host: its line printed, its value handed to the tests in `SIM_CPU_CALIBRATION`. It fails on a host too slow to judge.
+ */
+const calibration = (runner: Runner) =>
+  Promise.resolve(runner({ name: "calibration", argv: [bun, "sim/calibrate.ts"], note: "the simulated files' CPU budget on this host" })).then((leg) => {
+    const lines = leg.output.split("\n")
+    if (lines[0]) say(lines[0])
+    const handed = lines.find((line) => line.startsWith(`${CALIBRATION}=`))
+    if (handed !== undefined) ENV[CALIBRATION] = handed.slice(CALIBRATION.length + 1)
+    return leg
+  })
+
+/** The link, the calibration, then the checks at once, then the test legs one after another; answers the exit code. */
 const linked = async (name: string, runner: Runner, checks: ReadonlyArray<LegSpec>, tests: ReadonlyArray<LegSpec>): Promise<number> => {
   const started = now()
   const link = await runner({ name: "link", argv: [bun, "scripts/link-fork.ts"], note: "" })
   if (!link.ok) return summary(name, started, [link])
-  const legs = [...(await Promise.all(checks.map(runner)))]
+  const calibrated = await calibration(runner)
+  if (!calibrated.ok) return summary(name, started, [link, calibrated])
+  const legs = [calibrated, ...(await Promise.all(checks.map(runner)))]
   for (const leg of tests) legs.push(await runner(leg))
   return summary(name, started, legs)
 }

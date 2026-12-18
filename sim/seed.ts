@@ -9,7 +9,7 @@
 //   together, on the reference host; on a slower one, that times the host's
 //   calibration factor (sim/calibration.ts: a fixed reference workload's CPU
 //   time here over the reference host's, 1 on its class and never under 1,
-//   capped at 1.5, past which the host is too slow to judge and the file
+//   capped at 2.5, past which the host is too slow to judge and the file
 //   fails). The test that passes it fails, saying the CPU and wall time the
 //   file took and the limit with its factor. A file within `BUDGET_MS` never
 //   needs the factor; the first that passes it reads it (`hostCalibration`).

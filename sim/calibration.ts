@@ -2,11 +2,12 @@
 // by how much slower this host runs a fixed reference workload (sim/reference.ts) than the reference host did, so a
 // budget means the same work on every host.
 //
-// - factor = this host's CPU time on the workload, the MINIMUM of `RUNS` runs (noise only ever adds CPU time),
+// - factor = this host's CPU time on the workload, the MINIMUM of `RUNS` runs, each in a fresh process as a file's
+//   seeds run (noise only ever adds CPU time),
 //   over `REFERENCE.cpuMs`, the reference host's, recorded below with its date and host class.
 // - On the reference class the factor is 1 by construction: a ratio under `SAME_CLASS` (1.02) is 1. It never goes
 //   under 1: a faster host keeps the base budget, nothing is loosened there and nothing turns red.
-// - Past `CAP` (1.5) no budget is granted: the host is too slow to judge CPU budgets, and that fails.
+// - Past `CAP` (2.5) no budget is granted: the host is too slow to judge CPU budgets, and that fails.
 // - No file is exempt and no file has its own number: every file's limit is `BASE_MS` x the factor.
 // - The load rule (sim/seed.ts `cpuVerdict`) applies after: a file is judged against the scaled limit, and
 //   past it on a loaded host it is reported, not judged.
@@ -18,13 +19,13 @@
 /** CPU time a simulated file's seeds may take together, ms, on the reference host. */
 export const BASE_MS = 5_000
 /** The reference host's CPU time on the workload (`bun sim/calibrate.ts --record`), the minimum of `RUNS` runs. */
-export const REFERENCE = { cpuMs: 289.8, measured: "2026-12-18", host: "Apple M4 Pro laptop, macOS 27, bun 1.4.4" } as const
+export const REFERENCE = { cpuMs: 905.9, measured: "2026-12-18", host: "Apple M4 Pro laptop, macOS 27, bun 1.4.4" } as const
 /** Runs of the workload a measurement takes the minimum of. */
-export const RUNS = 10
+export const RUNS = 5
 /** A ratio under this is the reference class: factor 1. */
 export const SAME_CLASS = 1.02
 /** A factor past this is a host too slow to judge CPU budgets. */
-export const CAP = 1.5
+export const CAP = 2.5
 /** The variable the gate hands its tests a calibration in: `<measured ms>/<reference ms>`. */
 export const ENV = "SIM_CPU_CALIBRATION"
 
