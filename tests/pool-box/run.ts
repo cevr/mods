@@ -3,7 +3,8 @@
 // opencode.ai. A box grant is opened through the pool's own RPC over the endpoint's real ssh seams, with the fake
 // `ssh` and `instabox` of tests/pool-box/ on PATH (the "box" is a scratch HOME on this machine). Then requests go
 // to the grant's home port, where the box's forward lands, with the token the box holds, as a box's opencode sends them.
-// The key's rolling window is rate-limited from the start: a local session's turn is held, and so is the box's first
+// The box's home session is not the local turn's: its steps are the only ones it has, as on a server where a box works
+// for a session that never ran a turn here. The key's rolling window is rate-limited from the start: a local session's turn is held, and so is the box's first
 // request (the pool's 429 with a Retry-After, nothing sent). The local turn goes out by itself once the window resets
 // and ends (its step is the count a box's must equal). Then the box's: a streamed and a non-streamed completion each
 // with a usage block, a stream the box aborts before its usage, and one the provider refuses (its 429 passed through).
@@ -93,6 +94,9 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   const boxHome = yield* Config.String("POOL_BOX_HOME")
   const directory = path.join(base, "project")
   yield* fs.makeDirectory(directory)
+  // Another location on the same server, as the operator's status read goes to the installed service's resident one.
+  const resident = path.join(base, "resident")
+  yield* fs.makeDirectory(resident)
   const began = yield* Clock.currentTimeMillis
   const reopenAt = began + LIMITED_MS
   const go = fakeGo()
@@ -159,12 +163,25 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
     }))
     yield* client.credential.create({ integrationID: "opencode-go", activate: true, value: { type: "key", key: KEY } })
     const session = yield* client.session.create({ location: { directory }, model: MODEL, title: "Home worker" })
-    const call = (rpcID: string, method: string, input: Schema.JsonObject) => client.rpc.call({ rpcID, method, input, location: { directory } }).pipe(
+    // The box's home session is another, which never runs a local turn: the box's steps are its only ones.
+    const boxSession = yield* client.session.create({ location: { directory }, model: MODEL, title: "Box home" })
+    // A turn at the resident location, which loads the pool's copy there (the installed service's resident location).
+    const residentSession = yield* client.session.create({ location: { directory: resident }, model: MODEL, title: "Resident" })
+    const callAt = (at: string) => (rpcID: string, method: string, input: Schema.JsonObject) => client.rpc.call({ rpcID, method, input, location: { directory: at } }).pipe(
       Effect.map((reply) => Option.getOrNull(Option.orElse(Option.fromUndefinedOr(reply.output), () => Option.fromUndefinedOr(reply.data)))),
     )
-    // A local turn on the same model, held while the window is spent.
-    yield* client.session.prompt({ sessionID: session.id, text: "say ok" })
-    const opened = yield* call(HAND, "boxOpen", { box: BOX, session: session.id })
+    const call = callAt(directory)
+    /** The status line at both locations: where the work ran, and the resident one. */
+    const statuses = Effect.all({ here: call(POOL, "status", {}), resident: callAt(resident)(POOL, "status", {}) })
+    const ended = (sessionID: string) => client.experimental.session.log({ sessionID, follow: true }).pipe(
+      Stream.filterMap((value) => Result.fromOption(typeOf(value), () => "not an event")),
+      Stream.filter(closeOf),
+      Stream.runHead,
+      Effect.timeout(hangGuard("local-fixture")),
+    )
+    // The resident turn, held while the window is spent.
+    yield* client.session.prompt({ sessionID: residentSession.id, text: "say ok" })
+    const opened = yield* call(HAND, "boxOpen", { box: BOX, session: boxSession.id })
     const port = yield* Schema.decodeUnknownEffect(Schema.Struct({ homePort: Schema.Finite }))(opened).pipe(
       Effect.mapError(() => new FixtureFailure({ message: `the box was not opened: ${serialize(opened)}` })),
       Effect.map((read) => read.homePort),
@@ -174,15 +191,16 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
     const sentBeforeHeld = upstream.length
     const held = yield* ask(port, token, message("say ok", true), Option.none())
     const sentAfterHeld = upstream.length
-    // The local turn goes out once the window resets, and ends.
-    const local = yield* client.experimental.session.log({ sessionID: session.id, follow: true }).pipe(
-      Stream.filterMap((value) => Result.fromOption(typeOf(value), () => "not an event")),
-      Stream.filter(closeOf),
-      Stream.runHead,
-      Effect.timeout(hangGuard("local-fixture")),
-    )
-    const before = yield* call(POOL, "status", {})
+    // The resident turn goes out once the window resets, and ends.
+    const residentTurn = yield* ended(residentSession.id)
+    // The operator's status line, read as the verifier reads it (the pool's status RPC, the account's load), at the
+    // resident location and where the work runs; then one local turn, and one box completion, of the same model.
+    const start = yield* statuses
+    yield* client.session.prompt({ sessionID: session.id, text: "say ok" })
+    const local = yield* ended(session.id)
+    const afterLocal = yield* statuses
     const streamed = yield* ask(port, token, message("say ok", true), Option.none())
+    const afterBox = yield* statuses
     const whole = yield* ask(port, token, message("say ok", false), Option.none())
     const aborted = yield* ask(port, token, message("slow", true), Option.some(1))
     const after = yield* call(POOL, "status", {})
@@ -190,7 +208,7 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
     provider.refusing = true
     const refused = yield* ask(port, token, message("say ok", true), Option.none())
     const closed = yield* call(HAND, "boxClose", { box: BOX })
-    return { local: Option.getOrNull(local), opened, held, sentBeforeHeld, sentAfterHeld, streamed, whole, aborted, refused, before, after, closed }
+    return { residentTurn: Option.getOrNull(residentTurn), local: Option.getOrNull(local), opened, held, sentBeforeHeld, sentAfterHeld, streamed, whole, aborted, refused, start, afterLocal, afterBox, after, closed }
   }))
   return { ...outcome, upstream, warnings }
 })

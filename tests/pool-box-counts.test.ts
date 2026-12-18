@@ -11,7 +11,7 @@
 // none, as a local step whose tokens never arrived keeps none; a completion the provider refuses (429) keeps none.
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Database } from "bun:sqlite"
-import { Config, Effect, FileSystem, Path, Schema, Stream } from "effect"
+import { Config, Console, Effect, FileSystem, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { describe, expect, it } from "effect-bun-test"
 import { ROOT } from "../scripts/agents.ts"
@@ -23,9 +23,10 @@ const Asked = Schema.Struct({ status: Schema.Finite, retryAfter: Schema.NullOr(S
 const Account = Schema.Struct({ load: Schema.Finite })
 const Status = Schema.Struct({ "opencode-go": Schema.Struct({ accounts: Schema.Array(Account) }) })
 const Seen = Schema.fromJsonString(Schema.Struct({
-  local: Schema.String, opened: Schema.Struct({ ok: Schema.Boolean }),
+  residentTurn: Schema.String, local: Schema.String, opened: Schema.Struct({ ok: Schema.Boolean }),
   streamed: Asked, whole: Asked, aborted: Asked, refused: Asked, held: Asked, sentBeforeHeld: Schema.Finite, sentAfterHeld: Schema.Finite,
-  before: Status, after: Status, closed: Schema.Struct({ ok: Schema.Boolean }),
+  start: Schema.Struct({ here: Status, resident: Status }), afterLocal: Schema.Struct({ here: Status, resident: Status }),
+  afterBox: Schema.Struct({ here: Status, resident: Status }), after: Status, closed: Schema.Struct({ ok: Schema.Boolean }),
   upstream: Schema.Array(Schema.Struct({ stream: Schema.Boolean, session: Schema.String })), warnings: Schema.Array(Schema.String),
 }))
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
@@ -81,6 +82,7 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
       const raw = yield* fs.readFileString(result)
       const seen = Schema.decodeUnknownSync(Seen)(raw)
       expect(raw).not.toContain(KEY)
+      expect(seen.residentTurn).toBe("session.execution.succeeded")
       expect(seen.local).toBe("session.execution.succeeded")
       expect(seen.opened.ok).toBe(true)
       expect(seen.streamed).toMatchObject({ status: 200, dataLines: 3 })
@@ -98,11 +100,21 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
       // each with the tokens the provider reported.
       const kept = keptSpends(path.join(base, "spends.db"))
       const row = { input: 100, cache_write: 0, cache_read: 20, output: 30 }
-      expect(kept.byProvider, raw).toEqual([{ provider: "go", n: 3 }])
-      expect(kept.rows).toEqual([row, row, row])
+      expect(kept.byProvider, raw).toEqual([{ provider: "go", n: 4 }])
+      expect(kept.rows).toEqual([row, row, row, row])
       expect(kept.accounts).toBe(1)
-      // The status's load of the account rose with the box's.
+      // The operator's status line (the pool's status RPC, the account's load): one local turn and one box completion of
+      // the same model and usage move it alike, each by its step's price.
       const load = (status: typeof Status.Type) => status["opencode-go"].accounts.reduce((total, account) => total + account.load, 0)
-      expect(load(seen.after)).toBeGreaterThan(load(seen.before))
+      // Where the work ran, each moves it by its step's price. At the resident location (the read the verifier made) neither
+      // does: the load is the copy's own, each location's pool copy sums the steps it recorded (mods/pool/accounts.ts).
+      const moved = (at: "here" | "resident") => ({
+        byLocal: load(seen.afterLocal[at]) - load(seen.start[at]),
+        byBox: load(seen.afterBox[at]) - load(seen.afterLocal[at]),
+      })
+      yield* Console.log(`status load moved: ${toJson({ here: moved("here"), resident: moved("resident") })}`)
+      expect(moved("here").byBox, toJson(moved("here"))).toBeCloseTo(moved("here").byLocal, 12)
+      expect(moved("here").byBox).toBeGreaterThan(0)
+      expect(moved("resident"), toJson(moved("resident"))).toEqual({ byLocal: 0, byBox: 0 })
     }).pipe(Effect.scoped))
 })
