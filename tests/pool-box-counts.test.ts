@@ -4,9 +4,11 @@
 // reads them: the pool's kept spends (spends.db beside the limits file: its rows by provider) and the pool's status.
 // A real scratch server (tests/pool-box/run.ts: the fork's SDK host, the real pool plugin, the endpoint's real
 // composition over its real ssh seams with a fake ssh and instabox; a fake OpenCode Go on loopback; nothing reaches
-// opencode.ai or a box): a request while the key is rate-limited is held (429, nothing sent, no spend); a streamed
-// and a non-streamed completion each keep one spend with the tokens the provider reported; a stream the box aborts
-// before its usage arrives keeps none, as a local step whose tokens never arrived keeps none.
+// opencode.ai or a box). While the key's window is spent the box's request is held (the pool's 429 with a Retry-After,
+// nothing sent, no spend) as a local turn is; the local turn's step, once the window resets, keeps one spend, the
+// count a box's must equal. Then the box's: a streamed and a non-streamed completion each keep one spend with the same
+// tokens and account (the same Model.stepEnded keeps both); a stream the box aborts before its usage arrives keeps
+// none, as a local step whose tokens never arrived keeps none; a completion the provider refuses (429) keeps none.
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Database } from "bun:sqlite"
 import { Config, Effect, FileSystem, Path, Schema, Stream } from "effect"
@@ -21,7 +23,8 @@ const Asked = Schema.Struct({ status: Schema.Finite, retryAfter: Schema.NullOr(S
 const Account = Schema.Struct({ load: Schema.Finite })
 const Status = Schema.Struct({ "opencode-go": Schema.Struct({ accounts: Schema.Array(Account) }) })
 const Seen = Schema.fromJsonString(Schema.Struct({
-  opened: Schema.Struct({ ok: Schema.Boolean }), held: Asked, streamed: Asked, whole: Asked, aborted: Asked,
+  local: Schema.String, opened: Schema.Struct({ ok: Schema.Boolean }),
+  streamed: Asked, whole: Asked, aborted: Asked, refused: Asked, held: Asked, sentBeforeHeld: Schema.Finite, sentAfterHeld: Schema.Finite,
   before: Status, after: Status, closed: Schema.Struct({ ok: Schema.Boolean }),
   upstream: Schema.Array(Schema.Struct({ stream: Schema.Boolean, session: Schema.String })), warnings: Schema.Array(Schema.String),
 }))
@@ -33,8 +36,9 @@ const keptSpends = (file: string) => {
   const db = new Database(file, { readonly: true })
   const byProvider = db.query<{ provider: string; n: number }, []>("SELECT provider, count(*) AS n FROM spends GROUP BY provider").all()
   const rows = db.query<{ input: number; cache_write: number; cache_read: number; output: number }, []>("SELECT input, cache_write, cache_read, output FROM spends ORDER BY at").all()
+  const accounts = db.query<{ account: string }, []>("SELECT DISTINCT account FROM spends").all()
   db.close()
-  return { byProvider, rows }
+  return { byProvider, rows, accounts: accounts.length }
 }
 
 describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
@@ -47,7 +51,14 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
       const search = yield* Config.String("PATH")
       const base = yield* fs.makeTempDirectoryScoped({ prefix: "pool-box-counts-" })
       const folder = (name: string) => fs.makeDirectory(path.join(base, name)).pipe(Effect.as(path.join(base, name)))
-      const [home, config, data, state, cache, temp, bin, box] = yield* Effect.forEach(["home", "config", "data", "state", "cache", "temp", "bin", "box"], folder)
+      const home = yield* folder("home")
+      const config = yield* folder("config")
+      const data = yield* folder("data")
+      const state = yield* folder("state")
+      const cache = yield* folder("cache")
+      const temp = yield* folder("temp")
+      const bin = yield* folder("bin")
+      const box = yield* folder("box")
       for (const [name, script] of [["ssh", "tests/pool-box/ssh.ts"], ["instabox", "tests/pool-box/instabox.ts"]] as const) {
         yield* fs.writeFileString(path.join(bin, name), `#!/bin/sh\nexec ${externalInput(localTestProcess.execPath)} ${matchingInput(script)} "$@"\n`)
         yield* fs.chmod(path.join(bin, name), 0o755)
@@ -70,24 +81,27 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
       const raw = yield* fs.readFileString(result)
       const seen = Schema.decodeUnknownSync(Seen)(raw)
       expect(raw).not.toContain(KEY)
+      expect(seen.local).toBe("session.execution.succeeded")
       expect(seen.opened.ok).toBe(true)
-      // Held: the box is told when to come back, and nothing went upstream for it.
-      expect(seen.held.status, raw).toBe(429)
-      expect(Number(seen.held.retryAfter)).toBeGreaterThan(0)
-      expect(seen.upstream.map((each) => each.stream)).toEqual([true, false, true])
-      expect(seen.streamed).toMatchObject({ status: 200 })
-      expect(seen.streamed.dataLines).toBe(7)
+      expect(seen.streamed).toMatchObject({ status: 200, dataLines: 3 })
       expect(seen.whole).toMatchObject({ status: 200, json: true })
       expect(seen.aborted.status).toBe(200)
+      expect(seen.aborted.dataLines).toBeGreaterThan(0)
+      expect(seen.refused.status).toBe(429)
+      // Held: the box is told when to come back, and nothing went upstream for it.
+      expect(seen.held.status, raw).toBe(429)
+      expect(Number(seen.held.retryAfter), raw).toBeGreaterThan(0)
+      expect(seen.sentAfterHeld).toBe(seen.sentBeforeHeld)
+      expect(seen.upstream.slice(-4).map((each) => each.stream)).toEqual([true, false, true, true])
       expect(seen.closed.ok).toBe(true)
-      // The kept spends, after the host stopped: one per completion whose usage arrived, with its tokens.
+      // The kept spends, after the host stopped: the local step's, then one per box completion whose usage arrived,
+      // each with the tokens the provider reported.
       const kept = keptSpends(path.join(base, "spends.db"))
-      expect(kept.byProvider).toEqual([{ provider: "go", n: 2 }])
-      expect(kept.rows).toEqual([
-        { input: 100, cache_write: 0, cache_read: 20, output: 30 },
-        { input: 100, cache_write: 0, cache_read: 20, output: 30 },
-      ])
-      // The status's load of the account rose with them.
+      const row = { input: 100, cache_write: 0, cache_read: 20, output: 30 }
+      expect(kept.byProvider, raw).toEqual([{ provider: "go", n: 3 }])
+      expect(kept.rows).toEqual([row, row, row])
+      expect(kept.accounts).toBe(1)
+      // The status's load of the account rose with the box's.
       const load = (status: typeof Status.Type) => status["opencode-go"].accounts.reduce((total, account) => total + account.load, 0)
       expect(load(seen.after)).toBeGreaterThan(load(seen.before))
     }).pipe(Effect.scoped))

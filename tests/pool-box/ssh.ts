@@ -45,5 +45,5 @@ const main = Effect.gen(function* () {
 
 BunRuntime.runMain(main.pipe(Effect.provide(BunServices.layer)), {
   disableErrorReporting: true,
-  teardown: (exit, onExit) => onExit(Exit.match(exit, { onSuccess: (code) => code, onFailure: () => 255 })),
+  teardown: (exit, onExit) => onExit(Exit.match(exit, { onSuccess: (code) => Number(code), onFailure: () => 255 })),
 })
