@@ -11,6 +11,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { describe, expect, test } from "bun:test"
 import { TestClock } from "effect/testing"
 import { type HostLoad as SeedHostLoad, type Spent as SeedSpent, once as SeedOnce, cpuVerdict as SeedCpuVerdict, unjudgedLine as SeedUnjudgedLine, simulationTest, SEEDS as SeedSEEDS, seedsOf as SeedSeedsOf, seeds as SeedSeeds, FOUND as SeedFOUND } from "./seed.ts"
+import { calibrate, type Calibration } from "./calibration.ts"
 
 const FILE = "sim/budget-probe.sim.test.ts"
 
@@ -18,13 +19,16 @@ const FILE = "sim/budget-probe.sim.test.ts"
 const SETTLED: SeedHostLoad = { load: 3, cores: 12 }
 const LOADED: SeedHostLoad = { load: 40, cores: 12 }
 
-/** What `body` on seeds 1 and 2 under `budgetMs` on `host` spent, and the message it failed with ("" when it passed). */
-const run = (body: Effect.Effect<unknown>, cpuPerSeed: number, budgetMs: number, host: SeedHostLoad = SETTLED) =>
+/** The reference host's calibration: factor 1. */
+const REFERENCE_HOST = calibrate([500], 500)
+
+/** What `body` on seeds 1 and 2 under `budgetMs` on `host`, calibrated as `calibration`, spent, and the message it failed with ("" when it passed). */
+const run = (body: Effect.Effect<unknown>, cpuPerSeed: number, budgetMs: number, host: SeedHostLoad = SETTLED, calibration: Calibration = REFERENCE_HOST) =>
   Effect.gen(function* () {
     let readings = 0
     const cpu = Effect.sync(() => Math.floor(++readings / 2) * cpuPerSeed)
     const spent: SeedSpent = { cpu: 0, wall: 0 }
-    const exit = yield* Effect.exit(Effect.forEach([1, 2], (seed) => SeedOnce(FILE, spent, "probe", seed, () => Effect.asVoid(body), budgetMs, Effect.succeed(host), cpu)))
+    const exit = yield* Effect.exit(Effect.forEach([1, 2], (seed) => SeedOnce(FILE, spent, "probe", seed, () => Effect.asVoid(body), budgetMs, Effect.succeed(host), cpu, Effect.succeed(calibration))))
     return { spent, failed: Exit.match(exit, { onFailure: String, onSuccess: () => "" }) }
   })
 
@@ -56,7 +60,46 @@ describe("the seed runner's budget", () => {
     Effect.gen(function* () {
       const { spent, failed } = yield* run(Effect.void, 40, 60)
       expect(spent.cpu).toBe(80)
-      expect(failed).toMatch(/sim\/budget-probe\.sim\.test\.ts: its seeds took \d+ ms of CPU time \(\d+ ms of wall time\), past the 60 ms of CPU a simulated file has/)
+      expect(failed).toMatch(/sim\/budget-probe\.sim\.test\.ts: its seeds took 80 ms of CPU time \(\d+ ms of wall time\), past the 60 ms \(60 x 1\.000 on this host\) of CPU a simulated file has/)
+    }),
+  )
+
+  simulationTest("on a slower host the budget is the base times the host's factor, and past that the file still fails, naming both",
+    Effect.gen(function* () {
+      // 80 ms against 60 x 1.4 = 84: within; against 60 x 1.25 = 75: past, judged on a settled host.
+      expect((yield* run(Effect.void, 40, 60, SETTLED, calibrate([700], 500))).failed).toBe("")
+      const { failed } = yield* run(Effect.void, 40, 60, SETTLED, calibrate([625], 500))
+      expect(failed).toContain("its seeds took 80 ms of CPU time")
+      expect(failed).toContain("past the 75 ms (60 x 1.250 on this host) of CPU a simulated file has")
+    }),
+  )
+
+  simulationTest("the factor applies first and the load rule after: past the scaled limit on a loaded host is reported, within it is within at any load",
+    Effect.gen(function* () {
+      const slower = calibrate([625], 500)
+      // 80 past 75 on a loaded host: reported, not judged.
+      const loaded = yield* run(Effect.void, 40, 60, LOADED, slower)
+      expect(loaded.failed).toBe("")
+      expect(loaded.spent.unjudged).toBe(true)
+      // 80 within 84 (60 x 1.4) on a loaded host: within, not even reported.
+      const within = yield* run(Effect.void, 40, 60, LOADED, calibrate([700], 500))
+      expect(within.failed).toBe("")
+      expect(within.spent.unjudged).toBeUndefined()
+    }),
+  )
+
+  simulationTest("a host too slow to judge fails a file past the base, and a file within the base never reads the factor",
+    Effect.gen(function* () {
+      const slow = calibrate([800], 500)
+      const { failed } = yield* run(Effect.void, 40, 60, SETTLED, slow)
+      expect(failed).toContain("sim/budget-probe.sim.test.ts: this host is too slow to judge CPU budgets (factor 1.600)")
+      let read = 0
+      const spent: SeedSpent = { cpu: 0, wall: 0 }
+      let readings = 0
+      const cpu = Effect.sync(() => Math.floor(++readings / 2) * 20)
+      const counted = Effect.sync(() => (read += 1, slow))
+      yield* Effect.forEach([1, 2], (seed) => SeedOnce(FILE, spent, "probe", seed, () => Effect.void, 60, Effect.succeed(SETTLED), cpu, counted))
+      expect(read).toBe(0)
     }),
   )
 

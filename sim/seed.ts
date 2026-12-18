@@ -6,8 +6,14 @@
 //   (`runner(file, { past })`). `SIM_SEED=<n>` runs that seed alone.
 // - A failure fails with `SIM_SEED=<n> bun test <file>: <what failed>`.
 // - A simulated file has `BUDGET_MS` (5 s) of CPU time for all its seeds
-//   together; the test that passes it fails, saying the CPU and wall time the
-//   file took. CPU, not wall: a simulated file waits on no real clock
+//   together, on the reference host; on a slower one, that times the host's
+//   calibration factor (sim/calibration.ts: a fixed reference workload's CPU
+//   time here over the reference host's, 1 on its class and never under 1,
+//   capped at 1.5, past which the host is too slow to judge and the file
+//   fails). The test that passes it fails, saying the CPU and wall time the
+//   file took and the limit with its factor. A file within `BUDGET_MS` never
+//   needs the factor; the first that passes it reads it (`hostCalibration`).
+//   The load rule below applies after, to the scaled limit. CPU, not wall: a simulated file waits on no real clock
 //   (sim/static.test.ts), so on a quiet host its wall time is its CPU time,
 //   and on a loaded one (the gate runs every file at once, at a load past the
 //   cores) the wall time is the host's, not the file's. The wall time is
@@ -55,12 +61,13 @@ import { expect as bunExpect, test } from "bun:test"
 import { availableParallelism, loadavg } from "node:os"
 import { Cause, Clock, Config, Console, Data, Effect, Exit, Fiber, Option } from "effect"
 import { simulationBudget, simulationRunnerCapOf } from "./budget.ts"
+import { BASE_MS, decode, ENV, grouped, limitText, scaled, tooSlow, type Calibration } from "./calibration.ts"
 import found from "./seeds.json"
 import { wallTime } from "./wall-clock.ts"
 
 export const SEEDS = 20
 /** CPU time a simulated file's seeds may take together. */
-export const BUDGET_MS = 5_000
+export const BUDGET_MS = BASE_MS
 /**
  * Wall time a simulated test may take, seeds and all, before the runner stops it: far above the CPU budget, since a
  * loaded host (the gate's, at a load past the cores) stretches the wall time many times over.
@@ -72,6 +79,25 @@ export const EXPECTS = "sim-expects"
 export const SWARMED = "sim-swarm"
 /** The prefix of the line a CPU budget past its limit on a loaded host prints: `sim-unjudged <file> <what>` (`unjudgedLine`). */
 export const UNJUDGED = "sim-unjudged"
+
+/**
+ * This host's CPU-budget calibration (sim/calibration.ts), read once a process: the gate's, in `SIM_CPU_CALIBRATION`,
+ * else measured in a child (`bun sim/calibrate.ts`). One that cannot be read is factor 1: the base budget, unloosened.
+ */
+export const hostCalibration: Effect.Effect<Calibration> = Effect.sync(() => {
+  if (calibrated.value !== undefined) return calibrated.value
+  const given = process.env[ENV]
+  const measured = () => {
+    const child = Bun.spawnSync([process.execPath, new URL("./calibrate.ts", import.meta.url).pathname], { stdout: "pipe", stderr: "pipe" })
+    const line = child.stdout.toString().split("\n").find((each) => each.startsWith(`${ENV}=`)) ?? ""
+    console.log(child.stdout.toString().split("\n")[0] ?? "")
+    return decode(line.slice(ENV.length + 1))
+  }
+  const read = (given === undefined ? undefined : decode(given)) ?? measured()
+  calibrated.value = read ?? { _tag: "Scaled", factor: 1, measuredMs: 0, referenceMs: 0 }
+  return calibrated.value
+})
+const calibrated: { value: Calibration | undefined } = { value: undefined }
 
 /** The host's 1-minute load and its cores, as a CPU budget reads them (`cpuVerdict`). */
 export interface HostLoad {
@@ -210,12 +236,13 @@ export interface Spent {
 }
 
 /** The failure of a file past its budget: the CPU time judged, the wall time beside it. */
-export const overBudget = (file: string, spent: Spent, budgetMs: number) =>
-  `${file}: its seeds took ${Math.round(spent.cpu)} ms of CPU time (${Math.round(spent.wall)} ms of wall time), past the ${budgetMs} ms of CPU a simulated file has`
+export const overBudget = (file: string, spent: Spent, budgetMs: number, calibration: Calibration) =>
+  `${file}: its seeds took ${grouped(spent.cpu)} ms of CPU time (${grouped(spent.wall)} ms of wall time), past the ${limitText(budgetMs, calibration)} of CPU a simulated file has`
 
 /**
  * One seed of a body, its time charged to `spent`: its expect calls, or the failure naming the seed, or the file's
- * once its seeds are past `budgetMs` of CPU time on a settled `host` (`cpuVerdict`). Past it on a loaded host the
+ * once its seeds are past `budgetMs` x the host's `calibration` factor of CPU time on a settled `host` (`cpuVerdict`, on
+ * the scaled limit), or the host's own once it is too slow to judge. Past it on a loaded host the
  * file is reported (`unjudgedLine`) and not judged again: its CPU time so far holds the load's.
  */
 export const once = <E>(
@@ -227,6 +254,7 @@ export const once = <E>(
   budgetMs = BUDGET_MS,
   host: Effect.Effect<HostLoad> = hostLoad,
   cpu: Effect.Effect<number> = cpuMs,
+  calibration: Effect.Effect<Calibration> = hostCalibration,
 ) =>
   Effect.gen(function* () {
     const count = { calls: 0 }
@@ -239,10 +267,15 @@ export const once = <E>(
     if (Exit.isFailure(exit))
       return yield* Effect.fail(new SeedFailed({ message: `SIM_SEED=${seed} bun test ${file}: ${name}\n${Cause.pretty(exit.cause)}` }))
     if (spent.cpu > budgetMs && !spent.unjudged) {
-      const read = yield* host
-      if (cpuVerdict(spent.cpu, budgetMs, read.load, read.cores) === "over") return yield* Effect.fail(new SeedFailed({ message: overBudget(file, spent, budgetMs) }))
-      spent.unjudged = true
-      yield* Console.log(unjudgedLine(file, `seeds: ${Math.round(spent.cpu)} ms of CPU time, past the ${budgetMs} ms a simulated file has`, read))
+      const factor = yield* calibration
+      if (factor._tag === "TooSlow") return yield* Effect.fail(new SeedFailed({ message: `${file}: ${tooSlow(factor)}` }))
+      const limitMs = scaled(budgetMs, factor.factor)
+      if (spent.cpu > limitMs) {
+        const read = yield* host
+        if (cpuVerdict(spent.cpu, limitMs, read.load, read.cores) === "over") return yield* Effect.fail(new SeedFailed({ message: overBudget(file, spent, budgetMs, factor) }))
+        spent.unjudged = true
+        yield* Console.log(unjudgedLine(file, `seeds: ${grouped(spent.cpu)} ms of CPU time, past the ${limitText(budgetMs, factor)} a simulated file has`, read))
+      }
     }
     return count.calls
   })
