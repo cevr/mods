@@ -119,6 +119,8 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
   const inflight = new Set<SessionID>()
   const waiting = new Set<SessionID>()
   const ended = new Map<SessionID, Outcome>()
+  /** The last reconcile's provider failure (instabox could not list), until a list succeeds. */
+  let unreachable: Option.Option<string> = Option.none()
   /** Each start's refused creates: how many, and the last refusal's words. */
   const refusals = new Map<SessionID, { readonly count: number; readonly reason: string }>()
 
@@ -289,7 +291,11 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     )
 
   const reconcile = Effect.gen(function* () {
-    const boxes = yield* listed
+    // A provider that cannot list (not signed in, unreachable) makes no box: a waiting call says so instead of waiting.
+    const boxes = yield* listed.pipe(
+      Effect.tapError((error) => Effect.sync(() => void (unreachable = Option.some(error.reason)))),
+      Effect.tap(() => Effect.sync(() => void (unreachable = Option.none()))),
+    )
     yield* adopt(new Set(boxes.map((box) => box.name)))
     yield* reapLost(boxes)
     const removing = record.boxes.filter((entry) => entry.phase === "removing")
@@ -335,6 +341,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
           // cap: its box is coming, so the call waits for it.
           onNone: (): ToolResult => {
             const pending = [...record.held, ...record.queue].some((each) => each.session === session)
+            if (pending && Option.isSome(unreachable)) return { kind: "failed", reason: "box-not-ready", detail: unreachable.value }
             if (pending) return { kind: "waited", reason: "box-not-ready" }
             return { kind: "failed", reason: "box-not-ready" }
           },

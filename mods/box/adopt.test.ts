@@ -68,6 +68,17 @@ describe("a box instabox will make, and one whose record is lost", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.live("a provider that cannot list fails a waiting call with its words instead of keeping it waiting", () =>
+    Effect.gen(function* () {
+      const fake = fakeInstabox()
+      const signedOut = { ...fake, list: () => Effect.fail(new InstaboxFailure({ kind: "unknown", message: "instabox ls: exit 3 not logged in" })) }
+      const boxes = Context.get(yield* Layer.build(layer(signedOut, { cap: 2 })), Boxes)
+      yield* boxes.request(SESSION, { secrets: [] })
+      yield* Effect.ignore(boxes.reconcile())
+      expect(yield* boxes.tool(SESSION, { tool: "shell", argv: ["true"] })).toEqual({ kind: "failed", reason: "box-not-ready", detail: "unknown: instabox ls: exit 3 not logged in" })
+    }).pipe(Effect.scoped),
+  )
+
   it.live("a refused create fails the session's calls with instabox's words, and the start ends after CREATE_TRIES refusals", () =>
     Effect.gen(function* () {
       const fake = fakeInstabox()

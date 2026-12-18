@@ -8,7 +8,7 @@ import { Tool } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Context, Effect, Fiber, FileSystem, Layer, Option, Path, Schema } from "effect"
 import { carry } from "@dotfiles/opencode-box/carry"
 import { dirRunner } from "@dotfiles/opencode-box/dir.fixture"
 import { fakeInstabox } from "@dotfiles/opencode-box/fake"
@@ -175,6 +175,28 @@ describe("the box plugin", () => {
       expect(fake.boxes.size).toBe(0)
       expect(yield* ok(run, workspace, "git", "log", "--format=%s", "-1")).toBe("second")
       expect(yield* fs.readFileString(unit + "/round-1-request.md")).toBe("ready\n")
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
+  it.live("a child that calls before its start is admitted waits, gets its box and runs in it", () =>
+    Effect.gen(function* () {
+      const { run, workspace, unit, boxes, fake, boxRoot } = yield* world
+      const memory = memorySessions()
+      const wired = yield* wire(memory.sessions, { ...externalsOf(boxes, run), patience: () => ({ tries: 50, pause: Effect.andThen(Effect.ignore(boxes.reconcile()), Effect.sleep("20 millis")) }) })
+      const calls: Array<string> = []
+      // The host runs the child as soon as it starts it: its first call comes before the subagent tool answers.
+      const early: Array<Fiber.Fiber<Tool.Result, Tool.Error>> = []
+      const starting: Tool.Info["execute"] = (_input, context) =>
+        Effect.gen(function* () {
+          yield* context.progress({ sessionID: CHILD })
+          early.push(yield* Effect.forkDetach(wired.routed("shell", homeTool(calls, "shell"))({ command: "pwd" }, contextOf(CHILD))))
+          yield* Effect.sleep("100 millis")
+          return { output: { sessionID: CHILD, status: "running" }, content: "running" }
+        })
+      yield* wired.start(starting)({ prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
+      const first = yield* Effect.forEach(early, Fiber.join)
+      expect(Schema.decodeUnknownSync(Schema.Struct({ output: Schema.String }))(first[0]?.output).output).toBe(boxRoot + "/" + boxNameOf(CHILD) + "/workspace\n")
+      expect([calls, fake.boxes.size]).toEqual([[], 1])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 
