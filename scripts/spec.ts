@@ -56,6 +56,13 @@ export interface Checked {
   readonly trace: ReadonlyArray<Step>
 }
 
+/**
+ * The threads a configuration asks the checker for: `\* workers: <n>` (everystate's `-workers`; the result is the
+ * same as with one). One when it asks none. A configuration asking more starts first: it is the stage's longest.
+ */
+export const workersOf = (cfg: string): number =>
+  Option.getOrElse(Option.map(Option.fromNullishOr(/^\\\*\s*workers:\s*(\d+)/m.exec(cfg)), (match) => Math.max(1, Number(match[1]))), () => 1)
+
 /** The invariants a configuration expects broken, in order. */
 export const expectationsOf = (cfg: string): ReadonlyArray<string> =>
   [...cfg.matchAll(/^\\\*\s*expect:\s*(\w+)/gm)].map((match) => String(match[1]))
@@ -120,8 +127,16 @@ const checkOnce = Effect.fn("Spec.checkOnce")(function* (root: string, tla: stri
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "spec-" })
       const config = path.join(dir, "check.cfg")
       yield* fs.writeFileString(config, cfg)
+      // The package's native binary for this platform when it ships one (what its launcher would run, without a bun
+      // start per check), its launcher else (the WebAssembly build).
+      const native = path.join(root, "node_modules/everystate/native", `${process.platform}-${process.arch}`, "everystate")
+      const launcher = ["bun", path.join(root, "node_modules/everystate/bin/everystate.mjs")]
+      const hasNative = yield* fs.exists(native)
+      const [command, ...prefix] = Arr.match(Arr.filter([native], () => hasNative), { onEmpty: () => launcher, onNonEmpty: (some) => some })
+      const threads = Arr.filter(["-workers", String(workersOf(cfg))], () => workersOf(cfg) > 1)
+      const args = [...prefix, "-json", ...threads, "-config", config, path.join(root, tla)]
       const handle = yield* spawner.spawn(
-        ChildProcess.make("bun", [path.join(root, "node_modules/everystate/bin/everystate.mjs"), "-json", "-config", config, path.join(root, tla)], {
+        ChildProcess.make(command, args, {
           cwd: path.dirname(path.join(root, tla)),
           stdin: "ignore",
           forceKillAfter: "1 second",
@@ -231,16 +246,20 @@ const program = Effect.fn("Spec.program")(function* (root: string, argv: Readonl
   const budget = Option.getOrElse(Option.map(Option.filter(Arr.get(argv, argv.indexOf("--budget") + 1), () => argv.includes("--budget")), Number), () => 60_000)
   const specs = yield* chosen(root, argv)
   if (specs.length === 0) return yield* Console.log("spec: no spec affected")
-  // Configurations are independent checker runs: they go side by side, and their lines print in the listed order.
+  // Configurations are independent checker runs: they go side by side (one asking for more threads first, as the
+  // longest), and their lines print in the listed order.
+  const listed = yield* Effect.forEach(specs.flatMap((spec) => spec.cfgs.map((cfg) => ({ tla: spec.tla, cfg }))), ({ tla, cfg }, at) =>
+    Effect.map(fs.readFileString(path.join(root, cfg)).pipe(Effect.orElseSucceed(() => "")), (text) => ({ at, tla, cfg, text })))
   const all = yield* Effect.forEach(
-    specs.flatMap((spec) => spec.cfgs.map((cfg) => ({ tla: spec.tla, cfg }))),
-    ({ tla, cfg }) =>
-      Effect.gen(function* () {
-        const text = yield* fs.readFileString(path.join(root, cfg)).pipe(Effect.orElseSucceed(() => ""))
-        return yield* checkCfg(root, tla, text, started + budget)
-      }).pipe(Effect.map((verdict) => ({ verdict, lines: linesOf(`${tla} (${path.basename(cfg)})`, verdict).join("\n") }))),
+    listed.toSorted((a, b) => workersOf(b.text) - workersOf(a.text) || a.at - b.at),
+    ({ at, tla, cfg, text }) =>
+      checkCfg(root, tla, text, started + budget).pipe(Effect.map((verdict) => ({ at, verdict, lines: linesOf(`${tla} (${path.basename(cfg)})`, verdict).join("\n") }))),
     { concurrency: SPEC_CONCURRENCY },
-  ).pipe(Effect.tap((rows) => Effect.forEach(rows, (row) => Console.log(row.lines))), Effect.map(Arr.map((row) => row.verdict)))
+  ).pipe(
+    Effect.map((rows) => rows.toSorted((a, b) => a.at - b.at)),
+    Effect.tap((rows) => Effect.forEach(rows, (row) => Console.log(row.lines))),
+    Effect.map(Arr.map((row) => row.verdict)),
+  )
   const took = (yield* Clock.currentTimeMillis) - started
   const unconfigured = specs.filter((spec) => spec.cfgs.length === 0).map((spec) => spec.tla)
   const red = all.filter((verdict) => Option.isSome(verdict.red)).length

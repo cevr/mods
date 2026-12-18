@@ -9,7 +9,7 @@ import { ChildProcessSpawner } from "effect/process"
 import { hangGuard } from "../tests/hang-guard.ts"
 import { checkoutBunCommand } from "../tests/scratch-child.ts"
 import type { Package } from "./merge-check.ts"
-import { affectedSpecs, expectationsOf, specsOf, withoutInvariant } from "./spec.ts"
+import { affectedSpecs, expectationsOf, specsOf, withoutInvariant, workersOf } from "./spec.ts"
 
 const packages: ReadonlyArray<Package> = [
   { dir: "mods/memory", name: "@dotfiles/opencode-memory", deps: [] },
@@ -54,6 +54,12 @@ test("a configuration's expectations, and the configuration without one invarian
   const cfg = "\\* expect: StepTreeKept (F6)\n\\* expect: NoBlind\nINVARIANT TypeOK\nINVARIANT StepTreeKept\nINVARIANTS NoBlind Other\n"
   expect(expectationsOf(cfg)).toEqual(["StepTreeKept", "NoBlind"])
   expect(withoutInvariant(withoutInvariant(cfg, "StepTreeKept"), "NoBlind").split("\n").filter((line) => !line.startsWith("\\"))).toEqual(["INVARIANT TypeOK", "INVARIANTS Other", ""])
+})
+
+test("a configuration asks for checker threads with a workers line; one when it asks none", () => {
+  expect(workersOf("\\* workers: 4\nINVARIANT TypeOK\n")).toBe(4)
+  expect(workersOf("INVARIANT TypeOK\n")).toBe(1)
+  expect(workersOf("\\* workers: 0\n")).toBe(1)
 })
 
 describe("the CLI", () => {
