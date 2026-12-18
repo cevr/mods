@@ -3,7 +3,7 @@
 // and a run that waits on time says so instead of hanging.
 import { describe, expect } from "bun:test"
 import { simulationTest } from "./seed.ts"
-import { DateTime, Duration, Effect, Exit, Fiber, Option, References, Schema, Stream } from "effect"
+import { DateTime, Duration, Effect, Exit, Fiber, Option, Queue, References, Schema, Stream } from "effect"
 import { line, makeRuntime, plain, record } from "./runtime.ts"
 
 /** 2026-01-01T00:00:00Z. */
@@ -173,6 +173,25 @@ describe("the runtime", () => {
       expect(record("nope")).toEqual({})
       expect(record(void 0)).toEqual({})
       expect(record(circular)).toEqual({})
+    }),
+  )
+
+  simulationTest(
+    "a timer fire settles hand-offs through an outer-scheduler queue inside advance",
+    Effect.gen(function* () {
+      const runtime = runtimeOf(1)
+      const queue = yield* Queue.unbounded<string>()
+      const seen: Array<string> = []
+      runtime.fork(
+        Queue.take(queue).pipe(
+          Effect.map((item) => {
+            seen.push(item)
+          }),
+        ),
+      )
+      runtime.fork(Effect.sleep("1 second").pipe(Effect.andThen(Queue.offer(queue, "tick"))))
+      yield* runtime.advance(1_000)
+      expect(seen).toEqual(["tick"])
     }),
   )
 })

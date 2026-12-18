@@ -485,7 +485,7 @@ export const makeRuntime = (options: RuntimeOptions) => {
     Effect.andThen(turn),
     Effect.andThen(
       Effect.suspend(() => {
-        if (scheduler.ready.length > 0) return settleInner
+        if (scheduler.ready.length > 0) return settle
         return Effect.void
       }),
     ),
@@ -557,7 +557,7 @@ export const makeRuntime = (options: RuntimeOptions) => {
       yield* settle
       for (let at = nextDue(target); Option.isSome(at); at = nextDue(target)) {
         fire(at.value)
-        yield* settleInner
+        yield* settle
       }
       now = target
       if (asyncState.pinned || asyncState.pending > 0 || asyncState.turnNeeded) yield* settleInner
@@ -573,7 +573,7 @@ export const makeRuntime = (options: RuntimeOptions) => {
       now += Math.max(0, ms)
       for (let at = nextDue(now); Option.isSome(at); at = nextDue(now)) {
         fire(at.value)
-        yield* settleInner
+        yield* settle
       }
     })
 
