@@ -23,7 +23,8 @@ const HOUR = 60 * MINUTE
 const SABBATH = Date.parse("2026-10-30T23:00:00Z")
 const SPAN = rest(SABBATH, KNOWLTON)
 const RELEASE = SPAN.end + MINUTE
-const settle = () => Effect.promise(() => new Promise<void>((done) => setTimeout(done, 2)))
+const START = SPAN.start - 2 * HOUR
+const settle = Effect.forEach(Array.from({ length: 8 }), () => Effect.yieldNow, { discard: true })
 
 interface Noted {
   readonly sessionID: string
@@ -225,7 +226,8 @@ describe("the digest and the 52-minute tick (B)", () => {
         }
         yield* active(world, ["ses_root"])
         const got = yield* sweep
-        expect(got).toHaveLength(changed ? 1 : 0)
+        if (changed) expect(got).toHaveLength(1)
+        else expect(got).toHaveLength(0)
         sent += got.length
       }
       expect(world.notes).toHaveLength(sent)
@@ -233,76 +235,93 @@ describe("the digest and the 52-minute tick (B)", () => {
   )
 })
 
-describe("nothing that woke before is dropped (C)", () => {
-  const START = SPAN.start - 2 * HOUR
+/** The moment a change at `at` is reported from: rest end + 1 minute inside the rest, else itself. */
+const reportedFrom = (at: number): number => {
+  if (at >= SPAN.start && at < RELEASE) return RELEASE
+  return at
+}
 
+/** One deterministic run of ticks, changes and owner messages around a rest; the changes it made. */
+const playRest = (seed: number, world: World) =>
+  Effect.gen(function* () {
+    gone(world)
+    const next = generator(seed * 7919)
+    yield* write("ses_root", [staleItem("a"), { id: "o1", text: "Owner item", state: "next", at: "2099-01-01T00:00:00Z" }])
+    yield* active(world, ["ses_root"])
+    expect(yield* sweep).toHaveLength(1)
+    const changes: Array<{ readonly at: number; readonly id: string }> = [{ at: START, id: "a" }]
+    let ownerAsked = false
+    // Ticks at least the 52-minute gap apart, across the rest and two hours either side.
+    let now = START
+    let k = 0
+    while (now < SPAN.end + 3 * HOUR) {
+      // Now and then a change before this tick.
+      let count = 0
+      if (next() < 0.25) count = 1
+      for (let index = 0; index < count; index += 1) {
+        const gap = Math.floor(next() * 40 * MINUTE)
+        if (now + gap >= SPAN.end + 3 * HOUR) break
+        yield* later(gap)
+        now += gap
+        k += 1
+        const id = `c${k}`
+        yield* write("ses_root", [staleItem(id)])
+        changes.push({ at: now, id })
+      }
+      if (!ownerAsked && next() < 0.4) {
+        ownerAsked = true
+        const before = world.notes.length
+        yield* answer("ses_root", "o1", "Yes")
+        expect(world.notes.length).toBe(before + 1)
+        expect(world.notes.at(-1)).toMatchObject({ kind: "answer", wake: true, at: now })
+      }
+      const tickAt = now + GAP_MS + Math.floor(next() * 3 * MINUTE)
+      yield* later(tickAt - now)
+      now = tickAt
+      yield* active(world, ["ses_root"])
+      yield* sweep
+    }
+    return changes
+  })
+
+/** What the notes of one rest run must say. */
+const verifyRest = (world: World, changes: ReadonlyArray<{ readonly at: number; readonly id: string }>) => {
+  const notes = () => world.notes.filter((note) => note.kind === "staleness")
+  // Nothing staleness-waking happened over the rest, nor before rest end + a minute.
+  for (const note of notes()) {
+    expect(note.at < SPAN.start || note.at >= RELEASE).toBe(true)
+  }
+  // Every change inside the rest is in the one coalesced wake at release, exactly once; every change after it
+  // is reported by the first tick after it, and no wake reports nothing new.
+  const during = changes.filter((change) => change.at >= SPAN.start && change.at < RELEASE)
+  if (during.length > 0) {
+    const atRelease = notes().filter((note) => note.at === RELEASE)
+    expect(atRelease).toHaveLength(1)
+    for (const change of during) expect(atRelease[0]?.text).toContain(`- ${change.id} [running]`)
+  }
+  const ordered = [...notes()].sort((left, right) => left.at - right.at)
+  for (const change of changes) {
+    const first = ordered.find((note) => note.at >= Math.max(change.at, reportedFrom(change.at)))
+    expect(first).toBeDefined()
+    expect(first?.text).toContain(`- ${change.id} [running]`)
+  }
+  // A wake at a tick outside the rest reports the newest change since the previous wake.
+  for (const note of ordered.filter((each) => each.at !== RELEASE)) {
+    expect(changes.some((change) => change.at <= note.at && note.text.includes(`- ${change.id} [running]`))).toBe(true)
+  }
+  // Every wake outside the release is at most one per tick: consecutive wakes are a gap apart.
+  for (let index = 1; index < ordered.length; index += 1) {
+    if (ordered[index - 1]?.at === RELEASE) continue
+    expect((ordered[index]?.at ?? 0) - (ordered[index - 1]?.at ?? 0)).toBeGreaterThanOrEqual(GAP_MS)
+  }
+}
+
+describe("nothing that woke before is dropped (C)", () => {
   for (const seed of [1, 2, 3, 4]) {
     sweepTest(`property: random ticks, changes and owner messages around a rest (seed ${seed})`, START, (world) =>
       Effect.gen(function* () {
-        gone(world)
-        const next = generator(seed * 7919)
-        yield* write("ses_root", [staleItem("a"), { id: "o1", text: "Owner item", state: "next", at: "2099-01-01T00:00:00Z" }])
-        yield* active(world, ["ses_root"])
-        expect(yield* sweep).toHaveLength(1)
-        const changes: Array<{ readonly at: number; readonly id: string }> = [{ at: START, id: "a" }]
-        let ownerAsked = false
-        const notes = () => world.notes.filter((note) => note.kind === "staleness")
-        // Ticks at least the 52-minute gap apart, across the rest and two hours either side.
-        let now = START
-        let k = 0
-        while (now < SPAN.end + 3 * HOUR) {
-          // Now and then a change before this tick.
-          const count = next() < 0.25 ? 1 : 0
-          for (let index = 0; index < count; index += 1) {
-            const gap = Math.floor(next() * 40 * MINUTE)
-            if (now + gap >= SPAN.end + 3 * HOUR) break
-            yield* later(gap)
-            now += gap
-            k += 1
-            const id = `c${k}`
-            yield* write("ses_root", [staleItem(id)])
-            changes.push({ at: now, id })
-          }
-          if (!ownerAsked && next() < 0.4) {
-            ownerAsked = true
-            const before = world.notes.length
-            yield* answer("ses_root", "o1", "Yes")
-            expect(world.notes.length).toBe(before + 1)
-            expect(world.notes.at(-1)).toMatchObject({ kind: "answer", wake: true, at: now })
-          }
-          const tickAt = now + GAP_MS + Math.floor(next() * 3 * MINUTE)
-          yield* later(tickAt - now)
-          now = tickAt
-          yield* active(world, ["ses_root"])
-          yield* sweep
-        }
-        // Nothing staleness-waking happened over the rest, nor before rest end + a minute.
-        for (const note of notes()) {
-          expect(note.at < SPAN.start || note.at >= RELEASE).toBe(true)
-        }
-        // Every change inside the rest is in the one coalesced wake at release, exactly once; every change after it
-        // is reported by the first tick after it, and no wake reports nothing new.
-        const during = changes.filter((change) => change.at >= SPAN.start && change.at < RELEASE)
-        if (during.length > 0) {
-          const atRelease = notes().filter((note) => note.at === RELEASE)
-          expect(atRelease).toHaveLength(1)
-          for (const change of during) expect(atRelease[0]?.text).toContain(`- ${change.id} [running]`)
-        }
-        const ordered = [...notes()].sort((left, right) => left.at - right.at)
-        for (const change of changes) {
-          const first = ordered.find((note) => note.at >= Math.max(change.at, SPAN.start <= change.at && change.at < RELEASE ? RELEASE : change.at))
-          expect(first).toBeDefined()
-          expect(first?.text).toContain(`- ${change.id} [running]`)
-        }
-        // A wake at a tick outside the rest reports the newest change since the previous wake.
-        for (const note of ordered.filter((each) => each.at !== RELEASE)) {
-          expect(changes.some((change) => change.at <= note.at && note.text.includes(`- ${change.id} [running]`))).toBe(true)
-        }
-        // Every wake outside the release is at most one per tick: consecutive wakes are a gap apart.
-        for (let index = 1; index < ordered.length; index += 1) {
-          if (ordered[index - 1]?.at === RELEASE) continue
-          expect((ordered[index]?.at ?? 0) - (ordered[index - 1]?.at ?? 0)).toBeGreaterThanOrEqual(GAP_MS)
-        }
+        const changes = yield* playRest(seed, world)
+        verifyRest(world, changes)
       }),
     )
   }

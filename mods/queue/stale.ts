@@ -2,8 +2,8 @@
 // them. Pure: the sweep (`fresh.ts`) gathers the facts from the host and
 // decides when to send the note; nothing here changes an item. The agent
 // alone sets an item done, removes it or restates it.
-import { Array as Arr, DateTime, Match, Option, Order, Record as Rec } from "effect"
-import type { Item } from "./item.ts"
+import { Array as Arr, DateTime, Match, Option, Order, Record as Rec, Schema } from "effect"
+import { Item } from "./item.ts"
 
 /** An item untouched this long (and not running in a live subagent, not dated ahead) looks stale. */
 export const UNTOUCHED_MS = 6 * 60 * 60_000
@@ -167,6 +167,16 @@ export interface Sent {
  * commitment standings (orchestrate's lines and keys, and why each named commit is not on main). The reasons'
  * elapsed hours are left out, so a tick that finds nothing new does not wake a session.
  */
+const Digest = Schema.Struct({
+  stale: Schema.Array(Schema.Struct({ id: Schema.String, state: Schema.String, text: Schema.String })),
+  items: Schema.Array(Item),
+  cap: Schema.Number,
+  lines: Schema.Array(Schema.String),
+  keys: Schema.Array(Schema.String),
+  unlanded: Schema.Array(Schema.Tuple([Schema.String, Schema.String])),
+})
+const encodeDigest = Schema.encodeSync(Schema.fromJsonString(Digest))
+
 export const digestOf = (
   stale: ReadonlyArray<Stale>,
   open: number,
@@ -174,22 +184,25 @@ export const digestOf = (
   keys: ReadonlyArray<string> = [],
   unlanded: ReadonlyMap<string, string> = new Map(),
   items: ReadonlyArray<Item> = [],
-): string =>
-  JSON.stringify({
-    stale: stale.map((each) => [each.id, each.state, each.text]),
+): string => {
+  let cap = 0
+  if (open > CAP) cap = open
+  return encodeDigest({
+    stale: stale.map((each) => ({ id: each.id, state: each.state, text: each.text })),
     items,
-    cap: open > CAP ? open : 0,
+    cap,
     lines: [...lines],
     keys: [...keys],
-    unlanded: [...unlanded.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+    unlanded: Arr.sort([...unlanded.entries()], Order.mapInput(Order.String, (entry: readonly [string, string]) => entry[0])),
   })
+}
 
 /** Whether a note is wanted: something to ask, not asked within GAP_MS, and reporting a changed digest. */
 export const due = (key: string, last: Option.Option<Sent>, now: number, digest: string = key): boolean =>
   key !== "" &&
   Option.match(last, {
     onNone: () => true,
-    onSome: (sent) => now - sent.at >= GAP_MS && (sent.digest ?? sent.key) !== digest,
+    onSome: (sent) => now - sent.at >= GAP_MS && Option.getOrElse(Option.fromNullishOr(sent.digest), () => sent.key) !== digest,
   })
 
 /** The note the session reads: the stale items with why, the cap when passed, and what to do. */

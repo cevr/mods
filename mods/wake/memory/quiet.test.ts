@@ -1,8 +1,9 @@
 // Quiet wakes on the Sabbath (acceptance law A): an alarm or a monitor of
 // mode "wake" whose session is idle does not start a turn over the rest; what
 // came due is kept and fires as one coalesced wake a minute after the rest.
-import { describe, expect, test } from "bun:test"
-import { Array as Arr, Context, Effect, Exit, Layer, Logger, Scope } from "effect"
+import { describe, expect } from "bun:test"
+import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { KNOWLTON, rest } from "@dotfiles/decider/sabbath"
 import * as Model from "../model.ts"
@@ -24,7 +25,7 @@ const SPAN = rest(SABBATH, KNOWLTON)
 const RELEASE = SPAN.end + MINUTE
 
 /** Lets the fibers a clock move woke run to their next wait. */
-const settle = Effect.promise(() => new Promise<void>((done) => setTimeout(done, 2)))
+const settle = Effect.forEach(Array.from({ length: 8 }), () => Effect.yieldNow, { discard: true })
 
 const nowOf = TestClock.testClockWith((clock) => Effect.sync(() => clock.currentTimeMillisUnsafe()))
 
@@ -36,16 +37,19 @@ const until = (at: number) =>
     yield* settle
   })
 
-const world = (...sessionIDs: ReadonlyArray<string>) => ({
-  store: MemoryStore.empty(),
-  sessions: MemoryCourier.empty(...sessionIDs),
-  jobs: MemoryBackstop.empty(),
-  checks: MemoryChecks.empty(),
-  opener: MemoryOpener.empty(),
-  runner: MemoryRunner.empty(),
-  automations: MemoryAutomations.empty(),
-  changed: [] as Array<string>,
-})
+const world = (...sessionIDs: ReadonlyArray<string>) => {
+  const changed: Array<string> = []
+  return {
+    store: MemoryStore.empty(),
+    sessions: MemoryCourier.empty(...sessionIDs),
+    jobs: MemoryBackstop.empty(),
+    checks: MemoryChecks.empty(),
+    opener: MemoryOpener.empty(),
+    runner: MemoryRunner.empty(),
+    automations: MemoryAutomations.empty(),
+    changed,
+  }
+}
 type World = ReturnType<typeof world>
 
 const server = (w: World, directory = DIR) =>
@@ -59,23 +63,14 @@ const server = (w: World, directory = DIR) =>
       Layer.provide(MemoryOpener.layer(w.opener)),
       Layer.provide(MemoryRunner.layer(w.runner)),
       Layer.provide(MemoryAutomations.layer(w.automations)),
-      Layer.provide(Layer.succeed(Changes, { changed: (sessionID) => Effect.sync(() => void w.changed.push(sessionID)) })),
+      Layer.provide(Layer.succeed(Changes, Changes.of({ changed: (sessionID) => Effect.sync(() => void w.changed.push(sessionID)) }))),
     )
     const model = Context.get(yield* Layer.buildWithScope(layer, scope), WakesModel)
     return { model, stop: Scope.close(scope, Exit.void) }
   })
 
-const logs: Array<string> = []
 const runAt = <A, E>(start: number, body: Effect.Effect<A, E, Scope.Scope>) =>
-  Effect.runPromise(
-    Effect.scoped(
-      TestClock.setTime(start).pipe(
-        Effect.andThen(body),
-        Effect.provide(TestClock.layer()),
-        Effect.provide(Logger.layer([Logger.make((entry) => void logs.push(String(Arr.ensure(entry.message)[0])))])),
-      ),
-    ),
-  )
+  TestClock.setTime(start).pipe(Effect.andThen(body), Effect.scoped)
 
 const inbox = (w: World, sessionID = "ses_a") => w.sessions.inboxes.get(sessionID) ?? []
 const texts = (w: World, sessionID = "ses_a") => inbox(w, sessionID).map((message) => message.letter.text)
@@ -83,7 +78,7 @@ const texts = (w: World, sessionID = "ses_a") => inbox(w, sessionID).map((messag
 describe("the Sabbath's rest (A)", () => {
   expect(SPAN.on).toBe(true)
 
-  test("an idle session's alarms and monitor due over the rest send nothing until rest end + 1 minute, then one coalesced wake", () =>
+  it.effect("an idle session's alarms and monitor due over the rest send nothing until rest end + 1 minute, then one coalesced wake", () =>
     runAt(
       SABBATH,
       Effect.gen(function* () {
@@ -115,7 +110,7 @@ describe("the Sabbath's rest (A)", () => {
       }),
     ))
 
-  test("an alarm the owner's session set with a due time inside the rest fires at rest end, once", () =>
+  it.effect("an alarm the owner's session set with a due time inside the rest fires at rest end, once", () =>
     runAt(
       SABBATH,
       Effect.gen(function* () {
@@ -133,7 +128,7 @@ describe("the Sabbath's rest (A)", () => {
       }),
     ))
 
-  test("a monitor or alarm of mode notify is not a wake and is left as it is over the rest", () =>
+  it.effect("a monitor or alarm of mode notify is not a wake and is left as it is over the rest", () =>
     runAt(
       SABBATH,
       Effect.gen(function* () {
@@ -146,7 +141,7 @@ describe("the Sabbath's rest (A)", () => {
       }),
     ))
 
-  test("a busy session's alarm due over the rest fires at its time: only an idle session's turn waits", () =>
+  it.effect("a busy session's alarm due over the rest fires at its time: only an idle session's turn waits", () =>
     runAt(
       SABBATH,
       Effect.gen(function* () {
@@ -160,7 +155,7 @@ describe("the Sabbath's rest (A)", () => {
       }),
     ))
 
-  test("a keep over the rest is kept across a stop and start, and still fires once at rest end + 1 minute", () =>
+  it.effect("a keep over the rest is kept across a stop and start, and still fires once at rest end + 1 minute", () =>
     runAt(
       SABBATH,
       Effect.gen(function* () {

@@ -109,7 +109,7 @@ export class Courier extends Context.Service<
     readonly child: (child: Child) => Effect.Effect<void, DeliveryRefused>
     readonly mark: (sessionID: string, mark: Mark | undefined) => Effect.Effect<void, DeliveryRefused>
     /** Whether a turn of the session runs now; a host that cannot say is not busy. */
-    readonly busy?: (sessionID: string) => Effect.Effect<boolean>
+    readonly busy: (sessionID: string) => Effect.Effect<boolean>
   }
 >()("dotfiles-opencode/wake/Courier") {}
 

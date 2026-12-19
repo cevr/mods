@@ -3,7 +3,7 @@
 // notice row, both the one line. It carries `MARK` in its metadata, so its
 // arrival in the inbox is told apart from new input; and it wakes the root,
 // which has gone idle.
-import { Cause, Clock, Duration, Effect, FiberMap, Layer, Ref, Semaphore } from "effect"
+import { Array as Arr, Cause, Clock, Duration, Effect, FiberMap, Layer, Ref, Semaphore } from "effect"
 import { MARK } from "../idle.ts"
 import { KNOWLTON, type Place, rest } from "../sabbath.ts"
 import { NudgeRefused, Remind, Steer, Tell } from "../service.ts"
@@ -70,17 +70,30 @@ export const remindLayer = (synthetic: (input: Synthetic) => Effect.Effect<unkno
       const timers = yield* FiberMap.make<string>()
       const lock = yield* Semaphore.make(1)
 
-      const inject = (sessionID: string, notes: ReadonlyArray<{ readonly text: string; readonly description: string }>) => {
-        const text = notes.length === 1 ? (notes[0]?.text ?? "") : notes.map((note) => note.text).join("\n\n")
-        const description = notes.length === 1 ? (notes[0]?.description ?? "") : notes.map((note) => note.description).join(" · ")
-        return synthetic({ sessionID, text, description, metadata: { [BRIEF_MARK]: true }, delivery: "steer", resume: false })
-      }
+      const joined = (notes: ReadonlyArray<{ readonly text: string; readonly description: string }>, pick: (note: { readonly text: string; readonly description: string }) => string, separator: string): string =>
+        Arr.match(notes, {
+          onEmpty: () => "",
+          onNonEmpty: (all) => {
+            if (all.length === 1) return pick(all[0])
+            return all.map(pick).join(separator)
+          },
+        })
+
+      const inject = (sessionID: string, notes: ReadonlyArray<{ readonly text: string; readonly description: string }>) =>
+        synthetic({
+          sessionID,
+          text: joined(notes, (note) => note.text, "\n\n"),
+          description: joined(notes, (note) => note.description, " · "),
+          metadata: { [BRIEF_MARK]: true },
+          delivery: "steer",
+          resume: false,
+        })
 
       const release = (sessionID: string) =>
         lock.withPermits(1)(
           Effect.gen(function* () {
             const notes = (yield* Ref.get(held)).get(sessionID)
-            if (notes === undefined || notes.length === 0) return
+            if (!notes || notes.length === 0) return
             yield* Ref.update(held, (before) => {
               const after = new Map(before)
               after.delete(sessionID)

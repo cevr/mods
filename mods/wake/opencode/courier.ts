@@ -52,7 +52,7 @@ export interface Host {
   readonly get: (sessionID: string) => Effect.Effect<{
     readonly parentID?: string | undefined
     readonly metadata?: Readonly<Record<string, unknown>> | undefined
-    readonly time?: { readonly busy?: DateTime.Utc | undefined; readonly idle?: DateTime.Utc | undefined } | undefined
+    readonly time?: { readonly busy?: DateTime.Utc; readonly idle?: DateTime.Utc }
   }, unknown>
   readonly update: (input: { readonly sessionID: string; readonly metadata: Record<string, unknown> }) => Effect.Effect<unknown, unknown>
 }

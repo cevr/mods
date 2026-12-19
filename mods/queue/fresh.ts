@@ -175,9 +175,12 @@ export const layer = Layer.effect(
               const ended = yield* endedWakes([sessionID])
               const questions = yield* host.questions([sessionID])
               const fresh = yield* reportOf(root.value, snapshot.value, now, previous, questions, ended)
-              const before = Option.match(previous, { onNone: () => undefined, onSome: (last) => last.digest ?? last.key })
+              const before = Option.match(previous, {
+                onNone: () => Option.none<string>(),
+                onSome: (last) => Option.some(Option.getOrElse(Option.fromNullishOr(last.digest), () => last.key)),
+              })
               // A report still different from the last sent one replaces the kept words; a queue that settled meanwhile keeps what woke.
-              if (fresh.key !== "" && fresh.digest !== before) chosen = { ...held, text: fresh.text, description: fresh.description, key: fresh.key, digest: fresh.digest, wake: fresh.wake }
+              if (fresh.key !== "" && !Option.contains(before, fresh.digest)) chosen = { ...held, text: fresh.text, description: fresh.description, key: fresh.key, digest: fresh.digest, wake: fresh.wake }
             }
           }
           const reached = yield* host.note(sessionID, chosen.text, chosen.description, chosen.wake, "staleness").pipe(
