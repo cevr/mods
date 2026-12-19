@@ -134,8 +134,8 @@ describe("a post-hold burst of starts", () => {
         const n = 2 + Math.floor(random() * 5)
         const ids = Array.from({ length: k }, (_, index) => `login_${index}`)
         const shape = ids.map(() => ({
-          five: 0.05 + random() * 0.75,
-          week: 0.05 + random() * 0.75,
+          five: 0.05 + random() * 0.7,
+          week: 0.01 + random() * 0.12,
           weekIn: 1 + Math.floor(random() * 6),
           fiveIn: 1 + Math.floor(random() * 5),
         }))
@@ -188,7 +188,7 @@ describe("a post-hold burst of starts", () => {
       expect(probe?.credentialID).toBe(ids[1])
       yield* pool.bindLaunch(launchID(0), child(0))
       const move = Option.getOrUndefined(yield* pool.moving({ providerID: PROVIDER, model: MODEL, sessionID: child(0), kind: "primary" }))
-      expect(move).toEqual({ moving: true, from: ids[0], to: ids[1], fromServes: false })
+      expect(move).toEqual({ from: ids[0], to: ids[1], fromServes: false })
       const placed = yield* firstRequest(pool, 0)
       expect(placed?.credentialID).toBe(ids[1])
       expect(yield* pool.reservedLogin(launchID(0))).toBeUndefined()

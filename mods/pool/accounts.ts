@@ -21,6 +21,7 @@
 //   says. A window read as exhausted holds it until that reset.
 import { Option, Schema } from "effect"
 import type { AccountPoolState } from "./account-pool.ts"
+import type { LaunchReservation } from "./launch-queue.ts"
 import type { Grown } from "./lifetimes.ts"
 import { rankPlacement, type PlacementSlot } from "./placement.ts"
 import type { AccountStatus, Hold, SessionAccount } from "./status.ts"
@@ -246,6 +247,41 @@ const liveSessions = (state: AccountPoolState, now: number, rules: Rules): Map<s
   for (const [sessionID, mark] of Object.entries(state.runs))
     if (now - mark.at < PIN_IDLE_MS) where.set(sessionID, mark.credentialID)
   return where
+}
+
+const PENDING_PREFIX = "\u0000pending-launch:"
+
+/**
+ * A view of the pool's state with admitted starts that have not made their first request
+ * counted as live on their reserved login (`rank`, `status`). `skipSession` leaves that
+ * session's own reservation out: its placement weighs it directly, not through the session's cache mark.
+ */
+export const withPendingLaunches = (
+  state: AccountPoolState,
+  pending: ReadonlyArray<LaunchReservation>,
+  now: number,
+  rules: Rules,
+  skipSession?: string,
+): AccountPoolState => {
+  if (pending.length === 0) return state
+  const recent = { ...state.recent }
+  const runs = { ...state.runs }
+  let changed = false
+  for (const launch of pending) {
+    const owner = launch.sessionID
+    if (owner !== undefined && owner === skipSession) continue
+    const key = owner ?? `${PENDING_PREFIX}${launch.launchID}`
+    if (owner !== undefined) {
+      const cached = state.recent[owner]
+      const running = state.runs[owner]
+      if ((cached !== undefined && cacheLives(rules, cached, now)) || (running !== undefined && now - running.at < PIN_IDLE_MS)) continue
+    }
+    const mark = { credentialID: launch.credentialID, at: now }
+    recent[key] = mark
+    runs[key] = mark
+    changed = true
+  }
+  return changed ? { ...state, recent, runs } : state
 }
 
 /**

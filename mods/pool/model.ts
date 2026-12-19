@@ -41,7 +41,7 @@ import {
   type RequestPlaced,
 } from "./account-pool.ts"
 import { type Grown, promptSize } from "./lifetimes.ts"
-import { answeredOn, cachedOn, held, heldFor, liveHold, lastPlacedAt, placedOn, sessionAccount, status, type RequestKind, type Rules } from "./accounts.ts"
+import { answeredOn, cachedOn, held, held as accountHeld, heldFor, liveHold, lastPlacedAt, PIN_IDLE_MS, placedOn, rank, sessionAccount, status, withPendingLaunches, type RequestKind, type Rules } from "./accounts.ts"
 import * as Burn from "./burn.ts"
 import * as FleetModel from "./fleet.ts"
 import * as FleetPlans from "./fleet-plans.ts"
@@ -465,6 +465,8 @@ export class Pool extends Context.Service<
     /** Negotiate and durably reserve one new worker before its tool executes. */
     readonly reserveLaunch: (input: LaunchRequest) => Effect.Effect<Pace>
     readonly bindLaunch: (launchID: string, sessionID: string) => Effect.Effect<void>
+    /** The login an admitted launch is reserved on until its first request or its launch timeout, if any. */
+    readonly reservedLogin: (launchID: string) => Effect.Effect<string | undefined>
     /**
      * An orchestrator's forced start ran as `sessionID` on the provider (orchestrate decides who may force): that run's
      * requests pass the spend-evenly lines of the pool that paces the provider until the run ends (`release`), and the
@@ -591,6 +593,13 @@ export const layer = (config: Config) =>
       const leases = Option.getOrElse(yield* Effect.serviceOption(Lease.Leases), () => Lease.HOST)
       // One request of this instance at a time is admitted and placed, so two never read the same room before either reserves it.
       const dispatchLock = yield* Semaphore.make(1)
+      /** Each pool's launch queue (launch-queue.ts): held starts' slots, the last admission, and the logins admitted starts hold. */
+      const launchQueues = new Map<PoolId, LaunchQueue.LaunchQueue>()
+      const queueOf = (id: PoolId) => launchQueues.get(id) ?? LaunchQueue.EMPTY
+      const pendingOf = (id: PoolId, now: number) => LaunchQueue.pendingOn(queueOf(id), now, fleetConfig.settleMs)
+      /** The pool's state as placement and status read it: admitted starts count on their reserved logins until their first request. */
+      const withReservations = (id: PoolId, state: AccountPoolState, now: number, skipSession?: string) =>
+        withPendingLaunches(state, pendingOf(id, now), now, rulesOf(id), skipSession)
       let spendSeq = 0
       // One review at a time: a review carries out claims, which take seconds.
       const reviewing = yield* Semaphore.make(1)
@@ -628,7 +637,11 @@ export const layer = (config: Config) =>
                 shared = Option.some("unknown")
               }
             }
-            const events = yield* deciderOf(id).decide(current, command, yield* Clock.currentTimeMillis)
+            const now = yield* Clock.currentTimeMillis
+            // Placement sees admitted starts that have not made their first request; the child's own request
+            // weighs its reservation directly in `place`, so its view leaves that one out.
+            const decision = Predicate.isTagged(command, "PlaceRequest") ? withReservations(id, current, now, command.sessionID) : current
+            const events = yield* deciderOf(id).decide(decision, command, now)
             const firstRead = events.some((event) => event._tag === "ReadingTaken" && Option.isNone(Option.fromUndefinedOr(current.readings[event.credentialID])))
             return [{ events, shared, firstRead }, fold(deciderOf(id), events, current)] as const
           }),
@@ -853,7 +866,26 @@ export const layer = (config: Config) =>
         if (where === undefined) return undefined
         const answer = yield* admission(input)
         const now = yield* Clock.currentTimeMillis
-        const command = placeRequest(ownLifetime(where.id, input), input.kind, answer)
+        const rules = rulesOf(where.id)
+        const reservation = LaunchQueue.reservedFor(queueOf(where.id), input.sessionID, now, fleetConfig.settleMs)
+        let admitted: typeof answer = answer
+        if (reservation !== undefined) {
+          const raw = yield* SynchronizedRef.get(where.pool)
+          const view = withReservations(where.id, raw, now, input.sessionID)
+          const normal = rank(view, input.sessionID, now, rules, input.cacheOf, answer.eligible, answer.paced)[0]
+          const pin = raw.runs[input.sessionID]
+          const pinned = pin !== undefined && now - pin.at < PIN_IDLE_MS && !held(raw, pin.credentialID, now) &&
+            (answer.eligible === undefined || answer.eligible.includes(pin.credentialID)) ? pin.credentialID : undefined
+          const cache = Option.getOrUndefined(cachedOn(raw, input.sessionID, now, rules, Option.fromUndefinedOr(input.cacheOf)))
+          const keepsExisting = (pinned !== undefined && pinned !== reservation.credentialID) ||
+            (cache !== undefined && cache !== reservation.credentialID && normal === cache)
+          if (!keepsExisting) {
+            const preferred = { ...view, recent: { ...view.recent, [input.sessionID]: { credentialID: reservation.credentialID, at: now } } }
+            const choice = rank(preferred, input.sessionID, now, rules, input.cacheOf, answer.eligible, answer.paced)[0]
+            if (choice === reservation.credentialID) admitted = { ...answer, eligible: [reservation.credentialID] }
+          }
+        }
+        const command = placeRequest(ownLifetime(where.id, input), input.kind, admitted)
         const events = yield* send(where.pool, where.id, command).pipe(
           Effect.catchTags({ NoAccount: () => Effect.succeed([]), NotLifted: Effect.die }),
         )
@@ -872,6 +904,11 @@ export const layer = (config: Config) =>
           reasonCode: "placement-changed",
           retryAt: now + UNREAD_RETRY_MS,
         })
+        if (reservation !== undefined) {
+          launchQueues.set(where.id, LaunchQueue.release(queueOf(where.id), { sessionID: input.sessionID }, yield* Clock.currentTimeMillis, fleetConfig.settleMs))
+          if (reservation.credentialID !== placed.value.credentialID)
+            yield* Effect.logWarning(`pool: the login reserved for a start's first request on ${where.id} was unusable; placed on another`)
+        }
         if (answer.admission === "backed") yield* reserve(where, placed.value.credentialID, input.sessionID)
         return Option.getOrUndefined(placed)
       }, (effect) => dispatchLock.withPermits(1)(effect))
@@ -886,9 +923,10 @@ export const layer = (config: Config) =>
         if (Option.isNone(answer)) return Option.none<Move>()
         const state = yield* SynchronizedRef.get(where.value.pool)
         const now = yield* Clock.currentTimeMillis
-        const from = cachedOn(state, input.sessionID, now, rulesOf(where.value.id), Option.fromUndefinedOr(input.cacheOf))
+        const view = withReservations(where.value.id, state, now)
+        const from = cachedOn(view, input.sessionID, now, rulesOf(where.value.id), Option.fromUndefinedOr(input.cacheOf))
         if (Option.isNone(from)) return Option.none<Move>()
-        const events = yield* Effect.option(deciderOf(where.value.id).decide(state, placeRequest(ownLifetime(where.value.id, input), "primary", answer.value), now))
+        const events = yield* Effect.option(deciderOf(where.value.id).decide(view, placeRequest(ownLifetime(where.value.id, input), "primary", answer.value), now))
         const to = Option.flatMap(events, (placed) => Arr.findFirst(placed, (event): event is RequestPlaced => event._tag === "RequestPlaced")).pipe(
           Option.map((event) => event.credentialID),
         )
@@ -2348,9 +2386,6 @@ export const layer = (config: Config) =>
         return (yield* paceAnswered(yield* paceAsked(question), question)).answer
       })
 
-      /** Each pool's launch queue (launch-queue.ts): held starts' slots and the last admission. */
-      const launchQueues = new Map<PoolId, LaunchQueue.LaunchQueue>()
-
       /**
        * A start's pace (a new agent's, asked with its model and not as a dispatch: orchestrate's question before it
        * reserves the launch) held on a pool notes its reopening in that pool's launch queue, so the launches at that
@@ -2496,7 +2531,7 @@ export const layer = (config: Config) =>
         const now = yield* Clock.currentTimeMillis
         // At a send's admission, a login of a pool the pool only paces that its first measure could not read is
         // "unmeasured", with that failure (as the pool's status says it): it sends on no reading until a measure answers.
-        const accounts = yield* Effect.forEach(status(yield* SynchronizedRef.get(paced.pool), now, rulesOf(paced.id)), (account) =>
+        const accounts = yield* Effect.forEach(status(withReservations(paced.id, yield* SynchronizedRef.get(paced.pool), now), now, rulesOf(paced.id)), (account) =>
           Match.value(dispatch === true && !placedPools.has(paced.id) && Option.isNone(Option.fromUndefinedOr(account.reading))).pipe(
             Match.when(true, () => Effect.map(ledger.firstReadingFailure(paced.id, account.credentialID), Option.match({
               onNone: () => account,
@@ -2799,6 +2834,22 @@ export const layer = (config: Config) =>
           }
           yield* changed
           yield* fleetStore.record(events.filter((event) => event._tag !== "StartRecorded"), live)
+          // A start placed by this pool keeps the login admission reserves for it until its first request or
+          // its launch timeout (launch-queue.ts); the choice counts the starts admitted just before it.
+          const admittedAt = yield* Clock.currentTimeMillis
+          if (Option.isSome(Option.fromUndefinedOr(pooled(input.providerID)))) {
+            const queue = queueOf(poolID.value)
+            const where = poolOf(poolID.value)
+            if (where !== undefined) {
+              const state = yield* SynchronizedRef.get(where.pool)
+              const view = withReservations(poolID.value, state, admittedAt)
+              const eligible = answer.eligible
+              const choice = rank(view, `\u0000new-launch:${id}`, admittedAt, rulesOf(poolID.value), undefined, eligible, answer.paced ?? [])[0]
+              launchQueues.set(poolID.value, choice !== undefined && !accountHeld(state, choice, admittedAt) && (eligible === undefined || eligible.includes(choice))
+                ? LaunchQueue.reserve(queue, { launchID: id, credentialID: choice, at: admittedAt }, admittedAt, fleetConfig.settleMs)
+                : queue)
+            }
+          }
           if (skipped.size === 0) return answer
           const passed = `launch agreement skipped ${[...skipped].map(([peer, why]) => `${peer}: ${why}`).join("; ")}`
           yield* Effect.logWarning(`dotfiles-opencode.pool: ${input.providerID} ${input.model}: ${passed}`)
@@ -3081,7 +3132,7 @@ export const layer = (config: Config) =>
           const pacedOnly = !placedPools.has(id)
           if (pacedOnly) yield* refresh(where, false).pipe(Effect.ignore)
           const now = yield* Clock.currentTimeMillis
-          const snapshot = status(yield* SynchronizedRef.get(pool), now, rulesOf(id))
+          const snapshot = status(withReservations(id, yield* SynchronizedRef.get(pool), now), now, rulesOf(id))
           const accounts = yield* Match.value(pacedOnly).pipe(
             Match.when(false, () => Effect.succeed(snapshot)),
             Match.orElse(() => Effect.forEach(snapshot, (account) => Effect.gen(function* () {
@@ -3145,11 +3196,28 @@ export const layer = (config: Config) =>
         logins: sessionLogins,
         started,
         reserveLaunch,
+        reservedLogin: (launchID: string) => Effect.gen(function* () {
+          const id = launchKey(launchID)
+          const now = yield* Clock.currentTimeMillis
+          for (const queue of launchQueues.values()) {
+            const found = LaunchQueue.reservedOn(queue, id, now, fleetConfig.settleMs)
+            if (found !== undefined) return found.credentialID
+          }
+          return undefined
+        }),
         available,
         changes: Ref.get(changeCount),
         holds: heldRows,
         lift,
-        bindLaunch: (launchID, sessionID) => sendFleet(FleetModel.BindStart.make({ id: launchKey(launchID), sessionID })).pipe(Effect.asVoid),
+        bindLaunch: Effect.fn("Pool.bindLaunch")(function* (launchID: string, sessionID: string) {
+          const id = launchKey(launchID)
+          const now = yield* Clock.currentTimeMillis
+          for (const [poolID, queue] of launchQueues) {
+            const bound = LaunchQueue.bind(queue, id, sessionID, now, fleetConfig.settleMs)
+            if (bound !== queue) launchQueues.set(poolID, bound)
+          }
+          yield* sendFleet(FleetModel.BindStart.make({ id, sessionID }))
+        }),
         forceRun: ({ providerID, sessionID, force }) => Option.match(Option.filter(Option.fromUndefinedOr(measuredBy(config, providerID)), () => force !== false), {
           // A new start that did not ask force unforces the run; a provider no pool paces forces nothing.
           onNone: () => Effect.as(Option.match(Option.liftPredicate(force === false, Boolean), { onNone: () => Effect.void, onSome: () => endForce(sessionID) }), {} satisfies ForceRunAnswer),
