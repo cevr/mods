@@ -19,7 +19,7 @@
 //   its window resets, a rate limit for its `retry-after`, a rejected token
 //   until the host refreshes it, a failed sign-in for as long as the provider
 //   says. A window read as exhausted holds it until that reset.
-import { Option, Schema } from "effect"
+import { Match, Option, Schema } from "effect"
 import type { AccountPoolState } from "./account-pool.ts"
 import type { LaunchReservation } from "./launch-queue.ts"
 import type { Grown } from "./lifetimes.ts"
@@ -268,20 +268,24 @@ export const withPendingLaunches = (
   const runs = { ...state.runs }
   let changed = false
   for (const launch of pending) {
-    const owner = launch.sessionID
-    if (owner !== undefined && owner === skipSession) continue
-    const key = owner ?? `${PENDING_PREFIX}${launch.launchID}`
-    if (owner !== undefined) {
-      const cached = state.recent[owner]
-      const running = state.runs[owner]
-      if ((cached !== undefined && cacheLives(rules, cached, now)) || (running !== undefined && now - running.at < PIN_IDLE_MS)) continue
-    }
+    const owner = Option.fromUndefinedOr(launch.sessionID)
+    if (Option.exists(owner, (id) => id === skipSession)) continue
+    const key = Option.getOrElse(owner, () => `${PENDING_PREFIX}${launch.launchID}`)
+    const live = Option.exists(owner, (id) => {
+      const cached = Option.fromUndefinedOr(state.recent[id])
+      const running = Option.fromUndefinedOr(state.runs[id])
+      return Option.exists(cached, (mark) => cacheLives(rules, mark, now)) || Option.exists(running, (mark) => now - mark.at < PIN_IDLE_MS)
+    })
+    if (live) continue
     const mark = { credentialID: launch.credentialID, at: now }
     recent[key] = mark
     runs[key] = mark
     changed = true
   }
-  return changed ? { ...state, recent, runs } : state
+  return Match.value(changed).pipe(
+    Match.when(true, () => ({ ...state, recent, runs })),
+    Match.orElse(() => state),
+  )
 }
 
 /**

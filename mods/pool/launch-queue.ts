@@ -101,12 +101,12 @@ export const pendingOn = (queue: LaunchQueue, now: number, timeoutMs: number): R
   liveReservations(queue, now, timeoutMs)
 
 /** The reservation of a launch id, while it is out. */
-export const reservedOn = (queue: LaunchQueue, launchID: string, now: number, timeoutMs: number): LaunchReservation | undefined =>
-  liveReservations(queue, now, timeoutMs).find((reservation) => reservation.launchID === launchID)
+export const reservedOn = (queue: LaunchQueue, launchID: string, now: number, timeoutMs: number): Option.Option<LaunchReservation> =>
+  Arr.findFirst(liveReservations(queue, now, timeoutMs), (reservation) => reservation.launchID === launchID)
 
 /** The reservation of a bound child session, while it is out. */
-export const reservedFor = (queue: LaunchQueue, sessionID: string, now: number, timeoutMs: number): LaunchReservation | undefined =>
-  liveReservations(queue, now, timeoutMs).find((reservation) => reservation.sessionID === sessionID)
+export const reservedFor = (queue: LaunchQueue, sessionID: string, now: number, timeoutMs: number): Option.Option<LaunchReservation> =>
+  Arr.findFirst(liveReservations(queue, now, timeoutMs), (reservation) => reservation.sessionID === sessionID)
 
 /** The queue with `reservation` out, the old ones past their timeout dropped. */
 export const reserve = (queue: LaunchQueue, reservation: LaunchReservation, now: number, timeoutMs: number): LaunchQueue =>
@@ -115,12 +115,22 @@ export const reserve = (queue: LaunchQueue, reservation: LaunchReservation, now:
 /** The queue after the host named `launchID`'s child: its reservation now answers to that session. */
 export const bind = (queue: LaunchQueue, launchID: string, sessionID: string, now: number, timeoutMs: number): LaunchQueue => {
   const active = liveReservations(queue, now, timeoutMs)
-  const found = active.find((reservation) => reservation.launchID === launchID)
-  if (found === undefined) return active.length === queue.reservations.length ? queue : { ...queue, reservations: active }
-  return { ...queue, reservations: active.map((reservation) => reservation.launchID === launchID ? { ...reservation, sessionID } : reservation) }
+  const found = Arr.findFirst(active, (reservation) => reservation.launchID === launchID)
+  return Option.match(found, {
+    onNone: () => Match.value(active.length === queue.reservations.length).pipe(
+      Match.when(true, () => queue),
+      Match.orElse(() => ({ ...queue, reservations: active })),
+    ),
+    onSome: () => ({
+      ...queue,
+      reservations: active.map((reservation) => Match.value(reservation.launchID === launchID).pipe(
+        Match.when(true, () => ({ ...reservation, sessionID })),
+        Match.orElse(() => reservation),
+      )),
+    }),
+  })
 }
 
-/** The queue after a reservation is released: by its launch id or its bound child session, at its first request or timeout. */
-export const release = (queue: LaunchQueue, target: { readonly launchID?: string; readonly sessionID?: string }, now: number, timeoutMs: number): LaunchQueue =>
-  ({ ...queue, reservations: liveReservations(queue, now, timeoutMs).filter((reservation) =>
-    !((target.launchID !== undefined && reservation.launchID === target.launchID) || (target.sessionID !== undefined && reservation.sessionID === target.sessionID))) })
+/** The queue after the bound child session `sessionID`'s reservation is released, at its first request or timeout. */
+export const release = (queue: LaunchQueue, sessionID: string, now: number, timeoutMs: number): LaunchQueue =>
+  ({ ...queue, reservations: liveReservations(queue, now, timeoutMs).filter((reservation) => reservation.sessionID !== sessionID) })
