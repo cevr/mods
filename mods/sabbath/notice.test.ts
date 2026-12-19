@@ -1,7 +1,7 @@
 // The hour-before notice: one per active root session per week, across restarts, through the wakes' notify mode.
 import { afterEach, describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { configurePlace, Place, resetPlace, rest } from "../../decider/sabbath.ts"
+import { configurePlace, Place, resetPlace, rest } from "@dotfiles/decider/sabbath"
 import { activeRoots, upcomingNotice } from "./window.ts"
 import { tick } from "./model.ts"
 import { layer, empty, type MemoryState } from "./test-support.ts"
@@ -30,7 +30,7 @@ describe("the notice window and its words", () => {
     // Friday's sunset is 15 minutes after work stops.
     expect(upcoming.restStart).toBe(span.start)
     expect(upcoming.text).toBe(`The Sabbath begins in an hour (${clockText(upcoming.restStart, LISBON)} at Lisbon): work stops at ${clockText(upcoming.restStart, LISBON)} and resumes ${dayClockText(upcoming.restEnd, LISBON)}.`)
-    expect(upcoming.text).toMatch(/^The Sabbath begins in an hour \d{2}:\d{2} at Lisbon\): work stops at \d{2}:\d{2} and resumes Sat \d{2}:\d{2}\.$/)
+    expect(upcoming.text).toMatch(/^The Sabbath begins in an hour \(\d{2}:\d{2} at Lisbon\): work stops at \d{2}:\d{2} and resumes Sat \d{2}:\d{2}\.$/)
   })
 
   test("the wake notify path asks for mode notify: it starts no turn", () => {
@@ -73,13 +73,13 @@ describe("tick: the notice, once per session per week across restarts", () => {
     const state = empty()
     state.now = at
     state.sessions.set("s1", { id: "s1", time: { created: at - HOUR, updated: at - HOUR } })
-    state.sessions.set("s2", { id: "s2", time: { created: at - HOUR, updated: at - 25 * HOUR } })
-    state.sessions.set("s3", { id: "s3", time: { created: at - 3 * HOUR, updated: at - 25 * HOUR } })
-    state.sessions.set("s4", { id: "s4", parentID: "s3", time: { created: at - HOUR, updated: at - MINUTE, busy: at - MINUTE, idle: at - HOUR } })
+    state.sessions.set("s2", { id: "s2", time: { created: at - HOUR, updated: at - 30 * HOUR } })
+    state.sessions.set("s3", { id: "s3", time: { created: at - 4 * HOUR, updated: at - 30 * HOUR } })
+    state.sessions.set("s4", { id: "s4", parentID: "s3", time: { created: at - HOUR, updated: at - MINUTE, busy: at - MINUTE, idle: at - 2 * HOUR } })
     return state
   }
 
-  test("before the hour nothing is sent; at the hour both active roots get one notice; after it, none again", () => {
+  test("before the hour nothing is sent; at the hour both active roots get one notice; after it, none again", async () => {
     configurePlace(LISBON)
     const state = active(base.restStart)
     let report = await tickAt(state, base.noticeAt - MINUTE)
@@ -88,7 +88,7 @@ describe("tick: the notice, once per session per week across restarts", () => {
     expect(report.nextInMs).toBeLessThanOrEqual(60_000)
     // A restart between the tick and the hour keeps the durable state; the new instance ticks at the hour.
     report = await tickAt(state, base.noticeAt)
-    expect(report.noticed.sort()).toEqual(["s1", "s3"])
+    expect([...report.noticed].sort()).toEqual(["s1", "s3"])
     expect(state.notices.map((n) => n.sessionID).sort()).toEqual(["s1", "s3"])
     expect(state.notices.every((n) => n.mode === "notify")).toBe(true)
     expect(state.notices.every((n) => n.text === upcomingNotice(base.noticeAt, LISBON).text)).toBe(true)
@@ -124,6 +124,9 @@ describe("tick: the notice, once per session per week across restarts", () => {
     await tickAt(state, base.noticeAt)
     expect(state.notices.length).toBe(2)
     const next = rest(base.restStart + 7 * 24 * HOUR, LISBON)
+    // The same two roots are active again the next week.
+    state.sessions.set("s1", { id: "s1", time: { created: next.start - HOUR, updated: next.start - HOUR } })
+    state.sessions.set("s4", { id: "s4", parentID: "s3", time: { created: next.start - HOUR, updated: next.start - MINUTE, busy: next.start - MINUTE, idle: next.start - 2 * HOUR } })
     await tickAt(state, next.start - HOUR)
     expect(state.notices.length).toBe(4)
     expect(state.notices.map((n) => n.sessionID).sort()).toEqual(["s1", "s1", "s3", "s3"])

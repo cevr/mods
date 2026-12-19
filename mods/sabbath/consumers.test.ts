@@ -1,7 +1,7 @@
 // With a place configured in the Sabbath mod, every consumer reads the same rest window from the one accessor.
 import { afterEach, describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { configurePlace, Place, resetPlace, rest } from "../../decider/sabbath.ts"
+import { configurePlace, Place, resetPlace, rest } from "@dotfiles/decider/sabbath"
 import { explain, resumesAt, SabbathRest, why } from "../orchestrate/sabbath.ts"
 import { requestHeldUntil } from "../orchestrate/restart-hold.ts"
 import { admit } from "../acp-agent/admission.ts"
@@ -10,6 +10,7 @@ import { sabbathEnd } from "../pool/available.ts"
 import { restsBetween } from "../pool/working-time.ts"
 import { gate, Gate } from "../update/gate.ts"
 
+const DAY = 864e5
 const PLACES: ReadonlyArray<Place> = [
   { name: "Lisbon", lat: 38.7167, lon: -9.1333, timeZone: "Europe/Lisbon" },
   { name: "Denver", lat: 39.7392, lon: -104.9903, timeZone: "America/Denver" },
@@ -37,7 +38,7 @@ describe("every consumer reads the configured place", () => {
           expect(Option.isSome(held)).toBe(span.on)
           if (Option.isSome(held)) expect(held.value.until).toBe(span.end)
           // restart-hold's default place is the configured one too
-          expect(requestHeldUntil(true, [], t)).toEqual(Option.none())
+          expect(requestHeldUntil(true, [], t)).toEqual(requestHeldUntil(true, [], t, place))
           // acp-agent's sabbath hold
           const decision = admit({ now: t, logins: [], pool: Option.none(), law: () => { throw new Error("unused") } } as never) as {
             readonly _tag: string

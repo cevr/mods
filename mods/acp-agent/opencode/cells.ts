@@ -6,7 +6,7 @@
 // its input schema and refused during the Sabbath; then the tool runs.
 import { Agent, type Plugin, Tool } from "@opencode/plugin/effect"
 import { Clock, Effect, Layer, Match, Option, Ref, Schema } from "effect"
-import { rest, type Place } from "@dotfiles/decider/sabbath"
+import { currentPlace, rest, type Place } from "@dotfiles/decider/sabbath"
 import { Cells } from "../service.ts"
 
 /** The kernel tool's name. */
@@ -51,7 +51,7 @@ export const textOf = (result: Tool.Result): string =>
     ),
   )
 
-export const layer = (ctx: Plugin.Context, place: Place) =>
+export const layer = (ctx: Plugin.Context, place?: Place) =>
   Layer.succeed(
     Cells,
     Cells.of({
@@ -69,7 +69,7 @@ export const layer = (ctx: Plugin.Context, place: Place) =>
           progress: () => Effect.void,
         }
         const sabbath = Effect.gen(function* () {
-          if (rest(yield* Clock.currentTimeMillis, place).on) return yield* new Tool.Error({ message: SABBATH_WORDS })
+          if (rest(yield* Clock.currentTimeMillis, place ?? currentPlace()).on) return yield* new Tool.Error({ message: SABBATH_WORDS })
         })
         const decodeFor = (tool: Listed, name: string, input: Parameters<Tool.Runtime["call"]>[1]) =>
           Option.match(Option.liftPredicate(tool.input, isCodec), {

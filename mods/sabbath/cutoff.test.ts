@@ -1,7 +1,7 @@
 // The hard cutoff at rest start and the self-resumption at rest end.
 import { afterEach, describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { configurePlace, Place, resetPlace, rest } from "../../decider/sabbath.ts"
+import { configurePlace, Place, resetPlace, rest } from "@dotfiles/decider/sabbath"
 import { resumeText, restStartTurns } from "./cutoff.ts"
 import { tick } from "./model.ts"
 import { layer, empty, type MemoryState } from "./test-support.ts"

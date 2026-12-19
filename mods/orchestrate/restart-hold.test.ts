@@ -2,7 +2,8 @@
 import { expect, test } from "bun:test"
 import { DateTime, Option } from "effect"
 import { heldUntil, RESTART_NOTICE } from "./restart-hold.ts"
-import { KNOWLTON, rest } from "./sabbath.ts"
+import { KNOWLTON } from "@dotfiles/decider/sabbath"
+import { rest } from "./sabbath.ts"
 
 /** Friday 30 October 2026, 19:00 in Knowlton: after sunset, in the rest. */
 const FRIDAY_EVENING = Date.parse("2026-10-30T23:00:00Z")
@@ -20,7 +21,7 @@ const idle = { type: "idle", outcome: "succeeded" }
 test("a turn a restart in the rest resumed waits for the rest's end, whatever form the notice's time comes in", () => {
   for (const created of [FRIDAY_EVENING - 60_000, DateTime.makeUnsafe(FRIDAY_EVENING), "2026-10-30T23:00:00.000Z"])
     expect(heldUntil([user, assistant, notice(created), assistant], FRIDAY_EVENING, KNOWLTON)).toEqual(Option.some(END))
-  // Later in the rest, still the same end; the half hour after sunset is the rest's too.
+  // Later in the rest, still the same end; the 15 minutes after sunset are the rest's too.
   expect(heldUntil([user, notice(FRIDAY_EVENING)], END - 60_000, KNOWLTON)).toEqual(Option.some(END))
 })
 

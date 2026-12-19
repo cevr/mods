@@ -56,6 +56,7 @@ export const layer = (state: MemoryState): Layer.Layer<SabbathHost> =>
           const session = state.sessions.get(sessionID)
           if (session !== undefined) state.sessions.set(sessionID, { ...session, outcome: "succeeded", time: { ...session.time, busy: state.now } })
           state.resumes.push({ sessionID, text, metadata })
+          return true
         }),
       notify: (sessionID, text) =>
         Effect.sync(() => {

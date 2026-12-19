@@ -29,7 +29,7 @@ const WORK = "/scratch/work"
 const FRIDAY_EVENING = "2026-10-30T23:00:00Z"
 /** Wednesday 4 November 2026, 10:00 in Knowlton. */
 const WEDNESDAY = "2026-11-04T15:00:00Z"
-const SABBATH = /^It is the Sabbath; agent work resumes at Oct 31, 2026, 6:\d{2}:\d{2} PM EDT \(15 min after sunset, Knowlton, QC\)\.$/
+const SABBATH = /^It is the Sabbath; agent work resumes at Oct 31, 2026, 5:\d{2}:\d{2} PM EDT \(15 min after sunset, Knowlton, QC\)\.$/
 
 const ROOT_TASK = "orchestrate"
 const UNTYPED_TASK = "task-untyped"
@@ -307,6 +307,6 @@ seeded("Sabbath: on Friday evening the subagent calls are refused with when work
     // The model was told, in the tool result.
     const results = run.seen.filter((request) => request.task === ROOT_TASK && request.kind === "primary").map((request) => request.last)
     expect(results.slice(1).every((text) => text.includes("No agent starts now."))).toBe(true)
-    expect(results.slice(1).every((text) => /It is the Sabbath; agent work resumes at Oct 31, 2026, 6:\d{2}:\d{2} PM EDT/.test(text))).toBe(true)
+    expect(results.slice(1).every((text) => /It is the Sabbath; agent work resumes at Oct 31, 2026, 5:\d{2}:\d{2} PM EDT/.test(text))).toBe(true)
   }),
 )

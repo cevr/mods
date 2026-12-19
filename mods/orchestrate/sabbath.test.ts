@@ -7,7 +7,7 @@ import { explain, resumesAt, why } from "./sabbath.ts"
 const FRIDAY_EVENING = "2026-10-30T23:00:00Z"
 /** Wednesday 4 November 2026, 10:00 in Knowlton. */
 const WEDNESDAY = "2026-11-04T15:00:00Z"
-const SABBATH = /^It is the Sabbath; agent work resumes at Oct 31, 2026, 6:\d{2}:\d{2} PM EDT \(15 min after sunset, Knowlton, QC\)\.$/
+const SABBATH = /^It is the Sabbath; agent work resumes at Oct 31, 2026, 5:\d{2}:\d{2} PM EDT \(15 min after sunset, Knowlton, QC\)\.$/
 
 afterEach(() => resetPlace())
 
@@ -21,9 +21,11 @@ describe("the Sabbath", () => {
   test("Friday evening is in it, and the message says when work resumes; Wednesday is not", () => {
     expect(why(Date.parse(FRIDAY_EVENING), KNOWLTON)).toMatch(SABBATH)
     expect(why(Date.parse(WEDNESDAY), KNOWLTON)).toBeUndefined()
-    // Friday afternoon, before the rest starts 15 minutes before sunset, is not yet; Saturday evening's 15 minutes after sunset still is.
+    // Friday afternoon, before the rest starts 15 minutes before sunset, is not yet; its last 15 minutes after Saturday's sunset still are.
+    const span = rest(Date.parse(FRIDAY_EVENING), KNOWLTON)
     expect(why(Date.parse("2026-10-30T20:00:00Z"), KNOWLTON)).toBeUndefined()
-    expect(why(Date.parse("2026-10-31T22:00:00Z"), KNOWLTON)).toMatch(SABBATH)
+    expect(why(span.end - 1, KNOWLTON)).toMatch(SABBATH)
+    expect(why(span.end, KNOWLTON)).toBeUndefined()
   })
 
   test("work resumes 15 minutes after Saturday's sunset and stops 15 minutes before Friday's", () => {

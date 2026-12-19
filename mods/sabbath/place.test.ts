@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { KNOWLTON, Place, currentPlace, resetPlace } from "../../decider/sabbath.ts"
+import { KNOWLTON, Place, currentPlace, resetPlace } from "@dotfiles/decider/sabbath"
 import { configureFromOptions, placeOf } from "./options.ts"
 
 const LISBON: Place = { name: "Lisbon", lat: 38.7167, lon: -9.1333, timeZone: "Europe/Lisbon" }
