@@ -9,7 +9,7 @@ import { Freshness, layer as freshness, PER_PASS } from "../fresh.ts"
 import type { ItemInput } from "../item.ts"
 import { layer as queues, QueueModel } from "../model.ts"
 import { type Lost, NoteRefused, QueueHost, type Root } from "../service.ts"
-import type { Linked } from "../stale.ts"
+import { GAP_MS, type Linked } from "../stale.ts"
 import * as MemoryDigest from "@dotfiles/opencode-digest/memory/log"
 import * as MemoryStore from "./store.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
@@ -132,30 +132,36 @@ describe("the sweep", () => {
       }),
   )
 
-  sweepTest("a session hears at most one note an hour, the same ask again only after six, and a restated item drops out", (world) =>
+  sweepTest("a session hears at most one note 52 minutes, one unchanged digest never again, and a restated item drops out", (world) =>
     Effect.gen(function* () {
       yield* write("ses_root", [...plan, { id: "docs", text: "Write the docs", state: "next" }])
       yield* later(7 * HOUR)
       yield* active(world, ["ses_root"])
       expect((yield* sweep).map((noted) => noted.stale)).toEqual([["impl", "review", "docs"]])
-      // Within the hour: nothing, whatever changed.
+      // Within the gap: nothing, whatever changed.
       yield* write("ses_root", [], ["docs"])
-      yield* later(HOUR - 1)
+      yield* later(GAP_MS - 1)
       expect(yield* sweep).toEqual([])
-      // Restating an item marks it checked without a new revision; the ask changed, so an hour on it is sent.
+      // Restating an item marks it checked without a new revision; the ask changed, so a gap on it is sent.
       const revision = (yield* get("ses_root")).revision
       yield* write("ses_root", [{ id: "review", state: "waiting" }])
       expect((yield* get("ses_root")).revision).toBe(revision)
       yield* later(1)
       yield* active(world, ["ses_root"])
       expect((yield* sweep).map((noted) => noted.stale)).toEqual([["impl"]])
-      // The same ask: not after one hour, again after six.
+      // The same digest: never asked again after one hour.
       yield* later(HOUR)
       yield* active(world, ["ses_root"])
       expect(yield* sweep).toEqual([])
+      // Five hours on, the restated item is six hours untouched and stale again: that changed report wakes once.
       yield* later(5 * HOUR)
       yield* active(world, ["ses_root"])
       expect((yield* sweep).map((noted) => noted.stale)).toEqual([["impl", "review"]])
+      expect(world.notes).toHaveLength(3)
+      // And its digest now stands: no repeat.
+      yield* later(HOUR)
+      yield* active(world, ["ses_root"])
+      expect(yield* sweep).toEqual([])
       expect(world.notes).toHaveLength(3)
     }),
   )
@@ -225,8 +231,8 @@ describe("work not on the default branch, from orchestrate", () => {
         expect(world.asked).toEqual([["ses_root", ["c0ffee1", "abc1234"]]])
         expect(world.notes.map((note) => note.description)).toEqual(["Queue check: 1 stale of 2 open, 1 not on main"])
         expect(texts(world).split("\n").slice(1, 6)).toEqual(["This item looks stale:", `- land [next]: land c0ffee1 after review (it names commit c0ffee1, ${WHY})`, ...LINES])
-        // Within the hour nothing is asked, of the queue or of orchestrate.
-        yield* later(HOUR - 1)
+        // Within the gap nothing is asked, of the queue or of orchestrate.
+        yield* later(GAP_MS - 1)
         expect(yield* sweep).toEqual([])
         expect(world.asked).toHaveLength(1)
         // The orchestrator restates the item: it is not named again; the lanes are, as their own ask, once.

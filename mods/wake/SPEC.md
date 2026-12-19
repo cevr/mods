@@ -78,3 +78,14 @@ What differs, or is open, is a question in `cmd/wake/automation-questions.test.t
 - The simulated host does not model `ctx.experimental.automation` (`sim/context.ts` `OPERATIONS`): a read of it is an unmodelled reach, and the laws read no rows. The world needs the store (create, list, delete), the scheduler's tick and a Code Mode run of a row's program, each with a law in `sim/host-laws.ts` held to the pin by `tests/host-laws.test.ts`. R0's probe shows what to model: an `at` row runs once at its time, the tool call carries `context.automation.id` and a message id naming the row, and the row is `done` with `runCount` 1.
 - Existing tests set monitors under 15 s (the plan counts 14: sims, scenarios and unit tests at 1, 3, 5 or 10 s). They move to 15 s or more of virtual time with the floor.
 - A sim file past its 5 s CPU budget is split, not given more.
+
+## The Sabbath's quiet: `mods/wake/QuietRest.tla`
+
+A mode-"wake" fire whose session is idle does not start a turn over the Sabbath's rest (`mods/orchestrate/sabbath.ts`,
+`@dotfiles/decider/sabbath`): it is kept and goes as one coalesced wake per session at rest end + 1 minute. The model
+checks the design (no wake in the rest, not before the minute, one wake per send, no change dropped, one report per
+change, the owner's message immediate, unchanged ticks quiet) and its mutants (`QuietRest.wakeInRest.cfg`,
+`dropInRest`, `perChange`, `deferOwner`, `repeatUnchanged`, `releaseEarly`, `volatile`), each breaking its named
+invariant. Check: `bun scripts/spec.ts mods/wake/QuietRest.tla`. The queue sweep's digest and 52-minute tick and the
+brief inject deferral are tested on the simulated clock in `mods/queue/memory/quiet.test.ts`,
+`mods/wake/memory/quiet.test.ts` and `mods/orchestrate/opencode/quiet.test.ts`.

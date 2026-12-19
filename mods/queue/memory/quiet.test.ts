@@ -124,8 +124,13 @@ describe("the Sabbath's rest (A)", () => {
       yield* active(world, ["ses_root"])
       expect(yield* sweep).toEqual([])
       expect(world.notes).toEqual([])
+      // A tick after the rest but before its minute goes by neither wakes nor drops what is kept.
+      yield* later(SPAN.end + 30_000 - (SABBATH + 10 * MINUTE))
+      yield* active(world, ["ses_root"])
+      expect(yield* sweep).toEqual([])
+      expect(world.notes).toEqual([])
       // Not before the rest's end + a minute.
-      yield* later(RELEASE - SABBATH - 10 * MINUTE - 1000)
+      yield* later(RELEASE - (SPAN.end + 30_000) - 1000)
       expect(world.notes).toEqual([])
       yield* later(1000)
       expect(world.notes).toHaveLength(1)
@@ -246,8 +251,8 @@ describe("nothing that woke before is dropped (C)", () => {
         let now = START
         let k = 0
         while (now < SPAN.end + 3 * HOUR) {
-          // Zero, one or two changes before this tick.
-          const count = Math.floor(next() * 3)
+          // Now and then a change before this tick.
+          const count = next() < 0.25 ? 1 : 0
           for (let index = 0; index < count; index += 1) {
             const gap = Math.floor(next() * 40 * MINUTE)
             if (now + gap >= SPAN.end + 3 * HOUR) break

@@ -13,9 +13,9 @@ export const GRACE_MS = 30 * 60_000
 export const CAP = 25
 /** The note lists at most this many items; it counts the rest. */
 export const LISTED = 15
-/** Never two notes to one session within this time. */
-export const GAP_MS = 60 * 60_000
-/** The same stale items are asked about again only after this time. */
+/** Never two notes to one session within this time: 52 minutes, inside the hour's cache lifetime. */
+export const GAP_MS = 52 * 60_000
+/** Kept for callers that name it: an unchanged digest is not asked about again at all (due). */
 export const REPEAT_MS = 6 * 60 * 60_000
 
 const HOUR_MS = 60 * 60_000
@@ -155,18 +155,41 @@ export const openOf = (items: ReadonlyArray<Item>): number => items.filter((item
 export const keyOf = (stale: ReadonlyArray<Stale>, open: number, lost: ReadonlyArray<string> = []): string =>
   [...Arr.sort(stale.map((each) => each.id), Order.String), ...lost, ...Arr.filter(["+cap"], () => open > CAP)].join(" ")
 
-/** The last note a session got: when, and what it asked. */
+/** The last note a session got: when, what it asked, and the digest of what it reported. */
 export interface Sent {
   readonly at: number
   readonly key: string
+  readonly digest?: string
 }
 
-/** Whether a note is wanted: something to ask, and not asked within GAP_MS, nor the same ask within REPEAT_MS. */
-export const due = (key: string, last: Option.Option<Sent>, now: number): boolean =>
+/**
+ * The digest of what a note would report: the stale queue items (id, state, text), the cap when passed, and the
+ * commitment standings (orchestrate's lines and keys, and why each named commit is not on main). The reasons'
+ * elapsed hours are left out, so a tick that finds nothing new does not wake a session.
+ */
+export const digestOf = (
+  stale: ReadonlyArray<Stale>,
+  open: number,
+  lines: ReadonlyArray<string> = [],
+  keys: ReadonlyArray<string> = [],
+  unlanded: ReadonlyMap<string, string> = new Map(),
+  items: ReadonlyArray<Item> = [],
+): string =>
+  JSON.stringify({
+    stale: stale.map((each) => [each.id, each.state, each.text]),
+    items,
+    cap: open > CAP ? open : 0,
+    lines: [...lines],
+    keys: [...keys],
+    unlanded: [...unlanded.entries()].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+  })
+
+/** Whether a note is wanted: something to ask, not asked within GAP_MS, and reporting a changed digest. */
+export const due = (key: string, last: Option.Option<Sent>, now: number, digest: string = key): boolean =>
   key !== "" &&
   Option.match(last, {
     onNone: () => true,
-    onSome: (sent) => now - sent.at >= GAP_MS && (key !== sent.key || now - sent.at >= REPEAT_MS),
+    onSome: (sent) => now - sent.at >= GAP_MS && (sent.digest ?? sent.key) !== digest,
   })
 
 /** The note the session reads: the stale items with why, the cap when passed, and what to do. */

@@ -49,7 +49,11 @@ export interface Host {
   readonly synthetic: (input: Synthetic) => Effect.Effect<unknown, unknown>
   readonly create: (input: Created) => Effect.Effect<unknown, unknown>
   readonly prompt: (input: { readonly sessionID: string; readonly id: string; readonly text: string }) => Effect.Effect<unknown, unknown>
-  readonly get: (sessionID: string) => Effect.Effect<{ readonly parentID?: string | undefined; readonly metadata?: Readonly<Record<string, unknown>> | undefined }, unknown>
+  readonly get: (sessionID: string) => Effect.Effect<{
+    readonly parentID?: string | undefined
+    readonly metadata?: Readonly<Record<string, unknown>> | undefined
+    readonly time?: { readonly busy?: DateTime.Utc | undefined; readonly idle?: DateTime.Utc | undefined } | undefined
+  }, unknown>
   readonly update: (input: { readonly sessionID: string; readonly metadata: Record<string, unknown> }) => Effect.Effect<unknown, unknown>
 }
 
@@ -137,6 +141,15 @@ const refusal = (sessionID: string) => (cause: unknown): DeliveryRefused =>
 export const layer = (host: Host, mintMessage: Effect.Effect<string> = minted("msg_"), mintSession: Effect.Effect<string> = minted("ses_", true)) =>
   Layer.succeed(Courier, {
     newDelivery: mintMessage,
+    busy: (sessionID: string) =>
+      host.get(sessionID).pipe(
+        Effect.map((session) =>
+          Option.exists(Option.map(Option.fromNullishOr(session.time?.busy), DateTime.toEpochMillis), (busy) =>
+            Option.match(Option.map(Option.fromNullishOr(session.time?.idle), DateTime.toEpochMillis), { onNone: () => true, onSome: (idle) => busy > idle }),
+          ),
+        ),
+        Effect.orElseSucceed(() => false),
+      ),
     newSession: mintSession,
     deliver: (sessionID: string, delivery: string, letter: Letter, resume: boolean) =>
       host

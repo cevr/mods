@@ -601,6 +601,8 @@ export const Batch = Schema.Struct({
   metadata: Schema.Record(Schema.String, Schema.Json),
   firedAt: Schema.Number,
   members: Schema.Array(BatchMember),
+  /** When a batch kept over the Sabbath's rest goes (rest end + a minute); absent on any other batch. */
+  releaseAt: Schema.optionalKey(Schema.Number),
 })
 export type Batch = typeof Batch.Type
 

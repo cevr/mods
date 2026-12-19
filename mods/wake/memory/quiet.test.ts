@@ -109,7 +109,7 @@ describe("the Sabbath's rest (A)", () => {
         expect(text).toContain("the build is green")
         // Each alarm and the monitor fired once and went.
         expect(w.store.entries.size).toBe(0)
-        expect(w.store.batches.size).toBe(0)
+        expect(w.store.batches?.size ?? 0).toBe(0)
         yield* until(RELEASE + 10 * MINUTE)
         expect(inbox(w)).toHaveLength(1)
       }),
@@ -143,6 +143,43 @@ describe("the Sabbath's rest (A)", () => {
         yield* until(SABBATH + 2 * MINUTE)
         expect(inbox(w, "ses_b")).toHaveLength(1)
         expect(inbox(w, "ses_b")[0]?.resume).toBe(false)
+      }),
+    ))
+
+  test("a busy session's alarm due over the rest fires at its time: only an idle session's turn waits", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        w.sessions.busy.add("ses_a")
+        const { model } = yield* server(w)
+        yield* model.wake("ses_a", { afterSeconds: 60, note: "while busy" })
+        yield* until(SABBATH + 2 * MINUTE)
+        expect(inbox(w)).toHaveLength(1)
+        expect(texts(w)[0]).toContain("while busy")
+      }),
+    ))
+
+  test("a keep over the rest is kept across a stop and start, and still fires once at rest end + 1 minute", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const first = yield* server(w)
+        const placed = yield* first.model.wake("ses_a", { afterSeconds: 60, note: "across a stop" })
+        yield* until(SABBATH + 2 * MINUTE)
+        expect(inbox(w)).toEqual([])
+        yield* first.stop
+        const second = yield* server(w)
+        yield* second.model.start
+        yield* until(RELEASE - 1000)
+        expect(inbox(w)).toEqual([])
+        yield* until(RELEASE)
+        expect(inbox(w)).toHaveLength(1)
+        expect(texts(w)[0]).toContain(placed.entry.id)
+        expect(texts(w)[0]).toContain("across a stop")
+        expect(w.store.entries.size).toBe(0)
+        expect(w.store.batches?.size ?? 0).toBe(0)
       }),
     ))
 })
