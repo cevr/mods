@@ -79,15 +79,15 @@ export interface HandBack {
 }
 
 /**
- * The hand-back a role's last answer opens with, read only for the role it
- * names being the agent's own; none for any other answer. A verifier's
- * hand-back moves nothing.
+ * The hand-back a role's last answer holds: the last of its lines that is a
+ * hand-back line (progress lines, a code fence or a digest may stand around
+ * it), read only for the role it names being the agent's own; none for any
+ * other answer. A verifier's hand-back moves nothing.
  */
 export const handBackOf = (agent: string, text: string | undefined): HandBack | undefined => {
-  const first = (text ?? "").split("\n").find((line) => line.trim() !== "") ?? ""
-  const match = HAND_BACK.exec(first)
-  if (match === null) return undefined
-  const [, role, unit, n, said, path] = match
+  const match = Arr.last(Arr.getSomes((text ?? "").split("\n").map((line) => Option.fromNullishOr(HAND_BACK.exec(line)))))
+  if (Option.isNone(match)) return undefined
+  const [, role, unit, n, said, path] = match.value
   if (role === undefined || unit === undefined || n === undefined || said === undefined) return undefined
   // An agy worker runs as the step its line names; any other agent only as its own.
   const named = Option.filter(stepOf(agent, Option.some(`${role.toLowerCase()} ${unit} r${n}`)), (step) => role.toLowerCase() === step)
