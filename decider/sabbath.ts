@@ -54,10 +54,19 @@ export const placeOf = (raw?: PlaceOption): Effect.Effect<Place, InvalidPlace> =
 // The one configured place every consumer reads, shared by every copy of the decider in the process (the OpenCode
 // server loads each mod as its own plugin, and the Sabbath mod sets it from its options).
 const PLACE_KEY = Symbol.for("dotfiles.decider.sabbath.place")
+// Decoded once per stored value: rest(now) asks on every clock step, and the time-zone check is not free.
+const decodeStored = Schema.decodeUnknownOption(Place)
+const decodedPlaces = new WeakMap<WeakKey, Option.Option<Place>>()
+const decodedOnce = (value: WeakKey): Option.Option<Place> =>
+  Option.getOrElse(Option.fromUndefinedOr(decodedPlaces.get(value)), () => {
+    const place = decodeStored(value)
+    decodedPlaces.set(value, place)
+    return place
+  })
 const storedPlace = (): Option.Option<Place> =>
   Option.match(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(globalThis, PLACE_KEY)), {
     onNone: () => Option.none(),
-    onSome: (descriptor) => Schema.decodeUnknownOption(Place)(descriptor.value),
+    onSome: (descriptor) => decodedOnce(descriptor.value),
   })
 const writeStored = (value: {} | Place): void => {
   Object.defineProperty(globalThis, PLACE_KEY, { value, configurable: true, writable: true })

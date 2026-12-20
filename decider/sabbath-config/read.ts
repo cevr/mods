@@ -97,16 +97,24 @@ const CACHE = Symbol.for("dotfiles.decider.sabbath.config-place")
 const CacheEntry = Schema.Struct({ checked: Schema.Boolean, place: Schema.optionalKey(Place) })
 const decodeCache = Schema.decodeUnknownOption(CacheEntry)
 
+// Decoded once per cached value: currentPlace() is asked on every clock step.
+const cachedPlaces = new WeakMap<WeakKey, Option.Option<Option.Option<Place>>>()
+const cachedOnce = (value: WeakKey): Option.Option<Option.Option<Place>> =>
+  Option.getOrElse(Option.fromUndefinedOr(cachedPlaces.get(value)), () => {
+    const found = Option.flatMap(decodeCache(value), (entry) =>
+      Option.match(Option.fromUndefinedOr(entry.place), {
+        onSome: (place) => Option.some(Option.some(place)),
+        onNone: () => Option.liftPredicate(Option.none<Place>(), () => entry.checked),
+      }),
+    )
+    cachedPlaces.set(value, found)
+    return found
+  })
+
 const cached = (): Option.Option<Option.Option<Place>> =>
   Option.match(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(globalThis, CACHE)), {
     onNone: () => Option.none(),
-    onSome: (descriptor) =>
-      Option.flatMap(decodeCache(descriptor.value), (entry) =>
-        Option.match(Option.fromUndefinedOr(entry.place), {
-          onSome: (place) => Option.some(Option.some(place)),
-          onNone: () => Option.liftPredicate(Option.none<Place>(), () => entry.checked),
-        }),
-      ),
+    onSome: (descriptor) => cachedOnce(descriptor.value),
   })
 
 const storeCache = (place: Option.Option<Place>): void => {
