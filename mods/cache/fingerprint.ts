@@ -12,6 +12,7 @@
 // part of the cached text, nor is Anthropic's billing stamp, which is no
 // segment at all (`BILLING_STAMP_PREFIX`). Only hashes and lengths are kept,
 // and the first words of a system paragraph, never a message's content.
+import { Option } from "effect"
 import { DEFAULT_TTL_MS, parseTtl } from "./ttl.ts"
 
 /** One hashed piece of a request's prompt. */
@@ -23,6 +24,8 @@ export interface Segment {
   readonly chars: number
   /** The first words of a system paragraph; nothing for a tool or a message. */
   readonly head?: string
+  /** The ttl of the `cache_control` breakpoint this segment carries, when it carries one (Anthropic's 5 minutes for a marker naming none). */
+  readonly ttlMs?: number
 }
 
 /** Where a request's prompt first differs from the request before it. */
@@ -67,6 +70,34 @@ const withoutMarkers = (value: unknown): unknown => {
   return out
 }
 
+/** The ttl of the cache breakpoint a block carries, when it carries one: its marker's `ttl`, else Anthropic's 5 minutes. */
+const markerTtl = <T>(value: T): Option.Option<number> => {
+  const found: Parameters<typeof markerTtls>[1] = []
+  markerTtls(value, found)
+  if (found.length === 0) return Option.none()
+  let longest = 0
+  for (const ttl of found) {
+    const named = Option.fromUndefinedOr(ttl).pipe(Option.flatMap((text) => Option.fromUndefinedOr(parseTtl(text))))
+    longest = Math.max(longest, Option.getOrElse(named, () => DEFAULT_TTL_MS.anthropic))
+  }
+  return Option.some(longest)
+}
+
+/** The segment with its block's cache breakpoint ttl, when the block carries one. */
+const withMarker = <T>(piece: Segment, block: T): Segment => {
+  const ttl = markerTtl(block)
+  if (Option.isNone(ttl)) return piece
+  return { ...piece, ttlMs: ttl.value }
+}
+
+/** A block's cache breakpoint sits at its end: its last paragraph carries the ttl. */
+const markedLast = <T>(pieces: ReadonlyArray<Segment>, block: T): ReadonlyArray<Segment> => {
+  if (pieces.length === 0) return pieces
+  const ttl = markerTtl(block)
+  if (Option.isNone(ttl)) return pieces
+  return [...pieces.slice(0, -1), ...pieces.slice(-1).map((piece) => ({ ...piece, ttlMs: ttl.value }))]
+}
+
 const segment = (label: string, value: unknown, head?: string): Segment => {
   const text = typeof value === "string" ? value : (JSON.stringify(withoutMarkers(value)) ?? "")
   return { label, hash: hash(text), chars: text.length, ...(head === undefined ? {} : { head }) }
@@ -108,7 +139,9 @@ const systemSegments = (system: unknown): ReadonlyArray<Segment> => {
   return system.flatMap((block: unknown, index) => {
     const text = textOf(block)
     if (text?.startsWith(BILLING_STAMP_PREFIX)) return []
-    return text === undefined ? [segment(`system[${index}]`, block)] : paragraphs(`system[${index}]`, text)
+    return text === undefined
+      ? [withMarker(segment(`system[${index}]`, block), block)]
+      : markedLast(paragraphs(`system[${index}]`, text), block)
   })
 }
 
@@ -130,8 +163,8 @@ const messageSegments = (message: unknown, index: number): ReadonlyArray<Segment
       const type = isRecord(part) && typeof part["type"] === "string" ? ` (${part["type"]})` : ""
       const text = textOf(part)
       return SYSTEM_ROLES.has(role) && text !== undefined
-        ? paragraphs(`${label} part ${partIndex}`, text)
-        : [segment(`${label} part ${partIndex}${type}`, part)]
+        ? markedLast(paragraphs(`${label} part ${partIndex}`, text), part)
+        : [withMarker(segment(`${label} part ${partIndex}${type}`, part), part)]
     }),
     ...restSegments,
   ]
@@ -144,7 +177,7 @@ const messageSegments = (message: unknown, index: number): ReadonlyArray<Segment
  */
 export const segments = (body: unknown): ReadonlyArray<Segment> => {
   if (!isRecord(body)) return []
-  const tools = Array.isArray(body["tools"]) ? body["tools"].map((tool: unknown, index) => segment(`tool ${toolName(tool, index)}`, tool)) : []
+  const tools = Array.isArray(body["tools"]) ? body["tools"].map((tool: unknown, index) => withMarker(segment(`tool ${toolName(tool, index)}`, tool), tool)) : []
   const system = systemSegments(body["system"] ?? body["instructions"])
   const list = Array.isArray(body["messages"]) ? body["messages"] : Array.isArray(body["input"]) ? body["input"] : []
   return [...tools, ...system, ...list.flatMap((message: unknown, index) => messageSegments(message, index))]

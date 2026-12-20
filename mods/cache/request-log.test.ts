@@ -22,6 +22,35 @@ const sent = (at: number, fields: Partial<Sent> = {}): Sent => ({
 
 const tokens = (prompt: number, read: number, write: number): Tokens => ({ prompt, read, write })
 
+/** An Anthropic body as the cache plugin sees it: a breakpoint on the last tool, the last system block and the last message part. */
+const anthropic = (date: string, ttls: { readonly tools?: string; readonly system?: string; readonly messages?: string } = {}) => {
+  const marker = (ttl?: string) => {
+    if (ttl) return { type: "ephemeral", ttl }
+    return { type: "ephemeral" }
+  }
+  return {
+    model: "claude-x",
+    tools: [
+      { name: "shell", description: "Run a command.", input_schema: { type: "object" } },
+      { name: "read", description: "Read a file.", input_schema: { type: "object" }, cache_control: marker(ttls.tools) },
+    ],
+    system: [
+      { type: "text", text: "You are Claude Code." },
+      { type: "text", text: `Today is ${date}.`, cache_control: marker(ttls.system) },
+    ],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Run the check." }] },
+      { role: "assistant", content: [{ type: "text", text: "Done.", cache_control: marker(ttls.messages) }] },
+    ],
+  }
+}
+
+const breakpoints = (systemMs: number, messagesMs: number) => [
+  { scope: "tools" as const, ttlMs: systemMs },
+  { scope: "system" as const, ttlMs: systemMs },
+  { scope: "messages" as const, ttlMs: messagesMs },
+]
+
 const previous = (fields: Partial<Sent> = {}): Previous => ({ sent: sent(0, fields), tokens: tokens(40_000, 30_000, 10_000) })
 
 describe("judge", () => {
@@ -88,6 +117,25 @@ describe("judge", () => {
   test("a miss at the noise floor is a hit", () => {
     expect(judge(previous(), sent(MINUTE), tokens(40_000, 38_976, 1_024), false).cause).toBe("hit")
   })
+
+  test("mixed ttl: a wait inside the system block's hour but past the message breakpoints' 5 minutes is its own cause", () => {
+    const before = sent(0, {
+      ttlMs: HOUR,
+      segments: segments(anthropic("Friday", { tools: "1h", system: "1h", messages: "5m" })),
+    })
+    const prev: Previous = { sent: before, tokens: tokens(323_319, 0, 323_319) }
+    // The daily riff's evidence: a 45-minute gap, 4,586 tokens read (the system/tools block), 318,733 written.
+    expect(judge(prev, sent(45 * MINUTE), tokens(323_319, 4_586, 318_733), false)).toEqual({
+      cause: "mixed-ttl",
+      gapMs: 45 * MINUTE,
+      missed: 318_733,
+      previousBreakpoints: breakpoints(HOUR, 5 * MINUTE),
+    })
+    // Inside the message breakpoints' lifetime the wait explains nothing: a hit when the cache read it all.
+    expect(judge(prev, sent(4 * MINUTE), tokens(323_319, 322_500, 819), false).cause).toBe("hit")
+    // Past the system block's lifetime the whole cache expired.
+    expect(judge(prev, sent(2 * HOUR), tokens(323_319, 0, 323_319), false).cause).toBe("expired")
+  })
 })
 
 test("a line keeps the evidence and no prompt text but a system paragraph's first words", () => {
@@ -113,4 +161,16 @@ test("a line keeps the evidence and no prompt text but a system paragraph's firs
     change: { segment: "system[0] ¶2", offsetTokens: expect.any(Number), head: "Today is Saturday." },
   })
   expect(JSON.stringify(line)).not.toContain("Run the check")
+})
+
+test("a line records the ttl each breakpoint of the request went out with, and the previous request's, from the request body", () => {
+  const before = sent(0, { ttlMs: HOUR, segments: segments(anthropic("Friday", { tools: "1h", system: "1h", messages: "5m" })) })
+  const next = sent(45 * MINUTE, { ttlMs: HOUR, segments: segments(anthropic("Saturday", { tools: "1h", system: "1h" })) })
+  const usage = tokens(323_319, 4_586, 318_733)
+  const judgement = judge({ sent: before, tokens: tokens(323_319, 0, 323_319) }, next, usage, false)
+  const line = lineOf({ host: "mac", sessionID: "ses_1", sent: next, tokens: usage, judgement })
+  expect(line.ttlMs).toBe(HOUR)
+  expect(line.breakpoints).toEqual(breakpoints(HOUR, 5 * MINUTE))
+  expect(line.previousBreakpoints).toEqual(breakpoints(HOUR, 5 * MINUTE))
+  expect(line.cause).toBe("mixed-ttl")
 })

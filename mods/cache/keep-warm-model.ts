@@ -82,6 +82,13 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
         onSome: (read) => read(sessionID),
       }).pipe(Effect.orElseSucceed(() => false))
 
+    /** Tells the host a request or ping used the session's cache for `ttlMs` (a held hour runs to its expiry). */
+    const cacheUsed = (sessionID: string, at: number, ttlMs: number): Effect.Effect<void> =>
+      Option.match(Option.fromUndefinedOr(host.cacheUsed), {
+        onNone: () => Effect.void,
+        onSome: (used) => used(sessionID, at, ttlMs),
+      })
+
     /** The schedule with no verification hand-back counted (a waiting wait's pings clear the round's fields). */
     const withoutVerify = (schedule: WarmSchedule): WarmSchedule => ({
       sessionID: schedule.sessionID,
@@ -115,6 +122,7 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
         if (Option.isNone(usage)) return yield* end(schedule.sessionID, "ping failed")
         yield* host.spent(schedule.sessionID, usage.value, schedule.login)
         if (usage.value.write > usage.value.read) return yield* end(schedule.sessionID, "ping missed the cache")
+        yield* cacheUsed(schedule.sessionID, now, schedule.ttlMs)
         return yield* run(schedule.sessionID)
       })
 
@@ -210,6 +218,7 @@ export const layer = (here: string): Layer.Layer<KeepWarm, never, WarmSchedules 
             cachedTokens: Option.match(before, { onNone: () => prefixes.get(request.sessionID) ?? 0, onSome: (kept) => kept.cachedTokens }),
             pings: 0,
           })
+          yield* cacheUsed(request.sessionID, request.at, request.ttlMs)
         }),
       stepEnded: (sessionID, cachedTokens) =>
         Effect.sync(() => void prefixes.set(sessionID, cachedTokens)).pipe(
