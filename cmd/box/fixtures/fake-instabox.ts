@@ -3,7 +3,8 @@
 // (fake-cli.ts) writes as `<root>/bin/instabox`. A box is <root>/boxes/<name>: its meta.json (state, metadata) and its
 // home/ (what the fake ssh runs in). It answers what mods/box/cli/instabox.ts calls: ls --json, create (a name taken is
 // refused, as instabox's 409), rm (the box's directory moves to <root>/gone), ssh-config, wake and resize. A create
-// waits <root>/create-delay-ms (a number, absent: 0) in state "creating" first. Every call is one JSON line in
+// waits <root>/create-delay-ms (a number, absent: 0) in state "creating" first; a box removed meanwhile stays gone (the
+// create fails). Every call is one JSON line in
 // <root>/calls.log: its time, argv and exit code.
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
@@ -57,6 +58,8 @@ const program = Effect.gen(function* () {
     yield* writeMeta(name, { state: "creating", metadata })
     const delay = yield* fs.readFileString(path.join(root, "create-delay-ms")).pipe(Effect.map((text) => Number(text.trim())), Effect.orElseSucceed(() => 0))
     yield* Effect.sleep(`${Option.getOrElse(Option.liftPredicate(delay, Number.isFinite), () => 0)} millis`)
+    // A box removed while it was being made stays gone: its create fails, as instabox's does.
+    if (!(yield* exists(name))) return answer(1, "", `box ${name} was deleted while it was being created\n`)
     yield* fs.makeDirectory(path.join(boxDir(name), "home"), { recursive: true })
     yield* writeMeta(name, { state: "running", metadata })
     return answer(0, json({ name, state: "running" }) + "\n")

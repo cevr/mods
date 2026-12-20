@@ -2,7 +2,7 @@
 // recorded BEFORE its create call, created in ticket order under the cap, removed when its subagent ends only after
 // what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
 // list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
-import { Cause, Deferred, Effect, Exit, Layer, Match, Option, Result, Schema, Semaphore } from "effect"
+import { Cause, Clock, Deferred, Effect, Exit, Layer, Match, Option, Result, Schema, Semaphore } from "effect"
 import { setupTimeoutOf } from "./carry.ts"
 import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
 import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
@@ -35,7 +35,16 @@ export interface SupervisorOptions {
    * this home as its starter, and which the record does not name (its record was lost), is ours and is removed.
    */
   readonly root?: string
+  /** How long a box listed "creating" that this process did not make is waited for (CREATE_WAIT_MS when absent). */
+  readonly createWaitMs?: number
 }
+
+/**
+ * How long a box still "creating" when this home adopts it (its create call went with a home restart) is waited for:
+ * a boxed call's patience (cmd/box/server.ts PATIENCE_TRIES x 3 s). Past it the box is removed and made again once;
+ * a second one past it ends the start by name, its box removed.
+ */
+export const CREATE_WAIT_MS = 600_000
 
 /** How many creates a start gets: a create refused this often ends its start, and its calls fail with the refusal. */
 export const CREATE_TRIES = 3
@@ -152,6 +161,12 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
   const removals = new Map<SessionID, Deferred.Deferred<void, BoxFailed>>()
   /** Each start's refused creates: how many, and the last refusal's words. */
   const refusals = new Map<SessionID, { readonly count: number; readonly reason: string }>()
+  const createWait = Option.getOrElse(Option.fromUndefinedOr(options.createWaitMs), () => CREATE_WAIT_MS)
+  /** When this process first listed each adopted box still "creating", and the starts whose box was made again for it. */
+  const creatingSince = new Map<SessionID, number>()
+  const remade = new Set<SessionID>()
+  /** The boxes this pass removed for being made too long: its list still shows them, and they are not lost ones. */
+  const removedThisPass = new Set<BoxName>()
 
   /** Change the record: written whole to the store first, kept in memory only once it is durable. */
   const commit = (change: (current: BoxRecord) => BoxRecord) =>
@@ -230,7 +245,10 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
 
   const removeOnce = (entry: BoxEntry): Effect.Effect<void, BoxFailed> =>
     Effect.gen(function* () {
-      const outcome = yield* left(entry)
+      const carried = yield* left(entry)
+      // A deleted session's box goes whether or not its work could leave it: no one is left to hand it to.
+      let outcome = carried
+      if (entry.ending === "deleted") outcome = "left"
       // confirmGone drops an entry only when list() no longer shows its box, and marks a listed one failed (retried).
       if (outcome === "gone") return yield* confirmGone(entry)
       if (outcome === "stuck") return yield* markFailed(entry.session)
@@ -259,7 +277,11 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         return yield* commit((current) => ({ ...current, held: without(current.held, session), queue: without(current.queue, session) }))
       }
       const found = entry.value
-      if (found.phase === "removing") return
+      // A session deleted while its box is being removed (its hand-back under way): the box goes even if nothing can leave it.
+      if (found.phase === "removing") {
+        if (outcome !== "deleted" || found.ending === "deleted") return
+        return yield* commit((current) => withEntry(current, session, (item) => ({ ...item, ending: "deleted" })))
+      }
       let ending: Ending = found.ending
       if (isLive(found)) ending = outcome
       if (found.phase === "creating") return yield* commit((current) => withEntry(current, session, (item) => ({ ...item, ending })))
@@ -337,9 +359,28 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       return yield* ready(entry)
     })
 
-  /** A box the record names is adopted when list() shows it; its start is requeued when it does not (a create lost to a restart, or a lost box). */
-  const adopt = (names: ReadonlySet<BoxName>, listedAt: number) =>
+  /** An adopted box listed "creating" past createWait is removed and made again once; then its start ends by name. */
+  const stillCreating = (entry: BoxEntry) =>
     Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      const since = Option.getOrElse(Option.fromUndefinedOr(creatingSince.get(entry.session)), () => now)
+      creatingSince.set(entry.session, since)
+      if (now - since < createWait) return
+      creatingSince.delete(entry.session)
+      yield* Effect.ignore(instabox.remove(entry.name))
+      removedThisPass.add(entry.name)
+      if (!remade.has(entry.session)) {
+        remade.add(entry.session)
+        return yield* commit((current) => requeue(current, entry.session))
+      }
+      refusals.set(entry.session, { count: CREATE_TRIES, reason: `the box stayed "creating" past ${createWait / 1000} s, twice; its start ends here` })
+      return yield* commit((current) => dropEntry(current, entry.session))
+    })
+
+  /** A box the record names is adopted when list() shows it; its start is requeued when it does not (a create lost to a restart, or a lost box). */
+  const adopt = (states: ReadonlyMap<BoxName, BoxInfo["state"]>, listedAt: number) =>
+    Effect.gen(function* () {
+      const names = new Set(states.keys())
       for (const entry of record.boxes) {
         if (entry.phase === "removing" || inflight.has(entry.session)) continue
         // A list begun before this start's box was recorded or made says nothing of it.
@@ -353,6 +394,12 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
           yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "removing" })))
           continue
         }
+        // A box still being made (its create call went with a restart): waited for, never carried into yet.
+        if (entry.phase === "creating" && states.get(entry.name) === "creating") {
+          yield* stillCreating(entry)
+          continue
+        }
+        creatingSince.delete(entry.session)
         if (entry.phase === "creating") {
           yield* ready(entry)
           continue
@@ -391,8 +438,9 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       Effect.tapError((error) => Effect.sync(() => void (unreachable = Option.some(error.reason)))),
       Effect.tap(() => Effect.sync(() => void (unreachable = Option.none()))),
     )
-    yield* adopt(new Set(boxes.map((box) => box.name)), listedAt)
-    yield* reapLost(boxes)
+    removedThisPass.clear()
+    yield* adopt(new Map(boxes.map((box) => [box.name, box.state] as const)), listedAt)
+    yield* reapLost(boxes.filter((box) => !removedThisPass.has(box.name)))
     const removing = record.boxes.filter((entry) => entry.phase === "removing")
     yield* Effect.forEach(removing, (entry) => Effect.ignore(removeBox(entry)), { concurrency: cap, discard: true })
     // CapHolds: boxes that exist or are being created (removing ones too) never exceed the cap; the batch is the
@@ -551,6 +599,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     handBack: (session) => end(session, "handback"),
     cancel: (session) => end(session, "cancelled"),
     sessionDeleted: (session) => end(session, "deleted"),
+    recorded: () => Effect.sync(() => [...new Set([...record.held, ...record.queue, ...record.boxes].map((each) => each.session))]),
     restart: () =>
       permit.withPermits(1)(
         Effect.gen(function* () {

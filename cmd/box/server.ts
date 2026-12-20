@@ -17,7 +17,7 @@
  *   is removed (mods/box/carry.ts); a deleted child's box is removed, an archived one's cancelled.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Schema, Scope, Stream } from "effect"
+import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Predicate, Schema, Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { carry, setupTimeoutOf } from "@dotfiles/opencode-box/carry"
 import { cliInstabox } from "@dotfiles/opencode-box/cli/instabox"
@@ -208,6 +208,8 @@ export interface Sessions {
   readonly box: (session: string, place: Place) => Effect.Effect<void, Tool.Error>
   /** A queued notice that wakes the session (a background command or a job ended). */
   readonly notify: (session: string, text: string) => Effect.Effect<void>
+  /** Whether the host no longer has the session (deleted): true only when it says it is not found. */
+  readonly gone: (session: string) => Effect.Effect<boolean>
 }
 
 /** What execute.before tells of a call: the tool it runs as (after any rename) and its session. */
@@ -258,7 +260,8 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
           // HeldStartsHoldNoBox: a start the host answered held keeps its box request held; one that runs is admitted.
           if (Option.isSome(child) && Option.isNone(decodeHeld(result.output))) {
             yield* Effect.mapError(boxes.admit(child.value.sessionID), (error) => new Tool.Error({ message: `box: ${error._tag}` }))
-            yield* Effect.ignore(boxes.reconcile())
+            // The box is made in the background: the start answers now, and the child's first call waits for its box.
+            yield* Effect.forkDetach(Effect.ignore(boxes.reconcile()))
           }
           return result
         }),
@@ -401,7 +404,12 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
     return Effect.ignore(boxes.cancel(session))
   }
 
-  return { start, routed, guard, idle, event, place, workspace }
+  /** The lost-record rule for sessions: a recorded child the host no longer has (deleted while the home was down) ends deleted. */
+  const sweep = Effect.flatMap(boxes.recorded(), (recorded) =>
+    Effect.forEach(recorded, (session) => Effect.flatMap(sessions.gone(session), (gone) => Effect.when(Effect.ignore(boxes.sessionDeleted(session)), Effect.succeed(gone))), { discard: true }),
+  )
+
+  return { start, routed, guard, idle, event, place, workspace, sweep }
 })
 
 /** The host's sessions as the plugin needs them. */
@@ -432,6 +440,13 @@ const hostSessions = (ctx: Plugin.Context): Sessions => ({
       const kept = { directory: place.directory, ...Option.match(Option.fromUndefinedOr(place.unit), { onNone: () => ({}), onSome: (unit) => ({ unit }) }) }
       yield* ctx.session.update({ sessionID, metadata: { ...metadata, [BOX_KEY]: kept }, permissions })
     }).pipe(Effect.catchCause((cause) => Effect.fail(new Tool.Error({ message: `box: could not box the subagent ${session}: ${Cause.pretty(cause)}` })))),
+  gone: (session) =>
+    decodeSessionID(session).pipe(
+      Effect.flatMap((sessionID) => ctx.session.get({ sessionID })),
+      Effect.as(false),
+      Effect.catch((error) => Effect.succeed(Predicate.isTagged(error, "Session.NotFoundError"))),
+      Effect.catchCause(() => Effect.succeed(false)),
+    ),
   notify: (session, text) =>
     decodeSessionID(session).pipe(
       Effect.flatMap((sessionID) => ctx.session.synthetic({ sessionID, text, delivery: "queue", resume: true })),
@@ -479,12 +494,13 @@ export const make = <R>(externals: (ctx: Plugin.Context) => Effect.Effect<Extern
       )
       // The supervisor's passes (create, adopt, retry removals, reap) while the record has work, and one at start, which
       // also removes this home's boxes whose record was lost.
+      // Each pass first ends the recorded children the host no longer has (deleted while the home was down).
       yield* Effect.forkScoped(
-        Effect.ignore(given.boxes.reconcile()).pipe(
+        Effect.ignore(Effect.andThen(wired.sweep, given.boxes.reconcile())).pipe(
           Effect.andThen(
             given.busy.pipe(
               Effect.delay("15 seconds"),
-              Effect.flatMap((work) => Effect.when(Effect.ignore(given.boxes.reconcile()), Effect.succeed(work))),
+              Effect.flatMap((work) => Effect.when(Effect.ignore(Effect.andThen(wired.sweep, given.boxes.reconcile())), Effect.succeed(work))),
               Effect.forever,
             ),
           ),

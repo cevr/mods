@@ -57,6 +57,7 @@ const memorySessions = () => {
         rules.set(session, BOX_RULES)
       }),
     notify: (_session, text) => Effect.sync(() => void told.push(text)),
+    gone: () => Effect.succeed(false),
   }
   return { sessions, places, rules, told, registry }
 }
@@ -158,6 +159,9 @@ describe("the box plugin", () => {
       yield* wired.start(subagentTool("running", seen))({ agent: "worker", prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
       expect(memory.places.get(CHILD)).toEqual({ directory: workspace, unit })
       expect(Option.getOrElse(Option.fromUndefinedOr(memory.rules.get(CHILD)), () => []).map((rule) => rule.action)).not.toContain("kernel")
+      // The start answered before its box was made (in the background, by the pass the loop runs).
+      expect(["queued", "creating", "running"]).toContain((yield* boxes.state(CHILD)).status)
+      yield* boxes.reconcile()
       expect((yield* boxes.state(CHILD)).status).toBe("running")
       const calls: Array<string> = []
       const routed = (tool: RoutedTool, input: Readonly<Record<string, string | boolean | number>>) => wired.routed(tool, homeTool(calls, tool))(input, contextOf(CHILD))

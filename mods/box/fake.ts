@@ -35,6 +35,8 @@ export interface FakeBox {
   readonly files: Map<string, string>
   readonly left: FakeLeft
   paused: boolean
+  /** Still being made (listed "creating"): a create whose call went with a home restart. */
+  creating?: boolean
 }
 
 export type FakeOp = "create" | "exec" | "resize" | "remove" | "list"
@@ -172,6 +174,7 @@ const runInBox = (box: FakeBox, argv: ReadonlyArray<string>, stdin: string): Exe
 
 const stateOf = (box: FakeBox): BoxInfo["state"] => {
   if (box.paused) return "paused"
+  if (box.creating === true) return "creating"
   return "ready"
 }
 
@@ -208,6 +211,8 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
         calls.push({ op: "exec", box, argv })
         const found = Option.fromUndefinedOr(boxes.get(box))
         if (Option.isNone(found)) return Effect.fail(new InstaboxFailure({ kind: "box-missing" }))
+        // A box still being made takes no ssh yet, as instabox's does not.
+        if (found.value.creating === true) return Effect.fail(new InstaboxFailure({ kind: "exec-failed", message: `${box}: connection closed` }))
         const failKind = Option.match(Option.fromUndefinedOr(script.execFails), { onNone: () => Option.none<InstaboxFailureKind>(), onSome: (fn) => fn(box, argv) })
         if (Option.isSome(failKind)) return Effect.fail(new InstaboxFailure({ kind: failKind.value }))
         found.value.paused = false

@@ -83,6 +83,8 @@ export interface BoxesService {
   /** Cancel: check what must leave, then remove the box. */
   readonly cancel: (sessionID: SessionID) => Effect.Effect<void, BoxError>
   readonly sessionDeleted: (sessionID: SessionID) => Effect.Effect<void, BoxError>
+  /** Every session the durable record names (held, queued or with a box): the home checks each still exists. */
+  readonly recorded: () => Effect.Effect<ReadonlyArray<SessionID>>
   /** The home server restarts: it forgets everything but its durable record; boxes live on. */
   readonly restart: () => Effect.Effect<void, BoxError>
   readonly state: (sessionID: SessionID) => Effect.Effect<SessionState, BoxError>

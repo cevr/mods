@@ -45,6 +45,7 @@ const memorySessions = () => {
     placeOf: (session) => Effect.succeed(Option.fromUndefinedOr(places.get(session))),
     box: (session, place) => Effect.sync(() => void places.set(session, place)),
     notify: () => Effect.void,
+    gone: () => Effect.succeed(false),
   }
   return { sessions, places }
 }
@@ -100,6 +101,8 @@ describe("the box option's new fields", () => {
       const starting: Tool.Info["execute"] = (_input, context) =>
         Effect.as(context.progress({ sessionID: CHILD }), { output: { sessionID: CHILD, status: "running" }, content: "running" })
       yield* wired.start(starting)({ prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
+      // The start's box is made in the background: the loop's pass.
+      yield* Effect.ignore(boxes.reconcile())
       expect(fake.boxes.has(boxNameOf(CHILD))).toBe(true)
       const refused = yield* Effect.flip(wired.routed("shell", () => Effect.succeed({ output: "home", content: "home" }))({ command: "true" }, contextOf(CHILD)))
       expect(refused.message).toContain("the carry said no: name a snapshot clone")

@@ -57,6 +57,7 @@ const memorySessions = () => {
     placeOf: (session) => Effect.succeed(Option.fromUndefinedOr(places.get(session))),
     box: (session, place) => Effect.sync(() => void places.set(session, place)),
     notify: () => Effect.void,
+    gone: () => Effect.succeed(false),
   }
   return { sessions, places }
 }
