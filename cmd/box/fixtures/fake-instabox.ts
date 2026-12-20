@@ -7,7 +7,7 @@
 // <root>/calls.log: its time, argv and exit code.
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Clock, Effect, Exit, FileSystem, Option, Path, Schema, Stdio, Stream } from "effect"
+import { Array as Arr, Clock, Effect, Exit, FileSystem, Match, Option, Order, Path, Schema, Stdio, Stream } from "effect"
 
 const Meta = Schema.Struct({ state: Schema.String, metadata: Schema.Record(Schema.String, Schema.String) })
 type Meta = typeof Meta.Type
@@ -23,7 +23,8 @@ interface Answer {
 const answer = (code: number, stdout = "", stderr = ""): Answer => ({ code, stdout, stderr })
 
 /** The value after `flag` in args, every time it appears. */
-const valuesOf = (args: ReadonlyArray<string>, flag: string) => args.flatMap((arg, index) => (arg === flag && index + 1 < args.length ? [args[index + 1] ?? ""] : []))
+const valuesOf = (args: ReadonlyArray<string>, flag: string) =>
+  args.flatMap((arg, index) => Option.toArray(Option.filter(Option.fromUndefinedOr(args[index + 1]), () => arg === flag)))
 
 const program = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
@@ -38,7 +39,7 @@ const program = Effect.gen(function* () {
   const missing = (name: string) => answer(1, "", `box ${name} not found\n`)
 
   const list = Effect.gen(function* () {
-    const names = Arr.sort(yield* fs.readDirectory(boxes).pipe(Effect.orElseSucceed(() => [])), (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0))
+    const names = Arr.sort(yield* fs.readDirectory(boxes).pipe(Effect.orElseSucceed(() => [])), Order.String)
     const listed = yield* Effect.forEach(names, (name) =>
       Effect.map(metaOf(name), (meta) => Option.getOrElse(Option.map(meta, (read) => ({ name, state: read.state, metadata: read.metadata })), () => ({ name, state: "creating", metadata: {} }))),
     )
@@ -55,7 +56,7 @@ const program = Effect.gen(function* () {
     if (made._tag === "Failure") return answer(1, "", `409 Conflict: a box named ${name} already exists\n`)
     yield* writeMeta(name, { state: "creating", metadata })
     const delay = yield* fs.readFileString(path.join(root, "create-delay-ms")).pipe(Effect.map((text) => Number(text.trim())), Effect.orElseSucceed(() => 0))
-    yield* Effect.sleep(`${Number.isFinite(delay) ? delay : 0} millis`)
+    yield* Effect.sleep(`${Option.getOrElse(Option.liftPredicate(delay, Number.isFinite), () => 0)} millis`)
     yield* fs.makeDirectory(path.join(boxDir(name), "home"), { recursive: true })
     yield* writeMeta(name, { state: "running", metadata })
     return answer(0, json({ name, state: "running" }) + "\n")
@@ -69,19 +70,17 @@ const program = Effect.gen(function* () {
       return answer(0)
     })
 
-  const named = (name: string, then: () => Answer) => Effect.map(exists(name), (there) => (there ? then() : missing(name)))
+  const named = (name: string, then: () => Answer) =>
+    Effect.map(exists(name), (there) => Match.value(there).pipe(Match.when(true, then), Match.orElse(() => missing(name))))
   const [command = "", first = ""] = args
-  const answered: Answer = yield* (command === "ls"
-    ? list
-    : command === "create"
-      ? create
-      : command === "rm"
-        ? remove(first)
-        : command === "ssh-config"
-          ? named(first, () => answer(0, `Host instabox-${first}\n  HostName fake-instabox\n`))
-          : command === "wake" || command === "resize"
-            ? named(first, () => answer(0))
-            : Effect.succeed(answer(2, "", `fake instabox: no command ${command}\n`)))
+  const answered: Answer = yield* Match.value(command).pipe(
+    Match.when("ls", () => list),
+    Match.when("create", () => create),
+    Match.when("rm", () => remove(first)),
+    Match.when("ssh-config", () => named(first, () => answer(0, `Host instabox-${first}\n  HostName fake-instabox\n`))),
+    Match.whenOr("wake", "resize", () => named(first, () => answer(0))),
+    Match.orElse(() => Effect.succeed(answer(2, "", `fake instabox: no command ${command}\n`))),
+  )
   yield* fs.makeDirectory(root, { recursive: true })
   yield* fs.writeFileString(path.join(root, "calls.log"), json({ at: yield* Clock.currentTimeMillis, argv: args, exit: answered.code }) + "\n", { flag: "a" })
   yield* Stream.run(Stream.make(answered.stdout), stdio.stdout({ endOnDone: false }))

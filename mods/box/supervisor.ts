@@ -139,6 +139,17 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
   let unreachable: Option.Option<string> = Option.none()
   /** Each child's boxes made in this process (the churn guard). */
   const boxesMade = new Map<SessionID, number>()
+  /**
+   * A list taken before a start's box was recorded or made cannot show it: each record and each made box takes the
+   * next generation, and a reconcile whose list began at an earlier one requeues no such start (it is a stale list,
+   * not a lost box). Without this, a waiting call's pass that listed before the create requeued the start, the reaper
+   * took its box for a lost one, and the start made it again (one create, a remove, another create).
+   */
+  let generation = 0
+  const madeAt = new Map<SessionID, number>()
+  const mark = (session: SessionID) => void madeAt.set(session, ++generation)
+  /** Each removal in flight: a second pass that reaches the same removing box waits for it instead of its own rm. */
+  const removals = new Map<SessionID, Deferred.Deferred<void, BoxFailed>>()
   /** Each start's refused creates: how many, and the last refusal's words. */
   const refusals = new Map<SessionID, { readonly count: number; readonly reason: string }>()
 
@@ -202,6 +213,22 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     })
 
   const removeBox = (entry: BoxEntry): Effect.Effect<void, BoxFailed> =>
+    Effect.suspend(() =>
+      Option.match(Option.fromUndefinedOr(removals.get(entry.session)), {
+        onSome: Deferred.await,
+        onNone: () =>
+          Effect.gen(function* () {
+            const done = yield* Deferred.make<void, BoxFailed>()
+            removals.set(entry.session, done)
+            const exit = yield* Effect.exit(removeOnce(entry))
+            removals.delete(entry.session)
+            yield* Deferred.done(done, exit)
+            return yield* exit
+          }),
+      }),
+    )
+
+  const removeOnce = (entry: BoxEntry): Effect.Effect<void, BoxFailed> =>
     Effect.gen(function* () {
       const outcome = yield* left(entry)
       // confirmGone drops an entry only when list() no longer shows its box, and marks a listed one failed (retried).
@@ -303,6 +330,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       }
       refusals.delete(entry.session)
       boxesMade.set(entry.session, before + 1)
+      mark(entry.session)
       const now = entryOf(record, entry.session)
       if (Option.isNone(now)) return
       if (!isLive(now.value)) return yield* startRemoving(now.value, now.value.ending)
@@ -310,10 +338,12 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     })
 
   /** A box the record names is adopted when list() shows it; its start is requeued when it does not (a create lost to a restart, or a lost box). */
-  const adopt = (names: ReadonlySet<BoxName>) =>
+  const adopt = (names: ReadonlySet<BoxName>, listedAt: number) =>
     Effect.gen(function* () {
       for (const entry of record.boxes) {
         if (entry.phase === "removing" || inflight.has(entry.session)) continue
+        // A list begun before this start's box was recorded or made says nothing of it.
+        if (!names.has(entry.name) && Option.getOrElse(Option.fromUndefinedOr(madeAt.get(entry.session)), () => 0) > listedAt) continue
         if (!names.has(entry.name)) {
           adopted.delete(entry.session)
           yield* commit((current) => requeue(current, entry.session))
@@ -355,12 +385,13 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     })
 
   const reconcile = Effect.gen(function* () {
+    const listedAt = generation
     // A provider that cannot list (not signed in, unreachable) makes no box: a waiting call says so instead of waiting.
     const boxes = yield* listed.pipe(
       Effect.tapError((error) => Effect.sync(() => void (unreachable = Option.some(error.reason)))),
       Effect.tap(() => Effect.sync(() => void (unreachable = Option.none()))),
     )
-    yield* adopt(new Set(boxes.map((box) => box.name)))
+    yield* adopt(new Set(boxes.map((box) => box.name)), listedAt)
     yield* reapLost(boxes)
     const removing = record.boxes.filter((entry) => entry.phase === "removing")
     yield* Effect.forEach(removing, (entry) => Effect.ignore(removeBox(entry)), { concurrency: cap, discard: true })
@@ -373,6 +404,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       .map((pending): BoxEntry => ({ session: pending.session, name: boxNameOf(pending.session, ROOT_HOST, root), config: pending.config, phase: "creating", ending: "live", failed: false }))
     if (batch.length === 0) return
     const taken = new Set(batch.map((entry) => entry.session))
+    for (const session of taken) mark(session)
     yield* commit((current) => ({ ...current, queue: current.queue.filter((pending) => !taken.has(pending.session)), boxes: [...current.boxes, ...batch] }))
     yield* Effect.forEach(batch, create, { concurrency: cap, discard: true })
   })
@@ -417,7 +449,8 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     if (entry.value.phase === "creating")
       return Result.fail(
         Option.match(Option.fromUndefinedOr(entry.value.reason), {
-          onSome: (why): Exclude<ToolResult, { readonly kind: "ran" }> => ({ kind: "failed", reason: "box-not-ready", detail: why }),
+          // The box exists: its reason is the failed carry in (resize, carry, setup), never "no box yet".
+          onSome: (why): Exclude<ToolResult, { readonly kind: "ran" }> => ({ kind: "failed", reason: "carry-failed", detail: why }),
           onNone: () => ({ kind: "waited", reason: "box-creating" }),
         }),
       )

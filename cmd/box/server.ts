@@ -7,7 +7,8 @@
  *   Without it nothing changes. The child's place is kept in its session metadata ("box"); its session denies the
  *   kernel and the home-only tools (mods/box/route.ts DENIED), so the host offers it its usual tools.
  * - The start asks for its box as held, and the box is admitted once the tool's answer says the child runs: a start
- *   the host answers held has no box (HeldStartsHoldNoBox, mods/box/supervisor.ts).
+ *   the host answers held has no box (HeldStartsHoldNoBox, mods/box/supervisor.ts) until the child runs (the pool
+ *   admitted it), which its first call shows: that call admits it.
  * - shell, read, write, edit, glob, grep and job run through Boxes.tool in the child's own box (mods/box/files.ts,
  *   runs.ts); a call while the box is not ready waits (each pause runs the supervisor's reconcile) or fails with the
  *   box's named reason. Every other tool a boxed child calls is refused unless it only talks to the home server
@@ -26,7 +27,7 @@ import { secretName, type SessionID } from "@dotfiles/opencode-box/instabox"
 import { type Place, rootOf } from "@dotfiles/opencode-box/place"
 import { runner, type Run } from "@dotfiles/opencode-box/process/run"
 import { sha256Hex } from "@dotfiles/opencode-box/sha256"
-import { type Answer, BoxToolRefused, boxedRefusal, channelIn, DENIED, type InBox, inBox, OFFERED, type Patience, ROUTED, ROUTED_MARK, type RoutedTool } from "@dotfiles/opencode-box/route"
+import { type Answer, BoxToolRefused, boxedRefusal, channelIn, DENIED, type InBox, inBox, jobRules, OFFERED, type Patience, ROUTED, ROUTED_MARK, type RoutedTool, type Rule } from "@dotfiles/opencode-box/route"
 import { makeRuns, type Runs } from "@dotfiles/opencode-box/runs"
 import { type BoxConfig, BoxFailed, Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
 import { BOX_KEPT, BOX_KERNEL, buildBundle, INSTALL, NO_BUN, PROBE, type Probed, probedOf, PROGRAMS as WORKER_PROGRAMS, type WorkerBundle } from "@dotfiles/opencode-box/worker"
@@ -196,6 +197,11 @@ export const configOf = (home: Run, asked: BoxAsk) =>
 
 /** What the plugin needs of the host's sessions: a session's place, boxing a child, telling a session something. */
 export interface Sessions {
+  /**
+   * The registry's tool of that name, as the host runs it (its execute), or none. The guard reads this, never the
+   * call's own info: the host gives execute.before a tool's info only for a tool the request offers directly.
+   */
+  readonly registered: (tool: string) => Effect.Effect<Option.Option<{ readonly execute: Tool.Info["execute"] }>>
   /** The place kept in a session's metadata: Some for a boxed child, None for any other session. */
   readonly placeOf: (session: string) => Effect.Effect<Option.Option<Place>>
   /** Keep the child's place in its metadata and make its session deny DENIED (the kernel first). */
@@ -204,11 +210,10 @@ export interface Sessions {
   readonly notify: (session: string, text: string) => Effect.Effect<void>
 }
 
-/** What execute.before tells of a call. */
+/** What execute.before tells of a call: the tool it runs as (after any rename) and its session. */
 export interface Call {
   readonly tool: string
   readonly sessionID: string
-  readonly info?: { readonly execute: Tool.Info["execute"] }
 }
 
 /** The plugin's handlers over the host's sessions and the externals: everything but the host's registration. */
@@ -268,7 +273,13 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
             onNone: () => execute(input, context),
             onSome: (found) =>
               Effect.flatMap(seen(context.sessionID, found), (where) => routeCall(runs, inBox(boxes, context.sessionID, patience(boxes)), context.sessionID, where, tool, input)).pipe(
-                Effect.map((answer) => ({ output: answer.output, content: answer.content })),
+                // An answer's output only when it has one: a tool without an output schema (job) must not declare it.
+                Effect.map((answer) =>
+                  Option.match(Option.fromUndefinedOr(answer.output), {
+                    onNone: () => ({ content: answer.content }),
+                    onSome: (output) => ({ output, content: answer.content }),
+                  }),
+                ),
                 Effect.mapError((refused) => new Tool.Error({ message: refused.message })),
               ),
           }),
@@ -279,15 +290,19 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
 
   /**
    * NoBoxlessRun at the registry (execute.before): a boxed child's call to a tool that is neither routed nor
-   * home-server-only is refused, and so is a routed one whose execute is not this plugin's (a home fallback).
+   * home-server-only is refused, and so is a routed one whose REGISTERED execute is not this plugin's (a plugin that
+   * replaced it after this one: a home fallback) or that the registry does not hold. The registry is read by the
+   * call's tool name; the call's own info is not, since the host gives it only for a tool the request offers directly.
    */
   const guard = (call: Call): Effect.Effect<void, Tool.Error> =>
     Effect.flatMap(placeOf(call.sessionID), (place) => {
       if (Option.isNone(place)) return Effect.void
-      return Option.match(boxedRefusal(call.tool, Option.map(Option.fromUndefinedOr(call.info), (info) => info.execute)), {
-        onNone: () => Effect.void,
-        onSome: (message) => Effect.fail(new Tool.Error({ message })),
-      })
+      return Effect.flatMap(sessions.registered(call.tool), (registered) =>
+        Option.match(boxedRefusal(call.tool, Option.map(registered, (info) => info.execute)), {
+          onNone: () => Effect.void,
+          onSome: (message) => Effect.fail(new Tool.Error({ message })),
+        }),
+      )
     })
 
   /** What each boxed session's box said of itself (worker.ts PROBE), read once. */
@@ -296,7 +311,9 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
     Option.match(Option.fromUndefinedOr(probed.get(session)), {
       onSome: Effect.succeed,
       onNone: () =>
-        inBox(boxes, session, patience(boxes))({ tool: "shell", argv: ["sh", "-c", PROBE] }).pipe(
+        // A call from a boxed child is the proof it runs: a start the host held (the pool held it) is admitted now, so
+        // the start's queue and the loop's pass make its box (the call never creates it: BoxPerSubagent.tla Admit).
+        Effect.andThen(Effect.ignore(boxes.admit(session)), inBox(boxes, session, patience(boxes))({ tool: "shell", argv: ["sh", "-c", PROBE] })).pipe(
           Effect.flatMap((ran) =>
             Option.match(probedOf(ran.stdout), {
               onNone: () => Effect.fail(new BoxToolRefused({ message: `box: the box did not say its home (exit ${ran.exitCode})` })),
@@ -389,6 +406,7 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
 
 /** The host's sessions as the plugin needs them. */
 const hostSessions = (ctx: Plugin.Context): Sessions => ({
+  registered: (tool) => Effect.map(ctx.tool.list(), (tools) => Option.fromUndefinedOr(tools.find((each) => each.id === tool))),
   placeOf: (session) =>
     decodeSessionID(session).pipe(
       Effect.flatMap((sessionID) => ctx.session.get({ sessionID })),
@@ -400,7 +418,17 @@ const hostSessions = (ctx: Plugin.Context): Sessions => ({
       const sessionID = yield* decodeSessionID(session)
       const found = yield* ctx.session.get({ sessionID })
       const metadata = Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({}))
-      const permissions = [...Option.getOrElse(Option.fromUndefinedOr(found.permissions), () => []), ...BOX_RULES]
+      const own = Option.getOrElse(Option.fromUndefinedOr(found.permissions), () => [])
+      // A boxed child whose agent has the shell gets job too, routed into its box like the shell (route.ts jobRules).
+      const agentRules = yield* Option.match(Option.fromUndefinedOr(found.agent), {
+        onNone: () => Effect.succeed<ReadonlyArray<Rule>>([]),
+        onSome: (agentID) =>
+          ctx.agent.get({ agentID }).pipe(
+            Effect.map((agent): ReadonlyArray<Rule> => agent.data.permissions),
+            Effect.orElseSucceed((): ReadonlyArray<Rule> => []),
+          ),
+      })
+      const permissions = [...own, ...BOX_RULES, ...jobRules([...agentRules, ...own])]
       const kept = { directory: place.directory, ...Option.match(Option.fromUndefinedOr(place.unit), { onNone: () => ({}), onSome: (unit) => ({ unit }) }) }
       yield* ctx.session.update({ sessionID, metadata: { ...metadata, [BOX_KEY]: kept }, permissions })
     }).pipe(Effect.catchCause((cause) => Effect.fail(new Tool.Error({ message: `box: could not box the subagent ${session}: ${Cause.pretty(cause)}` })))),
@@ -438,7 +466,7 @@ export const make = <R>(externals: (ctx: Plugin.Context) => Effect.Effect<Extern
           workspace: (input) => decodeWorkspaceAsk(input).pipe(Effect.flatMap((asked) => wired.workspace(asked.sessionID)), Effect.orElseSucceed((): WorkspaceAnswer => ({ refused: "box: the workspace ask did not decode" }))),
         })
         .pipe(Effect.orDie)
-      yield* ctx.tool.hook("execute.before", (event) => wired.guard({ tool: event.tool, sessionID: event.sessionID, ...Option.match(Option.fromUndefinedOr(event.info), { onNone: () => ({}), onSome: (info) => ({ info }) }) }))
+      yield* ctx.tool.hook("execute.before", (event) => wired.guard({ tool: event.tool, sessionID: event.sessionID }))
       yield* ctx.session.hook("experimental.idle", (event) =>
         wired.idle(event.sessionID, event.background.filter((job) => String(job.sessionID) === String(event.sessionID)).length),
       )
@@ -470,7 +498,7 @@ export const make = <R>(externals: (ctx: Plugin.Context) => Effect.Effect<Extern
 /** How many hex digits of a home's digest its root id carries (64 bits). */
 const ROOT_HEX = 16
 
-/** How long a boxed call waits for its box: up to 10 minutes, a reconcile and 3 s between asks. */
+/** How long a boxed call waits for its box: up to 10 minutes, 3 s between asks (the start's pass and the loop make it). */
 export const PATIENCE_TRIES = 200
 
 /** Each record file's supervisor in this process, made once. */
@@ -519,7 +547,9 @@ export const live = (_ctx: Plugin.Context): Effect.Effect<Externals, never, File
       boxes,
       home,
       busy,
-      patience: (supervised) => ({ tries: PATIENCE_TRIES, pause: Effect.andThen(Effect.ignore(supervised.reconcile()), Effect.sleep("3 seconds")) }),
+      // A waiting call (a tool, the kernel's placer) waits for the start's box; it never creates one: only the start's
+      // pass and the loop's reconcile (BoxPerSubagent.tla Place, mutant placerCreates).
+      patience: () => ({ tries: PATIENCE_TRIES, pause: Effect.sleep("3 seconds") }),
       bundle,
     }
     return externals

@@ -53,6 +53,7 @@ const ok = (run: Run, cwd: string, ...argv: ReadonlyArray<string>) =>
 const memorySessions = () => {
   const places = new Map<string, Place>()
   const sessions: Sessions = {
+    registered: () => Effect.succeed(Option.none()),
     placeOf: (session) => Effect.succeed(Option.fromUndefinedOr(places.get(session))),
     box: (session, place) => Effect.sync(() => void places.set(session, place)),
     notify: () => Effect.void,

@@ -54,16 +54,24 @@ describe("one create per boxed child, one rm per removal", () => {
     Effect.gen(function* () {
       // Each call into the box takes a moment, as an ssh does: both passes check what must leave before either rm.
       const fake = fakeInstabox()
+      // The hand-back's first call into the box, once armed: the loop's passes start while it is in flight.
+      const inBox = yield* Deferred.make<void>()
+      const armed = { now: false }
       const boxes = yield* boxesOf({
         ...fake,
-        exec: (box, argv, stdin) => Effect.andThen(Effect.sleep("20 millis"), fake.exec(box, argv, stdin)),
+        exec: (box, argv, stdin) =>
+          Effect.andThen(
+            Effect.andThen(Effect.when(Deferred.succeed(inBox, void 0), Effect.sync(() => armed.now)), Effect.sleep("20 millis")),
+            fake.exec(box, argv, stdin),
+          ),
         remove: (box) => Effect.andThen(Effect.sleep("50 millis"), fake.remove(box)),
       })
       yield* boxes.request(SESSION, { secrets: [] })
       yield* boxes.reconcile()
       expect((yield* boxes.state(SESSION)).status).toBe("running")
       // The loop's pass comes while the hand-back's removal checks what must leave the box.
-      const later = Effect.andThen(Effect.sleep("10 millis"), boxes.reconcile())
+      const later = Effect.andThen(Deferred.await(inBox), boxes.reconcile())
+      armed.now = true
       yield* Effect.all([boxes.handBack(SESSION), later, later], { concurrency: "unbounded", discard: true })
       yield* boxes.reconcile()
       expect(fake.calls.filter((call) => call.op === "remove").length).toBe(1)

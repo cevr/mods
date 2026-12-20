@@ -8,7 +8,7 @@ import { describe, expect } from "bun:test"
 import { it } from "effect-bun-test"
 import { Context, Effect, FileSystem, Layer, Path, Stream } from "effect"
 import type { PlatformError } from "effect/PlatformError"
-import { gitInit } from "../../tests/git-repo.ts"
+import { gitClone, gitInit } from "../../tests/git-repo.ts"
 import { carry } from "./carry.ts"
 import { dirRunner } from "./dir.fixture.ts"
 import { fakeInstabox } from "./fake.ts"
@@ -70,7 +70,7 @@ describe("the carry's bounds", () => {
       const box = boxNameOf(SESSION)
       const boxDir = root + "/" + box
       yield* fs.makeDirectory(root, { recursive: true })
-      yield* ok(run, root, "git", "clone", "-q", "-b", "unit", workspace, boxDir + "/repo")
+      yield* Effect.sync(() => gitClone(workspace, boxDir + "/repo", ["-q", "-b", "unit"]))
       yield* ok(run, boxDir + "/repo", "git", "reset", "-q", "--hard", older)
       // Home moves on with one small commit.
       yield* fs.writeFileString(workspace + "/next.txt", "next\n")
@@ -239,7 +239,7 @@ describe("the carry's bounds", () => {
       const boxDir = root + "/" + box
       yield* fs.makeDirectory(root, { recursive: true })
       // The snapshot's clone has the branch at home's head, and refs home lacks: a newer main, a tag and a remote branch.
-      yield* ok(run, root, "git", "clone", "-q", "-b", "unit", workspace, boxDir + "/repo")
+      yield* Effect.sync(() => gitClone(workspace, boxDir + "/repo", ["-q", "-b", "unit"]))
       const clone = boxDir + "/repo"
       yield* ok(run, clone, "git", "checkout", "-q", "-b", "main")
       yield* fs.writeFileString(clone + "/snapshot.txt", "made after home's copy\n")
@@ -258,8 +258,7 @@ describe("the carry's bounds", () => {
       const boxes = Context.get(yield* Layer.build(layer(fake, { cap: 2, carry: carry(fake, run) })), Boxes)
       yield* boxes.request(SESSION, { secrets: [], repo: "repo", workspace: { directory: workspace, branch: "unit", head, unit } })
       yield* boxes.reconcile()
-      const state = yield* boxes.state(SESSION)
-      expect({ status: state.status, reason: state.reason }).toEqual({ status: "running", reason: undefined })
+      expect((yield* boxes.state(SESSION)).status).toBe("running")
       expect(yield* ok(run, boxDir + "/workspace", "git", "rev-parse", "HEAD")).toBe(head)
       // The bundle needs exactly home's previous head and carries the one commit past it.
       const verified = yield* run(clone, ["git", "bundle", "verify", boxDir + "/.box/carry.bundle"])

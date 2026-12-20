@@ -49,7 +49,7 @@ const memorySessions = () => {
   /** The host's registry: each tool's execute as the host runs it, read by name (not from the call's optional info). */
   const registry = new Map<string, Tool.Info["execute"]>()
   const sessions: Sessions = {
-    registered: (tool) => Effect.succeed(Option.fromUndefinedOr(registry.get(tool))),
+    registered: (tool) => Effect.succeed(Option.map(Option.fromUndefinedOr(registry.get(tool)), (execute) => ({ execute }))),
     placeOf: (session) => Effect.succeed(Option.fromUndefinedOr(places.get(session))),
     box: (session, place) =>
       Effect.sync(() => {
@@ -253,13 +253,30 @@ describe("the box plugin", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 
+  it.live("a start the host held gets its box once its child runs: its first call admits it, and the call runs in the box", () =>
+    Effect.gen(function* () {
+      const { run, workspace, boxes, fake } = yield* world
+      const memory = memorySessions()
+      const wired = yield* wire(memory.sessions, externalsOf(boxes, run))
+      // The pool held the start (an agy start waits for its quota); the child runs later, once the pool admits it.
+      yield* wired.start(subagentTool("held", []))({ agent: "worker", prompt: "go", box: { workspace } }, contextOf(PARENT))
+      yield* boxes.reconcile()
+      expect(fake.created).toEqual([])
+      // The child's first call is the proof it runs: its box is admitted, the loop's pass makes it, the call runs there.
+      const calls: Array<string> = []
+      const said = yield* wired.routed("shell", homeTool(calls, "shell"))(INPUTS.shell, contextOf(CHILD))
+      expect({ created: fake.created.length, home: calls, refused: Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(said.content).includes("box:") }).toEqual({ created: 1, home: [], refused: false })
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
   it.live("NoBoxlessRun mutant: a home fallback anywhere is caught", () =>
     Effect.gen(function* () {
       const { run, workspace, boxes } = yield* world
       const memory = memorySessions()
       const wired = yield* wire(memory.sessions, externalsOf(boxes, run))
-      // A boxed child whose box never gets made (held): every routed call fails with a named reason.
-      yield* wired.start(subagentTool("held", []))({ prompt: "go", box: { workspace } }, contextOf(PARENT))
+      // A boxed child whose box was never asked for (its place kept, no start recorded): every routed call fails with a
+      // named reason, and nothing makes it a box.
+      memory.places.set(CHILD, { directory: workspace })
       /** The home calls a boxed child's routed tools make, under the routing given. */
       const homeCalls = (route: (tool: RoutedTool, home: Tool.Info["execute"]) => Tool.Info["execute"]) =>
         Effect.gen(function* () {

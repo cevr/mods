@@ -21,7 +21,8 @@ import { gitInit } from "../../tests/git-repo.ts"
 import { scratchInput } from "../../tests/read-path.ts"
 import { checkoutBun } from "../../tests/scratch-child.ts"
 import { fakeCli } from "./fixtures/fake-cli.ts"
-import type { Plan, Result } from "./real-host.fixture.ts"
+import type { Result } from "./real-host.fixture.ts"
+import { planOf } from "./real-host.plan.ts"
 import { Result as ResultSchema } from "./real-host.fixture.ts"
 
 /** How long one run may take before it is stopped. */
@@ -31,87 +32,6 @@ const CREATE_MS = 3_000
 
 const CALL = Schema.fromJsonString(Schema.Struct({ at: Schema.Number, argv: Schema.Array(Schema.String), exit: Schema.Number }))
 const decodeCall = Schema.decodeUnknownOption(CALL)
-
-/** A cell that writes a file with node:fs where it runs, and says where its shell is. */
-/** What a tool answered, as text (a shell's answer is its handle, an object). */
-const SAID = "const said = (value) => (typeof value === \"string\" ? value : JSON.stringify(value))"
-
-const FIRST_CELL = [
-  SAID,
-  'import { writeFileSync } from "node:fs"',
-  'writeFileSync("cell-made.txt", "made by the first cell\\n")',
-  'said(await tools.shell({ command: "pwd", description: "where the cell is" }))',
-].join(";\n")
-
-/** A cell that calls every routed tool, job too, and answers what each said, as JSON. */
-const TOOLS_CELL = [
-  SAID,
-  "const out = {}",
-  'out.shell = said(await tools.shell({ command: "pwd", description: "where" }))',
-  'out.write = said(await tools.write({ path: "w.txt", content: "alpha\\n" }))',
-  'out.read = said(await tools.read({ path: "w.txt" }))',
-  'out.edit = said(await tools.edit({ path: "w.txt", oldString: "alpha", newString: "beta" }))',
-  'out.glob = said(await tools.glob({ pattern: "*.txt" }))',
-  'out.grep = said(await tools.grep({ pattern: "beta" }))',
-  'const started = said(await tools.job({ command: "pwd; echo job-ran" }))',
-  'const id = (/job_[A-Za-z0-9_-]+/.exec(started) ?? ["none"])[0]',
-  'out.job = started + "\\n" + said(await tools.job({ action: "wait", id, ms: 30000 }))',
-  "JSON.stringify(out)",
-].join(";\n")
-
-const COMMIT = "git add -A && git -c user.name=boxed -c user.email=boxed@example.invalid commit -q -m 'box commit' && git rev-parse HEAD"
-
-const planOf = (workspace: string, unit: string): Plan => ({
-  limitMs: LIMIT_MS - 30_000,
-  restartAt: "restart",
-  agents: {
-    "plain-tools": {
-      mode: "subagent",
-      description: "A scratch agent without the kernel: the host offers it its tools directly.",
-      permissions: [
-        { action: "*", resource: "*", effect: "allow" },
-        { action: "kernel", resource: "*", effect: "deny" },
-      ],
-    },
-  },
-  children: [
-    {
-      agent: "worker",
-      box: { workspace, unit },
-      script: {
-        name: "A",
-        steps: [
-          { tool: "kernel", input: { code: FIRST_CELL } },
-          { tool: "shell", input: { command: "pwd", description: "a direct call" } },
-          { tool: "kernel", input: { code: TOOLS_CELL } },
-          { hold: "restart", tool: "kernel", input: { code: '"after the restart"' } },
-          { tool: "kernel", input: { code: `${SAID};\nsaid(await tools.shell({ command: ${JSON.stringify(COMMIT)}, description: "commit" }))` } },
-          { text: "A: done" },
-        ],
-      },
-    },
-    {
-      agent: "plain-tools",
-      box: { workspace },
-      script: {
-        name: "B",
-        steps: [
-          { tool: "shell", input: { command: "pwd", description: "where" } },
-          { tool: "write", input: { path: "w.txt", content: "alpha\n" } },
-          { tool: "read", input: { path: "w.txt" } },
-          { tool: "edit", input: { path: "w.txt", oldString: "alpha", newString: "beta" } },
-          { tool: "glob", input: { pattern: "*.txt" } },
-          { tool: "grep", input: { pattern: "beta" } },
-          { text: "B: done" },
-        ],
-      },
-    },
-    {
-      agent: "worker",
-      script: { name: "D", steps: [{ tool: "shell", input: { command: "pwd", description: "a direct call" } }, { text: "D: done" }] },
-    },
-  ],
-})
 
 const text = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.mkString)
 
@@ -141,13 +61,13 @@ const boot = Effect.gen(function* () {
   yield* Effect.sync(() => gitInit(workspace, ["-q", "-b", "unit"]))
   yield* fs.writeFileString(path.join(workspace, "a.txt"), "home side\n")
   const git = (...argv: ReadonlyArray<string>) =>
-    Effect.flatMap(spawner.spawn(ChildProcess.make("git", ["-C", workspace, "-c", "user.name=Home", "-c", "user.email=home@example.invalid", ...argv])), (child) =>
+    Effect.flatMap(spawner.spawn(ChildProcess.make("git", ["-C", workspace, "-c", "user.name=Home", "-c", "user.email=home@example.invalid", ...argv], { forceKillAfter: "5 seconds" })), (child) =>
       Effect.zipWith(text(child.stdout), child.exitCode, (out) => out.trim()),
     ).pipe(Effect.scoped)
   yield* git("add", "a.txt")
   yield* git("commit", "-q", "-m", "first")
   const planFile = path.join(base, "plan.json")
-  yield* fs.writeFileString(planFile, Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(planOf(workspace, unit)))
+  yield* fs.writeFileString(planFile, Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(planOf(workspace, unit, { limitMs: LIMIT_MS - 30_000 })))
   const { argv, cwd, env } = checkoutBun("cmd/box/real-host.fixture.ts", {
     scratch: {
       HOME: home,
@@ -203,7 +123,7 @@ describe("a boxed child on the real host, with every plugin daily installs", () 
     () =>
       Effect.gen(function* () {
         const run = yield* ran
-        expect({ problems: run.result.problems, restarted: run.result.restarted, done: Object.keys(run.result.doneAt).toSorted(), gone: run.result.goneAt !== undefined }).toEqual({
+        expect({ problems: run.result.problems, restarted: run.result.restarted, done: Object.keys(run.result.doneAt).toSorted(), gone: Option.isSome(Option.fromUndefinedOr(run.result.goneAt)) }).toEqual({
           problems: [],
           restarted: true,
           done: ["A", "B", "D", "root"],
@@ -221,6 +141,7 @@ describe("a boxed child on the real host, with every plugin daily installs", () 
         const [first = "", , tools = "", after = ""] = resultsOf(run, "A")
         expect(first).toContain(run.boxRoot + "/boxes/box-")
         expect(first).not.toContain("box:")
+        expect(tools).toContain("job-ran")
         const out = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)))(tools.slice(tools.indexOf("{"), tools.lastIndexOf("}") + 1))
         expect(out["shell"]).toContain(run.boxRoot + "/boxes/box-")
         expect(out["read"]).toContain("alpha")
@@ -228,6 +149,10 @@ describe("a boxed child on the real host, with every plugin daily installs", () 
         expect(out["grep"]).toContain("beta")
         expect(out["job"]).toContain("job-ran")
         expect(out["job"]).toContain(run.boxRoot + "/boxes/box-")
+        // A binding of its first cell is read in the next: the box's kernel kept it.
+        expect(out["kept"]).toBe("42")
+        // The kernel worker was carried in once: none installed after the first cell, the home restart included.
+        expect(resultsOf(run, "A")[4] ?? "").toContain("installs after the first cell: 0")
         expect(after).toContain("after the restart")
         const fs = yield* FileSystem.FileSystem
         expect(yield* fs.exists(run.workspace + "/w.txt")).toBe(false)
@@ -272,9 +197,13 @@ describe("a boxed child on the real host, with every plugin daily installs", () 
         expect(creates.length).toBe(2)
         expect(new Set(creates).size).toBe(2)
         expect(rms.toSorted()).toEqual(creates.toSorted())
-        const lastDone = Math.max(...["A", "B"].map((name) => Option.getOrElse(Option.fromUndefinedOr(run.result.doneAt[name]), () => Infinity)))
-        expect(run.calls.filter((call) => call.argv[0] === "rm" && call.at < Math.min(...["A", "B"].map((name) => run.result.doneAt[name] ?? 0))).length).toBe(0)
-        expect(lastDone).toBeLessThan(Infinity)
+        // Each child's box (named in its shell's answer) is removed only after its last step was served.
+        for (const name of ["A", "B"]) {
+          const box = Option.getOrElse(Option.fromUndefinedOr(/box-[0-9a-f]+/.exec(resultsOf(run, name)[0] ?? "")?.[0]), () => `no box for ${name}`)
+          const removed = run.calls.find((call) => call.argv[0] === "rm" && call.argv[1] === box)
+          const done = Option.getOrElse(Option.fromUndefinedOr(run.result.doneAt[name]), () => Infinity)
+          expect({ name, removedAfterDone: Option.exists(Option.fromUndefinedOr(removed), (call) => call.at >= done) }).toEqual({ name, removedAfterDone: true })
+        }
         expect(run.homeLog.split("\n")[0]).toBe("box commit")
       }),
     hangGuard("long-fork-scenario"),

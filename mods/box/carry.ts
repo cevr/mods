@@ -121,6 +121,21 @@ export const carry = (instabox: Instabox, home: Run): Carry => {
     return stream.value(box, argv, io).pipe(Effect.mapError((error) => toBox(error, what)))
   }
   const atHomeText = (cwd: string, what: string, argv: ReadonlyArray<string>) => Effect.map(atHome(cwd, what, argv), text)
+  /** Which of `objects` are commits home's repository at `cwd` has: one git cat-file over them all. */
+  const homeHas = (cwd: string, objects: ReadonlyArray<string>) =>
+    Option.match(Option.liftPredicate(objects, (asked) => asked.length > 0), {
+      onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
+      onSome: (asked) =>
+        Effect.map(
+          atHome(cwd, "ask home which of the box clone's commits it has", ["git", "cat-file", "--batch-check=%(objectname) %(objecttype)"], new TextEncoder().encode(asked.join("\n") + "\n")),
+          (ran): ReadonlyArray<string> =>
+            text(ran)
+              .split("\n")
+              .map((line) => line.trim().split(" "))
+              .filter(([, kind]) => kind === "commit")
+              .map(([object = ""]) => object),
+        ),
+    })
   const gitConfig = (directory: string, key: string, fallback: string) =>
     Effect.map(home(directory, ["git", "config", key]), (ran) => Option.getOrElse(Option.liftPredicate(text(ran), (value) => ran.exitCode === 0 && value !== ""), () => fallback))
 
@@ -211,7 +226,11 @@ export const carry = (instabox: Instabox, home: Run): Carry => {
           onSome: (repo) =>
             Effect.gen(function* () {
               const refs = yield* inBox(box, "read the box clone's refs", ["sh", "-c", BOX_REFS, "sh", repo])
-              const haves = [...new Set(refs.stdout.split("\n").map((line) => line.trim()).filter((line) => /^[0-9a-f]{40,64}$/.test(line)))]
+              const tips = [...new Set(refs.stdout.split("\n").map((line) => line.trim()).filter((line) => /^[0-9a-f]{40,64}$/.test(line)))]
+              // Only the box's tips home HAS count as haves: a ref the box has and home lacks (a newer main in the
+              // snapshot, a tag, a remote branch) would stop git bundle with "bad object". One call at home asks for
+              // all of them; with none in common the bundle is the whole branch, under the cap.
+              const haves = yield* homeHas(workspace.directory, tips)
               const hasTip = (yield* execIn(box, "check the box clone for the branch head", ["sh", "-c", HAS, "sh", repo, tip])).exitCode === 0
               if (hasTip) {
                 yield* inBox(box, "check out the branch head in the box workspace", ["sh", "-c", CHECKOUT, "sh", repo, workspace.branch, name, email, "", tip])

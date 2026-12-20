@@ -46,8 +46,18 @@ export const cliInstabox = Effect.gen(function* () {
   const run = yield* runner
   const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-box-" })
   const configs = new Map<BoxName, { readonly file: string; readonly at: number }>()
+  /**
+   * The scratch directory, made again when it is gone: the seam outlives the plugin instance whose scope made it (one
+   * supervisor per record file in a process, cmd/box), and a plugin reload ends that scope. Its configs went with it.
+   */
+  const here = Effect.asVoid(
+    Effect.when(
+      Effect.andThen(Effect.sync(() => configs.clear()), Effect.ignore(fs.makeDirectory(scratch, { recursive: true }))),
+      Effect.map(Effect.orElseSucceed(fs.exists(scratch), () => false), (there) => !there),
+    ),
+  )
   const cli = (args: ReadonlyArray<string>, kind: InstaboxFailureKind) =>
-    run(scratch, ["instabox", ...args]).pipe(Effect.mapError((error) => failure(kind, error.reason)))
+    Effect.andThen(here, run(scratch, ["instabox", ...args])).pipe(Effect.mapError((error) => failure(kind, error.reason)))
   const said = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 
   const list = () =>
@@ -60,6 +70,7 @@ export const cliInstabox = Effect.gen(function* () {
 
   const configOf = (box: BoxName) =>
     Effect.gen(function* () {
+      yield* here
       const now = yield* Clock.currentTimeMillis
       const kept = Option.filter(Option.fromUndefinedOr(configs.get(box)), (entry) => now - entry.at < CONFIG_KEPT_MS)
       if (Option.isSome(kept)) return kept.value.file

@@ -31,7 +31,7 @@ export type ToolCall =
   | { readonly tool: "read"; readonly path: string }
   | { readonly tool: "shell"; readonly argv: ReadonlyArray<string>; readonly stdin?: string }
 
-export type ToolReason = "box-creating" | "box-paused" | "box-not-ready" | "cert-expired" | "box-removing" | "create-failed"
+export type ToolReason = "box-creating" | "box-paused" | "box-not-ready" | "cert-expired" | "box-removing" | "create-failed" | "carry-failed"
 
 export type ToolResult =
   | { readonly kind: "ran"; readonly exitCode: number; readonly stdout: string; readonly stderr?: string; readonly bytes?: Uint8Array }

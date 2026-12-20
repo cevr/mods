@@ -39,6 +39,7 @@ const words = (reason: ToolReason): string => {
   if (reason === "cert-expired") return "its box's certificate is being renewed"
   if (reason === "box-removing") return "its box is being removed: the subagent handed back or ended"
   if (reason === "create-failed") return "instabox refused to make its box"
+  if (reason === "carry-failed") return "carry failed"
   return "it has no box yet (held, queued, or the box is gone)"
 }
 
@@ -46,6 +47,8 @@ const words = (reason: ToolReason): string => {
 export const refusedFor = (reason: ToolReason, waited: boolean, detail: Option.Option<string> = Option.none()): BoxToolRefused => {
   const after = Option.getOrElse(Option.liftPredicate(", and the call waited for it", () => waited), () => "")
   const said = Option.getOrElse(Option.map(detail, (text) => ` (${text})`), () => "")
+  // Its box exists and the carry into it failed: the carry's own words, first.
+  if (reason === "carry-failed") return new BoxToolRefused({ message: `box: carry failed: ${Option.getOrElse(detail, () => "no reason given")}${after}; it never runs on the home host` })
   return new BoxToolRefused({ message: `box: ${reason}: ${words(reason)}${said}${after}; it never runs on the home host` })
 }
 
@@ -145,10 +148,34 @@ export const DENIED: ReadonlyArray<string> = ["execute", "patch", "apply_patch",
 /**
  * The routed tools a boxed child's session allows on top of its agent's rules: a role denies glob and grep (its rules,
  * scripts/agents.ts PERMISSIONS, send search through the shell), but in a box they run in the box like the shell, so a
- * boxed child is offered them. job stays as the agent has it: no role is offered job (the same rules withhold it);
- * a boxed child's background work goes through the shell's background run, which runs and ends in its box.
+ * boxed child is offered them. job is the shell's sibling: a boxed child whose agent has the shell gets it too
+ * (jobRules), routed into its box like the shell, whatever the role withholds at home.
  */
 export const OFFERED: ReadonlyArray<RoutedTool> = ["glob", "grep"]
+
+/** A permission rule as an agent or a session carries it. */
+export interface Rule {
+  readonly action: string
+  readonly resource: string
+  readonly effect: "allow" | "ask" | "deny"
+}
+
+/** Whether a rule's action pattern (`*` a wildcard) names `action`. */
+const names = (pattern: string, action: string) => new RegExp(`^${pattern.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(action)
+
+/**
+ * Whether these rules (an agent's, then its session's; the last match wins) let it run the shell on anything: the last
+ * rule for the shell on every resource is not a deny. No such rule: it has no shell.
+ */
+export const hasShell = (rules: ReadonlyArray<Rule>): boolean => {
+  const last = Option.fromUndefinedOr(rules.findLast((rule) => rule.resource === "*" && names(rule.action, "shell")))
+  return Option.exists(last, (rule) => rule.effect !== "deny")
+}
+
+const JOB: Rule = { action: "job", resource: "*", effect: "allow" }
+
+/** The rules a boxed child adds for job: allowed when its agent has the shell, none else. */
+export const jobRules = (rules: ReadonlyArray<Rule>): ReadonlyArray<Rule> => [JOB].filter(() => hasShell(rules))
 
 export const isRouted = (tool: string): tool is RoutedTool => ROUTED.some((each) => each === tool)
 

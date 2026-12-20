@@ -11,7 +11,8 @@ import { fakeInstabox } from "./fake.ts"
 import * as Files from "./files.ts"
 import { boxNameOf, type SessionID } from "./instabox.ts"
 import { boxPath, homePath, type Place } from "./place.ts"
-import { type Answer, inBox, type InBox } from "./route.ts"
+import { type Answer, inBox, type InBox, jobRules } from "./route.ts"
+import { PERMISSIONS } from "../../scripts/agents.ts"
 import { makeRuns } from "./runs.ts"
 import { Boxes, type BoxesService } from "./service.ts"
 import { layer } from "./supervisor.ts"
@@ -253,6 +254,20 @@ describe("a boxed subagent's tools run in its box", () => {
       for (const path of ["/home/w/wsx/a", "/home/w/ws/../unit/x", "../x", "~/x", "/etc/hosts"]) expect(boxPath(place, path)).toEqual(Option.none())
       expect(homePath(place, "workspace/a/c.ts")).toBe("/home/w/ws/a/c.ts")
       expect(homePath(place, ".box/unit/state.md")).toBe("/home/w/unit/state.md")
+    }),
+  )
+})
+
+describe("job in a boxed child's cell", () => {
+  it.effect("a boxed child whose agent has the shell gets job, routed into its box; one without the shell gets none", () =>
+    Effect.sync(() => {
+      // The roles' rules (scripts/agents.ts): everything denied, then the shell allowed; job is never named.
+      expect(jobRules(PERMISSIONS)).toEqual([{ action: "job", resource: "*", effect: "allow" }])
+      expect(jobRules([...PERMISSIONS, { action: "shell", resource: "*", effect: "deny" }])).toEqual([])
+      expect(jobRules([{ action: "*", resource: "*", effect: "allow" }])).toEqual([{ action: "job", resource: "*", effect: "allow" }])
+      // A rule for one command is not the shell: it does not count.
+      expect(jobRules([{ action: "*", resource: "*", effect: "deny" }, { action: "shell", resource: "git *", effect: "allow" }])).toEqual([])
+      expect(jobRules([])).toEqual([])
     }),
   )
 })

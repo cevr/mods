@@ -15,7 +15,7 @@
 // REAL_HOST_BOXES (the directory whose calls.log the instabox on PATH writes: every create and rm, one JSON line each).
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
-import { Clock, Config, Data, Deferred, Effect, FileSystem, Option, Path, Predicate, Schedule, Schema, type Scope } from "effect"
+import { Clock, Config, Data, Deferred, Effect, FileSystem, Match, Option, Path, Predicate, Schedule, Schema, type Scope } from "effect"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { pluginDirIn, serverEntries } from "../../scripts/daily.ts"
 import { testHostOptions } from "../../scripts/test-host.ts"
@@ -36,11 +36,18 @@ export type Step = typeof Step.Type
 export const Script = Schema.Struct({ name: Schema.String, steps: Schema.Array(Step) })
 export type Script = typeof Script.Type
 
-/** A child the root's cell starts: its agent, its box (none: unboxed), its script. */
+/**
+ * A child the root's cell starts: its agent, its box (none: unboxed), its script. A child whose agent runs its own loop
+ * (agy) has no script: its model and prompt are given, and the run waits for its turn to end and keeps its context.
+ */
 export const Child = Schema.Struct({
   agent: Schema.String,
   box: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   script: Script,
+  model: Schema.optionalKey(Schema.String),
+  prompt: Schema.optionalKey(Schema.String),
+  /** A start the host refuses (an out-of-range box option): the run does not wait for it; the root's result says why. */
+  refused: Schema.optionalKey(Schema.Boolean),
 })
 export type Child = typeof Child.Type
 
@@ -48,6 +55,10 @@ export type Child = typeof Child.Type
 export const Plan = Schema.Struct({
   children: Schema.Array(Child),
   restartAt: Schema.optionalKey(Schema.String),
+  /** The scripts whose last step is served before the home restarts. */
+  restartAfter: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** How many boxes are removed before the home restarts (a child that ended is handed back first). */
+  restartAfterRemoves: Schema.optionalKey(Schema.Number),
   agents: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   /** How long the run may take, ms. */
   limitMs: Schema.Number,
@@ -72,13 +83,17 @@ const SCRIPT = "script:"
 const CallLine = Schema.fromJsonString(Schema.Struct({ at: Schema.Number, argv: Schema.Array(Schema.String), exit: Schema.Number }))
 const decodeCall = Schema.decodeUnknownOption(CallLine)
 
+/** How many boxes the calls log shows removed (an rm that answered 0). */
+export const removedIn = (log: string) =>
+  new Set(log.split("\n").flatMap((line) => Option.toArray(decodeCall(line))).filter((each) => each.argv[0] === "rm" && each.exit === 0).map((each) => each.argv[1] ?? "")).size
+
 /** Whether every box the calls log shows created was removed after (an rm that answered 0). */
 export const goneIn = (log: string) => {
   const calls = log.split("\n").flatMap((line) => Option.toArray(decodeCall(line)))
   const nameAfter = (argv: ReadonlyArray<string>, flag: string) => argv[argv.indexOf(flag) + 1] ?? ""
   const made = new Set(calls.filter((each) => each.argv[0] === "create" && each.exit === 0).map((each) => nameAfter(each.argv, "--name")))
   const removed = new Set(calls.filter((each) => each.argv[0] === "rm" && each.exit === 0).map((each) => each.argv[1] ?? ""))
-  return made.size > 0 && [...made].every((name) => removed.has(name))
+  return [...made].every((name) => removed.has(name))
 }
 const MODEL = "sim/sim-model"
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
@@ -93,12 +108,16 @@ const ChatRequest = Schema.Struct({
 const textOf = (content: Option.Option<Content>): string =>
   Option.match(content, {
     onNone: () => "",
-    onSome: (present) => (Predicate.isString(present) ? present : present.map((part) => Option.getOrElse(Option.fromUndefinedOr(part.text), () => "")).join("")),
+    onSome: (present) =>
+      Match.value(present).pipe(
+        Match.when(Predicate.isString, (text) => text),
+        Match.orElse((parts) => parts.map((part) => Option.getOrElse(Option.fromUndefinedOr(part.text), () => "")).join("")),
+      ),
   })
 
 /** The OpenAI-compatible stream of one reply: a text, or one tool call. */
 const events = (step: Step, model: string, id: string) => {
-  const chunk = (delta: Readonly<Record<string, unknown>>, finish: Option.Option<string>) => ({
+  const chunk = (delta: Readonly<Record<string, Schema.Json>>, finish: Option.Option<string>) => ({
     id,
     object: "chat.completion.chunk",
     created: 0,
@@ -161,7 +180,8 @@ const model = (seen: Seen) =>
       yield* Deferred.succeed(hold.reached, void 0)
       yield* Deferred.await(hold.released)
     }
-    if (results.length >= steps.length - 1) seen.doneAt.set(script.value.name, yield* Clock.currentTimeMillis)
+    // The first time its last step is served (a notice may ask the model again after).
+    if (results.length >= steps.length - 1 && !seen.doneAt.has(script.value.name)) seen.doneAt.set(script.value.name, yield* Clock.currentTimeMillis)
     return send(step)
   }).pipe(Effect.orDie)
 
@@ -169,6 +189,7 @@ interface Embedded {
   readonly sessions: {
     readonly create: (input: { readonly location: { readonly directory: string } }) => Promise<{ readonly id: string }>
     readonly prompt: (input: { readonly sessionID: string; readonly text: string }) => Promise<object>
+    readonly context: (input: { readonly sessionID: string }) => Promise<object>
   }
   readonly experimental: { readonly session: { readonly wait: (input: { readonly sessionID: string }) => Promise<void> } }
   readonly close: () => Promise<void>
@@ -189,19 +210,19 @@ const call = <A>(what: string, request: () => Promise<A>) => Effect.tryPromise({
 const openOn = (sdk: Sdk, options: CreateOptions): Effect.Effect<Embedded, RunFailed, Scope.Scope> =>
   Effect.acquireRelease(call("OpenCode did not start", () => sdk.OpenCode.create(testHostOptions(options))), (embedded) => Effect.promise(() => embedded.close()))
 
-/** The root's cell: every child started, each with its script, its box when it has one. */
+/** The root's cell: every child started, each with its script, its box when it has one; a refused start says so. */
 export const rootCell = (children: ReadonlyArray<Child>) =>
   [
     "const started = []",
     ...children.map(
       (child) =>
-        `started.push(String(await tools.subagent(${toJson({
+        `try { started.push(JSON.stringify(await tools.subagent(${toJson({
           agent: child.agent,
-          model: MODEL,
+          model: Option.getOrElse(Option.fromUndefinedOr(child.model), () => MODEL),
           description: child.script.name,
-          prompt: SCRIPT + toJson(child.script),
+          prompt: Option.getOrElse(Option.fromUndefinedOr(child.prompt), () => SCRIPT + toJson(child.script)),
           ...Option.match(Option.fromUndefinedOr(child.box), { onNone: () => ({}), onSome: (box) => ({ box }) }),
-        })})).slice(0, 300))`,
+        })}))) } catch (error) { started.push(${toJson(`refused ${child.script.name}: `)} + String(error?.message ?? error)) }`,
     ),
     "started.join('\\n')",
   ].join(";\n")
@@ -257,14 +278,56 @@ const run = Effect.gen(function* () {
   const problems: Array<string> = []
   const started = yield* Clock.currentTimeMillis
   const left = Effect.map(Clock.currentTimeMillis, (now) => Math.max(1, plan.limitMs - (now - started)))
-  const boxesGone = fs.readFileString(path.join(boxRoot, "calls.log")).pipe(Effect.map(goneIn), Effect.orElseSucceed(() => false))
-  const allDone = Effect.suspend(() => Effect.succeed(plan.children.every((child) => seen.doneAt.has(child.script.name))))
+  const callsLog = fs.readFileString(path.join(boxRoot, "calls.log")).pipe(Effect.orElseSucceed(() => ""))
+  const boxesGone = Effect.map(callsLog, goneIn)
+  const removed = Effect.map(callsLog, removedIn)
+  const runs = plan.children.filter((child) => child.refused !== true)
+  const scripted = runs.filter((child) => Option.isNone(Option.fromUndefinedOr(child.prompt)))
+  const external = runs.filter((child) => Option.isSome(Option.fromUndefinedOr(child.prompt)))
+  const allDone = Effect.suspend(() => Effect.succeed(scripted.every((child) => seen.doneAt.has(child.script.name))))
+  /** The session the root's cell started for each external child, by its description (the root's result says). */
+  const Started = Schema.fromJsonString(Schema.Struct({ id: Schema.String, description: Schema.String }))
+  const startedIds = Effect.sync(() =>
+    new Map(
+      Option.getOrElse(Option.fromUndefinedOr(seen.results.get("root")), (): ReadonlyArray<string> => [])
+        .flatMap((said) => said.split("\n"))
+        .flatMap((line) => Option.toArray(Schema.decodeUnknownOption(Started)(line.slice(line.indexOf("{")))))
+        .map((started) => [started.description, started.id] as const),
+    ),
+  )
+  /** Each external child's turn waited for on this host, then its context kept as its result. */
+  const externalsOn = (opencode: Embedded) =>
+    Effect.gen(function* () {
+      if (external.length === 0) return
+      yield* until("the root's cell to start the children", Effect.sync(() => (seen.results.get("root") ?? []).length > 0))
+      const ids = yield* startedIds
+      for (const child of external) {
+        const name = child.script.name
+        const id = Option.fromUndefinedOr(ids.get(name))
+        if (Option.isNone(id)) {
+          problems.push(`the root did not start ${name}`)
+          continue
+        }
+        const ms = yield* left
+        const waited = yield* call(`${name}'s turn did not end`, () => opencode.experimental.session.wait({ sessionID: id.value })).pipe(Effect.timeoutOption(`${ms} millis`), Effect.option)
+        if (Option.isNone(Option.flatten(waited))) problems.push(`timed out waiting for ${name}'s turn`)
+        const context = yield* call(`${name}'s context did not read`, () => opencode.sessions.context({ sessionID: id.value })).pipe(Effect.option)
+        const said = Option.match(context, { onNone: () => "no context", onSome: (read) => toJson(read) })
+        seen.results.set(name, [said.slice(-20_000)])
+        // Its turn ended when its first reply completed (the context says), not when this wait saw it; a notice after
+        // its hand-back may start another turn.
+        const completed = [...said.matchAll(/"completed":(\d+)/g)].map((found) => Number(found[1]))
+        const now = yield* Clock.currentTimeMillis
+        const ended = Option.getOrElse(Option.map(Option.liftPredicate(completed, (all) => all.length > 0), (all) => Math.min(...all)), () => now)
+        if (!seen.doneAt.has(name)) seen.doneAt.set(name, ended)
+      }
+    })
   const until = (what: string, holds: Effect.Effect<boolean>) =>
     Effect.flatMap(left, (ms) =>
       holds.pipe(
         Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("250 millis") }),
         Effect.timeoutOption(`${ms} millis`),
-        Effect.map((done) => (Option.isNone(done) ? void problems.push(`timed out waiting for ${what}`) : void 0)),
+        Effect.map(Option.match({ onNone: () => void problems.push(`timed out waiting for ${what}`), onSome: () => void 0 })),
       ),
     )
   // First host: the root starts the children; the home restarts at the plan's hold.
@@ -280,9 +343,14 @@ const run = Effect.gen(function* () {
         const hold = yield* holdOf(seen, key)
         const reached = yield* Effect.flatMap(left, (ms) => Deferred.await(hold.reached).pipe(Effect.timeoutOption(`${ms} millis`)))
         if (Option.isNone(reached)) problems.push(`the hold ${key} was never reached`)
+        const after = Option.getOrElse(Option.fromUndefinedOr(plan.restartAfter), (): ReadonlyArray<string> => [])
+        yield* until(`${after.join(", ")} before the restart`, Effect.sync(() => after.every((name) => seen.doneAt.has(name))))
+        const removes = Option.getOrElse(Option.fromUndefinedOr(plan.restartAfterRemoves), () => 0)
+        yield* until(`${removes} removed boxes before the restart`, removed.pipe(Effect.map((count) => count >= removes)))
       }
       if (Option.isNone(Option.fromUndefinedOr(plan.restartAt))) {
         yield* until("every child's last step", allDone)
+        yield* externalsOn(opencode)
         yield* until("every box gone", boxesGone)
         goneAt = Option.some(yield* Clock.currentTimeMillis)
       }
@@ -293,9 +361,10 @@ const run = Effect.gen(function* () {
     restarted = true
     yield* Effect.scoped(
       Effect.gen(function* () {
-        yield* openOn(sdk, options)
+        const again = yield* openOn(sdk, options)
         yield* Deferred.succeed((yield* holdOf(seen, key)).released, void 0)
         yield* until("every child's last step after the restart", allDone)
+        yield* externalsOn(again)
         yield* until("every box gone", boxesGone)
         goneAt = Option.some(yield* Clock.currentTimeMillis)
       }),
