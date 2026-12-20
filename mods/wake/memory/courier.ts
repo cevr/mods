@@ -33,6 +33,8 @@ export interface MemorySessions {
   readonly children: Map<string, Made>
   /** Sessions archived: a delivery to one is refused as the host refuses it, and nothing is admitted. A world kept before this has none. */
   readonly archived?: Set<string>
+  /** Sessions whose turn runs now: a mode "wake" fire waits for the rest only in an idle one. */
+  readonly busy: Set<string>
   minted: number
 }
 
@@ -43,6 +45,7 @@ export const empty = (...sessionIDs: ReadonlyArray<string>): MemorySessions => (
   refusing: new Map(),
   children: new Map(),
   archived: new Set(),
+  busy: new Set(),
   minted: 0,
 })
 
@@ -83,6 +86,7 @@ export const layer = (memory: MemorySessions) =>
         }
         return Effect.void
       }),
+    busy: (sessionID) => Effect.sync(() => memory.busy.has(sessionID)),
     mark: (sessionID, mark) =>
       Effect.suspend(() => {
         if (!memory.inboxes.has(sessionID)) return Effect.fail(new DeliveryRefused({ sessionID, message: `no session ${sessionID}`, gone: true }))

@@ -74,14 +74,15 @@ describe("the note's cadence", () => {
     expect(due(keyOf([], 3), Option.none(), NOW)).toBe(false)
   })
 
-  test("a first ask is due; none within the gap; a new ask after the gap; the same ask only after the repeat", () => {
+  test("a first ask is due; none within the gap; a new ask after the gap; the same digest never again, however long", () => {
     const stale = staleOf([item("old", "next")], facts())
     const key = keyOf(stale, 1)
     expect(due(key, Option.none(), NOW)).toBe(true)
     expect(due("other", Option.some({ at: NOW - GAP_MS + 1, key }), NOW)).toBe(false)
     expect(due("other", Option.some({ at: NOW - GAP_MS, key }), NOW)).toBe(true)
     expect(due(key, Option.some({ at: NOW - GAP_MS, key }), NOW)).toBe(false)
-    expect(due(key, Option.some({ at: NOW - REPEAT_MS, key }), NOW)).toBe(true)
+    expect(due(key, Option.some({ at: NOW - REPEAT_MS, key }), NOW)).toBe(false)
+    expect(due(key, Option.some({ at: NOW - GAP_MS, key, digest: key }), NOW, "changed")).toBe(true)
   })
 
   test("passing the cap is an ask of its own", () => {
