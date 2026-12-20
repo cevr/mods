@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test"
 import { Clock, Effect, Layer, Option } from "effect"
 import { TestClock } from "effect/testing"
-import { KNOWLTON, rest } from "@dotfiles/decider/sabbath"
+import { configurePlace, KNOWLTON, type Place, resetPlace, rest } from "@dotfiles/decider/sabbath"
 import { GAP_MS } from "../stale.ts"
 import { Freshness, layer as freshness } from "../fresh.ts"
 import type { ItemInput } from "../item.ts"
@@ -24,7 +24,13 @@ const SABBATH = Date.parse("2026-10-30T23:00:00Z")
 const SPAN = rest(SABBATH, KNOWLTON)
 const RELEASE = SPAN.end + MINUTE
 const START = SPAN.start - 2 * HOUR
+const VANCOUVER: Place = { name: "Vancouver, BC", lat: 49.2827, lon: -123.1207, timeZone: "America/Vancouver" }
+const AT_VANCOUVER = Date.parse("2026-12-26T22:00:00Z")
+const AT_KNOWLTON = Date.parse("2026-12-26T00:00:00Z")
 const settle = Effect.forEach(Array.from({ length: 8 }), () => Effect.yieldNow, { discard: true })
+
+const withVancouver = <A, E, R>(body: Effect.Effect<A, E, R>) =>
+  Effect.sync(() => configurePlace(VANCOUVER)).pipe(Effect.andThen(body), Effect.ensuring(Effect.sync(resetPlace)))
 
 interface Noted {
   readonly sessionID: string
@@ -155,6 +161,35 @@ describe("the Sabbath's rest (A)", () => {
       expect(world.notes[0]).toMatchObject({ sessionID: "ses_root", wake: true, kind: "answer", at: SABBATH })
       expect(world.notes[0]?.text).toContain("Done")
     }),
+  )
+
+  sweepTest("with Vancouver configured, a sweep inside Vancouver's rest and after Knowlton's sends no staleness note", AT_VANCOUVER, (world) =>
+    withVancouver(
+      Effect.gen(function* () {
+        expect(rest(AT_VANCOUVER, VANCOUVER).on).toBe(true)
+        expect(rest(AT_VANCOUVER, KNOWLTON).on).toBe(false)
+        gone(world)
+        yield* write("ses_root", [staleItem("a")])
+        yield* active(world, ["ses_root"])
+        expect(yield* sweep).toEqual([])
+        expect(world.notes).toEqual([])
+      }),
+    ),
+  )
+
+  sweepTest("with Vancouver configured, a sweep inside Knowlton's rest and before Vancouver's sends its staleness note", AT_KNOWLTON, (world) =>
+    withVancouver(
+      Effect.gen(function* () {
+        expect(rest(AT_KNOWLTON, KNOWLTON).on).toBe(true)
+        expect(rest(AT_KNOWLTON, VANCOUVER).on).toBe(false)
+        gone(world)
+        yield* write("ses_root", [staleItem("a")])
+        yield* active(world, ["ses_root"])
+        expect((yield* sweep).map((noted) => noted.sessionID)).toEqual(["ses_root"])
+        expect(world.notes).toHaveLength(1)
+        expect(world.notes[0]).toMatchObject({ sessionID: "ses_root", wake: true, kind: "staleness", at: AT_KNOWLTON })
+      }),
+    ),
   )
 })
 

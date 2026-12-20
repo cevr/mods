@@ -5,7 +5,7 @@ import { describe, expect } from "bun:test"
 import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
-import { KNOWLTON, rest } from "@dotfiles/decider/sabbath"
+import { configurePlace, KNOWLTON, type Place, resetPlace, rest } from "@dotfiles/decider/sabbath"
 import * as Model from "../model.ts"
 import { WakesModel } from "../model.ts"
 import { Changes } from "../service.ts"
@@ -23,6 +23,12 @@ const MINUTE = 60 * SECOND
 const SABBATH = Date.parse("2026-10-30T23:00:00Z")
 const SPAN = rest(SABBATH, KNOWLTON)
 const RELEASE = SPAN.end + MINUTE
+const VANCOUVER: Place = { name: "Vancouver, BC", lat: 49.2827, lon: -123.1207, timeZone: "America/Vancouver" }
+const AT_VANCOUVER = Date.parse("2026-12-26T22:00:00Z")
+const AT_KNOWLTON = Date.parse("2026-12-26T00:00:00Z")
+
+const withVancouver = <A, E, R>(body: Effect.Effect<A, E, R>) =>
+  Effect.sync(() => configurePlace(VANCOUVER)).pipe(Effect.andThen(body), Effect.ensuring(Effect.sync(resetPlace)))
 
 /** Lets the fibers a clock move woke run to their next wait. */
 const settle = Effect.forEach(Array.from({ length: 8 }), () => Effect.yieldNow, { discard: true })
@@ -176,5 +182,38 @@ describe("the Sabbath's rest (A)", () => {
         expect(w.store.entries.size).toBe(0)
         expect(w.store.batches?.size ?? 0).toBe(0)
       }),
+    ))
+
+  it.effect("with Vancouver configured, an idle wake inside Vancouver's rest and after Knowlton's is held", () =>
+    withVancouver(
+      runAt(
+        AT_VANCOUVER,
+        Effect.gen(function* () {
+          expect(rest(AT_VANCOUVER, VANCOUVER).on).toBe(true)
+          expect(rest(AT_VANCOUVER, KNOWLTON).on).toBe(false)
+          const w = world("ses_a")
+          const { model } = yield* server(w)
+          yield* model.wake("ses_a", { afterSeconds: 60, note: "held in Vancouver's rest" })
+          yield* until(AT_VANCOUVER + 2 * MINUTE)
+          expect(inbox(w)).toEqual([])
+        }),
+      ),
+    ))
+
+  it.effect("with Vancouver configured, an idle wake inside Knowlton's rest and before Vancouver's is not held", () =>
+    withVancouver(
+      runAt(
+        AT_KNOWLTON,
+        Effect.gen(function* () {
+          expect(rest(AT_KNOWLTON, KNOWLTON).on).toBe(true)
+          expect(rest(AT_KNOWLTON, VANCOUVER).on).toBe(false)
+          const w = world("ses_a")
+          const { model } = yield* server(w)
+          yield* model.wake("ses_a", { afterSeconds: 60, note: "not held before Vancouver's rest" })
+          yield* until(AT_KNOWLTON + 2 * MINUTE)
+          expect(inbox(w)).toHaveLength(1)
+          expect(texts(w)[0]).toContain("not held before Vancouver's rest")
+        }),
+      ),
     ))
 })
