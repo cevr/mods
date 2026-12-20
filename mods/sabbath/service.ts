@@ -1,28 +1,28 @@
 // What the Sabbath mod needs from its host: the sessions, a way to interrupt a turn and continue it, the wakes'
 // notify path, and durable storage that outlives a restart. What every implementation owes is exercised by the mod's
 // own tests over its memory layer.
-import { Context, type Effect, type Schema } from "effect"
+import { Context, type Effect, type Option, type Schema } from "effect"
 
 /** A session as the mod reads it: who its parent is, when it last ran, whether its turn runs now. */
 export interface SessionView {
   readonly id: string
-  readonly parentID?: string | undefined
-  readonly archived?: boolean | undefined
-  readonly outcome?: string | undefined
+  readonly parentID?: string
+  readonly archived?: boolean
+  readonly outcome?: string
   readonly time: {
     readonly created: number
     readonly updated: number
-    readonly busy?: number | undefined
-    readonly idle?: number | undefined
+    readonly busy?: number
+    readonly idle?: number
   }
 }
 
 /** The plugin's storage: durable key-value rows, scanned by prefix. */
 export interface StorageView {
-  readonly get: (key: string) => Effect.Effect<unknown>
+  readonly get: (key: string) => Effect.Effect<Option.Option<Schema.Json>>
   readonly set: (key: string, value: Schema.Json) => Effect.Effect<void>
   readonly remove: (key: string) => Effect.Effect<void>
-  readonly scan: (prefix: string) => Effect.Effect<ReadonlyArray<{ readonly key: string; readonly value?: unknown }>>
+  readonly scan: (prefix: string) => Effect.Effect<ReadonlyArray<{ readonly key: string; readonly value: Schema.Json }>>
 }
 
 /** The outside systems the Sabbath mod runs on. */

@@ -1,5 +1,6 @@
 // The notice window and its words, and which sessions are active when it opens: pure, on the one rest definition.
 // One hour before the rest starts (75 minutes before Friday's sunset) every active root session gets one notice.
+import { Option } from "effect"
 import { Place, rest } from "@dotfiles/decider/sabbath"
 import type { SessionView } from "./service.ts"
 
@@ -13,15 +14,15 @@ export const ACTIVE_WINDOW_MS = 24 * 60 * 60e3
 const clockFormats = new Map<string, Intl.DateTimeFormat>()
 const clockFormat = (timeZone: string) => {
   const had = clockFormats.get(timeZone)
-  if (had !== undefined) return had
+  if (had) return had
   const made = new Intl.DateTimeFormat("en-US", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
   clockFormats.set(timeZone, made)
   return made
 }
 const partsOf = (t: number, timeZone: string, withDay: boolean) => {
-  const format = withDay
-    ? new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
-    : clockFormat(timeZone)
+  let format: Intl.DateTimeFormat
+  if (withDay) format = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+  else format = clockFormat(timeZone)
   return Object.fromEntries(format.formatToParts(t).map((part) => [part.type, part.value]))
 }
 
@@ -66,32 +67,42 @@ export const upcomingNotice = (t: number, place: Place): Notice => {
 }
 
 /** Whether the session's turn runs now (`busy` later than `idle`). */
-export const running = (session: SessionView): boolean =>
-  session.time.busy !== undefined && (session.time.idle === undefined || session.time.busy > session.time.idle)
+export const running = (session: SessionView): boolean => {
+  const busy = Option.fromUndefinedOr(session.time.busy)
+  if (Option.isNone(busy)) return false
+  const idle = Option.fromUndefinedOr(session.time.idle)
+  if (Option.isNone(idle)) return true
+  return busy.value > idle.value
+}
 
 /** When a session last had a turn: its newest update, start or idle. */
 const lastTurn = (session: SessionView): number =>
-  Math.max(session.time.updated, session.time.busy ?? -Infinity, session.time.idle ?? -Infinity)
+  Math.max(
+    session.time.updated,
+    Option.getOrElse(Option.fromUndefinedOr(session.time.busy), () => -Infinity),
+    Option.getOrElse(Option.fromUndefinedOr(session.time.idle), () => -Infinity),
+  )
 
 /** The roots (sessions with no parent) active at `now`: a turn in the last 24 hours, or a running child below them. */
 export const activeRoots = (sessions: ReadonlyArray<SessionView>, now: number): ReadonlyArray<SessionView> => {
   const byParent = new Map<string, SessionView[]>()
   for (const session of sessions) {
-    if (session.parentID === undefined) continue
-    const children = byParent.get(session.parentID) ?? []
+    const parent = Option.fromUndefinedOr(session.parentID)
+    if (Option.isNone(parent)) continue
+    const children = byParent.get(parent.value) ?? []
     children.push(session)
-    byParent.set(session.parentID, children)
+    byParent.set(parent.value, children)
   }
   const busyBelow = (sessionID: string): boolean => {
     const children = byParent.get(sessionID) ?? []
     return children.some((child) => running(child) || busyBelow(child.id))
   }
-  return sessions.filter(
-    (session) =>
-      session.parentID === undefined &&
-      session.archived !== true &&
-      (now - lastTurn(session) <= ACTIVE_WINDOW_MS || busyBelow(session.id)),
-  )
+  return sessions.filter((session) => {
+    const parent = Option.fromUndefinedOr(session.parentID)
+    if (Option.isSome(parent)) return false
+    if (session.archived === true) return false
+    return now - lastTurn(session) <= ACTIVE_WINDOW_MS || busyBelow(session.id)
+  })
 }
 
 /** How long the scheduler may sleep from `now`: the next event, never past one minute. */
@@ -99,6 +110,7 @@ export const nextDelay = (now: number, place: Place): number => {
   const window = rest(now, place)
   const upcoming = upcomingNotice(now, place)
   const events = [window.start, window.end, upcoming.noticeAt, upcoming.restStart, upcoming.restEnd].filter((at) => at > now)
-  const wait = events.length === 0 ? TICK_MS : Math.min(...events.map((at) => at - now))
+  let wait = TICK_MS
+  if (events.length > 0) wait = Math.min(...events.map((at) => at - now))
   return Math.max(1, Math.min(TICK_MS, wait))
 }

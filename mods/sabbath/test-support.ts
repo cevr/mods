@@ -1,5 +1,5 @@
 // Memory stand-ins for the Sabbath mod's host port, for its tests.
-import { Effect, Layer, Schema } from "effect"
+import { Effect, Layer, Option, type Schema } from "effect"
 import { SabbathHost, type SessionView } from "./service.ts"
 
 export interface MemoryInterrupt {
@@ -10,7 +10,7 @@ export interface MemoryInterrupt {
 export interface MemoryResume {
   readonly sessionID: string
   readonly text: string
-  readonly metadata: Readonly<Record<string, unknown>>
+  readonly metadata: Readonly<Record<string, Schema.Json>>
 }
 export interface MemoryNotice {
   readonly sessionID: string
@@ -35,8 +35,13 @@ export const empty = (): MemoryState => ({
   now: 0,
 })
 
-export const running = (session: SessionView): boolean =>
-  session.time.busy !== undefined && (session.time.idle === undefined || session.time.busy > session.time.idle)
+export const running = (session: SessionView): boolean => {
+  const busy = Option.fromUndefinedOr(session.time.busy)
+  if (Option.isNone(busy)) return false
+  const idle = Option.fromUndefinedOr(session.time.idle)
+  if (Option.isNone(idle)) return true
+  return busy.value > idle.value
+}
 
 export const layer = (state: MemoryState): Layer.Layer<SabbathHost> =>
   Layer.succeed(
@@ -45,16 +50,20 @@ export const layer = (state: MemoryState): Layer.Layer<SabbathHost> =>
       sessions: Effect.sync(() => [...state.sessions.values()]),
       interrupt: (sessionID) =>
         Effect.sync(() => {
-          const session = state.sessions.get(sessionID)
-          if (session === undefined || !running(session)) return false
+          const found = Option.fromUndefinedOr(state.sessions.get(sessionID))
+          if (Option.isNone(found)) return false
+          const session = found.value
+          if (!running(session)) return false
           state.interrupts.push({ sessionID, by: "sabbath", outcome: "interrupted" })
           state.sessions.set(sessionID, { ...session, outcome: "interrupted", time: { ...session.time, idle: state.now } })
           return true
         }),
       resume: (sessionID, text, metadata) =>
         Effect.sync(() => {
-          const session = state.sessions.get(sessionID)
-          if (session !== undefined) state.sessions.set(sessionID, { ...session, outcome: "succeeded", time: { ...session.time, busy: state.now } })
+          const found = Option.fromUndefinedOr(state.sessions.get(sessionID))
+          if (Option.isSome(found)) {
+            state.sessions.set(sessionID, { ...found.value, outcome: "succeeded", time: { ...found.value.time, busy: state.now } })
+          }
           state.resumes.push({ sessionID, text, metadata })
           return true
         }),
@@ -64,7 +73,7 @@ export const layer = (state: MemoryState): Layer.Layer<SabbathHost> =>
           return true
         }),
       storage: {
-        get: (key) => Effect.sync(() => state.storage.get(key)),
+        get: (key) => Effect.sync(() => Option.fromUndefinedOr(state.storage.get(key))),
         set: (key, value) =>
           Effect.sync(() => {
             state.storage.set(key, value)
@@ -74,7 +83,12 @@ export const layer = (state: MemoryState): Layer.Layer<SabbathHost> =>
             state.storage.delete(key)
           }),
         scan: (prefix) =>
-          Effect.sync(() => [...state.storage.entries()].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value }))),
+          Effect.sync(() =>
+            Array.from(state.storage.entries()).flatMap(([key, value]) => {
+              if (!key.startsWith(prefix)) return []
+              return [{ key, value }]
+            }),
+          ),
       },
     }),
   )

@@ -25,25 +25,29 @@ export const KNOWLTON: Place = { name: "Knowlton, QC", lat: 45.2167, lon: -72.51
 // The one configured place every consumer reads, shared by every copy of the decider in the process (the OpenCode
 // server loads each mod as its own plugin, and the Sabbath mod sets it from its options).
 const PLACE_KEY = Symbol.for("dotfiles.decider.sabbath.place")
-interface PlaceStore {
-  current?: Place
+const storedPlace = (): Option.Option<Place> =>
+  Option.match(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(globalThis, PLACE_KEY)), {
+    onNone: () => Option.none(),
+    onSome: (descriptor) => Schema.decodeUnknownOption(Place)(descriptor.value),
+  })
+const writeStored = (value: {} | Place): void => {
+  Object.defineProperty(globalThis, PLACE_KEY, { value, configurable: true, writable: true })
 }
-const placeStore = (): PlaceStore => ((globalThis as Record<symbol, PlaceStore>)[PLACE_KEY] ??= {})
 
 /** The default place when none is configured: Knowlton, QC. */
 export const defaultPlace = (): Place => KNOWLTON
 
 /** The place the Sabbath mod configured (Knowlton, QC when none is configured). */
-export const currentPlace = (): Place => placeStore().current ?? KNOWLTON
+export const currentPlace = (): Place => Option.getOrElse(storedPlace(), () => KNOWLTON)
 
 /** Set the place every consumer reads; the Sabbath mod calls this once at load from its options. */
 export const configurePlace = (place: Place): void => {
-  placeStore().current = place
+  writeStored(place)
 }
 
 /** Forget the configured place, back to the default: tests only. */
 export const resetPlace = (): void => {
-  delete placeStore().current
+  writeStored({})
 }
 
 /** Whether `t` falls in a Sabbath (or its rest), and when the current or next one starts and ends. */

@@ -8,7 +8,10 @@ import { Schema } from "effect"
 
 export { AFTER_MS, BEFORE_MS, currentPlace, Place, rest, sabbath, sunset } from "@dotfiles/decider/sabbath"
 
-const margin = (ms: number): string => (ms % 60e3 === 0 ? `${ms / 60e3} min` : `${ms} ms`)
+const margin = (ms: number): string => {
+  if (ms % 60e3 === 0) return `${ms / 60e3} min`
+  return `${ms} ms`
+}
 
 /** A time as the place reads it: `Sat 17:38`. */
 export const local = (t: number, place: Place = currentPlace()) =>

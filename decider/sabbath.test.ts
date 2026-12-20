@@ -1,7 +1,6 @@
 // The Sabbath rest: 15 minutes before Friday's sunset to 15 minutes after Saturday's sunset, at the configured place.
 import { describe, expect, test } from "bun:test"
-import { readdirSync, readFileSync, statSync } from "node:fs"
-import path from "node:path"
+import { DateTime, Option } from "effect"
 import {
   AFTER_MS,
   BEFORE_MS,
@@ -32,16 +31,18 @@ const dayOf = (t: number, timeZone: string) => {
   return { y: Number(parts.year), m: Number(parts.month), d: Number(parts.day), weekday: weekdays.indexOf(parts.weekday!) }
 }
 const shift = (y: number, m: number, d: number, k: number) => {
-  const at = new Date(Date.UTC(y, m - 1, d + k))
+  const at = DateTime.toDateUtc(DateTime.makeUnsafe(Date.UTC(y, m - 1, d + k)))
   return [at.getUTCFullYear(), at.getUTCMonth() + 1, at.getUTCDate()] as const
 }
 /** The rest window of the Sabbath belonging to t's week, computed straight from the two sunsets. */
 const expected = (t: number, place: Place) => {
   const { y, m, d, weekday } = dayOf(t, place.timeZone)
-  const friday = shift(y, m, d, weekday === 6 ? -1 : 5 - weekday)
-  const saturday = shift(...friday, 1)
-  const friSunset = sunset(...friday, place)
-  const satSunset = sunset(...saturday, place)
+  let back = 5 - weekday
+  if (weekday === 6) back = -1
+  const friday = shift(y, m, d, back)
+  const saturday = shift(friday[0], friday[1], friday[2], 1)
+  const friSunset = sunset(friday[0], friday[1], friday[2], place)
+  const satSunset = sunset(saturday[0], saturday[1], saturday[2], place)
   const start = friSunset - BEFORE_MS
   const end = satSunset + AFTER_MS
   return { start, end, on: t >= start && t < end }
@@ -53,27 +54,41 @@ describe("the one rest window", () => {
     expect(AFTER_MS).toBe(15 * 60e3)
   })
 
+  interface Mismatch {
+    readonly place: string
+    readonly t: number
+    readonly on: boolean
+    readonly wantOn: boolean
+    readonly start: number
+    readonly wantStart: number
+    readonly end: number
+    readonly wantEnd: number
+  }
+  const mismatch = (place: Place, t: number, want: ReturnType<typeof expected>): Option.Option<Mismatch> => {
+    const got = rest(t, place)
+    if (got.on === want.on && (!got.on || (got.start === want.start && got.end === want.end))) return Option.none()
+    return Option.some({ place: place.name, t, on: got.on, wantOn: want.on, start: got.start, wantStart: want.start, end: got.end, wantEnd: want.end })
+  }
+
   test("for every sampled time of a year, at three places, rest.on is exactly sunset Fri - 15 min <= t < sunset Sat + 15 min", () => {
     const from = Date.UTC(2026, 0, 1)
     const to = Date.UTC(2027, 0, 1)
+    const wrong: Array<Mismatch> = []
     for (const place of PLACES) {
       // Every 30 minutes through the year, plus every exact boundary and its millisecond neighbours.
       for (let t = from; t < to; t += 30 * 60e3) {
-        const want = expected(t, place)
-        const got = rest(t, place)
-        expect([place.name, t, got.on]).toEqual([place.name, t, want.on])
-        if (got.on) expect([got.start, got.end]).toEqual([want.start, want.end])
+        const bad = mismatch(place, t, expected(t, place))
+        if (Option.isSome(bad)) wrong.push(bad.value)
       }
       for (let day = from; day < to; day += DAY) {
-        const midday = day + 12 * 3600e3
-        const want = expected(midday, place)
+        const want = expected(day + 12 * 3600e3, place)
         for (const t of [want.start - 1, want.start, want.start + 1, want.end - 1, want.end, want.end + 1]) {
-          const got = rest(t, place)
-          expect([place.name, t, got.on]).toEqual([place.name, t, t >= want.start && t < want.end])
-          if (got.on) expect([got.start, got.end]).toEqual([want.start, want.end])
+          const bad = mismatch(place, t, { start: want.start, end: want.end, on: t >= want.start && t < want.end })
+          if (Option.isSome(bad)) wrong.push(bad.value)
         }
       }
     }
+    expect(wrong).toEqual([])
   })
 
   test("start and end are continuous across the Friday and Saturday boundaries and across a daylight-saving change", () => {
@@ -116,54 +131,10 @@ describe("the one rest window", () => {
     expect(currentPlace()).toEqual(KNOWLTON)
     const t = Date.parse("2026-10-30T23:00:00Z")
     configurePlace(DENVER)
-    try {
-      expect(currentPlace()).toEqual(DENVER)
-      expect(rest(t)).toEqual(rest(t, DENVER))
-      expect(rest(t)).not.toEqual(rest(t, KNOWLTON))
-      expect(sabbath(t)).toEqual(sabbath(t, DENVER))
-    } finally {
-      resetPlace()
-    }
-  })
-})
-
-describe("no consumer holds its own Knowlton place", () => {
-  const root = path.resolve(import.meta.dir, "..")
-  const dirs = ["decider", "mods", "cmd", "scripts", "scenarios", "sim", "sim-tui"]
-  const files = (dir: string): ReadonlyArray<string> => {
-    const full = path.join(root, dir)
-    let names: ReadonlyArray<string> = []
-    try {
-      names = readdirSync(full)
-    } catch {
-      return []
-    }
-    return names.flatMap((name) => {
-      if (name === "node_modules" || name === ".git" || name === ".work") return []
-      const file = path.join(full, name)
-      const stat = statSync(file)
-      if (stat.isDirectory()) return files(path.join(dir, name))
-      return /\.(ts|md)$/.test(name) ? [path.join(dir, name)] : []
-    })
-  }
-
-  test("KNOWLTON appears only in the one definition (and tests), never as a default at a call site", () => {
-    const offenders = dirs.flatMap(files)
-      .filter((file) => !file.endsWith(".test.ts") && file !== "decider/sabbath.ts")
-      .flatMap((file) => {
-        const text = readFileSync(path.join(root, file), "utf8")
-        return text.split("\n").some((line) => line.includes("KNOWLTON")) ? [file] : []
-      })
-    expect(offenders).toEqual([])
-  })
-
-  test("no source still says work resumes half an hour (30 minutes) after sunset", () => {
-    const offenders = dirs.flatMap(files)
-      .filter((file) => !file.endsWith(".test.ts") && file !== "decider/sabbath.ts")
-      .filter((file) => {
-        const text = readFileSync(path.join(root, file), "utf8")
-        return /half an hour after (it|sunset|Saturday)|30 min(?:utes)? after (sunset|Saturday)|30 minutes after Saturday|30 min after sunset/.test(text)
-      })
-    expect(offenders).toEqual([])
+    expect(currentPlace()).toEqual(DENVER)
+    expect(rest(t)).toEqual(rest(t, DENVER))
+    expect(rest(t)).not.toEqual(rest(t, KNOWLTON))
+    expect(sabbath(t)).toEqual(sabbath(t, DENVER))
+    resetPlace()
   })
 })

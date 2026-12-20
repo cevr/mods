@@ -1,8 +1,9 @@
 // The Sabbath mod over OpenCode's plugin context: sessions, a turn's interruption and continuation, the wakes' notify
 // path (the WAKES RPC's set with mode "notify": no turn starts), and the plugin's durable storage.
 import type { Plugin } from "@opencode/plugin/effect"
-import { DateTime, Effect, Layer, Schema } from "effect"
-import { WAKES } from "@dotfiles/opencode-wake/wake"
+import * as SessionSchema from "@opencode/schema/session"
+import { DateTime, Effect, Layer, Option, Schema } from "effect"
+import { WAKES, Armed } from "@dotfiles/opencode-wake/wake"
 import { SabbathHost, type SessionView } from "../service.ts"
 
 const PAGE = 200
@@ -14,42 +15,28 @@ export const wakeNotifyAsk = (sessionID: string, text: string) => ({
   wake: { mode: "notify" as const, afterSeconds: 0, note: text },
 })
 
-const millis = (value: unknown): number | undefined => {
-  if (DateTime.isDateTime(value)) return DateTime.toEpochMillis(value)
-  if (typeof value === "number" && Number.isFinite(value)) return value
-  if (typeof value === "string") {
-    const at = Date.parse(value)
-    return Number.isFinite(at) ? at : undefined
-  }
-  return undefined
-}
+const decodeArmed = Schema.decodeUnknownOption(Armed)
 
-const viewOf = (session: {
-  readonly id: unknown
-  readonly parentID?: unknown
-  readonly outcome?: unknown
-  readonly time?: {
-    readonly created?: unknown
-    readonly updated?: unknown
-    readonly busy?: unknown
-    readonly idle?: unknown
-    readonly archived?: unknown
-  }
-}): SessionView => ({
-  id: String(session.id),
-  ...(session.parentID === undefined || session.parentID === null ? {} : { parentID: String(session.parentID) }),
-  ...(session.outcome === "succeeded" || session.outcome === "failed" || session.outcome === "interrupted" ? { outcome: session.outcome } : {}),
-  ...(session.time?.archived === undefined ? {} : { archived: true }),
+const viewOf = (session: SessionSchema.Info): SessionView => ({
+  id: session.id,
+  parentID: Option.getOrUndefined(Option.fromUndefinedOr(session.parentID)),
+  outcome: Option.getOrUndefined(Option.fromUndefinedOr(session.outcome)),
+  archived: Option.isSome(Option.fromUndefinedOr(session.time.archived)),
   time: {
-    created: millis(session.time?.created) ?? 0,
-    updated: millis(session.time?.updated) ?? 0,
-    ...(millis(session.time?.busy) === undefined ? {} : { busy: millis(session.time?.busy) }),
-    ...(millis(session.time?.idle) === undefined ? {} : { idle: millis(session.time?.idle) }),
+    created: DateTime.toEpochMillis(session.time.created),
+    updated: DateTime.toEpochMillis(session.time.updated),
+    busy: Option.getOrUndefined(Option.map(Option.fromUndefinedOr(session.time.busy), (at) => DateTime.toEpochMillis(at))),
+    idle: Option.getOrUndefined(Option.map(Option.fromUndefinedOr(session.time.idle), (at) => DateTime.toEpochMillis(at))),
   },
 })
 
 const log = (message: string, cause?: unknown) =>
-  cause === undefined ? Effect.logInfo(message) : Effect.logWarning(message, { cause: String(cause) })
+  Option.match(Option.fromUndefinedOr(cause), {
+    onNone: () => Effect.logInfo(message),
+    onSome: (found) => Effect.logWarning(message, { cause: String(found) }),
+  })
+
+const PAGE_BASE = { order: "desc" as const, limit: PAGE }
 
 /** The live host over the plugin's context. */
 export const layer = (ctx: Plugin.Context): Layer.Layer<SabbathHost> =>
@@ -58,34 +45,34 @@ export const layer = (ctx: Plugin.Context): Layer.Layer<SabbathHost> =>
     SabbathHost.of({
       sessions: Effect.gen(function* () {
         const all: Array<SessionView> = []
-        let cursor: string | undefined
+        let cursor: Option.Option<SessionSchema.ListCursor> = Option.none()
         for (let page = 0; page < 1000; page++) {
-          const listed = yield* ctx.session.list({
-            order: "desc",
-            limit: PAGE,
-            ...(cursor === undefined ? {} : { cursor: cursor as never }),
+          const listed = yield* Option.match(cursor, {
+            onNone: () => ctx.session.list(PAGE_BASE),
+            onSome: (value) => ctx.session.list({ ...PAGE_BASE, cursor: value }),
           })
           for (const session of listed.data) all.push(viewOf(session))
-          const next = listed.cursor.next
-          if (next === undefined || next === null) break
-          cursor = String(next)
+          const next = Option.fromNullishOr(listed.cursor.next)
+          if (Option.isNone(next)) break
+          cursor = next
         }
         return all
       }).pipe(Effect.catchCause((cause) => Effect.as(log("sabbath: sessions could not be listed", cause), []))),
       interrupt: (sessionID) =>
         ctx.session
-          .interrupt({ sessionID: sessionID as never, resume: false })
+          .interrupt({ sessionID: SessionSchema.ID.make(sessionID), resume: false })
           .pipe(
             Effect.map((answer) => answer.interrupted),
-            Effect.tap((interrupted) =>
-              interrupted ? log(`sabbath: interrupted ${sessionID}'s running turn for the Sabbath`) : Effect.void,
-            ),
+            Effect.tap((interrupted) => {
+              if (interrupted) return log(`sabbath: interrupted ${sessionID}'s running turn for the Sabbath`)
+              return Effect.void
+            }),
             Effect.catchCause((cause) => Effect.as(log(`sabbath: ${sessionID}'s turn could not be interrupted`, cause), false)),
           ),
       resume: (sessionID, text, metadata) =>
         ctx.session
           .synthetic({
-            sessionID: sessionID as never,
+            sessionID: SessionSchema.ID.make(sessionID),
             text,
             description: "The Sabbath has ended; continue the turn it interrupted",
             metadata: { ...metadata },
@@ -101,30 +88,31 @@ export const layer = (ctx: Plugin.Context): Layer.Layer<SabbathHost> =>
           .rpc(WAKES)
           .set(wakeNotifyAsk(sessionID, text))
           .pipe(
-            Effect.map((armed) => (typeof armed === "object" && armed !== null && (armed as { outcome?: unknown }).outcome === "set" ? true : false)),
-            Effect.tap((armed) =>
-              armed ? log(`sabbath: notice armed for ${sessionID} through the wakes' notify mode`) : log(`sabbath: notice armed for ${sessionID} was refused`),
-            ),
+            Effect.map((armed) => Option.exists(decodeArmed(armed), (value) => value.outcome === "set")),
+            Effect.tap((armed) => {
+              if (armed) return log(`sabbath: notice armed for ${sessionID} through the wakes' notify mode`)
+              return log(`sabbath: notice armed for ${sessionID} was refused`)
+            }),
             Effect.catchCause((cause) => Effect.as(log(`sabbath: notice for ${sessionID} could not be armed`, cause), false)),
           ),
       storage: {
-        get: (key) => Effect.flatMap(ctx.storage.get(key), (value) => Effect.succeed(value as unknown)),
-        set: (key, value) => ctx.storage.set(key, value as Schema.Json),
+        get: (key) => ctx.storage.get(key).pipe(Effect.map((value) => Option.fromUndefinedOr(value))),
+        set: (key, value) => ctx.storage.set(key, value),
         remove: (key) => ctx.storage.remove(key),
         scan: (prefix) =>
           Effect.gen(function* () {
-            const rows: Array<{ readonly key: string; readonly value?: unknown }> = []
-            let after: string | undefined
+            const rows: Array<{ readonly key: string; readonly value: Schema.Json }> = []
+            let after: Option.Option<string> = Option.none()
             for (let page = 0; page < 1000; page++) {
-              const listed = yield* ctx.storage.scan({
-                prefix,
-                limit: SCAN_PAGE,
-                ...(after === undefined ? {} : { after }),
+              const listed = yield* Option.match(after, {
+                onNone: () => ctx.storage.scan({ prefix, limit: SCAN_PAGE }),
+                onSome: (value) => ctx.storage.scan({ prefix, limit: SCAN_PAGE, after: value }),
               })
               for (const row of listed.entries) rows.push({ key: row.key, value: row.value })
-              const next = listed.next
-              if (next === undefined || next === null || next === after) break
-              after = String(next)
+              const next = Option.fromUndefinedOr(listed.next)
+              if (Option.isNone(next)) break
+              if (Option.isSome(after) && after.value === next.value) break
+              after = next
             }
             return rows
           }),

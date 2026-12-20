@@ -1,5 +1,5 @@
 // The Sabbath rest at the configured place: 15 minutes before Friday's sunset to 15 minutes after Saturday's.
-import { afterEach, describe, expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { configurePlace, KNOWLTON, resetPlace, rest } from "@dotfiles/decider/sabbath"
 import { explain, resumesAt, why } from "./sabbath.ts"
 
@@ -8,8 +8,6 @@ const FRIDAY_EVENING = "2026-10-30T23:00:00Z"
 /** Wednesday 4 November 2026, 10:00 in Knowlton. */
 const WEDNESDAY = "2026-11-04T15:00:00Z"
 const SABBATH = /^It is the Sabbath; agent work resumes at Oct 31, 2026, 5:\d{2}:\d{2} PM EDT \(15 min after sunset, Knowlton, QC\)\.$/
-
-afterEach(() => resetPlace())
 
 describe("the Sabbath", () => {
   test("the resumption notice names the date, AM/PM and the configured place's time zone, from the margin constant", () => {
@@ -44,5 +42,6 @@ describe("the Sabbath", () => {
     const t = Date.parse(FRIDAY_EVENING)
     expect(resumesAt(t)).toBe(rest(t, place).end)
     expect(why(t)).toBe(explain(rest(t, place).end, place))
+    resetPlace()
   })
 })

@@ -2061,7 +2061,6 @@ describe("the options", () => {
   const decode = Schema.decodeUnknownSync(Options)
   const defaults = {
     ledgerBinary: DEFAULT_LEDGER_BINARY,
-    place: undefined,
     fullAgent: false,
     codex: { providers: ["openai"], script: CODEX_BUDGET },
     skill: SKILL_DIR,
