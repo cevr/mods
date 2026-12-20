@@ -1,8 +1,9 @@
 // @reads all
 // @reads-reason computed read at mods/orchestrate/sqlite/record.ts: if (yield* fs.exists(day)) return
 // The owner-question pointer's law, over seeded sequences of ask / answer (delivered or not) / dismiss / withdraw /
-// decide / defer / reopen in one root session: a decide whose guarantee points at a question the owner answered with
-// his approval (the approving option of that commitment's drop ask; any other answer is none) closes the commitment, which no list of open ones shows after, and keeps the answer as it stood; one pointing at an open,
+// decide / defer / reopen in one root session: a decide whose guarantee points at a question the owner answered (in any
+// words, about any commitment: the root's evidence) closes the commitment, which no list of open ones shows after, and
+// keeps the answer as it stood, unless his latest answer about that commitment is not a yes (his no holds it); one pointing at an open,
 // withdrawn, dismissed or unknown question never closes; a defer waits only on an open one; a reopen restores the
 // commitment with its history kept; and after a restart of the store (a new connection on the same file) each
 // decision still reads with its question's ref and the owner's answer.
@@ -10,11 +11,11 @@
 // The questions plugin's side is its own decider (`Questions`) and `ownerQuestionOf`, read through the orchestrate
 // plugin's `questionSeenOf`, as the server's `answered` RPC answers it; the record is the SQLite store on a scratch file.
 import { expect } from "bun:test"
-import { Effect, Layer, Match, Option, Result } from "effect"
+import { Array as Arr, Effect, Layer, Match, Option, Result } from "effect"
 import { fold } from "@dotfiles/decider/decider"
 import { AnswerQuestions, Ask, Delivered, Dismiss, EMPTY, ownerQuestionOf, Questions, type Command as QuestionCommand, type Sheet } from "@dotfiles/opencode-questions/question"
 import { answeredInput, questionSeenOf } from "@dotfiles/opencode-orchestrate/asking"
-import { answerOf, type CommitmentsInput, historyAnswer, type Reads } from "@dotfiles/opencode-orchestrate/commitments-tool"
+import { answerOf, type CommitmentsInput, historyAnswer, isYes, type Reads } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import { noEvidence } from "@dotfiles/opencode-orchestrate/reasons"
 import { CommitmentRecord } from "@dotfiles/opencode-orchestrate/service"
 import * as Sqlite from "@dotfiles/opencode-orchestrate/sqlite/record"
@@ -41,7 +42,7 @@ const random = (seed: number) => {
 }
 
 /** What the model holds of a question: open, answered (with the answer) or gone unanswered (withdrawn, dismissed, dropped). */
-type Held = { readonly state: "open"; readonly about: string } | { readonly state: "answered"; readonly answer: string; readonly about: string } | { readonly state: "gone" }
+type Held = { readonly state: "open"; readonly about: string } | { readonly state: "answered"; readonly answer: string; readonly about: string; readonly at: number } | { readonly state: "gone" }
 /** A commitment as the model holds it: its state, and the question ref and answer a decision closed it on. */
 type Row = { readonly state: "open" } | { readonly state: "decided"; readonly on: string; readonly answer: string }
 
@@ -75,7 +76,12 @@ const readsOf = (world: World): Reads => ({
     const { sessionID, id } = answeredInput(ref)
     return Effect.succeed(Option.flatMap(Option.liftPredicate(ownerQuestionOf(world.sheet, id), () => sessionID === ROOT), (read) => questionSeenOf(ref, read)))
   },
+  // The session's answered questions, as the questions plugin keeps them.
+  answered: Effect.sync(() => [...world.questions].flatMap(([id, held]) => Match.value(held).pipe(Match.when({ state: "answered" }, (each) => [{ ref: `${ROOT}:${id}`, question: askOf(each.about), at: each.at }]), Match.orElse(() => [])))),
 })
+
+/** The question a walk asks about `about`. */
+const askOf = (about: string) => `May I drop ${about}: Owed ${about}?`
 
 const call = (world: World, input: CommitmentsInput) => Effect.result(answerOf(input, ACTOR, world.now, readsOf(world)))
 const textOf = (done: Result.Result<string, unknown>): string => Result.getOrElse(done, () => "")
@@ -94,7 +100,7 @@ const ask = (world: World) =>
     world.asked += 1
     // The drop ask of a commitment the generator picks, in the commitments tool's words.
     const about = IDS[world.pick(IDS.length)] ?? "drop-a"
-    yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: `May I drop ${about}: Owed ${about}?`, options: [{ label: `Yes, drop ${about}` }, { label: `No, keep ${about}` }], assume: `No, keep ${about}` }], withdraw: [] }))
+    yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: askOf(about), options: [{ label: `Yes, drop ${about}` }, { label: `No, keep ${about}` }], assume: `No, keep ${about}` }], withdraw: [] }))
     // Asked again, the open one with the same words gives way to it: gone unanswered.
     for (const [id, held] of world.questions) if (held.state === "open" && held.about === about) world.questions.set(id, { state: "gone" })
     world.questions.set(`q${world.asked}`, { state: "open", about })
@@ -111,7 +117,7 @@ const answer = (world: World, id: string, held: Option.Option<Held>) =>
     const given = [`Yes, drop ${about}`, `No, keep ${about}`, `Drop it (${world.step})`][world.pick(3)] ?? ""
     const delivery = `d${String(world.step).padStart(4, "0")}`
     yield* applied(world, AnswerQuestions.make({ answers: [{ id, answer: given }], delivery }))
-    if (stateOf(held) === "open") world.questions.set(id, { state: "answered", answer: given, about })
+    if (stateOf(held) === "open") world.questions.set(id, { state: "answered", answer: given, about, at: world.now })
     if (world.pick(2) === 0) yield* applied(world, Delivered.make({ delivery }))
   })
 
@@ -126,14 +132,18 @@ const decide = (world: World, target: string, id: string, held: Option.Option<He
     const ref = `${ROOT}:${id}`
     const open = world.rows.get(target)?.state === "open"
     const done = yield* call(world, { action: "decide", id: target, why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "owner-question", id: [id, ref][world.pick(2)] ?? id } })
-    // His answer closes it only when it approves dropping that one: the approving option of its own drop ask.
-    const answered = Option.flatMap(held, (each) => Option.liftPredicate(each, (candidate) => candidate.state === "answered" && candidate.about === target && candidate.answer === `Yes, drop ${target}`))
+    // Any answer of his is evidence; his latest answer about the target, when it is not a yes, holds it.
+    const answered = Option.filter(held, (each) => each.state === "answered")
+    const about = [...world.questions.values()].flatMap((each) => Match.value(each).pipe(Match.when({ state: "answered" }, (given) => Arr.filter([given], () => given.about === target)), Match.orElse(() => [])))
+    const no = Option.exists(Arr.last(about.toSorted((a, b) => a.at - b.at)), (latest) => !isYes(latest.answer))
     if (open) reached.add(`decide on ${stateOf(held)}`)
-    if (open && Option.isSome(answered)) reached.add("decide on approval")
-    expect(Result.isSuccess(done)).toBe(open && Option.isSome(answered))
-    Option.map(Option.filter(answered, () => open), (each) => world.rows.set(target, { state: "decided", on: ref, answer: Match.value(each).pipe(Match.when({ state: "answered" }, (given) => given.answer), Match.orElse(() => "")) }))
-    // A refusal on an open commitment names the question's ref.
-    if (open && Option.isNone(answered)) expect(String(Result.getFailure(done).pipe(Option.getOrElse(() => "")))).toContain(ref)
+    if (open && Option.isSome(answered) && no) reached.add("decide held by his no")
+    expect(Result.isSuccess(done)).toBe(open && Option.isSome(answered) && !no)
+    Option.map(Option.filter(answered, () => open && !no), (each) => world.rows.set(target, { state: "decided", on: ref, answer: Match.value(each).pipe(Match.when({ state: "answered" }, (given) => given.answer), Match.orElse(() => "")) }))
+    // A refusal on an open commitment names the question's ref, or his no.
+    const words = String(Result.getFailure(done).pipe(Option.getOrElse(() => "")))
+    if (open && no) expect(words).toContain("not a yes, and his no is never overridden")
+    else if (open && Option.isNone(answered)) expect(words).toContain(ref)
     yield* agrees(world)
   })
 
@@ -216,7 +226,7 @@ simulationTest(
   Effect.gen(function* () {
     const closed = yield* Effect.forEach(Array.from({ length: SEEDS }, (_, seed) => seed + 1), seeded)
     expect(closed.reduce((sum, each) => sum + each, 0)).toBeGreaterThan(0)
-    expect([...reached].toSorted()).toEqual(["decide on answered", "decide on approval", "decide on gone", "decide on open", "decide on unknown", "defer on answered", "defer on gone", "defer on open", "defer on unknown", "reopen"])
+    expect([...reached].toSorted()).toEqual(["decide held by his no", "decide on answered", "decide on gone", "decide on open", "decide on unknown", "defer on answered", "defer on gone", "defer on open", "defer on unknown", "reopen"])
   }),
 )
 

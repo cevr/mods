@@ -6,14 +6,12 @@ import { describe, expect, test } from "bun:test"
 import { Array as Arr, Hash, Match, Option, Result, Schema, SchemaAST } from "effect"
 import {
   CUT,
-  dropOf,
+  isYes,
   type MessageSeen,
   userTurnOf,
   questionRefOf,
   quoteOf,
   reasonOfInput,
-  type Turn,
-  type Word,
   withWords,
   beforeStart,
   type CommitmentsInput,
@@ -130,18 +128,24 @@ describe("commandOf", () => {
   // 76 of 206 commitments calls failed in a day, most a decide or defer with its why and no reason_class, each retried
   // after a docs read. The class follows from the referent's kind where only one class takes it (and a decide takes
   // only a guarantee); every other shape is refused with one line that names each class and what it needs.
-  test("a decide or defer with no reason_class takes the one class its referent allows, else one line says each class's need", () => {
+  test("a decide with no reason_class takes a guarantee; a defer the one class its referent waits by (else the one it allows); else one line says each class's need", () => {
     const REFERENTS = [
       { kind: "invariant", id: "one-writer" },
       { kind: "commitment", id: "p1" },
       { kind: "owner-question", id: "q1" },
       { kind: "receipt", path: "tmp/orchestrate/r/receipt.json" },
+      { kind: "unit", id: "lane-a" },
+      { kind: "commit", id: "abc1234" },
     ] as const
     for (const action of ["decide", "defer"] as const)
       for (const referent of REFERENTS) {
         const bare = reasonOfInput("commitments", action, { referent }, Option.some("ses_root"))
         const allowed = REASON_CLASSES.filter((reasonClass) => Result.isSuccess(reasonOfInput("commitments", action, { reason_class: reasonClass, referent }, Option.some("ses_root"))))
-        const derivable = allowed.filter((each) => action === "defer" || each === "guarantee")
+        // A decide's is a guarantee; a defer's is the one that waits when the kind also takes a guarantee.
+        const derivable = Match.value(action).pipe(
+          Match.when("decide", () => allowed.filter((each) => each === "guarantee")),
+          Match.orElse(() => Arr.filter(allowed, (each) => allowed.length === 1 || each !== "guarantee")),
+        )
         Result.match(bare, {
           // A derived class is the only one the explicit call could have named and been taken: nothing weaker passes.
           onSuccess: (reason) => {
@@ -149,7 +153,7 @@ describe("commandOf", () => {
             expect(reasonOfInput("commitments", action, { reason_class: reason.reasonClass, referent }, Option.some("ses_root"))).toEqual(bare)
           },
           onFailure: (why) => {
-            expect(derivable.length === 1 && referent.kind !== "owner-question").toBe(false)
+            expect(derivable.length === 1).toBe(false)
             expect(why.includes("\n")).toBe(false)
             for (const need of ["guarantee", "dependency", "measured", "invariant", "commitment", "receipt", "owner-question"]) expect(why).toContain(need)
           },
@@ -192,10 +196,10 @@ describe("the answers", () => {
     expect<string>(doneAnswer(order, events, fold(before.snapshot, events))).toBe("commitments: started p1. u1's open commitments, each placed by this order: p1, p2.")
   })
 
-  test("a root's decision on what the owner approved says the owner is told; history lists each event", () => {
+  test("a root's close of the owner's commitment says the owner is told and how to undo it; history lists each event", () => {
     const decide = commandIn({ action: "decide", id: "o1", why: "not needed", ...GUARANTEED })
     const { snapshot, events } = played([add(["o1"], "owner-answer"), decide])
-    expect<string>(doneAnswer(decide, events.slice(1), snapshot)).toBe("commitments: o1 closed by decision, guarantee invariant/one-writer. The owner approved it: they are told, and can have it reopened.")
+    expect<string>(doneAnswer(decide, events.slice(1), snapshot)).toBe('commitments: o1 closed by decision, guarantee invariant/one-writer. It is the owner\'s: the notices line tells him who closed it, when, why and on what, and he can have it reopened (commitments({ action: "reopen", id: "o1" })).')
     const history = historyAnswer("o1", stored(events)).split("\n")
     expect(history.slice(1).map((line) => line.split(" ").slice(2, 7).join(" "))).toEqual(["promised by root ses_root", "decided open → decided by"])
     expect<string>(historyAnswer("nope", [])).toBe("commitments: nope has no history: no such commitment.")
@@ -234,7 +238,7 @@ describe("the section", () => {
       ["own-1", "ses_a", Option.some(false)],
     ])
     expect(sectionOf(listedOf(after.snapshot, facts)).at(-1)).toBe(
-      '- closed by decision, not yet seen by the owner: own-2 (run default, by ses_c, outside its run), own-1 (run default, by ses_a). Once the owner has seen them, record it: commitments({ action: "seen", ids: ["own-2","own-1"] })',
+      '- closed by decision, not yet seen by the owner: own-2 (run default, by ses_c, outside its run), own-1 (run default, by ses_a). Who, when, why and on what: commitments({ action: "list", all: true }); undo one: commitments({ action: "reopen", id: "<id>" }). Once the owner has seen them, record it: commitments({ action: "seen", ids: ["own-2","own-1"] })',
     )
     // C has acted in the run since (its close of own-2): its reopen is not flagged.
     const reopened = Result.getOrThrow(decideCommand(after.snapshot, commandIn({ action: "reopen", id: "own-1" }), { actor: otherC, now: T0 + 9000 }))
@@ -265,7 +269,7 @@ describe("the section", () => {
       `- closed by decision, not yet seen by the owner: ${ids
         .slice(0, 10)
         .map((id) => `${id} (run default, by ses_root)`)
-        .join(", ")}, and 15 more: commitments({ action: "list", all: true }). Once the owner has seen them, record it: commitments({ action: "seen", ids: [${ids.slice(0, 10).map((id) => `"${id}"`).join(",")}] })`,
+        .join(", ")}, and 15 more: commitments({ action: "list", all: true }). Who, when, why and on what: commitments({ action: "list", all: true }); undo one: commitments({ action: "reopen", id: "<id>" }). Once the owner has seen them, record it: commitments({ action: "seen", ids: [${ids.slice(0, 10).map((id) => `"${id}"`).join(",")}] })`,
     )
   })
 
@@ -360,14 +364,6 @@ const whole = (text: string) => text.length <= TEXT_MAX && !text.includes("\n")
 type Add = Extract<Command, { readonly _tag: "add" }>
 /** An add the call makes, as the record's command. */
 const addIn = (input: CommitmentsInput & { readonly action: "add" }): Add => Option.getOrThrow(Option.liftPredicate(commandIn(input), (command): command is Add => command._tag === "add"))
-/** A session's user turns, oldest first, a minute apart from T0. */
-const turnsOf = (texts: ReadonlyArray<string>): ReadonlyArray<Turn> => texts.map((text, at) => ({ ref: `ses_root/msg_${at + 1}`, text, at: T0 + at * 60_000 }))
-/** The owner's commitment `p1` filed at T0 + 10 min, on his first turn of `turns`. */
-const ownerRow = (turns: ReadonlyArray<Turn>) => {
-  const add = withWords(addIn({ action: "add", source_kind: "owner-ask", source_ref: "chat", parts: parts(["p1"]) }), Option.some(turns[0]!))
-  const events = Result.getOrThrow(decideCommand(DECLARED, add, { actor: ROOT, now: T0 + 600_000 }))
-  return fold(DECLARED, events).commitments.get("p1")!
-}
 
 describe("an owner's commitment quotes his words, never the model's", () => {
   test("quoteOf: his text when it is one line within TEXT_MAX; else one line ending in the cut mark within TEXT_MAX", () => {
@@ -418,21 +414,9 @@ describe("an owner's commitment quotes his words, never the model's", () => {
     expect(questionRefOf("said in chat", "ses_root")).toEqual(Option.none())
   })
 
-  test("a drop of his commitment with no word of his, or with one not later than the word it rests on, is refused; his later turn or answer is kept in the why", () => {
-    const turns = turnsOf(["do the ledger row", "something else", "drop the ledger row"])
-    const row = ownerRow(turns)
-    expect(row.sourceRef).toBe(turns[0]!.ref)
-    const cited = Option.some(turns[0]!.at)
-    const turn = (each: Turn): Word => ({ kind: "turn", ...each })
-    const answer = (at: number): Word => ({ kind: "answer", ref: "ses_root:q5", text: "yes, drop it\nfor good", at })
-    expect(Result.isFailure(dropOf("he dropped it", row, Option.none(), cited))).toBe(true)
-    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(turn(turns[0]!)), cited))).toBe(true)
-    expect(dropOf("he dropped it", row, Option.some(turn(turns[2]!)), cited)).toEqual(Result.succeed(`he dropped it (his turn ${turns[2]!.ref})`))
-    expect(dropOf("he dropped it", row, Option.some(answer(T0 + 120_000)), cited)).toEqual(Result.succeed(`he dropped it (his answer ses_root:q5: ${quoteOf("yes, drop it\nfor good")})`))
-    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(answer(T0)), cited))).toBe(true)
-    // A row whose cited word cannot be read: later than the row's making (T0 + 10 min).
-    expect(Result.isFailure(dropOf("he dropped it", row, Option.some(turn(turns[2]!)), Option.none()))).toBe(true)
-    expect(Result.isSuccess(dropOf("he dropped it", row, Option.some(answer(T0 + 700_000)), Option.none()))).toBe(true)
+  test("his answer is a yes only when its first word says yes and no word says no, keep or wait", () => {
+    for (const yes of ["yes", "Yes, drop o1", "yes, drop it", "ok go", "OK", "sure, close it", "yep"]) expect([yes, isYes(yes)]).toEqual([yes, true])
+    for (const no of ["no", "No, keep o1", "no, keep it", "yes, keep it", "", "👍", "drop it", "yes but wait", "not yet", "maybe"]) expect([no, isYes(no)]).toEqual([no, false])
   })
 
   test("over generated sessions, a message cited by its ref is his word only when it is a user turn: a synthetic one (a harness note, a wake, a subagent's result, a delivered answer) or an assistant's never is", () => {

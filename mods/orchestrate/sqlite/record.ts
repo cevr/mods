@@ -207,6 +207,8 @@ export const INDEXES: ReadonlyArray<string> = [
   "CREATE INDEX IF NOT EXISTS commitment_state ON commitment (state)",
   "CREATE INDEX IF NOT EXISTS commitment_notice ON commitment (notice_until) WHERE notice_until IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS commitment_unreadable_reason ON commitment (id) WHERE reason_class IS NULL AND referent IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS commitment_run_owner ON commitment (run, owner_lane)",
+  "CREATE INDEX IF NOT EXISTS hand_back_run_owner ON hand_back (run, owner_lane)",
   "CREATE INDEX IF NOT EXISTS event_actor_run ON event (actor, run)",
   "CREATE INDEX IF NOT EXISTS event_promised ON event (subject_kind, type, seq) WHERE subject_kind = 'commitment' AND type = 'promised'",
 ]
@@ -501,16 +503,64 @@ const singleHandBack = (row: Option.Option<Raw>): Map<number, HandBack> =>
     onSome: (found) => new Map([[Option.getOrElse(intOf(found, "id"), () => 0), handBackOf(found)]]),
   })
 
+/** O(1) witness that `unit` belongs to `run` (a commitment or hand-back owned by `unit` in `run`, never `root`). */
+const unitProofForReferent = (
+  db: Database,
+  run: string,
+  referent: string,
+  commitments: Map<string, Commitment>,
+): Result.Result<Map<number, HandBack>, string> => {
+  if (!referent.startsWith("unit/")) return Result.succeed(new Map())
+  const unit = referent.slice("unit/".length)
+  if (unit === "root") return Result.succeed(new Map())
+  const owned = Option.fromNullishOr(
+    db.query<Raw, [string, string]>("SELECT * FROM commitment WHERE run = ? AND owner_lane = ? LIMIT 1").get(run, unit),
+  )
+  if (Option.isSome(owned)) {
+    const id = textIn(owned.value, "id")
+    if (commitments.has(id)) return Result.succeed(new Map())
+    const after = prerequisitesForIds(db, [id])
+    return Result.map(decodeCommitmentRow(owned.value, after), ([, row]) => {
+      commitments.set(id, row)
+      return new Map<number, HandBack>()
+    })
+  }
+  return Result.succeed(
+    singleHandBack(
+      Option.fromNullishOr(
+        db.query<Raw, [string, string]>("SELECT * FROM hand_back WHERE run = ? AND owner_lane = ? LIMIT 1").get(run, unit),
+      ),
+    ),
+  )
+}
+
 const snapshotForLane = (db: Database, unit: string): Result.Result<Snapshot, string> =>
   Result.flatMap(commitmentsByIds(db, [unit]), (target) =>
     Result.map(openByOwner(db, unit), (owned) => ({ ...emptySnapshot(), commitments: new Map([...owned, ...target]) })),
   )
 
 const snapshotForDecide = (db: Database, command: Extract<Command, { readonly _tag: "decide" }>, context: Context): Result.Result<Snapshot, string> =>
-  Result.map(commitmentsByIds(db, [command.id]), (commitments) => {
-    const acted = Option.match(Option.fromUndefinedOr(commitments.get(command.id)), { onNone: () => new Set<string>(), onSome: (each) => actedFor(db, context.actor.id, each.run) })
-    return { ...emptySnapshot(), commitments, acted, invariants: invariantForReferent(db, command.reason.referent) }
-  })
+  Result.flatMap(
+    commitmentsByIds(db, [
+      command.id,
+      ...Option.toArray(
+        Option.map(
+          Option.liftPredicate(command.reason.referent, (ref) => ref.startsWith("commitment/")),
+          (ref) => ref.slice("commitment/".length),
+        ),
+      ),
+    ]),
+    (target) => {
+      const commitments = new Map(target)
+      const row = Option.fromUndefinedOr(commitments.get(command.id))
+      const acted = Option.match(row, { onNone: () => new Set<string>(), onSome: (each) => actedFor(db, context.actor.id, each.run) })
+      const handBacks = Option.match(row, {
+        onNone: () => Result.succeed(new Map<number, HandBack>()),
+        onSome: (each) => unitProofForReferent(db, each.run, command.reason.referent, commitments),
+      })
+      return Result.map(handBacks, (hb) => ({ ...emptySnapshot(), commitments, handBacks: hb, acted, invariants: invariantForReferent(db, command.reason.referent) }))
+    },
+  )
 
 const snapshotForDefer = (db: Database, command: Extract<Command, { readonly _tag: "defer" }>): Result.Result<Snapshot, string> =>
   Result.flatMap(commitmentsByIds(db, [command.id]), (target) => {
@@ -519,7 +569,12 @@ const snapshotForDefer = (db: Database, command: Extract<Command, { readonly _ta
       onFalse: () => Result.void,
       onTrue: () => dependencyChainOf(db, command.reason.referent.slice("commitment/".length), commitments),
     })
-    return Result.map(dep, () => ({ ...emptySnapshot(), commitments, invariants: invariantForReferent(db, command.reason.referent) }))
+    const row = Option.fromUndefinedOr(commitments.get(command.id))
+    const handBacks = Option.match(row, {
+      onNone: () => Result.succeed(new Map<number, HandBack>()),
+      onSome: (each) => unitProofForReferent(db, each.run, command.reason.referent, commitments),
+    })
+    return Result.flatMap(dep, () => Result.map(handBacks, (hb) => ({ ...emptySnapshot(), commitments, handBacks: hb, invariants: invariantForReferent(db, command.reason.referent) })))
   })
 
 const snapshotForAssign = (db: Database, command: Extract<Command, { readonly _tag: "assign" }>): Result.Result<Snapshot, string> => {
@@ -559,9 +614,13 @@ const snapshotForAdd = (db: Database, command: Extract<Command, { readonly _tag:
       onNone: () => Result.void,
       onSome: (r) => dependencyChainOf(db, r.slice("commitment/".length), commitments),
     })
+    const handBacks = Option.match(ref, {
+      onNone: () => Result.succeed(new Map<number, HandBack>()),
+      onSome: (r) => unitProofForReferent(db, command.run, r, commitments),
+    })
     const invariants = Option.match(ref, { onNone: () => new Map<string, Invariant>(), onSome: (r) => invariantForReferent(db, r) })
     const manualWords = command.parts.flatMap((p) => Option.getOrElse(p.after, () => []).filter((a) => a.kind === "manual").map((a) => a.ref))
-    return Result.map(dep, () => ({ ...emptySnapshot(), commitments, invariants, words: wordsByKeys(db, command.run, manualWords) }))
+    return Result.flatMap(dep, () => Result.map(handBacks, (hb) => ({ ...emptySnapshot(), commitments, handBacks: hb, invariants, words: wordsByKeys(db, command.run, manualWords) })))
   })
 }
 

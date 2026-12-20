@@ -11,7 +11,7 @@ import { Database, type SQLQueryBindings } from "bun:sqlite"
 import { describe, expect } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Plugin } from "@opencode/plugin/effect"
-import { Array as Arr, Deferred, Duration, Effect, Layer, Option, Ref, Schema } from "effect"
+import { Array as Arr, DateTime, Deferred, Duration, Effect, Layer, Option, Ref, Schema } from "effect"
 import { it } from "effect-bun-test"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
@@ -349,6 +349,7 @@ const bootPlugin = (opts: BootOptions) =>
       resetCounts,
       callTool,
       flushIndex,
+      getRow: (id: string) => Option.match(Option.fromUndefinedOr(opened.store.get), { onNone: () => Effect.succeedNone, onSome: (get) => get(id) }),
       eventCount: opened.eventCount,
       ledgerUnits: () => Ref.getUnsafe(memory).units.size,
       pauseList: () =>
@@ -480,12 +481,49 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
 
           // 4. commitments decide
           env.resetCounts()
-          const decided = yield* env.callTool("commitments", root, { action: "decide", id: "open-u", why: "closed", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } })
+          const decided = yield* env.callTool("commitments", root, { action: "decide", id: "open-u", why: "closed on owner answer", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } })
           expect(decided.error).toBe(false)
           const decideCounts = { ...env.counts }
           yield* env.flushIndex()
 
-          return { laneCounts, statusCounts, deferCounts, decideCounts }
+          // 5. commitments reopen (reasonBefore reads only this commitment's indexed history)
+          env.resetCounts()
+          const reopened = yield* env.callTool("commitments", root, { action: "reopen", id: "open-u" })
+          expect(reopened.error).toBe(false)
+          const reopenCounts = { ...env.counts }
+          yield* env.flushIndex()
+          const afterReopen = yield* env.getRow("open-u")
+          expect(Option.flatMap(afterReopen, (row) => row.reason)).toEqual(
+            Option.some({ reasonClass: "dependency", referent: "commitment/open-dep" }),
+          )
+
+          // 6. commitments assign carrying waits-on without `after` (waitsKept uses targeted record.get)
+          const now = yield* DateTime.now
+          const seededAfter = yield* env.callTool("commitments", root, {
+            action: "assign",
+            id: "open-u",
+            owner: "open-u",
+            after: [{ kind: "commitment-closed", ref: "open-dep" }],
+            review_by: DateTime.formatIso(DateTime.add(now, { days: 1 })),
+          })
+          expect(seededAfter.error).toBe(false)
+          yield* env.flushIndex()
+          env.resetCounts()
+          const reassigned = yield* env.callTool("commitments", root, {
+            action: "assign",
+            id: "open-u",
+            owner: "open-u",
+            review_by: DateTime.formatIso(DateTime.add(now, { days: 2 })),
+          })
+          expect(reassigned.error).toBe(false)
+          const assignCarryCounts = { ...env.counts }
+          yield* env.flushIndex()
+          const afterAssign = yield* env.getRow("open-u")
+          expect(Option.map(afterAssign, (row) => row.after.map((w) => `${w.kind}:${w.ref}`))).toEqual(
+            Option.some(["commitment-closed:open-dep"]),
+          )
+
+          return { laneCounts, statusCounts, deferCounts, decideCounts, reopenCounts, assignCarryCounts }
         })
 
       const small = yield* measure(10)
@@ -510,6 +548,16 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
       expect(large.decideCounts.runsList).toBe(0)
       expect(large.decideCounts.sqliteRowsRead).toBe(small.decideCounts.sqliteRowsRead)
       expect(large.decideCounts.sqliteRowsRead).toBeLessThanOrEqual(25)
+
+      expect(large.reopenCounts.riftList).toBe(0)
+      expect(large.reopenCounts.runsList).toBe(0)
+      expect(large.reopenCounts.sqliteRowsRead).toBe(small.reopenCounts.sqliteRowsRead)
+      expect(large.reopenCounts.sqliteRowsRead).toBeLessThanOrEqual(25)
+
+      expect(large.assignCarryCounts.riftList).toBe(0)
+      expect(large.assignCarryCounts.runsList).toBe(0)
+      expect(large.assignCarryCounts.sqliteRowsRead).toBe(small.assignCarryCounts.sqliteRowsRead)
+      expect(large.assignCarryCounts.sqliteRowsRead).toBeLessThanOrEqual(25)
     }).pipe(Effect.provide(BunServices.layer)),
   )
 
@@ -540,7 +588,9 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
         { label: "stray field on lane", tool: "orchestrate", input: { action: "lane", unit: "billing", units: ["billing"] } },
         { label: "invalid verify batch", tool: "orchestrate", input: { action: "verify", batch: "Bad Batch" } },
         { label: "invalid commitment id on defer", tool: "commitments", input: { action: "defer", id: "bad id!", reason_class: "dependency", referent: { kind: "commitment", id: "dep-1" } } },
-        { label: "invalid commitment id on decide", tool: "commitments", input: { action: "decide", id: "bad id!", why: "ok", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } } },
+        { label: "invalid commitment id on decide", tool: "commitments", input: { action: "decide", id: "bad id!", why: "closed on owner answer", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } } },
+        { label: "invalid commitment id on reopen", tool: "commitments", input: { action: "reopen", id: "bad id!" } },
+        { label: "invalid commitment id on assign", tool: "commitments", input: { action: "assign", id: "bad id!", owner: "dep-1" } },
         { label: "invalid id on follow_up", tool: "follow_up", input: { id: "bad id!", title: "valid", reason_class: "dependency", referent: { kind: "commitment", id: "dep-1" } } },
       ]
 

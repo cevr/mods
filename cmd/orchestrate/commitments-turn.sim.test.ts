@@ -1,6 +1,6 @@
 // The commitment record's turn reader as the server wires it (seam S1 of the memory-compaction run): on the simulated
 // host the plugin reads the caller's session through `session.context`, so an owner's add cites his user turn and keeps
-// its words, never the call's quote, and a drop of his commitment needs a later user turn of his. An owner-answer add
+// its words, never the call's quote; the root closes his commitment on its why and evidence, no turn of his asked for. An owner-answer add
 // quotes his answer through the questions plugin: it cites the answer when the plugin holds one, and is refused, with
 // nothing stored, when the plugin does not answer.
 import { Effect, Option } from "effect"
@@ -26,7 +26,7 @@ const QUESTIONS = "dotfiles-opencode.questions"
 /** An owner-answer add citing the root's question q1, with words the model typed. */
 const answerAdd = { action: "add", source_kind: "owner-answer", source_ref: "q1", quote: "words the model typed", parts: [{ id: "deploy", title: "deploy friday" }] }
 
-seeded("an owner's add cites the turn the server reads, not the call's words; his drop needs his later turn", ({ seed, expect }) =>
+seeded("an owner's add cites the turn the server reads, not the call's words; the root's close of it needs no turn of his", ({ seed, expect }) =>
   onRecord(seed, (run) =>
     Effect.gen(function* () {
       const root = yield* run.world.session(WORK)
@@ -44,15 +44,11 @@ seeded("an owner's add cites the turn the server reads, not the call's words; hi
       expect(listed.text).toContain(`(owner-ask ${asked};`)
       const history = yield* run.probe(root, COMMITMENTS, { action: "history", id: "dock" })
       expect(history.text).not.toContain("words the model typed")
-      // A drop's word: the server reads which turn the ref names, and whether it is his and later than the row's.
-      const decide = (ref: string) => run.probe(root, COMMITMENTS, { action: "decide", id: "dock", why: "he dropped it", reason_class: "guarantee", referent: { kind: "invariant", id: "never-declared" }, ref })
-      const early = yield* decide(asked)
-      const later = yield* decide(yield* userTurn("drop the dock row"))
-      // His first turn is not later than the row's own word: refused for that. His later turn passes the turn check, and the
-      // decide goes on to its guarantee (an undeclared invariant here, refused for that alone).
-      expect(early.text).toContain("not later than dock's own: a drop cites his later word")
-      expect(later.text).not.toContain("not later than")
-      expect(later.text).toContain("the invariant never-declared is not declared")
+      // The root closes his commitment on its why and evidence (the owner's ruling, 2026-12-20): no turn of his is asked
+      // for, so the decide goes straight to its evidence (an undeclared invariant here, refused for that alone).
+      const decided = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "dock", why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "invariant", id: "never-declared" } })
+      expect(decided.text).not.toContain("his later word")
+      expect(decided.text).toContain("the invariant never-declared is not declared")
     }),
   ),
 )
@@ -94,13 +90,13 @@ seeded("a refused decide offers the decide citing the owner's answered question 
       const root = yield* run.world.session(WORK)
       const plan = yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] })
       expect(plan.error).toBe(false)
-      // The drop ask in the tool's words; his "no" to it, then his pick of its approving option.
+      // A question about p3; his "no" to it holds p3 open, then his yes to a later one lifts that.
       const ask = { question: "May I drop p3: three?", options: [{ label: "Yes, drop p3" }, { label: "No, keep p3" }], assume: "No, keep p3" }
       yield* run.world.tool(root, "ask_user_async", { questions: [ask] })
       yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q1", answer: "no, keep it" }] })
       const kept = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q1" } })
-      expect([kept.error, kept.text]).toEqual([true, expect.stringContaining(`the owner did not approve dropping p3: he answered ${root}:q1 "no, keep it"`)])
-      expect(kept.text).toContain('First: ask_user_async({ questions: [{ question: "May I drop p3: three?", options: [{ label: "Yes, drop p3" }, { label: "No, keep p3" }], assume: "No, keep p3" }] })')
+      expect([kept.error, kept.text]).toEqual([true, expect.stringContaining(`his latest answer about p3 (${root}:q1) is "no, keep it", not a yes, and his no is never overridden`)])
+      expect(kept.text).not.toContain("ask_user_async({")
       yield* run.world.tool(root, "ask_user_async", { questions: [ask] })
       yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q2", answer: "Yes, drop p3" }] })
       const refused = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it" })

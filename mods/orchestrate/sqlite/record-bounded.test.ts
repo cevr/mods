@@ -152,13 +152,35 @@ describe("SqliteRecord bounded cost (Law 2a)", () => {
             yield* store.run(
               Command.cases.decide.make({
                 id: "active-a",
-                why: "owner approved",
+                why: "closed on owner answer",
                 reason: { reasonClass: "guarantee", referent: "owner-question/root-session:q1" },
                 asked: Option.some({ ref: "root-session:q1", answered: Option.some({ answer: "Yes, drop active-a", at: T0 + 2_000_150 }) }),
               }),
               { actor: ROOT, now: T0 + 2_000_200 },
             )
             const decideRead = { statements: counts.statements, rowsRead: counts.rowsRead }
+
+            reset()
+            const hist = yield* store.history("commitment", "active-a")
+            yield* store.run(
+              Command.cases.reopen.make({
+                id: "active-a",
+                restored: Option.some({ reason: Option.some({ reasonClass: "dependency", referent: "commitment/active-b" }) }),
+              }),
+              { actor: ROOT, now: T0 + 2_000_250 },
+            )
+            const reopenRead = { statements: counts.statements, rowsRead: counts.rowsRead, historyLen: hist.length }
+
+            reset()
+            yield* store.run(
+              Command.cases.decide.make({
+                id: "active-a",
+                why: "superseded by active unit work",
+                reason: { reasonClass: "guarantee", referent: "unit/active-b" },
+              }),
+              { actor: ROOT, now: T0 + 2_000_300 },
+            )
+            const decideUnitRead = { statements: counts.statements, rowsRead: counts.rowsRead }
 
             // Equivalence property: stored snapshot after targeted writes MUST equal full-log replay from EMPTY.
             const full = yield* store.read
@@ -168,7 +190,7 @@ describe("SqliteRecord bounded cost (Law 2a)", () => {
             expect(full.words).toEqual(replayed.words)
             expect(full.invariants).toEqual(replayed.invariants)
 
-            return { laneRead, deferRead, decideRead }
+            return { laneRead, deferRead, decideRead, reopenRead, decideUnitRead }
           }),
         )
 
@@ -178,10 +200,15 @@ describe("SqliteRecord bounded cost (Law 2a)", () => {
       expect(large.laneRead.rowsRead).toBe(small.laneRead.rowsRead)
       expect(large.deferRead.rowsRead).toBe(small.deferRead.rowsRead)
       expect(large.decideRead.rowsRead).toBe(small.decideRead.rowsRead)
+      expect(large.reopenRead.rowsRead).toBe(small.reopenRead.rowsRead)
+      expect(large.reopenRead.historyLen).toBe(small.reopenRead.historyLen)
+      expect(large.decideUnitRead.rowsRead).toBe(small.decideUnitRead.rowsRead)
 
       expect(large.laneRead.rowsRead).toBeLessThanOrEqual(20)
       expect(large.deferRead.rowsRead).toBeLessThanOrEqual(20)
       expect(large.decideRead.rowsRead).toBeLessThanOrEqual(20)
+      expect(large.reopenRead.rowsRead).toBeLessThanOrEqual(20)
+      expect(large.decideUnitRead.rowsRead).toBeLessThanOrEqual(20)
     }),
   )
 })

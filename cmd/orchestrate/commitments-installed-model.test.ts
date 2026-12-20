@@ -1,6 +1,6 @@
 // The law against the installed build: nothing the commitments tool of mods 6fecc6b4 (the build installed before this
 // run's changes) refuses passes now, unless its only slip is one a later round forgave on purpose (FORGIVEN, each by
-// name). 6fecc6b4's own tool is the model: its mods/orchestrate, read from git at that commit into the cache, runs in
+// name) or one the owner's ruling of 2026-12-20 opened (OPENED, each by name). 6fecc6b4's own tool is the model: its mods/orchestrate, read from git at that commit into the cache, runs in
 // its own process (a runner beside it) on its own memory record, over the same record states and calls as today's
 // (commitments-calls.fixture.ts: the refusal law's generators, with owner questions answered about this commitment and
 // about another).
@@ -123,6 +123,31 @@ const FORGIVEN: ReadonlyArray<readonly [string, (input: Schema.JsonObject) => Sc
     )
   }],
 ]
+/**
+ * The calls the owner's ruling of 2026-12-20 opened on purpose ("let's just make it so the orchestrator can do this"):
+ * the root closes any commitment, the owner's included, on its why and evidence, with no question to him first; a
+ * unit of the run is a referent. Each by name; a call 6fecc6b4 refused that passes today must be one of them or forgiven.
+ */
+const OPENED: ReadonlyArray<readonly [string, (input: Schema.JsonObject) => boolean]> = [
+  ["the root closes on its evidence: another commitment, a unit, a receipt, a commit or an owner question he answered", (input) => {
+    const made = decode(input)
+    return made.action === "decide" && Option.exists(Option.fromUndefinedOr(made.referent), (referent) => ["commitment", "unit", "receipt", "commit", "owner-question"].includes(referent.kind))
+  }],
+  ["the root closes the owner's commitment with no word of his asked for", (input) => {
+    const made = decode(input)
+    return made.action === "decide" && Option.exists(Option.fromUndefinedOr(made.id), (id) => ["o1", "o2"].includes(id.trim()))
+  }],
+  ["a defer waits on a unit of the run", (input) => {
+    const made = decode(input)
+    return made.action === "defer" && Option.exists(Option.fromUndefinedOr(made.referent), (referent) => referent.kind === "unit")
+  }],
+]
+const openedOnPurpose = (input: Schema.Json): boolean =>
+  Match.value(input).pipe(
+    Match.when((each: Schema.Json): each is Schema.JsonObject => Predicate.isObjectKeyword(each) && !Arr.isArray(each), (each) => OPENED.some(([, opens]) => opens(each))),
+    Match.orElse(() => false),
+  )
+
 /** Whether the owner question `id` (this session's) asks about commitment `row`: its words name its id, whole. */
 const asksAbout = (id: string, row: string) =>
   Option.exists(Option.fromUndefinedOr(world.questions.get(`ses_root:${id}`)), (held) => held.question.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === row))
@@ -144,7 +169,7 @@ const lawOver = (seeds: number, calls: (pick: Pick) => ReadonlyArray<Schema.Json
     }
     const old = yield* installed(drafts.map((each) => ({ calls: [...each.setup, each.input], now: T0, questions: each.questions })))
     const compared = drafts.filter((_, at) => Option.exists(Arr.get(old, at), (each) => each.setup))
-    const opened = drafts.filter((each, at) => each.today && Option.exists(Arr.get(old, at), (seen) => seen.setup && !seen.last))
+    const opened = drafts.filter((each, at) => each.today && !openedOnPurpose(each.input) && Option.exists(Arr.get(old, at), (seen) => seen.setup && !seen.last))
     const forgivenOld = yield* installed(opened.map((each) => ({ calls: [...each.setup, forgivenIn(each.input, each.questions)], now: T0, questions: each.questions })))
     return { opened: opened.flatMap((each, at) => Arr.filter([each.input], () => !Option.exists(Arr.get(forgivenOld, at), (seen) => seen.last))), compared: compared.length }
   })
@@ -188,15 +213,18 @@ describe("nothing the installed build refuses passes now, but a slip a later rou
     ),
   )
 
-  it.effect("the verifier's case: o5 citing his answer about o4 is refused, as 6fecc6b4 refused it", () =>
+  it.effect("the verifier's case: o5 citing his answer about o4, refused by 6fecc6b4, is opened by the owner's ruling; his no about o5 holds it", () =>
     onHost(
       Effect.gen(function* () {
         asked(() => 1)
         answer("ses_root:q1", "May I drop o4: the owner asked for the dock row?", T0 + 60_000)
         const add = { action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o4", title: "the owner asked for the dock row" }, { id: "o5", title: "the owner asked for the badge" }] }
-        const across = { action: "decide", id: "o5", why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }
+        const across = { action: "decide", id: "o5", why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }
         const old = yield* installed([{ calls: [add, across], now: T0 + 90_000, questions: questionsNow() }])
         expect(old).toEqual([{ setup: true, last: false }])
+        expect(openedOnPurpose(across)).toBe(true)
+        expect(yield* today([add, across], T0 + 90_000)).toBe(true)
+        answer("ses_root:q2", "May I drop o5: the owner asked for the badge?", T0 + 70_000, "no, keep it")
         expect(yield* today([add, across], T0 + 90_000)).toBe(false)
         expect(yield* today([add, { ...across, id: "o4" }], T0 + 90_000)).toBe(true)
       }),

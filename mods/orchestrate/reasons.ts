@@ -4,15 +4,19 @@
 //   guarantee  → { kind: "invariant", id }  a repository-local invariant the root declared (`commitments invariant`)
 //              → { kind: "spec-item", id }  an accepted spec item (unit C)
 //              → { kind: "owner-question", id } an owner question the owner has answered: his word closes it
+//              → { kind: "commitment", id } another commitment of this record that carries or supersedes it
+//              → { kind: "unit", id }        a unit of the commitment's run (a lane that owns one of its commitments)
+//              → { kind: "receipt", path }   a receipt the reader reads, as the evidence a close rests on
+//              → { kind: "commit", id }      a commit git has on the default branch (7 to 40 lower-case hex)
 //   dependency → { kind: "commitment", id } an open commitment of this record, not itself, its chain open and acyclic
-//              → { kind: "unit", id }        an unlanded unit (unit D)
+//              → { kind: "unit", id }        a unit of the commitment's run
 //              → { kind: "owner-question", id } an owner question still open: it waits on his word
 //   measured   → { kind: "receipt", path }   a structured receipt under the checkout's evidence root (below)
 //
 // Each decodes to a closed union and encodes once to its canonical pointer (`invariant/<id>`, `commitment/<id>`,
 // `owner-question/<session>:<q id>`, `receipt/<path>`), the record's `referent` column, decoded strictly on read. A
 // kind whose source has not shipped is refused by name, with the unit that brings it. `measured` orders, never closes;
-// a close's reason is a guarantee. An owner's answer is a guarantee for the same reason an accepted spec item is: the
+// a close's reason is a guarantee: the evidence the root's close rests on (its why says the rest). An owner's answer is a guarantee for the same reason an accepted spec item is: the
 // close rests on what the owner settled, checked by the plugin, not on work still owed. An owner question is read
 // from the questions plugin (its `answered` RPC), never from what the caller says of it; its id is the question's ref
 // (`<session>:q<n>`), or its bare `q<n>` for one asked in the calling session.
@@ -37,12 +41,12 @@ import { Evidence, EvidenceRefused } from "./service.ts"
 export const REASON_CLASSES = ["guarantee", "dependency", "measured"] as const
 export type ReasonClass = (typeof REASON_CLASSES)[number]
 
-export const REFERENT_KINDS = ["invariant", "spec-item", "commitment", "unit", "owner-question", "receipt"] as const
+export const REFERENT_KINDS = ["invariant", "spec-item", "commitment", "unit", "owner-question", "receipt", "commit"] as const
 export type ReferentKind = (typeof REFERENT_KINDS)[number]
 
 /** The referent kinds each class takes. */
 export const KINDS_OF: Readonly<Record<ReasonClass, ReadonlyArray<ReferentKind>>> = {
-  guarantee: ["invariant", "spec-item", "owner-question"],
+  guarantee: ["invariant", "spec-item", "owner-question", "commitment", "unit", "receipt", "commit"],
   dependency: ["commitment", "unit", "owner-question"],
   measured: ["receipt"],
 }
@@ -50,7 +54,6 @@ export const KINDS_OF: Readonly<Record<ReasonClass, ReadonlyArray<ReferentKind>>
 /** The kinds whose source has not shipped, each with the unit that brings it: refused by name until then. */
 export const UNAVAILABLE: ReadonlyMap<ReferentKind, string> = new Map([
   ["spec-item", "spec-items (unit C)"],
-  ["unit", "hand-back-tools (unit D)"],
 ])
 
 /** The root under the checkout a receipt and its output live in: the runs' folders. */
@@ -67,13 +70,16 @@ const SEGMENT = "[A-Za-z0-9._-]+"
 /** A checkout-relative path: segments of letters, digits, `.`, `_`, `-`, none `.` or `..`, no leading or doubled `/`. */
 const RELATIVE = new RegExp(`^(?!(?:${SEGMENT}/)*\\.{1,2}(?:/|$))${SEGMENT}(?:/${SEGMENT})*$`)
 const SLUG_ONLY = new RegExp(`^${SLUG}$`)
+/** A commit as a referent names it: 7 to 40 lower-case hex. */
+const COMMIT = "[0-9a-f]{7,40}"
+const COMMIT_ONLY = new RegExp(`^${COMMIT}$`)
 /** Whether `ref` is an owner question's ref: `<session>:<question id>`, each a slug (the questions plugin's `refOf`). */
 const isQuestionRef = (ref: string): boolean => {
   const parts = ref.split(":")
   return parts.length === 2 && parts.every((part) => SLUG_ONLY.test(part))
 }
 /** A canonical pointer: `<kind>/<slug>`, `owner-question/<session>:<q id>`, or `receipt/<path under the evidence root>`. */
-const POINTER = new RegExp(`^(?:(?:invariant|spec-item|commitment|unit)/${SLUG}|owner-question/${SLUG}:${SLUG}|receipt/${EVIDENCE_ROOT}/(?!(?:${SEGMENT}/)*\\.{1,2}(?:/|$))${SEGMENT}(?:/${SEGMENT})*)$`)
+const POINTER = new RegExp(`^(?:(?:invariant|spec-item|commitment|unit)/${SLUG}|commit/${COMMIT}|owner-question/${SLUG}:${SLUG}|receipt/${EVIDENCE_ROOT}/(?!(?:${SEGMENT}/)*\\.{1,2}(?:/|$))${SEGMENT}(?:/${SEGMENT})*)$`)
 
 /**
  * A receipt's path as the record takes it, from the forms a caller writes it in: trimmed, a leading `./` dropped, and an
@@ -95,7 +101,7 @@ export const referentIn = (referent: ReferentInput, checkout: string): ReferentI
 
 /** A referent, decoded: one of the six kinds, each with its own field. */
 export type Referent =
-  | { readonly kind: "invariant" | "spec-item" | "commitment" | "unit" | "owner-question"; readonly id: string }
+  | { readonly kind: "invariant" | "spec-item" | "commitment" | "unit" | "owner-question" | "commit"; readonly id: string }
   | { readonly kind: "receipt"; readonly path: string }
 
 /** A reason: its class and what it points at. */
@@ -114,7 +120,7 @@ export interface ReasonData extends Schema.Schema.Type<typeof ReasonData> {}
 
 /** The public payload's referent, as a tool or the CLI takes it. */
 export const ReferentInput = Schema.Union([
-  Schema.Struct({ kind: Schema.Literals(["invariant", "spec-item", "commitment", "unit", "owner-question"]), id: Schema.String }),
+  Schema.Struct({ kind: Schema.Literals(["invariant", "spec-item", "commitment", "unit", "owner-question", "commit"]), id: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("receipt"), path: Schema.String }),
 ])
 export type ReferentInput = typeof ReferentInput.Type
@@ -177,6 +183,10 @@ export const reasonFrom = (reasonClass: ReasonClass, input: ReferentInput, asker
     const ref = Option.match(Option.filter(asker, () => SLUG_ONLY.test(input.id)), { onNone: () => input.id, onSome: (session) => `${session}:${input.id}` })
     if (!isQuestionRef(ref)) return Result.fail("the owner-question id is not a question's ref (<session>:<question id>) or, for one asked in this session, its id (q<n>); the value is not repeated")
     return Result.succeed({ reasonClass, referent: { kind: "owner-question", id: ref } })
+  }
+  if (input.kind === "commit") {
+    if (!COMMIT_ONLY.test(input.id)) return Result.fail("the commit id is not a commit (7 to 40 lower-case hex); the value is not repeated")
+    return Result.succeed({ reasonClass, referent: { kind: "commit", id: input.id } })
   }
   if (!SLUG_ONLY.test(input.id)) return Result.fail(`the ${kind} id is not a slug (letters, digits, ".", "_", "-", at most 80, starting with a letter or digit); the value is not repeated`)
   return Result.succeed({ reasonClass, referent: { kind: input.kind, id: input.id } })
