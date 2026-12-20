@@ -46,7 +46,8 @@ const drawer = (seed: number) => {
 const NAMES = ["macbook", "workbox", "spare"]
 const PROJECTS = ["harbor", "ledger", "atlas"]
 const T0 = Date.parse("2026-11-20T12:00:00Z")
-const LATER_UNTIL = T0 + 30 * 86_400_000
+// The page under test reads the wall clock, so a "later" mark that is to stay pending is dated from it, never from T0.
+const LATER_UNTIL = Date.now() + 30 * 86_400_000
 const one = <A,>(found: A): NonNullable<A> => Option.getOrThrow(Option.fromNullishOr(found))
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
