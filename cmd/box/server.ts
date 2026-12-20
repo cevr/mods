@@ -18,7 +18,7 @@
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Predicate, Schema, Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
-import { carry } from "@dotfiles/opencode-box/carry"
+import { carry, setupTimeoutOf } from "@dotfiles/opencode-box/carry"
 import { cliInstabox } from "@dotfiles/opencode-box/cli/instabox"
 import { fileOf, make as fileRecord } from "@dotfiles/opencode-box/filestore/record"
 import * as Files from "@dotfiles/opencode-box/files"
@@ -44,20 +44,33 @@ export interface Externals {
   readonly patience: (boxes: BoxesService) => Patience
 }
 
-const BoxAsk = Schema.Struct({
+export const BoxAsk = Schema.Struct({
   workspace: Schema.String.annotate({ description: "The absolute home checkout the box gets, at its current branch head; its commits come home onto that branch at hand-back." }),
   unit: Schema.optionalKey(Schema.String).annotate({ description: "An absolute home directory (the unit's) whose files go into the box and come home at hand-back." }),
   snapshot: Schema.optionalKey(Schema.String),
   template: Schema.optionalKey(Schema.String),
   vcpus: Schema.optionalKey(Schema.Number),
   memMib: Schema.optionalKey(Schema.Number),
+  repo: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "Path in the box (relative to its home) of an existing clone of the repository from the snapshot or template; the carry in then sends only the commits the box lacks and checks out the branch head in the workspace.",
+  }),
+  setup: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "A shell command run once in the box workspace after the carry in and before the child's first tool call; its output is kept in .box/setup.log, and a non-zero exit fails the start with the last lines as the reason.",
+  }),
+  setupTimeoutSeconds: Schema.optionalKey(Schema.Number).annotate({
+    description:
+      "The setup command's time limit in seconds: 300 by default, an integer from 1 to 3600 (the maximum); a value outside 1..3600 refuses the start with a named reason before any box is made, and a timeout names the limit that applied.",
+  }),
+  diskGb: Schema.optionalKey(Schema.Number).annotate({ description: "The box's root disk in GiB, applied with instabox resize --disk before the carry in." }),
   secrets: Schema.optionalKey(Schema.Array(Schema.String)).annotate({ description: "instabox Secret NAMES (GH_TOKEN), never values." }),
 })
 type BoxAsk = typeof BoxAsk.Type
 
-const BoxField = Schema.optionalKey(BoxAsk).annotate({
+export const BoxField = Schema.optionalKey(BoxAsk).annotate({
   description:
-    "Run the subagent's tools in its own instabox box: its loop stays here, its shell, file and job tools run in the box on a clone of the workspace's branch. Leave it out to run them here.",
+    "Run the subagent's tools in its own instabox box: its loop stays here, its shell, file and job tools run in the box on a clone of the workspace's branch. Options: workspace, unit, snapshot, template, vcpus, memMib, secrets (Secret names only), repo (path in the box of an existing snapshot clone of the repository; only the missing commits are carried in), setup (a shell command run once in the workspace after the carry in, output in .box/setup.log), setupTimeoutSeconds (setup time limit in seconds, default 300, 1..3600), diskGb (root disk GiB, resized before the carry). Leave it out to run them here.",
 })
 
 const decodeAsked = Schema.decodeUnknownOption(Schema.Struct({ box: BoxAsk }))
@@ -162,8 +175,20 @@ const SECRET_WORDS = "box: secrets are instabox Secret NAMES ([A-Z][A-Z0-9_]*), 
 export const configOf = (home: Run, asked: BoxAsk) =>
   Effect.gen(function* () {
     const secrets = yield* Effect.try({ try: () => Option.getOrElse(Option.fromUndefinedOr(asked.secrets), () => []).map(secretName), catch: () => new Tool.Error({ message: SECRET_WORDS }) })
+    yield* Effect.mapError(setupTimeoutOf(asked.setupTimeoutSeconds), (error) => new Tool.Error({ message: `box: ${error.reason}` }))
     const workspace = yield* workspaceOf(home, asked)
-    const config: BoxConfig = { snapshot: asked.snapshot, template: asked.template, vcpus: asked.vcpus, memMib: asked.memMib, secrets, workspace }
+    const config: BoxConfig = {
+      snapshot: asked.snapshot,
+      template: asked.template,
+      vcpus: asked.vcpus,
+      memMib: asked.memMib,
+      repo: asked.repo,
+      setup: asked.setup,
+      setupTimeoutSeconds: asked.setupTimeoutSeconds,
+      diskGb: asked.diskGb,
+      secrets,
+      workspace,
+    }
     return config
   })
 
