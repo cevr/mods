@@ -150,12 +150,15 @@ describe("the carry's bounds", () => {
       const answer = yield* boxes.tool(SESSION, { tool: "shell", argv: ["true"] })
       expect(answer.kind).toBe("failed")
       if (answer.kind === "failed") {
-        expect(answer.reason).toBe("box-not-ready")
+        // The box exists: its reason is the failed carry, never "it has no box yet".
+        expect(answer.reason).toBe("carry-failed")
         expect(answer.detail ?? "").toMatch(/branch head|bundle/)
         expect(answer.detail ?? "").toContain("exit")
       }
       const refused = yield* Effect.flip(inBox(boxes, SESSION, { tries: 1, pause: Effect.void })({ tool: "shell", argv: ["true"] }))
+      expect(refused.message).toMatch(/^box: carry failed: /)
       expect(refused.message).toMatch(/branch head|bundle/)
+      expect(refused.message).not.toContain("no box yet")
       expect(refused.message).not.toContain("Unknown")
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
@@ -225,6 +228,70 @@ describe("the carry's bounds", () => {
       yield* other.request("ses_plain_disk", { secrets: [], workspace: { directory: workspace, branch: "unit", head, unit } })
       yield* other.reconcile()
       expect(plain.calls.filter((call) => call.op === "resize")).toEqual([])
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
+  it.live("G: a box clone AHEAD of home on other refs: the bundle holds only the one commit home is ahead by on the branch", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { run, workspace, unit, head: older, boxes: root } = yield* scratch
+      const box = boxNameOf(SESSION)
+      const boxDir = root + "/" + box
+      yield* fs.makeDirectory(root, { recursive: true })
+      // The snapshot's clone has the branch at home's head, and refs home lacks: a newer main, a tag and a remote branch.
+      yield* ok(run, root, "git", "clone", "-q", "-b", "unit", workspace, boxDir + "/repo")
+      const clone = boxDir + "/repo"
+      yield* ok(run, clone, "git", "checkout", "-q", "-b", "main")
+      yield* fs.writeFileString(clone + "/snapshot.txt", "made after home's copy\n")
+      yield* ok(run, clone, "git", "add", "snapshot.txt")
+      yield* ok(run, clone, "git", "-c", "user.name=Snap", "-c", "user.email=snap@example.invalid", "commit", "-q", "-m", "newer main")
+      yield* ok(run, clone, "git", "update-ref", "refs/tags/snap-tag", "HEAD")
+      yield* ok(run, clone, "git", "update-ref", "refs/remotes/origin/elsewhere", "HEAD")
+      const boxOnly = yield* ok(run, clone, "git", "rev-parse", "HEAD")
+      expect((yield* run(workspace, ["git", "cat-file", "-e", boxOnly + "^{commit}"])).exitCode).not.toBe(0)
+      // Home is ahead on the carried branch by one commit.
+      yield* fs.writeFileString(workspace + "/next.txt", "next\n")
+      yield* ok(run, workspace, "git", "add", "next.txt")
+      yield* ok(run, workspace, "git", "commit", "-q", "-m", "next")
+      const head = yield* ok(run, workspace, "git", "rev-parse", "HEAD")
+      const fake = fakeInstabox({ run: yield* dirRunner(root) })
+      const boxes = Context.get(yield* Layer.build(layer(fake, { cap: 2, carry: carry(fake, run) })), Boxes)
+      yield* boxes.request(SESSION, { secrets: [], repo: "repo", workspace: { directory: workspace, branch: "unit", head, unit } })
+      yield* boxes.reconcile()
+      const state = yield* boxes.state(SESSION)
+      expect({ status: state.status, reason: state.reason }).toEqual({ status: "running", reason: undefined })
+      expect(yield* ok(run, boxDir + "/workspace", "git", "rev-parse", "HEAD")).toBe(head)
+      // The bundle needs exactly home's previous head and carries the one commit past it.
+      const verified = yield* run(clone, ["git", "bundle", "verify", boxDir + "/.box/carry.bundle"])
+      const said = new TextDecoder().decode(verified.stdout) + verified.stderr
+      expect(said).toContain(older)
+      expect(yield* ok(run, clone, "git", "rev-list", "--count", older + ".." + head)).toBe("1")
+      expect(yield* ok(run, clone, "git", "bundle", "list-heads", boxDir + "/.box/carry.bundle")).toContain(head)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
+
+  it.live("H: a box clone with no common history: the full branch is carried, under the cap", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem
+      const { run, workspace, unit, head, boxes: root } = yield* scratch
+      const box = boxNameOf(SESSION)
+      const boxDir = root + "/" + box
+      const clone = boxDir + "/repo"
+      yield* fs.makeDirectory(clone, { recursive: true })
+      yield* Effect.sync(() => gitInit(clone, ["-q", "-b", "other"]))
+      yield* fs.writeFileString(clone + "/unrelated.txt", "unrelated\n")
+      yield* ok(run, clone, "git", "add", "unrelated.txt")
+      yield* ok(run, clone, "git", "-c", "user.name=Snap", "-c", "user.email=snap@example.invalid", "commit", "-q", "-m", "unrelated")
+      const fake = fakeInstabox({ run: yield* dirRunner(root) })
+      const boxes = Context.get(yield* Layer.build(layer(fake, { cap: 2, carry: carry(fake, run) })), Boxes)
+      yield* boxes.request(SESSION, { secrets: [], repo: "repo", workspace: { directory: workspace, branch: "unit", head, unit } })
+      yield* boxes.reconcile()
+      expect((yield* boxes.state(SESSION)).status).toBe("running")
+      expect(yield* ok(run, boxDir + "/workspace", "git", "rev-parse", "HEAD")).toBe(head)
+      // A full bundle needs no commit the box has.
+      const verified = yield* run(clone, ["git", "bundle", "verify", boxDir + "/.box/carry.bundle"])
+      expect(verified.exitCode).toBe(0)
+      expect(new TextDecoder().decode(verified.stdout) + verified.stderr).not.toMatch(/requires/)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 })

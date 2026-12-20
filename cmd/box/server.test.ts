@@ -46,7 +46,10 @@ const memorySessions = () => {
   const places = new Map<string, Place>()
   const rules = new Map<string, ReadonlyArray<{ readonly action: string }>>()
   const told: Array<string> = []
+  /** The host's registry: each tool's execute as the host runs it, read by name (not from the call's optional info). */
+  const registry = new Map<string, Tool.Info["execute"]>()
   const sessions: Sessions = {
+    registered: (tool) => Effect.succeed(Option.fromUndefinedOr(registry.get(tool))),
     placeOf: (session) => Effect.succeed(Option.fromUndefinedOr(places.get(session))),
     box: (session, place) =>
       Effect.sync(() => {
@@ -55,7 +58,7 @@ const memorySessions = () => {
       }),
     notify: (_session, text) => Effect.sync(() => void told.push(text)),
   }
-  return { sessions, places, rules, told }
+  return { sessions, places, rules, told, registry }
 }
 
 /** A scratch home repository on branch "unit", a unit directory, a scratch box root, and the supervisor over them. */
@@ -167,7 +170,10 @@ describe("the box plugin", () => {
       for (const tool of ["execute", "webfetch", "patch", "some_mcp_tool"]) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD }))).message).toContain("runs on the home host")
       yield* wired.guard({ tool: "subagent", sessionID: CHILD })
       yield* wired.guard({ tool: "kernel", sessionID: CHILD })
-      yield* wired.guard({ tool: "shell", sessionID: CHILD, info: { execute: wired.routed("shell", homeTool(calls, "shell")) } })
+      // The host gives execute.before a tool's info only for a tool the request offers directly; a call it reaches
+      // otherwise (a kernel-runtime agent's direct call, a renamed one) comes with none. The guard reads the registry.
+      for (const tool of ROUTED) memory.registry.set(tool, wired.routed(tool, homeTool(calls, tool)))
+      for (const tool of ROUTED) yield* wired.guard({ tool, sessionID: CHILD })
       // Its turn ends before it worked: no hand-back. After a step, an idle turn hands back.
       yield* wired.idle(CHILD, 0)
       expect(fake.boxes.size).toBe(1)
@@ -267,7 +273,11 @@ describe("the box plugin", () => {
         wired.routed(tool, home)(input, context).pipe(Effect.catch(() => home(input, context)))
       expect((yield* homeCalls(fallback)).length).toBe(ROUTED.length)
       // A routed tool whose execute is a home one (a plugin that replaced it after this one) is refused at the registry.
-      for (const tool of ROUTED) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD, info: { execute: homeTool([], tool) } }))).message).toContain("not routed")
+      for (const tool of ROUTED) memory.registry.set(tool, homeTool([], tool))
+      for (const tool of ROUTED) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD }))).message).toContain("not routed")
+      // A routed tool the registry does not hold at all is refused by name too: nothing of cmd/box's would run it.
+      memory.registry.clear()
+      for (const tool of ROUTED) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD }))).message).toContain("not routed")
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 })

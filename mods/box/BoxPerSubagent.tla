@@ -35,6 +35,15 @@
  *   supervisor over the same record (another location's plugin in the same process) removes a live child's box
  *   (LiveBoxNeverReaped). Found by the real run: create, rm 4 s later, create again, for one child.
  *
+ * With Placer = TRUE (BoxPerSubagent.placer.*.cfg) the reconciles' provider lists, the kernel placer (a boxed child's
+ * first cell asking where its worker runs) and each rm call are actors too:
+ * - "placerCreates": the placer creates the start's box itself (OneCreatePerChild). Found by the real run: a first
+ *   cell during the create led to a second create (409), a remove, and a third create.
+ * - "staleAdopt": a reconcile requeues a recorded box from a list taken before its create (OneCreatePerChild,
+ *   LiveBoxNeverReaped): the stale list does not show the box, the entry is requeued, the box reaped as lost, and
+ *   made again.
+ * - "doubleRm": the hand-back's removal and the loop's pass each issue an rm for one box (OneRemovePerBox).
+ *
  * Check: bun scripts/spec.ts mods/box/BoxPerSubagent.tla
  *
  * @reads mods/box/README.md
@@ -45,7 +54,8 @@ CONSTANTS
   M,           \* subagents, indexed 1..M
   N,           \* cap on boxes existing or being created
   MaxRestarts, \* server restarts the run may take
-  Mutant
+  Mutant,
+  Placer       \* TRUE: the reconciles' lists, the kernel placer and each rm are actors (the placer configurations)
 
 Subs == 1..M
 Existing == {"creating", "ready", "inuse", "paused", "removing"}
@@ -55,7 +65,7 @@ Reasons == {"none", "box-creating", "box-paused", "box-not-ready", "cert-expired
 
 Fresh == [life |-> "pool", box |-> "absent", record |-> FALSE, cert |-> "valid", users |-> {},
           ticket |-> 0, work |-> FALSE, pushed |-> FALSE, checked |-> FALSE, failed |-> FALSE,
-          ran |-> "none", reason |-> "none", lost |-> FALSE]
+          ran |-> "none", reason |-> "none", lost |-> FALSE, snap |-> "none", creates |-> 0, rms |-> 0]
 
 VARIABLES sub, epoch
 
@@ -83,6 +93,9 @@ TypeOK ==
        /\ sub[s].ran \in {"none", "box", "waited", "failed", "home"}
        /\ sub[s].reason \in Reasons
        /\ sub[s].lost \in BOOLEAN
+       /\ sub[s].snap \in {"none", "absent", "present"}
+       /\ sub[s].creates \in 0..2
+       /\ sub[s].rms \in 0..2
 
 Init ==
   /\ epoch = 0
@@ -113,6 +126,8 @@ BeginCreate(s) ==
         !.box = "creating",
         !.cert = "valid",
         !.record = (Mutant # "recordAfterCreate"),
+        !.creates = (IF sub[s].creates < 2 THEN sub[s].creates + 1 ELSE 2),
+        !.snap = (IF Mutant = "staleAdopt" THEN sub[s].snap ELSE "none"),
         !.work = FALSE, !.pushed = FALSE, !.checked = FALSE, !.failed = FALSE, !.users = {}]]
   /\ UNCHANGED epoch
 
@@ -129,7 +144,8 @@ RecordAfterCreate(s) ==
 CreateOk(s) ==
   /\ sub[s].box = "creating"
   /\ \/ (Live(s) \/ ~sub[s].record \/ Mutant = "noReaper")
-          /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.box = "ready", !.cert = "valid", !.users = {s}]]
+          /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.box = "ready", !.cert = "valid", !.users = {s},
+                                                       !.snap = (IF Mutant = "staleAdopt" THEN sub[s].snap ELSE "none")]]
      \/ (~Live(s) /\ sub[s].record /\ Mutant # "noReaper")
           /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.box = "removing", !.cert = "valid", !.users = {}]]
   /\ UNCHANGED epoch
@@ -141,8 +157,8 @@ CreateFail(s) ==
   /\ sub' = [r \in Subs |->
        IF r = s
        THEN IF sub[s].ticket = 0
-            THEN [sub[r] EXCEPT !.box = "absent", !.record = FALSE, !.users = {}, !.failed = FALSE]
-            ELSE [sub[r] EXCEPT !.box = "absent", !.record = FALSE, !.users = {}, !.failed = FALSE, !.ticket = TicketCount]
+            THEN [sub[r] EXCEPT !.box = "absent", !.record = FALSE, !.users = {}, !.failed = FALSE, !.creates = 0]
+            ELSE [sub[r] EXCEPT !.box = "absent", !.record = FALSE, !.users = {}, !.failed = FALSE, !.creates = 0, !.ticket = TicketCount]
        ELSE IF sub[s].ticket > 0 /\ sub[r].ticket > sub[s].ticket
             THEN [sub[r] EXCEPT !.ticket = sub[r].ticket - 1]
             ELSE sub[r]]
@@ -242,17 +258,65 @@ CheckLeft(s) ==
   /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.checked = TRUE]]
   /\ UNCHANGED epoch
 
+\* One rm call for a removing box (Placer): the hand-back's removal and the loop's pass that both reach it share one
+\* rm in flight. Mutant doubleRm: each issues its own.
+IssueRm(s) ==
+  /\ Placer
+  /\ sub[s].box = "removing"
+  /\ \/ sub[s].checked
+     \/ Mutant = "removeUnchecked"
+  /\ \/ sub[s].rms = 0
+     \/ Mutant = "doubleRm" /\ sub[s].rms < 2
+  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.rms = sub[s].rms + 1]]
+  /\ UNCHANGED epoch
+
 RemoveOk(s) ==
   /\ sub[s].box = "removing"
   /\ \/ sub[s].checked
      \/ Mutant = "removeUnchecked"
+  /\ ~Placer \/ sub[s].rms > 0
   /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.box = "removed", !.record = FALSE,
-                                                  !.users = {}, !.failed = FALSE]]
+                                                  !.users = {}, !.failed = FALSE, !.rms = 0]]
   /\ UNCHANGED epoch
 
 RemoveFail(s) ==
   /\ sub[s].box = "removing"
-  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.failed = TRUE]]
+  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.failed = TRUE, !.rms = 0]]
+  /\ UNCHANGED epoch
+
+\* A reconcile lists the provider (Placer): the start's pass, the loop's, or a waiting call's. What it saw is kept until
+\* it adopts; a create recorded or finished since makes it stale (snap back to "none"), so it can requeue nothing.
+\* Mutant staleAdopt: a list taken before the create still counts.
+List(s) ==
+  /\ Placer
+  /\ Live(s)
+  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.snap = (IF Exists(sub[s].box) THEN "present" ELSE "absent")]]
+  /\ UNCHANGED epoch
+
+\* Adopt on that list: a recorded box the list did not show is requeued (its record entry gives way to a new start).
+Adopt(s) ==
+  /\ Placer
+  /\ Live(s)
+  /\ sub[s].record
+  /\ sub[s].box \in {"ready", "inuse", "paused"}
+  /\ sub[s].snap = "absent"
+  /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.record = FALSE, !.life = "queued", !.snap = "none"]]
+  /\ UNCHANGED epoch
+
+\* The kernel placer (Placer): a boxed child's first cell asks where its worker runs. It WAITS for the start's box,
+\* by name, and never creates one. Mutant placerCreates: its pass creates the start's box itself (a second create
+\* of the same name while the start's is in flight or not yet prepared).
+Place(s) ==
+  /\ Placer
+  /\ sub[s].life \in {"queued", "running", "waiting"}
+  /\ sub[s].box \in {"absent", "creating", "ready"}
+  /\ \/ Mutant # "placerCreates"
+        /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT
+              !.ran = (IF sub[s].box = "ready" THEN sub[s].ran ELSE "waited"),
+              !.reason = (IF sub[s].box = "creating" THEN "box-creating"
+                          ELSE IF sub[s].box = "absent" THEN "box-not-ready" ELSE sub[s].reason)]]
+     \/ Mutant = "placerCreates" /\ sub[s].record /\ sub[s].box \in {"creating", "ready"}
+        /\ sub' = [sub EXCEPT ![s] = [sub[s] EXCEPT !.creates = (IF sub[s].creates < 2 THEN sub[s].creates + 1 ELSE 2)]]
   /\ UNCHANGED epoch
 
 SessionDeleted(s) ==
@@ -288,7 +352,8 @@ Restart ==
   /\ epoch < MaxRestarts
   /\ epoch' = epoch + 1
   /\ sub' = [s \in Subs |-> [sub[s] EXCEPT
-          !.life = (IF sub[s].life \in {"queued", "running", "waiting"} THEN "queued" ELSE sub[s].life)]]
+          !.life = (IF sub[s].life \in {"queued", "running", "waiting"} THEN "queued" ELSE sub[s].life),
+          !.snap = "none"]]
 
 Next ==
   \/ \E s \in Subs : Admit(s)
@@ -313,6 +378,10 @@ Next ==
   \/ \E s \in Subs : SessionDeleted(s)
   \/ \E s \in Subs, t \in Subs : Reuse(t, s)
   \/ \E s \in Subs : ReapLost(s)
+  \/ \E s \in Subs : IssueRm(s)
+  \/ \E s \in Subs : List(s)
+  \/ \E s \in Subs : Adopt(s)
+  \/ \E s \in Subs : Place(s)
   \/ Restart
 
 Spec == Init /\ [][Next]_vars
@@ -359,6 +428,15 @@ NoTwoCreatesInFlight == Cardinality({s \in Subs : sub[s].box = "creating"}) <= 1
 \* A box made for a live child is never removed by anyone but that child's end (never reaped as lost).
 LiveBoxNeverReaped ==
   \A s \in Subs : ~sub[s].lost
+
+\* One create per child: a second create is made only after the first failed (CreateFail resets the count).
+OneCreatePerChild ==
+  \A s \in Subs : sub[s].creates <= 1
+
+\* One rm per removal: a box's removal issues one rm at a time, and none while its child is live.
+OneRemovePerBox ==
+  /\ \A s \in Subs : sub[s].rms <= 1
+  /\ \A s \in Subs : sub[s].rms > 0 => ~Live(s)
 
 \* A removal that failed is retried until the box is gone.
 OrphansRemoved ==
