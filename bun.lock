@@ -501,6 +501,14 @@
         "pele": "1.13.0",
       },
     },
+    "mods/sabbath": {
+      "name": "@dotfiles/opencode-sabbath",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/decider": "workspace:*",
+        "@dotfiles/opencode-wake": "workspace:*",
+      },
+    },
     "mods/skills": {
       "name": "@dotfiles/opencode-skills",
       "version": "0.0.0",
@@ -718,6 +726,8 @@
     "@dotfiles/opencode-repo": ["@dotfiles/opencode-repo@workspace:mods/repo"],
 
     "@dotfiles/opencode-rex": ["@dotfiles/opencode-rex@workspace:mods/rex"],
+
+    "@dotfiles/opencode-sabbath": ["@dotfiles/opencode-sabbath@workspace:mods/sabbath"],
 
     "@dotfiles/opencode-sim": ["@dotfiles/opencode-sim@workspace:sim"],
 

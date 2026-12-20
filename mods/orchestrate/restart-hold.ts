@@ -9,7 +9,7 @@
 // A subagent's turn (a session with a parent) makes no model request in the rest at all, however it started (a
 // pool's wake, a restart, a message): no agent works over the Sabbath. A root's goes, as the owner may speak to it.
 import { DateTime, Option, Predicate, Schema } from "effect"
-import { type Place, rest } from "./sabbath.ts"
+import { currentPlace, type Place, rest } from "@dotfiles/decider/sabbath"
 
 /** The fork's mark on the notice that resumes a turn after a server restart (`prepareResume`'s `metadata.notice`). */
 export const RESTART_NOTICE = "restart"
@@ -42,7 +42,7 @@ const millisOf = (created: typeof Created.Type): Option.Option<number> =>
  * the turn (its messages since the last `idle`) was resumed by a restart notice written within this rest. None
  * otherwise: outside the rest, or a turn that no restart in the rest resumed, asks at once.
  */
-export const heldUntil = (messages: ReadonlyArray<unknown>, now: number, place: Place): Option.Option<number> => {
+export const heldUntil = (messages: ReadonlyArray<unknown>, now: number, place: Place = currentPlace()): Option.Option<number> => {
   const window = rest(now, place)
   if (!window.on) return Option.none()
   const turn = messages.slice(messages.findLastIndex(isIdle) + 1)
@@ -66,7 +66,7 @@ export const requestHeldUntil = (
   subagent: boolean,
   messages: ReadonlyArray<unknown>,
   now: number,
-  place: Place,
+  place: Place = currentPlace(),
 ): Option.Option<{ readonly until: number; readonly by: HeldBy }> => {
   const window = rest(now, place)
   if (window.on && subagent) return Option.some({ until: window.end, by: "a subagent's turn" })
