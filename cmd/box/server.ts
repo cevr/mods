@@ -16,7 +16,7 @@
  *   is removed (mods/box/carry.ts); a deleted child's box is removed, an archived one's cancelled.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Predicate, Schema, Scope, Stream } from "effect"
+import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Schema, Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { carry } from "@dotfiles/opencode-box/carry"
 import { cliInstabox } from "@dotfiles/opencode-box/cli/instabox"
@@ -26,7 +26,7 @@ import { secretName, type SessionID } from "@dotfiles/opencode-box/instabox"
 import { type Place, rootOf } from "@dotfiles/opencode-box/place"
 import { runner, type Run } from "@dotfiles/opencode-box/process/run"
 import { sha256Hex } from "@dotfiles/opencode-box/sha256"
-import { type Answer, allowedInBox, BoxToolRefused, channelIn, DENIED, type InBox, inBox, isRouted, OFFERED, type Patience, ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
+import { type Answer, BoxToolRefused, boxedRefusal, channelIn, DENIED, type InBox, inBox, OFFERED, type Patience, ROUTED, ROUTED_MARK, type RoutedTool } from "@dotfiles/opencode-box/route"
 import { makeRuns, type Runs } from "@dotfiles/opencode-box/runs"
 import { type BoxConfig, BoxFailed, Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
 import { BOX_KEPT, BOX_KERNEL, buildBundle, INSTALL, NO_BUN, PROBE, type Probed, probedOf, PROGRAMS as WORKER_PROGRAMS, type WorkerBundle } from "@dotfiles/opencode-box/worker"
@@ -81,9 +81,6 @@ const withBox = (input: Tool.Info["input"]): Tool.Info["input"] => {
   return input
 }
 
-/** Marks a routed tool's execute as this plugin's: a boxed call reaching any other execute is refused. */
-export const ROUTED_MARK = "dotfiles-opencode.box/routed"
-const isMarked = (execute: Tool.Info["execute"]) => Predicate.hasProperty(execute, ROUTED_MARK) && execute[ROUTED_MARK] === true
 
 const Action = Schema.optionalKey(Schema.Literals(["run", "check", "wait", "kill", "list"]))
 const ShellInput = Schema.Struct({
@@ -262,11 +259,10 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
   const guard = (call: Call): Effect.Effect<void, Tool.Error> =>
     Effect.flatMap(placeOf(call.sessionID), (place) => {
       if (Option.isNone(place)) return Effect.void
-      if (!allowedInBox(call.tool))
-        return Effect.fail(new Tool.Error({ message: `box: ${call.tool} runs on the home host; this subagent's tools run in its box (shell, read, write, edit, glob, grep, job)` }))
-      if (isRouted(call.tool) && !Option.exists(Option.fromUndefinedOr(call.info), (info) => isMarked(info.execute)))
-        return Effect.fail(new Tool.Error({ message: `box: ${call.tool} is not routed into the box here; it never runs on the home host` }))
-      return Effect.void
+      return Option.match(boxedRefusal(call.tool, Option.map(Option.fromUndefinedOr(call.info), (info) => info.execute)), {
+        onNone: () => Effect.void,
+        onSome: (message) => Effect.fail(new Tool.Error({ message })),
+      })
     })
 
   /** What each boxed session's box said of itself (worker.ts PROBE), read once. */

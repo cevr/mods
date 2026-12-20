@@ -2,12 +2,14 @@
 // subagent tool made (so the subagent rows and the kernel know it);
 // the plugin reads its folder and title, and marks it as agy's.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Effect, Equal, Layer, Option, Schema, Semaphore } from "effect"
+import { Effect, Equal, Layer, Option, Predicate, Schema, Semaphore } from "effect"
+import { PLACED_KEY, WORKER_PLACE, WorkspaceAnswer } from "../../kernel/worker/place.ts"
 import { HOLD_ENDED_KEY } from "@dotfiles/decider/child-hold"
 import { NOTE_KEY, noteOf } from "@dotfiles/decider/child-note"
 import { SessionFailed, SessionMessage, Sessions } from "../service.ts"
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
+const decodeWorkspace = Schema.decodeUnknownEffect(WorkspaceAnswer)
 
 /**
  * A host message, as far as a turn reads it: its kind, the words it carries (a user's task, a notice) and, for a reply,
@@ -81,6 +83,20 @@ export const layer = (ctx: Plugin.Context) => {
         Effect.mapError(() => new SessionFailed({ message: `Session not found: ${sessionID}` })),
       )
       return { directory: session.location.directory, title: Option.getOrElse(Option.fromUndefinedOr(session.title), () => "agy worker") }
+    }),
+    // A boxed worker's workspace, as the placer (cmd/box) reads it in its box; only a session marked placed asks it.
+    placed: Effect.fn("AcpSessions.placed")(function* (sessionID: string) {
+      const session = yield* ctx.session.get({ sessionID: SessionID.make(sessionID) }).pipe(Effect.mapError(() => new SessionFailed({ message: `Session not found: ${sessionID}` })))
+      if (!Predicate.hasProperty(Option.getOrElse(Option.fromUndefinedOr(session.metadata), () => ({})), PLACED_KEY)) return Option.none<string>()
+      const answer = yield* Effect.suspend(() => ctx.rpc(WORKER_PLACE).workspace({ sessionID })).pipe(
+        Effect.flatMap(decodeWorkspace),
+        Effect.mapError(() => new SessionFailed({ message: "box: this worker runs in its box, and the box plugin did not say where its workspace is; agy never starts on the home host" })),
+      )
+      if (answer.refused !== undefined) return yield* new SessionFailed({ message: answer.refused })
+      return yield* Option.match(Option.fromUndefinedOr(answer.workspace), {
+        onNone: () => Effect.fail(new SessionFailed({ message: "box: this worker runs in its box, and its box has no workspace yet" })),
+        onSome: (workspace) => Effect.succeed(Option.some(workspace)),
+      })
     }),
     runsOn: (sessionID, model) => alone(sessionID, runsOn(sessionID, model)),
     note: (sessionID, line) => alone(sessionID, note(sessionID, line)),

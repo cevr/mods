@@ -60,6 +60,12 @@ export interface Where {
   readonly resume: Option.Option<string>
   /** The model the caller chose (`session/set_model`); agy's default when none. */
   readonly model: Option.Option<string>
+  /**
+   * A worker placed in a box (cmd/box): its workspace there, absolute in the box, which agy is given as the conversation's
+   * folder (its cell's worker runs there, so the paths it sees are the box's); and agy's own file system and terminal
+   * requests are refused by name, never served on this host. Absent: as before, its session's folder here.
+   */
+  readonly box?: Option.Option<string>
 }
 
 /** An ACP agent: open starts it and a conversation, for as long as the scope lasts; the scope's end stops its process group. */
@@ -185,6 +191,12 @@ export class Sessions extends Context.Service<
   {
     /** A session's folder and title: an external agent's child, made by the host. */
     readonly info: (sessionID: string) => Effect.Effect<{ readonly directory: string; readonly title: string }, SessionFailed>
+    /**
+     * A worker placed in a box (cmd/box): its workspace there, absolute in the box; none for any other. A boxed session
+     * whose box cannot say it (not made yet past its wait, failed, or the box plugin not answering) fails by name: its
+     * agy never starts on a folder of this host. Absent: no session is placed.
+     */
+    readonly placed?: (sessionID: string) => Effect.Effect<Option.Option<string>, SessionFailed>
     /**
      * Marks a worker's session as agy's (its metadata's `agy`), and with the model agy reports it runs on once it has
      * (`agyModel`), which the dock shows; the dock never shows the host's stand-in model of a session so marked.

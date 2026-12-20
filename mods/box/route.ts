@@ -3,7 +3,7 @@
 // grep) and runs.ts (shell and job); this file holds what they share: a call that waits while the box is not ready, the
 // refusal the subagent reads, and the map of which tools are routed, which only talk to the home server, and which a
 // boxed subagent is denied.
-import { Data, Effect, Option } from "effect"
+import { Data, Effect, Option, Predicate } from "effect"
 import type { SessionID } from "./instabox.ts"
 import type { BoxesService, ToolCall, ToolReason } from "./service.ts"
 
@@ -151,6 +151,22 @@ export const DENIED: ReadonlyArray<string> = ["execute", "patch", "apply_patch",
 export const OFFERED: ReadonlyArray<RoutedTool> = ["glob", "grep"]
 
 export const isRouted = (tool: string): tool is RoutedTool => ROUTED.some((each) => each === tool)
+
+/** Marks a routed tool's execute as cmd/box's: a boxed call reaching any other execute is refused. */
+export const ROUTED_MARK = "dotfiles-opencode.box/routed"
+/** Whether `execute` is one cmd/box routed into the box. */
+export const isMarked = (execute: unknown): boolean => Predicate.hasProperty(execute, ROUTED_MARK) && execute[ROUTED_MARK] === true
+
+/**
+ * NoBoxlessRun for one call of a boxed session, wherever it is made (the host's execute.before, or a runtime of an
+ * external agent's that calls tools directly): why it is refused, or none. A tool not routed, run in the box by its own
+ * seam nor home-server-only is refused, and so is a routed one whose execute is not cmd/box's (a home fallback).
+ */
+export const boxedRefusal = (tool: string, execute: Option.Option<unknown>): Option.Option<string> => {
+  if (!allowedInBox(tool)) return Option.some(`box: ${tool} runs on the home host; this subagent's tools run in its box (shell, read, write, edit, glob, grep, job, and the kernel)`)
+  if (isRouted(tool) && !Option.exists(execute, isMarked)) return Option.some(`box: ${tool} is not routed into the box here; it never runs on the home host`)
+  return Option.none()
+}
 
 /** Whether a boxed subagent may call `tool` at all: routed into its box, run in it by its own seam, or home-server-only. */
 export const allowedInBox = (tool: string): boolean => isRouted(tool) || HOME_SERVER.includes(tool) || IN_BOX.includes(tool)

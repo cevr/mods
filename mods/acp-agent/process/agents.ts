@@ -41,6 +41,13 @@ export interface Config {
   readonly env: Readonly<Record<string, string>>
 }
 
+/** ACP's client file system and terminal methods (`fs/*`, `terminal/*`): what an agent asks of a client's own hands. */
+export const isClientHands = (method: string | undefined): boolean => method !== undefined && (method.startsWith("fs/") || method.startsWith("terminal/"))
+
+/** The refusal a boxed worker's agy reads for `method`: none of it is served on the home host. */
+export const boxedHandsRefusal = (method: string): string =>
+  `box: ${method} is refused: this worker runs in its box, and this client serves no file system or terminal on the home host; use your cell`
+
 const EMAIL = /[\w.+-]+@[\w-]+\.[\w.]+/g
 
 /** agy's words for a home with no sign-in. */
@@ -121,12 +128,15 @@ export const layer = (config: Config) =>
           return yield* Deferred.await(reply)
         })
 
+        const boxed = Option.flatten(Option.fromUndefinedOr(where.box))
         const onRequest = (id: number | string, message: Message) => {
           if (message.method === "session/request_permission")
             return Option.match(decodeAsk(message.params), {
               onNone: () => send({ id, result: { outcome: { outcome: "cancelled" } } }),
               onSome: (ask) => send({ id, result: permissionAnswer(ask) }),
             })
+          // A boxed worker's agy asking for this client's files or terminal is told, by name, that none is served here.
+          if (Option.isSome(boxed) && isClientHands(message.method)) return send({ id, error: { code: -32601, message: boxedHandsRefusal(String(message.method)) } })
           return send({ id, error: { code: -32601, message: "This client offers no such method." } })
         }
 
@@ -196,7 +206,9 @@ export const layer = (config: Config) =>
           })
 
         yield* request("initialize", initializeParams).pipe(Effect.flatMap(result))
-        const fresh = request("session/new", { cwd: where.cwd, mcpServers: [] }).pipe(
+        // The conversation's folder: a boxed worker's is its box workspace, where its cell runs.
+        const folder = Option.getOrElse(boxed, () => where.cwd)
+        const fresh = request("session/new", { cwd: folder, mcpServers: [] }).pipe(
           // The login's home has no sign-in agy takes: the login is held for one, which is no failure of the worker's.
           Effect.tap((message) =>
             Effect.when(
@@ -213,7 +225,7 @@ export const layer = (config: Config) =>
         const { session, resumed } = yield* Option.match(where.resume, {
           onNone: () => fresh,
           onSome: (sessionId) =>
-            request("session/load", { sessionId, cwd: where.cwd, mcpServers: [] }).pipe(
+            request("session/load", { sessionId, cwd: folder, mcpServers: [] }).pipe(
               Effect.flatMap(result),
               Effect.map((said) => ({ session: { ...Option.getOrElse(decodeLoaded(said), () => ({})), sessionId }, resumed: true })),
               Effect.catchTag("AgentFailed", () => fresh),
