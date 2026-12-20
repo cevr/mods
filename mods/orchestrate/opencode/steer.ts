@@ -5,7 +5,7 @@
 // which has gone idle.
 import { Array as Arr, Cause, Clock, Duration, Effect, FiberMap, Layer, Ref, Semaphore } from "effect"
 import { MARK } from "../idle.ts"
-import { KNOWLTON, type Place, rest } from "@dotfiles/decider/sabbath"
+import { currentPlace, type Place, rest } from "@dotfiles/decider/sabbath"
 import { NudgeRefused, Remind, Steer, Tell } from "../service.ts"
 import { DRIFT_MARK } from "../skill-drift.ts"
 
@@ -62,7 +62,7 @@ export const RELEASE_AFTER_MS = 60_000
  * Over the Sabbath's rest (sabbath.ts) no brief is injected: each session's
  * briefs are kept and go as one coalesced inject a minute after the rest ends.
  */
-export const remindLayer = (synthetic: (input: Synthetic) => Effect.Effect<unknown, unknown>, place: Place = KNOWLTON) =>
+export const remindLayer = (synthetic: (input: Synthetic) => Effect.Effect<unknown, unknown>, place?: Place) =>
   Layer.effect(
     Remind,
     Effect.gen(function* () {
@@ -116,7 +116,7 @@ export const remindLayer = (synthetic: (input: Synthetic) => Effect.Effect<unkno
       return Remind.of({
         remind: Effect.fn("Remind.remind")(function* (sessionID: string, note: { readonly text: string; readonly description: string }) {
           const now = yield* Clock.currentTimeMillis
-          const span = rest(now, place)
+          const span = rest(now, place ?? currentPlace())
           if (span.on) {
             const releaseAt = span.end + RELEASE_AFTER_MS
             yield* Ref.update(held, (before) => new Map(before).set(sessionID, [...(before.get(sessionID) ?? []), note]))

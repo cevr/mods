@@ -13,7 +13,7 @@
 // coalesced note that wakes it. The owner's answer to an item is not the sweep
 // and is never deferred.
 import { Array as Arr, Clock, Context, Duration, Effect, FiberMap, Layer, Option, Ref, Semaphore } from "effect"
-import { KNOWLTON, rest } from "@dotfiles/decider/sabbath"
+import { currentPlace, rest } from "@dotfiles/decider/sabbath"
 import { acknowledgedOf, digestOf, due, GAP_MS, hashesOf, keyOf, type Linked, noteOf, openOf, type Sent, staleOf } from "./stale.ts"
 import { type Lost, QueueHost, QueueStore, type Root } from "./service.ts"
 
@@ -219,7 +219,7 @@ export const layer = Layer.effect(
 
     const pass = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      const span = rest(now, KNOWLTON)
+      const span = rest(now, currentPlace())
       // The rest is over: anything kept for a release that came goes first.
       if (!span.on) yield* flushUnlocked(now)
       const roots = (yield* host.roots).filter((root) => now - root.updated < ACTIVE_MS)
