@@ -177,7 +177,9 @@ test("a segment carrying a cache breakpoint keeps the ttl the request sent it wi
       { role: "assistant", content: [{ type: "text", text: "hello", cache_control: { type: "ephemeral" } }] },
     ],
   }
-  expect(segments(request).flatMap((segment) => (segment.ttlMs === undefined ? [] : [[segment.label, segment.ttlMs]]))).toEqual([
+  const marked: Array<readonly [string, number]> = []
+  for (const segment of segments(request)) if (segment.ttlMs) marked.push([segment.label, segment.ttlMs])
+  expect(marked).toEqual([
     ["tool read", 3_600_000],
     ["system[1] ¶2", 3_600_000],
     ["messages[1] assistant part 0 (text)", 300_000],

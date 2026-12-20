@@ -24,7 +24,10 @@ const tokens = (prompt: number, read: number, write: number): Tokens => ({ promp
 
 /** An Anthropic body as the cache plugin sees it: a breakpoint on the last tool, the last system block and the last message part. */
 const anthropic = (date: string, ttls: { readonly tools?: string; readonly system?: string; readonly messages?: string } = {}) => {
-  const marker = (ttl: string | undefined) => ({ type: "ephemeral", ...(ttl === undefined ? {} : { ttl }) })
+  const marker = (ttl?: string) => {
+    if (ttl) return { type: "ephemeral", ttl }
+    return { type: "ephemeral" }
+  }
   return {
     model: "claude-x",
     tools: [

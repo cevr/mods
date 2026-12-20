@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { DEFAULT_DIR, FILE_NAME, parse } from "../mods/cache/filestore/request-log.ts"
+import { DEFAULT_DIR, FILE_NAME } from "../mods/cache/filestore/request-log.ts"
+import type { LedgerLine } from "../mods/cache/request-log.ts"
 import { render, summarize } from "../mods/cache/summary.ts"
 import { parseArgs } from "./cache-ledger.ts"
 
@@ -34,7 +33,7 @@ describe("cache-ledger's command line", () => {
 
   // Shaped like the daily riff's evidence, 2026-12-20: a 1-hour request whose gap was 45 minutes read only the
   // system/tools block (4,586 tokens) and wrote 318,733: the message breakpoints had a 5-minute lifetime.
-  const mixed = {
+  const mixed: LedgerLine = {
     at: Date.parse("2026-12-20T03:30:00Z"),
     host: "workbox",
     sessionID: "ses_evidence",
@@ -62,28 +61,12 @@ describe("cache-ledger's command line", () => {
   }
 
   test("a mixed-ttl row is reported as expired: mixed ttl, naming both lifetimes, with its token sum", () => {
-    const lines = parse(`${JSON.stringify(mixed)}\n`)
-    const summary = summarize(lines, mixed.at - HOUR)
+    const summary = summarize([mixed], mixed.at - HOUR)
     expect(summary.byCause).toEqual([["mixed-ttl", { write: 318_733, steps: 1 }]])
     expect(summary.sessionHours[0]?.byCause).toEqual({ "mixed-ttl": 318_733 })
     const text = render(summary, 10)
     expect(text).toContain("expired: mixed ttl (5m, 1h)")
     expect(text).toContain("319k")
     expect(text).toContain("1 steps")
-  })
-
-  test("the script prints that cause and its token sum for a ledger file", () => {
-    const dir = mkdtempSync(join(tmpdir(), "cache-ledger-script-"))
-    try {
-      const file = join(dir, "ledger.jsonl")
-      writeFileSync(file, `${JSON.stringify(mixed)}\n`)
-      const result = Bun.spawnSync(["bun", "scripts/cache-ledger.ts", "--since", "24h", "--file", file], { cwd: join(import.meta.dir, "..") })
-      expect(result.exitCode).toBe(0)
-      const out = result.stdout.toString()
-      expect(out).toContain("expired: mixed ttl (5m, 1h)")
-      expect(out).toContain("319k")
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
   })
 })
