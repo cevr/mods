@@ -54,8 +54,9 @@ export const requestLogLaws = (name: string, make: () => Layer.Layer<RequestLog>
           login: "cred-a",
           ttlMs: 3_600_000,
           segments: [
-            { label: "tool shell", hash: "h1", chars: 40 },
+            { label: "tool shell", hash: "h1", chars: 40, ttlMs: 3_600_000 },
             { label: "system[1] ¶1", hash: "h2", chars: 120, head: "Follow the rules." },
+            { label: "messages[2] user part 0 (text)", hash: "h3", chars: 80, ttlMs: 300_000 },
           ],
         },
         tokens: { prompt: 10_000, read: 9_000, write: 1_000 },

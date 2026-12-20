@@ -4,8 +4,9 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Option } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { requestLogLaws } from "../laws.ts"
+import { LedgerLine } from "../request-log.ts"
 import { RequestLog } from "../service.ts"
 import { layer, parse } from "./request-log.ts"
 
@@ -27,6 +28,40 @@ describe("the JSONL ledger", () => {
     )
     expect(read.map((line) => line.at)).toEqual([1, 2])
     expect(parse("")).toEqual([])
+  })
+
+  test("property: rows decode with or without the breakpoint fields, old rows unchanged and new ones whole", () => {
+    const encode = Schema.encodeSync(Schema.fromJsonString(LedgerLine))
+    const causes = ["first", "hit", "uncached", "model", "expired", "mixed-ttl", "login", "compaction", "prefix", "unchanged"] as const
+    let seed = 12345
+    const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648
+    const scopes = ["tools", "system", "messages"] as const
+    const ttls = [300_000, 3_600_000] as const
+    const someBreakpoints = () => Array.from({ length: 1 + Math.floor(next() * 4) }, () => ({
+      scope: scopes[Math.floor(next() * scopes.length)]!,
+      ttlMs: ttls[Math.floor(next() * ttls.length)]!,
+    }))
+    for (let index = 0; index < 100; index++)
+      for (const withBreakpoints of [false, true]) {
+        const base: LedgerLine = {
+          at: 1_700_000_000_000 + Math.floor(next() * 1_000_000),
+          host: ["mac", "workbox"][Math.floor(next() * 2)]!,
+          sessionID: `ses_${index}`,
+          kind: "primary",
+          agent: "build",
+          model: "anthropic/claude-x",
+          ttlMs: 3_600_000,
+          prompt: 300_000,
+          read: Math.floor(next() * 5_000),
+          write: 318_733,
+          cause: causes[Math.floor(next() * causes.length)]!,
+        }
+        let row: LedgerLine = { ...base }
+        if (withBreakpoints) row = { ...base, breakpoints: someBreakpoints(), previousBreakpoints: someBreakpoints() }
+        const decoded = parse(`${encode(row)}\n`)
+        expect(decoded).toEqual([row])
+        if (!withBreakpoints) expect("breakpoints" in decoded[0]!).toBe(false)
+      }
   })
 
   test("a kept request that does not decode reads as none, and a session id that is no plain word is kept nowhere", async () => {

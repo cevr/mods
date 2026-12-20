@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { join } from "node:path"
 import { DEFAULT_DIR, FILE_NAME } from "../mods/cache/filestore/request-log.ts"
+import type { LedgerLine } from "../mods/cache/request-log.ts"
+import { render, summarize } from "../mods/cache/summary.ts"
 import { parseArgs } from "./cache-ledger.ts"
 
 const NOW = Date.parse("2026-11-06T12:00:00Z")
@@ -27,5 +29,44 @@ describe("cache-ledger's command line", () => {
     expect(() => parseArgs(["--top", "-1"], NOW)).toThrow("--top takes a whole number")
     expect(() => parseArgs(["--host"], NOW)).toThrow("--host needs a value")
     expect(() => parseArgs(["--verbose"], NOW)).toThrow("unknown flag --verbose")
+  })
+
+  // Shaped like the daily riff's evidence, 2026-12-20: a 1-hour request whose gap was 45 minutes read only the
+  // system/tools block (4,586 tokens) and wrote 318,733: the message breakpoints had a 5-minute lifetime.
+  const mixed: LedgerLine = {
+    at: Date.parse("2026-12-20T03:30:00Z"),
+    host: "workbox",
+    sessionID: "ses_evidence",
+    messageID: "msg_evidence",
+    kind: "primary",
+    agent: "implementor",
+    model: "anthropic/claude-opus-5-5",
+    ttlMs: HOUR,
+    gapMs: 45 * 60_000,
+    prompt: 323_319,
+    read: 4_586,
+    write: 318_733,
+    missed: 318_733,
+    cause: "mixed-ttl",
+    breakpoints: [
+      { scope: "tools", ttlMs: HOUR },
+      { scope: "system", ttlMs: HOUR },
+      { scope: "messages", ttlMs: 5 * 60_000 },
+    ],
+    previousBreakpoints: [
+      { scope: "tools", ttlMs: HOUR },
+      { scope: "system", ttlMs: HOUR },
+      { scope: "messages", ttlMs: 5 * 60_000 },
+    ],
+  }
+
+  test("a mixed-ttl row is reported as expired: mixed ttl, naming both lifetimes, with its token sum", () => {
+    const summary = summarize([mixed], mixed.at - HOUR)
+    expect(summary.byCause).toEqual([["mixed-ttl", { write: 318_733, steps: 1 }]])
+    expect(summary.sessionHours[0]?.byCause).toEqual({ "mixed-ttl": 318_733 })
+    const text = render(summary, 10)
+    expect(text).toContain("expired: mixed ttl (5m, 1h)")
+    expect(text).toContain("319k")
+    expect(text).toContain("1 steps")
   })
 })

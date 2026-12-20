@@ -55,9 +55,21 @@ export interface Tokens {
  * - `unchanged`: inside the lifetime, on one login, its prompt held the
  *   previous one unchanged and the cache still did not read it (the provider
  *   dropped it, or the login reached another organisation's cache).
+ * - `mixed-ttl`: its wait sat inside the previous request's longest breakpoint
+ *   lifetime but past a shorter one (the request carried breakpoints of
+ *   different lifetimes): the cache kept the blocks of the long one and lost
+ *   the rest.
  */
-export const Cause = Schema.Literals(["first", "hit", "uncached", "model", "expired", "login", "compaction", "prefix", "unchanged"])
+export const Cause = Schema.Literals(["first", "hit", "uncached", "model", "expired", "mixed-ttl", "login", "compaction", "prefix", "unchanged"])
 export type Cause = typeof Cause.Type
+
+/** Where in the prompt a cache breakpoint sits. */
+export const BreakpointScope = Schema.Literals(["tools", "system", "messages"])
+export type BreakpointScope = typeof BreakpointScope.Type
+
+/** A cache breakpoint a request carried, and the ttl it went out with (from the request body's marker, not config). */
+export const Breakpoint = Schema.Struct({ scope: BreakpointScope, ttlMs: Schema.Number })
+export type Breakpoint = typeof Breakpoint.Type
 
 /** The causes of a miss inside the cache's lifetime: what no wait explains. */
 export const UNEXPLAINED: ReadonlySet<Cause> = new Set(["login", "prefix", "unchanged"])
@@ -81,6 +93,10 @@ export const LedgerLine = Schema.Struct({
   model: Schema.String,
   login: Schema.optionalKey(Schema.String),
   ttlMs: Schema.Number,
+  /** The request's cache breakpoints, each with the ttl its marker carried when it went out. */
+  breakpoints: Schema.optionalKey(Schema.Array(Breakpoint)),
+  /** The request before it's cache breakpoints and their ttls. */
+  previousBreakpoints: Schema.optionalKey(Schema.Array(Breakpoint)),
   /** Since the previous request of the session went out. */
   gapMs: Schema.optionalKey(Schema.Number),
   prompt: Schema.Number,
@@ -114,6 +130,7 @@ const SegmentSchema = Schema.Struct({
   hash: Schema.String,
   chars: Schema.Number,
   head: Schema.optionalKey(Schema.String),
+  ttlMs: Schema.optionalKey(Schema.Number),
 })
 
 /**
@@ -145,6 +162,43 @@ export interface Judgement {
   readonly missed?: number
   readonly change?: Change
   readonly from?: string
+  readonly previousBreakpoints?: ReadonlyArray<Breakpoint>
+}
+
+/** The evidence every judgement against a previous request carries. */
+interface JudgedBase {
+  gapMs: number
+  previousBreakpoints?: ReadonlyArray<Breakpoint>
+}
+
+const breakpointScope = (label: string): Option.Option<BreakpointScope> => {
+  if (label.startsWith("tool ")) return Option.some("tools")
+  if (label.startsWith("system[")) return Option.some("system")
+  if (label.startsWith("messages[")) return Option.some("messages")
+  return Option.none()
+}
+
+/** The cache breakpoints a request's segments carry, in prompt order. */
+export const breakpointsOf = (sent: { readonly segments: ReadonlyArray<Segment> }): ReadonlyArray<Breakpoint> => {
+  const found: Array<Breakpoint> = []
+  for (const segment of sent.segments) {
+    const ttlMs = Option.fromUndefinedOr(segment.ttlMs)
+    if (Option.isNone(ttlMs)) continue
+    const scope = breakpointScope(segment.label)
+    if (Option.isNone(scope)) continue
+    found.push({ scope: scope.value, ttlMs: ttlMs.value })
+  }
+  return found
+}
+
+/** The two lifetimes of a mixed-ttl wait: the shortest and longest ttl of the previous request's breakpoints. */
+const mixedTtls = (breakpoints: ReadonlyArray<Breakpoint>): Option.Option<{ readonly shortMs: number; readonly longMs: number }> => {
+  if (breakpoints.length === 0) return Option.none()
+  const ttls = breakpoints.map((breakpoint) => breakpoint.ttlMs)
+  const shortMs = Math.min(...ttls)
+  const longMs = Math.max(...ttls)
+  if (shortMs >= longMs) return Option.none()
+  return Option.some({ shortMs, longMs })
 }
 
 /**
@@ -158,16 +212,26 @@ export const judge = (previous: Previous | undefined, sent: Sent, tokens: Tokens
   if (previous === undefined) return { cause: "first" }
   const gapMs = Math.max(0, sent.at - previous.sent.at)
   // A keep-warm ping that read the cache renewed it for its lifetime: the wait that counts runs from the newest one.
-  const lapsed = sent.at - Math.max(previous.sent.at, Option.getOrElse(Option.fromUndefinedOr(previous.warmedAt), () => previous.sent.at)) > previous.sent.ttlMs
+  const waitedMs = sent.at - Math.max(previous.sent.at, Option.getOrElse(Option.fromUndefinedOr(previous.warmedAt), () => previous.sent.at))
+  const lapsed = waitedMs > previous.sent.ttlMs
+  const before = breakpointsOf(previous.sent)
+  const base: JudgedBase = { gapMs }
+  if (before.length > 0) base.previousBreakpoints = before
   // The login the pool moved the request from, when it moved it.
   const left = Option.filter(Option.fromUndefinedOr(previous.sent.login), (login) => Option.exists(Option.fromUndefinedOr(sent.login), (now) => now !== login))
-  if (sent.model !== previous.sent.model && !(compacted && sent.kind === "primary") && !lapsed) return { cause: "model", gapMs }
-  if (tokens.read + tokens.write === 0 && previous.tokens.read + previous.tokens.write === 0) return { cause: "uncached", gapMs }
+  if (sent.model !== previous.sent.model && !(compacted && sent.kind === "primary") && !lapsed) return { cause: "model", ...base }
+  if (tokens.read + tokens.write === 0 && previous.tokens.read + previous.tokens.write === 0) return { cause: "uncached", ...base }
   const missed = Math.min(previous.tokens.prompt, tokens.prompt) - tokens.read
-  if (missed <= NOISE_FLOOR_TOKENS) return { cause: "hit", gapMs }
-  if (lapsed) return { cause: "expired", gapMs, missed, ...Option.match(left, { onNone: () => ({}), onSome: (from) => ({ from }) }) }
+  if (missed <= NOISE_FLOOR_TOKENS) return { cause: "hit", ...base }
+  if (lapsed) return { cause: "expired", ...base, missed, ...Option.match(left, { onNone: () => ({}), onSome: (from) => ({ from }) }) }
+  // Its wait sat inside the longest breakpoint lifetime but past a shorter one: the shorter one expired while the longer kept its blocks.
+  const mixed = mixedTtls(before)
+  if (Option.isSome(mixed) && waitedMs > mixed.value.shortMs && waitedMs <= mixed.value.longMs) {
+    if (Option.isSome(left)) return { cause: "mixed-ttl", ...base, missed, from: left.value }
+    return { cause: "mixed-ttl", ...base, missed }
+  }
   const change = firstChange(previous.sent.segments, sent.segments)
-  const evidence = { gapMs, missed, ...(change === undefined ? {} : { change }) }
+  const evidence = { ...base, missed, ...(change === undefined ? {} : { change }) }
   if (Option.isSome(left)) return { cause: "login", ...evidence, from: left.value }
   if (compacted || sent.kind === "compaction") return { cause: "compaction", ...evidence }
   return { cause: change === undefined ? "unchanged" : "prefix", ...evidence }
@@ -185,7 +249,8 @@ export const lineOf = (input: {
   readonly restored?: boolean
 }): LedgerLine => {
   const { sent, tokens, judgement } = input
-  return {
+  const current = breakpointsOf(sent)
+  let line: LedgerLine = {
     at: sent.at,
     host: input.host,
     sessionID: input.sessionID,
@@ -205,6 +270,10 @@ export const lineOf = (input: {
     ...(judgement.from === undefined ? {} : { from: judgement.from }),
     ...(input.restored === true ? { restored: true as const } : {}),
   }
+  if (current.length > 0) line = { ...line, breakpoints: current }
+  const previous = Option.fromUndefinedOr(judgement.previousBreakpoints)
+  if (Option.isSome(previous) && previous.value.length > 0) line = { ...line, previousBreakpoints: previous.value }
+  return line
 }
 
 /**

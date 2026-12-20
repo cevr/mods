@@ -1,6 +1,7 @@
 // The instabox seam: the one boundary a box crosses into the provider. No real CLI here: the laws drive a
 // scripted fake of this interface (fake.ts), and the product calls the real one in its own layer.
-import { Data, Effect, Option, Schema } from "effect"
+import { Data, Effect, Option, Schema, type Stream } from "effect"
+import type { PlatformError } from "effect/PlatformError"
 import { sha256Hex } from "./sha256.ts"
 
 /** A session's id, as the home server names it. */
@@ -132,10 +133,30 @@ export class InstaboxFailure extends Data.TaggedError("InstaboxFailure")<{
   readonly message?: string
 }> {}
 
-/** The four calls of instabox a boxed subagent needs; a box is named for its session, Secrets by name only. */
+/** A box command whose bytes stream: stdin fed from a stream (empty when absent), stdout handed on as a stream. */
+export interface BoxStreamIo<A, E = never, R = never> {
+  readonly stdin?: Stream.Stream<Uint8Array, PlatformError>
+  readonly stdout: (stdout: Stream.Stream<Uint8Array, PlatformError>) => Effect.Effect<A, E, R>
+}
+
+export interface BoxStreamResult<A> {
+  readonly exitCode: number
+  readonly stderr: string
+  readonly value: A
+}
+
+/** The calls of instabox a boxed subagent needs; a box is named for its session, Secrets by name only. */
 export interface Instabox {
   readonly create: (spec: BoxSpec) => Effect.Effect<BoxName, InstaboxFailure>
   readonly exec: (box: BoxName, argv: ReadonlyArray<string>, stdin?: string) => Effect.Effect<ExecResult, InstaboxFailure>
+  /** Run argv in the box with streamed bytes: nothing of unbounded size is held whole (carry.ts). Absent on a seam that only execs. */
+  readonly stream?: <A, E = never, R = never>(
+    box: BoxName,
+    argv: ReadonlyArray<string>,
+    io: BoxStreamIo<A, E, R>,
+  ) => Effect.Effect<BoxStreamResult<A>, InstaboxFailure | E, R>
+  /** Grow the box's root disk to diskGb GiB (instabox resize --disk). Absent on a seam that never creates boxes. */
+  readonly resize?: (box: BoxName, diskGb: number) => Effect.Effect<void, InstaboxFailure>
   readonly remove: (box: BoxName) => Effect.Effect<void, InstaboxFailure>
   readonly list: () => Effect.Effect<ReadonlyArray<BoxInfo>, InstaboxFailure>
 }
