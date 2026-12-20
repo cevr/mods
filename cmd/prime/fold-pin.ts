@@ -4,7 +4,7 @@
 // scrolled to the bottom its header is gone and the pin draws it as the transcript's first row; scrolled up, it draws
 // under the pinned prompt; a click on it folds the run again. Tall: the same with an answer taller than the view, so
 // the view stays scrolled up once the run folds: the folded row lands right under the pinned prompt, in view.
-import { Effect } from "effect"
+import { Boolean as Bool, Effect } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { called, type Model, ranRead, ranShell, reasoning, text } from "../../sim-tui/server.ts"
 
@@ -55,7 +55,7 @@ const inRun = (shown: ReadonlyArray<string>) => shown.slice(FIRST + 2).some((lin
 const asked = (shown: ReadonlyArray<string>) => (shown[FIRST] ?? "").includes(`┃ ${ASK}`)
 
 export const play = (boot: App.BootOptions, key: string, seed: number, tall: boolean) =>
-  App.seed(boot, { key: `${key}-${tall ? "tall" : "short"}`, seed, model: model(tall ? TALL : DONE), title: () => "sweep" }, (tui) =>
+  App.seed(boot, { key: `${key}-${Bool.match(tall, { onTrue: () => "tall", onFalse: () => "short" })}`, seed, model: model(Bool.match(tall, { onTrue: () => TALL, onFalse: () => DONE })), title: () => "sweep" }, (tui) =>
     Effect.gen(function* () {
       const wheel = (direction: "up" | "down") => tui.mouse({ action: "scroll", x: 10, y: 8, direction })
       const scrollUntil = (direction: "up" | "down", ready: (shown: ReadonlyArray<string>) => boolean) =>
@@ -75,7 +75,8 @@ export const play = (boot: App.BootOptions, key: string, seed: number, tall: boo
         })
       yield* tui.type(ASK)
       yield* tui.press({ name: "enter" })
-      yield* tui.until("done", (shown) => joined(shown).includes(tall ? LAST : DONE) && !joined(shown).includes("Executing"))
+      const end = Bool.match(tall, { onTrue: () => LAST, onFalse: () => DONE })
+      yield* tui.until("done", (shown) => joined(shown).includes(end) && !joined(shown).includes("Executing"))
       yield* tui.advance(300)
       // Up to the folded row, clear of the pinned prompt, and open it.
       yield* scrollUntil("up", (shown) => shown.findIndex(header("+")) > FIRST + 1)
@@ -84,7 +85,8 @@ export const play = (boot: App.BootOptions, key: string, seed: number, tall: boo
       yield* tui.advance(300)
       const open = tui.text()
       // Short: down to the bottom, where the open row's header has left the screen and nothing is away.
-      const bottom = tall ? [] : yield* scrollUntil("down", (shown) => joined(shown).includes(DONE) && !shown.slice(FIRST + 1).some(header("−")))
+      let bottom: ReadonlyArray<string> = []
+      if (!tall) bottom = yield* scrollUntil("down", (shown) => joined(shown).includes(DONE) && !shown.slice(FIRST + 1).some(header("−")))
       // Down past the header (tall: to the answer), then up into the run's rows, the prompt pinned.
       if (tall) yield* scrollUntil("down", (shown) => joined(shown).includes(LAST))
       const away = yield* scrollUntil("up", (shown) => asked(shown) && inRun(shown))

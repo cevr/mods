@@ -5,7 +5,7 @@ import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js"
 import { replyHeader } from "../answer.ts"
 import { NO_PIN, oneLine, pinnedAsk } from "../ask.ts"
 import { foldLine, pinnedFold } from "../fold-pin.ts"
-import { Option } from "effect"
+import { Boolean as Bool, Option } from "effect"
 import { inboxOf, isWaiting } from "../pending.ts"
 import { attachedLine, promptText } from "../prompt.ts"
 import type { Host, Overlay, Palette } from "./host.ts"
@@ -166,7 +166,7 @@ export function PinnedAsk(props: { host: Host; input: Overlay; rows?: (count: nu
   })
   const ask = () => Option.getOrUndefined(pin().ask)
   // The rows it covers, for the fold pinned under it (TranscriptTop).
-  createEffect(() => props.rows?.(Option.match(pin().ask, { onNone: () => 0, onSome: (found) => (found.reply ? 2 : 1) })))
+  createEffect(() => props.rows?.(Option.match(pin().ask, { onNone: () => 0, onSome: (found) => Option.match(Option.fromUndefinedOr(found.reply), { onNone: () => 1, onSome: () => 2 }) })))
   // The first page once the view leaves the bottom, a page more only when the pin needs an older prompt.
   createEffect(() => {
     if (!props.input.away) return
@@ -233,7 +233,7 @@ export function TranscriptTop(props: { host: Host; input: Overlay }) {
  * the viewport; a host without them draws nothing.
  */
 export function FoldPin(props: { host: Host; input: Overlay; covered: number }) {
-  const fold = createMemo(() => Option.getOrUndefined(pinnedFold(props.input.folds, props.covered)))
+  const fold = createMemo(() => Option.getOrUndefined(pinnedFold(Option.fromNullishOr(props.input.folds), props.covered)))
   const measured = useMeasuredWidth()
   const [hover, setHover] = createSignal(false)
   const theme = () => props.host.theme()
@@ -251,7 +251,7 @@ export function FoldPin(props: { host: Host; input: Overlay; covered: number }) 
           onMouseOut={() => setHover(false)}
           onMouseUp={() => shown().toggle(props.covered)}
         >
-          <text wrapMode="none" truncate fg={hover() ? theme().text.base : theme().text.muted}>
+          <text wrapMode="none" truncate fg={Bool.match(hover(), { onTrue: () => theme().text.base, onFalse: () => theme().text.muted })}>
             {foldLine(shown(), measured.width() - GUTTER)}
           </text>
         </box>
