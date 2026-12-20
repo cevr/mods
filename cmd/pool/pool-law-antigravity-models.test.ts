@@ -1,4 +1,4 @@
-// Antigravity runs only Gemini 4 Hydrogen, Neon and Carbon (the owner's rule, unit google-plan-is-its-own-pool r2).
+// Antigravity runs only Gemini Helium, Neon and Carbon (the owner's rule, 2026-12-16; Helium replaced Hydrogen on 2026-12-19).
 // One check (decider/agy-models.ts `planRefusal`) refuses any other model at every entry point of an agy worker
 // before anything is spent: the acp agent's start and follow-up (its named model, and the model a conversation opens
 // or is loaded on when none is named), and the antigravity tool's gate. The words name the three and the model asked.
@@ -14,24 +14,40 @@ import * as Model from "@dotfiles/opencode-acp-agent/model"
 import type { Source } from "@dotfiles/opencode-pool/antigravity/source"
 import { answer } from "@dotfiles/opencode-pool/antigravity/tool"
 
-const THREE = "Gemini 4 Hydrogen, Neon and Carbon"
+const THREE = "Gemini Helium, Neon and Carbon"
 const NOW = Date.parse("2026-12-02T17:00:00Z")
+const PREFIXES = ["", "agy/", "external/agy/", "antigravity/"]
+const EFFORTS = ["", "-low", "-medium", "-high", "-xhigh", "#medium"]
+const ADMITTED = ["gemini-helium", "gemini-4-neon", "gemini-4-carbon"]
+
+/** A child session the host stored before Helium replaced Hydrogen: agy reports it running on this model when loaded. */
+const STORED_SESSION = { sessionID: "ses_kid", agyModel: "gemini-4-hydrogen-high" }
 
 describe("the one check", () => {
   it.effect("admits the three, at any effort and under any prefix", () =>
     Effect.sync(() => {
-      expect(PLAN_MODELS).toEqual(["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"])
-      for (const model of ["gemini-4-hydrogen", "gemini-4-neon-high", "antigravity/gemini-4-carbon#medium", "agy/gemini-4-carbon-low", "external/agy/gemini-4-neon"])
-        expect(planRefusal(model)).toEqual(Option.none())
+      expect(PLAN_MODELS).toEqual(["gemini-helium", "gemini-4-neon", "gemini-4-carbon"])
+      for (const prefix of PREFIXES)
+        for (const base of ADMITTED)
+          for (const effort of EFFORTS)
+            expect(planRefusal(`${prefix}${base}${effort}`)).toEqual(Option.none())
     }))
 
-  it.effect("refuses every other model with words that name the three and the model asked", () =>
+  it.effect("refuses every other model, Hydrogen in every prefix and effort form, with words that name the three and the model asked", () =>
     Effect.sync(() => {
-      for (const model of ["gemini-4-argon-high", "claude-opus-5-5", "gpt-5", "gemini-fake", "gemini-4-neonx", "gemini-3-pro"]) {
-        const words = Option.getOrThrow(planRefusal(model))
-        expect(words).toContain(THREE)
-        expect(words).toContain(`"${model}"`)
-      }
+      for (const model of ["gemini-4-argon-high", "claude-opus-5-5", "gpt-5", "gemini-fake", "gemini-4-neonx", "gemini-3-pro", "gemini-4-helium"])
+        {
+          const words = Option.getOrThrow(planRefusal(model))
+          expect(words).toContain(THREE)
+          expect(words).toContain(`"${model}"`)
+        }
+      for (const prefix of PREFIXES)
+        for (const effort of EFFORTS) {
+          const model = `${prefix}gemini-4-hydrogen${effort}`
+          const words = Option.getOrThrow(planRefusal(model))
+          expect(words).toContain(THREE)
+          expect(words).toContain(`"${model}"`)
+        }
     }))
 })
 
@@ -54,15 +70,15 @@ const refusedWith = (exit: Exit.Exit<unknown, { readonly message: string }>, mod
 }
 
 describe("the acp agent's worker", () => {
-  it.effect("a start naming another model is refused before agy is asked anything", () =>
-    Effect.forEach(["gemini-4-argon-high", "claude-opus-5-5"], (model) =>
+  it.effect("a start naming another model, Hydrogen included, is refused before agy is asked anything", () =>
+    Effect.forEach(["gemini-4-hydrogen-high", "gemini-4-argon-high", "claude-opus-5-5"], (model) =>
       Effect.map(turnOn(Option.some(model), "gemini-4-neon-high"), (ran) => {
         refusedWith(ran.exit, model)
         expect([ran.prompts, ran.turns]).toEqual([[], []])
       }), { discard: true }))
 
   it.effect("a start naming none runs on agy's default when it is one of the three", () =>
-    Effect.map(turnOn(Option.none(), "gemini-4-neon-high"), (ran) => {
+    Effect.map(turnOn(Option.none(), "gemini-helium-high"), (ran) => {
       expect(Exit.isSuccess(ran.exit)).toBe(true)
       expect(ran.prompts).toEqual(["write it"])
     }))
@@ -73,8 +89,14 @@ describe("the acp agent's worker", () => {
       expect([ran.prompts, ran.turns]).toEqual([[], []])
     }))
 
+  it.effect("a stored session that ran on Hydrogen loads without a crash and its follow-up is refused in words", () =>
+    Effect.map(turnOn(Option.none(), STORED_SESSION.agyModel), (ran) => {
+      refusedWith(ran.exit, STORED_SESSION.agyModel)
+      expect([ran.prompts, ran.turns]).toEqual([[], []])
+    }))
+
   it.effect("a follow-up naming one of the three runs, whatever agy's default", () =>
-    Effect.map(turnOn(Option.some("gemini-4-hydrogen-high"), "claude-opus-5-5"), (ran) => {
+    Effect.map(turnOn(Option.some("gemini-helium-high"), "claude-opus-5-5"), (ran) => {
       expect(Exit.isSuccess(ran.exit)).toBe(true)
       expect(ran.prompts).toEqual(["write it"])
     }))
@@ -96,9 +118,11 @@ describe("the antigravity tool's gate", () => {
         heartbeat: () => never,
         release: () => never,
       }
-      const words = yield* answer(Option.some(source), { action: "gate", model: "gemini-4-argon-high" })
-      expect(words).toContain(THREE)
-      expect(words).toContain('"gemini-4-argon-high"')
+      for (const model of ["gemini-4-hydrogen-high", "gemini-4-argon-high"]) {
+        const words = yield* answer(Option.some(source), { action: "gate", model })
+        expect(words).toContain(THREE)
+        expect(words).toContain(`"${model}"`)
+      }
       expect(yield* Ref.get(asked)).toBe(0)
     }))
 })

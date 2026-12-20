@@ -102,7 +102,7 @@ export const exhausted = (resetAt: string): TurnEnd => ({
  * once it runs out) after `gate` opens, so a test can hold a worker mid-turn; each open counts while its scope lasts.
  */
 /** The models the double's agy offers. */
-export const OFFERED: ReadonlyArray<string> = ["gemini-4-neon-high", "gemini-4-hydrogen-high"]
+export const OFFERED: ReadonlyArray<string> = ["gemini-4-neon-high", "gemini-helium-high"]
 
 export const layer = (seen: Seen, script: ReadonlyArray<TurnEnd>, gate: Effect.Effect<void> = Effect.void) => {
   const next = Ref.makeUnsafe(0)

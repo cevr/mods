@@ -47,7 +47,7 @@ const Load = Schema.Struct({ sessionId: Schema.String })
 const decodeLoad = Schema.decodeUnknownOption(Load)
 
 /** The models the fake offers. */
-const FAKE_MODELS: ReadonlyArray<string> = ["gemini-fake", "gemini-4-neon-high", "gemini-4-hydrogen-high"]
+const FAKE_MODELS: ReadonlyArray<string> = ["gemini-fake", "gemini-4-neon-high", "gemini-helium-high"]
 /** The list it offers here, read once from FAKE_AGY_MODELS (comma-separated, a generated list) when set, else FAKE_MODELS. */
 const offeredAt = (set: Option.Option<string>): ReadonlyArray<string> =>
   Option.getOrElse(Option.map(set, (list) => list.split(",").map((model) => model.trim()).filter((model) => model !== "")), () => FAKE_MODELS)
