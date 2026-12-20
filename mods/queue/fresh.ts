@@ -18,7 +18,7 @@ import { acknowledgedOf, digestOf, due, GAP_MS, hashesOf, keyOf, type Linked, no
 import { type Lost, QueueHost, QueueStore, type Root } from "./service.ts"
 
 /** How often the plugin sweeps, and how long after it starts the first pass runs. */
-export const SWEEP_EVERY = "4 minutes"
+export const SWEEP_EVERY = "10 minutes"
 export const FIRST_AFTER = "5 minutes"
 /** A root session that has not changed in this long is left alone: nobody is reading its queue. */
 export const ACTIVE_MS = 24 * 60 * 60_000
