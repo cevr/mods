@@ -10,7 +10,7 @@
 // from one process to the other, and a carry in larger than CARRY_CAP_BYTES fails with a named reason before the box's
 // workspace is used. Uncommitted changes in the box do not come home: a boxed subagent commits its work.
 import { Effect, Option, Stream } from "effect"
-import type { BoxName, ExecResult, Instabox, InstaboxFailure } from "./instabox.ts"
+import type { BoxName, BoxStreamIo, BoxStreamResult, ExecResult, Instabox, InstaboxFailure } from "./instabox.ts"
 import { BOX_UNIT, BOX_WORKSPACE } from "./place.ts"
 import type { Ran, Run } from "./process/run.ts"
 import type { BoxWorkspace, RecordedConfig } from "./record.ts"
@@ -110,6 +110,16 @@ export const carry = (instabox: Instabox, home: Run): Carry => {
   const execIn = (box: BoxName, what: string, argv: ReadonlyArray<string>): Effect.Effect<ExecResult, BoxFailed> =>
     instabox.exec(box, argv).pipe(Effect.mapError((error) => new BoxFailed({ reason: `${what}: ${error.kind}` })))
   const atHome = (cwd: string, what: string, argv: ReadonlyArray<string>, stdin?: Uint8Array) => Effect.flatMap(home(cwd, argv, stdin), ok(what))
+  const runStream = <A, R>(
+    box: BoxName,
+    what: string,
+    argv: ReadonlyArray<string>,
+    io: BoxStreamIo<A, BoxFailed, R>,
+  ): Effect.Effect<BoxStreamResult<A>, BoxFailed, R> => {
+    const stream = Option.fromUndefinedOr(instabox.stream)
+    if (Option.isNone(stream)) return Effect.fail(new BoxFailed({ reason: `${what}: this instabox seam cannot stream a carry` }))
+    return stream.value(box, argv, io).pipe(Effect.mapError((error) => toBox(error, what)))
+  }
   const atHomeText = (cwd: string, what: string, argv: ReadonlyArray<string>) => Effect.map(atHome(cwd, what, argv), text)
   const gitConfig = (directory: string, key: string, fallback: string) =>
     Effect.map(home(directory, ["git", "config", key]), (ran) => Option.getOrElse(Option.liftPredicate(text(ran), (value) => ran.exitCode === 0 && value !== ""), () => fallback))
@@ -130,12 +140,10 @@ export const carry = (instabox: Instabox, home: Run): Carry => {
           ),
           Stream.takeUntil(() => over),
         )
-        const boxRan = yield* instabox
-          .stream(box, boxArgv, {
-            stdin: limited,
-            stdout: (out) => Stream.mkString(Stream.decodeText(out.pipe(Stream.mapError((error) => new BoxFailed({ reason: `${what} in the box: ${error.message}` }))))),
-          })
-          .pipe(Effect.mapError((error) => toBox(error, what)))
+        const boxRan = yield* runStream(box, what, boxArgv, {
+          stdin: limited,
+          stdout: (out) => Stream.mkString(Stream.decodeText(out.pipe(Stream.mapError((error) => new BoxFailed({ reason: `${what} in the box: ${error.message}` }))))),
+        })
         // Past the cap the home process is stopped here (its scope closes) before it is awaited: never let a large
         // stream keep writing into a pipe nobody reads.
         if (over) return yield* tooLarge(what)
@@ -155,23 +163,21 @@ export const carry = (instabox: Instabox, home: Run): Carry => {
   const receive = (box: BoxName, what: string, cwd: string, boxArgv: ReadonlyArray<string>, homeArgv: ReadonlyArray<string>) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const boxRan = yield* instabox
-          .stream(box, boxArgv, {
-            stdout: (out) =>
-              Effect.gen(function* () {
-                const sink = yield* home.spawn(cwd, homeArgv, out)
-                const [err, code] = yield* Effect.all(
-                  [
-                    Stream.mkString(Stream.decodeText(sink.stderr.pipe(Stream.mapError((error) => new BoxFailed({ reason: `${what}: ${error.message}` }))))),
-                    sink.exitCode.pipe(Effect.mapError((error) => new BoxFailed({ reason: `${what}: ${error.message}` }))),
-                  ],
-                  { concurrency: 2 },
-                )
-                if (code !== 0) return yield* new BoxFailed({ reason: `${what}: exit ${code} ${err.trim()}` })
-                return true as const
-              }),
-          })
-          .pipe(Effect.mapError((error) => toBox(error, what)))
+        const boxRan = yield* runStream(box, what, boxArgv, {
+          stdout: (out) =>
+            Effect.gen(function* () {
+              const sink = yield* home.spawn(cwd, homeArgv, out)
+              const [err, code] = yield* Effect.all(
+                [
+                  Stream.mkString(Stream.decodeText(sink.stderr.pipe(Stream.mapError((error) => new BoxFailed({ reason: `${what}: ${error.message}` }))))),
+                  sink.exitCode.pipe(Effect.mapError((error) => new BoxFailed({ reason: `${what}: ${error.message}` }))),
+                ],
+                { concurrency: 2 },
+              )
+              if (code !== 0) return yield* new BoxFailed({ reason: `${what}: exit ${code} ${err.trim()}` })
+              return true as const
+            }),
+        })
         if (boxRan.exitCode !== 0) return yield* new BoxFailed({ reason: `${what} in the box: exit ${boxRan.exitCode} ${boxRan.stderr.trim()}` })
       }),
     )

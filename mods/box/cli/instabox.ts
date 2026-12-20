@@ -105,7 +105,7 @@ export const cliInstabox = Effect.gen(function* () {
     })
 
   /** Run argv in the box over ssh with stdin/stdout streamed; nothing of unbounded size is held whole. */
-  const stream: Instabox["stream"] = (box, argv, io) =>
+  const stream: NonNullable<Instabox["stream"]> = (box, argv, io) =>
     Effect.scoped(
       Effect.gen(function* () {
         const config = yield* configOf(box)

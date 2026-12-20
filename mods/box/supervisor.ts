@@ -257,7 +257,11 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         Effect.gen(function* () {
           const prepared = yield* Effect.exit(
             Effect.gen(function* () {
-              for (const diskGb of Option.toArray(Option.fromUndefinedOr(entry.config.diskGb))) yield* Effect.mapError(instabox.resize(entry.name, diskGb), failedWith)
+              for (const diskGb of Option.toArray(Option.fromUndefinedOr(entry.config.diskGb))) {
+                const resize = Option.fromUndefinedOr(instabox.resize)
+                if (Option.isNone(resize)) return yield* new BoxFailed({ reason: `diskGb ${diskGb}: this instabox seam cannot resize the box's disk` })
+                yield* Effect.mapError(resize.value(entry.name, diskGb), failedWith)
+              }
               for (const carry of Option.toArray(Option.fromUndefinedOr(options.carry))) yield* carry.into(entry.name, entry.config)
             }),
           )

@@ -54,7 +54,7 @@ export interface FakeScript {
   /** Runs a box's exec for real (a scratch directory per box, dir.fixture.ts) in place of the tiny shell below. */
   readonly run?: BoxRun
   /** A streaming override of the seam's stream (tests); otherwise run's stream, else the tiny shell. */
-  readonly stream?: Instabox["stream"]
+  readonly stream?: NonNullable<Instabox["stream"]>
   readonly resizeFails?: (box: BoxName, diskGb: number) => boolean
 }
 

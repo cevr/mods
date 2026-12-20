@@ -149,14 +149,14 @@ export interface BoxStreamResult<A> {
 export interface Instabox {
   readonly create: (spec: BoxSpec) => Effect.Effect<BoxName, InstaboxFailure>
   readonly exec: (box: BoxName, argv: ReadonlyArray<string>, stdin?: string) => Effect.Effect<ExecResult, InstaboxFailure>
-  /** Run argv in the box with streamed bytes: nothing of unbounded size is held whole (carry.ts). */
-  readonly stream: <A, E = never, R = never>(
+  /** Run argv in the box with streamed bytes: nothing of unbounded size is held whole (carry.ts). Absent on a seam that only execs. */
+  readonly stream?: <A, E = never, R = never>(
     box: BoxName,
     argv: ReadonlyArray<string>,
     io: BoxStreamIo<A, E, R>,
   ) => Effect.Effect<BoxStreamResult<A>, InstaboxFailure | E, R>
-  /** Grow the box's root disk to diskGb GiB (instabox resize --disk). */
-  readonly resize: (box: BoxName, diskGb: number) => Effect.Effect<void, InstaboxFailure>
+  /** Grow the box's root disk to diskGb GiB (instabox resize --disk). Absent on a seam that never creates boxes. */
+  readonly resize?: (box: BoxName, diskGb: number) => Effect.Effect<void, InstaboxFailure>
   readonly remove: (box: BoxName) => Effect.Effect<void, InstaboxFailure>
   readonly list: () => Effect.Effect<ReadonlyArray<BoxInfo>, InstaboxFailure>
 }
