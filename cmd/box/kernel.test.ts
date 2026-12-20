@@ -193,6 +193,27 @@ describe("a boxed child's kernel", () => {
       expect(yield* fs.exists(box + "/.box/kernel/VERSION")).toBe(true)
       expect(yield* fs.exists(box + "/.box/kernel/kept")).toBe(true)
       expect(fake.calls.filter((each) => each.op === "exec" && (each.argv ?? []).includes("install")).length).toBe(1)
+      // What the cell commits in its box and writes to its unit (by the box's own path) comes home at hand-back.
+      yield* workers.start(session, workspace)
+      const work = yield* workers.evaluate(session, {
+        source: [
+          'import { writeFileSync, mkdirSync } from "node:fs"',
+          'writeFileSync("from-cell.txt", "made by the cell\\n")',
+          'Bun.spawnSync(["/bin/sh", "-c", "git add from-cell.txt && git -c user.name=cell -c user.email=cell@example.invalid commit -q -m from-the-cell"]).exitCode',
+          'mkdirSync(process.env.HOME + "/.box/unit", { recursive: true })',
+          'writeFileSync(process.env.HOME + "/.box/unit/round-1-request.md", "ready from the box\\n")',
+          '"done"',
+        ].join("\n"),
+        tools,
+        call,
+      })
+      expect([work.ok, work.display]).toEqual([true, expect.stringContaining("done")])
+      yield* workers.stop(session)
+      yield* wired.event("session.step.ended", CHILD)
+      yield* wired.idle(CHILD, 0)
+      expect(fake.boxes.size).toBe(0)
+      expect(yield* ok(run, workspace, "git", "log", "--format=%s", "-1")).toBe("from-the-cell")
+      expect(yield* fs.readFileString(unit + "/round-1-request.md")).toBe("ready from the box\n")
       yield* Effect.sync(() => void delete process.env[HOME_ONLY])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   120_000)

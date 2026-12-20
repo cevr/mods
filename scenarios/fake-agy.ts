@@ -44,6 +44,7 @@ const decodeSelected = Schema.decodeUnknownOption(Selected)
 const SetModel = Schema.Struct({ sessionId: Schema.String, modelId: Schema.String })
 const decodeSetModel = Schema.decodeUnknownOption(SetModel)
 const Load = Schema.Struct({ sessionId: Schema.String })
+const decodeFolder = Schema.decodeUnknownOption(Schema.Struct({ cwd: Schema.String }))
 const decodeLoad = Schema.decodeUnknownOption(Load)
 
 /** The models the fake offers. */
@@ -155,6 +156,25 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
       return yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 500, outputTokens: 20, thoughtTokens: 0, cachedReadTokens: 0, totalTokens: 520 } } })
     }
     if (code.includes("HANG")) return
+    // A prompt holding ASK-CLIENT-HANDS asks the client for its own file system and terminal, as an agent whose
+    // built-in tools reach for a client's may, and answers with what the client said to each; SAY-CWD answers with the
+    // folder its session was opened on. Neither runs a cell.
+    if (code.includes("ASK-CLIENT-HANDS") || code.includes("SAY-CWD")) {
+      const asks = code.includes("ASK-CLIENT-HANDS")
+        ? [
+            ["fs/read_text_file", { sessionId, path: "/nonexistent/loop-probe-x/read" }],
+            ["fs/write_text_file", { sessionId, path: "/nonexistent/loop-probe-x/write", content: "x" }],
+            ["terminal/create", { sessionId, command: "/usr/bin/touch", args: ["/nonexistent/loop-probe-x/terminal"] }],
+          ] as const
+        : []
+      const said: Array<string> = code.includes("SAY-CWD") ? [`cwd=${Option.getOrElse(Option.fromUndefinedOr(folders.get(sessionId)), () => "")}`] : []
+      for (const [method, params] of asks) {
+        const answer = yield* client.ask(method, params)
+        said.push(`${method}=${Option.match(Option.fromUndefinedOr(answer.error), { onNone: () => `served ${JSON.stringify(answer.result ?? null)}`, onSome: (error) => error.message })}`)
+      }
+      yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: said.join("\n") } } } })
+      return yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 0, totalTokens: 110 } } })
+    }
     const once = path.join(geminiDir, "fake-crashed-once")
     const crashOnce = code.includes("CRASH-ONCE") && !(yield* fs.exists(once).pipe(Effect.orElseSucceed(() => false)))
     if (crashOnce) yield* fs.writeFileString(once, "").pipe(Effect.orDie)
@@ -203,6 +223,10 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
 
   // Each agy process names its own conversation, as agy does: a cell call says which worker it is for.
   const conversation = `conv-fake-${(yield* Random.nextInt).toString(36)}`
+  // The folder each conversation was opened (or loaded) on, as session/new and session/load name it.
+  const folders = new Map<string, string>()
+  const opened = (sessionId: string, params: Message["params"]) =>
+    Effect.sync(() => void Option.map(decodeFolder(params), (said) => folders.set(sessionId, said.cwd)))
 
   const onMessage = (message: Message) =>
     Option.match(Option.fromUndefinedOr(message.id), {
@@ -211,10 +235,10 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
         if (Option.isNone(Option.fromUndefinedOr(message.method))) return client.settle(id, message)
         if (message.method === "initialize") return client.send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
         if (message.method === "session/new")
-          return Match.value(signed).pipe(
+          return Effect.andThen(opened(conversation, message.params), Match.value(signed).pipe(
             Match.when(true, () => client.send({ id, result: { sessionId: conversation, models: { currentModelId: "gemini-4-neon-high", availableModels: offered.map((modelId) => ({ modelId, name: modelId })) }, _meta: { antigravity: { tier: { name: "Free" } } } } })),
             Match.orElse(() => client.send({ id, error: { code: -32000, message: "Authentication required" } })),
-          )
+          ))
         if (message.method === "session/set_model")
           return Option.match(Option.filter(decodeSetModel(message.params), (said) => offered.includes(said.modelId)), {
             onNone: () => client.send({ id, error: { code: -32602, message: "unknown model" } }),
@@ -226,6 +250,7 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
             onSome: (said) =>
               Effect.gen(function* () {
                 yield* log({ load: said.sessionId })
+                yield* opened(said.sessionId, message.params)
                 const known = yield* fs.exists(kept(said.sessionId)).pipe(Effect.orElseSucceed(() => false))
                 if (!signed || !known) return yield* client.send({ id, error: { code: -32002, message: `no conversation ${said.sessionId}` } })
                 return yield* client.send({ id, result: { models: { currentModelId: "gemini-4-neon-high", availableModels: offered.map((modelId) => ({ modelId, name: modelId })) } } })
