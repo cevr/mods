@@ -19,8 +19,9 @@
 //   its window resets, a rate limit for its `retry-after`, a rejected token
 //   until the host refreshes it, a failed sign-in for as long as the provider
 //   says. A window read as exhausted holds it until that reset.
-import { Option, Schema } from "effect"
+import { Match, Option, Schema } from "effect"
 import type { AccountPoolState } from "./account-pool.ts"
+import type { LaunchReservation } from "./launch-queue.ts"
 import type { Grown } from "./lifetimes.ts"
 import { rankPlacement, type PlacementSlot } from "./placement.ts"
 import type { AccountStatus, Hold, SessionAccount } from "./status.ts"
@@ -246,6 +247,45 @@ const liveSessions = (state: AccountPoolState, now: number, rules: Rules): Map<s
   for (const [sessionID, mark] of Object.entries(state.runs))
     if (now - mark.at < PIN_IDLE_MS) where.set(sessionID, mark.credentialID)
   return where
+}
+
+const PENDING_PREFIX = "\u0000pending-launch:"
+
+/**
+ * A view of the pool's state with admitted starts that have not made their first request
+ * counted as live on their reserved login (`rank`, `status`). `skipSession` leaves that
+ * session's own reservation out: its placement weighs it directly, not through the session's cache mark.
+ */
+export const withPendingLaunches = (
+  state: AccountPoolState,
+  pending: ReadonlyArray<LaunchReservation>,
+  now: number,
+  rules: Rules,
+  skipSession?: string,
+): AccountPoolState => {
+  if (pending.length === 0) return state
+  const recent = { ...state.recent }
+  const runs = { ...state.runs }
+  let changed = false
+  for (const launch of pending) {
+    const owner = Option.fromUndefinedOr(launch.sessionID)
+    if (Option.exists(owner, (id) => id === skipSession)) continue
+    const key = Option.getOrElse(owner, () => `${PENDING_PREFIX}${launch.launchID}`)
+    const live = Option.exists(owner, (id) => {
+      const cached = Option.fromUndefinedOr(state.recent[id])
+      const running = Option.fromUndefinedOr(state.runs[id])
+      return Option.exists(cached, (mark) => cacheLives(rules, mark, now)) || Option.exists(running, (mark) => now - mark.at < PIN_IDLE_MS)
+    })
+    if (live) continue
+    const mark = { credentialID: launch.credentialID, at: now }
+    recent[key] = mark
+    runs[key] = mark
+    changed = true
+  }
+  return Match.value(changed).pipe(
+    Match.when(true, () => ({ ...state, recent, runs })),
+    Match.orElse(() => state),
+  )
 }
 
 /**

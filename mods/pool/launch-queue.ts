@@ -23,6 +23,17 @@ export const MIN_GAP_MS = LAUNCH_SPACING_MS / 2
 /** How long a slot stays out after its time: a latch may wake late, and its launch still keeps the others spaced. */
 export const SLOT_LINGER_MS = 60_000
 
+export interface LaunchReservation {
+  /** The host-qualified launch identity. */
+  readonly launchID: string
+  /** The login admission reserved for this start. */
+  readonly credentialID: string
+  /** When it was admitted. */
+  readonly at: number
+  /** The child session the host bound to the launch, once named (`bindLaunch`). */
+  readonly sessionID?: string
+}
+
 export interface LaunchQueue {
   /** When the last launch was admitted. */
   readonly admittedAt: number
@@ -30,9 +41,11 @@ export interface LaunchQueue {
   readonly slots: ReadonlyArray<number>
   /** The reopenings held starts were given, each once; none older than SLOT_LINGER_MS. */
   readonly reopenings: ReadonlyArray<number>
+  /** The logins admitted starts hold until their first request or their launch timeout. */
+  readonly reservations: ReadonlyArray<LaunchReservation>
 }
 
-export const EMPTY: LaunchQueue = { admittedAt: Number.NEGATIVE_INFINITY, slots: [], reopenings: [] }
+export const EMPTY: LaunchQueue = { admittedAt: Number.NEGATIVE_INFINITY, slots: [], reopenings: [], reservations: [] }
 
 /** Whether launches at `now` are spaced: a slot is out, or a held start's reopening has come and not long passed. */
 const spaced = (queue: LaunchQueue, now: number) =>
@@ -78,3 +91,46 @@ export const hold = (queue: LaunchQueue, answer: Pace, now: number): LaunchQueue
 
 /** The queue after a launch at `now` took the slot `slot` without asking the pace. */
 export const take = (queue: LaunchQueue, slot: number, now: number): LaunchQueue => taken(queue, slot, now)
+
+/** The admissions still reserved at `now`: their launch timeout has not passed. */
+const liveReservations = (queue: LaunchQueue, now: number, timeoutMs: number): ReadonlyArray<LaunchReservation> =>
+  queue.reservations.filter((reservation) => now - reservation.at < timeoutMs)
+
+/** The reservations still out at `now` (accounts.ts counts them on their logins). */
+export const pendingOn = (queue: LaunchQueue, now: number, timeoutMs: number): ReadonlyArray<LaunchReservation> =>
+  liveReservations(queue, now, timeoutMs)
+
+/** The reservation of a launch id, while it is out. */
+export const reservedOn = (queue: LaunchQueue, launchID: string, now: number, timeoutMs: number): Option.Option<LaunchReservation> =>
+  Arr.findFirst(liveReservations(queue, now, timeoutMs), (reservation) => reservation.launchID === launchID)
+
+/** The reservation of a bound child session, while it is out. */
+export const reservedFor = (queue: LaunchQueue, sessionID: string, now: number, timeoutMs: number): Option.Option<LaunchReservation> =>
+  Arr.findFirst(liveReservations(queue, now, timeoutMs), (reservation) => reservation.sessionID === sessionID)
+
+/** The queue with `reservation` out, the old ones past their timeout dropped. */
+export const reserve = (queue: LaunchQueue, reservation: LaunchReservation, now: number, timeoutMs: number): LaunchQueue =>
+  ({ ...queue, reservations: [...liveReservations(queue, now, timeoutMs).filter((each) => each.launchID !== reservation.launchID), reservation] })
+
+/** The queue after the host named `launchID`'s child: its reservation now answers to that session. */
+export const bind = (queue: LaunchQueue, launchID: string, sessionID: string, now: number, timeoutMs: number): LaunchQueue => {
+  const active = liveReservations(queue, now, timeoutMs)
+  const found = Arr.findFirst(active, (reservation) => reservation.launchID === launchID)
+  return Option.match(found, {
+    onNone: () => Match.value(active.length === queue.reservations.length).pipe(
+      Match.when(true, () => queue),
+      Match.orElse(() => ({ ...queue, reservations: active })),
+    ),
+    onSome: () => ({
+      ...queue,
+      reservations: active.map((reservation) => Match.value(reservation.launchID === launchID).pipe(
+        Match.when(true, () => ({ ...reservation, sessionID })),
+        Match.orElse(() => reservation),
+      )),
+    }),
+  })
+}
+
+/** The queue after the bound child session `sessionID`'s reservation is released, at its first request or timeout. */
+export const release = (queue: LaunchQueue, sessionID: string, now: number, timeoutMs: number): LaunchQueue =>
+  ({ ...queue, reservations: liveReservations(queue, now, timeoutMs).filter((reservation) => reservation.sessionID !== sessionID) })
