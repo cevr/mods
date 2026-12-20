@@ -24,9 +24,9 @@
 // (usage_update: 1800 tokens in context), and it reports the call as
 // agy does (tool_call pending, tool_call_update in_progress, then completed or failed with the cell's text). With FAKE_AGY_OLD=1 it is an agy older than the plugin:
 // it refuses every flag and exits 1. FAKE_AGY_HINT=after|before adds a hint line after (or before) the error line of the
-// old agy and of a signed-out `agy usage --json`.
+// old agy and of a signed-out `agy usage --json`. FAKE_AGY_USAGE_NOW=1 dates its usage sample's resets from now.
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Array as Arr, Config, Console, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Random, Ref, Schema, Stdio, Stream } from "effect"
+import { Array as Arr, Clock, Config, Console, DateTime, Deferred, Effect, FileSystem, Match, Option, Path, Queue, Random, Ref, Schema, Stdio, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { decodeLine, encodeLine, type Message } from "../mods/acp-agent/acp.ts"
 import { McpConfig, SERVER } from "../mods/acp-agent/home.ts"
@@ -328,8 +328,25 @@ const errorLines = (line: string) =>
   })
 const HINT = "Run 'agy --help' for usage."
 
+/** When the sample was recorded: its resets are this far ahead of it. */
+const RECORDED_AT = DateTime.toEpochMillis(DateTime.makeUnsafe("2026-12-01T18:44:39Z"))
 /**
- * `agy usage --json`: the recorded sample when signed in; signed out, nothing on stdout, agy's line on stderr and
+ * The sample `agy usage --json` answers: as recorded, or with FAKE_AGY_USAGE_NOW=1 every reset moved by the time since
+ * it was recorded, so a host on the real clock (a proof on the built host) reads it as fresh.
+ */
+const sampleNow = Effect.gen(function* () {
+  if (!(yield* Config.Boolean("FAKE_AGY_USAGE_NOW").pipe(Config.withDefault(false)))) return sample
+  const shift = (yield* Clock.currentTimeMillis) - RECORDED_AT
+  const moved = (at: string) =>
+    Option.getOrElse(
+      Option.map(DateTime.make(at), (when) => DateTime.formatIso(DateTime.add(when, { milliseconds: shift })).replace(/\.\d{3}Z$/, "Z")),
+      () => at,
+    )
+  return sample.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g, moved)
+})
+
+/**
+ * `agy usage --json`: the recorded sample when signed in (FAKE_AGY_USAGE_NOW=1: its resets dated from now); signed out, nothing on stdout, agy's line on stderr and
  * exit 1 (measured, agy 1.5.22, an empty HOME, stdin /dev/null).
  */
 const usageCommand = Effect.gen(function* () {
@@ -341,7 +358,7 @@ const usageCommand = Effect.gen(function* () {
     yield* errorLines("Error: fetch failed: connect ECONNREFUSED")
     return yield* Effect.sync(() => void (process.exitCode = 1))
   }
-  if (yield* signedIn) return yield* Stream.make(`${sample}\n`).pipe(Stream.run(stdio.stdout()))
+  if (yield* signedIn) return yield* Stream.make(`${yield* sampleNow}\n`).pipe(Stream.run(stdio.stdout()))
   yield* errorLines("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.")
   return yield* Effect.sync(() => void (process.exitCode = 1))
 })
