@@ -67,8 +67,9 @@ const source = (readText: (file: string) => string) => (file: string) => readTex
 
 const SCENARIOS = sources("scenarios/*.ts")
 const PLUGINS = [...sources("mods/**/*.{ts,tsx}"), ...sources("cmd/**/*.{ts,tsx}")]
-/** The server plugin entries OpenCode loads: each `cmd/` package's `server.ts`. */
-const SERVERS = sources("cmd/*/server.ts")
+/** The server plugin entries OpenCode loads: each `cmd/` package's `server.ts` and each `mods/` package's. */
+const SERVER_ENTRIES = [...sources("cmd/*/server.ts"), ...sources("mods/*/server.ts")]
+const SERVERS = SERVER_ENTRIES
 
 describe("runtime imports", () => {
   test("a checkout in a directory named oxlint-* is not the lint tool", () => {
@@ -109,6 +110,11 @@ describe("runtime imports", () => {
   test("no server plugin reaches a fork package OpenCode does not provide", () => {
     expect(SERVERS.length).toBeGreaterThan(0)
     expect(SERVERS.flatMap((seed) => breaches(seed, FORK_ONLY))).toEqual([])
+  })
+
+  test("the tree's import walk seeds every server plugin entry, cmd and mod", () => {
+    const seeded = SEEDS.filter(({ host }) => host === "server").flatMap(({ glob }) => sources(glob))
+    expect(SERVER_ENTRIES.filter((file) => !seeded.includes(file))).toEqual([])
   })
 
   // A build's plugin tree (mods/update/filestore/trees.ts) holds its own install and no link into the

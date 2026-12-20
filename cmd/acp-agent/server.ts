@@ -7,7 +7,6 @@
 // through. Every worker runs in the plugin's scope: the server's stop ends
 // each worker's agy process group.
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
-import { KNOWLTON } from "@dotfiles/decider/sabbath"
 import { type Paths, writeHome } from "@dotfiles/opencode-acp-agent/filesystem/home"
 import * as Model from "@dotfiles/opencode-acp-agent/model"
 import * as OpenCodeCells from "@dotfiles/opencode-acp-agent/opencode/cells"
@@ -124,7 +123,7 @@ export const live = (ctx: Plugin.Context, options: Options, paths: Paths): Layer
     ProcessAgents.layer({ argv: argvOf(options), prepare, env: {} }).pipe(
       Layer.provideMerge(OpenCodeGroups.layer(ctx.storage, processes, SELF)),
     ),
-    OpenCodeCells.layer(ctx, KNOWLTON),
+    OpenCodeCells.layer(ctx),
     OpenCodeSessions.layer(ctx),
     OpenCodePool.layer(ctx),
     OpenCodePool.paceLayer,

@@ -21,7 +21,7 @@
 //   session's own request with one short prompt, written to no history.
 import type { Plugin } from "@opencode/plugin/effect"
 import { Clock, DateTime, Effect, Layer, Option, Schema } from "effect"
-import { KNOWLTON, type Place, rest } from "@dotfiles/decider/sabbath"
+import { currentPlace, type Place, rest } from "@dotfiles/decider/sabbath"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { readHeldSend } from "@dotfiles/opencode-pool/refuse"
 import { type Verification, WaitingOn } from "../keep-warm.ts"
@@ -243,7 +243,7 @@ export const heardIdle = (waits: WaitsLog, sessionID: string, subagent: boolean,
 }
 
 /** Whether `t` falls in the Sabbath's rest at the place, and the current or next rest's span. */
-export const restOf = (t: number, place: Place = KNOWLTON) => rest(t, place)
+export const restOf = (t: number, place: Place = currentPlace()) => rest(t, place)
 
 /** What waitingOf reads of a session at a decision. */
 export interface WaitFacts {
@@ -359,7 +359,7 @@ export const hostFrom = (
   ctx: Plugin.Context,
   replace: Partial<Pick<WarmHost["Service"], "ping" | "spent">> = {},
   waits: WaitsLog = makeWaits(),
-  place: Place = KNOWLTON,
+  place: Place = currentPlace(),
 ): Layer.Layer<WarmHost> =>
   Layer.succeed(
     WarmHost,

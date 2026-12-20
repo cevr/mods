@@ -9,15 +9,15 @@ import { plannedShare, SABBATH_RESERVE } from "./working-time.ts"
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
-// The rest after Wednesday 2 December 2026: Friday's sunset at Knowlton to 30 minutes after Saturday's.
+// The rest after Wednesday 2 December 2026: 15 minutes before Friday's sunset at Knowlton to 15 minutes after Saturday's.
 const sabbath = rest(Date.parse("2026-12-02T12:00:00Z"))
 const LENGTH = sabbath.end - sabbath.start
 // A week that resets the Monday after it: the whole rest lies inside.
 const resetAt = sabbath.end + 2 * DAY
 const from = resetAt - WEEK
 
-test("the rest after 2 December 2026 runs from Friday's sunset to half an hour after Saturday's", () => {
-  expect(Math.floor(sabbath.start)).toBe(Date.parse("2026-12-04T21:08:41.861Z"))
+test("the rest after 2 December 2026 runs from 15 minutes before Friday's sunset to 15 minutes after Saturday's", () => {
+  expect(Math.floor(sabbath.start)).toBe(Date.parse("2026-12-04T20:53:41.861Z"))
   expect(LENGTH / HOUR).toBeCloseTo(24.5, 1)
 })
 

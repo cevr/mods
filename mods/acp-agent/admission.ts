@@ -1,6 +1,6 @@
 // Whether an agy worker may run now, and on which login. Every hold latches:
 // the start waits for the hold to open and never fails. In order:
-// - the Sabbath (and the half hour after it) holds every agy worker, as it
+// - the Sabbath (and the 15-minute margins around it) holds every agy worker, as it
 //   holds every subagent;
 // - a login a turn found signed out, or out of quota until a time, is passed
 //   over, and a host whose agy cannot run (none, or too old) holds every start
@@ -24,7 +24,7 @@
 //   first, and the start says so.
 // No count is written here: the pool's width is the only bound.
 import { Array as Arr, Option, Order, Schema } from "effect"
-import { rest, type Place } from "@dotfiles/decider/sabbath"
+import { currentPlace, rest, type Place } from "@dotfiles/decider/sabbath"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { READ_EVERY_MS, SIGN_IN_TICK_MS } from "./logins.ts"
 
@@ -134,7 +134,7 @@ export const UNREAD = "agy usage not read yet since the pool started: this start
 export interface Situation {
   readonly now: number
   readonly logins: ReadonlyArray<Seat>
-  readonly place: Place
+  readonly place?: Place
   readonly pool: Option.Option<PoolWidth>
   /** The model the start asks for, when it names one: a login that refused it is passed over for it alone. */
   readonly model?: string
@@ -180,7 +180,7 @@ const byRoom = Order.combineAll<Room>([Order.flip(Order.mapInput(Order.Number, (
 /** Decide a start in `situation`: the Sabbath first, then what turns found of the logins, then the pool's widths. */
 export const admit = (situation: Situation): Admission => {
   const { now } = situation
-  const rested = rest(now, situation.place)
+  const rested = rest(now, situation.place ?? currentPlace())
   if (rested.on) return held("sabbath", "It is the Sabbath; agent work resumes after it.", Option.some(rested.end))
   const notSetUp = Arr.head(situation.logins.flatMap((seat) => Option.toArray(seat.unavailable)))
   const all = situation.logins.filter((seat) => Option.isNone(seat.unavailable))

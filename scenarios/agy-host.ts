@@ -12,7 +12,6 @@
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import { Config, Context, Duration, Effect, FileSystem, Layer, Match, Path, Schedule } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { KNOWLTON } from "../decider/sabbath.ts"
 import { readFakeAgyLog } from "./fake-agy-log.ts"
 import { writeHome } from "../mods/acp-agent/filesystem/home.ts"
 import * as FilesystemLogins from "../mods/acp-agent/filesystem/logins.ts"
@@ -63,7 +62,7 @@ const main = Effect.gen(function* () {
   const seen = yield* makeSeen
   const cli = ProcessCli.layer(["env", `FAKE_AGY_LOG=${log}`, "FAKE_AGY_USAGE_HANGS=1", "bun", fake])
   const agents = ProcessAgents.layer({ argv: ["bun", fake], prepare: (geminiDir) => Effect.orDie(writeHome(paths, geminiDir, "bun", "You are a test worker.")), env: {} })
-  const services = yield* Layer.build(Layer.provideMerge(Model.layer({ place: KNOWLTON }), Layer.mergeAll(Layer.provideMerge(agents, around(seen)), cli, FilesystemLogins.layer(logins))))
+  const services = yield* Layer.build(Layer.provideMerge(Model.layer({}), Layer.mergeAll(Layer.provideMerge(agents, around(seen)), cli, FilesystemLogins.layer(logins))))
   const workers = Context.get(services, Model.Workers)
   // A teardown held ahead of the plugin's scope: added after it, so run before it.
   yield* Effect.addFinalizer(() =>

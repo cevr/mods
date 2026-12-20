@@ -215,6 +215,7 @@ export const COMMANDS: ReadonlyArray<Command> = [
  */
 export const SEEDS: ReadonlyArray<{ readonly glob: string; readonly host: Host }> = [
   { glob: "cmd/*/server.ts", host: "server" },
+  { glob: "mods/*/server.ts", host: "server" },
   { glob: "cmd/*/tui.{ts,tsx}", host: "tui" },
   ...COMMANDS.map(({ path }) => ({ glob: path, host: "bun" as const })),
 ]
@@ -225,6 +226,8 @@ export const SEEDS: ReadonlyArray<{ readonly glob: string; readonly host: Host }
  * configs (`--tree`), the only place plugin entries are written, and gives a plugin its options.
  */
 export const SERVER_PLUGINS: ReadonlyArray<string> = [
+  // The Sabbath's one configured place first, so every other mod reads it through currentPlace() at load.
+  "sabbath",
   "anthropic-auth",
   "pool",
   // The digest's log owner goes before its writers (orchestrate, queue, questions), so their first lines find its RPC.

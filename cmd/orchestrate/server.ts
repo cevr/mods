@@ -30,7 +30,7 @@
  *   compaction reads. Every compaction keeps the files, the step and the
  *   user's instructions word for word; the orchestrator, and an agent the
  *   `checkpoint` option names `derived`, gets the view of its log instead.
- * - Sabbath: from Friday sunset to 30 minutes after Saturday's at the owner's
+ * - Sabbath: 15 minutes before Friday's sunset to 15 minutes after Saturday's at the configured
  *   place, no subagent starts and a running subagent's next tool call is
  *   refused so it ends its turn. The main session answers as always. A
  *   subagent's turn (a pool's wake, say) and a root's turn the server resumed
@@ -46,7 +46,7 @@
  * - `ledgerBinary`: the `orchestrate` binary, default `~/.local/bin/orchestrate`. One missing, too old or refused
  *   fails no call: the writes wait, and the status says `ledger unavailable: <why>` once a session.
  * - `now`: a fixed time (ISO 8601) for the Sabbath clock, for tests.
- * - `place`: `{ name, lat, lon, timeZone }` for the Sabbath, default Knowlton, QC.
+ * - `place`: `{ name, lat, lon, timeZone }` an explicit override for the Sabbath (default the place the Sabbath mod configures).
  * - `fullAgent`: true lets an untyped or general call run as asked.
  * - `indexTrigger`: test only; registers the retention index's trigger (mods/orchestrate/retention-index.ts `TRIGGER`):
  *   the location's entry written on request. Default off.
@@ -243,7 +243,8 @@ import { roleLifetime } from "@dotfiles/opencode-pool/lifetimes"
 import { AGY, type Step } from "@dotfiles/opencode-orchestrate/described"
 import { stepOf } from "@dotfiles/opencode-orchestrate/step"
 import { requestHeldUntil } from "@dotfiles/opencode-orchestrate/restart-hold"
-import { KNOWLTON, local, Place, rest } from "@dotfiles/opencode-orchestrate/sabbath"
+import { currentPlace } from "@dotfiles/decider/sabbath"
+import { local, Place, rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import {
   type CallLog,
   LedgerPlace,
@@ -324,7 +325,7 @@ export const Options = Schema.Struct({
   /** The `orchestrate` binary: one missing, too old or refused leaves the plugin running, and its status says why. */
   ledgerBinary: Schema.String.pipe(withDefault(DEFAULT_LEDGER_BINARY)),
   now: Schema.optional(Instant),
-  place: Place.pipe(withDefault<Place>(KNOWLTON)),
+  place: Schema.optional(Place),
   fullAgent: Schema.Boolean.pipe(withDefault(false)),
   indexTrigger: Schema.optional(Schema.Boolean),
   /** Test only: how soon a ledger that failed is tried again (process/ledger-store.ts `retryMs`); default 30 s. */
@@ -886,8 +887,10 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         Effect.mapError((error) => new Error(`dotfiles-opencode.orchestrate: invalid options: ${error.message}`)),
         Effect.orDie,
       )
+      // The configured place through the one accessor, unless a test's options name one.
+      const place = Option.getOrElse(Option.fromUndefinedOr(options.place), currentPlace)
       // A subagent held by its provider past a minute is told to the session that started it, once (held-notice.ts).
-      yield* HeldNotices.run(ctx, { ...HeldNotices.defaults(options.place), now: Option.fromUndefinedOr(options.now) })
+      yield* HeldNotices.run(ctx, { ...HeldNotices.defaults(place), now: Option.fromUndefinedOr(options.now) })
       // Each session's background work of its own, as its last idle listed it: a step that went idle with a
       // shell still running has not ended.
       const backgrounds = new Map<string, number>()
@@ -961,7 +964,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const start: LatchesLive.Start = (request) =>
         footed(request.agent, Option.some(request.child), `${SPAWNED}\n${request.prompt}`).pipe(Effect.flatMap((prompt) => Effect.andThen(listed, run(request, prompt))))
       const config = {
-        place: options.place,
+        place: place,
         fullAgent: options.fullAgent,
         ...(options.now === undefined ? {} : { now: options.now }),
         ...(options.codex === false ? {} : { codex: { providers: options.codex.providers, ...(options.codex.pool === undefined ? {} : { pool: options.codex.pool }) } }),
@@ -970,8 +973,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         Layer.mergeAll(
           Model.layer(config),
           Model.verdictLayer,
-          Model.idleLayer({ place: options.place, ...(options.now === undefined ? {} : { now: options.now }) }),
-          Model.driftLayer({ place: options.place, ...(options.now === undefined ? {} : { now: options.now }) }),
+          Model.idleLayer({ place: place, ...(options.now === undefined ? {} : { now: options.now }) }),
+          Model.driftLayer({ place: place, ...(options.now === undefined ? {} : { now: options.now }) }),
         ).pipe(Layer.provideMerge(externals(ctx, options, start)), Layer.provideMerge(ledgerLayer)),
       )
       const orchestrate = Context.get(services, Model.Orchestrate)
@@ -1676,12 +1679,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       yield* ctx.session.hook("model.request", (event) =>
         Effect.gen(function* () {
           const at = yield* sabbathClock
-          if (!rest(at, options.place).on) return
+          if (!rest(at, place).on) return
           const subagent = Predicate.isNotUndefined(yield* sessions.parentOf(event.sessionID))
           const messages: ReadonlyArray<unknown> = yield* ctx.session.context({ sessionID: event.sessionID }).pipe(Effect.orElseSucceed(() => []))
-          const held = requestHeldUntil(subagent, messages, at, options.place)
+          const held = requestHeldUntil(subagent, messages, at, place)
           if (Option.isNone(held)) return
-          yield* Effect.logInfo(`orchestrate: ${event.sessionID}'s turn, ${held.value.by} in the Sabbath, waits until ${local(held.value.until, options.place)}`)
+          yield* Effect.logInfo(`orchestrate: ${event.sessionID}'s turn, ${held.value.by} in the Sabbath, waits until ${local(held.value.until, place)}`)
           yield* Effect.sleep(held.value.until - at)
         }),
       )
@@ -1950,7 +1953,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             }
             if (child === undefined || answer === undefined) return executeOwned(input, progressed)
             latched.delete(child)
-            return heldAnswer(ctx, answer, options.place)
+            return heldAnswer(ctx, answer, place)
           }
         }),
       )
@@ -2603,10 +2606,10 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
 
       yield* ctx.tool.hook("execute.before", (event) => {
         const call = { sessionID: event.sessionID, callID: event.id }
-        if (event.tool !== SUBAGENT) return orchestrate.useTool({ call, tool: event.tool }).pipe(Effect.mapError((rejection) => refusal(event.tool, rejection, options.place)))
+        if (event.tool !== SUBAGENT) return orchestrate.useTool({ call, tool: event.tool }).pipe(Effect.mapError((rejection) => refusal(event.tool, rejection, place)))
         const key = noteKey(event.sessionID, event.id, event.input)
         return orchestrate.startSubagent({ call, from: event.agent, messageID: event.messageID, input: event.input }).pipe(
-          Effect.mapError((rejection) => refusal(event.tool, rejection, options.place)),
+          Effect.mapError((rejection) => refusal(event.tool, rejection, place)),
           Effect.flatMap((outcome) => {
             if (Option.isNone(outcome) || !isObject(event.input)) return Effect.succeed(outcome)
             const routed = outcome.value._tag === "LatchedStart" ? outcome.value.latched : outcome.value

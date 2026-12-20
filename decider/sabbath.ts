@@ -1,28 +1,98 @@
 // The Sabbath at a place: from sunset on Friday to sunset on Saturday, its days counted in the place's time zone, and
-// the half hour after it when no agent works yet (the rest). A copy of the Claude Code sabbath mod's pure part
-// (dotfiles claude/mods/sabbath/hooks/sabbath.ts), so both hosts keep the same hours. The one definition every mod
-// shares: orchestrate refuses agent work over the rest (mods/orchestrate/sabbath.ts), the pool paces a week over the
-// working time around it (mods/pool/working-time.ts).
-import { DateTime, Option, Schema } from "effect"
+// the rest around it (BEFORE_MS before Friday's sunset to AFTER_MS after Saturday's sunset, when no agent works). A copy
+// of the Claude Code sabbath mod's pure part (dotfiles claude/mods/sabbath/hooks/sabbath.ts), so both hosts keep the same
+// hours. The one definition every mod shares: orchestrate refuses agent work over the rest (mods/orchestrate/sabbath.ts),
+// the pool paces a week over the working time around it (mods/pool/working-time.ts). The Sabbath mod configures the
+// place in the server; every process reads it through the package entry's currentPlace() (decider/sabbath-config).
+import { DateTime, Effect, Option, Schema } from "effect"
+
+const validTimeZone = Schema.makeFilter<string>((timeZone) => Option.isSome(DateTime.zoneMakeNamed(timeZone)), {
+  message: "must be an IANA time zone",
+})
 
 /** Where the Sabbath is kept: its coordinates for sunset, its time zone for the days. */
 export const Place = Schema.Struct({
-  name: Schema.String,
-  lat: Schema.Finite,
-  lon: Schema.Finite,
-  timeZone: Schema.String,
+  name: Schema.NonEmptyString,
+  lat: Schema.Finite.check(Schema.isBetween({ minimum: -90, maximum: 90 })),
+  lon: Schema.Finite.check(Schema.isBetween({ minimum: -180, maximum: 180 })),
+  timeZone: Schema.String.check(validTimeZone),
 })
 export interface Place extends Schema.Schema.Type<typeof Place> {}
 
-/** The owner's location. */
+/** The owner's location, the default when no place is configured. */
 export const KNOWLTON: Place = { name: "Knowlton, QC", lat: 45.2167, lon: -72.5167, timeZone: "America/Toronto" }
 
-/** Whether `t` falls in a Sabbath (or a rest), and when the current or next one starts and ends. */
+/** The plugin's options do not name a valid place. */
+export class InvalidPlace extends Schema.TaggedError<InvalidPlace>()("InvalidPlace", { message: Schema.String }) {}
+
+/** A plugin option value: a place, a `{ place }` object, or any JSON value the decoder checks. */
+export type PlaceOption = Place | { readonly place: Place } | Schema.Json
+
+const NestedPlace = Schema.Struct({ place: Place })
+const decodeNested = Schema.decodeUnknownEffect(NestedPlace)
+const decodePlace = Schema.decodeUnknownEffect(Place)
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+const failedPlace = (error: { readonly message: string }) => new InvalidPlace({ message: `dotfiles-opencode.sabbath: invalid place: ${error.message}` })
+
+/** The place the options name, or why they do not: absent is Knowlton, a bad field is named, never a silent fallback. */
+export const placeOf = (raw?: PlaceOption): Effect.Effect<Place, InvalidPlace> => {
+  const given = Option.fromUndefinedOr(raw)
+  if (Option.isNone(given)) return Effect.succeed(defaultPlace())
+  const record = decodeRecord(given.value)
+  if (Option.isSome(record) && Object.keys(record.value).length === 0) return Effect.succeed(defaultPlace())
+  const nested = Option.isSome(record) && Object.keys(record.value).includes("place")
+  const decoded = Effect.gen(function* () {
+    if (nested) {
+      const found = yield* decodeNested(given.value)
+      return found.place
+    }
+    return yield* decodePlace(given.value)
+  })
+  return decoded.pipe(Effect.mapError(failedPlace))
+}
+
+// The one configured place every consumer reads, shared by every copy of the decider in the process (the OpenCode
+// server loads each mod as its own plugin, and the Sabbath mod sets it from its options).
+const PLACE_KEY = Symbol.for("dotfiles.decider.sabbath.place")
+const storedPlace = (): Option.Option<Place> =>
+  Option.match(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(globalThis, PLACE_KEY)), {
+    onNone: () => Option.none(),
+    onSome: (descriptor) => Schema.decodeUnknownOption(Place)(descriptor.value),
+  })
+const writeStored = (value: {} | Place): void => {
+  Object.defineProperty(globalThis, PLACE_KEY, { value, configurable: true, writable: true })
+}
+
+/** The default place when none is configured: Knowlton, QC. */
+export const defaultPlace = (): Place => KNOWLTON
+
+/** The place configured in this process (the Sabbath mod's options), if any. */
+export const configuredPlace = (): Option.Option<Place> => storedPlace()
+
+/** The place configured in this process, or Knowlton, QC when none is configured (the pure default; the package entry reads the config). */
+export const currentPlace = (): Place => Option.getOrElse(storedPlace(), () => KNOWLTON)
+
+/** Set the place every consumer reads; the Sabbath mod calls this once at load from its options. */
+export const configurePlace = (place: Place): void => {
+  writeStored(place)
+}
+
+/** Forget the configured place, back to the default: tests only. */
+export const resetPlace = (): void => {
+  writeStored({})
+}
+
+/** Whether `t` falls in a Sabbath (or its rest), and when the current or next one starts and ends. */
 export interface Span {
   readonly on: boolean
   readonly start: number
   readonly end: number
 }
+
+/** How long before Friday's sunset the rest starts: 15 minutes. */
+export const BEFORE_MS = 15 * 60e3
+/** How long after Saturday's sunset the rest ends: 15 minutes. */
+export const AFTER_MS = 15 * 60e3
 
 const DAY = 864e5
 const rad = Math.PI / 180
@@ -81,7 +151,7 @@ const shift = (y: number, m: number, d: number, k: number) => {
 const toFriday = (weekday: number) => Option.getOrElse(Option.as(Option.liftPredicate(weekday, (day) => day === 6), -1), () => 5 - weekday)
 
 /** Whether `t` falls in the Sabbath, and when the current or next one starts and ends. */
-export function sabbath(t: number, place: Place = KNOWLTON): Span {
+export function sabbath(t: number, place: Place = currentPlace()): Span {
   const { y, m, d, weekday } = localDay(t, place.timeZone)
   const friday = shift(y, m, d, toFriday(weekday))
   const start = sunset(...friday, place)
@@ -92,16 +162,13 @@ export function sabbath(t: number, place: Place = KNOWLTON): Span {
   return { on: false, start: sunset(...next, place), end: sunset(...shift(...next, 1), place) } satisfies Span
 }
 
-/** Agent work starts again this long after Saturday's sunset. */
-export const AFTER_MS = 30 * 60e3
-
 /**
- * The rest at `t`: the Sabbath and the AFTER_MS after it, when no agent works.
- * `end` is when work starts again; off the rest, `start` and `end` are the next one's.
+ * The rest at `t`: from BEFORE_MS before Friday's sunset to AFTER_MS after Saturday's sunset, when no agent works.
+ * `start` and `end` are that window's; off the rest, they are the next window's.
  */
-export function rest(t: number, place: Place = KNOWLTON): Span {
-  const last = sabbath(t - AFTER_MS, place)
-  if (t >= last.start && t - AFTER_MS < last.end) return { on: true, start: last.start, end: last.end + AFTER_MS } satisfies Span
-  const s = sabbath(t, place)
-  return { on: s.on, start: s.start, end: s.end + AFTER_MS } satisfies Span
+export function rest(t: number, place: Place = currentPlace()): Span {
+  const s = sabbath(t - AFTER_MS, place)
+  if (t >= s.start - BEFORE_MS && t < s.end + AFTER_MS) return { on: true, start: s.start - BEFORE_MS, end: s.end + AFTER_MS } satisfies Span
+  const n = sabbath(t, place)
+  return { on: false, start: n.start - BEFORE_MS, end: n.end + AFTER_MS } satisfies Span
 }

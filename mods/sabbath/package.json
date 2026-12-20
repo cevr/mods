@@ -1,0 +1,15 @@
+{
+  "name": "@dotfiles/opencode-sabbath",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The Sabbath mod for OpenCode: one configured place for the rest window, the hour-before notice and the hard cutoff at rest start.",
+  "exports": {
+    "./*": "./*.ts",
+    "./server": "./server.ts"
+  },
+  "dependencies": {
+    "@dotfiles/decider": "workspace:*",
+    "@dotfiles/opencode-wake": "workspace:*"
+  }
+}
