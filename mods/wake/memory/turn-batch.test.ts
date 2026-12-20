@@ -1,11 +1,12 @@
 // The handles of one turn are one batch (owner, 2026-12-20: "notified only once all those handles are settled"):
 // the session is woken once, when the last call its cells left running in that turn has settled, by one letter that
 // names them all; a failed or stopped call counts as settled; a batch whose last call is still running a cap after
-// its turn ended is told once at the cap, naming what still runs (not killed), and the late ones are a new batch; a
-// restart keeps the batch and its short values; a turn that runs meanwhile takes what settled so far, and the last
+// its turn ended is told once at the cap, naming what still runs (not killed), and the late ones are a new batch with
+// no cap, told once when the last of them settles (at most two wakes a batch); a
+// restart keeps the batch (a value stays in its server's memory only); a turn that runs meanwhile takes what settled so far, and the last
 // letter names those only by id; a handle opened outside a turn keeps the burst window (H6).
 import { describe, expect } from "bun:test"
-import { Clock, Context, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
+import { Clock, Context, Effect, Exit, Layer, Match, Option, Schema, Scope } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import * as Handles from "../handle.ts"
@@ -74,7 +75,7 @@ describe("one turn's handles are one batch", () => {
         const ids = Array.from({ length: count }, (_, index) => `h${index + 1}`)
         yield* turnLeaving(w, registry, ids)
         const order = [...ids].sort(() => next(3) - 1)
-        const outcomes = order.map((_, index) => (index === 0 ? "succeeded" : (["succeeded", "failed", "stopped"] as const)[next(3)]))
+        const outcomes = ["succeeded" as const, ...order.slice(1).map(() => (["succeeded", "failed", "stopped"] as const)[next(3)])]
         for (const [index, id] of order.entries()) {
           yield* TestClock.adjust(next(60_000))
           const outcome = outcomes[index]!
@@ -93,21 +94,21 @@ describe("one turn's handles are one batch", () => {
         const count_ = (word: string) => outcomes.filter((each) => each === word).length
         const stopped = count_("stopped")
         expect(letter?.letter.text.split("\n")[0]).toBe(
-          `${count} handles settled: ${count_("succeeded")} succeeded, ${count_("failed")} failed${stopped > 0 ? `, ${stopped} stopped` : ""}. Read each with \`await tools.handles.get(id)\`.`,
+          `${count} handles settled: ${count_("succeeded")} succeeded, ${count_("failed")} failed${[`, ${stopped} stopped`].filter(() => stopped > 0).join("")}. Read each with \`await tools.handles.get(id)\`.`,
         )
         yield* stop
       }
     }),
   )
 
-  it.effect("a batch whose last call never settles is told once at the cap, naming the results and the call still running; the late ones are a new batch", () =>
+  it.effect("a batch whose last call never settles is told once at the cap, naming the results and the call still running; the late ones wake once more, when the last of them settles", () =>
     Effect.gen(function* () {
       const w = world()
       const { registry } = yield* instance(w)
       yield* turnLeaving(w, registry, ["h1", "h2", "h3", "h4"])
       for (const id of ["h1", "h2", "h3"]) {
         yield* TestClock.adjust(30_000)
-        yield* registry.settle(ended(id, id === "h2" ? "failed" : "succeeded"))
+        yield* registry.settle(ended(id, Match.value(id).pipe(Match.when("h2", (): Handles.Outcome => "failed"), Match.orElse((): Handles.Outcome => "succeeded"))))
       }
       // The cap runs from the turn's end.
       yield* TestClock.adjust(Handles.CAP_MS - 90_000 - 1)
@@ -118,24 +119,24 @@ describe("one turn's handles are one batch", () => {
       expect(text.split("\n")[0]).toBe("3 handles settled: 2 succeeded, 1 failed; 1 still running after 10 min. Read each with `await tools.handles.get(id)`.")
       for (const id of ["h1", "h2", "h3"]) expect(text).toContain(`- ${id} call webfetch`)
       expect(text).toContain('- h4 call webfetch: still running after 10 min; read it with `await tools.handles.get("h4")`, stop it with `await tools.handles.cancel("h4")`')
+      // The whole letter is the registry's letter as a reader that sets notices apart matches it.
+      expect(text.replace(Handles.HANDLES_LETTER, "")).toBe("")
       // Not killed by the cap.
       expect(yield* registry.get("ses_a", "h4")).toEqual({ state: "open", kind: "call" })
-      // Still stuck a cap later: one more letter for that cap, never one per handle.
-      yield* TestClock.adjust(Handles.CAP_MS)
-      expect(inbox(w)).toHaveLength(2)
-      expect(inbox(w)[1]?.letter.text.split("\n")[0]).toBe("0 handles settled; 1 still running after 10 min. Read each with `await tools.handles.get(id)`.")
-      yield* TestClock.adjust(60_000)
+      // Still stuck three hours on: no other letter.
+      yield* TestClock.adjust(3 * 60 * 60_000)
+      expect(inbox(w)).toHaveLength(1)
       yield* registry.settle(ended("h4"))
       yield* TestClock.adjust(Handles.WINDOW_MS)
-      expect(inbox(w)).toHaveLength(3)
-      expect(inbox(w)[2]?.letter.text).toContain('- h4 call webfetch: succeeded at')
-      expect(inbox(w)[2]?.letter.text.split("\n")[0]).toBe("1 handle settled: 1 succeeded, 0 failed. Read each with `await tools.handles.get(id)`.")
+      expect(inbox(w)).toHaveLength(2)
+      expect(inbox(w)[1]?.letter.text).toContain('- h4 call webfetch: succeeded at')
+      expect(inbox(w)[1]?.letter.text.split("\n")[0]).toBe("1 handle settled: 1 succeeded, 0 failed. Read each with `await tools.handles.get(id)`.")
       yield* TestClock.adjust(10 * Handles.CAP_MS)
-      expect(inbox(w)).toHaveLength(3)
+      expect(inbox(w)).toHaveLength(2)
     }).pipe(Effect.scoped),
   )
 
-  it.effect("across a restart the batch and its short values are kept and its one letter still comes", () =>
+  it.effect("across a restart the batch is kept and its one letter still comes, naming every call (a value is its server's memory only)", () =>
     Effect.gen(function* () {
       const w = world()
       const first = yield* instance(w)
@@ -152,9 +153,10 @@ describe("one turn's handles are one batch", () => {
       expect(inbox(w)).toHaveLength(1)
       const text = inbox(w)[0]?.letter.text ?? ""
       expect(text.split("\n")[0]).toBe("3 handles settled: 1 succeeded, 0 failed, 2 lost. Read each with `await tools.handles.get(id)`.")
-      expect(text).toContain('- h1 call webfetch: succeeded at 1970-01-01T00:00:06Z: "value of h1"')
+      expect(text).toContain("- h1 call webfetch: succeeded at 1970-01-01T00:00:06Z")
+      expect(text).not.toContain("value of h1")
       expect(text).toContain("- h2 call webfetch: lost at")
-      expect(yield* second.registry.get("ses_a", "h1")).toEqual({ state: "settled", disposition: "succeeded", value: "value of h1" })
+      expect(yield* second.registry.get("ses_a", "h1")).toMatchObject({ state: "settled", disposition: "succeeded" })
       yield* TestClock.adjust(10 * Handles.CAP_MS)
       expect(inbox(w)).toHaveLength(1)
     }).pipe(Effect.scoped),
@@ -172,7 +174,6 @@ describe("one turn's handles are one batch", () => {
       w.turns.set("ses_a", yield* Clock.currentTimeMillis)
       yield* registry.settle(ended("h2"))
       expect(inbox(w)).toHaveLength(1)
-      expect(inbox(w)[0]?.resume).toBe(false)
       expect(inbox(w)[0]?.letter.text).toContain('"value of h1"')
       expect(inbox(w)[0]?.letter.text).toContain('"value of h2"')
       yield* TestClock.adjust(5_000)

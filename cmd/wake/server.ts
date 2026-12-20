@@ -357,6 +357,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
             location: ctx.location.directory,
             live: server.live,
             busy: OpenCodeCourier.busyOf(ctx),
+            turn: OpenCodeCourier.turnOf(ctx),
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
             processes: HandleProcesses.processes,
           }),
@@ -364,6 +365,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       )
       const wakes = Context.get(services, Model.WakesModel)
       const registry = Context.get(services, Registry.Registry)
+      const turnEnded = (sessionID: string) => Clock.currentTimeMillis.pipe(Effect.flatMap((at) => registry.ended(sessionID, at)), Effect.ignoreCause)
 
       yield* ctx.tool.transform((editor) => {
         // The wake tools replace OpenCode's automation tools: an automation fires by prompting its session with its
@@ -453,6 +455,8 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
               "session.moved",
               "session.unarchived",
               "session.execution.interrupted",
+              "session.execution.succeeded",
+              "session.execution.failed",
               "shell.created",
             ],
           })
@@ -465,9 +469,13 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
               case "session.unarchived":
                 return registry.unpark(event.data.sessionID).pipe(Effect.ignoreCause)
               // H10: the owner's stop of a running session cancels its open handles; no letter follows.
+              // A turn's end starts the caps of the batches of calls its turns left running (H12).
+              case "session.execution.succeeded":
+              case "session.execution.failed":
+                return turnEnded(event.data.sessionID)
               case "session.execution.interrupted":
-                if (event.data.reason !== "user") return Effect.void
-                return registry.stopped(event.data.sessionID).pipe(Effect.ignoreCause)
+                if (event.data.reason !== "user") return turnEnded(event.data.sessionID)
+                return registry.stopped(event.data.sessionID).pipe(Effect.andThen(turnEnded(event.data.sessionID)), Effect.ignoreCause)
               case "session.inbox.delivered":
                 return wakes.read(event.data.inboxID).pipe(Effect.ignoreCause)
               case "session.tool.success":

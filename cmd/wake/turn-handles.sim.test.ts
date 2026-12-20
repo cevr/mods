@@ -15,7 +15,7 @@ const SECOND = 1_000
 
 const loaded = (world: World.World) => world.load(Plugins.wake(world), { directory: WORK, options: { backstop: "off" } })
 const letters = (world: World.World, session: string) =>
-  world.messages(session).filter((message) => message.type === "synthetic" && message.metadata["source"] === "handles")
+  world.messages(session).filter((message): message is Extract<World.Message, { readonly type: "synthetic" }> => message.type === "synthetic" && message.metadata["source"] === "handles")
 const turns = (world: World.World, session: string) => world.asked().filter((request) => request.sessionID === session && request.kind === "primary").length
 const rpc = (world: World.World, method: string, input: Parameters<World.World["rpc"]>[2]) => world.rpc(Handles.HANDLES, method, input)
 const idle = (world: World.World, session: string) => world.until(() => world.sessions.get(session)?.running !== true, 60 * SECOND, 100)
@@ -52,7 +52,7 @@ describe("one turn's handles, one wake", () => {
         for (const end of ends) {
           yield* world.advance(end.at - now)
           now = end.at
-          yield* rpc(world, "settle", { id: end.id, outcome: end.failed ? "failed" : "succeeded", value: `wrote ${end.id}` })
+          yield* rpc(world, "settle", { id: end.id, outcome: ["succeeded", "failed"][Number(end.failed)] ?? "succeeded", value: `wrote ${end.id}` })
           if (end !== ends.at(-1)) expect(letters(world, session)).toEqual([])
         }
         yield* world.advance(5 * SECOND)
@@ -60,7 +60,7 @@ describe("one turn's handles, one wake", () => {
         yield* world.advance(30 * 60 * SECOND)
         expect(letters(world, session)).toHaveLength(1)
         expect(turns(world, session)).toBe(before + 1)
-        const text = letters(world, session)[0]?.type === "synthetic" ? (letters(world, session)[0] as { readonly text: string }).text : ""
+        const text = letters(world, session)[0]?.text ?? ""
         const failed = ends.filter((end) => end.failed).length
         expect(text.split("\n")[0]).toBe(`10 handles settled: ${10 - failed} succeeded, ${failed} failed. Read each with \`await tools.handles.get(id)\`.`)
         for (const id of ids) expect(text).toMatch(new RegExp(`\\b${id}\\b`))
@@ -69,7 +69,7 @@ describe("one turn's handles, one wake", () => {
     )
 
   simulationTest(
-    "four calls of one turn, one never ending: one letter at the cap naming the three results and the one still running",
+    "four calls of one turn, one never ending: one letter at the cap naming the three results and the one still running, and no other in three hours",
     Effect.gen(function* () {
       const world = World.make({ seed: 21, script: () => World.say("Noted.") })
       yield* loaded(world)
@@ -86,11 +86,16 @@ describe("one turn's handles, one wake", () => {
       yield* idle(world, session)
       expect(letters(world, session)).toHaveLength(1)
       expect(turns(world, session)).toBe(before + 1)
-      const text = (letters(world, session)[0] as { readonly text: string }).text
+      const text = letters(world, session)[0]?.text ?? ""
       expect(text.split("\n")[0]).toBe("3 handles settled: 3 succeeded, 0 failed; 1 still running after 10 min. Read each with `await tools.handles.get(id)`.")
       for (const id of ["h_1", "h_2", "h_3"]) expect(text).toContain(`- ${id} call commitments`)
       expect(text).toContain("- h_4 call commitments: still running after 10 min")
       expect(yield* rpc(world, "get", { sessionID: session, id: "h_4" })).toEqual({ state: "open", kind: "call" })
+      // Three hours on, still running: no other handles wake.
+      yield* world.advance(3 * 60 * 60 * SECOND)
+      yield* idle(world, session)
+      expect(letters(world, session)).toHaveLength(1)
+      expect(turns(world, session)).toBe(before + 1)
     }),
     simulationBudget(60_000),
   )
