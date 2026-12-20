@@ -162,6 +162,28 @@ describe("lifetime", () => {
   })
 })
 
+test("a segment carrying a cache breakpoint keeps the ttl the request sent it with, Anthropic's 5 minutes when the marker names none", () => {
+  const request = {
+    tools: [
+      { name: "shell", input_schema: { type: "object" } },
+      { name: "read", input_schema: { type: "object" }, cache_control: { type: "ephemeral", ttl: "1h" } },
+    ],
+    system: [
+      { type: "text", text: "One." },
+      { type: "text", text: "Two.\n\nThree.", cache_control: { type: "ephemeral", ttl: "1h" } },
+    ],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      { role: "assistant", content: [{ type: "text", text: "hello", cache_control: { type: "ephemeral" } }] },
+    ],
+  }
+  expect(segments(request).flatMap((segment) => (segment.ttlMs === undefined ? [] : [[segment.label, segment.ttlMs]]))).toEqual([
+    ["tool read", 3_600_000],
+    ["system[1] ¶2", 3_600_000],
+    ["messages[1] assistant part 0 (text)", 300_000],
+  ])
+})
+
 test("hash tells apart texts that differ in one character", () => {
   expect(hash("Today is Friday")).not.toBe(hash("Today is Fridax"))
   expect(hash("same")).toBe(hash("same"))

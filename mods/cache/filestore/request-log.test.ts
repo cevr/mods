@@ -29,6 +29,40 @@ describe("the JSONL ledger", () => {
     expect(parse("")).toEqual([])
   })
 
+  test("property: rows decode with or without the breakpoint fields, old rows unchanged and new ones whole", () => {
+    const causes = ["first", "hit", "uncached", "model", "expired", "login", "compaction", "prefix", "unchanged"] as const
+    let seed = 12345
+    const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648) / 2_147_483_648
+    const pick = <T,>(values: ReadonlyArray<T>): T => values[Math.floor(next() * values.length)]!
+    const scopes = ["tools", "system", "messages"] as const
+    const someBreakpoints = () => Array.from({ length: 1 + Math.floor(next() * 4) }, () => ({
+      scope: pick(scopes),
+      ttlMs: pick([300_000, 3_600_000] as const),
+    }))
+    for (let index = 0; index < 200; index++) {
+      const withBreakpoints = index % 2 === 0
+      const base = {
+        at: 1_700_000_000_000 + Math.floor(next() * 1_000_000),
+        host: pick(["mac", "workbox"] as const),
+        sessionID: `ses_${index}`,
+        kind: pick(["primary", "compaction"] as const),
+        agent: pick(["build", "implementor"] as const),
+        model: "anthropic/claude-x",
+        ttlMs: pick([300_000, 3_600_000] as const),
+        prompt: 300_000,
+        read: Math.floor(next() * 5_000),
+        write: 318_733,
+        cause: pick(causes),
+      }
+      const row = withBreakpoints
+        ? { ...base, breakpoints: someBreakpoints(), previousBreakpoints: someBreakpoints() }
+        : base
+      const decoded = parse(`${JSON.stringify(row)}\n`)
+      expect(decoded).toEqual([row])
+      if (!withBreakpoints) expect("breakpoints" in decoded[0]!).toBe(false)
+    }
+  })
+
   test("a kept request that does not decode reads as none, and a session id that is no plain word is kept nowhere", async () => {
     const path = join(scratch, "kept/ledger.jsonl")
     mkdirSync(join(scratch, "kept/last"), { recursive: true })
