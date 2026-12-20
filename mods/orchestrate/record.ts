@@ -226,6 +226,10 @@ export const EvidenceData = Schema.TaggedUnion({
 export type EvidenceData = typeof EvidenceData.Type
 
 /** What happened, by its type (the event table's `type`), with the fields the fold copies (its `data`). */
+/** A row as a reopen puts it back: the reason it had when its decision closed it. */
+export const Restored = Schema.Struct({ reason: Opt(ReasonData) })
+export interface Restored extends Schema.Schema.Type<typeof Restored> {}
+
 export const Happening = Schema.TaggedUnion({
   promised: {
     title: Schema.String,
@@ -240,7 +244,7 @@ export const Happening = Schema.TaggedUnion({
     evidence: Opt(EvidenceData),
     filing: Opt(FilingIdentity),
   },
-  deferred: { reason: ReasonData, evidence: Opt(EvidenceData) },
+  deferred: { reason: ReasonData, evidence: Opt(EvidenceData), reviewBy: Opt(Schema.String) },
   assigned: { ownerLane: Schema.String, ownerSession: Opt(Schema.String), after: Schema.Array(AfterItem), reviewBy: Schema.String },
   ordered: {},
   released: {},
@@ -248,7 +252,8 @@ export const Happening = Schema.TaggedUnion({
   claimed: { head: Schema.String, handBack: Schema.Int },
   landed: { commit: Schema.String },
   decided: { why: Schema.String, notice: Schema.Boolean, outsideRun: Opt(Schema.Boolean), reason: ReasonData, evidence: Opt(EvidenceData) },
-  reopened: { outsideRun: Opt(Schema.Boolean) },
+  /** With `restored`, the row is put back as its decision found it (its owner, waits and reason); without, an older reopen's: open, unowned, no reason. */
+  reopened: { outsideRun: Opt(Schema.Boolean), restored: Opt(Restored) },
   /** An owner-answer placeholder closed by the plugin in the add that splits it into parts (its `plan`): `placed`. */
   placed: { parts: Schema.Array(Schema.String) },
   woke: { root: Schema.String },
@@ -399,7 +404,7 @@ const commitmentChange = (event: RecordEvent, draft: Draft) => (row: Commitment)
       imported: () => row,
       imported_history: () => row,
       invariant_declared: () => row,
-      deferred: (happened) => touched(row, event.at, { reason: Option.some(happened.reason) }),
+      deferred: (happened) => touched(row, event.at, { reason: Option.some(happened.reason), reviewBy: Option.orElse(happened.reviewBy, () => row.reviewBy) }),
       placed: (happened) => touched(row, event.at, { state: "decided", decidedWhy: Option.some(`placed in its parts: ${happened.parts.join(", ")}`), reason: Option.none(), unreasonedClose: Option.some("placed" as const) }),
       assigned: (happened) =>
         touched(row, event.at, {
@@ -425,8 +430,11 @@ const commitmentChange = (event: RecordEvent, draft: Draft) => (row: Commitment)
           reason: Option.some(happened.reason),
           unreasonedClose: Option.none(),
         }),
-      reopened: () =>
-        touched(row, event.at, { ...UNOWNED, state: "open", head: Option.none(), landedCommit: Option.none(), decidedWhy: Option.none(), noticeUntil: Option.none(), noticeBy: Option.none(), noticeOutsideRun: false, reason: Option.none(), unreasonedClose: Option.none() }),
+      reopened: (happened) =>
+        Option.match(happened.restored, {
+          onSome: (restored) => touched(row, event.at, { state: "open", decidedWhy: Option.none(), noticeUntil: Option.none(), noticeBy: Option.none(), noticeOutsideRun: false, reason: restored.reason, unreasonedClose: Option.none() }),
+          onNone: () => touched(row, event.at, { ...UNOWNED, state: "open", head: Option.none(), landedCommit: Option.none(), decidedWhy: Option.none(), noticeUntil: Option.none(), noticeBy: Option.none(), noticeOutsideRun: false, reason: Option.none(), unreasonedClose: Option.none() }),
+        }),
       woke: () => touched(row, event.at, { wokeAt: Option.some(event.at) }),
       seen: () => touched(row, event.at, { noticeUntil: Option.none(), noticeBy: Option.none(), noticeOutsideRun: false }),
       word_given: () => row,
@@ -538,15 +546,16 @@ export const Command = Schema.TaggedUnion({
     observed: Opt(ReceiptSeen),
   },
   /** Keep an open commitment open, with why it waits: changes its standing's reason, never closes it. */
-  defer: { id: Schema.String, reason: ReasonData, observed: Opt(ReceiptSeen), asked: Opt(QuestionSeen) },
+  defer: { id: Schema.String, reason: ReasonData, observed: Opt(ReceiptSeen), asked: Opt(QuestionSeen), reviewBy: Opt(Ms) },
   assign: { id: Schema.String, ownerLane: Schema.String, ownerSession: Opt(Schema.String), after: Schema.Array(AfterItem), reviewBy: Opt(Ms) },
   order: { ownerLane: Schema.String, ids: Schema.Array(Schema.String) },
   release: { id: Schema.String },
   /** `asked`: the owner question an owner-question guarantee names, as the questions plugin answered for it: never a caller's input. */
-  decide: { id: Schema.String, why: Schema.String, reason: ReasonData, asked: Opt(QuestionSeen) },
+  decide: { id: Schema.String, why: Schema.String, reason: ReasonData, asked: Opt(QuestionSeen), observed: Opt(ReceiptSeen), landed: Opt(Schema.String) },
   /** A repository-local invariant the root declares, its document as the evidence reader found it in git. */
   invariant: { id: Schema.String, anchor: Schema.String, observed: DocumentSeen },
-  reopen: { id: Schema.String },
+  /** `restored`: the row as its decision found it (its reason then), read from its history by the plugin: never a caller's input. */
+  reopen: { id: Schema.String, restored: Opt(Restored) },
   word: { run: Schema.String, word: Schema.String },
   seen: { id: Schema.String },
   hand_back: {
@@ -900,7 +909,7 @@ const heldHappening = (where: Where, happening: Happening): Held<Happening> =>
           ]),
           () => happening,
         ),
-      deferred: (happened) => Result.map(Result.all([heldReason(where, happened.reason), heldEvidence(where, happened.evidence)]), () => happening),
+      deferred: (happened) => Result.map(Result.all([heldReason(where, happened.reason), heldEvidence(where, happened.evidence), heldOpt(where, "commitment.review_by", happened.reviewBy)]), () => happening),
       invariant_declared: (happened) =>
         Result.map(
           Result.all([held(where, "invariant.doc_path", happened.docPath), held(where, "invariant.anchor", happened.anchor), held(where, "invariant.blob", happened.blob), held(where, "invariant.commit_sha", happened.commit)]),
@@ -914,7 +923,7 @@ const heldHappening = (where: Where, happening: Happening): Held<Happening> =>
       landed: (happened) => Result.map(held(where, "commitment.landed_commit", happened.commit), () => happening),
       decided: (happened) =>
         Result.map(Result.all([held(where, "commitment.decided_why", happened.why), heldReason(where, happened.reason), heldEvidence(where, happened.evidence)]), ([why, , evidence]): Happening => Happening.cases.decided.make({ ...happened, why, evidence })),
-      reopened: () => Result.succeed(happening),
+      reopened: (happened) => Result.map(heldReasonOpt(where, Option.flatMap(happened.restored, (each) => each.reason)), () => happening),
       woke: (happened) => Result.map(held(where, "woke.root", happened.root), () => happening),
       seen: () => Result.succeed(happening),
       word_given: () => Result.succeed(happening),
@@ -1090,7 +1099,8 @@ const questionChecked = (reasonClass: ReasonData["reasonClass"], ref: string, as
  * question the questions plugin answered for (`asked`): answered for a guarantee, open for a dependency. Answers the
  * evidence the event keeps, or why not.
  */
-const reasonChecked = (snapshot: Snapshot, self: Option.Option<string>, reason: ReasonData, observed: Option.Option<ReceiptSeen>, asked: Option.Option<QuestionSeen> = Option.none()): Checked => {
+const reasonChecked = (snapshot: Snapshot, self: Option.Option<string>, reason: ReasonData, seen: Seen): Checked => {
+  const { observed, asked = Option.none(), landed = Option.none() } = seen
   // Its pointer at the boundary first: a secret's shape is refused naming the column, before any lookup names the value.
   const bounded = heldReason("", reason)
   if (Result.isFailure(bounded)) return Result.fail(bounded.failure.reason)
@@ -1115,8 +1125,32 @@ const reasonChecked = (snapshot: Snapshot, self: Option.Option<string>, reason: 
       onSome: (declared) => Result.succeed(Option.some(EvidenceData.cases.invariant.make({ blob: declared.blob, commit: declared.commit }))),
     })
   if (pointed.kind === "owner-question") return questionChecked(reason.reasonClass, pointed.id, asked)
+  if (pointed.kind === "commit") return Result.fromOption(Option.as(Option.filter(landed, (commit) => commit === pointed.id), Option.none()), () => `the commit ${printable(pointed.id)} is not on the default branch, as git has it now: a close rests on a commit that landed`)
+  if (pointed.kind === "unit") return Result.fromOption(Option.as(Option.liftPredicate(pointed.id, (unit) => unitsOf(snapshot, seen.run).has(unit)), Option.none()), () => `${printable(pointed.id)} is not a unit of run ${printable(seen.run)} (no lane of it owns a commitment of that run or handed one back)`)
+  if (reason.reasonClass === "guarantee") {
+    if (Option.contains(self, pointed.id)) return Result.fail(`${printable(pointed.id)} cannot rest on itself: name another commitment`)
+    return Result.fromOption(Option.as(Option.liftPredicate(pointed.id, (id) => snapshot.commitments.has(id)), Option.none()), () => `the commitment "${printable(pointed.id)}" is no commitment of this repository's record`)
+  }
   return Option.match(dependencyRefusal(snapshot, self, pointed.id), { onSome: (why) => Result.fail(why), onNone: () => Result.succeed(Option.none()) })
 }
+
+/** What a reason's check reads besides the record: the run it is given in, and what the plugin's readers found. */
+interface Seen {
+  readonly run: string
+  /** The receipt the evidence reader read. */
+  readonly observed: Option.Option<ReceiptSeen>
+  /** The owner question the questions plugin answered for. */
+  readonly asked?: Option.Option<QuestionSeen>
+  /** The commit git has on the default branch, as the plugin's git reader found it: never a caller's word. */
+  readonly landed?: Option.Option<string>
+}
+
+/** The units of `run`: each lane that owns one of its commitments or handed one back; the root is none. */
+const unitsOf = (snapshot: Snapshot, run: string): ReadonlySet<string> =>
+  new Set([
+    ...[...snapshot.commitments.values()].flatMap((row) => Arr.filter(Option.toArray(row.ownerLane), (lane) => row.run === run && lane !== ROOT)),
+    ...[...snapshot.handBacks.values()].flatMap((each) => Arr.filter([each.ownerLane], (lane) => each.run === run && lane !== ROOT)),
+  ])
 
 const encodeFiling = Schema.encodeResult(Schema.fromJsonString(Command.cases.add))
 const encodeSource = Schema.encodeResult(Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])))
@@ -1194,7 +1228,7 @@ const addRefusal = (snapshot: Snapshot, command: Extract<Command, { _tag: "add" 
     when(worker && Option.isNone(command.reason), "a follow-up names its reason: reason_class (dependency or measured) and its referent; difficulty is not one"),
     filingRefusal(snapshot.filings, command, context),
     when(Option.exists(command.reason, (reason) => reason.reasonClass === "guarantee"), "a guarantee is a close's reason, not a filing's: file with a dependency or a measurement"),
-    Option.flatMap(command.reason, (reason) => Result.match(reasonChecked(snapshot, Option.none(), reason, command.observed), { onFailure: Option.some, onSuccess: () => Option.none() })),
+    Option.flatMap(command.reason, (reason) => Result.match(reasonChecked(snapshot, Option.none(), reason, { run: command.run, observed: command.observed }), { onFailure: Option.some, onSuccess: () => Option.none() })),
     when(worker && command.parts.some((part) => Option.isSome(part.ownerLane)), "a worker files a follow-up unowned; suggest an owner instead"),
     when(Option.isSome(command.quote) && !OWNER_KINDS.includes(command.sourceKind), "a quote is the owner's words: only an owner-answer or owner-ask carries one"),
     firstOf(ids.map(idRefusal)),
@@ -1225,7 +1259,7 @@ const decideAdd = (snapshot: Snapshot, command: Extract<Command, { _tag: "add" }
   const refused = addRefusal(snapshot, command, context)
   if (Option.isSome(refused)) return refuse(refused.value)
   const evidence = Option.getOrElse(
-    Option.flatMap(command.reason, (reason) => Result.getSuccess(reasonChecked(snapshot, Option.none(), reason, command.observed))),
+    Option.flatMap(command.reason, (reason) => Result.getSuccess(reasonChecked(snapshot, Option.none(), reason, { run: command.run, observed: command.observed }))),
     () => Option.none<EvidenceData>(),
   )
   const events: Array<RecordEvent> = []
@@ -1301,21 +1335,32 @@ const decideDecide = (snapshot: Snapshot, command: Extract<Command, { _tag: "dec
     when(command.reason.reasonClass === "dependency", "a dependency is work still owed: it never closes a commitment; defer it on the dependency instead"),
   ])
   if (Option.isSome(refused)) return refuse(refused.value)
-  const checked = reasonChecked(snapshot, Option.some(row.value.id), command.reason, Option.none(), command.asked)
+  const checked = reasonChecked(snapshot, Option.some(row.value.id), command.reason, { run: row.value.run, observed: command.observed, asked: command.asked, landed: command.landed })
   if (Result.isFailure(checked)) return refuse(checked.failure)
   const why = command.why
   const outsideRun = Option.some(outsideRunOf(snapshot, row.value, context))
   return decided([onCommitment(context, row.value, Happening.cases.decided.make({ why, notice: ownerSourced, outsideRun, reason: command.reason, evidence: checked.success }), Option.some("decided"), why)])
 }
 
+/** The kinds a guarantee takes only as a close's evidence: a defer's guarantee rests on an invariant, a spec item or an owner's answer. */
+const CLOSE_EVIDENCE: ReadonlyArray<string> = ["commitment", "unit", "receipt", "commit"]
+
 /** `defer`: an open commitment kept open with why it waits (a dependency, a measurement, a guarantee it rests on). */
 const decideDefer = (snapshot: Snapshot, command: Extract<Command, { _tag: "defer" }>, context: Context): Decided => {
   const row = openRow(snapshot, command.id)
-  const refused = firstOf([rootOnly(context, "deferring a commitment"), when(Option.isNone(row), `${printable(command.id)} is not an open commitment`)])
+  const evidenceOnly = Option.exists(referentOf(command.reason.referent), (referent) => command.reason.reasonClass === "guarantee" && CLOSE_EVIDENCE.includes(referent.kind))
+  const refused = firstOf([
+    rootOnly(context, "deferring a commitment"),
+    when(Option.isNone(row), `${printable(command.id)} is not an open commitment`),
+    when(evidenceOnly, "another commitment, a unit, a receipt or a commit is a close's evidence: a defer waits on a dependency or a measurement, or rests on an invariant or an owner's answer"),
+  ])
   if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => ""))
-  const checked = reasonChecked(snapshot, Option.some(row.value.id), command.reason, command.observed, command.asked)
+  const checked = reasonChecked(snapshot, Option.some(row.value.id), command.reason, { run: row.value.run, observed: command.observed, asked: command.asked })
   if (Result.isFailure(checked)) return refuse(checked.failure)
-  return decided([onCommitment(context, row.value, Happening.cases.deferred.make({ reason: command.reason, evidence: checked.success }))])
+  // A review-by time it names is when it is looked at again: ahead of now, as an assign's.
+  const review = Option.match(command.reviewBy, { onNone: () => Result.succeed(Option.none<string>()), onSome: (at) => Result.map(reviewOf(context, Option.some(at)), Option.some) })
+  if (Result.isFailure(review)) return Result.fail(review.failure)
+  return decided([onCommitment(context, row.value, Happening.cases.deferred.make({ reason: command.reason, evidence: checked.success, reviewBy: review.success }))])
 }
 
 /** `invariant`: the root declares a named invariant, its document as git held it; an id names one document for good. */
@@ -1333,7 +1378,7 @@ const decideReopen = (snapshot: Snapshot, command: Extract<Command, { _tag: "reo
   const row = Option.filter(Option.fromUndefinedOr(snapshot.commitments.get(command.id)), (each) => each.state === "decided")
   const refused = firstOf([rootOnly(context, "reopening a decision"), when(Option.isNone(row), `${printable(command.id)} is not a decided commitment`)])
   if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => ""))
-  return decided([onCommitment(context, row.value, Happening.cases.reopened.make({ outsideRun: Option.some(outsideRunOf(snapshot, row.value, context)) }), Option.some("open"))])
+  return decided([onCommitment(context, row.value, Happening.cases.reopened.make({ outsideRun: Option.some(outsideRunOf(snapshot, row.value, context)), restored: command.restored }), Option.some("open"))])
 }
 
 const decideSeen = (snapshot: Snapshot, command: Extract<Command, { _tag: "seen" }>, context: Context): Decided => {

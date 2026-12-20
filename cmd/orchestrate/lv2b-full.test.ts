@@ -106,7 +106,7 @@ const play = Effect.fn("Lv2bOrchestrate.play")(function* (kind: Kind) {
   yield* commitments("release", { action: "release", id: "c-beta" }, false)
   yield* run.world.rpc(QUESTIONS.id, "answer", { sessionID: root, answers: [{ id: "q1", answer: "Yes, drop c-alpha" }] })
   yield* run.world.until(run.settled, 60_000)
-  yield* commitments("decide", { action: "decide", id: "c-alpha", why: "owner approved", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }, false)
+  yield* commitments("decide", { action: "decide", id: "c-alpha", why: "the owner approved it", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }, false)
 
   expect((yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: UNIT })).error).toBe(false)
   yield* checkpoint("lane")

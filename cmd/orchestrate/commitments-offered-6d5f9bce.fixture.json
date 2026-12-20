@@ -3,7 +3,7 @@
   "tools": [
     {
       "name": "commitments",
-      "description": "The record of what this repository's runs owe: one commitment per promised outcome, kept in a SQLite file on this host, never in prose.\nRecord an owner's approval in the same turn: commitments({ action: \"add\", source_kind: \"owner-answer\", source_ref: \"<session>:<q id>\", quote: \"<their words>\", parts: [{ id: \"auth-1\", title: \"…\" }, …] }): one commitment per part, so no later part is lost.\nEach open commitment has one standing, computed at each read: unowned, orphaned (its owner's lane is gone), overdue (past its review-by time), due (every wait met, not started) or held. orchestrate status, every land and the queue check list all but held.\nassign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with a reason; one the owner approved tells the owner, who can have it reopened. seen records that he has now seen closings the section listed (his answer to a question is not that record): the line names it with the ids it lists. One the owner dropped closes on his answer: reason_class guarantee, referent { kind: 'owner-question', id: 'q<n>' }. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.\nThe root's tool: a subagent files what it finds with follow_up instead.",
+      "description": "The record of what this repository's runs owe: one commitment per promised outcome, kept in a SQLite file on this host, never in prose.\nRecord an owner's approval in the same turn: commitments({ action: \"add\", source_kind: \"owner-answer\", source_ref: \"<session>:<q id>\", quote: \"<their words>\", parts: [{ id: \"auth-1\", title: \"…\" }, …] }): one commitment per part, so no later part is lost.\nEach open commitment has one standing, computed at each read: unowned, orphaned (its owner's lane is gone), overdue (past its review-by time), due (every wait met, not started) or held. orchestrate status, every land and the queue check list all but held.\nassign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with why and its evidence, the owner's included: no question to him first. A close of the owner's is on the notices line (who, when, why, evidence) until he has seen it, and reopen puts it back as it was. Only his no holds it: when he was asked about it and his latest answer is not a yes, it stays open until he says yes. seen records that he has now seen closings the section listed (his answer to a question is not that record): the line names it with the ids it lists. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.\nThe root's tool: a subagent files what it finds with follow_up instead, and hands an owner's commitment it would close to its orchestrator.",
       "input": {
         "dialect": "draft-2020-12",
         "schema": {
@@ -28,7 +28,7 @@
                 "history",
                 "import"
               ],
-              "description": "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, with why and a guarantee (reason_class guarantee, referent an invariant, or an owner question the owner answered). defer: keep one open with why it waits (a dependency, an open owner question, or a measurement); it closes nothing. reopen: undo a decision; its reason is cleared, its history kept. seen: record that the owner has now seen decisions the record told him of, the ids the section's notices line names; it closes nothing. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table."
+              "description": "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, the owner's included (the root's alone: no question to the owner first), with why (a few words: what was done, or why it is dropped) and the evidence it rests on (referent: another commitment, a receipt, a unit of the run, a commit on the default branch, an invariant, or an owner question he answered); refused while his latest answer about it is not a yes. defer: keep one open with why it waits (a dependency, an open owner question, or a measurement) and, with review_by, when it is looked at again; it closes nothing. reopen: undo a decision: it is back as its decision found it, its history kept. seen: record that the owner has now seen decisions the record told him of, the ids the section's notices line names; it closes nothing. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table."
             },
             "run": {
               "anyOf": [
@@ -91,7 +91,7 @@
                   "type": "null"
                 }
               ],
-              "description": "add (owner-ask, owner-answer): his turn the words are from, `<session>/<message>`; default your newest user turn. decide of an owner's commitment: his later word that drops it, a user turn `<session>/<message>` or a question he answered (q<n> or `<session>:q<n>`); default: the referent, when it is an owner question."
+              "description": "add (owner-ask, owner-answer): his turn the words are from, `<session>/<message>`; default your newest user turn."
             },
             "plan": {
               "anyOf": [
@@ -295,7 +295,7 @@
                   "type": "null"
                 }
               ],
-              "description": "assign: when it is overdue if still open (ISO time; default 7 days)."
+              "description": "assign: when it is overdue if still open (ISO time; default 7 days). defer: when it is looked at again (ISO time, ahead of now; none keeps the one it has)."
             },
             "ids": {
               "anyOf": [
@@ -320,7 +320,7 @@
                   "type": "null"
                 }
               ],
-              "description": "decide: the reason, one line."
+              "description": "decide: why it closes, one line of at least three words: what was done, or why it is dropped. The owner reads it on the notices line."
             },
             "reason_class": {
               "anyOf": [
@@ -336,7 +336,7 @@
                   "type": "null"
                 }
               ],
-              "description": "decide, defer: guarantee (decide: a declared invariant, or the owner's answer, the close rests on), dependency (defer: an open commitment or an open owner question it waits on), measured (defer: a receipt that orders it; never closes)."
+              "description": "decide, defer: guarantee (decide: the evidence the close rests on; a decide's class when none is named), dependency (defer: an open commitment, a unit or an open owner question it waits on), measured (defer: a receipt that orders it; never closes)."
             },
             "referent": {
               "anyOf": [
@@ -350,7 +350,8 @@
                         "spec-item",
                         "commitment",
                         "unit",
-                        "owner-question"
+                        "owner-question",
+                        "commit"
                       ]
                     },
                     "id": {
@@ -386,7 +387,7 @@
                   "type": "null"
                 }
               ],
-              "description": "decide, defer: what the reason points at, checked by the plugin: { kind: \"invariant\", id } | { kind: \"commitment\", id } | { kind: \"owner-question\", id } (id \"q<n>\" for a question asked in this session with ask_user_async, else \"<session>:q<n>\"; a guarantee needs the owner's answer, kept with the decision; a dependency needs it open; an unknown, withdrawn or dismissed one is refused) | { kind: \"receipt\", path } (a receipt envelope under tmp/orchestrate/ of this checkout). spec-item and unit are refused until their units ship."
+              "description": "decide, defer: what the reason points at, checked by the plugin: { kind: \"commitment\", id } (decide: another commitment that carries or supersedes it; defer: an open one it waits on) | { kind: \"unit\", id } (a unit of the run: a lane that owns one of its commitments) | { kind: \"commit\", id } (decide: a commit git has on the default branch, 7 to 40 hex) | { kind: \"receipt\", path } (a receipt envelope under tmp/orchestrate/ of this checkout) | { kind: \"invariant\", id } | { kind: \"owner-question\", id } (id \"q<n>\" for a question asked in this session with ask_user_async, else \"<session>:q<n>\"; a guarantee needs the owner's answer, kept with the decision; a dependency needs it open; an unknown, withdrawn or dismissed one is refused). spec-item is refused until its unit ships."
             },
             "doc_path": {
               "anyOf": [
@@ -587,7 +588,8 @@
                         "spec-item",
                         "commitment",
                         "unit",
-                        "owner-question"
+                        "owner-question",
+                        "commit"
                       ]
                     },
                     "id": {

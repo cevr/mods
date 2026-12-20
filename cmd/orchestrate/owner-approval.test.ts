@@ -1,15 +1,12 @@
-// The law for the owner's approval of a drop: a decide that closes a commitment on an owner question passes only when
-// his answer is his approval of dropping that commitment. That is: the question names the commitment's id, it is the
-// drop ask in the tool's words ("May I drop <id>: <title>?", options "Yes, drop <id>" and "No, keep <id>"), and his answer
-// is its approving option exactly. Any other answer (the keeping option, "yes", "ok go", "no", an empty one, an emoji,
-// the approving option of another commitment's ask, one with a note) and any answer to a question asked in other words
-// approves nothing, whatever the commitment's source kind and whichever session asked. The words are spelled here, as a
-// caller reads them. The verifiers' cases (an owner's "no, keep it"; a plan part on another session's question about
-// another commitment, generated cases 90 and 202) are kept as plain tests with their inputs.
+// The law of the owner's no (the owner's ruling, 2026-12-20, replaced the drop-ask approval law): the root closes a
+// commitment on its why and evidence, an owner question he answered among them, in any words; no ask in the tool's words
+// is demanded. What stays: when he was asked about that commitment (a question naming its id) and his latest answer is
+// not a yes, the decide is refused, quoting his answer, whatever the commitment's source kind and whichever question the
+// decide cites. A yes is an answer whose first word says yes and no word says no, keep or wait; nothing else is guessed.
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Layer, Match, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
-import { answerOf, CommitmentsInput } from "@dotfiles/opencode-orchestrate/commitments-tool"
+import { answerOf, CommitmentsInput, isYes } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import { Evidence } from "@dotfiles/opencode-orchestrate/service"
 import { answer, EVIDENCE, READS, ROOT, T0, world } from "./commitments-calls.fixture.ts"
@@ -29,6 +26,7 @@ const OTHER = { id: "o2", title: "the badge" }
 const form = (row: { readonly id: string; readonly title: string }) => `May I drop ${row.id}: ${row.title}?`
 const approving = (id: string) => `Yes, drop ${id}`
 const keeping = (id: string) => `No, keep ${id}`
+const WHY = "the owner answered about it"
 const SETUP: ReadonlyArray<Schema.Json> = [
   { action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o1", title: "the dock row" }, { id: OTHER.id, title: OTHER.title }] },
   { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p3", title: "three" }] },
@@ -41,7 +39,7 @@ const closes = (id: string, question: string, given: string, session: string, ci
       world.questions = new Map()
       for (const [at, setup] of SETUP.entries()) expect((yield* call(setup, T0 + at)).ok).toBe(true)
       answer(`${session}:q1`, question, T0 + 60_000, given)
-      return yield* call({ action: "decide", id, why: "dropped", ...citing(Match.value(session).pipe(Match.when("ses_root", () => "q1"), Match.orElse(() => `${session}:q1`))) }, T0 + 90_000)
+      return yield* call({ action: "decide", id, why: WHY, ...citing(Match.value(session).pipe(Match.when("ses_root", () => "q1"), Match.orElse(() => `${session}:q1`))) }, T0 + 90_000)
     }),
     RECORD,
   )
@@ -49,21 +47,23 @@ const closes = (id: string, question: string, given: string, session: string, ci
 const CITINGS: ReadonlyArray<(ref: string) => Schema.JsonObject> = [
   (ref) => ({ referent: { kind: "owner-question", id: ref } }),
   (ref) => ({ reason_class: "guarantee", referent: { kind: "owner-question", id: ref } }),
-  (ref) => ({ reason_class: "guarantee", referent: { kind: "owner-question", id: ref }, ref }),
+  () => ({ referent: { kind: "commitment", id: "o2" } }),
 ]
 
+/** Whether the question names the commitment's id as a word. */
+const about = (question: string, id: string) => question.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === id)
+
 /**
- * Whether one decide went as the rule says: it passes iff the question is the drop ask of that commitment and his answer
- * is its approving option; a refusal of his answer to that ask quotes what he said instead.
+ * Whether one decide went as the rule says: refused iff the question is about that commitment and his answer is not a
+ * yes, and then its words quote his answer; else it closes, whatever words the question was asked in.
  */
 const judged = (each: { readonly row: (typeof ROWS)[number]; readonly question: string; readonly given: string; readonly session: string; readonly citing: (ref: string) => Schema.JsonObject }) =>
   Effect.map(closes(each.row.id, each.question, each.given, each.session, each.citing), (seen) => {
-    const asked = each.question === form(each.row)
-    const quoted = !asked || seen.ok || each.given === keeping(each.row.id) || seen.text.includes(`"${each.given}"`)
-    return seen.ok === (asked && each.given === approving(each.row.id)) && quoted
+    const held = about(each.question, each.row.id) && !isYes(each.given)
+    return seen.ok === !held && (seen.ok || seen.text.includes(`"${each.given}"`))
   })
 
-describe("his answer closes a commitment only when it approves dropping that commitment", () => {
+describe("his no holds a commitment; anything else closes on the root's why and evidence", () => {
   it.effect("over his answers, the commitments and the questions, asked in this session and in another", () =>
     Effect.gen(function* () {
       const cases = ROWS.flatMap((row) =>
@@ -79,40 +79,26 @@ describe("his answer closes a commitment only when it approves dropping that com
     }),
   )
 
-  it.effect("the verifier's case: his \"no, keep it\" to the drop ask of his commitment does not close it", () =>
+  it.effect("the verifier's case: his \"no, keep it\" about his commitment holds it, whatever the decide cites; his yes closes it, in any words", () =>
     Effect.gen(function* () {
       for (const citing of CITINGS) {
         const seen = yield* closes("o1", form(ROWS[0]), "no, keep it", "ses_root", citing)
-        expect(seen.ok).toBe(false)
-        expect(seen.text).not.toContain("The owner approved it")
-        expect(seen.text).toContain('the owner did not approve dropping o1: he answered ses_root:q1 "no, keep it"')
-        expect(seen.text).toContain(`ask_user_async({ questions: [{ question: "May I drop o1: the dock row?", options: [{ label: "Yes, drop o1" }, { label: "No, keep o1" }], assume: "No, keep o1" }] })`)
+        expect([seen.ok, seen.text]).toEqual([false, expect.stringContaining('his latest answer about o1 (ses_root:q1) is "no, keep it", not a yes, and his no is never overridden')])
+        expect(seen.text).not.toContain("ask_user_async({")
       }
       const kept = yield* closes("o1", form(ROWS[0]), keeping("o1"), "ses_root", CITINGS[0] ?? ((ref) => ({ ref })))
-      expect(kept.text).toContain('the owner did not approve dropping o1: he answered ses_root:q1 "No, keep o1", not "Yes, drop o1"')
-      const yes = yield* closes("o1", form(ROWS[0]), approving("o1"), "ses_root", CITINGS[0] ?? ((ref) => ({ ref })))
-      expect([yes.ok, yes.text]).toEqual([true, expect.stringContaining("o1 closed by decision, guarantee owner-question/ses_root:q1. The owner approved it")])
+      expect(kept.text).toContain('his latest answer about o1 (ses_root:q1) is "No, keep o1", not a yes')
+      const yes = yield* closes("o1", "Is o1 done, may I close it?", "yes", "ses_root", CITINGS[0] ?? ((ref) => ({ ref })))
+      expect([yes.ok, yes.text]).toEqual([true, expect.stringContaining("o1 closed by decision, guarantee owner-question/ses_root:q1. It is the owner's")])
     }),
   )
 
-  it.effect("cases 90 and 202: a plan part never closes on his answer to another session's question about another commitment", () =>
+  it.effect("cases 90 and 202, as the root's evidence: a plan part closes citing his answer about another commitment, which the record keeps", () =>
     Effect.gen(function* () {
-      const cases: ReadonlyArray<readonly [string, Schema.JsonObject]> = [
-        ["case 90", { reason_class: "guarantee", referent: { kind: "owner-question", id: "ses_other:q1" }, ref: "q5" }],
-        ["case 90 bare", { referent: { kind: "owner-question", id: "ses_other:q1" }, ref: "q5" }],
-        ["case 202", { referent: { kind: "owner-question", id: "ses_other:q1" }, ref: "nope" }],
-      ]
-      for (const [name, citing] of cases)
-        for (const given of ["yes", approving(OTHER.id)]) {
-          const seen = yield* closes("p3", form(OTHER), given, "ses_other", () => citing)
-          expect({ name, given, ok: seen.ok }).toEqual({ name, given, ok: false })
-          // The same words an owner's commitment gets.
-          expect(seen.text).toContain("ses_other:q1 does not ask about p3 (its words do not name that id): his answer drops only the commitment its question asks about")
-          const owners = yield* closes("o1", form(OTHER), given, "ses_other", () => citing)
-          expect(owners.text).toContain("ses_other:q1 does not ask about o1 (its words do not name that id): his answer drops only the commitment its question asks about")
-        }
-      const own = yield* closes("p3", form(ROWS[1]), approving("p3"), "ses_other", () => ({ referent: { kind: "owner-question", id: "ses_other:q1" } }))
-      expect([own.ok, own.text]).toEqual([true, expect.stringContaining("p3 closed by decision")])
+      const seen = yield* closes("p3", form(OTHER), approving(OTHER.id), "ses_other", () => ({ referent: { kind: "owner-question", id: "ses_other:q1" } }))
+      expect([seen.ok, seen.text]).toEqual([true, expect.stringContaining("p3 closed by decision, guarantee owner-question/ses_other:q1")])
+      const held = yield* closes("p3", form(ROWS[1]), "no", "ses_other", () => ({ referent: { kind: "owner-question", id: "ses_other:q1" } }))
+      expect([held.ok, held.text]).toEqual([false, expect.stringContaining('his latest answer about p3 (ses_other:q1) is "no", not a yes')])
     }),
   )
 })

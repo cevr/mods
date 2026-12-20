@@ -13,6 +13,7 @@ import { it } from "effect-bun-test"
 import { answerOf, CommitmentsInput, listedOf, type Reads, sectionOf } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import { CommitmentRecord, Evidence } from "@dotfiles/opencode-orchestrate/service"
+import { isoOf } from "@dotfiles/opencode-orchestrate/record"
 import { standingOf } from "@dotfiles/opencode-orchestrate/standing"
 import { answer, EVIDENCE, READS, RECEIPT, ROOT, T0, world } from "./commitments-calls.fixture.ts"
 
@@ -28,9 +29,12 @@ const call = (input: Schema.Json, now: number = T0 + HOUR) =>
   Effect.map(Effect.exit(Effect.suspend(() => answerOf(decode(input), ROOT, now, reads))), (exit) =>
     Exit.match(exit, { onSuccess: (text) => ({ ok: true, text: String(text) }), onFailure: () => ({ ok: false, text: String(Option.getOrElse(Exit.findErrorOption(exit), () => "")) }) }),
   )
+const snapshotNow = Effect.gen(function* () {
+  return yield* (yield* CommitmentRecord).read
+})
 const passes = (input: Schema.Json, now?: number) =>
   Effect.tap(call(input, now), (seen) => Effect.sync(() => expect([seen.ok, seen.text]).toEqual([true, expect.any(String)])))
-const row = (id: string) => Effect.map(Effect.flatMap(CommitmentRecord.asEffect(), (record) => record.read), (snapshot) => snapshot.commitments.get(id))
+const row = (id: string) => Effect.map(snapshotNow, (snapshot) => snapshot.commitments.get(id))
 
 /** The owner's o1 and o2, the plan's p1 owned by lane-a (so lane-a is a unit of the run) and p3. */
 const setup = Effect.gen(function* () {
@@ -95,18 +99,17 @@ describe("only the root closes; the owner sees each close of his and can undo it
     Effect.provide(
       Effect.gen(function* () {
         yield* setup
-        yield* passes({ action: "assign", id: "o1", owner_lane: "lane-a", review_by: new Date(T0 + 5 * DAY).toISOString(), after: [{ kind: "manual", ref: "go" }] }, T0)
+        yield* passes({ action: "assign", id: "o1", owner_lane: "lane-a", review_by: isoOf(T0 + 5 * DAY), after: [{ kind: "manual", ref: "go" }] }, T0)
         yield* passes({ action: "defer", id: "o1", reason_class: "dependency", referent: { kind: "commitment", id: "p1" } }, T0)
         const before = yield* row("o1")
         yield* passes({ action: "decide", id: "o1", why: WHY, referent: { kind: "commitment", id: "p1" } }, T0 + HOUR)
-        const snapshot = yield* Effect.flatMap(CommitmentRecord.asEffect(), (record) => record.read)
+        const snapshot = yield* snapshotNow
         const notices = sectionOf(listedOf(snapshot, { now: T0 + 2 * HOUR, onMain: new Set(), gone: new Set() })).map(String).join("\n")
-        expect(notices).toContain("closed by decision, not yet seen by the owner: o1 (")
-        expect(notices).toContain(`by ${ROOT.id}`)
-        expect(notices).toContain(new Date(T0 + HOUR).toISOString())
-        expect(notices).toContain(WHY)
-        expect(notices).toContain("guarantee commitment/p1")
-        expect(notices).toContain('commitments({ action: "reopen", id: "o1" })')
+        expect(notices).toContain(`closed by decision, not yet seen by the owner: o1 (run default, by ${ROOT.id})`)
+        expect(notices).toContain('Who, when, why and on what: commitments({ action: "list", all: true }); undo one: commitments({ action: "reopen", id: "<id>" })')
+        // The list the line names shows each one's who, when, why and evidence.
+        const listed = yield* call({ action: "list", all: true }, T0 + 2 * HOUR)
+        expect(listed.text).toContain(`o1 [decided] lane-a: the dock row (owner-ask ses_root/msg_1; default) review by ${isoOf(T0 + 5 * DAY)}; closed at ${isoOf(T0 + HOUR)} by ${ROOT.id}, why "${WHY}", on guarantee commitment/p1`)
         const reopened = yield* call({ action: "reopen", id: "o1" }, T0 + 2 * HOUR)
         expect(reopened.ok).toBe(true)
         const after = yield* row("o1")
@@ -148,13 +151,13 @@ describe("defer, assign and a unit referent, as the root calls them", () => {
     Effect.provide(
       Effect.gen(function* () {
         yield* setup
-        yield* passes({ action: "assign", id: "p3", owner_lane: "lane-a", review_by: new Date(T0 + HOUR).toISOString() }, T0)
+        yield* passes({ action: "assign", id: "p3", owner_lane: "lane-a", review_by: isoOf(T0 + HOUR) }, T0)
         const now = T0 + 2 * HOUR
-        const seen = yield* call({ action: "defer", id: "p3", reason_class: "dependency", referent: { kind: "commitment", id: "p1" }, review_by: new Date(T0 + 3 * DAY).toISOString() }, now)
+        const seen = yield* call({ action: "defer", id: "p3", reason_class: "dependency", referent: { kind: "commitment", id: "p1" }, review_by: isoOf(T0 + 3 * DAY) }, now)
         expect([seen.ok, seen.text]).toEqual([true, expect.not.stringContaining("ignored")])
         const held = yield* row("p3")
-        const snapshot = yield* Effect.flatMap(CommitmentRecord.asEffect(), (record) => record.read)
-        expect(held?.reviewBy).toEqual(Option.some(new Date(T0 + 3 * DAY).toISOString()))
+        const snapshot = yield* snapshotNow
+        expect(held?.reviewBy).toEqual(Option.some(isoOf(T0 + 3 * DAY)))
         expect(held && standingOf(snapshot, held, { now, onMain: new Set(), gone: new Set() })).not.toBe("overdue")
       }),
       RECORD,
@@ -166,7 +169,7 @@ describe("defer, assign and a unit referent, as the root calls them", () => {
       Effect.gen(function* () {
         yield* setup
         yield* passes({ action: "assign", id: "p3", owner_lane: "lane-a", after: [{ kind: "manual", ref: "go" }] }, T0)
-        const seen = yield* call({ action: "assign", id: "p3", owner_lane: "lane-a", review_by: new Date(T0 + 3 * DAY).toISOString() })
+        const seen = yield* call({ action: "assign", id: "p3", owner_lane: "lane-a", review_by: isoOf(T0 + 3 * DAY) })
         expect([seen.ok, seen.text]).toEqual([true, expect.stringContaining("waits on manual go")])
       }),
       RECORD,

@@ -256,7 +256,7 @@ seeded(
       const cDecide = yield* run.world.tool(root, "commitments", {
         action: "decide",
         id: "c-alpha",
-        why: "owner approved",
+        why: "the owner approved it",
         reason_class: "guarantee",
         referent: { kind: "owner-question", id: "q1" },
       })
