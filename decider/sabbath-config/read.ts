@@ -2,7 +2,6 @@
 // options (the fields of Place, or under `place`), read synchronously here so a process with no server plugin
 // still answers currentPlace() with the one configured place. The config file is found from the tree the module
 // runs in, the executable's adjacent tree config, OPENCODE_CONFIG, or the host's XDG config.
-import { fileURLToPath, mmap } from "bun"
 import { Array as Arr, Config, Effect, Option, Schema } from "effect"
 import { defaultPlace, Place, placeOf } from "../sabbath.ts"
 
@@ -57,7 +56,7 @@ const sabbathOptions = (config: OpenCodeConfig): Option.Option<Option.Option<Sch
   )
 
 const readConfig = (path: string): Option.Option<OpenCodeConfig> =>
-  Option.liftThrowable(() => new TextDecoder().decode(mmap(path)))().pipe(Option.flatMap((text) => decodeConfig(text)))
+  Option.liftThrowable(() => new TextDecoder().decode(Bun.mmap(path)))().pipe(Option.flatMap((text) => decodeConfig(text)))
 
 const envOf = (name: string): Option.Option<string> =>
   Effect.runSync(Config.option(Config.String(name))).pipe(Option.filter((value) => value !== ""))
@@ -129,7 +128,7 @@ export const placeFromConfig = (): Place =>
     Option.match(cached(), {
       onSome: (place) => place,
       onNone: () => {
-        const found = placeFromFiles(configFilesOf(fileURLToPath(import.meta.url), process.execPath, envOf))
+        const found = placeFromFiles(configFilesOf(Bun.fileURLToPath(import.meta.url), process.execPath, envOf))
         storeCache(found)
         return found
       },
