@@ -445,15 +445,18 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     yield* Effect.forEach(removing, (entry) => Effect.ignore(removeBox(entry)), { concurrency: cap, discard: true })
     // CapHolds: boxes that exist or are being created (removing ones too) never exceed the cap; the batch is the
     // front of the queue, so no later ticket creates while an earlier one waits. The batch is recorded before create.
-    const free = cap - record.boxes.length
-    if (free <= 0) return
-    const batch = record.queue
-      .slice(0, free)
-      .map((pending): BoxEntry => ({ session: pending.session, name: boxNameOf(pending.session, ROOT_HOST, root), config: pending.config, phase: "creating", ending: "live", failed: false }))
-    if (batch.length === 0) return
-    const taken = new Set(batch.map((entry) => entry.session))
-    for (const session of taken) mark(session)
-    yield* commit((current) => ({ ...current, queue: current.queue.filter((pending) => !taken.has(pending.session)), boxes: [...current.boxes, ...batch] }))
+    // The batch is taken inside the commit, from the record as it is then: two passes at once (the start's, the loop's,
+    // a waiting call's) never take the same start, so a child gets one create (OneCreatePerChild).
+    let batch: ReadonlyArray<BoxEntry> = []
+    yield* commit((current) => {
+      const free = Math.max(0, cap - current.boxes.length)
+      batch = current.queue
+        .slice(0, free)
+        .map((pending): BoxEntry => ({ session: pending.session, name: boxNameOf(pending.session, ROOT_HOST, root), config: pending.config, phase: "creating", ending: "live", failed: false }))
+      const taken = new Set(batch.map((entry) => entry.session))
+      for (const session of taken) mark(session)
+      return { ...current, queue: current.queue.filter((pending) => !taken.has(pending.session)), boxes: [...current.boxes, ...batch] }
+    })
     yield* Effect.forEach(batch, create, { concurrency: cap, discard: true })
   })
 

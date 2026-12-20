@@ -11,6 +11,7 @@ import { fakeInstabox } from "./fake.ts"
 import type { Instabox } from "./instabox.ts"
 import { Boxes } from "./service.ts"
 import { layer } from "./supervisor.ts"
+import { memoryRecord } from "./record.ts"
 
 const SESSION = "ses_2f8a7c1e3ffeX9qLmZt0aBcDeF"
 
@@ -76,6 +77,29 @@ describe("one create per boxed child, one rm per removal", () => {
       yield* boxes.reconcile()
       expect(fake.calls.filter((call) => call.op === "remove").length).toBe(1)
       expect(fake.boxes.size).toBe(0)
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("the start's pass, the loop's and a waiting call's arriving together while the create runs make one create, 20 times over", () =>
+    Effect.gen(function* () {
+      for (let round = 0; round < 20; round++) {
+        const fake = fakeInstabox()
+        // The create runs a while (the provider makes the box) while the other passes arrive; a list takes its time too,
+        // as instabox ls does, so the passes interleave.
+        const made = yield* Deferred.make<void>()
+        const slow: Instabox = { ...fake, list: () => Effect.andThen(Effect.yieldNow, fake.list()), create: (spec) => Effect.andThen(Deferred.await(made), fake.create(spec)) }
+        // The record is a file: each write takes its time before it is durable (record.ts fileRecord).
+        const memory = memoryRecord()
+        const filed = { read: memory.read, write: (next: Parameters<typeof memory.write>[0]) => Effect.andThen(Effect.yieldNow, memory.write(next)) }
+        const boxes = Context.get(yield* Layer.build(layer(slow, { cap: 2, root: "h1", record: filed })), Boxes)
+        yield* boxes.request(SESSION, { secrets: [] })
+        const passes = yield* Effect.forkChild(Effect.all([boxes.reconcile(), boxes.reconcile(), boxes.reconcile()], { concurrency: "unbounded" }))
+        yield* Effect.yieldNow
+        yield* Deferred.succeed(made, void 0)
+        yield* Effect.ignore(Fiber.join(passes))
+        expect({ round, creates: fake.calls.filter((call) => call.op === "create").length }).toEqual({ round, creates: 1 })
+        expect((yield* boxes.state(SESSION)).status).toBe("running")
+      }
     }).pipe(Effect.scoped),
   )
 })
