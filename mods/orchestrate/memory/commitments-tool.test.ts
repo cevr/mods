@@ -50,7 +50,7 @@ describe("harmless extras", () => {
     Effect.gen(function* () {
       const answers = yield* calls([...OWNED, { action: "order", owner_lane: "lane-a", ids: ["no-such-id"], why: "start it" }])
       expect(answers.map((each) => each.ok)).toEqual([true, true, false])
-      const decide = { action: "decide", id: "a1", why: "done", reason_class: "because-i-said-so", referent: { kind: "invariant", id: "one-writer" } }
+      const decide = { action: "decide", id: "a1", why: "the work is done", reason_class: "because-i-said-so", referent: { kind: "invariant", id: "one-writer" } }
       expect(Exit.isFailure(Schema.decodeUnknownExit(CommitmentsSchema)(decide))).toBe(true)
     }),
   )

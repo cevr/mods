@@ -309,7 +309,7 @@ simulationTest(
           yield* run("follow_up", { id: "f1", title: "a flake" }),
           yield* run("invariant", { id: "one-writer", doc_path: "docs/record.md", anchor: "one-writer" }),
           yield* run("decide", { id: "a1", why: "the record has one writer", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }),
-          yield* run("decide", { id: "a2", why: "red", ...receipt }),
+          yield* run("decide", { id: "a2", why: "the check is red", ...receipt }),
           yield* run("defer", { id: "a2", ...receipt }),
           yield* run("follow_up", { id: "f1", title: "a flake", ...receipt }, "--actor", "worker-1"),
           yield* run("follow_up", { id: "f2", title: "a flake", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/none.json" } }),

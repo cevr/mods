@@ -4,8 +4,8 @@
 //   action, on the same commitment when it named one;
 // - FIRST_STEP ("No call passes yet:") its words and its "First:" call, which passes as pasted; after it, the call its
 //   "Then:" spells out in full (the same action on the same commitment), or with no "Then:" the refused call unchanged,
-//   passes. "First: list" counts only when the call after it passes. Its first step on ask_user_async is the owner's
-//   word asked for: once he answers, the decide its words describe, citing his answer, passes;
+//   passes. "First: list" counts only when the call after it passes. No first step asks the owner (the owner's ruling,
+//   2026-12-20: the root closes his commitment on its why and evidence);
 // - NO_CALL ("Nothing makes this call pass:") the words why; its read passes, and the refused call is still refused;
 // - AUTHORED ("First, a shape you complete, not a call to paste:") the one first step the caller authors, an invariant's
 //   declaration: pasted as shown it is refused; filled with a real heading of a committed document it passes, and then
@@ -23,7 +23,6 @@
 import { describe, expect } from "bun:test"
 import { Array as Arr, Effect, Exit, Layer, Match, Option, Predicate, Schema } from "effect"
 import { it } from "effect-bun-test"
-import { AskInput } from "@dotfiles/opencode-questions/ask"
 import { answerOf, CommitmentsInput, FIELDS } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import type { ReferentInput } from "@dotfiles/opencode-orchestrate/reasons"
@@ -36,7 +35,6 @@ const THEN = " Then: "
 const NO_CALL = "Nothing makes this call pass:"
 const AUTHORED = "First, a shape you complete, not a call to paste:"
 const decode = Schema.decodeUnknownSync(CommitmentsInput)
-const decodeAsk = Schema.decodeUnknownExit(AskInput)
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))
 
 /** A call's answer: ok and its text, or its refusal's text. */
@@ -151,22 +149,7 @@ const pastedBack = (input: Schema.Json, refusal: string, now: number) =>
     const then = refusal.indexOf(THEN)
     const thenAt = Option.liftPredicate(then, (at) => at >= 0)
     const step = parsed(refusal.slice(first + " First: ".length, Option.getOrElse(thenAt, () => refusal.length)))
-    if (step.tool === "ask_user_async") {
-      expect({ refusal, asks: Exit.isSuccess(decodeAsk(step.input)) }).toEqual({ refusal, asks: true })
-      // He answers the question asked: the decide the words describe, citing his answer, passes; reopened, the record is as it was.
-      const ask = Arr.get(Schema.decodeUnknownSync(AskInput)(step.input).questions ?? [], 0)
-      const question = Option.getOrElse(Option.map(ask, (each) => each.question), () => "")
-      // He picks the option the asker did not assume: the drop it asks for.
-      const picked = Option.flatMap(ask, (each) => Arr.findFirst(each.options ?? [], (option) => option.label !== each.assume))
-      expect({ refusal, picked: Option.isSome(picked) }).toEqual({ refusal, picked: true })
-      const ref = `ses_root:q${world.questions.size + 10}`
-      answer(ref, question, now + 1, Option.getOrElse(Option.map(picked, (option) => option.label), () => ""))
-      const wanted = decode(input)
-      const decided = yield* call({ action: "decide", id: wanted.id ?? "", why: wanted.why || "he said drop it", referent: { kind: "owner-question", id: ref.slice("ses_root:".length) } }, now + 2)
-      expect({ refusal, decided }).toEqual({ refusal, decided: { ok: true, text: decided.text } })
-      expect((yield* call({ action: "reopen", id: wanted.id ?? "" }, now + 3)).ok).toBe(true)
-      return "first: ask"
-    }
+    // No refusal asks the owner: its first step is a commitments call.
     expect({ refusal, tool: step.tool }).toEqual({ refusal, tool: "commitments" })
     const done = yield* call(step.input, now)
     expect({ refusal, first: done }).toEqual({ refusal, first: { ok: true, text: done.text } })
@@ -218,7 +201,6 @@ describe("a commitments refusal leads the caller to what it wanted", () => {
     Effect.gen(function* () {
       const ways = yield* lawOver(8, () => reasons)
       expect(ways.get("passes")).toBeGreaterThan(0)
-      expect(ways.get("first: ask")).toBeGreaterThan(0)
       expect(ways.get("authored")).toBeGreaterThan(0)
       expect(ways.get("unpassable")).toBeGreaterThan(0)
     }),
@@ -257,51 +239,36 @@ describe("the cases the verifiers proved", () => {
     ),
   )
 
-  it.effect("an owner's commitment decided without his word: ask him first; once he answers, the decide on his question passes", () =>
+  it.effect("an owner's commitment decided with no evidence is refused naming the referent, and no refusal asks him; with evidence it closes", () =>
     onRecord(
       Effect.gen(function* () {
         expect((yield* call({ action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o1", title: "the dock row" }] }, T0)).ok).toBe(true)
-        const inputs: ReadonlyArray<Schema.JsonObject> = [
-          { action: "decide", id: "o1", why: "the owner dropped it" },
-          { action: "decide", id: "o1", why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "owner-question", id: "q3" } },
-        ]
-        for (const input of inputs) {
-          const refused = yield* call(input, T0 + 1000)
-          expect(refused.ok).toBe(false)
-          expect(refused.text).toContain(`${FIRST_STEP} o1 is the owner's: it closes on his word. Ask him (ask_user_async)`)
-          expect(yield* pastedBack(input, refused.text, T0 + 2000)).toBe("first: ask")
-        }
-        // He answered q1: the decide the refusal's words describe passes, and closes it.
-        answer("ses_root:q1", "May I drop o1: the dock row?", T0 + 60_000)
-        const closed = yield* call({ action: "decide", id: "o1", why: "the owner dropped it", referent: { kind: "owner-question", id: "q1" } }, T0 + 90_000)
-        expect(closed.ok).toBe(true)
+        expect((yield* call(plan, T0)).ok).toBe(true)
+        const refused = yield* call({ action: "decide", id: "o1", why: "the owner dropped it" }, T0 + 1000)
+        expect([refused.ok, refused.text]).toEqual([false, expect.stringContaining("decide needs referent. Field: referent.")])
+        expect(refused.text).not.toContain("ask_user_async")
+        expect(yield* pastedBack({ action: "decide", id: "o1", why: "the owner dropped it" }, refused.text, T0 + 2000)).toBe("authored")
+        const closed = yield* call({ action: "decide", id: "o1", why: "the dock row shipped in p1", referent: { kind: "commitment", id: "p1" } }, T0 + 90_000)
+        expect([closed.ok, closed.text]).toEqual([true, expect.stringContaining("o1 closed by decision, guarantee commitment/p1")])
       }),
     ),
   )
 
-  it.effect("I2-1: an owner's commitment never closes on his answer to a question about another commitment", () =>
+  it.effect("I2-1, as the root's evidence: his answer about another commitment is never offered by the help, and his no about it holds only it", () =>
     onRecord(
       Effect.gen(function* () {
         expect((yield* call({ action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o4", title: "the owner asked for the dock row" }, { id: "o5", title: "the owner asked for the badge" }] }, T0)).ok).toBe(true)
-        answer("ses_root:q1", "May I drop o4: the owner asked for the dock row?", T0 + 60_000)
-        const helped = yield* call({ action: "decide", id: "o5", why: "dropped" }, T0 + 90_000)
+        answer("ses_root:q1", "May I drop o4: the owner asked for the dock row?", T0 + 60_000, "no, keep it")
+        const helped = yield* call({ action: "decide", id: "o5", why: "the owner dropped it" }, T0 + 90_000)
         expect(helped.text).not.toContain('id: "q1"')
-        const across: ReadonlyArray<Schema.JsonObject> = [
-          { action: "decide", id: "o5", why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } },
-          { action: "decide", id: "o5", why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" }, ref: "q1" },
-          { action: "decide", id: "o5", why: "dropped", referent: { kind: "owner-question", id: "q1" } },
-        ]
-        for (const input of across) {
-          const refused = yield* call(input, T0 + 90_000)
-          expect({ input, ok: refused.ok }).toEqual({ input, ok: false })
-          expect(refused.text).toContain("q1 does not ask about o5")
-        }
-        const own = yield* call({ action: "decide", id: "o4", why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }, T0 + 91_000)
-        expect([own.ok, own.text]).toEqual([true, expect.stringContaining("o4 closed by decision")])
+        const held = yield* call({ action: "decide", id: "o4", why: "the owner dropped it", referent: { kind: "commitment", id: "o5" } }, T0 + 90_000)
+        expect([held.ok, held.text]).toEqual([false, expect.stringContaining('his latest answer about o4 (ses_root:q1) is "no, keep it", not a yes')])
+        const cited = yield* call({ action: "decide", id: "o5", why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }, T0 + 91_000)
+        expect([cited.ok, cited.text]).toEqual([true, expect.stringContaining("o5 closed by decision, guarantee owner-question/ses_root:q1")])
       }),
     ),
   )
-  it.effect("an owner's commitment closes on his answer only when the question names its id: a title inside another's question, or an id that begins another's, is not it", () =>
+  it.effect("his no holds a commitment only when the question names its id: a title inside another's question, or an id that begins another's, is not it", () =>
     onRecord(
       Effect.gen(function* () {
         const pairs: ReadonlyArray<readonly [string, string, string, string]> = [
@@ -315,15 +282,14 @@ describe("the cases the verifiers proved", () => {
           expect((yield* call({ action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id, title }, { id: other, title: otherTitle }] }, at)).ok).toBe(true)
           asked += 1
           const question = `q${asked}`
-          answer(`ses_root:${question}`, `May I drop ${other}: ${otherTitle}?`, at + 60_000)
-          const helped = yield* call({ action: "decide", id, why: "dropped" }, at + 90_000)
+          answer(`ses_root:${question}`, `May I drop ${other}: ${otherTitle}?`, at + 60_000, "no")
+          const helped = yield* call({ action: "decide", id, why: "the owner dropped it" }, at + 90_000)
           expect({ id, ok: helped.ok }).toEqual({ id, ok: false })
           expect(helped.text).not.toContain(`id: "${question}"`)
-          const across = yield* call({ action: "decide", id, why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: question } }, at + 90_000)
-          expect({ id, ok: across.ok }).toEqual({ id, ok: false })
-          expect(across.text).toContain(`${question} does not ask about ${id}`)
-          const own = yield* call({ action: "decide", id: other, why: "dropped", reason_class: "guarantee", referent: { kind: "owner-question", id: question } }, at + 91_000)
-          expect([other, own.ok, own.text]).toEqual([other, true, expect.stringContaining(`${other} closed by decision`)])
+          const held = yield* call({ action: "decide", id: other, why: "the owner dropped it", referent: { kind: "commitment", id } }, at + 90_000)
+          expect([other, held.ok, held.text]).toEqual([other, false, expect.stringContaining(`his latest answer about ${other} (ses_root:${question}) is "no"`)])
+          const own = yield* call({ action: "decide", id, why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "owner-question", id: question } }, at + 91_000)
+          expect([id, own.ok, own.text]).toEqual([id, true, expect.stringContaining(`${id} closed by decision`)])
           at += 200_000
         }
       }),
@@ -334,19 +300,19 @@ describe("the cases the verifiers proved", () => {
     onRecord(
       Effect.gen(function* () {
         expect((yield* call({ ...plan, parts: [...plan.parts, { id: "a5", title: "five" }, { id: "a11", title: "eleven" }, { id: "a12", title: "twelve" }] }, T0)).ok).toBe(true)
-        const refused = yield* call({ action: "decide", id: "p2", why: "not needed" }, T0 + 1000)
+        const refused = yield* call({ action: "decide", id: "p2", why: "it is not needed" }, T0 + 1000)
         expect(refused.ok).toBe(false)
         expect(refused.text).toContain(`${FIRST_STEP} a guarantee rests on an invariant declared first at a real heading of a committed document that states it.`)
-        expect(refused.text).toContain(draftOfDecide("p2", "not needed"))
+        expect(refused.text).toContain(draftOfDecide("p2", "it is not needed"))
         expect(refused.text).not.toContain("not-needed")
-        expect(yield* pastedBack({ action: "decide", id: "p2", why: "not needed" }, refused.text, T0 + 2000)).toBe("authored")
+        expect(yield* pastedBack({ action: "decide", id: "p2", why: "it is not needed" }, refused.text, T0 + 2000)).toBe("authored")
         // The verifier's later calls, with an invariant now declared: none is offered a referent it did not name.
         const later: ReadonlyArray<Schema.JsonObject> = [
           { action: "decide", id: "a5", why: "measured fast enough", reason_class: "measured", referent: { kind: "receipt", path: RECEIPT } },
           { action: "defer", id: "a11", reason_class: "dependency", referent: { kind: "receipt", path: RECEIPT } },
-          { action: "decide", id: "a12", why: "x", reason_class: "guarantee", referent: { kind: "commitment", id: "p1" } },
+          { action: "decide", id: "a12", why: "no longer needed here", reason_class: "guarantee", referent: { kind: "commitment", id: "a12" } },
           { action: "defer", id: "p3", referent: { kind: "unit", id: "u1" } },
-          { action: "decide", id: "p3", why: "x" },
+          { action: "decide", id: "p3", why: "no longer needed here" },
           { action: "defer", id: "p3" },
         ]
         for (const [at, input] of later.entries()) {
@@ -355,8 +321,9 @@ describe("the cases the verifiers proved", () => {
           expect({ input, made: /kind: "invariant", id: "authored-/.test(answer.text) }).toEqual({ input, made: false })
           yield* pastedBack(input, answer.text, T0 + 10_000 + at * 1000)
         }
+        // A measurement never closes; the receipt it named is evidence a guarantee rests on, offered only as it named it.
         const measured = yield* call(later[0] ?? {}, T0 + 20_000)
-        expect(measured.text).toContain(NO_CALL)
+        expect(measured.text).toContain(`A call that passes: commitments({ action: "decide", id: "a5", why: "measured fast enough", referent: { kind: "receipt", path: "${RECEIPT}" } })`)
       }),
     ),
   )
@@ -365,9 +332,9 @@ describe("the cases the verifiers proved", () => {
     onRecord(
       Effect.gen(function* () {
         expect((yield* call(plan, T0)).ok).toBe(true)
-        const named = { action: "decide", id: "p2", why: "not needed", referent: { kind: "invariant", id: "one-writer" } }
+        const named = { action: "decide", id: "p2", why: "it is not needed", referent: { kind: "invariant", id: "one-writer" } }
         const refused = yield* call(named, T0 + 1000)
-        expect(refused.text).toContain(`${AUTHORED} commitments({ action: "invariant", id: "one-writer", doc_path: "<a committed document that states it>", anchor: "<the anchor of its heading that states it>" }) Then: commitments({ action: "decide", id: "p2", why: "not needed", referent: { kind: "invariant", id: "one-writer" } })`)
+        expect(refused.text).toContain(`${AUTHORED} commitments({ action: "invariant", id: "one-writer", doc_path: "<a committed document that states it>", anchor: "<the anchor of its heading that states it>" }) Then: commitments({ action: "decide", id: "p2", why: "it is not needed", referent: { kind: "invariant", id: "one-writer" } })`)
         const bare = { action: "invariant", id: "two-writers" }
         const drafted = yield* call(bare, T0 + 2000)
         expect(drafted.text).toContain(`${AUTHORED} commitments({ action: "invariant", id: "two-writers", doc_path: "<a committed document that states it>", anchor: "<the anchor of its heading that states it>" })`)

@@ -115,7 +115,7 @@ const CAUSES: ReadonlyArray<(pick: Pick) => Case> = [
     const question = oneOf(pick, ["q1", `${ROOT.id}:q1`])
     const questions = new Map([[`${ROOT.id}:q1`, { ref: `${ROOT.id}:q1`, question: "May I drop o1: the owner's ask?", answered: Option.some({ answer: "Yes, drop o1", at: T0 + 60_000 }) }]])
     const add: CommitmentsInput = { action: "add", source_kind: "owner-ask", source_ref: `${ROOT.id}/msg_1`, parts: [{ id: "o1", title: "the owner's ask" }] }
-    const decide: CommitmentsInput = { action: "decide", id: "o1", why: "he dropped it", ...oneOf(pick, [{ reason_class: "guarantee" as const }, {}]), referent: { kind: "owner-question", id: question } }
+    const decide: CommitmentsInput = { action: "decide", id: "o1", why: "the owner dropped it", ...oneOf(pick, [{ reason_class: "guarantee" as const }, {}]), referent: { kind: "owner-question", id: question } }
     return { cause: "owner drop without ref", spelled: [add, { ...decide, ref: question }], slipped: [add, decide], host: { messages: [user("msg_1", T0 - 1000)], questions } }
   },
   // a receipt's path written absolute in the checkout, or with ./: the checkout's own form.
@@ -170,12 +170,13 @@ describe("what stays refused", () => {
     questions: new Map([[`${ROOT.id}:q2`, { ref: `${ROOT.id}:q2`, answered: Option.none() }]]),
   }
 
-  it.effect("closing an owner's commitment with no word of his at all: no ref, and a referent that is no answer of his", () =>
+  it.effect("closing an owner's commitment on no evidence: an invariant never declared, and a question he has not answered", () =>
     Effect.gen(function* () {
-      const invariant = yield* played([owner, { action: "decide", id: "o1", why: "done", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }], host)
+      const invariant = yield* played([owner, { action: "decide", id: "o1", why: "the work is done", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }], host)
       expect(invariant.answers.map((each) => each.ok)).toEqual([true, false])
-      expect(invariant.answers[1]?.text).toContain("cites his later word")
-      const open = yield* played([owner, { action: "decide", id: "o1", why: "done", referent: { kind: "owner-question", id: "q2" } }], host)
+      expect(invariant.answers[1]?.text).toContain("the invariant one-writer is not declared")
+      expect(invariant.answers[1]?.text).not.toContain("his later word")
+      const open = yield* played([owner, { action: "decide", id: "o1", why: "the work is done", referent: { kind: "owner-question", id: "q2" } }], host)
       expect(open.answers.map((each) => each.ok)).toEqual([true, false])
       expect(open.rows.map((row) => row.state)).toEqual(["open"])
     }),
@@ -186,7 +187,7 @@ describe("what stays refused", () => {
       const answers = (yield* played([
         plan(["a1"]),
         { action: "assign", id: "no-such" },
-        { action: "decide", id: "no-such", why: "done", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } },
+        { action: "decide", id: "no-such", why: "the work is done", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } },
         { action: "order", owner_lane: "root", ids: ["no-such"] },
       ])).answers
       expect(answers.map((each) => each.ok)).toEqual([true, false, false, false])
@@ -207,7 +208,7 @@ describe("what stays refused", () => {
       const answers = (yield* played([
         plan(["m1"]),
         { action: "defer", id: "m1", reason_class: "measured", referent: { kind: "receipt", path: "/nonexistent/elsewhere/tmp/orchestrate/r1/receipt.json" } },
-        { action: "decide", id: "m1", why: "done", reason_class: "measured", referent: { kind: "receipt", path: RECEIPT } },
+        { action: "decide", id: "m1", why: "the work is done", reason_class: "measured", referent: { kind: "receipt", path: RECEIPT } },
       ])).answers
       expect(answers.map((each) => each.ok)).toEqual([true, false, false])
       expect(answers[1]?.text).toContain("checkout-relative path")
@@ -228,14 +229,16 @@ describe("every refusal that remains", () => {
     [{ action: "assign", id: "no-such", owner_lane: "lane-a" }, "id", NO_HOST],
     [{ action: "assign", id: "a1", owner_lane: "lane-a", after: [{ kind: "manual", ref: "two words" }] }, "after", NO_HOST],
     [{ action: "order" }, "owner_lane", NO_HOST],
-    [{ action: "decide", id: "a1", why: "done" }, "referent", NO_HOST],
-    [{ action: "decide", id: "a1", why: "done", reason_class: "measured", referent: { kind: "receipt", path: RECEIPT } }, "reason_class", NO_HOST],
-    [{ action: "decide", id: "a1", why: "done", reason_class: "measured", referent: { kind: "unit", id: "u1" } }, "referent.kind", NO_HOST],
-    [{ action: "decide", id: "a1", why: "done", reason_class: "guarantee", referent: { kind: "commitment", id: "a1" } }, "referent.kind", NO_HOST],
-    [{ action: "decide", id: "a1", why: "done", reason_class: "guarantee", referent: { kind: "owner-question", id: "q63" } }, "referent.id", NO_HOST],
-    [{ action: "defer", id: "a1", reason_class: "dependency", referent: { kind: "unit", id: "u1" } }, "referent.kind", NO_HOST],
+    [{ action: "decide", id: "a1", why: "the work is done" }, "referent", NO_HOST],
+    [{ action: "decide", id: "a1", why: "the work is done", reason_class: "measured", referent: { kind: "receipt", path: RECEIPT } }, "reason_class", NO_HOST],
+    [{ action: "decide", id: "a1", why: "the work is done", reason_class: "measured", referent: { kind: "unit", id: "u1" } }, "referent.kind", NO_HOST],
+    [{ action: "decide", id: "a1", why: "the work is done", reason_class: "guarantee", referent: { kind: "commitment", id: "a1" } }, "referent.id", NO_HOST],
+    [{ action: "decide", id: "a1", why: "done", reason_class: "guarantee", referent: { kind: "commitment", id: "o1" } }, "why", NO_HOST],
+    [{ action: "decide", id: "a1", why: "the work is done", reason_class: "guarantee", referent: { kind: "owner-question", id: "q63" } }, "referent.id", NO_HOST],
+    [{ action: "defer", id: "a1", reason_class: "dependency", referent: { kind: "unit", id: "u1" } }, "referent.id", NO_HOST],
+    [{ action: "defer", id: "a1", reason_class: "guarantee", referent: { kind: "commitment", id: "o1" } }, "reason_class", NO_HOST],
     [{ action: "defer", id: "a1", reason_class: "measured", referent: { kind: "receipt", path: "/nonexistent/elsewhere/r.json" } }, "referent.path", NO_HOST],
-    [{ action: "decide", id: "o1", why: "done", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }, "ref", host],
+    [{ action: "decide", id: "o1", why: "the work is done", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }, "referent.id", host],
     [{ action: "landed", id: "a1" }, "head", NO_HOST],
     [{ action: "word", word: "two words" }, "word", NO_HOST],
   ]

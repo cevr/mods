@@ -260,7 +260,7 @@ const decide = (held: Held) => (input: Parameters<Subject["decide"]>[0]): Answer
   if (input.why.trim() === "") return refused("a decision says why")
   if (input.role !== "root") return refused("a close by decision is the root's")
   const closes = input.reason.class === "guarantee" || (held.flaws.acceptMeasuredClose === true && input.reason.class === "measured")
-  if (held.flaws.closeWithoutReason !== true && (!closes || !holdsNow(held, Option.some(row.value.id), input.reason))) return refused("a close takes a guarantee that holds")
+  if (held.flaws.closeWithoutReason !== true && (!closes || !holdsNow(held, Option.some(row.value.id), input.reason, "decide"))) return refused("a close takes a guarantee that holds")
   Object.assign(row.value, { state: "decided", reason: Option.some(input.reason), closeKind: Option.some("guarantee") })
   row.value.history.push({ type: "decided", by: input.by, reason: Option.some(lineOf(input.reason)) })
   if (row.value.fromOwner) held.noticed.add(row.value.id)
@@ -302,12 +302,28 @@ const dependencyHolds = (held: Held, self: Option.Option<string>, target: string
   }
 }
 
-/** Whether `reason`, given to `self` (none for a new filing), points at something that holds now. */
-const holdsNow = (held: Held, self: Option.Option<string>, reason: Reason): boolean => {
+/** Whether `id` is a unit of the run: a lane that owns one of its commitments; the root is none. */
+const isUnit = (held: Held, id: string): boolean => id !== "root" && [...held.rows.values()].some((row) => Option.contains(row.owner, id))
+
+/**
+ * Whether `reason`, given to `self` (none for a new filing) by `operation`, points at something that holds now. A close
+ * rests on its evidence (the owner's ruling, 2026-12-20): a declared invariant, another commitment, a unit of the run,
+ * or a receipt the reader finds; a defer's guarantee rests on an invariant only (an owner question is never held here).
+ */
+const holdsNow = (held: Held, self: Option.Option<string>, reason: Reason, operation: "decide" | "defer" | "file" = "file"): boolean => {
   const [kind, id] = partsOf(reason.ref)
+  const closes = operation === "decide"
   return Match.value(reason.class).pipe(
-    Match.when("guarantee", () => kind === "invariant" && held.invariants.has(id)),
-    Match.when("dependency", () => kind === "commitment" && dependencyHolds(held, self, id)),
+    Match.when("guarantee", () =>
+      Match.value(kind).pipe(
+        Match.when("invariant", () => held.invariants.has(id)),
+        Match.when("commitment", () => closes && Option.isSome(rowOf(held, id)) && !Option.contains(self, id)),
+        Match.when("unit", () => closes && isUnit(held, id)),
+        Match.when("receipt", () => closes && (held.flaws.acceptArbitraryReceipt === true || held.world.receipts.has(id))),
+        Match.orElse(() => false),
+      ),
+    ),
+    Match.when("dependency", () => (kind === "commitment" && dependencyHolds(held, self, id)) || (kind === "unit" && isUnit(held, id))),
     Match.when("measured", () => kind === "receipt" && (held.flaws.acceptArbitraryReceipt === true || held.world.receipts.has(id))),
     Match.exhaustive,
   )
@@ -355,7 +371,7 @@ const followUp = (held: Held) => (input: Parameters<Subject["followUp"]>[0]): An
 const defer = (held: Held) => (input: Parameters<Subject["defer"]>[0]): Answer<true> => {
   const row = openRow(held, input.id)
   if (Option.isNone(row)) return refused("not open")
-  if (!holdsNow(held, Option.some(row.value.id), input.reason)) return refused("its reason does not hold")
+  if (!holdsNow(held, Option.some(row.value.id), input.reason, "defer")) return refused("its reason does not hold")
   row.value.reason = Option.some(input.reason)
   row.value.history.push({ type: "deferred", by: input.by, reason: Option.some(lineOf(input.reason)) })
   return { ok: true }

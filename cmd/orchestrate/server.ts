@@ -2413,6 +2413,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           Effect.map((output) => Option.match(decodeKept(output), { onNone: () => [], onSome: (read) => keptSeenOf(sessionID, read) })),
           Effect.orElseSucceed((): ReturnType<typeof keptSeenOf> => []),
         ),
+        // Whether git has a commit on the default branch of this checkout: a decide's commit evidence.
+        landed: (commit) => Effect.map(Commitments.onMainAmong(mainLine, checkout, [commit]), (onMain) => onMain.has(commit)),
         // The caller's user turn (or its newest) from the host's session store: never a synthetic message (Commitments.userTurnOf).
         turn: (ref) =>
           Schema.decodeEffect(LatchChild)(sessionID).pipe(
@@ -2503,7 +2505,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           options: { codemode: false },
           execute: (input, context) => recordCall(
             Effect.gen(function* () {
-              if (yield* isChild(context.sessionID)) return yield* Effect.fail(printable(Commitments.PARENT_REFUSAL))
+              if (yield* isChild(context.sessionID)) return yield* Effect.fail(yield* Commitments.childRefusalOf(input))
               const now = yield* Clock.currentTimeMillis
               return yield* Commitments.answerOf(input, { id: context.sessionID, role: "root" }, now, readsOf(context.sessionID))
             }),

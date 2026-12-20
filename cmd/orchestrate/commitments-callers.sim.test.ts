@@ -62,17 +62,17 @@ seeded("a worker cannot file a follow-up without a checked reason, nor the root 
           [child, FOLLOW_UP, { id: "s2", title: "t", reason_class: "dependency", referent: { kind: "commitment", id: "nothing" } }],
           [child, FOLLOW_UP, { id: "s3", title: "t", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/x.json" } }],
           [child, FOLLOW_UP, { id: "s4", title: "t", reason_class: "dependency", referent: { kind: "commitment", id: "delayed-piece" }, validated: true }],
-          [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "x", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/x.json" } }],
-          [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "x", reason_class: "guarantee", referent: { kind: "invariant", id: "never-declared" } }],
-          [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "x", reason_class: "guarantee", referent: { kind: "spec-item", id: "s1" } }],
+          [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "no longer needed here", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/x.json" } }],
+          [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "no longer needed here", reason_class: "guarantee", referent: { kind: "invariant", id: "never-declared" } }],
+          [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "no longer needed here", reason_class: "guarantee", referent: { kind: "spec-item", id: "s1" } }],
           [root, COMMITMENTS, { action: "defer", id: "delayed-piece", reason_class: "dependency", referent: { kind: "commitment", id: "delayed-piece" } }],
           [root, COMMITMENTS, { action: "invariant", id: "one-writer", doc_path: "docs/record.md", anchor: "one-writer" }],
-          [child, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "x", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }],
+          [child, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "no longer needed here", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }],
         ] as const,
         ([session, tool, input]) => Effect.map(run.probe(session, tool, input), (probe) => [probe.error, probe.text.replace(/^Error: /, "")] as const),
       )
       expect(outcomes).toEqual([
-        [true, "follow_up: a unit referent is not available yet: it ships with hand-back-tools (unit D)"],
+        [true, "commitments: u1 is not a unit of run default (no lane of it owns a commitment of that run or handed one back)"],
         [true, 'commitments: the dependency "nothing" is no commitment of this repository\'s record'],
         [true, "follow_up: this host reads no receipts"],
         [true, expect.stringContaining("takes no key at position 5 of its 5 (1 refused); a key's text is not repeated")],
@@ -87,6 +87,28 @@ seeded("a worker cannot file a follow-up without a checked reason, nor the root 
       const listed = yield* run.probe(root, COMMITMENTS, { action: "list" })
       expect(listed.text).toContain("delayed-piece [unowned] -: Retain a result for retry (plan-part plan-a; default)")
       expect(listed.text).not.toContain("waits on")
+    }),
+  ),
+)
+
+// Only the root closes the owner's commitment: a subagent at any depth is refused by the commitment's name and told to
+// hand it to its orchestrator, and nothing is written; the root's decide on evidence closes it.
+seeded("a subagent at any depth cannot close the owner's commitment: it hands it to its orchestrator", ({ seed, expect }) =>
+  onRecord(seed, (run) =>
+    Effect.gen(function* () {
+      const root = yield* run.world.session(WORK)
+      const child = yield* run.world.session(WORK, { parentID: root })
+      const grandchild = yield* run.world.session(WORK, { parentID: child })
+      yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "owner-ask", source_ref: "plan.md:9", parts: [{ id: "dock", title: "the dock row" }] })
+      yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "base", title: "the base part" }] })
+      const decide = { action: "decide", id: "dock", why: "the dock row shipped with the last land", referent: { kind: "commitment", id: "base" } }
+      for (const session of [child, grandchild]) {
+        const refused = yield* run.probe(session, COMMITMENTS, decide)
+        expect([refused.error, refused.text]).toEqual([true, expect.stringContaining("dock is the owner's: only the root orchestrator closes it. Hand it to your orchestrator")])
+      }
+      expect((yield* run.probe(root, COMMITMENTS, { action: "list" })).text).toContain("dock [unowned]")
+      const closed = yield* run.probe(root, COMMITMENTS, decide)
+      expect([closed.error, closed.text]).toEqual([false, expect.stringContaining("dock closed by decision")])
     }),
   ),
 )

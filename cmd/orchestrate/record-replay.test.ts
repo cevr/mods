@@ -39,7 +39,7 @@ const writes = (from: string): ReadonlyArray<readonly [string, Input]> => [
   ["assign", { id: "base", owner_lane: "lane-two" }],
   ["order", { owner_lane: "lane", ids: ["base"] }],
   ["release", { id: "base" }],
-  ["decide", { id: "base", why: "done", reason_class: "guarantee", referent: { kind: "invariant", id: "guard" } }],
+  ["decide", { id: "base", why: "the work is done", reason_class: "guarantee", referent: { kind: "invariant", id: "guard" } }],
   ["defer", { id: "base", reason_class: "dependency", referent: { kind: "commitment", id: "other" } }],
   ["reopen", { id: "closed" }],
   ["seen", { ids: ["noticed"] }],

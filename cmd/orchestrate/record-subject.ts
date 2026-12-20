@@ -140,7 +140,8 @@ const storeSubject = (store: CommitmentRecord["Service"], world: World): Subject
       return answered(run(Command.cases.order.make({ ownerLane: input.owner, ids: input.ids }), root(input.by)), () => openOf(read(), input.owner))
     },
     release: (input) => answered(run(Command.cases.release.make({ id: input.id }), root(input.by)), () => true as const),
-    decide: (input) => answered(run(Command.cases.decide.make({ id: input.id, why: input.why, reason: reasonData(input.reason) }), { id: input.by, role: input.role }), () => true as const),
+    // The tool reads a close's receipt through the evidence reader, as a defer's.
+    decide: (input) => answered(run(Command.cases.decide.make({ id: input.id, why: input.why, reason: reasonData(input.reason), observed: observedOf(world, input.reason) }), { id: input.by, role: input.role }), () => true as const),
     declare: (input) =>
       // The tool reads the document through the evidence reader first: one the world has not committed is refused there.
       Option.match(Option.fromUndefinedOr(world.documents.get(input.id)), {

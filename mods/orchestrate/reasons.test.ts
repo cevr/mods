@@ -8,15 +8,18 @@ import { anchorsOf, EVIDENCE_ROOT, pointerOf, receiptPathOf, type Referent, type
 const why = <A>(result: Result.Result<A, string>) => Result.match(result, { onFailure: (reason) => reason, onSuccess: () => "taken" })
 
 describe("the reason payload", () => {
-  test("each class takes its kinds; a kind not shipped is refused naming the unit that brings it", () => {
+  test("each class takes its kinds (a guarantee: the evidence a close rests on); a kind not shipped is refused naming the unit that brings it", () => {
     const cases: ReadonlyArray<readonly ["guarantee" | "dependency" | "measured", ReferentInput, string]> = [
       ["guarantee", { kind: "invariant", id: "one-writer" }, "taken"],
       ["guarantee", { kind: "spec-item", id: "s1" }, "a spec-item referent is not available yet: it ships with spec-items (unit C)"],
-      ["guarantee", { kind: "commitment", id: "a" }, "a guarantee reason takes a referent of kind invariant or spec-item or owner-question; commitment is not one"],
+      ["guarantee", { kind: "commitment", id: "a" }, "taken"],
+      ["guarantee", { kind: "commit", id: "abc1234" }, "taken"],
+      ["guarantee", { kind: "commit", id: "main" }, "the commit id is not a commit (7 to 40 lower-case hex); the value is not repeated"],
+      ["dependency", { kind: "commit", id: "abc1234" }, "a dependency reason takes a referent of kind commitment or unit or owner-question; commit is not one"],
       ["guarantee", { kind: "owner-question", id: "ses_a:q1" }, "taken"],
       ["guarantee", { kind: "owner-question", id: "q1" }, "the owner-question id is not a question's ref (<session>:<question id>) or, for one asked in this session, its id (q<n>); the value is not repeated"],
       ["dependency", { kind: "commitment", id: "a" }, "taken"],
-      ["dependency", { kind: "unit", id: "u1" }, "a unit referent is not available yet: it ships with hand-back-tools (unit D)"],
+      ["dependency", { kind: "unit", id: "u1" }, "taken"],
       ["dependency", { kind: "owner-question", id: "ses_a:q1" }, "taken"],
       ["measured", { kind: "owner-question", id: "ses_a:q1" }, "a measured reason takes a referent of kind receipt; owner-question is not one"],
       ["dependency", { kind: "receipt", path: `${EVIDENCE_ROOT}/r/x.json` }, "a dependency reason takes a referent of kind commitment or unit or owner-question; receipt is not one"],
