@@ -24,24 +24,25 @@ export const PROVIDER: Provider = {
   signIn: { prefix: "agy" },
   admission: { placement: "client", gated: true, unrated: 4 },
   // Its Gemini group's quota is "consumed proportionally to the cost of the tokens" (agy usage --json): the group is one
-  // family, `Gemini` (agy's Gemini 4 models; written with a capital so an older id such as `gemini-3-pro`, cut to
+  // family, `Gemini` (agy's Gemini Helium and Gemini 4 models; written with a capital so an older id such as `gemini-3-pro`, cut to
   // `gemini`, weighs as no row, as the price table pins), priced by its models' rows. The rows are
   // a prior only (their ratios; the scale is learned): Google's Gemini API ratios, input 1, cached input 0.1, output 6
   // (a guess for agy's Gemini 4 models, which publish no price). agy reports three kinds; it stores no cache writes.
   models: {
-    family: { pattern: "^(gemini)-4-", capital: true },
+    family: { pattern: "^(gemini)(?:-4-|-helium)", capital: true },
     prices: {
       "gemini-4-neon": [2, 2, 0.2, 12],
       "gemini-4-carbon": [2, 2, 0.2, 12],
-      "gemini-4-hydrogen": [2, 2, 0.2, 12],
+      "gemini-helium": [2, 2, 0.2, 12],
       "gemini-4-argon": [2, 2, 0.2, 12],
     },
     kinds: ["input", "cacheRead", "output"],
     groups: { gemini: "^gemini", "claude-gpt": "^(?!gemini)" },
     // The Gemini group's three models draw it down at their own API prices (reported December 2026: input $1.50,
-    // $3 and $4 per million tokens for Hydrogen, Neon and Carbon; output five times input for each): counted in
-    // Neon's units, Neon the default. Argon and the Claude & GPT group have no weight here and count as they did.
-    weights: { "gemini-4-hydrogen": 1 / 2, "gemini-4-carbon": 4 / 3 },
+    // $3 and $4 per million tokens for the model Helium replaced, Neon and Carbon; Helium is assumed at the same
+    // class and rate; output five times input for each): counted in Neon's units, Neon the default. Argon and the
+    // Claude & GPT group have no weight here and count as they did.
+    weights: { "gemini-helium": 1 / 2, "gemini-4-carbon": 4 / 3 },
   },
 }
 

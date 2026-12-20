@@ -321,7 +321,7 @@ describe("agy workers over ACP processes", () => {
       expect(lines.flatMap((line) => Option.toArray(Option.fromUndefinedOr(line.tokens)))).toEqual(["file"])
       expect((yield* Ref.get(seen.turns)).map((turn) => turn.model)).toEqual(["gemini-4-neon-high"])
       const refused = yield* workers.checkModel(Option.some("gemini-4-carbon-high")).pipe(Effect.flip)
-      expect(refused.message).toBe('agy offers no model "gemini-4-carbon-high". It offers: gemini-fake, gemini-4-neon-high, gemini-4-hydrogen-high.')
+      expect(refused.message).toBe('agy offers no model "gemini-4-carbon-high". It offers: gemini-fake, gemini-4-neon-high, gemini-helium-high.')
       yield* workers.release("ses_kid")
       yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
     }),
