@@ -1,5 +1,5 @@
 // @reads all
-// @reads-reason live stand-in host with scratch SQLite commitment record for Laws 2a, 2b and 4
+// @reads-reason live sim host with scratch SQLite commitment record for Laws 2a, 2b and 4
 // Laws 2a, 2b and 4 at the plugin seam (cmd/orchestrate/server.ts):
 //   - 2a: lane, status, commitments decide and defer do bounded O(1) store reads and RPC calls for N vs 10N
 //         past runs, landed commitments, routed hand-backs, events and internal workspaces.
@@ -7,13 +7,13 @@
 //         on one another beyond their own store transaction.
 //   - 4:  a purpose over 80 characters or any invalid argument is refused before any rift work, RPC/evidence
 //         read or store write.
-import { Database } from "bun:sqlite"
+import { Database, type SQLQueryBindings } from "bun:sqlite"
 import { describe, expect } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Deferred, Duration, Effect, Layer, Option, Ref, Schema, Stream } from "effect"
+import { Plugin } from "@opencode/plugin/effect"
+import { Array as Arr, Deferred, Duration, Effect, Layer, Option, Ref, Schema } from "effect"
 import { it } from "effect-bun-test"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
-import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
@@ -31,24 +31,22 @@ import { NO_HOLDS } from "@dotfiles/opencode-orchestrate/idle"
 import * as OpenCodeLatches from "@dotfiles/opencode-orchestrate/opencode/latches"
 import * as OpenCodeRuns from "@dotfiles/opencode-orchestrate/opencode/runs"
 import * as OpenCodeSteer from "@dotfiles/opencode-orchestrate/opencode/steer"
-import { Command } from "@dotfiles/opencode-orchestrate/record"
-import { CommitmentRecord, Evidence, EvidenceRefused, LedgerPlace, RootHolds } from "@dotfiles/opencode-orchestrate/service"
+import { printable } from "@dotfiles/opencode-orchestrate/printable"
+import { Command, type RecordRefused } from "@dotfiles/opencode-orchestrate/record"
+import { FailedOpen } from "@dotfiles/opencode-orchestrate/pace"
+import { CodexAdmission, CommitmentRecord, Evidence, EvidenceRefused, HeavyHost, LedgerPlace, type RecordFailed, RootHolds } from "@dotfiles/opencode-orchestrate/service"
 import * as SqliteRecord from "@dotfiles/opencode-orchestrate/sqlite/record"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import { RIFT_RPC, type Created, type Lane, type Listed } from "@dotfiles/opencode-work/rpc"
+import { contextFor, isContext } from "../../sim/context.ts"
+import { makeHost, type Session } from "../../sim/host.ts"
+import { makeRuntime } from "../../sim/runtime.ts"
+import * as World from "../../sim/world.ts"
 import { scratch as scratchDir } from "../../tests/scratch.ts"
-import Orchestrate, { make as makeOrchestrate, noDocuments } from "./server.ts"
-
-type Host = Parameters<(typeof Orchestrate)["effect"]>[0]
+import { make as makeOrchestrate, noDocuments } from "./server.ts"
 
 const T0 = 1_800_000_000_000
 const CHECKOUT = "/scratch/law-repo"
-
-interface AddedTool {
-  readonly name: string
-  readonly input: Schema.Codec<unknown, unknown>
-  readonly execute: (input: unknown, context: { readonly sessionID: string; readonly messageID: string; readonly id: string }) => Effect.Effect<{ readonly content: ReadonlyArray<{ readonly text?: string }> }, { readonly message?: string }>
-}
 
 interface SeamCounts {
   riftList: number
@@ -62,68 +60,77 @@ interface SeamCounts {
   sqliteStatements: number
 }
 
-/** Opens a counted scratch SQLite commitment record DB. */
-const openCountedDb = (file: string, counts: SeamCounts) => {
-  const db = new Database(file, { create: true })
-  db.run("PRAGMA foreign_keys = ON")
-  db.run("PRAGMA journal_mode = WAL")
-  for (const stmts of SqliteRecord.MIGRATIONS) for (const sql of stmts) db.run(sql)
-  db.run(`PRAGMA user_version = ${SqliteRecord.MIGRATIONS.length}`)
+class CountedDatabase extends Database {
+  private readonly wrapped = new WeakSet<object>()
+  private readonly seam: SeamCounts
 
-  const rawQuery = db.query.bind(db)
-  const wrapped = new Proxy(db, {
-    get(target, prop) {
-      if (prop === "query") {
-        return (sql: string) => {
-          const stmt = rawQuery(sql)
-          return new Proxy(stmt, {
-            get(sTarget, sProp, sReceiver) {
-              if (sProp === "all") {
-                return (...args: ReadonlyArray<unknown>) => {
-                  counts.sqliteStatements += 1
-                  const out = (sTarget.all as (...a: ReadonlyArray<unknown>) => Array<unknown>)(...args)
-                  counts.sqliteRowsRead += out.length
-                  return out
-                }
-              }
-              if (sProp === "get") {
-                return (...args: ReadonlyArray<unknown>) => {
-                  counts.sqliteStatements += 1
-                  const out = (sTarget.get as (...a: ReadonlyArray<unknown>) => unknown)(...args)
-                  counts.sqliteRowsRead += out === null || out === undefined ? 0 : 1
-                  return out
-                }
-              }
-              if (sProp === "run") {
-                return (...args: ReadonlyArray<unknown>) => {
-                  counts.sqliteStatements += 1
-                  return (sTarget.run as (...a: ReadonlyArray<unknown>) => unknown)(...args)
-                }
-              }
-              return Reflect.get(sTarget, sProp, sReceiver)
-            },
-          })
-        }
-      }
-      const value = Reflect.get(target, prop)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-  return {
-    db,
-    store: SqliteRecord.make(wrapped, Option.none()),
-    eventCount: () => Number((rawQuery("SELECT count(*) AS c FROM event").get() as { c: number }).c),
+  constructor(path: string, seam: SeamCounts) {
+    super(path, { create: true })
+    this.seam = seam
+  }
+
+  override query<ReturnType, ParamsType extends SQLQueryBindings | SQLQueryBindings[]>(sql: string) {
+    const stmt = super.query<ReturnType, ParamsType>(sql)
+    if (this.wrapped.has(stmt)) return stmt
+    this.wrapped.add(stmt)
+    const origAll = stmt.all.bind(stmt)
+    const origGet = stmt.get.bind(stmt)
+    const origRun = stmt.run.bind(stmt)
+    const seam = this.seam
+    stmt.all = (...args: Parameters<typeof stmt.all>) => {
+      seam.sqliteStatements += 1
+      const out = origAll(...args)
+      seam.sqliteRowsRead += out.length
+      return out
+    }
+    stmt.get = (...args: Parameters<typeof stmt.get>) => {
+      seam.sqliteStatements += 1
+      const out = origGet(...args)
+      if (Option.isSome(Option.fromNullishOr(out))) seam.sqliteRowsRead += 1
+      return out
+    }
+    stmt.run = (...args: Parameters<typeof stmt.run>) => {
+      seam.sqliteStatements += 1
+      return origRun(...args)
+    }
+    return stmt
   }
 }
 
-/** Boots the real orchestrate plugin on a stand-in host with counted SQLite, RIFT_RPC, Runs, Questions and Evidence. */
-const bootPlugin = (opts: {
+const openCountedDb = (file: string, seam: SeamCounts) => {
+  const db = new CountedDatabase(file, seam)
+  db.run("PRAGMA foreign_keys = ON")
+  db.run("PRAGMA journal_mode = WAL")
+  for (const stmts of SqliteRecord.MIGRATIONS) for (const sql of stmts) db.run(sql)
+  for (const sql of SqliteRecord.INDEXES) db.run(sql)
+  db.run(`PRAGMA user_version = ${SqliteRecord.MIGRATIONS.length}`)
+
+  const countEvents = () => {
+    const raw = Option.fromNullishOr(db.prepare("SELECT count(*) AS c FROM event").get())
+    const decoded = Option.flatMap(raw, Schema.decodeUnknownOption(Schema.Struct({ c: Schema.Number })))
+    return Option.getOrElse(Option.map(decoded, (r) => r.c), () => 0)
+  }
+
+  return { db, store: SqliteRecord.make(db, Option.none()), eventCount: countEvents }
+}
+
+const CreateAsk = Schema.Struct({
+  branch: Schema.String,
+  name: Schema.optional(Schema.String),
+  purpose: Schema.optional(Schema.String),
+})
+const InspectAsk = Schema.Struct({ path: Schema.String })
+const DescribeAsk = Schema.Struct({ path: Schema.String, purpose: Schema.String })
+
+interface BootOptions {
   readonly dbPath: string
-  readonly sessions: ReadonlyArray<string>
+  readonly sessionCount: number
   readonly initialLanes?: ReadonlyArray<Lane>
   readonly runs?: ReadonlyArray<{ readonly name: string; readonly units: ReadonlyArray<{ readonly unit: string; readonly state: string }> }>
-  readonly beforeSeed?: (store: CommitmentRecord["Service"]) => Effect.Effect<void, unknown>
-}) =>
+  readonly beforeSeed?: (store: ReturnType<typeof SqliteRecord.make>, sessions: ReadonlyArray<Session>) => Effect.Effect<void, RecordRefused | RecordFailed>
+}
+
+const bootPlugin = (opts: BootOptions) =>
   Effect.gen(function* () {
     const counts: SeamCounts = {
       riftList: 0,
@@ -152,125 +159,114 @@ const bootPlugin = (opts: {
       Effect.sync(() => openCountedDb(opts.dbPath, counts)),
       (each) => Effect.sync(() => each.db.close()),
     )
-    if (opts.beforeSeed) yield* opts.beforeSeed(opened.store)
 
-    const lanes = new Map<string, Lane>((opts.initialLanes ?? []).map((l) => [l.path, l]))
-    let listGate: Option.Option<Deferred.Deferred<void>> = Option.none()
-    const storage = new Map<string, unknown>()
-    const addedTools = new Map<string, AddedTool>()
-
-    const riftHandlers = {
-      list: () =>
-        Effect.gen(function* () {
-          counts.riftList += 1
-          if (Option.isSome(listGate)) yield* Deferred.await(listGate.value)
-          return {
-            outcome: "answered",
-            text: "",
-            source: CHECKOUT,
-            workrift: false,
-            rifts: [...lanes.values()],
-          } satisfies Listed
-        }),
-      create: (raw: unknown) =>
-        Effect.sync((): Created => {
-          counts.riftCreate += 1
-          const input = raw as { readonly branch: string; readonly name?: string; readonly purpose?: string }
-          const name = input.name ?? input.branch.split("/").at(-1) ?? "lane"
-          const path = `/scratch/.work/law-repo/${name}`
-          const lane: Lane = {
-            path,
-            branch: input.branch,
-            head: "1234567",
-            state: "clean",
-            ...(input.purpose ? { purpose: input.purpose } : {}),
-            madeOn: input.branch,
-          }
-          lanes.set(path, lane)
-          return { outcome: "answered", text: `Created ${path}`, rift: lane }
-        }),
-      inspect: (raw: unknown) =>
-        Effect.sync(() => {
-          counts.riftInspect += 1
-          const input = raw as { readonly path: string }
-          const found = lanes.get(input.path)
-          if (!found) return { outcome: "failed", message: `no lane ${input.path}` }
-          return { outcome: "answered", text: "", rift: found }
-        }),
-      describe: (raw: unknown) =>
-        Effect.sync(() => {
-          counts.riftDescribe += 1
-          const input = raw as { readonly path: string; readonly purpose: string }
-          const found = lanes.get(input.path)
-          if (!found) return { outcome: "failed", message: `no lane ${input.path}` }
-          const next = { ...found, purpose: input.purpose }
-          lanes.set(input.path, next)
-          return { outcome: "answered", text: "", rift: next }
-        }),
-      land: () => Effect.succeed({ outcome: "failed", message: "unused" }),
+    const rt = makeRuntime({ seed: 1, start: T0, log: () => {}, fired: () => {} })
+    const host = makeHost({ seed: 1, start: T0, script: () => World.say("ok") }, rt, T0)
+    const sessions: Array<Session> = []
+    for (let i = 0; i < opts.sessionCount; i += 1) {
+      sessions.push(yield* host.createSession({ directory: CHECKOUT, title: `root-${i}` }))
     }
 
-    const questionsHandlers = {
-      answered: () =>
-        Effect.sync(() => {
-          counts.questionsCalls += 1
-          return {
-            state: "answered" as const,
-            question: "May I drop open-u: land unit open-u?",
-            answer: "Yes, drop open-u",
-            at: T0,
-          }
-        }),
-      kept: () =>
-        Effect.sync(() => {
-          counts.questionsCalls += 1
-          return { answered: [] }
-        }),
+    if (Option.isSome(Option.fromUndefinedOr(opts.beforeSeed))) {
+      yield* opts.beforeSeed!(opened.store, sessions)
     }
 
-    const host = {
-      options: { now: "2026-11-04T15:00:00Z", indexTrigger: true },
-      location: { directory: CHECKOUT },
-      agent: { transform: () => Effect.succeed({ dispose: Effect.void }), reload: () => Effect.void },
-      shell: { hook: () => Effect.succeed({ dispose: Effect.void }) },
-      session: {
-        hook: () => Effect.succeed({ dispose: Effect.void }),
-        get: ({ sessionID }: { readonly sessionID: string }) => Effect.succeed({ id: sessionID, location: { directory: CHECKOUT }, time: {} }),
-        list: () => Effect.succeed({ data: opts.sessions.map((id) => ({ id })), cursor: {} }),
-        context: () => Effect.succeed([]),
-        synthetic: () => Effect.void,
-        update: () => Effect.void,
-      },
-      event: { subscribe: () => Stream.empty },
-      storage: {
-        get: (key: string) => Effect.sync(() => Option.fromUndefinedOr(storage.get(key))),
-        set: (key: string, value: unknown) => Effect.sync(() => void storage.set(key, value)),
-        scan: () =>
-          Effect.sync(() => ({
-            entries: [...storage.entries()].map(([key, value]) => ({ key, value })),
-          })),
-      },
-      tool: {
-        hook: () => Effect.succeed({ dispose: Effect.void }),
-        transform: (cb: (editor: unknown) => void) =>
-          Effect.sync(() => {
-            cb({
-              add: (def: AddedTool) => void addedTools.set(def.name, def),
-              update: () => {},
-              remove: () => {},
-            })
-            return { dispose: Effect.void }
-          }),
-      },
-      rpc: Object.assign(
-        (def: { readonly id: string }) => {
-          if (def.id === RIFT_RPC.id) return riftHandlers
-          if (def.id === QUESTIONS.id) return questionsHandlers
-          return new Proxy({}, { get: () => () => Effect.fail({ message: "unavailable" }) })
-        },
-        { register: () => Effect.succeed({ dispose: Effect.void, events: { emit: () => Effect.void } }) },
-      ),
-    } as unknown as Host
+    const lanes = new Map<string, Lane>(Option.getOrElse(Option.fromUndefinedOr(opts.initialLanes), () => Arr.empty<Lane>()).map((l) => [l.path, l]))
+    let listGate: Option.Option<Deferred.Deferred<boolean>> = Option.none()
+
+    const riftPlugin = Plugin.define({
+      id: "test.rift",
+      effect: (ctx) =>
+        ctx.rpc
+          .register(RIFT_RPC, {
+          list: () =>
+            Effect.gen(function* () {
+              counts.riftList += 1
+              if (Option.isSome(listGate)) yield* Deferred.await(listGate.value)
+              return {
+                outcome: "answered",
+                text: "",
+                source: CHECKOUT,
+                workrift: false,
+                rifts: [...lanes.values()],
+              } satisfies Listed
+            }),
+          create: (raw) =>
+            Effect.gen(function* () {
+              counts.riftCreate += 1
+              const input = yield* Schema.decodeUnknownEffect(CreateAsk)(raw).pipe(Effect.orDie)
+              const fallback = Option.getOrElse(Arr.last(input.branch.split("/")), () => "lane")
+              const name = Option.getOrElse(Option.fromUndefinedOr(input.name), () => fallback)
+              const path = `/scratch/.work/law-repo/${name}`
+              const lane: Lane = {
+                path,
+                branch: input.branch,
+                head: "1234567",
+                state: "clean",
+                ...Option.match(Option.fromUndefinedOr(input.purpose), { onNone: () => ({}), onSome: (p) => ({ purpose: p }) }),
+                madeOn: input.branch,
+              }
+              lanes.set(path, lane)
+              return { outcome: "answered", text: `Created ${path}`, rift: lane } satisfies Created
+            }),
+          inspect: (raw) =>
+            Effect.gen(function* () {
+              counts.riftInspect += 1
+              const input = yield* Schema.decodeUnknownEffect(InspectAsk)(raw).pipe(Effect.orDie)
+              return Option.match(Option.fromUndefinedOr(lanes.get(input.path)), {
+                onNone: () => ({ outcome: "failed" as const, message: `no lane ${input.path}` }),
+                onSome: (found) => ({ outcome: "answered" as const, text: "", rift: found }),
+              })
+            }),
+          describe: (raw) =>
+            Effect.gen(function* () {
+              counts.riftDescribe += 1
+              const input = yield* Schema.decodeUnknownEffect(DescribeAsk)(raw).pipe(Effect.orDie)
+              return Option.match(Option.fromUndefinedOr(lanes.get(input.path)), {
+                onNone: () => ({ outcome: "failed" as const, message: `no lane ${input.path}` }),
+                onSome: (found) => {
+                  const next = { ...found, purpose: input.purpose }
+                  lanes.set(input.path, next)
+                  return { outcome: "answered" as const, text: "", rift: next }
+                },
+              })
+            }),
+          land: () => Effect.succeed({ outcome: "failed", message: "unused" }),
+          })
+          .pipe(Effect.asVoid, Effect.orDie),
+    })
+
+    const questionsPlugin = Plugin.define({
+      id: "test.questions",
+      effect: (ctx) =>
+        ctx.rpc
+          .register(QUESTIONS, {
+            askFor: () => Effect.succeed({}),
+            asked: () => Effect.succeed({}),
+            withdrawFor: () => Effect.succeed({}),
+            open: () => Effect.succeed({}),
+            answer: () => Effect.succeed({}),
+            dismiss: () => Effect.succeed({}),
+            put: () => Effect.succeed({}),
+            reply: () => Effect.succeed({}),
+          answered: () =>
+            Effect.sync(() => {
+              counts.questionsCalls += 1
+              return {
+                state: "answered" as const,
+                question: "May I drop open-u: land unit open-u?",
+                answer: "Yes, drop open-u",
+                at: T0,
+              }
+            }),
+          kept: () =>
+            Effect.sync(() => {
+              counts.questionsCalls += 1
+              return { answered: [] }
+            }),
+          })
+          .pipe(Effect.asVoid, Effect.orDie),
+    })
 
     const memory = MemoryLedgerStore.empty()
     const docs = RunDocsTest.empty()
@@ -280,12 +276,12 @@ const bootPlugin = (opts: {
         receipt: () =>
           Effect.suspend(() => {
             counts.evidenceCalls += 1
-            return Effect.fail(new EvidenceRefused({ reason: "no receipt" as never }))
+            return Effect.fail(new EvidenceRefused({ reason: printable("no receipt") }))
           }),
         document: () =>
           Effect.suspend(() => {
             counts.evidenceCalls += 1
-            return Effect.fail(new EvidenceRefused({ reason: "no doc" as never }))
+            return Effect.fail(new EvidenceRefused({ reason: printable("no doc") }))
           }),
       }),
     )
@@ -295,68 +291,77 @@ const bootPlugin = (opts: {
         Layer.mergeAll(
           CallLogTest.layer([]),
           SessionsTest.layer({}),
-          ModelsTest.layer(undefined, [], [], {}),
+          ModelsTest.layer({ providerID: "test", id: "model" }, [], [], {}),
           PoolPaceTest.layer({}),
-          CodexAdmissionTest.layer(() => undefined),
+          Layer.succeed(CodexAdmission, CodexAdmission.of({ admit: () => Effect.succeed(FailedOpen.make({ why: "test" })) })),
           OpenCodeLatches.layer(() => Effect.succeed({ outcome: "refused", reason: "none" }), start),
           StepLogTest.layer({}),
           OpenCodeRuns.layer(() =>
             Effect.sync(() => {
               counts.runsList += 1
-              return { agents: [], runs: opts.runs ?? [], errors: [] }
+              return { agents: [], runs: Option.getOrElse(Option.fromUndefinedOr(opts.runs), () => []), errors: [] }
             }),
           ),
-          Layer.succeed(RootHolds, { of: () => Effect.succeed(NO_HOLDS), held: () => Effect.succeed(NOTHING_HELD) }),
+          Layer.succeed(RootHolds, RootHolds.of({ of: () => Effect.succeed(NO_HOLDS), held: () => Effect.succeed(NOTHING_HELD) })),
           OpenCodeSteer.layer(() => Effect.void),
           OpenCodeSteer.remindLayer(() => Effect.void),
           OpenCodeSteer.tellLayer(() => Effect.void),
           SkillTest.skill({ history: [] }),
           FleetTest.layer([]),
-          MainLineTest.layer(() => Option.some({ branch: "main", line: ["1234567".padEnd(40, "0")] })),
+          MainLineTest.layer(() => Option.some({ branch: "main", line: [{ sha: "1234567".padEnd(40, "0"), subject: "root", merged: [] }] })),
           WorkGitTest.layer(WorkGitTest.world()),
         ),
-      undefined,
+      () => Layer.succeed(HeavyHost, HeavyHost.of({ cores: Effect.succeed(4), read: () => Effect.succeed({ host: { load: 0, cores: 4 }, working: 0 }) })),
       () => Layer.mergeAll(Layer.succeed(CommitmentRecord, opened.store), evidence, RecordFileLive.layer(Option.some(opts.dbPath))),
       () => Layer.mergeAll(MemoryLedgerStore.layerOn(memory), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "law-repo", host: "test" })), RunDocsTest.layer(docs)),
       noDocuments,
     )
 
-    yield* plugin.effect(host)
-    // Allow startup background publish to settle before armed assertions.
-    yield* Effect.sleep("50 millis")
+    const riftCtx = contextFor(host, { plugin: riftPlugin, directory: CHECKOUT, options: {} }, 1, riftPlugin.id)
+    if (!isContext(riftCtx)) return yield* Effect.die("rift context incomplete")
+    host.directories.set(1, CHECKOUT)
+    yield* riftPlugin.effect(riftCtx)
+
+    const qCtx = contextFor(host, { plugin: questionsPlugin, directory: CHECKOUT, options: {} }, 2, questionsPlugin.id)
+    if (!isContext(qCtx)) return yield* Effect.die("questions context incomplete")
+    host.directories.set(2, CHECKOUT)
+    yield* questionsPlugin.effect(qCtx)
+
+    const orchCtx = contextFor(host, { plugin, directory: CHECKOUT, options: { now: "2026-11-04T15:00:00Z", indexTrigger: true } }, 3, plugin.id)
+    if (!isContext(orchCtx)) return yield* Effect.die("orchestrate context incomplete")
+    host.directories.set(3, CHECKOUT)
+    yield* plugin.effect(orchCtx)
+
+    // Deterministically settle startup background publish via TRIGGER RPC (no fixed sleep).
+    const flushIndex = () => host.callRpc(RetentionIndex.TRIGGER.id, "publish", {}, CHECKOUT).pipe(Effect.asVoid)
+    yield* flushIndex()
 
     let callSeq = 0
-    const callTool = (toolName: string, sessionID: string, rawInput: Record<string, unknown>) =>
-      Effect.gen(function* () {
-        const tool = addedTools.get(toolName)
-        if (!tool) return yield* Effect.die(`tool ${toolName} not registered`)
+    const callTool = (toolName: string, session: Session, rawInput: Schema.JsonObject) =>
+      Effect.suspend(() => {
         callSeq += 1
-        const decoded = yield* Schema.decodeUnknownEffect(tool.input)(rawInput)
-        return yield* tool.execute(decoded, { sessionID, messageID: `msg_${callSeq}`, id: `call_${callSeq}` }).pipe(
-          Effect.map((res) => ({ error: false, output: res.content.map((c) => c.text ?? "").join("") })),
-          Effect.catch((err) => Effect.succeed({ error: true, output: String(err?.message ?? err) })),
-        )
+        return host.runTool(session, `msg_${callSeq}`, { id: `call_${callSeq}`, name: toolName, input: rawInput })
       })
 
     return {
+      sessions,
       counts,
       resetCounts,
       callTool,
+      flushIndex,
       eventCount: opened.eventCount,
       ledgerUnits: () => Ref.getUnsafe(memory).units.size,
       pauseList: () =>
         Effect.gen(function* () {
-          const gate = yield* Deferred.make<void>()
+          const gate = yield* Deferred.make<boolean>()
           listGate = Option.some(gate)
           return gate
         }),
-      resumeList: (gate: Deferred.Deferred<void>) =>
+      resumeList: (gate: Deferred.Deferred<boolean>) =>
         Effect.gen(function* () {
           listGate = Option.none()
-          yield* Deferred.succeed(gate, undefined)
+          yield* Deferred.succeed(gate, true)
         }),
-      indexEntry: () =>
-        Option.flatMap(Option.fromUndefinedOr(storage.get(RetentionIndex.keyOf(CHECKOUT))), Schema.decodeUnknownOption(RetentionIndex.Entry)),
     }
   })
 
@@ -367,18 +372,20 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
         Effect.sync(() => scratchDir("perf-law-2b-")),
         (d) => Effect.sync(() => d[Symbol.dispose]()),
       )
-      const sessionA = "ses_rootA0000001"
-      const sessionB = "ses_rootB0000002"
       const env = yield* bootPlugin({
         dbPath: `${dir.path}/record.db`,
-        sessions: [sessionA, sessionB],
-        beforeSeed: (store) =>
+        sessionCount: 2,
+        beforeSeed: (store, sessions) =>
           Effect.gen(function* () {
-            yield* store.run(Command.cases.lane.make({ run: "r1", unit: "dep-open", startHead: Option.none(), path: Option.none() }), { actor: { id: sessionA, role: "root" }, now: T0 })
-            yield* store.run(Command.cases.lane.make({ run: "r1", unit: "item-a", startHead: Option.none(), path: Option.none() }), { actor: { id: sessionA, role: "root" }, now: T0 + 1 })
-            yield* store.run(Command.cases.lane.make({ run: "r1", unit: "item-b", startHead: Option.none(), path: Option.none() }), { actor: { id: sessionB, role: "root" }, now: T0 + 2 })
+            const [sA, sB] = sessions
+            if (Option.isNone(Option.fromUndefinedOr(sA)) || Option.isNone(Option.fromUndefinedOr(sB))) return
+            yield* store.run(Command.cases.lane.make({ run: "r1", unit: "dep-open", startHead: Option.none(), path: Option.none() }), { actor: { id: sA.id, role: "root" }, now: T0 })
+            yield* store.run(Command.cases.lane.make({ run: "r1", unit: "item-a", startHead: Option.none(), path: Option.none() }), { actor: { id: sA.id, role: "root" }, now: T0 + 1 })
+            yield* store.run(Command.cases.lane.make({ run: "r1", unit: "item-b", startHead: Option.none(), path: Option.none() }), { actor: { id: sB.id, role: "root" }, now: T0 + 2 })
           }),
       })
+      const [sessionA, sessionB] = env.sessions
+      if (Option.isNone(Option.fromUndefinedOr(sessionA)) || Option.isNone(Option.fromUndefinedOr(sessionB))) return yield* Effect.die("missing sessions")
 
       // Block RIFT_RPC.list (which publishIndex calls) behind a closed gate.
       const gate = yield* env.pauseList()
@@ -410,7 +417,6 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
         Effect.sync(() => scratchDir("perf-law-2a-")),
         (d) => Effect.sync(() => d[Symbol.dispose]()),
       )
-      const root = "ses_rootScale001"
 
       const measure = (pastCount: number) =>
         Effect.gen(function* () {
@@ -422,11 +428,12 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
           }))
           const env = yield* bootPlugin({
             dbPath: `${dir.path}/scale-${pastCount}.db`,
-            sessions: [root],
+            sessionCount: 1,
             initialLanes: pastLanes,
             runs: [{ name: "current", units: [{ unit: "open-u", state: "implement" }] }],
-            beforeSeed: (store) =>
+            beforeSeed: (store, sessions) =>
               Effect.gen(function* () {
+                const root = Option.getOrThrow(Arr.head(sessions))
                 for (let i = 0; i < pastCount; i += 1) {
                   const head = i.toString(16).padStart(40, "a")
                   yield* store.run(
@@ -438,22 +445,25 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
                     { actor: { id: `w-${i}`, role: "worker" }, now: T0 + i * 100 + 10 },
                   )
                   yield* store.run(
+                    Command.cases.route.make({ handBack: i + 1, as: "routed" }),
+                    { actor: { id: `old-root-${i}`, role: "root" }, now: T0 + i * 100 + 15 },
+                  )
+                  yield* store.run(
                     Command.cases.pass.make({ onMain: [head], gone: [], root: Option.none() }),
                     { actor: { id: "orchestrate-pass", role: "plugin" }, now: T0 + i * 100 + 20 },
                   )
                 }
-                yield* store.run(Command.cases.lane.make({ run: "current", unit: "open-dep", startHead: Option.none(), path: Option.none() }), { actor: { id: root, role: "root" }, now: T0 + 900_000 })
+                yield* store.run(Command.cases.lane.make({ run: "current", unit: "open-dep", startHead: Option.none(), path: Option.none() }), { actor: { id: root.id, role: "root" }, now: T0 + 900_000 })
               }),
           })
+          const root = Option.getOrThrow(Arr.head(env.sessions))
 
           // 1. lane
           env.resetCounts()
           const laned = yield* env.callTool("orchestrate", root, { action: "lane", unit: "open-u", purpose: "Bounded lane" })
           expect(laned.error).toBe(false)
           const laneCounts = { ...env.counts }
-
-          // Let background publish settle so its reads are not attributed to the next call.
-          yield* Effect.sleep("50 millis")
+          yield* env.flushIndex()
 
           // 2. status
           env.resetCounts()
@@ -461,21 +471,19 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
           expect(st.error).toBe(false)
           const statusCounts = { ...env.counts }
 
-          yield* Effect.sleep("50 millis")
-
           // 3. commitments defer
           env.resetCounts()
           const deferred = yield* env.callTool("commitments", root, { action: "defer", id: "open-u", reason_class: "dependency", referent: { kind: "commitment", id: "open-dep" } })
           expect(deferred.error).toBe(false)
           const deferCounts = { ...env.counts }
-
-          yield* Effect.sleep("50 millis")
+          yield* env.flushIndex()
 
           // 4. commitments decide
           env.resetCounts()
           const decided = yield* env.callTool("commitments", root, { action: "decide", id: "open-u", why: "closed", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } })
           expect(decided.error).toBe(false)
           const decideCounts = { ...env.counts }
+          yield* env.flushIndex()
 
           return { laneCounts, statusCounts, deferCounts, decideCounts }
         })
@@ -511,15 +519,18 @@ describe("Orchestrate performance & validation laws (2a, 2b, 4)", () => {
         Effect.sync(() => scratchDir("perf-law-4-")),
         (d) => Effect.sync(() => d[Symbol.dispose]()),
       )
-      const root = "ses_rootValidate1"
       const env = yield* bootPlugin({
         dbPath: `${dir.path}/validate.db`,
-        sessions: [root],
-        beforeSeed: (store) =>
-          store.run(Command.cases.lane.make({ run: "r1", unit: "dep-1", startHead: Option.none(), path: Option.none() }), { actor: { id: root, role: "root" }, now: T0 }),
+        sessionCount: 1,
+        beforeSeed: (store, sessions) =>
+          Effect.gen(function* () {
+            const root = Option.getOrThrow(Arr.head(sessions))
+            yield* store.run(Command.cases.lane.make({ run: "r1", unit: "dep-1", startHead: Option.none(), path: Option.none() }), { actor: { id: root.id, role: "root" }, now: T0 })
+          }),
       })
+      const root = Option.getOrThrow(Arr.head(env.sessions))
 
-      const invalidCases: ReadonlyArray<{ readonly label: string; readonly tool: string; readonly input: Record<string, unknown> }> = [
+      const invalidCases: ReadonlyArray<{ readonly label: string; readonly tool: string; readonly input: Schema.JsonObject }> = [
         { label: "purpose > 80 chars", tool: "orchestrate", input: { action: "lane", unit: "billing", purpose: "x".repeat(81) } },
         { label: "multiline purpose", tool: "orchestrate", input: { action: "lane", unit: "billing", purpose: "line one\nline two" } },
         { label: "blank purpose", tool: "orchestrate", input: { action: "lane", unit: "billing", purpose: "   " } },

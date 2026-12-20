@@ -4,7 +4,7 @@
 // of the symmetric range, kept per (default tip, head): a status over hundreds of lanes reads only the heads that
 // moved. The working directories come from one process listing (`lsof` on macOS, `/proc` on Linux).
 import { file, readableStreamToText, spawn } from "bun"
-import { Array as Arr, Clock, Effect, Layer, Match, Option, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Clock, Effect, Layer, Match, Option, Schema } from "effect"
 import { type HeadSeen, type LaneStatus, OnMain } from "../lost.ts"
 import { WorkGit, type Wanted } from "../service.ts"
 
@@ -130,11 +130,45 @@ const cwds: Effect.Effect<ReadonlyArray<string>> = Effect.gen(function* () {
 
 /** Heads kept per default tip; dropped whole past this many, so it never grows without bound. */
 const KEPT = 4_096
+/** Depth of main history indexed in one batched `git log` call to classify on-main lane heads in O(1) git calls. */
+const MAIN_INDEX_DEPTH = 1_000
+
+interface MainCommit {
+  readonly full: string
+  readonly at: Option.Option<number>
+}
+
+const buildMainIndex = (text: string): ReadonlyMap<string, ReadonlyArray<MainCommit>> => {
+  const byPrefix = new Map<string, Array<MainCommit>>()
+  for (const line of text.split("\n")) {
+    if (line === "") continue
+    const [full = "", seconds = ""] = line.split("\t")
+    if (full.length < 7) continue
+    const key = full.slice(0, 7).toLowerCase()
+    const at = Option.map(Option.liftPredicate(Number(seconds), (each) => Number.isFinite(each) && each > 0), (each) => each * 1000)
+    const bucket = byPrefix.get(key)
+    Option.match(Option.fromUndefinedOr(bucket), {
+      onNone: () => byPrefix.set(key, [{ full: full.toLowerCase(), at }]),
+      onSome: (list) => list.push({ full: full.toLowerCase(), at }),
+    })
+  }
+  return byPrefix
+}
+
+const lookupMainIndex = (byPrefix: ReadonlyMap<string, ReadonlyArray<MainCommit>>, head: string): Option.Option<HeadSeen> => {
+  const lower = head.toLowerCase()
+  if (lower.length < 7) return Option.none()
+  return Option.flatMap(Option.fromUndefinedOr(byPrefix.get(lower.slice(0, 7))), (bucket) => {
+    const matches = bucket.filter((entry) => entry.full.startsWith(lower))
+    return Option.map(Option.filter(Arr.head(matches), () => matches.length === 1), (found) => ({ onMain: OnMain.cases.Landed.make({}), at: found.at }))
+  })
+}
 
 export const layer = Layer.sync(WorkGit, () => {
   // A head on main, or patch-equivalent there, stays so as main moves on: kept by the head alone. One whose own
   // commits are absent is kept per main tip, so a land reads it again.
   const kept = new Map<string, HeadSeen>()
+  const mainIndexKept = new Map<string, { readonly tip: string; readonly byPrefix: ReadonlyMap<string, ReadonlyArray<MainCommit>> }>()
   const statusKept = new Map<string, { readonly at: number; readonly statuses: ReadonlyMap<string, LaneStatus> }>()
   const keyOf = (tip: string, head: string, seen: HeadSeen) => Match.value(OnMain.guards.Absent(seen.onMain)).pipe(
     Match.when(true, () => `${tip}\n${head}`),
@@ -157,21 +191,45 @@ export const layer = Layer.sync(WorkGit, () => {
     })
   return WorkGit.of({
     heads: Effect.fn("WorkGit.heads")(function* (repo: string, main: string, wanted: ReadonlyArray<Wanted>) {
+      if (wanted.length === 0) return new Map<string, HeadSeen>()
       const tip = Option.map(yield* output(["git", "-C", repo, "rev-parse", "--verify", "--quiet", `${main}^{commit}`]), (text) => text.trim())
       if (Option.isNone(tip)) return new Map<string, HeadSeen>()
       if (kept.size > KEPT) kept.clear()
+      const hasUncached = wanted.some(({ head }) => Option.isNone(keptFor(tip.value, head)))
+      const mainIndex = yield* Bool.match(hasUncached, {
+        onFalse: () => Effect.succeed(new Map<string, ReadonlyArray<MainCommit>>()),
+        onTrue: () =>
+          Option.match(Option.filter(Option.fromUndefinedOr(mainIndexKept.get(repo)), (each) => each.tip === tip.value), {
+            onSome: (cached) => Effect.succeed(cached.byPrefix),
+            onNone: () =>
+              Effect.gen(function* () {
+                const text = yield* output(["git", "-C", repo, "log", `--max-count=${MAIN_INDEX_DEPTH}`, "--format=%H%x09%ct", tip.value, "--"])
+                const byPrefix = Option.match(text, { onNone: () => new Map<string, ReadonlyArray<MainCommit>>(), onSome: buildMainIndex })
+                mainIndexKept.set(repo, { tip: tip.value, byPrefix })
+                return byPrefix
+              }),
+          }),
+      })
       const seen = yield* Effect.forEach(
         wanted,
         ({ head, lanes }) =>
           Option.match(keptFor(tip.value, head), {
             onSome: (found) => Effect.succeed([head, found] as const),
             onNone: () =>
-              storesOf(lanes).pipe(
-                Effect.flatMap((stores) => readHead(repo, tip.value, stores, head)),
-                // An unknown head may be found once its lane is listed: only a known one is kept.
-                Effect.tap((found) => Effect.sync(() => Option.map(Option.liftPredicate(found, (each) => !OnMain.guards.Unknown(each.onMain)), (each) => kept.set(keyOf(tip.value, head, each), each)))),
-                Effect.map((found) => [head, found] as const),
-              ),
+              Option.match(lookupMainIndex(mainIndex, head), {
+                onSome: (landed) =>
+                  Effect.sync(() => {
+                    kept.set(keyOf(tip.value, head, landed), landed)
+                    return [head, landed] as const
+                  }),
+                onNone: () =>
+                  storesOf(lanes).pipe(
+                    Effect.flatMap((stores) => readHead(repo, tip.value, stores, head)),
+                    // An unknown head may be found once its lane is listed: only a known one is kept.
+                    Effect.tap((found) => Effect.sync(() => Option.map(Option.liftPredicate(found, (each) => !OnMain.guards.Unknown(each.onMain)), (each) => kept.set(keyOf(tip.value, head, each), each)))),
+                    Effect.map((found) => [head, found] as const),
+                  ),
+              }),
           }),
         { concurrency: 8 },
       )

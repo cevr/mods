@@ -1,19 +1,17 @@
 // @reads all
-// @reads-reason spawns git in scratch fixture repositories with a bare origin remote for Law 3
-// Law 3 (The Base): lane fetches origin (bounded; offline = goes on) and makes the lane at origin's default
-// branch when the local base is behind and clean of its own commits, or else reports how far the base is
-// behind or ahead of origin (fixture repository with a remote: behind, ahead, diverged, offline, up-to-date).
+// @reads-reason live git fixture repositories verifying lane origin sync (behind, ahead, diverged, offline, up-to-date)
+// Law 3 (The Base): `orchestrate({ action: "lane" })` fetches origin (bounded, offline continues cleanly)
+// and makes the lane at origin's default branch when the local base is behind and clean of its own commits;
+// otherwise reports in its result line how far the base is behind or ahead of origin (or offline).
 import { describe, expect } from "bun:test"
-import { cpSync, mkdirSync, writeFileSync } from "node:fs"
-import { env as processEnv, spawnSync } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, Layer, Option, Schema, Stream } from "effect"
+import { Plugin } from "@opencode/plugin/effect"
+import { env as processEnv, spawnSync } from "bun"
+import { Array as Arr, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
-import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
 import * as GitMainLine from "@dotfiles/opencode-orchestrate/git/main-line"
-
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import * as ModelsTest from "@dotfiles/opencode-orchestrate/memory/models"
 import * as PoolPaceTest from "@dotfiles/opencode-orchestrate/memory/pool-pace"
@@ -27,144 +25,124 @@ import { NO_HOLDS } from "@dotfiles/opencode-orchestrate/idle"
 import * as OpenCodeLatches from "@dotfiles/opencode-orchestrate/opencode/latches"
 import * as OpenCodeRuns from "@dotfiles/opencode-orchestrate/opencode/runs"
 import * as OpenCodeSteer from "@dotfiles/opencode-orchestrate/opencode/steer"
-import { LedgerPlace, RootHolds } from "@dotfiles/opencode-orchestrate/service"
-import { RIFT_RPC, type Created, type Lane, type Listed } from "@dotfiles/opencode-work/rpc"
+import { FailedOpen } from "@dotfiles/opencode-orchestrate/pace"
+import { CodexAdmission, HeavyHost, LedgerPlace, RootHolds } from "@dotfiles/opencode-orchestrate/service"
+import { type Created, type Lane, type Listed, RIFT_RPC } from "@dotfiles/opencode-work/rpc"
+import { contextFor, isContext } from "../../sim/context.ts"
+import { makeHost } from "../../sim/host.ts"
+import { makeRuntime } from "../../sim/runtime.ts"
+import * as World from "../../sim/world.ts"
 import { gitClone, gitInit } from "../../tests/git-repo.ts"
 import { scratch as scratchDir } from "../../tests/scratch.ts"
-import Orchestrate, { make as makeOrchestrate, memoryRecord, noDocuments } from "./server.ts"
+import { make as makeOrchestrate, memoryRecord, noDocuments } from "./server.ts"
 
-type Host = Parameters<(typeof Orchestrate)["effect"]>[0]
+const T0 = Date.parse("2026-11-04T15:00:00Z")
 
 const GIT_ENV = {
-  PATH: processEnv["PATH"] ?? "/usr/bin:/bin",
+  PATH: Option.getOrElse(Option.fromUndefinedOr(processEnv["PATH"]), () => "/usr/bin:/bin"),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
-  GIT_TERMINAL_PROMPT: "0",
   GIT_AUTHOR_NAME: "t",
   GIT_AUTHOR_EMAIL: "t@t.invalid",
   GIT_COMMITTER_NAME: "t",
   GIT_COMMITTER_EMAIL: "t@t.invalid",
 }
 
+const gitRun = (repo: string, args: ReadonlyArray<string>) =>
+  spawnSync(["git", "-C", repo, ...args], { env: GIT_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
+
 const git = (repo: string, args: ReadonlyArray<string>): string => {
-  const ran = spawnSync(["git", "-C", repo, ...args], { env: GIT_ENV, stdin: "ignore", stdout: "pipe", stderr: "pipe" })
-  if (ran.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed in ${repo}: ${ran.stderr.toString()}`)
+  const ran = gitRun(repo, args)
+  expect(ran.exitCode).toBe(0)
   return ran.stdout.toString().trim()
 }
 
-const commitFile = (repo: string, file: string, body: string, msg: string): string => {
-  writeFileSync(`${repo}/${file}`, body)
-  git(repo, ["add", file])
-  git(repo, ["commit", "-q", "-m", msg])
-  return git(repo, ["rev-parse", "HEAD"])
-}
+const commitFile = (repo: string, filePath: string, content: string, message: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.writeFileString(`${repo}/${filePath}`, content)
+    git(repo, ["add", filePath])
+    git(repo, ["commit", "-q", "-m", message])
+    return git(repo, ["rev-parse", "HEAD"])
+  })
 
-interface AddedTool {
-  readonly name: string
-  readonly input: Schema.Codec<unknown, unknown>
-  readonly execute: (input: unknown, context: { readonly sessionID: string; readonly messageID: string; readonly id: string }) => Effect.Effect<{ readonly content: ReadonlyArray<{ readonly text?: string }> }, { readonly message?: string }>
-}
+const CreateAsk = Schema.Struct({
+  branch: Schema.String,
+  name: Schema.optional(Schema.String),
+  purpose: Schema.optional(Schema.String),
+})
+const InspectAsk = Schema.Struct({ path: Schema.String })
+const DescribeAsk = Schema.Struct({ path: Schema.String, purpose: Schema.String })
 
-/** Starts the real orchestrate plugin on a stand-in host wired to a real scratch git repo + GitMainLine. */
+/** Starts the real orchestrate plugin on a live sim host wired to a real scratch git repo + GitMainLine. */
 const bootInBase = (base: string, lanesRoot: string) =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
     const lanes = new Map<string, Lane>()
     const inspectPath = (path: string): Lane => {
       const branch = git(path, ["branch", "--show-current"])
       const head = git(path, ["rev-parse", "--short", "HEAD"])
-      let purpose: string | undefined
-      try {
-        const desc = git(path, ["config", "--get", `branch.${branch}.description`])
-        if (desc !== "") purpose = desc
-      } catch {}
-      return { path, ...(branch ? { branch } : {}), head, state: "clean", ...(purpose ? { purpose } : {}), ...(branch ? { madeOn: branch } : {}) }
-    }
-    const riftHandlers = {
-      list: () =>
-        Effect.sync((): Listed => ({
-          outcome: "answered",
-          text: "",
-          source: base,
-          workrift: false,
-          rifts: [...lanes.values()],
-        })),
-      create: (raw: unknown) =>
-        Effect.sync((): Created => {
-          const input = raw as { readonly branch: string; readonly name?: string; readonly purpose?: string }
-          const name = input.name ?? input.branch.split("/").at(-1) ?? "lane"
-          const dest = `${lanesRoot}/${name}`
-          mkdirSync(lanesRoot, { recursive: true })
-          // Copy local base checkout as work new does, then switch to the new branch at local base HEAD.
-          cpSync(base, dest, { recursive: true })
-          git(dest, ["checkout", "-q", "-b", input.branch])
-          if (input.purpose) git(dest, ["config", `branch.${input.branch}.description`, input.purpose])
-          git(dest, ["config", `branch.${input.branch}.orchestrate-lane`, dest])
-          const lane = inspectPath(dest)
-          lanes.set(dest, lane)
-          return { outcome: "answered", text: `Created ${dest}`, rift: lane }
-        }),
-      inspect: (raw: unknown) =>
-        Effect.sync(() => {
-          const input = raw as { readonly path: string }
-          const lane = inspectPath(input.path)
-          lanes.set(input.path, lane)
-          return { outcome: "answered", text: "", rift: lane }
-        }),
-      describe: (raw: unknown) =>
-        Effect.sync(() => {
-          const input = raw as { readonly path: string; readonly purpose: string }
-          const branch = git(input.path, ["branch", "--show-current"])
-          git(input.path, ["config", `branch.${branch}.description`, input.purpose])
-          const lane = inspectPath(input.path)
-          lanes.set(input.path, lane)
-          return { outcome: "answered", text: "", rift: lane }
-        }),
-      land: () => Effect.succeed({ outcome: "failed", message: "unused" }),
+      const descRan = gitRun(path, ["config", "--get", `branch.${branch}.description`])
+      const purpose = Option.filter(Option.some(descRan.stdout.toString().trim()), (text) => descRan.exitCode === 0 && text !== "")
+      const branchOpt = Option.liftPredicate(branch, (b) => b !== "")
+      return {
+        path,
+        ...Option.match(branchOpt, { onNone: () => ({}), onSome: (b) => ({ branch: b, madeOn: b }) }),
+        head,
+        state: "clean",
+        ...Option.match(purpose, { onNone: () => ({}), onSome: (p) => ({ purpose: p }) }),
+      }
     }
 
-    const addedTools = new Map<string, AddedTool>()
-    const storage = new Map<string, unknown>()
-    const rootSession = "ses_rootbase000001"
-
-    const host = {
-      options: { now: "2026-11-04T15:00:00Z" },
-      location: { directory: base },
-      agent: { transform: () => Effect.succeed({ dispose: Effect.void }), reload: () => Effect.void },
-      shell: { hook: () => Effect.succeed({ dispose: Effect.void }) },
-      session: {
-        hook: () => Effect.succeed({ dispose: Effect.void }),
-        get: () => Effect.succeed({ id: rootSession, location: { directory: base }, time: {} }),
-        list: () => Effect.succeed({ data: [{ id: rootSession }], cursor: {} }),
-        context: () => Effect.succeed([]),
-        synthetic: () => Effect.void,
-        update: () => Effect.void,
-      },
-      event: { subscribe: () => Stream.empty },
-      storage: {
-        get: (key: string) => Effect.sync(() => Option.fromUndefinedOr(storage.get(key))),
-        set: (key: string, value: unknown) => Effect.sync(() => void storage.set(key, value)),
-        scan: () => Effect.succeed({ entries: [] }),
-      },
-      tool: {
-        hook: () => Effect.succeed({ dispose: Effect.void }),
-        transform: (cb: (editor: unknown) => void) =>
-          Effect.sync(() => {
-            cb({
-              add: (def: AddedTool) => void addedTools.set(def.name, def),
-              update: () => {},
-              remove: () => {},
-            })
-            return { dispose: Effect.void }
-          }),
-      },
-      rpc: Object.assign(
-        (def: { readonly id: string }) => {
-          if (def.id === RIFT_RPC.id) return riftHandlers
-          return new Proxy({}, { get: () => () => Effect.fail({ message: "unavailable" }) })
-        },
-        { register: () => Effect.succeed({ dispose: Effect.void, events: { emit: () => Effect.void } }) },
-      ),
-    } as unknown as Host
+    const riftPlugin = Plugin.define({
+      id: "test.rift",
+      effect: (ctx) =>
+        ctx.rpc
+          .register(RIFT_RPC, {
+          list: () =>
+            Effect.sync((): Listed => ({
+              outcome: "answered",
+              text: "",
+              source: base,
+              workrift: false,
+              rifts: [...lanes.values()],
+            })),
+          create: (raw) =>
+            Effect.gen(function* () {
+              const input = yield* Schema.decodeUnknownEffect(CreateAsk)(raw).pipe(Effect.orDie)
+              const fallback = Option.getOrElse(Arr.last(input.branch.split("/")), () => "lane")
+              const name = Option.getOrElse(Option.fromUndefinedOr(input.name), () => fallback)
+              const dest = `${lanesRoot}/${name}`
+              yield* fs.makeDirectory(lanesRoot, { recursive: true }).pipe(Effect.orDie)
+              // Copy local base checkout as work new does, then switch to the new branch at local base HEAD.
+              yield* fs.copy(base, dest).pipe(Effect.orDie)
+              git(dest, ["checkout", "-q", "-b", input.branch])
+              Option.map(Option.fromUndefinedOr(input.purpose), (p) => git(dest, ["config", `branch.${input.branch}.description`, p]))
+              git(dest, ["config", `branch.${input.branch}.orchestrate-lane`, dest])
+              const lane = inspectPath(dest)
+              lanes.set(dest, lane)
+              return { outcome: "answered", text: `Created ${dest}`, rift: lane } satisfies Created
+            }),
+          inspect: (raw) =>
+            Effect.gen(function* () {
+              const input = yield* Schema.decodeUnknownEffect(InspectAsk)(raw).pipe(Effect.orDie)
+              const lane = inspectPath(input.path)
+              lanes.set(input.path, lane)
+              return { outcome: "answered", text: "", rift: lane }
+            }),
+          describe: (raw) =>
+            Effect.gen(function* () {
+              const input = yield* Schema.decodeUnknownEffect(DescribeAsk)(raw).pipe(Effect.orDie)
+              const branch = git(input.path, ["branch", "--show-current"])
+              git(input.path, ["config", `branch.${branch}.description`, input.purpose])
+              const lane = inspectPath(input.path)
+              lanes.set(input.path, lane)
+              return { outcome: "answered", text: "", rift: lane }
+            }),
+          land: () => Effect.succeed({ outcome: "failed", message: "unused" }),
+          })
+          .pipe(Effect.asVoid, Effect.orDie),
+    })
 
     const memory = MemoryLedgerStore.empty()
     const docs = RunDocsTest.empty()
@@ -173,13 +151,13 @@ const bootInBase = (base: string, lanesRoot: string) =>
         Layer.mergeAll(
           CallLogTest.layer([]),
           SessionsTest.layer({}),
-          ModelsTest.layer(undefined, [], [], {}),
+          ModelsTest.layer({ providerID: "test", id: "model" }, [], [], {}),
           PoolPaceTest.layer({}),
-          CodexAdmissionTest.layer(() => undefined),
+          Layer.succeed(CodexAdmission, CodexAdmission.of({ admit: () => Effect.succeed(FailedOpen.make({ why: "test" })) })),
           OpenCodeLatches.layer(() => Effect.succeed({ outcome: "refused", reason: "none" }), start),
           StepLogTest.layer({}),
           OpenCodeRuns.layer(() => Effect.succeed({ agents: [], runs: [], errors: [] })),
-          Layer.succeed(RootHolds, { of: () => Effect.succeed(NO_HOLDS), held: () => Effect.succeed(NOTHING_HELD) }),
+          Layer.succeed(RootHolds, RootHolds.of({ of: () => Effect.succeed(NO_HOLDS), held: () => Effect.succeed(NOTHING_HELD) })),
           OpenCodeSteer.layer(() => Effect.void),
           OpenCodeSteer.remindLayer(() => Effect.void),
           OpenCodeSteer.tellLayer(() => Effect.void),
@@ -188,45 +166,51 @@ const bootInBase = (base: string, lanesRoot: string) =>
           GitMainLine.layer,
           WorkGitTest.layer(WorkGitTest.world()),
         ),
-      undefined,
+      () => Layer.succeed(HeavyHost, HeavyHost.of({ cores: Effect.succeed(4), read: () => Effect.succeed({ host: { load: 0, cores: 4 }, working: 0 }) })),
       memoryRecord,
       () => Layer.mergeAll(MemoryLedgerStore.layerOn(memory), Layer.succeed(LedgerPlace, LedgerPlace.of({ repo: "fixture", host: "test" })), RunDocsTest.layer(docs)),
       noDocuments,
     )
 
-    yield* plugin.effect(host)
-    const tool = addedTools.get("orchestrate")
-    if (!tool) return yield* Effect.die("orchestrate tool not registered")
+    const rt = makeRuntime({ seed: 1, start: T0, log: () => {}, fired: () => {} })
+    const host = makeHost({ seed: 1, start: T0, script: () => World.say("ok") }, rt, T0)
+    const riftCtx = contextFor(host, { plugin: riftPlugin, directory: base, options: {} }, 1, riftPlugin.id)
+    if (!isContext(riftCtx)) return yield* Effect.die("rift context incomplete")
+    host.directories.set(1, base)
+    yield* riftPlugin.effect(riftCtx)
 
+    const orchCtx = contextFor(host, { plugin, directory: base, options: { now: "2026-11-04T15:00:00Z" } }, 2, plugin.id)
+    if (!isContext(orchCtx)) return yield* Effect.die("orchestrate context incomplete")
+    host.directories.set(2, base)
+    yield* plugin.effect(orchCtx)
+
+    const session = yield* host.createSession({ directory: base, title: "root" })
     let callSeq = 0
     return {
       lane: (unit: string, purpose = "Test lane base") =>
-        Effect.gen(function* () {
+        Effect.suspend(() => {
           callSeq += 1
-          const decoded = yield* Schema.decodeUnknownEffect(tool.input)({ action: "lane", unit, purpose })
-          return yield* tool.execute(decoded, { sessionID: rootSession, messageID: `msg_${callSeq}`, id: `call_${callSeq}` }).pipe(
-            Effect.map((res) => ({ error: false, output: res.content.map((c) => c.text ?? "").join("") })),
-            Effect.catch((err) => Effect.succeed({ error: true, output: String(err?.message ?? err) })),
-          )
+          return host.runTool(session, `msg_${callSeq}`, { id: `call_${callSeq}`, name: "orchestrate", input: { action: "lane", unit, purpose } })
         }),
     }
   })
 
 /** Creates a bare origin remote + base checkout + pusher checkout at a shared root commit. */
-const setupRepo = (rootDir: string, name: string) => {
-  const origin = `${rootDir}/${name}-origin.git`
-  const pusher = `${rootDir}/${name}-pusher`
-  const base = `${rootDir}/${name}-base`
-  const lanesRoot = `${rootDir}/${name}-lanes`
-  gitInit(origin, ["-q", "--bare", "-b", "main"], GIT_ENV)
-  gitClone(origin, pusher, ["-q"], GIT_ENV)
-  git(pusher, ["checkout", "-q", "-b", "main"])
-  const rootSha = commitFile(pusher, "README.md", "root\n", "root commit")
-  git(pusher, ["push", "-q", "-u", "origin", "main"])
-  git(origin, ["symbolic-ref", "HEAD", "refs/heads/main"])
-  gitClone(origin, base, ["-q"], GIT_ENV)
-  return { origin, pusher, base, lanesRoot, rootSha }
-}
+const setupRepo = (rootDir: string, name: string) =>
+  Effect.gen(function* () {
+    const origin = `${rootDir}/${name}-origin.git`
+    const pusher = `${rootDir}/${name}-pusher`
+    const base = `${rootDir}/${name}-base`
+    const lanesRoot = `${rootDir}/${name}-lanes`
+    gitInit(origin, ["-q", "--bare", "-b", "main"], GIT_ENV)
+    gitClone(origin, pusher, ["-q"], GIT_ENV)
+    git(pusher, ["checkout", "-q", "-b", "main"])
+    const rootSha = yield* commitFile(pusher, "README.md", "root\n", "root commit")
+    git(pusher, ["push", "-q", "-u", "origin", "main"])
+    git(origin, ["symbolic-ref", "HEAD", "refs/heads/main"])
+    gitClone(origin, base, ["-q"], GIT_ENV)
+    return { origin, pusher, base, lanesRoot, rootSha }
+  })
 
 describe("Lane base sync with origin (Law 3)", () => {
   it.scopedLive("behind: fetches origin and makes the lane at origin/main when local base is clean of its own commits", () =>
@@ -235,10 +219,10 @@ describe("Lane base sync with origin (Law 3)", () => {
         Effect.sync(() => scratchDir("lane-base-behind-")),
         (d) => Effect.sync(() => d[Symbol.dispose]()),
       )
-      const { pusher, base, lanesRoot, rootSha } = setupRepo(dir.path, "behind")
+      const { pusher, base, lanesRoot, rootSha } = yield* setupRepo(dir.path, "behind")
       let originHead = rootSha
       for (let i = 1; i <= 4; i += 1) {
-        originHead = commitFile(pusher, `f${i}.txt`, `v${i}\n`, `origin commit ${i}`)
+        originHead = yield* commitFile(pusher, `f${i}.txt`, `v${i}\n`, `origin commit ${i}`)
       }
       git(pusher, ["push", "-q", "origin", "main"])
 
@@ -265,9 +249,9 @@ describe("Lane base sync with origin (Law 3)", () => {
         Effect.sync(() => scratchDir("lane-base-ahead-")),
         (d) => Effect.sync(() => d[Symbol.dispose]()),
       )
-      const { base, lanesRoot } = setupRepo(dir.path, "ahead")
-      commitFile(base, "local1.txt", "a\n", "local 1")
-      const localHead = commitFile(base, "local2.txt", "b\n", "local 2")
+      const { base, lanesRoot } = yield* setupRepo(dir.path, "ahead")
+      yield* commitFile(base, "local1.txt", "a\n", "local 1")
+      const localHead = yield* commitFile(base, "local2.txt", "b\n", "local 2")
 
       const env = yield* bootInBase(base, lanesRoot)
       const res = yield* env.lane("ahead-unit", "Keep unpushed local commits")
@@ -286,13 +270,13 @@ describe("Lane base sync with origin (Law 3)", () => {
         Effect.sync(() => scratchDir("lane-base-diverged-")),
         (d) => Effect.sync(() => d[Symbol.dispose]()),
       )
-      const { pusher, base, lanesRoot } = setupRepo(dir.path, "diverged")
+      const { pusher, base, lanesRoot } = yield* setupRepo(dir.path, "diverged")
       for (let i = 1; i <= 3; i += 1) {
-        commitFile(pusher, `remote${i}.txt`, `r${i}\n`, `remote ${i}`)
+        yield* commitFile(pusher, `remote${i}.txt`, `r${i}\n`, `remote ${i}`)
       }
       git(pusher, ["push", "-q", "origin", "main"])
-      commitFile(base, "local1.txt", "l1\n", "local 1")
-      const localHead = commitFile(base, "local2.txt", "l2\n", "local 2")
+      yield* commitFile(base, "local1.txt", "l1\n", "local 1")
+      const localHead = yield* commitFile(base, "local2.txt", "l2\n", "local 2")
 
       const env = yield* bootInBase(base, lanesRoot)
       const res = yield* env.lane("diverged-unit", "Report diverged base")
@@ -312,7 +296,7 @@ describe("Lane base sync with origin (Law 3)", () => {
         Effect.sync(() => scratchDir("lane-base-noreach-")),
         (d) => Effect.sync(() => d[Symbol.dispose]()),
       )
-      const { base, lanesRoot, rootSha } = setupRepo(dir.path, "noreach")
+      const { base, lanesRoot, rootSha } = yield* setupRepo(dir.path, "noreach")
       git(base, ["remote", "set-url", "origin", `file://${dir.path}/does-not-exist.git`])
 
       const env = yield* bootInBase(base, lanesRoot)
@@ -321,7 +305,7 @@ describe("Lane base sync with origin (Law 3)", () => {
 
       const lanePath = `${lanesRoot}/remote-gone`
       expect(git(lanePath, ["rev-parse", "HEAD"])).toBe(rootSha)
-      const firstLine = res.output.split("\n")[0] ?? ""
+      const firstLine = Option.getOrElse(Arr.head(res.output.split("\n")), () => "")
       expect(firstLine).toMatch(/offline|unreachable/i)
     }).pipe(Effect.provide(BunServices.layer)),
   )
@@ -332,7 +316,7 @@ describe("Lane base sync with origin (Law 3)", () => {
         Effect.sync(() => scratchDir("lane-base-current-")),
         (d) => Effect.sync(() => d[Symbol.dispose]()),
       )
-      const { base, lanesRoot, rootSha } = setupRepo(dir.path, "current")
+      const { base, lanesRoot, rootSha } = yield* setupRepo(dir.path, "current")
 
       const env = yield* bootInBase(base, lanesRoot)
       const res = yield* env.lane("current-unit", "Already at origin main")

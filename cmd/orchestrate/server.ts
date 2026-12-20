@@ -141,7 +141,7 @@ import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Boolean as Bool, Cause, Clock, Context, DateTime, Duration, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Ref, Result, Schedule, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Cause, Clock, Context, DateTime, Duration, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Queue, Result, Schedule, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { DIGEST, DigestLog } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
@@ -172,6 +172,7 @@ import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledg
 import { footerFor, isHeavy, withFooter } from "@dotfiles/opencode-orchestrate/heavy"
 import * as HeavyHostLive from "@dotfiles/opencode-orchestrate/node/heavy-host"
 import * as GitFleet from "@dotfiles/opencode-orchestrate/git/fleet"
+import * as GitLanes from "@dotfiles/opencode-orchestrate/git/lanes"
 import * as GitMainLine from "@dotfiles/opencode-orchestrate/git/main-line"
 import * as Repos from "@dotfiles/opencode-orchestrate/repositories"
 import * as GitWorkGit from "@dotfiles/opencode-orchestrate/git/work-git"
@@ -252,7 +253,10 @@ import {
   CommitmentRecord,
   Evidence,
   type CodexAdmission,
+  type FastLaneOptions,
   HeavyHost,
+  type LaneBaseSync,
+  LaneReader,
   type Latches,
   type LatchStart,
   MainLine,
@@ -505,7 +509,7 @@ export const memoryLedger: LedgerLayer = (ctx, options) => memoryLedgerOn(Memory
  * The outside systems as OpenCode, the filesystem and processes provide them;
  * `start` runs a latched child through the subagent tool.
  */
-export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.Start): Layer.Layer<Externals, never, LedgerServices> =>
+export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.Start): Layer.Layer<Externals | LaneReader, never, LedgerServices> =>
   Layer.merge(
     hosted(ctx, start),
     Layer.mergeAll(
@@ -514,6 +518,7 @@ export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.S
       StepLogLive.layer,
       SkillLive.layer(options.skill),
       GitFleet.layer(Option.fromNullishOr(options.fleet)),
+      GitLanes.layer,
       GitMainLine.layer,
       GitWorkGit.layer,
     ),
@@ -1021,6 +1026,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const sessions = Context.get(services, Sessions)
       const runs = Context.get(services, Runs)
       const remind = Context.get(services, Remind)
+      const laneReader = Context.getOption(services, LaneReader)
       const failWith = (message: string) => Effect.fail(new Tool.Error({ message }))
       const unanswered = (cause: { readonly message: string }) => new Tool.Error({ message: Tools.riftUnanswered(cause) })
       /** A rift RPC answer, or its failure's words. */
@@ -1029,22 +1035,36 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         return Effect.succeed(answer)
       }
       /** The warm source's Rifts, as the rift plugin lists them for the session. */
-      const listLanes = (sessionID: string, source: Option.Option<string>) =>
-        riftRpc().list(Option.match(source, { onNone: () => ({ sessionID }), onSome: (directory) => ({ sessionID, source: directory }) })).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(Listed)),
-          Effect.mapError(unanswered),
-          Effect.flatMap(answeredOr),
-        )
+      const listLanes = (sessionID: string, source: Option.Option<string>, fastOpts?: FastLaneOptions) =>
+        Effect.gen(function* () {
+          const fastArg = Option.all([laneReader, Option.fromUndefinedOr(fastOpts)])
+          if (Option.isSome(fastArg)) {
+            const [reader, opts] = fastArg.value
+            const dir = yield* Option.match(source, {
+              onSome: Effect.succeed,
+              onNone: () => Effect.map(sessions.directoryOf(sessionID), (d) => Option.getOrElse(Option.fromUndefinedOr(d), () => checkout)),
+            })
+            const fast = yield* reader.listFast(dir, opts)
+            if (Option.isSome(fast)) {
+              return { outcome: "answered" as const, text: "", source: fast.value.source, workrift: fast.value.workrift, rifts: fast.value.rifts }
+            }
+          }
+          return yield* riftRpc().list(Option.match(source, { onNone: () => ({ sessionID }), onSome: (directory) => ({ sessionID, source: directory }) })).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Listed)),
+            Effect.mapError(unanswered),
+            Effect.flatMap(answeredOr),
+          )
+        })
       /** The Rifts as status reads them, with their base: none when the rift plugin does not answer, so status still answers the tables. */
-      const lanesNow = (sessionID: string): Effect.Effect<Listing> =>
-        Effect.suspend(() => listLanes(sessionID, Option.none())).pipe(
+      const lanesNow = (sessionID: string, fastOpts: FastLaneOptions = { includeState: true }): Effect.Effect<Listing> =>
+        Effect.suspend(() => listLanes(sessionID, Option.none(), fastOpts)).pipe(
           Effect.map((listed): Listing => ({ source: Option.some(listed.source), rifts: listed.rifts, workrift: listed.workrift })),
           Effect.catchCause(() => Effect.succeed<Listing>({ source: Option.none(), rifts: [], workrift: false })),
         )
       /** Every repository the lanes at `paths` are in, the session's own first (repositories.ts). */
-      const reposAt = (sessionID: string, paths: ReadonlyArray<string>) =>
+      const reposAt = (sessionID: string, paths: ReadonlyArray<string>, fastOpts?: FastLaneOptions) =>
         Repos.lanesAcross(
-          (source) => Effect.map(listLanes(sessionID, source), (listed): Repos.Listing => ({ source: listed.source, rifts: listed.rifts, workrift: listed.workrift })),
+          (source) => Effect.map(listLanes(sessionID, source, fastOpts), (listed): Repos.Listing => ({ source: listed.source, rifts: listed.rifts, workrift: listed.workrift })),
           paths,
         )
       /**
@@ -1052,14 +1072,19 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
        * the lane path its lane move recorded (the commitment record's `lane`). A record that does not read names no
        * lane, and the session's own repository is listed alone.
        */
-      const reposOf = (sessionID: string) =>
-        commitments.read.pipe(
-          Effect.map((snapshot) => Repos.lanePathsOf(snapshot, false)),
+      const reposOf = (sessionID: string, fastOpts?: FastLaneOptions) =>
+        Option.getOrElse(Option.fromUndefinedOr(commitments.openLanePaths), () => Effect.map(commitments.read, (snapshot) => Repos.lanePathsOf(snapshot, false))).pipe(
           Effect.orElseSucceed((): ReadonlyArray<string> => []),
-          Effect.flatMap((paths) => reposAt(sessionID, paths)),
+          Effect.flatMap((paths) => reposAt(sessionID, paths, fastOpts)),
         )
+      type AcrossLanes = { readonly listing: Listing; readonly repos: Option.Option<Repos.Repositories> }
+      const homeListingOf = (across: AcrossLanes): Listing =>
+        Option.match(across.repos, {
+          onNone: () => across.listing,
+          onSome: (repos) => ({ source: Option.some(repos.home.source), rifts: repos.home.rifts, workrift: repos.home.workrift }),
+        })
       /** Every repository's lanes as one list with the session's own base, as status reads them: none when the rift plugin does not answer. */
-      const allLanesNow = (sessionID: string, repos: Effect.Effect<Repos.Repositories, Tool.Error> = reposOf(sessionID)): Effect.Effect<{ readonly listing: Listing; readonly repos: Option.Option<Repos.Repositories> }> =>
+      const allLanesNow = (sessionID: string, repos: Effect.Effect<Repos.Repositories, Tool.Error> = reposOf(sessionID, { includeState: true })): Effect.Effect<AcrossLanes> =>
         Effect.suspend(() => repos).pipe(
           Effect.map((repos) => ({ listing: { source: Option.some(repos.home.source), rifts: Repos.lanesIn(repos), workrift: repos.home.workrift } satisfies Listing, repos: Option.some(repos) })),
           Effect.catchCause(() => Effect.succeed({ listing: { source: Option.none(), rifts: [], workrift: false } satisfies Listing, repos: Option.none<Repos.Repositories>() })),
@@ -1072,13 +1097,34 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // The commitment record (mods/orchestrate/record.ts): this repository's file on this host, opened for the
       // plugin's life; every read and write is a call's own, and nothing of it is kept here.
       const recordServices = yield* Layer.build(record(ctx, options))
-      // Each change of the record rewrites this location's retention index (below) before the change's call returns: a
-      // stop right after a change (the plugin's ledger reads take a process's round trip) never leaves the entry older
-      // than the record, which retention reads as the project not indexed.
-      const indexChanged = yield* Ref.make<Effect.Effect<void>>(Effect.void)
+      // Each change of the record touches the change mark, advances `writeGen`, and wakes the coalesced background
+      // publisher (IndexPublish.tla): writes return immediately without queuing behind `publishIndex`, the publisher
+      // stamps before reading and re-loops if a newer write arrived, and clean shutdown flushes any pending write.
+      let writeGen = 0
+      let publishedGen = 0
+      const indexWake = yield* Queue.dropping<boolean>(1)
       const recorded = Context.get(recordServices, CommitmentRecord)
       const recordFileOf = Context.get(recordServices, RetentionIndex.RecordFile)
-      const commitments = CommitmentRecord.of({ ...recorded, run: (command, context) => Effect.tap(recorded.run(command, context), () => Effect.andThen(recordFileOf.touch, Effect.flatten(Ref.get(indexChanged)))) })
+      const commitments = CommitmentRecord.of({
+        ...recorded,
+        run: (command, context) =>
+          Effect.tap(recorded.run(command, context), () =>
+            recordFileOf.touch.pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  writeGen += 1
+                  Queue.offerUnsafe(indexWake, true)
+                }),
+              ),
+            ),
+          ),
+      })
+      const activeOrRead = Option.getOrElse(Option.fromUndefinedOr(commitments.active), () => commitments.read)
+      /** Defect-safe active snapshot read for non-fatal pre-reads: defects stay inside `recordProblem` where they are redacted. */
+      const safeActive = activeOrRead.pipe(
+        Effect.map(Option.some),
+        Effect.catchCause((cause) => Bool.match(Cause.hasInterruptsOnly(cause), { onTrue: () => Effect.interrupt, onFalse: () => Effect.succeedNone })),
+      )
       // What the host's files say of a reason's referent: a receipt, a declared invariant's document (reasons.ts).
       const evidence = Context.get(recordServices, Evidence)
       const warnRecord = (title: Printable, detail: Printable) => Effect.logWarning(title, detail)
@@ -1105,26 +1151,32 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           return report(failureText(cause))
         })
       /** The facts a standing needs, read now: the default branch's commits, and the owners whose lane is gone. */
-      const factsNow = (sessionID: string, snapshot: Snapshot) =>
+      const factsWith = (sessionID: string, snapshot: Snapshot, prelisted?: AcrossLanes) =>
         Effect.gen(function* () {
           // A unit's head lands in the repository its lane is in, landed lanes' too: the session's own, and each other one.
-          const across = yield* allLanesNow(sessionID, reposAt(sessionID, Repos.lanePathsOf(snapshot, true)))
+          const across = yield* Option.match(Option.fromUndefinedOr(prelisted), {
+            onSome: Effect.succeed,
+            onNone: () => allLanesNow(sessionID, reposAt(sessionID, Repos.lanePathsOf(snapshot, true), { includeState: true })),
+          })
           const listed = across.listing
           const lanes = Option.as(listed.source, { rifts: listed.rifts, workrift: listed.workrift })
           const now = yield* Clock.currentTimeMillis
           const checkouts = Option.match(across.repos, { onNone: () => [checkout], onSome: (repos) => Repos.checkoutsOf(repos, checkout) })
           return yield* Commitments.factsAcross(mainLine, checkouts, (owners) => Effect.succeed(Commitments.goneOf(owners, lanes)), snapshot, now)
         })
+      const factsNow = (sessionID: string, snapshot: Snapshot) => factsWith(sessionID, snapshot)
       /**
        * The record's section and its keys, read for `sessionID`; a record that does not read says so. With `pass` (the
        * status), the claims standing are weighed first (`Commitments.passed`): a claimed head git now has on the default
        * branch lands. No read claims a commit.
        */
-      const recordSection = (sessionID: string, pass: boolean) => recordProblem(
+      const recordSection = (sessionID: string, pass: boolean, prelisted?: AcrossLanes, preSnapshot?: Snapshot) => recordProblem(
         Effect.gen(function* () {
-          if (pass) yield* passNow(sessionID)
-          const snapshot = yield* commitments.read
-          const listed = Commitments.listedOf(snapshot, yield* factsNow(sessionID, snapshot))
+          const snapshot = yield* Bool.match(pass, {
+            onTrue: () => passNow(sessionID, prelisted),
+            onFalse: () => Option.match(Option.fromUndefinedOr(preSnapshot), { onSome: Effect.succeed, onNone: () => activeOrRead }),
+          })
+          const listed = Commitments.listedOf(snapshot, yield* factsWith(sessionID, snapshot, prelisted))
           return { lines: Commitments.sectionOf(listed), keys: Commitments.sectionKeys(listed) }
         }).pipe(Effect.mapError((failed) => failed.message)),
         (why) => warnRecord(printable("orchestrate: the commitment record did not read"), why).pipe(
@@ -1155,34 +1207,55 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           yield* Effect.logInfo("orchestrate: read lost work for status").pipe(Effect.annotateLogs({ sessionID, lanes: listed.rifts.length, lines: lines.length, ms }))
           return lines
         })
+      interface SharedLostContext {
+        readonly tables: ReadonlyArray<RunTable>
+        readonly homeListing: Listing
+        readonly actors: Option.Option<ReadonlySet<string>>
+        readonly section: { readonly lines: ReadonlyArray<Printable>; readonly keys: ReadonlyArray<string> }
+      }
       /**
        * The queue check's ask (`LOST`): the same lists status starts with, for a root that started a unit's step (its
        * lanes listed only then), and the commits its queue names that are due. Nothing when it cannot be read.
        */
-      const lostRead = (ask: LostAsk) =>
+      const lostRead = (ask: LostAsk, shared?: SharedLostContext) =>
         Effect.gen(function* () {
           const started = yield* Clock.currentTimeMillis
           // An unread step log leaves the answer incomplete (never "runs no unit"): retention then keeps the tree.
           const stepped = yield* Effect.result(stepLog.units(ask.sessionID))
           const orchestrates = Result.isSuccess(stepped) && stepped.success.length > 0
-          const tables = yield* runs.list
+          const sharedOpt = Option.fromUndefinedOr(shared)
+          const tables = yield* Option.match(sharedOpt, { onNone: () => runs.list, onSome: (s) => Effect.succeed(s.tables) })
           const listed = yield* Match.value(orchestrates).pipe(
-            Match.when(true, () => lanesNow(ask.sessionID)),
+            Match.when(true, () => Option.match(sharedOpt, { onNone: () => lanesNow(ask.sessionID, { includeState: true }), onSome: (s) => Effect.succeed(s.homeListing) })),
             Match.orElse(() => Effect.succeed<Listing>({ source: Option.none(), rifts: [], workrift: false })),
           )
           const answered = yield* Effect.result(lostAnswer(ask.sessionID, checkout, tables, listed, started, ask.hashes).pipe(Effect.provideContext(services)))
           const lost = Result.getOrElse(answered, () => NOTHING)
           // The record's section, to a root that runs units or has written to the record.
-          const events = yield* Effect.option(commitments.events)
-          const writes = Option.exists(events, (all) => all.some((event) => event.actor.id === ask.sessionID))
+          const wroteCheck = yield* Option.match(sharedOpt, {
+            onSome: (s) => Effect.succeed(Option.map(s.actors, (set) => set.has(ask.sessionID))),
+            onNone: () =>
+              Effect.option(
+                Option.match(Option.fromUndefinedOr(commitments.hasActor), {
+                  onNone: () => Effect.map(commitments.events, (all) => all.some((event) => event.actor.id === ask.sessionID)),
+                  onSome: (has) => has(ask.sessionID),
+                }),
+              ),
+          })
+          const writes = Option.getOrElse(wroteCheck, () => false)
           const whole = yield* Match.value(orchestrates || writes).pipe(
-            Match.when(true, () => Effect.map(recordSection(ask.sessionID, false), (section) => withRecordSection(lost, section))),
+            Match.when(true, () =>
+              Effect.map(
+                Option.match(sharedOpt, { onNone: () => recordSection(ask.sessionID, false), onSome: (s) => Effect.succeed(s.section) }),
+                (section) => withRecordSection(lost, section),
+              ),
+            ),
             Match.orElse(() => Effect.succeed(lost)),
           )
           // Complete (`LostAnswer.complete`) only when every read behind it succeeded: the record's events, and for a
           // root that runs units its lanes and lost lists. A root that runs none reads no lane, and its commit reasons
           // name only the `hashes` it asked for.
-          const read = Option.isSome(events) && Result.isSuccess(stepped) && Result.isSuccess(answered) && Bool.match(orchestrates, {
+          const read = Option.isSome(wroteCheck) && Result.isSuccess(stepped) && Result.isSuccess(answered) && Bool.match(orchestrates, {
             onTrue: () => Option.isSome(listed.source) && lost.complete === true,
             onFalse: () => ask.hashes.length === 0 || lost.complete === true,
           })
@@ -1230,26 +1303,42 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       /** Status: lost work first (lost-now.ts), then the run tables, each open unit's lane, the caller's hour in cells, commitments and pool rows. */
       const status = (sessionID: string) =>
         Effect.gen(function* () {
-          const tables = yield* runs.list
           const now = yield* Clock.currentTimeMillis
-          // Lost work is read in the session's own repository; the units' lanes in every repository they are in.
-          const listed = (yield* allLanesNow(sessionID)).listing
-          const lost = yield* lostOf(sessionID, tables, yield* lanesNow(sessionID), now)
-          // A ledger that does not answer reads no verdict here; the status's ledger line says it is down.
-          const accepted = yield* acceptedOf(tables, listed.rifts, listed.workrift).pipe(Effect.orElseSucceed(() => new Map<string, Tools.AcceptedVerdict>()))
+          // Read the O(open) commitment snapshot first (~0.3 ms), then run every independent read (run tables,
+          // single lane listing, pool quota, cell time, ledger probe) in parallel and share the listing across all consumers.
+          const activeSnap = yield* safeActive
+          const lanePaths = Option.match(activeSnap, { onNone: () => [], onSome: (snap) => Repos.lanePathsOf(snap, false) })
+          const [tables, across, quota, cells, notice] = yield* Effect.all(
+            [
+              runs.list,
+              allLanesNow(sessionID, reposAt(sessionID, lanePaths, { includeState: true })),
+              poolQuotaRows,
+              // The caller's hour in cells, from the kernel: bounded so it never slows status; no answer, no line.
+              Effect.suspend(() => ctx.rpc(KERNEL_TIME).time({ sessionIDs: [sessionID] })).pipe(
+                Effect.timeoutOption("500 millis"),
+                Effect.catchCause(() => Effect.succeedNone),
+                Effect.map((answer) => Tools.cellTimeLines(Option.map(Option.flatMap(answer, decodeTimes), (read) => read.times), Math.round(UNWELL_SHARE * 100))),
+              ),
+              ledgerNotice(sessionID),
+            ],
+            { concurrency: "unbounded" },
+          )
+          const listed = across.listing
+          const homeListing = homeListingOf(across)
+          const [lost, accepted, section] = yield* Effect.all(
+            [
+              lostOf(sessionID, tables, homeListing, now),
+              // A ledger that does not answer reads no verdict here; the status's ledger line says it is down.
+              acceptedOf(tables, listed.rifts, listed.workrift).pipe(Effect.orElseSucceed(() => new Map<string, Tools.AcceptedVerdict>())),
+              recordSection(sessionID, true, across, Option.getOrUndefined(activeSnap)),
+            ],
+            { concurrency: "unbounded" },
+          )
           const answer = Match.value(tables.some((run) => run.units.length > 0)).pipe(
             Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, accepted)),
             Match.orElse(() => Tools.statusAnswer([], [], false, accepted)),
           )
-          const section = yield* recordSection(sessionID, true)
-          const quota = yield* poolQuotaRows
-          // The caller's hour in cells, from the kernel: bounded so it never slows status; no answer, no line.
-          const cells = yield* Effect.suspend(() => ctx.rpc(KERNEL_TIME).time({ sessionIDs: [sessionID] })).pipe(
-            Effect.timeoutOption("500 millis"),
-            Effect.catchCause(() => Effect.succeedNone),
-            Effect.map((answer) => Tools.cellTimeLines(Option.map(Option.flatMap(answer, decodeTimes), (read) => read.times), Math.round(UNWELL_SHARE * 100))),
-          )
-          return [...(yield* ledgerNotice(sessionID)), ...lost, answer, ...cells, ...section.lines, ...quota].join("\n")
+          return [...notice, ...lost, answer, ...cells, ...section.lines, ...quota].join("\n")
         })
 
       // A root that compacted is told its status, its ledger and the re-read, once per compaction, by this location's
@@ -1534,20 +1623,51 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         }
       })
       const publishing = yield* Semaphore.make(1)
-      const publishIndex = publishing.withPermits(1)(
-        Effect.gen(function* () {
-          const events = yield* commitments.events
-          const here = yield* locationSessions
-          // The sessions that started a step, as this location's project holds them: a ledger that cannot be read gives
-          // none, so the entry says so (`ledgerUnread`); one that answers the checkout is in no project records no step
-          // here (`noProject`). Either way retention keeps every tree of this location while the entry says it.
-          const stepped = yield* Effect.result(
-            Effect.map(ledgerStore.sessions(LedgerStoreData.sessionsWhere({})), (rows) => Arr.dedupe(rows.flatMap((row) => Option.toArray(Option.filter(row.parent, () => Option.isSome(row.unit)))))),
+      const publishOnce = Effect.gen(function* () {
+        let lastRead = true
+        for (;;) {
+          yield* Queue.clear(indexWake)
+          const targetGen = writeGen
+          // Stamp BEFORE reading (IndexPublish.tla StartPublish): a write arriving during the publish
+          // advances the mark past `startedAt` and increments `writeGen`, forcing a re-loop.
+          const markedAt = yield* Option.match(recordFileOf.path, { onNone: () => Effect.succeedNone, onSome: recordFileOf.changedAt })
+          const startedAt = Math.max(yield* Clock.currentTimeMillis, Option.getOrElse(markedAt, () => 0))
+          const [actorIds, here, stepped] = yield* Effect.all(
+            [
+              Option.getOrElse(Option.fromUndefinedOr(commitments.actors), () => Effect.map(commitments.events, (all) => Arr.dedupe(all.map((event) => event.actor.id)))),
+              locationSessions,
+              // The sessions that started a step, as this location's project holds them: a ledger that cannot be read gives
+              // none, so the entry says so (`ledgerUnread`); one that answers the checkout is in no project records no step
+              // here (`noProject`). Either way retention keeps every tree of this location while the entry says it.
+              Effect.result(
+                Effect.map(ledgerStore.sessions(LedgerStoreData.sessionsWhere({})), (rows) =>
+                  Arr.dedupe(rows.flatMap((row) => Option.toArray(Option.filter(row.parent, () => Option.isSome(row.unit))))),
+                ),
+              ),
+            ],
+            { concurrency: 3 },
           )
-          const candidates = Arr.dedupe([...events.map((event) => event.actor.id), ...Result.getOrElse(stepped, (): ReadonlyArray<string> => [])]).filter((id) => here.has(id))
-          const answers = new Map(
-            yield* Effect.forEach(candidates, (sessionID) => Effect.map(lostRead({ sessionID, hashes: [] }), (read) => [sessionID, read.answer] as const), { concurrency: 2 }),
-          )
+          const candidates = Arr.dedupe([...actorIds, ...Result.getOrElse(stepped, (): ReadonlyArray<string> => [])]).filter((id) => here.has(id))
+          const answers = new Map<string, LostAnswer>()
+          if (candidates.length > 0) {
+            const first = candidates[0]!
+            const [tables, activeSnap] = yield* Effect.all([runs.list, Effect.option(activeOrRead)], { concurrency: 2 })
+            const lanePaths = Option.match(activeSnap, { onNone: () => [], onSome: (snap) => Repos.lanePathsOf(snap, false) })
+            const sharedAcross = yield* allLanesNow(first, reposAt(first, lanePaths, { includeState: true }))
+            const sharedSection = yield* recordSection(first, false, sharedAcross, Option.getOrUndefined(activeSnap))
+            const shared: SharedLostContext = {
+              tables,
+              homeListing: homeListingOf(sharedAcross),
+              actors: Option.some(new Set(actorIds)),
+              section: sharedSection,
+            }
+            const pairs = yield* Effect.forEach(
+              candidates,
+              (sessionID) => Effect.map(lostRead({ sessionID, hashes: [] }, shared), (read) => [sessionID, read.answer] as const),
+              { concurrency: 4 },
+            )
+            for (const [id, ans] of pairs) answers.set(id, ans)
+          }
           const written: RetentionIndex.Entry = {
             location: checkout,
             ...Option.match(recordFileOf.path, { onNone: () => ({}), onSome: (file) => ({ file }) }),
@@ -1555,17 +1675,33 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               Option.match(Option.fromUndefinedOr(answers.get(sessionID)), { onNone: () => ({ keys: [], complete: false }), onSome: (answer) => ({ keys: answer.keys, complete: answer.complete === true }) }),
             ),
             ...RetentionIndex.ledgerFieldsOf(stepped),
-            at: yield* Clock.currentTimeMillis,
+            at: startedAt,
           }
           yield* ctx.storage.set(RetentionIndex.keyOf(checkout), written)
+          publishedGen = Math.max(publishedGen, targetGen)
           // Read again soon while the ledger does not answer; a checkout in no project is an answer.
-          return Result.isSuccess(stepped) || Result.isFailure(stepped) && stepped.failure.noProject === true
-        }).pipe(Effect.catchCause((cause) => Effect.as(Effect.logWarning("orchestrate: the retention index was not written", { cause }), true))),
-      )
-      yield* Ref.set(indexChanged, Effect.asVoid(publishIndex))
-      // Written again every few minutes; while the ledger cannot be read, sooner, so the entry recovers soon after it answers.
+          lastRead = Result.isSuccess(stepped) || Result.isFailure(stepped) && stepped.failure.noProject === true
+          if (writeGen <= publishedGen) return lastRead
+        }
+      }).pipe(Effect.catchCause((cause) => Effect.as(Effect.logWarning("orchestrate: the retention index was not written", { cause }), true)))
+      const publishIndex = publishing.withPermits(1)(publishOnce)
+      // Background single-flight publisher: runs once at startup, then wakes on writes (coalesced via single-slot queue) or every few minutes.
       yield* Effect.forkScoped(
-        Effect.forever(Effect.flatMap(publishIndex, (read) => Effect.sleep(Bool.match(read, { onTrue: () => RetentionIndex.REWRITE_EVERY, onFalse: () => RetentionIndex.REREAD_EVERY })))),
+        Effect.gen(function* () {
+          for (;;) {
+            const read = yield* publishIndex
+            const wait: Duration.Input = Bool.match(read, { onTrue: () => RetentionIndex.REWRITE_EVERY, onFalse: () => RetentionIndex.REREAD_EVERY })
+            const woken = yield* Effect.raceFirst(
+              Queue.take(indexWake).pipe(Effect.as(true)),
+              Effect.sleep(wait).pipe(Effect.as(false)),
+            )
+            if (woken) yield* Effect.yieldNow
+          }
+        }),
+      )
+      // Clean-shutdown flush (IndexPublish.tla CleanShutdownFresh): never leave a pending write unindexed on stop.
+      yield* Effect.addFinalizer(() =>
+        Effect.when(publishIndex.pipe(Effect.timeoutOption("5 seconds")), Effect.sync(() => publishedGen < writeGen)).pipe(Effect.asVoid, Effect.ignore),
       )
       // Test only (`indexTrigger`): the entry written on request, answered with whether the ledger read, so a scenario
       // fires the rewrite it needs instead of waiting out REWRITE_EVERY or REREAD_EVERY.
@@ -1587,7 +1723,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                       ...Option.match(Option.fromUndefinedOr(entry.ledgerUnread), { onNone: () => ({}), onSome: (ledgerUnread) => ({ ledgerUnread }) }),
                       ...Option.match(Option.fromUndefinedOr(entry.noProject), { onNone: () => ({}), onSome: (noProject) => ({ noProject }) }),
                       at: entry.at,
-                      fresh: RetentionIndex.freshOf(entry, changedAt),
+                      fresh: RetentionIndex.freshOf(entry, changedAt) && (entry.location !== checkout || publishedGen >= writeGen),
                     }),
                   ),
                 { concurrency: 8 },
@@ -2069,9 +2205,10 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           const branch = Tools.laneBranchOf({ ...input, unit })
           const source = Option.fromUndefinedOr(input.source)
           // Named without a source, a unit's lane is found in whichever repository it is in (repositories.ts); made, in the session's.
+          const fastOpts: FastLaneOptions = { inspectUnits: [unit], includeState: false }
           const listed = yield* Option.match(source, {
-            onNone: () => Effect.map(reposOf(sessionID), (repos) => ({ rifts: Repos.lanesIn(repos), workrift: repos.home.workrift })),
-            onSome: () => listLanes(sessionID, source),
+            onNone: () => Effect.map(reposOf(sessionID, fastOpts), (repos) => ({ source: repos.home.source, rifts: Repos.lanesIn(repos), workrift: repos.home.workrift })),
+            onSome: () => listLanes(sessionID, source, fastOpts),
           })
           // On the workbox, workrift names a Rift after its branch; elsewhere it is the unit's.
           const name = Option.getOrElse(Option.liftPredicate(workriftName(branch), () => listed.workrift), () => unit)
@@ -2097,16 +2234,26 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               purpose: Option.orElse(purpose, () => Option.fromUndefinedOr(lane.purpose)),
             }
           }
+          const prepareBase = Option.fromUndefinedOr(mainLine.prepareLaneBase)
+          const hadBranch = Option.isSome(prepareBase) && Option.isSome(yield* mainLine.commitOf(listed.source, `refs/heads/${branch}`))
           // `mark`: the lane is marked as made here, on its branch, so a later switch to another branch is refused.
           const ask = { sessionID, branch, name: decided.make, mark: true, ...Option.match(purpose, { onNone: () => ({}), onSome: (text) => ({ purpose: text }) }) }
           const created = yield* createRift(Option.match(source, { onNone: () => ask, onSome: (directory) => ({ ...ask, source: directory }) }))
-          yield* noteLane(sessionID, unit, created.rift, Option.fromUndefinedOr(input.run))
+          const baseSyncOpt = yield* Option.match(Option.filter(prepareBase, () => !hadBranch), {
+            onNone: () => Effect.succeed(Option.none<LaneBaseSync>()),
+            onSome: (prepare) => Effect.map(prepare(created.rift.path, listed.source, branch), Option.some),
+          })
+          const madeLane: Tools.Lane = Option.match(Option.filter(baseSyncOpt, (sync) => sync.kind === "advanced"), {
+            onNone: () => created.rift,
+            onSome: (sync) => ({ ...created.rift, head: sync.head }),
+          })
+          yield* noteLane(sessionID, unit, madeLane, Option.fromUndefinedOr(input.run))
           // The record keeps the lane's workspace (a land of it claims for the unit) and the commit it started at (shown only).
           return {
-            answer: Tools.laneAnswer(unit, created.rift, true, warnings),
-            start: Option.some(created.rift.head),
-            path: created.rift.path,
-            branch: Option.getOrElse(Option.fromUndefinedOr(created.rift.branch), () => branch),
+            answer: Tools.laneAnswer(unit, madeLane, true, warnings, Option.getOrUndefined(baseSyncOpt)),
+            start: Option.some(madeLane.head),
+            path: madeLane.path,
+            branch: Option.getOrElse(Option.fromUndefinedOr(madeLane.branch), () => branch),
             run: Option.getOrElse(Option.fromUndefinedOr(input.run), () => REPOSITORY_RUN),
             purpose,
           }
@@ -2116,7 +2263,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const verifyLane = (sessionID: string, batch: string, at: string, source: Option.Option<string> = Option.none()) =>
         Effect.gen(function* () {
           const name = Tools.verifyLaneOf(batch)
-          const listed = yield* listLanes(sessionID, source)
+          const listed = yield* listLanes(sessionID, source, { includeState: false })
           const found = Tools.laneNamed(name, listed.rifts)
           if (Option.isSome(found)) return { lane: found.value, made: false }
           const ask = { sessionID, branch: name, name, at }
@@ -2461,7 +2608,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             Effect.gen(function* () {
               const actor: Actor = { id: by, role: "plugin" }
               const now = yield* Clock.currentTimeMillis
-              const claims = Commitments.landClaimsOf(yield* commitments.read, landed)
+              const claims = Commitments.landClaimsOf(yield* activeOrRead, landed)
               yield* Commitments.claimsRecorded(claims, by, sessionID, actor, now, (snapshot) => factsNow(sessionID, snapshot))
             }),
           ).pipe(
@@ -2471,14 +2618,20 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           (why) => Effect.as(warnRecord(printable("orchestrate: the land's claims were not recorded"), why), []),
         ),
       )
-      /** The status's pass: the claims standing weighed against git now; it claims nothing (`Commitments.passed`). */
-      const passNow = (sessionID: string) => recordProblem(
+      /** The status's pass: the claims standing weighed against git now; it claims nothing (`Commitments.passedActive`). Returns the active snapshot after the pass. */
+      const passNow = (sessionID: string, prelisted?: AcrossLanes) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
-          yield* Commitments.passed({ id: ORCHESTRATE_PASS, role: "plugin" }, now, (snapshot) => factsNow(sessionID, snapshot)).pipe(Effect.provideService(CommitmentRecord, commitments))
-        }).pipe(Effect.mapError(Commitments.whyOf)),
-        (why) => warnRecord(printable("orchestrate: the status's pass was not recorded"), why),
-      )
+          return yield* Commitments.passedActive({ id: ORCHESTRATE_PASS, role: "plugin" }, now, (snapshot) => factsWith(sessionID, snapshot, prelisted)).pipe(
+            Effect.provideService(CommitmentRecord, commitments),
+          )
+        }).pipe(
+          Effect.mapError(Commitments.whyOf),
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+            return warnRecord(printable("orchestrate: the status's pass was not recorded"), failureText(cause)).pipe(Effect.andThen(activeOrRead))
+          }),
+        )
 
       // A land through the work plugin's tool (`work`, or its alias `rift`) is a land event too: its pushed answer's
       // structured result (`pushed`, `landed`) names each workspace and the head it merged. Absent or malformed (a land
