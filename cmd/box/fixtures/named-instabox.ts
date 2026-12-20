@@ -59,14 +59,14 @@ const program = Effect.gen(function* () {
   return ran.code
 })
 
-/** The shim of `instabox`: this wrapper over root and the real CLI, signed in as the owner's home is. */
+/** The shim of `instabox`: this wrapper over root and the real CLI, signed in as the owner's home is (its HOME, no scratch XDG dirs). */
 const shim = (program: string, root: string, instabox: string, home: string) => `#!/bin/sh
-HOME=${quote(home)} exec bun ${quote(program)} ${quote(root)} ${quote(instabox)} "$@"
+exec env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME HOME=${quote(home)} bun ${quote(program)} ${quote(root)} ${quote(instabox)} "$@"
 `
 
 /** The shim of `ssh`: the real one, with the home its keys and known hosts are under. */
 const sshShim = (ssh: string, home: string) => `#!/bin/sh
-HOME=${quote(home)} exec ${quote(ssh)} "$@"
+exec env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME HOME=${quote(home)} ${quote(ssh)} "$@"
 `
 
 /**

@@ -191,6 +191,13 @@ export const proveRun = (options: ProveOptions) =>
       Effect.map((text) => Option.getOrElse(Schema.decodeUnknownOption(Listed)(text.trim()), () => [])),
       Effect.orElseSucceed(() => []),
     )
+    // The run's instabox lists before the run (signed in, reachable): else it stops here, with no box made.
+    const lists = yield* Effect.scoped(
+      Effect.flatMap(spawner.spawn(ChildProcess.make(instaboxAt, ["ls", "--json"], { forceKillAfter: "5 seconds" })), (child) =>
+        Effect.all([child.stderr.pipe(Stream.decodeText(), Stream.mkString), child.exitCode], { concurrency: 2 }),
+      ),
+    )
+    if (Number(lists[1]) !== 0) return { preflight: { item: "preflight", pass: false, detail: `the run's instabox does not list (exit ${lists[1]}): ${lists[0].slice(-600)}` } satisfies Checked, ran: Option.none<Ran>() }
     const ran = yield* once("run", options.plan, bin, boxes).pipe(
       Effect.ensuring(
         Effect.gen(function* () {
