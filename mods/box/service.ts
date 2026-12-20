@@ -13,6 +13,12 @@ export interface BoxConfig {
   readonly secrets: ReadonlyArray<SecretName>
   readonly vcpus?: number
   readonly memMib?: number
+  /** Path in the box (relative to its home) of an existing clone of the repository; the carry in then sends only the commits the box lacks. */
+  readonly repo?: string
+  /** A shell command run once in the box workspace after the carry in and before the child's first tool call (output in .box/setup.log). */
+  readonly setup?: string
+  /** The box's root disk in GiB (instabox resize --disk), applied before the carry in. */
+  readonly diskGb?: number
   /** The home checkout the box gets at its branch head, and whose branch (and unit files) come home at hand-back. */
   readonly workspace?: BoxWorkspace
 }

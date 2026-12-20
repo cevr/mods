@@ -2,7 +2,7 @@
 // instabox's gateway, with the box's ssh config fetched fresh (its certificate is short-lived) and kept a few minutes:
 // ssh carries stdin and stdout byte for byte with no size cap, where `instabox exec` caps output at 1 MiB and refuses
 // bytes that are not UTF-8. A box that paused itself is woken once (`instabox wake`) before an exec says box-paused.
-import { Clock, Effect, FileSystem, Option, Path, Schema } from "effect"
+import { Clock, Effect, FileSystem, Option, Path, Schema, Stream } from "effect"
 import { type BoxInfo, type BoxName, type BoxSpec, type ExecResult, type Instabox, InstaboxFailure, type InstaboxFailureKind, metadataOf } from "../instabox.ts"
 import { runner } from "../process/run.ts"
 
@@ -104,6 +104,36 @@ export const cliInstabox = Effect.gen(function* () {
       return yield* unreached(box, second)
     })
 
+  /** Run argv in the box over ssh with stdin/stdout streamed; nothing of unbounded size is held whole. */
+  const stream: Instabox["stream"] = (box, argv, io) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const config = yield* configOf(box)
+        const handle = yield* run
+          .spawn(scratch, ["ssh", "-F", config, "-o", "BatchMode=yes", `instabox-${box}`, argv.map(quote).join(" ")], io.stdin)
+          .pipe(Effect.mapError((error) => failure("exec-failed", error.reason)))
+        const [value, err, code] = yield* Effect.all(
+          [
+            io.stdout(handle.stdout),
+            Stream.mkString(Stream.decodeText(handle.stderr.pipe(Stream.mapError((error) => failure("exec-failed", error.message))))),
+            handle.exitCode.pipe(Effect.mapError((error) => failure("exec-failed", error.message))),
+          ],
+          { concurrency: 3 },
+        )
+        if (code === 255) {
+          const why = yield* Effect.flip(unreached(box, { exitCode: code, stdout: "", stderr: err }))
+          return yield* why
+        }
+        return { exitCode: code, stderr: err, value }
+      }),
+    )
+
+  const resize = (box: BoxName, diskGb: number) =>
+    Effect.gen(function* () {
+      const ran = yield* cli(["resize", box, "--disk", String(diskGb)], "exec-failed")
+      if (ran.exitCode !== 0) return yield* failure("exec-failed", `instabox resize: exit ${ran.exitCode} ${ran.stderr.trim()}`)
+    })
+
   const instabox: Instabox = {
     create: (spec) =>
       Effect.gen(function* () {
@@ -113,6 +143,8 @@ export const cliInstabox = Effect.gen(function* () {
         return spec.name
       }),
     exec,
+    stream,
+    resize,
     remove: (box) =>
       Effect.gen(function* () {
         const ran = yield* cli(["rm", box, "--yes"], "remove-failed")

@@ -14,7 +14,7 @@ import { fakeInstabox } from "@dotfiles/opencode-box/fake"
 import { boxNameOf } from "@dotfiles/opencode-box/instabox"
 import type { Place } from "@dotfiles/opencode-box/place"
 import { runner, type Run } from "@dotfiles/opencode-box/process/run"
-import { Boxes, BoxFailed, type BoxesService } from "@dotfiles/opencode-box/service"
+import { Boxes, BoxFailed } from "@dotfiles/opencode-box/service"
 import { layer } from "@dotfiles/opencode-box/supervisor"
 import { gitInit } from "../../tests/git-repo.ts"
 import { BoxAsk, BoxField, configOf, type Sessions, wire } from "./server.ts"
@@ -69,7 +69,8 @@ const scratch = Effect.gen(function* () {
 describe("the box option's new fields", () => {
   it.live("F: the subagent tool's box schema names repo, setup and diskGb in its docs and decodes them", () =>
     Effect.gen(function* () {
-      const json = JSON.stringify(Schema.toJsonSchemaDocument(Schema.Struct({ box: BoxField })))
+      const document = Schema.toJsonSchemaDocument(Schema.Struct({ box: BoxField }))
+      const json = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(document.schema)
       for (const name of ["repo", "setup", "diskGb"]) expect(json).toContain(name)
       expect(json).toContain("snapshot clone")
       expect(json).toContain("setup.log")

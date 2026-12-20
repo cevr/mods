@@ -1,7 +1,25 @@
 // A scripted instabox seam for the law tests: no CLI, no network, no real box. Boxes live in memory and
 // survive the server's restart; the home host has its own file map that no box call ever touches.
-import { Effect, Option } from "effect"
+import { Effect, Option, Stream, type Scope } from "effect"
+import type { PlatformError } from "effect/PlatformError"
 import { BOX_NAME_RULE, type BoxInfo, type BoxName, type BoxSpec, type ExecResult, type Instabox, InstaboxFailure, type InstaboxFailureKind, metadataOf } from "./instabox.ts"
+
+/** A box command's real streams (dir.fixture.ts): stdin streamed in, stdout and stderr streamed out, exit code awaited. */
+export interface BoxStreamed {
+  readonly stdout: Stream.Stream<Uint8Array, PlatformError>
+  readonly stderr: Stream.Stream<Uint8Array, PlatformError>
+  readonly exitCode: Effect.Effect<number, PlatformError>
+}
+
+/** A box runner over real processes: a plain exec and, as a property, a streaming one (dirRunner stays callable). */
+export interface BoxRun {
+  (box: BoxName, argv: ReadonlyArray<string>, stdin: string): Effect.Effect<ExecResult, InstaboxFailure>
+  readonly stream?: (
+    box: BoxName,
+    argv: ReadonlyArray<string>,
+    stdin?: Stream.Stream<Uint8Array, PlatformError>,
+  ) => Effect.Effect<BoxStreamed, InstaboxFailure, Scope.Scope>
+}
 
 export interface FakeLeft {
   pushed: boolean
@@ -17,13 +35,14 @@ export interface FakeBox {
   paused: boolean
 }
 
-export type FakeOp = "create" | "exec" | "remove" | "list"
+export type FakeOp = "create" | "exec" | "resize" | "remove" | "list"
 
 export interface FakeCall {
   readonly op: FakeOp
   readonly box?: BoxName
   readonly argv?: ReadonlyArray<string>
   readonly spec?: BoxSpec
+  readonly diskGb?: number
 }
 
 export interface FakeScript {
@@ -33,7 +52,10 @@ export interface FakeScript {
   readonly afterCreate?: (box: BoxName) => Effect.Effect<void, never>
   readonly afterRemove?: (box: BoxName) => Effect.Effect<void, never>
   /** Runs a box's exec for real (a scratch directory per box, dir.fixture.ts) in place of the tiny shell below. */
-  readonly run?: (box: BoxName, argv: ReadonlyArray<string>, stdin: string) => Effect.Effect<ExecResult, InstaboxFailure>
+  readonly run?: BoxRun
+  /** A streaming override of the seam's stream (tests); otherwise run's stream, else the tiny shell. */
+  readonly stream?: Instabox["stream"]
+  readonly resizeFails?: (box: BoxName, diskGb: number) => boolean
 }
 
 export interface FakeInstabox extends Instabox {
@@ -42,6 +64,8 @@ export interface FakeInstabox extends Instabox {
   readonly home: Map<string, string>
   readonly calls: ReadonlyArray<FakeCall>
   readonly created: ReadonlyArray<BoxSpec>
+  /** Every resize call the seam received (box and the asked GiB). */
+  readonly resized: ReadonlyArray<{ readonly box: BoxName; readonly diskGb: number }>
   /** Removes called before the pushed branch, the request file and their check left the box. */
   readonly removeViolations: ReadonlyArray<{ readonly box: BoxName; readonly left: FakeLeft }>
   readonly pause: (box: BoxName) => void
@@ -154,6 +178,7 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
   const home = new Map<string, string>()
   const calls: Array<FakeCall> = []
   const created: Array<BoxSpec> = []
+  const resized: Array<{ readonly box: BoxName; readonly diskGb: number }> = []
   const removeViolations: Array<{ readonly box: BoxName; readonly left: FakeLeft }> = []
   let createAttempts = 0
   let removeAttempts = 0
@@ -190,6 +215,58 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
           onSome: (run) => run(box, argv, input),
         })
       }),
+    stream: (box, argv, io) =>
+      Effect.suspend(() => {
+        calls.push({ op: "exec", box, argv })
+        const found = Option.fromUndefinedOr(boxes.get(box))
+        if (Option.isNone(found)) return Effect.fail(new InstaboxFailure({ kind: "box-missing" }))
+        const failKind = Option.match(Option.fromUndefinedOr(script.execFails), { onNone: () => Option.none<InstaboxFailureKind>(), onSome: (fn) => fn(box, argv) })
+        if (Option.isSome(failKind)) return Effect.fail(new InstaboxFailure({ kind: failKind.value }))
+        found.value.paused = false
+        if (script.stream) return script.stream(box, argv, io)
+        const streamed = Option.fromUndefinedOr(script.run).pipe(Option.flatMap((run) => Option.fromUndefinedOr(run.stream)))
+        if (Option.isSome(streamed)) {
+          const open = streamed.value
+          return Effect.scoped(
+            Effect.gen(function* () {
+              const handle = yield* open(box, argv, io.stdin)
+              const [value, stderr, code] = yield* Effect.all(
+                [
+                  io.stdout(handle.stdout),
+                  Stream.mkString(Stream.decodeText(handle.stderr.pipe(Stream.mapError((error) => new InstaboxFailure({ kind: "exec-failed", message: error.message }))))),
+                  handle.exitCode.pipe(Effect.mapError((error) => new InstaboxFailure({ kind: "exec-failed", message: error.message }))),
+                ],
+                { concurrency: 3 },
+              )
+              return { exitCode: code, stderr, value }
+            }),
+          )
+        }
+        // The tiny shell holds no bytes to stream: gather stdin and run it as one text exec.
+        return Effect.gen(function* () {
+          const input = yield* Option.match(Option.fromUndefinedOr(io.stdin), {
+            onNone: () => Effect.succeed(""),
+            onSome: (stdin) => Stream.mkString(Stream.decodeText(stdin.pipe(Stream.mapError((error) => new InstaboxFailure({ kind: "exec-failed", message: error.message }))))),
+          })
+          const ran = Option.match(Option.fromUndefinedOr(script.run), {
+            onNone: () => Effect.succeed(runInBox(found.value, argv, input)),
+            onSome: (run) => run(box, argv, input),
+          })
+          const result = yield* ran
+          const value = yield* io.stdout(Stream.make(new TextEncoder().encode(result.stdout)))
+          return { exitCode: result.exitCode, stderr: result.stderr, value }
+        })
+      }),
+    resize: (box, diskGb) =>
+      Effect.suspend(() => {
+        calls.push({ op: "resize", box, diskGb })
+        resized.push({ box, diskGb })
+        const found = Option.fromUndefinedOr(boxes.get(box))
+        if (Option.isNone(found)) return Effect.fail(new InstaboxFailure({ kind: "box-missing" }))
+        const fails = Option.match(Option.fromUndefinedOr(script.resizeFails), { onNone: () => false, onSome: (fn) => fn(box, diskGb) })
+        if (fails) return Effect.fail(new InstaboxFailure({ kind: "exec-failed", message: `instabox resize: exit 1 cannot resize to ${diskGb} GiB` }))
+        return Effect.void
+      }),
     remove: (box) =>
       Effect.suspend(() => {
         removeAttempts += 1
@@ -218,5 +295,5 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
   const crash = (box: BoxName) => {
     boxes.delete(box)
   }
-  return { ...instabox, boxes, home, calls, created, removeViolations, pause, crash }
+  return { ...instabox, boxes, home, calls, created, resized, removeViolations, pause, crash }
 }

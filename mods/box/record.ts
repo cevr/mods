@@ -23,6 +23,12 @@ export const RecordedConfig = Schema.Struct({
   secrets: Schema.Array(SecretName),
   vcpus: Schema.optional(Schema.Number),
   memMib: Schema.optional(Schema.Number),
+  /** Path in the box (relative to its home) of an existing clone of the repository; only missing commits are carried in. */
+  repo: Schema.optional(Schema.String),
+  /** A shell command run once in the box workspace after the carry in and before the first tool call. */
+  setup: Schema.optional(Schema.String),
+  /** The box's root disk in GiB (instabox resize --disk), applied before the carry in. */
+  diskGb: Schema.optional(Schema.Number),
   workspace: Schema.optional(BoxWorkspace),
 })
 export type RecordedConfig = typeof RecordedConfig.Type
@@ -51,6 +57,8 @@ export const BoxEntry = Schema.Struct({
   ending: Ending,
   /** The last removal attempt failed: visible until a retry removes the box. */
   failed: Schema.Boolean,
+  /** Why the start's last resize, carry in or setup failed (the reason the child's calls read); cleared when ready. */
+  reason: Schema.optional(Schema.String),
 })
 export type BoxEntry = typeof BoxEntry.Type
 

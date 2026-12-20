@@ -12,7 +12,7 @@ import { gitInit } from "../../tests/git-repo.ts"
 import { carry } from "./carry.ts"
 import { dirRunner } from "./dir.fixture.ts"
 import { fakeInstabox } from "./fake.ts"
-import { boxNameOf } from "./instabox.ts"
+import { boxNameOf, InstaboxFailure } from "./instabox.ts"
 import { runner, type Run } from "./process/run.ts"
 import { inBox } from "./route.ts"
 import { Boxes } from "./service.ts"
@@ -48,10 +48,7 @@ const scratch = Effect.gen(function* () {
   return { run, workspace, unit, head, boxes: path.join(dir, "boxes") }
 })
 
-const gc = (force: boolean) => {
-  const bun = (globalThis as { Bun?: { gc?: (force: boolean) => void } }).Bun
-  bun?.gc?.(force)
-}
+const gc = (force: boolean) => Bun.gc(force)
 
 describe("the carry's bounds", () => {
   it.live("A: a named snapshot clone carries only the commits the box lacks", () =>
@@ -97,23 +94,25 @@ describe("the carry's bounds", () => {
 
   it.live("B: a carry over the cap fails with a named reason before the box is used, memory bounded", () =>
     Effect.gen(function* () {
-      const { run, workspace, unit, head, boxes: root } = yield* scratch
+      const { run, workspace, unit, head } = yield* scratch
       // A synthetic 300 MiB bundle at home: the home spawn answers the bundle command with a large stream.
       const chunk = new Uint8Array(1024 * 1024)
       const huge: Run = Object.assign(
         (cwd: string, argv: ReadonlyArray<string>, stdin?: Uint8Array) => run(cwd, argv, stdin),
         {
-          spawn: (cwd: string, argv: ReadonlyArray<string>, stdin?: Stream.Stream<Uint8Array, PlatformError>) =>
-            argv.includes("bundle") && argv.includes("create")
-              ? Effect.succeed({ stdout: Stream.range(0, 300).pipe(Stream.map(() => chunk)), stderr: Stream.empty, exitCode: Effect.succeed(0) })
-              : run.spawn(cwd, argv, stdin),
+          spawn: (cwd: string, argv: ReadonlyArray<string>, stdin?: Stream.Stream<Uint8Array, PlatformError>) => {
+            if (argv.includes("bundle") && argv.includes("create"))
+              return Effect.succeed({ stdout: Stream.range(0, 300).pipe(Stream.map(() => chunk)), stderr: Stream.empty, exitCode: Effect.succeed(0) })
+            return run.spawn(cwd, argv, stdin)
+          },
         },
       )
       let drained = 0
       const fake = fakeInstabox({
         stream: (_box, _argv, io) =>
           Effect.gen(function* () {
-            if (io.stdin) yield* Stream.runForEach(io.stdin, (bytes) => Effect.sync(() => void (drained += bytes.byteLength)))
+            const input = io.stdin?.pipe(Stream.mapError((error) => new InstaboxFailure({ kind: "exec-failed", message: error.message })))
+            if (input) yield* Stream.runForEach(input, (bytes) => Effect.sync(() => void (drained += bytes.byteLength)))
             const value = yield* io.stdout(Stream.empty)
             return { exitCode: 0, stderr: "", value }
           }),
