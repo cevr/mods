@@ -25,5 +25,7 @@ The same fields under a `place` key are accepted. Every field is validated by th
 Absent options mean Knowlton, QC. A malformed place stops the plugin at load and names the field; it never falls
 back silently.
 
-Every consumer reads the place through `currentPlace()` from `@dotfiles/decider/sabbath`; the plugin configures it
-once at load with `configurePlace`. No consumer holds its own default place.
+Every consumer reads the place through `currentPlace()` from `@dotfiles/decider/sabbath`: the plugin configures it
+once at load with `configurePlace`, and a process without the server plugin reads the same plugin options from the
+opencode config (the module's tree config, the executable's adjacent tree config, `OPENCODE_CONFIG`, or the host's
+XDG config). No consumer holds its own default place.

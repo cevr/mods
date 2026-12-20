@@ -2,9 +2,9 @@
 // the rest around it (BEFORE_MS before Friday's sunset to AFTER_MS after Saturday's sunset, when no agent works). A copy
 // of the Claude Code sabbath mod's pure part (dotfiles claude/mods/sabbath/hooks/sabbath.ts), so both hosts keep the same
 // hours. The one definition every mod shares: orchestrate refuses agent work over the rest (mods/orchestrate/sabbath.ts),
-// the pool paces a week over the working time around it (mods/pool/working-time.ts), and the Sabbath mod configures the
-// place every consumer reads through currentPlace().
-import { DateTime, Option, Schema } from "effect"
+// the pool paces a week over the working time around it (mods/pool/working-time.ts). The Sabbath mod configures the
+// place in the server; every process reads it through the package entry's currentPlace() (decider/sabbath-config).
+import { DateTime, Effect, Option, Schema } from "effect"
 
 const validTimeZone = Schema.makeFilter<string>((timeZone) => Option.isSome(DateTime.zoneMakeNamed(timeZone)), {
   message: "must be an IANA time zone",
@@ -22,13 +22,51 @@ export interface Place extends Schema.Schema.Type<typeof Place> {}
 /** The owner's location, the default when no place is configured. */
 export const KNOWLTON: Place = { name: "Knowlton, QC", lat: 45.2167, lon: -72.5167, timeZone: "America/Toronto" }
 
+/** The plugin's options do not name a valid place. */
+export class InvalidPlace extends Schema.TaggedError<InvalidPlace>()("InvalidPlace", { message: Schema.String }) {}
+
+/** A plugin option value: a place, a `{ place }` object, or any JSON value the decoder checks. */
+export type PlaceOption = Place | { readonly place: Place } | Schema.Json
+
+const NestedPlace = Schema.Struct({ place: Place })
+const decodeNested = Schema.decodeUnknownEffect(NestedPlace)
+const decodePlace = Schema.decodeUnknownEffect(Place)
+const decodeRecord = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Json))
+const failedPlace = (error: { readonly message: string }) => new InvalidPlace({ message: `dotfiles-opencode.sabbath: invalid place: ${error.message}` })
+
+/** The place the options name, or why they do not: absent is Knowlton, a bad field is named, never a silent fallback. */
+export const placeOf = (raw?: PlaceOption): Effect.Effect<Place, InvalidPlace> => {
+  const given = Option.fromUndefinedOr(raw)
+  if (Option.isNone(given)) return Effect.succeed(defaultPlace())
+  const record = decodeRecord(given.value)
+  if (Option.isSome(record) && Object.keys(record.value).length === 0) return Effect.succeed(defaultPlace())
+  const nested = Option.isSome(record) && Object.keys(record.value).includes("place")
+  const decoded = Effect.gen(function* () {
+    if (nested) {
+      const found = yield* decodeNested(given.value)
+      return found.place
+    }
+    return yield* decodePlace(given.value)
+  })
+  return decoded.pipe(Effect.mapError(failedPlace))
+}
+
 // The one configured place every consumer reads, shared by every copy of the decider in the process (the OpenCode
 // server loads each mod as its own plugin, and the Sabbath mod sets it from its options).
 const PLACE_KEY = Symbol.for("dotfiles.decider.sabbath.place")
+// Decoded once per stored value: rest(now) asks on every clock step, and the time-zone check is not free.
+const decodeStored = Schema.decodeUnknownOption(Place)
+const decodedPlaces = new WeakMap<WeakKey, Option.Option<Place>>()
+const decodedOnce = (value: WeakKey): Option.Option<Place> =>
+  Option.getOrElse(Option.fromUndefinedOr(decodedPlaces.get(value)), () => {
+    const place = decodeStored(value)
+    decodedPlaces.set(value, place)
+    return place
+  })
 const storedPlace = (): Option.Option<Place> =>
   Option.match(Option.fromUndefinedOr(Object.getOwnPropertyDescriptor(globalThis, PLACE_KEY)), {
     onNone: () => Option.none(),
-    onSome: (descriptor) => Schema.decodeUnknownOption(Place)(descriptor.value),
+    onSome: (descriptor) => decodedOnce(descriptor.value),
   })
 const writeStored = (value: {} | Place): void => {
   Object.defineProperty(globalThis, PLACE_KEY, { value, configurable: true, writable: true })
@@ -37,7 +75,10 @@ const writeStored = (value: {} | Place): void => {
 /** The default place when none is configured: Knowlton, QC. */
 export const defaultPlace = (): Place => KNOWLTON
 
-/** The place the Sabbath mod configured (Knowlton, QC when none is configured). */
+/** The place configured in this process (the Sabbath mod's options), if any. */
+export const configuredPlace = (): Option.Option<Place> => storedPlace()
+
+/** The place configured in this process, or Knowlton, QC when none is configured (the pure default; the package entry reads the config). */
 export const currentPlace = (): Place => Option.getOrElse(storedPlace(), () => KNOWLTON)
 
 /** Set the place every consumer reads; the Sabbath mod calls this once at load from its options. */
