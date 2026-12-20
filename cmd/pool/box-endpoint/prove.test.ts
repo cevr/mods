@@ -12,12 +12,18 @@ describe("cmd/pool/box-endpoint/prove-read.ts", () => {
     expect(readSeen(7, "000\n\n--body--\n")).toEqual({ kind: "nothing" })
     expect(readSeen(0, "000\n\n--body--\n")).toEqual({ kind: "nothing" })
   })
+  test("an answer that never ends within the request's limit is a timeout, not an answer", () => {
+    expect(readSeen(28, "200\nHTTP/1.1 200 OK\r\n\r\n--body--\nevent: message_start")).toEqual({ kind: "timeout" })
+    expect(boxAsk({ url: "http://127.0.0.1:18080/v1/messages", key: { kind: "stdin" }, body: "{}" })).toContain("--max-time ")
+  })
   test("the request script reads the token in the box and never carries one in its argv", () => {
-    const own = boxAsk({ url: "http://127.0.0.1:18080/v1/anthropic/messages", key: { kind: "own", header: "x-api-key" }, body: "{}" })
+    const own = boxAsk({ url: "http://127.0.0.1:18080/v1/anthropic/messages", key: { kind: "own", header: "x-api-key", file: "~/.config/opencode-box/token" }, body: "{}" })
     expect(own).toContain("$(cat ")
     expect(own).not.toMatch(/bxt_[0-9a-f]/)
     const given = boxAsk({ url: "http://127.0.0.1:18080/v1/openai/responses", key: { kind: "stdin" }, body: "{}" })
     expect(given).toContain("-H @-")
+    const bearer = boxAsk({ url: "http://127.0.0.1:18080/v1/responses", key: { kind: "own", header: "authorization", file: "~/.config/opencode-box/token", scheme: "Bearer " }, body: "{}" })
+    expect(bearer).toContain("'authorization' 'Bearer ' \"$(cat ~/.config/opencode-box/token)\"")
   })
   test("the leak scan never names the marker as itself, so it cannot find its own command", () => {
     const script = leakScan(MARKER)
