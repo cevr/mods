@@ -34,7 +34,10 @@ export type Target =
 /** The target the arguments name; none for a port that is not one. */
 export const targetOf = (args: ReadonlyArray<string>): Option.Option<Target> => {
   // A browser id is base64url and may start with "-": the id after `--revoke` is always its value, never an option.
-  const joined = args.flatMap((arg, index) => (arg === "--revoke" && index + 1 < args.length ? [`--revoke=${args[index + 1]}`] : index > 0 && args[index - 1] === "--revoke" ? [] : [arg]))
+  const joined = Option.match(Option.liftPredicate(args.indexOf("--revoke"), (at) => at >= 0 && at + 1 < args.length), {
+    onNone: () => [...args],
+    onSome: (at) => [...args.slice(0, at), `--revoke=${args[at + 1]}`, ...args.slice(at + 2)],
+  })
   const { values } = parseArgs({ args: joined, options: { dir: { type: "string" }, port: { type: "string" }, list: { type: "boolean" }, revoke: { type: "string" } }, strict: true })
   const dir = Option.getOrElse(Option.fromUndefinedOr(values.dir), () => `${TuiDirs.dirs().state}/opencode-digest`)
   const port = Option.getOrElse(Option.map(Option.fromUndefinedOr(values.port), Number), () => PORT)
