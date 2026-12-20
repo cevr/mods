@@ -41,7 +41,7 @@ import {
 } from "./idle.ts"
 import { formatRef, namesModel, neverOpens, PaceHeld, paceOfReply, parseModel, type ModelRef, type PaceHold, type PaceReply } from "./pace.ts"
 import { effort, IMPLEMENTOR, isCodexModel, isRole, ORCHESTRATOR, Reason, roleModels, verificationModel, WORKER } from "./role.ts"
-import { resumesAt, SabbathRest, type Place } from "./sabbath.ts"
+import { currentPlace, resumesAt, SabbathRest, type Place } from "./sabbath.ts"
 import {
   CallLog,
   CodexAdmission,
@@ -94,7 +94,8 @@ type Asked = CallLine.Asked
 
 /** The rules' settings, from the plugin's options. */
 export interface Config {
-  readonly place: Place
+  /** The configured place, or a test's override. */
+  readonly place?: Place
   /** An untyped or general call runs as asked. */
   readonly fullAgent: boolean
   /** A fixed time (epoch ms) for the Sabbath clock; the system clock when absent. */
@@ -206,6 +207,7 @@ export const layer = (config: Config) =>
   Layer.effect(
     Orchestrate,
     Effect.gen(function* () {
+      const place = config.place ?? currentPlace()
       const log = yield* CallLog
       const sessions = yield* Sessions
       const models = yield* Models
@@ -606,7 +608,7 @@ export const layer = (config: Config) =>
         if (typeof input !== "object" || input === null) return Option.none()
         const fields = input as Record<string, unknown>
         const now = yield* sabbathNow
-        const resting = resumesAt(now, config.place) !== undefined
+        const resting = resumesAt(now, place) !== undefined
         const child = typeof fields.sessionID === "string" && fields.sessionID !== "" ? fields.sessionID : undefined
         const base = {
           call,
@@ -616,7 +618,7 @@ export const layer = (config: Config) =>
           background: fields.background === true,
           ...(typeof fields.description === "string" ? { description: fields.description } : {}),
           fullAgent: config.fullAgent,
-          place: config.place,
+          place,
         }
         // Over the Sabbath a follow-up is refused whatever it asks: nothing is gathered for it.
         if (resting && child !== undefined) return yield* decide(StartSubagent.make(base), now, SUBAGENT).pipe(Effect.as(Option.none()))
@@ -725,7 +727,7 @@ export const layer = (config: Config) =>
         if (latched !== undefined) {
           // The host checks ownership before prompting an existing child; check it here too before marking a latch.
           if (child && (yield* sessions.parentOf(child)) !== call.sessionID) {
-            const rejection = refusalOf(latched, config.place, `subagent ${child} is not this session's to continue`)
+            const rejection = refusalOf(latched, place, `subagent ${child} is not this session's to continue`)
             yield* deny(call, SUBAGENT, whyOf(rejection), Option.some(latched.agent))
             return yield* rejection
           }
@@ -762,7 +764,7 @@ export const layer = (config: Config) =>
               Effect.catchTag("LatchRefused", (refused) =>
                 Effect.gen(function* () {
                   yield* Effect.logWarning("orchestrate: a held start could not latch; the call is refused", { reason: refused.reason })
-                  const rejection = refusalOf(latched, config.place, refused.reason)
+                  const rejection = refusalOf(latched, place, refused.reason)
                   yield* deny(call, SUBAGENT, whyOf(rejection), Option.some(latched.agent))
                   return yield* rejection
                 }),
@@ -895,7 +897,7 @@ export const layer = (config: Config) =>
         const since = Option.getOrUndefined(Option.liftPredicate(latch.setAt, () => latch.context.continuation === true))
         const ran = yield* sessions.startedOf(latch.child, since)
         const now = yield* sabbathNow
-        const resting = resumesAt(now, config.place) !== undefined
+        const resting = resumesAt(now, place) !== undefined
         // A latch is decided on the model it was made on; a Codex fallback an older build kept with it is dropped.
         const policy = roleModels(latch.agent)
         let agent = latch.agent
@@ -933,7 +935,7 @@ export const layer = (config: Config) =>
             ...(opensOn === undefined ? {} : { model: opensOn }),
             description: latch.description,
             child: latch.child,
-            place: config.place,
+            place,
             ...(paced?.hold === undefined ? {} : { hold: paced.hold }),
             started: ran,
           })
@@ -1000,10 +1002,10 @@ export const layer = (config: Config) =>
       }) {
         // Only over the Sabbath does it matter whose session this is.
         const now = yield* sabbathNow
-        const resting = resumesAt(now, config.place) !== undefined
+        const resting = resumesAt(now, place) !== undefined
         const inSubagent = resting ? Boolean(yield* sessions.parentOf(call.sessionID)) : false
         // Another tool is never paced.
-        yield* decide(UseTool.make({ call, tool, inSubagent, place: config.place }), now, tool).pipe(Effect.catchTags({ StillLatched: Effect.die, CodexNeverImplements: Effect.die, VerificationRequiresOpus: Effect.die, NeverStarts: Effect.die }))
+        yield* decide(UseTool.make({ call, tool, inSubagent, place }), now, tool).pipe(Effect.catchTags({ StillLatched: Effect.die, CodexNeverImplements: Effect.die, VerificationRequiresOpus: Effect.die, NeverStarts: Effect.die }))
       })
 
       const finish = Effect.fn("Orchestrate.finishSubagent")(function* (input: {
@@ -1102,6 +1104,7 @@ export const idleLayer = (config: Pick<Config, "place" | "now">) =>
       const runs = yield* Runs
       const holds = yield* RootHolds
       const steer = yield* Steer
+      const place = config.place ?? currentPlace()
       const roots = new Map<string, IdleRootState>()
       // One decision at a time: an idle hook and a draft's end may race for one root.
       const one = yield* Semaphore.make(1)
@@ -1123,7 +1126,7 @@ export const idleLayer = (config: Pick<Config, "place" | "now">) =>
           // Nothing is gathered while its own state already holds it back.
           const held = heldBack(state, yield* Clock.currentTimeMillis)
           if (held !== undefined) return notNudged(held)
-          const resting = resumesAt(yield* sabbathNow, config.place) !== undefined
+          const resting = resumesAt(yield* sabbathNow, place) !== undefined
           // A step log the ledger cannot read nudges no one: a nudge is an act on what the root started, and an unread
           // ledger says nothing of that; the outcome names it.
           const started = yield* Effect.result(steps.units(sessionID))
@@ -1293,6 +1296,7 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
       const docs = yield* RunDocs
       const tell = yield* Tell
       const one = yield* Semaphore.make(1)
+      const place = config.place ?? currentPlace()
       const sabbathNow = config.now === undefined ? Clock.currentTimeMillis : Effect.succeed(config.now)
 
       /** A check that tells nothing, and why. */
@@ -1302,7 +1306,7 @@ export const driftLayer = (config: Pick<Config, "place" | "now">) =>
         function* (sessionID: string) {
           if ((yield* sessions.parentOf(sessionID)) !== undefined) return quiet("a subagent")
           // No agent works over the Sabbath, so no reconcile is asked for then.
-          if (resumesAt(yield* sabbathNow, config.place) !== undefined) return quiet("the Sabbath")
+          if (resumesAt(yield* sabbathNow, place) !== undefined) return quiet("the Sabbath")
           // An unread step log asks for no reconcile: which runs the root owns is not known, so it is quiet, saying why.
           const read = yield* Effect.result(steps.units(sessionID))
           const started = Result.getOrElse(read, (): ReadonlyArray<string> => [])

@@ -18,7 +18,7 @@
 // its quota. A reading is kept in memory, and the
 // pool's report and panel answer from it without waiting.
 import { Array as Arr, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Fiber, FiberSet, Layer, Match, Option, Ref, Schema, Scope, Semaphore } from "effect"
-import { KNOWLTON, type Place } from "@dotfiles/decider/sabbath"
+import { currentPlace, type Place } from "@dotfiles/decider/sabbath"
 import { admit, Admission, holdUntil, type PoolWidth, QUOTA_RECHECK_MS, type Quote, quoteOf, type Seat } from "./admission.ts"
 import { type Account, accountsOf, type Login, pacedGroup, READ_EVERY_MS, reportLines, type Window } from "./logins.ts"
 import { AgentExited, AgentFailed, AgyCli, type SharedReading, UsageShare, type NeedsSignIn, Agents, Cells, type Conversation, LoginHomes, type ModelsRead, PoolLaw, PoolQuota, RESTART_NOTICE, Sessions, SessionFailed, type SessionMessage, type TurnEnd, UsageLog, UsageRead } from "./service.ts"
@@ -293,11 +293,12 @@ export class Workers extends Context.Service<
 
 /** How the workers are configured: the place whose Sabbath holds them, and agy's restarts' waits (RESTART_BACKOFF). */
 export interface Config {
-  readonly place: Place
+  readonly place?: Place
   readonly restartBackoff?: ReadonlyArray<number>
 }
 
-export const layer = (config: Config = { place: KNOWLTON }) =>
+export const layer = (config: Config = {}) =>
+  // The configured place, through the one accessor; a test may name one.
   Layer.effect(
     Workers,
     Effect.gen(function* () {
@@ -493,7 +494,7 @@ export const layer = (config: Config = { place: KNOWLTON }) =>
       const decide = (sessionID: string, widths: Effect.Effect<Option.Option<PoolWidth>>, model: Option.Option<string> = Option.none()) =>
         Effect.gen(function* () {
           return admit({
-            now: yield* Clock.currentTimeMillis, logins: yield* seats(sessionID), place: config.place, pool: yield* widths, law: law.place,
+            now: yield* Clock.currentTimeMillis, logins: yield* seats(sessionID), place: config.place ?? currentPlace(), pool: yield* widths, law: law.place,
             ...Option.match(model, { onNone: () => ({}), onSome: (asked) => ({ model: asked }) }),
           })
         })
