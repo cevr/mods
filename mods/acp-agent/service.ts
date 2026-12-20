@@ -234,7 +234,8 @@ export class EvenPace extends Context.Service<EvenPace, { readonly pace: Pace }>
 export class PoolQuota extends Context.Service<
   PoolQuota,
   {
-    readonly widths: Effect.Effect<Option.Option<PoolWidth>>
+    /** What the pool's gate answers the start of `sessionID`: a start its orchestrator forced is answered as one. */
+    readonly widths: (sessionID: string) => Effect.Effect<Option.Option<PoolWidth>>
     /** `widths` asked as a quote: what the pool's gate would answer now, with no login read begun and nothing recorded. */
     readonly quoted: Effect.Effect<Option.Option<PoolWidth>>
     readonly record: (text: string) => Effect.Effect<void>

@@ -36,6 +36,8 @@ export const GateWidths = Schema.Struct({
     logins: Schema.optionalKey(Schema.Array(Schema.Struct({ label: Schema.String, width: Schema.Finite, text: Schema.String, account: Schema.optionalKey(AccountStatus) }))),
     /** When a held fleet answer opens. */
     retryAt: Schema.optionalKey(Schema.Finite),
+    /** The start's orchestrator forced it: the gate's words of what the force moved. */
+    forced: Schema.optionalKey(Schema.String),
   }),
 })
 const decodeGate = Schema.decodeUnknownOption(GateWidths)
@@ -45,6 +47,7 @@ export const widthsOf = ({ gate }: typeof GateWidths.Type): Option.Option<PoolWi
   Option.map(Option.filter(Option.fromUndefinedOr(gate.logins), (logins) => logins.length > 0), (logins) => ({
     allowed: gate.allowed, text: gate.text, logins,
     ...Option.match(Option.fromUndefinedOr(gate.retryAt), { onNone: () => ({}), onSome: (retryAt) => ({ retryAt }) }),
+    ...Option.match(Option.fromUndefinedOr(gate.forced), { onNone: () => ({}), onSome: (forced) => ({ forced }) }),
   }))
 
 export const layer = (ctx: Plugin.Context) => {
@@ -60,7 +63,8 @@ export const layer = (ctx: Plugin.Context) => {
   return Layer.succeed(
     PoolQuota,
     PoolQuota.of({
-      widths: widths({ action: "gate", agent: POOL_AGENT }),
+      // The start's session goes with the ask (no slot taken): the gate answers a start its orchestrator forced as one.
+      widths: (sessionID: string) => widths({ action: "gate", agent: POOL_AGENT, paneId: sessionID }),
       quoted: widths({ action: "gate", agent: POOL_AGENT, quote: true }),
       record: (text: string) => ask({ action: "record", text }),
       started: (sessionID: string) => ask({ action: "gate", agent: POOL_AGENT, paneId: sessionID, recordStart: true }),

@@ -36,7 +36,9 @@ const sizes = (() => {
 })()
 
 const CACHE_SHARE = 172.6 / 174.41
-const turnAt = (n: number) => n < TURNS - 3 ? WEEK_START + 30 * MINUTE + n * ((NOW - WEEK_START - 2 * HOUR) / (TURNS - 3)) : NOW - [12, 7, 2][n - (TURNS - 3)]! * MINUTE
+/** The turns' ends: the first 45 spread over the week so far, the last three 12, 7 and 2 minutes ago. */
+const TAIL_MINUTES = [12, 7, 2]
+const turnAt = (n: number) => Option.getOrElse(Option.map(Option.fromUndefinedOr(TAIL_MINUTES[n - (TURNS - 3)]), (ago) => NOW - ago * MINUTE), () => WEEK_START + 30 * MINUTE + n * ((NOW - WEEK_START - 2 * HOUR) / (TURNS - 3)))
 const spends: ReadonlyArray<Spend> = sizes.map((mtok, n) => ({
   id: turnSpendId({ sessionID: `s${n % SESSIONS}`, at: turnAt(n) }),
   provider: PROVIDER.id,

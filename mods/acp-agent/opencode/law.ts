@@ -21,7 +21,7 @@ const isAccount = Schema.is(AccountStatus)
  * (`dispatchPace`, the pace a pooled provider's request is admitted by in Pool.place), with the conversations kept on
  * it and the models it refused held there alone; then the pool's shared placement order (`rankPlacement`) over them.
  */
-export const agyLaw: Law = ({ now, model, logins, labels }) => {
+export const agyLaw: Law = ({ now, model, logins, labels, forced }) => {
   const refuses = (login: LawLogin) => login.refused.some(([refused]) => Option.contains(model, refused))
   const accounts = logins.flatMap((login) =>
     Option.toArray(Option.map(Option.filter(login.account, isAccount), (account): AccountStatus => ({
@@ -33,8 +33,13 @@ export const agyLaw: Law = ({ now, model, logins, labels }) => {
       }),
     }))))
   if (accounts.length > 0 && accounts.every((account) => Option.isNone(Option.fromUndefinedOr(account.reading)))) return Placed.cases.Unread.make({})
-  const paced = Option.map(Arr.match(accounts, { onEmpty: () => Option.none<ReadonlyArray<AccountStatus>>(), onNonEmpty: Option.some }), (some) =>
-    dispatchPace(some, now, {}, 0, Option.getOrUndefined(model)))
+  // A start its orchestrator forced passes the week's even line as the pool's forced start does (model.ts `forcedPace`):
+  // paced again with the line lifted when the even line alone (a soft hold) holds it; every other hold still holds.
+  const paceOf = (some: ReadonlyArray<AccountStatus>) => {
+    const asked = dispatchPace(some, now, {}, 0, Option.getOrUndefined(model), { forced })
+    return Option.getOrElse(Option.map(Option.filter(Option.some(asked), (pace) => forced && !pace.ok && pace.soft === true), () => dispatchPace(some, now, {}, 0, Option.getOrUndefined(model), { forced, liftEvenLine: true })), () => asked)
+  }
+  const paced = Option.map(Arr.match(accounts, { onEmpty: () => Option.none<ReadonlyArray<AccountStatus>>(), onNonEmpty: Option.some }), paceOf)
   if (Option.isSome(paced) && !paced.value.ok) return Placed.cases.Held.make({ reason: scrub(paced.value.reason, labels), retryAt: paced.value.retryAt })
   const admitted = Option.match(paced, {
     onNone: () => new Set(logins.map((login) => login.label)),

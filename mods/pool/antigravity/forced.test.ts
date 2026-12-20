@@ -6,10 +6,10 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
 import { FORCED_WEEK } from "../pace.ts"
-import { AccountId, familyOf, type Tokens } from "../provider/domain.ts"
+import { familyOf, type Tokens } from "../provider/domain.ts"
 import { PROVIDER } from "./data.ts"
 import { fromReport, mergeRecords } from "./fleet.ts"
-import { checkStartGate, forcedSession } from "./gate.ts"
+import { checkStartGate, forcedSession, GateDecision } from "./gate.ts"
 import { afterRead, LoginRead, type LoginSeen, loginWidth } from "./logins.ts"
 import { availableLine, AgyQuote } from "./wiring.ts"
 
@@ -20,7 +20,7 @@ const T0 = Date.parse("2026-12-02T12:00:00Z")
 /** Two days into the week: its even line stands near 30%. */
 const WEEK_RESET = T0 + 5 * DAY
 const FAMILY = familyOf([PROVIDER], "gemini-4-neon")
-const SESSION: Readonly<Record<string, Tokens>> = { [FAMILY]: { input: 20_000, cacheWrite: 0, cacheRead: 15_000, output: 1_400 } }
+const SESSION = { [FAMILY]: { input: 20_000, cacheWrite: 0, cacheRead: 15_000, output: 1_400 } } satisfies Readonly<Record<string, Tokens>>
 
 const fresh = (label = "main"): LoginSeen => ({ label, history: [], last: Option.none(), failedSince: Option.none() })
 const readAt = (seen: LoginSeen, at: number, used7: number, used5: number) =>
@@ -59,8 +59,9 @@ describe("the agy start gate under its orchestrator's force", () => {
     expect(unforced._tag).toBe("Held")
     const forced = checkStartGate({ merged: roomy, ownBusy: [], peerBusy: [], logins: Option.some(pastLine), now: T0, query: { model: "gemini-4-neon" }, forced: true })
     expect(forced._tag).toBe("Admitted")
-    expect(forced.forced).toContain(FORCED_WEEK)
-    expect(forced.forced).toContain("the agy logins admit 0 now")
+    const words = Option.getOrElse(GateDecision.match(forced, { Admitted: (each) => Option.fromUndefinedOr(each.forced), Held: () => Option.none<string>() }), () => "")
+    expect(words).toContain(FORCED_WEEK)
+    expect(words).toContain("the agy logins admit 0 now")
   })
 
   test("a forced start is still held by a five hours' hold, a sign-in and a limit a pane printed", () => {
@@ -74,12 +75,12 @@ describe("the agy start gate under its orchestrator's force", () => {
   })
 
   test("the gate reads a start's force from the fleet's forced runs: its own session's run forced on Antigravity alone", () => {
-    const forced = { ses_kid: "antigravity", ses_go: "opencode-go" }
-    expect(forcedSession(forced, "ses_kid")).toBe(true)
-    expect(forcedSession(forced, "ses_go")).toBe(false)
-    expect(forcedSession(forced, "ses_other")).toBe(false)
-    expect(forcedSession(forced, undefined)).toBe(false)
-    expect(forcedSession(undefined, "ses_kid")).toBe(false)
+    const forced = Option.some({ ses_kid: "antigravity", ses_go: "opencode-go" })
+    expect(forcedSession(forced, Option.some("ses_kid"))).toBe(true)
+    expect(forcedSession(forced, Option.some("ses_go"))).toBe(false)
+    expect(forcedSession(forced, Option.some("ses_other"))).toBe(false)
+    expect(forcedSession(forced, Option.none())).toBe(false)
+    expect(forcedSession(Option.none(), Option.some("ses_kid"))).toBe(false)
   })
 })
 

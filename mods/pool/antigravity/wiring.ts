@@ -89,6 +89,8 @@ export interface RpcGateAnswer {
   readonly text: string
   /** What each agy login admits now (its width under its pace line), when this host reads agy logins: what an agy worker's start asks of the pool. */
   readonly logins?: ReadonlyArray<LoginWidth>
+  /** The start's orchestrator forced it (its session's run is forced on Antigravity): the gate's words of what the force moved. Its `logins` are then the widths a forced start has. */
+  readonly forced?: string
 }
 
 const rpcGroupOf = (entry: GroupAnswer): RpcGroupOpen =>
@@ -99,13 +101,14 @@ const rpcGroupOf = (entry: GroupAnswer): RpcGroupOpen =>
 
 const rpcGateOf = (decision: GateDecision): RpcGateAnswer =>
   GateDecision.match(decision, {
-    Admitted: ({ group, measured, geminiFleetCount, geminiAgentCount }) => ({
+    Admitted: ({ group, measured, geminiFleetCount, geminiAgentCount, forced }) => ({
       allowed: true,
       group,
       measured,
       geminiFleetCount,
       geminiAgentCount,
       text: gateText(decision),
+      ...Option.match(Option.fromUndefinedOr(forced), { onNone: () => ({}), onSome: (words) => ({ forced: words }) }),
     }),
     Held: ({ group, why, retryAt, reason, geminiFleetCount, geminiAgentCount }) => ({
       allowed: false,
@@ -174,11 +177,17 @@ export const AgyQuote = Schema.TaggedUnion({
 })
 export type AgyQuote = typeof AgyQuote.Type
 
-/** The gate's room in counts: how many more starts the logins' widths fit, and how many run; none when not tracked. */
+/**
+ * The gate's room in counts: how many more starts the logins' widths fit, and how many run; none when not tracked. With
+ * no start fitting, each login's words after it (what one start is worth on each window, and the room under its line),
+ * so a count of none is never said without why.
+ */
 const roomText = (decision: GateDecision, logins: Option.Option<ReadonlyArray<LoginWidth>>): Option.Option<string> =>
   Option.map(logins, (widths) => {
     const width = widths.reduce((sum, login) => sum + login.width, 0)
-    return `${Math.max(0, width - decision.geminiFleetCount)} of ${width} starts fit, ${decision.geminiFleetCount} running`
+    const fit = Math.max(0, width - decision.geminiFleetCount)
+    const why = Option.match(Option.liftPredicate(widths, (some) => fit === 0 && some.length > 0), { onNone: () => "", onSome: (some) => ` (${some.map((login) => login.text).join("; ")})` })
+    return `${fit} of ${width} starts fit, ${decision.geminiFleetCount} running${why}`
   })
 
 /** What the agy line adds when the acp-agent plugin did not answer: the verdict is the pool's own gate's. */
@@ -199,7 +208,7 @@ export const availableLine = (
         onNone: () => ({ lines: [`agy: unknown (${PLUGIN_SILENT}; its start decides)`], ends: [] }),
         onSome: ({ decision, logins }) => {
           const names = Option.getOrElse(Option.map(logins, (widths) => widths.map((login) => login.label)), (): ReadonlyArray<string> => [])
-          const counts = Option.getOrElse(Option.map(roomText(decision, logins), (text) => `; ${text}`), () => "")
+          const counts = Option.getOrElse(Option.map(roomText(decision, logins), (text) => `; ${scrub(text, names)}`), () => "")
           return GateDecision.match(decision, {
             Admitted: () => ({ lines: [`agy (gemini): runs${counts} (${PLUGIN_SILENT})`], ends: [] }),
             Held: ({ reason, retryAt }) => ({ lines: [`agy (gemini): held until ${formatNotificationTime(retryAt)}: ${scrub(reason, names)}${counts} (${PLUGIN_SILENT})`], ends: [retryAt] }),
@@ -208,7 +217,7 @@ export const availableLine = (
       }),
     onSome: ({ quote, labels }) => {
       const names = [...labels, ...Option.getOrElse(Option.flatMap(room, (gate) => Option.map(gate.logins, (widths) => widths.map((login) => login.label))), (): ReadonlyArray<string> => [])]
-      const counts = Option.getOrElse(Option.map(Option.flatMap(room, (gate) => roomText(gate.decision, gate.logins)), (text) => `; ${text}`), () => "")
+      const counts = Option.getOrElse(Option.map(Option.flatMap(room, (gate) => roomText(gate.decision, gate.logins)), (text) => `; ${scrub(text, names)}`), () => "")
       return Match.valueTags(quote, {
         Runs: ({ untracked }) =>
           Option.match(Option.fromUndefinedOr(untracked), {
@@ -274,8 +283,10 @@ export const wire = (
             ...Option.match(Option.fromUndefinedOr(parsed.recordStart), { onNone: () => ({}), onSome: (recordStart) => ({ recordStart }) }),
           })
           // No agy login on this host (not tracked: the start runs unpaced): the answer carries no widths.
-          const logins = Option.getOrElse(yield* Option.getOrElse(Option.fromUndefinedOr(source.widths), () => Effect.succeed(Option.none<ReadonlyArray<LoginWidth>>())), (): ReadonlyArray<LoginWidth> => [])
+          const widths = Option.getOrElse(yield* Option.getOrElse(Option.fromUndefinedOr(source.widths), () => Effect.succeed(Option.none<ReadonlyArray<LoginWidth>>())), (): ReadonlyArray<LoginWidth> => [])
           const answer = rpcGateOf(decision)
+          // A forced start's logins admit what they admit a forced start: the week paced at its hold line.
+          const logins = Option.match(Option.fromUndefinedOr(answer.forced), { onNone: () => widths, onSome: () => widths.map((login) => ({ ...login, width: Option.getOrElse(Option.fromUndefinedOr(login.forced), () => login.width) })) })
           return { gate: Arr.match(logins, { onEmpty: () => answer, onNonEmpty: (some) => ({ ...answer, logins: some }) }), lines: yield* source.lines }
         }),
       Off: () =>

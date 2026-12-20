@@ -48,6 +48,8 @@ export interface Seen {
   readonly usageTakes: Ref.Ref<ReadonlyMap<string, Duration.Duration>>
   /** The pool's answer for an agy start: none (the pool tracks no agy login here) until a test sets one. */
   readonly widths: Ref.Ref<Option.Option<PoolWidth>>
+  /** The pool's answer for the start of a session whose run its orchestrator forced, by session: the gate answers such a start so. */
+  readonly forced: Ref.Ref<ReadonlyMap<string, PoolWidth>>
   /** Each hold's end marked on a session (decider/child-hold.ts), in order: the session and when. */
   readonly holdEnds: Ref.Ref<ReadonlyArray<readonly [string, number]>>
   /** Each session's own messages as the host would show them, for a turn that must tell a task from a notice (none: the prompt decides). */
@@ -75,6 +77,7 @@ export const makeSeen = Effect.gen(function* () {
     notes: yield* Ref.make<ReadonlyMap<string, string>>(new Map()),
     usageTakes: yield* Ref.make<ReadonlyMap<string, Duration.Duration>>(new Map()),
     widths: yield* Ref.make(Option.none<PoolWidth>()),
+    forced: yield* Ref.make<ReadonlyMap<string, PoolWidth>>(new Map()),
     messages: yield* Ref.make<ReadonlyMap<string, ReadonlyArray<{ readonly type: string; readonly text?: string }>>>(new Map()),
     holdEnds: yield* Ref.make<ReadonlyArray<readonly [string, number]>>([]),
   }
@@ -159,7 +162,7 @@ export const around = (seen: Seen) => {
   const pool = Layer.succeed(
     PoolQuota,
     PoolQuota.of({
-      widths: Ref.get(seen.widths),
+      widths: (sessionID) => Effect.flatMap(Ref.get(seen.forced), (forced) => Option.match(Option.fromUndefinedOr(forced.get(sessionID)), { onNone: () => Ref.get(seen.widths), onSome: (answer) => Effect.succeed(Option.some(answer)) })),
       quoted: Ref.get(seen.widths),
       record: (text) => Ref.update(seen.pool, (all) => [...all, `record ${text}`]),
       started: (sessionID) => Ref.update(seen.pool, (all) => [...all, `started ${sessionID}`]),

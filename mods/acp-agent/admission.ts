@@ -41,7 +41,8 @@ export type Hold = typeof Hold.Type
 /** The decision: run now on a login, or held by `hold` until `until` (none: until a running worker ends or a login opens). */
 export const Admission = Schema.TaggedUnion({
   /** `untracked`: the pool tracks no agy login here (why), so the worker runs unpaced. */
-  Admitted: { label: Schema.String, untracked: Schema.optionalKey(Schema.String) },
+  /** `forced`: its orchestrator forced it, in the pool's words of what the force moved. */
+  Admitted: { label: Schema.String, untracked: Schema.optionalKey(Schema.String), forced: Schema.optionalKey(Schema.String) },
   Held: { hold: Hold, until: Schema.optionalKey(Schema.Finite), reason: Schema.String },
 })
 export type Admission = typeof Admission.Type
@@ -101,6 +102,8 @@ export interface LawInput {
   readonly model: Option.Option<string>
   readonly logins: ReadonlyArray<LawLogin>
   readonly labels: ReadonlyArray<string>
+  /** Its orchestrator forced the start: the week's even line does not hold it (pace.ts `liftEvenLine`); every other hold does. */
+  readonly forced: boolean
 }
 
 /** The pool's one pace and placement, as an agy start asks it (service.ts `PoolLaw`). */
@@ -122,6 +125,8 @@ export interface PoolWidth {
   readonly logins: ReadonlyArray<Width>
   /** When a fleet answer that holds Gemini starts opens, as the pool's gate says it. */
   readonly retryAt?: number
+  /** The start's orchestrator forced it: the gate's words of what the force moved (its `logins` are then a forced start's widths). */
+  readonly forced?: string
 }
 
 /** Why a worker runs unpaced: the pool's answer named no agy login. */
@@ -211,6 +216,7 @@ export const admit = (situation: Situation): Admission => {
       const placed = situation.law({
         now,
         model: Option.fromUndefinedOr(situation.model),
+        forced: Option.isSome(Option.fromUndefinedOr(pool.forced)),
         labels: situation.logins.map((seat) => seat.label),
         logins: open.map((seat) => ({
           label: seat.label, live: live(seat), room: room(seat), refused: refusals(seat),
@@ -233,7 +239,7 @@ export const admit = (situation: Situation): Admission => {
           }
           // The pool's one placement order over the logins with room: the fewest conversations kept first.
           return Option.match(Arr.head(order), {
-            onSome: (label) => Admission.cases.Admitted.make({ label }),
+            onSome: (label) => Admission.cases.Admitted.make({ label, ...Option.match(Option.fromUndefinedOr(pool.forced), { onNone: () => ({}), onSome: (forced) => ({ forced }) }) }),
             onNone: () => {
               const running = all.reduce((sum, seat) => sum + seat.running, 0)
               const widths = pool.logins.map((each) => each.text).join("; ")

@@ -3246,7 +3246,9 @@ export const layer = (config: Config) =>
           }
           yield* sendFleet(FleetModel.BindStart.make({ id, sessionID }))
         }),
-        forceRun: ({ providerID, sessionID, force }) => Option.match(Option.filter(Option.fromUndefinedOr(measuredBy(config, providerID)), () => force !== false), {
+        // The pool a run is forced on: the one that paces its provider, else a provider whose data gates its own starts
+        // (`admission.gated`), on its own id, where that provider's start gate reads it (fleet.ts `forcedOn`).
+        forceRun: ({ providerID, sessionID, force }) => Option.match(Option.filter(Option.orElse(Option.map(Option.fromUndefinedOr(measuredBy(config, providerID)), (pool): string => pool), () => Option.as(Arr.findFirst(PROVIDERS, (provider) => provider.admission.gated === true && provider.integrations.includes(providerID)), providerID)), () => force !== false), {
           // A new start that did not ask force unforces the run; a provider no pool paces forces nothing.
           onNone: () => Effect.as(Option.match(Option.liftPredicate(force === false, Boolean), { onNone: () => Effect.void, onSome: () => endForce(sessionID) }), {} satisfies ForceRunAnswer),
           onSome: (pool) => sendFleet(FleetModel.ForceRun.make({ sessionID, pool })).pipe(Effect.as<ForceRunAnswer>({ pool })),

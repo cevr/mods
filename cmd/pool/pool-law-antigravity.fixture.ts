@@ -120,7 +120,7 @@ const benchOn = (setup: Setup, read: boolean) =>
     const pool = Layer.succeed(
       PoolQuota,
       PoolQuota.of({
-        widths,
+        widths: () => widths,
         quoted: widths,
         record: (text) => Ref.update(seen.pool, (all) => [...all, `record ${text}`]),
         started: (sessionID) => Ref.update(seen.pool, (all) => [...all, `started ${sessionID}`]),

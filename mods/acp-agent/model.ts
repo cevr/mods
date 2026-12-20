@@ -498,7 +498,7 @@ export const layer = (config: Config = {}) =>
             ...Option.match(model, { onNone: () => ({}), onSome: (asked) => ({ model: asked }) }),
           })
         })
-      const judge = (sessionID: string, model: Option.Option<string> = Option.none()) => decide(sessionID, pool.widths, model)
+      const judge = (sessionID: string, model: Option.Option<string> = Option.none()) => decide(sessionID, pool.widths(sessionID), model)
 
       /**
        * The worker's session note for a decision: one placed while the pool tracks no agy login here says it runs unpaced,
@@ -529,7 +529,7 @@ export const layer = (config: Config = {}) =>
           const decision = yield* gate.withPermits(1)(
             Effect.tap(judge(sessionID, model), (decided) =>
               Admission.match(decided, {
-                Admitted: ({ label }) => update(sessionID, { state: "running", login: Option.some(label), note: `starting agy on ${label}` }),
+                Admitted: ({ label, forced }) => update(sessionID, { state: "running", login: Option.some(label), note: `starting agy on ${label}${Option.match(Option.fromUndefinedOr(forced), { onNone: () => "", onSome: (words) => `; ${words}` })}` }),
                 Held: (held) => update(sessionID, { state: "latched", login: Option.none(), note: held.reason }),
               }),
             ),
@@ -908,7 +908,7 @@ export const layer = (config: Config = {}) =>
             // An admitted start holds its login's room until its turn claims it (or a release withdraws it).
             const decided = yield* judge(sessionID)
             const login = Admission.match(decided, { Admitted: ({ label }) => Option.some(label), Held: () => Option.none<string>() })
-            const note = Admission.match(decided, { Admitted: () => "starting agy", Held: (held) => held.reason })
+            const note = Admission.match(decided, { Admitted: ({ forced }) => `starting agy${Option.match(Option.fromUndefinedOr(forced), { onNone: () => "", onSome: (words) => `; ${words}` })}`, Held: (held) => held.reason })
             yield* Ref.update(workers, (all) =>
               new Map(all).set(sessionID, Option.match(had, {
                 onNone: (): Worker => ({

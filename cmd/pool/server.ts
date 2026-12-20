@@ -818,6 +818,8 @@ export const make = <R = never,>(
             peerNames: options.fleet.peers.map((peer) => peer.name),
             ownBusy,
             peerBusy,
+            // This host's forced runs, each session and its pool: a gated provider's start gate reads its own.
+            forced: Object.fromEntries(Object.entries(state.forced ?? {}).map(([sessionID, run]) => [sessionID, run.pool])),
           }
         }),
         recordBusy: (paneId, providerID) => withPool((pool) => pool.stepStarted(paneId, providerID)).pipe(Effect.ignoreCause),

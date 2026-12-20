@@ -34,7 +34,7 @@ import {
   resolveGroup,
   WireWhy,
 } from "./fleet.ts"
-import { checkStartGate, GateDecision, type GateQuery, geminiStartProvider, type PeerBusy } from "./gate.ts"
+import { checkStartGate, forcedSession, GateDecision, type GateQuery, geminiStartProvider, type PeerBusy } from "./gate.ts"
 import { type LoginsView, type LoginWidth, UNTRACKED_ROW, widthsOf } from "./logins.ts"
 import { type PaneLimit, parsePaneLimits, validateRecordAt } from "./limit.ts"
 import { type Access, type AuthMethod, accessOf, EXPIRY_MARGIN_MS, endpointOrder, type Endpoints, ReadFailed, readQuota } from "./reader.ts"
@@ -62,6 +62,8 @@ export interface FleetView {
   readonly ownBusy: ReadonlyArray<string>
   /** Each peer's last reported busy set and when its report was seen (local clock). */
   readonly peerBusy: ReadonlyArray<PeerBusy>
+  /** The runs an orchestrator forced, this host's (fleet.ts `ForcedRun`): each session and the pool it is forced on. */
+  readonly forced?: Readonly<Record<string, string>>
 }
 
 /** Optional fleet bridge: reads peers' reports and host identity without blocking plugin startup. */
@@ -426,6 +428,7 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
           logins,
           now: at,
           query,
+          forced: forcedSession(Option.fromUndefinedOr(view.forced), Option.fromUndefinedOr(query.paneId)),
         })
         const shouldRecord =
           decision._tag === "Admitted" &&

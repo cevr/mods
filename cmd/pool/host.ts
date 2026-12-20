@@ -48,6 +48,8 @@ export interface FleetSeen {
   readonly peerNames: ReadonlyArray<string>
   readonly ownBusy: ReadonlyArray<string>
   readonly peerBusy: ReadonlyArray<PeerBusy>
+  /** This host's forced runs (fleet.ts `ForcedRun`): each session and the pool it is forced on. */
+  readonly forced?: Readonly<Record<string, string>>
 }
 
 /** The fleet's bridge for a host side: read without blocking the plugin's start, and a pane's busy session told to the pool. */

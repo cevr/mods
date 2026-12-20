@@ -12,13 +12,13 @@
 // login each READ_EVERY_MS. A reading holds the windows agy showed and no
 // token. A login whose last read failed keeps its last reading at any age
 // (the owner's rule q339: Worth never holds it).
-import { Array as Arr, Clock, Effect, Option, Order, Ref, Schema } from "effect"
+import { Array as Arr, Clock, Effect, Match, Option, Order, Ref, Schema } from "effect"
 import { AccountId, countedBy, keyOf, rolling, type Span, type Spend, type Tokens, USAGE_RETAIN_MS, type UsageRecord, type WindowKey, windowOfKey } from "../provider/domain.ts"
-import { intervalsOf, learn, pointsOf, priorOf, ratesOf, standing, Standing, startOf, widthOf } from "../provider/worth.ts"
+import { intervalsOf, learn, pointsOf, priorOf, RESET_ROUND_MS, ratesOf, standing, Standing, startOf, widthOf } from "../provider/worth.ts"
 import { SHORT_5H } from "../pace.ts"
 import type { QuotaWindow } from "../quota.ts"
 import type { AccountStatus } from "../status.ts"
-import { lineOf } from "../weekly-pace.ts"
+import { lineOf, TARGET } from "../weekly-pace.ts"
 import { PROVIDER } from "./data.ts"
 import { resolveGroup } from "./fleet.ts"
 import { GEMINI } from "./quota.ts"
@@ -117,8 +117,38 @@ export const afterRead = (seen: LoginSeen, at: number, read: LoginRead): LoginSe
 export interface LoginWidth {
   readonly label: string
   readonly width: number
+  /**
+   * What it admits to a start its orchestrator forced, where that differs from `width`: the week's window paced at the
+   * week's hold line (weekly-pace.ts `TARGET`) instead of its even line, as a pooled provider's forced start passes the
+   * week's even line (pace.ts `liftEvenLine`). Every other hold stays: the five hours' line, a sign-in, a window
+   * held for want of a reading.
+   */
+  readonly forced?: number
   readonly text: string
   readonly account?: AccountStatus
+}
+
+/**
+ * A login's readings of one window, each period anchored at its start: an agy window is a fixed period that ends at its
+ * reset and begins empty its length before (agy usage --json: its weekly window resets to 0, the five hours too), so
+ * the period's first reading kept here has a reading of 0 before it, at the period's start. The readings are kept in
+ * memory, so after a restart the pool's own reads give only short intervals, a few last turns each: fitted alone, two
+ * or three such rows gave a start's worth a bound many times the window's mean (t at one or two degrees of freedom),
+ * and a login held at 0 with room under its line. The anchored row is the period's spend so far against its rise so
+ * far: what a start is measured to be worth. A period's anchor is left out when a reading of the period before stands
+ * after it (the two periods would cut each other's rows).
+ */
+export const anchored = (records: ReadonlyArray<UsageRecord>): ReadonlyArray<UsageRecord> => {
+  const sorted = records.toSorted((a, b) => a.at - b.at)
+  const anchors = sorted.flatMap((record, index) => {
+    const before = Option.fromUndefinedOr(sorted[index - 1])
+    const resetsAt = Option.fromUndefinedOr(record.reading.resetsAt)
+    const samePeriod = Option.exists(before, (prior) => Option.exists(Option.all([Option.fromUndefinedOr(prior.reading.resetsAt), resetsAt]), ([a, b]) => Math.abs(a - b) <= RESET_ROUND_MS))
+    const minutes = Option.flatMap(windowOfKey(record.window), (found) => Match.valueTags(found.span, { Rolling: ({ minutes: length }) => Option.some(length), Month: () => Option.none<number>(), Unstated: () => Option.none<number>() }))
+    const start = Option.flatMap(Option.all([resetsAt, minutes]), ([at, length]) => Option.liftPredicate(at - length * 60_000, (from) => from < record.at && !Option.exists(before, (prior) => prior.at >= from)))
+    return Option.toArray(Option.filter(Option.map(start, (at): UsageRecord => ({ ...record, reading: { ...record.reading, used: 0 }, at })), () => !samePeriod))
+  })
+  return [...anchors, ...sorted].toSorted((a, b) => a.at - b.at)
 }
 
 /** The pool's window name of each Gemini window a start is paced by. */
@@ -155,12 +185,15 @@ export const accountOf = (seen: LoginSeen, now: number): AccountStatus => {
 
 /** The pace line of a window, in points: the even weekly line for the week, the pool's hold line (pace.ts `SHORT_5H`) for the five hours. */
 const lineAt = (window: WindowKey, last: Option.Option<UsageRecord>, now: number): number => {
-  const weekly = Option.exists(windowOfKey(window), (found) => found.span._tag === "Rolling" && found.span.minutes === 10_080)
   const resetsAt = Option.flatMap(last, (record) => Option.fromUndefinedOr(record.reading.resetsAt))
-  return Option.match(Option.filter(resetsAt, () => weekly), { onNone: () => SHORT_5H * 100, onSome: (at) => lineOf(at, now) * 100 })
+  return Option.match(Option.filter(resetsAt, () => weekly(window)), { onNone: () => SHORT_5H * 100, onSome: (at) => lineOf(at, now) * 100 })
 }
 
 const pct = (points: number) => `${Math.round(points)}%`
+/** Points as the hold's words say them: two decimals under one, one under ten, whole above. */
+const points = (value: number) => value.toFixed(Option.getOrElse(Arr.findFirstIndex([10, 1], (floor) => value >= floor), () => 2))
+/** Whether a window key is the week's. */
+const weekly = (window: WindowKey) => Option.exists(windowOfKey(window), (found) => found.span._tag === "Rolling" && found.span.minutes === 10_080)
 
 /**
  * What one login admits now (`widthOf` over each Gemini window, the least of
@@ -185,7 +218,7 @@ export const loginWidth = (input: {
     const start = Object.fromEntries(Object.entries(input.start).filter(([family]) => counts(family)))
     const readings = seen.history.filter((record) => record.window === window).toSorted((a, b) => a.at - b.at)
     const last = Arr.last(readings)
-    const learned = learn(intervalsOf(readings, spends), (family) => priorOf(PROVIDERS, family))
+    const learned = learn(intervalsOf(anchored(readings), spends), (family) => priorOf(PROVIDERS, family))
     const rates = ratesOf(PROVIDERS, PROVIDER, window, learned, Arr.dedupe([...spends.map((spend) => spend.family), ...Object.keys(start)]))
     const span = Option.getOrElse(Option.map(windowOfKey(window), (found) => found.span), () => rolling(300))
     const stood = standing({ span, metered: true, last, spends, rates, now })
@@ -201,7 +234,16 @@ export const loginWidth = (input: {
       () => stood,
     )
     const line = lineAt(window, last, now)
-    const width = widthOf(kept, line, startOf(rates, start), Option.some(PROVIDER))
+    const worth = startOf(rates, start)
+    const width = widthOf(kept, line, worth, Option.some(PROVIDER))
+    // Forced, the week is paced at its hold line, never past it; the five hours keep theirs.
+    const forced = Option.getOrElse(Option.map(Option.liftPredicate(window, weekly), () => widthOf(kept, TARGET * 100, worth, Option.some(PROVIDER))), () => width)
+    // What one start is worth, and from how many rows (the intervals its families had tokens in), and the room.
+    const rows = rates.filter((rate) => Object.hasOwn(start, rate.family)).reduce((sum, rate) => sum + rate.rows, 0)
+    const worthWords = Option.match(worth, {
+      onNone: () => "a start's worth is not known yet",
+      onSome: (each) => `a start is worth ${points(each)} points by ${rows} ${Option.getOrElse(Option.as(Option.liftPredicate(rows, (count) => count === 1), "row"), () => "rows")}`,
+    })
     const said = Standing.match(kept, {
       // A hold that still admits is the provider's count while a start's worth is unknown (q341): say that, not "held".
       Held: ({ way }) =>
@@ -209,13 +251,15 @@ export const loginWidth = (input: {
           onNone: () => `${window} held: ${way}`,
           onSome: (admits) => `${window} admits up to ${admits} until a usage read gives a rate (${way})`,
         }),
-      Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)})`,
+      Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)}; ${worthWords}, ${points(Math.max(line - high, 0))} points of room)`,
     })
-    return { width, said }
+    return { width, forced, said }
   })
   const width = Math.min(...windows.map((each) => each.width))
+  const forced = Math.min(...windows.map((each) => each.forced))
   const failing = Option.match(seen.failedSince, { onNone: () => "", onSome: () => "; its last read failed: on its last reading" })
-  return named(width, `${width}: ${windows.map((each) => each.said).join(", ")}${failing}`)
+  const login = named(width, `${width}: ${windows.map((each) => each.said).join(", ")}${failing}`)
+  return Option.getOrElse(Option.map(Option.liftPredicate(forced, (each) => each !== width), (each) => ({ ...login, forced: each })), () => login)
 }
 
 /** What the gate's width is of: the logins as known now, their kept spends since a time, and what one start spends by family (none known: `{}`). */
