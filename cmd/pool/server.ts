@@ -146,9 +146,8 @@ import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { chosenLifetime, grownLifetime, storedSize, type StoredMessage } from "@dotfiles/opencode-pool/lifetimes"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
 import * as SignInPage from "@dotfiles/opencode-pool/sign-in-page"
-import { decodeAntigravityReport } from "@dotfiles/opencode-pool/antigravity/report"
 import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
-import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf, SIGN_IN_SOURCES } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
 import { AccountId, type Provider, type ProviderId, recordsOf, type ResetKey } from "@dotfiles/opencode-pool/provider/domain"
 import { type SignInStatus, SpendStore, UsageStore, UsageStoreUnavailable, type Worth } from "@dotfiles/opencode-pool/provider/service"
@@ -875,23 +874,35 @@ export const make = <R = never,>(
             .pipe(Effect.catchCause((cause) => Effect.logWarning("pool sign-in page: its mark could not be saved; the next sweep reads again", cause))),
         notify: notifyOwner,
       }
+      const signInReadHost: SignInPage.SignInReadHost = {
+        lostLogins: Effect.flatMap(withPool((pool) => pool.alerts), (alerts) =>
+          Effect.succeed(alerts.lost.map((login) => ({ pool: login.pool, credentialID: login.credentialID }))),
+        ),
+        accounts: Effect.flatMap(withPool((pool) => pool.status), (status) =>
+          Effect.succeed(
+            Object.entries(status).flatMap(([pool, entry]) =>
+              entry.accounts.map((account) => ({
+                pool,
+                credentialID: account.credentialID,
+                ...(account.hold === undefined ? {} : { hold: account.hold.kind }),
+              })),
+            ),
+          ),
+        ),
+        report: (providerID) =>
+          Effect.gen(function* () {
+            const side = started.get(providerID)
+            if (side?.report === undefined) return Option.none<unknown>()
+            return yield* side.report.report.pipe(Effect.catchCause(() => Effect.succeed(Option.none<unknown>())))
+          }),
+        connections: (integrationID) =>
+          ctx.integration.get({ integrationID: Integration.ID.make(integrationID) }).pipe(
+            Effect.map((integration) => Option.some<ReadonlyArray<SignInPage.IntegrationConnection>>(integration.data.connections)),
+            Effect.catchCause(() => Effect.succeed(Option.none<ReadonlyArray<SignInPage.IntegrationConnection>>())),
+          ),
+      }
       const pageSignIns = Effect.gen(function* () {
-        const alerts = yield* withPool((pool) => pool.alerts)
-        const status = yield* withPool((pool) => pool.status)
-        const bad: Array<SignInPage.SourceIdentity> = []
-        for (const login of alerts.lost) bad.push(...SignInPage.storeBad(login.pool, [login]))
-        const goPools = new Set(PROVIDERS.find((provider) => provider.id === "go")?.integrations ?? [])
-        for (const [poolID, entry] of Object.entries(status)) if (goPools.has(poolID)) bad.push(...SignInPage.goBad(poolID, entry.accounts))
-        for (const side of started.values()) {
-          if (side.report === undefined) continue
-          const raw = yield* side.report.report.pipe(Effect.catchCause(() => Effect.succeed(Option.none<Schema.Json>())))
-          const report = Option.flatMap(raw, (value) => decodeAntigravityReport(value))
-          if (Option.isSome(report)) bad.push(...SignInPage.antigravityBad(report.value))
-        }
-        const plan = yield* ctx.integration
-          .get({ integrationID: Integration.ID.make("google-ai-plan") })
-          .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
-        if (plan !== undefined) bad.push(...SignInPage.googlePlanBad(plan.data.connections))
+        const bad = (yield* Effect.forEach(SIGN_IN_SOURCES, (entry) => entry.detect(signInReadHost), { concurrency: "unbounded" })).flat()
         yield* SignInPage.pageOnce(signInPageHost, bad)
       }).pipe(Effect.catchCause((cause) => Effect.logWarning("pool sign-in page: the read failed; nothing changes until the next sweep", cause)))
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {

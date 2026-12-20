@@ -1,44 +1,33 @@
 // Paging the owner when a source's sign-in expires or cannot be read: the
-// pure rule, its source kinds and their exact sign-in steps, the durable mark
-// and the notify-mode ask. A source seen bad on two consecutive reads pages
-// once, naming only its label kind; the mark stands while it stays bad, across
-// restarts, and a good read clears it so a later expiry pages again.
+// generic pager, its durable mark and the notify-mode ask. Each provider's
+// own module registers its source kinds and how a read finds one bad.
 import { Effect, Option, Schema } from "effect"
 
-/** The source kinds the pool reads a sign-in for. */
-export type SignInSourceKind = "anthropic-store" | "go" | "antigravity" | "google-plan"
-
-/** One source, under an internal key that a notice never prints. */
-export interface SourceIdentity {
-  readonly kind: SignInSourceKind
-  readonly key: string
-}
-
-/** How a kind is named in a notice and the exact command or step that signs it in again. */
-export interface SourceSpec {
+/** One kind's public label and exact sign-in step. */
+export interface SignInSourceSpec {
+  readonly kind: string
   readonly label: string
   readonly signIn: string
 }
 
-/** Every kind's label and sign-in step. Public-safe: no account, path or secret. */
-export const SOURCE_SPECS: Readonly<Record<SignInSourceKind, SourceSpec>> = {
-  "anthropic-store": { label: "Anthropic store login", signIn: "bun cmd/pool/signin.ts" },
-  go: { label: "OpenCode Go login", signIn: "opencode auth login" },
-  antigravity: { label: "Antigravity sign-in", signIn: "bun cmd/pool/antigravity/read.ts --profile-env" },
-  "google-plan": { label: "Google AI Ultra plan sign-in", signIn: "/connect" },
+/** One source: its kind's spec, and an internal key no notice prints. */
+export interface SourceIdentity extends SignInSourceSpec {
+  readonly key: string
 }
 
-/** A source of `kind`, keyed by `key` within its kind (never printed in a notice). */
-export const source = (kind: SignInSourceKind, key: string): SourceIdentity => ({ kind, key })
+/** A source of `spec` under `key`. */
+export const source = (spec: SignInSourceSpec, key: string): SourceIdentity => ({
+  kind: spec.kind,
+  key,
+  label: spec.label,
+  signIn: spec.signIn,
+})
 
 /** The key a source's mark is kept under. */
 export const sourceKey = (s: SourceIdentity): string => `${s.kind}\u0000${s.key}`
 
 /** The one notice's words: the label kind and the exact sign-in step, nothing else. */
-export const noticeText = (s: SourceIdentity): string => {
-  const spec = SOURCE_SPECS[s.kind]
-  return `${spec.label} needs a sign-in again. To sign in: ${spec.signIn}`
-}
+export const noticeText = (s: SourceIdentity): string => `${s.label} needs a sign-in again. To sign in: ${s.signIn}`
 
 /** What the pager keeps of one source: its consecutive bad reads (capped at two) and its page mark. */
 export interface SourceMark {
@@ -144,36 +133,7 @@ export const pageOnce = (host: PageHost, bad: ReadonlyArray<SourceIdentity>): Ef
     return sent
   })
 
-// ── The source reads, as the pool sees them ──
-
-/** Store logins whose refresh token was refused: one bad source each. */
-export const storeBad = (pool: string, lost: ReadonlyArray<{ readonly credentialID: string }>): ReadonlyArray<SourceIdentity> =>
-  lost.map((login) => source("anthropic-store", `${pool}/${login.credentialID}`))
-
-/** Go logins held for a sign-in: one bad source each. */
-export const goBad = (
-  pool: string,
-  accounts: ReadonlyArray<{ readonly credentialID: string; readonly hold?: { readonly kind?: string } }>,
-): ReadonlyArray<SourceIdentity> =>
-  accounts.filter((account) => account.hold?.kind === "signin").map((account) => source("go", `${pool}/${account.credentialID}`))
-
-const SIGN_IN_WHY = new Set(["SignInExpired", "NoSignIn", "NotReadableHere", "KeychainRefused", "NotHeld", "NotSignedIn"])
-
-/** Whether Antigravity's report says its sign-in is expired or unreadable. */
-export interface AntigravitySignIn {
-  readonly readableSignIn: boolean
-  readonly failure?: { readonly why: { readonly _tag: string } }
-}
-
-/** The managed Antigravity profile: one bad source when its sign-in cannot be read or has expired. */
-export const antigravityBad = (report: AntigravitySignIn | undefined): ReadonlyArray<SourceIdentity> => {
-  if (report === undefined) return []
-  if (!report.readableSignIn) return [source("antigravity", "managed-profile")]
-  const why = report.failure?.why._tag
-  return why !== undefined && SIGN_IN_WHY.has(why) ? [source("antigravity", "managed-profile")] : []
-}
-
-/** One host integration's connection, as the pool reads its sign-in status. */
+/** One connection of a host integration, as a source detector reads its status. */
 export interface IntegrationConnection {
   readonly type: string
   readonly id?: string
@@ -181,8 +141,20 @@ export interface IntegrationConnection {
   readonly status?: { readonly status?: string }
 }
 
-/** The Google plan route's connections that report `needs_auth`: one bad source each. */
-export const googlePlanBad = (connections: ReadonlyArray<IntegrationConnection>): ReadonlyArray<SourceIdentity> =>
-  connections
-    .filter((connection) => connection.status?.status === "needs_auth")
-    .map((connection) => source("google-plan", connection.type === "credential" ? `credential/${connection.id ?? ""}` : `${connection.type}/${connection.name ?? ""}`))
+/** What a source's registered detector reads of the host: generic observations only. */
+export interface SignInReadHost {
+  /** Outside store logins whose refresh token was refused: pool and login id. */
+  readonly lostLogins: Effect.Effect<ReadonlyArray<{ readonly pool: string; readonly credentialID: string }>>
+  /** Every pool account with its live hold kind, if any. */
+  readonly accounts: Effect.Effect<ReadonlyArray<{ readonly pool: string; readonly credentialID: string; readonly hold?: string }>>
+  /** A reporting provider's raw peer report, by provider id. */
+  readonly report: (providerID: string) => Effect.Effect<Option.Option<unknown>>
+  /** A host integration's connections, by integration id. */
+  readonly connections: (integrationID: string) => Effect.Effect<Option.Option<ReadonlyArray<IntegrationConnection>>>
+}
+
+/** One source kind a provider module registers: its spec and how a read finds it bad. */
+export interface SignInSource {
+  readonly spec: SignInSourceSpec
+  readonly detect: (host: SignInReadHost) => Effect.Effect<ReadonlyArray<SourceIdentity>>
+}

@@ -1,32 +1,26 @@
 // A source whose sign-in expires or cannot be read pages the owner once after
 // two consecutive bad reads, keeps one mark per expiry across restarts, and
-// pages again after a good read; every source kind names itself safely and
-// says how to sign in again.
+// pages again after a good read.
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import {
   EMPTY,
-  SOURCE_SPECS,
   type PageHost,
   type PageState,
-  type SignInSourceKind,
+  type SignInSourceSpec,
   type SourceIdentity,
-  antigravityBad,
   decodeState,
   encodeState,
-  goBad,
-  googlePlanBad,
   noticeText,
   observeOne,
   observeSnapshot,
   pageOnce,
   source,
   sourceKey,
-  storeBad,
   wakeNotifyAsk,
 } from "./sign-in-page.ts"
 
-const KINDS: ReadonlyArray<SignInSourceKind> = ["anthropic-store", "go", "antigravity", "google-plan"]
+const spec = (kind: string): SignInSourceSpec => ({ kind, label: `${kind} label`, signIn: `sign-in ${kind}` })
 
 const seedRandom = (seed: number) => {
   let state = seed >>> 0
@@ -38,14 +32,14 @@ const seedRandom = (seed: number) => {
 
 describe("one notice per expiry, on the second consecutive bad read", () => {
   test("a single bad read pages nobody; the second pages once, naming only the label kind and the sign-in step", () => {
-    const s = source("anthropic-store", "cred/user@example.com/secret-token")
+    const s = source({ kind: "alpha", label: "Alpha label", signIn: "sign-in alpha" }, "cred/user@example.com/secret-token")
     const first = observeOne(EMPTY, s, "bad")
     expect(first.notices).toEqual([])
     const second = observeOne(first.state, s, "bad")
     expect(second.notices).toEqual([s])
     const text = noticeText(s)
-    expect(text).toContain(SOURCE_SPECS["anthropic-store"].label)
-    expect(text).toContain(SOURCE_SPECS["anthropic-store"].signIn)
+    expect(text).toContain("Alpha label")
+    expect(text).toContain("sign-in alpha")
     expect(text).not.toContain("user@example.com")
     expect(text).not.toContain("secret-token")
     expect(text).not.toContain("cred/")
@@ -53,7 +47,7 @@ describe("one notice per expiry, on the second consecutive bad read", () => {
   })
 
   test("while it stays bad no second notice comes; a good read clears the mark and a later expiry pages again", () => {
-    const s = source("antigravity", "managed-profile")
+    const s = source(spec("beta"), "managed-profile")
     const a = observeOne(EMPTY, s, "bad").state
     const b = observeOne(a, s, "bad")
     expect(b.notices).toEqual([s])
@@ -68,7 +62,7 @@ describe("one notice per expiry, on the second consecutive bad read", () => {
   })
 
   test("the mark and the streak survive a restart through their encoded state", () => {
-    const s = source("go", "opencode-go/cred-1")
+    const s = source(spec("gamma"), "pool/cred-1")
     const one = observeOne(EMPTY, s, "bad")
     const restarted = decodeState(JSON.parse(JSON.stringify(encodeState(one.state))))
     const two = observeOne(restarted, s, "bad")
@@ -87,7 +81,7 @@ describe("one notice per expiry, on the second consecutive bad read", () => {
   })
 
   test("snapshot reads clear any tracked source absent from the bad set and page on the second bad snapshot", () => {
-    const s = source("google-plan", "google-ai-plan/cred-1")
+    const s = source(spec("delta"), "cred-1")
     const one = observeSnapshot(EMPTY, [s])
     expect(one.notices).toEqual([])
     const two = observeSnapshot(one.state, [s])
@@ -104,7 +98,7 @@ describe("one notice per expiry, on the second consecutive bad read", () => {
   test("property: over read sequences and restarts, notices equal the good-to-bad(x2) transitions", () => {
     for (let seed = 1; seed <= 120; seed++) {
       const random = seedRandom(seed)
-      const sources = KINDS.map((kind) => source(kind, `account-${kind}@example.com`))
+      const sources = ["alpha", "beta", "gamma", "delta"].map((kind) => source(spec(kind), `account-${kind}@example.com`))
       let state: PageState = EMPTY
       let notices = 0
       let expected = 0
@@ -133,82 +127,10 @@ describe("one notice per expiry, on the second consecutive bad read", () => {
   })
 })
 
-describe("every source kind the pool reads a sign-in for", () => {
-  const table: ReadonlyArray<{
-    readonly kind: SignInSourceKind
-    readonly signIn: string
-    readonly secret: string
-    readonly bad: () => ReadonlyArray<SourceIdentity>
-    readonly good: () => ReadonlyArray<SourceIdentity>
-  }> = [
-    {
-      kind: "anthropic-store",
-      signIn: "bun cmd/pool/signin.ts",
-      secret: "cred-store-secret@example.com",
-      bad: () => storeBad("anthropic", [{ credentialID: "cred-store-secret@example.com" }]),
-      good: () => storeBad("anthropic", []),
-    },
-    {
-      kind: "go",
-      signIn: "opencode auth login",
-      secret: "cred-go-secret-123",
-      bad: () => goBad("opencode-go", [{ credentialID: "cred-go-secret-123", hold: { kind: "signin" } }]),
-      good: () => goBad("opencode-go", [{ credentialID: "cred-go-secret-123", hold: { kind: "rate-limit" } }]),
-    },
-    {
-      kind: "antigravity",
-      signIn: "bun cmd/pool/antigravity/read.ts --profile-env",
-      secret: "profile-secret-path",
-      bad: () => antigravityBad({ readableSignIn: false }),
-      good: () => antigravityBad({ readableSignIn: true }),
-    },
-    {
-      kind: "google-plan",
-      signIn: "/connect",
-      secret: "cred-google-secret-456",
-      bad: () => googlePlanBad([{ type: "credential", id: "cred-google-secret-456", status: { status: "needs_auth" } }]),
-      good: () => googlePlanBad([{ type: "credential", id: "cred-google-secret-456" }]),
-    },
-  ]
-  for (const row of table)
-    test(`${row.kind}: bad reads name the label kind and exact sign-in step, nothing secret; good reads name nobody`, () => {
-      expect(row.good()).toEqual([])
-      const found = row.bad()
-      expect(found.length).toBe(1)
-      const s = found[0]!
-      expect(s.kind).toBe(row.kind)
-      expect(SOURCE_SPECS[row.kind].signIn).toBe(row.signIn)
-      expect(SOURCE_SPECS[row.kind].label.length).toBeGreaterThan(0)
-      const text = noticeText(s)
-      expect(text).toContain(SOURCE_SPECS[row.kind].label)
-      expect(text).toContain(row.signIn)
-      expect(text).not.toContain(row.secret)
-      expect(text).not.toContain(s.key)
-    })
-
-  test("Antigravity's expired and unreadable reasons page; an ordinary failed request does not", () => {
-    for (const tag of ["SignInExpired", "NoSignIn", "NotReadableHere", "KeychainRefused", "NotHeld", "NotSignedIn"])
-      expect(antigravityBad({ readableSignIn: true, failure: { why: { _tag: tag } } }).length).toBe(1)
-    for (const tag of ["NotRead", "RequestFailed", "NoQuota", "HostRefused", "StateUnreadable"])
-      expect(antigravityBad({ readableSignIn: true, failure: { why: { _tag: tag } } })).toEqual([])
-    expect(antigravityBad(undefined)).toEqual([])
-  })
-
-  test("a Google plan route with no connection status is good; each needs_auth connection is one source", () => {
-    expect(googlePlanBad([])).toEqual([])
-    expect(
-      googlePlanBad([
-        { type: "credential", id: "a", status: { status: "needs_auth" } },
-        { type: "credential", id: "b", status: { status: "needs_auth" } },
-      ]),
-    ).toEqual([source("google-plan", "credential/a"), source("google-plan", "credential/b")])
-  })
-})
-
 describe("the notice is a wakes' notify-mode alarm, never a wake", () => {
   test("the ask is mode notify, due now, with only the notice text as its note", () => {
-    const ask = wakeNotifyAsk("ses_1", "Antigravity sign-in needs a sign-in again")
-    expect(ask).toEqual({ sessionID: "ses_1", wake: { mode: "notify", afterSeconds: 0, note: "Antigravity sign-in needs a sign-in again" } })
+    const ask = wakeNotifyAsk("ses_1", "A sign-in needs a sign-in again")
+    expect(ask).toEqual({ sessionID: "ses_1", wake: { mode: "notify", afterSeconds: 0, note: "A sign-in needs a sign-in again" } })
     expect(ask.wake.mode).toBe("notify")
   })
 
@@ -227,7 +149,7 @@ describe("the notice is a wakes' notify-mode alarm, never a wake", () => {
           return true
         }),
     }
-    const s = source("go", "opencode-go/cred-a")
+    const s = source(spec("go"), "pool/cred-a")
     const send = (bad: ReadonlyArray<SourceIdentity>) => Effect.runPromise(pageOnce(host, bad))
     expect(await send([s])).toEqual([])
     expect(await send([s])).toEqual([s])
