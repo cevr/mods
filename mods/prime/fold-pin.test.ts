@@ -1,0 +1,35 @@
+import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
+import { foldLine, pinnedFold, type OpenFold } from "./fold-pin.ts"
+
+const fold = (id: string, header: number, last: number): OpenFold => ({ id, header, last, words: `${id} words`, narrow: id, toggle: () => {} })
+const chosen = (folds: ReadonlyArray<OpenFold> | undefined, covered: number) => Option.getOrUndefined(Option.map(pinnedFold(folds, covered), (each) => each.id))
+
+describe("pinnedFold", () => {
+  test("a host without the folds field pins nothing", () => {
+    expect(chosen(undefined, 0)).toBeUndefined()
+    expect(chosen(undefined, 1)).toBeUndefined()
+    expect(chosen([], 1)).toBeUndefined()
+  })
+  test("a header above the viewport with rows in view is pinned; one in view is not", () => {
+    expect(chosen([fold("a", -3, 10)], 0)).toBe("a")
+    expect(chosen([fold("a", 0, 10)], 0)).toBeUndefined()
+    expect(chosen([fold("a", 4, 10)], 0)).toBeUndefined()
+  })
+  test("under a pinned prompt, a header the prompt covers counts as out of sight; the row under it does not", () => {
+    expect(chosen([fold("a", 0, 10)], 1)).toBe("a")
+    expect(chosen([fold("a", 1, 10)], 1)).toBeUndefined()
+    expect(chosen([fold("a", -1, 1)], 2)).toBeUndefined()
+  })
+  test("nested open folds pin the innermost whose header is out of sight", () => {
+    expect(chosen([fold("outer", -9, 20), fold("inner", -2, 6)], 0)).toBe("inner")
+    expect(chosen([fold("outer", -9, 20), fold("inner", 3, 6)], 0)).toBe("outer")
+  })
+})
+
+describe("foldLine", () => {
+  test("the words while they fit, the narrow form when they do not", () => {
+    expect(foldLine(fold("a", -1, 2), 40)).toBe("− a words")
+    expect(foldLine(fold("a", -1, 2), 6)).toBe("− a")
+  })
+})
