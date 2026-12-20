@@ -75,6 +75,7 @@ import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-time
 import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
 import * as OpenCodeSessions from "@dotfiles/opencode-kernel/opencode/sessions"
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
+import * as OpenCodePlace from "@dotfiles/opencode-kernel/opencode/place"
 import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/child-lifecycle"
 import * as OpenCodeShared from "@dotfiles/opencode-kernel/opencode/shared"
 import * as OpenCodeSubagents from "@dotfiles/opencode-kernel/opencode/subagents"
@@ -174,11 +175,11 @@ export const dataKeptRoot = Effect.gen(function* () {
 const keptOn = (root: string, engine: Engine) => `${root}/${engine}`
 
 /** The session workers of one engine, keeping their bindings under `keptRoot`; neither is ever handed the other's stored bindings. */
-const workersOn = (engine: Engine, options: Options, keptRoot: string): Layer.Layer<Workers> =>
+const workersOn = (engine: Engine, options: Options, keptRoot: string, place?: ProcessWorkers.Config["place"]): Layer.Layer<Workers> =>
   guardForeign(
     OpenCodeSnapshots.keptWorkers(
       keptOn(keptRoot, engine),
-      ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound, program: PROGRAMS[engine], keptDir: keptOn(keptRoot, engine) }),
+      ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound, program: PROGRAMS[engine], keptDir: keptOn(keptRoot, engine), ...Option.match(Option.fromUndefinedOr(place), { onNone: () => ({}), onSome: (where) => ({ place: where }) }) }),
     ).pipe(Layer.provide(BunServices.layer)),
   )
 
@@ -189,7 +190,8 @@ const workersOn = (engine: Engine, options: Options, keptRoot: string): Layer.La
 const perEngine = <A>(of: (engine: Engine) => A): Partial<Record<Engine, A>> => Object.fromEntries(Engine.literals.map((engine) => [engine, of(engine)]))
 
 /** The session workers, each session's on its own engine (engine.ts `SessionEngines`). */
-export const workersOf = (options: Options, keptRoot: string): Layer.Layer<Workers, never, SessionEngines> => routedWorkers(perEngine((engine) => workersOn(engine, options, keptRoot)))
+export const workersOf = (options: Options, keptRoot: string, place?: ProcessWorkers.Config["place"]): Layer.Layer<Workers, never, SessionEngines> =>
+  routedWorkers(perEngine((engine) => workersOn(engine, options, keptRoot, place)))
 
 /**
  * Each session's stored bindings: in its workers' own file under `keptRoot`, which a drop removes; and, for a session
@@ -208,7 +210,8 @@ export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contrac
 
 const liveIn = (ctx: Plugin.Context, options: Options, keptRoot: string): Layer.Layer<Contracts, never, SessionEngines> =>
   Layer.mergeAll(
-    workersOf(options, keptRoot),
+    // A boxed session's worker runs in its box (the placer, cmd/box): ../../mods/kernel/opencode/place.ts.
+    workersOf(options, keptRoot, OpenCodePlace.place(OpenCodePlace.hostOf(ctx))),
     snapshotsOf(ctx.storage, keptRoot),
     OpenCodeSessions.fromContext(ctx),
     FileStoreFiles.layer,

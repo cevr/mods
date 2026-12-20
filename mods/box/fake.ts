@@ -34,6 +34,8 @@ export interface FakeScript {
   readonly afterRemove?: (box: BoxName) => Effect.Effect<void, never>
   /** Runs a box's exec for real (a scratch directory per box, dir.fixture.ts) in place of the tiny shell below. */
   readonly run?: (box: BoxName, argv: ReadonlyArray<string>, stdin: string) => Effect.Effect<ExecResult, InstaboxFailure>
+  /** The home command that is a channel to argv in a box (dir.fixture.ts `dirTunnel`); none: this fake makes no channel. */
+  readonly tunnel?: (box: BoxName, argv: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>, InstaboxFailure>
 }
 
 export interface FakeInstabox extends Instabox {
@@ -188,6 +190,15 @@ export const fakeInstabox = (script: FakeScript = {}): FakeInstabox => {
         return Option.match(Option.fromUndefinedOr(script.run), {
           onNone: () => Effect.succeed(runInBox(found.value, argv, input)),
           onSome: (run) => run(box, argv, input),
+        })
+      }),
+    tunnel: (box, argv) =>
+      Effect.suspend(() => {
+        calls.push({ op: "exec", box, argv })
+        if (!boxes.has(box)) return Effect.fail(new InstaboxFailure({ kind: "box-missing" }))
+        return Option.match(Option.fromUndefinedOr(script.tunnel), {
+          onNone: () => Effect.fail(new InstaboxFailure({ kind: "exec-failed", message: "this fake box makes no channel" })),
+          onSome: (tunnel) => tunnel(box, argv),
         })
       }),
     remove: (box) =>

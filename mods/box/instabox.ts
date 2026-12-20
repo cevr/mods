@@ -136,6 +136,12 @@ export class InstaboxFailure extends Data.TaggedError("InstaboxFailure")<{
 export interface Instabox {
   readonly create: (spec: BoxSpec) => Effect.Effect<BoxName, InstaboxFailure>
   readonly exec: (box: BoxName, argv: ReadonlyArray<string>, stdin?: string) => Effect.Effect<ExecResult, InstaboxFailure>
+  /**
+   * The home command that runs `argv` in the box for as long as it lives, its stdin, stdout and stderr the box
+   * command's, byte for byte (ssh: no port, no credential in the box). Made, not run: the caller runs it. A seam that
+   * makes none (the pool's box endpoint, which only execs) answers a channel's ask as an exec that failed.
+   */
+  readonly tunnel?: (box: BoxName, argv: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>, InstaboxFailure>
   readonly remove: (box: BoxName) => Effect.Effect<void, InstaboxFailure>
   readonly list: () => Effect.Effect<ReadonlyArray<BoxInfo>, InstaboxFailure>
 }

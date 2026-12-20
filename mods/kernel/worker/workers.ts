@@ -30,6 +30,7 @@ import { CALL_LOST, CutReason, Evaluation, Response, type CallState, type Contin
 import type { KernelSessionId } from "../session.ts"
 import { SnapshotLate, Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type ContinuationEnd, type Cut, type Reopened } from "../service.ts"
 import { keptFile } from "./kept.ts"
+import { HOME_SIDE, type Placed, programName } from "./place.ts"
 import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { CallFailed, messageOf } from "../tools.ts"
@@ -75,6 +76,13 @@ export interface Config {
    * itself, never the host. Absent: the worker hands each snapshot to the host to store (`Snapshots`).
    */
   readonly keptDir?: string
+  /**
+   * Where a session's worker runs when it is not here (place.ts): asked before each start with the worker program's
+   * name. Some: the worker runs over that channel, keeping its bindings in the place's own `keptDir` (never this one).
+   * A placer that cannot place a worker it must (a boxed session whose box failed) fails, and the worker never starts
+   * here. Absent, or none: here.
+   */
+  readonly place?: (session: KernelSessionId, program: string) => Effect.Effect<Option.Option<Placed>, WorkerLost>
   /**
    * Told once when a cell's continuation ends (an engine whose cell answers at its top level: psychoscript), with the
    * handle the cell's answer named it by (`kept`), how it ended, and what it wrote after the cell answered.
@@ -204,6 +212,8 @@ interface Handle {
    * the snapshot itself): what crossed the host's loop for one cell, for the log.
    */
   crossed: number
+  /** Where it keeps its bindings: this host's `keptDir`, or a placed worker's own (none when it keeps no file). */
+  readonly keptDir: Option.Option<string>
 }
 
 const lost = (cause: unknown) => new WorkerLost({ message: messageOf(cause) })
@@ -1131,21 +1141,16 @@ export const layer = (config: Config) =>
           )
         }).pipe(Effect.ignore)
 
-      const spawn = (directory: string) =>
+      const spawn = (directory: string, placed: Option.Option<Placed>) =>
         Effect.try({
           try: () =>
             Bun.spawn(
-              [
-                "/bin/sh",
-                "-c",
+              Option.match(placed, {
                 // One pipe for stdout and stderr, so the cell's output arrives in write order.
-                'exec "$@" 2>&1',
-                "opencode-kernel",
-                config.runtime ?? process.execPath,
-                "--config=/dev/null",
-                "--no-env-file",
-                config.program ?? WORKER,
-              ],
+                onNone: () => ["/bin/sh", "-c", 'exec "$@" 2>&1', "opencode-kernel", config.runtime ?? process.execPath, "--config=/dev/null", "--no-env-file", config.program ?? WORKER],
+                // A placed worker's channel: its stdin the request pipe, its stderr the response pipe (place.ts).
+                onSome: (away) => ["/bin/sh", "-c", HOME_SIDE, "opencode-kernel", ...away.argv],
+              }),
               {
                 cwd: directory,
                 // A compiled OpenCode binary is Bun inside; this makes it act as `bun`.
@@ -1160,9 +1165,13 @@ export const layer = (config: Config) =>
           catch: lost,
         })
 
-      const open = (directory: string) =>
+      const open = (session: KernelSessionId, directory: string) =>
         Effect.gen(function* () {
-          const child = yield* spawn(directory)
+          const placed = yield* Option.match(Option.fromUndefinedOr(config.place), {
+            onNone: () => Effect.succeed(Option.none<Placed>()),
+            onSome: (place) => place(session, programName(config.program ?? WORKER)),
+          })
+          const child = yield* spawn(directory, placed)
           const responses = child.stdio[RESPONSE_FD]
           const requests = child.stdio[REQUEST_FD]
           if (typeof responses !== "number" || typeof requests !== "number") {
@@ -1190,6 +1199,7 @@ export const layer = (config: Config) =>
             saving: Option.none(),
             snapshotBytes: 0,
             crossed: 0,
+            keptDir: Option.match(placed, { onNone: () => Option.fromUndefinedOr(config.keptDir), onSome: (away) => Option.fromUndefinedOr(away.keptDir) }),
           }
           yield* Scope.addFinalizer(handle.scope, Effect.sync(() => {
               if (Option.isNone(handle.ended)) killGroup(child)
@@ -1231,7 +1241,7 @@ export const layer = (config: Config) =>
 
       const start = Effect.fn("Workers.start")(function* (session: KernelSessionId, directory: string) {
         yield* stop(session)
-        const { handle, ready } = yield* open(directory)
+        const { handle, ready } = yield* open(session, directory)
         handles.set(session, handle)
         yield* Deferred.await(ready).pipe(
           Effect.timeoutOrElse({
@@ -1342,7 +1352,8 @@ export const layer = (config: Config) =>
         restoring(session, bindings, Option.none(), cellWaitMs).pipe(Effect.map((frame) => frame.names))
 
       const reopen = Effect.fn("Workers.reopen")(function* (session: KernelSessionId, cellWaitMs?: number) {
-        const dir = Option.fromUndefinedOr(config.keptDir)
+        // A placed worker keeps its file where it runs: its place's directory, never this host's.
+        const dir = Option.flatMap(Option.fromUndefinedOr(handles.get(session)), (handle) => handle.keptDir)
         if (Option.isNone(dir)) return Option.none<Reopened>()
         const frame = yield* restoring(session, [], Option.some(keptFile(dir.value, session)), cellWaitMs)
         return Option.map(Option.fromUndefinedOr(frame.kept), (kept): Reopened => ({ kept, restored: frame.names }))

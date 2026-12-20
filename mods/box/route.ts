@@ -72,11 +72,30 @@ export const inBox =
       }
     })
 
+/** A channel to `argv` in the session's box (a kernel worker's), waiting while it is not ready: the home command. */
+export const channelIn = (boxes: BoxesService, session: SessionID, patience: Patience, argv: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<string>, BoxToolRefused> =>
+  Effect.gen(function* () {
+    for (let attempt = 1; ; attempt++) {
+      const answer = yield* boxes.channel(session, argv).pipe(
+        Effect.catchTags({
+          HomePathRefused: (error) => Effect.fail(new BoxToolRefused({ message: `box: ${error.path} is not in the box` })),
+          BoxFailed: (error) => Effect.fail(new BoxToolRefused({ message: `box: ${error.reason}` })),
+          NotImplemented: (error) => Effect.fail(new BoxToolRefused({ message: `box: ${error.what} is not implemented` })),
+        }),
+      )
+      if (answer.kind === "channel") return answer.argv
+      if (answer.kind === "failed") return yield* refusedFor(answer.reason, attempt > 1, Option.fromUndefinedOr(answer.detail))
+      if (attempt >= patience.tries) return yield* refusedFor(answer.reason, true)
+      yield* patience.pause
+    }
+  })
+
 /**
  * THE MAP: every tool a subagent can be offered, by where it runs for a boxed subagent.
  * - ROUTED: touches the host's processes or files; runs in the box (files.ts, runs.ts).
  * - HOME_SERVER: talks only to the home server (its sessions, queue, questions, memory store, skills, wakes): stays home.
- * Any other tool (the kernel, apply_patch, cd, webfetch, MCP servers, machines, the repo, work, pane and image tools,
+ * - IN_BOX: the kernel, whose worker runs in the box by its own seam (below).
+ * Any other tool (Code Mode's execute, apply_patch, cd, webfetch, MCP servers, machines, the repo, work, pane and image tools,
  * and any tool added later) is refused for a boxed subagent by name, so a new host tool can never run at home.
  */
 export const ROUTED = ["shell", "read", "write", "edit", "glob", "grep", "job"] as const
@@ -113,8 +132,15 @@ export const HOME_SERVER: ReadonlyArray<string> = [
   "message",
 ]
 
-/** The tools a boxed subagent's session denies outright, so the host never offers them: the kernel first. */
-export const DENIED: ReadonlyArray<string> = ["kernel", "execute", "patch", "apply_patch", "cd", "webfetch", "monitor", "generate_image", "generate_video", "machine_*", "repo", "work"]
+/**
+ * The tools a boxed subagent runs IN its box by their own seam, not call by call: the kernel, whose worker process the
+ * kernel starts in the box over the box's channel (mods/kernel/worker/place.ts, cmd/box `place`), so a cell's own
+ * code (node:fs, Bun.file, Bun.spawn, fetch, process) acts in the box and its tools.* calls come home through this map.
+ */
+export const IN_BOX: ReadonlyArray<string> = ["kernel"]
+
+/** The tools a boxed subagent's session denies outright, so the host never offers them. */
+export const DENIED: ReadonlyArray<string> = ["execute", "patch", "apply_patch", "cd", "webfetch", "monitor", "generate_image", "generate_video", "machine_*", "repo", "work"]
 
 /**
  * The routed tools a boxed child's session allows on top of its agent's rules: a role denies glob and grep (its rules,
@@ -126,5 +152,5 @@ export const OFFERED: ReadonlyArray<RoutedTool> = ["glob", "grep"]
 
 export const isRouted = (tool: string): tool is RoutedTool => ROUTED.some((each) => each === tool)
 
-/** Whether a boxed subagent may call `tool` at all: routed into its box, or one that talks only to the home server. */
-export const allowedInBox = (tool: string): boolean => isRouted(tool) || HOME_SERVER.includes(tool)
+/** Whether a boxed subagent may call `tool` at all: routed into its box, run in it by its own seam, or home-server-only. */
+export const allowedInBox = (tool: string): boolean => isRouted(tool) || HOME_SERVER.includes(tool) || IN_BOX.includes(tool)

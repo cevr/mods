@@ -2,10 +2,10 @@
 // recorded BEFORE its create call, created in ticket order under the cap, removed when its subagent ends only after
 // what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
 // list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
-import { Effect, Layer, Option, Schema, Semaphore } from "effect"
-import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, type InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
+import { Effect, Layer, Option, Result, Schema, Semaphore } from "effect"
+import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
 import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
-import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
+import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type ChannelResult, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
 
 /** Where the subagent's request file is written in its box before the box is removed. */
 export const REQUEST_FILE = ".box/request.json"
@@ -352,25 +352,49 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
   }
 
   /** NoBoxlessRun: a call runs in the session's own box or waits/fails with a named reason; never on the home host. */
-  const tool = (session: SessionID, call: ToolCall) =>
-    Effect.gen(function* () {
-      if (call.tool !== "shell" && isHomePath(call.path)) return yield* new HomePathRefused({ path: call.path })
-      const entry = entryOf(record, session)
-      if (Option.isNone(entry))
-        return Option.match(Option.fromUndefinedOr(refusals.get(session)), {
+  /** The session's ready box, or why there is none now: it waits (coming) or failed, by name. */
+  const readyBox = (session: SessionID): Result.Result<BoxName, Exclude<ToolResult, { readonly kind: "ran" }>> => {
+    const entry = entryOf(record, session)
+    if (Option.isNone(entry))
+      return Result.fail(
+        Option.match(Option.fromUndefinedOr(refusals.get(session)), {
           // A start not yet admitted (the host runs the child before its tool answers) or waiting its turn under the
           // cap: its box is coming, so the call waits for it.
-          onNone: (): ToolResult => {
+          onNone: (): Exclude<ToolResult, { readonly kind: "ran" }> => {
             const pending = [...record.held, ...record.queue].some((each) => each.session === session)
             if (pending && Option.isSome(unreachable)) return { kind: "failed", reason: "box-not-ready", detail: unreachable.value }
             if (pending) return { kind: "waited", reason: "box-not-ready" }
             return { kind: "failed", reason: "box-not-ready" }
           },
-          onSome: (refused): ToolResult => ({ kind: "failed", reason: "create-failed", detail: refused.reason }),
-        })
-      if (entry.value.phase === "removing" || !isLive(entry.value)) return { kind: "failed", reason: "box-removing" } satisfies ToolResult
-      if (entry.value.phase === "creating") return { kind: "waited", reason: "box-creating" } satisfies ToolResult
-      return yield* Effect.matchEffect(execOf(entry.value.name, call), { onFailure: reasonOf, onSuccess: Effect.succeed })
+          onSome: (refused): Exclude<ToolResult, { readonly kind: "ran" }> => ({ kind: "failed", reason: "create-failed", detail: refused.reason }),
+        }),
+      )
+    if (entry.value.phase === "removing" || !isLive(entry.value)) return Result.fail({ kind: "failed", reason: "box-removing" })
+    if (entry.value.phase === "creating") return Result.fail({ kind: "waited", reason: "box-creating" })
+    return Result.succeed(entry.value.name)
+  }
+
+  const tool = (session: SessionID, call: ToolCall) =>
+    Effect.gen(function* () {
+      if (call.tool !== "shell" && isHomePath(call.path)) return yield* new HomePathRefused({ path: call.path })
+      const box = readyBox(session)
+      if (Result.isFailure(box)) return box.failure satisfies ToolResult
+      return yield* Effect.matchEffect(execOf(box.success, call), { onFailure: reasonOf, onSuccess: Effect.succeed })
+    })
+
+  /** A channel to argv in the session's own box, ready or not, as a call is; a seam with no channel fails by name. */
+  const channel = (session: SessionID, argv: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      const box = readyBox(session)
+      if (Result.isFailure(box)) return box.failure satisfies ChannelResult
+      const made = Option.match(Option.fromUndefinedOr(instabox.tunnel), {
+        onNone: () => Effect.fail(new InstaboxFailure({ kind: "exec-failed", message: "this instabox seam makes no channel" })),
+        onSome: (tunnel) => tunnel(box.success, argv),
+      })
+      return yield* Effect.matchEffect(made, {
+        onFailure: (error) => Effect.flatMap(reasonOf(error), (said) => (said.kind === "ran" ? Effect.fail(failedWith(error)) : Effect.succeed<ChannelResult>(said))),
+        onSuccess: (home) => Effect.succeed<ChannelResult>({ kind: "channel", argv: home }),
+      })
     })
 
   const boxStatus = (session: SessionID, entry: BoxEntry): SessionStatus => {
@@ -430,6 +454,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       ),
     reconcile: () => reconcile,
     tool,
+    channel,
     wait: (session) => Effect.sync(() => void waiting.add(session)),
     wake: (session) => Effect.sync(() => void waiting.delete(session)),
     handBack: (session) => end(session, "handback"),

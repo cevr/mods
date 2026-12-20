@@ -81,6 +81,10 @@ export const cliInstabox = Effect.gen(function* () {
       return result
     })
 
+  /** The ssh command that is a channel to argv in the box; its own words only for errors, so stderr is the box's. */
+  const tunnel = (box: BoxName, argv: ReadonlyArray<string>) =>
+    Effect.map(configOf(box), (config): ReadonlyArray<string> => ["ssh", "-F", config, "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-T", `instabox-${box}`, argv.map(quote).join(" ")])
+
   /** An exec ssh could not make (exit 255): the box is gone, paused, its certificate expired, or the call failed. */
   const unreached = (box: BoxName, result: ExecResult) =>
     Effect.gen(function* () {
@@ -113,6 +117,7 @@ export const cliInstabox = Effect.gen(function* () {
         return spec.name
       }),
     exec,
+    tunnel,
     remove: (box) =>
       Effect.gen(function* () {
         const ran = yield* cli(["rm", box, "--yes"], "remove-failed")
