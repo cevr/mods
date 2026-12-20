@@ -13,7 +13,7 @@ describe("agy's step as the host records it", () => {
       contextLimit: 1_048_576,
       pricedAs: { providerID: "google", modelID: "gemini-4-neon" },
     })
-    expect(stepModelOf("gemini-4-hydrogen-low").pricedAs).toEqual({ providerID: "google", modelID: "gemini-4-hydrogen" })
+    expect(stepModelOf("gemini-helium-low")).toMatchObject({ id: "gemini-helium", variant: "low", name: "Gemini Helium", pricedAs: { providerID: "google", modelID: "gemini-helium" } })
     // A model the table lacks shows by its ids and is priced by none.
     expect(stepModelOf("claude-tide-5")).toEqual({ providerID: "antigravity", id: "claude-tide-5" })
     expect(stepModelOf("gemini-fake")).toEqual({ providerID: "antigravity", id: "gemini-fake" })
