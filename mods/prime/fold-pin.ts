@@ -11,7 +11,8 @@ export type OpenFold = {
   readonly last: number
   readonly words: string
   readonly narrow: string
-  readonly toggle: () => void
+  /** Folds it, landing a header above the viewport at viewport row `covered` (0 when unset): under what is pinned there. */
+  readonly toggle: (covered?: number) => void
 }
 
 /**

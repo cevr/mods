@@ -10,6 +10,7 @@ import type { Option } from "effect"
 import type { Accessor, JSX } from "solid-js"
 import type { AskIndex } from "../ask.ts"
 import type { CurrentModel, Usage } from "../chrome.ts"
+import type { OpenFold } from "../fold-pin.ts"
 import type { Goal } from "../goal.ts"
 import type { Jobs } from "../jobs.ts"
 import type { PendingItem, WaitingPrompt } from "../pending.ts"
@@ -61,6 +62,8 @@ export type Overlay = {
   readonly messages: ReadonlyArray<{ readonly messageID: string; readonly row: number }>
   /** Scrolls the transcript so the message's first row is the viewport's top row. */
   readonly reveal: (messageID: string) => void
+  /** The open folds that reach into the viewport, measured with `messages` (fold-pin.ts); absent on a host without them. */
+  readonly folds?: ReadonlyArray<OpenFold>
 }
 
 /** A key the dock binds: what it does, in the host's key syntax (`ctrl+d`); a run that answers false hands the key on. */
