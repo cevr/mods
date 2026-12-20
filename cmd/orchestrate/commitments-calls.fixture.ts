@@ -77,7 +77,7 @@ export const SETUP = (pick: Pick): ReadonlyArray<Schema.Json> => {
     { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] },
     { action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o1", title: "the dock row" }, { id: "o2", title: "the badge" }] },
     ...Arr.filter([{ action: "assign", id: "p1", owner_lane: "lane-a" }], () => pick(2) === 0),
-    ...Arr.filter([{ action: "decide", id: "p2", why: "held", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }], () => declared && pick(2) === 0),
+    ...Arr.filter([{ action: "decide", id: "p2", why: "held by the invariant", reason_class: "guarantee", referent: { kind: "invariant", id: "one-writer" } }], () => declared && pick(2) === 0),
     ...Arr.filter([{ action: "defer", id: "p3", reason_class: "dependency", referent: { kind: "commitment", id: "p1" } }], () => pick(3) === 0),
   ]
 }
@@ -87,7 +87,7 @@ export const FULL: Readonly<Record<(typeof ACTIONS)[number], Schema.JsonObject>>
   assign: { action: "assign", id: "p1", owner_lane: "lane-b" },
   order: { action: "order", owner_lane: "lane-a", ids: ["p1"] },
   release: { action: "release", id: "p1" },
-  decide: { action: "decide", id: "p3", why: "held", referent: { kind: "invariant", id: "one-writer" } },
+  decide: { action: "decide", id: "p3", why: "held by the invariant", referent: { kind: "invariant", id: "one-writer" } },
   defer: { action: "defer", id: "p3", referent: { kind: "commitment", id: "p1" } },
   reopen: { action: "reopen", id: "p2" },
   seen: { action: "seen", ids: ["p2"] },
@@ -107,13 +107,14 @@ export const REFERENT: Readonly<Record<(typeof REFERENT_KINDS)[number], Referent
   unit: { kind: "unit", id: "u1" },
   "owner-question": { kind: "owner-question", id: "q1" },
   receipt: { kind: "receipt", path: RECEIPT },
+  commit: { kind: "commit", id: "abc1234" },
 }
 
 /** Every required field of every action, dropped from its full call. */
 export const missing: ReadonlyArray<Schema.Json> = ACTIONS.flatMap((action) => REQUIRED[action].map((field) => Object.fromEntries(Object.entries(FULL[action]).filter(([key]) => key !== field))))
-/** Every class against every kind, as a decide and a defer, on a plan's row and an owner's. */
-export const reasons: ReadonlyArray<Schema.Json> = ["p3", "o1", "o2"].flatMap((id) =>
-  REASON_CLASSES.flatMap((reason_class) => REFERENT_KINDS.flatMap((kind): ReadonlyArray<Schema.JsonObject> => [{ action: "decide", id, why: "x", reason_class, referent: REFERENT[kind] }, { action: "defer", id, reason_class, referent: REFERENT[kind] }])),
+/** Every class against every kind, as a decide and a defer, on a plan's row, an owner's and an id no row has. */
+export const reasons: ReadonlyArray<Schema.Json> = ["p3", "o1", "o2", "nope"].flatMap((id) =>
+  REASON_CLASSES.flatMap((reason_class) => REFERENT_KINDS.flatMap((kind): ReadonlyArray<Schema.JsonObject> => [{ action: "decide", id, why: "no longer needed here", reason_class, referent: REFERENT[kind] }, { action: "defer", id, reason_class, referent: REFERENT[kind] }])),
 )
 /** Calls drawn from pools of real and unreal values. */
 export const drawn = (pick: Pick): Schema.Json => {
@@ -124,7 +125,7 @@ export const drawn = (pick: Pick): Schema.Json => {
     { owner_lane: oneOf(pick, ["lane-a", "/nonexistent/.work/mods/lane-c", "two words", "root"]) },
     { reason_class: oneOf(pick, REASON_CLASSES) },
     { referent },
-    { why: oneOf(pick, ["done", ""]) },
+    { why: oneOf(pick, ["the work is done", ""]) },
     { ref: oneOf(pick, ["q1", "q2", "q3", "q5", "ses_root/msg_1", "ses_root/msg_9"]) },
     { head: oneOf(pick, ["abc1234", "not-a-commit"]) },
     { ids: [oneOf(pick, ["p1", "nope"])] },

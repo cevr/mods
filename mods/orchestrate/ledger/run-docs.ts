@@ -41,6 +41,9 @@ const headsOf = (heads: ReadonlyArray<string>) =>
 /** The columns `batchesSql` reads, in order. */
 const BATCH_COLUMNS = "run, id, heads_json, round, verdict, findings_md, created_at, updated_at"
 
+/** An SQL LIKE literal matching rows that contain `needle`, escaping SQLite LIKE wildcards with `\`. */
+const likeContains = (needle: string): string => quoted(`%${needle.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`)
+
 /** The RunDocs over the host's ledger, for the repository `LedgerPlace` names. */
 export const layer = Layer.effect(
   RunDocs,
@@ -71,33 +74,56 @@ export const layer = Layer.effect(
     const get = (key: DocKey) => orNone("doc-get", where(key), (answer) => decodeDoc(answer).pipe(Effect.mapError(unread("document"))))
     const put = (key: DocKey, body: string) => Effect.flatMap(commandOf("doc"), (commandID) => call("doc-put", { ...where(key), body, actor: ACTOR, commandID })).pipe(Effect.asVoid)
 
-    /** The batches of the repository: `id`'s alone when given, else every one with a verdict. */
-    const batches = (id: Option.Option<string>) =>
+    interface BatchRow {
+      readonly run: string
+      readonly id: string
+      readonly round: number
+      readonly heads: ReadonlyArray<{ readonly unit: string; readonly head: string }>
+      readonly verdict: Option.Option<string>
+      readonly findingsName: Option.Option<string>
+      readonly at: number
+    }
+
+    /** Verification rows matching `whereSql` without fetching document bodies. */
+    const batchRows = (whereSql: string) =>
+      Effect.map(query(`SELECT ${BATCH_COLUMNS} FROM verifications WHERE repo = ${quoted(repo)} AND ${whereSql} ORDER BY updated_at DESC`), (answer) =>
+        answer.rows.map((row): BatchRow => {
+          const verdict = textAt(row, 4)
+          return {
+            run: Option.getOrElse(textAt(row, 0), () => ""),
+            id: Option.getOrElse(textAt(row, 1), () => ""),
+            round: Option.getOrElse(numberAt(row, 3), () => 1),
+            heads: headsOf(Option.getOrElse(Option.flatMap(textAt(row, 2), decodeStrings), () => [])),
+            verdict,
+            findingsName: textAt(row, 5),
+            at: msOf(Option.getOrElse(Option.orElse(Option.filter(textAt(row, 7), () => Option.isSome(verdict)), () => textAt(row, 6)), () => "")),
+          }
+        }),
+      )
+
+    /** Hydrates a verification row with its brief and (when decided) findings documents in parallel. */
+    const hydrateBatch = (row: BatchRow): Effect.Effect<BatchSeen, LedgerUnavailable> =>
       Effect.gen(function* () {
-        const filter = Option.match(id, { onNone: () => "verdict IS NOT NULL", onSome: (one) => `id = ${quoted(one)}` })
-        const answer = yield* query(`SELECT ${BATCH_COLUMNS} FROM verifications WHERE repo = ${quoted(repo)} AND ${filter} ORDER BY updated_at DESC`)
-        return yield* Effect.forEach(answer.rows, (row) =>
-          Effect.gen(function* () {
-            const run = Option.getOrElse(textAt(row, 0), () => "")
-            const batch = Option.getOrElse(textAt(row, 1), () => "")
-            const verdict = textAt(row, 4)
-            const brief = yield* get({ run, unit: Option.none(), name: batch })
-            const findings = yield* Option.match(verdict, {
+        const [brief, findings] = yield* Effect.all(
+          [
+            get({ run: row.run, unit: Option.none(), name: row.id }),
+            Option.match(row.verdict, {
               onNone: () => Effect.succeedNone,
-              onSome: () => Effect.map(get({ run, unit: Option.none(), name: Option.getOrElse(textAt(row, 5), () => batchFindingsName(batch)) }), Option.map((doc) => doc.body)),
-            })
-            return {
-              run,
-              id: batch,
-              round: Option.getOrElse(numberAt(row, 3), () => 1),
-              heads: headsOf(Option.getOrElse(Option.flatMap(textAt(row, 2), decodeStrings), () => [])),
-              text: Option.getOrElse(Option.map(brief, (doc) => doc.body), () => ""),
-              verdict,
-              findings: Option.map(verdict, () => Option.getOrElse(findings, () => "")),
-              at: msOf(Option.getOrElse(Option.orElse(Option.filter(textAt(row, 7), () => Option.isSome(verdict)), () => textAt(row, 6)), () => "")),
-            } satisfies BatchSeen
-          }),
+              onSome: () => Effect.map(get({ run: row.run, unit: Option.none(), name: Option.getOrElse(row.findingsName, () => batchFindingsName(row.id)) }), Option.map((doc) => doc.body)),
+            }),
+          ],
+          { concurrency: 2 },
         )
+        return {
+          run: row.run,
+          id: row.id,
+          round: row.round,
+          heads: row.heads,
+          text: Option.getOrElse(Option.map(brief, (doc) => doc.body), () => ""),
+          verdict: row.verdict,
+          findings: Option.map(row.verdict, () => Option.getOrElse(findings, () => "")),
+          at: row.at,
+        } satisfies BatchSeen
       })
 
     /** A unit's documents of `kind`-rounds in `run` (every run when none), newest revision each, bodies read. */
@@ -145,10 +171,10 @@ export const layer = Layer.effect(
             commandID: yield* commandOf("verify-open"),
           }).pipe(Effect.catchTag("LedgerUnavailable", (down) => Bool.match(/InvalidTransition/.test(down.reason), { onTrue: () => Effect.void, onFalse: () => Effect.fail(down) })))
         }),
-      batch: (id) => Effect.map(batches(Option.some(id)), Arr.head),
+      batch: (id) => Effect.flatMap(batchRows(`id = ${quoted(id)}`), (rows) => Option.match(Arr.head(rows), { onNone: () => Effect.succeedNone, onSome: (row) => Effect.map(hydrateBatch(row), Option.some) })),
       decide: (decided) =>
         Effect.gen(function* () {
-          const found = Option.filter(Arr.head(yield* batches(Option.some(decided.id))), (batch) => batch.run === decided.run && Option.isNone(batch.verdict))
+          const found = Option.filter(Arr.head(yield* batchRows(`id = ${quoted(decided.id)}`)), (batch) => batch.run === decided.run && Option.isNone(batch.verdict))
           if (Option.isNone(found)) return
           const findings = batchFindingsName(decided.id)
           yield* put({ run: decided.run, unit: Option.none(), name: findings }, decided.findings)
@@ -165,16 +191,24 @@ export const layer = Layer.effect(
             commandID: yield* commandOf("verify-decide"),
           })
         }),
-      verified: Effect.map(batches(Option.none()), (all) => newestVerified(all.map((batch) => ({ run: batch.run, batch: batch.id, heads: batch.heads, at: batch.at })))),
+      verified: Effect.map(batchRows("verdict IS NOT NULL"), (all) => newestVerified(all.map((batch) => ({ run: batch.run, batch: batch.id, heads: batch.heads, at: batch.at })))),
       verdictAt: (unit, head) =>
         Effect.gen(function* () {
-          const decided = (yield* batches(Option.none())).filter((batch) => batch.heads.some((each) => each.unit === unit))
-          const listed = yield* unitDocs(unit, Option.none(), ["findings"])
-          const own = yield* Effect.forEach(listed, (doc) =>
-            Effect.gen(function* () {
-              const run = doc.key.run
-              return Option.map(yield* get({ run, unit: Option.some(unit), name: doc.key.name }), (got) => ownVerdictsOf(run, unit, [{ name: doc.key.name, body: got.body, at: msOf(got.revision.at) }]))
-            }),
+          // Push the unit filter into SQL and verify parsed heads before fetching any document bodies:
+          // O(unit's own batches) rather than O(every historical verification in the repository).
+          const candidateRows = (yield* batchRows(`verdict IS NOT NULL AND (units_json LIKE ${likeContains(`"${unit}"`)} ESCAPE '\\' OR heads_json LIKE ${likeContains(`"${unit}=`)} ESCAPE '\\')`)).filter((batch) =>
+            batch.heads.some((each) => each.unit === unit),
+          )
+          if (candidateRows.length === 0) return Option.none()
+          const [decided, listed] = yield* Effect.all([Effect.forEach(candidateRows, hydrateBatch, { concurrency: 8 }), unitDocs(unit, Option.none(), ["findings"])], { concurrency: 2 })
+          const own = yield* Effect.forEach(
+            listed,
+            (doc) =>
+              Effect.gen(function* () {
+                const run = doc.key.run
+                return Option.map(yield* get({ run, unit: Option.some(unit), name: doc.key.name }), (got) => ownVerdictsOf(run, unit, [{ name: doc.key.name, body: got.body, at: msOf(got.revision.at) }]))
+              }),
+            { concurrency: 8 },
           )
           return acceptedVerdictAt([...decided.flatMap(verdictsInBatch), ...Arr.getSomes(own).flat()], unit, head)
         }),
