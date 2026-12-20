@@ -12,11 +12,11 @@ import { Tool } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { Config, Context, Effect, FileSystem, Layer, Match, Option, Path, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Match, Option, Path, Schema } from "effect"
 import { carry } from "@dotfiles/opencode-box/carry"
-import { dirRunner, dirTunnel } from "@dotfiles/opencode-box/dir.fixture"
+import { dirRunner } from "@dotfiles/opencode-box/dir.fixture"
 import { fakeInstabox } from "@dotfiles/opencode-box/fake"
-import { boxNameOf } from "@dotfiles/opencode-box/instabox"
+import { type BoxName, boxNameOf } from "@dotfiles/opencode-box/instabox"
 import type { Place } from "@dotfiles/opencode-box/place"
 import { runner, type Run } from "@dotfiles/opencode-box/process/run"
 import { type BoxFailed, Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
@@ -81,7 +81,7 @@ const worldWith = (answering: Answering) => Effect.gen(function* () {
   yield* ok(run, workspace, "git", "commit", "-q", "-m", "first")
   const boxRoot = path.join(dir, "boxes")
   const inDir = yield* dirRunner(boxRoot)
-  const fake = fakeInstabox({ run: (box, argv, stdin) => Option.match(answering(argv), { onNone: () => inDir(box, argv, stdin), onSome: Effect.succeed }), tunnel: yield* dirTunnel(boxRoot, yield* Config.String("PATH").pipe(Config.withDefault("/usr/bin:/bin"))) })
+  const fake = fakeInstabox({ run: Object.assign((box: BoxName, argv: ReadonlyArray<string>, stdin: string) => Option.match(answering(argv), { onNone: () => inDir(box, argv, stdin), onSome: Effect.succeed }), { stream: inDir.stream, tunnel: inDir.tunnel }) })
   const boxes = Context.get(yield* Layer.build(layer(fake, { cap: 2, carry: carry(fake, run) })), Boxes)
   const scratch = path.join(dir, "scratch")
   yield* fs.makeDirectory(scratch)
@@ -250,6 +250,34 @@ describe("a boxed child's kernel", () => {
       const workers = Context.get(yield* Layer.build(ProcessWorkers.layer({ timeoutMs: 5_000, place: placeOver({ ask: (session, program) => wired.place(session, program), marked: () => Effect.succeed(false) }) })), Workers)
       expect((yield* Effect.flip(workers.start(KernelSessionId.make(CHILD), workspace))).message).toBe(NO_BUN)
       expect(fake.calls.some((each) => each.op === "exec" && (each.argv ?? []).includes("install"))).toBe(false)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  60_000)
+
+  it.live("the worker goes in after the carry and the setup (a setup may install bun); a failed setup reaches the first cell as the box's reason", () =>
+    Effect.gen(function* () {
+      const { run, workspace, unit, boxes, bundle, fake } = yield* world
+      const wired = yield* wire(memorySessions().sessions, externalsOf(boxes, run, bundle))
+      yield* wired.start(subagentTool)({ agent: "worker", prompt: "go", box: { workspace, unit, setup: "echo set-up > setup-ran" } }, contextOf(PARENT))
+      expect(Option.isSome(Option.fromUndefinedOr((yield* wired.place(CHILD, "program")).argv))).toBe(true)
+      const execs = fake.calls.filter((each) => each.op === "exec").map((each) => (each.argv ?? []).join(" "))
+      const setupAt = execs.findIndex((argv) => argv.includes("echo set-up > setup-ran"))
+      const probeAt = execs.findIndex((argv) => argv.includes(PROBE))
+      expect(setupAt).toBeGreaterThanOrEqual(0)
+      expect(probeAt).toBeGreaterThan(setupAt)
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  60_000)
+
+  it.live("a failed setup: the first cell fails with the box's named reason, and no worker goes in", () =>
+    Effect.gen(function* () {
+      const { run, workspace, unit, boxes, bundle, fake } = yield* world
+      const wired = yield* wire(memorySessions().sessions, externalsOf(boxes, run, bundle))
+      yield* wired.start(subagentTool)({ agent: "worker", prompt: "go", box: { workspace, unit, setup: "echo no-bun-here; exit 3" } }, contextOf(PARENT))
+      const refused = (yield* wired.place(CHILD, "program")).refused ?? ""
+      expect(refused).toContain("setup failed")
+      expect(refused).toContain("no-bun-here")
+      const workers = Context.get(yield* Layer.build(ProcessWorkers.layer({ timeoutMs: 5_000, place: placeOver({ ask: (session, program) => wired.place(session, program), marked: () => Effect.succeed(false) }) })), Workers)
+      expect((yield* Effect.flip(workers.start(KernelSessionId.make(CHILD), workspace))).message).toContain("setup failed")
+      expect(fake.calls.some((each) => each.op === "exec" && (each.argv ?? []).includes(PROBE))).toBe(false)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   60_000)
 })

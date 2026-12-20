@@ -2,7 +2,8 @@
 // recorded BEFORE its create call, created in ticket order under the cap, removed when its subagent ends only after
 // what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
 // list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
-import { Effect, Layer, Match, Option, Result, Schema, Semaphore } from "effect"
+import { Cause, Deferred, Effect, Exit, Layer, Match, Option, Result, Schema, Semaphore } from "effect"
+import { setupTimeoutOf } from "./carry.ts"
 import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
 import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
 import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type ChannelResult, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
@@ -81,11 +82,23 @@ const recordedOf = (config: BoxConfig): RecordedConfig => ({
   secrets: [...config.secrets],
   vcpus: config.vcpus,
   memMib: config.memMib,
+  repo: config.repo,
+  setup: config.setup,
+  setupTimeoutSeconds: config.setupTimeoutSeconds,
+  diskGb: config.diskGb,
   workspace: config.workspace,
 })
 
 const ranOf = (result: ExecResult): ToolResult => ({ kind: "ran", exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr })
 
+const withoutReason = (entry: BoxEntry): BoxEntry => ({
+  session: entry.session,
+  name: entry.name,
+  config: entry.config,
+  phase: entry.phase,
+  ending: entry.ending,
+  failed: entry.failed,
+})
 const isLive = (entry: BoxEntry): boolean => entry.ending === "live"
 const without = (list: ReadonlyArray<Pending>, session: SessionID) => list.filter((item) => item.session !== session)
 const entryOf = (record: BoxRecord, session: SessionID): Option.Option<BoxEntry> =>
@@ -227,17 +240,47 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     })
 
   /**
-   * A created box is ready once the workspace is in it. A carry that fails leaves the box creating and marked failed
-   * (visible; its tools wait with box-creating), and the next reconcile carries again.
+   * A created box is ready once its disk is sized (when asked), the workspace is in it and its setup has run. A
+   * failure leaves the box creating and marked failed with the reason (visible; its tools fail with that reason),
+   * and the next reconcile tries again.
    */
+  const preparing = new Map<SessionID, Deferred.Deferred<void>>()
   const ready = (entry: BoxEntry) =>
     Effect.gen(function* () {
-      const carried = yield* Effect.result(
-        Option.match(Option.fromUndefinedOr(options.carry), { onNone: () => Effect.void, onSome: (carry) => carry.into(entry.name, entry.config) }),
+      // Two reconciles can reach the same creating box (a waiting call's pass and the start's): one prepares it, the
+      // other waits for that pass instead of carrying into the same box twice.
+      const inFlight = Option.fromUndefinedOr(preparing.get(entry.session))
+      if (Option.isSome(inFlight)) return yield* Deferred.await(inFlight.value)
+      const done = yield* Deferred.make<void>()
+      preparing.set(entry.session, done)
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const prepared = yield* Effect.exit(
+            Effect.gen(function* () {
+              for (const diskGb of Option.toArray(Option.fromUndefinedOr(entry.config.diskGb))) {
+                const resize = Option.fromUndefinedOr(instabox.resize)
+                if (Option.isNone(resize)) return yield* new BoxFailed({ reason: `diskGb ${diskGb}: this instabox seam cannot resize the box's disk` })
+                yield* Effect.mapError(resize.value(entry.name, diskGb), failedWith)
+              }
+              for (const carry of Option.toArray(Option.fromUndefinedOr(options.carry))) yield* carry.into(entry.name, entry.config)
+            }),
+          )
+          if (Exit.isFailure(prepared)) {
+            if (Cause.hasInterruptsOnly(prepared.cause)) return yield* Effect.interrupt
+            const reason = Option.match(Cause.findErrorOption(prepared.cause), {
+              onNone: () => Cause.pretty(prepared.cause),
+              onSome: (failure) => failure.reason,
+            })
+            return yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, failed: true, reason })))
+          }
+          adopted.add(entry.session)
+          return yield* commit((current) => withEntry(current, entry.session, (item) => withoutReason({ ...item, phase: "ready", failed: false })))
+        }),
+        Effect.gen(function* () {
+          preparing.delete(entry.session)
+          yield* Deferred.done(done, Exit.void)
+        }),
       )
-      if (carried._tag === "Failure") return yield* markFailed(entry.session)
-      adopted.add(entry.session)
-      return yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "ready", failed: false })))
     })
 
   const create = (entry: BoxEntry) =>
@@ -370,7 +413,14 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         }),
       )
     if (entry.value.phase === "removing" || !isLive(entry.value)) return Result.fail({ kind: "failed", reason: "box-removing" })
-    if (entry.value.phase === "creating") return Result.fail({ kind: "waited", reason: "box-creating" })
+    // A start whose carry or setup failed says why: a call (a tool, the kernel's channel) reads that reason, by name.
+    if (entry.value.phase === "creating")
+      return Result.fail(
+        Option.match(Option.fromUndefinedOr(entry.value.reason), {
+          onSome: (why): Exclude<ToolResult, { readonly kind: "ran" }> => ({ kind: "failed", reason: "box-not-ready", detail: why }),
+          onNone: () => ({ kind: "waited", reason: "box-creating" }),
+        }),
+      )
     return Result.succeed(entry.value.name)
   }
 
@@ -446,6 +496,8 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         if (known(session)) return
         // OneBoxOneSubagent: a session that ended never gets a box again.
         if (ended.has(session)) return yield* new BoxFailed({ reason: `session ${session} ended` })
+        // A setup limit outside 1..3600 is refused here, before any box is made.
+        yield* setupTimeoutOf(config.setupTimeoutSeconds)
         const pending: Pending = { session, config: recordedOf(config) }
         const held = Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(requestOptions), (given) => Option.fromUndefinedOr(given.held)), () => false)
         if (held) return yield* commit((current) => ({ ...current, held: [...current.held, pending] }))
