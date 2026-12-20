@@ -135,6 +135,7 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
+import type { ListCursor } from "@opencode/schema/session"
 import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Match, Option, Queue, Record as Rec, Ref, Result, Schedule, Schema, Semaphore, Stream } from "effect"
 import { type AccountsHeld, heldMessage, type ModelUnavailable, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
@@ -144,6 +145,8 @@ import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, rememberSen
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { chosenLifetime, grownLifetime, storedSize, type StoredMessage } from "@dotfiles/opencode-pool/lifetimes"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
+import * as SignInPage from "@dotfiles/opencode-pool/sign-in-page"
+import { decodeAntigravityReport } from "@dotfiles/opencode-pool/antigravity/report"
 import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
 import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
@@ -829,6 +832,68 @@ export const make = <R = never,>(
       for (const side of HOSTS)
         if ("start" in side) started.set(side.provider.id, yield* side.start({ plugin: ctx, option: ownOptions.get(side.provider.id), fleet, root }).pipe(Effect.provideService(SpendStore, keptSpends)))
       const startedOf = (id: string): Started => Option.getOrElse(Option.fromUndefinedOr(started.get(id)), () => ({}))
+      // Sign-in paging: a source seen expired or unreadable on two consecutive sweeps pages the owner once through
+      // the wakes' notify mode (no turn starts; kept over the Sabbath rest like the Sabbath's own notice). The mark is
+      // durable under its own additive key.
+      const SIGN_IN_PAGE_KEY = "sign-in-page:v1"
+      const signInOwner = Effect.gen(function* () {
+        const all: Array<{ readonly id: string; readonly parent?: string; readonly archived: boolean; readonly updated: number }> = []
+        let cursor: Option.Option<ListCursor> = Option.none()
+        for (let page = 0; page < 100; page++) {
+          const listed = yield* Option.match(cursor, {
+            onNone: () => ctx.session.list({ order: "desc", limit: 100 }),
+            onSome: (value) => ctx.session.list({ order: "desc", limit: 100, cursor: value }),
+          })
+          for (const session of listed.data)
+            all.push({
+              id: session.id,
+              parent: Option.getOrUndefined(Option.fromUndefinedOr(session.parentID)),
+              archived: Option.isSome(Option.fromUndefinedOr(session.time.archived)),
+              updated: DateTime.toEpochMillis(session.time.updated),
+            })
+          const next = Option.fromNullishOr(listed.cursor.next)
+          if (Option.isNone(next)) break
+          cursor = next
+        }
+        return all.filter((session) => session.parent === undefined && !session.archived).sort((left, right) => right.updated - left.updated)[0]
+      }).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+      const notifyOwner = (text: string): Effect.Effect<boolean> =>
+        Effect.gen(function* () {
+          const owner = yield* signInOwner
+          if (owner === undefined) return false
+          const answer = yield* ctx.rpc(SignInPage.WAKE_SET).set(SignInPage.wakeNotifyAsk(owner.id, text)).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+          return Option.isSome(Option.flatMap(Schema.decodeUnknownOption(Schema.Struct({ outcome: Schema.Literal("set") }))(answer), (armed) => Option.some(armed.outcome === "set")))
+        })
+      const signInPageHost: SignInPage.PageHost = {
+        read: Effect.gen(function* () {
+          const raw = yield* ctx.storage.get(SIGN_IN_PAGE_KEY)
+          return SignInPage.decodeState(Option.getOrUndefined(Option.fromUndefinedOr(raw)))
+        }),
+        write: (state) =>
+          ctx.storage
+            .set(SIGN_IN_PAGE_KEY, SignInPage.encodeState(state) as Schema.Json)
+            .pipe(Effect.catchCause((cause) => Effect.logWarning("pool sign-in page: its mark could not be saved; the next sweep reads again", cause))),
+        notify: notifyOwner,
+      }
+      const pageSignIns = Effect.gen(function* () {
+        const alerts = yield* withPool((pool) => pool.alerts)
+        const status = yield* withPool((pool) => pool.status)
+        const bad: Array<SignInPage.SourceIdentity> = []
+        for (const login of alerts.lost) bad.push(...SignInPage.storeBad(login.pool, [login]))
+        const goPools = new Set(PROVIDERS.find((provider) => provider.id === "go")?.integrations ?? [])
+        for (const [poolID, entry] of Object.entries(status)) if (goPools.has(poolID)) bad.push(...SignInPage.goBad(poolID, entry.accounts))
+        for (const side of started.values()) {
+          if (side.report === undefined) continue
+          const raw = yield* side.report.report.pipe(Effect.catchCause(() => Effect.succeed(Option.none<Schema.Json>())))
+          const report = Option.flatMap(raw, (value) => decodeAntigravityReport(value))
+          if (Option.isSome(report)) bad.push(...SignInPage.antigravityBad(report.value))
+        }
+        const plan = yield* ctx.integration
+          .get({ integrationID: Integration.ID.make("google-ai-plan") })
+          .pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+        if (plan !== undefined) bad.push(...SignInPage.googlePlanBad(plan.data.connections))
+        yield* SignInPage.pageOnce(signInPageHost, bad)
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("pool sign-in page: the read failed; nothing changes until the next sweep", cause)))
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
         if (login.active) return Option.none<Pace>()
@@ -1292,6 +1357,7 @@ export const make = <R = never,>(
             yield* Effect.forkScoped(
               pool.sweep.pipe(
                 Effect.andThen(pruneHeldSends.pipe(Effect.catchDefect((cause) => Effect.logWarning("pool held-send cleanup failed", cause)))),
+                Effect.andThen(pageSignIns),
                 Effect.repeat(Schedule.spaced(`${options.sweepMinutes} minutes`)),
                 Effect.delay(FIRST_SWEEP),
               ),

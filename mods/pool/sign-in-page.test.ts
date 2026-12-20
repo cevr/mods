@@ -4,7 +4,6 @@
 // says how to sign in again.
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
-import { it } from "effect-bun-test"
 import {
   EMPTY,
   SOURCE_SPECS,
@@ -213,30 +212,30 @@ describe("the notice is a wakes' notify-mode alarm, never a wake", () => {
     expect(ask.wake.mode).toBe("notify")
   })
 
-  it.effect("pageOnce sends one notice per transition through the host sink, across a restarting store", () =>
-    Effect.gen(function* () {
-      let state = EMPTY
-      const texts: Array<string> = []
-      const host: PageHost = {
-        read: Effect.sync(() => state),
-        write: (next) => Effect.sync(() => {
+  test("pageOnce sends one notice per transition through the host sink, across a restarting store", async () => {
+    let state = EMPTY
+    const texts: Array<string> = []
+    const host: PageHost = {
+      read: Effect.sync(() => state),
+      write: (next) =>
+        Effect.sync(() => {
           state = decodeState(JSON.parse(JSON.stringify(encodeState(next))))
         }),
-        notify: (text) =>
-          Effect.sync(() => {
-            texts.push(text)
-            return true
-          }),
-      }
-      const s = source("go", "opencode-go/cred-a")
-      expect(yield* pageOnce(host, [s])).toEqual([])
-      expect(yield* pageOnce(host, [s])).toEqual([s])
-      expect(yield* pageOnce(host, [s])).toEqual([])
-      expect(yield* pageOnce(host, [])).toEqual([])
-      expect(yield* pageOnce(host, [s])).toEqual([])
-      expect(yield* pageOnce(host, [s])).toEqual([s])
-      expect(texts).toEqual([noticeText(s), noticeText(s)])
-      expect(texts.every((text) => !text.includes("cred-a"))).toBe(true)
-    }),
-  )
+      notify: (text) =>
+        Effect.sync(() => {
+          texts.push(text)
+          return true
+        }),
+    }
+    const s = source("go", "opencode-go/cred-a")
+    const send = (bad: ReadonlyArray<SourceIdentity>) => Effect.runPromise(pageOnce(host, bad))
+    expect(await send([s])).toEqual([])
+    expect(await send([s])).toEqual([s])
+    expect(await send([s])).toEqual([])
+    expect(await send([])).toEqual([])
+    expect(await send([s])).toEqual([])
+    expect(await send([s])).toEqual([s])
+    expect(texts).toEqual([noticeText(s), noticeText(s)])
+    expect(texts.every((text) => !text.includes("cred-a"))).toBe(true)
+  })
 })
