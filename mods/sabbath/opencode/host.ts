@@ -1,7 +1,7 @@
 // The Sabbath mod over OpenCode's plugin context: sessions, a turn's interruption and continuation, the wakes' notify
 // path (the WAKES RPC's set with mode "notify": no turn starts), and the plugin's durable storage.
 import type { Plugin } from "@opencode/plugin/effect"
-import * as SessionSchema from "@opencode/schema/session"
+import type { Info as SessionInfo, ListCursor } from "@opencode/schema/session"
 import { DateTime, Effect, Layer, Option, Schema } from "effect"
 import { WAKES, Armed } from "@dotfiles/opencode-wake/wake"
 import { SabbathHost, type SessionView } from "../service.ts"
@@ -16,8 +16,11 @@ export const wakeNotifyAsk = (sessionID: string, text: string) => ({
 })
 
 const decodeArmed = Schema.decodeUnknownOption(Armed)
+// At run time a plugin reaches only `effect` and `@opencode/plugin`; the host's session id is branded here, as the
+// other mods' host files do, and `@opencode/schema` is imported for types only.
+const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 
-const viewOf = (session: SessionSchema.Info): SessionView => ({
+const viewOf = (session: SessionInfo): SessionView => ({
   id: session.id,
   parentID: Option.getOrUndefined(Option.fromUndefinedOr(session.parentID)),
   outcome: Option.getOrUndefined(Option.fromUndefinedOr(session.outcome)),
@@ -45,7 +48,7 @@ export const layer = (ctx: Plugin.Context): Layer.Layer<SabbathHost> =>
     SabbathHost.of({
       sessions: Effect.gen(function* () {
         const all: Array<SessionView> = []
-        let cursor: Option.Option<SessionSchema.ListCursor> = Option.none()
+        let cursor: Option.Option<ListCursor> = Option.none()
         for (let page = 0; page < 1000; page++) {
           const listed = yield* Option.match(cursor, {
             onNone: () => ctx.session.list(PAGE_BASE),
@@ -60,7 +63,7 @@ export const layer = (ctx: Plugin.Context): Layer.Layer<SabbathHost> =>
       }).pipe(Effect.catchCause((cause) => Effect.as(log("sabbath: sessions could not be listed", cause), []))),
       interrupt: (sessionID) =>
         ctx.session
-          .interrupt({ sessionID: SessionSchema.ID.make(sessionID), resume: false })
+          .interrupt({ sessionID: SessionID.make(sessionID), resume: false })
           .pipe(
             Effect.map((answer) => answer.interrupted),
             Effect.tap((interrupted) => {
@@ -72,7 +75,7 @@ export const layer = (ctx: Plugin.Context): Layer.Layer<SabbathHost> =>
       resume: (sessionID, text, metadata) =>
         ctx.session
           .synthetic({
-            sessionID: SessionSchema.ID.make(sessionID),
+            sessionID: SessionID.make(sessionID),
             text,
             description: "The Sabbath has ended; continue the turn it interrupted",
             metadata: { ...metadata },
