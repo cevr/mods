@@ -14,7 +14,7 @@ import { Clock, Effect, Exit, Option, Ref } from "effect"
 import { scratch } from "../../tests/scratch.ts"
 import { noTailnet, type Tailnet } from "@dotfiles/opencode-digest/bind"
 import * as FilePairing from "@dotfiles/opencode-digest/filestore/pairing"
-import { main } from "./pair.ts"
+import { main, targetOf } from "./pair.ts"
 
 const said = async (args: ReadonlyArray<string>, tailnet: Tailnet = noTailnet("none")) => {
   const printed = Effect.runSync(Ref.make<ReadonlyArray<string>>([]))
@@ -52,6 +52,12 @@ describe("digest pair", () => {
       "  http://[fd7a:115c:a1e0::42]:8240/",
       "Each address pairs on its own: a browser paired at one of them is asked to pair again at another.",
     ])
+  })
+
+  test("--revoke takes an id that starts with a dash, as one in 64 base64url ids does", () => {
+    expect(targetOf(["--dir", "/d", "--revoke", "-abc_DEF"])).toEqual(Option.some({ kind: "revoke", dir: "/d", which: { id: "-abc_DEF" } }))
+    expect(targetOf(["--revoke", "--list"])).toEqual(Option.some(expect.objectContaining({ kind: "revoke", which: { id: "--list" } })))
+    expect(targetOf(["--dir", "/d", "--revoke", "all"])).toEqual(Option.some({ kind: "revoke", dir: "/d", which: "all" }))
   })
 
   test("--list names each paired browser; --revoke unpairs one by its id, then all; an unknown id exits 1", async () => {
