@@ -91,6 +91,28 @@ seeded("a worker cannot file a follow-up without a checked reason, nor the root 
   ),
 )
 
+// Only the root closes the owner's commitment: a subagent at any depth is refused by the commitment's name and told to
+// hand it to its orchestrator, and nothing is written; the root's decide on evidence closes it.
+seeded("a subagent at any depth cannot close the owner's commitment: it hands it to its orchestrator", ({ seed, expect }) =>
+  onRecord(seed, (run) =>
+    Effect.gen(function* () {
+      const root = yield* run.world.session(WORK)
+      const child = yield* run.world.session(WORK, { parentID: root })
+      const grandchild = yield* run.world.session(WORK, { parentID: child })
+      yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "owner-ask", source_ref: "plan.md:9", parts: [{ id: "dock", title: "the dock row" }] })
+      yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "base", title: "the base part" }] })
+      const decide = { action: "decide", id: "dock", why: "the dock row shipped with the last land", referent: { kind: "commitment", id: "base" } }
+      for (const session of [child, grandchild]) {
+        const refused = yield* run.probe(session, COMMITMENTS, decide)
+        expect([refused.error, refused.text]).toEqual([true, expect.stringContaining("dock is the owner's: only the root orchestrator closes it. Hand it to your orchestrator")])
+      }
+      expect((yield* run.probe(root, COMMITMENTS, { action: "list" })).text).toContain("dock [unowned]")
+      const closed = yield* run.probe(root, COMMITMENTS, decide)
+      expect([closed.error, closed.text]).toEqual([false, expect.stringContaining("dock closed by decision")])
+    }),
+  ),
+)
+
 seeded("after a restart, status answers the same: the record is the file, not the plugin's memory", ({ seed, expect }) =>
   onRecord(seed, (run) =>
     Effect.gen(function* () {
