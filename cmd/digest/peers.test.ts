@@ -46,7 +46,7 @@ const drawer = (seed: number) => {
 const NAMES = ["macbook", "workbox", "spare"]
 const PROJECTS = ["harbor", "ledger", "atlas"]
 const T0 = Date.parse("2026-11-20T12:00:00Z")
-const LATER_UNTIL = T0 + 30 * 86_400_000
+const LATER_FOR = 30 * 86_400_000
 const one = <A,>(found: A): NonNullable<A> => Option.getOrThrow(Option.fromNullishOr(found))
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
@@ -320,7 +320,9 @@ const mark = ({ live, host, t, pick }: Step) =>
     const project = pick([...host.projects.values()])
     const id = pick([...project.messages.keys()])
     const kind = pick(["read", "unread", "later"] as const)
-    yield* live.handlers.write(markOf(id, t, kind, Option.liftPredicate(LATER_UNTIL, () => kind === "later")))
+    // The page under test reads the live clock, so a "later" mark that is to stay pending is dated from it, never from T0.
+    const until = (yield* Clock.currentTimeMillis) + LATER_FOR
+    yield* live.handlers.write(markOf(id, t, kind, Option.liftPredicate(until, () => kind === "later")))
     project.messages.set(id, kind)
     return `${live.name} ${kind} ${id}`
   })
