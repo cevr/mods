@@ -212,11 +212,22 @@ describe("a cut cell's calls on the simulated host", () => {
       const before = turns(world, session)
       expect(yield* read(world, session, "h_2")).toMatchObject({ state: "settled", disposition: "declined" })
       expect(before).toBe(asked)
-      // Hours later the owner answers the first: it runs, and its end wakes the session.
-      yield* world.advance(3_600 * SECOND)
-      yield* Deferred.succeed(answeredAsk!.end, "allowed")
+      // The batch's cap passes while the first still waits on the owner: one letter, naming the declined one and the
+      // one still running; then no other wake while it runs (H12).
+      yield* world.advance(Handles.CAP_MS)
       yield* settleDown(world, session)
       expect(turns(world, session)).toBe(before + 1)
+      expect(letters(world, session)).toHaveLength(1)
+      expect(letters(world, session)[0]?.text).toContain("1 handle settled: 0 succeeded, 0 failed, 1 declined; 1 still running after 10 min.")
+      expect(letters(world, session)[0]?.text).toContain("- h_2 call")
+      expect(letters(world, session)[0]?.text).toContain("still running after 10 min; read it with `await tools.handles.get(\"h_1\")`")
+      // Hours later the owner answers the first: it runs, and its end wakes the session once more.
+      yield* world.advance(3_600 * SECOND)
+      expect(turns(world, session)).toBe(before + 1)
+      yield* Deferred.succeed(answeredAsk!.end, "allowed")
+      yield* settleDown(world, session)
+      expect(turns(world, session)).toBe(before + 2)
+      expect(letters(world, session)).toHaveLength(2)
       expect(letters(world, session).at(-1)?.text).toContain("1 handle settled")
     }),
     simulationBudget(60_000),
@@ -380,15 +391,22 @@ describe("the status that keeps a session's cache, with no side request", () => 
   )
 
   simulationTest(
-    "law 1: a root on an hour's cache gets its status at 55 minutes",
+    "law 1: a root on an hour's cache gets its status 55 minutes after its last request, also when that request was its batch's cap letter",
     Effect.gen(function* () {
       const { world, since } = yield* clockedWorld(60 * MINUTE)
       const session = yield* world.session(WORK)
       yield* turn(world, session, "cut 1")
+      // Its kept call still runs at the batch's cap (H12): the cap letter wakes the session, a request of its own.
+      yield* since(session, Handles.CAP_MS + 5 * SECOND)
+      expect(letters(world, session)).toHaveLength(1)
+      expect(statuses(world, session)).toEqual([])
+      // The status counts from that request, and the call runs on (two hours in all).
       yield* since(session, 54 * MINUTE)
       const before = statuses(world, session).length
       yield* since(session, 55 * MINUTE)
       expect([before, statuses(world, session).length]).toEqual([0, 1])
+      yield* since(session, 50 * MINUTE)
+      expect(letters(world, session)).toHaveLength(1)
     }),
     simulationBudget(60_000),
   )

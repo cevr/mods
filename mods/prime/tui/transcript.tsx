@@ -4,7 +4,8 @@ import { RGBA, type BoxRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js"
 import { replyHeader } from "../answer.ts"
 import { NO_PIN, oneLine, pinnedAsk } from "../ask.ts"
-import { Option } from "effect"
+import { foldLine, pinnedFold } from "../fold-pin.ts"
+import { Boolean as Bool, Option } from "effect"
 import { inboxOf, isWaiting } from "../pending.ts"
 import { attachedLine, promptText } from "../prompt.ts"
 import type { Host, Overlay, Palette } from "./host.ts"
@@ -157,13 +158,15 @@ function cover(theme: Palette) {
  * answer to a background question pins as it draws: its reply header, the
  * question cut to one line, over the answer's line (two lines).
  */
-export function PinnedAsk(props: { host: Host; input: Overlay }) {
+export function PinnedAsk(props: { host: Host; input: Overlay; rows?: (count: number) => void }) {
   const sessionID = () => props.input.sessionID
   const pin = createMemo(() => {
     if (!props.input.away) return NO_PIN
     return pinnedAsk(props.host.messages(sessionID()), props.input.messages, props.host.asks(sessionID()))
   })
   const ask = () => Option.getOrUndefined(pin().ask)
+  // The rows it covers, for the fold pinned under it (TranscriptTop).
+  createEffect(() => props.rows?.(Option.match(pin().ask, { onNone: () => 0, onSome: (found) => Option.match(Option.fromUndefinedOr(found.reply), { onNone: () => 1, onSome: () => 2 }) })))
   // The first page once the view leaves the bottom, a page more only when the pin needs an older prompt.
   createEffect(() => {
     if (!props.input.away) return
@@ -201,6 +204,56 @@ export function PinnedAsk(props: { host: Host; input: Overlay }) {
               <span style={{ bold: true }}>{oneLine(found().text, width() - 2)}</span>
             </text>
           </box>
+        </box>
+      )}
+    </Show>
+  )
+}
+
+/**
+ * What sits pinned over the transcript's top (the fork's overlay slot): the prompt the top of the view answers
+ * (PinnedAsk), and under it, or first when no prompt is pinned, the header of an open fold the reader scrolled into
+ * (FoldPin). Both cover the rows under them rather than reserving any, so the transcript never shifts as they come
+ * and go; the overlay sits over the transcript's top only, never the composer, the dock or "Jump to latest".
+ */
+export function TranscriptTop(props: { host: Host; input: Overlay }) {
+  const [covered, setCovered] = createSignal(0)
+  return (
+    <box width="100%" flexDirection="column" flexShrink={0}>
+      <PinnedAsk host={props.host} input={props.input} rows={setCovered} />
+      <FoldPin host={props.host} input={props.input} covered={covered()} />
+    </box>
+  )
+}
+
+/**
+ * An opened activity row's header once it is out of sight while its rows still show (fold-pin.ts `pinnedFold`): one
+ * line as the open row reads (`− 2 commands, 4 tools`), its narrow form when the width cannot hold that; a click folds
+ * the run, and the host lands the folded row at the viewport's top. It reads only the folds the host lists, those in
+ * the viewport; a host without them draws nothing.
+ */
+export function FoldPin(props: { host: Host; input: Overlay; covered: number }) {
+  const fold = createMemo(() => Option.getOrUndefined(pinnedFold(Option.fromNullishOr(props.input.folds), props.covered)))
+  const measured = useMeasuredWidth()
+  const [hover, setHover] = createSignal(false)
+  const theme = () => props.host.theme()
+  return (
+    <Show when={fold()}>
+      {(shown) => (
+        <box
+          width="100%"
+          height={1}
+          flexShrink={0}
+          paddingLeft={GUTTER}
+          backgroundColor={cover(theme())}
+          onSizeChange={measured.onSizeChange}
+          onMouseOver={() => setHover(true)}
+          onMouseOut={() => setHover(false)}
+          onMouseUp={() => shown().toggle(props.covered)}
+        >
+          <text wrapMode="none" truncate fg={Bool.match(hover(), { onTrue: () => theme().text.base, onFalse: () => theme().text.muted })}>
+            {foldLine(shown(), measured.width() - GUTTER)}
+          </text>
         </box>
       )}
     </Show>

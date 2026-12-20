@@ -12,6 +12,7 @@ import { CLOSING } from "./heavy.ts"
 import type { Run, RunUnit } from "./idle.ts"
 import { normalizeState } from "./idle.ts"
 import { batchFindingsName, roundOf } from "./run-docs.ts"
+import type { LaneBaseSync } from "./service.ts"
 
 /** The tool's name: a direct tool, its policy in the plugin's hooks. */
 export const ORCHESTRATE = "orchestrate"
@@ -74,6 +75,20 @@ const ALL_FIELDS: ReadonlyArray<Field> = ["unit", "run", "branch", "source", "pu
 
 /** A unit's name: what a Rift's name and a role call's description can hold. A verify's name is one too. */
 export const UNIT_NAME = /^[a-z0-9][a-z0-9._-]*$/
+/** A run name on a lane call: one token without whitespace or control chars (matches the record's run column). */
+const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@#-]{0,119}$/
+/** Whether `branch` is a valid git branch name (rejects whitespace, control chars, .., @{, //, and reserved punctuation). */
+const validBranch = (branch: string): boolean => {
+  if (branch === "" || branch.length > 255) return false
+  for (let i = 0; i < branch.length; i += 1) {
+    const code = branch.charCodeAt(i)
+    if (code < 32 || code === 127) return false
+  }
+  if (/[\s~^:?*[\\]/.test(branch)) return false
+  if (branch.startsWith("/") || branch.endsWith("/") || branch.startsWith("-") || branch.startsWith(".") || branch.endsWith(".")) return false
+  if (branch.includes("..") || branch.includes("//") || branch.includes("@{") || branch.endsWith(".lock")) return false
+  return branch.split("/").every((seg) => seg !== "" && !seg.startsWith(".") && !seg.endsWith(".lock"))
+}
 
 // ── The calls as the model reads them ──
 
@@ -156,26 +171,34 @@ export const inputRefusal = (input: OrchestrateInput): Option.Option<string> => 
   return Option.none()
 }
 
-/** Why a call that passes the input rule names no unit: a lane's unit, or a verify's batch, that is no unit name. */
-export const nameRefusal = (input: OrchestrateInput): Option.Option<string> => {
-  const action = input.action
-  if (action === "lane" && !UNIT_NAME.test(input.unit ?? ""))
+const laneNameRefusal = (input: OrchestrateInput): Option.Option<string> => {
+  if (!UNIT_NAME.test(input.unit ?? ""))
     return Option.some(`orchestrate: ${quote(input.unit ?? "")} is no unit name: a unit is lowercase letters, digits, ., _ and -, as in ${EXAMPLES.lane}.`)
-  if (action === "lane" && Option.exists(Option.fromUndefinedOr(input.branch), (branch) => baseOf(branch) !== input.unit))
+  if (Option.exists(Option.fromUndefinedOr(input.run), (run) => !RUN_NAME.test(run) || !validBranch(`${run}/${input.unit ?? ""}`)))
+    return Option.some(`orchestrate: ${quote(input.run ?? "")} is no run name: a run is one token (letters, digits, ., _, -), as in ${EXAMPLES.lane}.`)
+  if (Option.exists(Option.fromUndefinedOr(input.branch), (branch) => !validBranch(branch)))
+    return Option.some(`orchestrate: ${quote(input.branch ?? "")} is not a valid git branch name: name it <prefix>/${input.unit ?? "<unit>"}, as in ${EXAMPLES.lane}.`)
+  if (Option.exists(Option.fromUndefinedOr(input.branch), (branch) => baseOf(branch) !== input.unit))
     return Option.some(
       `orchestrate: branch ${quote(input.branch ?? "")} does not name unit ${input.unit}: a lane is one unit's, on one branch named for it, for its life. Name it <prefix>/${input.unit}: ${callOf("lane", [
         ["unit", quote(input.unit ?? "")],
         ["branch", quote(`${Option.getOrElse(Option.filter(Option.fromUndefinedOr(input.branch?.split("/").slice(0, -1).join("/")), (prefix) => prefix !== ""), () => "feat")}/${input.unit}`)],
       ])}.`,
     )
-  if (action === "lane" && Option.exists(Option.fromUndefinedOr(input.purpose), (purpose) => purpose.trim() === "" || purpose.includes("\n") || purpose.trim().length > PURPOSE_MAX))
+  if (Option.exists(Option.fromUndefinedOr(input.purpose), (purpose) => purpose.trim() === "" || purpose.includes("\n") || purpose.trim().length > PURPOSE_MAX))
     return Option.some(
       `orchestrate: a lane's purpose is one line of plain words, at most ${PURPOSE_MAX} characters, the outcome: ${callOf("lane", [
         ["unit", quote(input.unit ?? "")],
         ["purpose", quote("Land notices only when red")],
       ])}.`,
     )
-  if (action === "verify" && Option.exists(Option.fromUndefinedOr(input.batch), (batch) => !UNIT_NAME.test(batch)))
+  return Option.none()
+}
+
+/** Why a call that passes the input rule names no unit: a lane's unit, or a verify's batch, that is no unit name. */
+export const nameRefusal = (input: OrchestrateInput): Option.Option<string> => {
+  if (input.action === "lane") return laneNameRefusal(input)
+  if (input.action === "verify" && Option.exists(Option.fromUndefinedOr(input.batch), (batch) => !UNIT_NAME.test(batch)))
     return Option.some(`orchestrate: ${quote(input.batch ?? "")} is no batch: name it batch-<k>, a unit or main-<sha>, as in ${EXAMPLES.verify}.`)
   return Option.none()
 }
@@ -575,13 +598,28 @@ export const purposeHint = (unit: string): string =>
  * A lane's answer: the naming warnings first, then the Rift, its branch, head and unsaved work, whether it was made,
  * its purpose (or the hint to give one), and the implementor's call and suffix last.
  */
-export const laneAnswer = (unit: string, lane: Lane, made: boolean, warnings: ReadonlyArray<string> = []): string =>
+const madeSuffixOf = (made: boolean, baseSync?: LaneBaseSync): string => {
+  if (!made) return "; it existed, so nothing was made."
+  return Option.match(Option.fromUndefinedOr(baseSync), {
+    onNone: () => "; made now.",
+    onSome: (sync) =>
+      Match.value(sync).pipe(
+        Match.when({ kind: "no-remote" }, () => "; made now."),
+        Match.when({ kind: "current" }, () => "; made now."),
+        Match.when({ kind: "advanced" }, (each) => `; made now at ${each.ref} (base was ${each.behind} behind).`),
+        Match.when({ kind: "behind" }, (each) => `; made now (base is ${each.behind} behind ${each.ref}).`),
+        Match.when({ kind: "ahead" }, (each) => `; made now (base is ${each.ahead} ahead of ${each.ref}).`),
+        Match.when({ kind: "diverged" }, (each) => `; made now (base is ${each.behind} behind and ${each.ahead} ahead of ${each.ref}).`),
+        Match.when({ kind: "offline" }, () => "; made now (origin unreachable; offline)."),
+        Match.exhaustive,
+      ),
+  })
+}
+
+export const laneAnswer = (unit: string, lane: Lane, made: boolean, warnings: ReadonlyArray<string> = [], baseSync?: LaneBaseSync): string =>
   [
     ...warnings,
-    `orchestrate: lane ${unit}: ${lane.path} · ${Option.getOrElse(Option.map(Option.fromUndefinedOr(lane.branch), (branch) => `branch ${branch}`), () => `detached at ${lane.head}`)} · head ${lane.head} · ${lane.state}${Match.value(made).pipe(
-      Match.when(true, () => "; made now."),
-      Match.orElse(() => "; it existed, so nothing was made."),
-    )}`,
+    `orchestrate: lane ${unit}: ${lane.path} · ${Option.getOrElse(Option.map(Option.fromUndefinedOr(lane.branch), (branch) => `branch ${branch}`), () => `detached at ${lane.head}`)} · head ${lane.head} · ${lane.state}${madeSuffixOf(made, baseSync)}`,
     Option.match(Option.fromUndefinedOr(lane.purpose), { onNone: () => purposeHint(unit), onSome: (purpose) => `Purpose: ${purpose}` }),
     `Start its implementor: subagent({ agent: "implementor", description: ${quote(implementorDescriptionOf(unit, 1, lane))}, prompt, background: true }).`,
     laneNote(lane.path),

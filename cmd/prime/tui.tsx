@@ -28,7 +28,7 @@ import { Dock, GoalLine, HintLine, Queued, Splash, StartingNotice, TopBar, Updat
 import { Completion, joinedNotice, Notice, StepEnd } from "@dotfiles/opencode-prime/tui/notice"
 import { MapRow } from "@dotfiles/opencode-prime/tui/map"
 import { GroupRow, ToolRow } from "@dotfiles/opencode-prime/tui/tools"
-import { AssistantText, GUTTER, PinnedAsk, UserBand } from "@dotfiles/opencode-prime/tui/transcript"
+import { AssistantText, GUTTER, TranscriptTop, UserBand } from "@dotfiles/opencode-prime/tui/transcript"
 import { ownerZone } from "@dotfiles/opencode-prime/turn-time"
 import { Array as Arr, Option } from "effect"
 import { createSignal } from "solid-js"
@@ -95,10 +95,11 @@ export default Plugin.define({
       append: "session.transcript.start",
       render: (input) => <Splash host={h} sessionID={input.sessionID} />,
     })
-    // Scrolled up, the prompt the top of the view answers sits pinned over it (the fork's overlay slot).
+    // Scrolled up, the prompt the top of the view answers sits pinned over it, and under it the header of an open
+    // fold the reader scrolled into (the fork's overlay slot).
     context.ui.slot({
       append: "session.transcript.overlay",
-      render: (input) => <PinnedAsk host={h} input={input} />,
+      render: (input) => <TranscriptTop host={h} input={input} />,
     })
     // Which messages are on screen, for the open-link list (<leader>o).
     context.ui.slot({

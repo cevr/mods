@@ -292,6 +292,17 @@ export const ownerHere = (ctx: Plugin.Context) => (sessionID: string) =>
     Effect.orElseSucceed(() => false),
   )
 
+/** When the session's running turn started (its last busy time, after its last idle one); none when no turn runs or it cannot be read. */
+export const turnOf = (ctx: Plugin.Context) => (sessionID: string) =>
+  ctx.session.get({ sessionID: sessionOf(sessionID) }).pipe(
+    Effect.map((session) =>
+      Option.filter(Option.map(Option.fromNullishOr(session.time.busy), DateTime.toEpochMillis), (busy) =>
+        Option.match(Option.map(Option.fromNullishOr(session.time.idle), DateTime.toEpochMillis), { onNone: () => true, onSome: (idle) => busy > idle }),
+      ),
+    ),
+    Effect.orElseSucceed(() => Option.none<number>()),
+  )
+
 /**
  * Whether a turn of the session runs now: its last busy time is after its last idle one (`session.time`, as the
  * host keeps them). A session that cannot be read is not busy: its letter then waits the window and wakes it.
