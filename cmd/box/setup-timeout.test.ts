@@ -5,10 +5,10 @@ import { describe, expect } from "bun:test"
 import { it } from "effect-bun-test"
 import { Effect, FileSystem, Path, Schema } from "effect"
 import { gitInit } from "../../tests/git-repo.ts"
-import { runner } from "@dotfiles/opencode-box/process/run"
+import { runner, type Run } from "@dotfiles/opencode-box/process/run"
 import { BoxAsk, BoxField, configOf } from "./server.ts"
 
-const ok = (run, cwd, ...argv) =>
+const ok = (run: Run, cwd: string, ...argv: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const ran = yield* run(cwd, argv)
     if (ran.exitCode !== 0) return yield* Effect.die(argv.join(" ") + ": " + ran.stderr)

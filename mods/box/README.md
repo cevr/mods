@@ -147,12 +147,14 @@ A subagent started with `box` keeps its loop at home; its host-touching tools ru
 `Boxes.tool`. Without `box` nothing changes.
 
 - **The start option.** cmd/box adds `box: { workspace, unit?, snapshot?, template?, vcpus?, memMib?, repo?, setup?,
-  diskGb?, secrets? }` to the host's subagent tool (as cmd/cache adds `cacheLifetime`). `workspace` is an absolute home
+  setupTimeoutSeconds?, diskGb?, secrets? }` to the host's subagent tool (as cmd/cache adds `cacheLifetime`). `workspace` is an absolute home
   checkout on a branch; `unit` a home directory whose files go in and come home; `repo` is a path in the box (relative to
   its home) of an existing clone of the repository from the snapshot or template, so the carry in sends only the
   commits the box lacks; `setup` is a shell command run once in the box workspace after the carry in and before the
-  first tool call (300 s limit, output in `.box/setup.log`, a non-zero exit fails the start with its last lines as the
-  reason); `diskGb` is the root disk in GiB, applied with `instabox resize --disk` before the carry in; `secrets` are
+  first tool call (output in `.box/setup.log`, a non-zero exit fails the start with its last lines as the reason);
+  `setupTimeoutSeconds` is the setup command's time limit in seconds (default 300, at most 3600; a value outside
+  1..3600 refuses the start with a named reason before any box is made, and a timeout names the limit that applied);
+  `diskGb` is the root disk in GiB, applied with `instabox resize --disk` before the carry in; `secrets` are
   instabox Secret NAMES. Every new field is optional: without them a start behaves as before. The child's place is
   kept in its session metadata (`box`), and its session denies `DENIED` (route.ts): the kernel first, so the host
   offers it its direct tools.

@@ -3,6 +3,7 @@
 // what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
 // list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
 import { Cause, Deferred, Effect, Exit, Layer, Option, Schema, Semaphore } from "effect"
+import { setupTimeoutOf } from "./carry.ts"
 import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, type InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
 import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
 import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
@@ -83,6 +84,7 @@ const recordedOf = (config: BoxConfig): RecordedConfig => ({
   memMib: config.memMib,
   repo: config.repo,
   setup: config.setup,
+  setupTimeoutSeconds: config.setupTimeoutSeconds,
   diskGb: config.diskGb,
   workspace: config.workspace,
 })
@@ -457,6 +459,8 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         if (known(session)) return
         // OneBoxOneSubagent: a session that ended never gets a box again.
         if (ended.has(session)) return yield* new BoxFailed({ reason: `session ${session} ended` })
+        // A setup limit outside 1..3600 is refused here, before any box is made.
+        yield* setupTimeoutOf(config.setupTimeoutSeconds)
         const pending: Pending = { session, config: recordedOf(config) }
         const held = Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(requestOptions), (given) => Option.fromUndefinedOr(given.held)), () => false)
         if (held) return yield* commit((current) => ({ ...current, held: [...current.held, pending] }))

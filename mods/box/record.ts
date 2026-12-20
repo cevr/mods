@@ -27,6 +27,8 @@ export const RecordedConfig = Schema.Struct({
   repo: Schema.optional(Schema.String),
   /** A shell command run once in the box workspace after the carry in and before the first tool call. */
   setup: Schema.optional(Schema.String),
+  /** The setup command's time limit in seconds (1..3600; 300 when absent). */
+  setupTimeoutSeconds: Schema.optional(Schema.Number),
   /** The box's root disk in GiB (instabox resize --disk), applied before the carry in. */
   diskGb: Schema.optional(Schema.Number),
   workspace: Schema.optional(BoxWorkspace),

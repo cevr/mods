@@ -17,6 +17,8 @@ export interface BoxConfig {
   readonly repo?: string
   /** A shell command run once in the box workspace after the carry in and before the child's first tool call (output in .box/setup.log). */
   readonly setup?: string
+  /** The setup command's time limit in seconds (1..3600; 300 when absent); out of range refuses the start. */
+  readonly setupTimeoutSeconds?: number
   /** The box's root disk in GiB (instabox resize --disk), applied before the carry in. */
   readonly diskGb?: number
   /** The home checkout the box gets at its branch head, and whose branch (and unit files) come home at hand-back. */

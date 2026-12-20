@@ -88,10 +88,13 @@ describe("the setup time limit", () => {
       // A box seam whose setup takes 301 s: it times out when the limit it is given is 300 or less, and passes above.
       const slow: Instabox = {
         ...fake,
-        exec: (box, argv, stdin) =>
-          argv[0] === "sh" && argv[1] === "-c" && (argv[2] ?? "").includes(".box/setup.log") && argv[3] === "sh"
-            ? Effect.succeed({ exitCode: Number(argv[5]) > 300 ? 0 : 124, stdout: "", stderr: "" })
-            : fake.exec(box, argv, stdin),
+        exec: (box, argv, stdin) => {
+          if (argv[0] === "sh" && argv[1] === "-c" && (argv[2] ?? "").includes(".box/setup.log") && argv[3] === "sh") {
+            if (Number(argv[5]) > 300) return Effect.succeed({ exitCode: 0, stdout: "", stderr: "" })
+            return Effect.succeed({ exitCode: 124, stdout: "", stderr: "" })
+          }
+          return fake.exec(box, argv, stdin)
+        },
       }
       const boxes = Context.get(yield* Layer.build(layer(slow, { cap: 2, carry: carry(slow, run) })), Boxes)
       yield* boxes.request("ses_default", { secrets: [], setup: "build", workspace: { directory: workspace, branch: "unit", head, unit } })

@@ -21,8 +21,16 @@ import type { Carry } from "./supervisor.ts"
 export const CARRY_CAP_MIB = 256
 export const CARRY_CAP_BYTES = CARRY_CAP_MIB * 1024 * 1024
 
-/** How long the setup command may run in the box (seconds). */
+/** How long the setup command may run in the box by default, and the most a caller may ask for (seconds). */
 export const SETUP_TIMEOUT_SECONDS = 300
+export const SETUP_TIMEOUT_MAX_SECONDS = 3600
+
+/** The setup command's time limit: the caller's setupTimeoutSeconds in 1..3600, or the default; refused otherwise. */
+export const setupTimeoutOf = (seconds?: number): Effect.Effect<number, BoxFailed> => {
+  const limit = Option.getOrElse(Option.fromUndefinedOr(seconds), () => SETUP_TIMEOUT_SECONDS)
+  if (Number.isInteger(limit) && limit >= 1 && limit <= SETUP_TIMEOUT_MAX_SECONDS) return Effect.succeed(limit)
+  return Effect.fail(new BoxFailed({ reason: `setupTimeoutSeconds must be an integer from 1 to ${SETUP_TIMEOUT_MAX_SECONDS} (got ${limit})` }))
+}
 /** How many of the setup log's last lines the failure reason carries. */
 const SETUP_TAIL_LINES = 20
 
@@ -168,16 +176,16 @@ export const carry = (instabox: Instabox, home: Run): Carry => {
       }),
     )
 
-  const setupIn = (box: BoxName, command: string) =>
+  const setupIn = (box: BoxName, command: string, limit: number) =>
     Effect.gen(function* () {
-      const ran = yield* execIn(box, "run setup in the box", ["sh", "-c", SETUP, "sh", command, String(SETUP_TIMEOUT_SECONDS)])
+      const ran = yield* execIn(box, "run setup in the box", ["sh", "-c", SETUP, "sh", command, String(limit)])
       if (ran.exitCode === 0) return
       const tail = yield* Effect.match(execIn(box, "read the setup log", ["sh", "-c", TAIL]), {
         onFailure: () => "",
         onSuccess: (read) => read.stdout.trim().slice(-4000),
       })
       let how = `exit ${ran.exitCode}`
-      if (ran.exitCode === 124) how = `timed out after ${SETUP_TIMEOUT_SECONDS}s`
+      if (ran.exitCode === 124) how = `timed out after ${limit}s`
       const said = Option.match(Option.liftPredicate(tail, (text) => text !== ""), { onNone: () => "", onSome: (text) => `: ${text}` })
       return yield* new BoxFailed({ reason: `setup failed: ${how}${said}` })
     })
@@ -219,7 +227,11 @@ export const carry = (instabox: Instabox, home: Run): Carry => {
           yield* inBox(box, "unpack the unit's files in the box", ["sh", "-c", UNIT_UNPACK])
         }
       }
-      for (const setup of Option.toArray(Option.fromUndefinedOr(config.setup))) yield* setupIn(box, setup)
+      const setup = Option.fromUndefinedOr(config.setup)
+      if (Option.isSome(setup)) {
+        const limit = yield* setupTimeoutOf(config.setupTimeoutSeconds)
+        yield* setupIn(box, setup.value, limit)
+      }
     })
 
   const branchHome = (box: BoxName, workspace: BoxWorkspace, head: string) =>
