@@ -12,8 +12,8 @@ const OFFERED = [
   "gemini-4-carbon-medium",
   "gemini-4-carbon-minimal",
   "gemini-4-neon-low",
-  "gemini-4-hydrogen-xhigh",
-  "gemini-4-hydrogen-high",
+  "gemini-helium-xhigh",
+  "gemini-helium-high",
   "gemini-fake",
   "claude-opus-5-5",
 ]
@@ -42,7 +42,7 @@ describe("agy's models as the host's catalogue", () => {
     expect(grouped).toEqual([
       ["gemini-4-carbon", ["high", "medium", "minimal"], "high"],
       ["gemini-4-neon", ["low"], "low"],
-      ["gemini-4-hydrogen", ["xhigh", "high"], "xhigh"],
+      ["gemini-helium", ["xhigh", "high"], "xhigh"],
       ["gemini-fake", [], "none"],
       ["claude-opus-5-5", [], "none"],
     ])
@@ -51,12 +51,12 @@ describe("agy's models as the host's catalogue", () => {
     expect(models.map((model) => [String(model.id), model.variants.map((variant) => String(variant.id))])).toEqual([
       ["gemini-4-carbon", ["high", "medium", "minimal"]],
       ["gemini-4-neon", ["low"]],
-      ["gemini-4-hydrogen", ["xhigh", "high"]],
+      ["gemini-helium", ["xhigh", "high"]],
       ["gemini-fake", []],
       ["claude-opus-5-5", []],
     ])
     expect(models.every((model) => model.providerID === "antigravity")).toBe(true)
-    expect(agyIdSplit("gemini-4-hydrogen-xhigh")).toEqual({ family: "gemini-4-hydrogen", effort: Option.some("xhigh") })
+    expect(agyIdSplit("gemini-helium-xhigh")).toEqual({ family: "gemini-helium", effort: Option.some("xhigh") })
   })
 
   test("the provider says the agent a start needs, and each model its catalogue name, context and prices", () => {

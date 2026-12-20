@@ -505,7 +505,7 @@ export const STORED = {
     ["gpt-5.6-luna", [0.2, 0.25, 0.02, 1.2]],
     ["gemini-4-neon", [2, 2, 0.2, 12]],
     ["gemini-4-carbon", [2, 2, 0.2, 12]],
-    ["gemini-4-hydrogen", [2, 2, 0.2, 12]],
+    ["gemini-helium", [2, 2, 0.2, 12]],
     ["gemini-4-argon", [2, 2, 0.2, 12]],
     ["deepseek-v4.1-flash", [0.15, 0, 0.003, 0.6]],
     ["deepseek-v4-pro", [0.66, 0, 0.022, 1.98]],

@@ -26,7 +26,7 @@ describe("agy's command line in a login's home", () => {
       expect(yield* cli.signIn(home, () => Effect.succeed(Option.some("good-code")))).toEqual(SignInEnd.cases.SignedIn.make({}))
       // The sign-in leaves its mark, which a server holding a worker for the login looks at (no agy runs for it).
       expect(Option.isSome(yield* cli.signedInAt(home))).toBe(true)
-      expect(yield* cli.models(home)).toEqual(ModelsRead.cases.Listed.make({ models: ["gemini-fake", "gemini-4-neon-high", "gemini-4-hydrogen-high"] }))
+      expect(yield* cli.models(home)).toEqual(ModelsRead.cases.Listed.make({ models: ["gemini-fake", "gemini-4-neon-high", "gemini-helium-high"] }))
       expect(yield* cli.signOut(home)).toBe(true)
       const starts = readFakeAgyLog(yield* fs.readFileString(log))
       expect(starts.length).toBeGreaterThanOrEqual(5)

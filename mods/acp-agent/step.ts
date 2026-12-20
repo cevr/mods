@@ -34,7 +34,7 @@ export interface StepUsage {
  */
 const CATALOGUE = new Map([
   ["gemini-4-neon", { name: "Gemini 4 Neon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-neon" } }],
-  ["gemini-4-hydrogen", { name: "Gemini 4 Hydrogen", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-hydrogen" } }],
+  ["gemini-helium", { name: "Gemini Helium", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-helium" } }],
   ["gemini-4-carbon", { name: "Gemini 4 Carbon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-carbon" } }],
   ["gemini-4-argon", { name: "Gemini 4 Argon", contextLimit: 1_048_576, pricedAs: { providerID: "google", modelID: "gemini-4-argon" } }],
 ])

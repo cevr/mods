@@ -187,8 +187,10 @@ describe("the Antigravity provider's usage is each agy login's agy usage --json"
 
   test("its data weighs agy's Gemini models as one family, three kinds, priced by their rows", () => {
     expect(familyOf([Antigravity.provider], "gemini-4-neon-high")).toBe("Gemini")
+    expect(familyOf([Antigravity.provider], "gemini-helium-high")).toBe("Gemini")
     expect(familyOf([Antigravity.provider], "gemini-3-pro")).toBe("gemini-3-pro")
     expect(kindsOf(Antigravity.provider)).toEqual(["input", "cacheRead", "output"])
     expect(priceOf([Antigravity.provider], "gemini-4-carbon")).toEqual(Option.some([2, 2, 0.2, 12]))
+    expect(priceOf([Antigravity.provider], "gemini-helium-high")).toEqual(Option.some([2, 2, 0.2, 12]))
   })
 })

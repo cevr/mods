@@ -1,7 +1,7 @@
 // The Google plan's three models weigh apart (unit google-plan-is-its-own-pool, part one). Antigravity's Gemini quota
-// is one meter for Gemini 4 Hydrogen, Neon and Carbon, drawn down by each model's API price (Google's rule, as reported
+// is one meter for Gemini Helium, Neon and Carbon, drawn down by each model's API price (Google's rule, as reported
 // in December 2026: input $1.50, $3 and $4 per million tokens). The pool counts an agy turn's tokens in Neon's units:
-// a Hydrogen token is half a Neon token, a Carbon token four thirds, and Neon (the default) counts as it always did.
+// a Helium token is half a Neon token, a Carbon token four thirds, and Neon (the default) counts as it always did.
 // Live (an agy turn) and backfill (a stored message) count alike. Old against new: no other provider's spends move.
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
@@ -10,7 +10,7 @@ import { turnSpends } from "@dotfiles/opencode-pool/antigravity/spends"
 import { PROVIDER as ANTHROPIC } from "@dotfiles/opencode-pool/anthropic/data"
 import { PROVIDER as CHATGPT } from "@dotfiles/opencode-pool/chatgpt/data"
 import { PROVIDER as GO } from "@dotfiles/opencode-pool/go/data"
-import { AccountId, reported, type Tokens } from "@dotfiles/opencode-pool/provider/domain"
+import { AccountId, priceOf, reported, type Tokens, weightOf } from "@dotfiles/opencode-pool/provider/domain"
 import { priorOf, spendOf } from "@dotfiles/opencode-pool/provider/worth"
 
 const PROVIDERS = [ANTHROPIC, CHATGPT, GO, AGY]
@@ -27,16 +27,24 @@ const stored = (integration: string, model: string): Tokens =>
   })).tokens
 
 describe("the Google plan's models weigh apart", () => {
-  test("an agy turn counts in Neon's units: Hydrogen 1/2, Neon 1, Carbon 4/3, whatever effort it ran at", () => {
+  test("an agy turn counts in Neon's units: Helium 1/2, Neon 1, Carbon 4/3, whatever effort it ran at", () => {
     expect(turnOn("gemini-4-neon-high")).toEqual(TOKENS)
-    expect(turnOn("gemini-4-hydrogen-high")).toEqual(scaled(1 / 2))
+    expect(turnOn("gemini-helium-high")).toEqual(scaled(1 / 2))
     expect(turnOn("gemini-4-carbon-medium")).toEqual(scaled(4 / 3))
     expect(turnOn("gemini-4-carbon")).toEqual(scaled(4 / 3))
   })
 
+  test("Helium takes the limits row and the weight its predecessor had, so its turn spends as that 1/2 row on the same usage sample", () => {
+    expect(priceOf([AGY], "gemini-helium")).toEqual(Option.some([2, 2, 0.2, 12]))
+    expect(priceOf([AGY], "gemini-helium-high")).toEqual(Option.some([2, 2, 0.2, 12]))
+    expect(weightOf(AGY, "gemini-helium-high")).toBe(1 / 2)
+    expect(turnOn("gemini-helium-high")).toEqual(scaled(1 / 2))
+    expect(stored("antigravity", "gemini-helium")).toEqual(turnOn("gemini-helium-high"))
+  })
+
   test("a stored agy message counts as the live turn does", () => {
     expect(stored("antigravity", "gemini-4-neon")).toEqual(TOKENS)
-    expect(stored("antigravity", "gemini-4-hydrogen")).toEqual(scaled(1 / 2))
+    expect(stored("antigravity", "gemini-helium")).toEqual(scaled(1 / 2))
     expect(stored("antigravity", "gemini-4-carbon-high")).toEqual(scaled(4 / 3))
   })
 
