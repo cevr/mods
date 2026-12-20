@@ -1,16 +1,16 @@
 /**
  * The live proof of the pool's box endpoint (bun cmd/pool/box-endpoint/prove.ts [--reuse <boxA>,<boxB>]): a SCRATCH home
- * server (the fork's SDK host with the real pool plugin, and the real Anthropic auth plugin, on scratch HOME and XDG
- * dirs, its pool store holding one fake login) against upstream stubs on loopback (the Anthropic messages wire,
- * streaming, and the Codex Responses wire), and two REAL instabox boxes of the smallest size: the pool's boxOpen gives
- * each a BoxToken and a real reverse forward on the home's ssh connection to it, and every request is made by curl
- * INSIDE a box (cmd/pool/box-endpoint/prove-host.ts, once per wire). Box B exists for the one check that needs another
- * box's live token.
+ * server (the fork's SDK host with the real pool plugin and the wire's auth plugin, on scratch HOME and XDG dirs, its
+ * pool store holding one fake login) against upstream stubs on one loopback port, and two REAL instabox boxes of the
+ * smallest size: the pool's boxOpen gives each a BoxToken and a real reverse forward on the home's ssh connection to it,
+ * and every request is made by curl INSIDE a box. prove-host.fixture.ts runs one home per wire (prove-wires.fixture.ts
+ * names them, in their providers' words); box B exists for the checks that need another box's live token.
  *
- * It prints one PASS/FAIL line per item (1 Anthropic stream through the pool, 2 refusals, 3 the Codex route, 4 a held
- * pool, 5 boxClose, 6 no credential in a box, C the box's OpenCode config parses) and exits 1 on any FAIL. It makes no
- * real provider request and reads no real login; the boxes it creates are removed at the end, whatever happened, and
- * `instabox ls` filtered to them is printed. Needs OPENCODE_DEV (the fork checkout) and a signed-in instabox.
+ * It prints one PASS/FAIL line per item (1 a streamed request through the pool, 2 refusals, 3 the second wire's route,
+ * 4 a held pool, 5 boxClose, 6 no credential in a box, C the box's OpenCode config parses) and exits 1 on any FAIL. It
+ * makes no real provider request and reads no real login; the boxes it creates are removed at the end, whatever
+ * happened, and `instabox ls` filtered to them is printed. Needs OPENCODE_DEV (the fork checkout) and a signed-in
+ * instabox.
  */
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
@@ -18,6 +18,7 @@ import * as BunServices from "@effect/platform-bun/BunServices"
 import { Clock, Config, Console, Effect, FileSystem, Match, Option, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { passWord, verdict, type Checked } from "./prove-read.ts"
+import { STUB_ENDPOINT_ENVS, WIRES } from "./prove-wires.fixture.ts"
 
 const SIZE = ["--vcpus", "2", "--mem-mib", "4096"]
 const Line = Schema.fromJsonString(Schema.Struct({ item: Schema.String, pass: Schema.Boolean, detail: Schema.String }))
@@ -69,17 +70,16 @@ const prove = Effect.gen(function* () {
   yield* fs.writeFileString(settings, toJson({ compilerOptions: { paths: { "pool-fixture-sdk": [path.join(fork, "packages/sdk/src/effect/index.ts")] } } }))
 
   const checked: Array<Checked> = []
-  for (const wire of ["anthropic", "codex"]) {
-    // A free loopback port for the stubs: the host's Anthropic plugin reads its endpoint from its environment at start.
+  for (const [wire] of WIRES.entries()) {
+    // A free loopback port for the stubs: a home's auth plugin reads its endpoint from its environment at start.
     const stubPort = yield* Effect.scoped(Effect.map(BunHttpServer.make({ hostname: "127.0.0.1", port: 0 }), (server) =>
       Match.value(server.address).pipe(Match.tag("UnixPathAddress", () => 0), Match.orElse((address) => address.port))))
     const ran = yield* Effect.scoped(Effect.gen(function* () {
-      const child = yield* spawner.spawn(ChildProcess.make(process.execPath, ["--tsconfig-override", settings, path.join(here, "prove-host.ts")], {
+      const child = yield* spawner.spawn(ChildProcess.make(process.execPath, ["--tsconfig-override", settings, path.join(here, "prove-host.fixture.ts")], {
         cwd: root, extendEnv: false, forceKillAfter: "3 seconds",
         env: {
           PATH: `${bin}:${search}`, HOME: home!, XDG_CONFIG_HOME: config!, XDG_DATA_HOME: data!, XDG_STATE_HOME: state!, XDG_CACHE_HOME: cache!, TMPDIR: temp!,
-          OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DEV: fork, PROVE_STUB_PORT: String(stubPort), ANTHROPIC_BASE_URL: `http://127.0.0.1:${stubPort}`, PROVE_WIRE: wire, PROVE_BASE: base, PROVE_BOX_A: boxA, PROVE_BOX_B: boxB,
-          PROVE_PLUGIN: path.join(root, "cmd/pool"), PROVE_AUTH: path.join(root, "cmd/anthropic-auth"),
+          OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_DEV: fork, PROVE_STUB_PORT: String(stubPort), ...Object.fromEntries(STUB_ENDPOINT_ENVS.map((name) => [name, `http://127.0.0.1:${stubPort}`])), PROVE_WIRE: String(wire), PROVE_ROOT: root, PROVE_BASE: base, PROVE_BOX_A: boxA, PROVE_BOX_B: boxB,
         },
       }))
       // Each item's line as it is checked, so a run that stalls shows where.
@@ -93,7 +93,7 @@ const prove = Effect.gen(function* () {
     }))
     const lines = ran.lines
     checked.push(...lines)
-    if (ran.code !== 0 && lines.every((line) => line.pass)) checked.push({ item: `run [${wire}]`, pass: false, detail: `exit ${ran.code}: ${ran.stderr.slice(-600)}` })
+    if (ran.code !== 0 && lines.every((line) => line.pass)) checked.push({ item: `run [wire ${wire}]`, pass: false, detail: `exit ${ran.code}: ${ran.stderr.slice(-600)}` })
   }
   return checked
 })
