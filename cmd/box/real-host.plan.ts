@@ -135,3 +135,38 @@ export const planOf = (workspace: string, unit: string, options: PlanOptions, se
   ],
 })
 
+
+/** A cell that says where its shell runs. */
+export const WHERE_CELL = `${SAID};\nsaid(await tools.shell({ command: "pwd", description: "where" }))`
+
+/** A cell that says where it runs and leaves the box's branch with no commit to carry home (its carry out fails). */
+export const UNCARRIED_CELL = `${SAID};\nsaid(await tools.shell({ command: "pwd; git checkout -q --orphan nothing-to-carry", description: "where" }))`
+
+/**
+ * Boxed workers whose sessions are deleted after their first cell ran in the box, each box's carry out failing: E at
+ * its hold (its turn still running), H once its turn ended (its hand-back under way).
+ */
+export const deletePlanOf = (workspace: string, limitMs: number): Plan => ({
+  limitMs,
+  deleteAtHold: { delete: "E" },
+  deleteAfterDone: ["H"],
+  children: [
+    { agent: "worker", box: { workspace }, script: { name: "E", steps: [{ tool: "kernel", input: { code: UNCARRIED_CELL } }, { hold: "delete", text: "E: done" }] } },
+    { agent: "worker", box: { workspace }, script: { name: "H", steps: [{ tool: "kernel", input: { code: UNCARRIED_CELL } }, { text: "H: done" }] } },
+  ],
+})
+
+/**
+ * The home killed while C's and F's boxes are being made, then started again: C's first cell is in flight at the kill
+ * (the host ends it interrupted), its next two are made after the restart and run in its box; F's session is deleted
+ * while the home is down.
+ */
+export const killedPlanOf = (workspace: string, limitMs: number): Plan => ({
+  limitMs,
+  stopWhenCreatingMs: 3_000,
+  deleteWhileDown: ["F"],
+  children: [
+    { agent: "worker", box: { workspace }, script: { name: "C", steps: [{ tool: "kernel", input: { code: WHERE_CELL } }, { tool: "kernel", input: { code: WHERE_CELL } }, { tool: "kernel", input: { code: WHERE_CELL } }, { text: "C: done" }] } },
+    { agent: "worker", box: { workspace }, script: { name: "F", steps: [{ tool: "kernel", input: { code: WHERE_CELL } }, { text: "F: done" }] } },
+  ],
+})

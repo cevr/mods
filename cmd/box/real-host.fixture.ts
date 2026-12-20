@@ -60,6 +60,18 @@ export const Plan = Schema.Struct({
   /** How many boxes are removed before the home restarts (a child that ended is handed back first). */
   restartAfterRemoves: Schema.optionalKey(Schema.Number),
   agents: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  /**
+   * A home killed while a box is being made: the first phase (REAL_HOST_PHASE=first) ends its own process (SIGKILL, so
+   * a create in flight goes on without it, as instabox's does) this long after a box is listed "creating"; the second
+   * (REAL_HOST_PHASE=second) is the home started again over the same database.
+   */
+  stopWhenCreatingMs: Schema.optionalKey(Schema.Number),
+  /** At each hold, the script whose session is deleted (then the hold is released). */
+  deleteAtHold: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  /** The scripts whose sessions are deleted once every child's last step was served (a hand-back may be under way). */
+  deleteAfterDone: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The scripts whose sessions are deleted while the home is down (a host without the plugins), before the second phase. */
+  deleteWhileDown: Schema.optionalKey(Schema.Array(Schema.String)),
   /** How long the run may take, ms. */
   limitMs: Schema.Number,
 })
@@ -190,6 +202,8 @@ interface Embedded {
     readonly create: (input: { readonly location: { readonly directory: string } }) => Promise<{ readonly id: string }>
     readonly prompt: (input: { readonly sessionID: string; readonly text: string }) => Promise<object>
     readonly context: (input: { readonly sessionID: string }) => Promise<object>
+    readonly remove: (input: { readonly sessionID: string }) => Promise<object>
+    readonly list: (input: { readonly parentID: string }) => Promise<{ readonly data: ReadonlyArray<{ readonly id: string }> }>
   }
   readonly experimental: { readonly session: { readonly wait: (input: { readonly sessionID: string }) => Promise<void> } }
   readonly close: () => Promise<void>
@@ -216,13 +230,13 @@ export const rootCell = (children: ReadonlyArray<Child>) =>
     "const started = []",
     ...children.map(
       (child) =>
-        `try { started.push(JSON.stringify(await tools.subagent(${toJson({
+        `try { const t0 = Date.now(); started.push(JSON.stringify(await tools.subagent(${toJson({
           agent: child.agent,
           model: Option.getOrElse(Option.fromUndefinedOr(child.model), () => MODEL),
           description: child.script.name,
           prompt: Option.getOrElse(Option.fromUndefinedOr(child.prompt), () => SCRIPT + toJson(child.script)),
           ...Option.match(Option.fromUndefinedOr(child.box), { onNone: () => ({}), onSome: (box) => ({ box }) }),
-        })}))) } catch (error) { started.push(${toJson(`refused ${child.script.name}: `)} + String(error?.message ?? error)) }`,
+        })}).then((said) => ({ ...said, startMs: Date.now() - t0 })))) } catch (error) { started.push(${toJson(`refused ${child.script.name}: `)} + String(error?.message ?? error)) }`,
     ),
     "started.join('\\n')",
   ].join(";\n")
@@ -284,7 +298,9 @@ const run = Effect.gen(function* () {
   const runs = plan.children.filter((child) => child.refused !== true)
   const scripted = runs.filter((child) => Option.isNone(Option.fromUndefinedOr(child.prompt)))
   const external = runs.filter((child) => Option.isSome(Option.fromUndefinedOr(child.prompt)))
-  const allDone = Effect.suspend(() => Effect.succeed(scripted.every((child) => seen.doneAt.has(child.script.name))))
+  // A child whose session the run deletes has no last step to wait for.
+  const deleted = new Set([...Object.values(Option.getOrElse(Option.fromUndefinedOr(plan.deleteAtHold), () => ({}))), ...Option.getOrElse(Option.fromUndefinedOr(plan.deleteWhileDown), (): ReadonlyArray<string> => [])])
+  const allDone = Effect.suspend(() => Effect.succeed(scripted.filter((child) => !deleted.has(child.script.name)).every((child) => seen.doneAt.has(child.script.name))))
   /** The session the root's cell started for each external child, by its description (the root's result says). */
   const Started = Schema.fromJsonString(Schema.Struct({ id: Schema.String, description: Schema.String }))
   const startedIds = Effect.sync(() =>
@@ -330,15 +346,75 @@ const run = Effect.gen(function* () {
         Effect.map(Option.match({ onNone: () => void problems.push(`timed out waiting for ${what}`), onSome: () => void 0 })),
       ),
     )
+  const phase = Option.getOrElse(yield* Config.option(Config.String("REAL_HOST_PHASE")), () => "both")
+  const firstFile = path.join(base, "first.json")
+  const Seeded = Schema.fromJsonString(Schema.Struct({ results: Result.fields.results, doneAt: Result.fields.doneAt, root: Schema.String }))
+  let rootId = ""
+  /** A box listed "creating" (the fake's meta.json says so). */
+  const creating = Effect.gen(function* () {
+    const dir = path.join(boxRoot, "boxes")
+    const names = yield* fs.readDirectory(dir)
+    const states = yield* Effect.forEach(names, (name) => fs.readFileString(path.join(dir, name, "meta.json")).pipe(Effect.orElseSucceed(() => "")))
+    return states.some((meta) => meta.includes('"creating"'))
+  }).pipe(Effect.orElseSucceed(() => false))
+  /** The root's child whose script is `name`'s (its context carries it), as the host lists them: its start need not have answered. */
+  const idOf = (opencode: Embedded, name: string) =>
+    Effect.gen(function* () {
+      const children = yield* call("the root's children were not listed", () => opencode.sessions.list({ parentID: rootId }))
+      for (const child of children.data) {
+        const said = toJson(yield* call("a child's context was not read", () => opencode.sessions.context({ sessionID: child.id })))
+        if (said.includes(toJson(`"name":${toJson(name)}`).slice(1, -1))) return Option.some(child.id)
+      }
+      return Option.none<string>()
+    }).pipe(Effect.orElseSucceed(() => Option.none<string>()))
+  const remove = (opencode: Embedded, name: string) =>
+    Effect.flatMap(idOf(opencode, name), (id) =>
+      Option.match(id, {
+        onNone: () => Effect.sync(() => void problems.push(`no session started for ${name}, so none deleted`)),
+        onSome: (sessionID) => call(`${name}'s session was not deleted`, () => opencode.sessions.remove({ sessionID })).pipe(Effect.asVoid),
+      }),
+    )
+  if (phase === "second") {
+    const first = yield* fs.readFileString(firstFile).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Seeded)))
+    for (const [name, results] of Object.entries(first.results)) seen.results.set(name, results)
+    for (const [name, at] of Object.entries(first.doneAt)) seen.doneAt.set(name, at)
+    rootId = first.root
+    // Deleted while the home is down: a host over the same database without the plugins deletes them.
+    const down = Option.getOrElse(Option.fromUndefinedOr(plan.deleteWhileDown), (): ReadonlyArray<string> => [])
+    if (down.length > 0)
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const bare = yield* openOn(sdk, { ...options, config: { ...options.config, content: toJson({ ...content, plugins: [] }) } })
+          for (const name of down) yield* remove(bare, name)
+        }),
+      )
+  }
   // First host: the root starts the children; the home restarts at the plan's hold.
-  let restarted = false
+  let restarted = phase === "second"
   let goneAt = Option.none<number>()
   yield* Effect.scoped(
     Effect.gen(function* () {
+      if (phase === "second") return
       const opencode = yield* openOn(sdk, options)
       const root = yield* call("the root was not made", () => opencode.sessions.create({ location: { directory: work } }))
+      rootId = root.id
       const rootScript: Script = { name: "root", steps: [{ tool: "kernel", input: { code: rootCell(plan.children) } }, { text: "root: done" }] }
       yield* call("the root's prompt was refused", () => opencode.sessions.prompt({ sessionID: root.id, text: SCRIPT + toJson(rootScript) }))
+      for (const ms of Option.toArray(Option.fromUndefinedOr(plan.stopWhenCreatingMs)).filter(() => phase === "first")) {
+        yield* until("a box being made", creating)
+        yield* Effect.sleep(`${ms} millis`)
+        yield* fs.writeFileString(firstFile, Schema.encodeSync(Seeded)({ results: Object.fromEntries(seen.results), doneAt: Object.fromEntries(seen.doneAt), root: rootId }))
+        // Killed, not closed: nothing of this home ends its work (a create in flight goes on, as instabox's does).
+        yield* Effect.sync(() => process.kill(process.pid, "SIGKILL"))
+        return yield* Effect.never
+      }
+      for (const [key, name] of Object.entries(Option.getOrElse(Option.fromUndefinedOr(plan.deleteAtHold), () => ({})))) {
+        const hold = yield* holdOf(seen, key)
+        const reached = yield* Effect.flatMap(left, (ms) => Deferred.await(hold.reached).pipe(Effect.timeoutOption(`${ms} millis`)))
+        if (Option.isNone(reached)) problems.push(`the hold ${key} was never reached`)
+        yield* remove(opencode, name)
+        yield* Deferred.succeed(hold.released, void 0)
+      }
       for (const key of Option.toArray(Option.fromUndefinedOr(plan.restartAt))) {
         const hold = yield* holdOf(seen, key)
         const reached = yield* Effect.flatMap(left, (ms) => Deferred.await(hold.reached).pipe(Effect.timeoutOption(`${ms} millis`)))
@@ -350,13 +426,14 @@ const run = Effect.gen(function* () {
       }
       if (Option.isNone(Option.fromUndefinedOr(plan.restartAt))) {
         yield* until("every child's last step", allDone)
+        for (const name of Option.getOrElse(Option.fromUndefinedOr(plan.deleteAfterDone), (): ReadonlyArray<string> => [])) yield* remove(opencode, name)
         yield* externalsOn(opencode)
         yield* until("every box gone", boxesGone)
         goneAt = Option.some(yield* Clock.currentTimeMillis)
       }
     }),
   )
-  for (const key of Option.toArray(Option.fromUndefinedOr(plan.restartAt))) {
+  for (const key of [...Option.toArray(Option.fromUndefinedOr(plan.restartAt)), ...Option.toArray(Option.fromUndefinedOr(plan.stopWhenCreatingMs)).filter(() => phase === "second").map(() => "home killed")]) {
     // The home restarts over the same database: a new host, then the hold is released.
     restarted = true
     yield* Effect.scoped(

@@ -13,96 +13,16 @@
 // - D, the same worker unboxed: its direct shell call's answer, the one A's must equal.
 // Each child gets exactly one create and its box one rm, after its work.
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Config, Deferred, Effect, Fiber, FileSystem, Option, Path, Schema, Stream } from "effect"
+import { Deferred, Effect, FileSystem, Option, Schema } from "effect"
 import { describe, expect, it } from "effect-bun-test"
-import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { hangGuard } from "../../tests/hang-guard.ts"
-import { gitInit } from "../../tests/git-repo.ts"
-import { scratchInput } from "../../tests/read-path.ts"
-import { checkoutBun } from "../../tests/scratch-child.ts"
-import { fakeCli } from "./fixtures/fake-cli.ts"
-import type { Result } from "./real-host.fixture.ts"
+import { boot, nameAfter, type Ran, resultsOf } from "./real-host.boot.ts"
 import { planOf } from "./real-host.plan.ts"
-import { Result as ResultSchema } from "./real-host.fixture.ts"
 
 /** How long one run may take before it is stopped. */
 const LIMIT_MS = 300_000
 /** How long a fake create stays "creating": the first cell asks for its worker's place meanwhile. */
 const CREATE_MS = 3_000
-
-const CALL = Schema.fromJsonString(Schema.Struct({ at: Schema.Number, argv: Schema.Array(Schema.String), exit: Schema.Number }))
-const decodeCall = Schema.decodeUnknownOption(CALL)
-
-const text = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.mkString)
-
-interface Ran {
-  readonly result: Result
-  readonly calls: ReadonlyArray<{ readonly at: number; readonly argv: ReadonlyArray<string>; readonly exit: number }>
-  readonly boxRoot: string
-  readonly workspace: string
-  readonly homeLog: string
-  readonly said: string
-}
-
-/** One run of the real host over the fake boxes. */
-const boot = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const path = yield* Path.Path
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const fork = yield* Config.String("OPENCODE_DEV")
-  const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "box-real-host-" }))
-  const home = path.join(base, "home")
-  const workspace = path.join(base, "workspace")
-  const unit = path.join(base, "unit")
-  const boxRoot = path.join(base, "fake-instabox")
-  yield* fs.makeDirectory(home, { recursive: true })
-  yield* fs.makeDirectory(unit, { recursive: true })
-  yield* fs.makeDirectory(workspace, { recursive: true })
-  yield* Effect.sync(() => gitInit(workspace, ["-q", "-b", "unit"]))
-  yield* fs.writeFileString(path.join(workspace, "a.txt"), "home side\n")
-  const git = (...argv: ReadonlyArray<string>) =>
-    Effect.flatMap(spawner.spawn(ChildProcess.make("git", ["-C", workspace, "-c", "user.name=Home", "-c", "user.email=home@example.invalid", ...argv], { forceKillAfter: "5 seconds" })), (child) =>
-      Effect.zipWith(text(child.stdout), child.exitCode, (out) => out.trim()),
-    ).pipe(Effect.scoped)
-  yield* git("add", "a.txt")
-  yield* git("commit", "-q", "-m", "first")
-  const planFile = path.join(base, "plan.json")
-  yield* fs.writeFileString(planFile, Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(planOf(workspace, unit, { limitMs: LIMIT_MS - 30_000 })))
-  const { argv, cwd, env } = checkoutBun("cmd/box/real-host.fixture.ts", {
-    scratch: {
-      HOME: home,
-      TMPDIR: base,
-      XDG_CONFIG_HOME: path.join(home, ".config"),
-      XDG_DATA_HOME: path.join(home, ".local/share"),
-      XDG_STATE_HOME: path.join(home, ".local/state"),
-      XDG_CACHE_HOME: path.join(home, ".cache"),
-      REAL_HOST_BASE: base,
-      REAL_HOST_PLAN: planFile,
-      REAL_HOST_BOXES: boxRoot,
-    },
-    external: { REAL_HOST_FORK: path.resolve(fork) },
-    values: { OPENCODE_DISABLE_MODELS_FETCH: "1" },
-  })
-  const searched = Option.getOrElse(Option.fromUndefinedOr(env["PATH"]), () => "/usr/bin:/bin")
-  const bin = yield* fakeCli(boxRoot, searched)
-  yield* fs.writeFileString(path.join(boxRoot, "create-delay-ms"), String(CREATE_MS))
-  const [bun = "bun", ...args] = argv
-  const child = yield* spawner.spawn(
-    ChildProcess.make(bun, args, { cwd, env: { ...env, PATH: `${bin}:${searched}` }, extendEnv: false, stdin: "ignore", forceKillAfter: "3 seconds" }),
-  )
-  const output = yield* Effect.all([text(child.stdout), text(child.stderr)], { concurrency: 2 }).pipe(Effect.forkScoped)
-  const code = yield* child.exitCode.pipe(Effect.timeoutOption(`${LIMIT_MS} millis`))
-  const [stdout, stderr] = Option.getOrElse(yield* Fiber.join(output).pipe(Effect.timeoutOption("5 seconds")), () => ["", ""])
-  const said = `exit ${Option.getOrElse(Option.map(code, String), () => "none: past its time")}\n${stdout}\n${stderr}`.slice(-6000)
-  const file = path.join(base, "result.json")
-  if (!(yield* fs.exists(scratchInput(file)))) return yield* Effect.die(`the real host run wrote no result: ${said}`)
-  const result = yield* fs.readFileString(scratchInput(file)).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(ResultSchema))))
-  const log = yield* fs.readFileString(path.join(boxRoot, "calls.log")).pipe(Effect.orElseSucceed(() => ""))
-  const calls = log.split("\n").flatMap((line) => Option.toArray(decodeCall(line)))
-  const homeLog = yield* git("log", "--format=%s", "-3")
-  const ran: Ran = { result, calls, boxRoot, workspace, homeLog, said }
-  return ran
-}).pipe(Effect.scoped, Effect.orDie)
 
 /** The one boot, shared by every test: the first starts it, the rest wait for it. */
 const shared = { boot: Option.none<Deferred.Deferred<Ran>>() }
@@ -110,12 +30,10 @@ const ran = Effect.gen(function* () {
   if (Option.isSome(shared.boot)) return yield* Deferred.await(shared.boot.value)
   const started = yield* Deferred.make<Ran>()
   shared.boot = Option.some(started)
-  yield* Deferred.complete(started, boot)
+  yield* Deferred.complete(started, boot({ plan: (workspace, unit) => planOf(workspace, unit, { limitMs: LIMIT_MS - 30_000 }), createMs: CREATE_MS, limitMs: LIMIT_MS }))
   return yield* Deferred.await(started)
 })
 
-const resultsOf = (run: Ran, name: string) => Option.getOrElse(Option.fromUndefinedOr(run.result.results[name]), () => [])
-const nameAfter = (argv: ReadonlyArray<string>, flag: string) => argv[argv.indexOf(flag) + 1] ?? ""
 
 describe("a boxed child on the real host, with every plugin daily installs", () => {
   it.live.layer(BunServices.layer)(
