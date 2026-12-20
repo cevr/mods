@@ -2,7 +2,8 @@
 // a changed prefix changed first, per host and day (the unexplained part is
 // the check: a miss inside the lifetime that no wait explains), and per
 // session-hour. `scripts/cache-ledger.ts` prints it. Hours and days are UTC.
-import { formatTokens } from "./line.ts"
+import { Option } from "effect"
+import { formatAge, formatTokens } from "./line.ts"
 import { UNEXPLAINED, type Cause, type LedgerLine } from "./request-log.ts"
 
 export interface Tally {
@@ -35,6 +36,8 @@ export interface Summary {
   /** The first changed segment of the `prefix`, `login` and `compaction` misses that name one, message indexes folded. */
   readonly bySegment: ReadonlyArray<readonly [string, Tally]>
   readonly byHostDay: ReadonlyArray<HostDay>
+  /** The shortest and longest breakpoint lifetimes of the `mixed-ttl` rows in the window. */
+  readonly mixedTtls: ReadonlyArray<{ readonly shortMs: number; readonly longMs: number }>
   /** Most written first. */
   readonly sessionHours: ReadonlyArray<SessionHour>
 }
@@ -53,10 +56,19 @@ export const summarize = (lines: ReadonlyArray<LedgerLine>, since: number, host?
   const segments = new Map<string, Tally>()
   const days = new Map<string, { host: string; day: string; write: number; unexplained: number }>()
   const hours = new Map<string, { host: string; sessionID: string; hour: string; write: number; byCause: Partial<Record<Cause, number>> }>()
+  const mixed = new Map<string, { shortMs: number; longMs: number }>()
   let write = 0
   for (const line of kept) {
     write += line.write
     causes.set(line.cause, add(causes.get(line.cause), line.write))
+    if (line.cause === "mixed-ttl") {
+      const before = Option.fromUndefinedOr(line.previousBreakpoints)
+      if (Option.isSome(before) && before.value.length > 0) {
+        const ttls = before.value.map((breakpoint) => breakpoint.ttlMs)
+        const pair = { shortMs: Math.min(...ttls), longMs: Math.max(...ttls) }
+        mixed.set(`${pair.shortMs}/${pair.longMs}`, pair)
+      }
+    }
     if (line.change !== undefined && line.cause !== "expired") {
       const key = segmentKey(line.change.segment)
       segments.set(key, add(segments.get(key), line.write))
@@ -81,11 +93,20 @@ export const summarize = (lines: ReadonlyArray<LedgerLine>, since: number, host?
     byCause: byWrite(causes),
     bySegment: byWrite(segments),
     byHostDay: [...days.values()].sort((a, b) => a.host.localeCompare(b.host) || a.day.localeCompare(b.day)),
+    mixedTtls: [...mixed.values()].sort((a, b) => a.shortMs - b.shortMs || a.longMs - b.longMs),
     sessionHours: [...hours.values()].sort((a, b) => b.write - a.write),
   }
 }
 
 const tallyText = ([name, tally]: readonly [string, Tally]) => `  ${name.padEnd(28)} ${formatTokens(tally.write).padStart(6)}  ${tally.steps} steps`
+
+/** `mixed-ttl` reads `expired: mixed ttl (5m, 1h)`: the shortest and longest breakpoint lifetimes that expired apart. */
+const causeLabel = (summary: Summary, cause: Cause): string => {
+  if (cause !== "mixed-ttl") return cause
+  const lifetimes = summary.mixedTtls.map((pair) => `${formatAge(pair.shortMs)}, ${formatAge(pair.longMs)}`)
+  if (lifetimes.length === 0) return "expired: mixed ttl"
+  return `expired: mixed ttl (${lifetimes.join("; ")})`
+}
 
 /** The summary as the script prints it, with the `top` session-hours and segments. */
 export const render = (summary: Summary, top: number): string => {
@@ -93,7 +114,7 @@ export const render = (summary: Summary, top: number): string => {
   return [
     `cache writes: ${formatTokens(summary.write)} tokens over ${summary.lines} requests`,
     "by cause:",
-    ...summary.byCause.map(tallyText),
+    ...summary.byCause.map(([cause, tally]) => tallyText([causeLabel(summary, cause), tally])),
     "unexplained (login, prefix, unchanged) per host and day:",
     ...summary.byHostDay.map((day) => `  ${day.host.padEnd(16)} ${day.day}  ${formatTokens(day.unexplained).padStart(6)} of ${formatTokens(day.write)}`),
     ...(summary.bySegment.length === 0 ? [] : ["first changed segment:", ...summary.bySegment.slice(0, top).map(tallyText)]),
