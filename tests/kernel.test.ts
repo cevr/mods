@@ -268,7 +268,7 @@ describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
       })
       const [cell] = toolParts(result.messages)
       const text = (cell!.state.content ?? []).map((part) => part.text ?? "").join("")
-      expect(text).toMatch(/^refused: It is the Sabbath; agent work resumes at Oct 31, 2026, 6:\d{2}:\d{2} PM EDT/)
+      expect(text).toMatch(/^refused: It is the Sabbath; agent work resumes at Oct 31, 2026, 5:5\d:\d{2} PM EDT/)
       expect(text).toContain("No agent starts now.")
       // The guard wrote the refused call to the host's ledger (its scratch store), as a denied event naming the tool.
       const denied = ledgerEvents(result.base).filter((event) => event.kind === "denied")
