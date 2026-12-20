@@ -61,7 +61,7 @@ export const childrenChecked = (ran: Ran): ReadonlyArray<Checked> => {
     check("A's cell's shell, write, read, edit, glob, grep and job ran in its box", inBox(ran, tools) && ["alpha", "w.txt", "beta", "job-ran"].every((word) => tools.includes(word)), tools),
     check("A's binding from its first cell is read in its next (the box's kernel kept it)", tools.includes('"kept":"42"'), tools),
     check("A's cell after the home restart ran", after.includes("after the restart"), after),
-    check("A's kernel worker was carried in once, not again after the home restart", (resultsOf(ran, "A")[4] ?? "").includes("installs after the first cell: 0"), resultsOf(ran, "A")[4] ?? ""),
+    check("A's kernel worker was carried in once, not again after the home restart", /newer than the first cell: \[[^\]]*\]/.test(resultsOf(ran, "A")[4] ?? "") && !/newer than the first cell: \[[^\]]*VERSION/.test(resultsOf(ran, "A")[4] ?? ""), resultsOf(ran, "A")[4] ?? ""),
     check("A's commit came home", ran.homeLog.split("\n").includes("box commit"), ran.homeLog),
     check("B's direct shell, write, read, edit, glob and grep ran in its box", b.length >= 6 && b.every((said) => !said.includes("box:")) && inBox(ran, b[0] ?? "") && (b[2] ?? "").includes("alpha") && (b[5] ?? "").includes("beta"), b.join("\n")),
   ]

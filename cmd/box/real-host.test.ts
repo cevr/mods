@@ -151,8 +151,9 @@ describe("a boxed child on the real host, with every plugin daily installs", () 
         expect(out["job"]).toContain(run.boxRoot + "/boxes/box-")
         // A binding of its first cell is read in the next: the box's kernel kept it.
         expect(out["kept"]).toBe("42")
-        // The kernel worker was carried in once: none installed after the first cell, the home restart included.
-        expect(resultsOf(run, "A")[4] ?? "").toContain("installs after the first cell: 0")
+        // The kernel worker was carried in once: no VERSION written after the first cell, the home restart included.
+        expect(resultsOf(run, "A")[4] ?? "").toMatch(/newer than the first cell: \[[^\]]*\]/)
+        expect(resultsOf(run, "A")[4] ?? "").not.toMatch(/newer than the first cell: \[[^\]]*VERSION/)
         expect(after).toContain("after the restart")
         const fs = yield* FileSystem.FileSystem
         expect(yield* fs.exists(run.workspace + "/w.txt")).toBe(false)

@@ -37,8 +37,11 @@ export const TOOLS_CELL = [
   "JSON.stringify(out)",
 ].join(";\n")
 
-/** How many kernel worker installs in the box are newer than the first cell's mark: 0, it is carried in once. */
-export const SECOND_INSTALL = 'echo "installs after the first cell: $(find "$HOME/.box/kernel" -mindepth 1 -maxdepth 1 -newer "$HOME/first-cell-mark" | wc -l | tr -d " ")"'
+/**
+ * What in the box's worker folder is newer than the first cell's mark. A carry in writes VERSION last (worker.ts
+ * INSTALL), so a worker carried in again names it; a version folder alone moved by its own use is not a second carry.
+ */
+export const SECOND_INSTALL = 'echo "newer than the first cell: [$(find "$HOME/.box/kernel" -mindepth 1 -maxdepth 1 -newer "$HOME/first-cell-mark" -exec basename {} \\; | tr "\\n" " ")]"'
 
 export const COMMIT = "git add -A && git -c user.name=boxed -c user.email=boxed@example.invalid commit -q -m 'box commit' && git rev-parse HEAD"
 
