@@ -12,7 +12,7 @@ import { Tool } from "@opencode/plugin/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
-import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect"
+import { Config, Context, Effect, FileSystem, Layer, Match, Option, Path, Schema } from "effect"
 import { carry } from "@dotfiles/opencode-box/carry"
 import { dirRunner, dirTunnel } from "@dotfiles/opencode-box/dir.fixture"
 import { fakeInstabox } from "@dotfiles/opencode-box/fake"
@@ -33,7 +33,6 @@ import { BOX_RULES, type Sessions, wire } from "./server.ts"
 const PARENT = "ses_parent"
 const CHILD = "ses_child"
 /** A variable only the home has: a cell in the box never sees it. */
-const HOME_ONLY = "BOX_LAW_HOME_ONLY"
 
 const contextOf = (session: string): Tool.Context => ({
   sessionID: Schema.decodeUnknownSync(Session.ID)(session),
@@ -82,7 +81,7 @@ const worldWith = (answering: Answering) => Effect.gen(function* () {
   yield* ok(run, workspace, "git", "commit", "-q", "-m", "first")
   const boxRoot = path.join(dir, "boxes")
   const inDir = yield* dirRunner(boxRoot)
-  const fake = fakeInstabox({ run: (box, argv, stdin) => Option.match(answering(argv), { onNone: () => inDir(box, argv, stdin), onSome: Effect.succeed }), tunnel: yield* dirTunnel(boxRoot) })
+  const fake = fakeInstabox({ run: (box, argv, stdin) => Option.match(answering(argv), { onNone: () => inDir(box, argv, stdin), onSome: Effect.succeed }), tunnel: yield* dirTunnel(boxRoot, yield* Config.String("PATH").pipe(Config.withDefault("/usr/bin:/bin"))) })
   const boxes = Context.get(yield* Layer.build(layer(fake, { cap: 2, carry: carry(fake, run) })), Boxes)
   const scratch = path.join(dir, "scratch")
   yield* fs.makeDirectory(scratch)
@@ -109,13 +108,25 @@ const subagentTool: Tool.Info["execute"] = (_input, context) =>
 /** One step of a cell program: its source (ending in a value), and what it must show where. */
 type Step = "write" | "spawn" | "env" | "read" | "subagent"
 const STEPS: ReadonlyArray<Step> = ["write", "spawn", "env", "read", "subagent"]
-const SOURCE: Readonly<Record<Step, string>> = {
+/** The step's source; `homeOnly` names a variable of the home's environment the box's has not. */
+const sourceOf = (homeOnly: string): Readonly<Record<Step, string>> => ({
   write: '(writeFileSync("cell-wrote", "x"), writeFileSync("a.txt", "box side\\n"), "wrote")',
   spawn: 'Bun.spawnSync(["/bin/sh", "-c", "pwd > cell-spawned"]).exitCode',
-  env: '[process.env.HOME, process.env.' + HOME_ONLY + ' ?? "absent"].join("|")',
+  env: '[process.env.HOME, process.env.' + homeOnly + ' ?? "absent"].join("|")',
   read: '(await tools.read({ path: "a.txt" })).content',
   subagent: 'JSON.stringify(await tools.subagent({ agent: "worker", prompt: "hello" }))',
-}
+})
+
+/**
+ * A variable the home's environment has and a box's never does (it carries only HOME and PATH; bun itself gives any
+ * process a NODE_ENV): read from `env` at home.
+ */
+const homeOnlyOf = (run: Run, cwd: string) =>
+  Effect.map(ok(run, cwd, "/usr/bin/env"), (listed) => {
+    const name = listed.split("\n").map((line) => line.slice(0, line.indexOf("="))).find((each) => /^[A-Z][A-Z0-9_]*$/.test(each) && !["HOME", "PATH", "PWD", "OLDPWD", "SHLVL", "_", "NODE_ENV"].includes(each))
+    expect(name).toBeDefined()
+    return Option.getOrElse(Option.fromUndefinedOr(name), () => "")
+  })
 
 /** Every order of the five steps, a sample of them: the identity, its reverse, and three seeded shuffles. */
 const orders = (): ReadonlyArray<ReadonlyArray<Step>> => {
@@ -139,7 +150,7 @@ describe("a boxed child's kernel", () => {
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const { run, workspace, unit, boxes, fake, boxRoot, bundle } = yield* world
-      yield* Effect.sync(() => void (process.env[HOME_ONLY] = "1"))
+      const SOURCE = sourceOf(yield* homeOnlyOf(run, workspace))
       const memory = memorySessions()
       const wired = yield* wire(memory.sessions, externalsOf(boxes, run, bundle))
       yield* wired.start(subagentTool)({ agent: "worker", prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
@@ -149,13 +160,13 @@ describe("a boxed child's kernel", () => {
       const box = boxRoot + "/" + boxNameOf(CHILD)
       const boxWorkspace = box + "/workspace"
       // The kernel's placer over the plugin, as cmd/kernel asks it over the RPC.
-      const place = placeOver({ ask: (session, program) => wired.place(session, program), metadata: () => Effect.succeed({}) })
+      const place = placeOver({ ask: (session, program) => wired.place(session, program), marked: () => Effect.succeed(false) })
       const reachedHome: Array<string> = []
       const call: Cell["call"] = (name, input) =>
         Effect.gen(function* () {
           if (name === "read") {
             const answered = yield* wired.routed("read", () => Effect.sync(() => (reachedHome.push("read"), { output: "home", content: "home" })))(Schema.decodeUnknownSync(Schema.Struct({ path: Schema.String }))(input), contextOf(CHILD))
-            return { content: answered.content === undefined ? "" : JSON.stringify(answered.content) }
+            return { content: Option.getOrElse(Option.fromUndefinedOr(answered.content), () => "") }
           }
           if (name === "subagent") return yield* Effect.sync(() => (reachedHome.push("subagent"), { sessionID: "ses_home_child", description: "started at home", status: "running" }))
           return yield* Effect.fail(new CallFailed({ message: "no tool " + name }))
@@ -168,14 +179,14 @@ describe("a boxed child's kernel", () => {
       const workers = Context.get(yield* Layer.build(ProcessWorkers.layer({ timeoutMs: 30_000, place })), Workers)
       for (const order of orders()) {
         yield* workers.start(session, workspace)
-        const source = ['import { writeFileSync } from "node:fs"', "const said = []", ...order.map((step) => "said.push(" + JSON.stringify(step) + " + '=' + String(await (async () => { return " + SOURCE[step] + " })()))"), 'said.join("\\n")'].join("\n")
+        const source = ['import { writeFileSync } from "node:fs"', "const said = []", ...order.map((step) => "said.push('" + step + "' + '=' + String(await (async () => { return " + SOURCE[step] + " })()))"), 'said.join("\\n")'].join("\n")
         const ran = yield* workers.evaluate(session, { source, tools, call })
         expect([order.join(","), ran.ok]).toEqual([order.join(","), true])
         const lines = new Map(ran.display.trim().split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)] as const))
         // The environment: the box's HOME, none of the home's variables.
         expect(lines.get("env")).toBe(box + "|absent")
         // tools.read reads the box: after the cell's own write it reads that, before it the box's clone of the branch.
-        expect(lines.get("read")).toContain(order.indexOf("write") < order.indexOf("read") ? "box side" : "home side")
+        expect(lines.get("read")).toContain(Match.value(order.indexOf("write") < order.indexOf("read")).pipe(Match.when(true, () => "box side"), Match.orElse(() => "home side")))
         // The handle of the child the home server started.
         expect(lines.get("subagent")).toContain('"sessionID":"ses_home_child"')
         yield* workers.stop(session)
@@ -214,7 +225,6 @@ describe("a boxed child's kernel", () => {
       expect(fake.boxes.size).toBe(0)
       expect(yield* ok(run, workspace, "git", "log", "--format=%s", "-1")).toBe("from-the-cell")
       expect(yield* fs.readFileString(unit + "/round-1-request.md")).toBe("ready from the box\n")
-      yield* Effect.sync(() => void delete process.env[HOME_ONLY])
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   120_000)
 
@@ -237,7 +247,7 @@ describe("a boxed child's kernel", () => {
       const wired = yield* wire(memorySessions().sessions, externalsOf(boxes, run, bundle))
       yield* wired.start(subagentTool)({ agent: "worker", prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
       expect(yield* wired.place(CHILD, "program")).toEqual({ refused: NO_BUN })
-      const workers = Context.get(yield* Layer.build(ProcessWorkers.layer({ timeoutMs: 5_000, place: placeOver({ ask: (session, program) => wired.place(session, program), metadata: () => Effect.succeed({}) }) })), Workers)
+      const workers = Context.get(yield* Layer.build(ProcessWorkers.layer({ timeoutMs: 5_000, place: placeOver({ ask: (session, program) => wired.place(session, program), marked: () => Effect.succeed(false) }) })), Workers)
       expect((yield* Effect.flip(workers.start(KernelSessionId.make(CHILD), workspace))).message).toBe(NO_BUN)
       expect(fake.calls.some((each) => each.op === "exec" && (each.argv ?? []).includes("install"))).toBe(false)
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),

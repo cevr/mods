@@ -7,16 +7,17 @@ import { runner } from "./process/run.ts"
 
 /**
  * The `tunnel` of fakeInstabox over the same scratch directories: the box command runs in <root>/<box> with a clean
- * environment whose HOME is that directory (ssh carries none of the home's variables), for as long as it lives.
+ * environment whose HOME is that directory (ssh carries none of the home's variables) and whose PATH is `searched`
+ * (where the box finds bun), for as long as it lives.
  */
-export const dirTunnel = Effect.fnUntraced(function* (root: string) {
+export const dirTunnel = Effect.fnUntraced(function* (root: string, searched: string) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   return (box: BoxName, argv: ReadonlyArray<string>): Effect.Effect<ReadonlyArray<string>, InstaboxFailure> =>
     Effect.gen(function* () {
       const home = path.join(root, box)
       yield* fs.makeDirectory(home, { recursive: true }).pipe(Effect.mapError((error) => new InstaboxFailure({ kind: "exec-failed", message: error.message })))
-      const command: ReadonlyArray<string> = ["/usr/bin/env", "-i", `HOME=${home}`, `PATH=${process.env.PATH ?? "/usr/bin:/bin"}`, "/bin/sh", "-c", `cd "$HOME" && exec ${argv.map(quote).join(" ")}`]
+      const command: ReadonlyArray<string> = ["/usr/bin/env", "-i", `HOME=${home}`, `PATH=${searched}`, "/bin/sh", "-c", `cd "$HOME" && exec ${argv.map(quote).join(" ")}`]
       return command
     })
 })

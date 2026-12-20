@@ -92,7 +92,8 @@ export const layer = (ctx: Plugin.Context) => {
         Effect.flatMap(decodeWorkspace),
         Effect.mapError(() => new SessionFailed({ message: "box: this worker runs in its box, and the box plugin did not say where its workspace is; agy never starts on the home host" })),
       )
-      if (answer.refused !== undefined) return yield* new SessionFailed({ message: answer.refused })
+      const refused = Option.fromUndefinedOr(answer.refused)
+      if (Option.isSome(refused)) return yield* new SessionFailed({ message: refused.value })
       return yield* Option.match(Option.fromUndefinedOr(answer.workspace), {
         onNone: () => Effect.fail(new SessionFailed({ message: "box: this worker runs in its box, and its box has no workspace yet" })),
         onSome: (workspace) => Effect.succeed(Option.some(workspace)),

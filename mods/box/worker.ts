@@ -7,7 +7,7 @@
 // box with no bun is refused by name. Bindings a boxed worker keeps are in the box (.box/kernel/kept): the worker
 // writes its own file and cannot reach a home path; they last as long as the box, through a home restart, and go at
 // hand-back with it.
-import { Effect, FileSystem, Option, Path } from "effect"
+import { Effect, FileSystem, Option, Path, Schema } from "effect"
 import type { Run } from "./process/run.ts"
 import { BoxFailed } from "./service.ts"
 import { sha256Hex } from "./sha256.ts"
@@ -69,7 +69,12 @@ printf '%s' "$1" > ${BOX_KERNEL}/VERSION`
 /** The words of a box with no bun. */
 export const NO_BUN = "box: the box has no bun, so the kernel worker cannot run there (start it from a snapshot or template that has bun)"
 
-const failed = (what: string) => (reason: unknown) => new BoxFailed({ reason: `${what}: ${String(reason)}` })
+const failed = (what: string) => (error: { readonly message: string }) => new BoxFailed({ reason: `${what}: ${error.message}` })
+
+/** The bundle's package.json: the parser, at the version this tree has. */
+const encodeManifest = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Struct({ name: Schema.String, private: Schema.Boolean, type: Schema.String, dependencies: Schema.Record(Schema.String, Schema.String) })),
+)
 
 /** The kernel's worker directory in this tree. */
 const kernelWorker = (path: Path.Path) => path.fromFileUrl(new URL("../kernel/worker/", import.meta.url))
@@ -85,11 +90,11 @@ export const buildBundle = (home: Run, scratch: string) =>
     if (built.exitCode !== 0) return yield* new BoxFailed({ reason: `bun build of the kernel worker: exit ${built.exitCode} ${built.stderr.trim()}` })
     yield* fs.copyFile(path.join(source, "psycho-prelude.psycho.txt"), path.join(stage, "psycho-prelude.psycho.txt")).pipe(Effect.mapError(failed("the psychoscript prelude")))
     // The parser as this tree resolves it: its package, and the folder its own dependencies sit in beside it.
-    const entry = yield* Effect.try({ try: () => Bun.resolveSync("oxc-parser", source), catch: failed("oxc-parser") })
+    const entry = yield* Effect.try({ try: () => Bun.resolveSync("oxc-parser", source), catch: () => new BoxFailed({ reason: `oxc-parser: not resolvable from ${source}` }) })
     const parser = yield* fs.realPath(path.dirname(path.dirname(entry))).pipe(Effect.mapError(failed("oxc-parser")))
     const manifest = yield* fs.readFileString(path.join(parser, "package.json")).pipe(Effect.mapError(failed("oxc-parser's package.json")))
     const parserVersion = Option.getOrElse(Option.fromNullishOr(/"version"\s*:\s*"([^"]+)"/.exec(manifest)?.[1]), () => "*")
-    const packageJson = `${JSON.stringify({ name: "opencode-kernel-worker", private: true, type: "module", dependencies: { "oxc-parser": parserVersion } })}\n`
+    const packageJson = `${encodeManifest({ name: "opencode-kernel-worker", private: true, type: "module", dependencies: { "oxc-parser": parserVersion } })}\n`
     yield* fs.writeFileString(path.join(stage, "package.json"), packageJson).pipe(Effect.mapError(failed("the bundle's package.json")))
     yield* fs.symlink(path.dirname(parser), path.join(stage, "node_modules")).pipe(Effect.mapError(failed("the parser's folder")))
     const held = yield* Effect.forEach(["program.js", "psycho-program.js", "psycho-prelude.psycho.txt", "package.json"], (name) =>

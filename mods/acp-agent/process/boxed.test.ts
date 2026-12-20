@@ -96,7 +96,7 @@ describe("an agy worker in a box", () => {
       yield* Ref.set(seen.lane, dir)
       const unready = yield* said(workers, UNREADY, "SAY-CWD")
       expect(Exit.isFailure(unready.exit)).toBe(true)
-      expect(String(Exit.isFailure(unready.exit) ? unready.exit.cause : "")).toContain(BOX_REFUSED)
+      expect(Exit.match(unready.exit, { onFailure: String, onSuccess: () => "" })).toContain(BOX_REFUSED)
       expect(unready.text).not.toContain("cwd=")
       // No agy started for it: the fake logs every start.
       expect(yield* fs.exists(log)).toBe(false)

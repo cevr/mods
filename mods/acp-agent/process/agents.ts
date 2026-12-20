@@ -42,7 +42,7 @@ export interface Config {
 }
 
 /** ACP's client file system and terminal methods (`fs/*`, `terminal/*`): what an agent asks of a client's own hands. */
-export const isClientHands = (method: string | undefined): boolean => method !== undefined && (method.startsWith("fs/") || method.startsWith("terminal/"))
+export const isClientHands = (method: string): boolean => method.startsWith("fs/") || method.startsWith("terminal/")
 
 /** The refusal a boxed worker's agy reads for `method`: none of it is served on the home host. */
 export const boxedHandsRefusal = (method: string): string =>
@@ -136,7 +136,8 @@ export const layer = (config: Config) =>
               onSome: (ask) => send({ id, result: permissionAnswer(ask) }),
             })
           // A boxed worker's agy asking for this client's files or terminal is told, by name, that none is served here.
-          if (Option.isSome(boxed) && isClientHands(message.method)) return send({ id, error: { code: -32601, message: boxedHandsRefusal(String(message.method)) } })
+          const hands = Option.filter(Option.fromUndefinedOr(message.method), isClientHands)
+          if (Option.isSome(boxed) && Option.isSome(hands)) return send({ id, error: { code: -32601, message: boxedHandsRefusal(hands.value) } })
           return send({ id, error: { code: -32601, message: "This client offers no such method." } })
         }
 

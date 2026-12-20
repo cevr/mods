@@ -2,7 +2,7 @@
 // recorded BEFORE its create call, created in ticket order under the cap, removed when its subagent ends only after
 // what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
 // list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
-import { Effect, Layer, Option, Result, Schema, Semaphore } from "effect"
+import { Effect, Layer, Match, Option, Result, Schema, Semaphore } from "effect"
 import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
 import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
 import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type ChannelResult, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
@@ -392,7 +392,13 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         onSome: (tunnel) => tunnel(box.success, argv),
       })
       return yield* Effect.matchEffect(made, {
-        onFailure: (error) => Effect.flatMap(reasonOf(error), (said) => (said.kind === "ran" ? Effect.fail(failedWith(error)) : Effect.succeed<ChannelResult>(said))),
+        onFailure: (error) =>
+          Effect.flatMap(reasonOf(error), (said) =>
+            Match.value(said).pipe(
+              Match.when({ kind: "ran" }, () => Effect.fail(failedWith(error))),
+              Match.orElse((reason) => Effect.succeed<ChannelResult>(reason)),
+            ),
+          ),
         onSuccess: (home) => Effect.succeed<ChannelResult>({ kind: "channel", argv: home }),
       })
     })

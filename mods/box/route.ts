@@ -152,17 +152,20 @@ export const OFFERED: ReadonlyArray<RoutedTool> = ["glob", "grep"]
 
 export const isRouted = (tool: string): tool is RoutedTool => ROUTED.some((each) => each === tool)
 
+/** A tool's execute, of any host: the function a call reaches. */
+export type Execute = (...args: never) => void
+
 /** Marks a routed tool's execute as cmd/box's: a boxed call reaching any other execute is refused. */
 export const ROUTED_MARK = "dotfiles-opencode.box/routed"
 /** Whether `execute` is one cmd/box routed into the box. */
-export const isMarked = (execute: unknown): boolean => Predicate.hasProperty(execute, ROUTED_MARK) && execute[ROUTED_MARK] === true
+export const isMarked = (execute: Execute): boolean => Predicate.hasProperty(execute, ROUTED_MARK) && execute[ROUTED_MARK] === true
 
 /**
  * NoBoxlessRun for one call of a boxed session, wherever it is made (the host's execute.before, or a runtime of an
  * external agent's that calls tools directly): why it is refused, or none. A tool not routed, run in the box by its own
  * seam nor home-server-only is refused, and so is a routed one whose execute is not cmd/box's (a home fallback).
  */
-export const boxedRefusal = (tool: string, execute: Option.Option<unknown>): Option.Option<string> => {
+export const boxedRefusal = (tool: string, execute: Option.Option<Execute>): Option.Option<string> => {
   if (!allowedInBox(tool)) return Option.some(`box: ${tool} runs on the home host; this subagent's tools run in its box (shell, read, write, edit, glob, grep, job, and the kernel)`)
   if (isRouted(tool) && !Option.exists(execute, isMarked)) return Option.some(`box: ${tool} is not routed into the box here; it never runs on the home host`)
   return Option.none()

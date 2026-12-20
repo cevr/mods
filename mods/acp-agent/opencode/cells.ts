@@ -24,7 +24,14 @@ const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.
 const MessageID = Schema.String.check(Schema.isStartingWith("msg_")).pipe(Schema.brand("Session.Message.ID"))
 const encodeOutput = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 
-type Listed = Effect.Success<ReturnType<Plugin.Context["tool"]["list"]>>[number]
+/** A tool as the host lists it. */
+export type Listed = Effect.Success<ReturnType<Plugin.Context["tool"]["list"]>>[number]
+
+/** What a cell needs of the host: its tools, and whether a worker's session is placed in a box. */
+export interface Host {
+  readonly tools: Effect.Effect<ReadonlyArray<Listed>>
+  readonly placed: (sessionID: string) => Effect.Effect<boolean>
+}
 
 /** A tool's input schema as the host decodes it: an Effect schema needing no services (the host's tools take none). */
 const isCodec = (input: Listed["input"]): input is Schema.Codec<unknown, unknown> => Schema.isSchema(input)
@@ -53,19 +60,25 @@ export const textOf = (result: Tool.Result): string =>
     ),
   )
 
-/** Whether the worker's session is placed in a box (its metadata's PLACED_KEY, set by cmd/box before it runs). */
-const placedSession = (ctx: Plugin.Context, sessionID: string): Effect.Effect<boolean> =>
-  Effect.suspend(() => ctx.session.get({ sessionID: SessionID.make(sessionID) })).pipe(
-    Effect.map((found) => Predicate.hasProperty(Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({})), PLACED_KEY)),
-    Effect.catchCause(() => Effect.succeed(false)),
-  )
+/** The host's tools, and whether a session is placed (its metadata's PLACED_KEY, set by cmd/box before it runs). */
+export const hostOf = (ctx: Plugin.Context): Host => ({
+  tools: ctx.tool.list(),
+  placed: (sessionID) =>
+    Effect.suspend(() => ctx.session.get({ sessionID: SessionID.make(sessionID) })).pipe(
+      Effect.map((found) => Predicate.hasProperty(Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({})), PLACED_KEY)),
+      Effect.catchCause(() => Effect.succeed(false)),
+    ),
+})
 
-export const layer = (ctx: Plugin.Context, place?: Place) =>
+export const layer = (ctx: Plugin.Context, place?: Place) => layerOver(hostOf(ctx), place)
+
+/** Cells over `host`. */
+export const layerOver = (host: Host, place?: Place) =>
   Layer.succeed(
     Cells,
     Cells.of({
       run: Effect.fn("AcpCells.run")(function* (sessionID: string, code: string) {
-        const tools = yield* ctx.tool.list()
+        const tools = yield* host.tools
         const byName = new Map(tools.map((tool): readonly [string, Listed] => [tool.id, tool]))
         const kernel = Option.fromUndefinedOr(byName.get(KERNEL))
         if (Option.isNone(kernel)) return { ok: false, text: "The kernel is not loaded on this server, so the cell cannot run." }
@@ -88,7 +101,7 @@ export const layer = (ctx: Plugin.Context, place?: Place) =>
           })
         // A boxed worker (its session placed in a box, cmd/box): its cell runs in its box (the kernel's place), and the
         // tools it calls here are held to the box's law, as the host's execute.before holds a boxed child's own calls.
-        const boxed = yield* placedSession(ctx, sessionID)
+        const boxed = yield* host.placed(sessionID)
         const call: Tool.Runtime["call"] = (name, input) =>
           Effect.gen(function* () {
             const tool = Option.filter(Option.fromUndefinedOr(byName.get(name)), () => !UNREACHED.has(name))

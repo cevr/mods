@@ -7,21 +7,23 @@ import { WorkerLost } from "../service.ts"
 import type { KernelSessionId } from "../session.ts"
 import { PLACED_KEY, PlaceAnswer, type Placed, WORKER_PLACE } from "../worker/place.ts"
 
-type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
+const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 
 const decodeAnswer = Schema.decodeUnknownEffect(PlaceAnswer)
 
-/** What the kernel needs of the host: ask the placer, and read a session's metadata. */
+/** What the kernel needs of the host: ask the placer, and whether a session is marked placed (its metadata's PLACED_KEY). */
 export interface Host {
   readonly ask: (session: string, program: string) => Effect.Effect<unknown, unknown>
-  readonly metadata: (session: string) => Effect.Effect<Readonly<Record<string, unknown>>, unknown>
+  readonly marked: (session: string) => Effect.Effect<boolean, unknown>
 }
 
 /** The host's placer and sessions, as OpenCode gives them to a plugin. */
 export const hostOf = (ctx: Plugin.Context): Host => ({
   ask: (session, program) => Effect.suspend(() => ctx.rpc(WORKER_PLACE).place({ sessionID: session, program })),
-  metadata: (session) =>
-    ctx.session.get({ sessionID: session as SessionID }).pipe(Effect.map((found) => Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({})))),
+  marked: (session) =>
+    Effect.suspend(() => ctx.session.get({ sessionID: SessionID.make(session) })).pipe(
+      Effect.map((found) => Predicate.hasProperty(Option.getOrElse(Option.fromUndefinedOr(found.metadata), () => ({})), PLACED_KEY)),
+    ),
 })
 
 /** The words of a placed session's cell when its placer cannot be reached. */
@@ -36,15 +38,18 @@ export const place =
       Effect.matchEffect({
         // No placer answered: a session marked placed is refused; any other runs here.
         onFailure: () =>
-          host.metadata(session).pipe(
-            Effect.orElseSucceed((): Readonly<Record<string, unknown>> => ({})),
-            Effect.flatMap((metadata) => (Predicate.hasProperty(metadata, PLACED_KEY) ? Effect.fail(new WorkerLost({ message: UNPLACED })) : Effect.succeed(Option.none<Placed>()))),
+          host.marked(session).pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.flatMap((marked) => Effect.when(Effect.fail(new WorkerLost({ message: UNPLACED })), Effect.succeed(marked))),
+            Effect.as(Option.none<Placed>()),
           ),
-        onSuccess: (answer) => {
-          if (answer.refused !== undefined) return Effect.fail(new WorkerLost({ message: answer.refused }))
-          return Effect.succeed(
-            Option.map(Option.fromUndefinedOr(answer.argv), (argv): Placed => ({ argv, ...Option.match(Option.fromUndefinedOr(answer.keptDir), { onNone: () => ({}), onSome: (keptDir) => ({ keptDir }) }) })),
-          )
-        },
+        onSuccess: (answer) =>
+          Option.match(Option.fromUndefinedOr(answer.refused), {
+            onSome: (refused) => Effect.fail(new WorkerLost({ message: refused })),
+            onNone: () =>
+              Effect.succeed(
+                Option.map(Option.fromUndefinedOr(answer.argv), (argv): Placed => ({ argv, ...Option.match(Option.fromUndefinedOr(answer.keptDir), { onNone: () => ({}), onSome: (keptDir) => ({ keptDir }) }) })),
+              ),
+          }),
       }),
     )

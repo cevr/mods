@@ -160,17 +160,15 @@ const acp = (offered: ReadonlyArray<string>) => Effect.gen(function* () {
     // built-in tools reach for a client's may, and answers with what the client said to each; SAY-CWD answers with the
     // folder its session was opened on. Neither runs a cell.
     if (code.includes("ASK-CLIENT-HANDS") || code.includes("SAY-CWD")) {
-      const asks = code.includes("ASK-CLIENT-HANDS")
-        ? [
-            ["fs/read_text_file", { sessionId, path: "/nonexistent/loop-probe-x/read" }],
-            ["fs/write_text_file", { sessionId, path: "/nonexistent/loop-probe-x/write", content: "x" }],
-            ["terminal/create", { sessionId, command: "/usr/bin/touch", args: ["/nonexistent/loop-probe-x/terminal"] }],
-          ] as const
-        : []
-      const said: Array<string> = code.includes("SAY-CWD") ? [`cwd=${Option.getOrElse(Option.fromUndefinedOr(folders.get(sessionId)), () => "")}`] : []
+      const asks = ([
+        ["fs/read_text_file", { sessionId, path: "/nonexistent/loop-probe-x/read" }],
+        ["fs/write_text_file", { sessionId, path: "/nonexistent/loop-probe-x/write", content: "x" }],
+        ["terminal/create", { sessionId, command: "/usr/bin/touch", args: ["/nonexistent/loop-probe-x/terminal"] }],
+      ] as const).filter(() => code.includes("ASK-CLIENT-HANDS"))
+      const said: Array<string> = [`cwd=${Option.getOrElse(Option.fromUndefinedOr(folders.get(sessionId)), () => "")}`].filter(() => code.includes("SAY-CWD"))
       for (const [method, params] of asks) {
         const answer = yield* client.ask(method, params)
-        said.push(`${method}=${Option.match(Option.fromUndefinedOr(answer.error), { onNone: () => `served ${JSON.stringify(answer.result ?? null)}`, onSome: (error) => error.message })}`)
+        said.push(`${method}=${Option.match(Option.fromUndefinedOr(answer.error), { onNone: () => "served", onSome: (error) => error.message })}`)
       }
       yield* client.send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: said.join("\n") } } } })
       return yield* client.send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10, thoughtTokens: 0, cachedReadTokens: 0, totalTokens: 110 } } })
