@@ -2,7 +2,7 @@
 // instabox's gateway, with the box's ssh config fetched fresh (its certificate is short-lived) and kept a few minutes:
 // ssh carries stdin and stdout byte for byte with no size cap, where `instabox exec` caps output at 1 MiB and refuses
 // bytes that are not UTF-8. A box that paused itself is woken once (`instabox wake`) before an exec says box-paused.
-import { Clock, Effect, FileSystem, Option, Path, Schema } from "effect"
+import { Clock, Effect, FileSystem, Option, Path, Schema, Stream } from "effect"
 import { type BoxInfo, type BoxName, type BoxSpec, type ExecResult, type Instabox, InstaboxFailure, type InstaboxFailureKind, metadataOf } from "../instabox.ts"
 import { runner } from "../process/run.ts"
 
@@ -71,15 +71,24 @@ export const cliInstabox = Effect.gen(function* () {
       return file
     })
 
+  /**
+   * The one home command that runs argv in the box: exec, stream and the kernel's channel are this same ssh, run three
+   * ways (held whole, streamed, or handed to the caller to run). ssh's own words only for errors, so stderr is the box's.
+   */
+  const sshArgv = (box: BoxName, argv: ReadonlyArray<string>) =>
+    Effect.map(configOf(box), (config): ReadonlyArray<string> => ["ssh", "-F", config, "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-T", `instabox-${box}`, argv.map(quote).join(" ")])
+
   const ssh = (box: BoxName, argv: ReadonlyArray<string>, stdin: string) =>
     Effect.gen(function* () {
-      const config = yield* configOf(box)
-      const ran = yield* run(scratch, ["ssh", "-F", config, "-o", "BatchMode=yes", `instabox-${box}`, argv.map(quote).join(" ")], new TextEncoder().encode(stdin)).pipe(
+      const ran = yield* run(scratch, yield* sshArgv(box, argv), new TextEncoder().encode(stdin)).pipe(
         Effect.mapError((error) => failure("exec-failed", error.reason)),
       )
       const result: ExecResult = { exitCode: ran.exitCode, stdout: said(ran.stdout), stderr: ran.stderr }
       return result
     })
+
+  /** The channel to argv in the box: the same ssh, made, not run (the kernel runs it as its worker). */
+  const tunnel = sshArgv
 
   /** An exec ssh could not make (exit 255): the box is gone, paused, its certificate expired, or the call failed. */
   const unreached = (box: BoxName, result: ExecResult) =>
@@ -104,6 +113,35 @@ export const cliInstabox = Effect.gen(function* () {
       return yield* unreached(box, second)
     })
 
+  /** Run argv in the box over ssh with stdin/stdout streamed; nothing of unbounded size is held whole. */
+  const stream: NonNullable<Instabox["stream"]> = (box, argv, io) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const handle = yield* run
+          .spawn(scratch, yield* sshArgv(box, argv), io.stdin)
+          .pipe(Effect.mapError((error) => failure("exec-failed", error.reason)))
+        const [value, err, code] = yield* Effect.all(
+          [
+            io.stdout(handle.stdout),
+            Stream.mkString(Stream.decodeText(handle.stderr.pipe(Stream.mapError((error) => failure("exec-failed", error.message))))),
+            handle.exitCode.pipe(Effect.mapError((error) => failure("exec-failed", error.message))),
+          ],
+          { concurrency: 3 },
+        )
+        if (code === 255) {
+          const why = yield* Effect.flip(unreached(box, { exitCode: code, stdout: "", stderr: err }))
+          return yield* why
+        }
+        return { exitCode: code, stderr: err, value }
+      }),
+    )
+
+  const resize = (box: BoxName, diskGb: number) =>
+    Effect.gen(function* () {
+      const ran = yield* cli(["resize", box, "--disk", String(diskGb)], "exec-failed")
+      if (ran.exitCode !== 0) return yield* failure("exec-failed", `instabox resize: exit ${ran.exitCode} ${ran.stderr.trim()}`)
+    })
+
   const instabox: Instabox = {
     create: (spec) =>
       Effect.gen(function* () {
@@ -113,6 +151,9 @@ export const cliInstabox = Effect.gen(function* () {
         return spec.name
       }),
     exec,
+    tunnel,
+    stream,
+    resize,
     remove: (box) =>
       Effect.gen(function* () {
         const ran = yield* cli(["rm", box, "--yes"], "remove-failed")

@@ -7,8 +7,10 @@ The law for units 2 to 4 of the instabox mod. The model is `BoxPerSubagent.tla` 
 
 ## The seam
 
-`instabox.ts` is the only boundary into the provider: `create(spec)`, `exec(box, argv, stdin?)`, `remove(box)`,
-`list()` — a box is named for its lineage (`boxNameOf`), so the reaper finds it by listing boxes and matching names.
+`instabox.ts` is the only boundary into the provider: `create(spec)`, `exec(box, argv, stdin?)`, `stream(box, argv, io)`,
+`resize(box, diskGb)`, `remove(box)`, `list()` — a box is named for its lineage (`boxNameOf`), so the reaper finds it by
+listing boxes and matching names. `stream` feeds a command's stdin and stdout as streams, never one array or base64
+string, for a carry too large to hold whole.
 Secrets cross as names only: `SecretName` is a branded string with no public constructor, `secretName()` accepts
 only `[A-Z][A-Z0-9_]*`, and `BoxSpec.secrets` is the only secret-bearing field — no field, map or argument takes
 a value, so a value cannot be typed into the seam without a cast (and is refused at runtime).
@@ -42,12 +44,12 @@ Each invariant is shown red by a mutant configuration beside the model (`*.mutan
 record after create and no reaper (NoOrphanBox), local fallback (NoBoxlessRun), no cap and jump queue (CapHolds),
 held start takes a box (HeldStartsHoldNoBox), reuse box (OneBoxOneSubagent), remove unchecked (RemovedMeansRemoved).
 
-## Open choice for unit 2
+## The kernel in the box (unit 2's open choice, decided)
 
-Tools redirected from a home cell, or the cell worker process itself in the box with tool calls tunnelled home.
-Either must keep the law: code in a cell that touches files or processes acts in the box or is refused, never on
-the home host; a tool call with no ready box waits or fails with a named reason; a home path is refused; the
-orchestrator names any snapshot or template and Secrets cross as names only.
+The cell worker process itself runs in the box, its tool calls tunnelled home (see "The kernel" below): code in a cell
+that touches files, processes or the environment acts in the box, never on the home host; a tool call with no ready box
+waits or fails with a named reason; a home path is refused; the orchestrator names any snapshot or template and Secrets
+cross as names only.
 
 ## Nesting
 
@@ -144,11 +146,17 @@ over the file.
 A subagent started with `box` keeps its loop at home; its host-touching tools run in its own box through
 `Boxes.tool`. Without `box` nothing changes.
 
-- **The start option.** cmd/box adds `box: { workspace, unit?, snapshot?, template?, vcpus?, memMib?, secrets? }` to the
-  host's subagent tool (as cmd/cache adds `cacheLifetime`). `workspace` is an absolute home checkout on a branch;
-  `unit` a home directory whose files go in and come home; `secrets` are instabox Secret NAMES. The child's place is
-  kept in its session metadata (`box`), and its session denies `DENIED` (route.ts): the kernel first, so the host
-  offers it its direct tools.
+- **The start option.** cmd/box adds `box: { workspace, unit?, snapshot?, template?, vcpus?, memMib?, repo?, setup?,
+  setupTimeoutSeconds?, diskGb?, secrets? }` to the host's subagent tool (as cmd/cache adds `cacheLifetime`). `workspace` is an absolute home
+  checkout on a branch; `unit` a home directory whose files go in and come home; `repo` is a path in the box (relative to
+  its home) of an existing clone of the repository from the snapshot or template, so the carry in sends only the
+  commits the box lacks; `setup` is a shell command run once in the box workspace after the carry in and before the
+  first tool call (output in `.box/setup.log`, a non-zero exit fails the start with its last lines as the reason);
+  `setupTimeoutSeconds` is the setup command's time limit in seconds (default 300, at most 3600; a value outside
+  1..3600 refuses the start with a named reason before any box is made, and a timeout names the limit that applied);
+  `diskGb` is the root disk in GiB, applied with `instabox resize --disk` before the carry in; `secrets` are
+  instabox Secret NAMES. Every new field is optional: without them a start behaves as before. The child's place is
+  kept in its session metadata (`box`), and its session denies `DENIED` (route.ts). It keeps the kernel (IN_BOX).
 - **Held starts.** The child is asked for as held from the progress that names it, and admitted only when the subagent
   tool answers that it runs: a start the host holds has no box (HeldStartsHoldNoBox).
 - **The tools.** shell and job run under a POSIX runner in the box (runs.sh.ts, `.box/runs/<id>`: own process group,
@@ -157,14 +165,39 @@ A subagent started with `box` keeps its loop at home; its host-touching tools ru
   path, refused by name. A call while the box is not ready waits (each pause runs a reconcile) or fails with the box's
   named reason.
 - **No home fallback.** An `execute.before` guard refuses a boxed child's call to any tool not routed (ROUTED) nor
-  home-server-only (HOME_SERVER), and a routed tool whose execute is not cmd/box's (ROUTED_MARK). The kernel is denied: a
-  psychoscript cell reaches node:fs, Bun.file, fetch and processes at home (mods/kernel/worker/psycho.ts), so it cannot
-  be routed call by call.
-- **Work in and out** (carry.ts). In: a home `git bundle` of the branch is cloned to `workspace` with the home's git name;
-  the unit is tarred to `.box/unit`. Out, before the box is removed: the box's new commits come home as a bundle into
-  `refs/box/<box>` and fast-forward the branch (checked out or not); the unit's files come home and are checked by cksum. A
-  hand-back whose work cannot fast-forward keeps the box, marked failed, and the next pass retries it. Uncommitted box
-  changes do not come home.
+  home-server-only (HOME_SERVER) nor run in the box by its own seam (IN_BOX: the kernel), and a routed tool whose execute
+  is not cmd/box's (ROUTED_MARK). The same refusal (`boxedRefusal`) holds a call an external agent's cell makes past the
+  host's hooks (mods/acp-agent/opencode/cells.ts).
+- **The kernel.** A cell reaches node:fs, Bun.file, fetch and processes, so it cannot be routed call by call: its worker
+  process runs in the box. The kernel asks the placer (`WORKER_PLACE`, mods/kernel/worker/place.ts, served here) where a
+  session's worker runs; a boxed one is started over the box's exec channel (`Boxes.channel`, ssh stdio: no inbound
+  port, no credential in the box), its frames unchanged. Each `tools.*` call comes home over that channel: routed tools
+  act in the box, home-server-only ones run at home. At box start the box is probed once for bun and the worker's
+  version (`.box/kernel/VERSION`, a hash of the bundle); a missing or different worker is carried in (mods/box/worker.ts:
+  the bundled worker programs and their parser, at most 16 MiB). The probe is a call to the ready box, so the worker goes
+  in after the carry and the setup (a setup may install bun); a start whose carry or setup failed gives the first cell
+  that reason, by name. A box without bun fails the first cell by name. The channel is the box's one exec command (ssh
+  on the real seam, the fixture's box command in the laws) handed to the kernel to run, as the carry streams it and a
+  tool call runs it whole. The
+  worker's kept bindings live in the box (`.box/kernel/kept`): the worker writes them itself and cannot reach a home
+  path; they survive a home restart (the box is adopted) and go with the box at hand-back. If the placer cannot answer
+  for a session marked boxed, the cell is refused (fail closed). Paths are one view: the box's real workspace path, read
+  once in the box; routed tools accept and return it to a child whose kernel runs in the box.
+- **An agy child with box** (mods/acp-agent). Its loop and sign-in stay home; its one tool is its cell, the kernel above.
+  Its conversation is opened on the box workspace (the placer's `workspace` answer; a box that cannot say it never starts
+  agy), and agy's own `fs/*` and `terminal/*` requests are refused by name. `bun cmd/box/prove-agy.ts --template
+  universal` proves it on one real box with the fake agy.
+- **Work in and out** (carry.ts). In: a home `git bundle` of the branch is streamed into the box and cloned to
+  `workspace` with the home's git name; when `repo` names the box's existing clone of the repository, the box clone's
+  refs are read and only `<have>..<branch>` is bundled and fetched into it, then the branch head is checked out in
+  `workspace`. The unit is streamed as a tar to `.box/unit`; then `setup` runs once in the workspace. Nothing is held
+  whole: bundle and tar bytes stream between the home process and the box (and back at hand-back), and a carry in
+  larger than 256 MiB fails before the box's workspace is used with a named reason telling the caller to name a snapshot
+  clone in `repo`. A failing carry or setup marks the start failed with its reason, which the child's tool call reads
+  (never a bare "Unknown"). Out, before the box is removed: the box's new commits come home as a streamed bundle into
+  `refs/box/<box>` and fast-forward the branch (checked out or not); the unit's files come home streamed and are checked
+  by cksum. A hand-back whose work cannot fast-forward keeps the box, marked failed, and the next pass retries it.
+  Uncommitted box changes do not come home.
 - **Hand-back.** A boxed child that has had a step and goes idle with nothing running (its own background work or a box
   run) hands back; a deleted child's box is removed, an archived one's cancelled.
 - **The real seam.** cli/instabox.ts: `instabox ls --json`, `create`, `rm`, and exec over ssh with `instabox ssh-config`

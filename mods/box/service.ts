@@ -13,6 +13,14 @@ export interface BoxConfig {
   readonly secrets: ReadonlyArray<SecretName>
   readonly vcpus?: number
   readonly memMib?: number
+  /** Path in the box (relative to its home) of an existing clone of the repository; the carry in then sends only the commits the box lacks. */
+  readonly repo?: string
+  /** A shell command run once in the box workspace after the carry in and before the child's first tool call (output in .box/setup.log). */
+  readonly setup?: string
+  /** The setup command's time limit in seconds (1..3600; 300 when absent); out of range refuses the start. */
+  readonly setupTimeoutSeconds?: number
+  /** The box's root disk in GiB (instabox resize --disk), applied before the carry in. */
+  readonly diskGb?: number
   /** The home checkout the box gets at its branch head, and whose branch (and unit files) come home at hand-back. */
   readonly workspace?: BoxWorkspace
 }
@@ -29,6 +37,9 @@ export type ToolResult =
   | { readonly kind: "ran"; readonly exitCode: number; readonly stdout: string; readonly stderr?: string; readonly bytes?: Uint8Array }
   | { readonly kind: "waited"; readonly reason: ToolReason }
   | { readonly kind: "failed"; readonly reason: ToolReason; readonly detail?: string }
+
+/** A channel's answer: the home command whose stdin, stdout and stderr are the box command's, or why there is none yet. */
+export type ChannelResult = { readonly kind: "channel"; readonly argv: ReadonlyArray<string> } | Exclude<ToolResult, { readonly kind: "ran" }>
 
 export type SessionStatus = "held" | "queued" | "creating" | "running" | "waiting" | "handback" | "cancelled" | "deleted" | "unknown"
 
@@ -59,6 +70,11 @@ export interface BoxesService {
   readonly reconcile: () => Effect.Effect<void, BoxError>
   /** Run a tool call in the subagent's own box; a home path is refused; no ready box waits or fails with a named reason. */
   readonly tool: (sessionID: SessionID, call: ToolCall) => Effect.Effect<ToolResult, BoxError>
+  /**
+   * A long-lived channel to `argv` in the subagent's own box (its kernel worker): the home command whose stdin, stdout
+   * and stderr are the box command's; no ready box waits or fails with a named reason, as a tool call does.
+   */
+  readonly channel: (sessionID: SessionID, argv: ReadonlyArray<string>) => Effect.Effect<ChannelResult, BoxError>
   /** The subagent waits on a child or the owner (the box may auto-pause while it waits). */
   readonly wait: (sessionID: SessionID) => Effect.Effect<void, BoxError>
   readonly wake: (sessionID: SessionID) => Effect.Effect<void, BoxError>

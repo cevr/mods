@@ -2,10 +2,11 @@
 // recorded BEFORE its create call, created in ticket order under the cap, removed when its subagent ends only after
 // what must leave the box (the pushed branch and the request file) is checked, and dropped from the record only after
 // list() shows the box gone. A restart forgets everything but the record (record.ts) and rebuilds from it and list().
-import { Effect, Layer, Option, Schema, Semaphore } from "effect"
-import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, type InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
+import { Cause, Deferred, Effect, Exit, Layer, Match, Option, Result, Schema, Semaphore } from "effect"
+import { setupTimeoutOf } from "./carry.ts"
+import { boxNameOf, type BoxName, type BoxSpec, type BoxInfo, type ExecResult, type Instabox, InstaboxFailure, lineageOf, ROOT_HOST, secretsForRole, type SessionID } from "./instabox.ts"
 import { type BoxEntry, type BoxRecord, type Ending, type Outcome, type Pending, type RecordedConfig, RecordStore, memoryRecord } from "./record.ts"
-import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
+import { BoxFailed, Boxes, DEFAULT_CAP, HomePathRefused, type BoxConfig, type ChannelResult, type SessionState, type SessionStatus, type ToolCall, type ToolResult } from "./service.ts"
 
 /** Where the subagent's request file is written in its box before the box is removed. */
 export const REQUEST_FILE = ".box/request.json"
@@ -81,11 +82,23 @@ const recordedOf = (config: BoxConfig): RecordedConfig => ({
   secrets: [...config.secrets],
   vcpus: config.vcpus,
   memMib: config.memMib,
+  repo: config.repo,
+  setup: config.setup,
+  setupTimeoutSeconds: config.setupTimeoutSeconds,
+  diskGb: config.diskGb,
   workspace: config.workspace,
 })
 
 const ranOf = (result: ExecResult): ToolResult => ({ kind: "ran", exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr })
 
+const withoutReason = (entry: BoxEntry): BoxEntry => ({
+  session: entry.session,
+  name: entry.name,
+  config: entry.config,
+  phase: entry.phase,
+  ending: entry.ending,
+  failed: entry.failed,
+})
 const isLive = (entry: BoxEntry): boolean => entry.ending === "live"
 const without = (list: ReadonlyArray<Pending>, session: SessionID) => list.filter((item) => item.session !== session)
 const entryOf = (record: BoxRecord, session: SessionID): Option.Option<BoxEntry> =>
@@ -227,17 +240,47 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     })
 
   /**
-   * A created box is ready once the workspace is in it. A carry that fails leaves the box creating and marked failed
-   * (visible; its tools wait with box-creating), and the next reconcile carries again.
+   * A created box is ready once its disk is sized (when asked), the workspace is in it and its setup has run. A
+   * failure leaves the box creating and marked failed with the reason (visible; its tools fail with that reason),
+   * and the next reconcile tries again.
    */
+  const preparing = new Map<SessionID, Deferred.Deferred<void>>()
   const ready = (entry: BoxEntry) =>
     Effect.gen(function* () {
-      const carried = yield* Effect.result(
-        Option.match(Option.fromUndefinedOr(options.carry), { onNone: () => Effect.void, onSome: (carry) => carry.into(entry.name, entry.config) }),
+      // Two reconciles can reach the same creating box (a waiting call's pass and the start's): one prepares it, the
+      // other waits for that pass instead of carrying into the same box twice.
+      const inFlight = Option.fromUndefinedOr(preparing.get(entry.session))
+      if (Option.isSome(inFlight)) return yield* Deferred.await(inFlight.value)
+      const done = yield* Deferred.make<void>()
+      preparing.set(entry.session, done)
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const prepared = yield* Effect.exit(
+            Effect.gen(function* () {
+              for (const diskGb of Option.toArray(Option.fromUndefinedOr(entry.config.diskGb))) {
+                const resize = Option.fromUndefinedOr(instabox.resize)
+                if (Option.isNone(resize)) return yield* new BoxFailed({ reason: `diskGb ${diskGb}: this instabox seam cannot resize the box's disk` })
+                yield* Effect.mapError(resize.value(entry.name, diskGb), failedWith)
+              }
+              for (const carry of Option.toArray(Option.fromUndefinedOr(options.carry))) yield* carry.into(entry.name, entry.config)
+            }),
+          )
+          if (Exit.isFailure(prepared)) {
+            if (Cause.hasInterruptsOnly(prepared.cause)) return yield* Effect.interrupt
+            const reason = Option.match(Cause.findErrorOption(prepared.cause), {
+              onNone: () => Cause.pretty(prepared.cause),
+              onSome: (failure) => failure.reason,
+            })
+            return yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, failed: true, reason })))
+          }
+          adopted.add(entry.session)
+          return yield* commit((current) => withEntry(current, entry.session, (item) => withoutReason({ ...item, phase: "ready", failed: false })))
+        }),
+        Effect.gen(function* () {
+          preparing.delete(entry.session)
+          yield* Deferred.done(done, Exit.void)
+        }),
       )
-      if (carried._tag === "Failure") return yield* markFailed(entry.session)
-      adopted.add(entry.session)
-      return yield* commit((current) => withEntry(current, entry.session, (item) => ({ ...item, phase: "ready", failed: false })))
     })
 
   const create = (entry: BoxEntry) =>
@@ -352,25 +395,62 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
   }
 
   /** NoBoxlessRun: a call runs in the session's own box or waits/fails with a named reason; never on the home host. */
-  const tool = (session: SessionID, call: ToolCall) =>
-    Effect.gen(function* () {
-      if (call.tool !== "shell" && isHomePath(call.path)) return yield* new HomePathRefused({ path: call.path })
-      const entry = entryOf(record, session)
-      if (Option.isNone(entry))
-        return Option.match(Option.fromUndefinedOr(refusals.get(session)), {
+  /** The session's ready box, or why there is none now: it waits (coming) or failed, by name. */
+  const readyBox = (session: SessionID): Result.Result<BoxName, Exclude<ToolResult, { readonly kind: "ran" }>> => {
+    const entry = entryOf(record, session)
+    if (Option.isNone(entry))
+      return Result.fail(
+        Option.match(Option.fromUndefinedOr(refusals.get(session)), {
           // A start not yet admitted (the host runs the child before its tool answers) or waiting its turn under the
           // cap: its box is coming, so the call waits for it.
-          onNone: (): ToolResult => {
+          onNone: (): Exclude<ToolResult, { readonly kind: "ran" }> => {
             const pending = [...record.held, ...record.queue].some((each) => each.session === session)
             if (pending && Option.isSome(unreachable)) return { kind: "failed", reason: "box-not-ready", detail: unreachable.value }
             if (pending) return { kind: "waited", reason: "box-not-ready" }
             return { kind: "failed", reason: "box-not-ready" }
           },
-          onSome: (refused): ToolResult => ({ kind: "failed", reason: "create-failed", detail: refused.reason }),
-        })
-      if (entry.value.phase === "removing" || !isLive(entry.value)) return { kind: "failed", reason: "box-removing" } satisfies ToolResult
-      if (entry.value.phase === "creating") return { kind: "waited", reason: "box-creating" } satisfies ToolResult
-      return yield* Effect.matchEffect(execOf(entry.value.name, call), { onFailure: reasonOf, onSuccess: Effect.succeed })
+          onSome: (refused): Exclude<ToolResult, { readonly kind: "ran" }> => ({ kind: "failed", reason: "create-failed", detail: refused.reason }),
+        }),
+      )
+    if (entry.value.phase === "removing" || !isLive(entry.value)) return Result.fail({ kind: "failed", reason: "box-removing" })
+    // A start whose carry or setup failed says why: a call (a tool, the kernel's channel) reads that reason, by name.
+    if (entry.value.phase === "creating")
+      return Result.fail(
+        Option.match(Option.fromUndefinedOr(entry.value.reason), {
+          onSome: (why): Exclude<ToolResult, { readonly kind: "ran" }> => ({ kind: "failed", reason: "box-not-ready", detail: why }),
+          onNone: () => ({ kind: "waited", reason: "box-creating" }),
+        }),
+      )
+    return Result.succeed(entry.value.name)
+  }
+
+  const tool = (session: SessionID, call: ToolCall) =>
+    Effect.gen(function* () {
+      if (call.tool !== "shell" && isHomePath(call.path)) return yield* new HomePathRefused({ path: call.path })
+      const box = readyBox(session)
+      if (Result.isFailure(box)) return box.failure satisfies ToolResult
+      return yield* Effect.matchEffect(execOf(box.success, call), { onFailure: reasonOf, onSuccess: Effect.succeed })
+    })
+
+  /** A channel to argv in the session's own box, ready or not, as a call is; a seam with no channel fails by name. */
+  const channel = (session: SessionID, argv: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      const box = readyBox(session)
+      if (Result.isFailure(box)) return box.failure satisfies ChannelResult
+      const made = Option.match(Option.fromUndefinedOr(instabox.tunnel), {
+        onNone: () => Effect.fail(new InstaboxFailure({ kind: "exec-failed", message: "this instabox seam makes no channel" })),
+        onSome: (tunnel) => tunnel(box.success, argv),
+      })
+      return yield* Effect.matchEffect(made, {
+        onFailure: (error) =>
+          Effect.flatMap(reasonOf(error), (said) =>
+            Match.value(said).pipe(
+              Match.when({ kind: "ran" }, () => Effect.fail(failedWith(error))),
+              Match.orElse((reason) => Effect.succeed<ChannelResult>(reason)),
+            ),
+          ),
+        onSuccess: (home) => Effect.succeed<ChannelResult>({ kind: "channel", argv: home }),
+      })
     })
 
   const boxStatus = (session: SessionID, entry: BoxEntry): SessionStatus => {
@@ -416,6 +496,8 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         if (known(session)) return
         // OneBoxOneSubagent: a session that ended never gets a box again.
         if (ended.has(session)) return yield* new BoxFailed({ reason: `session ${session} ended` })
+        // A setup limit outside 1..3600 is refused here, before any box is made.
+        yield* setupTimeoutOf(config.setupTimeoutSeconds)
         const pending: Pending = { session, config: recordedOf(config) }
         const held = Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(requestOptions), (given) => Option.fromUndefinedOr(given.held)), () => false)
         if (held) return yield* commit((current) => ({ ...current, held: [...current.held, pending] }))
@@ -430,6 +512,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
       ),
     reconcile: () => reconcile,
     tool,
+    channel,
     wait: (session) => Effect.sync(() => void waiting.add(session)),
     wake: (session) => Effect.sync(() => void waiting.delete(session)),
     handBack: (session) => end(session, "handback"),

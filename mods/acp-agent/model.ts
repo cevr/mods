@@ -626,7 +626,12 @@ export const layer = (config: Config = {}) =>
           const from = Option.orElse(resume, () => Option.map(had, (one) => one.conversation.conversationId))
           yield* close(sessionID)
           const scope = yield* Scope.make()
-          const conversation = yield* agents.open({ cwd, home: homes.home(label), resume: from, model }).pipe(
+          // A boxed worker's conversation is on its box workspace; one whose box cannot say it never starts.
+          const box = yield* Option.match(Option.fromUndefinedOr(sessions.placed), {
+            onNone: () => Effect.succeed(Option.none<string>()),
+            onSome: (placed) => placed(sessionID).pipe(Effect.mapError((failed) => new AgentFailed({ message: failed.message }))),
+          })
+          const conversation = yield* agents.open({ cwd, home: homes.home(label), resume: from, model, ...Option.match(box, { onNone: () => ({}), onSome: () => ({ box }) }) }).pipe(
             Scope.provide(scope),
             Effect.onError(() => Scope.close(scope, Exit.void)),
           )

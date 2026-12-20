@@ -135,6 +135,7 @@
  */
 import { hostname } from "node:os"
 import { Agent, Integration, Plugin, Tool } from "@opencode/plugin/effect"
+import type { ListCursor } from "@opencode/schema/session"
 import { Array as Arr, Cause, Clock, Context, DateTime, Deferred, Duration, Effect, Exit, Layer, Match, Option, Queue, Record as Rec, Ref, Result, Schedule, Schema, Semaphore, Stream } from "effect"
 import { type AccountsHeld, heldMessage, type ModelUnavailable, PoolId } from "@dotfiles/opencode-pool/account-pool"
 import * as HoldWake from "@dotfiles/opencode-pool/hold-wake"
@@ -144,8 +145,9 @@ import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, rememberSen
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
 import { chosenLifetime, grownLifetime, storedSize, type StoredMessage } from "@dotfiles/opencode-pool/lifetimes"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
+import * as SignInPage from "@dotfiles/opencode-pool/sign-in-page"
 import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
-import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf } from "@dotfiles/opencode-pool/provider/registry"
+import { layerOf as providersOf, loginMethodOf, pacedProviderOf, signInOf, PROVIDERS, providerOf as registryProviderOf, SIGN_IN_SOURCES } from "@dotfiles/opencode-pool/provider/registry"
 import { toUsage } from "@dotfiles/opencode-pool/provider/adapt"
 import { AccountId, type Provider, type ProviderId, recordsOf, type ResetKey } from "@dotfiles/opencode-pool/provider/domain"
 import { type SignInStatus, SpendStore, UsageStore, UsageStoreUnavailable, type Worth } from "@dotfiles/opencode-pool/provider/service"
@@ -831,6 +833,94 @@ export const make = <R = never,>(
       for (const side of HOSTS)
         if ("start" in side) started.set(side.provider.id, yield* side.start({ plugin: ctx, option: ownOptions.get(side.provider.id), fleet, root }).pipe(Effect.provideService(SpendStore, keptSpends)))
       const startedOf = (id: string): Started => Option.getOrElse(Option.fromUndefinedOr(started.get(id)), () => ({}))
+      // Sign-in paging: a source seen expired or unreadable on two consecutive sweeps pages the owner once through
+      // the wakes' notify mode (no turn starts; kept over the Sabbath rest like the Sabbath's own notice). The mark is
+      // durable under its own additive key.
+      const SIGN_IN_PAGE_KEY = "sign-in-page:v1"
+      interface OwnerSession {
+        readonly id: string
+      }
+      const signInOwner: Effect.Effect<Option.Option<OwnerSession>> = Effect.gen(function* () {
+        const all: Array<{ readonly id: string; readonly parent: Option.Option<string>; readonly archived: boolean; readonly updated: number }> = []
+        let cursor: Option.Option<ListCursor> = Option.none()
+        for (let page = 0; page < 100; page++) {
+          const listed = yield* Option.match(cursor, {
+            onNone: () => ctx.session.list({ order: "desc", limit: 100 }),
+            onSome: (value) => ctx.session.list({ order: "desc", limit: 100, cursor: value }),
+          })
+          for (const session of listed.data)
+            all.push({
+              id: session.id,
+              parent: Option.fromUndefinedOr(session.parentID),
+              archived: Option.isSome(Option.fromUndefinedOr(session.time.archived)),
+              updated: DateTime.toEpochMillis(session.time.updated),
+            })
+          const next = Option.fromNullishOr(listed.cursor.next)
+          if (Option.isNone(next)) break
+          cursor = next
+        }
+        const owner = all.filter((session) => Option.isNone(session.parent) && !session.archived).sort((left, right) => right.updated - left.updated)[0]
+        return Option.map(Option.fromUndefinedOr(owner), (session) => ({ id: session.id }))
+      }).pipe(Effect.catchCause(() => Effect.succeed(Option.none<OwnerSession>())))
+      const notifyOwner = (text: string): Effect.Effect<boolean> =>
+        Effect.gen(function* () {
+          const owner = yield* signInOwner
+          if (Option.isNone(owner)) return false
+          const answer = yield* ctx.rpc(SignInPage.WAKE_SET).set(SignInPage.wakeNotifyAsk(owner.value.id, text)).pipe(
+            Effect.map((value) => Option.some(value)),
+            Effect.catchCause(() => Effect.succeed(Option.none<Schema.Json>())),
+          )
+          return Option.isSome(Option.flatMap(answer, Schema.decodeUnknownOption(Schema.Struct({ outcome: Schema.Literal("set") }))))
+        })
+      const signInPageHost: SignInPage.PageHost = {
+        read: Effect.gen(function* () {
+          const raw = yield* ctx.storage.get(SIGN_IN_PAGE_KEY)
+          return SignInPage.decodeStored(Option.fromUndefinedOr(raw))
+        }),
+        write: (state) =>
+          ctx.storage
+            .set(SIGN_IN_PAGE_KEY, SignInPage.encodeState(state))
+            .pipe(Effect.catchCause((cause) => Effect.logWarning("pool sign-in page: its mark could not be saved; the next sweep reads again", cause))),
+        notify: notifyOwner,
+      }
+      const signInReadHost: SignInPage.SignInReadHost = {
+        lostLogins: Effect.flatMap(withPool((pool) => pool.alerts), (alerts) =>
+          Effect.succeed(alerts.lost.map((login) => ({ pool: login.pool, credentialID: login.credentialID }))),
+        ),
+        accounts: Effect.flatMap(withPool((pool) => pool.status), (status) =>
+          Effect.succeed(
+            Object.entries(status).flatMap(([pool, entry]) =>
+              entry.accounts.map((account) =>
+                Option.match(Option.fromUndefinedOr(account.hold), {
+                  onNone: () => ({ pool, credentialID: account.credentialID }),
+                  onSome: (hold) => ({ pool, credentialID: account.credentialID, hold: hold.kind }),
+                }),
+              ),
+            ),
+          ),
+        ),
+        report: (providerID) =>
+          Effect.gen(function* () {
+            const side = Option.fromUndefinedOr(started.get(providerID))
+            return yield* Option.match(side, {
+              onNone: () => Effect.succeed(Option.none<Schema.Json>()),
+              onSome: (found) =>
+                Option.match(Option.fromUndefinedOr(found.report), {
+                  onNone: () => Effect.succeed(Option.none<Schema.Json>()),
+                  onSome: (report) => report.report.pipe(Effect.catchCause(() => Effect.succeed(Option.none<Schema.Json>()))),
+                }),
+            })
+          }),
+        connections: (integrationID) =>
+          ctx.integration.get({ integrationID: Integration.ID.make(integrationID) }).pipe(
+            Effect.map((integration) => Option.some<ReadonlyArray<SignInPage.IntegrationConnection>>(integration.data.connections)),
+            Effect.catchCause(() => Effect.succeed(Option.none<ReadonlyArray<SignInPage.IntegrationConnection>>())),
+          ),
+      }
+      const pageSignIns = Effect.gen(function* () {
+        const bad = (yield* Effect.forEach(SIGN_IN_SOURCES, (entry) => entry.detect(signInReadHost), { concurrency: 4 })).flat()
+        yield* SignInPage.pageOnce(signInPageHost, bad)
+      }).pipe(Effect.catchCause((cause) => Effect.logWarning("pool sign-in page: the read failed; nothing changes until the next sweep", cause)))
       const routeTracking = (integration: string, input: Model.PlaceInput) => Effect.gen(function* () {
         const login = yield* loginOf(integration)
         if (login.active) return Option.none<Pace>()
@@ -1294,6 +1384,7 @@ export const make = <R = never,>(
             yield* Effect.forkScoped(
               pool.sweep.pipe(
                 Effect.andThen(pruneHeldSends.pipe(Effect.catchDefect((cause) => Effect.logWarning("pool held-send cleanup failed", cause)))),
+                Effect.andThen(pageSignIns),
                 Effect.repeat(Schedule.spaced(`${options.sweepMinutes} minutes`)),
                 Effect.delay(FIRST_SWEEP),
               ),

@@ -112,11 +112,13 @@ const allowed = (rules: ReadonlyArray<{ readonly action: string; readonly effect
   Option.exists(Option.fromUndefinedOr(rules.findLast((rule) => rule.action === "*" || rule.action === action || (rule.action.endsWith("*") && action.startsWith(rule.action.slice(0, -1))))), (rule) => rule.effect === "allow")
 
 describe("the box plugin", () => {
-  it.live("a boxed role is offered its routed tools, glob and grep with them, and never the kernel or Code Mode", () =>
+  // The owner's ruling (Dec 20): a boxed child keeps the kernel, its worker in its box (kernel.test.ts holds that law),
+  // so the law that denied it is replaced, not weakened; Code Mode's execute, which runs at home, stays denied.
+  it.live("a boxed role is offered its routed tools, glob and grep with them, and the kernel, and never Code Mode", () =>
     Effect.sync(() => {
       const rules = [...PERMISSIONS, ...BOX_RULES]
-      for (const tool of ["shell", "read", "edit", "glob", "grep", "skill"]) expect([tool, allowed(rules, tool)]).toEqual([tool, true])
-      for (const tool of ["kernel", "execute", "webfetch", "patch", "machine_list", "work"]) expect([tool, allowed(rules, tool)]).toEqual([tool, false])
+      for (const tool of ["shell", "read", "edit", "glob", "grep", "skill", "kernel"]) expect([tool, allowed(rules, tool)]).toEqual([tool, true])
+      for (const tool of ["execute", "webfetch", "patch", "machine_list", "work"]) expect([tool, allowed(rules, tool)]).toEqual([tool, false])
       // Without a box the role's own rules stand: no glob or grep (search goes through its shell there).
       expect([allowed(PERMISSIONS, "glob"), allowed(PERMISSIONS, "grep"), allowed(PERMISSIONS, "kernel")]).toEqual([false, false, true])
     }),
@@ -143,7 +145,7 @@ describe("the box plugin", () => {
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 
-  it.live("a boxed child: kernel denied, its box admitted once it runs, its tools in the box, its work home at hand-back", () =>
+  it.live("a boxed child: kernel kept, its box admitted once it runs, its tools in the box, its work home at hand-back", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const { run, workspace, unit, boxes, fake, boxRoot } = yield* world
@@ -152,7 +154,7 @@ describe("the box plugin", () => {
       const seen: Array<unknown> = []
       yield* wired.start(subagentTool("running", seen))({ agent: "worker", prompt: "go", box: { workspace, unit } }, contextOf(PARENT))
       expect(memory.places.get(CHILD)).toEqual({ directory: workspace, unit })
-      expect(Option.getOrElse(Option.fromUndefinedOr(memory.rules.get(CHILD)), () => []).map((rule) => rule.action)).toContain("kernel")
+      expect(Option.getOrElse(Option.fromUndefinedOr(memory.rules.get(CHILD)), () => []).map((rule) => rule.action)).not.toContain("kernel")
       expect((yield* boxes.state(CHILD)).status).toBe("running")
       const calls: Array<string> = []
       const routed = (tool: RoutedTool, input: Readonly<Record<string, string | boolean | number>>) => wired.routed(tool, homeTool(calls, tool))(input, contextOf(CHILD))
@@ -162,8 +164,9 @@ describe("the box plugin", () => {
       yield* routed("write", { path: unit + "/round-1-request.md", content: "ready\n" })
       expect(calls).toEqual([])
       expect(yield* fs.exists(workspace + "/b.txt")).toBe(false)
-      for (const tool of ["kernel", "webfetch", "patch", "some_mcp_tool"]) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD }))).message).toContain("runs on the home host")
+      for (const tool of ["execute", "webfetch", "patch", "some_mcp_tool"]) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD }))).message).toContain("runs on the home host")
       yield* wired.guard({ tool: "subagent", sessionID: CHILD })
+      yield* wired.guard({ tool: "kernel", sessionID: CHILD })
       yield* wired.guard({ tool: "shell", sessionID: CHILD, info: { execute: wired.routed("shell", homeTool(calls, "shell")) } })
       // Its turn ends before it worked: no hand-back. After a step, an idle turn hands back.
       yield* wired.idle(CHILD, 0)

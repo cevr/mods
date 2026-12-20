@@ -16,19 +16,21 @@
  *   is removed (mods/box/carry.ts); a deleted child's box is removed, an archived one's cancelled.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Predicate, Schema, Scope, Stream } from "effect"
+import { Cause, Config, Context, Effect, FileSystem, Layer, Option, Path, Schema, Scope, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
-import { carry } from "@dotfiles/opencode-box/carry"
+import { carry, setupTimeoutOf } from "@dotfiles/opencode-box/carry"
 import { cliInstabox } from "@dotfiles/opencode-box/cli/instabox"
 import { fileOf, make as fileRecord } from "@dotfiles/opencode-box/filestore/record"
 import * as Files from "@dotfiles/opencode-box/files"
 import { secretName, type SessionID } from "@dotfiles/opencode-box/instabox"
-import type { Place } from "@dotfiles/opencode-box/place"
+import { type Place, rootOf } from "@dotfiles/opencode-box/place"
 import { runner, type Run } from "@dotfiles/opencode-box/process/run"
 import { sha256Hex } from "@dotfiles/opencode-box/sha256"
-import { type Answer, allowedInBox, BoxToolRefused, DENIED, type InBox, inBox, isRouted, OFFERED, type Patience, ROUTED, type RoutedTool } from "@dotfiles/opencode-box/route"
+import { type Answer, BoxToolRefused, boxedRefusal, channelIn, DENIED, type InBox, inBox, OFFERED, type Patience, ROUTED, ROUTED_MARK, type RoutedTool } from "@dotfiles/opencode-box/route"
 import { makeRuns, type Runs } from "@dotfiles/opencode-box/runs"
-import { type BoxConfig, Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
+import { type BoxConfig, BoxFailed, Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
+import { BOX_KEPT, BOX_KERNEL, buildBundle, INSTALL, NO_BUN, PROBE, type Probed, probedOf, PROGRAMS as WORKER_PROGRAMS, type WorkerBundle } from "@dotfiles/opencode-box/worker"
+import { type PlaceAnswer, PlaceAsk, tunnelled, WORKER_PLACE, type WorkspaceAnswer, WorkspaceAsk } from "../../mods/kernel/worker/place.ts"
 import { layer as supervisor } from "@dotfiles/opencode-box/supervisor"
 import { DEFAULT_JOB_TIMEOUT_SECONDS, MAX_JOB_TIMEOUT_SECONDS } from "@dotfiles/opencode-wake/job"
 
@@ -42,22 +44,37 @@ export interface Externals {
   readonly home: Run
   readonly busy: Effect.Effect<boolean>
   readonly patience: (boxes: BoxesService) => Patience
+  /** The kernel worker bundle this home carries into a box (mods/box/worker.ts), built once; none: it carries none. */
+  readonly bundle?: Effect.Effect<WorkerBundle, BoxFailed>
 }
 
-const BoxAsk = Schema.Struct({
+export const BoxAsk = Schema.Struct({
   workspace: Schema.String.annotate({ description: "The absolute home checkout the box gets, at its current branch head; its commits come home onto that branch at hand-back." }),
   unit: Schema.optionalKey(Schema.String).annotate({ description: "An absolute home directory (the unit's) whose files go into the box and come home at hand-back." }),
   snapshot: Schema.optionalKey(Schema.String),
   template: Schema.optionalKey(Schema.String),
   vcpus: Schema.optionalKey(Schema.Number),
   memMib: Schema.optionalKey(Schema.Number),
+  repo: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "Path in the box (relative to its home) of an existing clone of the repository from the snapshot or template; the carry in then sends only the commits the box lacks and checks out the branch head in the workspace.",
+  }),
+  setup: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "A shell command run once in the box workspace after the carry in and before the child's first tool call; its output is kept in .box/setup.log, and a non-zero exit fails the start with the last lines as the reason.",
+  }),
+  setupTimeoutSeconds: Schema.optionalKey(Schema.Number).annotate({
+    description:
+      "The setup command's time limit in seconds: 300 by default, an integer from 1 to 3600 (the maximum); a value outside 1..3600 refuses the start with a named reason before any box is made, and a timeout names the limit that applied.",
+  }),
+  diskGb: Schema.optionalKey(Schema.Number).annotate({ description: "The box's root disk in GiB, applied with instabox resize --disk before the carry in." }),
   secrets: Schema.optionalKey(Schema.Array(Schema.String)).annotate({ description: "instabox Secret NAMES (GH_TOKEN), never values." }),
 })
 type BoxAsk = typeof BoxAsk.Type
 
-const BoxField = Schema.optionalKey(BoxAsk).annotate({
+export const BoxField = Schema.optionalKey(BoxAsk).annotate({
   description:
-    "Run the subagent's tools in its own instabox box: its loop stays here, its shell, file and job tools run in the box on a clone of the workspace's branch. Leave it out to run them here.",
+    "Run the subagent's tools in its own instabox box: its loop stays here, its shell, file and job tools run in the box on a clone of the workspace's branch. Options: workspace, unit, snapshot, template, vcpus, memMib, secrets (Secret names only), repo (path in the box of an existing snapshot clone of the repository; only the missing commits are carried in), setup (a shell command run once in the workspace after the carry in, output in .box/setup.log), setupTimeoutSeconds (setup time limit in seconds, default 300, 1..3600), diskGb (root disk GiB, resized before the carry). Leave it out to run them here.",
 })
 
 const decodeAsked = Schema.decodeUnknownOption(Schema.Struct({ box: BoxAsk }))
@@ -77,9 +94,6 @@ const withBox = (input: Tool.Info["input"]): Tool.Info["input"] => {
   return input
 }
 
-/** Marks a routed tool's execute as this plugin's: a boxed call reaching any other execute is refused. */
-export const ROUTED_MARK = "dotfiles-opencode.box/routed"
-const isMarked = (execute: Tool.Info["execute"]) => Predicate.hasProperty(execute, ROUTED_MARK) && execute[ROUTED_MARK] === true
 
 const Action = Schema.optionalKey(Schema.Literals(["run", "check", "wait", "kill", "list"]))
 const ShellInput = Schema.Struct({
@@ -162,8 +176,20 @@ const SECRET_WORDS = "box: secrets are instabox Secret NAMES ([A-Z][A-Z0-9_]*), 
 export const configOf = (home: Run, asked: BoxAsk) =>
   Effect.gen(function* () {
     const secrets = yield* Effect.try({ try: () => Option.getOrElse(Option.fromUndefinedOr(asked.secrets), () => []).map(secretName), catch: () => new Tool.Error({ message: SECRET_WORDS }) })
+    yield* Effect.mapError(setupTimeoutOf(asked.setupTimeoutSeconds), (error) => new Tool.Error({ message: `box: ${error.reason}` }))
     const workspace = yield* workspaceOf(home, asked)
-    const config: BoxConfig = { snapshot: asked.snapshot, template: asked.template, vcpus: asked.vcpus, memMib: asked.memMib, secrets, workspace }
+    const config: BoxConfig = {
+      snapshot: asked.snapshot,
+      template: asked.template,
+      vcpus: asked.vcpus,
+      memMib: asked.memMib,
+      repo: asked.repo,
+      setup: asked.setup,
+      setupTimeoutSeconds: asked.setupTimeoutSeconds,
+      diskGb: asked.diskGb,
+      secrets,
+      workspace,
+    }
     return config
   })
 
@@ -241,7 +267,7 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
           Option.match(place, {
             onNone: () => execute(input, context),
             onSome: (found) =>
-              routeCall(runs, inBox(boxes, context.sessionID, patience(boxes)), context.sessionID, found, tool, input).pipe(
+              Effect.flatMap(seen(context.sessionID, found), (where) => routeCall(runs, inBox(boxes, context.sessionID, patience(boxes)), context.sessionID, where, tool, input)).pipe(
                 Effect.map((answer) => ({ output: answer.output, content: answer.content })),
                 Effect.mapError((refused) => new Tool.Error({ message: refused.message })),
               ),
@@ -258,12 +284,85 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
   const guard = (call: Call): Effect.Effect<void, Tool.Error> =>
     Effect.flatMap(placeOf(call.sessionID), (place) => {
       if (Option.isNone(place)) return Effect.void
-      if (!allowedInBox(call.tool))
-        return Effect.fail(new Tool.Error({ message: `box: ${call.tool} runs on the home host; this subagent's tools run in its box (shell, read, write, edit, glob, grep, job)` }))
-      if (isRouted(call.tool) && !Option.exists(Option.fromUndefinedOr(call.info), (info) => isMarked(info.execute)))
-        return Effect.fail(new Tool.Error({ message: `box: ${call.tool} is not routed into the box here; it never runs on the home host` }))
-      return Effect.void
+      return Option.match(boxedRefusal(call.tool, Option.map(Option.fromUndefinedOr(call.info), (info) => info.execute)), {
+        onNone: () => Effect.void,
+        onSome: (message) => Effect.fail(new Tool.Error({ message })),
+      })
     })
+
+  /** What each boxed session's box said of itself (worker.ts PROBE), read once. */
+  const probed = new Map<string, Probed>()
+  const probe = (session: string): Effect.Effect<Probed, BoxToolRefused> =>
+    Option.match(Option.fromUndefinedOr(probed.get(session)), {
+      onSome: Effect.succeed,
+      onNone: () =>
+        inBox(boxes, session, patience(boxes))({ tool: "shell", argv: ["sh", "-c", PROBE] }).pipe(
+          Effect.flatMap((ran) =>
+            Option.match(probedOf(ran.stdout), {
+              onNone: () => Effect.fail(new BoxToolRefused({ message: `box: the box did not say its home (exit ${ran.exitCode})` })),
+              onSome: (said) => Effect.sync(() => (probed.set(session, said), said)),
+            }),
+          ),
+        ),
+    })
+
+  /**
+   * A boxed session's place as its code sees it: with the box's home, so a path it is given is the box's, absolute, and
+   * opens where its kernel worker runs. A box that cannot say its home yet leaves the home-shaped paths (the call itself
+   * waits for the box or fails by name).
+   */
+  const seen = (session: string, place: Place): Effect.Effect<Place> =>
+    probe(session).pipe(
+      Effect.map((said): Place => ({ ...place, boxHome: said.home })),
+      Effect.orElseSucceed(() => place),
+    )
+
+  /** The box's workspace, absolute in the box, and the worker version it has (after carrying this home's in). */
+  const ready = (session: string, place: Place, bundle: Effect.Effect<WorkerBundle, BoxFailed>) =>
+    Effect.gen(function* () {
+      const said = yield* probe(session)
+      const bun = yield* Option.match(said.bun, { onNone: () => Effect.fail(new BoxToolRefused({ message: NO_BUN })), onSome: Effect.succeed })
+      const carried = yield* Effect.mapError(bundle, (error) => new BoxToolRefused({ message: `box: could not build the kernel worker to carry in: ${error.reason}` }))
+      if (!Option.contains(said.version, carried.version)) {
+        const installed = yield* inBox(boxes, session, patience(boxes))({ tool: "shell", argv: ["sh", "-c", INSTALL, "install", carried.version, bun], stdin: carried.archive })
+        if (installed.exitCode !== 0) return yield* new BoxToolRefused({ message: `box: could not carry the kernel worker in (${carried.bytes} bytes): exit ${installed.exitCode} ${installed.stderr.trim()}` })
+        probed.set(session, { ...said, version: Option.some(carried.version) })
+      }
+      return { home: said.home, bun, version: carried.version, workspace: `${said.home}/${rootOf(place)}` }
+    })
+
+  /** WORKER_PLACE `place`: a boxed session's kernel worker runs in its box over the box's channel; any other's here. */
+  const place = (session: string, program: string): Effect.Effect<PlaceAnswer> =>
+    Effect.flatMap(placeOf(session), (found) =>
+      Option.match(found, {
+        onNone: () => Effect.succeed<PlaceAnswer>({}),
+        onSome: (where) =>
+          Effect.gen(function* () {
+            if (!WORKER_PROGRAMS.includes(program)) return yield* new BoxToolRefused({ message: `box: no kernel worker program named ${program}` })
+            const bundle = yield* Option.match(Option.fromUndefinedOr(externals.bundle), {
+              onNone: () => Effect.fail(new BoxToolRefused({ message: "box: this home carries no kernel worker into a box" })),
+              onSome: Effect.succeed,
+            })
+            const there = yield* ready(session, where, bundle)
+            const argv = yield* channelIn(boxes, session, patience(boxes), ["sh", "-c", tunnelled(there.bun, `${there.home}/${BOX_KERNEL}/${there.version}/${program}.js`, there.workspace)])
+            const answer: PlaceAnswer = { argv, keptDir: `${there.home}/${BOX_KEPT}` }
+            return answer
+          }).pipe(Effect.catch((refused) => Effect.succeed<PlaceAnswer>({ refused: refused.message }))),
+      }),
+    )
+
+  /** WORKER_PLACE `workspace`: a boxed session's workspace, absolute in its box; any other's is its own folder. */
+  const workspace = (session: string): Effect.Effect<WorkspaceAnswer> =>
+    Effect.flatMap(placeOf(session), (found) =>
+      Option.match(found, {
+        onNone: () => Effect.succeed<WorkspaceAnswer>({}),
+        onSome: (where) =>
+          probe(session).pipe(
+            Effect.map((said): WorkspaceAnswer => ({ workspace: `${said.home}/${rootOf(where)}` })),
+            Effect.catch((refused) => Effect.succeed<WorkspaceAnswer>({ refused: refused.message })),
+          ),
+      }),
+    )
 
   /** Hand-back: a boxed child that has worked and whose turn ended with nothing running (its own or in its box). */
   const idle = (session: string, background: number) =>
@@ -285,7 +384,7 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
     return Effect.ignore(boxes.cancel(session))
   }
 
-  return { start, routed, guard, idle, event }
+  return { start, routed, guard, idle, event, place, workspace }
 })
 
 /** The host's sessions as the plugin needs them. */
@@ -330,6 +429,15 @@ export const make = <R>(externals: (ctx: Plugin.Context) => Effect.Effect<Extern
             info.execute = wired.routed(tool, info.execute)
           })
       })
+      // Where a session's kernel worker runs: a boxed child's in its box (mods/kernel/worker/place.ts).
+      const decodePlaceAsk = Schema.decodeUnknownEffect(PlaceAsk)
+      const decodeWorkspaceAsk = Schema.decodeUnknownEffect(WorkspaceAsk)
+      yield* ctx.rpc
+        .register(WORKER_PLACE, {
+          place: (input) => decodePlaceAsk(input).pipe(Effect.flatMap((asked) => wired.place(asked.sessionID, asked.program)), Effect.orElseSucceed((): PlaceAnswer => ({ refused: "box: the place ask did not decode" }))),
+          workspace: (input) => decodeWorkspaceAsk(input).pipe(Effect.flatMap((asked) => wired.workspace(asked.sessionID)), Effect.orElseSucceed((): WorkspaceAnswer => ({ refused: "box: the workspace ask did not decode" }))),
+        })
+        .pipe(Effect.orDie)
       yield* ctx.tool.hook("execute.before", (event) => wired.guard({ tool: event.tool, sessionID: event.sessionID, ...Option.match(Option.fromUndefinedOr(event.info), { onNone: () => ({}), onSome: (info) => ({ info }) }) }))
       yield* ctx.session.hook("experimental.idle", (event) =>
         wired.idle(event.sessionID, event.background.filter((job) => String(job.sessionID) === String(event.sessionID)).length),
@@ -390,6 +498,8 @@ export const onePerRecord = <E, R>(file: string, make: Effect.Effect<Boxes["Serv
 /** The live externals: instabox's CLI, the record file under the XDG state folder, git and tar at home. */
 export const live = (_ctx: Plugin.Context): Effect.Effect<Externals, never, FileSystem.FileSystem | Path.Path | ChildProcessSpawner.ChildProcessSpawner | Scope.Scope> =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
     const home = yield* runner
     const instabox = yield* cliInstabox
     const stateHome = yield* Config.option(Config.String("XDG_STATE_HOME"))
@@ -402,11 +512,15 @@ export const live = (_ctx: Plugin.Context): Effect.Effect<Externals, never, File
     const root = "h" + sha256Hex(new TextDecoder().decode(host.stdout).trim() + "\u0000" + file).slice(0, ROOT_HEX)
     const boxes = yield* onePerRecord(file, Effect.map(Layer.build(supervisor(instabox, { record, carry: carry(instabox, home), root })), (services) => Context.get(services, Boxes)))
     const busy = Effect.match(record.read, { onFailure: () => true, onSuccess: (now) => now.held.length + now.queue.length + now.boxes.length > 0 })
+    // The kernel worker this home carries into a box: built once, at the first boxed cell, in a scratch directory.
+    const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "opencode-box-worker-" })
+    const bundle = yield* Effect.cached(buildBundle(home, scratch).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path)))
     const externals: Externals = {
       boxes,
       home,
       busy,
       patience: (supervised) => ({ tries: PATIENCE_TRIES, pause: Effect.andThen(Effect.ignore(supervised.reconcile()), Effect.sleep("3 seconds")) }),
+      bundle,
     }
     return externals
   }).pipe(Effect.orDie)

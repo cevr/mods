@@ -16,6 +16,12 @@ export interface Place {
   readonly unit?: string
   /** The box directory the workspace is in; BOX_WORKSPACE unless a proof names another. */
   readonly root?: string
+  /**
+   * The box user's home, absolute in the box, once read there: the session's kernel worker runs in the box, so a path
+   * it is given must open there. Then a tool also takes absolute box paths under the workspace and the unit, and every
+   * path it answers is the box's, absolute. Unknown: home-shaped paths, as before.
+   */
+  readonly boxHome?: string
 }
 
 /** The segments of a relative path with "." dropped and ".." taken back; none when it climbs out. */
@@ -53,13 +59,22 @@ export const rootOf = (place: Place): string => Option.getOrElse(Option.fromUnde
 export const boxPath = (place: Place, path: string): Option.Option<string> => {
   if (path.startsWith("~")) return Option.none()
   if (!path.startsWith("/")) return joined(rootOf(place), path)
+  for (const boxHome of Option.toArray(Option.fromUndefinedOr(place.boxHome))) {
+    const inBoxWorkspace = under(`${boxHome}/${rootOf(place)}`, path)
+    if (Option.isSome(inBoxWorkspace)) return joined(rootOf(place), inBoxWorkspace.value)
+    const inBoxUnit = under(`${boxHome}/${BOX_UNIT}`, path)
+    if (Option.isSome(inBoxUnit)) return joined(BOX_UNIT, inBoxUnit.value)
+  }
   const inWorkspace = under(place.directory, path)
   if (Option.isSome(inWorkspace)) return joined(rootOf(place), inWorkspace.value)
   return Option.flatMap(Option.fromUndefinedOr(place.unit), (unit) => Option.flatMap(under(unit, path), (relative) => joined(BOX_UNIT, relative)))
 }
 
-/** A box path as the subagent reads it again: its home path. */
+/** A box path as the subagent reads it again: the box's absolute path once its home is known, else its home path. */
 export const homePath = (place: Place, path: string): string => {
+  const boxHome = Option.fromUndefinedOr(place.boxHome)
+  if (Option.isSome(boxHome) && path.startsWith("/")) return path
+  if (Option.isSome(boxHome)) return [boxHome.value, path].filter((part) => part !== "").join("/")
   const root = rootOf(place)
   if (path === root) return place.directory
   if (path.startsWith(`${root}/`)) return `${place.directory}/${path.slice(root.length + 1)}`

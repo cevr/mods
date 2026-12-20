@@ -6,9 +6,14 @@
 import { Context, Effect, Layer, Match, Option, Result } from "effect"
 import { PoolId } from "../account-pool.ts"
 import * as Anthropic from "../anthropic/provider.ts"
+import { SIGN_IN_SOURCE as ANTHROPIC_SIGN_IN } from "../anthropic/sign-in.ts"
 import * as Antigravity from "../antigravity/provider.ts"
+import { SIGN_IN_SOURCE as ANTIGRAVITY_SIGN_IN } from "../antigravity/sign-in.ts"
+import { SIGN_IN_SOURCE as PLAN_SIGN_IN } from "../antigravity/plan-sign-in.ts"
 import * as ChatGPT from "../chatgpt/provider.ts"
 import * as Go from "../go/provider.ts"
+import { SIGN_IN_SOURCE as GO_SIGN_IN } from "../go/sign-in.ts"
+import type { SignInSource } from "../sign-in-page.ts"
 import type { Logins, Quota } from "../service.ts"
 import { type Bindings, bind, type Provider } from "./domain.ts"
 import { type Folder, PoolProvider, Providers } from "./service.ts"
@@ -53,6 +58,9 @@ export const holdsResets = (integrationID: string): boolean => pacedProviderOf(i
 
 /** Every provider's data, in the registry's order. */
 export const PROVIDERS: ReadonlyArray<Provider> = FOLDERS.map((folder) => folder.provider)
+
+/** Each provider's registered sign-in sources, in the registry's order. */
+export const SIGN_IN_SOURCES: ReadonlyArray<SignInSource> = [ANTHROPIC_SIGN_IN, GO_SIGN_IN, ANTIGRAVITY_SIGN_IN, PLAN_SIGN_IN]
 
 /** The provider whose accounts an integration's logins are, among `providers`, under `bindings`: none for one nobody binds or defaults to, or a clash. */
 export const providerOf = (providers: ReadonlyArray<Provider>, integrationID: string, bindings: Bindings = {}): Option.Option<Provider> =>
