@@ -5,7 +5,7 @@
 // which has gone idle.
 import { Array as Arr, Cause, Clock, Duration, Effect, FiberMap, Layer, Ref, Semaphore } from "effect"
 import { MARK } from "../idle.ts"
-import { KNOWLTON, type Place, rest } from "../sabbath.ts"
+import { KNOWLTON, type Place, rest } from "@dotfiles/decider/sabbath"
 import { NudgeRefused, Remind, Steer, Tell } from "../service.ts"
 import { DRIFT_MARK } from "../skill-drift.ts"
 

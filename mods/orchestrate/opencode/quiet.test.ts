@@ -5,7 +5,7 @@ import { expect } from "bun:test"
 import { Effect } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
-import { KNOWLTON, rest } from "../sabbath.ts"
+import { KNOWLTON, rest } from "@dotfiles/decider/sabbath"
 import { Remind } from "../service.ts"
 import * as OpenCodeSteer from "./steer.ts"
 
