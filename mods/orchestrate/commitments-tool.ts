@@ -3,7 +3,7 @@
 // `orchestrate status`, every land and the queue check say of the record). The plugin (cmd/orchestrate/server.ts) runs
 // the commands on the CommitmentRecord and reads the facts a standing needs (`factsOf`) at each call; nothing of a run
 // is kept between calls. Nothing here reads prose: every field is the call's own.
-import { Array as Arr, Effect, Exit, flow, Hash, Match, Option, Order, Predicate, Ref, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation, Struct } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Exit, flow, Hash, Match, Option, Order, Predicate, Ref, Result, Schema, SchemaIssue, SchemaParser, SchemaTransformation, Struct } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { joined, prefixOf, printed, type Printable, printable, printableJson, secretFree } from "./printable.ts"
 import {
@@ -13,6 +13,8 @@ import {
   EvidenceData,
   PartInput,
 
+  idRefusal,
+  lineRefusal,
   msOf,
   noticesOf,
   laneOf,
@@ -30,6 +32,7 @@ import {
   SOURCE_KINDS,
   type StoredEvent,
   TEXT_MAX,
+  tokenRefusal,
 } from "./record.ts"
 import { CommitmentRecord, Evidence, type EvidenceRefused, type MainLine, type RecordFailed } from "./service.ts"
 import { dataOf, type DocumentSeen, EVIDENCE_ROOT, KINDS_OF, lineOf, type Referent, referentOf, type QuestionSeen, type Reason, REASON_CLASSES, type ReasonClass, type ReasonData, type ReceiptSeen, ReferentInput, reasonFrom, referentIn } from "./reasons.ts"
@@ -299,8 +302,16 @@ export const childRefusalOf = (input: CommitmentsInput) =>
   Effect.gen(function* () {
     const id = (input.id ?? "").trim()
     const closes = input.action === "decide" || input.action === "reopen" || input.action === "defer"
-    const snapshot = yield* Effect.orElseSucceed((yield* CommitmentRecord).read, () => EMPTY)
-    const owners = Option.filter(Option.fromUndefinedOr(snapshot.commitments.get(id)), (row) => closes && isOwnerSourced(row))
+    if (!closes || id === "" || Option.isSome(idRefusal(id))) return printable(PARENT_REFUSAL)
+    const record = yield* CommitmentRecord
+    const row = yield* Effect.orElseSucceed(
+      Option.match(Option.fromUndefinedOr(record.get), {
+        onNone: () => Effect.map(record.read, (snapshot) => Option.fromUndefinedOr(snapshot.commitments.get(id))),
+        onSome: (get) => get(id),
+      }),
+      () => Option.none<Commitment>(),
+    )
+    const owners = Option.filter(row, isOwnerSourced)
     return Option.match(owners, {
       onNone: () => printable(PARENT_REFUSAL),
       onSome: (row) => printed`${TOOL}: ${printable(row.id)} is the owner's: only the root orchestrator closes it. Hand it to your orchestrator: name ${printable(row.id)}, why it is done or dropped, and its evidence (a commit, a receipt, a unit, another commitment) in your hand-back.`,
@@ -486,13 +497,17 @@ export const factsAcross = (mainLine: MainLine["Service"], checkouts: ReadonlyAr
 
 /** Which of `commits` git has on the default branch of `checkout`; none when no default branch reads. */
 export const onMainAmong = (mainLine: MainLine["Service"], checkout: string, commits: ReadonlyArray<string>) =>
-  Effect.gen(function* () {
-    const tip = yield* mainLine.tip(checkout, Option.none())
-    const onMain = yield* Option.match(tip, {
-      onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
-      onSome: (head) => Effect.filter(commits, onMainOf(mainLine, checkout, head.head), { concurrency: 4 }),
-    })
-    return new Set(onMain)
+  Bool.match(commits.length === 0, {
+    onTrue: () => Effect.succeed(new Set<string>()),
+    onFalse: () =>
+      Effect.gen(function* () {
+        const tip = yield* mainLine.tip(checkout, Option.none())
+        const onMain = yield* Option.match(tip, {
+          onNone: () => Effect.succeed<ReadonlyArray<string>>([]),
+          onSome: (head) => Effect.filter(commits, onMainOf(mainLine, checkout, head.head), { concurrency: 4 }),
+        })
+        return new Set(onMain)
+      }),
   })
 
 /** A workspace a land landed and the head it merged of it, as the land names it (the work tool's `landed`). */
@@ -555,6 +570,17 @@ export const passed = (actor: Actor, now: number, facts: (snapshot: Snapshot) =>
     return done.snapshot
   })
 
+/** O(open) variant of `passed` for `status`: weighs claims standing on the active snapshot without scanning closed history. */
+export const passedActive = (actor: Actor, now: number, facts: (snapshot: Snapshot) => Effect.Effect<Facts>) =>
+  Effect.gen(function* () {
+    const record = yield* CommitmentRecord
+    const snapshot = yield* Option.getOrElse(Option.fromUndefinedOr(record.active), () => record.read)
+    if (!claimsStanding(snapshot)) return snapshot
+    const read = yield* facts(snapshot)
+    const done = yield* record.run(Command.cases.pass.make({ onMain: [...read.onMain], gone: [...read.gone], root: Option.none() }), { actor, now })
+    return done.snapshot
+  })
+
 /**
  * `claims` recorded, each a hand-back by `by` (`orchestrate-land`, `work-land`, the root's `landed`) from `session`
  * that claims its commitment's head, routed at once; then one pass (`passed`). Answers the rows after.
@@ -580,7 +606,13 @@ const landedOf = (input: CommitmentsInput, actor: Actor, now: number, reads: Rea
     const id = input.id ?? ""
     const head = input.head ?? ""
     if (actor.role !== ROOT) return yield* Effect.fail(printed`${TOOL}: only the root says where a commitment's work landed`)
-    const row = Option.filter(Option.fromUndefinedOr((yield* record.read).commitments.get(id)), (each) => each.state === "open")
+    const badId = idRefusal(id)
+    if (Option.isSome(badId)) return yield* Effect.fail(printed`${TOOL}: ${printable(badId.value)}`)
+    const got = yield* Option.match(Option.fromUndefinedOr(record.get), {
+      onNone: () => Effect.map(record.read, (s) => Option.fromUndefinedOr(s.commitments.get(id))),
+      onSome: (get) => get(id),
+    })
+    const row = Option.filter(got, (each) => each.state === "open")
     if (Option.isNone(row)) return yield* Effect.fail(printed`${TOOL}: ${printable(id)} is not an open commitment`)
     if (Option.isNone(row.value.ownerLane)) return yield* Effect.fail(printed`${TOOL}: ${printable(id)} is unowned; own it first: ${printable(callOf("assign", [["id", String(printableJson(id))], ["owner_lane", `"${ROOT}"`]]))}`)
     const claims = Arr.filter([{ id, run: row.value.run, owner: row.value.ownerLane.value, head }], () => !Option.contains(row.value.head, head))
@@ -1028,7 +1060,7 @@ const noSightOf = (others: ReadonlyArray<string>): Printable =>
 const seenOf = (actor: Actor, now: number, ids: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const record = yield* CommitmentRecord
-    const listed = (yield* record.read).commitments
+    const listed = (yield* Option.getOrElse(Option.fromUndefinedOr(record.active), () => record.read)).commitments
     const waits = (id: string) => Option.exists(Option.fromUndefinedOr(listed.get(id)), (row) => Option.isSome(row.noticeUntil))
     const marked = Arr.filter(ids, waits)
     const rest = Arr.filter(ids, (id) => !waits(id))
@@ -1309,10 +1341,16 @@ const dryRecord = (kept: Ref.Ref<Snapshot>): CommitmentRecord["Service"] =>
  */
 const helped = (input: CommitmentsInput, why: Printable, actor: Actor, now: number, reads: Reads) =>
   Effect.gen(function* () {
+    const asked: CommitmentsInput = Option.match(Option.fromUndefinedOr(input.id), { onNone: () => input, onSome: (id) => ({ ...input, id: id.trim() }) })
+    const end = Option.getOrElse(Option.as(Option.liftPredicate(why, (text) => !/[.!?]$/.test(text)), "."), () => "")
+    const head = printed`${why}${printable(end)} Field: ${printable(fieldOfRefusal(input.action, why))}.`
+    // An invalid commitment id slug cannot match any row or pass under same-intent help: answer immediately with zero store/RPC reads.
+    if (Predicate.isNotUndefined(asked.id) && Arr.contains<string>(FIELDS[asked.action], "id") && asked.action !== "invariant" && Option.isSome(idRefusal(asked.id))) {
+      return printed`${head} ${printable(NO_CALL)} ${printable(unpassableOf(asked, EMPTY))} What it holds: ${printable(stepText({ tool: COMMITMENTS, input: { action: "list" } }))}`
+    }
     const snapshot = yield* Effect.orElseSucceed((yield* CommitmentRecord).read, () => EMPTY)
     const answered = yield* Option.match(Option.fromUndefinedOr(reads.answered), { onNone: () => Effect.succeed<ReadonlyArray<AnsweredSeen>>([]), onSome: (read) => read })
     const help: Help = { snapshot, answered: answered.filter((each) => each.at <= now), session: actor.id }
-    const asked: CommitmentsInput = Option.match(Option.fromUndefinedOr(input.id), { onNone: () => input, onSome: (id) => ({ ...input, id: id.trim() }) })
     /** The snapshot `call` leaves on `at`, none when it is refused. */
     const after = (at: Snapshot, call: CommitmentsInput) =>
       Effect.gen(function* () {
@@ -1322,8 +1360,6 @@ const helped = (input: CommitmentsInput, why: Printable, actor: Actor, now: numb
       })
     /** The first of `calls` that `at` takes. */
     const firstOf = (at: Snapshot, calls: ReadonlyArray<CommitmentsInput>) => firstSome(Arr.take(calls, 24), (call) => Effect.map(after(at, call), (made) => Option.as(made, call)))
-    const end = Option.getOrElse(Option.as(Option.liftPredicate(why, (text) => !/[.!?]$/.test(text)), "."), () => "")
-    const head = printed`${why}${printable(end)} Field: ${printable(fieldOfRefusal(input.action, why))}.`
     const twoStep = (words: string, first: CommitmentsInput, then: CommitmentsInput) =>
       printed`${head} ${printable(FIRST_STEP)} ${printable(words)} First: ${printable(stepText({ tool: COMMITMENTS, input: first }))} ${printable(THEN)} ${printable(stepText({ tool: COMMITMENTS, input: then }))}`
     /** `named` after one of its first steps, as the first of `calls(named, after it)` that passes then. */
@@ -1468,12 +1504,18 @@ const closingOf = (input: CommitmentsInput, action: "decide" | "defer", actor: A
   Effect.gen(function* () {
     const record = yield* CommitmentRecord
     const id = input.id ?? ""
+    const badId = idRefusal(id)
+    if (Option.isSome(badId)) return yield* Effect.fail(printed`${TOOL}: ${printable(badId.value)}`)
     const reason = yield* Result.match(reasonOfInput(COMMITMENTS, action, input, Option.some(actor.id)), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
+    if (action === "decide") yield* Option.match(whyRefusal(input.why ?? ""), { onNone: () => Effect.void, onSome: Effect.fail })
+    const reviewBy = yield* Match.value(action).pipe(
+      Match.when("defer", () => Effect.fromResult(Result.mapError(msIn("the review_by", Option.fromUndefinedOr(input.review_by)), printable))),
+      Match.orElse(() => Effect.succeed(Option.none<number>())),
+    )
     const asked = Option.map(yield* askedOf(reason, reads), keptOf)
     const command: Command = yield* Match.value(action).pipe(
       Match.when("decide", () =>
         Effect.gen(function* () {
-          yield* Option.match(whyRefusal(input.why ?? ""), { onNone: () => Effect.void, onSome: Effect.fail })
           // A decide reads its receipt only as a guarantee's evidence: a measurement never closes, and the record says so.
           const seen = yield* Match.value(reason.reasonClass).pipe(
             Match.when("guarantee", () => observedReason(COMMITMENTS, reason, reads.checkout)),
@@ -1486,11 +1528,9 @@ const closingOf = (input: CommitmentsInput, action: "decide" | "defer", actor: A
         }),
       ),
       Match.orElse(() =>
-        Effect.gen(function* () {
-          const seen = yield* observedReason(COMMITMENTS, reason, reads.checkout)
-          const reviewBy = yield* Effect.fromResult(Result.mapError(msIn("the review_by", Option.fromUndefinedOr(input.review_by)), printable))
-          return Command.cases.defer.make({ id, reason: seen.reason, observed: seen.observed, asked, reviewBy })
-        }),
+        Effect.map(observedReason(COMMITMENTS, reason, reads.checkout), (seen) =>
+          Command.cases.defer.make({ id, reason: seen.reason, observed: seen.observed, asked, reviewBy }),
+        ),
       ),
     )
     const done = yield* record.run(command, { actor, now })
@@ -1501,6 +1541,8 @@ const closingOf = (input: CommitmentsInput, action: "decide" | "defer", actor: A
 const reopenOf = (id: string, actor: Actor, now: number) =>
   Effect.gen(function* () {
     const record = yield* CommitmentRecord
+    const badId = idRefusal(id)
+    if (Option.isSome(badId)) return yield* Effect.fail(printed`${TOOL}: ${printable(badId.value)}`)
     const command = Command.cases.reopen.make({ id, restored: Option.some({ reason: reasonBefore(id, yield* record.history("commitment", id)) }) })
     const done = yield* record.run(command, { actor, now })
     return doneAnswer(command, done.events, done.snapshot)
@@ -1509,7 +1551,14 @@ const reopenOf = (id: string, actor: Actor, now: number) =>
 /** An assign that names no waits keeps the ones its commitment has: only an `after` it names replaces them. Any other call as it is. */
 const waitsKept = (input: CommitmentsInput) =>
   Effect.gen(function* () {
-    const row = Option.filter(Option.fromUndefinedOr((yield* (yield* CommitmentRecord).read).commitments.get(input.id ?? "")), () => input.action === "assign" && Predicate.isUndefined(input.after))
+    if (input.action !== "assign" || Predicate.isNotUndefined(input.after)) return input
+    const id = input.id ?? ""
+    if (Option.isSome(idRefusal(id))) return input
+    const record = yield* CommitmentRecord
+    const row = yield* Option.match(Option.fromUndefinedOr(record.get), {
+      onNone: () => Effect.map(record.read, (snapshot) => Option.fromUndefinedOr(snapshot.commitments.get(id))),
+      onSome: (get) => get(id),
+    })
     return Option.match(row, { onNone: () => input, onSome: (each): CommitmentsInput => ({ ...input, after: each.after.map((wait) => ({ kind: wait.kind, ref: wait.ref })) }) })
   })
 
@@ -1519,6 +1568,8 @@ const invariantOf = (input: CommitmentsInput, actor: Actor, now: number, reads: 
     const record = yield* CommitmentRecord
     const id = input.id ?? ""
     if (actor.role !== ROOT) return yield* Effect.fail(printed`${TOOL}: only the root declares an invariant`)
+    const badId = idRefusal(id)
+    if (Option.isSome(badId)) return yield* Effect.fail(printed`${TOOL}: ${printable(badId.value)}`)
     const evidence = yield* Evidence
     const read = yield* Effect.mapError(evidence.document(reads.checkout, input.doc_path ?? ""), (refused: EvidenceRefused) => printed`${TOOL}: ${refused.reason}`)
     const anchor = input.anchor ?? ""
@@ -1571,6 +1622,12 @@ export const followUpOf = (input: FollowUpInput, actor: Actor, callID: string, n
   Effect.gen(function* () {
     const record = yield* CommitmentRecord
     if (Predicate.isNotUndefined(input.key) && !KEY.test(input.key)) return yield* Effect.fail(printed`${FOLLOW}: the key is not a slug (letters, digits, ., _ and -, at most 80); the value is not repeated`)
+    const badId = idRefusal(input.id)
+    if (Option.isSome(badId)) return yield* Effect.fail(printed`${FOLLOW}: ${printable(badId.value)}`)
+    const badTitle = lineRefusal("the title", input.title)
+    if (Option.isSome(badTitle)) return yield* Effect.fail(printed`${FOLLOW}: ${printable(badTitle.value)}`)
+    const badRun = tokenRefusal("the run", input.run ?? DEFAULT_RUN)
+    if (Option.isSome(badRun)) return yield* Effect.fail(printed`${FOLLOW}: ${printable(badRun.value)}`)
     const reason = yield* Result.match(reasonOfInput(FOLLOW_UP, "defer", input), { onFailure: (why) => Effect.fail(printable(why)), onSuccess: (each) => Effect.succeed(each) })
     const context = { actor, now }
     const command = followUpCommandOf(input, actor.id, callID, { reason: dataOf(reason), observed: Option.none() })

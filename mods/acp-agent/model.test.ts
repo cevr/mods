@@ -451,6 +451,16 @@ describe("agy workers", () => {
     expect(Model.noticesOnly(`${SHELL_RESULT}\n\nfix the failing test`)).toBe(false)
     expect(Model.noticesOnly(`${HANDLES_LETTER}\n\nfix the failing test`)).toBe(false)
     expect(Model.noticesOnly("write it")).toBe(false)
+    // A turn's batch letter, as the registry writes it (mods/wake/handle.ts `letterOf`): counts in its head, a call still running, the batch's others by id.
+    const batch = [
+      "3 handles settled: 1 succeeded, 1 failed, 1 stopped; 1 still running after 10 min. Read each with `await tools.handles.get(id)`.",
+      '- h_1 call shell: failed at 1970-01-01T00:00:00Z: "exit 1"',
+      '- h_2 call shell: still running after 10 min; read it with `await tools.handles.get("h_2")`, stop it with `await tools.handles.cancel("h_2")`',
+      "- Told before: h_3.",
+      "- Stopped: h_4.",
+    ].join("\n")
+    expect(Model.noticesOnly(batch)).toBe(true)
+    expect(Model.noticesOnly(`${batch}\n\nfix the failing test`)).toBe(false)
   })
 
   effectTest(

@@ -12,8 +12,8 @@ import type { ModelRef, PaceReply } from "./pace.ts"
 import type { Relation } from "./skill-drift.ts"
 import type { Hold } from "./tool-call.ts"
 import type { HeadSeen, LaneStatus } from "./lost.ts"
-import type { AcceptedVerdict, Merge, UnitDocs, Verified } from "./tools.ts"
-import type { Command, Context as RecordContext, RecordEvent, RecordRefused, Snapshot, StoredEvent, SubjectKind } from "./record.ts"
+import type { AcceptedVerdict, Lane, Merge, UnitDocs, Verified } from "./tools.ts"
+import type { Command, Commitment, Context as RecordContext, RecordEvent, RecordRefused, Snapshot, StoredEvent, SubjectKind } from "./record.ts"
 import type { DocumentRead, ReceiptSeen } from "./reasons.ts"
 import type { LedgerWrite, PlanStep, SessionFilter, SessionRow, StepRoot, UnitRow } from "./ledger-store.ts"
 import type { Where } from "./session-reports.ts"
@@ -350,8 +350,46 @@ export class MainLine extends Context.Service<
      * checkout at it, when `checkout` lacks it): main took nothing but the candidate's own commits.
      */
     readonly within: (checkout: string, main: string, from: string, candidate: string) => Effect.Effect<boolean>
+    /**
+     * Fetches origin (bounded; offline continues) for a newly made lane and moves it onto origin's default
+     * branch when the local base was behind and clean of its own commits (ahead === 0); otherwise reports
+     * how far the base is behind/ahead of origin (or offline).
+     */
+    readonly prepareLaneBase?: (lanePath: string, baseCheckout: string, branch: string) => Effect.Effect<LaneBaseSync>
   }
 >()("dotfiles-opencode/orchestrate/MainLine") {}
+
+/** Result of syncing a newly made lane against origin's default branch. */
+export type LaneBaseSync =
+  | { readonly kind: "no-remote" }
+  | { readonly kind: "current"; readonly ref: string }
+  | { readonly kind: "advanced"; readonly ref: string; readonly behind: number; readonly head: string; readonly fullHead: string }
+  | { readonly kind: "behind"; readonly ref: string; readonly behind: number }
+  | { readonly kind: "ahead"; readonly ref: string; readonly ahead: number }
+  | { readonly kind: "diverged"; readonly ref: string; readonly behind: number; readonly ahead: number }
+  | { readonly kind: "offline"; readonly ref?: string; readonly behind?: number; readonly ahead?: number }
+
+/** Fast workspace listing read directly from work's registry and .git metadata (skipping full rifts.inspect). */
+export interface FastLaneListing {
+  readonly source: string
+  readonly workrift: boolean
+  readonly rifts: ReadonlyArray<Lane>
+}
+
+export interface FastLaneOptions {
+  /** Unit names whose matching lane(s) need full metadata / fresh working-tree state. */
+  readonly inspectUnits?: ReadonlyArray<string>
+  /** When true (status/lost), check working-tree state for non-internal lanes; when false (lane), skip dirty checks on unrelated lanes. */
+  readonly includeState?: boolean
+}
+
+/** Fast lane metadata reader: returns none when unavailable (workrift, in-memory sim), letting callers fall back to RIFT_RPC.list. */
+export class LaneReader extends Context.Service<
+  LaneReader,
+  {
+    readonly listFast: (directory: string, options: FastLaneOptions) => Effect.Effect<Option.Option<FastLaneListing>>
+  }
+>()("dotfiles-opencode/orchestrate/LaneReader") {}
 
 /** A run's document: a unit's (`unit` some) or the run's own (none), by its name (run-docs.ts names them). */
 export interface DocKey {
@@ -548,6 +586,16 @@ export class CommitmentRecord extends Context.Service<
     readonly run: (command: Command, context: RecordContext) => Effect.Effect<{ readonly events: ReadonlyArray<RecordEvent>; readonly snapshot: Snapshot }, RecordRefused | RecordFailed>
     readonly replayed: (command: Extract<Command, { _tag: "add" }>, context: RecordContext) => Effect.Effect<boolean, RecordRefused | RecordFailed>
     readonly read: Effect.Effect<Snapshot, RecordFailed>
+    /** O(1) lookup of one commitment by id (with its prerequisites). Falls back to `read` when absent. */
+    readonly get?: (id: string) => Effect.Effect<Option.Option<Commitment>, RecordFailed>
+    /** O(open) snapshot: open commitments, their prerequisite targets, active notices, and unrouted hand-backs. */
+    readonly active?: Effect.Effect<Snapshot, RecordFailed>
+    /** Distinct event actors (indexed); avoids scanning and decoding the full event log. */
+    readonly actors?: Effect.Effect<ReadonlyArray<string>, RecordFailed>
+    /** O(1) indexed check for whether `actorId` has ever written an event to the record. */
+    readonly hasActor?: (actorId: string) => Effect.Effect<boolean, RecordFailed>
+    /** O(open) distinct lane paths of open commitments (or all commitments when `includeLanded` is true). */
+    readonly openLanePaths?: Effect.Effect<ReadonlyArray<string>, RecordFailed>
     readonly history: (subjectKind: SubjectKind, subjectId: string) => Effect.Effect<ReadonlyArray<StoredEvent>, RecordFailed>
     readonly events: Effect.Effect<ReadonlyArray<StoredEvent>, RecordFailed>
   }

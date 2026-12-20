@@ -1,5 +1,13 @@
-// The handle registry's decider (spec laws H1-H11): a `tools.*` call a cut cell left in flight, and a land,
-// each a handle of one session that settles once and is told in one letter of that session. Every change
+// The handle registry's decider (spec laws H1-H12): a `tools.*` call a cut cell left in flight, and a land,
+// each a handle of one session that settles once and is told in one letter of that session.
+//
+// H12 (owner, 2026-12-20: "notified only once all those handles are settled"): the calls one turn's cells leave
+// running are one batch, keyed by when that turn started. An idle session is woken once for it, when its last call is
+// done (failed, stopped, lost and declined count), by one letter naming every call; at `CAP_MS` after the turn's end a
+// batch still running is told once, naming what still runs (not stopped), and those late calls wake the session once
+// more, when the last of them is done: at most two wakes a batch. A turn that runs meanwhile takes what settled so far
+// (H9), and the batch's later letter names those by id only. A handle opened outside a turn keeps the window (H6).
+// Model: mods/wake/TurnBatch.tla. Every change
 // goes through `Handles`: decide is pure and reads time only from its commands, evolve copies what the
 // events carry. The registry delivers only its own two kinds; every other kind an agent lists has its own
 // deliverer (`DELIVERS`), and the wakes' entries are read here only as a view (`handleOfEntry`).
@@ -32,6 +40,17 @@ export const VOLATILE: ReadonlySet<Kind> = new Set<Kind>(["call"])
 
 /** Settles of an idle session that arrive within this of the first one go in one wake (H6). */
 export const WINDOW_MS = 2_000
+
+/**
+ * How long a turn's batch waits, from the turn's end, for its last call (H12): then its one letter goes with what
+ * settled and names each call still running, which is not stopped; those wake the session once more, when the last of
+ * them settles. Ten minutes is several times the longest call a
+ * turn leaves running in practice (store writes took up to 2 min 40 s), and well inside the kernel's idle kill of a
+ * session's worker (30 min), so a stuck call is told while its worker still holds it.
+ */
+export const CAP_MS = 10 * 60_000
+/** How the cap reads in a letter. */
+const CAP_WORDS = "10 min"
 
 /**
  * How a handle ended. `lost`: its owner died under it; it may have run and is never run again.
@@ -80,6 +99,16 @@ export type Phase = typeof Phase.Type
 const OPEN = Phase.cases.Open.make({})
 const CANCELLED = Phase.cases.Cancelled.make({})
 
+/** A cap letter: its delivery, when the cap passed, how it reaches the session, whether it was sent or parked, and the batch it named the call from. */
+export const Capped = Schema.Struct({
+  at: Schema.Number,
+  delivery: Schema.String,
+  mode: Mode,
+  state: Schema.Literals(["owed", "parked", "sent"]),
+  from: Schema.String,
+})
+export type Capped = typeof Capped.Type
+
 /** One handle, as the wake store keeps it beside the entries. */
 export const Handle = Schema.Struct({
   version: Schema.Literal(1),
@@ -93,6 +122,12 @@ export const Handle = Schema.Struct({
   /** What the call ran (a shell's command), and when it started: its letter names both, so a lost call can be checked. */
   note: Schema.optionalKey(Schema.String),
   startedAt: Schema.optionalKey(Schema.Number),
+  /** A call: when the turn that left it running started (the session's busy time); the calls of one turn are one batch (H12). */
+  turn: Schema.optionalKey(Schema.Number),
+  /** When that turn ended: the batch's cap runs from it. */
+  ended: Schema.optionalKey(Schema.Number),
+  /** Named still running in the cap letter `delivery` at `at`: from then it is in a batch of the late ones, which has no cap. */
+  capped: Schema.optionalKey(Capped),
   /** The processes it started that still run under it; cleared when it ends, is handed on, or is reaped. */
   processes: Schema.optionalKey(Schema.Array(Process)),
   /** What its reap found, once it was lost or cancelled with processes. */
@@ -109,10 +144,12 @@ export interface State {
 
 // ── Commands ──
 
-export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
+export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number) })
 export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String) })
+/** The session's turn ended at `at` (its execution's end): the caps of the batches its turns left start (H12). */
+export const End = Schema.TaggedStruct("End", { session: Schema.String, at: Schema.Number })
 /** Take every settled, unclaimed handle of the session into one letter under `delivery`; `busy`: a turn of the session runs now (H9). */
-export const Claim = Schema.TaggedStruct("Claim", { session: Schema.String, delivery: Schema.String, now: Schema.Number, busy: Schema.Boolean })
+export const Claim = Schema.TaggedStruct("Claim", { session: Schema.String, delivery: Schema.String, now: Schema.Number, busy: Schema.Boolean, quiet: Schema.optionalKey(Schema.Boolean) })
 /** The host admitted the letter `delivery`. */
 export const Deliver = Schema.TaggedStruct("Delivered", { delivery: Schema.String })
 /** The host refused the letter `delivery`: its session is archived. */
@@ -133,6 +170,7 @@ export const Reaping = Schema.TaggedStruct("Reaping", { id: Schema.String, outco
 export type Command =
   | typeof Open.Type
   | typeof Settle.Type
+  | typeof End.Type
   | typeof Claim.Type
   | typeof Deliver.Type
   | typeof Park.Type
@@ -146,8 +184,11 @@ export type Command =
 
 // ── Events ──
 
-export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
+export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number) })
 export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number })
+export const TurnEnded = Schema.TaggedStruct("TurnEnded", { ids: Schema.Array(Schema.String), at: Schema.Number })
+/** The open calls `ids` were named still running in the cap letter `delivery`. */
+export const CapPassed = Schema.TaggedStruct("CapPassed", { ids: Schema.Array(Schema.String), delivery: Schema.String, mode: Mode, at: Schema.Number })
 export const Claimed = Schema.TaggedStruct("Claimed", { ids: Schema.Array(Schema.String), delivery: Schema.String, mode: Mode })
 export const LetterDelivered = Schema.TaggedStruct("LetterDelivered", { delivery: Schema.String })
 export const LetterParked = Schema.TaggedStruct("LetterParked", { delivery: Schema.String })
@@ -161,6 +202,8 @@ export const Reaped = Schema.TaggedStruct("Reaped", { id: Schema.String, outcome
 export type Event =
   | typeof Opened.Type
   | typeof Settled.Type
+  | typeof TurnEnded.Type
+  | typeof CapPassed.Type
   | typeof Claimed.Type
   | typeof LetterDelivered.Type
   | typeof LetterParked.Type
@@ -193,6 +236,10 @@ const settledOf = (state: State, session: string) =>
 const anyClaimed = (state: State, delivery: string, also: (phase: typeof Phase.cases.Claimed.Type) => boolean) =>
   all(state).some((handle) => handle.phase._tag === "Claimed" && handle.phase.delivery === delivery && also(handle.phase))
 
+/** Whether any handle is named still running under `delivery` and `also` holds of that cap. */
+const anyCapped = (state: State, delivery: string, also: (capped: Capped) => boolean) =>
+  all(state).some((handle) => Option.exists(Option.fromNullishOr(handle.capped), (capped) => capped.delivery === delivery && also(capped)))
+
 /** `event` when `holds`, else nothing. */
 const when = (holds: boolean, event: Event): ReadonlyArray<Event> => {
   if (holds) return [event]
@@ -210,20 +257,74 @@ const settle = (state: State, command: typeof Settle.Type): ReadonlyArray<Event>
     },
   })
 
+// ── Batches (H12) ──
+
+/** The batch a call is in: the turn that left it running, then the cap that named it still running. None: no batch (H6). */
+const batchOf = (handle: Handle): Option.Option<string> =>
+  Option.map(Option.filter(Option.fromNullishOr(handle.turn), () => handle.kind === "call"), (turn) =>
+    Option.match(Option.fromNullishOr(handle.capped), { onNone: () => `${turn}`, onSome: (capped) => `${turn}@${capped.at}` }),
+  )
+
+/** Whether the handle is done for its batch: settled (its reap done), stopped or handed on. */
+const done = (handle: Handle) => !isOpen(handle) && !owesReap(handle)
+
+/**
+ * When a batch's cap passes: its turn's end plus the cap; none while the turn runs. The late ones a cap named still
+ * running have no cap: they wake the session once more, when the last of them settles, or never (owner, 2026-12-20:
+ * a batch costs at most two wakes, the cap letter and the final one).
+ */
+const capOf = (members: ReadonlyArray<Handle>): Option.Option<number> =>
+  Option.map(
+    Option.filter(Arr.head(members.flatMap((member) => Option.toArray(Option.fromNullishOr(member.ended)))), () => members.every((member) => Option.isNone(Option.fromNullishOr(member.capped)))),
+    (from) => from + CAP_MS,
+  )
+
+/** A session's batches, each with its members: every call of one batch key. */
+const batchesOf = (state: State, session: string): ReadonlyArray<ReadonlyArray<Handle>> => {
+  const batches = new Map<string, Array<Handle>>()
+  for (const handle of all(state))
+    for (const key of Option.toArray(Option.filter(batchOf(handle), () => handle.session === session))) batches.set(key, [...(batches.get(key) ?? []), handle])
+  return [...batches.values()]
+}
+
+/** What a claim at `now` takes: the settled handles it tells and the open calls it names still running at their cap. */
+const takenAt = (state: State, session: string, now: number, busy: boolean) => {
+  const settled = settledOf(state, session)
+  const settledIds = new Set(settled.map((each) => each.id))
+  const capped: Array<string> = []
+  const told = new Set<string>()
+  for (const members of batchesOf(state, session)) {
+    const capPassed = Option.exists(capOf(members), (cap) => now >= cap)
+    const whole = members.every(done)
+    if (capPassed && !whole) for (const member of members) if (isOpen(member)) capped.push(member.id)
+    // A running turn takes what settled so far (H9); an idle session is told only a whole batch, or at its cap.
+    if (busy || whole || capPassed) for (const member of members) if (settledIds.has(member.id)) told.add(member.id)
+  }
+  const loose = settled.filter((each) => Option.isNone(Option.flatMap(find(state, each.id), batchOf)))
+  return { settled, loose, told, capped }
+}
+
 const claim = (state: State, command: typeof Claim.Type): ReadonlyArray<Event> => {
   if (state.gone.has(command.session)) return []
-  const settled = settledOf(state, command.session)
-  if (settled.length === 0) return []
-  const ids = sorted(settled.map((each) => each.id))
-  const claimed = (mode: Mode) => [Claimed.make({ ids, delivery: command.delivery, mode })]
-  // H9: a turn runs, so the letter joins it; it starts none.
-  if (command.busy) return claimed("join")
-  // H10's other half: what the owner declined starts no turn.
-  if (settled.every((each) => each.phase.disposition === "declined")) return claimed("notice")
-  // H6: an idle session's settles within the window of the first go in one wake.
-  const first = Math.min(...settled.map((each) => each.phase.at))
-  if (command.now - first < WINDOW_MS) return []
-  return claimed("wake")
+  const { settled, loose, told, capped } = takenAt(state, command.session, command.now, command.busy)
+  // The handles outside a batch, by the burst's rule: a running turn takes them (H9), what the owner declined is a
+  // notice (H10), an idle session's within the window of the first go in one wake (H6).
+  const looseDue =
+    loose.length > 0 &&
+    (command.busy || loose.every((each) => each.phase.disposition === "declined") || command.now - Math.min(...loose.map((each) => each.phase.at)) >= WINDOW_MS)
+  const ids = sorted([...told, ...Arr.filter(loose.map((each) => each.id), () => looseDue)])
+  if (ids.length === 0 && capped.length === 0) return []
+  const declinedOnly = capped.length === 0 && settled.filter((each) => ids.includes(each.id)).every((each) => each.phase.disposition === "declined")
+  // The owner's stop is `quiet`: what it releases is a notice, which starts no turn (H10).
+  const mode: Mode = Match.value({ busy: command.busy, quiet: declinedOnly || command.quiet === true }).pipe(
+    Match.when({ busy: true }, (): Mode => "join"),
+    Match.when({ quiet: true }, (): Mode => "notice"),
+    Match.orElse((): Mode => "wake"),
+  )
+  return [
+    ...when(ids.length > 0, Claimed.make({ ids, delivery: command.delivery, mode })),
+    ...when(capped.length > 0, CapPassed.make({ ids: sorted(capped), delivery: command.delivery, mode, at: command.now })),
+  ]
 }
 
 /** The ids of the handles `pick` takes, sorted. */
@@ -235,10 +336,17 @@ const decide = (state: State, command: Command): ReadonlyArray<Event> =>
     Open: (open) => when(!state.gone.has(open.session) && !state.handles.has(open.id), Opened.make(Struct.omit(open, ["_tag"]))),
     Settle: (command) => settle(state, command),
     Claim: (command) => claim(state, command),
-    Delivered: ({ delivery }) => when(anyClaimed(state, delivery, () => true), LetterDelivered.make({ delivery })),
-    Park: ({ delivery }) => when(anyClaimed(state, delivery, (phase) => !phase.parked), LetterParked.make({ delivery })),
+    End: ({ session, at }) => {
+      const ids = idsWhere(state, (handle) => handle.session === session && handle.kind === "call" && Option.isNone(Option.fromNullishOr(handle.ended)) && Option.exists(Option.fromNullishOr(handle.turn), (turn) => turn <= at))
+      return when(ids.length > 0, TurnEnded.make({ ids, at }))
+    },
+    Delivered: ({ delivery }) => when(anyClaimed(state, delivery, () => true) || anyCapped(state, delivery, (capped) => capped.state !== "sent"), LetterDelivered.make({ delivery })),
+    Park: ({ delivery }) => when(anyClaimed(state, delivery, (phase) => !phase.parked) || anyCapped(state, delivery, (capped) => capped.state === "owed"), LetterParked.make({ delivery })),
     Unpark: ({ session }) =>
-      when(all(state).some((handle) => handle.session === session && handle.phase._tag === "Claimed" && handle.phase.parked), LettersUnparked.make({ session })),
+      when(
+        all(state).some((handle) => handle.session === session && ((handle.phase._tag === "Claimed" && handle.phase.parked) || handle.capped?.state === "parked")),
+        LettersUnparked.make({ session }),
+      ),
     Cancel: ({ id }) => when(Option.exists(find(state, id), isOpen), Cancelled.make({ id })),
     Stopped: ({ session }) => idsWhere(state, (handle) => handle.session === session && isOpen(handle)).map((id) => Cancelled.make({ id })),
     // H4: the volatile work of THIS owner that was open is settled `lost`, once, and told. Every other handle is as it was.
@@ -310,6 +418,10 @@ const edited = (state: State, id: string, change: (handle: Handle) => Handle): S
 /** The handle without its process record: it ended, was handed on, or was reaped. */
 const untracked = (handle: Handle): Handle => Struct.omit(handle, ["processes"])
 
+/** The handle with its cap letter's state set to `next`, when `pick` takes that cap. */
+const capState = (handle: Handle, pick: (capped: Capped) => boolean, next: Capped["state"]): Handle =>
+  Option.match(Option.filter(Option.fromNullishOr(handle.capped), pick), { onNone: () => handle, onSome: (capped) => ({ ...handle, capped: { ...capped, state: next } }) })
+
 /** Total. */
 const evolve = (state: State, event: Event): State =>
   Match.valueTags(event, {
@@ -322,13 +434,30 @@ const evolve = (state: State, event: Event): State =>
       edited(moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))), settled.id, (handle) =>
         Option.getOrElse(Option.map(Option.liftPredicate(handle, () => settled.disposition !== "lost"), untracked), () => handle),
       ),
+    TurnEnded: ({ ids, at }) => ids.reduce((next, id) => edited(next, id, (handle) => ({ ...handle, ended: at })), state),
+    CapPassed: ({ ids, delivery, mode, at }) =>
+      ids.reduce(
+        (next, id) =>
+          edited(next, id, (handle) => ({ ...handle, capped: { at, delivery, mode, state: "owed", from: Option.getOrElse(batchOf(handle), () => "") } })),
+        state,
+      ),
     Claimed: (claimed) => claimAll(state, claimed),
     LetterDelivered: ({ delivery }) =>
       changed(state, (handle) =>
-        whenClaimed(handle, (phase) => phase.delivery === delivery, (phase) => Phase.cases.Delivered.make({ disposition: phase.disposition, at: phase.at, delivery, mode: phase.mode })),
+        capState(
+          whenClaimed(handle, (phase) => phase.delivery === delivery, (phase) => Phase.cases.Delivered.make({ disposition: phase.disposition, at: phase.at, delivery, mode: phase.mode })),
+          (capped) => capped.delivery === delivery,
+          "sent",
+        ),
       ),
-    LetterParked: ({ delivery }) => changed(state, (handle) => whenClaimed(handle, (phase) => phase.delivery === delivery, (phase) => ({ ...phase, parked: true }))),
-    LettersUnparked: ({ session }) => changed(state, (handle) => whenClaimed(handle, () => handle.session === session, (phase) => ({ ...phase, parked: false }))),
+    LetterParked: ({ delivery }) =>
+      changed(state, (handle) =>
+        capState(whenClaimed(handle, (phase) => phase.delivery === delivery, (phase) => ({ ...phase, parked: true })), (capped) => capped.delivery === delivery && capped.state === "owed", "parked"),
+      ),
+    LettersUnparked: ({ session }) =>
+      changed(state, (handle) =>
+        capState(whenClaimed(handle, () => handle.session === session, (phase) => ({ ...phase, parked: false })), (capped) => handle.session === session && capped.state === "parked", "owed"),
+      ),
     Cancelled: ({ id }) => moved(state, id, () => Option.some(CANCELLED)),
     Handed: ({ id, to }) => edited(moved(state, id, () => Option.some(Phase.cases.Handed.make({ to }))), id, untracked),
     Tracked: ({ id, process }) => edited(state, id, (handle) => ({ ...handle, processes: [...processesOf(handle), process] })),
@@ -382,6 +511,10 @@ export const owed = (state: State): ReadonlyArray<Owed> => {
       letter.ids.push(handle.id)
       letters.set(handle.phase.delivery, letter)
     }
+  // A cap letter is owed until it is sent, also when every call it names settled since and none is claimed under it.
+  for (const handle of state.handles.values())
+    for (const capped of Option.toArray(Option.filter(Option.fromNullishOr(handle.capped), (each) => each.state === "owed")))
+      if (!letters.has(capped.delivery)) letters.set(capped.delivery, { session: handle.session, mode: capped.mode, ids: [] })
   return sorted(letters.keys()).flatMap((delivery) =>
     Option.match(Option.fromNullishOr(letters.get(delivery)), {
       onNone: () => [],
@@ -408,12 +541,28 @@ export const openRunning = (state: State, session: string, command: string): Rea
 export const openOwners = (state: State): ReadonlyArray<string> =>
   sorted(new Set(all(state).filter((handle) => isOpen(handle) && VOLATILE.has(handle.kind)).map((handle) => handle.owner)))
 
-/** When an idle session's unclaimed settles are due their one wake: the first settle plus the window. None: nothing to tell. One timer per burst; never a poll. */
-export const dueAt = (state: State, session: string): Option.Option<number> =>
-  Arr.match(settledOf(state, session), {
-    onEmpty: () => Option.none(),
-    onNonEmpty: (settled) => Option.some(Math.min(...settled.map((each) => each.phase.at)) + WINDOW_MS),
+/**
+ * When an idle session's next letter is due: outside a batch, the first settle plus the window (H6); a whole batch at
+ * once; a batch still running at its cap (H12). None: nothing to tell. One timer per session; never a poll.
+ */
+export const dueAt = (state: State, session: string): Option.Option<number> => {
+  const settled = settledOf(state, session)
+  const settledAt = new Map(settled.map((each) => [each.id, each.phase.at]))
+  const loose = settled.filter((each) => Option.isNone(Option.flatMap(find(state, each.id), batchOf)))
+  const looseDue = Arr.match(loose, {
+    onEmpty: () => [],
+    onNonEmpty: (items) => [Math.min(...items.map((each) => each.phase.at)) + Arr.filter([WINDOW_MS], () => !items.every((each) => each.phase.disposition === "declined")).reduce((a, b) => a + b, 0)],
   })
+  const batchDue = batchesOf(state, session).flatMap((members) => {
+    if (!members.every(done)) return Option.toArray(capOf(members))
+    return members.flatMap((member) => Option.toArray(Option.fromUndefinedOr(settledAt.get(member.id))))
+  })
+  return Arr.match([...looseDue, ...batchDue], { onEmpty: () => Option.none(), onNonEmpty: (times) => Option.some(Math.min(...times)) })
+}
+
+/** The sessions a letter will be due for: an instance's start, and a turn's end, set each one's timer. */
+export const pendingSessions = (state: State): ReadonlyArray<string> =>
+  sorted(new Set(all(state).map((handle) => handle.session))).filter((session) => !state.gone.has(session) && Option.isSome(dueAt(state, session)))
 
 /** The sessions whose letters are parked: an instance's start owes each an `Unpark`. */
 export const parkedSessions = (state: State): ReadonlyArray<string> =>
@@ -504,15 +653,72 @@ const counted = (count: number) => {
   return `${count} handles`
 }
 
-/** The one letter of a claim: eight handles a line each, with each call's value when it is short, then `… and N more · tools.handles.list()`. */
-export const letterOf = (handles: ReadonlyArray<Told>): Letter => {
+/** A call still running when its batch's cap passed, as the cap letter names it (H12). */
+export interface Running {
+  readonly id: string
+  readonly kind: Kind
+  readonly tool?: string
+  readonly note?: string
+  readonly startedAt?: number
+}
+
+/** What a batch's letter names beside the handles it tells: the calls still running at the cap, those of the batch an earlier letter told, those stopped. */
+export interface Beside {
+  readonly running: ReadonlyArray<Running>
+  readonly before: ReadonlyArray<{ readonly id: string; readonly disposition: Disposition }>
+  readonly stopped: ReadonlyArray<string>
+}
+
+const NOTHING_BESIDE: Beside = { running: [], before: [], stopped: [] }
+
+/** The letter's first line (H12, owner 2026-12-20): how many settled, how many succeeded and failed, what still runs. */
+const headOf = (dispositions: ReadonlyArray<Disposition>, stopped: number, running: number) => {
+  const total = dispositions.length + stopped
+  const count = (word: Disposition) => dispositions.filter((each) => each === word).length
+  const extra = [
+    ...Arr.filter([`${count("lost")} lost`], () => count("lost") > 0),
+    ...Arr.filter([`${count("declined")} declined`], () => count("declined") > 0),
+    ...Arr.filter([`${stopped} stopped`], () => stopped > 0),
+  ]
+  const counts = Arr.filter([[`: ${count("succeeded")} succeeded`, `${count("failed")} failed`, ...extra].join(", ")], () => total > 0).join("")
+  const still = Arr.filter([`; ${running} still running after ${CAP_WORDS}`], () => running > 0).join("")
+  return `${counted(total)} settled${counts}${still}. Read each with \`await tools.handles.get(id)\`.`
+}
+
+/** Any letter of the registry's, by its first line and the lines it names (one per handle, `… and`, `- `): what a reader that sets notices apart matches. */
+export const HANDLES_LETTER = /^\d+ handles? settled(?:: [^.\n]*)?(?:; \d+ still running after [^.\n]*)?\. Read each with `await tools\.handles\.get\(id\)`\.(?:\n(?:- |… and )[^\n]*)*/gm
+
+/** `- <id> call <tool> \`<what it ran>\` started <time>: still running after 10 min; read it …, stop it …`. */
+const runningLineOf = (running: Running) => {
+  const part = <A>(value: Option.Option<A>, shown: (present: A) => string) => Option.getOrElse(Option.map(value, shown), () => "")
+  const tool = part(Option.fromNullishOr(running.tool), (name) => ` ${name.slice(0, TOOL_CHARS)}`)
+  const note = part(Option.fromNullishOr(running.note), (text) => ` \`${text.replace(/\s+/g, " ").slice(0, NOTE_CHARS)}\``)
+  const started = part(Option.fromNullishOr(running.startedAt), (at) => ` started ${timeOf(at)}`)
+  const id = running.id.slice(0, TOOL_CHARS)
+  return `- ${id} ${running.kind}${tool}${note}${started}: still running after ${CAP_WORDS}; read it with \`await tools.handles.get("${id}")\`, stop it with \`await tools.handles.cancel("${id}")\``
+}
+
+/**
+ * The one letter of a claim: eight handles a line each (what settled, with each call's value when it is short, then
+ * what still runs at the cap), then every other by id (`… and N more: …`), then those of its batch an earlier letter
+ * told and those stopped, by id only.
+ */
+export const letterOf = (handles: ReadonlyArray<Told>, beside: Beside = NOTHING_BESIDE): Letter => {
+  const lines = [...handles.map(lineOf), ...beside.running.map(runningLineOf)]
+  const shownLines = lines.slice(0, LETTER_LINES)
   const shown = handles.slice(0, LETTER_LINES)
+  const rest = [...handles.map((told) => `${told.id.slice(0, TOOL_CHARS)} ${WORDS[told.disposition][0]}`), ...beside.running.map((running) => `${running.id.slice(0, TOOL_CHARS)} still running`)].slice(LETTER_LINES)
   const more = handles.length - shown.length
-  const head = `${counted(handles.length)} settled. Read each with \`await tools.handles.get(id)\`.`
-  const tail = Arr.filter([`… and ${more} more · tools.handles.list()`], () => more > 0)
+  const dispositions = [...handles.map((told) => told.disposition), ...beside.before.map((told) => told.disposition)]
+  const head = headOf(dispositions, beside.stopped.length, beside.running.length)
+  const tail = [
+    ...Arr.filter([`… and ${rest.length} more: ${rest.join(", ")} · tools.handles.list()`], () => rest.length > 0),
+    ...Arr.filter([`- Told before: ${beside.before.map((told) => told.id).join(", ")}.`], () => beside.before.length > 0),
+    ...Arr.filter([`- Stopped: ${beside.stopped.join(", ")}.`], () => beside.stopped.length > 0),
+  ]
   return {
-    text: [head, ...shown.map(lineOf), ...tail].join("\n").slice(0, LETTER_CHARS),
-    description: `${counted(handles.length)} settled`,
+    text: [head, ...shownLines, ...tail].join("\n").slice(0, LETTER_CHARS),
+    description: `${counted(dispositions.length + beside.stopped.length)} settled`,
     metadata: {
       source: "handles",
       handles: shown.map((told) => ({
@@ -526,7 +732,33 @@ export const letterOf = (handles: ReadonlyArray<Told>): Letter => {
         ...Option.match(Option.fromUndefinedOr(told.record), { onNone: () => ({}), onSome: (record) => ({ record }) }),
       })),
       more,
+      ...Option.match(Option.liftPredicate(beside.running, (running) => running.length > 0), { onNone: () => ({}), onSome: (running) => ({ running: running.map((each) => each.id.slice(0, TOOL_CHARS)) }) }),
     },
+  }
+}
+
+/** What the letter `letter` names beside the handles it tells (H12): read from the state at its send. */
+export const besideOf = (state: State, letter: Owed): Beside => {
+  const ours = all(state).filter((handle) => handle.session === letter.session)
+  const cappedHere = ours.filter((handle) => handle.capped?.delivery === letter.delivery)
+  const keys = new Set([
+    ...letter.ids.flatMap((id) => Option.toArray(Option.flatMap(find(state, id), batchOf))),
+    ...cappedHere.flatMap((handle) => Option.toArray(Option.map(Option.fromNullishOr(handle.capped), (capped) => capped.from))),
+  ])
+  const members = ours.filter((handle) => Option.exists(batchOf(handle), (key) => keys.has(key)))
+  const toldElsewhere = (handle: Handle) =>
+    Match.valueTags(handle.phase, {
+      Claimed: (phase) => Option.liftPredicate({ id: handle.id, disposition: phase.disposition }, () => phase.delivery !== letter.delivery),
+      Delivered: (phase) => Option.liftPredicate({ id: handle.id, disposition: phase.disposition }, () => phase.delivery !== letter.delivery),
+      Open: () => Option.none(),
+      Settled: () => Option.none(),
+      Cancelled: () => Option.none(),
+      Handed: () => Option.none(),
+    })
+  return {
+    running: cappedHere.filter(isOpen).map((handle) => ({ id: handle.id, kind: handle.kind, ...Struct.pick(handle, ["tool", "note", "startedAt"]) })),
+    before: Arr.sort(members.flatMap((handle) => Option.toArray(toldElsewhere(handle))), Order.mapInput(Order.String, (told: { readonly id: string }) => told.id)),
+    stopped: sorted(members.filter((handle) => handle.phase._tag === "Cancelled").map((handle) => handle.id)),
   }
 }
 

@@ -3,8 +3,10 @@
 // one timer of a burst, say what was cancelled. A letter's delivery id is in `Claimed`, so a send that
 // stopped short goes again under the same id and the host's inbox keeps one (H1).
 //
-// - The claim: at once when the session's turn runs (the letter joins it, H9), else one one-shot timer
-//   at the first settle plus the window (H6); never a poll (W5a).
+// - The claim: at once when the session's turn runs (the letter joins it, H9), else one one-shot timer per
+//   session at what is due next: the first settle plus the window (H6), a turn's batch once whole, or its cap after
+//   the turn's end (H12; the host's execution end is `ended`); a schedule wakes a sleeping timer to read it anew.
+//   Never a poll (W5a).
 // - A send the host refuses for an archived session parks the letter; it goes again, under its id,
 //   when the session is back or at the next instance start, never in a loop. A deleted session's go.
 // - Ownership (H4): each handle names the instance that runs its work, `<server id>/<location>/<epoch>`.
@@ -25,7 +27,7 @@
 //   start. A shell the host still reports itself is never on a lost handle's record, so it is never touched.
 //
 // The registry opens only `call` and `land` (H8): no path here sends for an entry, a shell or a subagent.
-import { Clock, Context, Duration, Effect, FiberMap, FiberSet, Layer, Option, Predicate, Ref, Schema, Semaphore, Struct } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Predicate, Ref, Schema, Semaphore, Struct } from "effect"
 import * as Handles from "./handle.ts"
 import { Courier, WakeStore } from "./service.ts"
 
@@ -38,6 +40,8 @@ export interface Config {
   readonly live: (id: string) => Effect.Effect<boolean>
   /** Whether a turn of the session runs now (or a compaction, or the owner's prompt waits). */
   readonly busy: (sessionID: string) => Effect.Effect<boolean>
+  /** When the session's running turn started; none when no turn runs. The calls a turn leaves running are one batch (H12); without it each call keeps the burst window (H6). */
+  readonly turn?: (sessionID: string) => Effect.Effect<Option.Option<number>>
   /** The handles a stop or a cancel ended: their work is to be interrupted by whoever runs it. */
   readonly cancelled?: (ids: ReadonlyArray<string>) => Effect.Effect<void>
   /** The host's processes: how a recorded pid is found again, and how its group is signalled. None: nothing is ever found alive. */
@@ -127,6 +131,8 @@ export class Registry extends Context.Service<
     readonly open: (opening: Opening) => Effect.Effect<boolean>
     /** The handle's end, once (H3); its letter follows by the claim's rule. */
     readonly settle: (ending: Ending) => Effect.Effect<void>
+    /** The session's turn ended at `at`: the caps of the batches its turns left start (H12). */
+    readonly ended: (sessionID: string, at: number) => Effect.Effect<void>
     /** How the session's handle stands, at once. */
     readonly get: (sessionID: string, id: string) => Effect.Effect<Handles.Reading>
     /** The session's handles. */
@@ -212,8 +218,10 @@ export const layer = (config: Config) =>
       const send = (letter: Handles.Owed): Effect.Effect<void> =>
         Effect.gen(function* () {
           const state = yield* current
-          const told = letter.ids.flatMap((id) => Option.toArray(Option.flatMap(Option.fromNullishOr(state.handles.get(id)), Handles.toldOf))).map(withValue)
-          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told), letter.mode !== "notice").pipe(
+          const told = letter.ids.flatMap((id) =>
+            Option.toArray(Option.flatMap(Option.fromNullishOr(state.handles.get(id)), (handle) => Option.map(Handles.toldOf(handle), withValue))),
+          )
+          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice").pipe(
             Effect.as("sent" as const),
             Effect.catchTag("DeliveryRefused", (refused) => {
               if (refused.archived === true) return Effect.succeed("archived" as const)
@@ -236,37 +244,46 @@ export const layer = (config: Config) =>
         })
 
       /** Claim the session's settled handles now; whether a letter was claimed. */
-      const claimNow = (session: string) =>
+      const claimNow = (session: string, quiet = false) =>
         Effect.gen(function* () {
           const delivery = yield* courier.newDelivery
           const busy = yield* config.busy(session)
           const now = yield* Clock.currentTimeMillis
-          const { events } = yield* transact(Handles.Claim.make({ session, delivery, now, busy }))
+          const { events } = yield* transact(Handles.Claim.make({ session, delivery, now, busy, quiet }))
           if (events.length === 0) return false
           yield* sendOwed(Option.some(session))
           return true
         })
 
-      /** The one timer of a burst: sleep until the window of the first settle is up, then claim. */
+      /** Each session timer's sleep, which a schedule ends early so the timer reads what is due anew. */
+      const nudges = new Map<string, Deferred.Deferred<void>>()
+
+      /** The session's one timer: claim what is due, then sleep until the next letter is due (a burst's window, a whole batch, a cap), until none is. */
       const waitAndClaim = (session: string): Effect.Effect<void> =>
         Effect.gen(function* () {
-          // A notice (only what the owner declined) is claimed at once; anything else when the window is up.
           for (;;) {
-            if (yield* claimNow(session)) return
+            const claimed = yield* claimNow(session)
             const due = Handles.dueAt(yield* current, session)
             if (Option.isNone(due)) return
             const now = yield* Clock.currentTimeMillis
-            if (due.value > now) yield* Effect.sleep(Duration.millis(due.value - now))
+            if (due.value <= now) {
+              if (!claimed) return
+              continue
+            }
+            const nudge = yield* Deferred.make<void>()
+            nudges.set(session, nudge)
+            yield* Effect.raceFirst(Effect.sleep(Duration.millis(due.value - now)), Deferred.await(nudge)).pipe(Effect.ensuring(Effect.sync(() => void nudges.delete(session))))
           }
         })
 
-      /** A settle came: join the running turn at once, else set the burst's one timer (kept if set). */
+      /** A settle, a stop or a turn's end came: claim what is due now (a running turn is joined), and set the session's timer anew for what is due next. */
       const schedule = (session: string) =>
         Effect.gen(function* () {
-          if (yield* config.busy(session)) {
-            yield* claimNow(session)
-            return
-          }
+          if (yield* config.busy(session)) yield* claimNow(session)
+          if (Option.isNone(Handles.dueAt(yield* current, session))) return
+          // A timer that sleeps wakes to read what is due now; else one starts.
+          const sleeping = Option.fromUndefinedOr(nudges.get(session))
+          if (Option.isSome(sleeping)) return yield* Deferred.done(sleeping.value, Exit.void)
           yield* FiberMap.run(timers, session, waitAndClaim(session), { onlyIfMissing: true })
         })
 
@@ -279,6 +296,8 @@ export const layer = (config: Config) =>
           for (const event of events) {
             if (endsHandle(event)) Option.map(Option.fromNullishOr(state.handles.get(event.id)), (handle) => settled.add(handle.session))
             if (event._tag === "Cancelled") ended.push(event.id)
+            // A stopped call counts as settled for its batch (H12).
+            if (event._tag === "Cancelled") Option.map(Option.fromNullishOr(state.handles.get(event.id)), (handle) => settled.add(handle.session))
           }
           if (ended.length > 0) yield* cancelled(ended)
           for (const session of settled) yield* schedule(session)
@@ -406,7 +425,12 @@ export const layer = (config: Config) =>
       return Registry.of({
         open: (opening) =>
           Effect.gen(function* () {
-            const open = Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["note", "startedAt"]) })
+            // A call opened while a turn runs is in that turn's batch (H12).
+            const turn = yield* Option.match(Option.filter(Option.fromUndefinedOr(config.turn), () => opening.kind === "call"), { onNone: () => Effect.succeedNone, onSome: (read) => read(opening.sessionID) })
+            const open = {
+              ...Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["note", "startedAt"]) }),
+              ...Option.match(turn, { onNone: () => ({}), onSome: (started) => ({ turn: started }) }),
+            }
             const { events } = yield* transact(Option.match(opening.tool, { onNone: () => open, onSome: (tool) => ({ ...open, tool }) }))
             if (events.length > 0) yield* offerSeen(opening.sessionID)
             return events.length > 0
@@ -435,10 +459,16 @@ export const layer = (config: Config) =>
             const { events } = yield* run(Handles.Cancel.make({ id }))
             return events.length > 0
           }),
+        // What its batches held settled is told as a notice: the owner's stop starts no turn (H10).
         stopped: (sessionID) =>
-          run(Handles.Stopped.make({ session: sessionID })).pipe(
-            Effect.map(({ events }) => cancelledIds(events)),
-          ),
+          Effect.gen(function* () {
+            const { events } = yield* transact(Handles.Stopped.make({ session: sessionID }))
+            const ids = cancelledIds(events)
+            if (ids.length > 0) yield* cancelled(ids)
+            yield* claimNow(sessionID, true)
+            if (Handles.owedReaps(yield* current).length > 0) yield* FiberSet.run(later, reap)
+            return ids
+          }),
         forget,
         unpark: (sessionID) => transact(Handles.Unpark.make({ session: sessionID })).pipe(Effect.andThen(sendOwed(Option.some(sessionID)))),
         seen: (shell) =>
@@ -454,8 +484,13 @@ export const layer = (config: Config) =>
           yield* FiberSet.run(later, reap)
           for (const session of Handles.parkedSessions(yield* current)) yield* transact(Handles.Unpark.make({ session }))
           yield* sendOwed(Option.none())
-          for (const session of Handles.unclaimedSessions(yield* current)) yield* schedule(session)
+          for (const session of new Set([...Handles.unclaimedSessions(yield* current), ...Handles.pendingSessions(yield* current)])) yield* schedule(session)
         }),
+        ended: (sessionID, at) =>
+          Effect.gen(function* () {
+            yield* transact(Handles.End.make({ session: sessionID, at }))
+            yield* schedule(sessionID)
+          }),
       })
     }),
   )

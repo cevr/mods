@@ -33,6 +33,8 @@ describe("LV-2b hand-back note", () => {
       const laned = yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: UNIT })
       expect(laned.error).toBe(false)
       putDoc(run, UNIT, requestName(1), `Head: ${requestHeadFor(UNIT, 1)}\n`, run.world.now())
+      const turns = () => Option.match(Option.fromUndefinedOr(run.world.sessions.get(root)), { onNone: () => 0, onSome: (each) => each.messages.filter((message) => message.type === "assistant").length })
+      const before = turns()
       const started = yield* run.probe(root, "subagent", {
         agent: "implementor",
         description: `implementor ${UNIT} r1 ${laneNote(suffixOf(laned.text))}`,
@@ -40,15 +42,13 @@ describe("LV-2b hand-back note", () => {
         background: true,
       })
       expect(started.error).toBe(false)
-      const turns = () => Option.match(Option.fromUndefinedOr(run.world.sessions.get(root)), { onNone: () => 0, onSome: (each) => each.messages.filter((message) => message.type === "assistant").length })
-      const before = turns()
       yield* run.world.until(run.settled, 60_000)
       const session = yield* Effect.orDie(Effect.fromOption(Option.fromUndefinedOr(run.world.sessions.get(root))))
       const notes = notesIn(session)
       expect(notes.map(({ item }) => item.text)).toEqual([`${UNIT}: verify r1`])
-      // It woke nothing: the root is idle and ran the turns the subagent's start and completion woke it for (2 at this
-      // seed, as without the note; a note that woke the root makes it 3).
-      expect([session.running, turns() - before]).toEqual([false, 2])
+      // It woke nothing: the root is idle and ran only the 2 turns of the subagent probe plus the 2 turns the
+      // subagent's completion and idle steer woke it for (4 total, as without the note; a note that woke the root makes it 5).
+      expect([session.running, turns() - before]).toEqual([false, 4])
       // Its record is the row the ledger wrote, whole.
       const ledger = Context.get(yield* Layer.build(MemoryLedgerStore.layerOn(run.ledger)), LedgerStore)
       const written = (yield* Effect.orDie(ledger.units("world"))).filter((row) => row.id === UNIT).map(unitRowRecordOf)

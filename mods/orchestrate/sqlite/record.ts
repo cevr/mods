@@ -6,7 +6,7 @@
 // At the first open of a UTC day the file is copied with `VACUUM INTO <dir>/backup/<key>-<date>.db`, the newest 7 kept.
 import { Database, type SQLQueryBindings } from "bun:sqlite"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
-import { Array as Arr, Clock, Effect, FileSystem, Layer, Option, Order, Path, Predicate, Result, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Layer, Match, Option, Order, Path, Predicate, Result, Schedule, Schema, Stream } from "effect"
 import { Digest } from "effect/crypto"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import {
@@ -202,7 +202,18 @@ const V2 = [
        END
      BEGIN SELECT RAISE(ABORT, 'record: follow-up promise needs its filing identity'); END`,
 ]
-export const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [V1, V2]
+/** Additive secondary indexes for O(1) targeted lookups and O(open) active scans (safe on V2 files). */
+export const INDEXES: ReadonlyArray<string> = [
+  "CREATE INDEX IF NOT EXISTS commitment_state ON commitment (state)",
+  "CREATE INDEX IF NOT EXISTS commitment_notice ON commitment (notice_until) WHERE notice_until IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS commitment_unreadable_reason ON commitment (id) WHERE reason_class IS NULL AND referent IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS commitment_run_owner ON commitment (run, owner_lane)",
+  "CREATE INDEX IF NOT EXISTS hand_back_run_owner ON hand_back (run, owner_lane)",
+  "CREATE INDEX IF NOT EXISTS event_actor_run ON event (actor, run)",
+  "CREATE INDEX IF NOT EXISTS event_promised ON event (subject_kind, type, seq) WHERE subject_kind = 'commitment' AND type = 'promised'",
+]
+
+export const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [V1, [...V2, ...INDEXES]]
 
 /** The schema version this code writes: one per migration, so the two cannot disagree. */
 export const VERSION = MIGRATIONS.length
@@ -366,6 +377,287 @@ const invariantOf = (row: Raw): Invariant => ({
 const filingsOf = (db: Database) =>
   Result.map(eventsOf(db.query<Raw, []>("SELECT * FROM event WHERE subject_kind = 'commitment' AND type = 'promised' ORDER BY seq").all()), (promises) => fold(EMPTY, promises).filings)
 
+const decodeCommitmentRow = (row: Raw, after: ReadonlyMap<string, ReadonlyArray<Prerequisite>>) =>
+  Result.map(reasonRead(row), (reason) => [textIn(row, "id"), commitmentOf(row, after.get(textIn(row, "id")) ?? [], reason)] as const)
+
+const prerequisitesForIds = (db: Database, ids: ReadonlyArray<string>): Map<string, Array<Prerequisite>> => {
+  const after = new Map<string, Array<Prerequisite>>()
+  const unique = Arr.dedupe(ids)
+  if (unique.length === 0) return after
+  const placeholders = unique.map(() => "?").join(", ")
+  for (const row of db.query<Raw, Array<SQLQueryBindings>>(`SELECT * FROM prerequisite WHERE commitment_id IN (${placeholders}) ORDER BY rowid`).all(...unique)) {
+    const id = textIn(row, "commitment_id")
+    after.set(id, [...(after.get(id) ?? []), prerequisiteOf(row)])
+  }
+  return after
+}
+
+const commitmentsByIds = (db: Database, ids: ReadonlyArray<string>): Result.Result<Map<string, Commitment>, string> => {
+  const unique = Arr.dedupe(ids)
+  if (unique.length === 0) return Result.succeed(new Map())
+  const placeholders = unique.map(() => "?").join(", ")
+  const rawRows = db.query<Raw, Array<SQLQueryBindings>>(`SELECT * FROM commitment WHERE id IN (${placeholders})`).all(...unique)
+  if (rawRows.length === 0) return Result.succeed(new Map())
+  const after = prerequisitesForIds(db, rawRows.map((row) => textIn(row, "id")))
+  return Result.map(Result.all(rawRows.map((row) => decodeCommitmentRow(row, after))), (pairs) => new Map(pairs))
+}
+
+const openByOwner = (db: Database, ownerLane: string): Result.Result<Map<string, Commitment>, string> => {
+  const rawRows = db.query<Raw, [string]>("SELECT * FROM commitment WHERE owner_lane = ? AND state = 'open'").all(ownerLane)
+  if (rawRows.length === 0) return Result.succeed(new Map())
+  const after = prerequisitesForIds(db, rawRows.map((row) => textIn(row, "id")))
+  return Result.map(Result.all(rawRows.map((row) => decodeCommitmentRow(row, after))), (pairs) => new Map(pairs))
+}
+
+/** O(1) check against the partial index for any row with a newer-format reason this code refuses to write past. */
+const checkUnreadableReasons = (db: Database): Result.Result<void, string> => {
+  return Option.match(
+    Option.fromNullishOr(db.query<Raw, []>("SELECT id, reason_class, referent FROM commitment WHERE reason_class IS NULL AND referent IS NOT NULL LIMIT 1").get()),
+    { onNone: () => Result.void, onSome: (bad) => Result.map(reasonRead(bad), () => { return }) },
+  )
+}
+
+const actedFor = (db: Database, actor: string, run: string): Set<string> => {
+  return Option.match(
+    Option.fromNullishOr(db.query<Raw, [string, string]>("SELECT 1 AS ok FROM event WHERE actor = ? AND run = ? LIMIT 1").get(actor, run)),
+    { onNone: () => new Set(), onSome: () => new Set([actedKey(actor, run)]) },
+  )
+}
+
+const invariantById = (db: Database, id: string): Map<string, Invariant> => {
+  return Option.match(
+    Option.fromNullishOr(db.query<Raw, [string]>("SELECT * FROM invariant WHERE id = ?").get(id)),
+    { onNone: () => new Map(), onSome: (row) => new Map([[textIn(row, "id"), invariantOf(row)]]) },
+  )
+}
+
+const wordsByKeys = (db: Database, run: string, names: ReadonlyArray<string>): Map<string, Word> => {
+  const unique = Arr.dedupe(names)
+  if (unique.length === 0) return new Map()
+  const placeholders = unique.map(() => "?").join(", ")
+  const rows = db.query<Raw, Array<SQLQueryBindings>>(`SELECT * FROM word WHERE run = ? AND word IN (${placeholders})`).all(run, ...unique)
+  return new Map(rows.map((row) => [wordKey(textIn(row, "run"), textIn(row, "word")), wordOf(row)] as const))
+}
+
+/** Loads a commitment and any dependency chain starting from `startId` (for cycle/open checks in `defer`). */
+const dependencyChainOf = (db: Database, startId: string, loaded: Map<string, Commitment>): Result.Result<void, string> => {
+  const seen = new Set<string>()
+  let cursor: Option.Option<string> = Option.some(startId)
+  while (Option.isSome(cursor)) {
+    const id = cursor.value
+    if (seen.has(id)) break
+    seen.add(id)
+    let row = Option.fromUndefinedOr(loaded.get(id))
+    if (Option.isNone(row)) {
+      const fetched = commitmentsByIds(db, [id])
+      if (Result.isFailure(fetched)) return Result.fail(fetched.failure)
+      for (const [k, v] of fetched.success) loaded.set(k, v)
+      row = Option.fromUndefinedOr(loaded.get(id))
+    }
+    if (Option.isNone(row)) break
+    cursor = Option.flatMap(row.value.reason, (reason) =>
+      Option.map(
+        Option.liftPredicate(reason.referent, (ref) => reason.reasonClass === "dependency" && ref.startsWith("commitment/")),
+        (ref) => ref.slice("commitment/".length),
+      ),
+    )
+  }
+  return Result.void
+}
+
+/** O(open) snapshot: open commitments, their prerequisite targets, active notices, and unrouted hand-backs. */
+const activeSnapshotOf = (db: Database): Result.Result<Snapshot, string> => {
+  const openRaw = db.query<Raw, []>("SELECT * FROM commitment WHERE state = 'open'").all()
+  const noticeRaw = db.query<Raw, []>("SELECT * FROM commitment WHERE notice_until IS NOT NULL AND state <> 'open'").all()
+  const combinedRaw = [...openRaw, ...noticeRaw]
+  const combinedIds = combinedRaw.map((row) => textIn(row, "id"))
+  const after = prerequisitesForIds(db, combinedIds)
+  const decoded = Result.all(combinedRaw.map((row) => decodeCommitmentRow(row, after)))
+  if (Result.isFailure(decoded)) return Result.fail(decoded.failure)
+  const commitments = new Map<string, Commitment>(decoded.success)
+  const missingPrereqs = Arr.dedupe(
+    [...after.values()].flatMap((list) =>
+      list.filter((p) => p.kind === "commitment-closed" && !commitments.has(p.ref)).map((p) => p.ref),
+    ),
+  )
+  const prereqTargets = commitmentsByIds(db, missingPrereqs)
+  if (Result.isFailure(prereqTargets)) return Result.fail(prereqTargets.failure)
+  for (const [k, v] of prereqTargets.success) commitments.set(k, v)
+  const handBacks = new Map(
+    db.query<Raw, []>("SELECT * FROM hand_back WHERE routing = 'unrouted'").all().map((row) => [Option.getOrElse(intOf(row, "id"), () => 0), handBackOf(row)] as const),
+  )
+  return Result.succeed({ commitments, handBacks, words: new Map(), acted: new Set(), invariants: new Map(), filings: new Map() })
+}
+
+const emptySnapshot = (): Snapshot => ({ commitments: new Map(), handBacks: new Map(), words: new Map(), acted: new Set(), invariants: new Map(), filings: new Map() })
+
+const invariantForReferent = (db: Database, referent: string): Map<string, Invariant> =>
+  Bool.match(referent.startsWith("invariant/"), {
+    onFalse: () => new Map(),
+    onTrue: () => invariantById(db, referent.slice("invariant/".length)),
+  })
+
+const singleHandBack = (row: Option.Option<Raw>): Map<number, HandBack> =>
+  Option.match(row, {
+    onNone: () => new Map(),
+    onSome: (found) => new Map([[Option.getOrElse(intOf(found, "id"), () => 0), handBackOf(found)]]),
+  })
+
+/** O(1) witness that `unit` belongs to `run` (a commitment or hand-back owned by `unit` in `run`, never `root`). */
+const unitProofForReferent = (
+  db: Database,
+  run: string,
+  referent: string,
+  commitments: Map<string, Commitment>,
+): Result.Result<Map<number, HandBack>, string> => {
+  if (!referent.startsWith("unit/")) return Result.succeed(new Map())
+  const unit = referent.slice("unit/".length)
+  if (unit === "root") return Result.succeed(new Map())
+  const owned = Option.fromNullishOr(
+    db.query<Raw, [string, string]>("SELECT * FROM commitment WHERE run = ? AND owner_lane = ? LIMIT 1").get(run, unit),
+  )
+  if (Option.isSome(owned)) {
+    const id = textIn(owned.value, "id")
+    if (commitments.has(id)) return Result.succeed(new Map())
+    const after = prerequisitesForIds(db, [id])
+    return Result.map(decodeCommitmentRow(owned.value, after), ([, row]) => {
+      commitments.set(id, row)
+      return new Map<number, HandBack>()
+    })
+  }
+  return Result.succeed(
+    singleHandBack(
+      Option.fromNullishOr(
+        db.query<Raw, [string, string]>("SELECT * FROM hand_back WHERE run = ? AND owner_lane = ? LIMIT 1").get(run, unit),
+      ),
+    ),
+  )
+}
+
+const snapshotForLane = (db: Database, unit: string): Result.Result<Snapshot, string> =>
+  Result.flatMap(commitmentsByIds(db, [unit]), (target) =>
+    Result.map(openByOwner(db, unit), (owned) => ({ ...emptySnapshot(), commitments: new Map([...owned, ...target]) })),
+  )
+
+const snapshotForDecide = (db: Database, command: Extract<Command, { readonly _tag: "decide" }>, context: Context): Result.Result<Snapshot, string> =>
+  Result.flatMap(
+    commitmentsByIds(db, [
+      command.id,
+      ...Option.toArray(
+        Option.map(
+          Option.liftPredicate(command.reason.referent, (ref) => ref.startsWith("commitment/")),
+          (ref) => ref.slice("commitment/".length),
+        ),
+      ),
+    ]),
+    (target) => {
+      const commitments = new Map(target)
+      const row = Option.fromUndefinedOr(commitments.get(command.id))
+      const acted = Option.match(row, { onNone: () => new Set<string>(), onSome: (each) => actedFor(db, context.actor.id, each.run) })
+      const handBacks = Option.match(row, {
+        onNone: () => Result.succeed(new Map<number, HandBack>()),
+        onSome: (each) => unitProofForReferent(db, each.run, command.reason.referent, commitments),
+      })
+      return Result.map(handBacks, (hb) => ({ ...emptySnapshot(), commitments, handBacks: hb, acted, invariants: invariantForReferent(db, command.reason.referent) }))
+    },
+  )
+
+const snapshotForDefer = (db: Database, command: Extract<Command, { readonly _tag: "defer" }>): Result.Result<Snapshot, string> =>
+  Result.flatMap(commitmentsByIds(db, [command.id]), (target) => {
+    const commitments = new Map(target)
+    const dep = Bool.match(command.reason.referent.startsWith("commitment/"), {
+      onFalse: () => Result.void,
+      onTrue: () => dependencyChainOf(db, command.reason.referent.slice("commitment/".length), commitments),
+    })
+    const row = Option.fromUndefinedOr(commitments.get(command.id))
+    const handBacks = Option.match(row, {
+      onNone: () => Result.succeed(new Map<number, HandBack>()),
+      onSome: (each) => unitProofForReferent(db, each.run, command.reason.referent, commitments),
+    })
+    return Result.flatMap(dep, () => Result.map(handBacks, (hb) => ({ ...emptySnapshot(), commitments, handBacks: hb, invariants: invariantForReferent(db, command.reason.referent) })))
+  })
+
+const snapshotForAssign = (db: Database, command: Extract<Command, { readonly _tag: "assign" }>): Result.Result<Snapshot, string> => {
+  const refs = [command.id, ...command.after.filter((a) => a.kind === "commitment-closed").map((a) => a.ref)]
+  const manualWords = command.after.filter((a) => a.kind === "manual").map((a) => a.ref)
+  return Result.map(commitmentsByIds(db, refs), (commitments) => {
+    const words = Option.match(Option.fromUndefinedOr(commitments.get(command.id)), { onNone: () => new Map<string, Word>(), onSome: (each) => wordsByKeys(db, each.run, manualWords) })
+    return { ...emptySnapshot(), commitments, words }
+  })
+}
+
+const snapshotForWord = (db: Database, command: Extract<Command, { readonly _tag: "word" }>): Result.Result<Snapshot, string> => {
+  const words = Option.match(Option.fromNullishOr(db.query<Raw, [string, string]>("SELECT * FROM word WHERE run = ? AND word = ?").get(command.run, command.word)), {
+    onNone: () => new Map<string, Word>(),
+    onSome: (row) => new Map([[wordKey(textIn(row, "run"), textIn(row, "word")), wordOf(row)]]),
+  })
+  const waitingIds = db
+    .query<Raw, [string, string]>(
+      "SELECT DISTINCT p.commitment_id AS id FROM prerequisite p JOIN commitment c ON c.id = p.commitment_id WHERE c.run = ? AND c.state = 'open' AND p.kind = 'manual' AND p.ref = ? AND p.met_at IS NULL",
+    )
+    .all(command.run, command.word)
+    .map((r) => textIn(r, "id"))
+  return Result.map(commitmentsByIds(db, waitingIds), (commitments) => ({ ...emptySnapshot(), commitments, words }))
+}
+
+const snapshotForAdd = (db: Database, command: Extract<Command, { readonly _tag: "add" }>): Result.Result<Snapshot, string> => {
+  if (command.sourceKind === "follow-up") return snapshotOf(db)
+  const ids = [
+    ...command.parts.map((p) => p.id),
+    ...command.parts.flatMap((p) => Option.getOrElse(p.after, () => []).filter((a) => a.kind === "commitment-closed").map((a) => a.ref)),
+    ...Option.toArray(command.plan),
+  ]
+  return Result.flatMap(commitmentsByIds(db, ids), (target) => {
+    const commitments = new Map(target)
+    const ref = Option.map(command.reason, (r) => r.referent)
+    const dep = Option.match(Option.filter(ref, (r) => r.startsWith("commitment/")), {
+      onNone: () => Result.void,
+      onSome: (r) => dependencyChainOf(db, r.slice("commitment/".length), commitments),
+    })
+    const handBacks = Option.match(ref, {
+      onNone: () => Result.succeed(new Map<number, HandBack>()),
+      onSome: (r) => unitProofForReferent(db, command.run, r, commitments),
+    })
+    const invariants = Option.match(ref, { onNone: () => new Map<string, Invariant>(), onSome: (r) => invariantForReferent(db, r) })
+    const manualWords = command.parts.flatMap((p) => Option.getOrElse(p.after, () => []).filter((a) => a.kind === "manual").map((a) => a.ref))
+    return Result.flatMap(dep, () => Result.map(handBacks, (hb) => ({ ...emptySnapshot(), commitments, handBacks: hb, invariants, words: wordsByKeys(db, command.run, manualWords) })))
+  })
+}
+
+/** Loads only the minimal rows `decideCommand` needs for `command`, preserving exact equivalence to `snapshotOf`. */
+const snapshotForCommand = (db: Database, command: Command, context: Context): Result.Result<Snapshot, string> =>
+  Result.flatMap(checkUnreadableReasons(db), () =>
+    Match.valueTags(command, {
+      lane: (cmd) => snapshotForLane(db, cmd.unit),
+      decide: (cmd) => snapshotForDecide(db, cmd, context),
+      defer: (cmd) => snapshotForDefer(db, cmd),
+      reopen: (cmd) =>
+        Result.map(commitmentsByIds(db, [cmd.id]), (commitments) => {
+          const acted = Option.match(Option.fromUndefinedOr(commitments.get(cmd.id)), { onNone: () => new Set<string>(), onSome: (each) => actedFor(db, context.actor.id, each.run) })
+          return { ...emptySnapshot(), commitments, acted }
+        }),
+      seen: (cmd) => Result.map(commitmentsByIds(db, [cmd.id]), (commitments) => ({ ...emptySnapshot(), commitments })),
+      release: (cmd) => Result.map(commitmentsByIds(db, [cmd.id]), (commitments) => ({ ...emptySnapshot(), commitments })),
+      assign: (cmd) => snapshotForAssign(db, cmd),
+      order: (cmd) =>
+        Result.flatMap(commitmentsByIds(db, cmd.ids), (target) =>
+          Result.map(openByOwner(db, cmd.ownerLane), (owned) => ({ ...emptySnapshot(), commitments: new Map([...owned, ...target]) })),
+        ),
+      word: (cmd) => snapshotForWord(db, cmd),
+      invariant: (cmd) => Result.succeed({ ...emptySnapshot(), invariants: invariantById(db, cmd.id) }),
+      route: (cmd) => Result.succeed({ ...emptySnapshot(), handBacks: singleHandBack(Option.fromNullishOr(db.query<Raw, [number]>("SELECT * FROM hand_back WHERE id = ?").get(cmd.handBack))) }),
+      hand_back: (cmd) =>
+        Result.map(commitmentsByIds(db, cmd.claims), (commitments) => ({
+          ...emptySnapshot(),
+          commitments,
+          handBacks: singleHandBack(Option.fromNullishOr(db.query<Raw, []>("SELECT * FROM hand_back ORDER BY id DESC LIMIT 1").get())),
+        })),
+      pass: () => activeSnapshotOf(db),
+      add: (cmd) => snapshotForAdd(db, cmd),
+      import: () => snapshotOf(db),
+    }),
+  )
+
 const snapshotOf = (db: Database): Result.Result<Snapshot, string> => {
   const after = new Map<string, Array<Prerequisite>>()
   for (const row of db.query<Raw, []>("SELECT * FROM prerequisite ORDER BY rowid").all()) {
@@ -498,7 +790,7 @@ export const make = (db: Database, refusal: Option.Option<Printable>): Commitmen
     run: (command, context) =>
       decided(command._tag, () => db.transaction(() => checked(() =>
         // A file whose version or rows this code cannot read refuses the whole write.
-        Result.map(snapshotOf(db), (before) =>
+        Result.map(snapshotForCommand(db, command, context), (before) =>
           Result.map(decideCommand(before, command, signedContext(db, command, context)), (events) => ({ events, snapshot: write(db, before, events) }))),
       )).immediate()),
     replayed: (command, context) =>
@@ -506,6 +798,20 @@ export const make = (db: Database, refusal: Option.Option<Printable>): Commitmen
         Result.map(filingsOf(db), (filings) => replayFiling(filings, command, signedContext(db, command, context))),
       )).deferred()),
     read: attempt("read", () => db.transaction(() => snapshotOf(db)).deferred()).pipe(Effect.flatMap((read) => decoded("read", read))),
+    get: (id) =>
+      attempt("get", () => db.transaction(() => commitmentsByIds(db, [id])).deferred()).pipe(
+        Effect.flatMap((got) => decoded("get", got)),
+        Effect.map((map) => Option.fromUndefinedOr(map.get(id))),
+      ),
+    active: attempt("active", () => db.transaction(() => activeSnapshotOf(db)).deferred()).pipe(Effect.flatMap((read) => decoded("active", read))),
+    actors: attempt("actors", () =>
+      db.query<Raw, []>("SELECT DISTINCT actor FROM event").all().map((row) => textIn(row, "actor")).filter((id) => id !== ""),
+    ),
+    hasActor: (actorId) =>
+      attempt("hasActor", () => Option.isSome(Option.fromNullishOr(db.query<Raw, [string]>("SELECT 1 AS ok FROM event WHERE actor = ? LIMIT 1").get(actorId)))),
+    openLanePaths: attempt("openLanePaths", () =>
+      db.query<Raw, []>("SELECT DISTINCT lane_path FROM commitment WHERE state = 'open' AND lane_path IS NOT NULL").all().map((row) => textIn(row, "lane_path")).filter((p) => p !== ""),
+    ),
     history: (subjectKind, subjectId) =>
       attempt("history", () => db.query<Raw, [string, string]>("SELECT * FROM event WHERE subject_kind = ? AND subject_id = ? ORDER BY seq").all(subjectKind, subjectId)).pipe(
         Effect.flatMap((rows) => decoded("history", eventsOf(rows))),
@@ -530,6 +836,8 @@ const migrate = (db: Database): number =>
       const from = versionOf(db)
       for (const statements of MIGRATIONS.slice(from)) for (const statement of statements) db.run(statement)
       if (from < MIGRATIONS.length) db.run(`PRAGMA user_version = ${MIGRATIONS.length}`)
+      // Ensure additive secondary indexes exist on existing V2 files opened after this change.
+      if (from === MIGRATIONS.length) for (const index of INDEXES) db.run(index)
       return Math.max(from, MIGRATIONS.length)
     })
     .immediate()
