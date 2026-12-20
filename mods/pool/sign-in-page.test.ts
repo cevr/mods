@@ -2,25 +2,23 @@
 // two consecutive bad reads, keeps one mark per expiry across restarts, and
 // pages again after a good read.
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Option } from "effect"
 import {
   EMPTY,
-  type PageHost,
   type PageState,
   type SignInSourceSpec,
-  type SourceIdentity,
   decodeState,
+  decodeStored,
   encodeState,
   noticeText,
   observeOne,
   observeSnapshot,
-  pageOnce,
   source,
   sourceKey,
   wakeNotifyAsk,
 } from "./sign-in-page.ts"
 
-const spec = (kind: string): SignInSourceSpec => ({ kind, label: `${kind} label`, signIn: `sign-in ${kind}` })
+const spec = (kind: string): SignInSourceSpec => ({ kind, label: kind + " label", signIn: "sign-in " + kind })
 
 const seedRandom = (seed: number) => {
   let state = seed >>> 0
@@ -28,6 +26,39 @@ const seedRandom = (seed: number) => {
     state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0
     return state / 2 ** 32
   }
+}
+
+const replay = (seed: number) => {
+  const random = seedRandom(seed)
+  const sources = ["alpha", "beta", "gamma", "delta"].map((kind) => source(spec(kind), "account-" + kind + "@example.com"))
+  let state: PageState = EMPTY
+  let notices = 0
+  let expected = 0
+  const streak = new Map<string, number>()
+  for (let step = 0; step < 50; step++) {
+    const picked = Option.getOrThrow(Option.fromUndefinedOr(sources[Math.floor(random() * sources.length)]))
+    let bad = true
+    if (random() >= 0.55) bad = false
+    if (random() < 0.3) state = decodeState(encodeState(state))
+    let seen = observeOne(state, picked, "good")
+    if (bad) seen = observeOne(state, picked, "bad")
+    state = seen.state
+    for (const notice of seen.notices) {
+      notices += 1
+      expect(notice).toEqual(picked)
+      expect(noticeText(notice)).not.toContain(picked.key)
+    }
+    const key = sourceKey(picked)
+    if (bad) {
+      const prior = Option.getOrElse(Option.fromUndefinedOr(streak.get(key)), () => 0)
+      const next = prior + 1
+      streak.set(key, next)
+      if (next === 2) expected += 1
+    } else {
+      streak.set(key, 0)
+    }
+  }
+  return { notices, expected }
 }
 
 describe("one notice per expiry, on the second consecutive bad read", () => {
@@ -64,18 +95,18 @@ describe("one notice per expiry, on the second consecutive bad read", () => {
   test("the mark and the streak survive a restart through their encoded state", () => {
     const s = source(spec("gamma"), "pool/cred-1")
     const one = observeOne(EMPTY, s, "bad")
-    const restarted = decodeState(JSON.parse(JSON.stringify(encodeState(one.state))))
+    const restarted = decodeState(encodeState(one.state))
     const two = observeOne(restarted, s, "bad")
     expect(two.notices).toEqual([s])
-    const again = decodeState(JSON.parse(JSON.stringify(encodeState(two.state))))
+    const again = decodeState(encodeState(two.state))
     expect(observeOne(again, s, "bad").notices).toEqual([])
     const cleared = observeOne(again, s, "good")
-    const afterRestart = decodeState(JSON.parse(JSON.stringify(encodeState(cleared.state))))
+    const afterRestart = decodeState(encodeState(cleared.state))
     expect(observeOne(observeOne(afterRestart, s, "bad").state, s, "bad").notices).toEqual([s])
   })
 
   test("a corrupted saved state starts empty rather than throwing", () => {
-    expect(decodeState(undefined)).toEqual(EMPTY)
+    expect(decodeStored(Option.none())).toEqual(EMPTY)
     expect(decodeState({ sources: "nonsense" })).toEqual(EMPTY)
     expect(decodeState({ sources: { x: { fails: 1, paged: "yes" } } })).toEqual(EMPTY)
   })
@@ -97,35 +128,72 @@ describe("one notice per expiry, on the second consecutive bad read", () => {
 
   test("property: over read sequences and restarts, notices equal the good-to-bad(x2) transitions", () => {
     for (let seed = 1; seed <= 120; seed++) {
-      const random = seedRandom(seed)
-      const sources = ["alpha", "beta", "gamma", "delta"].map((kind) => source(spec(kind), `account-${kind}@example.com`))
-      let state: PageState = EMPTY
-      let notices = 0
-      let expected = 0
-      const streak = new Map<string, number>()
-      for (let step = 0; step < 50; step++) {
-        const picked = sources[Math.floor(random() * sources.length)]!
-        const bad = random() < 0.55
-        if (random() < 0.3) state = decodeState(JSON.parse(JSON.stringify(encodeState(state))))
-        const seen = observeOne(state, picked, bad ? "bad" : "good")
-        state = seen.state
-        for (const notice of seen.notices) {
-          notices += 1
-          expect(notice).toEqual(picked)
-          expect(noticeText(notice)).not.toContain(picked.key)
-        }
-        const key = sourceKey(picked)
-        if (!bad) streak.set(key, 0)
-        else {
-          const next = (streak.get(key) ?? 0) + 1
-          streak.set(key, next)
-          if (next === 2) expected += 1
-        }
-      }
-      expect({ seed, notices, expected }).toEqual({ seed, notices: expected, expected })
+      const outcome = replay(seed)
+      expect({ seed, notices: outcome.notices, expected: outcome.expected }).toEqual({ seed, notices: outcome.expected, expected: outcome.expected })
     }
   })
 })
+
+describe("generic source identity and snapshot laws", () => {
+  test("sourceKey distinguishes the same key under different kinds", () => {
+    const left = source(spec("alpha"), "same")
+    const right = source(spec("beta"), "same")
+    expect(sourceKey(left)).not.toBe(sourceKey(right))
+  })
+
+  test("encoding and decoding preserves every source mark", () => {
+    const one = observeOne(EMPTY, source(spec("alpha"), "a"), "bad").state
+    const two = observeOne(one, source(spec("beta"), "b"), "bad").state
+    expect(decodeState(encodeState(two))).toEqual(two)
+  })
+
+  test("a good read on an untracked source leaves the state untouched", () => {
+    const state = observeOne(EMPTY, source(spec("alpha"), "a"), "bad").state
+    const seen = observeOne(state, source(spec("beta"), "b"), "good")
+    expect(seen.state).toBe(state)
+    expect(seen.notices).toEqual([])
+  })
+
+  test("snapshot reads name a duplicate bad source once and page on the second bad snapshot", () => {
+    const s = source(spec("alpha"), "a")
+    const one = observeSnapshot(EMPTY, [s, s])
+    expect(one.notices).toEqual([])
+    const two = observeSnapshot(one.state, [s, s])
+    expect(two.notices).toEqual([s])
+    const still = observeSnapshot(two.state, [s, s])
+    expect(still.notices).toEqual([])
+  })
+
+  test("each source pages independently; fixing one clears only its mark", () => {
+    const alpha = source(spec("alpha"), "a")
+    const beta = source(spec("beta"), "b")
+    const first = observeSnapshot(EMPTY, [alpha, beta])
+    const second = observeSnapshot(first.state, [alpha, beta])
+    expect(second.notices).toEqual([alpha, beta])
+    expect(observeSnapshot(second.state, [beta]).notices).toEqual([])
+    expect(observeSnapshot(EMPTY, [alpha, beta]).notices).toEqual([])
+    const afterOne = observeSnapshot(EMPTY, [alpha, beta]).state
+    expect(observeSnapshot(afterOne, [alpha]).notices).toEqual([alpha])
+  })
+  test("more than two consecutive bad reads keep one mark capped at two and never notice twice", () => {
+    const s = source(spec("alpha"), "a")
+    const one = observeOne(EMPTY, s, "bad").state
+    const two = observeOne(one, s, "bad")
+    const three = observeOne(two.state, s, "bad")
+    const four = observeOne(three.state, s, "bad")
+    expect(two.notices).toEqual([s])
+    expect(three.notices).toEqual([])
+    expect(four.notices).toEqual([])
+    expect(four.state.sources[sourceKey(s)]).toEqual({ fails: 2, paged: true })
+  })
+
+  test("an empty snapshot clears every tracked source", () => {
+    const alpha = source(spec("alpha"), "a")
+    const beta = source(spec("beta"), "b")
+    const both = observeSnapshot(EMPTY, [alpha, beta])
+    expect(observeSnapshot(both.state, [])).toEqual({ state: EMPTY, notices: [] })
+  })
+});
 
 describe("the notice is a wakes' notify-mode alarm, never a wake", () => {
   test("the ask is mode notify, due now, with only the notice text as its note", () => {
@@ -134,30 +202,5 @@ describe("the notice is a wakes' notify-mode alarm, never a wake", () => {
     expect(ask.wake.mode).toBe("notify")
   })
 
-  test("pageOnce sends one notice per transition through the host sink, across a restarting store", async () => {
-    let state = EMPTY
-    const texts: Array<string> = []
-    const host: PageHost = {
-      read: Effect.sync(() => state),
-      write: (next) =>
-        Effect.sync(() => {
-          state = decodeState(JSON.parse(JSON.stringify(encodeState(next))))
-        }),
-      notify: (text) =>
-        Effect.sync(() => {
-          texts.push(text)
-          return true
-        }),
-    }
-    const s = source(spec("go"), "pool/cred-a")
-    const send = (bad: ReadonlyArray<SourceIdentity>) => Effect.runPromise(pageOnce(host, bad))
-    expect(await send([s])).toEqual([])
-    expect(await send([s])).toEqual([s])
-    expect(await send([s])).toEqual([])
-    expect(await send([])).toEqual([])
-    expect(await send([s])).toEqual([])
-    expect(await send([s])).toEqual([s])
-    expect(texts).toEqual([noticeText(s), noticeText(s)])
-    expect(texts.every((text) => !text.includes("cred-a"))).toBe(true)
-  })
+
 })

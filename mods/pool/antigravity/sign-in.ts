@@ -15,8 +15,10 @@ export const SIGN_IN_SOURCE: SignInSource = {
       return Option.match(report, {
         onNone: () => [],
         onSome: (found) => {
-          const why = found.failure?.why._tag
-          return !found.readableSignIn || (why !== undefined && SIGN_IN_WHY.has(why)) ? [source(SPEC, "managed-profile")] : []
+          if (!found.readableSignIn) return [source(SPEC, "managed-profile")]
+          const why = Option.flatMap(Option.fromUndefinedOr(found.failure), (failure) => Option.fromUndefinedOr(failure.why._tag))
+          if (Option.match(why, { onNone: () => false, onSome: (tag) => SIGN_IN_WHY.has(tag) })) return [source(SPEC, "managed-profile")]
+          return []
         },
       })
     }),

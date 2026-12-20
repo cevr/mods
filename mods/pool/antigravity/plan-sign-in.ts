@@ -12,8 +12,13 @@ export const SIGN_IN_SOURCE: SignInSource = {
     Effect.map(host.connections(INTEGRATION), (connections) =>
       Option.getOrElse(connections, () => [])
         .filter((connection) => connection.status?.status === "needs_auth")
-        .map((connection) =>
-          source(SPEC, connection.type === "credential" ? `credential/${connection.id ?? ""}` : `${connection.type}/${connection.name ?? ""}`),
-        ),
+        .map((connection) => {
+          if (connection.type === "credential") {
+            const id = Option.getOrElse(Option.fromUndefinedOr(connection.id), () => "")
+            return source(SPEC, `credential/${id}`)
+          }
+          const name = Option.getOrElse(Option.fromUndefinedOr(connection.name), () => "")
+          return source(SPEC, `${connection.type}/${name}`)
+        }),
     ),
 }

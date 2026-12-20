@@ -2,6 +2,7 @@
 // generic pager, its durable mark and the notify-mode ask. Each provider's
 // own module registers its source kinds and how a read finds one bad.
 import { Effect, Option, Schema } from "effect"
+import type { LoginsUnavailable } from "./service.ts"
 
 /** One kind's public label and exact sign-in step. */
 export interface SignInSourceSpec {
@@ -40,30 +41,43 @@ export interface PageState {
   readonly sources: Readonly<Record<string, SourceMark>>
 }
 
+/** One observation's outcome: the next state and any notices it owes. */
+export interface Observation {
+  readonly state: PageState
+  readonly notices: ReadonlyArray<SourceIdentity>
+}
+
 export const EMPTY: PageState = { sources: {} }
 
 const SourceMarkSchema = Schema.Struct({ fails: Schema.Number, paged: Schema.Boolean })
 const PageStateSchema = Schema.Struct({ sources: Schema.Record(Schema.String, SourceMarkSchema) })
 const decodePageState = Schema.decodeUnknownOption(PageStateSchema)
+const encodePageState = Schema.encodeSync(Schema.toCodecJson(PageStateSchema))
+type StoredState = Parameters<typeof decodePageState>[0]
 
 /** The state as plain JSON, for the host's storage. */
-export const encodeState = (state: PageState): unknown => ({ sources: { ...state.sources } })
+export const encodeState = (state: PageState): Schema.Json => encodePageState(state)
 
 /** The saved state, or empty when absent or damaged (an additive record never breaks the host's storage). */
-export const decodeState = (raw: unknown): PageState => Option.getOrElse(decodePageState(raw), () => EMPTY)
+export const decodeState = (raw: StoredState): PageState => Option.getOrElse(decodePageState(raw), () => EMPTY)
+
+/** A saved value that may be absent: empty when absent, else decoded. */
+export const decodeStored = (raw: Option.Option<Schema.Json>): PageState =>
+  Option.match(raw, { onNone: () => EMPTY, onSome: (value) => decodeState(value) })
 
 /** One source's read: its mark moves and, on the second consecutive bad read, one notice comes. */
-export const observeOne = (
-  state: PageState,
-  s: SourceIdentity,
-  read: "good" | "bad",
-): { readonly state: PageState; readonly notices: ReadonlyArray<SourceIdentity> } => {
+export const observeOne = (state: PageState, s: SourceIdentity, read: "good" | "bad"): Observation => {
   const key = sourceKey(s)
   const { [key]: prior, ...rest } = state.sources
-  if (read === "good") return { state: prior === undefined ? state : { sources: rest }, notices: [] }
-  const fails = Math.min(2, (prior?.fails ?? 0) + 1)
-  const mark: SourceMark = { fails, paged: prior?.paged === true }
-  if (mark.paged || fails < 2) return { state: { sources: { ...rest, [key]: mark } }, notices: [] }
+  const priorOption = Option.fromUndefinedOr(prior)
+  if (read === "good") {
+    const kept = Option.match(priorOption, { onNone: () => state, onSome: () => ({ sources: rest }) })
+    return { state: kept, notices: [] }
+  }
+  const priorFails = Option.getOrElse(Option.map(priorOption, (mark) => mark.fails), () => 0)
+  const priorPaged = Option.getOrElse(Option.map(priorOption, (mark) => mark.paged), () => false)
+  const fails = Math.min(2, priorFails + 1)
+  if (priorPaged || fails < 2) return { state: { sources: { ...rest, [key]: { fails, paged: priorPaged } } }, notices: [] }
   return { state: { sources: { ...rest, [key]: { fails, paged: true } } }, notices: [s] }
 }
 
@@ -72,10 +86,7 @@ export const observeOne = (
  * tracked source not listed read good (its mark clears). New unknown sources
  * outside the list are no concern.
  */
-export const observeSnapshot = (
-  state: PageState,
-  bad: ReadonlyArray<SourceIdentity>,
-): { readonly state: PageState; readonly notices: ReadonlyArray<SourceIdentity> } => {
+export const observeSnapshot = (state: PageState, bad: ReadonlyArray<SourceIdentity>): Observation => {
   const badKeys = new Set(bad.map(sourceKey))
   const kept: Record<string, SourceMark> = {}
   for (const [key, mark] of Object.entries(state.sources)) if (badKeys.has(key)) kept[key] = mark
@@ -146,9 +157,9 @@ export interface SignInReadHost {
   /** Outside store logins whose refresh token was refused: pool and login id. */
   readonly lostLogins: Effect.Effect<ReadonlyArray<{ readonly pool: string; readonly credentialID: string }>>
   /** Every pool account with its live hold kind, if any. */
-  readonly accounts: Effect.Effect<ReadonlyArray<{ readonly pool: string; readonly credentialID: string; readonly hold?: string }>>
+  readonly accounts: Effect.Effect<ReadonlyArray<{ readonly pool: string; readonly credentialID: string; readonly hold?: string }>, LoginsUnavailable>
   /** A reporting provider's raw peer report, by provider id. */
-  readonly report: (providerID: string) => Effect.Effect<Option.Option<unknown>>
+  readonly report: (providerID: string) => Effect.Effect<Option.Option<Schema.Json>>
   /** A host integration's connections, by integration id. */
   readonly connections: (integrationID: string) => Effect.Effect<Option.Option<ReadonlyArray<IntegrationConnection>>>
 }
@@ -156,5 +167,5 @@ export interface SignInReadHost {
 /** One source kind a provider module registers: its spec and how a read finds it bad. */
 export interface SignInSource {
   readonly spec: SignInSourceSpec
-  readonly detect: (host: SignInReadHost) => Effect.Effect<ReadonlyArray<SourceIdentity>>
+  readonly detect: (host: SignInReadHost) => Effect.Effect<ReadonlyArray<SourceIdentity>, LoginsUnavailable>
 }
