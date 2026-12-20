@@ -75,6 +75,7 @@ import {
 } from "./job.ts"
 import { type Holder, isJobID, type Slot, terminalOf } from "./job-event.ts"
 import { type Latch, type LatchAsk, type Mark, markOf } from "./latch.ts"
+import { quietReleaseAt } from "./quiet.ts"
 import {
   alarmLetter,
   type BatchPart,
@@ -92,6 +93,7 @@ import {
   lastLine,
   LINE_NOTE,
   monitorLetter,
+  type Outcome,
   raisedWords,
   unguarded,
 } from "./message.ts"
@@ -453,6 +455,8 @@ export const layer = (config: Config) =>
       const lock = yield* Semaphore.make(1)
       const locked = lock.withPermits(1)
       const timers = yield* FiberMap.make<string>()
+      /** Release timers for sessions whose mode-"wake" fires are kept over the Sabbath's rest. */
+      const quiet = yield* FiberMap.make<string>()
       const later = yield* FiberSet.make()
       const settleMs = config.settleMs ?? 5000
       const recoverMs = config.recoverMs ?? RECOVER_MS
@@ -1324,16 +1328,132 @@ export const layer = (config: Config) =>
        * its own id; then every alarm due by now and every condition met, in due order. With `join` (an alarm's fire), the
        * session's checks running now are waited for first. What the claim did, in a line.
        */
+      /** A batch's release time, when it is a mode-"wake" batch kept over the Sabbath's rest. */
+      const releaseAtOf = (batch: Batch): Option.Option<number> => Option.fromNullishOr(batch.releaseAt)
+
+      const keptOverRest = (batch: Batch, now: number): boolean =>
+        batch.mode === "wake" && Option.exists(releaseAtOf(batch), (releaseAt) => releaseAt > now)
+
+      const latestReleaseOf = (batches: ReadonlyArray<Batch>): Option.Option<number> => {
+        let latest = Option.none<number>()
+        for (const batch of batches) {
+          const releaseAt = releaseAtOf(batch)
+          if (Option.isSome(releaseAt)) latest = Option.some(Math.max(Option.getOrElse(latest, () => 0), releaseAt.value))
+        }
+        return latest
+      }
+
+      const directoryFor = (id: string, due: ReadonlyArray<Entry>, entries: ReadonlyArray<Entry>): string =>
+        Option.getOrElse(
+          Option.orElse(
+            Option.map(Arr.findFirst(due, (entry) => entry.id === id), (entry) => entry.directory),
+            () => Option.map(Arr.findFirst(entries, (entry) => entry.id === id), (entry) => entry.directory),
+          ),
+          () => config.directory,
+        )
+
+      /** A kept batch's member, rebuilt from its entry or left as the batch has it. */
+      const keptPartOf = (member: BatchMember, entry: Entry, now: number): Option.Option<Claimed> => {
+        const rebuilt = claimOf(entry, now, "wake").filter((each) => each.member.id === member.id)
+        const first = Arr.head(rebuilt)
+        if (Option.isSome(first)) return Option.some(first.value)
+        if (entry.kind === "alarm") {
+          const next = Option.getOrUndefined(Option.map(Option.fromUndefinedOr(entry.everySeconds), (every) => nextDueAt(member.tick, every, now)))
+          return Option.some({
+            member,
+            setAt: entry.setAt,
+            part: { ...member, letter: alarmLetter({ ...entry, mode: "wake" }, member.tick, now, next) },
+          })
+        }
+        if (entry.kind === "monitor") {
+          const met = Option.fromNullishOr(entry.met)
+          const outcome: Outcome = Option.getOrElse(Option.map(met, (value): Outcome => value.outcome), () => "matched")
+          const checks = Option.getOrElse(Option.map(met, (value) => value.checks), () => 0)
+          const check = Option.getOrUndefined(Option.flatMap(met, (value) => Option.fromNullishOr(value.check)))
+          return Option.some({
+            member,
+            setAt: entry.setAt,
+            part: { ...member, letter: monitorLetter({ ...entry, mode: "wake" }, outcome, checks, check, now) },
+          })
+        }
+        return Option.none()
+      }
+
+      const keptClaimedOf = (kept: ReadonlyArray<Batch>, entries: ReadonlyArray<Entry>, now: number): ReadonlyArray<Claimed> =>
+        Arr.sort(
+          kept
+            .flatMap((batch) => batch.members)
+            .flatMap((member) =>
+              Option.match(Arr.findFirst(entries, (entry) => entry.id === member.id), {
+                onNone: () => [],
+                onSome: (entry) => Option.toArray(keptPartOf(member, entry, now)),
+              }),
+            ),
+          claimOrder,
+        )
+
+      /** One coalesced batch for the session: the wakes kept over the rest plus any wake due since. */
+      const holdWakes = (
+        sessionID: string,
+        kept: ReadonlyArray<Batch>,
+        fresh: ReadonlyArray<Claimed>,
+        releaseAt: number,
+        now: number,
+        due: ReadonlyArray<Entry>,
+        entries: ReadonlyArray<Entry>,
+      ): Effect.Effect<string> =>
+        Effect.gen(function* () {
+          const combined = Arr.sort([...keptClaimedOf(kept, entries, now), ...fresh], claimOrder)
+          return yield* Arr.match(combined, {
+            onEmpty: () => Effect.succeed(owedLine(kept.length)),
+            onNonEmpty: (all) =>
+              Effect.gen(function* () {
+                const [first, ...rest] = all
+                const letter = batchLetter([first.part, ...rest.map((each) => each.part)], now)
+                const delivery = yield* Option.match(Arr.head(kept), {
+                  onNone: () => courier.newDelivery,
+                  onSome: (batch) => Effect.succeed(batch.delivery),
+                })
+                for (const old of kept.slice(1)) yield* store.removeBatch(old.delivery)
+                const batch: Batch = {
+                  delivery,
+                  sessionID,
+                  directory: directoryFor(first.member.id, due, entries),
+                  mode: "wake",
+                  text: letter.text,
+                  description: letter.description,
+                  metadata: { ...letter.metadata },
+                  firedAt: now,
+                  members: all.map((each) => each.member),
+                  releaseAt,
+                }
+                yield* store.writeBatch(batch)
+                yield* armQuiet(sessionID, releaseAt)
+                return `held over the Sabbath: ${all.map((each) => each.member.id).join(", ")}`
+              }),
+          })
+        })
+
       const claimDue = (sessionID: string, join: boolean) =>
         Effect.gen(function* () {
           if (join) yield* joinChecks(sessionID)
           return yield* claiming(
             Effect.gen(function* () {
-              const owed = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
-              for (const batch of owed) yield* deliverBatch(batch)
-              const held = new Set((yield* store.batches).flatMap((batch) => batch.members.map((member) => member.id)))
               const now = yield* Clock.currentTimeMillis
-              const pending = ofSessions(yield* store.entries, [sessionID]).filter((entry) => !held.has(entry.id))
+              const busy = yield* courier.busy(sessionID).pipe(Effect.orElseSucceed(() => false))
+              let restUntil: Option.Option<number> = Option.none()
+              if (!busy) restUntil = quietReleaseAt(now)
+              const before = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
+              // A wake batch kept over the rest holds until its release (rest end + a minute); anything else goes.
+              for (const batch of before) {
+                if (!keptOverRest(batch, now)) yield* deliverBatch(batch)
+              }
+              const owed = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
+              const kept = owed.filter((batch) => keptOverRest(batch, now))
+              const holdUntil = Option.orElse(latestReleaseOf(kept), () => restUntil)
+              if (kept.length > 0 && Option.isSome(holdUntil)) yield* armQuiet(sessionID, holdUntil.value)
+              const inBatch = new Set(owed.flatMap((batch) => batch.members.map((member) => member.id)))
+              const pending = ofSessions(yield* store.entries, [sessionID]).filter((entry) => !inBatch.has(entry.id))
               // A wake due whose rows were all deleted in OpenCode's list was cancelled there: it goes, and fires nothing.
               const cancelled = yield* unlisted(
                 sessionID,
@@ -1345,11 +1465,22 @@ export const layer = (config: Config) =>
               }
               const due = pending.filter((entry) => !cancelled.includes(entry))
               const mode = batchMode(due.flatMap((entry) => claimOf(entry, now, "wake")))
-              const claimed = Arr.sort(
+              let claimed = Arr.sort(
                 due.flatMap((entry) => claimOf(entry, now, mode)),
                 claimOrder,
               )
-              if (!Arr.isReadonlyArrayNonEmpty(claimed)) return owedLine(owed.length)
+              let fresh: ReadonlyArray<Claimed> = []
+              if (mode === "wake") fresh = claimed
+              const holdsKept = kept.length > 0 && (claimed.length === 0 || mode === "wake")
+              const holdsFresh = Option.isSome(restUntil) && claimed.length > 0 && mode === "wake"
+              if (holdsKept || holdsFresh) {
+                if (fresh.length === 0) return `held over the Sabbath: ${kept.flatMap((batch) => batch.members.map((member) => member.id)).join(", ")}`
+                if (Option.isNone(holdUntil)) return owedLine(kept.length)
+                const line = yield* holdWakes(sessionID, kept, fresh, holdUntil.value, now, due, yield* store.entries)
+                claimed = []
+                return line
+              }
+              if (!Arr.isReadonlyArrayNonEmpty(claimed)) return owedLine(before.length)
               const letter = batchLetter(Arr.map(claimed, (each) => each.part), now)
               const first = claimed[0].part
               const directory = Option.getOrElse(Option.fromUndefinedOr(due.find((entry) => entry.id === first.id)?.directory), () => config.directory)
@@ -1433,6 +1564,34 @@ export const layer = (config: Config) =>
             yield* store.remove(member.id)
             yield* removeRows(entry)
             yield* dropJob(member.id, defer)
+          }),
+        )
+
+      /** One timer for the session's kept wakes: at rest end + a minute they go as one batch. */
+      const armQuiet: (sessionID: string, releaseAt: number) => Effect.Effect<void> = (sessionID, releaseAt) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          if (releaseAt <= now) return
+          yield* FiberMap.run(quiet, sessionID, Effect.sleep(Duration.millis(releaseAt - now)).pipe(Effect.andThen(releaseQuiet(sessionID))), { onlyIfMissing: true }).pipe(Effect.asVoid)
+        })
+
+      /** Send what was kept for the session over the rest, once the rest is over (or hold it again if it is not). */
+      const releaseQuiet: (sessionID: string) => Effect.Effect<void> = (sessionID) =>
+        claiming(
+          Effect.gen(function* () {
+            const owed = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
+            if (owed.length === 0) return
+            const now = yield* Clock.currentTimeMillis
+            const releaseAt = latestReleaseOf(owed)
+            const busy = yield* courier.busy(sessionID).pipe(Effect.orElseSucceed(() => false))
+            let restUntil: Option.Option<number> = Option.none()
+            if (!busy) restUntil = quietReleaseAt(now)
+            const holdUntil = Option.orElse(Option.filter(releaseAt, (at) => at > now), () => restUntil)
+            if (Option.isSome(holdUntil)) {
+              yield* armQuiet(sessionID, holdUntil.value)
+              return
+            }
+            for (const batch of owed) yield* deliverBatch(batch)
           }),
         )
 
