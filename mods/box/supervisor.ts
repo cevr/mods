@@ -173,6 +173,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     permit.withPermits(1)(
       Effect.gen(function* () {
         const next = change(record)
+        if (next === record) return
         yield* Effect.mapError(store.write(next), (error) => new BoxFailed({ reason: `record unwritable: ${error.message}` }))
         record = next
       }),
@@ -233,12 +234,14 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         onSome: Deferred.await,
         onNone: () =>
           Effect.gen(function* () {
+            // The removal runs on its own: a caller that is interrupted (the host ends the idle hook of a session it
+            // deletes) never leaves it half done, its waiters (every later pass) waiting for ever.
             const done = yield* Deferred.make<void, BoxFailed>()
             removals.set(entry.session, done)
-            const exit = yield* Effect.exit(removeOnce(entry))
-            removals.delete(entry.session)
-            yield* Deferred.done(done, exit)
-            return yield* exit
+            yield* Effect.forkDetach(
+              Effect.flatMap(Effect.exit(removeOnce(entry)), (exit) => Effect.andThen(Effect.sync(() => void removals.delete(entry.session)), Deferred.done(done, exit))),
+            )
+            return yield* Deferred.await(done)
           }),
       }),
     )
@@ -271,21 +274,34 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
     Effect.gen(function* () {
       ended.set(session, outcome)
       waiting.delete(session)
-      const entry = entryOf(record, session)
-      if (Option.isNone(entry)) {
-        if (![...record.held, ...record.queue].some((pending) => pending.session === session)) return
-        return yield* commit((current) => ({ ...current, held: without(current.held, session), queue: without(current.queue, session) }))
+      // Decided inside the commit, from the record as it is then: an end that comes while a pass's write is in flight
+      // (the start moving from the queue to its box) is never lost to a stale read, and its box never outlives it.
+      let removing = Option.none<BoxEntry>()
+      yield* commit((current) =>
+        Option.match(entryOf(current, session), {
+          onNone: () => {
+            if (![...current.held, ...current.queue].some((pending) => pending.session === session)) return current
+            return { ...current, held: without(current.held, session), queue: without(current.queue, session) }
+          },
+          onSome: (found) => {
+            // A session deleted while its box is being removed (its hand-back under way): the box goes even if nothing can leave it.
+            if (found.phase === "removing") {
+              if (outcome !== "deleted" || found.ending === "deleted") return current
+              return withEntry(current, session, (item) => ({ ...item, ending: "deleted" }))
+            }
+            let ending: Ending = found.ending
+            if (isLive(found)) ending = outcome
+            if (found.phase === "creating") return withEntry(current, session, (item) => ({ ...item, ending }))
+            const leaving: BoxEntry = { ...found, phase: "removing", ending }
+            removing = Option.some(leaving)
+            return withEntry(current, session, () => leaving)
+          },
+        }),
+      )
+      for (const leaving of Option.toArray(removing)) {
+        adopted.delete(session)
+        yield* Effect.ignore(removeBox(leaving))
       }
-      const found = entry.value
-      // A session deleted while its box is being removed (its hand-back under way): the box goes even if nothing can leave it.
-      if (found.phase === "removing") {
-        if (outcome !== "deleted" || found.ending === "deleted") return
-        return yield* commit((current) => withEntry(current, session, (item) => ({ ...item, ending: "deleted" })))
-      }
-      let ending: Ending = found.ending
-      if (isLive(found)) ending = outcome
-      if (found.phase === "creating") return yield* commit((current) => withEntry(current, session, (item) => ({ ...item, ending })))
-      return yield* startRemoving(found, ending)
     })
 
   /**
@@ -341,8 +357,7 @@ const make = Effect.fnUntraced(function* (instabox: Instabox, options: Superviso
         return yield* commit((current) => dropEntry(current, entry.session))
       }
       inflight.add(entry.session)
-      const made = yield* Effect.result(instabox.create(specOf(root, entry)))
-      inflight.delete(entry.session)
+      const made = yield* Effect.result(instabox.create(specOf(root, entry))).pipe(Effect.ensuring(Effect.sync(() => void inflight.delete(entry.session))))
       if (made._tag === "Failure") {
         const count = Option.getOrElse(Option.map(Option.fromUndefinedOr(refusals.get(entry.session)), (seen) => seen.count), () => 0) + 1
         refusals.set(entry.session, { count, reason: failedWith(made.failure).reason })

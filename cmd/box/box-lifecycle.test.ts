@@ -10,16 +10,16 @@
 //   child's cells wait for its box and run there, one create per child; a child deleted while the home was down has
 //   its box removed at the next start. No box is left.
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Deferred, Effect, FileSystem, Option, Schema } from "effect"
+import { Array as Arr, Deferred, Effect, FileSystem, Option, Schema } from "effect"
 import { describe, expect, it } from "effect-bun-test"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { boot, nameAfter, type Ran, resultsOf } from "./real-host.boot.ts"
 import { deletePlanOf, killedPlanOf } from "./real-host.plan.ts"
 
 /** How long one run may take before it is stopped. */
-const LIMIT_MS = 240_000
+const LIMIT_MS = 150_000
 /** How long a fake create stays "creating". */
-const CREATE_MS = 25_000
+const CREATE_MS = 8_000
 /** How fast a boxed start must answer while its create is held CREATE_MS. */
 const START_MS = 2_000
 
@@ -72,7 +72,9 @@ describe("a boxed child's box over its life, on the real host", () => {
     () =>
       Effect.gen(function* () {
         const run = yield* deleted
-        expect(run.result.problems).toEqual([])
+        // On a failure, what the fake instabox was asked, in order, says which removal never came.
+        const asked = run.calls.filter((call) => call.argv[0] !== "ls").map((call) => `${call.at} ${call.argv.slice(0, 2).join(" ")} ${call.exit}`)
+        expect({ problems: run.result.problems, asked: Arr.match(run.result.problems, { onEmpty: () => [], onNonEmpty: () => asked }) }).toEqual({ problems: [], asked: [] })
         expect(createsOf(run).length).toBe(2)
         expect(rmsOf(run).toSorted()).toEqual(createsOf(run).toSorted())
         expect(yield* listed(run)).toEqual([])
