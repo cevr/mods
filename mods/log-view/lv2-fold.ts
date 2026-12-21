@@ -92,6 +92,9 @@ interface MutableFold {
 }
 
 interface PreparedRecord {
+  /** The entry as given, and its place among the entries given. */
+  readonly raw: Schema.Json
+  readonly index: number
   readonly record: RecordMod.LogRecord
   readonly dedupKey: string
   readonly at: string
@@ -165,7 +168,7 @@ const comparePrepared = (left: PreparedRecord, right: PreparedRecord): -1 | 0 | 
 const prepareRecords = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<PreparedRecord> => {
   const seen = new Set<string>()
   const out: Array<PreparedRecord> = []
-  for (const raw of records) {
+  for (const [index, raw] of records.entries()) {
     const decoded = decodeLogRecord(raw)
     if (Option.isNone(decoded)) continue
     const record = decoded.value
@@ -174,6 +177,8 @@ const prepareRecords = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<Prep
     if (seen.has(dedupKey)) continue
     seen.add(dedupKey)
     out.push({
+      raw,
+      index,
       record,
       dedupKey,
       at: Option.getOrElse(Option.fromUndefinedOr(record.at), () => ""),
@@ -190,6 +195,10 @@ export const retryKeyOf = (raw: Schema.Json): Option.Option<string> => Option.ma
 
 /** `records` decoded, retries dropped, in the fold's order (at, seq, t, id): what every fold of the log reads. */
 export const orderedLogRecords = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<RecordMod.LogRecord> => prepareRecords(records).map((prepared) => prepared.record)
+
+/** The same, each beside the entry it was decoded from and that entry's place in `records`. */
+export const orderedLogEntries = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<{ readonly raw: Schema.Json; readonly index: number; readonly record: RecordMod.LogRecord }> =>
+  prepareRecords(records).map(({ raw, index, record }) => ({ raw, index, record }))
 
 const unwrapSubagentOutcome = (outcome: string): string => {
   const trimmed = outcome.trim()

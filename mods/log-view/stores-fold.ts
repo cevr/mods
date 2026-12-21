@@ -9,7 +9,7 @@ import type { UnitRow } from "../orchestrate/ledger-store.ts"
 import type * as Rec from "../orchestrate/record.ts"
 import { decideDelivered, Delivered, Questions, Sheet } from "../questions/question.ts"
 import { Snapshot as QueueSnapshot } from "../queue/queue.ts"
-import { foldLogRecords, orderedLogRecords } from "./lv2-fold.ts"
+import { foldLogRecords, orderedLogEntries, orderedLogRecords } from "./lv2-fold.ts"
 import type * as RecordMod from "./record.ts"
 
 /** A job's end as the runner read it: its id, command, exit code (-1 for none) and how it ended. */
@@ -114,6 +114,43 @@ const unitsOf = (records: ReadonlyArray<RecordMod.LogRecord>): Readonly<Record<s
     byRepo.set(row.repo, rows)
   }
   return Object.fromEntries([...byRepo.entries()].map(([repo, rows]) => [repo, [...rows.values()]]))
+}
+
+/**
+ * The entries of `records` foldStores still reads, in the order given, each retry key once (the first kept): a
+ * queue.set or queue.answer of a session with a later queue.set of it (the set replaces the queue whole), and a question
+ * record of a session with a later one carrying a sheet that decodes (the stored sheet replaces it whole), leave; so do
+ * entries that are no LogRecord v1. foldStores(liveRecords(records)) is foldStores(records), and liveRecords of more
+ * records added to liveRecords(records) is liveRecords of them all (the later record that made one leave stays, or
+ * leaves for a later one still): the log-view cache (scanner.ts) keeps only these, so a root that rewrote its queue a
+ * thousand times keeps one queue.set, not a thousand copies of its queue.
+ */
+export const liveRecords = (records: ReadonlyArray<Schema.Json>): ReadonlyArray<Schema.Json> => {
+  const ordered = orderedLogEntries(records)
+  const queueSet = new Set<string>()
+  const sheetSet = new Set<string>()
+  const kept: Array<{ readonly raw: Schema.Json; readonly index: number }> = []
+  for (const entry of ordered.toReversed()) {
+    const record = entry.record
+    switch (record.t) {
+      case "queue.set":
+      case "queue.answer":
+        if (queueSet.has(record.sessionID)) continue
+        if (record.t === "queue.set") queueSet.add(record.sessionID)
+        break
+      case "question.ask":
+      case "question.withdraw":
+      case "question.answer":
+      case "question.dismiss":
+        if (sheetSet.has(record.sessionID)) continue
+        if (Option.isSome(Option.flatMap(Option.fromUndefinedOr(record.sheet), decodeSheet))) sheetSet.add(record.sessionID)
+        break
+      default:
+        break
+    }
+    kept.push(entry)
+  }
+  return Arr.sort(kept, Order.mapInput(Order.Number, (entry: { readonly index: number }) => entry.index)).map((entry) => entry.raw)
 }
 
 /** The stores in their own read shapes, folded from `records` (LogRecord v1, any order, retries included). */

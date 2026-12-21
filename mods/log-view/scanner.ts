@@ -5,7 +5,9 @@
 // entries every settled call's and message's metadata carries, and commits the result by compare-and-set: each
 // session's cursor and records move together in one write, so a scan cut anywhere neither loses nor doubles a record,
 // and a scan that lost the compare-and-set starts again from what the winner wrote. The records of a session are kept
-// once per retry key (the key every fold drops a retry by), so folding them again changes nothing.
+// once per retry key (the key every fold drops a retry by), so folding them again changes nothing, and only those its
+// fold still reads (stores-fold.ts liveRecords): a queue or question sheet written whole again leaves its older copies,
+// so the cache stays the size of the stores, not of how often they were rewritten.
 //
 // What the cache answers (cachedStores) is foldStores over every session's records and every tombstone's units. A
 // session the log no longer holds leaves the cache at the next scan; archiveSession keeps its live units first, in a
@@ -17,7 +19,7 @@ import { Array as Arr, Data, Effect, Option, Order, Result, Schema } from "effec
 import type { SharedStore } from "./cache.ts"
 import { orderedLogRecords, retryKeyOf } from "./lv2-fold.ts"
 import * as RecordMod from "./record.ts"
-import { foldStores, type StoresFromLog } from "./stores-fold.ts"
+import { foldStores, liveRecords, type StoresFromLog } from "./stores-fold.ts"
 
 /** The shared store's run of the cache, and its key: one value, so a scan's cursors and records commit together. */
 export const SCAN_RUN = "logview"
@@ -317,7 +319,7 @@ export const mergeRecords = (records: ReadonlyArray<Schema.Json>, more: Readonly
 const sessionOf = (base: Option.Option<ScanSession>, read: Read, parentID: Option.Option<string>): Option.Option<ScanSession> => {
   const kept = Option.getOrElse(Option.filter(Option.map(base, (each) => each.records), () => !read.restarted), (): ReadonlyArray<Schema.Json> => [])
   const cursor = Option.orElse(read.cursor, () => Option.filter(Option.map(base, (each) => each.cursor), () => !read.restarted))
-  return Option.map(cursor, (at) => ({ cursor: at, ...Option.match(parentID, { onNone: () => ({}), onSome: (parent) => ({ parentID: parent }) }), records: mergeRecords(kept, read.records) }))
+  return Option.map(cursor, (at) => ({ cursor: at, ...Option.match(parentID, { onNone: () => ({}), onSome: (parent) => ({ parentID: parent }) }), records: liveRecords(mergeRecords(kept, read.records)) }))
 }
 
 // ── One scan ──
