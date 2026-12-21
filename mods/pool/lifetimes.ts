@@ -47,6 +47,21 @@ export const defaultLifetime = (providerID: string, role: LifetimeRole): Option.
 export const roleLifetime = (role: Exclude<LifetimeRole, "main">): Option.Option<CacheLifetime> =>
   Option.firstSomeOf(Object.values(DEFAULTS).map((defaults) => defaults[role]))
 
+/**
+ * The subagents that hold the hour from their first request where their provider offers it (daily riff 2026-12-21):
+ * a lifetime switch on a live cache writes the whole prompt again, and these wait on their own work past five minutes
+ * often enough (about half their sessions) that the hour from the start costs less than the 5-minute default's
+ * rewrites. The pool decides it at placement (cmd/pool/server.ts `cacheTerms`), before the session's first request.
+ */
+export const HOUR_AGENTS: ReadonlyArray<string> = ["implementor", "verifier"]
+
+/** The lifetime a subagent of `agent` on `providerID` holds from its first request: the hour, for `HOUR_AGENTS` only. */
+export const subagentLifetime = (providerID: string, agent: string): Option.Option<CacheLifetime> =>
+  Option.filter(
+    Option.some<CacheLifetime>("1h"),
+    (hour) => HOUR_AGENTS.includes(agent) && Option.exists(Record.get(OFFERED, providerID), (offered) => offered.includes(hour)),
+  )
+
 /** Each lifetime a request can name, in ms. */
 export const LIFETIME_MS: Readonly<Record<CacheLifetime, number>> = { "5m": 5 * 60_000, "1h": 60 * 60_000 }
 

@@ -143,7 +143,7 @@ import { type HoldReason, type Pace, RequestHeld, requestHeldMessage, storeHeld,
 import { compactionRetry, deferRoute, HeldSend, refuseSend, type SendHold, sendHoldMessage, signInHold, stepIDOf, untilAdmitted, waitsInHook } from "@dotfiles/opencode-pool/refuse"
 import { HANDOFF_HEADER, HOLD_STORE_RETRY_MS, Handoff, HandoffInput, rememberSentPlacement, sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { CACHE_LIFE_MS, ttlMs, ttlOf } from "@dotfiles/opencode-pool/accounts"
-import { chosenLifetime, grownLifetime, storedSize, type StoredMessage } from "@dotfiles/opencode-pool/lifetimes"
+import { chosenLifetime, grownLifetime, storedSize, subagentLifetime, type StoredMessage } from "@dotfiles/opencode-pool/lifetimes"
 import { OUTAGE_AFTER_MS } from "@dotfiles/opencode-pool/alerts"
 import * as SignInPage from "@dotfiles/opencode-pool/sign-in-page"
 import { DEFAULTS, REPORT_METHODS } from "@dotfiles/opencode-pool/provider/catalog"
@@ -1434,13 +1434,21 @@ export const make = <R = never,>(
       // outlives it: the pool then gives it the provider's lifetime, which the request asks for
       // through CACHE_TTL_HEADER. An agent the host cannot name keeps the provider's lifetime.
       // A session that chose its own lifetime (the subagent tool's `cacheLifetime`, kept in its metadata,
-      // mods/pool/lifetimes.ts) holds that one instead of its agent's. An agent's own lifetime comes with the longer
+      // mods/pool/lifetimes.ts) holds that one instead of its agent's. An implementor or verifier subagent that chose
+      // none holds the hour from its first request where the provider offers it (`subagentLifetime`): decided here,
+      // from the session's parent and agent, which its first placement already reads (a lifetime another plugin writes
+      // into the metadata at the step may land after the pool placed it). An agent's own lifetime comes with the longer
       // one its session earns on the provider once its prompt has grown (`grownLifetime`); a chosen one never grows.
+      // The lifetime placed is always named on the request (CACHE_TTL_HEADER): the pool's mark and the wire never differ.
       const cacheTerms = (agentID: string, sessionID: string, providerID: string) =>
         Effect.gen(function* () {
           const chosen = yield* Schema.decodeUnknownEffect(HostSessionID)(sessionID).pipe(
             Effect.flatMap((session) => ctx.session.get({ sessionID: session })),
-            Effect.map((info) => Option.flatMap(chosenLifetime(info.metadata), (lifetime) => Option.fromUndefinedOr(ttlMs(lifetime)))),
+            Effect.map((info) =>
+              Option.orElse(chosenLifetime(info.metadata), () =>
+                Option.flatMap(Option.fromUndefinedOr(info.parentID), () => subagentLifetime(providerID, agentID)),
+              ).pipe(Option.flatMap((lifetime) => Option.fromUndefinedOr(ttlMs(lifetime)))),
+            ),
             Effect.orElseSucceed(() => Option.none()),
           )
           if (Option.isSome(chosen)) {
@@ -1557,8 +1565,7 @@ export const make = <R = never,>(
                 if (chosen === undefined) return
                 event.headers[CREDENTIAL_HEADER] = chosen.credentialID
                 if (withHandoff) event.headers[HANDOFF_HEADER] = "1"
-                if (withHandoff && chosen.cacheLifeMs !== undefined && chosen.cacheLifeMs !== terms.cacheLifeMs)
-                  event.headers[CACHE_TTL_HEADER] = ttlOf(chosen.cacheLifeMs)
+                if (withHandoff && chosen.cacheLifeMs !== undefined) event.headers[CACHE_TTL_HEADER] = ttlOf(chosen.cacheLifeMs)
               }),
               Effect.as(Option.none<SendHold>()),
               // Every account held: the request goes out on none now (`onHeld`). Where it ends the turn, it does so on
@@ -2279,7 +2286,6 @@ export const make = <R = never,>(
           }
           if (request.keepalive === true) return Handoff.cases.Held.make({ message: "the keepalive's prepared login is held or no longer registered" })
           const terms = yield* cacheTerms(agent, request.sessionID, request.providerID)
-          const cacheLife = Option.fromUndefinedOr(terms.cacheLifeMs)
           const source = Option.fromUndefinedOr(yield* cacheOf(HostSessionID.make(request.sessionID)))
           const placed = yield* pool.place({
             priority,
@@ -2289,7 +2295,7 @@ export const make = <R = never,>(
           })
           const placement = Option.fromUndefinedOr(placed)
           if (Option.isNone(placement)) return yield* handoffUnavailable(request.sessionID)
-          const ttl = Option.filter(Option.fromUndefinedOr(placement.value.cacheLifeMs), (life) => !Option.contains(cacheLife, life))
+          const ttl = Option.fromUndefinedOr(placement.value.cacheLifeMs)
           return Handoff.cases.Prepare.make({
             credentialID: placement.value.credentialID,
             ...Option.match(ttl, { onNone: () => ({}), onSome: (life) => ({ cacheTTL: ttlOf(life) }) }),

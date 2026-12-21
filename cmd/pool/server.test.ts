@@ -150,6 +150,8 @@ interface World {
   readonly owner: OwnerTest.MemoryOwner
   /** Each subagent session's parent, by id. */
   readonly parents: Map<string, string>
+  /** Each session's metadata, by id; a session absent here has none. */
+  readonly metadata: Map<string, Record<string, Schema.Json>>
   /** Sessions missing from the host: `session.get` fails with `Session.NotFoundError`. */
   readonly missing: Set<string>
   /** Sessions stopped by their parent: `session.synthetic` admits the notice without waking them. */
@@ -221,6 +223,7 @@ const world = (): World => {
     active: new Map(),
     owner: OwnerTest.empty(),
     parents: new Map(),
+    metadata: new Map(),
     missing: new Set(),
     stopped: new Set(),
     archived: new Set(),
@@ -393,10 +396,13 @@ const start = <R = never,>(
           const parentID = state.parents.get(sessionID)
           return Effect.succeed({
             id: sessionID,
+            ...Option.match(Option.fromUndefinedOr(state.metadata.get(sessionID)), { onNone: () => ({}), onSome: (metadata) => ({ metadata }) }),
             ...(source === undefined ? {} : { fork: { sessionID: source, boundary: {} } }),
             ...(parentID === undefined ? {} : { parentID }),
           })
         },
+        // A session's stored context: none this host can read (the pool sizes a session by its own memory).
+        context: ({ sessionID }: { readonly sessionID: string }) => Effect.fail(HostDown.make({ sessionID })),
         // A session's subagents, as the host lists them: never run, with no metadata of their own.
         list: ({ parentID }: { readonly parentID: string }) =>
           Effect.succeed({
@@ -1609,11 +1615,11 @@ describe("a session's cache", () => {
         const plugin = yield* start({ sweepMinutes: 0, cacheLifeMs: HOUR }, state)
         const step = (cost: number) => plugin.emit({ type: "session.step.ended", data: { sessionID: "s1", cost } })
         const role = () => plugin.send("s1", "anthropic", "primary", "implementor")
-        expect((yield* role())[CACHE_TTL_HEADER]).toBeUndefined()
+        expect((yield* role())[CACHE_TTL_HEADER]).toBe("5m")
         yield* step(1)
         // Back inside its five minutes: the role's own lifetime pays off.
         yield* TestClock.adjust(CACHE_LIFE_MS - 1)
-        expect((yield* role())[CACHE_TTL_HEADER]).toBeUndefined()
+        expect((yield* role())[CACHE_TTL_HEADER]).toBe("5m")
         yield* step(1)
         // Back after a ten-minute shell command: its cache had expired, so the prompt it writes again is
         // written for the hour ...
@@ -1639,7 +1645,7 @@ describe("a session's cache", () => {
         yield* step(1)
         // An hour without a request starts over at the role's own lifetime.
         yield* TestClock.adjust(HOUR)
-        expect((yield* role())[CACHE_TTL_HEADER]).toBeUndefined()
+        expect((yield* role())[CACHE_TTL_HEADER]).toBe("5m")
       }),
     ))
 
@@ -1659,17 +1665,19 @@ describe("a session's cache", () => {
           })
         const ask = (sessionID: string, agent: string) => Effect.map(plugin.send(sessionID, "anthropic", "primary", agent), (headers) => Option.fromUndefinedOr(headers[CACHE_TTL_HEADER]))
         const hour = Option.some("1h")
+        // The pool names every lifetime it places with, its agent's own five minutes too.
+        const five = Option.some("5m")
         for (const [sessionID, agent, prompt] of [["s1", "implementor", 90_000], ["s2", "verifier", 90_000], ["s3", "implementor", 60_000]] as const) {
-          expect(yield* ask(sessionID, agent)).toEqual(Option.none())
+          expect(yield* ask(sessionID, agent)).toEqual(five)
           yield* step(sessionID, prompt)
         }
         // Grown past 80k inside its five minutes: the warm prefix is read at the lifetime it was written with.
         yield* TestClock.adjust(MINUTE)
-        expect(yield* ask("s1", "implementor")).toEqual(Option.none())
+        expect(yield* ask("s1", "implementor")).toEqual(five)
         yield* step("s1", 95_000)
         // Back after more than an hour: every cache expired, so each writes its prompt again; only the grown implementor's is the hour.
         yield* TestClock.adjust(HOUR + MINUTE)
-        expect([yield* ask("s1", "implementor"), yield* ask("s2", "verifier"), yield* ask("s3", "implementor")]).toEqual([hour, Option.none(), Option.none()])
+        expect([yield* ask("s1", "implementor"), yield* ask("s2", "verifier"), yield* ask("s3", "implementor")]).toEqual([hour, five, five])
         yield* step("s1", 100_000)
         // ... and its next request reads that hour.
         yield* TestClock.adjust(20 * MINUTE)
@@ -3423,6 +3431,159 @@ describe("dynamic credential events", () => {
       const removed = yield* plugin.status
       expect(Option.getOrElse(Option.fromUndefinedOr(removed["anthropic"]?.accounts), () => []).map((account) => account.credentialID)).toEqual(["cred-a"])
     })), hangGuard("in-memory"))
+})
+
+// The hour from an implementor's or verifier's first request (daily riff 2026-12-21, rounds 3 and 4), run on the pool's
+// own path: `model.request` places each request (`cacheTerms`, `requestCache`, the session's cache mark) and the
+// request goes out on the lifetime the auth plugin writes: the pool's header, else the lifetime the session's metadata
+// chose, else its agent's own (mods/anthropic-auth/fetch/exchange.ts). Round 3 wrote `cacheTTL: "1h"` into the
+// metadata at the step, which the field showed lands after the pool placed the first request: the pool marked that
+// request at the agent's five minutes, its auth wrote the hour, and every later request went out at five minutes while
+// the mark lived (the pair verifier's run: 1h, 5m, 5m, ...). Here that write lands after the first placement too.
+describe("an implementor's or verifier's lifetime on the pool's own path", () => {
+  const PARENT = "ses_root_life"
+  const rolesWorld = () => {
+    const state = world()
+    state.agents.set("implementor", "5m")
+    state.agents.set("verifier", "5m")
+    state.agents.set("worker", "5m")
+    return state
+  }
+  const Action = Schema.TaggedUnion({ step: { prompt: Schema.Number }, wait: { ms: Schema.Number }, restart: {} })
+  type Action = typeof Action.Type
+  const step = (prompt: number) => Action.cases.step.make({ prompt })
+  const wait = (ms: number) => Action.cases.wait.make({ ms })
+  const restart = Action.cases.restart.make({})
+  interface Sent {
+    readonly at: number
+    readonly lifetime: string
+  }
+  /** What the auth plugin writes on the request (mods/anthropic-auth/fetch/exchange.ts): the pool's, else the chosen one, else the agent's. */
+  const wireOf = (state: World, sessionID: string, agent: string, headers: Record<string, string>) =>
+    Option.fromUndefinedOr(headers[CACHE_TTL_HEADER]).pipe(
+      Option.orElse(() => Option.flatMap(Option.fromUndefinedOr(state.metadata.get(sessionID)), (metadata) => Option.map(Option.fromUndefinedOr(metadata["cacheTTL"]), String))),
+      Option.orElse(() => Option.fromUndefinedOr(state.agents.get(agent))),
+      Option.getOrElse(() => "provider"),
+    )
+  /**
+   * Runs `actions` on a subagent `sessionID` of `agent`: each step a request, then its end billed at `prompt`. The
+   * metadata write of round 3 (`written`) lands after the first placement. Answers what each request went out with.
+   */
+  const drive = (state: World, sessionID: string, agent: string, actions: ReadonlyArray<Action>, written: boolean) =>
+    Effect.gen(function* () {
+      state.parents.set(sessionID, PARENT)
+      let plugin = yield* start({ sweepMinutes: 0, cacheLifeMs: HOUR }, state)
+      const sent: Array<Sent> = []
+      for (const action of actions) {
+        if (action._tag === "wait") yield* TestClock.adjust(action.ms)
+        if (action._tag === "restart") plugin = yield* start({ sweepMinutes: 0, cacheLifeMs: HOUR }, state)
+        if (action._tag !== "step") continue
+        const headers = yield* plugin.send(sessionID, "anthropic", "primary", agent)
+        if (written) state.metadata.set(sessionID, { cacheTTL: "1h" })
+        sent.push({ at: yield* Clock.currentTimeMillis, lifetime: wireOf(state, sessionID, agent, headers) })
+        const assistantMessageID = `msg_life_${sent.length}`
+        yield* plugin.emit({ type: "session.step.started", data: { sessionID, assistantMessageID, model: { providerID: "anthropic", id: "claude-opus-5-5" } } })
+        yield* plugin.emit({ type: "session.step.ended", data: { sessionID, cost: 1, assistantMessageID, tokens: { input: 1_000, output: 500, reasoning: 0, cache: { read: action.prompt - 2_000, write: 1_000 } } } })
+      }
+      return sent
+    })
+  const msOf = (lifetime: string) => Option.getOrElse(Option.liftPredicate(HOUR, () => lifetime === "1h"), () => 5 * MINUTE)
+  /** The requests sent inside the previous one's lifetime on another lifetime: switches on a live cache. */
+  const liveSwitches = (sent: ReadonlyArray<Sent>) =>
+    sent.slice(1).filter((each, i) => Option.exists(Arr.get(sent, i), (before) => each.lifetime !== before.lifetime && each.at - before.at < msOf(before.lifetime))).length
+  const lifetimes = (sent: ReadonlyArray<Sent>) => sent.map((each) => each.lifetime)
+  /** The pair verifier's drive (its probe2 run): a tool step, a 2-minute wait on a pending shell, the wake, prompts past 80k. */
+  const FIELD: ReadonlyArray<Action> = [step(40_000), wait(60_000), step(41_000), wait(2 * MINUTE), step(42_000), wait(95_000), step(90_000), wait(1_500), step(91_000), wait(1_500), step(92_000)]
+  const HOURS = ["1h", "1h", "1h", "1h", "1h", "1h"]
+  const FIVES = ["5m", "5m", "5m", "5m", "5m", "5m"]
+  const AGENTS: ReadonlyArray<readonly [string, string]> = [["implementor", "an implementor"], ["verifier", "a verifier"]]
+
+  for (const [agent, named] of AGENTS) {
+    test(`${named}'s first request and every later one carry the hour, its metadata's write landing after the pool placed the first`, () =>
+      onTestClock(
+        Effect.gen(function* () {
+          expect(lifetimes(yield* drive(rolesWorld(), `ses_${agent}_life`, agent, FIELD, true))).toEqual(HOURS)
+        }),
+      ))
+  }
+
+  test("an implementor that no plugin writes metadata for holds the hour too", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        expect(lifetimes(yield* drive(rolesWorld(), "ses_impl_bare", "implementor", FIELD, false))).toEqual(HOURS)
+      }),
+    ))
+
+  test("a session first seen at five minutes (a request of a build before) switches up once, at a paid write, then never again", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = rolesWorld()
+        state.storage.set("anthropic/cache/ses_impl_old", { credentialID: "cred-a", at: 0, lifeMs: CACHE_LIFE_MS })
+        const actions = [wait(MINUTE), step(40_000), wait(MINUTE), step(41_000), wait(6 * MINUTE), step(42_000), wait(MINUTE), step(90_000), wait(30 * MINUTE), step(91_000)]
+        const sent = yield* drive(state, "ses_impl_old", "implementor", actions, true)
+        expect(lifetimes(sent)).toEqual(["5m", "5m", "1h", "1h", "1h"])
+        expect(liveSwitches(sent)).toBe(0)
+      }),
+    ))
+
+  test("a session restored after a restart or a hand-off with the hour already chosen stays at the hour", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = rolesWorld()
+        state.storage.set("anthropic/cache/ses_impl_kept", { credentialID: "cred-a", at: 0, lifeMs: HOUR })
+        state.metadata.set("ses_impl_kept", { cacheTTL: "1h" })
+        const sent = yield* drive(state, "ses_impl_kept", "implementor", [wait(MINUTE), step(50_000), restart, wait(2 * MINUTE), ...FIELD], false)
+        expect(lifetimes(sent)).toEqual(["1h", ...HOURS])
+      }),
+    ))
+
+  test("over any run of steps, waits, restarts and prompts crossing 80k, no request of such a session changes lifetime", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        for (let run = 0; run < 16; run++) {
+          let seed = run * 7919 + 1
+          /** A small seeded generator (mulberry32): the same runs every time. */
+          const random = () => {
+            seed = (seed + 0x6d2b79f5) | 0
+            let mixed = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+            mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed
+            return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296
+          }
+          const actions: Array<Action> = []
+          for (let i = 0; i < 24; i++) {
+            const pick = random() * 10
+            if (pick < 5) actions.push(step(20_000 + Math.floor(random() * 180_000)))
+            if (pick >= 5 && pick < 9) actions.push(wait(Math.floor(MINUTE + random() * 54 * MINUTE)))
+            if (pick >= 9) actions.push(restart)
+          }
+          const agent = Option.getOrElse(Option.map(Arr.get(AGENTS, run % 2), ([name]) => name), () => "implementor")
+          // Half the runs start from a five-minute mark a build before left.
+          const state = rolesWorld()
+          const sessionID = `ses_prop_${run}`
+          const fromFive = run % 4 < 2
+          if (fromFive) state.storage.set(`anthropic/cache/${sessionID}`, { credentialID: "cred-a", at: 0, lifeMs: CACHE_LIFE_MS })
+          const sent = yield* drive(state, sessionID, agent, actions, run % 3 === 0)
+          expect({ run, live: liveSwitches(sent) }).toEqual({ run, live: 0 })
+          // Once at the hour, every request after is at the hour; one never first seen at five minutes is there from its first.
+          const first = sent.findIndex((each) => each.lifetime === "1h")
+          expect({ run, after: lifetimes(sent.slice(Math.max(first, 0))).every((each) => each === "1h" || first < 0) }).toEqual({ run, after: true })
+          if (!fromFive) expect({ run, all: lifetimes(sent).every((each) => each === "1h") }).toEqual({ run, all: true })
+        }
+      }),
+    ))
+
+  test("a root, a worker subagent and a lifetime the lever chose keep today's rules", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = rolesWorld()
+        state.metadata.set("ses_impl_lever", { cacheTTL: "5m" })
+        // Each inside its five minutes: the prompts past 80k read the warm prefix at the lifetime it was written with.
+        expect(lifetimes(yield* drive(state, "ses_impl_lever", "implementor", FIELD, false))).toEqual(FIVES)
+        expect(lifetimes(yield* drive(rolesWorld(), "ses_worker_life", "worker", FIELD, false))).toEqual(FIVES)
+        const plugin = yield* start({ sweepMinutes: 0, cacheLifeMs: HOUR }, rolesWorld())
+        expect((yield* plugin.send("ses_root_impl", "anthropic", "primary", "implementor"))[CACHE_TTL_HEADER]).toBe("5m")
+      }),
+    ))
 })
 
 const writers = (writer: string) => writer.replace(/[^a-z]+/g, "-")
