@@ -6,6 +6,7 @@ import { Array as Arr, Match, Option } from "effect"
 import type { Engine } from "./engine.ts"
 import { viewOf } from "./output.ts"
 import type { CutNote, Event } from "./session.ts"
+import { showed, showOnce, type Shown } from "./shown.ts"
 import { statusLines } from "./status.ts"
 
 /** How the call ended: the cell ran (and threw or not), or the worker was lost under it. */
@@ -193,16 +194,49 @@ export interface Answer {
   readonly attached?: ReadonlyArray<string>
 }
 
+const joined = (parts: ReadonlyArray<string>) => parts.filter((part) => part !== "").join("\n")
+
+/** What the cell itself wrote: its output, then its display. */
+const written = (outcome: Outcome): string =>
+  Match.value(outcome).pipe(
+    Match.tag("Ran", ({ output, display }) => joined([output.trimEnd(), display])),
+    Match.orElse(() => ""),
+  )
+
 /**
  * The call's answer in at most about `viewChars` characters. A lost worker's
  * reason is read whole, after the notes; a call that recorded no outcome has
  * no output.
  */
-export const read = (state: CellAnswerState, viewChars: number, engine: Engine = "bun"): Answer => {
+export const read = (state: CellAnswerState, viewChars: number, engine: Engine = "bun"): Answer => answerWith(state, written(state.outcome), viewChars, engine)
+
+/** An answer, and what the session was shown with it. */
+export interface Told {
+  readonly answer: Answer
+  readonly shown: Shown
+}
+
+/**
+ * The same answer for a session that was shown `shown`, with each long run it already read as one line (shown.ts), and
+ * the record with this answer in it. Only what the cell wrote is looked at, before the cut, so the room goes to new
+ * text: a failed cell's words and the kernel's notes are always whole.
+ */
+export const readOnce = (state: CellAnswerState, viewChars: number, engine: Engine, shown: Shown): Told => {
+  const told = (body: string, known: Shown): Told => {
+    const answer = answerWith(state, body, viewChars, engine)
+    return { answer, shown: showed(known, answer.text) }
+  }
+  const body = written(state.outcome)
+  if (state.outcome._tag !== "Ran" || !state.outcome.ok) return told(body, shown)
+  const once = showOnce(shown, body)
+  return told(once.text, once.shown)
+}
+
+/** The answer around `body`, what the cell wrote as the session reads it. */
+const answerWith = (state: CellAnswerState, body: string, viewChars: number, engine: Engine): Answer => {
   const { notes, outcome } = state
   if (outcome._tag === "Lost") return { ok: false, text: [...notes, outcome.message].join("\n") }
-  const parts = outcome._tag === "Ran" ? [...notes, outcome.output.trimEnd(), outcome.display, ...keptLines(outcome.kept), ...cutLines(outcome.cut, engine)] : [...notes]
-  const text = parts.filter((part) => part !== "").join("\n")
+  const text = joined(outcome._tag === "Ran" ? [...notes, body, ...keptLines(outcome.kept), ...cutLines(outcome.cut, engine)] : notes)
   const ok = outcome._tag === "Ran" ? outcome.ok : true
   const attached = outcome._tag === "Ran" && ok && outcome.attached.length > 0 ? { attached: outcome.attached } : {}
   return { ok, text: viewOf(text === "" ? "(no output)" : text, viewChars), ...attached }

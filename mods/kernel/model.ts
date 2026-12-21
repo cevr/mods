@@ -7,7 +7,7 @@
 // these do. The plugin calls these and nothing else.
 import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, FiberMap, Layer, Match, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
-import { cellAnswerOf, read, type Answer } from "./answer.ts"
+import { cellAnswerOf, read, readOnce, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
 import type { Json, Snapshot } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
@@ -16,6 +16,7 @@ import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, No
 import type { Engine } from "./engine.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
+import { nothingShown, type Shown } from "./shown.ts"
 import { CallFailed } from "./tools.ts"
 import { endLine, readyLine } from "./log-lines.ts"
 import { stoppable, stopWithin } from "./stop.ts"
@@ -173,6 +174,8 @@ export class Kernel extends Context.Service<
     readonly run: (call: Call) => Effect.Effect<Reply, SessionUnreadable, Toolbox>
     /** The session was deleted: its worker stops and its stored bindings go. */
     readonly deleted: (session: KernelSessionId) => Effect.Effect<void>
+    /** The session's earlier answers are out of its reach (a compaction, a revert): what it reads next is shown whole. */
+    readonly forgetShown: (session: KernelSessionId) => Effect.Effect<void>
     /** Each session's last hour in cells (cell-time.ts), as the `time` RPC answers it. */
     readonly time: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<TimeAnswer>
     /**
@@ -189,6 +192,8 @@ interface Entry {
   readonly calls: Semaphore.Semaphore
   /** The last cut's record, which the next cell reads as `kernel.cut`. */
   lastCut: Option.Option<Json>
+  /** What the session was shown since its last compaction (shown.ts): a subagent's alone, in memory only. */
+  shown: Shown
 }
 
 export const layer = (config: Config) =>
@@ -250,7 +255,7 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const existing = entries.get(session)
           if (existing !== undefined) return existing
-          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none() }
+          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none(), shown: nothingShown }
           entries.set(session, created)
           return created
         })
@@ -735,7 +740,12 @@ export const layer = (config: Config) =>
               ),
             )
             const engine = engineOf(session)
-            return read(fold(cellAnswerOf(engine), recorded), config.viewChars, engine)
+            const state = fold(cellAnswerOf(engine), recorded)
+            if (roleOf(call.automation === true, scope.root) !== "subagent") return read(state, config.viewChars, engine)
+            // One synchronous step: a compaction that ended while the cell ran has cleared the record by now (Shown.tla).
+            const { answer, shown } = readOnce(state, config.viewChars, engine, entry.shown)
+            entry.shown = shown
+            return answer
           }),
         ).pipe(
           Effect.flatMap(attach),
@@ -787,6 +797,11 @@ export const layer = (config: Config) =>
         yield* cellTimes.drop(session)
       })
 
-      return Kernel.of({ run, deleted, time, prompted })
+      const forgetShown = (session: KernelSessionId) =>
+        Effect.sync(() => {
+          for (const entry of Option.toArray(Option.fromUndefinedOr(entries.get(session)))) entry.shown = nothingShown
+        })
+
+      return Kernel.of({ run, deleted, forgetShown, time, prompted })
     }),
   )
