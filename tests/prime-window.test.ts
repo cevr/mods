@@ -48,9 +48,9 @@ describe.skipIf(!fork)("the tray's context share under an agent's compaction win
     frame = readFileSync(join(out, "window.txt"), "utf8")
   }), hangGuard("acceptance"))
 
-  test("64k on a 262k model whose agent compacts at 128k reads 50%, then the turn's cache share", kept.test(() => {
+  test("64k on a 262k model whose agent compacts at 128k reads 50%, then the turn's cache share and the step's tokens per second", kept.test(() => {
     // The turn's one metered step read 60k of its 63k prompt tokens from the cache: 95%, after the context share, right-aligned.
-    expect(frame).toMatch(/^ {20,}gpt-sim-model · 64k \(50%\) · cache 95%$/m)
+    expect(frame).toMatch(/^ {20,}gpt-sim-model · 64k \(50%\) · cache 95% · \d+ tok\/s$/m)
     expect(frame).not.toContain("(24%)")
   }))
 })
