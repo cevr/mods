@@ -38,7 +38,8 @@ export const Completion = Schema.Struct({ at: Schema.Finite, messageIDs: Schema.
 
 /**
  * A child's run an orchestrator forced (orchestrate's `force` on its start): on `pool`, from `at`, until the run ends
- * (`EndForce`: the session's execution ended, never a shutdown). Its requests pass that pool's spend-evenly lines, the
+ * (`EndForce`: the child handed back or was stopped; never a shutdown, a hold or a turn that waits on its own
+ * background work). Its requests pass that pool's spend-evenly lines, the
  * month's and the week's, and nothing else; no other session and no other pool.
  */
 export const ForcedRun = Schema.Struct({ pool: Schema.String, at: Schema.Finite })
@@ -137,7 +138,7 @@ export declare namespace ClaimPoll {
 
 // ── ForceRun, EndForce, CountForced ──
 // An orchestrator's forced start ran: its child's run is forced on the pool it landed on, and the day's forced starts on
-// that pool count one more. A forced run ends with its run (the session's execution ended); its steps' tokens count on
+// that pool count one more. A forced run ends with its run (the child handed back or was stopped); its steps' tokens count on
 // its pool's day while it lasts.
 
 export const ForceRun = Schema.TaggedStruct("ForceRun", { sessionID: Schema.String, pool: Schema.String })
