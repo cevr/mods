@@ -229,6 +229,7 @@ import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
 import * as RecordFileLive from "@dotfiles/opencode-orchestrate/filestore/record-file"
 import * as RetentionIndex from "@dotfiles/opencode-orchestrate/retention-index"
 import * as SqliteRecord from "@dotfiles/opencode-orchestrate/sqlite/record"
+import * as RecordMark from "@dotfiles/opencode-orchestrate/sqlite/record-mark"
 import { failureText, printed, type Printable, printable } from "@dotfiles/opencode-orchestrate/printable"
 import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
 import { answeredInput, decodeAnswered, decodeKept, keptSeenOf, questionSeenOf, Subagents } from "@dotfiles/opencode-orchestrate/asking"
@@ -383,7 +384,7 @@ export const memoryRecord: RecordLayer = () => Layer.mergeAll(MemoryRecord.layer
 
 /** The file `options.record` names when it names one (a test's scratch file, kept across a restart), else memory. */
 export const namedRecord: RecordLayer = (ctx, options) =>
-  Option.match(Option.fromUndefinedOr(options.record), { onNone: () => memoryRecord(ctx, options), onSome: (record) => Layer.mergeAll(SqliteRecord.layerScratch(record), Reasons.noEvidence, RecordFileLive.layer(Option.some(record))) })
+  Option.match(Option.fromUndefinedOr(options.record), { onNone: () => memoryRecord(ctx, options), onSome: (record) => Layer.mergeAll(SqliteRecord.layerScratch(record), Reasons.noEvidence, RecordMark.layerScratch(record)) })
 
 /** The outside systems the model runs on. */
 export type Externals =
@@ -815,7 +816,7 @@ const Described = Schema.Struct({ description: Schema.String })
 
 const ForceField = Schema.optionalKey(Schema.Boolean).annotate({
   description:
-    "Orchestrators only, default false: true lets this start, and its child's requests until it hands back or is stopped, pass the spend-evenly lines (the month's and the week's) of the pool it runs on. Nothing else is passed: the 5-hour hold line, spent windows, provider refusals and every other limit still hold. A later round is forced only if it says so again. A worker's force is ignored.",
+    "Orchestrators only, default false: true lets this start, and its child's requests until it hands back or is stopped, pass the spend-evenly lines (the month's and the week's) of the pool it runs on. The hand-back is the first turn that ends with no background shell or subagent of its still running: a turn that ends to wait on one is woken by it still forced, as is one a hold ended; any other failed turn ends the force. Nothing else is passed: the 5-hour hold line, spent windows, provider refusals and every other limit still hold. A later round is forced only if it says so again. A worker's force is ignored.",
 })
 
 /** A message the parent reads first in a start's answer: what came of its force (call-line.ts `FORCED`, `FORCE_IGNORED`). */
