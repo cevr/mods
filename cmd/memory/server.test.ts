@@ -206,8 +206,8 @@ describe("the memory plugin", () => {
         yield* plugin.call("memory_save", "a2", { text: "Run the gate before a push" })
         expect(yield* plugin.request("a2")).toEqual(first)
         expect((yield* plugin.request("a3"))[1]).toContain("#2 Run the gate before a push")
-        // A subagent starts with its project's digest too; another project sees the global note only.
-        expect((yield* plugin.request("child"))[1]).toContain("#2 Run the gate")
+        // A subagent gets none, on any kind of request; another project sees the global note only.
+        for (const kind of ["context", "compaction", "generate"] as const) expect(yield* plugin.request("child", kind)).toEqual(["the host's instructions"])
         expect((yield* plugin.request("b"))[1]).not.toContain("Run the gate")
       }),
     ))
