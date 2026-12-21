@@ -22,6 +22,9 @@
 //   previous one stays the reference.
 // - A keep-warm ping reads the cache (`pinged`): the previous request's cache
 //   lives its lifetime from the ping, so a move after it is `login`, not `expired`.
+// - A turn ends (`turnEnded`, with whether the session's own work was still
+//   pending): the next primary request's line says so (`pendingAtTurnEnd`),
+//   so an expiry after a wait on pending work can be counted.
 //
 // The host runs a copy of the plugin per location, and every copy hears every
 // session's events, but a session's hooks reach only its own location's copy:
@@ -48,6 +51,8 @@ export class Recorder extends Context.Service<
     readonly compacted: (sessionID: string, tokens: Tokens) => Effect.Effect<void>
     /** A keep-warm ping read the session's cache; `at` is read from the clock. Its next request is judged by it. */
     readonly pinged: (sessionID: string) => Effect.Effect<void>
+    /** The session's turn ended, its own work still `pending` or not: its next primary request's line records it. */
+    readonly turnEnded: (sessionID: string, pending: boolean) => Effect.Effect<void>
     /** The session's steps judged since the plugin started, oldest first. */
     readonly steps: (sessionID: string) => Effect.Effect<SessionSteps>
   }
@@ -65,6 +70,8 @@ interface SessionState {
   /** The ledger's kept request was looked up for this session (once per copy). */
   looked: boolean
   steps: Array<StepCause>
+  /** Whether work was pending at the session's newest turn end, until the primary request after it settles. */
+  turnEnd: Option.Option<boolean>
 }
 
 export const layer = (host: string) =>
@@ -76,7 +83,7 @@ export const layer = (host: string) =>
       const sessions = new Map<string, SessionState>()
       const stateOf = (sessionID: string): SessionState => {
         const found = sessions.get(sessionID)
-        const state: SessionState = found ?? { compacted: false, looked: false, steps: [], clock: Option.none() }
+        const state: SessionState = found ?? { compacted: false, looked: false, steps: [], clock: Option.none(), turnEnd: Option.none() }
         sessions.delete(sessionID)
         sessions.set(sessionID, state)
         if (sessions.size > KEPT_SESSIONS) {
@@ -106,8 +113,13 @@ export const layer = (host: string) =>
         const waiting: { readonly sent: Sent; readonly against?: Previous } | undefined =
           kind === "compaction" ? state.summary : state.pending === undefined ? undefined : { sent: state.pending }
         if (waiting === undefined) return
+        let turnEnd = Option.none<boolean>()
         if (kind === "compaction") delete state.summary
-        else delete state.pending
+        else {
+          delete state.pending
+          turnEnd = state.turnEnd
+          state.turnEnd = Option.none()
+        }
         const { sent, against } = waiting
         const restored = against === undefined ? yield* restore(sessionID, state) : false
         const judgement = judge(against ?? state.previous, sent, tokens, state.compacted)
@@ -118,7 +130,7 @@ export const layer = (host: string) =>
           if (state.steps.length > KEPT_STEPS) state.steps.splice(0, state.steps.length - KEPT_STEPS)
         }
         yield* log
-          .append(lineOf({ host, sessionID, ...(messageID === undefined ? {} : { messageID }), sent, tokens, judgement, restored }))
+          .append(lineOf({ host, sessionID, ...(messageID === undefined ? {} : { messageID }), sent, tokens, judgement, restored, turnEnd }))
           .pipe(Effect.catchTag("LedgerUnavailable", unwritten))
         yield* log.keep(sessionID, { sent, tokens, compacted: state.compacted }).pipe(Effect.catchTag("LedgerUnavailable", unwritten))
       })
@@ -152,6 +164,10 @@ export const layer = (host: string) =>
           state.previous = { ...previous.value, warmedAt: at }
           yield* log.keep(sessionID, { sent: previous.value.sent, tokens: previous.value.tokens, compacted: state.compacted, warmedAt: at }).pipe(Effect.catchTag("LedgerUnavailable", unwritten))
         }),
+        turnEnded: (sessionID, pending) =>
+          Effect.sync(() => {
+            stateOf(sessionID).turnEnd = Option.some(pending)
+          }),
         steps: (sessionID) => Effect.sync(() => ({ steps: [...(sessions.get(sessionID)?.steps ?? [])] })),
         clock: (sessionID) => Effect.sync(() => Option.flatMap(Option.fromUndefinedOr(sessions.get(sessionID)), (state) => state.clock)),
       })

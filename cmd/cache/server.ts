@@ -142,7 +142,7 @@ export const make = (externals: (options: Options) => Layer.Layer<Externals>, pi
             }),
         })
         .pipe(Effect.orDie)
-      const keepWarm = yield* keepWarmOf(ctx, pinging, CACHE_TTL_HEADER, recorder.pinged)
+      const keepWarm = yield* keepWarmOf(ctx, pinging, CACHE_TTL_HEADER, recorder.pinged, recorder.turnEnded)
       yield* lever(ctx)
 
       // A title's or a generate call's request runs on its own prompt, outside the conversation's cache.

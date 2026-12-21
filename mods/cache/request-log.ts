@@ -114,6 +114,11 @@ export const LedgerLine = Schema.Struct({
    * location's copy of the plugin sent it).
    */
   restored: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * Whether the session's own background work (a shell, a job, a child) still ran when the turn before this request
+   * ended; absent when no turn end came between them (a step inside a turn) or on lines written before it was kept.
+   */
+  pendingAtTurnEnd: Schema.optionalKey(Schema.Boolean),
 })
 export type LedgerLine = typeof LedgerLine.Type
 
@@ -247,6 +252,8 @@ export const lineOf = (input: {
   readonly judgement: Judgement
   /** The previous request was read back from the ledger. */
   readonly restored?: boolean
+  /** Whether work was pending at the turn's end before it; none when no turn end came between. */
+  readonly turnEnd?: Option.Option<boolean>
 }): LedgerLine => {
   const { sent, tokens, judgement } = input
   const current = breakpointsOf(sent)
@@ -273,6 +280,8 @@ export const lineOf = (input: {
   if (current.length > 0) line = { ...line, breakpoints: current }
   const previous = Option.fromUndefinedOr(judgement.previousBreakpoints)
   if (Option.isSome(previous) && previous.value.length > 0) line = { ...line, previousBreakpoints: previous.value }
+  const pending = Option.flatten(Option.fromUndefinedOr(input.turnEnd))
+  if (Option.isSome(pending)) line = { ...line, pendingAtTurnEnd: pending.value }
   return line
 }
 

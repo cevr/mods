@@ -48,7 +48,7 @@ Req ==
   /\ turn = "run"
   /\ answered' = TRUE
   /\ UNCHANGED <<now, pending, turn>>
-  /\ LET grant == FALSE
+  /\ LET grant == pending /\ Mutant \notin {"noPendingGrant", "grantAtEnd"}
           c == chosen \/ grant
      IN /\ chosen' = c
         /\ until' = IF grant \/ (c /\ Mutant # "noExtend") THEN Max(until, now + H) ELSE until
