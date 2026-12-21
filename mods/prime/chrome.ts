@@ -36,17 +36,25 @@ export function compactTokens(tokens: number) {
   return `${(tokens / 1_000_000).toFixed(1)}M`
 }
 
-/** How full the context is, as the host counts it. */
-export type Usage = { readonly tokens: number; readonly percent?: number | undefined; readonly cache?: number | undefined }
+/** How full the context is, as the host counts it; `rate` is the latest step's output tokens per second. */
+export type Usage = {
+  readonly tokens: number
+  readonly percent?: number | undefined
+  readonly cache?: number | undefined
+  readonly rate?: number | undefined
+}
 
 /**
  * The tray's usage: `64k`, or `64k (32%)` when the host knows the window,
- * then ` · cache 95%` when the latest turn's cache share is known (usage.ts).
+ * then ` · cache 95%` when the latest turn's cache share is known, then
+ * ` · 84 tok/s` for the latest step's output rate (usage.ts).
  */
 export function usageLabel(usage: Usage | undefined) {
   if (!usage) return undefined
   const context = usage.percent === undefined ? compactTokens(usage.tokens) : `${compactTokens(usage.tokens)} (${usage.percent}%)`
-  return usage.cache === undefined ? context : `${context} · cache ${usage.cache}%`
+  const cache = usage.cache === undefined ? "" : ` · cache ${usage.cache}%`
+  const rate = usage.rate === undefined || !Number.isFinite(usage.rate) || usage.rate < 1 ? "" : ` · ${usage.rate} tok/s`
+  return `${context}${cache}${rate}`
 }
 
 /**

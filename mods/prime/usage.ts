@@ -15,6 +15,12 @@ export type Metered = {
   readonly id: string
   readonly type: string
   readonly status?: string
+  readonly time?: {
+    readonly created?: number
+    readonly firstToken?: number
+    readonly streamed?: number
+    readonly completed?: number
+  }
   readonly tokens?: Tokens
   readonly model?: { readonly providerID: string; readonly id: string }
   /** The agent that ran the step, by id. */
@@ -37,6 +43,25 @@ export function effectiveWindow(limit: Limit | undefined, compactionWindow: unkn
   const cap = typeof compactionWindow === "number" && Number.isInteger(compactionWindow) && compactionWindow > 0 ? compactionWindow : undefined
   if (cap === undefined) return model > 0 ? model : undefined
   return model > 0 && model <= cap ? model : cap
+}
+
+/**
+ * The output rate of a step: its output and reasoning tokens over the time it
+ * spent producing output, from the first streamed token (the step's start when
+ * that is unknown) to the step's end. Absent without output tokens, with a
+ * missing time or without positive time; a whole number of at least 1.
+ */
+export function stepRate(step: Metered): number | undefined {
+  if (!step.tokens) return undefined
+  const tokens = step.tokens.output + step.tokens.reasoning
+  if (tokens <= 0) return undefined
+  const start = step.time?.firstToken ?? step.time?.created
+  const end = step.time?.completed
+  if (start === undefined || end === undefined) return undefined
+  const seconds = (end - start) / 1000
+  if (!(seconds > 0)) return undefined
+  const rate = tokens / seconds
+  return Number.isFinite(rate) ? Math.max(1, Math.round(rate)) : undefined
 }
 
 /** The index of the newest assistant step with usage, after the last completed compaction and before `boundary` (a revert point); -1 for none. */
@@ -75,6 +100,8 @@ const turnCache = (messages: ReadonlyArray<Metered>, last: number) => {
  * without `percent` while `window` does not know the step's model. `window`
  * gets the step's model and agent (`effectiveWindow` for the host's). `cache`
  * is the latest turn's cache share (`turnCache`), absent without cache activity.
+ * `rate` is the newest metered step's output rate (`stepRate`), so a streaming
+ * step without tokens yet keeps the last finished step's rate.
  */
 export function contextUsage(
   messages: ReadonlyArray<Metered>,
@@ -89,5 +116,11 @@ export function contextUsage(
   if (tokens <= 0) return undefined
   const limit = last.model ? window(last.model, last.agent) : undefined
   const cache = turnCache(messages, at)
-  return { tokens, percent: limit ? Math.round((tokens / limit) * 100) : undefined, ...(cache === undefined ? {} : { cache }) }
+  const rate = stepRate(last)
+  return {
+    tokens,
+    percent: limit ? Math.round((tokens / limit) * 100) : undefined,
+    ...(cache === undefined ? {} : { cache }),
+    ...(rate === undefined ? {} : { rate }),
+  }
 }

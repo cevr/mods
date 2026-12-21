@@ -24,6 +24,12 @@ const USAGES: ReadonlyArray<Option.Option<Usage>> = [
     ...[0, 99, 100].map((cache) => ({ tokens: percent * 2000, percent, cache })),
   ]).map(Option.some),
   Option.some({ tokens: 64_000, cache: 0 }),
+  ...([
+    { tokens: 84_000, percent: 42, cache: 99, rate: 84 },
+    { tokens: 84_000, percent: 42, rate: 84 },
+    { tokens: 64_000, cache: 0, rate: 84 },
+    { tokens: 850, percent: 3, rate: 1 },
+  ] as ReadonlyArray<Usage>).map(Option.some),
 ]
 const HINTS = [
   { child: false, others: 0 },
@@ -75,7 +81,7 @@ describe("the tray under the composer", () => {
       const known = new Set([...words([trayRow(10_000, input)]), ...split(short.join(" "))])
       return WIDTHS.flatMap((width) => Arr.filter([`${width} ${input.child} ${input.others} → ${rowText(trayRow(width, input), width)}`], () => broken(trayRow(width, input), width, known)))
     })
-    expect(inputs.length).toBe(5 * 2 * 18 * 4)
+    expect(inputs.length).toBe(5 * 2 * 22 * 4)
     expect(bad.slice(0, 5)).toEqual([])
   })
 
@@ -97,6 +103,43 @@ describe("the tray under the composer", () => {
     expect(rowText(trayRow(37, fable), 37)).toBe(" ".repeat(22) + "fable · 42%/99%")
     expect(rowText(trayRow(100, fable), 100)).toBe(" ".repeat(60) + "claude-fable-5-2 · 84k (42%) · cache 99%")
     expect(rowText(trayRow(30, { ...fable, usage: Option.some({ tokens: 84_000, percent: 42 }) }), 30)).toBe(" ".repeat(19) + "fable · 42%")
+  })
+
+  test("puts tokens per second right after the cache part, or after the window part when there is no cache", () => {
+    const wide = { model: FABLE, queued: Option.none(), child: false, others: 0 }
+    const at = (usage: Usage) => rowText(trayRow(140, { ...wide, usage: Option.some(usage) }), 140)
+    expect(at({ tokens: 207_000, percent: 42, cache: 99, rate: 84 })).toEndWith("claude-fable-5-2 · 207k (42%) · cache 99% · 84 tok/s")
+    expect(at({ tokens: 207_000, percent: 42, rate: 84 })).toEndWith("claude-fable-5-2 · 207k (42%) · 84 tok/s")
+    expect(at({ tokens: 64_000, cache: 0, rate: 84 })).toEndWith("claude-fable-5-2 · 64k · cache 0% · 84 tok/s")
+    expect(at({ tokens: 64_000, rate: 84 })).toEndWith("claude-fable-5-2 · 64k · 84 tok/s")
+  })
+
+  test("keeps the base's row at every width where the short form is used today", () => {
+    const base = { model: FABLE, queued: Option.none(), child: false, others: 0 }
+    const plain: Usage = { tokens: 84_000, percent: 42, cache: 99 }
+    const shortWidths = Arr.range(20, 200).filter((width) => !runsText(trayRow(width, { ...base, usage: Option.some(plain) }).right).includes("cache"))
+    expect(shortWidths.length).toBeGreaterThan(1)
+    const unequal = shortWidths.filter((width) => rowText(trayRow(width, { ...base, usage: Option.some({ ...plain, rate: 84 }) }), width) !== rowText(trayRow(width, { ...base, usage: Option.some(plain) }), width))
+    expect(unequal).toEqual([])
+    expect(rowText(trayRow(37, { ...base, usage: Option.some({ ...plain, rate: 84 }) }), 37)).toBe(" ".repeat(22) + "fable · 42%/99%")
+  })
+
+  test("never lets the right side exceed its box at any width 20..200 with a rate", () => {
+    const usages: ReadonlyArray<Usage> = [
+      { tokens: 207_000, percent: 42, cache: 99, rate: 84 },
+      { tokens: 207_000, percent: 42, rate: 84 },
+      { tokens: 64_000, cache: 0, rate: 1234 },
+      { tokens: 850, percent: 3, rate: 1 },
+    ]
+    const bad = usages.flatMap((usage) =>
+      HINTS.flatMap((hint) =>
+        WIDTHS.flatMap((width) => {
+          const row = trayRow(width, { model: FABLE, queued: Option.none(), usage: Option.some(usage), ...hint })
+          return Arr.filter([`${width} ${runsText(row.right)}`], () => cells(runsText(row.right)) > width)
+        }),
+      ),
+    )
+    expect(bad.slice(0, 5)).toEqual([])
   })
 
   test("drops the way across first, then the way back, then the model, keeping the context share longest", () => {

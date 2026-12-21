@@ -73,6 +73,80 @@ describe("the latest turn's cache share", () => {
   })
 })
 
+describe("the latest step's output rate", () => {
+  type Span = Metered["time"]
+  const stepWith = (output: number, reasoning: number, time: Span): Metered => ({
+    id: "a",
+    type: "assistant",
+    model,
+    time,
+    tokens: { input: 1000, output, reasoning, cache: { read: 0, write: 0 } },
+  })
+  const at = (messages: ReadonlyArray<Metered>) => contextUsage(messages, window(100_000))?.rate
+
+  test("over generated steps, is absent exactly without output, time or positive duration, else round(tokens/seconds), finite and at least 1", () => {
+    let seed = 0x2f6e2b1
+    const random = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed / 2 ** 32
+    }
+    const failures: Array<{ generated: unknown; expected: number | undefined; actual: number | undefined }> = []
+    for (let index = 0; index < 500; index++) {
+      const total = index === 0 ? 0 : index === 1 ? 200_000 : Math.floor(random() * 200_001)
+      const reasoning = total === 0 ? 0 : Math.floor(random() * (total + 1))
+      const output = total - reasoning
+      const duration = index === 2 ? 0 : index === 3 ? 600_000 : Math.floor(random() * 600_001)
+      const created = 1_000_000 + Math.floor(random() * 5000)
+      const firstToken = created + Math.floor(random() * 2000)
+      const mode = index < 4 ? index % 2 : Math.floor(random() * 6)
+      const time: Span =
+        mode === 0
+          ? { created, firstToken, completed: firstToken + duration }
+          : mode === 1
+            ? { created, completed: created + duration }
+            : mode === 2
+              ? { created, firstToken }
+              : mode === 3
+                ? { completed: created + duration }
+                : mode === 4
+                  ? { created, firstToken, completed: firstToken + duration }
+                  : undefined
+      const start = mode === 0 || mode === 4 ? firstToken : mode === 1 ? created : undefined
+      const end = mode === 2 || mode === 3 ? undefined : time?.completed
+      const seconds = start === undefined || end === undefined ? 0 : (end - start) / 1000
+      const expected = total <= 0 || start === undefined || end === undefined || seconds <= 0 ? undefined : Math.max(1, Math.round(total / seconds))
+      const actual = at([stepWith(output, reasoning, time)])
+      if (actual !== expected) failures.push({ generated: { output, reasoning, duration, mode, time }, expected, actual })
+      if (expected !== undefined && (actual === undefined || !Number.isFinite(actual) || actual < 1 || !Number.isInteger(actual)))
+        failures.push({ generated: { output, reasoning, duration, mode, time, gate: "finite whole at least 1" }, expected, actual })
+    }
+    expect(failures).toEqual([])
+  })
+
+  test("uses first output to the step's end, and the step's start to its end when first output is unknown", () => {
+    expect(at([stepWith(500, 0, { created: 0, firstToken: 1000, completed: 2000 })])).toBe(500)
+    expect(at([stepWith(300, 100, { created: 0, completed: 2000 })])).toBe(200)
+    expect(at([stepWith(1, 0, { created: 0, completed: 600_000 })])).toBe(1)
+  })
+
+  test("is absent for a step without output tokens, missing times or a non-positive duration", () => {
+    expect(at([stepWith(0, 0, { created: 0, completed: 1000 })])).toBeUndefined()
+    expect(at([stepWith(100, 0, { created: 0 })])).toBeUndefined()
+    expect(at([stepWith(100, 0, { completed: 1000 })])).toBeUndefined()
+    expect(at([stepWith(100, 0, { created: 1000, completed: 1000 })])).toBeUndefined()
+    expect(at([stepWith(100, 0, { created: 2000, completed: 1000 })])).toBeUndefined()
+    expect(at([])).toBeUndefined()
+  })
+
+  test("keeps showing the last finished step's rate while the next step streams or has no tokens yet", () => {
+    const finished = stepWith(900, 100, { created: 0, firstToken: 1000, completed: 2000 })
+    const streaming: Metered = { id: "b", type: "assistant", model, time: { created: 3000 } }
+    expect(at([finished])).toBe(1000)
+    expect(at([finished, streaming])).toBe(1000)
+    expect(at([streaming])).toBeUndefined()
+  })
+})
+
 describe("effectiveWindow", () => {
   test("a 1M model under a 400k compaction window reads 207k as 52%, not 21%", () => {
     const window = effectiveWindow({ context: 1_000_000 }, 400_000)
