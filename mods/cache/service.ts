@@ -107,8 +107,6 @@ export class WarmHost extends Context.Service<
     readonly ping: (sessionID: string) => Effect.Effect<Option.Option<PingUsage>>
     /** The ping's cost, told to the pool as a keep-warm request of the session (never a turn). */
     readonly spent: (sessionID: string, usage: PingUsage, login: Option.Option<string>) => Effect.Effect<void>
-    /** A primary request or a keep-warm ping used the session's cache for `ttlMs` at `at`: a held hour runs to its expiry. */
-    readonly cacheUsed?: (sessionID: string, at: number, ttlMs: number) => Effect.Effect<void>
   }
 >()("dotfiles-opencode/cache/WarmHost") {}
 

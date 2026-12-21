@@ -23,13 +23,11 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Clock, DateTime, Effect, Layer, Option, Schema } from "effect"
 import { currentPlace, type Place, rest } from "@dotfiles/decider/sabbath"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
-import { OFFERED, SESSION_LIFETIME_KEY } from "@dotfiles/opencode-pool/lifetimes"
 import { readHeldSend } from "@dotfiles/opencode-pool/refuse"
 import { type Verification, WaitingOn } from "../keep-warm.ts"
 import { rateFor, writeRate } from "../price.ts"
 import { type PingUsage, UNIT_WAIT, UnitWait, WarmHost, WarmSchedule, WarmSchedules } from "../service.ts"
 import { familyOf } from "../ttl.ts"
-import { afterUse, atReconcile, atTurnEnd, LifetimeChoice } from "../waiting-lifetime.ts"
 
 /** The prompt a ping sends after the session's context; its answer is read for its usage and dropped. */
 export const PING_PROMPT = "This is a keep-alive request. Do not perform any work or use tools. Reply with exactly: OK"
@@ -134,17 +132,10 @@ export interface WaitsLog {
   readonly of: (sessionID: string) => Waits
   /** What of the session's waits outlives a restart: its idle's background and its finish; none when neither. */
   readonly kept: (sessionID: string) => Option.Option<KeptWaits>
-  /** Tells the waits a request or ping used the session's cache for `ttlMs` at `at` (a chosen hour runs to its expiry). */
-  readonly used?: (sessionID: string, at: number, ttlMs: number) => Effect.Effect<void>
 }
 
 /** What `WaitsLog.kept` keeps of a session. */
-export const KeptWaits = Schema.Struct({
-  background: Schema.Number,
-  finished: Schema.Boolean,
-  /** Until when the session's chosen hour is held (epoch ms), for a waiting implementor; absent for any other. */
-  lifetimeUntil: Schema.optionalKey(Schema.Number),
-})
+export const KeptWaits = Schema.Struct({ background: Schema.Number, finished: Schema.Boolean })
 export type KeptWaits = typeof KeptWaits.Type
 
 export const makeWaits = (restored: ReadonlyArray<readonly [string, KeptWaits]> = []): WaitsLog => {
@@ -183,215 +174,37 @@ const WAITS = "keep-warm-waits/"
 const decodeKept = Schema.decodeUnknownOption(KeptWaits)
 const encodeKept = Schema.encodeSync(Schema.toCodecJson(KeptWaits))
 
-/**
- * A background job as the host lists it when it starts, moves to the background or ends (`experimental.job.updated`,
- * packages/schema/src/job.ts): `sessionID` is the session that owns it (a subagent job's is its parent's).
- */
-export interface JobUpdate {
-  readonly id: string
-  readonly sessionID: string
-  readonly kind: string
-  readonly status: string
-  /** A shell started to outlive the task (the fork's persistent marker): it holds no report back, so no wait. */
-  readonly persistent: boolean
-}
-
 /** A waits log kept in the plugin's storage too: `save` writes what it keeps of a session after a change. */
 export interface DurableWaits extends WaitsLog {
   readonly save: (sessionID: string) => Effect.Effect<void>
-  /** A job started or ended: the work each session owns that runs now, heard as it changes, not only at an idle. */
-  readonly job: (update: JobUpdate) => void
-  /**
-   * A step of the session is about to send its request (`experimental.step`, before the pool reads the lifetime): a
-   * waiting implementor with work of its own running chooses the hour now, so the request its turn ends on writes the
-   * cache the wait after it reads. The hour chosen only at the turn's end reached the request after the wait, when the
-   * five-minute cache the turn's last request wrote had expired.
-   */
-  readonly stepping: (sessionID: string) => Effect.Effect<void>
-  /** A primary request or a keep-warm ping used the session's cache for `ttlMs` at `at`: a chosen hour runs to its expiry. */
-  readonly used: (sessionID: string, at: number, ttlMs: number) => Effect.Effect<void>
-}
-
-/** Whether the session is a subagent implementor whose provider offers the hour. */
-const waitingImplementor = (session: {
-  readonly parentID?: string
-  readonly agent?: string
-  readonly model?: { readonly providerID: string }
-}): boolean => {
-  if (Option.isNone(Option.fromUndefinedOr(session.parentID))) return false
-  if (session.agent !== "implementor") return false
-  return Option.match(Option.fromUndefinedOr(session.model), {
-    onNone: () => false,
-    onSome: (model) =>
-      Option.match(Option.fromUndefinedOr(OFFERED[model.providerID]), {
-        onNone: () => false,
-        onSome: (offered) => offered.includes("1h"),
-      }),
-  })
 }
 
 /**
  * The waits log the plugin keeps, under `keep-warm-waits/<session>`, restored as it starts: a restart inside a
- * waiting session's lifetime neither forgets the shell it waits on nor forgets that a subagent is done. It also
- * keeps a waiting implementor's chosen hour in its session metadata (`cacheTTL`): chosen at a turn's end with
- * background work pending, held until the cache it was written for has expired, then cleared.
+ * waiting session's lifetime neither forgets the shell it waits on nor forgets that a subagent is done.
  */
-export const waitsFrom = (ctx: Pick<Plugin.Context, "storage" | "session">): Effect.Effect<DurableWaits> =>
+export const waitsFrom = (ctx: Pick<Plugin.Context, "storage">): Effect.Effect<DurableWaits> =>
   Effect.gen(function* () {
     const page = yield* ctx.storage.scan({ prefix: WAITS, limit: 10_000 }).pipe(Effect.orElseSucceed(() => ({ entries: [] })))
     const restored = page.entries.flatMap((entry) => Option.toArray(Option.map(decodeKept(entry.value), (kept) => [entry.key.slice(WAITS.length), kept] as const)))
     const log = makeWaits(restored)
     const saved = new Map(restored)
-    const lifetime = new Map<string, number>()
-    /** The jobs each session owns that run now, by id (`job`). */
-    const running = new Map<string, ReadonlySet<string>>()
-    for (const [sessionID, kept] of restored) {
-      const until = Option.fromUndefinedOr(kept.lifetimeUntil)
-      if (Option.isSome(until)) lifetime.set(sessionID, until.value)
-    }
-
-    const keptOf = (sessionID: string): Option.Option<KeptWaits> => {
-      const base = log.kept(sessionID)
-      const until = Option.fromUndefinedOr(lifetime.get(sessionID))
-      if (Option.isNone(base) && Option.isNone(until)) return Option.none()
-      const waits = Option.getOrElse(base, () => ({ background: 0, finished: false }))
-      return Option.some(
-        Option.match(until, {
-          onNone: () => waits,
-          onSome: (value) => ({ ...waits, lifetimeUntil: value }),
-        }),
-      )
-    }
-
-    const persist = (sessionID: string, kept: Option.Option<KeptWaits>) =>
-      Option.match(kept, {
-        onNone: () => Effect.sync(() => void saved.delete(sessionID)).pipe(Effect.andThen(ctx.storage.remove(WAITS + sessionID))),
-        onSome: (each) => Effect.sync(() => void saved.set(sessionID, each)).pipe(Effect.andThen(ctx.storage.set(WAITS + sessionID, encodeKept(each)))),
-      }).pipe(Effect.ignoreCause)
-
-    const persistIfChanged = (sessionID: string) => {
-      const kept = keptOf(sessionID)
-      const before = Option.fromUndefinedOr(saved.get(sessionID))
-      if (Option.makeEquivalence(sameKept)(kept, before)) return Effect.void
-      return persist(sessionID, kept)
-    }
-
-    const writeHour = (sessionID: string, metadata: Readonly<Record<string, Schema.Json>>, held: Option.Option<number>) =>
-      decodeSessionID(sessionID).pipe(
-        Effect.flatMap((id) => {
-          const existing = Option.fromUndefinedOr(metadata[SESSION_LIFETIME_KEY])
-          if (Option.exists(existing, (value) => value === "1h")) return Effect.void
-          if (Option.isNone(held) && Option.isSome(existing)) return Effect.void
-          return ctx.session.update({ sessionID: id, metadata: { ...metadata, [SESSION_LIFETIME_KEY]: "1h" } })
-        }),
-        Effect.ignoreCause,
-      )
-
-    const clearHour = (sessionID: string, metadata: Readonly<Record<string, Schema.Json>>) =>
-      decodeSessionID(sessionID).pipe(
-        Effect.flatMap((id) => {
-          const existing = Option.fromUndefinedOr(metadata[SESSION_LIFETIME_KEY])
-          if (!Option.exists(existing, (value) => value === "1h")) return Effect.void
-          const rest = Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== SESSION_LIFETIME_KEY))
-          return ctx.session.update({ sessionID: id, metadata: rest })
-        }),
-        Effect.ignoreCause,
-      )
-
-    /** Chooses the hour for a waiting implementor whose own work runs, unless it chose a lifetime of its own. */
-    const choosePending = (sessionID: string) =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis
-        const info = yield* decodeSessionID(sessionID).pipe(Effect.flatMap((id) => ctx.session.get({ sessionID: id })))
-        if (!waitingImplementor(info)) return
-        const metadata = Option.getOrElse(Option.fromUndefinedOr(info.metadata), (): Record<string, Schema.Json> => ({}))
-        const held = Option.fromUndefinedOr(lifetime.get(sessionID))
-        if (Option.isNone(held) && Option.isSome(Option.fromUndefinedOr(metadata[SESSION_LIFETIME_KEY]))) return
-        const choice = atTurnEnd({ now, eligible: true, pending: true, until: held })
-        if (choice._tag !== "Set") return
-        lifetime.set(sessionID, choice.until)
-        yield* writeHour(sessionID, metadata, held)
-        yield* persistIfChanged(sessionID)
-      }).pipe(Effect.ignoreCause)
-
     return {
       ...log,
-      removed: (sessionID) => {
-        running.delete(sessionID)
-        log.removed(sessionID)
-      },
-      job: (update) => {
-        const ids = new Set(running.get(update.sessionID) ?? [])
-        if (update.status === "running" && !(update.kind === "shell" && update.persistent === true)) ids.add(update.id)
-        else ids.delete(update.id)
-        if (ids.size === 0) running.delete(update.sessionID)
-        else running.set(update.sessionID, ids)
-      },
-      // `running` keeps only sessions with a job running.
-      stepping: (sessionID) =>
-        Effect.suspend(() => Option.match(Option.fromUndefinedOr(running.get(sessionID)), { onNone: () => Effect.void, onSome: () => choosePending(sessionID) })),
       save: (sessionID) =>
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis
-          const session = yield* decodeSessionID(sessionID).pipe(
-            Effect.flatMap((id) => ctx.session.get({ sessionID: id })),
-            Effect.map((info) => Option.some(info)),
-            Effect.orElseSucceed(() => Option.none()),
-          )
-          yield* Option.match(session, {
-            onNone: () => {
-              lifetime.delete(sessionID)
-              return Effect.void
-            },
-            onSome: (info) => {
-              const metadata = Option.getOrElse(Option.fromUndefinedOr(info.metadata), (): Record<string, Schema.Json> => ({}))
-              const held = Option.fromUndefinedOr(lifetime.get(sessionID))
-              const waits = log.of(sessionID)
-              const pending = waits.background > 0 && waits.finished !== true
-              const idle = pending || waits.finished === true
-              const eligible = waitingImplementor(info)
-              const explicit = Option.isSome(Option.fromUndefinedOr(metadata[SESSION_LIFETIME_KEY]))
-              let choice: LifetimeChoice = LifetimeChoice.cases.Unchanged.make({})
-              if (Option.isSome(held) && !eligible) choice = atReconcile({ now, until: held })
-              else if (eligible && idle && pending && Option.isNone(held) && explicit) choice = LifetimeChoice.cases.Unchanged.make({})
-              else if (eligible && idle) choice = atTurnEnd({ now, eligible, pending, until: held })
-              else if (eligible) choice = atReconcile({ now, until: held })
-              if (choice._tag === "Set") {
-                lifetime.set(sessionID, choice.until)
-                return writeHour(sessionID, metadata, held)
-              }
-              if (choice._tag === "Clear") {
-                lifetime.delete(sessionID)
-                return clearHour(sessionID, metadata)
-              }
-              return Effect.void
-            },
-          })
-          yield* persistIfChanged(sessionID)
-        }).pipe(Effect.ignoreCause),
-      used: (sessionID, at, ttlMs) =>
         Effect.suspend(() => {
-          const held = Option.fromUndefinedOr(lifetime.get(sessionID))
-          return Option.match(held, {
-            onNone: () => Effect.void,
-            onSome: (until) => {
-              const next = afterUse({ until: Option.some(until), at, ttlMs })
-              return Option.match(next, {
-                onNone: () => Effect.void,
-                onSome: (value) => {
-                  if (value === until) return Effect.void
-                  lifetime.set(sessionID, value)
-                  return persistIfChanged(sessionID)
-                },
-              })
-            },
-          })
+          const now = log.kept(sessionID)
+          const before = Option.fromUndefinedOr(saved.get(sessionID))
+          if (Option.makeEquivalence(sameKept)(now, before)) return Effect.void
+          return Option.match(now, {
+            onNone: () => Effect.sync(() => void saved.delete(sessionID)).pipe(Effect.andThen(ctx.storage.remove(WAITS + sessionID))),
+            onSome: (kept) => Effect.sync(() => void saved.set(sessionID, kept)).pipe(Effect.andThen(ctx.storage.set(WAITS + sessionID, encodeKept(kept)))),
+          }).pipe(Effect.ignoreCause)
         }),
     }
   })
 
-const sameKept = (left: KeptWaits, right: KeptWaits) =>
-  left.background === right.background && left.finished === right.finished && left.lifetimeUntil === right.lifetimeUntil
+const sameKept = (left: KeptWaits, right: KeptWaits) => left.background === right.background && left.finished === right.finished
 
 /**
  * How much of an idle's background the session owns. A descendant's item (a shell a subagent left) is listed for
@@ -568,10 +381,5 @@ export const hostFrom = (
           Effect.asVoid,
           Effect.ignoreCause,
         )),
-      cacheUsed: (sessionID, at, ttlMs) =>
-        Option.match(Option.fromUndefinedOr(waits.used), {
-          onNone: () => Effect.void,
-          onSome: (used) => used(sessionID, at, ttlMs),
-        }),
     }),
   )

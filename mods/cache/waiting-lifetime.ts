@@ -1,58 +1,28 @@
-// The cache lifetime a waiting implementor holds (the daily riff, 2026-12-20): a subagent implementor whose turn
-// ends with background work pending (a shell, a job or a child of its own, as keep-warm counts them) asks for the
-// hour on its next request at any prompt size; one with none pending keeps today's size rule (>= 80k on Anthropic)
-// untouched. The choice is the session's existing metadata lifetime (cacheTTL, the subagent tool's lever), read by
-// the pool and the auth plugin already.
-//
-// Once the hour is chosen, the session keeps it until the cache it was written for has expired: a request or a
-// keep-warm ping that uses that cache runs the hold to at least its own expiry. A switch back to five minutes inside
-// the hour would ask for another lifetime than the warm prefix's and rewrite the whole prompt.
-import { Option, Schema } from "effect"
+// The cache lifetime an implementor or verifier subagent holds (daily riff 2026-12-21, round 3): the hour from its
+// first request, at any prompt size, where its provider offers it, and never another. A lifetime switch on a live
+// cache writes the whole prompt again (13 of 13 ledger rows), so a grant at a turn's end or at a step, or the pool's
+// 80k size rule, cost a full rewrite whenever they fired on a live session; the hour from the first request has no
+// switch. The choice is the session's metadata lifetime (`cacheTTL`, the subagent tool's lever), which the pool and
+// the auth plugin read at each request; an explicit one (the lever's) always wins. Roots and other agents keep
+// today's rules (their role's lifetime, the size rule).
 
-/** One hour, the longer lifetime a provider offers. */
-export const HOUR_MS = 3_600_000
+/** The subagents that hold the hour from their first request. */
+export const HOUR_AGENTS: ReadonlyArray<string> = ["implementor", "verifier"]
 
-/** What a turn's end (or a reconcile) decides for a session's held hour. */
-export const LifetimeChoice = Schema.TaggedUnion({
-  /** Choose the hour, held until `until` (epoch ms). */
-  Set: { until: Schema.Number },
-  /** Keep a live hour until `until`. */
-  Keep: { until: Schema.Number },
-  /** Clear the hour: its cache has expired. */
-  Clear: {},
-  /** Nothing to change. */
-  Unchanged: {},
-})
-export type LifetimeChoice = typeof LifetimeChoice.Type
+/** The lifetime such a subagent holds. */
+export const HOUR = "1h"
 
-const keep = (until: number): LifetimeChoice => LifetimeChoice.cases.Keep.make({ until })
-const clear: LifetimeChoice = LifetimeChoice.cases.Clear.make({})
-const unchanged: LifetimeChoice = LifetimeChoice.cases.Unchanged.make({})
-
-/** Keep a live hour until it expires; clear it once its cache has expired. */
-export const atReconcile = (input: { readonly now: number; readonly until: Option.Option<number> }): LifetimeChoice =>
-  Option.match(input.until, {
-    onNone: () => unchanged,
-    onSome: (until) => {
-      if (input.now < until) return keep(until)
-      return clear
-    },
-  })
-
-/**
- * A turn ended: an eligible subagent with pending work chooses the hour (a full hour from now); without pending
- * work, a held hour stands until it expires and is cleared after.
- */
-export const atTurnEnd = (input: {
-  readonly now: number
-  readonly eligible: boolean
-  readonly pending: boolean
-  readonly until: Option.Option<number>
-}): LifetimeChoice => {
-  if (input.eligible && input.pending) return LifetimeChoice.cases.Set.make({ until: input.now + HOUR_MS })
-  return atReconcile({ now: input.now, until: input.until })
+/** What the rule reads of a session. */
+export interface LifetimeFacts {
+  /** It has a parent: a subagent. */
+  readonly subagent: boolean
+  readonly agent: string
+  /** The lifetimes its provider offers (mods/pool/lifetimes.ts `OFFERED`). */
+  readonly offered: ReadonlyArray<string>
+  /** It chose a lifetime already (the lever's, or this rule's before). */
+  readonly chosen: boolean
 }
 
-/** A request or ping used the cache for `ttlMs` at `at`: a held hour runs to at least that cache's expiry. */
-export const afterUse = (input: { readonly until: Option.Option<number>; readonly at: number; readonly ttlMs: number }): Option.Option<number> =>
-  Option.map(input.until, (until) => Math.max(until, input.at + input.ttlMs))
+/** Whether to write the hour into the session's metadata before its next request. */
+export const asksForTheHour = (facts: LifetimeFacts): boolean =>
+  facts.subagent && !facts.chosen && HOUR_AGENTS.includes(facts.agent) && facts.offered.includes(HOUR)

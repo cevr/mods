@@ -13,10 +13,7 @@
 //   runner; at the start it arms every schedule kept across the stop. The tool calls running and the background each
 //   idle lists are kept for the host's answer what a session waits on, each heard before the runner reads it; the
 //   background and a subagent's finish are stored too (`waitsFrom`), so a restart forgets neither.
-// - Each job's start and end (`experimental.job.updated`) keeps the work a session owns that runs now; each step
-//   (`experimental.step`, before the pool reads the lifetime) gives a waiting implementor with such work the hour, so
-//   the request its turn ends on writes the cache the wait reads. Each idle tells `turnEnded` whether work was pending
-//   (the ledger's `pendingAtTurnEnd`).
+// - Each idle tells `turnEnded` whether the session's own work was still pending (the ledger's `pendingAtTurnEnd`).
 import type { Plugin } from "@opencode/plugin/effect"
 import { Clock, Context, Deferred, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import { segments } from "@dotfiles/opencode-cache/fingerprint"
@@ -42,7 +39,6 @@ const WARM_EVENTS = [
   "session.tool.failed",
   "session.deleted",
   "session.archived",
-  "experimental.job.updated",
 ] as const
 
 const decodeBody = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
@@ -200,18 +196,9 @@ export const keepWarmOf = (
         ),
       ))
 
-    // Before each step's request: a waiting implementor whose own work runs asks for the hour on it.
-    yield* ctx.session.hook("experimental.step", (event) => waits.stepping(event.sessionID))
-
     yield* Effect.forkScoped(
       ctx.event.subscribe({ types: [...WARM_EVENTS] }).pipe(
         Stream.runForEach((event) => {
-          if (event.type === "experimental.job.updated") {
-            const info = event.data.info
-            return Effect.sync(() =>
-              waits.job({ id: info.id, sessionID: String(info.sessionID), kind: info.kind, status: info.status, persistent: "persistent" in info && info.persistent === true }),
-            )
-          }
           const sessionID = event.data.sessionID
           if (event.type === "session.tool.called") {
             if (event.data.executed) return Effect.void
