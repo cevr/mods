@@ -167,7 +167,7 @@ const child = (owner: string): Work => ({
 
 /** The field's case: a step, a tool call that starts the work, the step answering it (finish stop), the idle, the wake. */
 const replayField = (sessionID: string, work: Work) =>
-  Effect.gen(function* () {
+  Effect.scoped(Effect.gen(function* () {
     const ledger = Memory.make()
     const host = yield* start(ledger)
     yield* host.emit("session.execution.started", { sessionID })
@@ -184,7 +184,7 @@ const replayField = (sessionID: string, work: Work) =>
     yield* host.emit("session.execution.started", { sessionID })
     const woken = yield* host.step(sessionID, PROMPT + 2_200, 1_000)
     return { first, last, woken, lines: ledger.lines }
-  })
+  }))
 
 const theHour = (work: Work) =>
   Effect.gen(function* () {
