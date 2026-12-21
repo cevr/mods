@@ -44,22 +44,36 @@ export const refusal = () =>
   new Response(json({ error: { type: "rate_limit_error", message: "rate limited" } }), { status: 429, headers: { "retry-after": "3600", "content-type": "application/json" } })
 
 /** The provider's answer to a request: a message of 1200 input tokens, so a forced run's step counts its tokens. */
-const ANSWER = [
+export const ANSWER = [
   `data: ${json({ type: "message_start", message: { id: "msg_sim", type: "message", role: "assistant", model: "deepseek-v4.1-flash", content: [], usage: { input_tokens: 1200, output_tokens: 1 } } })}`,
   `data: ${json({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } })}`,
   `data: ${json({ type: "message_stop" })}`,
   "",
 ].join("\n\n")
 
-export const goWorld = (seed: number) => Effect.gen(function* () {
+/** The provider's answer that calls `shell` in the background with `command`. */
+export const shellAnswer = (id: string, command: string) => [
+  `data: ${json({ type: "message_start", message: { id: "msg_sim", type: "message", role: "assistant", model: "deepseek-v4.1-flash", content: [], usage: { input_tokens: 1200, output_tokens: 1 } } })}`,
+  `data: ${json({ type: "content_block_start", index: 0, content_block: { type: "tool_use", id, name: "shell", input: {} } })}`,
+  `data: ${json({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: json({ command, background: true }) } })}`,
+  `data: ${json({ type: "content_block_stop", index: 0 })}`,
+  `data: ${json({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 1 } })}`,
+  `data: ${json({ type: "message_stop" })}`,
+  "",
+].join("\n\n")
+
+/** `answer`: the provider's answer to each request (a plain one by default); `processes`: how long the shell's commands run. */
+export const goWorld = (seed: number, options: { readonly answer?: () => string; readonly processes?: NonNullable<Parameters<typeof World.make>[0]["processes"]> } = {}) => Effect.gen(function* () {
   const backend = Go.make()
   pastMonth(backend)
   const refusing = { on: false }
+  const answer = Option.getOrElse(Option.fromUndefinedOr(options.answer), () => () => ANSWER)
   const world = World.make({
     seed, model: MODEL, latency: [1, 10], script: () => World.say("done"),
+    ...Option.match(Option.fromUndefinedOr(options.processes), { onNone: () => ({}), onSome: (processes) => ({ processes }) }),
     provider: { id: "opencode-go", baseURL: "http://127.0.0.1:11", handle: () => Effect.sync(() => {
       if (refusing.on) return refusal()
-      return new Response(ANSWER)
+      return new Response(answer())
     }) },
     integrations: { "opencode-go": [
       { id: "cred_go_a", label: "Go A", access: KEYS.a, refresh: "", expires: World.START + 30 * DAY, method: "key" },

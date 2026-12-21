@@ -3,6 +3,10 @@
 // files (the deep run, `accept.ts --owed`), then merge upstream OpenCode into the fork and report the
 // fork-update work that calls for.
 //
+// First it makes what it tests ready (`Steps.ready`): the fork checkout moves to prime-look's commit, the one the hosts
+// run (`syncFork`), and this workspace gets every package link bun.lock names (scripts/workspace-links.ts). When either
+// cannot be, it runs nothing and says why: a run on an old fork or without a package says nothing about the land.
+//
 // The rift plugin says how loaded the host is in RIFT_POST_LAND_LOAD (`loadOf`, `deepOf`): `loaded`
 // runs the deep run two wide, niced by the launcher, without the files that bound a time, and no
 // merge; `settled` (also when absent: a run by hand does everything) and `forced` run it with them,
@@ -28,11 +32,14 @@ import { exclusively, exclusivelySync } from "../mods/work/process/flock.ts"
 import { ledgerLayer, scriptReceipt } from "../mods/work/process/landing.ts"
 import { type Fork, readyFork } from "./fork.ts"
 import { type ForkWork, droppable, forkWork, forkLinks, forkWorkText, ghLookup } from "./fork-work.ts"
-import { BRANCH, forkChecks, mergeUpstream, type Outcome, ownsFork, PREFER_UPSTREAM_RULE, syncFork, UPSTREAM_BRANCH, UPSTREAM_REMOTE, upstreamReading, withUpstreamLock } from "./upstream.ts"
+import { BRANCH, bunInstall, forkChecks, mergeUpstream, type Outcome, ownsFork, PREFER_UPSTREAM_RULE, staleCheckout, syncFork, UPSTREAM_BRANCH, UPSTREAM_REMOTE, upstreamReading, withUpstreamLock } from "./upstream.ts"
+import { readyWorkspace } from "./workspace-links.ts"
 
 /** What the step reaches, so a test runs it with no fork, no network and no push. */
 export interface Steps {
   readonly host: string
+  /** Makes the fork checkout and this workspace what the hosts run; answers why they are not, none when they are. */
+  readonly ready: Effect.Effect<Option.Option<string>>
   /** prime-look's commit now. */
   readonly head: () => string
   /** Fast-forwards prime-look to origin's, under the land's checks lock when a land runs the step. */
@@ -196,6 +203,9 @@ export const reportOf = (steps: Steps, load: Load = "settled"): Promise<Report> 
 const redOf = (report: Option.Option<DeepReport>) => Option.match(report, { onNone: () => true, onSome: (read) => failedOf(read).length > 0 })
 
 const step = Effect.fn("PostLand.step")(function* (steps: Steps, load: Load) {
+  const unready = yield* steps.ready
+  if (Option.isSome(unready))
+    return { text: `accept deep: NOT RUN at ${short(steps.checkout())} on ${steps.host}: ${unready.value}\nThe step ran no test and no merge; fix this first.`, action: true }
   const lawsGreen = steps.laws()
   const laws = Arr.filter([`tests and laws: RED at ${short(steps.checkout())}: \`bun scripts/gate.ts --deep\` failed (its output is in this step's log). Reported, not a block.`], () => !lawsGreen)
   const deep = yield* Effect.promise(() => steps.deep(deepOf(load)))
@@ -248,8 +258,27 @@ if (import.meta.main) {
   const acceptLock = exclusively(env.RIFT_LAND_ACCEPT_LOCK || "")
   const log = console.log
   const checkout = () => run(["git", "rev-parse", "HEAD"]).stdout.toString().trim()
+  const sync = () => void syncFork({ fork, dryRun: false, log })
+  const link = Effect.sync(() => {
+    const ran = run([process.execPath, "scripts/link-fork.ts"])
+    return { ok: ran.exitCode === 0, err: ran.stderr.toString().trim() }
+  })
   // Each deep run's receipt, for the next batch's verifier: in the host's ledger.
   const done = await reportOf({
+    ready: Effect.sync(() =>
+      checksLock(() => {
+        sync()
+        return staleCheckout(fork)
+      }),
+    ).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => readyWorkspace({ root: opencode, install: Effect.sync(() => bunInstall(opencode, env)), link, log }),
+          onSome: (why) => Effect.succeed(Option.some(why)),
+        }),
+      ),
+      Effect.provide(BunServices.layer),
+    ),
     // The deep run takes the machine's accept lock itself and yields it to a land's run; it never holds the
     // land's accept flock (RIFT_LAND_ACCEPT_LOCK), which a land's check takes before its own run starts.
     deep: (ask) => {
@@ -281,7 +310,7 @@ if (import.meta.main) {
     },
     host: hostname(),
     head: () => git("rev-parse", `refs/heads/${BRANCH}`),
-    sync: () => checksLock(() => void syncFork({ fork, dryRun: false, log })),
+    sync: () => checksLock(sync),
     merge: () =>
       withUpstreamLock(state, () =>
         mergeUpstream({
