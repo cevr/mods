@@ -584,7 +584,7 @@ export const layer = (config: Config) =>
        * once, never latched and never moved to another family.
        */
       const familyModelOf = Effect.fnUntraced(function* (sessionID: string, agent: string) {
-        const own = yield* models.configured(sessionID, agent, isRole(agent) ? effort(agent) : undefined)
+        const own = yield* models.configured(sessionID, agent, Option.getOrUndefined(Option.map(Option.liftPredicate(agent, isRole), effort)))
         if (Option.isNone(own) || own.value._tag === "Model") return Option.none<string>()
         const { family, provider, newest } = own.value
         if (Option.isSome(newest)) return Option.some(formatRef(newest.value))
@@ -594,7 +594,7 @@ export const layer = (config: Config) =>
       })
 
       /** A stored model as a call names it: the host reads one stored with no variant back as `default`, which it refuses in a call. */
-      const keptRef = (stored: ModelRef) => formatRef(stored.variant === "default" ? { providerID: stored.providerID, id: stored.id } : stored)
+      const keptRef = (stored: ModelRef) => formatRef(stored).replace(/#default$/, "")
 
       /**
        * The Opus a verifier's own config names: its family's newest, or its full model id at the role's effort. None
@@ -607,7 +607,7 @@ export const layer = (config: Config) =>
         if (Option.isNone(own) || own.value._tag !== "Model") return Option.none<string>()
         const { ref } = own.value
         const at = yield* models.at(parent, `${ref.providerID}/${ref.id}`, effort("verifier"))
-        return Option.filter(Option.some(at ?? formatRef(ref)), allowed)
+        return Option.filter(Option.some(Option.getOrElse(Option.fromUndefinedOr(at), () => formatRef(ref))), allowed)
       })
 
       /** All verifier routes pin an allowed model before asking the pace or handing a call to the host. */
@@ -700,16 +700,17 @@ export const layer = (config: Config) =>
             Effect.tapError((rejection) => deny(call, SUBAGENT, whyOf(rejection), Option.some(routed.agent))),
           )
         }
-        if (fresh && model === undefined && !external) {
+        if (fresh && !external && Option.isNone(Option.fromUndefinedOr(model))) {
           model = Option.getOrUndefined(
             yield* familyModelOf(call.sessionID, routed.agent).pipe(Effect.tapError((rejection) => deny(call, SUBAGENT, whyOf(rejection), Option.some(routed.agent)))),
           )
         }
         // A follow-up on another agent keeps its child's model when that agent's config names a family: the host would
         // switch the child to the family's name, which is no model.
-        if (child !== undefined && model === undefined && childAgent !== routed.agent) {
+        const switched = Option.filter(Option.fromUndefinedOr(child), () => Option.isNone(Option.fromUndefinedOr(model)) && childAgent !== routed.agent)
+        if (Option.isSome(switched)) {
           const own = yield* models.configured(call.sessionID, routed.agent)
-          if (Option.exists(own, (each) => each._tag === "Family")) model = Option.getOrUndefined(Option.map(yield* models.current(child), keptRef))
+          if (Option.exists(own, (each) => each._tag === "Family")) model = Option.getOrUndefined(Option.map(yield* models.current(switched.value), keptRef))
         }
         if (child === undefined && level !== undefined && level !== "" && model === undefined) {
           const variant = yield* models.variant(call.sessionID, routed.agent, level)

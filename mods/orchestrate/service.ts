@@ -113,14 +113,19 @@ export interface Offered extends ModelRef {
   readonly status?: string
 }
 
+/** A model reference as `Configured` holds one (pace.ts `ModelRef`). */
+const ConfiguredRef = Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optionalKey(Schema.String) })
+
 /**
  * What an agent's own config runs it on, read against the host's catalog. `Model`: exactly the model it names.
  * `Family`: the id it names is no model the host offers, so it is a family (`anthropic/claude-opus`): `newest` is
  * that family's newest model there now, none when the host offers none.
  */
-export type Configured =
-  | { readonly _tag: "Model"; readonly ref: ModelRef }
-  | { readonly _tag: "Family"; readonly provider: string; readonly family: string; readonly newest: Option.Option<ModelRef> }
+export const Configured = Schema.TaggedUnion({
+  Model: { ref: ConfiguredRef },
+  Family: { provider: Schema.String, family: Schema.String, newest: Schema.Option(ConfiguredRef) },
+})
+export type Configured = typeof Configured.Type
 
 /** The models a new subagent of a session could run on. Anything the host cannot answer is undefined. */
 export class Models extends Context.Service<

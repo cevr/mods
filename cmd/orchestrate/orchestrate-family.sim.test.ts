@@ -73,11 +73,11 @@ const configured = (models: Readonly<Record<string, World.ModelRef>>) =>
         for (const [id, ref] of Object.entries(models))
           editor.update(id, (agent) => {
             agent.mode = "subagent"
-            agent.model = {
-              providerID: Provider.ID.make(ref.providerID),
-              id: Model.ID.make(ref.id),
-              ...(ref.variant === undefined ? {} : { variant: Model.VariantID.make(ref.variant) }),
-            }
+            const named = { providerID: Provider.ID.make(ref.providerID), id: Model.ID.make(ref.id) }
+            agent.model = Option.match(Option.fromUndefinedOr(ref.variant), {
+              onNone: () => named,
+              onSome: (variant) => ({ ...named, variant: Model.VariantID.make(variant) }),
+            })
           })
       }),
   })
@@ -185,12 +185,14 @@ const catalogOf = (random: ReturnType<typeof generator>): ReadonlyArray<Entry> =
   Array.from({ length: below(random, 9) }, (_, index) => {
     const family = [FAMILY, "claude-sonnet"][below(random, 2)] ?? FAMILY
     const id = `${family}-${index}`
-    const released = below(random, 6)
-    return offered(id, {
+    const entry = offered(id, {
       family,
-      ...(released === 0 ? {} : { time: { released: Date.parse(`2026-10-0${released}`) } }),
-      ...(below(random, 4) === 0 ? { status: "deprecated" } : {}),
-      ...(below(random, 4) === 0 ? { modelID: `${family}-base` } : {}),
+      status: Arr.getUnsafe(["deprecated", "active", "active", "active"], below(random, 4)),
+      modelID: Arr.getUnsafe([`${family}-base`, id, id, id], below(random, 4)),
+    })
+    return Option.match(Option.liftPredicate(below(random, 6), (day) => day > 0), {
+      onNone: () => entry,
+      onSome: (day) => ({ ...entry, time: { released: Date.parse(`2026-10-0${day}`) } }),
     })
   })
 

@@ -4,7 +4,7 @@
 // undefined, and the call runs as it would have.
 import { Effect, Layer, Option } from "effect"
 import type { ModelRef } from "../pace.ts"
-import { type Configured, Models, type Offered } from "../service.ts"
+import { Configured, Models, type Offered } from "../service.ts"
 
 export type { Offered }
 
@@ -63,20 +63,17 @@ const newestOf = (offered: ReadonlyArray<Offered>, providers: ReadonlyArray<stri
       .toSorted(newer)[0],
   )
 
-/** The first of `variants` that is named, when `item` offers it. */
-const variantOf = (item: Offered, ...variants: ReadonlyArray<string | undefined>) => {
-  const wanted = variants.find((each) => each !== undefined && each !== "")
-  return item.variants.some((each) => each.id === wanted) ? wanted : undefined
-}
-
 /** An agent's own model read against the catalog: the model it names, else the family of that name (service.ts `Configured`). */
-const configuredAs = (own: ModelRef, offered: ReadonlyArray<Offered>, variant: string | undefined): Configured => {
-  if (offered.some((item) => item.providerID === own.providerID && item.id === own.id)) return { _tag: "Model", ref: own }
-  const newest = Option.map(newestOf(offered, [own.providerID], own.id), (item): ModelRef => {
-    const at = variantOf(item, own.variant, variant)
-    return { providerID: item.providerID, id: item.id, ...(at === undefined ? {} : { variant: at }) }
-  })
-  return { _tag: "Family", provider: own.providerID, family: own.id, newest }
+const configuredAs = (own: ModelRef, offered: ReadonlyArray<Offered>, variant: Option.Option<string>): Configured => {
+  if (offered.some((item) => item.providerID === own.providerID && item.id === own.id)) return Configured.cases.Model.make({ ref: own })
+  const wanted = Option.orElse(Option.fromUndefinedOr(own.variant), () => variant)
+  const newest = Option.map(newestOf(offered, [own.providerID], own.id), ({ providerID, id, variants }) =>
+    Option.match(Option.filter(wanted, (at) => variants.some((each) => each.id === at)), {
+      onNone: (): ModelRef => ({ providerID, id }),
+      onSome: (at): ModelRef => ({ providerID, id, variant: at }),
+    }),
+  )
+  return Configured.cases.Family.make({ provider: own.providerID, family: own.id, newest })
 }
 
 export const layer = (port: Port) => {
@@ -85,15 +82,15 @@ export const layer = (port: Port) => {
     if (Option.isNone(own)) return Option.none<Configured>()
     const offered = Option.fromNullishOr(yield* port.offered(directory).pipe(orNone))
     return Option.some(Option.match(offered, {
-      onNone: (): Configured => ({ _tag: "Model", ref: own.value }),
-      onSome: (items) => configuredAs(own.value, items, variant),
+      onNone: (): Configured => Configured.cases.Model.make({ ref: own.value }),
+      onSome: (items) => configuredAs(own.value, items, Option.fromUndefinedOr(variant)),
     }))
   })
   const base = Effect.fnUntraced(function* (sessionID: string, agentID: string) {
     const parent = yield* port.session(sessionID)
     const own = yield* configured(parent.directory, agentID)
     if (Option.isSome(own)) {
-      const model = own.value._tag === "Model" ? own.value.ref : Option.getOrUndefined(own.value.newest)
+      const model = Configured.match(own.value, { Model: ({ ref }): ModelRef | undefined => ref, Family: ({ newest }) => Option.getOrUndefined(newest) })
       return { directory: parent.directory, model }
     }
     return { directory: parent.directory, model: parent.model ?? (yield* port.defaultModel(parent.directory)) }
