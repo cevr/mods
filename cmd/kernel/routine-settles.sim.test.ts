@@ -8,7 +8,7 @@
 // The law: a turn starts exactly for a failure, a loss, a tool outside the table and a handle a cell waited on; every
 // settled handle's notice is told exactly once, at the latest in the session's next request; none is lost across a
 // restart.
-import { Clock, Deferred, Effect, Layer, Option, Stream } from "effect"
+import { Clock, Deferred, Effect, Exit, Layer, Option, Stream } from "effect"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
 import * as OpenCodeCellTimes from "@dotfiles/opencode-kernel/opencode/cell-times"
@@ -17,6 +17,7 @@ import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots
 import { type Answer, type CellResult, type Detached, Workers } from "@dotfiles/opencode-kernel/service"
 import { CallFailed } from "@dotfiles/opencode-kernel/tools"
 import { make } from "./server.ts"
+import type { Message } from "../../sim/host.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
@@ -127,13 +128,18 @@ seeded("a turn starts exactly for a handle the session must act on, and every se
     const told = () =>
       world
         .messages(session)
-        .flatMap((message) => (message.type === "synthetic" && message.metadata["source"] === "handles" ? [message.text] : []))
+        .filter((message): message is Extract<Message, { readonly type: "synthetic" }> => message.type === "synthetic" && message.metadata["source"] === "handles")
+        .map((message) => message.text)
         .join("\n")
     const settle = (call: Kept) =>
       Effect.gen(function* () {
-        call.state = draw(3) === 0 ? "failed" : "succeeded"
-        if (call.state === "failed") yield* Deferred.fail(call.end, new CallFailed({ message: "it broke" }))
-        else yield* Deferred.succeed(call.end, "done")
+        if (draw(3) === 0) {
+          call.state = "failed"
+          yield* Deferred.fail(call.end, new CallFailed({ message: "it broke" }))
+          return
+        }
+        call.state = "succeeded"
+        yield* Deferred.succeed(call.end, "done")
       })
     /** Runs `body` with the session idle and lets what it started end: a turn it started told an end the session must act on, or names a call still running that is not routine. */
     const unasked = (body: Effect.Effect<unknown, unknown>, pass = 3 * SECOND) =>
@@ -166,9 +172,14 @@ seeded("a turn starts exactly for a handle the session must act on, and every se
         // Its own requests: the one that makes the kernel call, and the one that answers it.
         yield* after({ requests: before + 2, told: toldBefore }, during, 3 * SECOND)
       })
+    /** A tool for a call, two in three of them routine. */
+    const drawnTool = () => {
+      if (draw(3) > 0) return ROUTINE[draw(ROUTINE.length)] ?? "queue"
+      return OTHERS[draw(OTHERS.length)] ?? "webfetch"
+    }
     const steps: ReadonlyArray<Effect.Effect<unknown, unknown>> = [
       // A turn whose cell leaves one to three calls running.
-      Effect.suspend(() => prompted(`Run cut ${Array.from({ length: 1 + draw(3) }, () => (draw(3) > 0 ? ROUTINE : OTHERS)[draw(3)] ?? "queue").join(",")}`)),
+      Effect.suspend(() => prompted(`Run cut ${Array.from({ length: 1 + draw(3) }, drawnTool).join(",")}`)),
       // One of them ends while the session is idle.
       Effect.suspend(() => Effect.forEach(open().slice(draw(2)).slice(0, 1), (call) => unasked(settle(call)))),
       // One or more end together.
@@ -182,7 +193,7 @@ seeded("a turn starts exactly for a handle the session must act on, and every se
             yield* world.advance(SECOND)
             yield* Effect.forEach(open().slice(0, 1 + draw(2)), settle)
             yield* world.advance(SECOND)
-            yield* Deferred.succeed(gate, undefined)
+            yield* Deferred.done(gate, Exit.void)
           })
           yield* prompted("Run hold", ends)
         }),
