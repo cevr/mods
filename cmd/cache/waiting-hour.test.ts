@@ -1,15 +1,16 @@
-// The waiting implementor's hour as it fires in the field (daily riff 2026-12-21): an implementor subagent starts
-// background work from a tool call (a shell a kernel cell started, a Code Mode job, a child subagent), answers the
-// call's result in one more step and ends its turn (finish stop) while the work runs; the work's end wakes it 26.6
-// minutes later. The cache that wait has to keep is the one the turn's LAST request wrote, so the requests sent while
-// the work is pending ask for the hour, not only the request after the wake (the hour chosen at the turn's end
-// reaches only the request after the wait, when the five-minute cache is gone).
+// The hour from the first request (daily riff 2026-12-21, round 3): an implementor or verifier subagent asks for the
+// 1 h lifetime from its first request, at any prompt size, where its provider offers it, and keeps it. A lifetime
+// switch on a live cache rewrites the whole prompt (13 of 13 ledger rows), so neither a grant at a turn's end or at a
+// step nor the pool's 80k size rule may switch such a session. Roots, other subagents, an explicit lifetime (the
+// subagent tool's cacheLifetime lever) and providers without the hour keep today's rules.
 //
 // The plugin runs whole (`make`, cmd/cache/server.ts) on a stand-in host that orders things as the fork does: each
-// step runs `experimental.step` (packages/core/src/session/runner/llm.ts `recordStep`), then the pool names the
-// lifetime from the session's metadata at `model.request` (cmd/pool/server.ts `cacheTerms`, a fresh
-// `session.get`, the pool's own `chosenLifetime`), and the request's breakpoints carry it; a job's start and end are
-// `experimental.job.updated` (packages/schema/src/job.ts, `sessionID` its owner); the idle lists the work still running.
+// step runs `experimental.step` (packages/core/src/session/runner/llm.ts `recordStep`, the first step's too), then
+// the pool names the lifetime at `model.request` (cmd/pool/server.ts `cacheTerms`: a fresh `session.get`, the
+// session's chosen lifetime from its metadata first, else its agent's five minutes, earning the hour once its prompt
+// has grown to 80k and losing it below: `requestCache`'s `grown`), and the request's breakpoints carry it; a job's
+// start and end are `experimental.job.updated`; the idle lists the work still running. The field replay of round 1
+// (an implementor whose turn ends while its work runs, woken 26.6 minutes later) still reads the hour's cache.
 import { describe, expect } from "bun:test"
 import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Option, PubSub, Schema, Stream } from "effect"
@@ -41,13 +42,20 @@ interface HostEvent {
 const MINUTE = 60_000
 const ROOT = "ses_root_a"
 const CHILD = "ses_impl_a"
+const VERIFIER = "ses_verify_a"
+const WORKER = "ses_worker_a"
+const EXPLICIT = "ses_impl_five"
+const OTHER_PROVIDER = "ses_impl_openai"
 const GRANDCHILD = "ses_grand_a"
 const PROMPT = 120_000
+/** The pool's size rule: a session on its agent's lifetime earns the hour once its prompt has grown to this. */
+const GROWN_AT = 80_000
 const MODEL = { providerID: "anthropic", id: "claude-x" }
 
 interface Rec {
   readonly parentID?: string
   readonly agent: string
+  readonly model: { readonly providerID: string; readonly id: string }
   metadata: Record<string, Schema.Json>
 }
 
@@ -61,10 +69,17 @@ const start = (ledger: Memory.MemoryLedger) =>
     const hooks = new Map<string, Array<Hook>>()
     const storage = new Map<string, Schema.Json>()
     const records = new Map<string, Rec>([
-      [ROOT, { agent: "orchestrator", metadata: {} }],
-      [CHILD, { parentID: ROOT, agent: "implementor", metadata: {} }],
-      [GRANDCHILD, { parentID: CHILD, agent: "worker", metadata: {} }],
+      [ROOT, { agent: "orchestrator", model: MODEL, metadata: {} }],
+      [CHILD, { parentID: ROOT, agent: "implementor", model: MODEL, metadata: {} }],
+      [VERIFIER, { parentID: ROOT, agent: "verifier", model: MODEL, metadata: {} }],
+      [WORKER, { parentID: ROOT, agent: "worker", model: MODEL, metadata: {} }],
+      // The subagent tool's lever chose five minutes for it before its first request.
+      [EXPLICIT, { parentID: ROOT, agent: "implementor", model: MODEL, metadata: { cacheTTL: "5m" } }],
+      [OTHER_PROVIDER, { parentID: ROOT, agent: "implementor", model: { providerID: "openai", id: "gpt-x" }, metadata: {} }],
+      [GRANDCHILD, { parentID: CHILD, agent: "worker", model: MODEL, metadata: {} }],
     ])
+    /** Each session's newest step's prompt, as the pool sizes it. */
+    const prompts = new Map<string, number>()
     const recordOf = (sessionID: string) => Option.fromUndefinedOr(records.get(sessionID))
     const events = yield* PubSub.unbounded<HostEvent>()
     const ctx: Plugin.Context = Object.assign(Object.create(null), {
@@ -82,7 +97,6 @@ const start = (ledger: Memory.MemoryLedger) =>
               Effect.succeed({
                 id: sessionID,
                 ...rec,
-                model: MODEL,
                 time: { created: DateTime.makeUnsafe(0), updated: DateTime.makeUnsafe(0), idle: DateTime.makeUnsafe(1) },
               }),
           }),
@@ -130,8 +144,11 @@ const start = (ledger: Memory.MemoryLedger) =>
         steps += 1
         yield* run("experimental.step", { sessionID, first: false, messages: [] })
         const agent = Option.getOrElse(Option.map(recordOf(sessionID), (rec) => rec.agent), () => "build")
-        const ttl = Option.getOrElse(Option.flatMap(recordOf(sessionID), (rec) => chosenLifetime(rec.metadata)), () => "5m")
-        const scope = { sessionID, agent, model: MODEL, kind: "primary" }
+        const grown = Option.getOrElse(Option.fromUndefinedOr(prompts.get(sessionID)), () => 0) >= GROWN_AT
+        const own = Option.getOrElse(Option.liftPredicate("1h", () => grown), () => "5m")
+        const ttl = Option.getOrElse(Option.flatMap(recordOf(sessionID), (rec) => chosenLifetime(rec.metadata)), () => own)
+        const model = Option.getOrElse(Option.map(recordOf(sessionID), (rec) => rec.model), () => MODEL)
+        const scope = { sessionID, agent, model, kind: "primary" }
         yield* run("model.request", { ...scope, headers: { [CACHE_TTL_HEADER]: ttl } })
         const body = encodeBody({
           system: [{ type: "text", text: "You are an implementor.", cache_control: { type: "ephemeral", ttl } }],
@@ -141,9 +158,11 @@ const start = (ledger: Memory.MemoryLedger) =>
         yield* run("http.request", { ...scope, request })
         yield* run("http.response", { ...scope, request, response: new Response("", { status: 200 }) })
         yield* emit("session.step.ended", { sessionID, assistantMessageID: `msg_${steps}`, tokens: { input: 100, cache: { read, write } } })
+        prompts.set(sessionID, 100 + read + write)
         return ttl
       })
-    return { run, emit, step }
+    const metadataOf = (sessionID: string) => Option.map(recordOf(sessionID), (rec) => rec.metadata)
+    return { run, emit, step, metadataOf }
   })
 
 /** The background work `owner` starts from a tool call, as the job registry lists it and as its idle does. */
@@ -189,9 +208,8 @@ const replayField = (sessionID: string, work: Work) =>
 const theHour = (work: Work) =>
   Effect.gen(function* () {
     const { first, last, woken, lines } = yield* replayField(CHILD, work)
-    // Nothing ran yet at its first step: its own five minutes.
-    expect(first).toBe("5m")
-    // The step that answered the call and ended the turn: the work runs, so this request asks for the hour.
+    // The hour from its first request: no switch at the step that starts the work, none after the wake.
+    expect(first).toBe("1h")
     expect(last).toBe("1h")
     expect(woken).toBe("1h")
     // The ledger: after the 26.6-minute wait the request read the hour's cache; no rewrite.
@@ -199,7 +217,7 @@ const theHour = (work: Work) =>
     expect(lines.at(2)).toMatchObject({ previousBreakpoints: [{ scope: "system", ttlMs: 3_600_000 }] })
   })
 
-describe("the waiting implementor's hour in the field", () => {
+describe("the waiting implementor's hour in the field (round 1's replay)", () => {
   it.effect("an implementor whose turn ends while a shell a kernel cell started runs writes its last request at the hour and reads it after the wake", () =>
     theHour(shell(CHILD)))
   it.effect("an implementor whose turn ends while a Code Mode job runs writes its last request at the hour and reads it after the wake", () =>
@@ -209,13 +227,120 @@ describe("the waiting implementor's hour in the field", () => {
 
   it.effect("a root whose work runs is left to its own lifetime", () =>
     Effect.gen(function* () {
-      const { last } = yield* replayField(ROOT, shell(ROOT))
-      expect(last).toBe("5m")
+      const { first, last } = yield* replayField(ROOT, shell(ROOT))
+      expect(first).toBe("5m")
+      // Its prompt has grown past 80k: the pool's size rule, as today.
+      expect(last).toBe("1h")
     }))
 
   it.effect("the ledger records whether work was pending at the turn's end, on the request after it", () =>
     Effect.gen(function* () {
       const { lines } = yield* replayField(CHILD, shell(CHILD))
       expect(lines.map((line) => Option.fromUndefinedOr(line.pendingAtTurnEnd))).toEqual([Option.none(), Option.none(), Option.some(true)])
+    }))
+})
+
+/** A run of steps on one session: each prompt `size` (read from the cache up to the one before, the rest written). */
+const stepsOf = (sessionID: string, sizes: ReadonlyArray<number>) =>
+  Effect.scoped(Effect.gen(function* () {
+    const ledger = Memory.make()
+    const host = yield* start(ledger)
+    yield* host.emit("session.execution.started", { sessionID })
+    const ttls: Array<string> = []
+    let before = 0
+    for (const size of sizes) {
+      const read = Math.min(before, size - 100)
+      ttls.push(yield* host.step(sessionID, read, size - 100 - read))
+      before = size
+    }
+    return { ttls, metadata: host.metadataOf(sessionID), lines: ledger.lines }
+  }))
+
+/** Sizes that cross 80k up and back down (a compaction). */
+const CROSSING = [40_000, 60_000, 85_000, 120_000, 50_000, 70_000, 90_000]
+
+describe("the hour from an implementor's or verifier's first request", () => {
+  it.effect("an implementor's first request and every later one carry the hour, across 80k either way", () =>
+    Effect.gen(function* () {
+      const { ttls, metadata } = yield* stepsOf(CHILD, CROSSING)
+      expect(ttls).toEqual(CROSSING.map(() => "1h"))
+      expect(metadata).toEqual(Option.some({ cacheTTL: "1h" }))
+    }))
+
+  it.effect("a verifier's too", () =>
+    Effect.gen(function* () {
+      const { ttls } = yield* stepsOf(VERIFIER, CROSSING)
+      expect(ttls).toEqual(CROSSING.map(() => "1h"))
+    }))
+
+  it.effect("a root and another subagent keep today's rules: five minutes, the hour from 80k, five again below", () =>
+    Effect.gen(function* () {
+      const today = ["5m", "5m", "5m", "1h", "1h", "5m", "5m"]
+      const root = yield* stepsOf(ROOT, CROSSING)
+      expect(root.ttls).toEqual(today)
+      expect(root.metadata).toEqual(Option.some({}))
+      const worker = yield* stepsOf(WORKER, CROSSING)
+      expect(worker.ttls).toEqual(today)
+      expect(worker.metadata).toEqual(Option.some({}))
+    }))
+
+  it.effect("an explicit lifetime from the lever still wins", () =>
+    Effect.gen(function* () {
+      const { ttls, metadata } = yield* stepsOf(EXPLICIT, CROSSING)
+      expect(ttls).toEqual(CROSSING.map(() => "5m"))
+      expect(metadata).toEqual(Option.some({ cacheTTL: "5m" }))
+    }))
+
+  it.effect("a provider without the hour is left alone", () =>
+    Effect.gen(function* () {
+      const { metadata } = yield* stepsOf(OTHER_PROVIDER, CROSSING)
+      expect(metadata).toEqual(Option.some({}))
+    }))
+
+  // Over any run of steps, job starts and ends, idles with and without work, waits under the hour and prompts
+  // crossing 80k either way (each run drawn from its seed), the session's lifetime never changes: every request asks
+  // for the hour and carries the breakpoints the one before it carried, so no request switches a live cache.
+  it.effect("over any run of steps, jobs, idles, waits and sizes an implementor's or verifier's lifetime never changes", () =>
+    Effect.gen(function* () {
+      for (let seed = 1; seed <= 24; seed++) {
+        const sessionID = Option.getOrElse(Option.liftPredicate(CHILD, () => seed % 2 === 0), () => VERIFIER)
+        const ledger = Memory.make()
+        const ttls = yield* Effect.scoped(Effect.gen(function* () {
+          const host = yield* start(ledger)
+          let state = seed * 2_654_435_761
+          const draw = (n: number) => {
+            state = (Math.imul(state, 1_103_515_245) + 12_345) >>> 0
+            return state % n
+          }
+          const asked: Array<string> = []
+          let before = 0
+          let job = 0
+          yield* host.emit("session.execution.started", { sessionID })
+          for (let action = 0; action < 30; action++) {
+            const pick = draw(6)
+            if (pick <= 1) {
+              const size = 20_000 + draw(180) * 1_000
+              const read = Math.min(before, size - 100)
+              asked.push(yield* host.step(sessionID, read, size - 100 - read))
+              before = size
+            } else if (pick === 2) {
+              job += 1
+              yield* host.emit("experimental.job.updated", { info: { ...shell(sessionID).job, id: `job_${job}`, status: "running", time: { started: 0 } } })
+            } else if (pick === 3) {
+              yield* host.emit("experimental.job.updated", { info: { ...shell(sessionID).job, id: `job_${job}`, status: "completed", time: { started: 0, completed: 1 } } })
+            } else if (pick === 4) {
+              yield* host.run("experimental.idle", { sessionID, background: Option.toArray(Option.liftPredicate(shell(sessionID).idle, () => draw(2) === 0)) })
+              yield* host.emit("session.execution.succeeded", { sessionID })
+              yield* host.emit("session.execution.started", { sessionID })
+            } else {
+              yield* TestClock.adjust((1 + draw(55)) * MINUTE)
+            }
+          }
+          return asked
+        }))
+        expect(ttls.every((ttl) => ttl === "1h")).toBe(true)
+        for (const line of ledger.lines)
+          expect(Option.getOrElse(Option.fromUndefinedOr(line.previousBreakpoints), () => line.breakpoints)).toEqual(line.breakpoints)
+      }
     }))
 })

@@ -1,0 +1,9 @@
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":0,"write":100000,"cause":"first","at":1797813600000,"sessionID":"ses_fixture_d","agent":"implementor","ttlMs":300000}
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":0,"write":100000,"cause":"unchanged","at":1797813660000,"sessionID":"ses_fixture_d","agent":"implementor","ttlMs":3600000,"gapMs":60000}
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":0,"write":100000,"cause":"first","at":1797814800000,"sessionID":"ses_fixture_a","agent":"implementor","ttlMs":300000}
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":0,"write":90000,"cause":"unchanged","at":1797814860000,"sessionID":"ses_fixture_a","agent":"implementor","ttlMs":3600000,"gapMs":60000}
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":99000,"write":1000,"cause":"hit","at":1797814980000,"sessionID":"ses_fixture_a","agent":"implementor","ttlMs":3600000,"gapMs":120000}
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":0,"write":100000,"cause":"first","at":1797815040000,"sessionID":"ses_fixture_b","agent":"verifier","ttlMs":300000}
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":0,"write":100000,"cause":"expired","at":1797815640000,"sessionID":"ses_fixture_b","agent":"verifier","ttlMs":3600000,"gapMs":600000}
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":0,"write":100000,"cause":"first","at":1797815100000,"sessionID":"ses_fixture_c","agent":"worker","ttlMs":3600000}
+{"host":"fixture","kind":"primary","model":"anthropic/claude-x","prompt":100000,"read":0,"write":70000,"cause":"unchanged","at":1797816900000,"sessionID":"ses_fixture_c","agent":"worker","ttlMs":300000,"gapMs":1800000}
