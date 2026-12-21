@@ -53,7 +53,7 @@ describe.skipIf(!fork)("a subagent latched on the pace (OPENCODE_DEV)", () => {
 
   test("its unit is at new, held by its spent window until it opens, and the dock counts it", kept.test(() => {
     // A held row names its hold's cause (f592ddf3) and says how long is left, never a clock time (f30f8c04).
-    expect(rows(frames["latch-latched"])).toEqual([expect.stringMatching(/^Check the export  ●──◆──○  implement {2}(?:gpt-sim-model {2})? *\d[\dhms ]* {2}held: scripted 5h window is full · (?:\d+[dhms](?: \d+[hm])? left|due now)$/)])
+    expect(rows(frames["latch-latched"])).toEqual([expect.stringMatching(/^Check the export  ●──◆──○  implement {2}(?:gpt-sim-model m… {2})? *\d[\dhms ]* {2}held: scripted 5h window is full · (?:\d+[dhms](?: \d+[hm])? left|due now)$/)])
     expect(frames["latch-latched"].some((line) => line.includes("◆ 1 subagent"))).toBe(true)
   }))
 
