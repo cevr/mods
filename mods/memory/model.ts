@@ -12,8 +12,9 @@
 //   copy sends a session the digest it sent before, even when the store fails
 //   a write (it keeps trying to keep it), and holds an unkept digest on the
 //   session itself (`Sessions.hold`) for a copy that starts after a restart,
-//   so a store fault never changes the cached prefix.
-import { Clock, Context, Effect, Layer, Option } from "effect"
+//   so a store fault never changes the cached prefix. A subagent has none: its
+//   brief carries what it needs, and it can search.
+import { Clock, Context, Effect, Layer, Option, Result } from "effect"
 import { digestOf, LIMITS, type Limits } from "./digest.ts"
 import { DEFAULT_RESULTS, type ForgetInput, MAX_RESULTS, type Saved, type SaveInput, type SearchInput } from "./notebook.ts"
 import {
@@ -54,7 +55,7 @@ export class MemoryModel extends Context.Service<
     readonly save: (sessionID: string, input: SaveInput, ref?: Option.Option<string>, range?: Option.Option<string>) => Effect.Effect<Saved, EmptyNote | NoteTooLong | NoteNotFound | SubagentWrite | Failure>
     readonly search: (sessionID: string, input: SearchInput) => Effect.Effect<ReadonlyArray<Note>, EmptyQuery | Failure>
     readonly forget: (sessionID: string, input: ForgetInput) => Effect.Effect<Note, NoteNotFound | SubagentWrite | Failure>
-    /** The session's digest, empty when it has none. The same text every time for one session. */
+    /** The session's digest, empty when it has none, as a subagent never has. The same text every time for one session. */
     readonly digest: (sessionID: string) => Effect.Effect<string, Failure>
   }
 >()("dotfiles-opencode/memory/MemoryModel") {}
@@ -150,14 +151,20 @@ export const layer = (limits: Limits = LIMITS) =>
       const digest = Effect.fn("MemoryModel.digest")(function* (sessionID: string) {
         const known = Option.fromNullishOr(sent.get(sessionID))
         if (Option.isSome(known)) return known.value
+        const read = yield* Effect.result(sessions.facts(sessionID))
+        if (Result.isSuccess(read) && read.success.child) {
+          sent.set(sessionID, "")
+          return ""
+        }
         const now = yield* Clock.currentTimeMillis
         // Kept by another copy or before a restart: a read, which needs no write.
         const stored = yield* store.keptDigest(sessionID).pipe(Effect.orElseSucceed(() => Option.none<string>()))
         if (Option.isSome(stored)) {
-          sent.set(sessionID, stored.value)
+          // Remembered only once the host says the session is a root: an earlier version kept digests for subagents too.
+          if (Result.isSuccess(read)) sent.set(sessionID, stored.value)
           return stored.value
         }
-        const facts = yield* sessions.facts(sessionID)
+        const facts = yield* Effect.fromResult(read)
         // Sent before while the store could not keep it, and held on the session: kept now if the store can, and sent
         // whatever it answers.
         if (Option.isSome(facts.held)) {

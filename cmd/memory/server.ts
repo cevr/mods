@@ -10,10 +10,10 @@
  *   session saves and forgets.
  * - The `context`, `compaction` and `generate` hooks (every request that sends
  *   the session's conversation: a primary one, a compaction's summary, a
- *   generate on the session's context): the session's digest, chosen at its
+ *   generate on the session's context): a root session's digest, chosen at its
  *   first request and kept in the file, goes last in the system prompt, the
  *   same text on every request of the session so the cached prefix holds. A
- *   title request, on a prompt of its own, gets none.
+ *   title request, on a prompt of its own, gets none, nor does a subagent's session.
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
  * - `path`: the SQLite file; default `$XDG_STATE_HOME/opencode-memory/memory.db`.
