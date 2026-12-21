@@ -60,6 +60,10 @@ export const commandOf = (input: QueueInput): Effect.Effect<Command, UnclearChan
   return Effect.succeed(PatchQueue.make({ upsert: input.upsert ?? [], remove: input.remove ?? [] }))
 }
 
+/** Whether the tool's input asks for no change, so the call reads the queue. */
+export const isRead = (input: QueueInput): boolean =>
+  Option.isNone(Option.fromUndefinedOr(input.set)) && [input.upsert, input.remove].every((asked) => Arr.fromNullishOr(asked).flat().length === 0)
+
 const duplicate = (ids: ReadonlyArray<string>) => ids.find((id, index) => ids.indexOf(id) !== index)
 
 const same = (left: ReadonlyArray<Item>, right: ReadonlyArray<Item>) => JSON.stringify(left) === JSON.stringify(right)
@@ -189,6 +193,23 @@ export const namedOf = (command: Command): ReadonlySet<string> => {
 }
 
 const sameItem = Schema.toEquivalence(Item)
+
+/** What a write did to the list: the items new or different, as they now stand, and the ids of those gone. */
+export interface Difference {
+  readonly written: ReadonlyArray<Item>
+  readonly removed: ReadonlyArray<string>
+}
+
+/** What differs between two lists of items; an item only moved does not. */
+export const differenceOf = (before: ReadonlyArray<Item>, after: ReadonlyArray<Item>): Difference => {
+  const was = new Map(before.map((item) => [item.id, item]))
+  const now = new Set(after.map((item) => item.id))
+  return {
+    written: after.filter((item) => !Option.exists(Option.fromUndefinedOr(was.get(item.id)), (old) => sameItem(old, item))),
+    removed: Arr.fromIterable(was.keys()).filter((id) => !now.has(id)),
+  }
+}
+
 const sameTouched = Schema.toEquivalence(Schema.Record(Schema.String, Schema.Number))
 
 /** Whether two snapshots keep the same touch times; none counts as no times. */
