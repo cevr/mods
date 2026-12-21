@@ -70,7 +70,7 @@ import { handedBack } from "./session-reports.ts"
 import { AGY, isStep } from "./described.ts"
 import {
   type CodexNeverImplements,
-  type NeverStarts,
+  NeverStarts,
   FinishSubagent,
   type Hold,
   OpenLatch,
@@ -501,9 +501,13 @@ export const layer = (config: Config) =>
        * A follow-up's pace, on the model its child runs on: the pool's only, as its requests' dispatch would answer
        * (a Codex child keeps the Codex admission's own boundary, which counts starts). None when nothing paces it.
        */
-      const followUpOf = Effect.fnUntraced(function* (sessionID: string, agent: string, model?: string, force = false) {
+      const followUpOf = Effect.fnUntraced(function* (sessionID: string, child: string, agent: string, model?: string, force = false) {
         const ref = yield* Option.match(Option.fromUndefinedOr(parseModel(model)), {
-          onNone: () => models.base(sessionID, agent).pipe(Effect.map(Option.fromUndefinedOr)),
+          onNone: () =>
+            Effect.flatMap(models.current(child), Option.match({
+              onNone: () => Effect.map(models.base(sessionID, agent), Option.fromUndefinedOr),
+              onSome: (current) => Effect.succeed(Option.some(current)),
+            })),
           onSome: (named) => Effect.succeed(Option.some(named)),
         })
         const pooled = Option.filter(ref, (each) => !Option.exists(Option.fromUndefinedOr(config.codex), (codex) => codex.providers.includes(each.providerID)))
@@ -573,6 +577,39 @@ export const layer = (config: Config) =>
         return yield* at(Option.getOrElse(Option.fromUndefinedOr(effort("verifier")), () => ""))
       })
 
+      /**
+       * The model a new start naming none runs on by its agent's own config, when that names a family (owner,
+       * 2026-12-21: "opus always uses the latest"): the family's newest now, at the config's variant, else the role's
+       * effort. None when it names none or a full model id. With none of the family offered the start is refused at
+       * once, never latched and never moved to another family.
+       */
+      const familyModelOf = Effect.fnUntraced(function* (sessionID: string, agent: string) {
+        const own = yield* models.configured(sessionID, agent, isRole(agent) ? effort(agent) : undefined)
+        if (Option.isNone(own) || own.value._tag === "Model") return Option.none<string>()
+        const { family, provider, newest } = own.value
+        if (Option.isSome(newest)) return Option.some(formatRef(newest.value))
+        return yield* new NeverStarts({
+          reason: `the ${agent} is configured to run on the newest ${family} model of provider ${provider}, and the host offers no ${family} model there`,
+        })
+      })
+
+      /** A stored model as a call names it: the host reads one stored with no variant back as `default`, which it refuses in a call. */
+      const keptRef = (stored: ModelRef) => formatRef(stored.variant === "default" ? { providerID: stored.providerID, id: stored.id } : stored)
+
+      /**
+       * The Opus a verifier's own config names: its family's newest, or its full model id at the role's effort. None
+       * when it names no model, or one verification does not admit.
+       */
+      const configuredVerifier = Effect.fnUntraced(function* (parent: string, allowed: (model: string) => boolean) {
+        const family = yield* familyModelOf(parent, "verifier")
+        if (Option.isSome(family)) return Option.filter(family, allowed)
+        const own = yield* models.configured(parent, "verifier")
+        if (Option.isNone(own) || own.value._tag !== "Model") return Option.none<string>()
+        const { ref } = own.value
+        const at = yield* models.at(parent, `${ref.providerID}/${ref.id}`, effort("verifier"))
+        return Option.filter(Option.some(at ?? formatRef(ref)), allowed)
+      })
+
       /** All verifier routes pin an allowed model before asking the pace or handing a call to the host. */
       const verifierModelOf = Effect.fnUntraced(function* (
         parent: string,
@@ -586,6 +623,8 @@ export const layer = (config: Config) =>
           return yield* new VerificationRequiresOpus({ requested: requested.value })
         }
         if (Option.isSome(previous) && allowed(previous.value)) return previous.value
+        const own = yield* configuredVerifier(parent, allowed)
+        if (Option.isSome(own)) return own.value
         const { providers, family } = policy.primary
         const level = Option.getOrElse(Option.fromUndefinedOr(effort("verifier")), () => "")
         const newest = yield* models.newest(parent, providers, family, level)
@@ -658,8 +697,19 @@ export const layer = (config: Config) =>
           let prior = Option.none<string>()
           if (child) prior = yield* storedVerifierModel(call.sessionID, child)
           model = yield* verifierModelOf(call.sessionID, policy, prior, Option.fromUndefinedOr(asks)).pipe(
-            Effect.tapError((rejection) => deny(call, SUBAGENT, verificationRefusal(rejection), Option.some(routed.agent))),
+            Effect.tapError((rejection) => deny(call, SUBAGENT, whyOf(rejection), Option.some(routed.agent))),
           )
+        }
+        if (fresh && model === undefined && !external) {
+          model = Option.getOrUndefined(
+            yield* familyModelOf(call.sessionID, routed.agent).pipe(Effect.tapError((rejection) => deny(call, SUBAGENT, whyOf(rejection), Option.some(routed.agent)))),
+          )
+        }
+        // A follow-up on another agent keeps its child's model when that agent's config names a family: the host would
+        // switch the child to the family's name, which is no model.
+        if (child !== undefined && model === undefined && childAgent !== routed.agent) {
+          const own = yield* models.configured(call.sessionID, routed.agent)
+          if (Option.exists(own, (each) => each._tag === "Family")) model = Option.getOrUndefined(Option.map(yield* models.current(child), keptRef))
         }
         if (child === undefined && level !== undefined && level !== "" && model === undefined) {
           const variant = yield* models.variant(call.sessionID, routed.agent, level)
@@ -684,7 +734,7 @@ export const layer = (config: Config) =>
         const following = Option.filter(Option.fromUndefinedOr(child), () => !resting && !external)
         const followed = yield* Option.match(following, {
           onNone: () => Effect.succeed(Option.none<Effect.Success<ReturnType<typeof paceOf>>>()),
-          onSome: () => followUpOf(call.sessionID, routed.agent, model, forceAsk.forced),
+          onSome: (each) => followUpOf(call.sessionID, each, routed.agent, model, forceAsk.forced),
         })
         const hold = Option.getOrUndefined(Option.orElse(Option.fromUndefinedOr(paced?.hold), () => Option.flatMap(followed, (each) => Option.fromUndefinedOr(each.hold))))
         // The model it would run on, named.
@@ -911,14 +961,14 @@ export const layer = (config: Config) =>
         let primary = Option.getOrUndefined(off.model)
         if (policy.kind === "verification" && !ran) {
           const chosen = yield* Effect.result(verifierModelOf(latch.parent, policy, off.model, Option.none()))
-          if (chosen._tag === "Failure") return { outcome: "failed", message: verificationRefusal(chosen.failure) }
+          if (chosen._tag === "Failure") return { outcome: "failed", message: whyOf(chosen.failure) }
           primary = chosen.success
         }
         // A continued round asks its follow-up's pace (the pool's, counting no new start), a new one a new agent's.
         let paced: Effect.Success<ReturnType<typeof paceOf>> | undefined
         // A latch of a forced start opens forced (its context keeps the force only for an orchestrator's start).
         const force = latch.context.force === true
-        if (!resting && !ran && continued) paced = Option.getOrUndefined(yield* followUpOf(latch.parent, latch.agent, primary, force))
+        if (!resting && !ran && continued) paced = Option.getOrUndefined(yield* followUpOf(latch.parent, latch.child, latch.agent, primary, force))
         if (!resting && !ran && !continued) paced = yield* paceOf(latch.parent, latch.agent, primary, force)
         let asked: Asked = { ...paced?.asked }
         const reason = Schema.decodeUnknownOption(Reason)(latch.context.reason)

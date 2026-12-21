@@ -1,10 +1,10 @@
 // The model a new subagent runs on, read from OpenCode: the agent's own
-// model, else its parent session's, else (a session that never chose one)
+// model (or the newest of the family it names), else its parent session's, else (a session that never chose one)
 // the default, as the subagent tool picks it. A lookup that fails answers
 // undefined, and the call runs as it would have.
 import { Effect, Layer, Option } from "effect"
 import type { ModelRef } from "../pace.ts"
-import { Models, type Offered } from "../service.ts"
+import { type Configured, Models, type Offered } from "../service.ts"
 
 export type { Offered }
 
@@ -55,12 +55,48 @@ const partsOf = (model: string) => {
 const named = (item: Offered, variant: Option.Option<string>) =>
   `${item.providerID}/${item.id}${Option.getOrElse(Option.map(Option.filter(variant, (wanted) => item.variants.some((each) => each.id === wanted)), (wanted) => `#${wanted}`), () => "")}`
 
+/** The newest model of `family` on one of `providers`: the latest release, never a deprecated one nor a mode of another. */
+const newestOf = (offered: ReadonlyArray<Offered>, providers: ReadonlyArray<string>, family: string) =>
+  Option.fromUndefinedOr(
+    offered
+      .filter((item) => providers.includes(item.providerID) && item.family === family && item.status !== "deprecated" && standard(item))
+      .toSorted(newer)[0],
+  )
+
+/** The first of `variants` that is named, when `item` offers it. */
+const variantOf = (item: Offered, ...variants: ReadonlyArray<string | undefined>) => {
+  const wanted = variants.find((each) => each !== undefined && each !== "")
+  return item.variants.some((each) => each.id === wanted) ? wanted : undefined
+}
+
+/** An agent's own model read against the catalog: the model it names, else the family of that name (service.ts `Configured`). */
+const configuredAs = (own: ModelRef, offered: ReadonlyArray<Offered>, variant: string | undefined): Configured => {
+  if (offered.some((item) => item.providerID === own.providerID && item.id === own.id)) return { _tag: "Model", ref: own }
+  const newest = Option.map(newestOf(offered, [own.providerID], own.id), (item): ModelRef => {
+    const at = variantOf(item, own.variant, variant)
+    return { providerID: item.providerID, id: item.id, ...(at === undefined ? {} : { variant: at }) }
+  })
+  return { _tag: "Family", provider: own.providerID, family: own.id, newest }
+}
+
 export const layer = (port: Port) => {
+  const configured = Effect.fnUntraced(function* (directory: string, agentID: string, variant?: string) {
+    const own = Option.fromNullishOr(yield* port.agentModel(agentID, directory).pipe(orNone))
+    if (Option.isNone(own)) return Option.none<Configured>()
+    const offered = Option.fromNullishOr(yield* port.offered(directory).pipe(orNone))
+    return Option.some(Option.match(offered, {
+      onNone: (): Configured => ({ _tag: "Model", ref: own.value }),
+      onSome: (items) => configuredAs(own.value, items, variant),
+    }))
+  })
   const base = Effect.fnUntraced(function* (sessionID: string, agentID: string) {
     const parent = yield* port.session(sessionID)
-    const own = yield* port.agentModel(agentID, parent.directory).pipe(orNone)
-    const model = own ?? parent.model ?? (yield* port.defaultModel(parent.directory))
-    return { directory: parent.directory, model }
+    const own = yield* configured(parent.directory, agentID)
+    if (Option.isSome(own)) {
+      const model = own.value._tag === "Model" ? own.value.ref : Option.getOrUndefined(own.value.newest)
+      return { directory: parent.directory, model }
+    }
+    return { directory: parent.directory, model: parent.model ?? (yield* port.defaultModel(parent.directory)) }
   })
   /** What `read` makes of `model` as the host offers it, with the whole offer and the variant it named; none when not offered or unread. */
   const offeredAs = (sessionID: string, model: string, read: (item: Offered, offered: ReadonlyArray<Offered>, variant: Option.Option<string>) => Option.Option<string>) =>
@@ -78,6 +114,10 @@ export const layer = (port: Port) => {
     base: Effect.fn("Models.base")(function* (sessionID: string, agentID: string) {
       return (yield* base(sessionID, agentID)).model
     }, orNone),
+    configured: Effect.fn("Models.configured")(function* (sessionID: string, agentID: string, variant?: string) {
+      const { directory } = yield* port.session(sessionID)
+      return yield* configured(directory, agentID, variant)
+    }, Effect.catchCause(() => Effect.succeed(Option.none<Configured>()))),
     variant: Effect.fn("Models.variant")(function* (sessionID: string, agentID: string, variant: string) {
       const { directory, model } = yield* base(sessionID, agentID)
       if (model === undefined) return undefined
@@ -89,12 +129,7 @@ export const layer = (port: Port) => {
     newest: Effect.fn("Models.newest")(function* (sessionID: string, providers: ReadonlyArray<string>, family: string, variant: string) {
       const { directory } = yield* port.session(sessionID)
       const offered = yield* port.offered(directory)
-      const found = offered
-        .filter((item) => providers.includes(item.providerID) && item.family === family && item.status !== "deprecated" && standard(item))
-        .toSorted(newer)[0]
-      if (found === undefined) return undefined
-      const at = found.variants.some((item) => item.id === variant) ? `#${variant}` : ""
-      return `${found.providerID}/${found.id}${at}`
+      return Option.getOrUndefined(Option.map(newestOf(offered, providers, family), (found) => named(found, Option.some(variant))))
     }, orNone),
     at: Effect.fn("Models.at")(function* (sessionID: string, model: string, variant: string | undefined) {
       const slash = model.indexOf("/")

@@ -30,7 +30,7 @@ const base = (port: Partial<OpenCodeModels.Port>) =>
           session: () => Effect.succeed({ directory: "/work", model: session }),
           agentModel: () => Effect.succeed<ModelRef | undefined>(own),
           defaultModel: () => Effect.succeed<ModelRef | undefined>(fallback),
-          offered: () => Effect.succeed([]),
+          offered: () => Effect.succeed([{ ...own, variants: [] }]),
           ...port,
         }),
       ),
@@ -43,6 +43,21 @@ test("the agent's own model, else the session's, else the default", async () => 
   expect(await base({ agentModel: () => Effect.succeed(undefined), session: () => Effect.succeed({ directory: "/work" }) })).toEqual(
     fallback,
   )
+})
+
+test("the agent's own model given as a family is its newest at its variant; none offered is none, never the session's", async () => {
+  const family = { ...own, variant: "high" }
+  const opus = (id: string, released: number) => ({ providerID: "anthropic", id, family: "claude-opus", time: { released }, variants: [{ id: "high" }] })
+  const agentModel = () => Effect.succeed(family)
+  expect(await base({ agentModel, offered: () => Effect.succeed([opus("claude-opus-5-5", 1), opus("claude-opus-5-6", 2)]) })).toEqual({
+    providerID: "anthropic",
+    id: "claude-opus-5-6",
+    variant: "high",
+  })
+  expect(await base({ agentModel, offered: () => Effect.succeed([]) })).toBeUndefined()
+  // A model the catalog offers by that very name is that model, and an unread catalog tells no family from a model.
+  expect(await base({ agentModel, offered: () => Effect.succeed([opus("claude-opus", 1), opus("claude-opus-5-6", 2)]) })).toEqual(family)
+  expect(await base({ agentModel, offered: () => Effect.fail("no catalog") })).toEqual(family)
 })
 
 test("a session the host cannot read is none", async () => {
