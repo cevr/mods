@@ -1727,7 +1727,7 @@ describe("the ledger", () => {
         const root = yield* scratchRoot
         const published = yield* makePublished
         const plugin = yield* start({ sweepMinutes: 0 }, state, () => Layer.merge(testLayers(state, published, root)(), slow), false)
-        expect(Object.keys(plugin.hooks).sort()).toEqual(["experimental.model.resolve", "experimental.ws.handshake", "experimental.ws.send", "http.request", "http.response", "model.request", "retry"])
+        expect(Object.keys(plugin.hooks).sort()).toEqual(["experimental.idle", "experimental.model.resolve", "experimental.ws.handshake", "experimental.ws.send", "http.request", "http.response", "model.request", "retry"])
         yield* waitFor("the ledger read", () => scans > 0)
         const request = yield* Effect.forkChild(plugin.request("s1"))
         yield* settle
