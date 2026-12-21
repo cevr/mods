@@ -229,6 +229,7 @@ import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
 import * as RecordFileLive from "@dotfiles/opencode-orchestrate/filestore/record-file"
 import * as RetentionIndex from "@dotfiles/opencode-orchestrate/retention-index"
 import * as SqliteRecord from "@dotfiles/opencode-orchestrate/sqlite/record"
+import * as RecordMark from "@dotfiles/opencode-orchestrate/sqlite/record-mark"
 import { failureText, printed, type Printable, printable } from "@dotfiles/opencode-orchestrate/printable"
 import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
 import { answeredInput, decodeAnswered, decodeKept, keptSeenOf, questionSeenOf, Subagents } from "@dotfiles/opencode-orchestrate/asking"
@@ -383,7 +384,7 @@ export const memoryRecord: RecordLayer = () => Layer.mergeAll(MemoryRecord.layer
 
 /** The file `options.record` names when it names one (a test's scratch file, kept across a restart), else memory. */
 export const namedRecord: RecordLayer = (ctx, options) =>
-  Option.match(Option.fromUndefinedOr(options.record), { onNone: () => memoryRecord(ctx, options), onSome: (record) => Layer.mergeAll(SqliteRecord.layerScratch(record), Reasons.noEvidence, RecordFileLive.layer(Option.some(record))) })
+  Option.match(Option.fromUndefinedOr(options.record), { onNone: () => memoryRecord(ctx, options), onSome: (record) => Layer.mergeAll(SqliteRecord.layerScratch(record), Reasons.noEvidence, RecordMark.layerScratch(record)) })
 
 /** The outside systems the model runs on. */
 export type Externals =
