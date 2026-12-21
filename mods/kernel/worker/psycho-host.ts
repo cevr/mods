@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { tmpdir } from "node:os"
 import { Clock, ConfigProvider, Effect, FileSystem, Option, Path, Schema, Stdio, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Host, StreamingResponse } from "psychoscript/effect"
@@ -22,8 +23,16 @@ const caught = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.mapError(effe
 
 /** Whether a read asks for text: an encoding, as a name or as `{ encoding }`. */
 const isText = Schema.is(Schema.Union([Schema.String, Schema.Struct({ encoding: Schema.String })]))
-const Recursive = Schema.Struct({ recursive: Schema.optionalKey(Schema.Boolean) })
-const recursiveOf = (options: Arg) => Option.getOrElse(Option.flatMap(Schema.decodeUnknownOption(Recursive)(options), (each) => Option.fromUndefinedOr(each.recursive)), () => false)
+/** Whether a call's options set `recursive`, or `force`. */
+const isRecursive = Schema.is(Schema.Struct({ recursive: Schema.Literal(true) }))
+const isForced = Schema.is(Schema.Struct({ force: Schema.Literal(true) }))
+
+/** The access modes and copy flags of `node:fs` a cell can name, the same on every platform. */
+const CONSTANTS = { F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4, COPYFILE_EXCL: 1 }
+/** Whether `mode` (a number, or nothing) asks for `flag`. */
+const asks = (mode: Arg, flag: number) => (Number(mode ?? 0) & flag) !== 0
+/** A call the platform cannot make as asked. */
+const refused = (message: string) => Effect.fail(new Crossing({ name: "Error", message }))
 
 /** A file's stat as the program reads it. */
 const statOf = (info: FileSystem.File.Info) => ({
@@ -31,6 +40,7 @@ const statOf = (info: FileSystem.File.Info) => ({
   mtimeMs: Option.getOrElse(Option.map(info.mtime, (date) => date.getTime()), () => 0),
   isFile: Host.fn(() => info.type === "File"),
   isDirectory: Host.fn(() => info.type === "Directory"),
+  isSymbolicLink: Host.fn(() => info.type === "SymbolicLink"),
 })
 
 /** The file operations, each on a path under `directory`. */
@@ -54,33 +64,107 @@ const filesIn = (directory: string) => {
     append: (path: Arg, data: Arg) => put(path, data, "a"),
     exists: (path: Arg) => on(path, (fs, file) => fs.exists(file)),
     list: (path: Arg) => on(path, (fs, file) => fs.readDirectory(file)),
-    make: (path: Arg, options: Arg) => on(path, (fs, file) => fs.makeDirectory(file, { recursive: recursiveOf(options) })),
+    make: (path: Arg, options: Arg) => on(path, (fs, file) => fs.makeDirectory(file, { recursive: isRecursive(options) })),
     stat: (path: Arg) => on(path, (fs, file) => Effect.map(fs.stat(file), statOf)),
+    linkStat: (path: Arg) => on(path, (fs, file) => Effect.map(fs.lstat(file), statOf)),
+    real: (path: Arg) => on(path, (fs, file) => fs.realPath(file)),
+    access: (path: Arg, mode: Arg) => {
+      if (asks(mode, CONSTANTS.X_OK)) return refused("access: a cell cannot check X_OK; run `test -x` with tools.shell")
+      return on(path, (fs, file) => fs.access(file, { readable: asks(mode, CONSTANTS.R_OK), writable: asks(mode, CONSTANTS.W_OK) }))
+    },
+    copy: (from: Arg, to: Arg, mode: Arg) => {
+      if (asks(mode, CONSTANTS.COPYFILE_EXCL)) return refused("copyFile: a cell cannot copy with COPYFILE_EXCL; run `cp -n` with tools.shell")
+      return on(from, (fs, file) => Effect.flatMap(at(to), (target) => fs.copyFile(file, target)))
+    },
+    rename: (from: Arg, to: Arg) => on(from, (fs, file) => Effect.flatMap(at(to), (target) => fs.rename(file, target))),
+    unlink: (path: Arg) => on(path, (fs, file) => fs.remove(file)),
+    remove: (path: Arg, options: Arg) =>
+      on(path, (fs, file) => {
+        const force = isForced(options)
+        if (isRecursive(options)) return removeTree(fs, file, force)
+        return fs.remove(file, { force })
+      }),
+    /** A fresh directory named `prefix` and six characters; its path begins with `prefix` as given, as Node's does. */
+    makeTemp: (prefix: Arg) => {
+      const given = String(prefix)
+      const name = given.slice(given.lastIndexOf("/") + 1)
+      return on(given.slice(0, given.length - name.length), (fs, parent) =>
+        Effect.map(fs.makeTempDirectory({ directory: parent, prefix: name }), (made) => `${given}${made.slice(-6)}`),
+      )
+    },
   }
 }
 
-/** `node:fs` and `node:fs/promises` as far as cells use them: reads, writes, listings and stats. */
+/**
+ * Removes `file` and all it holds, under the host's temporary directory only: `file` itself and what it links to must
+ * both be there once every link is resolved. Elsewhere it is refused, for a shell command shows what it deletes and the
+ * permission rules read it.
+ */
+const removeTree = (fs: FileSystem.FileSystem, file: string, force: boolean) =>
+  Effect.gen(function* () {
+    const paths = yield* Path.Path
+    const target = yield* Effect.option(fs.realPath(file))
+    // Nothing there, or a link to nothing: there is no tree, and the plain removal says so or takes the link.
+    if (Option.isNone(target)) return yield* fs.remove(file, { force })
+    const root = `${yield* fs.realPath(tmpdir())}${paths.sep}`
+    const here = paths.join(yield* fs.realPath(paths.dirname(file)), paths.basename(file))
+    if (![here, target.value].every((each) => each.startsWith(root)))
+      return yield* refused(`rm: a cell removes a directory with { recursive: true } only under ${tmpdir()}, and ${target.value} is not there; use tools.shell`)
+    return yield* fs.remove(here, { recursive: true, force })
+  })
+
+/** A file function as a cell calls it: its arguments, and its answer or failure. */
+type FileFunction = (args: ReadonlyArray<Arg>) => Effect.Effect<unknown, Crossing, FileSystem.FileSystem | Path.Path>
+/**
+ * The functions Node's `node:fs` and `node:fs/promises` have, by name. Written out, not read from the runtime: a save
+ * that holds a running continuation resumes only on a worker with the same host functions, whatever its Bun version.
+ */
+const NODE_FUNCTIONS = [
+  "access", "accessSync", "appendFile", "appendFileSync", "chmod", "chmodSync", "chown", "chownSync", "close", "closeSync", "copyFile",
+  "copyFileSync", "cp", "cpSync", "createReadStream", "createWriteStream", "exists", "existsSync", "fchmod", "fchmodSync", "fchown",
+  "fchownSync", "fdatasync", "fdatasyncSync", "fstat", "fstatSync", "fsync", "fsyncSync", "ftruncate", "ftruncateSync", "futimes",
+  "futimesSync", "glob", "globSync", "lchmod", "lchmodSync", "lchown", "lchownSync", "link", "linkSync", "lstat", "lstatSync", "lutimes",
+  "lutimesSync", "mkdir", "mkdirSync", "mkdtemp", "mkdtempDisposable", "mkdtempDisposableSync", "mkdtempSync", "open", "openAsBlob",
+  "openAsBlobSync", "openSync", "opendir", "opendirSync", "read", "readFile", "readFileSync", "readSync", "readdir", "readdirSync",
+  "readlink", "readlinkSync", "readv", "readvSync", "realpath", "realpathSync", "rename", "renameSync", "rm", "rmSync", "rmdir",
+  "rmdirSync", "stat", "statSync", "statfs", "statfsSync", "symlink", "symlinkSync", "truncate", "truncateSync", "unlink", "unlinkSync",
+  "unwatchFile", "utimes", "utimesSync", "watch", "watchFile", "write", "writeFile", "writeFileSync", "writeSync", "writev", "writevSync",
+]
+
+/** `functions` as module `name`'s, and each function Node has and a cell lacks as one that says so when it is called. */
+const moduleOf = (name: string, functions: Readonly<Record<string, FileFunction>>, type: "sync" | "async") => {
+  const has = Object.keys(functions).sort().join(", ")
+  const lacks = (missing: string): FileFunction => () => refused(`${name} has no ${missing} in a cell. It has: ${has}. For anything else use tools.shell`)
+  const missing = NODE_FUNCTIONS.filter((each) => !Object.hasOwn(functions, each))
+  return {
+    ...Object.fromEntries(missing.map((each) => [each, Host.fn(lacks(each))])),
+    ...Object.fromEntries(Object.entries(functions).map(([each, run]) => [each, Host.fn(run, { type })])),
+    constants: CONSTANTS,
+  }
+}
+
+/** `node:fs` (its synchronous functions) and `node:fs/promises` as far as cells use them. */
 export const fsOf = (directory: string) => {
   const files = filesIn(directory)
-  const promises = {
-    readFile: Host.fn(([path, encoding]) => files.read(path, encoding), { type: "async" }),
-    writeFile: Host.fn(([path, data]) => files.write(path, data), { type: "async" }),
-    appendFile: Host.fn(([path, data]) => files.append(path, data), { type: "async" }),
-    readdir: Host.fn(([path]) => files.list(path), { type: "async" }),
-    mkdir: Host.fn(([path, options]) => files.make(path, options), { type: "async" }),
-    stat: Host.fn(([path]) => files.stat(path), { type: "async" }),
-  }
-  const sync = {
-    readFileSync: Host.fn(([path, encoding]) => files.read(path, encoding)),
-    writeFileSync: Host.fn(([path, data]) => files.write(path, data)),
-    appendFileSync: Host.fn(([path, data]) => files.append(path, data)),
-    existsSync: Host.fn(([path]) => files.exists(path)),
-    readdirSync: Host.fn(([path]) => files.list(path)),
-    mkdirSync: Host.fn(([path, options]) => files.make(path, options)),
-    statSync: Host.fn(([path]) => files.stat(path)),
-    promises,
-  }
-  return { sync, promises }
+  const functions = {
+    readFile: ([path, encoding]) => files.read(path, encoding),
+    writeFile: ([path, data]) => files.write(path, data),
+    appendFile: ([path, data]) => files.append(path, data),
+    readdir: ([path]) => files.list(path),
+    mkdir: ([path, options]) => files.make(path, options),
+    mkdtemp: ([prefix]) => files.makeTemp(prefix),
+    stat: ([path]) => files.stat(path),
+    lstat: ([path]) => files.linkStat(path),
+    realpath: ([path]) => files.real(path),
+    access: ([path, mode]) => files.access(path, mode),
+    copyFile: ([from, to, mode]) => files.copy(from, to, mode),
+    rename: ([from, to]) => files.rename(from, to),
+    unlink: ([path]) => files.unlink(path),
+    rm: ([path, options]) => files.remove(path, options),
+  } satisfies Readonly<Record<string, FileFunction>>
+  const synchronous = Object.fromEntries(Object.entries(functions).map(([name, run]) => [`${name}Sync`, run]))
+  const promises = moduleOf("node:fs/promises", functions, "async")
+  return { sync: { ...moduleOf("node:fs", { ...synchronous, existsSync: ([path]) => files.exists(path) }, "sync"), promises }, promises }
 }
 
 /** `node:path`, a relative path resolved under `directory`. */
