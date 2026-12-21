@@ -140,7 +140,7 @@ import * as DockRecord from "@dotfiles/decider/dock-record"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { dirname, join } from "node:path"
-import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
+import { Agent, Model as HostModel, Plugin, Provider, Tool } from "@opencode/plugin/effect"
 import { Array as Arr, Boolean as Bool, Cause, Clock, Context, DateTime, Duration, Effect, type Fiber, FileSystem, Layer, Match, Option, Path, Predicate, Queue, Result, Schedule, Schema, SchemaGetter, type Scope, Semaphore, Stream } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import { DIGEST, DigestLog } from "@dotfiles/opencode-digest/event"
@@ -1808,6 +1808,34 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           { look: yield* documents },
         )
       }
+
+      // A start no subagent call made reaches no `execute.before`: the fork's automation creates its child on its agent's
+      // configured model as it is written (core automation.ts `promptTarget`), which for an agent configured by family is
+      // no model. Its first request resolves it as a subagent's start does; the session is switched to that model, so it
+      // stays on it when a newer one is released. `available` is the host's word that the model is offered, so no other
+      // request reads the catalog.
+      yield* ctx.session.hook("experimental.model.resolve", (event) => {
+        if (event.available === true) return Effect.void
+        return orchestrate.familyStart({ sessionID: event.sessionID, agent: event.agent, model: event.model }).pipe(
+          // The hook has no typed failure: a defect fails the request with these words.
+          Effect.mapError((rejection) => refusal(SUBAGENT, rejection, place)),
+          Effect.orDie,
+          Effect.flatMap(Option.match({
+            onNone: () => Effect.void,
+            onSome: (newest) => {
+              const model = HostModel.Ref.make({
+                providerID: Provider.ID.make(newest.providerID),
+                id: HostModel.ID.make(newest.id),
+                ...Option.match(Option.fromUndefinedOr(newest.variant), { onNone: () => ({}), onSome: (variant) => ({ variant: HostModel.VariantID.make(variant) }) }),
+              })
+              event.model = model
+              return ctx.session.switchModel({ sessionID: event.sessionID, model }).pipe(
+                Effect.catchCause((cause) => Effect.logWarning("orchestrate: a session kept its family's name as its model", cause).pipe(Effect.annotateLogs({ sessionID: event.sessionID }))),
+              )
+            },
+          })),
+        )
+      })
 
       // Inside the Sabbath rest a subagent's turn (a session with a parent), and a root's turn the server resumed after
       // a restart (a crash, a restart by hand), make no model request until the rest ends (restart-hold.ts); a root's

@@ -188,6 +188,12 @@ export class Orchestrate extends Context.Service<
      */
     readonly forceChild: (input: { readonly call: ToolCallId; readonly description: string; readonly child: string }) => Effect.Effect<void>
     /**
+     * The model a session runs on when `model`, the one it was made on, is the family its agent is configured by: a
+     * start no subagent call made (an automation's), read as a subagent's start is and refused as one is when the host
+     * offers none of the family. None for a session on any other model.
+     */
+    readonly familyStart: (input: { readonly sessionID: string; readonly agent: string; readonly model: ModelRef }) => Effect.Effect<Option.Option<ModelRef>, NeverStarts>
+    /**
      * A session went idle: when it is a role's subagent whose last answer opens
      * with its hand-back line, its unit moves as the machine says (unit-moves.ts).
      */
@@ -581,16 +587,25 @@ export const layer = (config: Config) =>
        * The model a new start naming none runs on by its agent's own config, when that names a family (owner,
        * 2026-12-21: "opus always uses the latest"): the family's newest now, at the config's variant, else the role's
        * effort. None when it names none or a full model id. With none of the family offered the start is refused at
-       * once, never latched and never moved to another family.
+       * once, never latched and never moved to another family. With `named`, a model a session is on already, none
+       * unless that is the family's own name.
        */
-      const familyModelOf = Effect.fnUntraced(function* (sessionID: string, agent: string) {
+      const familyRefOf = Effect.fnUntraced(function* (sessionID: string, agent: string, named: Option.Option<ModelRef> = Option.none()) {
         const own = yield* models.configured(sessionID, agent, Option.getOrUndefined(Option.map(Option.liftPredicate(agent, isRole), effort)))
-        if (Option.isNone(own) || own.value._tag === "Model") return Option.none<string>()
+        if (Option.isNone(own) || own.value._tag === "Model") return Option.none<ModelRef>()
         const { family, provider, newest } = own.value
-        if (Option.isSome(newest)) return Option.some(formatRef(newest.value))
+        if (Option.exists(named, (ref) => ref.providerID !== provider || ref.id !== family)) return Option.none<ModelRef>()
+        if (Option.isSome(newest)) return newest
         return yield* new NeverStarts({
           reason: `the ${agent} is configured to run on the newest ${family} model of provider ${provider}, and the host offers no ${family} model there`,
         })
+      })
+
+      /** `familyRefOf` as a call names a model. */
+      const familyModelOf = (sessionID: string, agent: string) => Effect.map(familyRefOf(sessionID, agent), Option.map(formatRef))
+
+      const familyStart = Effect.fn("Orchestrate.familyStart")(function* (input: { readonly sessionID: string; readonly agent: string; readonly model: ModelRef }) {
+        return yield* familyRefOf(input.sessionID, input.agent, Option.some(input.model))
       })
 
       /** A stored model as a call names it: the host reads one stored with no variant back as `default`, which it refuses in a call. */
@@ -1088,7 +1103,7 @@ export const layer = (config: Config) =>
         yield* pool.forceRun(providerID.value, input.child)
       })
 
-      return { startSubagent, openLatch, useTool, finishSubagent: finish, handBack, forceChild }
+      return { startSubagent, openLatch, useTool, finishSubagent: finish, handBack, forceChild, familyStart }
     }),
   )
 
