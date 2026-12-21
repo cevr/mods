@@ -17,6 +17,7 @@ import { settingsFor } from "../mods/update/process/install.ts"
 import { SUBAGENT_DEPTH, BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, BUN_AGENT, treeOverlay } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
+import { it } from "effect-bun-test"
 import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, staleCheckout, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
 import { hangGuard } from "../tests/hang-guard.ts"
 
@@ -780,30 +781,31 @@ describe("the upstream merge", () => {
 
   // The fork checkout can fall behind origin when prime-look moved from another checkout; merging
   // upstream into the stale branch redoes conflicts origin already resolved and builds old code.
-  test("a fork behind origin fast-forwards to origin/prime-look, untracked files kept, so the merge starts from it", async () => {
-    using f = fixture()
-    const stale = f.head(f.fork, "prime-look")
-    commitTo(f.origin, "prime-look", { "c.txt": "pushed elsewhere\n" })
-    writeFileSync(join(f.fork, "scratch.txt"), "untracked\n")
-    const lines: string[] = []
-    expect(sync({ fork: f.fork, dryRun: false, log: (line) => lines.push(line) })).toMatchObject({ kind: "fast-forwarded", from: stale, commits: 1 })
-    expect(f.head(f.fork, "prime-look")).toBe(f.head(f.origin, "prime-look"))
-    expect(readFileSync(join(f.fork, "c.txt"), "utf8")).toBe("pushed elsewhere\n")
-    expect(readFileSync(join(f.fork, "scratch.txt"), "utf8")).toBe("untracked\n")
-    expect(lines.join("\n")).toContain("fast-forwarded")
-    const pushed = f.head(f.origin, "prime-look")
-    commitTo(f.upstream, "dev", { "b.txt": "upstream\n" })
-    // The merge starts from origin's head, not the stale one, and lands as a fast-forward of origin.
-    expect(await mergeUpstream(f.options())).toMatchObject({ kind: "merged", from: pushed })
-    expect(git(f.fork, "rev-parse", "prime-look^1")).toBe(pushed)
-    // Current: nothing to do.
-    expect(sync({ fork: f.fork, dryRun: false, log: () => {} })).toEqual({ kind: "current" })
-    // A checkout detached from the branch follows the next merge too, so post-land's second deep run tests it.
-    git(f.fork, "checkout", "--quiet", "--detach")
-    commitTo(f.upstream, "dev", { "e.txt": "upstream again\n" })
-    expect(await mergeUpstream(f.options())).toMatchObject({ kind: "merged" })
-    expect(f.head(f.fork, "HEAD")).toBe(f.head(f.origin, "prime-look"))
-  }, hangGuard("local-fixture"))
+  it.live("a fork behind origin fast-forwards to origin/prime-look, untracked files kept, so the merge starts from it", () =>
+    Effect.gen(function* () {
+      using f = fixture()
+      const stale = f.head(f.fork, "prime-look")
+      commitTo(f.origin, "prime-look", { "c.txt": "pushed elsewhere\n" })
+      writeFileSync(join(f.fork, "scratch.txt"), "untracked\n")
+      const lines: string[] = []
+      expect(sync({ fork: f.fork, dryRun: false, log: (line) => lines.push(line) })).toMatchObject({ kind: "fast-forwarded", from: stale, commits: 1 })
+      expect(f.head(f.fork, "prime-look")).toBe(f.head(f.origin, "prime-look"))
+      expect(readFileSync(join(f.fork, "c.txt"), "utf8")).toBe("pushed elsewhere\n")
+      expect(readFileSync(join(f.fork, "scratch.txt"), "utf8")).toBe("untracked\n")
+      expect(lines.join("\n")).toContain("fast-forwarded")
+      const pushed = f.head(f.origin, "prime-look")
+      commitTo(f.upstream, "dev", { "b.txt": "upstream\n" })
+      // The merge starts from origin's head, not the stale one, and lands as a fast-forward of origin.
+      expect(yield* merged(f.options())).toMatchObject({ kind: "merged", from: pushed })
+      expect(git(f.fork, "rev-parse", "prime-look^1")).toBe(pushed)
+      // Current: nothing to do.
+      expect(sync({ fork: f.fork, dryRun: false, log: () => {} })).toEqual({ kind: "current" })
+      // A checkout detached from the branch follows the next merge too, so post-land's second deep run tests it.
+      git(f.fork, "checkout", "--quiet", "--detach")
+      commitTo(f.upstream, "dev", { "e.txt": "upstream again\n" })
+      expect(yield* merged(f.options())).toMatchObject({ kind: "merged" })
+      expect(f.head(f.fork, "HEAD")).toBe(f.head(f.origin, "prime-look"))
+    }), hangGuard("local-fixture"))
 
   // 2026-11-20: prime-look moved to a commit with another lockfile and no install; its old packages
   // hung Code Mode and turned tests/image.test.ts red.
