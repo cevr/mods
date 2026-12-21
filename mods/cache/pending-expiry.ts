@@ -2,9 +2,8 @@
 // the session waited on work of its own (a shell, a job, a child) that was pending when its turn ended. The hour is
 // chosen on the requests sent while such work runs, so for an implementor the count is expected to stay 0. Lines
 // written before the ledger kept `pendingAtTurnEnd` read and never count. `command` is cmd/cache/pending-expiries.ts.
-import { Array as Arr, Data, DateTime, Effect, FileSystem, Option, Path, Schema } from "effect"
-import { DEFAULT_DIR, FILE_NAME, parse } from "./filestore/request-log.ts"
-import type { LedgerLine } from "./request-log.ts"
+import { Array as Arr, Data, DateTime, Effect, FileSystem, Option, Schema } from "effect"
+import { LedgerLine } from "./request-log.ts"
 
 /** Five minutes, the lifetime the count is about. */
 export const FIVE_MINUTES_MS = 300_000
@@ -81,13 +80,17 @@ export const report = (lines: ReadonlyArray<LedgerLine>, args: Args): string => 
   return `expired at 5 min with work pending since ${since}: ${found.count} (${found.written} tokens written)${Option.match(Option.liftPredicate(agents, (text) => text !== ""), { onNone: () => "", onSome: (text) => ` [${text}]` })}`
 }
 
-/** The command: reads the ledger file (default the host's) and answers what it prints; it writes nothing. */
-export const command = (argv: ReadonlyArray<string>) =>
+const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(LedgerLine))
+
+/** The lines of a ledger's text that decode, in order. */
+export const ledgerLines = (text: string): ReadonlyArray<LedgerLine> => text.split("\n").flatMap((raw) => Option.toArray(decodeLine(raw)))
+
+/** The command: reads the ledger file (`--file`, else `defaultFile`) and answers what it prints; it writes nothing. */
+export const command = (argv: ReadonlyArray<string>, defaultFile: string) =>
   Effect.gen(function* () {
     const args = yield* parseArgs(argv)
-    const path = yield* Path.Path
     const fs = yield* FileSystem.FileSystem
-    const file = Option.getOrElse(args.file, () => path.join(DEFAULT_DIR, FILE_NAME))
+    const file = Option.getOrElse(args.file, () => defaultFile)
     const text = yield* fs.readFileString(file).pipe(Effect.mapError((error) => new UsageError({ message: `cannot read ${file}: ${error.message}` })))
-    return report(parse(text), args)
+    return report(ledgerLines(text), args)
   })

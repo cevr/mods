@@ -6,7 +6,7 @@ import { describe, expect } from "bun:test"
 import { Effect, FileSystem, Option, Path } from "effect"
 import { it } from "effect-bun-test"
 import { parse } from "@dotfiles/opencode-cache/filestore/request-log"
-import { command, pendingExpiries } from "@dotfiles/opencode-cache/pending-expiry"
+import { command, ledgerLines, pendingExpiries } from "@dotfiles/opencode-cache/pending-expiry"
 
 const SINCE = "2026-12-21T01:00:00.000Z"
 const SINCE_MS = 1_797_814_800_000
@@ -25,6 +25,9 @@ describe("pending expiries", () => {
     Effect.gen(function* () {
       const lines = yield* fixtureLines
       expect(lines).toHaveLength(7)
+      // The command reads them as the ledger's own reader does.
+      const fs = yield* FileSystem.FileSystem
+      expect(ledgerLines(yield* fs.readFileString(yield* fixture))).toEqual(lines)
       expect(lines.map((line) => Option.fromUndefinedOr(line.pendingAtTurnEnd))).toEqual([
         Option.some(true),
         Option.some(true),
@@ -47,11 +50,11 @@ describe("pending expiries", () => {
   it.effect("the command prints the count of a ledger file, and refuses a missing --since", () =>
     Effect.gen(function* () {
       const file = yield* fixture
-      expect(yield* command(["--since", SINCE, "--agent", "implementor", "--file", file])).toBe(`expired at 5 min with work pending since ${SINCE}: 1 (90000 tokens written) [implementor 1]`)
-      expect(yield* command(["--since", SINCE, "--file", file, "--json"])).toBe(
+      expect(yield* command(["--since", SINCE, "--agent", "implementor", "--file", file], "/nonexistent/ledger.jsonl")).toBe(`expired at 5 min with work pending since ${SINCE}: 1 (90000 tokens written) [implementor 1]`)
+      expect(yield* command(["--since", SINCE, "--file", file, "--json"], "/nonexistent/ledger.jsonl")).toBe(
         `{"since":"${SINCE}","count":2,"written":140000,"byAgent":{"implementor":1,"orchestrator":1}}`,
       )
-      const refused = yield* Effect.flip(command(["--agent", "implementor", "--file", file]))
+      const refused = yield* Effect.flip(command(["--agent", "implementor", "--file", file], "/nonexistent/ledger.jsonl"))
       expect(refused.message).toBe("--since <ISO time> is required")
     }).pipe(Effect.provide(BunServices.layer)))
 })
