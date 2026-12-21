@@ -606,7 +606,7 @@ describe.skipIf(!fork)("gamut on the sim preset", () => {
       expect(first.out).toMatch(/^ {2}\+ 1 command$/m)
       expect(first.out).toContain("sim: the suite says Ran 15 tests across 5 files.")
       // Prime's look, not the stock one: its tray line under the composer (model · context use), and no standing Ctrl+O hint over it.
-      expect(first.out).toMatch(/^ +sim-model · \d+ \(\d+%\)$/m)
+      expect(first.out).toMatch(/^ +sim-model · \d+ \(\d+%\) · \d+ tok\/s$/m)
       expect(first.out).not.toContain("Ctrl+O to")
 
       expect(gamut("send", "hello there").code).toBe(0)
