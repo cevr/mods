@@ -32,10 +32,10 @@ const script = () => {
     if (request.kind !== "primary") return World.say("Memory run")
     const lines = request.text.split("\n")
     const task = (lines.find((line) => line.startsWith("user: ")) ?? "").slice("user: ".length).trim()
-    const name = Option.fromNullishOr(Object.keys(SCRIPTS).find((key) => task.endsWith(key)))
+    const name = Option.fromNullishOr([...TASKS.keys()].find((key) => task.endsWith(key)))
     if (Option.isNone(name)) return World.say("sim: nothing to do")
     systems[name.value] = [...(systems[name.value] ?? []), request.system]
-    const next = Arr.get(SCRIPTS[name.value] ?? [], lines.filter((line) => line.startsWith("tool ")).length)
+    const next = Arr.get(TASKS.get(name.value) ?? [], lines.filter((line) => line.startsWith("tool ")).length)
     return Option.match(
       Option.filter(next, (reply): reply is Extract<Reply, { readonly kind: "tool" }> => reply.kind === "tool"),
       {
@@ -61,7 +61,17 @@ const DB = "/scratch/state/memory.db"
 /** How long the real run gave OpenCode for each session. */
 const RUN_LIMIT_MS = 120_000
 
-/** One run: the tasks, one root session each, in order, on one world with the memory plugin on `files`. */
+/** A subagent's task: it searches the notes its parent's project keeps. */
+const CHILD_TASK = "memory from a subagent"
+const TASKS = new Map<string, ReadonlyArray<Reply>>([
+  ...Object.entries(SCRIPTS),
+  [CHILD_TASK, [{ kind: "tool", name: "memory_search", input: { query: "bun npm" } }]],
+])
+
+/**
+ * One run: the tasks, one session each, in order, on one world with the memory plugin on `files`. Each is a root
+ * session, but `CHILD_TASK`'s is a subagent of the first task's.
+ */
 const run = (seed: number, tasks: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const files = yield* MemoryFiles.make
@@ -70,7 +80,8 @@ const run = (seed: number, tasks: ReadonlyArray<string>) =>
     yield* world.load(make(liveWith(files.files)), { directory: WORK, options: { path: DB } })
     const sessions = new Map<string, string>()
     for (const task of tasks) {
-      const session = yield* world.session(WORK)
+      const parent = Option.filter(Option.fromNullishOr([...sessions.values()][0]), () => task === CHILD_TASK)
+      const session = yield* world.session(WORK, Option.match(parent, { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }))
       sessions.set(task, session)
       yield* world.prompt(session, task)
       yield* world.until(() => world.sessions.get(session)?.running === false, RUN_LIMIT_MS)
@@ -126,6 +137,19 @@ seeded("a note saved and repeated is one note; the next session starts with it, 
     // One file, the one the options name; each session ran to the model's last answer.
     expect(result.paths).toEqual([DB])
     for (const task of [SAVE_TASK, RECALL_TASK, AGAIN_TASK]) expect(result.last(task)).toMatchObject({ type: "assistant", text: DONE })
+  }),
+)
+
+seeded("a subagent's requests carry no memory block, and its search finds its parent's notes", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const result = yield* run(seed, [SAVE_TASK, CHILD_TASK, AGAIN_TASK])
+    const child = result.systems[CHILD_TASK] ?? []
+    expect(child).toHaveLength(2)
+    for (const system of child) expect(system).not.toContain("# Memory")
+    expect(result.tools(CHILD_TASK)[0]?.said).toContain(`#1 [global] ${REPEAT} [bun]`)
+    expect(result.last(CHILD_TASK)).toMatchObject({ type: "assistant", text: DONE })
+    // The same notes reach the next root.
+    expect(result.systems[AGAIN_TASK]?.[0]).toContain(`- #1 ${REPEAT} [bun]`)
   }),
 )
 
