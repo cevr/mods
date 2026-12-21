@@ -89,3 +89,14 @@ change, the owner's message immediate, unchanged ticks quiet) and its mutants (`
 invariant. Check: `bun scripts/spec.ts mods/wake/QuietRest.tla`. The queue sweep's digest and 52-minute tick and the
 brief inject deferral are tested on the simulated clock in `mods/queue/memory/quiet.test.ts`,
 `mods/wake/memory/quiet.test.ts` and `mods/orchestrate/opencode/quiet.test.ts`.
+
+## A shell's end no request read: `mods/wake/ShellEnd.tla`
+
+The host tells a background shell's end with a notice, unless a `wait` or a `kill` took the end on itself: then the turn's
+next request reads it in the call's answer. A turn a second look ended (`turnEnds`) has no next request, so such an end
+told nobody and the session sat idle on a shell that was gone. The wakes stamp the end on the call's result
+(`mods/wake/ends.ts`) and, at `experimental.idle`, tell what no request read, in the same execution. The model checks that
+no session is idle with an end untold and that no end is told twice, across two restarts, with a mutant per rule
+(`noCheck` is the measured loss; `sendAfter`, `beside`, `tellRead`, `startDrops`). Check:
+`bun scripts/spec.ts mods/wake/ShellEnd.tla`; the laws are `cmd/wake/shell-end.sim.test.ts` and
+`cmd/wake/shell-end-orders.sim.test.ts`.
