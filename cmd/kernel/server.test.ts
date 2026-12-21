@@ -20,7 +20,7 @@ import { GRACE_MS } from "@dotfiles/opencode-kernel/waiting"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
 import type { Reached } from "@dotfiles/opencode-kernel/tools"
-import { description } from "@dotfiles/opencode-kernel/description"
+import { audienceOf, description } from "@dotfiles/opencode-kernel/description"
 import * as OpenCodeSnapshots from "@dotfiles/opencode-kernel/opencode/snapshots"
 import { Snapshots } from "@dotfiles/opencode-kernel/service"
 import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
@@ -1239,11 +1239,11 @@ describe("the engine per session, by its agent", () => {
         for (const options of [INSTALLED, { engine: "psychoscript" }]) {
           const kept = new Map<string, Json>([["kernel-engine:ses_bun", "bun"]])
           const { offer } = yield* start(options, { others: roles }, kept)
-          const words = (engine: "bun" | "psychoscript") => description({ ...decoded(options), engine }, TOOLS.filter((tool) => tool.name !== "memory_save"))
-          expect((yield* offer("ses_bun", TOOLS, "context", "orchestrator")).kernel).toBe(words("bun"))
+          const words = (engine: "bun" | "psychoscript", agent: string) => description({ ...decoded(options), engine, audience: audienceOf(agent) }, TOOLS.filter((tool) => tool.name !== "memory_save"))
+          expect((yield* offer("ses_bun", TOOLS, "context", "orchestrator")).kernel).toBe(words("bun", "orchestrator"))
           for (const [session, agent] of [["ses_orchestrator", "orchestrator"], ["ses_verifier", "verifier"], ["ses_later", "a-role-added-later"]]) {
             const text = (yield* offer(session, TOOLS, "context", agent)).kernel
-            expect(text).toBe(words("psychoscript"))
+            expect(text).toBe(words("psychoscript", agent))
             expect(text).not.toContain("Bun process")
           }
         }

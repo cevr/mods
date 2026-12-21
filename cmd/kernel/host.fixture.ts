@@ -342,9 +342,12 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
         for (const callback of hooks.get(hook) ?? []) yield* callback(event)
         return { kernel: event.tools.kernel!.description, input: schemaText(event.tools.kernel!.input), schema: event.tools.kernel!.input, tools: Object.keys(event.tools), carried: event.messages.map((message) => message.content.map((part) => part.text).join("")) }
       })
+    /** A compaction of `sessionID` completes: the hook the fork awaits before it builds the next request. */
+    const compacted = (sessionID: string, agent = "build") =>
+      Effect.forEach(hooks.get("experimental.compaction.ended") ?? [], (callback) => callback({ sessionID, agent, tools: {}, messages: [] }), { discard: true })
     /** The host creates a shell: its `shell.created`. */
     const shellCreated = (info: ShellInfo) => Queue.offer(shellsCreated, { type: "shell.created", data: { info } })
-    return { call, parts, fail, entries, agentRules, tool, deleteSession, request, offer, carried, synthetics, announced, work, shellCreated }
+    return { call, parts, fail, entries, agentRules, tool, deleteSession, request, offer, compacted, carried, synthetics, announced, work, shellCreated }
   })
 
 /** A shell as the host's `shell.created` carries it, as much as the kernel reads. */

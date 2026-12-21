@@ -1,6 +1,9 @@
-// Each session's kernel description, frozen at its first request, so the
-// tool definitions at the front of the cached prompt stay byte for byte the
-// same for the session's life.
+// Each session's kernel description, frozen at its first request and again at
+// the first one after each compaction, so the tool definitions at the front of
+// the cached prompt stay byte for byte the same in between. A compaction
+// rewrites the prompt anyway, so the session's entry is dropped there
+// (`forget`): its next request freezes the current description and direct
+// tools, as a new session's does, and no earlier change is told again.
 //
 // While the kernel is the runtime, its description lists the tools it
 // reaches (description.ts). That list moves: an MCP server connects or
@@ -245,7 +248,7 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
         }),
       )
 
-    /** Drops a deleted session's entry. */
+    /** Drops a session's entry: a deleted one's, or a compacted one's, whose next request then freezes what is live. */
     const forget = (session: string) =>
       Effect.sync(() => void sessions.delete(session)).pipe(Effect.andThen(store.remove(FROZEN_PREFIX + session)))
 
