@@ -171,6 +171,31 @@ const checkedOut = ({ must }: Runner, fork: string, branch: string): string | un
   return undefined
 }
 
+const commitsOf = ({ must }: Runner, fork: string, from: string, to: string) => Number(must(fork, "rev-list", "--count", `${from}..${to}`))
+
+/** The commit of a checkout detached from every branch, when it lacks commits `goal` has: no move of a branch reaches it. */
+const laggingHead = (run: Runner, fork: string, goal: string): Option.Option<string> => {
+  if (run.git(fork, "symbolic-ref", "--quiet", "HEAD").ok) return Option.none()
+  return Option.filter(Option.some(run.must(fork, "rev-parse", "HEAD")), (head) => commitsOf(run, fork, head, goal) > 0)
+}
+
+/**
+ * Moves the detached checkout `fork` forward to `goal` and installs a changed lockfile there. It stays detached. Answers
+ * why it could not: tracked changes, or commits `goal` lacks. A checkout on a branch, or already at `goal`, is left.
+ */
+const followDetached = (run: Runner, install: Install, fork: string, goal: string, log: (line: string) => void): Option.Option<string> =>
+  Option.flatMap(laggingHead(run, fork, goal), (from) => {
+    const { git } = run
+    const own = commitsOf(run, fork, goal, from)
+    if (own > 0) return Option.some(`the detached checkout ${fork} (${from.slice(0, 10)}) has ${plural(own, "commit")} ${goal.slice(0, 10)} lacks`)
+    if (git(fork, "status", "--porcelain", "-z", "--untracked-files=no").out !== "") return Option.some(`the detached checkout ${fork} has uncommitted changes`)
+    const moved = git(fork, "checkout", "--quiet", "--detach", goal)
+    if (!moved.ok) return Option.some(`the detached checkout ${fork} did not move: ${moved.err || moved.out}`)
+    installMoved(run, install, fork, from, goal, log)
+    log(`fork: moved the detached checkout ${fork} ${from.slice(0, 10)} -> ${goal.slice(0, 10)}`)
+    return Option.none()
+  })
+
 /** A worktree of the fork detached at `base`: the one from the last run when it is still there. */
 const prepareWorktree = ({ git, must }: Runner, fork: string, dir: string, base: string) => {
   const registered = nulFields(must(fork, "worktree", "list", "--porcelain", "-z")).includes(`worktree ${dir}`)
@@ -274,7 +299,9 @@ const landMerge = (options: Options, run: Runner, start: Start, merge: string, c
     const forwarded = holder === undefined ? git(fork, "update-ref", `refs/heads/${BRANCH}`, merge, start.local) : git(holder, "merge", "--ff-only", merge)
     // The checkout's packages follow its new lockfile: the dotfiles tests run against the checkout load them.
     if (forwarded.ok && holder !== undefined) installMoved(run, installOf(options), holder, start.local, merge, log)
-    return forwarded
+    if (!forwarded.ok) return forwarded
+    const kept = followDetached(run, installOf(options), fork, merge, log)
+    return { ok: Option.isNone(kept), out: "", err: Option.getOrElse(kept, () => "") }
   })
   if (!moved.ok) {
     const reason = `origin has the merge, but ${BRANCH} could not fast-forward to it${holder === undefined ? "" : ` in ${holder}`}: ${moved.err || moved.out}`
@@ -495,7 +522,8 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
  * run goes on with it. Untracked files never stop it. With `to` (a commit origin's branch holds:
  * the update's verified fork commit), it goes no further than that commit. A checkout it moves to a
  * commit whose bun.lock differs gets that lockfile installed (`installMoved`), so post-land's sync
- * leaves no checkout running new source on old packages.
+ * leaves no checkout running new source on old packages. A `fork` detached from the branch (the Mac's
+ * was, at a commit of Dec 2, while every post-land deep run tested it) is moved to the branch's commit too, by the same rules.
  */
 export const syncFork = (options: {
   readonly fork: string
@@ -516,8 +544,8 @@ export const syncFork = (options: {
   }
   const local = must(fork, "rev-parse", `refs/heads/${BRANCH}`)
   const remote = options.to ?? must(fork, "rev-parse", tracking)
-  const behind = Number(must(fork, "rev-list", "--count", `${local}..${remote}`))
-  if (behind === 0) return { kind: "current" }
+  const behind = commitsOf(run, fork, local, remote)
+  if (behind === 0) return syncDetached(options, run, Option.getOrElse(Option.fromUndefinedOr(options.to), () => local))
   const leave = (reason: string): SyncOutcome => {
     log(`fork: ${BRANCH} is ${plural(behind, "commit")} behind origin but ${reason}; left as it is, building it unchanged`)
     return { kind: "left", reason }
@@ -533,8 +561,50 @@ export const syncFork = (options: {
   const moved = holder === undefined ? git(fork, "update-ref", `refs/heads/${BRANCH}`, remote, local) : git(holder, "merge", "--ff-only", "--quiet", remote)
   if (!moved.ok) return leave(`the fast-forward failed: ${moved.err || moved.out}`)
   if (holder) installMoved(run, installOf(options), holder, local, remote, log)
+  const kept = followDetached(run, installOf(options), fork, remote, log)
   log(`fork: fast-forwarded ${BRANCH} ${local.slice(0, 10)} -> ${remote.slice(0, 10)} (${plural(behind, "commit")} from origin)`)
-  return { kind: "fast-forwarded", from: local, to: remote, commits: behind }
+  return detachedOutcome(kept, { kind: "fast-forwarded", from: local, to: remote, commits: behind }, log)
+}
+
+/** The sync's outcome once a detached checkout followed: `done`, or why it was left. */
+const detachedOutcome = (kept: Option.Option<string>, done: SyncOutcome, log: (line: string) => void): SyncOutcome =>
+  Option.match(kept, {
+    onNone: () => done,
+    onSome: (reason) => {
+      log(`fork: ${reason}; left as it is`)
+      return { kind: "left", reason }
+    },
+  })
+
+/** The sync of a branch already current: a detached checkout behind `goal` still moves to it. */
+const syncDetached = (options: Parameters<typeof syncFork>[0], run: Runner, goal: string): SyncOutcome =>
+  Option.match(laggingHead(run, options.fork, goal), {
+    onNone: () => ({ kind: "current" }),
+    onSome: (from) => {
+      const { fork, log } = options
+      const commits = commitsOf(run, fork, from, goal)
+      if (options.dryRun) {
+        log(`fork: would move the detached checkout ${fork} ${plural(commits, "commit")} to ${goal.slice(0, 10)}`)
+        return { kind: "would-fast-forward", commits }
+      }
+      return detachedOutcome(followDetached(run, installOf(options), fork, goal, log), { kind: "fast-forwarded", from, to: goal, commits }, log)
+    },
+  })
+
+/**
+ * Why the checkout `fork` does not hold what the hosts run, none when it does: its HEAD is `prime-look`'s commit, and
+ * that branch has all of `origin/prime-look` as last fetched. `post-land` asks after its sync, so a sync that left the
+ * checkout behind stops the deep run. Only post-land asks: a lane or a merge worktree tests a commit of its own.
+ */
+export const staleCheckout = (fork: string, env?: GitEnv): Option.Option<string> => {
+  const run = runner(env)
+  const head = run.must(fork, "rev-parse", "HEAD")
+  const branch = run.must(fork, "rev-parse", `refs/heads/${BRANCH}`)
+  const missing = commitsOf(run, fork, branch, `refs/remotes/origin/${BRANCH}`)
+  const fix = `Move it to origin's ${BRANCH} and run bun install --frozen-lockfile there.`
+  if (head !== branch) return Option.some(`${fork} is at ${head.slice(0, 10)}, not ${BRANCH}'s ${branch.slice(0, 10)}. ${fix}`)
+  if (missing > 0) return Option.some(`${fork} is at ${head.slice(0, 10)}, ${plural(missing, "commit")} behind origin's ${BRANCH}. ${fix}`)
+  return Option.none()
 }
 
 /** The dotfiles acceptance tests most exposed to host changes: Prime's, the TUI's CPU, mail, orchestrate. */
