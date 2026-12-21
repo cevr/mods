@@ -457,7 +457,7 @@
     "mods/cache/memory/request-log.ts": {"effect/noTernary":2},
     "mods/cache/miss.test.ts": {"effect/noConditionalEmptyObjectSpread":4,"effect/noNullish":13,"effect/noTernary":5,"effect/preferTaggedConstructors":19},
     "mods/cache/miss.ts": {"effect/maxCognitiveComplexity":1,"effect/noConditionalEmptyObjectSpread":2,"effect/noNullish":25,"effect/noTernary":7,"effect/preferSchemaTaggedUnion":1,"effect/preferTaggedConstructors":10},
-    "mods/cache/model.ts": {"effect/noConditionalEmptyObjectSpread":3,"effect/noNullish":15,"effect/noTernary":6},
+    "mods/cache/model.ts": {"effect/noConditionalEmptyObjectSpread":3,"effect/noNullish":14,"effect/noTernary":6},
     "mods/cache/opencode/view.test.ts": {"effect/noKnownValueWidening":1,"effect/noNullish":5,"effect/noTernary":1,"effect/noUnsafeDictionaryType":1},
     "mods/cache/opencode/view.ts": {"effect/noConditionalEmptyObjectSpread":10,"effect/noNullish":32,"effect/noRuntimeTypeof":2,"effect/noTernary":17,"effect/noUnknownParameters":1},
     "mods/cache/price.test.ts": {"effect/noNullish":3},

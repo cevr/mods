@@ -4,7 +4,12 @@
 // plugin calls these from the host's hooks and events and nothing else.
 //
 // - A request goes out (`sent`): its fingerprint waits for its usage. A retry
-//   replaces it: the last request is the one the step was billed for. A
+//   replaces it: the last request is the one the step was billed for. A step
+//   (`stepping`, the host's hook before each step's request) starts a new one:
+//   its request waits behind the one before it, whose step's end may reach the
+//   plugin after it (the host's events lag its hooks: the pair verifier's run
+//   of 2026-12-21 billed one step's usage to the next step's request and lost
+//   a line), and each step's end settles the oldest waiting. A
 //   primary request and a compaction's summary request wait apart: with
 //   background compaction on, the host writes a summary while the next step's
 //   request is in flight, and each is billed by its own event.
@@ -24,7 +29,9 @@
 //   lives its lifetime from the ping, so a move after it is `login`, not `expired`.
 // - A turn ends (`turnEnded`, with whether the session's own work was still
 //   pending): the next primary request's line says so (`pendingAtTurnEnd`),
-//   so an expiry after a wait on pending work can be counted.
+//   so an expiry after a wait on pending work can be counted. The turn's end
+//   is the first idle after a request: another before the next request (the
+//   session idle again once its work ended) changes nothing.
 //
 // The host runs a copy of the plugin per location, and every copy hears every
 // session's events, but a session's hooks reach only its own location's copy:
@@ -35,6 +42,9 @@ import { Clock, Context, Effect, Layer, Option } from "effect"
 import { type CacheClock, judge, lineOf, type Previous, type Sent, type SessionSteps, type StepCause, type Tokens } from "./request-log.ts"
 import { type LedgerUnavailable, RequestLog } from "./service.ts"
 
+/** How many primary requests wait for their steps' ends at most: a step's and the one before it, whose end lags. */
+const WAITING = 2
+
 /** How many sessions, and steps of each, are kept for the RPC; the oldest go first. */
 export const KEPT_SESSIONS = 500
 export const KEPT_STEPS = 2_000
@@ -42,6 +52,8 @@ export const KEPT_STEPS = 2_000
 export class Recorder extends Context.Service<
   Recorder,
   {
+    /** A step of the session starts: its primary request is a new one, not a retry. */
+    readonly stepping: (sessionID: string) => Effect.Effect<void>
     /** A request of the session went out; `at` is read from the clock. */
     readonly sent: (sessionID: string, sent: Omit<Sent, "at">) => Effect.Effect<void>
     /** When the session's newest primary request went out, and its cache's lifetime; none before its first. */
@@ -59,8 +71,10 @@ export class Recorder extends Context.Service<
 >()("dotfiles-opencode/cache/Recorder") {}
 
 interface SessionState {
-  /** The primary request waiting for its step's end. */
-  pending?: Sent
+  /** The primary requests waiting for their steps' ends, oldest first, each with the turn end before it. */
+  waiting: Array<{ readonly sent: Sent; readonly turnEnd: Option.Option<boolean> }>
+  /** A step started since the newest primary request went out. */
+  stepped: boolean
   /** The summary request waiting for its compaction's end, with the session's previous request when it went out. */
   summary?: { readonly sent: Sent; readonly against?: Previous }
   previous?: Previous
@@ -70,7 +84,7 @@ interface SessionState {
   /** The ledger's kept request was looked up for this session (once per copy). */
   looked: boolean
   steps: Array<StepCause>
-  /** Whether work was pending at the session's newest turn end, until the primary request after it settles. */
+  /** Whether work was pending at the session's newest turn end, until the primary request after it goes out. */
   turnEnd: Option.Option<boolean>
 }
 
@@ -83,7 +97,7 @@ export const layer = (host: string) =>
       const sessions = new Map<string, SessionState>()
       const stateOf = (sessionID: string): SessionState => {
         const found = sessions.get(sessionID)
-        const state: SessionState = found ?? { compacted: false, looked: false, steps: [], clock: Option.none(), turnEnd: Option.none() }
+        const state: SessionState = found ?? { waiting: [], stepped: false, compacted: false, looked: false, steps: [], clock: Option.none(), turnEnd: Option.none() }
         sessions.delete(sessionID)
         sessions.set(sessionID, state)
         if (sessions.size > KEPT_SESSIONS) {
@@ -110,16 +124,13 @@ export const layer = (host: string) =>
       const settle = Effect.fn("Recorder.settle")(function* (sessionID: string, kind: Sent["kind"], messageID: string | undefined, tokens: Tokens) {
         const state = sessions.get(sessionID)
         if (state === undefined) return
+        const oldest = Option.fromUndefinedOr(state.waiting[0])
         const waiting: { readonly sent: Sent; readonly against?: Previous } | undefined =
-          kind === "compaction" ? state.summary : state.pending === undefined ? undefined : { sent: state.pending }
+          kind === "compaction" ? state.summary : Option.getOrUndefined(Option.map(oldest, (each) => ({ sent: each.sent })))
         if (waiting === undefined) return
-        let turnEnd = Option.none<boolean>()
+        const turnEnd = Option.flatMap(Option.filter(oldest, () => kind !== "compaction"), (each) => each.turnEnd)
         if (kind === "compaction") delete state.summary
-        else {
-          delete state.pending
-          turnEnd = state.turnEnd
-          state.turnEnd = Option.none()
-        }
+        else state.waiting.shift()
         const { sent, against } = waiting
         const restored = against === undefined ? yield* restore(sessionID, state) : false
         const judgement = judge(against ?? state.previous, sent, tokens, state.compacted)
@@ -141,15 +152,25 @@ export const layer = (host: string) =>
           const state = stateOf(sessionID)
           if (sent.kind === "compaction") state.summary = { sent: { ...sent, at }, ...(state.previous === undefined ? {} : { against: state.previous }) }
           else {
-            state.pending = { ...sent, at }
+            const retry = !state.stepped && state.waiting.length > 0
+            const replaced = Option.fromUndefinedOr(retry ? state.waiting.pop() : undefined)
+            const turnEnd = Option.getOrElse(Option.map(replaced, (each) => each.turnEnd), () => state.turnEnd)
+            state.waiting.push({ sent: { ...sent, at }, turnEnd })
+            if (state.waiting.length > WAITING) state.waiting.shift()
+            state.stepped = false
+            state.turnEnd = Option.none()
             state.clock = Option.some({ at, ttlMs: sent.ttlMs })
           }
         }),
+        stepping: (sessionID) =>
+          Effect.sync(() => {
+            stateOf(sessionID).stepped = true
+          }),
         stepEnded: (sessionID, messageID, tokens) => settle(sessionID, "primary", messageID, tokens),
         stepFailed: (sessionID) =>
           Effect.sync(() => {
             const state = sessions.get(sessionID)
-            if (state !== undefined) delete state.pending
+            if (state !== undefined) state.waiting.shift()
           }),
         compacted: (sessionID, tokens) => settle(sessionID, "compaction", undefined, tokens),
         pinged: Effect.fn("Recorder.pinged")(function* (sessionID) {
@@ -166,7 +187,8 @@ export const layer = (host: string) =>
         }),
         turnEnded: (sessionID, pending) =>
           Effect.sync(() => {
-            stateOf(sessionID).turnEnd = Option.some(pending)
+            const state = stateOf(sessionID)
+            if (Option.isNone(state.turnEnd)) state.turnEnd = Option.some(pending)
           }),
         steps: (sessionID) => Effect.sync(() => ({ steps: [...(sessions.get(sessionID)?.steps ?? [])] })),
         clock: (sessionID) => Effect.sync(() => Option.flatMap(Option.fromUndefinedOr(sessions.get(sessionID)), (state) => state.clock)),

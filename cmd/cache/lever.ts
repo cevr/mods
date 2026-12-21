@@ -6,13 +6,10 @@
 // so the child's first request already carries it.
 //
 // Without the lever, an implementor or verifier subagent holds the hour from its first request where its provider
-// offers it (`hourFromTheFirstRequest`, mods/cache/waiting-lifetime.ts): before each step's request
-// (`experimental.step`, which the host awaits before the pool reads the lifetime, the first step's too) a session that
-// chose none gets `cacheTTL: "1h"`, and keeps it: no request of it switches lifetimes on a live cache.
+// offers it: the pool decides that at placement (mods/pool/lifetimes.ts `subagentLifetime`).
 import { type Plugin, Tool } from "@opencode/plugin/effect"
 import { Effect, Option, Schema } from "effect"
-import { chooseLifetime, type CacheLifetime, OFFERED, SESSION_LIFETIME_KEY } from "@dotfiles/opencode-cache/pool/lifetimes"
-import { asksForTheHour, HOUR } from "@dotfiles/opencode-cache/waiting-lifetime"
+import { chooseLifetime, type CacheLifetime, SESSION_LIFETIME_KEY } from "@dotfiles/opencode-cache/pool/lifetimes"
 
 /** The host's subagent tool, and the field the lever adds to it. */
 const SUBAGENT = "subagent"
@@ -89,23 +86,3 @@ export const lever = (ctx: Plugin.Context) => {
     }),
   )
 }
-
-/** An implementor or verifier subagent that chose no lifetime gets the hour before its first request, and keeps it. */
-export const hourFromTheFirstRequest = (ctx: Plugin.Context) =>
-  ctx.session.hook("experimental.step", (event) =>
-    Effect.gen(function* () {
-      const session = yield* ctx.session.get({ sessionID: event.sessionID })
-      const metadata = Option.getOrElse(Option.fromUndefinedOr(session.metadata), (): Record<string, Schema.Json> => ({}))
-      const asks = asksForTheHour({
-        subagent: Option.isSome(Option.fromUndefinedOr(session.parentID)),
-        agent: Option.getOrElse(Option.map(Option.fromUndefinedOr(session.agent), String), () => ""),
-        offered: Option.getOrElse(
-          Option.flatMap(Option.fromUndefinedOr(session.model), (model) => Option.fromUndefinedOr(OFFERED[String(model.providerID)])),
-          (): ReadonlyArray<string> => [],
-        ),
-        chosen: Option.isSome(Option.fromUndefinedOr(metadata[SESSION_LIFETIME_KEY])),
-      })
-      if (!asks) return
-      yield* ctx.session.update({ sessionID: event.sessionID, metadata: { ...metadata, [SESSION_LIFETIME_KEY]: HOUR } })
-    }).pipe(Effect.catchCause((cause) => Effect.logWarning("cache: could not give the subagent the hour", { sessionID: event.sessionID, cause }))),
-  )

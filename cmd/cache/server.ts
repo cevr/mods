@@ -58,7 +58,7 @@ import type { WarmSchedule } from "@dotfiles/opencode-cache/service"
 import { sentPlacementOf } from "@dotfiles/opencode-cache/pool/placement"
 import { CACHE_LEDGER, StepsQuery, type Tokens } from "@dotfiles/opencode-cache/request-log"
 import { keepWarmOf, type Pinging } from "./keep-warm.ts"
-import { hourFromTheFirstRequest, lever } from "./lever.ts"
+import { lever } from "./lever.ts"
 import type { RequestLog } from "@dotfiles/opencode-cache/service"
 
 /** The pool's header naming the login a request goes out on (cmd/pool); its auth plugin strips it later. */
@@ -144,7 +144,6 @@ export const make = (externals: (options: Options) => Layer.Layer<Externals>, pi
         .pipe(Effect.orDie)
       const keepWarm = yield* keepWarmOf(ctx, pinging, CACHE_TTL_HEADER, recorder.pinged, recorder.turnEnded)
       yield* lever(ctx)
-      yield* hourFromTheFirstRequest(ctx)
 
       // A title's or a generate call's request runs on its own prompt, outside the conversation's cache.
       const conversational = (kind: string) => kind === "primary" || kind === "compaction"
@@ -153,6 +152,9 @@ export const make = (externals: (options: Options) => Layer.Layer<Externals>, pi
       // read here, after the pool's (set up before this one too), and joined to the session's next request.
       const placed = new Map<string, { readonly login?: string; readonly ttl?: string }>()
       const nonEmpty = (value: string | undefined) => (value === undefined || value.trim() === "" ? undefined : value.trim())
+      // Each step's hook comes before its request: the request it sends is a new one, not a retry of the one before,
+      // whose step's end may yet reach this plugin's events after it.
+      yield* ctx.session.hook("experimental.step", (event) => recorder.stepping(event.sessionID))
       yield* ctx.session.hook("model.request", (event) =>
         Effect.sync(() => {
           if (!conversational(event.kind)) return
