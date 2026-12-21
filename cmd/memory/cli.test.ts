@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
+import { it } from "effect-bun-test"
 import { NoteStore } from "@dotfiles/opencode-memory/service"
 import * as SqliteStore from "@dotfiles/opencode-memory/sqlite/store"
 import { main } from "./cli.ts"
@@ -104,12 +105,23 @@ describe("the memory CLI", () => {
     expect(audit.total).toBe(4)
     expect(audit.stale).toEqual([4])
     expect(audit.near).toEqual([{ a: 2, b: 3, similarity: 0.78 }])
-    expect(audit.digests).toEqual([{ project: "prj", visible: 4, holds: 4, chars: expect.any(Number), limits: { notes: 30, chars: 4_000 } }])
+    expect(audit.digests).toEqual([{ project: "prj", visible: 4, tagged: 0, holds: 4, chars: expect.any(Number), limits: { notes: 30, chars: 4_000 } }])
     expect((await json("stats", "--stale-days", "1")).stale).toEqual([4, 2, 3, 1])
     const human = (await cli("stats")).out
     expect(human).toContain("stale (idle 30+ days): #4")
     expect(human).toContain("near pairs: #2~#3 0.78")
+    expect(human).toContain("digest prj: holds 4 of 4 · ")
   })
+
+  it.effect("once a note is tagged start, stats counts the tagged notes as what the digest holds", () =>
+    Effect.gen(function* () {
+      const { cli } = yield* Effect.promise(seeded)
+      yield* Effect.promise(() => cli("add", "Ask before a deploy", "--scope", "global", "--tags", "start"))
+      const { out } = yield* Effect.promise(() => cli("stats"))
+      expect(out).toContain("digest prj: holds 1 of 1 tagged start · ")
+      expect(out).toContain("(note text capped at 1500)")
+    }),
+  )
 
   test("a usage error exits 2 with the usage; a refused value exits 1", async () => {
     const { cli } = await seeded()

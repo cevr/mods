@@ -2,7 +2,7 @@
 // dream): each note's readings and age, the notes nobody has used in a while,
 // the pairs alike enough to merge, and how each project's digest fills its
 // budget. Pure: the CLI reads the notes and prints this.
-import { digestOf, LIMITS, type Limits } from "./digest.ts"
+import { digestOf, isStart, LIMITS, type Limits } from "./digest.ts"
 import { type Note, similarity } from "./note.ts"
 
 const DAY = 86_400_000
@@ -38,10 +38,13 @@ export interface DigestFill {
   readonly project: string
   /** Notes the project's sessions see (its own and the global ones). */
   readonly visible: number
+  /** Those of them tagged `start`: when any is, the digest holds only tagged ones, within `START_CHARS`. */
+  readonly tagged: number
   /** Notes its digest holds now. */
   readonly holds: number
   /** The digest's characters now, heading included. */
   readonly chars: number
+  /** What the ranked digest may hold: they bound it only while no note is tagged. */
   readonly limits: Limits
 }
 
@@ -101,7 +104,7 @@ export const auditOf = (notes: ReadonlyArray<Note>, now: number, options: { read
   const fill = (project: string): DigestFill => {
     const seen = [...global, ...notes.filter((note) => note.scope === "project" && note.project === project)]
     const digest = digestOf(seen, now, limits)
-    return { project, visible: seen.length, holds: digest.ids.length, chars: digest.text.length, limits }
+    return { project, visible: seen.length, tagged: seen.filter(isStart).length, holds: digest.ids.length, chars: digest.text.length, limits }
   }
   return {
     total: notes.length,

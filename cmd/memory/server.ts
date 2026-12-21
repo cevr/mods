@@ -10,15 +10,15 @@
  *   session saves and forgets.
  * - The `context`, `compaction` and `generate` hooks (every request that sends
  *   the session's conversation: a primary one, a compaction's summary, a
- *   generate on the session's context): a root session's digest, chosen at its
- *   first request and kept in the file, goes last in the system prompt, the
+ *   generate on the session's context): a root session's digest (the notes tagged
+ *   `start`, or the ones ranked by use when none is), chosen at its first request and kept in the file, goes last in the system prompt, the
  *   same text on every request of the session so the cached prefix holds. A
  *   title request, on a prompt of its own, gets none, nor does a subagent's session.
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
  * - `path`: the SQLite file; default `$XDG_STATE_HOME/opencode-memory/memory.db`.
- * - `digestNotes`: the most notes a digest holds; default 30.
- * - `digestChars`: the most characters its note lines take; default 4000 (about 1k tokens).
+ * - `digestNotes`, `digestChars`: the most notes a digest ranked by use holds, and the most characters its note lines
+ *   take; default 30 and 4000 (about 1k tokens). A digest of notes tagged `start` holds 1,500 characters of note text.
  * - `host`: the host name a recall reference starts with (`<host>:ses_…/msg_…`); default this machine's short name.
  *
  * - `retention`: whether passes remove old session trees (./retention.ts); default `RETENTION_ON` (on).

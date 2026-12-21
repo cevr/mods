@@ -21,8 +21,8 @@
  */
 import { parseArgs } from "node:util"
 import { Data, Effect, type Layer, Option } from "effect"
-import { auditOf, statOf } from "@dotfiles/opencode-memory/audit"
-import { LIMITS } from "@dotfiles/opencode-memory/digest"
+import { auditOf, type DigestFill, statOf } from "@dotfiles/opencode-memory/audit"
+import { LIMITS, START_CHARS } from "@dotfiles/opencode-memory/digest"
 import { bucketOf, type Bucket, matchQuery, mergeTags, type Note, type Scope, tagsOf, textOf, visible } from "@dotfiles/opencode-memory/note"
 import { type MemoryStoreFailed, NoteStore } from "@dotfiles/opencode-memory/service"
 import * as SqliteStore from "@dotfiles/opencode-memory/sqlite/store"
@@ -54,6 +54,12 @@ const usage = (message: string) => new Refused({ code: 2, message: `${message}\n
 const idOf = (raw: string | undefined): Effect.Effect<number, Refused> => {
   const id = Number(raw)
   return raw === undefined || !Number.isInteger(id) || id <= 0 ? Effect.fail(usage(`not a note id: ${raw ?? "(none)"}`)) : Effect.succeed(id)
+}
+
+/** What a digest holds of the notes it chooses from, and what bounds it. */
+const fillOf = (fill: DigestFill): string => {
+  if (fill.tagged > 0) return `holds ${fill.holds} of ${fill.tagged} tagged start · ${fill.chars} chars (note text capped at ${START_CHARS})`
+  return `holds ${fill.holds} of ${fill.visible} · ${fill.chars} chars (lines capped at ${fill.limits.chars})`
 }
 
 const scopeOf = (raw: string | undefined): Effect.Effect<Scope | undefined, Refused> => {
@@ -245,9 +251,7 @@ export const main = async (argv: ReadonlyArray<string>, context: Context): Promi
           `${audit.total} notes · ${audit.global} global · ${Object.keys(audit.projects).length} projects`,
           `stale (idle ${audit.staleDays}+ days): ${audit.stale.map((id) => `#${id}`).join(" ") || "none"}`,
           `near pairs: ${audit.near.map((pair) => `#${pair.a}~#${pair.b} ${pair.similarity}`).join(", ") || "none"}`,
-          ...audit.digests.map(
-            (fill) => `digest ${fill.project || "(global only)"}: holds ${fill.holds} of ${fill.visible} · ${fill.chars} chars (lines capped at ${fill.limits.chars})`,
-          ),
+          ...audit.digests.map((fill) => `digest ${fill.project || "(global only)"}: ${fillOf(fill)}`),
           ...audit.notes.map((stat) => `#${stat.id} uses ${stat.uses} · shown ${stat.shown} · idle ${stat.idleDays}d · ${stat.text}`),
         ].join("\n")
         return print(human, audit)
