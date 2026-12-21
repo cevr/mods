@@ -129,19 +129,30 @@ describe("the settings a build carries in its tree", () => {
     }
   })
 
-  test("are each role's newest Opus and Claude's hour-long cache, and nothing else: no theme, no tab scope", () => {
-    const opus = { model: "anthropic/claude-opus-5-5" }
+  test("are the Opus family for each role and Claude's hour-long cache, and nothing else: no theme, no tab scope", () => {
+    const opus = { model: "anthropic/claude-opus" }
     expect(treeSettings(CATALOG)).toEqual({ agents: { implementor: opus, verifier: opus, worker: opus }, providers: { anthropic: { settings: { cache: { ttl: "1h" } } } } })
   })
 
-  test("follow a new Opus release: two catalogs that differ in the newest Opus give two builds two role models", () => {
-    const later = { anthropic: { models: { ...CATALOG.anthropic.models, "claude-opus-6-0": { family: "claude-opus", release_date: "2026-12-01" } } } } satisfies Catalog
-    expect([treeSettings(CATALOG), treeSettings(later)].map((settings) => valueAt(settings, "agents.worker.model"))).toEqual([Option.some("anthropic/claude-opus-5-5"), Option.some("anthropic/claude-opus-6-0")])
+  test("over generated catalogs, each role names the Opus family and no release of it, so a new Opus reaches the roles with no build; a catalog with no Opus is refused", () => {
+    for (let seed = 1; seed <= 200; seed++) {
+      const next = random(seed)
+      const pick = pickOf(next)
+      const releases = Array.from({ length: 2 + ((next() * 6) | 0) }, (_, index) => [
+        `claude-opus-${pick(["5", "6"])}-${index}${pick(["", "-20261201"])}`,
+        { family: "claude-opus", release_date: `2026-1${pick([0, 1, 2])}-0${1 + index}` },
+      ])
+      const catalog: Catalog = { anthropic: { models: { ...Object.fromEntries(releases), "claude-fable-5-2": { family: "claude-fable", release_date: "2026-12-09" } } } }
+      const { agents } = treeSettings(catalog)
+      expect([seed, agents]).toEqual([seed, { implementor: { model: "anthropic/claude-opus" }, verifier: { model: "anthropic/claude-opus" }, worker: { model: "anthropic/claude-opus" } }])
+    }
+    const { "claude-fable-5-2": fable } = CATALOG.anthropic.models
+    expect(() => treeSettings({ anthropic: { models: { "claude-fable-5-2": fable } } })).toThrow("no anthropic/claude-opus release in the model catalog")
   })
 
   test("today's host config: folding the build's overlay over it changes no effective value, and by-hand daily adds nothing to its cli.json", () => {
-    // The Mac's global configs as they stand (their shape, read 2026-11-20; no secret in them).
-    const opus = { model: "anthropic/claude-opus-5-5" }
+    // The Mac's global configs' shape (read 2026-11-20, no secret in them), its roles on the family the build names.
+    const opus = { model: "anthropic/claude-opus" }
     const server = { agents: { implementor: opus, verifier: opus, worker: opus }, autoupdate: false, mcp: { local: { type: "local" } }, model: "anthropic/claude-opus-5-5#medium", plugins: ["/elsewhere/plugin"], providers: { anthropic: { settings: { cache: { ttl: "1h" } } } } }
     const cli = { $schema: "https://opencode.ai/tui.json", session: { sidebar: "auto" }, tabs: { scope: "window" }, theme: { name: "prime" } }
     expect([...fold(server, treeSettings(CATALOG))]).toEqual([...leaves(server)])
@@ -149,13 +160,13 @@ describe("the settings a build carries in its tree", () => {
     // The one change on purpose: a role model set by hand in the global file loses to the build's.
     const handSet = { ...server, agents: { ...server.agents, worker: { model: "openai/sol-6", steps: 4 } } }
     const folded = fold(handSet, treeSettings(CATALOG))
-    expect([folded.get("agents.worker.model"), folded.get("agents.worker.steps")]).toEqual(["anthropic/claude-opus-5-5", 4])
+    expect([folded.get("agents.worker.model"), folded.get("agents.worker.steps")]).toEqual(["anthropic/claude-opus", 4])
   })
 
   test("the stage says which role models the build carries, and that they win over a hand-set one", () => {
     const overlay = jsonOf({ ...treeSettings(CATALOG), plugins: [orchestrateEntry("/t/orchestrate", CHECKOUTS)] })
     expect(roleLines(overlay)).toEqual([
-      "roles (this build's, over a role model set by hand in ~/.config/opencode/opencode.json): implementor anthropic/claude-opus-5-5, verifier anthropic/claude-opus-5-5, worker anthropic/claude-opus-5-5",
+      "roles (this build's, over a role model set by hand in ~/.config/opencode/opencode.json): implementor anthropic/claude-opus, verifier anthropic/claude-opus, worker anthropic/claude-opus",
     ])
     expect(roleLines("")).toEqual(["roles: the tree's overlay names none"])
   })
@@ -490,11 +501,11 @@ describe("the role models", () => {
       "gpt-7-sol": { family: "gpt-sol", release_date: "2026-12-01", status: "deprecated" },
     } },
   }
-  test("the newest Opus runs every role, the verifier too", () => {
+  test("the Opus family runs every role, the verifier too", () => {
     expect(roleModels(catalog as never)).toEqual({
-      implementor: "anthropic/claude-opus-5-5",
-      verifier: "anthropic/claude-opus-5-5",
-      worker: "anthropic/claude-opus-5-5",
+      implementor: "anthropic/claude-opus",
+      verifier: "anthropic/claude-opus",
+      worker: "anthropic/claude-opus",
     })
   })
 })

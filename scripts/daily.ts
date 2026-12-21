@@ -126,16 +126,17 @@ export const SUBAGENT_DEPTH = "unbounded"
 export const residentConfig: Json = { experimental: { location_idle_timeout: false, subagent_depth: SUBAGENT_DEPTH } }
 
 /**
- * Each role's default model: the newest Opus. A verifier waits on Opus;
- * no role is bound to Codex.
+ * Each role's default model: the Opus family, by its name in the catalog, never a release of it. The orchestrate plugin
+ * runs a role on the family's newest model at each start (mods/orchestrate/opencode/models.ts `configuredAs`), so a new
+ * Opus needs no build. A family the catalog has no release of (a renamed one) stops the build here. A verifier waits on
+ * Opus; no role is bound to Codex.
  */
 export const roleModels = (catalog: Catalog): Record<string, string> => {
-  const newest = (provider: string, family: string) => {
-    const model = newestRelease(catalog, provider, family)
-    if (model === undefined) throw new Error(`no ${provider}/${family} release in the model catalog`)
-    return `${provider}/${model}`
+  const familyOf = (provider: string, family: string) => {
+    if (newestRelease(catalog, provider, family) === undefined) throw new Error(`no ${provider}/${family} release in the model catalog`)
+    return `${provider}/${family}`
   }
-  const claude = newest("anthropic", "claude-opus")
+  const claude = familyOf("anthropic", "claude-opus")
   return { implementor: claude, verifier: claude, worker: claude }
 }
 
@@ -322,9 +323,9 @@ const retired = (existing: Json) => {
 }
 
 /**
- * The settings each build carries in its tree's server overlay (`writeTree`), derived at the tree's make from
- * the catalog it reads then, so a new model release reaches the roles with the next update and nothing writes
- * the owner's files. The fork loads the tree's `config/opencode.json` after the global config and before a
+ * The settings each build carries in its tree's server overlay (`writeTree`), checked at the tree's make against
+ * the catalog it reads then. A role names its model's family, so a new release reaches it at its next start, and
+ * nothing writes the owner's files. The fork loads the tree's `config/opencode.json` after the global config and before a
  * project's, folding each agent field by field and provider settings key by key (core `config.ts` `load`,
  * `config/plugin/agent.ts`, `Provider.mergeOverlay`). So these keys, and only these, are the build's over the
  * owner's global config: each role's model and Claude's cache lifetime, which nothing but a build sets (no TUI

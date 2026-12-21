@@ -102,12 +102,14 @@ tool and tool names, the cache, and in the TUI's list Prime, status, the queue
 and background questions.
 
 The settings that belong to a build follow each update in its own tree,
-beside its plugin entries (`scripts/daily.ts` `treeSettings`, derived when the
-tree is made from the model catalog read then): each role agent's model
-(implementor, verifier, worker: the newest Opus) and a one-hour prompt
-cache for Claude (`providers.anthropic.settings.cache.ttl: "1h"`), in the
-tree's `config/opencode.json`. So a new Opus release reaches the role agents
-with the next update, and no update writes `~/.config/opencode`. The rule for
+beside its plugin entries (`scripts/daily.ts` `treeSettings`, checked when the
+tree is made against the model catalog read then): each role agent's model
+(implementor, verifier, worker: the Opus family, `anthropic/claude-opus`) and a
+one-hour prompt cache for Claude (`providers.anthropic.settings.cache.ttl: "1h"`),
+in the tree's `config/opencode.json`. The orchestrate plugin runs an agent whose
+model is a family on the family's newest offered model, at a subagent's start and
+at an automation's, so a new Opus release reaches the role agents with no update;
+a full id means that model. No update writes `~/.config/opencode`. The rule for
 a key set by hand: for the keys a build names
 (`agents.{implementor,verifier,worker}.model`,
 `providers.anthropic.settings.cache.ttl`) the build's value wins over the

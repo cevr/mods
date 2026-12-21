@@ -1,10 +1,10 @@
 // The settings follow an update: each build's tree carries the role models and Claude's cache lifetime
-// (scripts/daily.ts `treeSettings`), so a new model release reaches the role agents with the next build and no
+// (scripts/daily.ts `treeSettings`), so a build's role models reach the role agents with it and no
 // update writes the owner's files. The theme's name and the tab scope are the owner's choices, made in the TUI:
 // by-hand daily sets each only when his `cli.json` lacks it (`hostCli`), and a pick lasts.
 //
-// Real OpenCode from source on a scratch HOME, as plugin-tree.test.ts runs it: two trees whose catalogs
-// differ in the newest Opus, each an overlay `config/opencode.json` and `config/cli.json` with the settings
+// Real OpenCode from source on a scratch HOME, as plugin-tree.test.ts runs it: two trees that
+// name different role models, each an overlay `config/opencode.json` and `config/cli.json` with the settings
 // `--tree` writes there (the plugin entries beside them are plugin-tree.test.ts's; these trees list none, and
 // their `cli.json` holds nothing else).
 // The fork from source binds no overlay beside its executable (packages/cli/src/adjacent-config.ts), so the
@@ -38,9 +38,8 @@ const writeSettings = (home: string) =>
 
 class NotYet extends Data.TaggedError("NotYet")<{ readonly message: string }> {}
 
-/** A catalog whose newest Opus is `newest`. */
-const catalogWith = (newest: string) =>
-  ({ anthropic: { models: { "claude-opus-5-0": { family: "claude-opus", release_date: "2026-03-01" }, [newest]: { family: "claude-opus", release_date: "2026-11-01" } } } }) satisfies Catalog
+/** A catalog of two Opus releases. */
+const CATALOG = { anthropic: { models: { "claude-opus-5-0": { family: "claude-opus", release_date: "2026-03-01" }, "claude-opus-5-5": { family: "claude-opus", release_date: "2026-11-01" } } } } satisfies Catalog
 
 /** The owner's global server config: a role's model and other fields set by hand, another agent of his, an unrelated key. */
 const OWNER = {
@@ -87,10 +86,10 @@ describe.skipIf(!forkRuns)("the settings follow an update, from each build's tre
         // daily adds the subagent depth to it (scripts/daily.ts `SUBAGENT_DEPTH`, the fork's "unbounded"), and nothing else.
         expect(before).toEqual([jsonText({ ...OWNER, experimental: { subagent_depth: "unbounded" } }), jsonText({ theme: { name: "prime" }, tabs: { scope: "window" } })])
 
-        // Two builds' trees, whose catalogs differ in the newest Opus.
-        const trees = { a: "claude-opus-5-5", b: "claude-opus-6-0" }
-        for (const [tree, newest] of Object.entries(trees)) {
-          const settings = treeSettings(catalogWith(newest))
+        // Two builds' trees: A's as daily writes it, each role on the Opus family; B's as a build that names a full id.
+        const named = treeSettings(CATALOG)
+        const pinned = { ...named, agents: Object.fromEntries(ROLES.map((role) => [role, { model: "anthropic/claude-opus-6-0" }])) }
+        for (const [tree, settings] of Object.entries({ a: named, b: pinned })) {
           yield* fs.writeFileString(`${root}/${tree}/config/opencode.json`, jsonText({ ...settings, plugins: [] }))
           yield* fs.writeFileString(`${root}/${tree}/config/cli.json`, jsonText({ plugins: [] }))
         }
@@ -142,15 +141,15 @@ describe.skipIf(!forkRuns)("the settings follow an update, from each build's tre
           Option.map(Option.fromNullishOr(agents.find((agent) => agent.id === id)?.model), (model) => `${model.providerID}/${model.id}`)
         const byId = (agents: ReadonlyArray<typeof Agent.Type>, id: string) => Option.fromNullishOr(agents.find((agent) => agent.id === id))
 
-        // Tree A: A's newest Opus for every role, the owner's hand-set worker model losing to it, his other fields kept.
+        // Tree A: the Opus family for every role, as the host lists it unresolved, the owner's hand-set worker model losing to it, his other fields kept.
         const a = yield* Effect.acquireRelease(serviceOn("a"), (on) => stop(on.env))
-        expect(ROLES.map((role) => modelOf(a.agents, role))).toEqual(ROLES.map(() => Option.some("anthropic/claude-opus-5-5")))
+        expect(ROLES.map((role) => modelOf(a.agents, role))).toEqual(ROLES.map(() => Option.some("anthropic/claude-opus")))
         expect(Option.map(byId(a.agents, "worker"), (worker) => [worker.description, worker.steps])).toEqual(Option.some(["the owner's worker", 7]))
         expect(Option.map(byId(a.agents, "build"), (build) => build.description)).toEqual(Option.some("the owner's build"))
         yield* stop(a.env)
         expect(yield* owner).toEqual(before)
 
-        // Tree B, the next build: B's newest Opus, the owner's fields as before.
+        // Tree B, the next build: the full id it names, the owner's fields as before.
         const b = yield* Effect.acquireRelease(serviceOn("b"), (on) => stop(on.env))
         expect(ROLES.map((role) => modelOf(b.agents, role))).toEqual(ROLES.map(() => Option.some("anthropic/claude-opus-6-0")))
         expect(Option.map(byId(b.agents, "worker"), (worker) => [worker.description, worker.steps])).toEqual(Option.some(["the owner's worker", 7]))
