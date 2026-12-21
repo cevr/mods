@@ -414,27 +414,29 @@ describe("the guard", () => {
       }),
     ))
 
-  test("naming a verifier's Opus is kept; implementor and worker model dropping is unchanged", () =>
+  test("a role's own model named at a variant runs at it; named with none, it is dropped and the role's effort stands", () =>
     scenario(
       Effect.gen(function* () {
         const model = { providerID: "anthropic", id: "claude-opus-5-5" }
         const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium", "high"], sessions: { child: { parentID: "root", agent: "verifier" } } })
-        for (const named of ["anthropic/claude-opus-5-5", "anthropic/claude-opus-5-5#high"])
-          expect((yield* plugin.call("subagent", "root", { agent: "verifier", model: named })).input).toEqual({ agent: "verifier", model: named })
-        // A described role too; the worker, with no effort of its own, runs on its own model with the name dropped.
+        for (const [named, runs] of [["anthropic/claude-opus-5-5", "medium"], ["anthropic/claude-opus-5-5#high", "high"]])
+          expect((yield* plugin.call("subagent", "root", { agent: "verifier", model: named })).input).toEqual({ agent: "verifier", model: `anthropic/claude-opus-5-5#${runs}` })
+        // A described role too; a variant the model does not offer is left for the host to refuse; a model named
+        // without its provider gets it.
         const described = { agent: "general", model: "anthropic/claude-opus-5-5", description: "pkg-lower implementor r2" }
         expect((yield* plugin.call("subagent", "root", described)).input).toEqual({ ...described, agent: "implementor", model: "anthropic/claude-opus-5-5#medium" })
-        expect((yield* plugin.call("subagent", "root", { agent: "worker", model: "anthropic/claude-opus-5-5#low" })).input).toEqual({ agent: "worker" })
-        expect(plugin.logged().map((line) => (JSON.parse(line) as { reason: string }).reason)).toEqual(["kept", "kept", "model-dropped", "model-dropped"])
+        expect((yield* plugin.call("subagent", "root", { agent: "worker", model: "anthropic/claude-opus-5-5#low" })).input).toEqual({ agent: "worker", model: "anthropic/claude-opus-5-5#low" })
+        expect((yield* plugin.call("subagent", "root", { agent: "implementor", model: "claude-opus-5-5#high" })).input).toEqual({ agent: "implementor", model: "anthropic/claude-opus-5-5#high" })
+        expect(plugin.logged().map((line) => (JSON.parse(line) as { reason: string }).reason)).toEqual(["kept", "kept", "model-dropped", "kept", "kept"])
         // Sonnet is not Opus. A non-role agent and an Opus follow-up keep the model they name.
         expect((yield* plugin.call("subagent", "root", { agent: "verifier", model: "anthropic/claude-sonnet" })).refused?.message).toContain("Claude Opus only")
         expect((yield* plugin.call("subagent", "root", { agent: "explore", model: "anthropic/claude-opus-5-5" })).input).toEqual({ agent: "explore", model: "anthropic/claude-opus-5-5" })
         expect((yield* plugin.call("subagent", "root", { sessionID: "child", model: "anthropic/claude-opus-5-5" })).input).toEqual({
           sessionID: "child",
-          model: "anthropic/claude-opus-5-5",
+          model: "anthropic/claude-opus-5-5#medium",
           agent: "verifier",
         })
-        expect(plugin.logged().slice(5).map((line) => (JSON.parse(line) as { reason: string }).reason)).toEqual(["kept", "continued"])
+        expect(plugin.logged().slice(6).map((line) => (JSON.parse(line) as { reason: string }).reason)).toEqual(["kept", "continued"])
       }),
     ), hangGuard("short-fixture"))
 
@@ -522,9 +524,13 @@ describe("the guard", () => {
       }),
     ), hangGuard("short-fixture"))
 
-  test("a worker at max, asked or inherited, runs at its model's default, logged and told to the parent; a mechanical one runs at max", () =>
+  test("a worker at max, asked or inherited, on a model without the worker's effort runs at its model's default, logged and told to the parent; a mechanical one runs at max", () =>
     scenario(
       Effect.gen(function* () {
+        const offers = yield* start({ now: WEDNESDAY }, { model: { providerID: "anthropic", id: "claude-opus" }, variants: ["medium", "max"] })
+        const lowered = yield* offers.call("subagent", "root", { agent: "worker", description: "Check the export", prompt: "x", model: "anthropic/claude-opus#max" })
+        expect(lowered.input).toMatchObject({ model: "anthropic/claude-opus#medium" })
+        expect((yield* offers.runTool(lowered.input)).content).toContain("this worker runs on anthropic/claude-opus#medium at medium effort, not max: a worker runs at max only when")
         const NOTE =
           "orchestrate: this worker runs on anthropic/claude-opus at the model's default effort, not max: a worker runs at max only when its description ends `(mechanical)`. Bulk model work (a critique of many images, a sweep) is a script, not a worker at max."
         // The root session runs at max, so a worker that names no model inherits it.
@@ -540,7 +546,7 @@ describe("the guard", () => {
         expect((mechanical.input as { model?: string }).model).toBeUndefined()
         expect(plugin.logged()).toEqual([
           '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"general","agent":"worker","reason":"general","model":"anthropic/claude-opus","description":"Critique the stills","lowered":"max","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
-          '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"worker","agent":"worker","reason":"model-dropped","model":"anthropic/claude-opus","description":"Check the export","lowered":"max","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
+          '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"worker","agent":"worker","reason":"kept","model":"anthropic/claude-opus","description":"Check the export","lowered":"max","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
           '{"kind":"call","sessionID":"root","callID":"call","from":"build","agent":"worker","reason":"untyped","description":"Rename the rows (mechanical)","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
         ])
       }),
@@ -1248,7 +1254,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
         const asked: Array<string> = []
         const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered, codex: admits(asked) })
         const call = yield* plugin.call("subagent", "root", { agent: "implementor", model: "openai/gpt-6.1-sol", prompt: "x" })
-        expect(call.input).toEqual({ agent: "implementor", prompt: "x", model: "openai/gpt-6.1-sol" })
+        expect(call.input).toEqual({ agent: "implementor", prompt: "x", model: "openai/gpt-6.1-sol#medium" })
         expect(plugin.logged()[0]).not.toContain('"reason":"model-dropped"')
         // Held by the Codex pace, it latches on the Codex model it named, and the latch opens on it.
         const codexHeld = (): Pace => ({ ok: false, measured: true, reason: "the Codex 5h window is full", retryAt: now + 600_000 })
@@ -1277,11 +1283,11 @@ describe("a held start latches on its own model; Codex never implements", () => 
               const runs = (call.input as { model?: string }).model
               const where = JSON.stringify({ option, asks, followUp, runs })
               expect([where, call.refused]).toEqual([where, undefined])
-              // The oracle: a model the start names, a Codex one too, is kept as named (owner, 2026-11-28: "use codec
+              // The oracle: a model the start names, a Codex one too, is kept, at the role's effort where it offers it (owner, 2026-11-28: "use codec
               // sol fast 6.2 for our sub-agents in ergo"); one that names none never runs on Codex (a gpt- family, on any provider).
               Option.match(Option.fromUndefinedOr(asks), {
                 onNone: () => expect([where, runs !== undefined && /(^|\/)gpt-/.test(runs)]).toEqual([where, false]),
-                onSome: (named) => expect([where, runs]).toEqual([where, named]),
+                onSome: (named) => expect([where, runs]).toEqual([where, named.replace(/^openai\/gpt-6\.1-sol$/, "$&#medium")]),
               })
             }
       }),
@@ -1381,13 +1387,13 @@ describe("a held start latches on its own model; Codex never implements", () => 
         const asked: Array<string> = []
         const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered, codex: admits(asked), pool: held })
         const call = yield* plugin.call("subagent", "root", { agent: "verifier", model: "anthropic/claude-opus", description: "verifier sso r1", prompt: "x" })
-        expect(call.input).toEqual({ agent: "verifier", description: "verifier sso r1", prompt: "x", model: "anthropic/claude-opus", sessionID: "ses_latched1" })
+        expect(call.input).toEqual({ agent: "verifier", description: "verifier sso r1", prompt: "x", model: "anthropic/claude-opus#medium", sessionID: "ses_latched1" })
         expect(asked).toEqual([])
         expect(plugin.kept[0]?.context).toEqual({ reason: "kept" })
         expect(plugin.logged()[0]).toContain('"kind":"latched"')
         // A role naming its own model latches as an unnamed start does, and the latch keeps the reason.
         const both = yield* start({ now: WEDNESDAY }, { model, others: codexOffered, codex: () => ({ ok: false, measured: true, reason: "5h pace", retryAt: now + 900_000 }), pool: held })
-        yield* both.call("subagent", "root", { agent: "implementor", model: "claude-opus#high", prompt: "x" })
+        yield* both.call("subagent", "root", { agent: "implementor", model: "claude-opus", prompt: "x" })
         expect(both.kept[0]!.context).toEqual({ reason: "model-dropped" })
       }),
     ), hangGuard("short-fixture"))

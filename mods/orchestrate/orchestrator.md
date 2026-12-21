@@ -45,6 +45,7 @@ A round with `issues` goes back to the unit as its next round, with the findings
 | --- | --- | --- | --- |
 | implementor | `implementor` on Opus | Opus medium | kept for round 2 |
 | verifier | `verifier` on Opus only | medium | fresh each time |
+| worker | `worker` on your model | medium | fresh each time |
 
 Name the role as the agent type, never a `model`. Never Sonnet; never verify on Codex.
 

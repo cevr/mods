@@ -67,7 +67,7 @@ export interface SystemPart {
   readonly text: string
 }
 
-/** A role's reasoning effort, a model variant id such as `high`. The worker runs at the model's own. */
+/** A role's reasoning effort, a model variant id such as `high`: what a start runs at when neither its call nor its agent's config names one. */
 export const effort = (role: Role): string | undefined => definitions[role].effort
 
 /**
@@ -144,13 +144,11 @@ const MECHANICAL = /\(mechanical\)\s*$/i
 
 /**
  * The model a call runs on with the worker's ceiling applied: a worker on a
- * model at `#max` runs on that model at its own default effort instead (the
- * variant dropped), unless its description ends `(mechanical)`; `lowered`
- * names the variant it dropped. Any other agent, model or variant is as asked.
+ * model at `#max` runs on `capped` instead, that model at the worker's own
+ * effort (its default effort when absent), unless its description ends
+ * `(mechanical)`; `lowered` names the variant it dropped. Any other agent, model or variant is as asked.
  *
- * Lowered, not refused (dream 2026-11-06, candidate 2): a worker inherits
- * its parent's variant when the call names no model, so a root at max would
- * have every worker refused; and a refused call costs a turn and teaches the
+ * Lowered, not refused (dream 2026-11-06, candidate 2): a refused call costs a turn and teaches the
  * parent to add `(mechanical)` to get through. The parent reads why in the
  * answer instead (cmd/orchestrate `effortNote`).
  */
@@ -158,12 +156,13 @@ export const capEffort = (
   agent: string,
   description: string | undefined,
   model: string | undefined,
+  capped?: string,
 ): { readonly model: string | undefined; readonly lowered?: string } => {
   if (agent !== WORKER || model === undefined) return { model }
   const at = model.indexOf("#")
   if (at === -1 || model.slice(at + 1) !== WORKER_CEILING) return { model }
   if (description !== undefined && MECHANICAL.test(description)) return { model }
-  return { model: model.slice(0, at), lowered: WORKER_CEILING }
+  return { model: capped ?? model.slice(0, at), lowered: WORKER_CEILING }
 }
 
 /** The providers Codex runs on, whatever the plugin's `codex` option names. */

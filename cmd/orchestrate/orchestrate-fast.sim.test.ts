@@ -193,9 +193,9 @@ const started = (calls: ReadonlyArray<CallLine>) => calls.filter((line) => line.
 seeded("a worker asked fast runs on the fast mode of the model it would run on, and says so on its line and in its answer", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { calls, worker, parent } = yield* boot(seed, { start: { ...WORKER, fast: true } })
-    expect(started(calls)[0]).toMatchObject({ agent: "worker", model: "simulation/gpt-sim-model-fast", fast: FAST_AS_ASKED })
+    expect(started(calls)[0]).toMatchObject({ agent: "worker", model: "simulation/gpt-sim-model-fast#medium", fast: FAST_AS_ASKED })
     expect(worker(BRIEF)).toContainEqual(expect.objectContaining({ providerID: "simulation", id: "gpt-sim-model-fast" }))
-    expect(parent).toContain(`orchestrate: this agent runs on simulation/gpt-sim-model-fast: ${FAST_AS_ASKED}.`)
+    expect(parent).toContain(`orchestrate: this agent runs on simulation/gpt-sim-model-fast#medium: ${FAST_AS_ASKED}.`)
   }),
 )
 
@@ -223,10 +223,10 @@ seeded("naming the fast mode is the same ask as the field: the same model, the s
 seeded("asked fast on a model with no fast mode, it runs standard and its answer says so", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { calls, worker, parent } = yield* boot(seed, { start: { ...WORKER, model: "simulation/plain-model", fast: true } })
-    const said = "fast asked, but simulation/plain-model has no fast mode: it runs standard"
-    expect(started(calls)[0]).toMatchObject({ model: "simulation/plain-model", fast: said })
+    const said = "fast asked, but simulation/plain-model#medium has no fast mode: it runs standard"
+    expect(started(calls)[0]).toMatchObject({ model: "simulation/plain-model#medium", fast: said })
     for (const model of worker(BRIEF)) expect(model.id).toBe("plain-model")
-    expect(parent).toContain(`orchestrate: this agent runs on simulation/plain-model: ${said}.`)
+    expect(parent).toContain(`orchestrate: this agent runs on simulation/plain-model#medium: ${said}.`)
   }),
 )
 
@@ -238,7 +238,7 @@ seeded("a follow-up keeps the fast mode its child started on, and goes standard 
     expect(started(kept.calls)[1]).toMatchObject({ reason: "continued", fast: FAST_AS_STARTED })
     const back = yield* boot(seed, { start: { ...WORKER, fast: true }, followUp: { ...WORKER, prompt: AGAIN, fast: false } })
     expect(back.worker(AGAIN).at(-1)).toMatchObject({ id: "gpt-sim-model" })
-    expect(started(back.calls)[1]).toMatchObject({ model: "simulation/gpt-sim-model" })
+    expect(started(back.calls)[1]).toMatchObject({ model: "simulation/gpt-sim-model#medium" })
     expect(started(back.calls)[1]).not.toHaveProperty("fast")
   }),
 )
@@ -247,8 +247,8 @@ seeded("a fast start the pace holds latches as any start does, and opens on the 
   Effect.gen(function* () {
     const { calls, worker } = yield* boot(seed, { start: { ...WORKER, fast: true } }, "holds-a-while")
     const latched = calls.find((line) => line.kind === "latched")
-    expect(latched).toMatchObject({ hold: "pace", fast: FAST_AS_ASKED, model: "simulation/gpt-sim-model-fast" })
-    expect(started(calls).at(-1)).toMatchObject({ model: "simulation/gpt-sim-model-fast", fast: FAST_AS_ASKED })
+    expect(latched).toMatchObject({ hold: "pace", fast: FAST_AS_ASKED, model: "simulation/gpt-sim-model-fast#medium" })
+    expect(started(calls).at(-1)).toMatchObject({ model: "simulation/gpt-sim-model-fast#medium", fast: FAST_AS_ASKED })
     expect(worker(BRIEF)).toContainEqual(expect.objectContaining({ id: "gpt-sim-model-fast" }))
   }),
 )
@@ -305,8 +305,8 @@ seeded("an agent config naming a fast mode is not this start's ask: the worker r
     const { calls, worker, parent } = yield* boot(seed, { start: WORKER }, "room", FIRST, [workerOnFast])
     expect(worker(BRIEF).length).toBeGreaterThan(0)
     for (const model of worker(BRIEF)) expect(model.id).toBe("gpt-sim-model")
-    const said = "standard: simulation/gpt-sim-model-fast is a fast mode, and this start did not ask fast"
-    expect(started(calls)[0]).toMatchObject({ model: "simulation/gpt-sim-model", fast: said })
-    expect(parent).toContain(`orchestrate: this agent runs on simulation/gpt-sim-model: ${said}.`)
+    const said = "standard: simulation/gpt-sim-model-fast#medium is a fast mode, and this start did not ask fast"
+    expect(started(calls)[0]).toMatchObject({ model: "simulation/gpt-sim-model#medium", fast: said })
+    expect(parent).toContain(`orchestrate: this agent runs on simulation/gpt-sim-model#medium: ${said}.`)
   }),
 )
