@@ -17,7 +17,7 @@ import { settingsFor } from "../mods/update/process/install.ts"
 import { SUBAGENT_DEPTH, BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, FLEET, forkOf, forkSteps, hostLabel, memberOf, UNKNOWN_HOST, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, peersOf, pluginDir, poolEntry, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, BUN_AGENT, treeOverlay } from "./daily.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
-import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
+import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, staleCheckout, syncFork, type Options as UpstreamOptions, unlocked } from "./upstream.ts"
 import { hangGuard } from "../tests/hang-guard.ts"
 
 const MODS = "/repo/opencode/mods"
@@ -798,6 +798,11 @@ describe("the upstream merge", () => {
     expect(git(f.fork, "rev-parse", "prime-look^1")).toBe(pushed)
     // Current: nothing to do.
     expect(sync({ fork: f.fork, dryRun: false, log: () => {} })).toEqual({ kind: "current" })
+    // A checkout detached from the branch follows the next merge too, so post-land's second deep run tests it.
+    git(f.fork, "checkout", "--quiet", "--detach")
+    commitTo(f.upstream, "dev", { "e.txt": "upstream again\n" })
+    expect(await mergeUpstream(f.options())).toMatchObject({ kind: "merged" })
+    expect(f.head(f.fork, "HEAD")).toBe(f.head(f.origin, "prime-look"))
   }, hangGuard("local-fixture"))
 
   // 2026-11-20: prime-look moved to a commit with another lockfile and no install; its old packages
@@ -824,6 +829,50 @@ describe("the upstream merge", () => {
     expect(sync({ fork: f.fork, dryRun: false, log: (line) => lines.push(line), install: failing })).toMatchObject({ kind: "fast-forwarded" })
     expect(f.head(f.fork, "prime-look")).toBe(f.head(f.origin, "prime-look"))
     expect(lines.join("\n")).toContain(`bun install --frozen-lockfile in ${f.fork} failed`)
+  }, hangGuard("local-fixture"))
+
+  // 2026-12-21: the Mac's checkout stood detached at a Dec 2 commit; the branch moved without it, and every deep run tested the old fork.
+  test("a detached checkout behind the branch moves to its commit, with the branch or after it, and installs a changed lockfile", () => {
+    using f = fixture()
+    git(f.fork, "checkout", "--quiet", "--detach")
+    const old = f.head(f.fork, "HEAD")
+    const installs: string[] = []
+    const install = (dir: string) => {
+      installs.push(`${dir} ${readFileSync(join(dir, "bun.lock"), "utf8").trim()}`)
+      return { ok: true, err: "" }
+    }
+    // The branch is current already (another checkout pushed and moved it): only the checkout is behind.
+    commitTo(f.origin, "prime-look", { "bun.lock": "{ lock: 1 }\n" })
+    git(f.fork, "fetch", "--quiet", "origin")
+    git(f.fork, "update-ref", "refs/heads/prime-look", "refs/remotes/origin/prime-look")
+    expect(sync({ fork: f.fork, dryRun: true, log: () => {}, install })).toEqual({ kind: "would-fast-forward", commits: 1 })
+    expect(f.head(f.fork, "HEAD")).toBe(old)
+    expect(sync({ fork: f.fork, dryRun: false, log: () => {}, install })).toEqual({ kind: "fast-forwarded", from: old, to: f.head(f.origin, "prime-look"), commits: 1 })
+    expect(f.head(f.fork, "HEAD")).toBe(f.head(f.origin, "prime-look"))
+    expect(installs).toEqual([`${f.fork} { lock: 1 }`])
+    expect(sync({ fork: f.fork, dryRun: false, log: () => {}, install })).toEqual({ kind: "current" })
+    // The branch is behind too: both move.
+    commitTo(f.origin, "prime-look", { "c.txt": "pushed elsewhere\n" })
+    expect(sync({ fork: f.fork, dryRun: false, log: () => {}, install })).toMatchObject({ kind: "fast-forwarded" })
+    expect(f.head(f.fork, "HEAD")).toBe(f.head(f.origin, "prime-look"))
+    expect(f.head(f.fork, "prime-look")).toBe(f.head(f.origin, "prime-look"))
+    expect(staleCheckout(f.fork, env)).toEqual(Option.none())
+  }, hangGuard("local-fixture"))
+
+  test("a detached checkout with tracked changes or its own commits is left, and is refused by name", () => {
+    using f = fixture()
+    git(f.fork, "checkout", "--quiet", "--detach")
+    const old = f.head(f.fork, "HEAD")
+    commitTo(f.origin, "prime-look", { "c.txt": "pushed elsewhere\n" })
+    writeFileSync(join(f.fork, "a.txt"), "edited\n")
+    const lines: string[] = []
+    expect(sync({ fork: f.fork, dryRun: false, log: (line) => lines.push(line) })).toMatchObject({ kind: "left" })
+    expect(lines.join("\n")).toContain("uncommitted changes")
+    expect(readFileSync(join(f.fork, "a.txt"), "utf8")).toBe("edited\n")
+    const refusal = Option.getOrThrow(staleCheckout(f.fork, env))
+    expect(refusal).toContain(`${f.fork} is at ${old.slice(0, 10)}, not prime-look's ${f.head(f.origin, "prime-look").slice(0, 10)}`)
+    git(f.fork, "commit", "--quiet", "-a", "-m", "detached work")
+    expect(sync({ fork: f.fork, dryRun: false, log: () => {} })).toMatchObject({ kind: "left", reason: expect.stringContaining("has 1 commit") })
   }, hangGuard("local-fixture"))
 
   test("a fork with local commits or tracked changes is left alone, and says so", () => {
