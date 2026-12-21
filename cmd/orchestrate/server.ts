@@ -113,7 +113,8 @@
  *   root's compaction it gets one message (no new turn): its status (or, when
  *   the run tables cannot be read, why and the units it started), its ledger
  *   (mods/orchestrate/ledger.ts: its queue not done, its subagents now with any
- *   unanswered hand-back, its wakes and jobs) and the re-read. An older config's `ledger`, `cadence`, `guard` and `drops`, and a
+ *   unanswered hand-back, its wakes and jobs, less what the checkpoint above it
+ *   says) and the re-read, and never beside an earlier one. An older config's `ledger`, `cadence`, `guard` and `drops`, and a
  *   call's `departs`, `(departs: …)` and `(folds: …)`, still decode and mean
  *   nothing.
  * - The `principles` tool (mods/orchestrate/principles.ts): list, search and
@@ -158,6 +159,10 @@ import { LaunchStatus, readLaunchStatus } from "../../mods/kernel/launch-status.
 import { CHILD_ROWS, readRows, type OwnerAnswer } from "../../mods/kernel/opencode/child-row.ts"
 import { observedPhase } from "../../mods/kernel/opencode/subagents.ts"
 import * as CodexAdmissionLive from "@dotfiles/opencode-orchestrate/codex/admission"
+import * as KeptRange from "@dotfiles/opencode-orchestrate/kept-range"
+import * as CompactionNotes from "@dotfiles/opencode-orchestrate/compaction-notes"
+import { saidBy, WAKES_SECTION } from "./checkpoint-said.ts"
+import { turnOf } from "./kept-turns.ts"
 import * as CheckpointWay from "@dotfiles/opencode-orchestrate/checkpoint-way"
 import { keepMessage, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
 import { LedgerCalls, type LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
@@ -1345,7 +1350,10 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // copy only, when it runs units: it started a step of a unit (the call log's steps, as the idle steer reads
       // them), whatever the run tables say. Tables that cannot be read give way to the error and the units it started
       // (Ledger.unreadTables), never to silence. A subagent, and a root that started no step, are told nothing.
+      // The checkpoint the note follows is read first, so the note says only what that text does not; one note is on its
+      // way at a time, and never one of an older compaction (compaction-notes.ts, CompactionNote.tla).
       const told = new Set<string>()
+      const notes = CompactionNotes.make()
       const stepLog = Context.get(services, StepLog)
       const holds = Context.get(services, RootHolds)
       /** A subagent of the root as the ledger shows it, read from its session; none when it is neither running, latched nor waiting on the root. */
@@ -1366,7 +1374,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             (waiting) => Ledger.SubagentNow.cases.Unanswered.make({ child: waiting, idleSince: idleSince.value, said: first }),
           )
         })
-      const ledgerOf = (sessionID: string, tables: ReadonlyArray<RunTable>, unread: boolean) =>
+      const ledgerOf = (sessionID: string, tables: ReadonlyArray<RunTable>, unread: boolean, checkpoint: string) =>
         Effect.gen(function* () {
           const calls = yield* stepLog.calls(sessionID)
           // A unit a table holds is open unless closed; one no table holds is open only while some run did not read.
@@ -1383,9 +1391,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             Effect.annotateLogs({ sessionID, subagents: calls.children.length, read: children.length, ms }),
           )
           const held = yield* holds.held(sessionID)
-          return Ledger.ledgerText(held, now.flatMap(Option.toArray))
+          return Ledger.ledgerText(held, now.flatMap(Option.toArray), saidBy(checkpoint))
         })
-      const tellCompacted = Effect.fn("Orchestrate.compacted")(function* (sessionID: string) {
+      const tellCompacted = Effect.fn("Orchestrate.compacted")(function* (sessionID: string, compaction: string, checkpoint: string) {
         const skipped = (why: string) => Effect.logInfo(`orchestrate: no compaction note: ${why}`).pipe(Effect.annotateLogs({ sessionID }))
         if (Predicate.isNotUndefined(yield* sessions.parentOf(sessionID))) return yield* skipped("a subagent")
         // A root whose steps the ledger cannot read gets no note: what it runs is not known; the log says why, and the
@@ -1408,24 +1416,30 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             ),
           onNone: () => Effect.succeed(answer),
         })
-        const ledger = yield* ledgerOf(sessionID, read.runs, Option.isSome(read.error)).pipe(
+        const ledger = yield* ledgerOf(sessionID, read.runs, Option.isSome(read.error), checkpoint).pipe(
           Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed(`Subagents: not read, the ledger could not be read: ${unavailable.reason}`)),
         )
+        if (!notes.sending(sessionID, compaction)) return yield* skipped("a newer compaction ended")
         yield* remind.remind(sessionID, { text: Tools.compactedNote(`${status}\n\n${ledger}`), description: Tools.COMPACTED_DESCRIPTION }).pipe(
           Effect.andThen(Effect.logInfo("orchestrate: told a compacted root its status").pipe(Effect.annotateLogs({ sessionID }))),
-          Effect.catch((refused) => Effect.logWarning("orchestrate: the compaction note did not reach the root").pipe(Effect.annotateLogs({ sessionID, message: refused.message }))),
+          Effect.catch((refused) =>
+            Effect.sync(() => notes.refused(sessionID)).pipe(
+              Effect.andThen(Effect.logWarning("orchestrate: the compaction note did not reach the root").pipe(Effect.annotateLogs({ sessionID, message: refused.message }))),
+            ),
+          ),
         )
       })
-      const compacted = (id: string, sessionID: string) => {
+      const compacted = (id: string, sessionID: string, checkpoint: string) => {
         if (told.has(id)) return Effect.void
         told.add(id)
+        if (!notes.ended(sessionID, id)) return Effect.logInfo("orchestrate: no compaction note: the one before is on its way").pipe(Effect.annotateLogs({ sessionID }))
         return ctx.session.get({ sessionID: sessionID as SessionID }).pipe(
           Effect.flatMap((session) =>
             samePlace(
               { directory: session.location.directory, workspaceID: session.location.workspaceID },
               { directory: ctx.location.directory, workspaceID: ctx.location.workspaceID },
             )
-              ? tellCompacted(sessionID)
+              ? tellCompacted(sessionID, id, checkpoint)
               : Effect.void,
           ),
           Effect.ignoreCause,
@@ -1529,9 +1543,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             if (event.type === "session.execution.succeeded") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Succeeded.make({}))
             if (event.type === "session.execution.failed") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Failed.make({}))
             if (event.type === "session.execution.interrupted") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Interrupted.make({ reason: event.data.reason }))
-            if (event.type === "session.compaction.ended") return compacted(event.id, event.data.sessionID)
+            if (event.type === "session.compaction.ended") return compacted(event.id, event.data.sessionID, event.data.text)
             if (event.type === "session.deleted")
-              return Effect.sync(() => void backgrounds.delete(event.data.sessionID)).pipe(
+              return Effect.sync(() => {
+                backgrounds.delete(event.data.sessionID)
+                notes.forget(event.data.sessionID)
+              }).pipe(
                 Effect.andThen(idleRoots.forget(event.data.sessionID)),
                 // Its live units are kept in its tombstone: scanned first if its log can still be read, else from the cache.
                 Effect.andThen(
@@ -1549,8 +1566,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                 ),
               )
             // Delivered or cancelled, the item no longer waits in the inbox.
-            if (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") return idleRoots.ended(event.data.sessionID, event.data.inboxID)
+            if (event.type === "session.inbox.delivered" || event.type === "session.inbox.cancelled") {
+              notes.left(event.data.sessionID, event.data.inboxID)
+              return idleRoots.ended(event.data.sessionID, event.data.inboxID)
+            }
             const item = event.data.item
+            // A brief kept over the Sabbath's rest goes joined with others: its description names each.
+            if (item.type === "synthetic" && Option.exists(Option.fromUndefinedOr(item.payload.description), (said) => said.includes(Tools.COMPACTED_DESCRIPTION))) notes.admitted(event.data.sessionID, event.data.inboxID)
             // A land notice of the work plugin's (`{ rift: "land" }`): its check is a digest line.
             const noted = Effect.forEach(Option.toArray(Digest.landNoticeOf(item)), (text) => digest.notice(event.data.sessionID, text), { discard: true })
             // New input: the owner's prompt or another plugin's message; never the nudge or the brief.
@@ -1906,7 +1928,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               read: ledgerQuery(CheckpointRows.handBacksSql).pipe(Effect.flatMap(CheckpointRows.decodeQuery), Effect.map(CheckpointRows.handBackRowsOf)),
             },
             {
-              name: "Alarms, monitors and latches",
+              name: WAKES_SECTION,
               how: "wake_list",
               // Made when read, so a host whose wakes plugin throws on the call gives an UNREAD section, never a failed hook.
               read: Effect.suspend(() => ctx.rpc(WAKES).pending({ sessionIDs: [sessionID] })).pipe(
@@ -1917,6 +1939,20 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             },
           ],
         })
+
+      /**
+       * Where the turns kept beside a derived checkpoint start (kept-range.ts): after the last one that says again what
+       * the checkpoint and its note say, the note before among them; none leaves the pick to the host.
+       */
+      const keptOf = (sessionID: SessionID, sent: ReadonlySet<string>) =>
+        Effect.gen(function* () {
+          const [messages, held] = yield* Effect.all([ctx.session.context({ sessionID }), holds.held(sessionID)], { concurrency: "unbounded" })
+          const turns = messages.slice(messages.findLastIndex((message) => message.type === "compaction" && message.status === "completed") + 1).map(turnOf)
+          return KeptRange.keptFrom(turns, sent, KeptRange.restates([Ledger.LEDGER_HEADING, Tools.REREAD], held.queue.map((item) => item.text)))
+        }).pipe(
+          Effect.timeout(Duration.millis(CheckpointRows.BUDGET_MS)),
+          Effect.catchCause((cause) => Effect.logWarning("orchestrate: the turns to keep beside the checkpoint did not read; the host picks them", { cause }).pipe(Effect.as(Option.none<string>()))),
+        )
 
       // The keep-list goes after the conversation as its own user message, which the host's summary prompt follows,
       // so the compaction request keeps the conversation's cached prefix (system, tools and messages as the normal
@@ -1973,9 +2009,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       yield* ctx.session.hook("compaction", (event) =>
         Match.value(wayOf(event.agent)).pipe(
           Match.when("derived", () =>
-            Effect.map(derivedCheckpoint(event.sessionID), (summary) => {
-              event.result = { summary, metadata: { checkpoint: "derived" } }
-            }),
+            Effect.map(
+              Effect.all([derivedCheckpoint(event.sessionID), keptOf(event.sessionID, new Set(event.messages.flatMap((message) => Option.toArray(Option.fromUndefinedOr(message.id)))))], { concurrency: "unbounded" }),
+              ([summary, kept]) => {
+                event.result = { summary, metadata: { checkpoint: "derived", ...Option.match(kept, { onNone: () => ({}), onSome: (keepID) => ({ keepID }) }) } }
+              },
+            ),
           ),
           Match.orElse(() =>
             Effect.sync(() => {
