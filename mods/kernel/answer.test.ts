@@ -1,7 +1,7 @@
 // The CellAnswer view: what the model reads of one call's events.
 import { describe, expect, test } from "bun:test"
 import { fold } from "@dotfiles/decider/decider"
-import { CellAnswer, read } from "./answer.ts"
+import { CellAnswer, keptLines, read } from "./answer.ts"
 import { lostOf } from "./model.ts"
 import { CellRan, KernelLost, KernelReset, KernelSessionId, KernelStarted, type Event } from "./session.ts"
 
@@ -59,6 +59,15 @@ describe("the answer", () => {
 
 // Law W5c, as acceptance/notice.test.ts states it: a new kernel says so only when something was lost,
 // as counts, a few lost names and the call that lists the rest, never the names it restored.
+describe("the calls a cell left running", () => {
+  test("a routine tool's success is not promised as a wake", () => {
+    expect(keptLines([{ name: "webfetch", handle: "h_1" }, { name: "queue", handle: "h_2" }])).toEqual([
+      "[still running, each a handle whose end wakes this session: webfetch → h_1]",
+      "[still running, each a handle whose failure wakes this session; its success comes with the next request: queue → h_2]",
+    ])
+  })
+})
+
 describe("a new kernel's notice", () => {
   const names = (count: number, prefix: string) => Array.from({ length: count }, (_, index) => `${prefix}_${index}`)
   const started = (restored: ReadonlyArray<string>, lost: ReadonlyArray<string>) =>

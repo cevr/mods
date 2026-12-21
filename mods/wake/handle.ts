@@ -7,6 +7,10 @@
 // batch still running is told once, naming what still runs (not stopped), and those late calls wake the session once
 // more, when the last of them is done: at most two wakes a batch. A turn that runs meanwhile takes what settled so far
 // (H9), and the batch's later letter names those by id only. A handle opened outside a turn keeps the window (H6).
+// H13 (owner's context audit, 2026-12-21): the success of a routine call (a queue update, a message sent) that no cell
+// waited on starts no turn. It is told at once as a notice, which the session's next request reads, whether its batch
+// is whole or not; it joins a letter that wakes for another handle when one is due then. Its failure, its loss and its
+// end once a cell waited on it are told as any other handle's.
 // Model: mods/wake/TurnBatch.tla. Every change
 // goes through `Handles`: decide is pure and reads time only from its commands, evolve copies what the
 // events carry. The registry delivers only its own two kinds; every other kind an agent lists has its own
@@ -119,6 +123,10 @@ export const Handle = Schema.Struct({
   owner: Schema.String,
   /** The tool a call ran, as its letter names it. */
   tool: Schema.optionalKey(Schema.String),
+  /** A call of a routine tool (mods/kernel/routine.ts), as its opener said: its success nobody awaited starts no turn (H13). */
+  routine: Schema.optionalKey(Schema.Boolean),
+  /** A cell waited on it before it settled: its end wakes the session whatever its tool (H13). */
+  awaited: Schema.optionalKey(Schema.Boolean),
   /** What the call ran (a shell's command), and when it started: its letter names both, so a lost call can be checked. */
   note: Schema.optionalKey(Schema.String),
   startedAt: Schema.optionalKey(Schema.Number),
@@ -144,8 +152,8 @@ export interface State {
 
 // ── Commands ──
 
-export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number) })
-export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String) })
+export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number) })
+export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String), awaited: Schema.optionalKey(Schema.Boolean) })
 /** The session's turn ended at `at` (its execution's end): the caps of the batches its turns left start (H12). */
 export const End = Schema.TaggedStruct("End", { session: Schema.String, at: Schema.Number })
 /** Take every settled, unclaimed handle of the session into one letter under `delivery`; `busy`: a turn of the session runs now (H9). */
@@ -184,8 +192,8 @@ export type Command =
 
 // ── Events ──
 
-export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number) })
-export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number })
+export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number) })
+export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number, awaited: Schema.optionalKey(Schema.Boolean) })
 export const TurnEnded = Schema.TaggedStruct("TurnEnded", { ids: Schema.Array(Schema.String), at: Schema.Number })
 /** The open calls `ids` were named still running in the cap letter `delivery`. */
 export const CapPassed = Schema.TaggedStruct("CapPassed", { ids: Schema.Array(Schema.String), delivery: Schema.String, mode: Mode, at: Schema.Number })
@@ -253,7 +261,7 @@ const settle = (state: State, command: typeof Settle.Type): ReadonlyArray<Event>
     onSome: (handle): ReadonlyArray<Event> => {
       // Only a call can answer with work still running; a land's end is its own.
       if (command.disposition === "started") return when(handle.kind === "call", Handed.make({ id: command.id, to: command.to ?? "" }))
-      return [Settled.make({ id: command.id, disposition: command.disposition, at: command.at })]
+      return [Settled.make({ id: command.id, disposition: command.disposition, at: command.at, ...Struct.pick(command, ["awaited"]) })]
     },
   })
 
@@ -287,6 +295,24 @@ const batchesOf = (state: State, session: string): ReadonlyArray<ReadonlyArray<H
   return [...batches.values()]
 }
 
+// ── Routine successes (H13) ──
+
+/** Whether the call is a routine tool's that no cell waited on. */
+const unawaitedRoutine = (handle: Handle) => handle.routine === true && handle.awaited !== true
+
+/** Whether the handle settled as a routine success nobody waited on: told at once, starting no turn. */
+const rides = (handle: Handle) => unawaitedRoutine(handle) && Option.exists(settledPhase(handle), (phase) => phase.disposition === "succeeded")
+
+/** The handles `ids` names. */
+const named = (state: State, ids: ReadonlyArray<string>) => ids.flatMap((id) => Option.toArray(find(state, id)))
+
+/** The settled handles in no batch: those the burst's window holds, and the routine successes, which it does not (H13). */
+const looseOf = (state: State, settled: ReturnType<typeof settledOf>) => {
+  const outside = settled.filter((each) => Option.isNone(Option.flatMap(find(state, each.id), batchOf)))
+  const rode = (each: (typeof outside)[number]) => Option.exists(find(state, each.id), rides)
+  return { loose: outside.filter((each) => !rode(each)), riding: outside.filter(rode) }
+}
+
 /** What a claim at `now` takes: the settled handles it tells and the open calls it names still running at their cap. */
 const takenAt = (state: State, session: string, now: number, busy: boolean) => {
   const settled = settledOf(state, session)
@@ -298,9 +324,11 @@ const takenAt = (state: State, session: string, now: number, busy: boolean) => {
     const whole = members.every(done)
     if (capPassed && !whole) for (const member of members) if (isOpen(member)) capped.push(member.id)
     // A running turn takes what settled so far (H9); an idle session is told only a whole batch, or at its cap.
-    if (busy || whole || capPassed) for (const member of members) if (settledIds.has(member.id)) told.add(member.id)
+    // A routine success is told before its batch is whole, so the session's next request has it (H13).
+    for (const member of members) if (settledIds.has(member.id) && (busy || whole || capPassed || rides(member))) told.add(member.id)
   }
-  const loose = settled.filter((each) => Option.isNone(Option.flatMap(find(state, each.id), batchOf)))
+  const { loose, riding } = looseOf(state, settled)
+  for (const each of riding) told.add(each.id)
   return { settled, loose, told, capped }
 }
 
@@ -314,9 +342,15 @@ const claim = (state: State, command: typeof Claim.Type): ReadonlyArray<Event> =
     (command.busy || loose.every((each) => each.phase.disposition === "declined") || command.now - Math.min(...loose.map((each) => each.phase.at)) >= WINDOW_MS)
   const ids = sorted([...told, ...Arr.filter(loose.map((each) => each.id), () => looseDue)])
   if (ids.length === 0 && capped.length === 0) return []
-  const declinedOnly = capped.length === 0 && settled.filter((each) => ids.includes(each.id)).every((each) => each.phase.disposition === "declined")
+  const declined = new Set(settled.filter((each) => each.phase.disposition === "declined").map((each) => each.id))
+  // Nothing of it wakes an idle session: what the owner declined (H10) and what is routine (H13).
+  const wakesNobody = named(state, ids).every((handle) => declined.has(handle.id) || rides(handle)) && named(state, capped).every(unawaitedRoutine)
+  // Routine successes and routine calls still running at a cap start no turn, a running turn's end included: a letter
+  // that joins would start one if the turn ended first (H13).
+  const routineOnly = named(state, ids).every(rides) && named(state, capped).every(unawaitedRoutine)
   // The owner's stop is `quiet`: what it releases is a notice, which starts no turn (H10).
-  const mode: Mode = Match.value({ busy: command.busy, quiet: declinedOnly || command.quiet === true }).pipe(
+  const mode: Mode = Match.value({ busy: command.busy, quiet: wakesNobody || command.quiet === true, routineOnly }).pipe(
+    Match.when({ routineOnly: true }, (): Mode => "notice"),
     Match.when({ busy: true }, (): Mode => "join"),
     Match.when({ quiet: true }, (): Mode => "notice"),
     Match.orElse((): Mode => "wake"),
@@ -431,9 +465,10 @@ const evolve = (state: State, event: Event): State =>
     }),
     // A call that ended by itself leaves its processes to whoever reports them (its tool, or the fork's job): no record stays.
     Settled: (settled) =>
-      edited(moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))), settled.id, (handle) =>
-        Option.getOrElse(Option.map(Option.liftPredicate(handle, () => settled.disposition !== "lost"), untracked), () => handle),
-      ),
+      edited(moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))), settled.id, (handle) => ({
+        ...Option.getOrElse(Option.map(Option.liftPredicate(handle, () => settled.disposition !== "lost"), untracked), () => handle),
+        ...Struct.pick(settled, ["awaited"]),
+      })),
     TurnEnded: ({ ids, at }) => ids.reduce((next, id) => edited(next, id, (handle) => ({ ...handle, ended: at })), state),
     CapPassed: ({ ids, delivery, mode, at }) =>
       ids.reduce(
@@ -542,22 +577,22 @@ export const openOwners = (state: State): ReadonlyArray<string> =>
   sorted(new Set(all(state).filter((handle) => isOpen(handle) && VOLATILE.has(handle.kind)).map((handle) => handle.owner)))
 
 /**
- * When an idle session's next letter is due: outside a batch, the first settle plus the window (H6); a whole batch at
- * once; a batch still running at its cap (H12). None: nothing to tell. One timer per session; never a poll.
+ * When an idle session's next letter is due: a routine success at once (H13); outside a batch, the first settle plus
+ * the window (H6); a whole batch at once; a batch still running at its cap (H12). None: nothing to tell. One timer per session; never a poll.
  */
 export const dueAt = (state: State, session: string): Option.Option<number> => {
   const settled = settledOf(state, session)
   const settledAt = new Map(settled.map((each) => [each.id, each.phase.at]))
-  const loose = settled.filter((each) => Option.isNone(Option.flatMap(find(state, each.id), batchOf)))
+  const { loose, riding } = looseOf(state, settled)
   const looseDue = Arr.match(loose, {
     onEmpty: () => [],
     onNonEmpty: (items) => [Math.min(...items.map((each) => each.phase.at)) + Arr.filter([WINDOW_MS], () => !items.every((each) => each.phase.disposition === "declined")).reduce((a, b) => a + b, 0)],
   })
   const batchDue = batchesOf(state, session).flatMap((members) => {
-    if (!members.every(done)) return Option.toArray(capOf(members))
+    if (!members.every(done)) return [...Option.toArray(capOf(members)), ...members.filter(rides).flatMap((member) => Option.toArray(Option.fromUndefinedOr(settledAt.get(member.id))))]
     return members.flatMap((member) => Option.toArray(Option.fromUndefinedOr(settledAt.get(member.id))))
   })
-  return Arr.match([...looseDue, ...batchDue], { onEmpty: () => Option.none(), onNonEmpty: (times) => Option.some(Math.min(...times)) })
+  return Arr.match([...looseDue, ...riding.map((each) => each.phase.at), ...batchDue], { onEmpty: () => Option.none(), onNonEmpty: (times) => Option.some(Math.min(...times)) })
 }
 
 /** The sessions a letter will be due for: an instance's start, and a turn's end, set each one's timer. */
@@ -796,7 +831,7 @@ export const Reading = Schema.Union([
 ])
 export type Reading = typeof Reading.Type
 
-export const OpenAsk = Schema.Struct({ id: Schema.String, sessionID: Schema.String, kind: Kind, tool: Schema.optionalKey(Schema.String), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
+export const OpenAsk = Schema.Struct({ id: Schema.String, sessionID: Schema.String, kind: Kind, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
 /** `record`: the call's end as its kernel call's record has it (mods/kernel/operations.ts `Operation`), for its letter to carry. */
 export const SettleAsk = Schema.Struct({
   id: Schema.String,
@@ -804,6 +839,8 @@ export const SettleAsk = Schema.Struct({
   value: Schema.optionalKey(Schema.Json),
   to: Schema.optionalKey(Schema.String),
   record: Schema.optionalKey(Schema.Json),
+  /** A cell waited on the handle (H13). */
+  awaited: Schema.optionalKey(Schema.Boolean),
 })
 export const HandleAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
 export const SessionAsk = Schema.Struct({ sessionID: Schema.String })

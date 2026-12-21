@@ -203,7 +203,7 @@ describe.skipIf(!fork)("the Prime look on the demo scenario (OPENCODE_DEV)", () 
     expect(details.text).not.toContain("Ctrl+O to")
     expect(details.lines.slice(hint + 1, hint + 5)).toEqual([
       " ┃",
-      expect.stringMatching(/^ {20,}gpt-sim-model · 64k \(24%\)$/),
+      expect.stringMatching(/^ {20,}gpt-sim-model · 64k \(24%\) · \d+ tok\/s$/),
       ` ${"─".repeat(104)}`,
       // Nothing works, runs or is pending: no count line and no row; the finished reviewer left the dock at once (no linger).
       "",
