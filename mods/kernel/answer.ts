@@ -5,6 +5,7 @@ import type { Fold } from "@dotfiles/decider/decider"
 import { Array as Arr, Match, Option } from "effect"
 import type { Engine } from "./engine.ts"
 import { viewOf } from "./output.ts"
+import { byRoutine } from "./routine.ts"
 import type { CutNote, Event } from "./session.ts"
 import { statusLines } from "./status.ts"
 
@@ -106,9 +107,12 @@ const runningOf = (running: ReadonlyArray<string>) => {
 }
 
 /** The calls a cell left running past their holds, in one line after its display: nothing when it left none. */
-export const keptLines = (kept: ReadonlyArray<{ readonly name: string; readonly handle: string }>): ReadonlyArray<string> => {
-  if (kept.length === 0) return []
-  return [`[still running, each a handle whose end wakes this session: ${named(kept)}]`]
+export const keptLines = (kept: ReadonlyArray<{ readonly name: string; readonly handle?: string }>): ReadonlyArray<string> => {
+  const { waking, routine } = byRoutine(kept)
+  return [
+    ...Arr.filter([`[still running, each a handle whose end wakes this session: ${named(waking)}]`], () => waking.length > 0),
+    ...Arr.filter([`[still running, each a handle whose failure wakes this session; its success comes with the next request: ${named(routine)}]`], () => routine.length > 0),
+  ]
 }
 
 /**
@@ -136,7 +140,7 @@ const linesOf = (cut: CutNote, words: (typeof CUT_WORDS)[Engine]): ReadonlyArray
   const lines = [`[cut: ${WHY[cut.reason]}; the code after it did not run. ${words.retired(cut.calls)}]`]
   const running = Option.getOrElse(Option.fromUndefinedOr(cut.running), () => [])
   if (running.length > 0) lines.push(...statusLines(running.map((call) => ({ ...call, last: Option.fromUndefinedOr(call.last) }))))
-  else if (cut.detached.length > 0) lines.push(`[still running, each a handle whose end wakes this session: ${named(cut.detached)}]`)
+  else lines.push(...keptLines(cut.detached))
   if (cut.interrupted.length > 0) lines.push(`[stopped at the bound; each may have run, and nothing will wake for it: ${named(cut.interrupted)}]`)
   if (cut.finished.length > 0) lines.push(`[finished before the cut: ${named(cut.finished)}]`)
   if (cut.started.length > 0)

@@ -302,6 +302,8 @@ export const layer = (config: Config) =>
       const claimed = new Set<string>()
       /** A call runs apart from the plugin's scope, whose close would await one that ignores its stop: the close stops each within the grace. */
       const forkCall = yield* stoppable()
+      /** Each kept call a cell waited on (`tools.handles.wait`): its end wakes the session whatever its tool. */
+      const awaited = new Set<string>()
       /** Each kept call's observer, in the plugin's scope: it tells the registry the call's end. */
       const observers = yield* FiberMap.make<string>()
 
@@ -313,16 +315,21 @@ export const layer = (config: Config) =>
             const record = Option.flatMap(Option.fromUndefinedOr(tools.settled), (settled) => settled(id))
             if (Exit.isSuccess(exit)) {
               const settled = settleOf(exit.value)
-              if (settled.disposition === "started") return handles.settle(id, "started", Option.none(), Option.some(settled.to), record)
-              return handles.settle(id, "succeeded", Option.some(settled.value), Option.none(), record)
+              if (settled.disposition === "started") return handles.settle(id, "started", Option.none(), Option.some(settled.to), record, awaited.has(id))
+              return handles.settle(id, "succeeded", Option.some(settled.value), Option.none(), record, awaited.has(id))
             }
             if (Cause.hasInterruptsOnly(exit.cause)) return Effect.void
             const failed = Option.getOrElse(Cause.findErrorOption(exit.cause), () => new CallFailed({ message: Cause.pretty(exit.cause) }))
             // The owner's no is final (H10): told as `declined`, which starts no turn.
-            if (failed.declined === true) return handles.settle(id, "declined", Option.some(failed.message), Option.none(), record)
-            return handles.settle(id, "failed", Option.some(failed.message), Option.none(), record)
+            if (failed.declined === true) return handles.settle(id, "declined", Option.some(failed.message), Option.none(), record, awaited.has(id))
+            return handles.settle(id, "failed", Option.some(failed.message), Option.none(), record, awaited.has(id))
           }),
-          Effect.ensuring(Effect.sync(() => void kept.delete(id))),
+          Effect.ensuring(
+            Effect.sync(() => {
+              kept.delete(id)
+              awaited.delete(id)
+            }),
+          ),
         )
 
       /** Stops a kept call and its observer, or a continuation: a cancel, the owner's stop, or its session's end. */
@@ -351,7 +358,7 @@ export const layer = (config: Config) =>
           Effect.suspend(() => {
             if (!continuing.delete(end.handle)) return Effect.void
             const [outcome, value] = continuationSettled(end)
-            return handles.settle(end.handle, outcome, Option.some(value), Option.none(), Option.none())
+            return handles.settle(end.handle, outcome, Option.some(value), Option.none(), Option.none(), false)
           }),
       })
 
@@ -363,7 +370,7 @@ export const layer = (config: Config) =>
           const ids = [...kept.keys(), ...continuing.keys()]
           kept.clear()
           continuing.clear()
-          return Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none()), { discard: true })
+          return Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none(), false), { discard: true })
         }),
       )
       // The registry tells which handles' work is to stop.
@@ -595,6 +602,7 @@ export const layer = (config: Config) =>
               const hold = Option.getOrElse(Option.flatMap(how, (told) => holdOf(role, told.remainingMs)), () => Number.POSITIVE_INFINITY)
               const bound = Math.min(asked, hold, Math.max(0, left - WAIT_MARGIN_MS))
               const ours = Option.filter(Option.fromUndefinedOr(kept.get(id)), (each) => each.session === session)
+              if (Option.isSome(ours)) awaited.add(id)
               const observer = yield* Option.match(ours, { onNone: () => Effect.succeedNone, onSome: () => FiberMap.get(observers, id) })
               for (const fiber of Option.toArray(observer)) {
                 if (Number.isFinite(bound)) yield* heldUntil(session, bound, Fiber.await(fiber))
