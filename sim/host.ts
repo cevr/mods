@@ -32,7 +32,8 @@
 // - The shell runs its `create.before` hooks on each command it spawns, each
 //   seeing the program the one before left (packages/core/src/shell.ts
 //   `create`); the command runs as they leave it, with that program.
-// - A background shell's end steers a notice into its session, which wakes it.
+// - A background shell's end steers a notice into its session, which wakes it, unless a `wait` or a `kill` took the
+//   end on itself (packages/core/src/tool/plugin/shell.ts `act`, `answered`).
 // - Plugin storage is the host's, per plugin id, and outlives a restart.
 // - A session's events reach its location's copies, others every copy
 //   (sim/locations.ts); hooks run only the session's location's.
@@ -166,6 +167,7 @@ export type Message =
       readonly output: string
       readonly error: boolean
       readonly errorType: string
+      readonly metadata: JsonObject
     }
   | {
       readonly type: "compaction"
@@ -723,7 +725,31 @@ const agentOf = (id: string): MutableAgent => {
 /** Whether an agent's permissions deny a tool outright, as the registry decides (the fork's PermissionPolicy `isActionDenied`). */
 const denied = (name: string, agent: Types.DeepMutable<Agent.Info>) => actionDenied(name, agent.permissions)
 
-const ShellInput = Schema.Struct({ command: Schema.String, workdir: Schema.optional(Schema.String), background: Schema.optional(Schema.Boolean) })
+const ShellInput = Schema.Struct({
+  command: Schema.String,
+  workdir: Schema.optional(Schema.String),
+  background: Schema.optional(Schema.Boolean),
+  /** A foreground command's: how long it may run before it moves to the background. The world waits to its end when it names none. */
+  timeout: Schema.optional(Schema.Number),
+})
+/** A call on a shell an earlier call started. */
+const ShellAct = Schema.Struct({ action: Schema.Literals(["check", "wait", "kill"]), id: Schema.String, ms: Schema.optional(Schema.Number) })
+
+/** A background shell as the host keeps it: its command's run, and whether a call took its end on itself (packages/core/src/tool/plugin/shell.ts `answered`), so no notice tells it. */
+interface ShellRun {
+  readonly id: string
+  readonly sessionID: string
+  readonly process: Process
+  readonly startedAt: number
+  readonly done: Deferred.Deferred<void>
+  state: "running" | "exited" | "killed"
+  endedAt: number
+  answered: boolean
+  /** Whether a handle showed its output. */
+  shown: boolean
+}
+/** How long a `wait` that names no time waits, ms (the fork's DEFAULT_WAIT_MS). */
+const SHELL_WAIT_MS = 600_000
 
 /** The program the shell runs a command with when the options name none. */
 export const SHELL = "/bin/zsh"
@@ -749,6 +775,8 @@ const BASE_URL = "https://api.anthropic.com/v1"
 export interface Answer {
   readonly output: string
   readonly error: boolean
+  /** The result's metadata, which the call's part keeps; none for a call that failed. */
+  readonly metadata: JsonObject
 }
 
 /** The text of a tool's result: its content, a string or the text parts. */
@@ -828,10 +856,13 @@ const ExitCode = Schema.Struct({ exitCode: Schema.Number })
 
 /** A call's answer as the model reads it: its result's text, or its error's; a shell's failed exit is an error too. */
 const answerOf = (ended: ToolEnd): Answer => {
-  if (ended.status === "error") return { output: `Error: ${ended.error.message}`, error: true }
+  if (ended.status === "error") return { output: `Error: ${ended.error.message}`, error: true, metadata: {} }
   const exit = Schema.decodeUnknownOption(ExitCode)(ended.result.metadata)
-  return { output: resultText(ended.result), error: Option.exists(exit, (value) => value.exitCode !== 0) }
+  return { output: resultText(ended.result), error: Option.exists(exit, (value) => value.exitCode !== 0), metadata: recordOf(ended.result.metadata) }
 }
+
+/** The metadata key whose `true` on a finished call ends the turn once its step is recorded (packages/core/src/session/runner/step.ts `TURN_ENDS`). */
+const TURN_ENDS = "turnEnds"
 
 /** A failed tool's message: its first failure's, else the cause's text. */
 const causeText = <E>(cause: Cause.Cause<E>) => {
@@ -1424,27 +1455,79 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   const primary = (session: Session) =>
     Effect.map(retried(session, "primary"), ({ outcome, startedAt }) => Result.map(outcome, (reply) => ({ reply, startedAt })))
 
-  /** A background shell: it runs on its own; its end steers a notice into the session, which wakes it. */
-  const background = (session: Session, command: string) => {
+  /** Every background shell, by id. */
+  const shellRuns = new Map<string, ShellRun>()
+
+  /**
+   * A background shell: it runs on its own, from `ran` ms before now; its end publishes `shell.exited` and steers a
+   * notice into the session, which wakes it, unless a call took the end on itself.
+   */
+  const background = (session: Session, command: string, ran = 0) => {
     const shell = { id: mint("sh_"), command }
     session.shells.push(shell)
-    const run = processes(command, runtime.now())
+    const now = runtime.now()
+    const run: ShellRun = {
+      id: shell.id,
+      sessionID: session.id,
+      process: processes(command, now - ran),
+      startedAt: now - ran,
+      done: Deferred.makeUnsafe<void>(),
+      state: "running",
+      endedAt: 0,
+      answered: false,
+      shown: false,
+    }
+    shellRuns.set(shell.id, run)
     spawn(
       Effect.gen(function* () {
-        yield* Effect.sleep(run.ms)
+        yield* Effect.raceFirst(Effect.sleep(Math.max(0, run.process.ms - ran)), Deferred.await(run.done))
+        if (run.state === "running") run.state = "exited"
+        run.endedAt = runtime.now()
         session.shells.splice(session.shells.indexOf(shell), 1)
+        yield* Deferred.succeed(run.done, void 0)
+        yield* publish({ type: "shell.exited", data: { id: shell.id, status: run.state, ...Option.getOrElse(Option.liftPredicate({ exit: run.process.exitCode }, () => run.state === "exited"), () => ({})) } })
+        record("shell-ended", { sessionID: session.id, id: shell.id, answered: run.answered })
+        if (run.answered) return
         yield* admit(session, {
           id: mint("msg_"),
           type: "synthetic",
-          text: `Background shell ${shell.id} finished (exit ${run.exitCode}): \`${command}\`\n${run.stdout}`,
+          text: `Background shell ${shell.id} finished (exit ${run.process.exitCode}): \`${command}\`\n${run.process.stdout}`,
           description: `shell ${shell.id} finished`,
           metadata: { source: "shell", shellID: shell.id },
           resume: true,
         })
       }),
     )
-    return shell
+    return run
   }
+
+  /** A shell's handle as a call answers it (the fork's shell.ts `shellState` and `header`): its state, and its output once it ended and no handle showed it. */
+  const handleOf = (run: ShellRun) => {
+    const running = run.state === "running"
+    const exited = Option.liftPredicate({ exitCode: run.process.exitCode }, () => run.state === "exited")
+    const output = Option.getOrElse(Option.liftPredicate(run.process.stdout, () => !running && !run.shown), () => "")
+    if (!running) run.shown = true
+    const state = { id: run.id, state: run.state, ...Option.getOrElse(exited, () => ({})), runtimeMs: Option.getOrElse(Option.liftPredicate(run.endedAt, () => !running), () => runtime.now()) - run.startedAt }
+    const words = Option.match(exited, { onNone: () => run.state, onSome: ({ exitCode }) => `exited ${exitCode}` })
+    return { handle: { ...state, next: 0, truncated: false, output }, words: `${run.id} · ${words}`, state }
+  }
+
+  /** A check, a wait or a kill of a background shell (the fork's shell.ts `act`): a wait or a kill of a running one takes its end on itself, and hands it back when it answers without it. */
+  const actOnShell = (session: Session, { action, id, ms }: typeof ShellAct.Type) =>
+    Effect.gen(function* () {
+      const found = Option.filter(Option.fromNullishOr(shellRuns.get(id)), (each) => each.sessionID === session.id)
+      if (Option.isNone(found)) return failed(`No shell ${id} in this session`)
+      const run = found.value
+      const claims = action !== "check" && run.state === "running"
+      if (claims) run.answered = true
+      if (claims && action === "kill") {
+        run.state = "killed"
+        yield* Deferred.succeed(run.done, void 0)
+      }
+      if (claims && action === "wait") yield* Deferred.await(run.done).pipe(Effect.timeoutOption(ms ?? SHELL_WAIT_MS), Effect.ensuring(Effect.sync(() => void (run.answered = run.state !== "running"))))
+      const { handle, words, state } = handleOf(run)
+      return completed({ output: handle, content: `${words}\n${handle.output || "(no new output)"}`, metadata: state })
+    })
 
   /**
    * The shell's spawn: its `create.before` hooks of the session's location's copies, in the order they registered, on
@@ -1473,11 +1556,22 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   /** The built-in shell: foreground runs it and answers its output; background starts it and answers at once. */
   const shellTool = (session: Session, call: ToolBefore) =>
     Effect.gen(function* () {
+      const act = Schema.decodeUnknownOption(ShellAct)(call.input)
+      if (Option.isSome(act)) return yield* actOnShell(session, act.value)
       const decoded = Schema.decodeUnknownExit(ShellInput)(call.input)
       if (Exit.isFailure(decoded)) return failed("invalid shell input")
       const { command } = yield* spawnShell(session, decoded.value.command, Option.fromNullishOr(decoded.value.workdir))
-      if (decoded.value.background === true) return completed({ content: `Started ${background(session, command).id} in the background: \`${command}\`` })
+      const moved = (ran: number) => {
+        const { handle, state } = handleOf(background(session, command, ran))
+        return completed({ output: handle, content: `Started ${handle.id} in the background: \`${command}\``, metadata: { ...state, shellID: handle.id } })
+      }
+      if (decoded.value.background === true) return moved(0)
       const run = processes(command, runtime.now())
+      const { timeout } = decoded.value
+      if (timeout !== void 0 && run.ms > timeout) {
+        yield* Effect.sleep(timeout)
+        return moved(timeout)
+      }
       yield* Effect.sleep(run.ms)
       return completed({ content: `exit ${run.exitCode}\n${run.stdout}`, metadata: { exitCode: run.exitCode } })
     })
@@ -1501,9 +1595,47 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       if (!Schema.isSchema(tool.input)) return yield* Effect.die(new Error(`sim: ${call.tool}'s input is not an Effect schema; the world decodes only those`))
       const decoded = Schema.decodeUnknownExit(tool.input)(call.input)
       if (Exit.isFailure(decoded)) return failed(`invalid input for ${call.tool}: ${String(decoded.cause)}`)
-      const result = yield* Effect.exit(tool.execute(decoded.value, contextOfCall(session, messageID, call, automation)))
+      const context = contextOfCall(session, messageID, call, automation)
+      const reach = Option.map(Option.liftPredicate(tool, isRuntime), () => ({ runtime: runtimeOf(session, messageID, call) }))
+      const result = yield* Effect.exit(tool.execute(decoded.value, { ...context, ...Option.getOrElse(reach, () => ({})) }))
       if (Exit.isSuccess(result)) return completed(result.value)
       return failed(causeText(result.cause))
+    })
+
+  /** Whether a tool is its agent's runtime (packages/core/src/tool.ts `isRuntime`). */
+  const isRuntime = (tool: Tool.Info) => tool.options?.runtime === true || Predicate.isObject(tool.options?.runtime)
+
+  /**
+   * What a runtime tool's call reaches (packages/core/src/tool.ts `runtimeSnapshot`): every other tool the session is
+   * offered, run through its `execute.before` and `execute.after` hooks on the runtime call's context; it answers the
+   * result as the hooks left it, or fails with the tool's error. The world still offers the model every tool.
+   */
+  const runtimeOf = (session: Session, messageID: string, outer: ToolBefore): Tool.Runtime => ({
+    tools: offeredTo(session)
+      .filter((name) => name !== outer.tool)
+      .map((name) => ({ name, description: name, input: { type: "object" } })),
+    call: (name, input) =>
+      Effect.gen(function* () {
+        const before = yield* beforeTool(session, messageID, { id: outer.id, name, input: plain(input) })
+        if (Result.isFailure(before)) return yield* toolError(before.failure)
+        const after = yield* executeTool(session, messageID, before.success)
+        if (after.status === "error") return yield* after.error
+        return after.result
+      }),
+  })
+
+  /** A call past its `execute.before` hooks: the tool it names run on the input they left, then the `execute.after` hooks of the session's location's copies. */
+  const executeTool = (session: Session, messageID: string, call: ToolBefore, automation: Option.Option<string> = Option.none()): Effect.Effect<ToolAfter> =>
+    Effect.gen(function* () {
+      const name = call.tool
+      const offered = toolsOf(session.directory).get(name)
+      let ended: ToolEnd = failed(`unknown tool ${name}`)
+      if (offered !== void 0 && Option.isSome(offered)) ended = yield* pluginTool(session, messageID, call, offered.value, automation)
+      else if (offered !== void 0 && name === "shell") ended = yield* shellTool(session, call)
+      else if (offered !== void 0) ended = failed(`${name} is not modelled in the world`)
+      const after: ToolAfter = { tool: name, sessionID: session.id, agent: requestAgent(session), messageID, id: call.id, input: call.input, ...ended }
+      yield* runHooks(TOOL_AFTER, session, after, { tool: name })
+      return after
     })
 
   /**
@@ -1553,7 +1685,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       record("tool", { sessionID: session.id, name: used.name, input: used.input })
       const before = yield* beforeTool(session, messageID, used)
       if (Result.isFailure(before)) {
-        const refused: Answer = { output: `Error: ${before.failure}`, error: true }
+        const refused: Answer = { output: `Error: ${before.failure}`, error: true, metadata: {} }
         record("tool-refused", { sessionID: session.id, name: used.name, message: before.failure })
         record("tool-answer", { sessionID: session.id, name: used.name, output: refused.output, error: refused.error })
         return refused
@@ -1561,14 +1693,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       const call = before.success
       const name = call.tool
       if (name !== used.name || call.input !== used.input) record("tool-hooked", { sessionID: session.id, name, input: plain(call.input) })
-      const offered = toolsOf(session.directory).get(name)
-      let ended: ToolEnd = failed(`unknown tool ${name}`)
-      if (offered !== void 0 && Option.isSome(offered)) ended = yield* pluginTool(session, messageID, call, offered.value, automation)
-      else if (offered !== void 0 && name === "shell") ended = yield* shellTool(session, call)
-      else if (offered !== void 0) ended = failed(`${name} is not modelled in the world`)
-      const after: ToolAfter = { tool: name, sessionID: session.id, agent: requestAgent(session), messageID, id: used.id, input: call.input, ...ended }
-      yield* runHooks(TOOL_AFTER, session, after, { tool: name })
-      let answer = answerOf(after)
+      let answer = answerOf(yield* executeTool(session, messageID, call, automation))
       if (name !== used.name) answer = { ...answer, output: `${answer.output}\n\n${aliasNote(used.name, name)}` }
       record("tool-answer", { sessionID: session.id, name: used.name, output: answer.output, error: answer.error })
       return answer
@@ -1739,6 +1864,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         output: answer.output,
         error: answer.error,
         errorType: failureType,
+        metadata: answer.metadata,
       })
       // Like the fork's bus/projector: subscribers see the already-committed part when the terminal event arrives.
       const ended = { sessionID: session.id, assistantMessageID: messageID, id: used.id, executed: false }
@@ -1795,15 +1921,18 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         model: { providerID: requestModel(session).providerID, id: requestModel(session).id },
         agent: requestAgent(session),
       })
-      if (Option.isSome(used)) {
-        const call = used.value
-        yield* Effect.uninterruptibleMask((restore) =>
-          restore(runTool(session, messageID, call)).pipe(
-            Effect.onInterrupt(() => commitTool(session, messageID, call, { output: "Tool execution interrupted", error: true }, "aborted")),
-            Effect.flatMap((answer) => commitTool(session, messageID, call, answer)),
+      const answers = Option.match(used, {
+        onNone: () => Effect.succeedNone,
+        onSome: (call) =>
+          Effect.uninterruptibleMask((restore) =>
+            restore(runTool(session, messageID, call)).pipe(
+              Effect.onInterrupt(() => commitTool(session, messageID, call, { output: "Tool execution interrupted", error: true, metadata: {} }, "aborted")),
+              Effect.tap((answer) => commitTool(session, messageID, call, answer)),
+              Effect.asSome,
+            ),
           ),
-        )
-      }
+      })
+      const answer = yield* answers
       // The step's end: its finish, its tokens (the reply's usage; no output or reasoning counted) and no cost.
       yield* publish({
         type: "session.step.ended",
@@ -1815,7 +1944,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
           tokens: { input: usage.input, output: 0, reasoning: 0, cache: { read: usage.read, write: usage.write } },
         },
       })
-      return Option.match(used, { onNone: () => "answered" as const, onSome: () => "called" as const })
+      // A result marked `turnEnds` ends the turn as an answer in text does: no request reads it (the fork's TURN_ENDS).
+      return Option.match(Option.filter(answer, (each) => each.metadata[TURN_ENDS] !== true), { onNone: () => "answered" as const, onSome: () => "called" as const })
     })
 
   /** The turn: compactions and steps until a step answers with text; whether it did model work (not only control work), or a step failed. */
@@ -2121,14 +2251,14 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
             const ran = DateTime.makeUnsafe(message.created)
             return Option.match(end, {
               onNone: () => ({ type: "tool", id: used.id, name: used.name, state: { status: "running", input, metadata: {} }, time: { created: ran, ran } }),
-              onSome: ({ error, output, created, errorType }) => ({
+              onSome: ({ error, output, created, errorType, metadata }) => ({
                 type: "tool",
                 id: used.id,
                 name: used.name,
                 executed: false,
                 state: Match.value(error).pipe(
                   Match.when(true, () => ({ status: "error", input, error: { type: errorType, message: output } })),
-                  Match.orElse(() => ({ status: "completed", input, content: [{ type: "text", text: output }] })),
+                  Match.orElse(() => ({ status: "completed", input, content: [{ type: "text", text: output }], metadata })),
                 ),
                 time: { created: ran, ran, completed: DateTime.makeUnsafe(created) },
               }),

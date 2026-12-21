@@ -58,7 +58,7 @@ reset endpoints), so Codex claims stay real; the pool fleet's second host (mail'
 `hosts.ts`'s). Behaviour no law
 pins yet stays in its real test too, as `tests/parity.json` says ("both"): a copy of a config
 plugin per opened Location, the host's held background summary, background shells and their
-notice, where a form's reply is heard, a real plugin reload and a real server restart.
+notice (a turn a call's `turnEnds` ends is a law), where a form's reply is heard, a real plugin reload and a real server restart.
 
 ## Time is not a fork change
 

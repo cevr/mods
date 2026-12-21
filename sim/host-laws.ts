@@ -1406,6 +1406,48 @@ export const LAWS: ReadonlyArray<Law> = [
       }),
   },
   {
+    // What the kernel's second look ends a turn with (mods/kernel/second-look.ts), and where the wakes tell an end no request read.
+    name: LAW.turnEnds,
+    operations: ["tool.transform", "session.hook", "session.synthetic", "session.context"],
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const tool = "law_turn_ends"
+        yield* ctx.tool.transform((editor) =>
+          editor.add({
+            name: tool,
+            description: "Ends the turn, for the turn's end law.",
+            options: { codemode: false },
+            input: Schema.Struct({}),
+            execute: () => Effect.succeed({ content: "law: the turn ends", metadata: { turnEnds: true, kept: "law: metadata" } }),
+          }),
+        )
+        const session = yield* fresh(ctx)
+        const primaries = probe.requests.pipe(Effect.map((all) => all.filter((request) => request.sessionID === session.id && request.kind === "primary").length))
+        const idles = yield* Ref.make<ReadonlyArray<number>>([])
+        yield* ctx.session.hook("experimental.idle", (input) =>
+          Effect.gen(function* () {
+            if (input.sessionID !== session.id) return
+            const asked = yield* primaries
+            const seen = yield* Ref.updateAndGet(idles, (all) => [...all, asked])
+            if (seen.length === 1) yield* ctx.session.synthetic({ sessionID: session.id, text: "law: told at idle" })
+          }).pipe(Effect.orDie),
+        )
+        const executions = yield* Ref.make(0)
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.execution.started"] }).pipe(
+            Stream.runForEach((event) => Effect.when(Ref.update(executions, (n) => n + 1), Effect.succeed(event.data.sessionID === session.id))),
+          ),
+          { startImmediately: true },
+        )
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: callFor(tool, {}) }))
+        const [seen, ran] = [(yield* Ref.get(idles)).join(","), yield* Ref.get(executions)]
+        yield* ensure(seen === "1,2", `the requests made at each experimental.idle were ${seen || "(none)"}`)
+        yield* ensure(ran === 1, `the session ran ${ran} executions`)
+        const text = yield* contextText(ctx, session.id)
+        yield* ensure(count(text, "law: metadata") === 1 && count(text, "law: told at idle") === 1, "the call's metadata or the admitted message is not in the context once")
+      }),
+  },
+  {
     name: LAW.idleBackground,
     operations: ["session.hook", "session.prompt", "session.list"],
     // What a plugin reads to hold off while a session's subagent still works (the orchestrate plugin's idle root).
