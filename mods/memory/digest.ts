@@ -1,4 +1,4 @@
-// The digest: the small block of notes a session starts with, the top of the
+// The digest: the small block of notes a root session starts with, the top of the
 // memory hierarchy (Anthropic's "injected context"). It is bounded, by a count
 // and by characters, because every injected token is paid in every request and
 // a long block is followed less. It is chosen once per session and then kept,
