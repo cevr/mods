@@ -270,6 +270,28 @@ describe("the watchdog's ask for the resident location (the plugin's Resident la
 })
 
 describe("the digest's health line, read after the restart", () => {
+  test("is asked at the settings' digest port, and at the plugin's default when they name none", () => {
+    const asked: Array<string> = []
+    // Answers in memory: no port of this host is asked.
+    const answering: typeof globalThis.fetch = Object.assign((input: string | URL | Request) =>
+      Effect.runPromise(Effect.sync(() => {
+        asked.push(new Request(input).url)
+        return new Response("digest ok")
+      })), { preconnect: () => {} })
+    const at = (port: Partial<Settings>) =>
+      Service.pipe(
+        Effect.flatMap((service) => service.digest),
+        Effect.provide(ServiceLayer.layer({ ...settingsIn("/nonexistent/loop-probe-x"), ...port }, {}, "/nonexistent/loop-probe-x/service.json").pipe(Layer.provide(BunFileSystem.layer))),
+        Effect.provideService(FetchHttpClient.Fetch, answering),
+      )
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        expect([yield* at({ digestPort: 8241 }), yield* at({})]).toEqual([Option.some("digest ok"), Option.some("digest ok")])
+        expect(asked).toEqual(["http://127.0.0.1:8241/health", "http://127.0.0.1:8240/health"])
+      }),
+    )
+  })
+
   test("its line, trimmed, when the digest answers (a scratch server on a loopback port)", () => {
     const digest = Effect.acquireRelease(
       Effect.sync(() => serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("digest ok dev host=mac events=3 last=none peers=none tailnet=no\n") })),

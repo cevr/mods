@@ -32,7 +32,7 @@ const DAY = 24 * HOUR
  */
 const hostOptions = (paced: "installed" | "openai only") => {
   const overrides = Match.value(paced).pipe(Match.when("openai only", () => ({ paced: { openai: "openai" } })), Match.orElse(() => ({})))
-  const options = Match.value(poolEntry("/installed/mods/pool", "/nonexistent/sim/pool-auth", { host: HOST })).pipe(
+  const options = Match.value(poolEntry("/installed/mods/pool", "/nonexistent/sim/pool-auth", { host: HOST, user: "first-user" })).pipe(
     Match.when(Match.string, () => ({})),
     Match.orElse((entry) => Option.getOrElse(Option.fromUndefinedOr(entry.options), () => ({}))),
   )

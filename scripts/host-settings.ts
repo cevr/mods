@@ -29,11 +29,26 @@ export interface Peer {
   readonly ssh: string
 }
 
-/** One of the owner's hosts: its name on the digest's page and among its peers, and the peers its pool reads. */
+/** A further user of a host, whose server runs beside the first user's: the ports its plugins bind, and its name on the digest's page. */
+export interface HostUser {
+  readonly digestPort: number
+  readonly mailPort: number
+  readonly digestName: string
+  /** Its name to the pool's peers: a lease one host name holds never refuses another ask by that name (mods/pool/lease.ts `taken`), so two servers under one name could both claim a reset. */
+  readonly poolHost: string
+}
+
+/**
+ * One of the owner's hosts: its name on the digest's page and among its peers, the peers its pool reads, and its
+ * further users by OS user name. Any other user is the host's first, on the plugins' default ports under the host's name.
+ */
 export interface Member {
   readonly name: string
   readonly peers: ReadonlyArray<Peer>
+  readonly users: ReadonlyMap<string, HostUser>
 }
+
+const NO_FURTHER_USERS: ReadonlyMap<string, HostUser> = new Map()
 
 /**
  * The owner's hosts by host name (lower case, without `.local`; also each host's MagicDNS first label). Membership
@@ -48,11 +63,13 @@ export interface Member {
  * - The two workboxes are not peers: neither reads the other. Peering is symmetric: a member reads exactly the
  *   members that read it. A peer that does not answer withholds every lease grant and makes the reader's
  *   Antigravity measure unknown, so a member lists only a peer its SSH reaches.
+ * - hel has a second user, `bite` (owner, 2026-12-22), with a server of its own beside the first's. Loopback and the
+ *   tailnet address are the host's, so no two of a host's users share a port (scripts/host-users.test.ts).
  */
 export const FLEET: ReadonlyMap<string, Member> = new Map([
-  ["cristians-macbook-pro", { name: "macbook", peers: [{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }] }],
-  ["bite-cristian", { name: "workbox", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] }],
-  ["bite-cristian-hel", { name: "hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] }],
+  ["cristians-macbook-pro", { name: "macbook", peers: [{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }], users: NO_FURTHER_USERS }],
+  ["bite-cristian", { name: "workbox", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }], users: NO_FURTHER_USERS }],
+  ["bite-cristian-hel", { name: "hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }], users: new Map([["bite", { digestPort: 8241, mailPort: 4197, digestName: "hel-bite", poolHost: "bite-cristian-hel-bite" }]]) }],
 ])
 
 /** The name a host with an empty or unreadable host name goes by: never a member, and never empty (the pool refuses an empty `fleet.host`). */
@@ -67,6 +84,9 @@ export const fleetKey = (host: string): string => host.toLowerCase().replace(/\.
 /** The host's entry in `FLEET`; none for a host not listed. */
 export const memberOf = (host: string): Option.Option<Member> => Option.fromUndefinedOr(FLEET.get(fleetKey(host)))
 
+/** A host's further user of that name; none for its first user, or on a host not listed. */
+export const hostUserOf = (host: string, user: string): Option.Option<HostUser> => Option.flatMap(memberOf(host), (member) => Option.fromUndefinedOr(member.users.get(user)))
+
 /** A host's peers in `FLEET`; a host not listed has none. */
 export const peersOf = (host: string): ReadonlyArray<Peer> => Option.match(memberOf(host), { onNone: () => [], onSome: (member) => member.peers })
 
@@ -80,9 +100,11 @@ export const digestName = (host: string): string => Option.match(memberOf(host),
  * any other (a host with no Go key signed in has it with no account), and reads the host's peers. A member that reads no peer claims no
  * reset on its own (`resets.auto` false; a push's approved resets still go): it could ask no other host for the
  * provider's lease, and a carried login may be the same account another member claims on.
+ * A host's further user reads the host's peers under its own name (`HostUser.poolHost`).
  */
-export const poolEntry = (pool: string, store?: string, fleet?: { readonly host: string }) => {
+export const poolEntry = (pool: string, store?: string, fleet?: { readonly host: string; readonly user: string }) => {
   const host = Option.map(Option.fromUndefinedOr(fleet), (each) => each.host)
+  const named = Option.map(Option.flatMap(Option.fromUndefinedOr(fleet), (each) => hostUserOf(each.host, each.user)), (user) => user.poolHost)
   return {
     package: pool,
     options: {
@@ -90,7 +112,7 @@ export const poolEntry = (pool: string, store?: string, fleet?: { readonly host:
       ...Option.match(Option.fromUndefinedOr(store), { onNone: () => ({}), onSome: (dir) => ({ sources: [{ kind: "store", dir }] }) }),
       ...Option.match(host, {
         onNone: () => ({}),
-        onSome: (name) => ({ paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: hostLabel(name), peers: peersOf(name) } }),
+        onSome: (name) => ({ paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: Option.getOrElse(named, () => hostLabel(name)), peers: peersOf(name) } }),
       }),
       ...Option.match(Option.filter(host, (name) => Option.isSome(memberOf(name)) && peersOf(name).length === 0), {
         onNone: () => ({}),
