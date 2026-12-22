@@ -168,7 +168,7 @@ describe("the box plugin", () => {
       yield* routed("write", { path: workspace + "/b.txt", content: "two\n" })
       const shell = yield* routed("shell", { command: "git add b.txt && git commit -q -m second && hostname >/dev/null && pwd" })
       expect(Schema.decodeUnknownSync(Schema.Struct({ output: Schema.String }))(shell.output).output).toBe(boxRoot + "/" + boxNameOf(CHILD) + "/workspace\n")
-      yield* routed("write", { path: unit + "/round-1-request.md", content: "ready\n" })
+      yield* routed("write", { path: unit + "/r1-ready.md", content: "ready\n" })
       expect(calls).toEqual([])
       expect(yield* fs.exists(workspace + "/b.txt")).toBe(false)
       for (const tool of ["execute", "webfetch", "patch", "some_mcp_tool"]) expect((yield* Effect.flip(wired.guard({ tool, sessionID: CHILD }))).message).toContain("runs on the home host")
@@ -187,7 +187,7 @@ describe("the box plugin", () => {
       yield* wired.idle(CHILD, 0)
       expect(fake.boxes.size).toBe(0)
       expect(yield* ok(run, workspace, "git", "log", "--format=%s", "-1")).toBe("second")
-      expect(yield* fs.readFileString(unit + "/round-1-request.md")).toBe("ready\n")
+      expect(yield* fs.readFileString(unit + "/r1-ready.md")).toBe("ready\n")
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 
