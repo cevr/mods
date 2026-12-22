@@ -3,8 +3,8 @@
 // finished, once failed, and once beside other notices (a settled-handles letter, a worker's stop notice). Each case's
 // transcript at the level the file opens on, then with the notice's line clicked open, at the width it is given.
 import { Array as Arr, Effect, Schema } from "effect"
-import * as App from "../../sim-tui/app.ts"
-import { type Model, ranShell, reasoning, shellEnd, text } from "../../sim-tui/server.ts"
+import * as App from "./app.ts"
+import { type Model, ranShell, reasoning, shellEnd, text } from "./server.ts"
 
 export const ASK = {
   finished: "Run the turn script.",

@@ -1,13 +1,13 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // A background shell's stop notice after a turn that ran a command and thought, at verbosity medium, on the
-// simulated TUI (sim-tui/) at 120 columns, the owner's recording's shape among them (cmd/prime/stop-notices.ts): a
+// simulated TUI (sim-tui/) at 120 columns, the owner's recording's shape among them (sim-tui/stop-notices.ts): a
 // notice with no call group or activity row to join draws no row and no output of its own; it is a member of the
 // notice fold (mods/prime/notices.ts), `● 1 shell finished`, a failure `✗ 1 shell failed` in the error tone, and
 // beside other notices one more kind of their run. A click opens its own group with what it answered.
 import { Effect } from "effect"
 import * as App from "../../sim-tui/app.ts"
-import { play } from "./stop-notices.ts"
+import { play } from "../../sim-tui/stop-notices.ts"
 
 const FILE = "cmd/prime/prime-stop-notices-medium-120.sim.test.tsx"
 /** Seeds this file runs: a seed plays every case. */

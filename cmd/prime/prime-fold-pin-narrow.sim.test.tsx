@@ -1,12 +1,12 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
-// The open fold's header pinned over the transcript at 37 columns (cmd/prime/fold-pin.ts plays it): once the
+// The open fold's header pinned over the transcript at 37 columns (sim-tui/fold-pin.ts plays it): once the
 // reader scrolls into an opened activity row's rows its header draws pinned, as the transcript's first row at the
 // bottom and under the pinned prompt scrolled up; a click on it folds the run again, its folded row in view, under
 // the pinned prompt when the view stays scrolled up.
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
-import { ASK, DONE, FIRST, type Frames, header, play } from "./fold-pin.ts"
+import { ASK, DONE, FIRST, type Frames, header, play } from "../../sim-tui/fold-pin.ts"
 
 const FILE = "cmd/prime/prime-fold-pin-narrow.sim.test.tsx"
 /** Seeds this file runs: a seed plays two runs (a short answer and a tall one), opens each, scrolls and folds it. */

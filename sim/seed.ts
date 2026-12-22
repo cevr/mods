@@ -84,12 +84,16 @@ export const SWARMED = "sim-swarm"
 /** The prefix of the line a CPU budget past its limit on a loaded host prints: `sim-unjudged <file> <what>` (`unjudgedLine`). */
 export const UNJUDGED = "sim-unjudged"
 
-/** This host's calibration measured in a child (`bun sim/calibrate.ts`), its line printed; none when it cannot be read. */
+/**
+ * This host's calibration measured in a child, its line printed; none when it cannot be read. The child is the
+ * package's own command (`bun run calibrate`, as the gate's calibration step is): it measures the host on the world's
+ * reference workload, which no suite the runner runs loads.
+ */
 const measuredCalibration = Effect.gen(function* () {
   const path = yield* Path.Path
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-  const script = yield* path.fromFileUrl(new URL("./calibrate.ts", import.meta.url))
-  const lines = (yield* spawner.string(ChildProcess.make("bun", [script], { stdin: "ignore", forceKillAfter: "5 seconds" }))).split("\n")
+  const cwd = yield* path.fromFileUrl(new URL("..", import.meta.url))
+  const lines = (yield* spawner.string(ChildProcess.make("bun", ["run", "--silent", "calibrate"], { cwd, stdin: "ignore", forceKillAfter: "5 seconds" }))).split("\n")
   yield* Effect.forEach(lines.slice(0, 1), (line) => Console.log(line), { discard: true })
   return Option.flatMap(Arr.findFirst(lines, (line) => line.startsWith(`${ENV}=`)), (line) => decode(line.slice(ENV.length + 1)))
 }).pipe(Effect.provide(NodeServices.layer), Effect.orElseSucceed(() => Option.none<Calibration>()))
