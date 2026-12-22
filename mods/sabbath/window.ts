@@ -1,6 +1,7 @@
 // The notice window and its words, and which sessions are active when it opens: pure, on the one rest definition.
 // One hour before the rest starts (75 minutes before Friday's sunset) every active root session gets one notice.
 import { Option } from "effect"
+import { dateFormat } from "@dotfiles/decider/date-format"
 import { Place, rest } from "@dotfiles/decider/sabbath"
 import type { SessionView } from "./service.ts"
 
@@ -11,30 +12,19 @@ export const TICK_MS = 60_000
 /** A root with a turn in this long is active for the notice. */
 export const ACTIVE_WINDOW_MS = 24 * 60 * 60e3
 
-const clockFormats = new Map<string, Intl.DateTimeFormat>()
-const clockFormat = (timeZone: string) => {
-  const had = clockFormats.get(timeZone)
-  if (had) return had
-  const made = new Intl.DateTimeFormat("en-US", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
-  clockFormats.set(timeZone, made)
-  return made
-}
-const partsOf = (t: number, timeZone: string, withDay: boolean) => {
-  let format: Intl.DateTimeFormat
-  if (withDay) format = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
-  else format = clockFormat(timeZone)
-  return Object.fromEntries(format.formatToParts(t).map((part) => [part.type, part.value]))
-}
+const clockIn = dateFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+const dayClockIn = dateFormat("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+const partsOf = (t: number, format: Intl.DateTimeFormat) => Object.fromEntries(format.formatToParts(t).map((part) => [part.type, part.value]))
 
 /** The time at the place as HH:MM (24-hour). */
 export const clock = (t: number, place: Place): string => {
-  const parts = partsOf(t, place.timeZone, false)
+  const parts = partsOf(t, clockIn(place.timeZone))
   return `${parts.hour}:${parts.minute}`
 }
 
 /** The day and time at the place as `Sat HH:MM`. */
 export const dayClock = (t: number, place: Place): string => {
-  const parts = partsOf(t, place.timeZone, true)
+  const parts = partsOf(t, dayClockIn(place.timeZone))
   return `${parts.weekday} ${parts.hour}:${parts.minute}`
 }
 

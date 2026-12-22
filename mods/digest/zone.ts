@@ -1,15 +1,15 @@
 // Wall-clock time in a named zone (`digest.timezone`): the morning a Later message returns at, and the 6-hour spans
 // of the page's timeline with their labels. Pure functions of an instant and a zone, on Temporal: a zone's offset
 // changes (a DST day) are the zone database's, never ours.
+import { dateFormat } from "./date-format.ts"
 import { Result } from "effect"
+
+export { hostZone } from "./date-format.ts"
 
 /** The hour of the morning a message set aside comes back, in the zone (an open question to the owner: 6:00 AM). */
 export const MORNING_HOUR = 6
 
 const DAY_MS = 86_400_000
-
-/** The host's own zone, the default of `digest.timezone`. */
-export const hostZone = (): string => new Intl.DateTimeFormat().resolvedOptions().timeZone
 
 /** Whether `zone` names a zone this runtime knows (an alias such as America/Montreal too). */
 export const isZone = (zone: string): boolean => Result.isSuccess(Result.try(() => new Intl.DateTimeFormat("en-US", { timeZone: zone })))
@@ -47,26 +47,30 @@ export const spanStarts = (from: number, to: number, hours: number, zone: string
   return starts.slice(Math.max(0, first))
 }
 
-const formatter = (zone: string, options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-US", { timeZone: zone, ...options })
+const clockIn = dateFormat("en-US", { hour: "numeric", minute: "2-digit" })
+const hourIn = dateFormat("en-US", { hour: "numeric" })
+const weekdayIn = dateFormat("en-US", { weekday: "short" })
+const weekdayLongIn = dateFormat("en-US", { weekday: "long" })
+const dateIn = dateFormat("en-US", { month: "short", day: "numeric" })
 
 /** `3:04 PM` */
-export const clock = (t: number, zone: string): string => formatter(zone, { hour: "numeric", minute: "2-digit" }).format(t)
+export const clock = (t: number, zone: string): string => clockIn(zone).format(t)
 
 /** `3 PM`, or `3:30 PM` when not on the hour. */
 export const hourLabel = (t: number, zone: string): string => {
-  if (zoned(t, zone).minute === 0) return formatter(zone, { hour: "numeric" }).format(t)
+  if (zoned(t, zone).minute === 0) return hourIn(zone).format(t)
   return clock(t, zone)
 }
 
 /** `Fri`. */
-export const weekday = (t: number, zone: string): string => formatter(zone, { weekday: "short" }).format(t)
+export const weekday = (t: number, zone: string): string => weekdayIn(zone).format(t)
 
 /** `Friday`. */
-export const weekdayLong = (t: number, zone: string): string => formatter(zone, { weekday: "long" }).format(t)
+export const weekdayLong = (t: number, zone: string): string => weekdayLongIn(zone).format(t)
 
 /** A message's time as the page shows it: `3:04 PM` today, `Fri 3:04 PM` in the last six days, `Nov 3, 3:04 PM` before. */
 export const when = (t: number, now: number, zone: string): string => {
   if (startOfDay(t, zone) === startOfDay(now, zone)) return clock(t, zone)
   if (now - t < 6 * DAY_MS) return `${weekday(t, zone)} ${clock(t, zone)}`
-  return `${formatter(zone, { month: "short", day: "numeric" }).format(t)}, ${clock(t, zone)}`
+  return `${dateIn(zone).format(t)}, ${clock(t, zone)}`
 }
