@@ -20,7 +20,7 @@ import { Hold } from "@dotfiles/opencode-pool/status"
 import { sentPlacementOf } from "@dotfiles/opencode-pool/handoff"
 import { contextFor, isContext, type Loaded } from "./context.ts"
 import * as Forms from "./forms.ts"
-import { type Asked, type Login, type Message, makeHost, type ModelRef, type RpcFault, type RpcFaults, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
+import { type Answer, type Asked, type Login, type Message, makeHost, type ModelRef, type RpcFault, type RpcFaults, type Session, type Options, type Process, type Spawned, START } from "./host.ts"
 import * as Provider from "./provider.ts"
 import { type JsonObject, type LogLine, makeRuntime, Owner, type Runtime, SimError } from "./runtime.ts"
 
@@ -172,6 +172,9 @@ export const make = (worldOptions: WorldOptions) => {
   const host = makeHost(options, runtime, start)
   const forms = Forms.make(host)
   const counter = members.counter
+
+  /** A call's answer as the model reads it, without what its part keeps beside. */
+  const answered = ({ output, error }: Answer) => ({ output, error })
 
   /** Runs `effect` in the world to rest; fails when a plugin reached for something the world does not model. */
   const run = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E | SimError> => runtime.run(effect).pipe(Effect.tap(() => unmodelled))
@@ -382,10 +385,10 @@ export const make = (worldOptions: WorldOptions) => {
       }),
     /** The same tool call again: the message and call ids a first attempt had, as a host replays a call after a restart. */
     toolAgain: (sessionID: string, call: { readonly messageID: string; readonly callID: string }, name: string, input: Schema.Json) =>
-      sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.runTool(session, call.messageID, { id: call.callID, name, input })))),
+      sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.runTool(session, call.messageID, { id: call.callID, name, input }))), Effect.map(answered)),
     /** Calls a tool as a session's model would, outside a turn: its answer. */
     tool: (sessionID: string, name: string, input: Schema.Json) =>
-      sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.runTool(session, host.mint("msg_"), { id: host.mint("call_"), name, input })))),
+      sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.runTool(session, host.mint("msg_"), { id: host.mint("call_"), name, input }))), Effect.map(answered)),
     /** Moves virtual time on by `ms`, every timer due on the way firing at its instant. */
     advance: (ms: number) => runtime.advance(ms).pipe(Effect.andThen(unmodelled)),
     /** The server's event loop stalls for `ms`: nothing runs, then every timer due in it fires late (runtime `stall`). */

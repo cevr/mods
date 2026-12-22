@@ -63,6 +63,7 @@ import * as Model from "@dotfiles/opencode-wake/model"
 import * as Registry from "@dotfiles/opencode-wake/registry"
 import * as OpenCodeAutomations from "@dotfiles/opencode-wake/opencode/automations"
 import * as OpenCodeCourier from "@dotfiles/opencode-wake/opencode/courier"
+import * as OpenCodeEnds from "@dotfiles/opencode-wake/opencode/ends"
 import * as OpenCodeOpener from "@dotfiles/opencode-wake/opencode/opener"
 import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
 import * as ProcessChecks from "@dotfiles/opencode-wake/process/checks"
@@ -430,6 +431,9 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
               }),
           })
       })
+
+      // A shell's end a call took in a turn that ended before any request read it is told as the turn ends.
+      yield* OpenCodeEnds.install(ctx)
 
       // A compaction takes a session's calls out of every later read: each end a call of it holds is settled by the
       // call's part in the view it replaces, before it goes.

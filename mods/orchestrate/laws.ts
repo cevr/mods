@@ -448,6 +448,20 @@ export const modelsLaws = (name: string, layer: (world: ModelsWorld) => Layer.La
         }),
       ))
 
+    test("at any effort a model runs at the variant named, else the effort, else bare: whichever it offers first", () =>
+      check(
+        layer({ model: { ...model, variant: "max" }, variants: ["low", "high", "max"] }),
+        Effect.gen(function* () {
+          const models = yield* Models
+          const ref = "anthropic/claude-haiku"
+          for (const [effort, role] of [["low", `${ref}#low`], ["high", `${ref}#high`], ["max", `${ref}#max`], ["medium", ref]] as const) {
+            for (const named of ["low", "high", "max"]) expect(yield* models.at("ses_law", `${ref}#${named}`, Option.some(effort))).toEqual(Option.some(`${ref}#${named}`))
+            for (const unnamed of [ref, `${ref}#default`]) expect(yield* models.at("ses_law", unnamed, Option.some(effort))).toEqual(Option.some(role))
+          }
+          expect(yield* models.at("ses_law", "anthropic/claude-none", Option.some("high"))).toEqual(Option.none())
+        }),
+      ))
+
     test("no model is none, for the base and every variant", () =>
       check(
         layer({ variants: ["high"] }),
@@ -583,11 +597,12 @@ export const modelsLaws = (name: string, layer: (world: ModelsWorld) => Layer.La
         layer({ model, variants: [], others: [{ providerID: "anthropic", id: "claude-fable", variants: [{ id: "high" }] }] }),
         Effect.gen(function* () {
           const models = yield* Models
-          expect(yield* models.at("ses_law", "anthropic/claude-fable", "high")).toBe("anthropic/claude-fable#high")
-          expect(yield* models.at("ses_law", "anthropic/claude-fable", "max")).toBe("anthropic/claude-fable")
-          expect(yield* models.at("ses_law", "anthropic/claude-fable", undefined)).toBe("anthropic/claude-fable")
-          expect(yield* models.at("ses_law", "anthropic/claude-sage", "high")).toBeUndefined()
-          expect(yield* models.at("ses_law", "no-provider", "high")).toBeUndefined()
+          const high = Option.some("high")
+          expect(yield* models.at("ses_law", "anthropic/claude-fable", high)).toEqual(Option.some("anthropic/claude-fable#high"))
+          expect(yield* models.at("ses_law", "anthropic/claude-fable", Option.some("max"))).toEqual(Option.some("anthropic/claude-fable"))
+          expect(yield* models.at("ses_law", "anthropic/claude-fable", Option.none())).toEqual(Option.some("anthropic/claude-fable"))
+          expect(yield* models.at("ses_law", "anthropic/claude-sage", high)).toEqual(Option.none())
+          expect(yield* models.at("ses_law", "no-provider", high)).toEqual(Option.none())
         }),
       ))
   })

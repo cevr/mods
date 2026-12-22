@@ -14,9 +14,9 @@
  *   keeping its model), and plan's mode texts leave every request (primary.ts).
  * - Guard: a subagent call with no agent, or with the general agent, runs as the
  *   lean `worker`; a former role name (`orchestrate-*`, `orchestrate-reviewer`)
- *   runs as the role. A new role subagent runs at the role's reasoning effort,
- *   as a variant of the model it would run on, when that model has one. A
- *   worker asked or inheriting `#max` runs at its model's default effort
+ *   runs as the role. A new role subagent runs at the variant its call names,
+ *   else its agent's config, else at the role's reasoning effort, when the
+ *   model has one. A worker asked `#max` runs at the worker's effort
  *   unless its description ends `(mechanical)`, and its answer says so. A
  *   start with `fast: true` (a field this plugin adds to the subagent tool,
  *   for when the owner asked fast), or naming a fast mode, runs on the fast
@@ -245,6 +245,7 @@ import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from
 import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
 import { NOT_VERIFYING, verifyWaitOf } from "@dotfiles/opencode-orchestrate/verify-wait"
 import { UNIT_WAIT, type UnitWaitQuery } from "../../mods/cache/service.ts"
+import { variantOf } from "@dotfiles/opencode-orchestrate/pace"
 import { definitions, ORCHESTRATOR, orchestrator, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
 import * as RefusedSkill from "@dotfiles/opencode-orchestrate/opencode/refused-skill"
 import { withShortSkills } from "@dotfiles/opencode-orchestrate/subagent-skills"
@@ -799,7 +800,7 @@ const SubagentOutput = Schema.Struct({
 
 /** What the parent reads first in a lowered worker's answer: the effort it runs at, and why. */
 const effortNote = (started: { readonly model?: string; readonly lowered?: string }) =>
-  `orchestrate: this worker runs on ${started.model ?? "its model"} at the model's default effort, not ${started.lowered}: a worker runs at ${started.lowered} only when its description ends \`(mechanical)\`. Bulk model work (a critique of many images, a sweep) is a script, not a worker at ${started.lowered}.`
+  `orchestrate: this worker runs on ${started.model ?? "its model"} at ${Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(started.model), variantOf), () => "the model's default")} effort, not ${started.lowered}: a worker runs at ${started.lowered} only when its description ends \`(mechanical)\`. Bulk model work (a critique of many images, a sweep) is a script, not a worker at ${started.lowered}.`
 
 /** What the parent reads first in the answer of a start that asked fast: the model it runs on, and whether it is fast. */
 const fastNote = (model: Option.Option<string>, fast: string) => `orchestrate: this agent runs on ${Option.getOrElse(model, () => "its model")}: ${fast}.`

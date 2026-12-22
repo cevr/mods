@@ -53,7 +53,7 @@ describe.skipIf(!fork)("Prime teaches root sessions the chips and draws them (OP
   const kept = keptScratch(Boolean(fork), "prime-emphasis-")
 
   test(
-    "every root request holds the section once, at one place, before memory's digest; a worker's and a title's hold none; the reply draws its chips",
+    "every root request holds the section once, at one place, before memory's digest; a worker's holds neither and a title's holds none; the reply draws its chips",
     kept.test(async () => {
       const { requests, frame, stream } = await scenario(kept.dir("prime-emphasis-"))
 
@@ -67,7 +67,8 @@ describe.skipIf(!fork)("Prime teaches root sessions the chips and draws them (OP
 
       const children = requests.filter((request) => request.kind === "child")
       expect(children.length).toBeGreaterThanOrEqual(1)
-      for (const request of children) expect({ opens: request.opens, digest: request.digest > 0 }).toEqual({ opens: 0, digest: true })
+      // A subagent's request has no memory digest either: only a root session starts with one (mods/memory).
+      for (const request of children) expect({ opens: request.opens, digest: request.digest > 0 }).toEqual({ opens: 0, digest: false })
       for (const request of requests.filter((request) => request.kind === "title")) expect(request.opens).toBe(0)
 
       for (const chip of CHIPS) expect(frame).toContain(chip)

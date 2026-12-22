@@ -261,36 +261,44 @@ export const layer = (config: Config) =>
           return true
         })
 
-      /** Each session timer's sleep, which a schedule ends early so the timer reads what is due anew. */
+      /**
+       * Each running session timer's nudge, which a schedule gives so the timer reads what is due anew: made before each
+       * read, so a settle that lands while the timer reads, or as it ends, is not missed.
+       */
       const nudges = new Map<string, Deferred.Deferred<void>>()
 
       /** The session's one timer: claim what is due, then sleep until the next letter is due (a burst's window, a whole batch, a cap), until none is. */
-      const waitAndClaim = (session: string): Effect.Effect<void> =>
-        Effect.gen(function* () {
+      const waitAndClaim = (session: string): Effect.Effect<void> => Effect.suspend(() => {
+        let nudge = Deferred.makeUnsafe<void>()
+        // A schedule after this starts a timer of its own, whose nudge is not this one's to drop.
+        const letGo = () => {
+          if (nudges.get(session) === nudge) nudges.delete(session)
+        }
+        return Effect.gen(function* () {
           for (;;) {
+            nudge = Deferred.makeUnsafe<void>()
+            nudges.set(session, nudge)
+            const asked = yield* Clock.currentTimeMillis
             const claimed = yield* claimNow(session)
             const due = Handles.dueAt(yield* current, session)
-            if (Option.isNone(due)) return
             const now = yield* Clock.currentTimeMillis
-            if (due.value <= now) {
-              if (!claimed) return
-              continue
-            }
-            const nudge = yield* Deferred.make<void>()
-            nudges.set(session, nudge)
-            yield* Effect.raceFirst(Effect.sleep(Duration.millis(due.value - now)), Deferred.await(nudge)).pipe(Effect.ensuring(Effect.sync(() => void nudges.delete(session))))
+            if (Deferred.isDoneUnsafe(nudge)) continue
+            // Nothing is due, or what was due as the claim was asked is not claimed: over. What came due since is claimed next.
+            if (Option.isNone(due) || (due.value <= asked && !claimed)) return letGo()
+            if (due.value > now) yield* Effect.raceFirst(Effect.sleep(Duration.millis(due.value - now)), Deferred.await(nudge))
           }
-        })
+        }).pipe(Effect.ensuring(Effect.sync(letGo)))
+      })
 
       /** A settle, a stop or a turn's end came: claim what is due now (a running turn is joined), and set the session's timer anew for what is due next. */
       const schedule = (session: string) =>
         Effect.gen(function* () {
           if (yield* config.busy(session)) yield* claimNow(session)
           if (Option.isNone(Handles.dueAt(yield* current, session))) return
-          // A timer that sleeps wakes to read what is due now; else one starts.
-          const sleeping = Option.fromUndefinedOr(nudges.get(session))
-          if (Option.isSome(sleeping)) return yield* Deferred.done(sleeping.value, Exit.void)
-          yield* FiberMap.run(timers, session, waitAndClaim(session), { onlyIfMissing: true })
+          // The timer under way reads what is due anew; else one starts (one that is over has let go of its nudge).
+          const running = Option.fromUndefinedOr(nudges.get(session))
+          if (Option.isSome(running)) return yield* Deferred.done(running.value, Exit.void)
+          yield* FiberMap.run(timers, session, waitAndClaim(session))
         })
 
       /** What the events of a command call for: the claims of what settled, and the work of what was cancelled. */

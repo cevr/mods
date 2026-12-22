@@ -57,12 +57,14 @@ export const StartSubagent = Schema.TaggedStruct("StartSubagent", {
   /** The model it runs on: the input's, else the role's at its effort, when that model offers it. */
   model: Schema.optionalKey(Schema.String),
   /**
-   * The model a new role start named that is the role's own (any variant or none): dropped, so the start runs
+   * The model a new role start named that is the role's own, with no variant: dropped, so the start runs
    * as if it named none, at the role's effort, with the latch. Its reason is `model-dropped`.
    */
   dropped: Schema.optionalKey(Schema.String),
   /** The model, with its variant, a new worker that names none runs on (the agent's own, else its parent's): gathered for the worker's ceiling. */
   inherited: Schema.optionalKey(Schema.String),
+  /** That model, or `model`, at the worker's own effort: what a worker the ceiling lowers runs on. Bare when absent. */
+  capped: Schema.optionalKey(Schema.String),
   background: Schema.Boolean,
   description: Schema.optionalKey(Schema.String),
   /** The full-agent escape: an untyped or general call runs as asked. */
@@ -91,7 +93,7 @@ export const SubagentStarted = Schema.TaggedStruct("SubagentStarted", {
   child: Schema.optionalKey(Schema.String),
   background: Schema.optionalKey(Schema.Literal(true)),
   description: Schema.optionalKey(Schema.String),
-  /** A worker asked for this variant (`max`) and runs at its model's default: the worker's ceiling (role.ts `capEffort`). */
+  /** A worker asked for this variant (`max`) and runs at the worker's effort: the worker's ceiling (role.ts `capEffort`). */
   lowered: Schema.optionalKey(Schema.String),
   /** The model the call named and does not run on: the role's own model. */
   dropped: Schema.optionalKey(Schema.String),
@@ -121,7 +123,7 @@ export const SubagentLatched = Schema.TaggedStruct("SubagentLatched", {
   child: Schema.optionalKey(Schema.String),
   background: Schema.optionalKey(Schema.Literal(true)),
   description: Schema.optionalKey(Schema.String),
-  /** A worker asked for this variant (`max`) and latched at its model's default. */
+  /** A worker asked for this variant (`max`) and latched at the worker's effort. */
   lowered: Schema.optionalKey(Schema.String),
   /** The model the call named and does not run on. */
   dropped: Schema.optionalKey(Schema.String),
@@ -249,8 +251,8 @@ const decideStart = (
   const forbidden = forbiddenModel(agent, command.model)
   if (Option.isSome(forbidden)) return Effect.fail(new VerificationRequiresOpus({ requested: forbidden.value }))
   const reason: Reason = command.dropped !== undefined && command.child === undefined ? "model-dropped" : routed
-  // The worker's ceiling: a worker at max, asked or inherited, runs at its model's default unless its work is mechanical.
-  const capped = capEffort(agent, command.description, command.model ?? command.inherited)
+  // The worker's ceiling: a worker at max, asked or inherited, runs at the worker's effort unless its work is mechanical.
+  const capped = capEffort(agent, command.description, command.model ?? command.inherited, command.capped)
   const model = capped.lowered === undefined ? command.model : capped.model
   const fields = {
     call: command.call,
