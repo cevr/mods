@@ -754,5 +754,6 @@ populated, loading, empty and failed-refresh states, and closing it.
 
 The status mod's burn forecast, approaching-limit warning, login toasts,
 project labels, account rotation and adaptive compaction tuning are not
-ported: OpenCode compacts every role and primary agent at one fixed 400k
-window, read from no tuner. The Sabbath guard remains.
+ported: OpenCode compacts every primary agent at a fixed 400k window and
+every role at a fixed 270k one (`scripts/compaction-window.ts` replays the
+cost of others), read from no tuner. The Sabbath guard remains.
