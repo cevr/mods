@@ -14,24 +14,31 @@
 // sideways wheel step, shift with the wheel or shift+←/→ on the caret's row moves the
 // row by hand and holds it there until it leaves view.
 import { landsOf, recordOf, unavailableOf } from "@dotfiles/decider/dock-record"
+import { once } from "@dotfiles/opencode-subagents/activity"
+import { is, list as listOf } from "@dotfiles/opencode-subagents/same"
 import { rowOf, type PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
-import { subagents } from "@dotfiles/opencode-subagents/subagent-row"
+import { subagents, type Row } from "@dotfiles/opencode-subagents/subagent-row"
 import type { BoxRenderable, MouseEvent, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
-import { Match, Option } from "effect"
+import { Equal, Match, Option } from "effect"
 import * as TuiClock from "@dotfiles/decider/tui-clock"
 import { createEffect, createMemo, createSignal, Index, on, onCleanup, Show, type Accessor } from "solid-js"
 import { wholeSecond } from "../clock.ts"
 import { follow, position } from "../dock.ts"
 import { cellsOf, marqueeAt, MARQUEE_STEP_MS, nudged, overflowOf, sidewaysOf, windowOf } from "../marquee.ts"
 import { CAP, countLine, narrow, rowWidth, scrolled, windowed } from "../rows.ts"
-import { narrowColumns, shownUnits, toneOf, unitColumns, unitLine, unitParts, unitsOf, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
+import { keptUnits, narrowColumns, shownUnits, toneOf, unitColumns, unitLine, unitParts, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
+import { sameIDs } from "./family.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
 import { Words } from "./words.tsx"
 import type { Host } from "./host.ts"
 import { useSessionLink } from "./link.ts"
+
+/** A pane worker's row: one object while the worker's reading is, as a subagent's is while its session is. */
+const paneRow = once((worker: PaneWorkerView): Row => rowOf(worker))
+const sameRows = listOf(is<Row>())
 
 /**
  * The dock's caret over the rows (tui/chrome.tsx): the row it is on, none on
@@ -63,14 +70,19 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   const paneById = createMemo(() => new Map(paneWorkers().map((worker) => [worker.id, worker] as const)))
   const family = createMemo(() => props.host.subagents(props.sessionID))
   // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the root's dock record.
-  const all = createMemo(() => [...subagents(family(), family().root), ...paneWorkers().map(rowOf)])
+  // A change that leaves every row the object it was changes no unit.
+  const all = keptMemo((): ReadonlyArray<Row> => [...subagents(family(), family().root), ...paneWorkers().map(paneRow)], sameRows)
+  // The root alone, so a change in the family reads neither its record nor its ledger again.
+  const root = createMemo(() => family().root)
   // The root's dock record (decider/dock-record.ts): the candidate batches its verifies built, a batch's verifier shown
   // on its units' rows. The session holds it, so a TUI opened later reads it too.
-  const record = createMemo(() => recordOf(Option.fromUndefinedOr(props.host.session(family().root))))
-  const batches = () => record().batches
+  const batches = keptMemo(() => recordOf(Option.fromUndefinedOr(props.host.session(root()))).batches, Equal.equals)
   // The units as the host's ledger holds them (the orchestrate plugin's dock RPC): the workspaces its lands pushed, read
   // by any TUI opened at any time. A ledger that does not answer lands none, and its line says why.
-  const ledger = props.host.dock(() => Option.some(family().root))
+  // Between its polls it is read again when a unit starts or stops being worked and when ctrl+o lists the finished
+  // units, whose rows say `landed`; never on what a worker says.
+  const [worked, setWorked] = createSignal<ReadonlyArray<string>>([], { equals: sameIDs })
+  const ledger = props.host.dock(() => Option.some(root()), () => [...worked(), String(props.caret.landed())])
   const lands = createMemo(() => Option.match(ledger(), { onNone: () => [], onSome: landsOf }))
   const ledgerLine = createMemo(() => Option.flatMap(ledger(), unavailableOf))
   // The clock ticks while a unit is live, and settles once none is. It follows a signal set after both exist: Solid
@@ -79,16 +91,25 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   const ticks = useNow(active)
   // The rows read the clock in whole seconds, the unit their ages show: every row's age turns on the same tick.
   const now = createMemo(() => wholeSecond(ticks()))
-  const units = createMemo(() => unitsOf(all(), lands(), now(), batches()))
-  createEffect(() => setActive(units().some((unit) => unit.active)))
-  const list = createMemo(() => {
-    if (props.lined) return shownUnits(units(), props.caret.landed())
-    return units().filter((unit) => props.child && unit.ids.includes(props.sessionID))
+  // The units are kept (../units.ts `keptUnits`): a change takes the rows that changed, and a tick reads the units shown
+  // alone, the finished ones only while ctrl+o lists them.
+  const take = keptUnits()
+  const units = createMemo(() => take(all(), lands(), batches()))
+  createEffect(() => {
+    setActive(units().working.length > 0)
+    setWorked(units().working)
   })
+  const front = createMemo(() => units().front(now()))
+  const list = createMemo(() => {
+    if (!props.lined) return [props.sessionID].filter(() => props.child).flatMap((id) => units().holding(id, now()))
+    if (props.caret.landed()) return shownUnits(units().every(now()), true)
+    return front()
+  })
+  const ids = keptMemo(() => list().map((unit) => unit.id), sameIDs)
   // What ctrl+o adds: the units not shown without it (a parent kept for its live descendants is shown already).
-  createEffect(() => props.caret.landedCount(units().length - shownUnits(units(), false).length))
+  createEffect(() => props.caret.landedCount(units().size - front().length))
   // The caret walks the rows drawn; none once they are not.
-  createEffect(() => props.caret.rows(list().map((unit) => unit.id)))
+  createEffect(() => props.caret.rows(ids()))
   onCleanup(() => props.caret.rows([]))
   onCleanup(() => props.caret.landedCount(0))
   // The strip mounts again when it was hidden (no rows, or a collapsed dock) and comes back, so its scroll starts at

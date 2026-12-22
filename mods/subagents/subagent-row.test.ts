@@ -31,6 +31,26 @@ const session = (id: string, over: Partial<Session> = {}): Session => ({
 })
 const family = (...sessions: Session[]) => ({ root: "root", sessions })
 
+describe("a row kept from one reading of the family to the next", () => {
+  const root = session("root", { messages: [step([launch("old", { description: "Old work" }), launch("live", { description: "New work" })])] })
+  const old = session("old", { parentID: "root", outcome: "succeeded", time: { created: 1, idle: 9 } })
+  const live = session("live", { parentID: "root", running: true, time: { created: 2 } })
+  test("a finished subagent's row is the same object while its session and its launch are; a changed one's is new", () => {
+    const first = subagents(family(root, old, live), "root")
+    const next = subagents(family(root, old, { ...live, messages: [step([words("Halfway.")])] }), "root")
+    expect(next[0]).toBe(first[0]!)
+    expect(next[1]).toMatchObject({ id: "live", update: "Halfway." })
+    const renamed = { ...root, messages: [...root.messages, step([launch("old", { description: "Older work" })])] }
+    expect(subagents(family(renamed, old, live), "root")[0]).toMatchObject({ unit: "Older work" })
+  })
+  test("a live one follows what it waits on: its row changes when a subagent under it ends", () => {
+    const waits = session("live", { parentID: "root", outcome: "succeeded", time: { created: 2, idle: 3 } })
+    const under = session("under", { parentID: "live", running: true, time: { created: 3 } })
+    expect(subagents(family(root, waits, under), "root")[0]).toMatchObject({ state: "waiting", wait: { on: "child", id: "under" } })
+    expect(subagents(family(root, waits, { ...under, running: false, outcome: "succeeded" }), "root")[0]).toMatchObject({ state: "done" })
+  })
+})
+
 describe("a row's role, unit and order", () => {
   test("one row per subagent, depth first in launch order, with the child's agent and the call's description", () => {
     const world = family(

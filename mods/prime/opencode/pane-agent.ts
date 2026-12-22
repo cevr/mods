@@ -1,58 +1,32 @@
-import * as TuiClock from "@dotfiles/decider/tui-clock"
+// The Host's pane-agent read (tui/host.ts): the session's pane workers over the pane-agent plugin's `rows` RPC, read
+// as reading.ts says; none while the plugin does not answer.
 import { CHANGED, PANE_AGENT, type PaneWorkerView, RowsReply } from "@dotfiles/opencode-pane-agent/worker"
 import type { Plugin } from "@opencode/plugin/tui"
-import { Option, Schema } from "effect"
-import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js"
+import { Equal, Option, Schema } from "effect"
+import type { Accessor } from "solid-js"
+import { readSession } from "./reading.ts"
 
-const POLL_MS = 2000
-const EMPTY: ReadonlyArray<PaneWorkerView> = []
+type Workers = ReadonlyArray<PaneWorkerView>
+const EMPTY: Workers = []
 
 const decodeReply = Schema.decodeUnknownOption(RowsReply)
-const decodeChanged = Schema.decodeUnknownOption(
-  Schema.Struct({ type: Schema.Literal(CHANGED), data: Schema.Struct({ sessionID: Schema.String }) }),
-)
 
-export function readPaneAgents(
-  context: Plugin.Context,
-  sessionID: Accessor<Option.Option<string>>,
-): Accessor<ReadonlyArray<PaneWorkerView>> {
-  const [workers, setWorkers] = createSignal<ReadonlyArray<PaneWorkerView>>(EMPTY)
-  createEffect(() => {
-    const id = sessionID()
-    setWorkers(EMPTY)
-    if (Option.isNone(id)) return
-    const abort = new AbortController()
-    const state = { busy: false, again: false }
-    const refresh = (): void => {
-      if (state.busy) {
-        state.again = true
-        return
-      }
-      state.busy = true
-      void context.client
+/** `next`, each worker that reads as it did the object it was, so its row is too (tui/live.tsx). */
+export const keptWorkers = (last: Workers, next: Workers): Workers => {
+  const held = new Map(last.map((worker) => [worker.id, worker] as const))
+  return next.map((worker) => Option.getOrElse(Option.filter(Option.fromUndefinedOr(held.get(worker.id)), (was) => Equal.equals(was, worker)), () => worker))
+}
+
+export function readPaneAgents(context: Plugin.Context, sessionID: Accessor<Option.Option<string>>): Accessor<Workers> {
+  const workers = readSession<Workers>(
+    context,
+    sessionID,
+    (id, signal) =>
+      context.client
         .rpc(PANE_AGENT)
-        .rows({ sessionID: id.value }, { location: context.location, signal: abort.signal })
-        .then(decodeReply, () => Option.none<RowsReply>())
-        .then((answer) => {
-          state.busy = false
-          if (abort.signal.aborted) return
-          if (Option.isSome(answer)) setWorkers(answer.value.workers)
-          if (!state.again) return
-          state.again = false
-          refresh()
-        })
-    }
-    refresh()
-    const unpoll = TuiClock.every(POLL_MS, refresh)
-    const stop = context.data.listen((event) => {
-      const changed = decodeChanged(event.details)
-      if (Option.isSome(changed) && changed.value.data.sessionID === id.value) refresh()
-    })
-    onCleanup(() => {
-      abort.abort()
-      unpoll()
-      stop()
-    })
-  })
-  return workers
+        .rows({ sessionID: id }, { location: context.location, signal })
+        .then((reply) => Option.map(decodeReply(reply), (answer) => answer.workers), () => Option.none<Workers>()),
+    { changed: CHANGED, keep: keptWorkers },
+  )
+  return () => Option.getOrElse(workers(), () => EMPTY)
 }

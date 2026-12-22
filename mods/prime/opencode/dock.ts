@@ -8,11 +8,12 @@ import { Option } from "effect"
 import type { Accessor } from "solid-js"
 import { readSession } from "./reading.ts"
 
-export function readDock(context: Plugin.Context, sessionID: Accessor<Option.Option<string>>): Accessor<Option.Option<DockUnits>> {
+export function readDock(context: Plugin.Context, sessionID: Accessor<Option.Option<string>>, again: Accessor<ReadonlyArray<string>>): Accessor<Option.Option<DockUnits>> {
   return readSession(context, sessionID, (id, signal) =>
     context.client
       .rpc(DOCK)
       .units({ sessionID: id }, { location: context.location, signal })
       .then(decodeDockUnits, () => Option.none<DockUnits>()),
+    { again },
   )
 }

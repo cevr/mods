@@ -12,7 +12,7 @@
 //   other session's object (and its `messages` array) as it was;
 // - the family of a root is one memo, shared by every computation in the
 //   process that reads it, and disposed once none reads it.
-import { createComputed, createMemo, createRoot, createSignal, getOwner, onCleanup, untrack, type Accessor } from "solid-js"
+import { batch, createComputed, createMemo, createRoot, createSignal, getOwner, onCleanup, untrack, type Accessor, type Signal } from "solid-js"
 import { Effect, Option } from "effect"
 import type { Family, Latch, Lifecycle, Message, OwnedRow, Session, Shell } from "../family.ts"
 import { familyOf, message, ownedSessionOf, read, sessionOf, shellsBySession, transcript, type Reads, type Registry, type Transcript } from "../opencode/view.ts"
@@ -182,25 +182,41 @@ function cachedReader(source: Source, bare: (reads: Reads, root: string, locatio
 
 /** An owner's answer and the shells the registry listed for its child when the answer first arrived. */
 type Answered = { readonly row: OwnedRow; readonly listed: ReadonlyArray<Shell> }
+const sameAnswer = (a: Option.Option<Answered>, b: Option.Option<Answered>) =>
+  Option.match(a, { onNone: () => Option.isNone(b), onSome: (was) => Option.exists(b, (now) => was === now) })
 
 export const readerWithOwner = (follow: FollowRows): FamilyReader => cachedReader((reads, root, location, ids) => {
-  const [owned, setOwned] = createSignal(new Map<string, Answered>())
+  // A signal per child: an answer for one child runs that child's session again and no other's.
+  const slots = new Map<string, Signal<Option.Option<Answered>>>()
+  const slotOf = (id: string) =>
+    Option.getOrElse(Option.fromUndefinedOr(slots.get(id)), () => {
+      const slot = createSignal<Option.Option<Answered>>(Option.none(), { equals: sameAnswer })
+      slots.set(id, slot)
+      return slot
+    })
   const registry = registryOf(reads, location)
   const native = nativeSource(reads, registry)
   // Each answer keeps the registry as it stood when it first arrived; a republished answer (its revision the same)
   // keeps what its first arrival saw.
-  const answered = (held: ReadonlyMap<string, Answered>, row: OwnedRow): Answered =>
+  const answered = (held: Option.Option<Answered>, row: OwnedRow): Answered =>
     Option.getOrElse(
-      Option.filter(Option.fromUndefinedOr(held.get(row.child)), (kept) => kept.row.lifecycle?.revision === row.lifecycle?.revision),
+      Option.filter(held, (kept) => kept.row.lifecycle?.revision === row.lifecycle?.revision),
       () => ({ row, listed: untrack(() => registry(row.child).shells) }),
     )
+  /** Shows `rows` as the owner's whole answer: a child it does not name has none. */
+  const publish = (rows: ReadonlyArray<OwnedRow>) =>
+    batch(() => {
+      const named = new Set(rows.map((row) => row.child))
+      for (const [id, [, setAnswer]] of slots) if (!named.has(id)) setAnswer(Option.none())
+      for (const row of rows) slotOf(row.child)[1]((held) => Option.some(answered(held, row)))
+    })
   createComputed(() => {
     const children = ids().filter((id) => id !== root)
-    setOwned(new Map())
+    publish([])
     if (children.length === 0) return
-    onCleanup(follow(reads, children, (next) => setOwned((held) => new Map(next.map((row) => [row.child, answered(held, row)])))))
+    onCleanup(follow(reads, children, publish))
   })
-  return (id, told) => Option.match(Option.fromUndefinedOr(owned().get(id)), {
+  return (id, told) => Option.match(slotOf(id)[0](), {
     onNone: () => native(id, told),
     onSome: ({ row, listed }) => ownedSessionOf(id, told, reads.session.get(id), row, standing(registry(id), listed)),
   })
