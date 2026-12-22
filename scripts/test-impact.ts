@@ -1,4 +1,5 @@
-import { reach, testReadInputs, type Workspace } from "./reach.ts"
+import { testReadInputs } from "./read-inputs.ts"
+import { reach, type Workspace } from "./reach.ts"
 
 /** The acceptance swarm's read authority: what a test declares it reads, or reaches by import. */
 export const swarmInputs = (workspace: Workspace) => {
