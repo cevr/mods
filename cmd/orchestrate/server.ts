@@ -227,6 +227,7 @@ import {
   withUnitRows,
 } from "../../mods/log-view/orchestrate-records.ts"
 import * as LogViewScan from "../../mods/log-view/scanner.ts"
+import * as SessionLog from "../../mods/log-view/session-log.ts"
 import type { SeenTurn } from "../../mods/log-view/checkpoint.ts"
 import * as SharedStore from "../../mods/kernel/opencode/shared.ts"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
@@ -1505,16 +1506,43 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         SharedStore.fromPluginStorage(ctx.storage),
         Option.match(Option.fromUndefinedOr(ctx.location.project), { onNone: () => ctx.location.directory, onSome: (project) => project.id }),
       )
+      // How each agent's compaction makes its checkpoint (the compaction hook below).
+      const checkpointOption = Option.fromUndefinedOr(options.checkpoint)
+      const wayOf = CheckpointWay.wayFor(checkpointOption)
       const rawJson = Schema.decodeUnknownEffect(Schema.Json)
       const rawReader: LogViewScan.RawReader = {
         sessionReadRaw: (input) => Effect.flatMap(ctx.rpc(LogViewScan.RAW).sessionReadRaw({ ...input }), rawJson),
         sessionSearchRaw: (input) => Effect.flatMap(ctx.rpc(LogViewScan.RAW).sessionSearchRaw({ ...input }), rawJson),
       }
+      // A derived checkpoint reads its session's log from the checkpoint before (mods/log-view/session-log.ts). What the
+      // log left open there is kept off any compaction's path: once a compaction ends, and once a process when the
+      // session first runs, so a session that was long before this was kept is read by its next compaction. One session
+      // is read at a time.
+      const carrying = yield* Semaphore.make(1)
+      const carried = new Set<string>()
+      const carry = (sessionID: string) =>
+        Effect.gen(function* () {
+          const session = yield* hostSession(sessionID)
+          const here = samePlace(
+            { directory: session.location.directory, workspaceID: session.location.workspaceID },
+            { directory: ctx.location.directory, workspaceID: ctx.location.workspaceID },
+          )
+          if (!here || wayOf(Option.getOrElse(Option.fromUndefinedOr(session.agent), () => ORCHESTRATOR)) !== "derived") return
+          const messages = yield* ctx.session.context({ sessionID: session.id })
+          const last = Arr.findLast(messages, (message) => message.type === "compaction" && message.status === "completed")
+          yield* Effect.forEach(Option.toArray(last), (checkpoint) => SessionLog.advance(logView, rawReader, sessionID, checkpoint.id), { discard: true })
+        }).pipe(
+          carrying.withPermits(1),
+          Effect.catchCause((cause) => Effect.logWarning("orchestrate: what the session's log left open at its last checkpoint was not kept; its next checkpoint reads further back", { sessionID }, cause)),
+          fork,
+        )
       yield* ctx.rpc
         .register(LogViewScan.ARCHIVE, {
           archive: (input) =>
             Effect.map(
-              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ sessionID: Schema.String }))(input), (asked) => LogViewScan.archiveSession(logView, asked.sessionID, { reader: rawReader, swept: true })),
+              Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ sessionID: Schema.String }))(input), (asked) =>
+                Effect.tap(LogViewScan.archiveSession(logView, asked.sessionID, { reader: rawReader, swept: true }), () => SessionLog.forget(logView, asked.sessionID)),
+              ),
               (archived) => ({ ...archived }),
             ).pipe(Effect.orDie),
         })
@@ -1543,16 +1571,22 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                 Effect.flatMap(Clock.currentTimeMillis, (at) => ledgerStore.write([SessionReports.created(ledgerPlace, event.data.sessionID, at, parent, Option.fromUndefinedOr(event.data.agent))])),
               { discard: true })
             // A child's run starting or ending (session-ends.ts): its row's start, or its end and outcome.
-            if (event.type === "session.execution.started") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Started.make({}))
+            if (event.type === "session.execution.started") {
+              const first = !carried.has(event.data.sessionID)
+              carried.add(event.data.sessionID)
+              return Effect.andThen(Effect.when(carry(event.data.sessionID), Effect.succeed(first)), childRun(event.data.sessionID, SessionEnds.Execution.cases.Started.make({})))
+            }
             if (event.type === "session.execution.succeeded") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Succeeded.make({}))
             if (event.type === "session.execution.failed") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Failed.make({}))
             if (event.type === "session.execution.interrupted") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Interrupted.make({ reason: event.data.reason }))
-            if (event.type === "session.compaction.ended") return compacted(event.id, event.data.sessionID, event.data.text)
+            if (event.type === "session.compaction.ended") return Effect.andThen(carry(event.data.sessionID), compacted(event.id, event.data.sessionID, event.data.text))
             if (event.type === "session.deleted")
               return Effect.sync(() => {
                 backgrounds.delete(event.data.sessionID)
                 notes.forget(event.data.sessionID)
+                carried.delete(event.data.sessionID)
               }).pipe(
+                Effect.andThen(SessionLog.forget(logView, event.data.sessionID)),
                 Effect.andThen(idleRoots.forget(event.data.sessionID)),
                 // Its live units are kept in its tombstone: scanned first if its log can still be read, else from the cache.
                 Effect.andThen(
@@ -1887,7 +1921,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             }),
         })
       const derivedCheckpoint = (sessionID: SessionID) =>
-        CheckpointRows.logCheckpoint({
+        Effect.scoped(Effect.flatMap(SessionLog.open(logView, rawReader, sessionID), (log) => CheckpointRows.logCheckpoint({
           sessionID,
           // The turns up to the cut: a compaction not completed (the one this hook answers for) is no checkpoint before.
           turns: ctx.session.context({ sessionID }).pipe(
@@ -1903,7 +1937,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             ),
             Effect.mapError(() => "the session store did not answer"),
           ),
-          records: LogViewScan.logOf(rawReader, sessionID),
+          records: log.records,
+          since: log.since,
           // Read only for a section the log cannot vouch for (a session the pair before this one wrote it in).
           fromStore: {
             queue: Effect.suspend(() => ctx.rpc(QUEUE).get({ sessionID })).pipe(
@@ -1944,7 +1979,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               ),
             },
           ],
-        })
+        })))
 
       /**
        * Where the turns kept beside a derived checkpoint start (kept-range.ts): after the last one that says again what
@@ -1997,8 +2032,6 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // section. Every other agent's compaction asks the model, with the keep-list, as before.
       // The one decision, asked by the hook below and answered over the rpc (idle compaction prices a move's compaction
       // by it: a derived checkpoint makes no model request).
-      const checkpointOption = Option.fromUndefinedOr(options.checkpoint)
-      const wayOf = CheckpointWay.wayFor(checkpointOption)
       yield* ctx.rpc.register(CheckpointWay.CHECKPOINT_WAY, CheckpointWay.handlers(checkpointOption)).pipe(Effect.orDie)
       // Keep-warm asks whether a session is an implementor handed back whose unit is in verify awaiting a verdict: read
       // from the ledger's session and unit rows, never invented; an unreadable ledger is unknown (not waiting).

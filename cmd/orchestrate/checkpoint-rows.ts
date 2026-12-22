@@ -1,5 +1,5 @@
 // What a compaction's checkpoint is read from (the view itself: mods/log-view/checkpoint.ts checkpointOfLog): the
-// session's turns from the session store, its log whole by the memory plugin's raw read, and the sections no fold of the
+// session's turns from the session store, its log by the memory plugin's raw read (mods/log-view/session-log.ts), and the sections no fold of the
 // log exists for yet, each from its own store and labelled so in the text: the owner's commitments from the commitment
 // record, the standing rules and the unrouted hand-backs from the host's ledger, and the alarms, monitors and latches
 // from the wakes.
@@ -8,9 +8,9 @@
 // answer in time stands UNREAD in its own section, naming why and the read to make, never as an empty section that
 // reads as "nothing open", and never a wait past the budget. Nothing here reads a clock into a row: a time on a row is
 // the row's own (when an alarm is due), never the time now.
-import { Boolean as Bool, Cause, Clock, DateTime, Duration, Effect, Option, Result, Schema } from "effect"
+import { Boolean as Bool, Cause, Clock, DateTime, Duration, Effect, Fiber, Option, Result, Schema } from "effect"
 import { flow } from "effect/Function"
-import { checkpointOfLog, type SeenTurn, type StoredRow, type StoredSection, type TurnRecord, unvouchedOf, type Vouched } from "../../mods/log-view/checkpoint.ts"
+import { checkpointOfLog, previousOf, type SeenTurn, type StoredRow, type StoredSection, type TurnRecord, unvouchedOf, type Vouched } from "../../mods/log-view/checkpoint.ts"
 import { OWNER_KINDS, type Snapshot } from "@dotfiles/opencode-orchestrate/record"
 import { numberAt, QueryAnswer, quoted, textAt } from "@dotfiles/opencode-orchestrate/ledger-store"
 
@@ -49,8 +49,13 @@ export interface LogReads {
   readonly sessionID: string
   /** The session's turns as the host holds them. */
   readonly turns: Effect.Effect<ReadonlyArray<SeenTurn>, string>
-  /** The session's log whole, each record with its turn. */
+  /** The session's log, each record with its turn: whole, or what the checkpoint before carried and every record since. */
   readonly records: Effect.Effect<ReadonlyArray<TurnRecord>, string>
+  /**
+   * The session's log after the checkpoint before (none: whole), read apart: what ended since is named from it, so a
+   * session too long to read from its first turn still names it. Absent, it is taken from `records`.
+   */
+  readonly since?: (previous: Option.Option<string>) => Effect.Effect<ReadonlyArray<TurnRecord>, string>
   readonly stored: ReadonlyArray<StoredSource>
   /**
    * The questions' and the queue's own stores, read only for a section the log cannot vouch for (a log the pair before
@@ -67,14 +72,18 @@ export interface LogReads {
 export const logCheckpoint = (reads: LogReads, budgetMs: number = BUDGET_MS): Effect.Effect<string> =>
   Effect.gen(function* () {
     const began = yield* Clock.currentTimeMillis
-    const [turns, records, stored] = yield* Effect.all([bounded(reads.turns, budgetMs), bounded(reads.records, budgetMs), gatherStored(reads.stored, budgetMs)], {
-      concurrency: "unbounded",
-    })
+    // The turns are read once, for their own sections and for where the checkpoint before stands.
+    const reading = yield* Effect.forkScoped(Effect.suspend(() => reads.turns))
+    const sinceRead = Option.map(Option.fromUndefinedOr(reads.since), (since) => Effect.flatMap(Fiber.join(reading), (seen) => since(previousOf(seen))))
+    const [turns, records, since, stored] = yield* Effect.all(
+      [bounded(Fiber.join(reading), budgetMs), bounded(reads.records, budgetMs), Effect.transposeOption(Option.map(sinceRead, (read) => bounded(read, budgetMs))), gatherStored(reads.stored, budgetMs)],
+      { concurrency: "unbounded" },
+    )
     const left = Math.max(0, budgetMs - ((yield* Clock.currentTimeMillis) - began))
     const unvouched = Result.match(records, { onFailure: (): ReadonlyArray<Vouched> => [], onSuccess: unvouchedOf })
     const fromStore = yield* Effect.forEach(unvouched, (section) => Effect.map(bounded(reads.fromStore[section], left), (rows) => ({ section, rows })), { concurrency: 2 })
-    return checkpointOfLog({ session: reads.sessionID, turns, records, stored, fromStore })
-  })
+    return checkpointOfLog({ session: reads.sessionID, turns, records, ...Option.match(since, { onNone: () => ({}), onSome: (read) => ({ since: read }) }), stored, fromStore })
+  }).pipe(Effect.scoped)
 
 // ── The questions' and the queue's stores, for a log that cannot vouch for them ──
 

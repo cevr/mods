@@ -122,3 +122,27 @@ seeded("L5 L3: with the log's records unreadable the hook still answers within i
     }).toEqual({ asked: 0, model: false, opening: [true, true], sections: LOG_SECTIONS.map(() => [true]), his: [true, true], inBudget: true })
   }),
 )
+
+seeded("a second compaction reads the turns since the first, not the session: what the first turns opened is still listed, citing its turn", ({ seed, expect }) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => scratch("checkpoint-log-sim-")),
+    (dir) =>
+      Effect.gen(function* () {
+        const run = yield* open(seed, dir.path + "/record.db", Option.none())
+        const root = yield* run.world.session(WORK, { agent: "orchestrator" })
+        yield* run.call(root, "queue", { set: [{ id: "dock", text: "Ship the dock row", state: "running" }] })
+        yield* Effect.forEach(Array.from({ length: 20 }, (_, at) => "turn " + at), (text) => run.say(root, text), { discard: true })
+        yield* run.compact(root)
+        const before = run.turnIds(root).size
+        yield* run.say(root, LATER)
+        const read = run.fork.cost.rows
+        const second = yield* run.compact(root)
+        expect({
+          queue: saidUnder(second.summary, SECTIONS.queue, root),
+          fewer: run.fork.cost.rows - read < before / 2,
+          unread: LOG_SECTIONS.flatMap((heading) => linesUnder(second.summary, heading).filter((line) => line.startsWith(UNREAD))),
+        }).toEqual({ queue: [{ row: "queue:dock", cites: [run.callTurn(root, "queue", "Ship the dock row")] }], fewer: true, unread: [] })
+      }).pipe(Effect.scoped),
+    (dir) => Effect.sync(() => dir[Symbol.dispose]()),
+  ),
+)

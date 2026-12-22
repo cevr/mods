@@ -3,10 +3,13 @@
 // view's own laws (what the log holds open, his turns, the bounds) are mods/log-view/checkpoint-view.test.ts; the hook's,
 // cmd/orchestrate/checkpoint-log.sim.test.ts.
 import { describe, expect, test } from "bun:test"
-import { Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
+import { Boolean as Bool, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { LOG_SECTIONS, linesUnder, NONE, SECTIONS, storedHeading, UNREAD } from "../../mods/log-view/checkpoint-grammar.ts"
+import type { SharedStore } from "../../mods/log-view/cache.ts"
+import type { RawReader } from "../../mods/log-view/scanner.ts"
+import * as SessionLog from "../../mods/log-view/session-log.ts"
 import type { Commitment } from "@dotfiles/opencode-orchestrate/record"
 import {
   BUDGET_MS,
@@ -65,6 +68,37 @@ const queueSetOf = (id: string, rev: number, state: string) => ({
 })
 
 describe("logCheckpoint", () => {
+  it.effect("a session too long to read whole in the budget, none of it kept yet: at the budget, what ended since the checkpoint before is named, and only the sections of what is open stand UNREAD", () =>
+    Effect.gen(function* () {
+      const turn = (id: string, metadata: Schema.Json): Schema.Json => ({ messageID: id, type: "synthetic", time: "2026-11-04 15:00", metadata })
+      const letter = { source: "subagent", childID: "child-late", agent: "worker", state: "completed" }
+      // Each page of 50 turns answers 100 ms after it is asked: 100,000 turns take 200 s, the two after the checkpoint 100 ms.
+      const reader: RawReader = {
+        sessionReadRaw: (input) => {
+          const since = [turn("m_say", {}), turn("m_report", { digest: ["a", "b"], results: [{ id: "a", metadata: { source: "wake" } }, { id: "b", metadata: letter }] })]
+          const from = Number(Option.getOrElse(Option.fromUndefinedOr(input.messageID), () => "m_0").slice("m_".length))
+          const old = { messages: Array.from({ length: 50 }, (_, at) => turn("m_" + (from + at + 1), {})), newer: "m_" + (from + 50) }
+          return Effect.as(Effect.sleep("100 millis"), Bool.match(input.messageID === "m_100000", { onTrue: (): Schema.Json => ({ messages: since }), onFalse: (): Schema.Json => old }))
+        },
+        sessionSearchRaw: () => Effect.succeed({}),
+      }
+      const store: SharedStore = {
+        get: () => Effect.succeed({ found: false, rev: 0, value: Option.none() }),
+        setIf: () => Effect.die("a checkpoint wrote"),
+        list: () => Effect.succeed([]),
+        remove: () => Effect.void,
+      }
+      const turns = [{ id: "m_100000", type: "compaction", text: "" }, { id: "m_say", type: "assistant", text: "" }, { id: "m_report", type: "synthetic", text: "" }]
+      const fiber = yield* Effect.forkChild(
+        Effect.scoped(Effect.flatMap(SessionLog.open(store, reader, "ses_r"), (log) => logCheckpoint({ sessionID: "ses_r", turns: Effect.succeed(turns), records: log.records, since: log.since, stored: [], fromStore: unread }))),
+      )
+      yield* TestClock.adjust(BUDGET_MS)
+      const text = yield* Fiber.join(fiber)
+      expect(linesUnder(text, SECTIONS.handed)).toEqual(["- subagent:child-late [ses_r/m_report] worker completed"])
+      expect(LOG_SECTIONS.filter((heading) => linesUnder(text, heading).some((line) => line.startsWith(UNREAD)))).toEqual([SECTIONS.questions, SECTIONS.queue, SECTIONS.units, SECTIONS.running])
+    }),
+  )
+
   it.effect("a log the pair before this one began, no record of this pair's since: the queue's store is read, in what is left of the one budget, and stands labelled; the questions' store, which the log vouches for, is not read", () =>
     Effect.gen(function* () {
       const reads = { queue: 0 }
