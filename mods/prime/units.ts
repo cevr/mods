@@ -54,10 +54,15 @@
 // model's effort drops first, then the model, then the track, then the name
 // gives up its width; a row's update drops before its age, and the line is cut
 // where the width ends.
+//
+// A root starts thousands of subagents in its life and works a few dozen at a time, so the units are kept
+// (`keptUnits`), not worked out again: an agent's description is parsed once, and only an agent whose row changed
+// is placed again. A unit is read (its state, age and wait) only while it shows: the live ones, and the ones they
+// hang under. The finished ones are read when they are listed (ctrl+o).
 import { duration, fit } from "@dotfiles/opencode-subagents/line"
 import { modelID } from "@dotfiles/opencode-subagents/model"
 import { live, type Row, type State, type Wait } from "@dotfiles/opencode-subagents/subagent-row"
-import { Array as Arr, Match, Option } from "effect"
+import { Array as Arr, Equal, Match, Option } from "effect"
 import { heldWords } from "./held.ts"
 
 /** The work a unit goes through, one stage per role, in order: a planner's, an implementor's, a verifier's. */
@@ -109,17 +114,29 @@ const bare = (path: string) => path.replace(/\/+$/, "")
 /** A path's last folder. */
 const folderOf = (path: string) => Option.getOrElse(Arr.last(bare(path).split("/")), () => "")
 
-/** When `lane` (else a workspace named `name`) last landed. */
-const landedAt = (lands: ReadonlyArray<Land>, name: string, lane: Option.Option<string>): Option.Option<number> => {
-  const ours = (land: Land) =>
-    Option.match(lane, {
-      onNone: () => folderOf(land.path) === name,
-      onSome: (path) => bare(path) === bare(land.path),
-    })
-  return Option.map(Arr.match(lands.filter(ours), { onEmpty: () => Option.none<ReadonlyArray<Land>>(), onNonEmpty: Option.some }), (found) =>
-    Math.max(...found.map((land) => land.at)),
-  )
+/** When each workspace last landed, by its path and by its last folder. */
+type Landed = { readonly byPath: ReadonlyMap<string, number>; readonly byFolder: ReadonlyMap<string, number> }
+
+const landedOf = (lands: ReadonlyArray<Land>): Landed => {
+  const byPath = new Map<string, number>()
+  const byFolder = new Map<string, number>()
+  const later = (times: Map<string, number>, key: string, at: number) =>
+    times.set(key, Math.max(at, Option.getOrElse(Option.fromUndefinedOr(times.get(key)), () => at)))
+  for (const land of lands) {
+    later(byPath, bare(land.path), land.at)
+    later(byFolder, folderOf(land.path), land.at)
+  }
+  return { byPath, byFolder }
 }
+
+/** When `lane` (else a workspace named `name`) last landed. */
+const landedAt = (lands: Landed, name: string, lane: Option.Option<string>): Option.Option<number> =>
+  Option.fromUndefinedOr(
+    Option.match(lane, {
+      onNone: () => lands.byFolder.get(name),
+      onSome: (path) => lands.byPath.get(bare(path)),
+    }),
+  )
 
 /** The states an agent works a unit in now. */
 const WORKING: ReadonlyArray<State> = ["working", "waiting", "blocked"]
@@ -160,11 +177,11 @@ export type Unit = {
   readonly effort: string
 }
 
-/** The agents of one unit, in the order they started. */
-type Group = { readonly name: string; readonly rows: ReadonlyArray<Row>; readonly lane: Option.Option<string> }
+/** An agent as it is kept: its row, what its description names, the units it works, and its place among the rows. */
+type Agent = { row: Row; named: Named; names: ReadonlyArray<string>; at: number }
 
-/** A unit's agents as they are gathered, in the order they started. */
-type Gathering = { readonly rows: Array<Row>; lane: Option.Option<string> }
+/** The agents of one unit, in the order they started; the lane is the newest one said. */
+type Group = { readonly name: string; agents: ReadonlyArray<Agent>; lane: Option.Option<string> }
 
 /**
  * The units a row works: its description's unit, or, for a verifier named for a candidate batch whose units a verify
@@ -182,18 +199,13 @@ const coveredOf = (named: Named, batches: ReadonlyArray<Batch>): ReadonlyArray<s
     () => [named.name],
   )
 
-const groupsOf = (rows: ReadonlyArray<Row>, batches: ReadonlyArray<Batch>): ReadonlyArray<Group> => {
-  const byName = new Map<string, Gathering>()
-  rows.forEach((row) => {
-    const named = namedOf(row)
-    for (const name of coveredOf(named, batches)) {
-      const group = Option.getOrElse(Option.fromUndefinedOr(byName.get(name)), (): Gathering => ({ rows: [], lane: Option.none() }))
-      group.rows.push(row)
-      group.lane = Option.orElse(named.lane, () => group.lane)
-      byName.set(name, group)
-    }
-  })
-  return [...byName].map(([name, group]) => ({ name, rows: group.rows, lane: group.lane }))
+/** The order units first started in: by their first agent, then as that agent's batch names them. */
+const byStart = (a: Group, b: Group): number => {
+  const placeOf = (group: Group) =>
+    Option.match(Arr.head(group.agents), { onNone: () => [0, 0] as const, onSome: (first) => [first.at, first.names.indexOf(group.name)] as const })
+  const [at, within] = placeOf(a)
+  const [otherAt, otherWithin] = placeOf(b)
+  return at - otherAt || within - otherWithin
 }
 
 /** A time from `at` to `now`, when the data says `at`. */
@@ -212,24 +224,28 @@ const LEADS: ReadonlyArray<State> = ["working", "blocked", "waiting", "latched"]
 const leadOf = (rows: ReadonlyArray<Row>, newest: Row): Row =>
   Option.getOrElse(Arr.findFirst(LEADS, (state) => Arr.findLast(rows, (row) => row.state === state)), () => newest)
 
-/** What `wait` reads as on the row: the subagent waited on by its unit's name (`units`, by session). */
-const waitText = (wait: Wait, since: Option.Option<number>, units: ReadonlyMap<string, string>, now: number): string =>
+/** The unit a session works, by its name. */
+type NameOf = (id: string) => Option.Option<string>
+
+/** What `wait` reads as on the row: the subagent waited on by its unit's name. */
+const waitText = (wait: Wait, nameOf: NameOf, now: number): string =>
   Match.value(wait).pipe(
     Match.when({ on: "held" }, (held) => heldWords(held, now)),
     Match.when({ on: "shell" }, () => "waits on its shell"),
-    Match.when({ on: "child" }, (child) => `waits on ${Option.getOrElse(Option.fromUndefinedOr(units.get(child.id)), () => "its subagent")}`),
+    Match.when({ on: "child" }, (child) => `waits on ${Option.getOrElse(nameOf(child.id), () => "its subagent")}`),
     Match.when({ on: "you" }, (you) => `waits on you: ${you.what}`),
     Match.when({ on: "host" }, () => "waits on the host"),
     Match.exhaustive,
   )
 
-const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: ReadonlyMap<string, string>): Option.Option<Unit> =>
-  Option.map(Arr.last(group.rows), (newest) => {
-    const working = group.rows.filter((row) => WORKING.includes(row.state))
-    const held = group.rows.filter((row) => row.state === "latched")
-    const lead = leadOf(group.rows, newest)
+const unitOf = (group: Group, lands: Landed, now: number, nameOf: NameOf): Option.Option<Unit> => {
+  const rows = group.agents.map((agent) => agent.row)
+  return Option.map(Arr.last(rows), (newest) => {
+    const working = rows.filter((row) => WORKING.includes(row.state))
+    const held = rows.filter((row) => row.state === "latched")
+    const lead = leadOf(rows, newest)
     const active = working.length + held.length > 0
-    const ended = Math.max(0, ...group.rows.map((row) => Option.getOrElse(Option.fromUndefinedOr(row.ended), () => 0)))
+    const ended = Math.max(0, ...rows.map((row) => Option.getOrElse(Option.fromUndefinedOr(row.ended), () => 0)))
     const landed = Option.filter(landedAt(lands, group.name, group.lane), (at) => !active && at >= ended)
     const stage = stageOfRole(namedOf(lead).role)
     const age = Option.match(landed, {
@@ -240,7 +256,7 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
     return {
       name: group.name,
       id: lead.id,
-      ids: group.rows.map((row) => row.id),
+      ids: rows.map((row) => row.id),
       stage,
       landed: Option.isSome(landed),
       active,
@@ -251,26 +267,184 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
       age,
       wait: Option.map(
         Option.filter(Option.fromUndefinedOr(lead.wait), () => lead.state !== "working" && live(lead.state)),
-        (wait) => waitText(wait, Option.fromUndefinedOr(lead.since), units, now),
+        (wait) => waitText(wait, nameOf, now),
       ),
       parent: Option.filter(
-        Option.flatMap(Option.fromUndefinedOr(lead.parent), (id) => Option.fromUndefinedOr(units.get(id))),
+        Option.flatMap(Option.fromUndefinedOr(lead.parent), nameOf),
         (name) => name !== group.name,
       ),
       branch: "",
-      ...Option.match(Option.fromUndefinedOr(lead.modelID), { onNone: () => ({ model: "", effort: "" }), onSome: (id) => ({ model: modelID(id).name, effort: modelID(id).effort }) }),
+      ...Option.match(Option.fromUndefinedOr(lead.modelID), {
+        onNone: () => ({ model: "", effort: "" }),
+        onSome: (id) => {
+          const { name, effort } = modelID(id)
+          return { model: name, effort }
+        },
+      }),
     }
   })
+}
+
+/** A family's units as `keptUnits` last took them. */
+export type Units = {
+  /** How many units there are, live or not. */
+  readonly size: number
+  /** The units with a live agent, their names sorted. */
+  readonly working: ReadonlyArray<string>
+  /** The units the list shows unasked, as trees (`shownUnits` without the finished ones): none other is read. */
+  readonly front: (now: number) => ReadonlyArray<Unit>
+  /** Every unit, by when each first started, the newest first: no activity, state or status moves one. */
+  readonly every: (now: number) => ReadonlyArray<Unit>
+  /** The units the session `id` works, in the same order. */
+  readonly holding: (id: string, now: number) => ReadonlyArray<Unit>
+}
+
+/** Takes a family's rows (all of its subagents, live or not, in the order they started), its lands and its batches. */
+export type TakeUnits = (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>) => Units
 
 /**
- * Every unit `rows` (all of a family's subagents, live or not, in the order they started) work, by when each first
- * started, the newest first: a new unit comes first, and no activity, state or status moves one.
+ * A family's units, kept from one take to the next. A row that is the same object as at the last take is not looked
+ * at (subagent-row.ts keeps a row whose session did not change), so a take reads the rows that changed and the units
+ * they work, however many finished before. Only rows in another order, or other batches, group everything again.
  */
-export function unitsOf(rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, now: number, batches: ReadonlyArray<Batch> = []): ReadonlyArray<Unit> {
-  const groups = groupsOf(rows, batches)
-  const units = new Map(groups.flatMap((group) => group.rows.map((row) => [row.id, group.name] as const)))
-  return groups.flatMap((group) => Option.toArray(unitOf(group, lands, now, units))).toReversed()
+export function keptUnits(): TakeUnits {
+  let agents: ReadonlyArray<Agent> = []
+  let batched: ReadonlyArray<Batch> = []
+  const byRow = new Map<Row, Agent>()
+  const byID = new Map<string, Agent>()
+  const groups = new Map<string, Group>()
+  /** The units with a live agent. */
+  const working = new Set<string>()
+  /** The units whose agents changed in this take. */
+  const touched = new Set<string>()
+
+  const groupOf = (name: string) => Option.fromUndefinedOr(groups.get(name))
+  const leave = (agent: Agent) => {
+    for (const name of agent.names) {
+      touched.add(name)
+      Option.map(groupOf(name), (group) => {
+        group.agents = group.agents.filter((each) => each !== agent)
+      })
+    }
+  }
+  const join = (agent: Agent) => {
+    for (const name of agent.names) {
+      touched.add(name)
+      const group = Option.getOrElse(groupOf(name), (): Group => ({ name, agents: [], lane: Option.none() }))
+      group.agents = [...group.agents, agent]
+      groups.set(name, group)
+    }
+  }
+  const index = (agent: Agent) => {
+    byRow.set(agent.row, agent)
+    byID.set(agent.row.id, agent)
+  }
+  const add = (row: Row, at: number): Agent => {
+    const named = namedOf(row)
+    const agent: Agent = { row, named, names: coveredOf(named, batched), at }
+    index(agent)
+    join(agent)
+    return agent
+  }
+  const renew = (agent: Agent, row: Row) => {
+    leave(agent)
+    byRow.delete(agent.row)
+    agent.row = row
+    agent.named = namedOf(row)
+    agent.names = coveredOf(agent.named, batched)
+    index(agent)
+    join(agent)
+  }
+  const remove = (agent: Agent) => {
+    leave(agent)
+    byRow.delete(agent.row)
+    byID.delete(agent.row.id)
+  }
+  const regroup = (rows: ReadonlyArray<Row>) => {
+    for (const kept of [byRow, byID, groups, working, touched]) kept.clear()
+    agents = rows.map(add)
+  }
+  /** The agent `row` was at the last take, by its object, else by its session. */
+  const known = (row: Row) => Option.orElse(Option.fromUndefinedOr(byRow.get(row)), () => Option.fromUndefinedOr(byID.get(row.id)))
+
+  /** Rows as many as before and each of the same session: the ones that are another object are placed again. */
+  const inPlace = (rows: ReadonlyArray<Row>): boolean => {
+    if (rows.length !== agents.length) return false
+    const changed = agents.filter((agent) => agent.row !== rows[agent.at])
+    const pairs = changed.flatMap((agent) => Option.toArray(Option.map(Arr.get(rows, agent.at), (row) => ({ agent, row }))))
+    if (pairs.some(({ agent, row }) => agent.row.id !== row.id)) return false
+    pairs.forEach(({ agent, row }) => renew(agent, row))
+    return true
+  }
+  /** Rows that started or left: every agent takes its new place, and only the ones that came, changed or left are read. */
+  const moved = (rows: ReadonlyArray<Row>) => {
+    const was = agents
+    let last = -1
+    let ordered = true
+    const next = rows.map((row, at) =>
+      Option.match(known(row), {
+        onNone: () => add(row, at),
+        onSome: (agent) => {
+          ordered = ordered && agent.at > last
+          last = agent.at
+          agent.at = at
+          if (agent.row !== row) renew(agent, row)
+          return agent
+        },
+      }),
+    )
+    if (!ordered) return regroup(rows)
+    was.filter((agent) => next[agent.at] !== agent).forEach(remove)
+    agents = next
+  }
+  /** Puts a touched unit's agents in order again, with its lane and whether it is live; one with no agent left goes. */
+  const settle = (name: string) => {
+    working.delete(name)
+    Option.map(groupOf(name), (group) => {
+      if (group.agents.length === 0) return groups.delete(name)
+      group.agents = group.agents.toSorted((a, b) => a.at - b.at)
+      group.lane = Option.flatMap(Arr.findLast(group.agents, (agent) => Option.isSome(agent.named.lane)), (agent) => agent.named.lane)
+      return group.agents.some((agent) => live(agent.row.state)) && working.add(name)
+    })
+  }
+  /** The unit `id` works; the last to start of several. */
+  const nameOf: NameOf = (id) =>
+    Option.flatMap(Option.fromUndefinedOr(byID.get(id)), (agent) => {
+      if (agent.names.length === 1) return Arr.head(agent.names)
+      return Option.map(Arr.last(agent.names.flatMap((name) => Option.toArray(groupOf(name))).toSorted(byStart)), (group) => group.name)
+    })
+
+  return (rows, lands, batches) => {
+    const same = Equal.equals(batches, batched)
+    batched = batches
+    if (!same) regroup(rows)
+    else if (!inPlace(rows)) moved(rows)
+    touched.forEach(settle)
+    touched.clear()
+    const landed = landedOf(lands)
+    const read = (names: Iterable<string>, now: number): ReadonlyArray<Unit> =>
+      Array.from(new Set(names))
+        .flatMap((name) => Option.toArray(groupOf(name)))
+        .toSorted((a, b) => byStart(b, a))
+        .flatMap((group) => Option.toArray(unitOf(group, landed, now, nameOf)))
+    return {
+      size: groups.size,
+      working: [...working].toSorted(),
+      front: (now) => {
+        const shown = read(working, now)
+        const above = keptParents(shown, (name) => Option.flatMap(groupOf(name), (group) => unitOf(group, landed, now, nameOf)))
+        if (above.size === 0) return planted(shown)
+        return planted(read([...working, ...above], now))
+      },
+      every: (now) => read(groups.keys(), now),
+      holding: (id, now) => read(Option.match(Option.fromUndefinedOr(byID.get(id)), { onNone: () => [], onSome: (agent) => agent.names }), now),
+    }
+  }
 }
+
+/** Every unit `rows` work, read once (`Units.every`). */
+export const unitsOf = (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, now: number, batches: ReadonlyArray<Batch> = []): ReadonlyArray<Unit> =>
+  keptUnits()(rows, lands, batches).every(now)
 
 /** Whether a unit hides until asked (ctrl+o): no agent of it is live (it landed, it is done, or it ended unlanded). */
 export const hidden = (unit: Pick<Unit, "active">): boolean => !unit.active
@@ -287,11 +461,12 @@ export function planted(units: ReadonlyArray<Unit>): ReadonlyArray<Unit> {
   const parentOf = (unit: Unit) => Option.filter(unit.parent, (name) => names.has(name))
   // The top's key is no name a unit has.
   const key = (name: Option.Option<string>) => Option.getOrElse(name, () => "\u0000")
-  const under = (name: Option.Option<string>) => units.filter((unit) => key(parentOf(unit)) === key(name))
+  const children = Map.groupBy(units, (unit) => key(parentOf(unit)))
+  const under = (name: Option.Option<string>) => Option.getOrElse(Option.fromUndefinedOr(children.get(key(name))), (): Array<Unit> => [])
   const walk = (name: Option.Option<string>, lines: string, seen: ReadonlySet<string>): ReadonlyArray<Unit> => {
-    const children = under(name).filter((unit) => !seen.has(unit.name))
-    return children.flatMap((unit, at) => {
-      const last = at === children.length - 1
+    const below = under(name).filter((unit) => !seen.has(unit.name))
+    return below.flatMap((unit, at) => {
+      const last = at === below.length - 1
       const branch = Option.match(name, { onNone: () => "", onSome: () => `${lines}${either(last, TREE.last, TREE.mid)}` })
       const deeper = Option.match(name, { onNone: () => "", onSome: () => `${lines}${either(last, TREE.none, TREE.rail)}` })
       return [{ ...unit, branch }, ...walk(Option.some(unit.name), deeper, new Set([...seen, unit.name]))]
@@ -305,17 +480,17 @@ export function planted(units: ReadonlyArray<Unit>): ReadonlyArray<Unit> {
 
 /**
  * The units with no live agent that a live unit sits under, at any depth: each stays, dimmed, as the line its live
- * descendants hang from, so none is drawn under nothing. Once its last live descendant leaves, so does it.
+ * descendants hang from, so none is drawn under nothing. Once its last live descendant leaves, so does it. `find`
+ * gives a unit by its name.
  */
-const keptParents = (units: ReadonlyArray<Unit>): ReadonlySet<string> => {
-  const byName = new Map(units.map((unit) => [unit.name, unit] as const))
+const keptParents = (units: ReadonlyArray<Unit>, find: (name: string) => Option.Option<Unit>): ReadonlySet<string> => {
   const kept = new Set<string>()
   for (const unit of units.filter((each) => !hidden(each))) {
-    let above = Option.flatMap(unit.parent, (name) => Option.fromUndefinedOr(byName.get(name)))
+    let above = Option.flatMap(unit.parent, find)
     // Up while the parents have no live agent; a live one stands on its own, and a loop stops at a parent kept already.
     while (Option.isSome(above) && hidden(above.value) && !kept.has(above.value.name)) {
       kept.add(above.value.name)
-      above = Option.flatMap(above.value.parent, (name) => Option.fromUndefinedOr(byName.get(name)))
+      above = Option.flatMap(above.value.parent, find)
     }
   }
   return kept
@@ -326,7 +501,8 @@ const keptParents = (units: ReadonlyArray<Unit>): ReadonlySet<string> => {
  * ones; but a unit with none that a live unit sits under shows with the live ones, dimmed (`keptParents`).
  */
 export const shownUnits = (units: ReadonlyArray<Unit>, all: boolean): ReadonlyArray<Unit> => {
-  const kept = keptParents(units)
+  const byName = new Map(units.map((unit) => [unit.name, unit] as const))
+  const kept = keptParents(units, (name) => Option.fromUndefinedOr(byName.get(name)))
   const first = (unit: Unit) => !hidden(unit) || kept.has(unit.name)
   return planted([...units.filter(first), ...units.filter((unit) => all && !first(unit))])
 }

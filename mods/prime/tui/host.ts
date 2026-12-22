@@ -128,8 +128,9 @@ export interface Host {
   /**
    * The units of the root the accessor names, as the host's ledger holds them (the orchestrate plugin's dock RPC):
    * each with its lane and when it landed, or why the ledger does not answer; none until the first reading.
+   * Read again too when `again` changes.
    */
-  dock(sessionID: Accessor<Option.Option<string>>): Accessor<Option.Option<DockUnits>>
+  dock(sessionID: Accessor<Option.Option<string>>, again: Accessor<ReadonlyArray<string>>): Accessor<Option.Option<DockUnits>>
   /** Stops one of the session's running jobs; its end letter still wakes the session: why not, or none once asked. */
   killJob(sessionID: string, id: string): Promise<Option.Option<string>>
   /** Every session of the session's family. */

@@ -6,7 +6,8 @@
 // which never re-runs a computation, so this file takes the reactive build
 // OpenCode loads.
 import { expect, mock, test } from "bun:test"
-import type { Latch, Session, Shell } from "../family.ts"
+import { Option } from "effect"
+import type { Latch, OwnedRow, Session, Shell } from "../family.ts"
 import { message, read, type Reads } from "../opencode/view.ts"
 import type { Paths } from "../same.ts"
 
@@ -16,7 +17,7 @@ mock.module("solid-js", () => import(REACTIVE.core))
 mock.module("solid-js/store", () => import(REACTIVE.store))
 const { createMemo, createRoot } = await import("solid-js")
 const { createStore, produce } = await import("solid-js/store")
-const { familyReader, perItem, sameSession } = await import("./reader.ts")
+const { familyReader, perItem, readerWithOwner, sameSession } = await import("./reader.ts")
 
 type Item = { type: string; id: string; content: Array<{ type: string; text: string }> }
 
@@ -308,4 +309,48 @@ test("a session update that changes nothing the family carries keeps the family,
   expect(view()).not.toBe(before)
   expect(view().sessions[1]).toMatchObject({ title: "Fix it well", shells: [{ id: "sh1", command: "bun test" }] })
   expect(runs).toBe(2)
+})
+
+test("an owner's answer for one child reads that child's session again and no other's; one that says the same reads none", () => {
+  const ids = Array.from({ length: 300 }, (_, at) => `child_${at}`)
+  const read: Array<string> = []
+  const reads: Reads<string> = {
+    session: {
+      get: (id) => {
+        read.push(id)
+        return { id, parentID: Option.getOrNull(Option.filter(Option.some("root"), (parent) => id !== parent)), time: { created: 0 } }
+      },
+      root: () => "root",
+      family: () => ["root", ...ids],
+      status: () => "idle",
+      permission: { list: () => [] },
+      form: { list: () => [] },
+      message: { list: () => [] },
+    },
+    shell: { list: () => [] },
+  }
+  const answer = (child: string, revision: number): OwnedRow => ({
+    child, lifecycle: { kind: "running", revision, at: revision, sinceReload: false, waitingOn: "", diagnostic: false },
+  })
+  const publishes: Array<(rows: ReadonlyArray<OwnedRow>) => void> = []
+  const reader = readerWithOwner((_reads, _children, publish) => {
+    publishes.push(publish)
+    return () => {}
+  })
+  const view = createRoot(() => createMemo(() => reader(reads, "root")))
+  const kind = (id: string) => view().sessions.find((each) => each.id === id)?.lifecycle?.kind
+  const rows = ids.map((id) => answer(id, 1))
+  publishes.forEach((publish) => publish(rows))
+  expect(kind("child_7")).toBe("running")
+  const before = view()
+  read.length = 0
+  publishes.forEach((publish) => publish(ids.map((id) => answer(id, 1))))
+  expect(read).toEqual([])
+  expect(view()).toBe(before)
+  publishes.forEach((publish) => publish(rows.with(7, answer("child_7", 2))))
+  expect(view()).not.toBe(before)
+  expect([...new Set(read)]).toEqual(["child_7"])
+  // No answer at all: the native rows stand.
+  publishes.forEach((publish) => publish([]))
+  expect(kind("child_7")).toBeUndefined()
 })

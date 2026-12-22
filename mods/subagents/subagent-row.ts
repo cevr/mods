@@ -42,6 +42,7 @@ import { canonical, firstSentence, lastHeard, lastSentence, liveCall, once, runn
 import { unwrap } from "./envelope.ts"
 import type { Call, Family, Latch, Lifecycle, Message, Session } from "./family.ts"
 import { modelName, type ModelName } from "./model.ts"
+import { fields, is } from "./same.ts"
 import { label } from "./shell.ts"
 import { answered, childrenOf, waitingForWake, worksNow, type Answered, type Works } from "./works.ts"
 
@@ -501,22 +502,62 @@ export function subagents(family: Family, rootSessionID: string, options: ReadOp
  */
 const atRest = ({ since: _since, heard: _heard, ...row }: Row): Row => ({ ...row, state: "unknown" })
 
+/** What a stopped row is read from besides its session: one that reads the same from the same session is the same row. */
+type Read = { readonly depth: number; readonly call: Launch["call"]; readonly notice: Launch["notice"]; readonly works: ReturnType<ReturnType<typeof worksNow>>; readonly timeZone: ReadOptions["timeZone"] }
+const sameRead = fields<Read>({ depth: is(), call: is(), notice: is(), works: is(), timeZone: is() })
+
+/** A session's row as last worked out, what it was read from, and whether its words say it stopped. */
+type Stood = { readonly read: Read; readonly stopped: boolean; readonly row: Row }
+const stood = new WeakMap<Session, Stood>()
+
+type AnyWait = { readonly on: Wait["on"]; readonly what?: string; readonly until?: number; readonly id?: string }
+const sameWait = fields<AnyWait>({ on: is(), what: is(), until: is(), id: is() })
+const sameModel = fields<ModelName>({ name: is(), version: is(), fast: is() })
+/** Whether two rows say the same: a field added to `Row` fails typecheck here until it is compared too. */
+const sameRow = fields<Row>({
+  id: is(), depth: is(), role: is(), tone: is(), modelID: is(), unit: is(), state: is(), update: is(),
+  since: is(), heard: is(), ended: is(), elapsed: is(), quiet: is(), parent: is(),
+  model: (a, b) => a === b || Boolean(a && b && sameModel(a, b)),
+  wait: (a, b) => a === b || Boolean(a && b && sameWait(a, b)),
+})
+
+/**
+ * The family's rows, each kept while nothing it reads changes. A session is one object while it says the same
+ * (solid/reader.ts), and a stopped row reads only it and its launch, so a finished subagent's row is worked out once.
+ * Any other row is worked out again, and stays the object it was while it says the same.
+ */
 function rowsOf(family: Family, rootSessionID: string, options: ReadOptions): ReadonlyArray<Row> {
   const now = worksNow(family)
+  const byID = new Map(family.sessions.map((session) => [session.id, session]))
+  const worded = wordedRow(family, options)
   const settled = (row: Row): Row => {
     if (!live(row.state) || now(row.id)) return row
     return atRest(row)
   }
-  return wordedRows(family, rootSessionID, options).map(settled)
-}
-
-function wordedRows(family: Family, rootSessionID: string, options: ReadOptions): ReadonlyArray<Row> {
-  const byID = new Map(family.sessions.map((session) => [session.id, session]))
-  const children = childrenOf(family.sessions)
-  const now = worksNow(family)
-  return order(family, rootSessionID).map(({ session, depth }): Row => {
+  return order(family, rootSessionID).map((placed): Row => {
+    const { session, depth } = placed
     const parent = session.parentID ? (byID.get(session.parentID)?.messages ?? []) : []
     const found = launch(parent, session.id)
+    const read: Read = { depth, call: found.call, notice: found.notice, works: now(session.id), timeZone: options.timeZone }
+    const last = stood.get(session)
+    if (last?.stopped && sameRead(last.read, read)) return last.row
+    const words = worded(placed, found)
+    const next = settled(words)
+    const stopped = !live(words.state)
+    if (last && sameRow(last.row, next)) {
+      stood.set(session, { read, stopped, row: last.row })
+      return last.row
+    }
+    stood.set(session, { read, stopped, row: next })
+    return next
+  })
+}
+
+/** A placed session's row in its own words, before the host's live state settles it (`rowsOf`). */
+function wordedRow(family: Family, options: ReadOptions): (placed: { readonly session: Session; readonly depth: number }, found: Launch) => Row {
+  const children = childrenOf(family.sessions)
+  const now = worksNow(family)
+  return ({ session, depth }, found) => {
     const input = found.call?.input ?? {}
     const described = typeof input.description === "string" ? input.description.trim() : ""
     const agent = session.agent ?? stepAgent(session.messages) ?? (typeof input.agent === "string" ? input.agent : "subagent")
@@ -585,12 +626,12 @@ function wordedRows(family: Family, rootSessionID: string, options: ReadOptions)
     const row = { ...base, state: end.state, update, ...(end.at === undefined ? {} : { ended: end.at }) }
     if (end.state === "idle" && found.notice) return { ...row, heard: found.notice.at }
     return row
-  })
+  }
 }
 
 /**
  * A row as the owner's answer says it stands (`answered`: from this server's own observation, and knowing). Any
- * other answer is not read: the host's session row says how the session stands instead (wordedRows).
+ * other answer is not read: the host's session row says how the session stands instead (wordedRow).
  */
 function ownedRow(
   session: Session,
