@@ -7,7 +7,8 @@
 //   updates it instead of joining it.
 // - search: the session's project's notes and the global ones, best match
 //   first; each found note counts a use.
-// - digest: chosen once per session (`digestOf`) and kept, so every request of
+// - digest: chosen once per session (`digestOf`: the notes tagged `start`,
+//   or the ranked ones when none is) and kept, so every request of
 //   the session carries the same block; the notes it shows count `shown`. A
 //   copy sends a session the digest it sent before, even when the store fails
 //   a write (it keeps trying to keep it), and holds an unkept digest on the
@@ -15,7 +16,7 @@
 //   so a store fault never changes the cached prefix. A subagent has none: its
 //   brief carries what it needs, and it can search.
 import { Clock, Context, Effect, Layer, Option, Result } from "effect"
-import { digestOf, LIMITS, type Limits } from "./digest.ts"
+import { digestOf, isStart, LIMITS, type Limits } from "./digest.ts"
 import { DEFAULT_RESULTS, type ForgetInput, MAX_RESULTS, type Saved, type SaveInput, type SearchInput } from "./notebook.ts"
 import {
   bucketOf,
@@ -38,7 +39,7 @@ import {
 } from "./note.ts"
 import { type MemoryStoreFailed, NoteStore, Sessions, type SessionUnreadable } from "./service.ts"
 
-/** How many notes of a session's buckets the digest chooses from: the most recently updated. */
+/** How many notes of a session's buckets the ranked digest chooses from: the most recently updated. A tagged one always counts. */
 const DIGEST_POOL = 500
 /** How many notes of a bucket a save checks for a repeat. */
 const REPEAT_POOL = 20
@@ -172,8 +173,8 @@ export const layer = (limits: Limits = LIMITS) =>
           if (Option.isSome(yield* keep(sessionID, { text: held, ids: [] }, now))) sent.set(sessionID, held)
           return held
         }
-        const notes = yield* store.list({ within: visible(facts.project), limit: DIGEST_POOL })
-        const chosen = digestOf(notes, now, limits)
+        const notes = yield* store.list({ within: visible(facts.project) })
+        const chosen = digestOf(notes.filter((note, index) => index < DIGEST_POOL || isStart(note)), now, limits)
         const kept = yield* keep(sessionID, chosen, now)
         if (Option.isNone(kept)) {
           yield* hold(sessionID, chosen.text)
