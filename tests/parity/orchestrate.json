@@ -11,12 +11,6 @@
           "why": "read off the TUI's frame: sim-tui's to move"
         },
         {
-          "name": "its row reads latched, with the hold and when it opens, and the dock counts it",
-          "expects": 2,
-          "carried": "real",
-          "why": "the worker's row and the dock, read off the TUI's frame: sim-tui's to move"
-        },
-        {
           "name": "wake_list shows the latch: the subagent, its child, the hold and when it opens",
           "expects": 2,
           "carried": "simulated",
@@ -40,6 +34,12 @@
       "file": "tests/idle-root.test.ts",
       "name": "is steered once, after its planner ends and the owner's draft clears, and names its wait",
       "by": "is steered once, after its implementor ends and the owner's draft clears, and names its wait"
+    },
+    {
+      "file": "tests/prime-latch.test.ts",
+      "name": "its row reads latched, with the hold and when it opens, and the dock counts it",
+      "by": "its unit is at new, held by its spent window until it opens, and the dock counts it",
+      "why": "068d6baa: a held worker is its unit's row, which names the hold's cause and how long is left; the renamed real test reads that row and the dock's count (2 expects, the baseline's 2)"
     },
     {
       "file": "tests/prime-latch.test.ts",

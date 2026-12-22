@@ -72,8 +72,11 @@ const stateOf = (part: Partial<ToolPart> = {}) => JSON.stringify(part.state)
 const said = (part: ToolPart | undefined) => (part?.state.content ?? []).map((item) => item.text ?? "").join("\n")
 
 describe.skipIf(!fork)("in real OpenCode, on the scripted model", () => {
+  // The same run reads more: a note keeps the user turn it was saved under, which sessions_read of its ref returns; it
+  // keeps the turns it was drawn from, which memory_search prints and sessions_read opens, and says when they are
+  // elsewhere or gone. The title stays the parity baseline's (tests/parity/memory.json).
   test(
-    "an id, a limit and tags sent as strings are read as the number and the list; a word for an id is refused; a note keeps the user turn it was saved under, which sessions_read of its ref returns; it keeps the turns it was drawn from, which memory_search prints and sessions_read opens, and says when they are elsewhere or gone",
+    "an id, a limit and tags sent as strings are read as the number and the list; a word for an id is refused",
     async () => {
       const result = await run("strings", [STRINGS_TASK, CITE_TASK, RANGE_TASK])
       const [saved, corrected, searched, forgot, refused, ...rest] = toolParts(result.messages[STRINGS_TASK])
