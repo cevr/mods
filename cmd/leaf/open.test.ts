@@ -34,7 +34,7 @@ const fixture = (mode: string, expiresAt = FAR) =>
     const spool = Context.get(yield* Layer.build(layerAt(rootDir)), Spool)
     yield* spool.stage({ id: ID, series: ID, kind: "plan", bytes: new TextEncoder().encode("# Plan\n"), title: "notes.md", binary, expiresAt, generation: GEN, digest: DIGEST })
     const env = ConfigProvider.layer(
-      ConfigProvider.fromEnvRecord({ HOME: dir, PATH: "/usr/bin:/bin", XDG_STATE_HOME: `${dir}/state`, REX_SESSION: "s1", TMUX: "/tmp/t,1,0", TMUX_PANE: "%1", LEAF_AGENT_PANE: "p" }),
+      ConfigProvider.fromEnvRecord({ HOME: dir, PATH: "/usr/bin:/bin", XDG_STATE_HOME: `${dir}/state`, REX_SESSION: "s1", TMUX: "/tmp/t,1,0", TMUX_PANE: "%1", LEAF_AGENT_PANE: "p", OTHER_HOST: "o", OTHER_HOST_PANE_ID: "p1" }),
     )
     const run = (args: ReadonlyArray<string>) => main(args).pipe(Effect.provide(env))
     // Leaf is handed the root's canonical paths (the temp dir may sit under a link, as macOS's /var does).
@@ -56,8 +56,8 @@ Seed.simulationTest(
         "REX_BLOCK=",
         "TMUX=",
         "TMUX_PANE=",
-        "HERDR_ENV=",
-        "HERDR_PANE_ID=",
+        "OTHER_HOST=",
+        "OTHER_HOST_PANE_ID=",
         "LEAF_AGENT_PANE=",
         `XDG_DATA_HOME=${files.data}`,
         "",

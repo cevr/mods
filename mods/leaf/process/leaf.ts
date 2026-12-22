@@ -18,7 +18,7 @@ import { quoted } from "./source.ts"
 export const SUPPORTED = /^leaf 0\.18\.\d+\s*$/
 
 /** The variables that would route Leaf's `@` or send to some pane: dropped from its environment. */
-export const PANE_VARIABLES = ["REX_SESSION", "REX_BLOCK", "TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "LEAF_AGENT_PANE"] as const
+export const PANE_VARIABLES = ["REX_SESSION", "REX_BLOCK", "TMUX", "TMUX_PANE", "LEAF_AGENT_PANE"] as const
 
 /** The files one review's Leaf reads and writes. */
 export interface Files {
