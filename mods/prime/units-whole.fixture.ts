@@ -25,22 +25,24 @@ const landedAt = (lands: ReadonlyArray<Land>, name: string, lane: Option.Option<
 
 /** The states an agent works a unit in now. */
 const WORKING: ReadonlyArray<State> = ["working", "waiting", "blocked"]
-/** The agents of one unit, in the order they started. */
-type Group = { readonly name: string; readonly rows: ReadonlyArray<Row>; readonly lane: Option.Option<string> }
+/** A live verifier of two or more units, drawn on its batch's row. */
+type Verifies = { readonly row: Row; readonly batch: string; readonly units: ReadonlyArray<string> }
+/** The agents one unit's row draws, in the order they started, and the batch verifiers that work it from their own row. */
+type Group = { readonly name: string; readonly rows: ReadonlyArray<Row>; readonly verifies: ReadonlyArray<Verifies>; readonly lane: Option.Option<string> }
 
 /** A unit's agents as they are gathered, in the order they started. */
-type Gathering = { readonly rows: Array<Row>; lane: Option.Option<string> }
+type Gathering = { readonly rows: Array<Row>; readonly verifies: Array<Verifies>; lane: Option.Option<string> }
 
 /**
  * The units a row works: its description's unit, or, for a verifier named for a candidate batch whose units a verify
- * named (`batches`), each of those units, so the batch's verifier shows on their rows at verify.
+ * named (`batches`), each of those units, once.
  */
 const coveredOf = (named: Named, batches: ReadonlyArray<Batch>): ReadonlyArray<string> =>
   Option.getOrElse(
     Option.filter(
       Option.map(
         Arr.findLast(batches, (batch) => named.role === "verifier" && batch.batch === named.name),
-        (batch) => batch.units,
+        (batch) => [...new Set(batch.units)],
       ),
       Arr.isReadonlyArrayNonEmpty,
     ),
@@ -49,16 +51,22 @@ const coveredOf = (named: Named, batches: ReadonlyArray<Batch>): ReadonlyArray<s
 
 const groupsOf = (rows: ReadonlyArray<Row>, batches: ReadonlyArray<Batch>): ReadonlyArray<Group> => {
   const byName = new Map<string, Gathering>()
+  const gathered = (name: string, named: Named) => {
+    const group = Option.getOrElse(Option.fromUndefinedOr(byName.get(name)), (): Gathering => ({ rows: [], verifies: [], lane: Option.none() }))
+    group.lane = Option.orElse(named.lane, () => group.lane)
+    byName.set(name, group)
+    return group
+  }
   rows.forEach((row) => {
     const named = namedOf(row)
-    for (const name of coveredOf(named, batches)) {
-      const group = Option.getOrElse(Option.fromUndefinedOr(byName.get(name)), (): Gathering => ({ rows: [], lane: Option.none() }))
-      group.rows.push(row)
-      group.lane = Option.orElse(named.lane, () => group.lane)
-      byName.set(name, group)
-    }
+    const units = coveredOf(named, batches)
+    if (units.length < 2 || !live(row.state)) return units.forEach((name) => gathered(name, named).rows.push(row))
+    // One live agent, one row: its batch's, which counts the units it verifies.
+    const verifies: Verifies = { row, batch: named.name, units }
+    gathered(named.name, named).rows.push(row)
+    for (const name of [named.name, ...units.filter((unit) => unit !== named.name)]) gathered(name, named).verifies.push(verifies)
   })
-  return [...byName].map(([name, group]) => ({ name, rows: group.rows, lane: group.lane }))
+  return [...byName].map(([name, group]) => ({ name, ...group }))
 }
 
 /** A time from `at` to `now`, when the data says `at`. */
@@ -88,7 +96,25 @@ const waitText = (wait: Wait, since: Option.Option<number>, units: ReadonlyMap<s
     Match.exhaustive,
   )
 
+/** A unit only a batch's verifier works now: its name at verify, under the batch's row. */
+const verifiedOf = (group: Group, { row, batch }: Verifies): Unit => ({
+  name: group.name, covers: [], id: Option.getOrElse(Arr.last(group.rows), () => row).id, ids: group.rows.map((own) => own.id), stage: "verify",
+  landed: false, active: false, done: false, working: 0, update: "", state: row.state, age: Option.none(), wait: Option.none(), parent: Option.some(batch),
+  branch: "", model: "", effort: "",
+})
+
+/** The verifier that shows `group` under its batch: none once the unit has a live agent of its own, or landed since. */
+const underOf = (group: Group, lands: ReadonlyArray<Land>): Option.Option<Verifies> =>
+  Option.filter(Arr.last(group.verifies), ({ row, batch }) => {
+    if (batch === group.name || group.rows.some((own) => live(own.state))) return false
+    const from = Math.max(0, row.since ?? 0, ...group.rows.map((own) => own.ended ?? 0))
+    return group.rows.length === 0 || !Option.exists(landedAt(lands, group.name, group.lane), (at) => at >= from)
+  })
+
 const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: ReadonlyMap<string, string>): Option.Option<Unit> =>
+  Option.orElse(Option.map(underOf(group, lands), (verifies) => verifiedOf(group, verifies)), () => ownOf(group, lands, now, units))
+
+const ownOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: ReadonlyMap<string, string>): Option.Option<Unit> =>
   Option.map(Arr.last(group.rows), (newest) => {
     const working = group.rows.filter((row) => WORKING.includes(row.state))
     const held = group.rows.filter((row) => row.state === "latched")
@@ -104,6 +130,7 @@ const unitOf = (group: Group, lands: ReadonlyArray<Land>, now: number, units: Re
     })
     return {
       name: group.name,
+      covers: [...new Set(group.verifies.flatMap((verifies) => Arr.filter(verifies.units, () => verifies.batch === group.name)))],
       id: lead.id,
       ids: group.rows.map((row) => row.id),
       stage,

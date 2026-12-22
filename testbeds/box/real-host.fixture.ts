@@ -261,6 +261,7 @@ const run = Effect.gen(function* () {
   // daily's plugins for a host outside the fleet; the update plugin's checkout and fork are scratch (it installs nothing).
   const facts = {
     host: "scratch-host",
+    user: "scratch-user",
     tailscale: Option.none<string>(),
     fleet: { dotfiles: checkoutRoot, fork },
     catalog: {},

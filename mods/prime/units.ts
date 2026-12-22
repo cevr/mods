@@ -33,9 +33,12 @@
 // The stage is read from the dock's own data, never guessed: plan while a
 // planner of the unit works or is held, implement while an
 // implementor, worker or other agent does, verify while
-// a verifier does (a candidate batch's verifier works each unit the root's verify
-// call named in its metadata, on that unit's own row; a batch with none, such as
-// main's, keeps a row of its own). No data says a unit has a planner, so a unit
+// a verifier does. One live agent is one row: a candidate batch's verifier, while it
+// works two or more units (the root's verify call named them in its metadata), is
+// one row named for the batch, with their count (`4 units`), and ctrl+o lists the
+// units' names under it; a unit has its own row when an agent of its own works it.
+// Once the verifier ended, each unit has its verdict on its own row. A batch of one
+// unit is that unit's row; one that names none, such as main's, is its own. No data says a unit has a planner, so a unit
 // whose first agent is an implementor shows plan behind it, done. Landing is no
 // stage and has no mark: a unit is `landed` once a land (the root's orchestrate
 // or work land call, whose metadata names each workspace it pushed) took its lane
@@ -143,6 +146,8 @@ const WORKING: ReadonlyArray<State> = ["working", "waiting", "blocked"]
 /** One unit as its row reads it. */
 export type Unit = {
   readonly name: string
+  /** The units its live batch verifier works, two or more, which its row counts (`4 units`); none on any other row. */
+  readonly covers: ReadonlyArray<string>
   /** The session its row opens: its newest working agent, else its newest. */
   readonly id: string
   /** Every agent's session, in the order they started. */
@@ -177,32 +182,48 @@ export type Unit = {
   readonly effort: string
 }
 
-/** An agent as it is kept: its row, what its description names, the units it works, and its place among the rows. */
-type Agent = { row: Row; named: Named; names: ReadonlyArray<string>; at: number }
+/**
+ * The groups an agent is in: every one (`names`), the ones whose row draws it (`works`), and the units a live batch
+ * verifier has under its batch's one row (`covers`).
+ */
+type Placed = { readonly names: ReadonlyArray<string>; readonly works: ReadonlyArray<string>; readonly covers: ReadonlyArray<string> }
+
+/** An agent as it is kept: its row, what its description names, the groups it is in, and its place among the rows. */
+type Agent = { row: Row; named: Named; placed: Placed; at: number }
 
 /** The agents of one unit, in the order they started; the lane is the newest one said. */
 type Group = { readonly name: string; agents: ReadonlyArray<Agent>; lane: Option.Option<string> }
 
 /**
  * The units a row works: its description's unit, or, for a verifier named for a candidate batch whose units a verify
- * named (`batches`), each of those units, so the batch's verifier shows on their rows at verify.
+ * named (`batches`), each of those units, once.
  */
 const coveredOf = (named: Named, batches: ReadonlyArray<Batch>): ReadonlyArray<string> =>
   Option.getOrElse(
     Option.filter(
       Option.map(
         Arr.findLast(batches, (batch) => named.role === "verifier" && batch.batch === named.name),
-        (batch) => batch.units,
+        (batch) => Arr.dedupe(batch.units),
       ),
       Arr.isReadonlyArrayNonEmpty,
     ),
     () => [named.name],
   )
 
+/**
+ * Where `row` is drawn. One live agent is one row: while a batch's verifier works two or more units it is on its
+ * batch's row alone, and in each unit's group only as what verifies it. Once it ends, each unit has its verdict.
+ */
+const placedOf = (row: Row, named: Named, batches: ReadonlyArray<Batch>): Placed => {
+  const units = coveredOf(named, batches)
+  if (units.length < 2 || !live(row.state)) return { names: units, works: units, covers: [] }
+  return { names: Arr.dedupe([named.name, ...units]), works: [named.name], covers: units }
+}
+
 /** The order units first started in: by their first agent, then as that agent's batch names them. */
 const byStart = (a: Group, b: Group): number => {
   const placeOf = (group: Group) =>
-    Option.match(Arr.head(group.agents), { onNone: () => [0, 0] as const, onSome: (first) => [first.at, first.names.indexOf(group.name)] as const })
+    Option.match(Arr.head(group.agents), { onNone: () => [0, 0] as const, onSome: (first) => [first.at, first.placed.names.indexOf(group.name)] as const })
   const [at, within] = placeOf(a)
   const [otherAt, otherWithin] = placeOf(b)
   return at - otherAt || within - otherWithin
@@ -224,7 +245,7 @@ const LEADS: ReadonlyArray<State> = ["working", "blocked", "waiting", "latched"]
 const leadOf = (rows: ReadonlyArray<Row>, newest: Row): Row =>
   Option.getOrElse(Arr.findFirst(LEADS, (state) => Arr.findLast(rows, (row) => row.state === state)), () => newest)
 
-/** The unit a session works, by its name. */
+/** The unit whose row draws a session, by its name. */
 type NameOf = (id: string) => Option.Option<string>
 
 /** What `wait` reads as on the row: the subagent waited on by its unit's name. */
@@ -238,8 +259,31 @@ const waitText = (wait: Wait, nameOf: NameOf, now: number): string =>
     Match.exhaustive,
   )
 
+/**
+ * The unit `group` while `verifier`, on its batch's row, verifies it and no agent of its own (`own`) works it: its name
+ * at verify under that row (ctrl+o lists it), with no model, time or words, which are the verifier's and said there.
+ */
+const verifiedOf = (group: Group, own: ReadonlyArray<Row>, verifier: Agent): Unit => ({
+  ...BLANK,
+  name: group.name,
+  id: Option.getOrElse(Arr.last(own), () => verifier.row).id,
+  ids: own.map((row) => row.id),
+  stage: "verify",
+  state: verifier.row.state,
+  parent: Arr.head(verifier.placed.works),
+})
+
 const unitOf = (group: Group, lands: Landed, now: number, nameOf: NameOf): Option.Option<Unit> => {
-  const rows = group.agents.map((agent) => agent.row)
+  const own = group.agents.filter((agent) => agent.placed.works.includes(group.name))
+  const verifiers = group.agents.filter((agent) => !own.includes(agent))
+  const rows = own.map((agent) => agent.row)
+  // The verifier on its batch's row, unless the unit has a row of its own to show: a live agent, or a land since.
+  const verifier = Option.filter(Arr.last(verifiers), (agent) => {
+    const from = Math.max(0, agent.row.since ?? 0, ...rows.map((row) => row.ended ?? 0))
+    const landed = Option.exists(landedAt(lands, group.name, group.lane), (at) => at >= from)
+    return rows.length === 0 || (!landed && !rows.some((row) => live(row.state)))
+  })
+  if (Option.isSome(verifier)) return Option.some(verifiedOf(group, rows, verifier.value))
   return Option.map(Arr.last(rows), (newest) => {
     const working = rows.filter((row) => WORKING.includes(row.state))
     const held = rows.filter((row) => row.state === "latched")
@@ -255,6 +299,7 @@ const unitOf = (group: Group, lands: Landed, now: number, nameOf: NameOf): Optio
     })
     return {
       name: group.name,
+      covers: Arr.dedupe(own.flatMap((agent) => agent.placed.covers)),
       id: lead.id,
       ids: rows.map((row) => row.id),
       stage,
@@ -295,12 +340,19 @@ export type Units = {
   readonly front: (now: number) => ReadonlyArray<Unit>
   /** Every unit, by when each first started, the newest first: no activity, state or status moves one. */
   readonly every: (now: number) => ReadonlyArray<Unit>
-  /** The units the session `id` works, in the same order. */
+  /** The units whose rows draw the session `id`, in the same order: a live batch verifier's is its batch. */
   readonly holding: (id: string, now: number) => ReadonlyArray<Unit>
 }
 
+/** Lands as read, and what they landed. */
+type Ground = { readonly lands: ReadonlyArray<Land>; readonly landed: ReturnType<typeof landedOf> }
+
 /** Takes a family's rows (all of its subagents, live or not, in the order they started), its lands and its batches. */
-export type TakeUnits = (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>) => Units
+export type TakeUnits = {
+  (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>): Units
+  /** Takes only the rows that are another object since the last take: no row started, left or moved. */
+  readonly changed: (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>) => Units
+}
 
 /**
  * A family's units, kept from one take to the next. A row that is the same object as at the last take is not looked
@@ -320,7 +372,7 @@ export function keptUnits(): TakeUnits {
 
   const groupOf = (name: string) => Option.fromUndefinedOr(groups.get(name))
   const leave = (agent: Agent) => {
-    for (const name of agent.names) {
+    for (const name of agent.placed.names) {
       touched.add(name)
       Option.map(groupOf(name), (group) => {
         group.agents = group.agents.filter((each) => each !== agent)
@@ -328,7 +380,7 @@ export function keptUnits(): TakeUnits {
     }
   }
   const join = (agent: Agent) => {
-    for (const name of agent.names) {
+    for (const name of agent.placed.names) {
       touched.add(name)
       const group = Option.getOrElse(groupOf(name), (): Group => ({ name, agents: [], lane: Option.none() }))
       group.agents = [...group.agents, agent]
@@ -341,7 +393,7 @@ export function keptUnits(): TakeUnits {
   }
   const add = (row: Row, at: number): Agent => {
     const named = namedOf(row)
-    const agent: Agent = { row, named, names: coveredOf(named, batched), at }
+    const agent: Agent = { row, named, placed: placedOf(row, named, batched), at }
     index(agent)
     join(agent)
     return agent
@@ -351,7 +403,7 @@ export function keptUnits(): TakeUnits {
     byRow.delete(agent.row)
     agent.row = row
     agent.named = namedOf(row)
-    agent.names = coveredOf(agent.named, batched)
+    agent.placed = placedOf(row, agent.named, batched)
     index(agent)
     join(agent)
   }
@@ -404,24 +456,24 @@ export function keptUnits(): TakeUnits {
       if (group.agents.length === 0) return groups.delete(name)
       group.agents = group.agents.toSorted((a, b) => a.at - b.at)
       group.lane = Option.flatMap(Arr.findLast(group.agents, (agent) => Option.isSome(agent.named.lane)), (agent) => agent.named.lane)
-      return group.agents.some((agent) => live(agent.row.state)) && working.add(name)
+      return group.agents.some((agent) => live(agent.row.state) && agent.placed.works.includes(name)) && working.add(name)
     })
   }
   /** The unit `id` works; the last to start of several. */
   const nameOf: NameOf = (id) =>
     Option.flatMap(Option.fromUndefinedOr(byID.get(id)), (agent) => {
-      if (agent.names.length === 1) return Arr.head(agent.names)
-      return Option.map(Arr.last(agent.names.flatMap((name) => Option.toArray(groupOf(name))).toSorted(byStart)), (group) => group.name)
+      if (agent.placed.works.length === 1) return Arr.head(agent.placed.works)
+      return Option.map(Arr.last(agent.placed.works.flatMap((name) => Option.toArray(groupOf(name))).toSorted(byStart)), (group) => group.name)
     })
 
-  return (rows, lands, batches) => {
-    const same = Equal.equals(batches, batched)
-    batched = batches
-    if (!same) regroup(rows)
-    else if (!inPlace(rows)) moved(rows)
+  /** The lands as last read: a root lands for as long as it lives, and most takes bring no land. */
+  let ground: Ground = { lands: [], landed: landedOf([]) }
+
+  const settled = (lands: ReadonlyArray<Land>): Units => {
     touched.forEach(settle)
     touched.clear()
-    const landed = landedOf(lands)
+    if (ground.lands !== lands) ground = { lands, landed: landedOf(lands) }
+    const { landed } = ground
     const read = (names: Iterable<string>, now: number): ReadonlyArray<Unit> =>
       Array.from(new Set(names))
         .flatMap((name) => Option.toArray(groupOf(name)))
@@ -437,9 +489,25 @@ export function keptUnits(): TakeUnits {
         return planted(read([...working, ...above], now))
       },
       every: (now) => read(groups.keys(), now),
-      holding: (id, now) => read(Option.match(Option.fromUndefinedOr(byID.get(id)), { onNone: () => [], onSome: (agent) => agent.names }), now),
+      holding: (id, now) => read(Option.match(Option.fromUndefinedOr(byID.get(id)), { onNone: () => [], onSome: (agent) => agent.placed.works }), now),
     }
   }
+
+  const take = (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>) => {
+    const same = Equal.equals(batches, batched)
+    batched = batches
+    if (!same) regroup(rows)
+    else if (!inPlace(rows)) moved(rows)
+    return settled(lands)
+  }
+  const changed: TakeUnits["changed"] = (rows, lands, batches) => {
+    for (const row of rows) Option.map(Option.filter(known(row), (agent) => agent.row !== row), (agent) => renew(agent, row))
+    if (Equal.equals(batches, batched)) return settled(lands)
+    batched = batches
+    regroup(agents.map((agent) => agent.row))
+    return settled(lands)
+  }
+  return Object.assign(take, { changed })
 }
 
 /** Every unit `rows` work, read once (`Units.every`). */
@@ -561,8 +629,9 @@ const GAP = "  "
 
 const cells = (text: string) => Array.from(text).length
 
-/** `×N` while N agents work the unit, N above one; else nothing. */
-export const countOf = (unit: Pick<Unit, "working">): string => [`×${unit.working}`].filter(() => unit.working > 1).join("")
+/** `×N` while N agents work the unit, N above one, and `N units` while a batch's verifier works N; else nothing. */
+export const countOf = (unit: Pick<Unit, "working" | "covers">): string =>
+  [...[`×${unit.working}`].filter(() => unit.working > 1), ...[`${unit.covers.length} units`].filter(() => unit.covers.length > 0)].join(" ")
 
 /** The widest the model column grows; a longer name is cut. */
 const MODEL_MAX = 16
@@ -671,7 +740,7 @@ export function unitLine(unit: Unit, width: number, cols: UnitColumns, mark: Opt
 
 /** A unit with nothing in any column, to measure the columns by. */
 const BLANK: Unit = {
-  name: "", id: "", ids: [], stage: "plan", landed: false, active: false, done: false, working: 0, update: "", state: "working",
+  name: "", covers: [], id: "", ids: [], stage: "plan", landed: false, active: false, done: false, working: 0, update: "", state: "working",
   age: Option.none(), wait: Option.none(), parent: Option.none(), branch: "", model: "", effort: "",
 }
 

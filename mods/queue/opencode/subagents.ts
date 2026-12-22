@@ -1,11 +1,11 @@
 // The live state of each subagent of a root session, by session id, as the
 // board takes it, from the shared subagent rows (@dotfiles/opencode-subagents):
-// `read` gives the family from the TUI's data, `subagents` its rows. Every row
+// `follow` keeps the family from the TUI's data, with its rows. Every row
 // is kept, not only the ones the shared list would still show, because a queue
 // item linked to a subagent keeps its state long after the shared list's
 // linger. Read inside a Solid computation, every read here is reactive.
 import type { Family } from "@dotfiles/opencode-subagents/family"
-import { read, type Reads } from "@dotfiles/opencode-subagents/opencode/view"
+import type { Reads } from "@dotfiles/opencode-subagents/opencode/view"
 import type { FamilyReader } from "@dotfiles/opencode-subagents/solid/reader"
 import { subagents as rowsOf, type Row } from "@dotfiles/opencode-subagents/subagent-row"
 import { worksNow, type Works } from "@dotfiles/opencode-subagents/works"
@@ -37,6 +37,9 @@ const liveOf = (row: Row, work: Option.Option<Works>): Option.Option<Live> => {
   return row.state satisfies never
 }
 
+/** A subagent's live state by its session id. */
+export type LiveStates = Pick<ReadonlyMap<string, Live>, "get">
+
 /** The live state of every subagent of `family` under its root, by session id. */
 export const fromFamily = (family: Family): ReadonlyMap<string, Live> => {
   const work = worksNow(family)
@@ -49,13 +52,17 @@ export const fromFamily = (family: Family): ReadonlyMap<string, Live> => {
 }
 
 /**
- * The live state of every subagent under `root`, read from the TUI's data
- * through `family` (a TUI passes its `familyReader()`), its running shells
- * from `location`'s registry.
+ * The live state of any subagent under `root`, by session id as `fromFamily`
+ * gives it, read from the TUI's data through `family`, its running shells from
+ * `location`'s registry. A computation that calls it runs again when a row
+ * changes, and works out only the states it asks for, not the whole family's.
  */
 export const liveStates = <Location>(
   reads: Reads<Location>,
   root: string,
+  family: FamilyReader,
   location?: Location,
-  family: FamilyReader = read,
-): ReadonlyMap<string, Live> => fromFamily(family(reads, root, location))
+): LiveStates => {
+  const { rows } = family.follow(reads, root, location).rows()
+  return { get: (id) => Option.getOrUndefined(Option.flatMap(Option.fromUndefinedOr(rows.get(id)), (row) => liveOf(row, Option.fromUndefinedOr(rows.works(id))))) }
+}

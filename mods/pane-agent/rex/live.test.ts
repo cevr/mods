@@ -2,7 +2,7 @@
 // @reads-reason computed read at mods/pane-agent/filestore/store.ts: fs.exists(file)
 import { describe, expect } from "bun:test"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Clock, Context, Duration, Effect, FileSystem, Layer, Option, Ref, Schedule } from "effect"
+import { Array as Arr, Clock, Config, Context, Duration, Effect, FileSystem, Layer, Option, Ref, Schedule } from "effect"
 import { RexSdk, rexLayout, rexSdkLayerFromOptions } from "rex-sdk"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
@@ -123,6 +123,12 @@ describe("live Rex pane-agent lifecycle (simulated CLI in temporary Rex session)
   effectTest(
     "start right-split, multi-line submit, result file wake, follow-up in same pane, restart reattach without retyping, and stop",
     Effect.gen(function* () {
+      // It makes a real session (a tab named pane-agent-live-…) in the Rex server of whoever runs it: only when asked.
+      const asked = yield* Config.String("PANE_AGENT_LIVE").pipe(Config.withDefault(""), Effect.orElseSucceed(() => ""))
+      if (asked !== "1") {
+        yield* Effect.logInfo("Skipping live Rex pane-agent test: set PANE_AGENT_LIVE=1 to run it against the local Rex server.")
+        return
+      }
       const available = yield* checkRexAvailable
       if (!available) {
         yield* Effect.logInfo("Skipping live Rex pane-agent test: no local Rex server answered.")

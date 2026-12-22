@@ -50,10 +50,15 @@ const routing = (line: Extract<CallLine, { readonly kind: "call" | "latched" }>)
     ...word("codex", Option.map(Option.fromUndefinedOr(line.codex), admissionWord)),
   ].join(" ")
 
-const event = (where: Where, line: CallLine, kind: string, unit: Option.Option<string>, summary: string): LedgerWrite =>
-  eventRecord({ repo: where.repo, run: REPOSITORY_RUN, kind, unit, summary, sourceKey: `${kind}:${line.sessionID}/${line.callID}@${line.at}` })
+/** A call line's event: on the run and unit its step names, else on the repository's run. */
+const event = (where: Where, line: CallLine, kind: string, step: Option.Option<UnitStep>, summary: string): LedgerWrite =>
+  eventRecord({ repo: where.repo, run: Option.getOrElse(Option.map(step, ({ run }) => run), () => REPOSITORY_RUN), kind, unit: Option.map(step, ({ unit }) => unit), summary, sourceKey: `${kind}:${line.sessionID}/${line.callID}@${line.at}` })
 
-/** A child's report: what its start said of it, under its parent. */
+/**
+ * A child's report: what its start said of it, under its parent. Its step's run is not on it: the ledger moves the unit
+ * of a session whose row names a run at the session's first end (laws.ts), and a role's turn may end with its work not
+ * done. The call's event has the run.
+ */
 const startReport = (where: Where, parent: string, child: string, rev: number, what: string, start: Started, fields: SessionFields): LedgerWrite =>
   sessionReport(child, rev, what, {
     repo: where.repo,
@@ -61,7 +66,7 @@ const startReport = (where: Where, parent: string, child: string, rev: number, w
     parent,
     agent: start.agent,
     ...Option.match(start.model, { onNone: () => ({}), onSome: (model) => ({ model }) }),
-    ...Option.match(start.step, { onNone: () => ({}), onSome: ({ role, run, unit, round }) => ({ role, run, unit, round }) }),
+    ...Option.match(start.step, { onNone: () => ({}), onSome: ({ role, unit, round }) => ({ role, unit, round }) }),
     ...fields,
   })
 
@@ -87,19 +92,17 @@ export const writesOf = (where: Where, line: CallLine, waiting: Option.Option<St
   switch (line.kind) {
     case "call": {
       const start: Started = { at: line.at, agent: line.agent, model: Option.fromUndefinedOr(line.model), step: Option.fromUndefinedOr(line.step) }
-      const unit = Option.map(start.step, (step) => step.unit)
       const child = Option.fromUndefinedOr(line.child)
       return {
-        writes: [event(where, line, "subagent-call", unit, routing(line)), ...Option.toArray(Option.map(child, (id) => startReport(where, line.sessionID, id, rev, "call", start, { started: line.at })))],
+        writes: [event(where, line, "subagent-call", start.step, routing(line)), ...Option.toArray(Option.map(child, (id) => startReport(where, line.sessionID, id, rev, "call", start, { started: line.at })))],
         waits: Option.match(child, { onNone: () => Option.some(start), onSome: () => Option.none() }),
       }
     }
     case "latched": {
       const start: Started = { at: line.at, agent: line.agent, model: Option.fromUndefinedOr(line.model), step: Option.fromUndefinedOr(line.step) }
-      const unit = Option.map(start.step, (step) => step.unit)
       return {
         writes: [
-          event(where, line, "latched", unit, `${routing(line)} hold=${line.hold} opens=${line.opens}`),
+          event(where, line, "latched", start.step, `${routing(line)} hold=${line.hold} opens=${line.opens}`),
           ...Option.toArray(Option.map(Option.fromUndefinedOr(line.child), (id) => startReport(where, line.sessionID, id, rev, "latched", start, {}))),
         ],
         waits: Option.none(),

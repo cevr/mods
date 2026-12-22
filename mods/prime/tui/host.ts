@@ -5,6 +5,7 @@
 import type { DockUnits } from "@dotfiles/decider/dock-record"
 import type { PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import type { Family } from "@dotfiles/opencode-subagents/family"
+import type { LiveFamily } from "@dotfiles/opencode-subagents/solid/reader"
 import type { RGBA } from "@opentui/core"
 import type { Option } from "effect"
 import type { Accessor, JSX } from "solid-js"
@@ -76,6 +77,12 @@ export type DockKey = { readonly title: string; readonly bind: string; readonly 
  */
 export type DockLayer = { readonly where: "prompt" | "dock"; readonly keys: ReadonlyArray<DockKey> }
 
+/** The children a dock read names (dock-steps.ts), and where it says the ledger answered them. */
+export interface DockChildren {
+  readonly children: Accessor<ReadonlyArray<string>>
+  readonly answered: (children: ReadonlyArray<string>) => void
+}
+
 export interface Host {
   /** The colours of the theme in use. */
   theme(): Palette
@@ -128,15 +135,17 @@ export interface Host {
   /**
    * The units of the root the accessor names, as the host's ledger holds them (the orchestrate plugin's dock RPC):
    * each with its lane and when it landed, or why the ledger does not answer; none until the first reading.
-   * Read again too when `again` changes.
+   * Read again too when `again` or the children asked about change.
    */
-  dock(sessionID: Accessor<Option.Option<string>>, again: Accessor<ReadonlyArray<string>>): Accessor<Option.Option<DockUnits>>
+  dock(sessionID: Accessor<Option.Option<string>>, ask: DockChildren, again: Accessor<ReadonlyArray<string>>): Accessor<Option.Option<DockUnits>>
   /** Stops one of the session's running jobs; its end letter still wakes the session: why not, or none once asked. */
   killJob(sessionID: string, id: string): Promise<Option.Option<string>>
   /** Every session of the session's family. */
   familyIDs(sessionID: string): ReadonlyArray<string>
-  /** The session's family as the subagent rows read it. */
+  /** The session's family as a value, for a read outside a computation: it reads every session. */
   subagents(sessionID: string): Family
+  /** The session's family kept while a computation reads it: who works and the rows, each change its own session's work. */
+  family(sessionID: string): LiveFamily
   /** The pane-agent workers of the session the accessor names; empty when none or plugin absent. */
   paneAgents(sessionID: Accessor<Option.Option<string>>): Accessor<ReadonlyArray<PaneWorkerView>>
   /** Read the host's persisted transcript for a child in the dock's visible window. */

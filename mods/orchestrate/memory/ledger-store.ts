@@ -1,9 +1,9 @@
 // The host's ledger in memory: the double the laws hold to the binary's contract (laws.ts `ledgerStoreLaws`). It applies
 // each write as schema 8 does: a command id once (the same payload again is a no-op, another payload is refused), a
 // session's fields merged by rev, a unit opened once, planned, receipted, accepted only on a passing receipt of each
-// kind it requires at the head, and seen landed. A refused write is logged and dropped, as the process's is.
+// kind it requires at the head, and seen landed; a session's first end moves the unit its row names in a run. A refused write is logged and dropped, as the process's is.
 import { Array as Arr, Clock, DateTime, Effect, Layer, Match, Option, Order, Ref, Schema } from "effect"
-import { ALREADY, callOf, commandOf, type LedgerWrite, passes, type PlanStep, Refusal, refusalLine, type SessionFields, type SessionRow, stepRootsIn, type UnitRow } from "../ledger-store.ts"
+import { ALREADY, callOf, commandOf, type LedgerWrite, passes, type Phase, type PlanStep, Refusal, refusalLine, type SessionFields, type SessionRow, stepRootsIn, type UnitRow } from "../ledger-store.ts"
 import { LedgerStore } from "../service.ts"
 
 type Field = Exclude<keyof SessionFields, "harness">
@@ -107,12 +107,35 @@ const verified = (state: State, unit: Unit, head: string) =>
     return Option.exists(latest, (receipt) => receipt.exitCode === 0)
   })
 
+/** The phase the binary gives a session's unit at its end, by its verdict. */
+const endPhase = (verdict: Option.Option<string>): Phase =>
+  Match.value(Option.getOrElse(verdict, () => "")).pipe(
+    Match.when("ready", (): Phase => "verify"),
+    Match.when("changes", (): Phase => "implement"),
+    Match.orElse((): Phase => "waiting"),
+  )
+
+/** The units after a report: the first end of a session whose row names a run moves its unit, as the binary does. */
+const unitsAfter = (state: State, before: Kept, after: Kept, now: string): State["units"] => {
+  const first = "ended" in after.values && !("ended" in before.values)
+  const key = Option.map(Option.all({ repo: text(after, "repo"), run: text(after, "run"), unit: text(after, "unit") }), unitKey)
+  const found = Option.filter(Option.flatMap(key, (id) => Option.map(Option.fromUndefinedOr(state.units.get(id)), (unit) => ({ id, unit }))), () => first)
+  return Option.match(Option.filter(found, ({ unit }) => ["open", "accepted"].includes(unit.row.status)), {
+    onNone: () => state.units,
+    onSome: ({ id, unit }) => {
+      const round = Math.max(unit.row.round, Option.getOrElse(Option.map(text(after, "round"), Number), () => 0))
+      return new Map(state.units).set(id, { ...unit, row: { ...unit.row, phase: endPhase(text(after, "verdict")), round, updatedAt: now } })
+    },
+  })
+}
+
 const apply = (state: State, write: LedgerWrite, now: string): Applied =>
   Match.value(write).pipe(
     Match.tagsExhaustive({
       SessionReport: (report): Applied => {
         const kept = Option.getOrElse(Option.fromUndefinedOr(state.sessions.get(report.session)), (): Kept => ({ values: {}, revs: {}, firstStart: Option.none() }))
-        return { ...state, sessions: new Map(state.sessions).set(report.session, merged(kept, report.rev, report.fields)) }
+        const next = merged(kept, report.rev, report.fields)
+        return { ...state, units: unitsAfter(state, kept, next, now), sessions: new Map(state.sessions).set(report.session, next) }
       },
       EventRecord: (event): Applied => {
         if (state.events.has(event.sourceKey)) return refused("AlreadyExists", { kind: "event", id: event.sourceKey })

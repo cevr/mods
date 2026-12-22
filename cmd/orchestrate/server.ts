@@ -190,6 +190,7 @@ import * as SkillLive from "@dotfiles/opencode-orchestrate/git/skill"
 import { Draft, IDLE, MARK, type Run as RunTable } from "@dotfiles/opencode-orchestrate/idle"
 import * as Ledger from "@dotfiles/opencode-orchestrate/ledger"
 import * as Model from "@dotfiles/opencode-orchestrate/model"
+import { dockUnits } from "@dotfiles/opencode-orchestrate/dock-units"
 import * as UnitMoves from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as SessionReports from "@dotfiles/opencode-orchestrate/session-reports"
 import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
@@ -1636,12 +1637,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         { startImmediately: true },
       )
       // The dock's units, as the host's ledger holds them (decider/dock-record.ts `DOCK`): every unit of this
-      // repository, its lane, phase and round, and when it was seen landed; or why the ledger does not answer, at once.
+      // repository, its lane, phase and round, and when it was seen landed, and the step of each of the root's live children and of those the dock names (dock-units.ts); or why the ledger does not answer, at once.
       yield* ctx.rpc
         .register(DockRecord.DOCK, {
-          units: () =>
-            Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
-              Effect.map((units): DockRecord.DockUnits => ({ units: units.map(UnitMoves.dockUnitOf) })),
+          units: (input) =>
+            Schema.decodeUnknownEffect(DockRecord.DockAsk)(input).pipe(
+              Effect.orDie,
+              Effect.flatMap((ask) => dockUnits(ledgerStore, ledgerPlace.repo, ask)),
               Effect.timeoutOption(LEDGER_PROBE),
               Effect.map(Option.getOrElse((): DockRecord.DockUnits => ({ unavailable: "the ledger did not answer in time" }))),
               Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed<DockRecord.DockUnits>({ unavailable: unavailable.reason, noProject: unavailable.noProject === true })),

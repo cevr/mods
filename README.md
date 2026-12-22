@@ -424,7 +424,10 @@ since an unread peer withholds every lease grant and would cost the reader its
 resets. A member with no peer to ask for a lease claims no reset on its own
 (`resets.auto` false); every member today has one. A host name not in `FLEET` gets no peer, mail that listens nowhere and the
 bare digest; an empty or unreadable one goes by `unknown-host`, which the
-pool accepts as its fleet host.
+pool accepts as its fleet host. A host's entry can name further OS users
+(`users`), each with a digest port, a mail port, a digest name and a pool host name of its
+own, so their servers run beside the first user's; daily picks the entry of the user it
+runs as.
 
 A worker launched on a provider this host does not pace is still reported as
 a start. It is typed `unpaced` and carries no price. A peer that paces that

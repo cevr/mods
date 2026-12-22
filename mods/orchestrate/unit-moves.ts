@@ -3,8 +3,9 @@
 // holds it) and plans it at the move's phase and round, the law its spec states with it; a verifier's verdict on a
 // batch is a verify receipt per unit at the head the batch's brief lists, and an accepted one accepts the unit there. A
 // land is the lane seen landed (`landedWrites`).
+import type { DockStep } from "@dotfiles/decider/dock-record"
 import { Array as Arr, Option, Order } from "effect"
-import { type LedgerWrite, type Phase, type PlanStep, type UnitRow, unitAccept, unitLanded, unitOpen, unitPlan, verifyReceipt } from "./ledger-store.ts"
+import { type LedgerWrite, type Phase, type PlanStep, type SessionRow, type UnitRow, unitAccept, unitLanded, unitOpen, unitPlan, verifyReceipt } from "./ledger-store.ts"
 import { REPOSITORY_RUN } from "./record.ts"
 import type { Where } from "./session-reports.ts"
 import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
@@ -185,6 +186,10 @@ export const dockUnitOf = (row: UnitRow) => ({
   ...Option.match(row.head, { onNone: () => ({}), onSome: (head) => ({ head }) }),
   ...Option.match(Option.flatMap(Option.liftPredicate(row, (each) => each.status === "landed"), (each) => latestOf(each.updatedAt)), { onNone: () => ({}), onSome: (landedAt) => ({ landedAt }) }),
 })
+
+/** The step a session's row holds, as the dock reads it (decider/dock-record.ts `DockStep`); none for one that runs none. */
+export const dockStepOf = (row: SessionRow): Option.Option<DockStep> =>
+  Option.map(Option.all({ role: row.role, unit: row.unit, round: row.round }), (step) => ({ child: row.id, ...step }))
 
 /**
  * A land's writes: each landed lane's units seen landed at the head it merged, `commit` the commit the land pushed. A

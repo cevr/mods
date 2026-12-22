@@ -51,14 +51,14 @@
 import { $ } from "bun"
 import { Effect, Option, Schema } from "effect"
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, hostname } from "node:os"
+import { homedir, hostname, userInfo } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { type Catalog, loadCatalog, loginStoreDir, newestRelease } from "../testbeds/gamut/gamut.ts"
 import { BUILTIN_AUTOMATION_OFF, BUILTIN_BTW_OFF, SERVER_OFF, SERVER_PLUGINS, serverEntry, serverEntryDir } from "../mods/update/trees.ts"
 import type { Settings } from "../mods/update/settings.ts"
 import type { TailnetRead, TailnetWrite } from "../mods/digest/policy.ts"
 import { readyFork } from "./fork.ts"
-import { CLAUDE_CACHE_TTL, FLEET, SUBAGENT_DEPTH, digestName, fleetKey, hostLabel, memberOf, poolEntry } from "./host-settings.ts"
+import { CLAUDE_CACHE_TTL, FLEET, SUBAGENT_DEPTH, digestName, fleetKey, hostLabel, hostUserOf, memberOf, poolEntry } from "./host-settings.ts"
 import { upstreamFile } from "../mods/prime/update.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { MergeDriverError, registerMergeDriver } from "./merge-driver.ts"
@@ -136,6 +136,9 @@ export const roleModels = (catalog: Catalog): Record<string, string> => {
 /** This machine's host name (`hostLabel`): `UNKNOWN_HOST` when the system cannot say. */
 export const thisHost = (): string => hostLabel(Option.getOrElse(Option.liftThrowable(hostname)(), () => ""))
 
+/** The OS user this runs as; empty, so its host's first user, when the system cannot say. */
+const thisUser = (): string => Option.match(Option.liftThrowable(() => userInfo())(), { onNone: () => "", onSome: (info) => info.username })
+
 /**
  * Orchestrate's plugin entry: a Codex provider's new agents take the pool's pace first, which
  * paces OpenAI on the ChatGPT account (`poolEntry`'s `paced`); the admission script answers only
@@ -151,10 +154,13 @@ export const orchestrateEntry = (orchestrate: string, fleet: { readonly dotfiles
  * Mail's plugin entry: on one of the owner's hosts (`FLEET`) whose Tailscale address is known,
  * its listener on that address only, so the hosts paired with `bun cmd/mail/pair.ts` reach it (a
  * pairing needs both listeners up; every route asks for a pairing's secret or a ten-minute invite
- * code); elsewhere the bare plugin, which listens nowhere.
+ * code); elsewhere the bare plugin, which listens nowhere. A host's further user (`hostUserOf`) listens on its own port.
  */
-export const mailEntry = (mail: string, fleet: { readonly host: string; readonly tailscale: string | undefined }): PluginEntry =>
-  Option.isNone(memberOf(fleet.host)) || fleet.tailscale === undefined ? mail : { package: mail, options: { listen: { hostname: fleet.tailscale } } }
+export const mailEntry = (mail: string, fleet: { readonly host: string; readonly user: string; readonly tailscale: string | undefined }): PluginEntry => {
+  if (Option.isNone(memberOf(fleet.host)) || fleet.tailscale === undefined) return mail
+  const port = Option.match(hostUserOf(fleet.host, fleet.user), { onNone: () => ({}), onSome: (user) => ({ port: user.mailPort }) })
+  return { package: mail, options: { listen: { hostname: fleet.tailscale, ...port } } }
+}
 
 /** The owner's zone: the morning a digest message set aside for Later returns in, on each of his hosts (the workbox runs on UTC). */
 export const OWNER_TIMEZONE = "America/Montreal"
@@ -176,13 +182,19 @@ export const OWNER_TIMEZONE = "America/Montreal"
  *   every peer is also an agent host, keyed by the same store entry), each by its page name and its MagicDNS first
  *   label: the page shows their projects beside its own and writes to each directly (owner, 2026-11-22: "the digest
  *   is available over all environments").
+ * A host's further user (`hostUserOf`) has its own `port` and `name`, and no peers: the plugin looks for a peer's page
+ * on its own port, where no other host's page listens.
  * Set `tailnetWrite` to `"paired"` here to make marks and answers need pairing again, or `"member"` to let the agent
  * machines write too.
  *
  * Elsewhere the bare plugin: the host's zone, and the plugin's defaults, `"paired"` for both.
  */
-export const digestEntry = (digest: string, fleet: { readonly host: string }): PluginEntry => {
+export const digestEntry = (digest: string, fleet: { readonly host: string; readonly user: string }): PluginEntry => {
   if (Option.isNone(memberOf(fleet.host))) return digest
+  const page = Option.match(hostUserOf(fleet.host, fleet.user), {
+    onNone: () => ({ name: digestName(fleet.host), peers: fleetOthersOf(fleet.host).map((host) => ({ name: digestName(host), host })) }),
+    onSome: (user) => ({ port: user.digestPort, name: user.digestName, peers: [] }),
+  })
   return {
     package: digest,
     options: {
@@ -191,8 +203,7 @@ export const digestEntry = (digest: string, fleet: { readonly host: string }): P
       tailnetWrite: "member-except-hosts" satisfies TailnetWrite,
       agentHosts: [...fleetOthersOf(fleet.host), ...OWNER_AGENT_DEVICES],
       excludedDevices: OWNER_EXCLUDED_DEVICES,
-      name: digestName(fleet.host),
-      peers: fleetOthersOf(fleet.host).map((host) => ({ name: digestName(host), host })),
+      ...page,
     },
   }
 }
@@ -381,23 +392,28 @@ export const installDotfiles = <I>(checkout: string, install: Effect.Effect<I>):
     ),
   )
 
-/** Which host a run configures: its live dotfiles checkout and its name. */
+/** Which host a run configures: its live dotfiles checkout, its name, and the OS user whose server it is. */
 interface Where {
   readonly checkout: string
   readonly host: string
+  readonly user: string
 }
 
 /** This checkout on this host. */
-const HERE: Where = { checkout: DOTFILES, host: thisHost() }
+const HERE: Where = { checkout: DOTFILES, host: thisHost(), user: thisUser() }
 
 /** The update's settings for the dotfiles checkout and host `where`, as the plugin's entry and the handoff get them. */
-const hostSettings = (home: string, fork: string, where: Where = HERE) =>
-  settingsFor({ host: where.host, home, state: dirname(dirname(installedFile(home))), checkout: where.checkout, fork, bun: process.execPath, resident: residentDir(home), launcher: join(home, ".local/bin/opencode") })
+export const hostSettings = (home: string, fork: string, where: Where = HERE): Settings => ({
+  ...settingsFor({ host: where.host, home, state: dirname(dirname(installedFile(home))), checkout: where.checkout, fork, bun: process.execPath, resident: residentDir(home), launcher: join(home, ".local/bin/opencode") }),
+  ...Option.match(hostUserOf(where.host, where.user), { onNone: () => ({}), onSome: (user) => ({ digestPort: user.digestPort }) }),
+})
 
 /** What a host's plugin entries are made of beyond the plugins' directories, read once per run (`hostFacts`). */
 export interface HostFacts {
   /** The host's name (`FLEET`). */
   readonly host: string
+  /** The OS user whose server it is (`hostUserOf`). */
+  readonly user: string
   readonly tailscale: Option.Option<string>
   /** The fork checkout, and the dotfiles checkout an accepted verdict records the verified target from. */
   readonly fleet: { readonly dotfiles: string; readonly fork: string }
@@ -455,6 +471,7 @@ const hostFacts = (home: string, fork: string, where: Where = HERE) =>
   Effect.gen(function* () {
     return {
       host: where.host,
+      user: where.user,
       tailscale: Option.fromNullishOr(yield* Effect.promise(tailscaleAddress)),
       fleet: { dotfiles: where.checkout, fork },
       catalog: yield* Effect.promise(() => loadCatalog(fork)),
@@ -467,10 +484,10 @@ const hostFacts = (home: string, fork: string, where: Where = HERE) =>
 
 /** The entries of the plugins daily gives options, by name, from the plugin's directory and the host's facts. */
 const OPTIONED = new Map<string, (dir: string, facts: HostFacts) => PluginEntry>([
-  ["pool", (dir, facts) => poolEntry(dir, Option.getOrUndefined(facts.store), { host: facts.host })],
+  ["pool", (dir, facts) => poolEntry(dir, Option.getOrUndefined(facts.store), { host: facts.host, user: facts.user })],
   ["orchestrate", (dir, facts) => orchestrateEntry(dir, facts.fleet)],
-  ["digest", (dir, facts) => digestEntry(dir, { host: facts.host })],
-  ["mail", (dir, facts) => mailEntry(dir, { host: facts.host, tailscale: Option.getOrUndefined(facts.tailscale) })],
+  ["digest", (dir, facts) => digestEntry(dir, { host: facts.host, user: facts.user })],
+  ["mail", (dir, facts) => mailEntry(dir, { host: facts.host, user: facts.user, tailscale: Option.getOrUndefined(facts.tailscale) })],
   ["update", (dir, facts) => updateEntry(dir, facts.settings)],
   ["kernel", (dir) => kernelEntry(dir)],
 ])
@@ -561,7 +578,7 @@ const treeRun = (argv: ReadonlyArray<string>, home: string, fork: string) =>
     writeTree(home, fork, {
       dir,
       at: Option.getOrElse(Option.fromIterable(flagValue(argv, "--at")), () => dir),
-      where: { checkout: Option.getOrElse(Option.fromIterable(flagValue(argv, "--checkout")), () => HERE.checkout), host: hostLabel(Option.getOrElse(Option.fromIterable(flagValue(argv, "--host")), () => HERE.host)) },
+      where: { checkout: Option.getOrElse(Option.fromIterable(flagValue(argv, "--checkout")), () => HERE.checkout), host: hostLabel(Option.getOrElse(Option.fromIterable(flagValue(argv, "--host")), () => HERE.host)), user: HERE.user },
     }),
   )
 

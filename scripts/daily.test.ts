@@ -23,6 +23,8 @@ import { ATTEMPTS, type CheckResult, exposedTests, HELD_BRANCH, mergeUpstream, s
 import { hangGuard } from "../tests/hang-guard.ts"
 
 const MODS = "/repo/opencode/mods"
+/** A host's first user: one its `FLEET` entry does not name (a further user's entries: host-users.test.ts). */
+const FIRST_USER = "first-user"
 const CHECKOUTS = { dotfiles: "/repo", fork: "/fork" }
 
 /** JSON text, either way. */
@@ -309,7 +311,7 @@ describe("the pool's entry", () => {
       ["Cristians-MacBook-Pro.local", "/Users/cvr"],
       ["bite-cristian", "/home/exedev"],
     ] as const) {
-      expect(poolEntry(`${MODS}/pool`, loginStoreDir(home), { host })).toMatchObject({
+      expect(poolEntry(`${MODS}/pool`, loginStoreDir(home), { host, user: FIRST_USER })).toMatchObject({
         options: { sources: [{ kind: "store", dir: `${home}/.local/share/opencode-prime/pool-auth` }] },
       })
     }
@@ -318,7 +320,7 @@ describe("the pool's entry", () => {
 
 describe("the pool's fleet", () => {
   test("on the MacBook and the workboxes, paces OpenAI on the ChatGPT account and reads its peers over SSH: the Mac reads both workboxes", () => {
-    expect(poolEntry(`${MODS}/pool`, undefined, { host: "Cristians-MacBook-Pro.local" })).toEqual({
+    expect(poolEntry(`${MODS}/pool`, undefined, { host: "Cristians-MacBook-Pro.local", user: FIRST_USER })).toEqual({
       package: `${MODS}/pool`,
       options: {
         cacheLifeMs: 3_600_000,
@@ -332,12 +334,12 @@ describe("the pool's fleet", () => {
   })
 
   test("mail listens on the Tailscale address on the owner's hosts only, and nowhere without one", () => {
-    expect(mailEntry(`${MODS}/mail`, { host: "bite-cristian", tailscale: "100.64.0.2" })).toEqual({
+    expect(mailEntry(`${MODS}/mail`, { host: "bite-cristian", user: FIRST_USER, tailscale: "100.64.0.2" })).toEqual({
       package: `${MODS}/mail`,
       options: { listen: { hostname: "100.64.0.2" } },
     })
-    expect(mailEntry(`${MODS}/mail`, { host: "Cristians-MacBook-Pro.local", tailscale: undefined })).toBe(`${MODS}/mail`)
-    expect(mailEntry(`${MODS}/mail`, { host: "ci-runner", tailscale: "100.64.0.9" })).toBe(`${MODS}/mail`)
+    expect(mailEntry(`${MODS}/mail`, { host: "Cristians-MacBook-Pro.local", user: FIRST_USER, tailscale: undefined })).toBe(`${MODS}/mail`)
+    expect(mailEntry(`${MODS}/mail`, { host: "ci-runner", user: FIRST_USER, tailscale: "100.64.0.9" })).toBe(`${MODS}/mail`)
   })
 
   test("on his hosts the digest's morning is his zone (the workbox is UTC), his own devices read, mark and answer unpaired but for the agent machines, each host naming the other as agent host and as peer; elsewhere the host's zone and the plugin's paired defaults", () => {
@@ -345,10 +347,10 @@ describe("the pool's fleet", () => {
     // Names only, never an address or an ID: each host's device store keys them (cmd/digest/devices.ts), and the
     // installer looks nothing up, so a configure with Tailscale up, down or lying ships the same entry. Every peer is
     // an agent host: its store entry is what finds it (peers.ts).
-    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian" })).toEqual(his([["cristians-macbook-pro", "macbook"], ["bite-cristian-hel", "hel"]], "workbox"))
-    expect(digestEntry(`${MODS}/digest`, { host: "Cristians-MacBook-Pro.local" })).toEqual(his([["bite-cristian", "workbox"], ["bite-cristian-hel", "hel"]], "macbook"))
-    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian-hel" })).toEqual(his([["cristians-macbook-pro", "macbook"], ["bite-cristian", "workbox"]], "hel"))
-    expect(digestEntry(`${MODS}/digest`, { host: "ci-runner" })).toBe(`${MODS}/digest`)
+    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian", user: FIRST_USER })).toEqual(his([["cristians-macbook-pro", "macbook"], ["bite-cristian-hel", "hel"]], "workbox"))
+    expect(digestEntry(`${MODS}/digest`, { host: "Cristians-MacBook-Pro.local", user: FIRST_USER })).toEqual(his([["bite-cristian", "workbox"], ["bite-cristian-hel", "hel"]], "macbook"))
+    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian-hel", user: FIRST_USER })).toEqual(his([["cristians-macbook-pro", "macbook"], ["bite-cristian", "workbox"]], "hel"))
+    expect(digestEntry(`${MODS}/digest`, { host: "ci-runner", user: FIRST_USER })).toBe(`${MODS}/digest`)
   })
 
   test("each host's agent hosts are the other fleet host, by its MagicDNS first label (resolved by the plugin: mods/digest/agenthost.test.ts)", () => {
@@ -362,7 +364,7 @@ describe("the pool's fleet", () => {
     // The list daily built before the guard plugin was removed (owner, 2026-12-03: its shell walk held the server's event loop), with the repo tool after work (2026-12-08), the box plugin (cmd/box, opt-in per subagent start) after escape, and the sabbath mod first (2026-12-19).
     const BEFORE = ["sabbath", "anthropic-auth", "pool", "digest", "orchestrate", "guard", "kernel", "acp-agent", "status", "queue", "git", "idle-compact", "model-next", "auto-title", "mail", "questions", "leaf", "wake", "image", "skills", "work", "repo", "tool-names", "cache", "prime", "memory", "stall", "rex", "pane-agent", "escape", "box", "update"]
     const dirs = [...FLEET.keys()].map((host) => {
-      const facts = { host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
+      const facts = { host, user: FIRST_USER, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
       // Each entry names its plugin's directory, bare or as its package: /t/<name>; the built-ins turned off are not plugins.
       return serverEntries(facts, (name) => `/t/${name}`)
         .map((entry) => Match.value(entry).pipe(Match.when(Match.string, (dir) => dir), Match.orElse((configured) => configured.package)))
@@ -374,7 +376,7 @@ describe("the pool's fleet", () => {
   })
 
   test("a tree's overlay replaces an earlier build's digest entry whole: its plugin list comes whole from the host's facts", () => {
-    const facts = { host: "bite-cristian", tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host: "bite-cristian", home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
+    const facts = { host: "bite-cristian", user: FIRST_USER, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host: "bite-cristian", home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
     // The overlay's plugins are serverEntries' list, written whole (writeTree's writeJson); an earlier build's entry does not survive.
     const earlier = { package: "/t/digest", options: { timezone: "America/Montreal", tailnetRead: "paired" } }
     const plugins = serverEntries(facts, (name) => `/t/${name}`)
@@ -383,7 +385,7 @@ describe("the pool's fleet", () => {
   })
 
   test("another host has no peers, and still paces OpenAI", () => {
-    expect(poolEntry(`${MODS}/pool`, "/g", { host: "ci-runner" })).toMatchObject({
+    expect(poolEntry(`${MODS}/pool`, "/g", { host: "ci-runner", user: FIRST_USER })).toMatchObject({
       options: {
         sources: [{ kind: "store", dir: "/g" }],
         paced: { openai: "openai", "opencode-go": "opencode-go" },
@@ -393,9 +395,9 @@ describe("the pool's fleet", () => {
   })
 
   test("the Hetzner workbox joins under its own name: mail on its tailnet address, the digest naming it hel beside the others; paired with the MacBook, its pool reads the macbook peer and claims resets on its own like every member", () => {
-    expect(mailEntry(`${MODS}/mail`, { host: "bite-cristian-hel", tailscale: "100.64.0.3" })).toEqual({ package: `${MODS}/mail`, options: { listen: { hostname: "100.64.0.3" } } })
+    expect(mailEntry(`${MODS}/mail`, { host: "bite-cristian-hel", user: FIRST_USER, tailscale: "100.64.0.3" })).toEqual({ package: `${MODS}/mail`, options: { listen: { hostname: "100.64.0.3" } } })
     // No `resets` key: the pool's default (mods/pool/model.ts `autoClaims`) claims resets automatically.
-    expect(poolEntry(`${MODS}/pool`, "/g", { host: "bite-cristian-hel" })).toEqual({
+    expect(poolEntry(`${MODS}/pool`, "/g", { host: "bite-cristian-hel", user: FIRST_USER })).toEqual({
       package: `${MODS}/pool`,
       options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: "bite-cristian-hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] } },
     })
@@ -403,7 +405,7 @@ describe("the pool's fleet", () => {
     expect(peersOf("bite-cristian").map((peer) => peer.name)).not.toContain("hel")
     expect(peersOf("bite-cristian-hel").map((peer) => peer.name)).not.toContain("workbox")
     // Every member reads a peer, so none withholds its resets.
-    for (const host of FLEET.keys()) expect(jsonOf(poolEntry(`${MODS}/pool`, "/g", { host }))).not.toContain('"resets"')
+    for (const host of FLEET.keys()) expect(jsonOf(poolEntry(`${MODS}/pool`, "/g", { host, user: FIRST_USER }))).not.toContain('"resets"')
   })
 
   test("law: peering is symmetric: a member reads exactly the members that read it, each peer by that member's own name", () => {
@@ -433,11 +435,11 @@ describe("the pool's fleet", () => {
     for (const host of [...awkward, ...generated].filter((name) => !members.has(name.toLowerCase().replace(/\.local$/, "")))) {
       expect([host, peersOf(host)]).toEqual([host, []])
       expect([host, fleetOthersOf(host)]).toEqual([host, []])
-      expect([host, mailEntry(`${MODS}/mail`, { host, tailscale: "100.64.0.9" })]).toEqual([host, `${MODS}/mail`])
-      expect([host, digestEntry(`${MODS}/digest`, { host })]).toEqual([host, `${MODS}/digest`])
+      expect([host, mailEntry(`${MODS}/mail`, { host, user: FIRST_USER, tailscale: "100.64.0.9" })]).toEqual([host, `${MODS}/mail`])
+      expect([host, digestEntry(`${MODS}/digest`, { host, user: FIRST_USER })]).toEqual([host, `${MODS}/digest`])
       const named = Option.getOrElse(Option.liftPredicate(host, (name) => name.trim() !== ""), () => UNKNOWN_HOST)
       const pool = { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: named, peers: [] } }
-      expect([host, poolEntry(`${MODS}/pool`, "/g", { host })]).toEqual([host, { package: `${MODS}/pool`, options: pool }])
+      expect([host, poolEntry(`${MODS}/pool`, "/g", { host, user: FIRST_USER })]).toEqual([host, { package: `${MODS}/pool`, options: pool }])
       // The pool plugin's option schema wants a non-empty `fleet.host` (cmd/pool/server.ts FleetOption): an empty one failed to load the pool, and the delivery rolled back.
       expect([host, named.length > 0]).toEqual([host, true])
     }
@@ -1063,7 +1065,7 @@ describe("a tree made before the logins are carried (daily --stage-only on a cle
 // The trial's agent `psycho` stays defined too, with no `engines` entry: its stored sessions answer, on psychoscript.
 describe("the kernel's engines in a build's overlay", () => {
   const settings = (host: string) => settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" })
-  const factsOf = (host: string) => ({ host, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settings(host) })
+  const factsOf = (host: string) => ({ host, user: FIRST_USER, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settings(host) })
   const dirOf = (name: string) => `/t/${name}`
   const BUN = { description: "Fallback: an everyday agent whose kernel runs Bun", mode: "primary" }
   // A store keeps sessions of the agent `luau` from before the retirement: the agent stays defined, so they answer.
@@ -1113,7 +1115,7 @@ describe("no agent an earlier overlay defined is dropped silently", () => {
   const DROPPED = new Map<string, string>()
   const settings = settingsFor({ host: "mac", home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" })
   const added = () => {
-    const overlay = treeOverlay({ host: "mac", tailscale: Option.none(), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings }, (name) => `/t/${name}`)
+    const overlay = treeOverlay({ host: "mac", user: FIRST_USER, tailscale: Option.none(), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings }, (name) => `/t/${name}`)
     const roles = new Set(Object.keys(treeSettings(CATALOG).agents))
     return Object.keys(overlay.agents).filter((name) => !roles.has(name))
   }
