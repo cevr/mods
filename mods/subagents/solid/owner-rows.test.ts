@@ -187,8 +187,8 @@ describe("a family's reads per event do not grow with its children", () => {
         const { first, after, rows } = yield* followed(size)
         expect(first).toBe(size + LIVE.length)
         expect(after).toEqual([1, 1, 1, 1, 1])
-        // Every list published is the whole family, the rows not read kept as shown.
-        expect(rows).toEqual([size + 4, size + 4, size + 4, size + 4, size + 4])
+        // Each list published is the row read: the rows not read stay as shown, and nothing walks them.
+        expect(rows).toEqual([1, 1, 1, 1, 1])
       }
     }),
   )
