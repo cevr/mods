@@ -1,5 +1,5 @@
 // @reads cmd/orchestrate mods/orchestrate
-// accept: deep (it boots real OpenCode and starts a subagent on a scripted model)
+// accept: deep (4.9 s alone on a quiet host: 1-minute load 22 on 12 cores, none quieter to be had; it boots real OpenCode and starts a subagent on a scripted model)
 // What an implementor is offered of the skills, in real OpenCode with the orchestrate plugin: its system prompt lists
 // the table's skills only (mods/orchestrate/subagent-skills-table.ts) in at most 1,000 tokens, a listed one loads, and
 // an unlisted one is refused with the path of its file. The root that starts it lists every skill with its own words.
@@ -20,6 +20,9 @@ const OTHERS = [UNLISTED, "docs", "xlsx"]
 const CHILD_MODEL = "simulation/sim-model"
 const ROOT_TASK = "Start the implementor of alpha."
 const CHILD_TASK = "Build alpha as its brief says."
+
+/** The most the list may cost, in tokens at four characters each. */
+const LIST_TOKENS = 1_000
 
 /** As long as the owner's real descriptions get, so the list's size is the table's doing. */
 const longDescription = (id: string) => `The ${id} skill. ${"Use it when the task asks for it, in many words. ".repeat(10)}`.trim()
@@ -104,7 +107,7 @@ describe("an implementor's skills", () => {
         for (const request of seen.child) {
           const list = listIn(request)
           expect(idsIn(list)).toEqual(Arr.sort(TABLE, Order.String))
-          expect(list.length / 4).toBeLessThanOrEqual(1_000)
+          expect(list.length / 4).toBeLessThanOrEqual(LIST_TOKENS)
         }
         const last = seen.child.join("\n")
         expect(last).toContain(bodyOf(LISTED))
