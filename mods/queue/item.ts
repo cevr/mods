@@ -57,6 +57,10 @@ export const Item = Schema.Struct({
   level: Schema.optionalKey(Level),
   /** The ids of the items this one waits on. */
   after: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** The wake it waits on, an alarm's or a monitor's id: the stale check asks whether it still pends. */
+  wake: Schema.optionalKey(Schema.String),
+  /** The commits it is about: the stale check asks whether they are on the default branch. */
+  commits: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What follows each outcome, in the order written: `{ accepted: "land" }`, an item's id or a few words. */
   on: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The answers the owner may pick when they press the item; the Queue tab offers its own when there are none. */
@@ -81,18 +85,22 @@ export const ItemInput = Schema.Struct({
   owner: Schema.optional(Schema.String).annotate({ description: "mine (default) or other: another session or agent's work." }),
   who: Schema.optional(Schema.String).annotate({ description: "For owner other: whose it is (a session, pane or agent)." }),
   at: Schema.optional(Schema.String).annotate({ description: "ISO 8601 date-time; required for scheduled, allowed on any dated item." }),
-  detail: Schema.optional(Schema.String).annotate({ description: "A few words: a pane, a session id, what it waits on." }),
+  detail: Schema.optional(Schema.String).annotate({ description: "A few words, e.g. a pane. Nothing reads an id or a hash from it: those go in session, wake, ask and commits." }),
   session: Schema.optional(Schema.String).annotate({
     description: "The subagent session id doing this work (from the subagent tool's result). The sidebar then shows that session's live state; do not copy its status.",
   }),
   unit: Schema.optional(Schema.String).annotate({ description: "The orchestrate unit this item is about (its name, as in its lane); '' clears." }),
   level: Schema.optional(Schema.String).annotate({ description: `How it stands: ${LEVELS.join(", ")}. Only red shows red in the digest; '' clears.` }),
   after: Schema.optional(Schema.Array(Schema.String)).annotate({ description: "Ids of the items this one waits on, e.g. ['impl-r1']. [] clears." }),
+  wake: Schema.optional(Schema.String).annotate({ description: "The id of the alarm or monitor this item waits on, e.g. 'w0ab12c': the queue check tells you when it ends. '' clears." }),
+  commits: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: "The commits this item is about (hashes, 7 to 40 hex digits), e.g. work to land: the queue check tells you when one stays off the default branch. [] clears.",
+  }),
   on: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
     description: "What follows each outcome: an item id or a few words, e.g. {accepted: 'land', changes: 'fix round 2', failed: 'tell owner'}. {} clears.",
   }),
   ask: Schema.optional(Schema.String).annotate({
-    description: "The id of the open ask_user_async question this item waits on, e.g. 'q3'. Required for needs-you; for waiting, give ask, after, session or at. '' clears.",
+    description: "The id of the open ask_user_async question this item waits on, e.g. 'q3'. Required for needs-you; for waiting, give ask, after, session, wake, commits or at. '' clears.",
   }),
   choices: Schema.optional(Schema.Array(Schema.Struct({ label: Schema.String, description: Schema.optional(Schema.String) }))).annotate({
     description: `At most ${MAX_CHOICES} answers the owner can pick when they press the item; they may also type their own. [] clears.`,
@@ -110,7 +118,7 @@ export class UnknownState extends Schema.TaggedError<UnknownState>()("UnknownSta
 export const NEEDS_ASK = "a needs-you item names the open question it waits on: ask it (ask_user_async) and set ask to its id, e.g. 'q3'"
 /** Why a waiting item that names nothing it waits on is refused, and what to do. */
 export const WAITING_ON =
-  "a waiting item says what it waits on: ask it (ask_user_async) and set ask to its id, or set after to the ids of the items it waits on, session to the subagent's id, or at to an ISO time to look again (for a job, alarm, monitor or install: when it should be done); '' names nothing"
+  "a waiting item says what it waits on: ask it (ask_user_async) and set ask to its id, or set after to the ids of the items it waits on, session to the subagent's id, wake to the id of the alarm or monitor, commits to the hashes to land, or at to an ISO time to look again (for a job or install: when it should be done); '' names nothing"
 
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,47}$/
 
@@ -237,13 +245,52 @@ export const linksOf = (id: string, input: Pick<ItemInput, "after" | "on">, prev
     }
   })
 
+/** What an item names outside the queue for the stale check to ask about: a wake and commits. */
+export interface Watched {
+  readonly wake?: string
+  readonly commits?: ReadonlyArray<string>
+}
+
+const HEX = new Set("0123456789abcdef")
+/** A commit's hash or its short form: 7 to 40 hex digits. */
+const isHash = (text: string): boolean => text.length >= 7 && text.length <= 40 && [...text].every((digit) => HEX.has(digit))
+
+/** `commits` as stored: hashes in lower case, no blanks, no repeats. */
+const commitsOf = (id: string, written: ReadonlyArray<string>): Result.Result<ReadonlyArray<string>, InvalidItem> => {
+  const tidied = Arr.dedupe(written.map((each) => oneLine(each).toLowerCase()))
+  const kept = Arr.filter(tidied, (each) => each !== "")
+  const wrong = Arr.findFirst(kept, (each) => !isHash(each))
+  if (Option.isSome(wrong)) return Result.fail(new InvalidItem({ id, reason: `commits holds commit hashes (7 to 40 hex digits), not "${wrong.value}"` }))
+  if (kept.length > MAX_LINKS) return Result.fail(new InvalidItem({ id, reason: `commits names at most ${MAX_LINKS} commits` }))
+  return Result.succeed(kept)
+}
+
+/**
+ * The wake and commits of the item `input` describes over `previous`: as written, else as they were; an empty one is
+ * left out, so `''` and `[]` clear them. Words where an id or a hash belongs are refused: they would never match.
+ */
+export const watchedOf = (id: string, input: Pick<ItemInput, "wake" | "commits">, previous: Option.Option<Watched>): Result.Result<Watched, InvalidItem> =>
+  Result.gen(function* () {
+    const wake = tagOf(Option.fromNullishOr(input.wake), Option.flatMapNullishOr(previous, (item) => item.wake))
+    if (Option.exists(wake, (each) => each.includes(" ")))
+      return yield* Result.fail(new InvalidItem({ id, reason: `wake is one alarm or monitor id, e.g. 'w0ab12c', not "${Option.getOrElse(wake, () => "")}"` }))
+    const commits = yield* Option.match(Option.fromNullishOr(input.commits), {
+      onNone: () => Result.succeed(Option.getOrElse(Option.flatMapNullishOr(previous, (item) => item.commits), Arr.empty)),
+      onSome: (written) => commitsOf(id, written),
+    })
+    return {
+      ...Option.match(wake, { onNone: () => ({}), onSome: (each) => ({ wake: each }) }),
+      ...Arr.match(commits, { onEmpty: () => ({}), onNonEmpty: (each) => ({ commits: each }) }),
+    }
+  })
+
 /**
  * `item` when it says what it waits on, as a write must: a needs-you item names its ask; a waiting item names an ask, the
- * items it waits on (`after`), a subagent's `session` or a time (`at`). Any other item as it is.
+ * items it waits on (`after`), a subagent's `session`, a `wake`, `commits` or a time (`at`). Any other item as it is.
  */
 export const waitOf = (item: Item): Result.Result<Item, InvalidItem> => {
   if (item.state === "needs-you" && !("ask" in item)) return Result.fail(new InvalidItem({ id: item.id, reason: NEEDS_ASK }))
-  if (item.state === "waiting" && !["ask", "after", "session", "at"].some((key) => key in item)) return Result.fail(new InvalidItem({ id: item.id, reason: WAITING_ON }))
+  if (item.state === "waiting" && !["ask", "after", "session", "wake", "commits", "at"].some((key) => key in item)) return Result.fail(new InvalidItem({ id: item.id, reason: WAITING_ON }))
   return Result.succeed(item)
 }
 
@@ -286,6 +333,7 @@ export const itemOf = (input: ItemInput, previous: Item | undefined, now: number
     }
     const links = yield* Effect.fromResult(linksOf(id, input, Option.fromNullishOr(previous)))
     const tags = yield* Effect.fromResult(tagsOf(id, input, Option.fromNullishOr(previous)))
+    const watched = yield* Effect.fromResult(watchedOf(id, input, Option.fromNullishOr(previous)))
     const choices = yield* Effect.fromResult(choicesOf(id, input, Option.fromNullishOr(previous)))
     if (stateText === "scheduled" && at === undefined) return yield* new InvalidItem({ id, reason: "a scheduled item needs at (ISO 8601)" })
     const ask = askOf(input, Option.fromNullishOr(previous))
@@ -302,6 +350,7 @@ export const itemOf = (input: ItemInput, previous: Item | undefined, now: number
       ...Option.match(ask, { onNone: () => ({}), onSome: (named) => ({ ask: named }) }),
       ...tags,
       ...links,
+      ...watched,
       ...Option.match(choices, { onNone: () => ({}), onSome: (kept) => ({ choices: kept }) }),
       ...(doneAt === undefined ? {} : { doneAt }),
     }))
