@@ -62,8 +62,7 @@
  *   once in its first answer (engine.ts `retiredNotice`). A `worker` option, which only Luau read, is ignored.
  */
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { BunServices } from "@effect/platform-bun"
-import { Config, Context, Effect, type JsonSchema, Layer, Option, Predicate, Schema, Stream } from "effect"
+import { Config, Context, Effect, type JsonSchema, Layer, Option, Predicate, Schema, type Scope, Stream } from "effect"
 import { Audience, audienceOf, description, KernelInput } from "@dotfiles/opencode-kernel/description"
 import { TITLE_KEY, titledMetadata, titleOf } from "@dotfiles/opencode-kernel/header"
 import { Engine, enginesOf, guardForeign, Named, settle, routedSnapshots, routedWorkers, SessionEngines } from "@dotfiles/opencode-kernel/engine"
@@ -178,13 +177,16 @@ export const dataKeptRoot = Effect.gen(function* () {
 /** The directory of `engine`'s session files under `root`. */
 const keptOn = (root: string, engine: Engine) => `${root}/${engine}`
 
+/** What OpenCode gives a server plugin to reach files and processes with; the plugin ships no platform of its own. */
+type Host = Exclude<Plugin.Environment, Scope.Scope>
+
 /** The session workers of one engine, keeping their bindings under `keptRoot`; neither is ever handed the other's stored bindings. */
-const workersOn = (engine: Engine, options: Options, keptRoot: string, place?: ProcessWorkers.Config["place"]): Layer.Layer<Workers> =>
+const workersOn = (engine: Engine, options: Options, keptRoot: string, place?: ProcessWorkers.Config["place"]): Layer.Layer<Workers, never, Host> =>
   guardForeign(
     OpenCodeSnapshots.keptWorkers(
       keptOn(keptRoot, engine),
       ProcessWorkers.layer({ timeoutMs: options.timeoutMs, waitMs: options.waitMs, askMs: options.askMs, atBound: options.atBound, program: PROGRAMS[engine], keptDir: keptOn(keptRoot, engine), ...Option.match(Option.fromUndefinedOr(place), { onNone: () => ({}), onSome: (where) => ({ place: where }) }) }),
-    ).pipe(Layer.provide(BunServices.layer)),
+    ),
   )
 
 /**
@@ -194,7 +196,7 @@ const workersOn = (engine: Engine, options: Options, keptRoot: string, place?: P
 const perEngine = <A>(of: (engine: Engine) => A): Partial<Record<Engine, A>> => Object.fromEntries(Engine.literals.map((engine) => [engine, of(engine)]))
 
 /** The session workers, each session's on its own engine (engine.ts `SessionEngines`). */
-export const workersOf = (options: Options, keptRoot: string, place?: ProcessWorkers.Config["place"]): Layer.Layer<Workers, never, SessionEngines> =>
+export const workersOf = (options: Options, keptRoot: string, place?: ProcessWorkers.Config["place"]): Layer.Layer<Workers, never, SessionEngines | Host> =>
   routedWorkers(perEngine((engine) => workersOn(engine, options, keptRoot, place)))
 
 /**
@@ -202,17 +204,17 @@ export const workersOf = (options: Options, keptRoot: string, place?: ProcessWor
  * an earlier version stored, its own engine's entry, or beside its Luau entry for one the store keeps on Luau
  * (opencode/snapshots.ts).
  */
-export const snapshotsOf = (store: OpenCodeSnapshots.Store, keptRoot: string): Layer.Layer<Snapshots, never, SessionEngines> =>
+export const snapshotsOf = (store: OpenCodeSnapshots.Store, keptRoot: string): Layer.Layer<Snapshots, never, SessionEngines | Host> =>
   routedSnapshots(
-    perEngine((engine) => OpenCodeSnapshots.keptIn(keptOn(keptRoot, engine), OpenCodeSnapshots.layer(store, engine)).pipe(Layer.provide(BunServices.layer))),
-    perEngine((engine) => OpenCodeSnapshots.keptIn(keptOn(keptRoot, engine), OpenCodeSnapshots.moved(store, engine)).pipe(Layer.provide(BunServices.layer))),
+    perEngine((engine) => OpenCodeSnapshots.keptIn(keptOn(keptRoot, engine), OpenCodeSnapshots.layer(store, engine))),
+    perEngine((engine) => OpenCodeSnapshots.keptIn(keptOn(keptRoot, engine), OpenCodeSnapshots.moved(store, engine))),
   )
 
-/** One implementation of each contract, as OpenCode and Bun provide them. */
-export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contracts, never, SessionEngines> =>
+/** One implementation of each contract, as OpenCode provides them, over the files and processes it gives a plugin. */
+export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Contracts, never, SessionEngines | Host> =>
   Layer.unwrap(dataKeptRoot.pipe(Effect.map((root) => liveIn(ctx, options, root))))
 
-const liveIn = (ctx: Plugin.Context, options: Options, keptRoot: string): Layer.Layer<Contracts, never, SessionEngines> =>
+const liveIn = (ctx: Plugin.Context, options: Options, keptRoot: string): Layer.Layer<Contracts, never, SessionEngines | Host> =>
   Layer.mergeAll(
     // A boxed session's worker runs in its box (the placer, cmd/box): ../../mods/kernel/opencode/place.ts.
     workersOf(options, keptRoot, OpenCodePlace.place(OpenCodePlace.hostOf(ctx))),
@@ -251,9 +253,9 @@ export const resultOf = (reply: Reply, metadata: Operations.Metadata & { readonl
   return Effect.fail(new Tool.Error({ message: reply.text }))
 }
 
-/** The plugin on `externals`: OpenCode and Bun in production, memory and test Layers in the seam test. */
-export const make = (
-  externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Contracts, never, SessionEngines>,
+/** The plugin on `externals`: OpenCode in production, memory and test Layers in the seam test. */
+export const make = <R = never>(
+  externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Contracts, never, SessionEngines | R>,
   subscribe: OpenCodeChildLifecycle.Subscribe = OpenCodeChildLifecycle.eventsOf,
   // The session's running subagents, as its status names them; the host's by default.
   childrenOf: (ctx: Plugin.Context, lifecycle: OpenCodeChildLifecycle.ChildLifecycle) => Layer.Layer<Children> = OpenCodeChildren.fromHost,

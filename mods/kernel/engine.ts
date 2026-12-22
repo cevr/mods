@@ -174,11 +174,11 @@ export class SessionEngines extends Context.Service<SessionEngines, Engines>()("
  * instance of each engine in use; a session whose engine has none (never, once the options are checked) gets the
  * fallback's.
  */
-const routed = <I, S>(
+const routed = <I, S, R>(
   tag: Context.Service<I, S>,
-  layers: Partial<Record<Engine, Layer.Layer<I>>>,
+  layers: Partial<Record<Engine, Layer.Layer<I, never, R>>>,
   route: (instances: (session: string) => S) => S,
-): Layer.Layer<I, never, SessionEngines> =>
+): Layer.Layer<I, never, SessionEngines | R> =>
   Layer.effect(
     tag,
     Effect.gen(function* () {
@@ -192,7 +192,7 @@ const routed = <I, S>(
   )
 
 /** The session workers, each session's on its own engine. */
-export const routedWorkers = (layers: Partial<Record<Engine, Layer.Layer<Workers>>>) =>
+export const routedWorkers = <R = never>(layers: Partial<Record<Engine, Layer.Layer<Workers, never, R>>>) =>
   routed(Workers, layers, (of) =>
     Workers.of({
       alive: (session) => of(session).alive(session),
@@ -217,7 +217,7 @@ const bySession = (of: (session: string) => Parameters<typeof Snapshots.of>[0]) 
  * The stored bindings, each session's in its own engine's encoding and tag: a session the store keeps on Luau in
  * `moved`'s instance of its engine (beside the Luau row, which it never writes), every other one in `layers`'.
  */
-export const routedSnapshots = (layers: Partial<Record<Engine, Layer.Layer<Snapshots>>>, moved: Partial<Record<Engine, Layer.Layer<Snapshots>>>) =>
+export const routedSnapshots = <R = never>(layers: Partial<Record<Engine, Layer.Layer<Snapshots, never, R>>>, moved: Partial<Record<Engine, Layer.Layer<Snapshots, never, R>>>) =>
   Layer.effect(
     Snapshots,
     Effect.gen(function* () {

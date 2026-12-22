@@ -15,13 +15,14 @@ import * as HandoffMark from "@dotfiles/opencode-update/process/mark"
 import * as Service from "@dotfiles/opencode-update/process/service"
 import { buildsLock, files, HANDOFF_SETTINGS, type Settings, SettingsJson, shareDir, stepEnv } from "@dotfiles/opencode-update/settings"
 import { configPaths, treeOptions } from "@dotfiles/opencode-update/process/install"
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { argv } from "bun"
 import { Array as Arr, Clock, Config, Effect, Layer, Option } from "effect"
 
 /** Every implementation the handoff runs on. */
 export const live = (settings: Settings, env: Readonly<globalThis.Record<string, string>>, registration: string, home: string) =>
   Layer.mergeAll(
-    Service.layer(settings, env, registration),
+    Service.layer(settings, env, registration).pipe(Layer.provide(BunFileSystem.layer)),
     Builder.layer(settings, env),
     Builds.layer(Builds.optionsOf(shareDir(home), buildsLock(home), process.platform)),
     Source.layer({ root: settings.checkout, env, bin: Source.binScript(process.platform), tree: `${shareDir(home)}/${Stage.CURRENT_TREE}` }),

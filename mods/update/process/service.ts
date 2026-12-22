@@ -10,7 +10,6 @@ import { treeOf } from "../trees.ts"
 import { run } from "./run.ts"
 import { describeSession, type Env, environOf, sessionHeal, type SessionHost } from "@dotfiles/opencode-wake/session-env"
 import { sessionHost } from "@dotfiles/opencode-wake/process/session-host"
-import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { env as inheritedEnv } from "bun"
 
 const PluginList = Schema.Struct({
@@ -298,5 +297,5 @@ export const layer = (settings: Settings, env: Readonly<globalThis.Record<string
         session: sessionOf(host.platform, registration),
       })
     }),
-  ).pipe(Layer.provide(Layer.merge(FetchHttpClient.layer, BunFileSystem.layer)))
+  ).pipe(Layer.provide(FetchHttpClient.layer))
 }

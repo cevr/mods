@@ -1,6 +1,7 @@
 // @reads all
 // @reads-reason subprocess reads at mods/update/process/service-layer.test.ts: const dir = spawnSync(["mktemp", "-d", "-t", "update-service"]).stdout.toString().trim()
 import { describe, expect, test } from "bun:test"
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { serve, spawnSync, write } from "bun"
 import { Cause, Effect, Exit, Layer, Option, Schema } from "effect"
 import { Base64 } from "effect/encoding"
@@ -113,7 +114,7 @@ const onHostSeen = <A, E>(answers: Answers, body: Effect.Effect<A, E, Service | 
     ({ dir, asked, server }) =>
       lay(dir, answers).pipe(
         Effect.andThen(Effect.promise(() => write(`${dir}/service.json`, json({ url: server.url.href, password: PASSWORD, pid: 1, id: "x", version: "test" })))),
-        Effect.andThen(body.pipe(Effect.exit, Effect.provide(Layer.mergeAll(ServiceLayer.layer(settingsIn(dir), {}, `${dir}/service.json`), ResidentLayer.layer(dir, `${dir}/service.json`))))),
+        Effect.andThen(body.pipe(Effect.exit, Effect.provide(Layer.mergeAll(ServiceLayer.layer(settingsIn(dir), {}, `${dir}/service.json`).pipe(Layer.provide(BunFileSystem.layer)), ResidentLayer.layer(dir, `${dir}/service.json`))))),
         Effect.flatMap((exit) => readText(`${dir}/launched`).pipe(Effect.map((launched) => ({ exit, seen: { asked: [...asked], launched } satisfies Seen })))),
       ),
     ({ dir, server }) => Effect.promise(() => server.stop(true)).pipe(Effect.andThen(Effect.sync(() => void spawnSync(["rm", "-rf", dir])))),
@@ -206,7 +207,7 @@ describe("the service layer's reads of a restarted service (install-health, work
   test("H4: with no service registered, a read is a failed step, which the health check reads again", () =>
     Effect.runPromise(
       read.pipe(
-        Effect.provide(ServiceLayer.layer(settingsIn("/nonexistent/loop-probe-x"), {}, "/nonexistent/loop-probe-x/service.json")),
+        Effect.provide(ServiceLayer.layer(settingsIn("/nonexistent/loop-probe-x"), {}, "/nonexistent/loop-probe-x/service.json").pipe(Layer.provide(BunFileSystem.layer))),
         Effect.exit,
         Effect.map((exit) => expect(Option.map(Exit.findErrorOption(exit), (failed) => failed.message)).toEqual(Option.some("no service is registered in /nonexistent/loop-probe-x/service.json"))),
       ),

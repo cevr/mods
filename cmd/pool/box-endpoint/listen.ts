@@ -1,11 +1,11 @@
 // The box endpoint's home listener: one loopback HTTP port per grant (mods/pool/box-endpoint.ts Listener), answering
 // in the provider's wire format: the upstream's status, content type and chunks as they arrive; 401, 429 and 502 in
-// the provider's error shape. The Effect platform's Bun HTTP server, opened in the grant's scope: closing the scope
-// closes the port. A client abort interrupts the handler (the platform's own wiring), and that aborts the request's
+// the provider's error shape. Bun's own server under Effect's web handler, opened in the grant's scope: closing the
+// scope closes the port. A client abort interrupts the handler (the web handler's wiring), and that aborts the request's
 // signal, which the box's upstream request is raced against.
-import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
+import { serve as listen, type Server } from "bun"
 import { DateTime, Effect, Match, Option, Predicate, Schema, Stream } from "effect"
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { FetchHttpClient, HttpClient, HttpClientRequest, HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { type EndpointAnswer, type EndpointRequest, type Listener, UpstreamFailed } from "@dotfiles/opencode-pool/box-endpoint"
 import { BOX_HEADERS, BOX_KEY_HEADERS } from "./upstreams.ts"
 
@@ -66,18 +66,33 @@ const handle = (serve: (request: EndpointRequest) => Effect.Effect<EndpointAnswe
       signal: controller.signal,
       headers: Object.fromEntries(PASSED_HEADERS.flatMap((name) => Option.toArray(Option.map(Option.fromUndefinedOr(incoming.headers[name]), (value) => [name, value] as const)))),
     }
-    const answer = yield* serve(request).pipe(Effect.onInterrupt(() => abort))
+    // The web handler runs its effect uninterruptible: only what is marked here ends when the box goes away.
+    const answer = yield* serve(request).pipe(Effect.onInterrupt(() => abort), Effect.interruptible)
     return responseOf(answer, abort)
   })
+
+/** The TCP port a server is bound to. */
+const portOf = (bound: Server<unknown>) => Option.getOrElse(Option.fromNullishOr(bound.port), () => 0)
 
 /** A listener on 127.0.0.1, a free port per grant, in the grant's scope. */
 export const bunListener: Listener = {
   open: (serve) => Effect.gen(function* () {
-    const server = yield* BunHttpServer.make({ hostname: "127.0.0.1", port: 0 })
-    const port = Match.value(server.address).pipe(Match.tag("UnixPathAddress", () => 0), Match.orElse((address) => address.port))
-    yield* server.serve(handle(serve, () => port))
-    return { port }
-  }).pipe(Effect.orDie),
+    const context = yield* Effect.context<never>()
+    const answer = (port: number) => HttpEffect.toWebHandlerWith<never, HttpServerRequest.HttpServerRequest>(context)(handle(serve, () => port))
+    const server = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const bound = listen({
+          hostname: "127.0.0.1",
+          port: 0,
+          idleTimeout: 0,
+          fetch: (request, here) => answer(portOf(here))(request),
+        })
+        return { bound, port: portOf(bound) }
+      }),
+      ({ bound }) => Effect.promise(() => bound.stop(true)),
+    )
+    return { port: server.port }
+  }),
 }
 
 /** Waits for `signal` to abort. */

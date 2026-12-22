@@ -3,7 +3,8 @@
 import { hostServices } from "../../sim/host-services.ts"
 import { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Option, Queue, Schema, Stream } from "effect"
-import { make, live } from "./server.ts"
+import { liveOnBun } from "./live.fixture.ts"
+import { make } from "./server.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
 import { CHILD_ROWS, readRows } from "../../mods/kernel/opencode/child-row.ts"
@@ -22,7 +23,7 @@ seeded("the direct tool distinguishes live work, diagnostics and ordered settlem
   Effect.gen(function* () {
     const world = World.make({ seed, script: () => World.say("Fixture") })
     const events = yield* Queue.unbounded<FixtureEvent>()
-    const plugin = fixtureLatch(make(live, () => Stream.fromQueue(events)))
+    const plugin = fixtureLatch(make(liveOnBun, () => Stream.fromQueue(events)))
     yield* world.load(plugin, { directory: WORK, options: { codeOnly: false } })
     const root = yield* world.session(WORK)
     const child = yield* world.session(WORK, { parentID: root, agent: "worker" })
@@ -240,7 +241,7 @@ seeded("an inbox close binds only a continuously observed admission in the same 
     const world = World.make({ seed, script: () => World.say("Fixture") })
     const events = yield* Queue.unbounded<FixtureEvent>()
     const markers = new Map<string, number>()
-    const lifecycle = make(live, () => Stream.fromQueue(events))
+    const lifecycle = make(liveOnBun, () => Stream.fromQueue(events))
     yield* world.load(Plugin.define({
       id: lifecycle.id,
       effect: (ctx) => lifecycle.effect({
