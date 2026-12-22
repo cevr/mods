@@ -10,7 +10,7 @@ import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import { Command } from "@dotfiles/opencode-orchestrate/record"
 import { printable } from "@dotfiles/opencode-orchestrate/printable"
 import { Evidence } from "@dotfiles/opencode-orchestrate/service"
-import { answer, asked, drawn, EVIDENCE, missing, type Pick, random, READS, reasons, RECEIPT, ROOT, SETUP, T0 } from "./commitments-calls.fixture.ts"
+import { answer, asked, drawn, dropAsk, EVIDENCE, missing, type Pick, random, READS, reasons, RECEIPT, ROOT, SETUP, T0, types } from "./commitments-calls.fixture.ts"
 import TEXTS from "./refusal-texts-1abc6873.fixture.json" with { type: "json" }
 
 const decode = Schema.decodeUnknownSync(CommitmentsInput)
@@ -131,7 +131,7 @@ const seeded = (seed: number, calls: (pick: Pick) => ReadonlyArray<Schema.Json>,
     const pick = random(seed)
     asked(pick)
     for (const [at, setup] of SETUP(pick).entries()) expect(Option.isNone(yield* refusal(setup, T0 + at, READS))).toBe(true)
-    if (no) answer("ses_root:q7", "May I drop p3: three?", T0 + 60_000, "no, keep it")
+    if (no) answer("ses_root:q7", dropAsk("p3", "three"), T0 + 60_000, types("no, keep it"))
     return yield* Effect.forEach(calls(pick), (input, at) => {
       const now = T0 + 100_000 + at * 1000
       const made = decode(input)

@@ -166,6 +166,41 @@ describe("AnswerQuestions, Dismiss and Delivered", () => {
       ),
     ))
 
+  test("a question that names a commitment closes it only by a pick of the option marked for it, which its kept answer says", () => {
+    const drop: Question = { id: "q1", sessionID: "ses_a", question: "Still wanted?", commitment: "dock-row", options: [{ label: "Drop it", closes: true }, { label: "Keep it" }], assume: "Keep it", askedAt: AT }
+    const given = (each: { readonly answer: string; readonly picked?: number; readonly keep?: boolean }, closes: boolean, answered = each.answer) =>
+      Effect.runPromise(
+        story(
+          Story.clock(NOW),
+          Story.when(ask([{ question: "Still wanted?", commitment: " dock-row ", options: [{ label: "Drop it", closes: true }, { label: "Keep it", closes: false }], assume: "Keep it" }])),
+          Story.then<Event>(QuestionOpened.make({ question: drop })),
+          Story.when(AnswerQuestions.make({ answers: [{ id: "q1", ...each }], delivery: "msg_1" })),
+          Story.then<Event>(QuestionAnswered.make({ id: "q1", answer: answered, delivery: "msg_1", at: AT, ...(closes ? { closes: true } : {}) })),
+          Story.when(Delivered.make({ delivery: "msg_1" })),
+          Story.then<Event>(QuestionClosed.make({ id: "q1", reason: "delivered" })),
+          Story.state({ next: 2, rows: [], kept: [{ id: "q1", question: "Still wanted?", answer: answered, at: AT, commitment: "dock-row", ...(closes ? { closes: true } : {}) }] }),
+        ),
+      )
+    return Promise.all([
+      given({ answer: "Drop it", picked: 0 }, true),
+      given({ answer: "Drop it (note: thanks)", picked: 0 }, true),
+      given({ answer: "Keep it", picked: 1 }, false),
+      given({ answer: "Drop it" }, false),
+      given({ answer: "Drop it", picked: 7 }, false),
+      given({ answer: "for now", picked: 0, keep: true }, false, "Keep it (note: for now)"),
+    ])
+  })
+
+  test("a commitment with no closing option, or a closing option with no commitment, is refused", () =>
+    Effect.runPromise(
+      story(
+        Story.when(ask([{ question: "Still wanted?", commitment: "dock-row", options: [{ label: "Drop it" }], assume: "no" }])),
+        Story.rejected(new InvalidQuestion({ index: 1, reason: "it names a commitment and no option closes it: put closes: true on the option that does (an answer the user types never closes one)" })),
+        Story.when(ask([{ question: "Still wanted?", options: [{ label: "Drop it", closes: true }], assume: "no" }])),
+        Story.rejected(new InvalidQuestion({ index: 1, reason: "an option closes a commitment the question does not name: put its id in commitment" })),
+      ),
+    ))
+
   test("refuses an empty answer and an answer to a question never asked", () =>
     Effect.runPromise(
       story(

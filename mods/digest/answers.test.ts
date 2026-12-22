@@ -28,7 +28,7 @@ const item = E.cases.Item.make({
 const run = (events: ReadonlyArray<DigestEvent>, input: PageAnswer, question: QuestionReply = { ok: true }, queue: ItemReply = { ok: true }) => {
   const sent: Array<string> = []
   const answerers: Answerers = {
-    question: (session, id, given) => Effect.sync(() => void sent.push(`question ${session} ${id}: ${given}`)).pipe(Effect.as(question)),
+    question: (session, id, given) => Effect.sync(() => void sent.push(`question ${session} ${id}: ${given.answer}${Option.match(given.picked, { onNone: () => " (typed)", onSome: (at) => ` (option ${at})` })}`)).pipe(Effect.as(question)),
     item: (root, id, given) => Effect.sync(() => void sent.push(`item ${root} ${id}: ${given}`)).pipe(Effect.as(queue)),
   }
   const outcome: AnswerOutcome = Effect.runSync(answer(Effect.succeed(fold(EMPTY, events)), answerers, input))
@@ -37,8 +37,10 @@ const run = (events: ReadonlyArray<DigestEvent>, input: PageAnswer, question: Qu
 
 describe("the page's answer", () => {
   test("an option of the question's own, or a text of his, goes to the questions plugin", () => {
-    expect(run([asked], { id: "question:s:q1", option: "Cut it" })).toEqual({ outcome: AnswerOutcome.Answered({ replaced: Option.none() }), sent: ["question s q1: Cut it"] })
-    expect(run([asked], { id: "question:s:q1", text: "  Keep it one more release  " }).sent).toEqual(["question s q1: Keep it one more release"])
+    expect(run([asked], { id: "question:s:q1", option: "Cut it" })).toEqual({ outcome: AnswerOutcome.Answered({ replaced: Option.none() }), sent: ["question s q1: Cut it (option 1)"] })
+    // The option's own words, typed, are no pick of it.
+    expect(run([asked], { id: "question:s:q1", text: "Cut it" }).sent).toEqual(["question s q1: Cut it (typed)"])
+    expect(run([asked], { id: "question:s:q1", text: "  Keep it one more release  " }).sent).toEqual(["question s q1: Keep it one more release (typed)"])
   })
 
   test("an option not among the question's, a blank or too long text, both or neither is refused and nothing goes", () => {

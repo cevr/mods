@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
-import { DISMISS, DISMISS_VALUE, fieldOf, formOf, isOurs, KEY_PREFIX, replyOf } from "./form.ts"
+import { DISMISS, DISMISS_VALUE, fieldOf, formOf, isOurs, KEY_PREFIX, PICK_PREFIX, replyOf } from "./form.ts"
 import type { Question } from "./question.ts"
 
+/** The value of the option at `at` of its question's, labelled `label`: no typed text. */
+const pick = (at: number, label: string) => `${PICK_PREFIX}${at}:${label}`
 const AT = Date.parse("2026-11-05T15:00:00Z")
 const cache: Question = {
   id: "q1",
@@ -21,8 +23,8 @@ test("a question is a string field with its choices, the assumed one first and m
     title: "Cache store",
     description: "Which database should the cache use?",
     options: [
-      { value: "SQLite", label: "SQLite (assumed)", description: "one file, no server" },
-      { value: "Redis", label: "Redis" },
+      { value: pick(1, "SQLite"), label: "SQLite (assumed)", description: "one file, no server" },
+      { value: pick(0, "Redis"), label: "Redis" },
     ],
     custom: true,
   })
@@ -49,12 +51,12 @@ test("an assumed choice that is also the recommended one is one option, marked (
     askedAt: AT,
   }
   expect(fieldOf(logs).options).toEqual([
-    { value: "JSON (Recommended)", label: "JSON (recommended, assumed)", description: "what the reader parses" },
-    { value: "Plain text", label: "Plain text" },
+    { value: pick(1, "JSON (Recommended)"), label: "JSON (recommended, assumed)", description: "what the reader parses" },
+    { value: pick(0, "Plain text"), label: "Plain text" },
   ])
-  // Picking it records what picking "JSON (Recommended)" recorded before: the choice's own label.
+  // Picking it records the choice's own label, and which option it was.
   const [picked] = fieldOf(logs).options
-  expect(replyOf({ [`${KEY_PREFIX}q2`]: picked!.value }, "ses_a")).toEqual([{ sessionID: "ses_a", answers: [{ id: "q2", answer: "JSON (Recommended)" }], dismissed: [] }])
+  expect(replyOf({ [`${KEY_PREFIX}q2`]: picked!.value }, "ses_a")).toEqual([{ sessionID: "ses_a", answers: [{ id: "q2", answer: "JSON (Recommended)", picked: 1 }], dismissed: [] }])
 })
 
 test("an assumption that starts with a choice's label marks that choice; one naming none stays its own option, marked", () => {
@@ -67,14 +69,23 @@ test("an assumption that starts with a choice's label marks that choice; one nam
     askedAt: AT,
   })
   expect(fieldOf(port("8080, the dev default")).options).toEqual([
-    { value: "8080", label: "8080 (assumed)" },
-    { value: "3000", label: "3000" },
+    { value: pick(1, "8080"), label: "8080 (assumed)" },
+    { value: pick(0, "3000"), label: "3000" },
   ])
   expect(fieldOf(port("Use whichever is free")).options).toEqual([
     { value: "Use whichever is free", label: "Use whichever is free (assumed)" },
-    { value: "3000", label: "3000" },
-    { value: "8080", label: "8080" },
+    { value: pick(0, "3000"), label: "3000" },
+    { value: pick(1, "8080"), label: "8080" },
   ])
+})
+
+test("a reply says which option was picked, a note kept in its text; the same words typed are no pick", () => {
+  const key = fieldOf(cache).key
+  const given = (value: string) => replyOf({ [key]: value }, "ses_a")?.flatMap((reply) => reply.answers)
+  expect(given(pick(0, "Redis"))).toEqual([{ id: "q1", answer: "Redis", picked: 0 }])
+  // The host appends a note to the value of the option it is on.
+  expect(given(`${pick(0, "Redis")} (note: on the shared box)`)).toEqual([{ id: "q1", answer: "Redis (note: on the shared box)", picked: 0 }])
+  expect(given("Redis")).toEqual([{ id: "q1", answer: "Redis" }])
 })
 
 test("a form holds every open question of the session, oldest first", () => {

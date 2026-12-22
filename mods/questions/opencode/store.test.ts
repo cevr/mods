@@ -68,17 +68,29 @@ test("a plugin's question keeps who asked it, and under which key, across a read
 })
 
 const entries = new Map<string, Schema.Json>()
-const kept = [{ id: "q1", question: "Drop part 2?", answer: "Drop it", at: 5 }, { id: "q2", question: "And 3?", answer: "Yes", at: 6 }]
+const kept = [{ id: "q1", question: "Drop part 2?", answer: "Drop it", at: 5 }, { id: "q2", question: "And 3?", answer: "Yes", at: 6, commitment: "part-3", closes: true as const }]
+/** A question that names a commitment, one option closing it, answered by that pick. */
+const closing = {
+  id: "q3",
+  sessionID: "ses_a",
+  question: "And 4?",
+  commitment: "part-4",
+  options: [{ label: "Drop it", closes: true }, { label: "Keep it", description: "one more week" }],
+  assume: "Keep it",
+  askedAt: 7,
+  answered: { answer: "Drop it", delivery: "msg_1", at: 8, closes: true as const },
+}
 
 /** One store writes the kept answers; a fresh one over the same storage, as after a restart, reads them. */
-const written = QuestionStore.use((store) => store.writeIf("ses_a", { next: 3, rows: [], kept }, Option.none())).pipe(Effect.provide(layer(storage(entries))))
+const written = QuestionStore.use((store) => store.writeIf("ses_a", { next: 4, rows: [closing], kept }, Option.none())).pipe(Effect.provide(layer(storage(entries))))
 const readBack = QuestionStore.use((store) => store.read("ses_a")).pipe(Effect.provide(layer(storage(entries))))
 
 simulationTest(
-  "the owner's kept answers outlive the store: a fresh store over the same storage reads them, stored as their four fields",
+  "the owner's kept answers outlive the store: a fresh store over the same storage reads them, and a row's commitment and closing option, as they were written",
   Effect.map(Effect.andThen(written, readBack), (read) => {
     expect(read.kept).toEqual(kept)
-    expect(entries.get(keyOf("ses_a"))).toEqual({ next: 3, rows: [], rev: 1, kept })
+    expect(read.rows).toEqual([closing])
+    expect(entries.get(keyOf("ses_a"))).toEqual({ next: 4, rows: [closing], rev: 1, kept })
   }),
 )
 simulationTest(

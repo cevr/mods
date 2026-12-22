@@ -26,7 +26,7 @@ import { it } from "effect-bun-test"
 import { answerOf, CommitmentsInput, FIELDS } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import type { ReferentInput } from "@dotfiles/opencode-orchestrate/reasons"
-import { answer, asked, DOC, drawn, EVIDENCE, HEADING, missing, type Pick, random, READS, reasons, RECEIPT, ROOT, SETUP, T0, world } from "./commitments-calls.fixture.ts"
+import { answer, asked, DOC, drawn, dropAsk, EVIDENCE, HEADING, missing, type Pick, picks, random, READS, reasons, RECEIPT, ROOT, SETUP, T0, types, world } from "./commitments-calls.fixture.ts"
 import { CommitmentRecord, Evidence } from "@dotfiles/opencode-orchestrate/service"
 
 /** The words a refusal says (commitments-tool.ts FIRST_STEP, THEN, NO_CALL), spelled here so the law reads the words a caller reads. */
@@ -254,44 +254,20 @@ describe("the cases the verifiers proved", () => {
     ),
   )
 
-  it.effect("I2-1, as the root's evidence: his answer about another commitment is never offered by the help, and his no about it holds only it", () =>
+  it.effect("his answer about one commitment is never offered for another, holds only its own, and closes no other", () =>
     onRecord(
       Effect.gen(function* () {
-        expect((yield* call({ action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o4", title: "the owner asked for the dock row" }, { id: "o5", title: "the owner asked for the badge" }] }, T0)).ok).toBe(true)
-        answer("ses_root:q1", "May I drop o4: the owner asked for the dock row?", T0 + 60_000, "no, keep it")
+        expect((yield* call({ action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id: "o4", title: "the dock row" }, { id: "o5", title: "the banner o4 sits in" }] }, T0)).ok).toBe(true)
+        // The question's words name both; its field names o4 alone.
+        answer("ses_root:q1", { question: "May I drop o4, or o5 with it?", commitment: Option.some("o4") }, T0 + 60_000, types("yes, drop both"))
         const helped = yield* call({ action: "decide", id: "o5", why: "the owner dropped it" }, T0 + 90_000)
         expect(helped.text).not.toContain('id: "q1"')
         const held = yield* call({ action: "decide", id: "o4", why: "the owner dropped it", referent: { kind: "commitment", id: "o5" } }, T0 + 90_000)
-        expect([held.ok, held.text]).toEqual([false, expect.stringContaining('his latest answer about o4 (ses_root:q1) is "no, keep it", not a yes')])
+        expect([held.ok, held.text]).toEqual([false, expect.stringContaining('his latest answer about o4 (ses_root:q1) is "yes, drop both", not his pick of an option that closes o4')])
         const cited = yield* call({ action: "decide", id: "o5", why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "owner-question", id: "q1" } }, T0 + 91_000)
-        expect([cited.ok, cited.text]).toEqual([true, expect.stringContaining("o5 closed by decision, guarantee owner-question/ses_root:q1")])
-      }),
-    ),
-  )
-  it.effect("his no holds a commitment only when the question names its id: a title inside another's question, or an id that begins another's, is not it", () =>
-    onRecord(
-      Effect.gen(function* () {
-        const pairs: ReadonlyArray<readonly [string, string, string, string]> = [
-          ["o6", "the banner", "o7", "the banner row"],
-          ["o8", "the dock", "o80", "a wider tray"],
-          ["o9", "row", "p1", "the narrow row of the dock"],
-        ]
-        let at = T0
-        let asked = 0
-        for (const [id, title, other, otherTitle] of pairs) {
-          expect((yield* call({ action: "add", source_kind: "owner-ask", source_ref: "ses_root/msg_1", parts: [{ id, title }, { id: other, title: otherTitle }] }, at)).ok).toBe(true)
-          asked += 1
-          const question = `q${asked}`
-          answer(`ses_root:${question}`, `May I drop ${other}: ${otherTitle}?`, at + 60_000, "no")
-          const helped = yield* call({ action: "decide", id, why: "the owner dropped it" }, at + 90_000)
-          expect({ id, ok: helped.ok }).toEqual({ id, ok: false })
-          expect(helped.text).not.toContain(`id: "${question}"`)
-          const held = yield* call({ action: "decide", id: other, why: "the owner dropped it", referent: { kind: "commitment", id } }, at + 90_000)
-          expect([other, held.ok, held.text]).toEqual([other, false, expect.stringContaining(`his latest answer about ${other} (ses_root:${question}) is "no"`)])
-          const own = yield* call({ action: "decide", id, why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "owner-question", id: question } }, at + 91_000)
-          expect([id, own.ok, own.text]).toEqual([id, true, expect.stringContaining(`${id} closed by decision`)])
-          at += 200_000
-        }
+        expect([cited.ok, cited.text]).toEqual([false, expect.stringContaining("the owner question ses_root:q1 is answered, but not by his pick of an option that closes o5")])
+        const own = yield* call({ action: "decide", id: "o5", why: "the owner dropped it", referent: { kind: "commitment", id: "o4" } }, T0 + 92_000)
+        expect(own.ok).toBe(true)
       }),
     ),
   )
@@ -352,11 +328,11 @@ describe("the cases the verifiers proved", () => {
     ),
   )
 
-  it.effect("I2b: with an owner question he answered about it, the refusal's call is the decide citing it, and it passes", () =>
+  it.effect("I2b: with an owner question he closed it on, the refusal's call is the decide citing it, and it passes", () =>
     onRecord(
       Effect.gen(function* () {
         expect((yield* call(plan, T0)).ok).toBe(true)
-        answer("ses_root:q1", "May I drop p3: three?", T0 + 60_000)
+        answer("ses_root:q1", dropAsk("p3", "three"), T0 + 60_000, picks("p3"))
         const input = { action: "decide", id: "p3", why: "the owner said drop it" }
         const refused = yield* call(input, T0 + 90_000)
         expect(refused.ok).toBe(false)

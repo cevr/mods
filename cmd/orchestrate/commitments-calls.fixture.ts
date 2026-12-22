@@ -2,8 +2,8 @@
 // seeded generator, the setups, every action's full call, and the owner's questions the questions plugin holds, some
 // answered about this commitment and some about another.
 import { Array as Arr, Effect, Option, type Schema } from "effect"
-import { ACTIONS, type AnsweredSeen, type MessageSeen, type QuestionRead, type Reads, REQUIRED, userTurnOf } from "@dotfiles/opencode-orchestrate/commitments-tool"
-import { type DocumentRead, evidenceOf, REASON_CLASSES, REFERENT_KINDS, type ReceiptSeen, type ReferentInput, EVIDENCE_ROOT } from "@dotfiles/opencode-orchestrate/reasons"
+import { ACTIONS, type AnsweredSeen, type MessageSeen, type Reads, REQUIRED, userTurnOf } from "@dotfiles/opencode-orchestrate/commitments-tool"
+import { type DocumentRead, evidenceOf, REASON_CLASSES, REFERENT_KINDS, type QuestionSeen, type ReceiptSeen, type ReferentInput, EVIDENCE_ROOT } from "@dotfiles/opencode-orchestrate/reasons"
 import { printable } from "@dotfiles/opencode-orchestrate/printable"
 
 export const T0 = Date.parse("2026-12-15T10:00:00.000Z")
@@ -17,18 +17,39 @@ export const RECEIPTS: ReadonlyMap<string, ReceiptSeen> = new Map([[RECEIPT, { p
 export const DOCUMENTS: ReadonlyMap<string, DocumentRead> = new Map([document(DOC, ["one-writer", "inv-2", HEADING]), document("README.md", ["scratch-project"])])
 export const EVIDENCE = evidenceOf(RECEIPTS, DOCUMENTS)
 
-type Held = QuestionRead & { readonly question: string }
+/** What he is asked: the question's words, and the commitment its closing option closes (none: a question that closes nothing). */
+export interface About {
+  readonly question: string
+  readonly commitment: Option.Option<string>
+}
+/** The question that asks to drop `id`, naming it as its field. */
+export const dropAsk = (id: string, title: string): About => ({ question: `May I drop ${id}: ${title}?`, commitment: Option.some(id) })
+/** A question that closes nothing, whatever its words name. */
+export const plainAsk = (question: string): About => ({ question, commitment: Option.none() })
+
+/** His answer: its text, and whether it is his pick of the option that closes the question's commitment. */
+export interface Said {
+  readonly answer: string
+  readonly closes: boolean
+}
+/** His pick of the closing option of a drop ask of `id`. */
+export const picks = (id: string): Said => ({ answer: `Yes, drop ${id}`, closes: true })
+/** His pick of the option that keeps `id`. */
+export const keeps = (id: string): Said => ({ answer: `No, keep ${id}`, closes: false })
+/** Words he typed, whatever they say. */
+export const types = (answer: string): Said => ({ answer, closes: false })
+
+type Held = QuestionSeen & About
 /** The owner's questions as the questions plugin holds them now: what a decide reads, and what a refusal's help lists. */
 export const world = { questions: new Map<string, Held>() }
-const held = (id: string, question: string, answered: boolean): readonly [string, Held] => [
-  `ses_root:${id}`,
-  { ref: `ses_root:${id}`, question, answered: Option.as(Option.liftPredicate(answered, Boolean), { answer: approvingOf(question), at: T0 + 60_000 }) },
-]
-/**
- * His answer approving the drop a question asks: the drop ask's approving option ("Yes, drop <id>") when it is asked in
- * the drop ask's words, else words that approve nothing.
- */
-const approvingOf = (question: string): string => Option.getOrElse(Option.map(Option.fromNullishOr(/^May I drop ([A-Za-z0-9._-]+): .+\?$/.exec(question)), (named) => `Yes, drop ${named[1]}`), () => "yes, drop it")
+const heldOf = (ref: string, about: About, said: Option.Option<Said & { readonly at: number }>): Held => ({
+  ...about,
+  ref,
+  answered: Option.map(said, ({ answer, closes, at }) => ({ answer, at, closes: Option.filter(about.commitment, () => closes) })),
+})
+/** He answers `about`, asked as `ref`, at `at`. */
+export const answer = (ref: string, about: About, at: number, said: Said) => world.questions.set(ref, heldOf(ref, about, Option.some({ ...said, at })))
+const asks = (id: string, about: About, said: Option.Option<Said>): readonly [string, Held] => [`ses_root:${id}`, heldOf(`ses_root:${id}`, about, Option.map(said, (each) => ({ ...each, at: T0 + 60_000 })))]
 /**
  * The questions a run starts with: none, or a draw of q1 (about the owner's o1), q5 (about the owner's o2) and q3
  * (about the plan's p3), answered, and q2, open.
@@ -37,12 +58,16 @@ export const asked = (pick: (below: number) => number) => {
   const answering = pick(2) === 0
   world.questions = new Map(
     Arr.filter(
-      [held("q1", "May I drop o1: the dock row?", true), held("q5", "May I drop o2: the badge?", true), held("q3", "May I drop p3?", true), held("q2", "Which port?", false)],
+      [
+        asks("q1", dropAsk("o1", "the dock row"), Option.some(picks("o1"))),
+        asks("q5", dropAsk("o2", "the badge"), Option.some(picks("o2"))),
+        asks("q3", dropAsk("p3", "three"), Option.some(picks("p3"))),
+        asks("q2", plainAsk("Which port?"), Option.none()),
+      ],
       () => answering && pick(3) !== 0,
     ),
   )
 }
-export const answer = (ref: string, question: string, at: number, given: string = approvingOf(question)) => world.questions.set(ref, { ref, question, answered: Option.some({ answer: given, at }) })
 export const MESSAGES: ReadonlyArray<MessageSeen> = [{ id: "msg_1", type: "user", text: "ship the dock row", at: T0 - 1000 }]
 export const READS: Reads = {
   facts: () => Effect.succeed({ now: T0, onMain: new Set(), gone: new Set() }),
@@ -50,7 +75,7 @@ export const READS: Reads = {
   checkout: "/nonexistent/refusal-examples",
   question: (ref) => Effect.sync(() => Option.fromUndefinedOr(world.questions.get(ref))),
   turn: (ref) => Effect.succeed(userTurnOf(MESSAGES, ROOT.id, ref)),
-  answered: Effect.sync(() => [...world.questions.values()].flatMap((each): ReadonlyArray<AnsweredSeen> => Option.match(each.answered, { onNone: () => [], onSome: ({ at }) => [{ ref: each.ref, question: each.question, at }] }))),
+  answered: Effect.sync(() => [...world.questions.values()].flatMap((each): ReadonlyArray<AnsweredSeen> => Option.match(each.answered, { onNone: () => [], onSome: ({ at }) => [{ ref: each.ref, commitment: each.commitment, at }] }))),
 }
 
 /** mulberry32: a seeded generator. */

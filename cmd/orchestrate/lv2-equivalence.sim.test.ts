@@ -192,12 +192,12 @@ seeded(
       )
       expect(refusedAsk.error).toBe(true)
 
-      // The drop ask of c-alpha (added below), in the commitments tool's words: his approving pick closes it.
+      // The drop ask of c-alpha (added below), naming it as its field: his approving pick closes it.
       const title = `Dual-write batch-${below(random, 100)}`
       const qPrompt = `May I drop c-alpha: ${title}?`
       const asked = yield* run.world.tool(root, "ask_user_async", {
         questions: [
-          { question: qPrompt, options: [{ label: "Yes, drop c-alpha" }, { label: "No, keep c-alpha" }], assume: "No, keep c-alpha" },
+          { question: qPrompt, commitment: "c-alpha", options: [{ label: "Yes, drop c-alpha", closes: true }, { label: "No, keep c-alpha" }], assume: "No, keep c-alpha" },
           { question: "Keep telemetry?", assume: "yes" },
         ],
       })
@@ -247,7 +247,7 @@ seeded(
       // Step 4: answer q1, dismiss q2, decide commitment c-alpha on answered q1, mark queue done.
       yield* run.world.rpc(QUESTIONS.id, "answer", {
         sessionID: root,
-        answers: [{ id: "q1", answer: "Yes, drop c-alpha" }],
+        answers: [{ id: "q1", answer: "Yes, drop c-alpha", picked: 0 }],
       })
       yield* run.world.until(run.settled, 60_000)
       yield* run.world.rpc(QUESTIONS.id, "dismiss", { sessionID: root, id: "q2" })

@@ -83,22 +83,22 @@ seeded("an owner-answer add is refused, and nothing stored, when the questions p
   ),
 )
 
-seeded("a refused decide offers the decide citing the owner's answered question about it, read from the questions plugin, and it passes", ({ seed, expect }) =>
+seeded("a refused decide offers the decide citing the owner's closing pick about it, read from the questions plugin, and it passes", ({ seed, expect }) =>
   onRecord(seed, (run) =>
     Effect.gen(function* () {
       yield* run.world.load(Plugins.questions, { directory: WORK })
       const root = yield* run.world.session(WORK)
       const plan = yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] })
       expect(plan.error).toBe(false)
-      // A question about p3; his "no" to it holds p3 open, then his yes to a later one lifts that.
-      const ask = { question: "May I drop p3: three?", options: [{ label: "Yes, drop p3" }, { label: "No, keep p3" }], assume: "No, keep p3" }
+      // A question about p3; the closing option's own words, typed, hold p3 open, then his pick of it on a later one closes.
+      const ask = { question: "May I drop p3: three?", commitment: "p3", options: [{ label: "Yes, drop p3", closes: true }, { label: "No, keep p3" }], assume: "No, keep p3" }
       yield* run.world.tool(root, "ask_user_async", { questions: [ask] })
-      yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q1", answer: "no, keep it" }] })
+      yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q1", answer: "Yes, drop p3" }] })
       const kept = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q1" } })
-      expect([kept.error, kept.text]).toEqual([true, expect.stringContaining(`his latest answer about p3 (${root}:q1) is "no, keep it", not a yes, and his no is never overridden`)])
+      expect([kept.error, kept.text]).toEqual([true, expect.stringContaining(`his latest answer about p3 (${root}:q1) is "Yes, drop p3", not his pick of an option that closes p3`)])
       expect(kept.text).not.toContain("ask_user_async({")
       yield* run.world.tool(root, "ask_user_async", { questions: [ask] })
-      yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q2", answer: "Yes, drop p3" }] })
+      yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q2", answer: "Yes, drop p3", picked: 0 }] })
       const refused = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it" })
       expect(refused.error).toBe(true)
       expect(refused.text).toContain('A call that passes: commitments({ action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q2" } })')

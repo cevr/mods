@@ -1,11 +1,11 @@
 // The law of the root's close (the owner's ruling, 2026-12-20: the orchestrator drops what it can drop, no question
 // to the owner first). The root closes any commitment, the owner's included, with decide, a why of a few words and a
 // referent that is evidence: another commitment, a receipt the reader reads, a unit of the run, a commit git has on the
-// default branch, or an owner question he answered. No ask of the owner is demanded and no question's wording matters.
+// default branch, or an owner question on which he picked the option that closes it. No ask of the owner is demanded.
 // A decide with no why, a one-word why or no evidence is refused naming the field, before any write. Each close of an
 // owner's commitment is recorded (who, when, why, evidence) and shown on the notices line, and a reopen puts it back as
-// it was, its history kept. What stays: when the owner was asked about that commitment and his latest answer is not a
-// yes, the root's decide is refused until he answers yes. Also here: a defer takes review_by, an assign that names no
+// it was, its history kept. What stays: when the owner was asked about that commitment and his latest answer is not his
+// pick of an option that closes it, the root's decide is refused until he picks one. Also here: a defer takes review_by, an assign that names no
 // waits keeps the ones it had, and a unit of the run is a referent.
 import { describe, expect } from "bun:test"
 import { Effect, Exit, Layer, Option, Schema } from "effect"
@@ -15,7 +15,7 @@ import * as MemoryRecord from "@dotfiles/opencode-orchestrate/memory/record"
 import { CommitmentRecord, Evidence } from "@dotfiles/opencode-orchestrate/service"
 import { isoOf } from "@dotfiles/opencode-orchestrate/record"
 import { standingOf } from "@dotfiles/opencode-orchestrate/standing"
-import { answer, EVIDENCE, READS, RECEIPT, ROOT, T0, world } from "./commitments-calls.fixture.ts"
+import { answer, dropAsk, EVIDENCE, picks, plainAsk, READS, RECEIPT, ROOT, T0, types, world } from "./commitments-calls.fixture.ts"
 
 const RECORD = Layer.merge(MemoryRecord.layer, Layer.succeed(Evidence, EVIDENCE))
 const decode = Schema.decodeUnknownSync(CommitmentsInput)
@@ -122,22 +122,22 @@ describe("only the root closes; the owner sees each close of his and can undo it
   )
 })
 
-describe("the owner's no is never overridden", () => {
-  it.effect("asked about it and his latest answer not a yes, the decide is refused; his later yes lifts it", () =>
+describe("an answer of his that is no closing pick holds it", () => {
+  it.effect("asked about it and his latest answer typed, the decide is refused; his later pick lifts it", () =>
     Effect.provide(
       Effect.gen(function* () {
         yield* setup
-        answer("ses_root:q1", "Is o1 still wanted, or may I drop it?", T0 + 60_000, "no, keep it")
+        answer("ses_root:q1", dropAsk("o1", "the dock row"), T0 + 60_000, types("yes, drop it"))
         for (const referent of [{ kind: "commitment", id: "p1" }, { kind: "owner-question", id: "q1" }] as const) {
           const seen = yield* call({ action: "decide", id: "o1", why: WHY, referent })
-          expect([seen.ok, seen.text]).toEqual([false, expect.stringContaining('his latest answer about o1 (ses_root:q1) is "no, keep it", not a yes')])
+          expect([seen.ok, seen.text]).toEqual([false, expect.stringContaining('his latest answer about o1 (ses_root:q1) is "yes, drop it", not his pick of an option that closes o1')])
           expect((yield* row("o1"))?.state).toBe("open")
         }
         // A question not about it changes nothing; a plan part he was never asked about closes.
-        answer("ses_root:q2", "Which port?", T0 + 70_000, "no")
+        answer("ses_root:q2", plainAsk("Which port?"), T0 + 70_000, types("no"))
         expect((yield* call({ action: "decide", id: "p3", why: WHY, referent: { kind: "commitment", id: "p1" } })).ok).toBe(true)
-        // Asked again, his later yes, in any words, lifts it.
-        answer("ses_root:q3", "May I close o1 now that it shipped?", T0 + 80_000, "yes")
+        // Asked again, his pick of the closing option lifts it.
+        answer("ses_root:q3", dropAsk("o1", "the dock row"), T0 + 80_000, picks("o1"))
         const yes = yield* call({ action: "decide", id: "o1", why: WHY, referent: { kind: "owner-question", id: "q3" } })
         expect([yes.ok, yes.text]).toEqual([true, expect.stringContaining("o1 closed by decision")])
       }),

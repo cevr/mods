@@ -1,10 +1,10 @@
 // @reads all
 // @reads-reason computed read at mods/orchestrate/sqlite/record.ts: if (yield* fs.exists(day)) return
 // The owner-question pointer's law, over seeded sequences of ask / answer (delivered or not) / dismiss / withdraw /
-// decide / defer / reopen in one root session: a decide whose guarantee points at a question the owner answered (in any
-// words, about any commitment: the root's evidence) closes the commitment, which no list of open ones shows after, and
-// keeps the answer as it stood, unless his latest answer about that commitment is not a yes (his no holds it); one pointing at an open,
-// withdrawn, dismissed or unknown question never closes; a defer waits only on an open one; a reopen restores the
+// decide / defer / reopen in one root session: a decide whose guarantee points at an owner question closes the commitment
+// only when the owner picked the option that closes it on a question whose field names it, and keeps the answer as it
+// stood; another option, or words he typed (the closing option's own label among them), close nothing, and as his latest
+// answer about it they hold it. One pointing at an open, withdrawn, dismissed or unknown question never closes; a defer waits only on an open one; a reopen restores the
 // commitment with its history kept; and after a restart of the store (a new connection on the same file) each
 // decision still reads with its question's ref and the owner's answer.
 //
@@ -13,9 +13,10 @@
 import { expect } from "bun:test"
 import { Array as Arr, Effect, Layer, Match, Option, Result } from "effect"
 import { fold } from "@dotfiles/decider/decider"
-import { AnswerQuestions, Ask, Delivered, Dismiss, EMPTY, ownerQuestionOf, Questions, type Command as QuestionCommand, type Sheet } from "@dotfiles/opencode-questions/question"
-import { answeredInput, questionSeenOf } from "@dotfiles/opencode-orchestrate/asking"
-import { answerOf, type CommitmentsInput, historyAnswer, isYes, type Reads } from "@dotfiles/opencode-orchestrate/commitments-tool"
+import { AnswerQuestions, Ask, Delivered, Dismiss, EMPTY, type Given, keptIn, openOf, ownerQuestionOf, questionOf, Questions, type Command as QuestionCommand, type Sheet } from "@dotfiles/opencode-questions/question"
+import { fieldOf, replyOf } from "@dotfiles/opencode-questions/form"
+import { answeredInput, keptSeenOf, questionSeenOf } from "@dotfiles/opencode-orchestrate/asking"
+import { answerOf, type CommitmentsInput, historyAnswer, type Reads } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import { noEvidence } from "@dotfiles/opencode-orchestrate/reasons"
 import { CommitmentRecord } from "@dotfiles/opencode-orchestrate/service"
 import * as Sqlite from "@dotfiles/opencode-orchestrate/sqlite/record"
@@ -42,7 +43,7 @@ const random = (seed: number) => {
 }
 
 /** What the model holds of a question: open, answered (with the answer) or gone unanswered (withdrawn, dismissed, dropped). */
-type Held = { readonly state: "open"; readonly about: string } | { readonly state: "answered"; readonly answer: string; readonly about: string; readonly at: number } | { readonly state: "gone" }
+type Held = { readonly state: "open"; readonly about: string } | { readonly state: "answered"; readonly answer: string; readonly closes: boolean; readonly about: string; readonly at: number } | { readonly state: "gone" }
 /** A commitment as the model holds it: its state, and the question ref and answer a decision closed it on. */
 type Row = { readonly state: "open" } | { readonly state: "decided"; readonly on: string; readonly answer: string }
 
@@ -77,11 +78,11 @@ const readsOf = (world: World): Reads => ({
     return Effect.succeed(Option.flatMap(Option.liftPredicate(ownerQuestionOf(world.sheet, id), () => sessionID === ROOT), (read) => questionSeenOf(ref, read)))
   },
   // The session's answered questions, as the questions plugin keeps them.
-  answered: Effect.sync(() => [...world.questions].flatMap(([id, held]) => Match.value(held).pipe(Match.when({ state: "answered" }, (each) => [{ ref: `${ROOT}:${id}`, question: askOf(each.about), at: each.at }]), Match.orElse(() => [])))),
+  answered: Effect.sync(() => keptSeenOf(ROOT, { answered: keptIn(world.sheet) })),
 })
 
-/** The question a walk asks about `about`. */
-const askOf = (about: string) => `May I drop ${about}: Owed ${about}?`
+/** The question a walk asks about `about`: its words name every commitment, so only its field says which. */
+const askOf = (about: string) => `Of ${IDS.join(", ")}, may I drop number ${IDS.findIndex((id) => id === about) + 1}?`
 
 const call = (world: World, input: CommitmentsInput) => Effect.result(answerOf(input, ACTOR, world.now, readsOf(world)))
 const textOf = (done: Result.Result<string, unknown>): string => Result.getOrElse(done, () => "")
@@ -98,9 +99,9 @@ const agrees = (world: World) =>
 const ask = (world: World) =>
   Effect.gen(function* () {
     world.asked += 1
-    // The drop ask of a commitment the generator picks, in the commitments tool's words.
+    // The drop ask of a commitment the generator picks.
     const about = IDS[world.pick(IDS.length)] ?? "drop-a"
-    yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: askOf(about), options: [{ label: `Yes, drop ${about}` }, { label: `No, keep ${about}` }], assume: `No, keep ${about}` }], withdraw: [] }))
+    yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: askOf(about), commitment: about, options: [{ label: `Yes, drop ${about}`, closes: true }, { label: `No, keep ${about}` }], assume: `No, keep ${about}` }], withdraw: [] }))
     // Asked again, the open one with the same words gives way to it: gone unanswered.
     for (const [id, held] of world.questions) if (held.state === "open" && held.about === about) world.questions.set(id, { state: "gone" })
     world.questions.set(`q${world.asked}`, { state: "open", about })
@@ -109,15 +110,30 @@ const ask = (world: World) =>
     for (const [id] of open.slice(0, Math.max(0, open.length - 8))) world.questions.set(id, { state: "gone" })
   })
 
+/** What his /answer form gives for `id`: the option labelled `label` picked, or `label` typed. */
+const inForm = (world: World, id: string, said: { readonly label: string; readonly picked: boolean }): ReadonlyArray<Given> =>
+  Option.match(Arr.findFirst(openOf(world.sheet.rows), (row) => row.id === id), {
+    onNone: () => [{ id, answer: said.label }],
+    onSome: (row) => {
+      const field = fieldOf(questionOf(row))
+      const option = Option.filter(Arr.findFirst(field.options, (each) => each.label.startsWith(said.label)), () => said.picked)
+      const value = Option.getOrElse(Option.map(option, (each) => each.value), () => said.label)
+      return (replyOf({ [field.key]: value }, ROOT) ?? []).flatMap((reply) => reply.answers)
+    },
+  })
+
 /** The owner answers `id`; half the time its letter is delivered and the row goes, which the kept answer must outlive. */
 const answer = (world: World, id: string, held: Option.Option<Held>) =>
   Effect.gen(function* () {
     const about = Option.getOrElse(Option.flatMap(held, (each) => Match.value(each).pipe(Match.when({ state: "gone" }, () => Option.none<string>()), Match.orElse((asked) => Option.some(asked.about)))), () => "drop-a")
-    // His pick of the approving option, of the keeping one, or words of his own.
-    const given = [`Yes, drop ${about}`, `No, keep ${about}`, `Drop it (${world.step})`][world.pick(3)] ?? ""
+    // His pick of the closing option or of the keeping one in the form, or words he typed there, the closing label among them.
+    const made = [`Yes, drop ${about}`, `No, keep ${about}`].map((label) => ({ label, picked: true }))
+    const said = [...made, { label: `Yes, drop ${about}`, picked: false }, { label: `Drop it (${world.step})`, picked: false }][world.pick(4)] ?? { label: "", picked: false }
+    const given = said.label
+    const closes = said.picked && given === `Yes, drop ${about}`
     const delivery = `d${String(world.step).padStart(4, "0")}`
-    yield* applied(world, AnswerQuestions.make({ answers: [{ id, answer: given }], delivery }))
-    if (stateOf(held) === "open") world.questions.set(id, { state: "answered", answer: given, about, at: world.now })
+    yield* applied(world, AnswerQuestions.make({ answers: inForm(world, id, said), delivery }))
+    if (stateOf(held) === "open") world.questions.set(id, { state: "answered", answer: given, closes, about, at: world.now })
     if (world.pick(2) === 0) yield* applied(world, Delivered.make({ delivery }))
   })
 
@@ -132,18 +148,20 @@ const decide = (world: World, target: string, id: string, held: Option.Option<He
     const ref = `${ROOT}:${id}`
     const open = world.rows.get(target)?.state === "open"
     const done = yield* call(world, { action: "decide", id: target, why: "the owner dropped it", reason_class: "guarantee", referent: { kind: "owner-question", id: [id, ref][world.pick(2)] ?? id } })
-    // Any answer of his is evidence; his latest answer about the target, when it is not a yes, holds it.
+    // Only his closing pick about the target is evidence; his latest answer about it, when it is anything else, holds it.
     const answered = Option.filter(held, (each) => each.state === "answered")
     const about = [...world.questions.values()].flatMap((each) => Match.value(each).pipe(Match.when({ state: "answered" }, (given) => Arr.filter([given], () => given.about === target)), Match.orElse(() => [])))
-    const no = Option.exists(Arr.last(about.toSorted((a, b) => a.at - b.at)), (latest) => !isYes(latest.answer))
+    const no = Option.exists(Arr.last(about.toSorted((a, b) => a.at - b.at)), (latest) => !latest.closes)
+    const closing = Option.exists(answered, (each) => each.state === "answered" && each.about === target && each.closes)
     if (open) reached.add(`decide on ${stateOf(held)}`)
     if (open && Option.isSome(answered) && no) reached.add("decide held by his no")
-    expect(Result.isSuccess(done)).toBe(open && Option.isSome(answered) && !no)
-    Option.map(Option.filter(answered, () => open && !no), (each) => world.rows.set(target, { state: "decided", on: ref, answer: Match.value(each).pipe(Match.when({ state: "answered" }, (given) => given.answer), Match.orElse(() => "")) }))
+    if (open && !no && Option.isSome(answered) && !closing) reached.add("decide on an answer that closes nothing of it")
+    expect(Result.isSuccess(done)).toBe(open && closing && !no)
+    Option.map(Option.filter(answered, () => open && closing && !no), (each) => world.rows.set(target, { state: "decided", on: ref, answer: Match.value(each).pipe(Match.when({ state: "answered" }, (given) => given.answer), Match.orElse(() => "")) }))
     // A refusal on an open commitment names the question's ref, or his no.
     const words = String(Result.getFailure(done).pipe(Option.getOrElse(() => "")))
-    if (open && no) expect(words).toContain("not a yes, and his no is never overridden")
-    else if (open && Option.isNone(answered)) expect(words).toContain(ref)
+    if (open && no) expect(words).toContain(`not his pick of an option that closes ${target}`)
+    else if (open && !closing) expect(words).toContain(ref)
     yield* agrees(world)
   })
 
@@ -222,11 +240,11 @@ const seeded = (seed: number) =>
   )
 
 simulationTest(
-  "an owner question closes a commitment only once the owner answered it, and the decision outlives a restart",
+  "an owner question closes a commitment only once the owner picked the option that closes it, and the decision outlives a restart",
   Effect.gen(function* () {
     const closed = yield* Effect.forEach(Array.from({ length: SEEDS }, (_, seed) => seed + 1), seeded)
     expect(closed.reduce((sum, each) => sum + each, 0)).toBeGreaterThan(0)
-    expect([...reached].toSorted()).toEqual(["decide held by his no", "decide on answered", "decide on gone", "decide on open", "decide on unknown", "defer on answered", "defer on gone", "defer on open", "defer on unknown", "reopen"])
+    expect([...reached].toSorted()).toEqual(["decide held by his no", "decide on an answer that closes nothing of it", "decide on answered", "decide on gone", "decide on open", "decide on unknown", "defer on answered", "defer on gone", "defer on open", "defer on unknown", "reopen"])
   }),
 )
 
@@ -242,7 +260,7 @@ simulationTest(
     yield* applied(world, Ask.make({ sessionID: ROOT, questions: [], withdraw: ["q3"] }))
     expect([1, 2, 3, 4].map((n) => ownerQuestionOf(world.sheet, `q${n}`).state)).toEqual(["answered", "unknown", "unknown", "unknown"])
     expect(ownerQuestionOf(world.sheet, "q1")).toEqual({ state: "answered", id: "q1", question: "A?", answer: "drop", at: T0 + 1 })
-    expect(questionSeenOf(`${ROOT}:q1`, ownerQuestionOf(world.sheet, "q1"))).toEqual(Option.some({ ref: `${ROOT}:q1`, question: "A?", answered: Option.some({ answer: "drop", at: T0 + 1 }) }))
+    expect(questionSeenOf(`${ROOT}:q1`, ownerQuestionOf(world.sheet, "q1"))).toEqual(Option.some({ ref: `${ROOT}:q1`, answered: Option.some({ answer: "drop", at: T0 + 1, closes: Option.none() }) }))
     expect(questionSeenOf(`${ROOT}:q3`, ownerQuestionOf(world.sheet, "q3"))).toEqual(Option.none())
     expect(questionSeenOf(`${ROOT}:q3`, ownerQuestionOf(asked, "q3"))).toEqual(Option.some({ ref: `${ROOT}:q3`, answered: Option.none() }))
   }),

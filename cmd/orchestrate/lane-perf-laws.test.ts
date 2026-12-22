@@ -256,6 +256,8 @@ const bootPlugin = (opts: BootOptions) =>
                 state: "answered" as const,
                 question: "May I drop open-u: land unit open-u?",
                 answer: "Yes, drop open-u",
+                commitment: "open-u",
+                closes: true as const,
                 at: T0,
               }
             }),

@@ -141,9 +141,9 @@ const approved = (world: World, ids: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     for (const [at, id] of ids.entries()) {
       world.now += 1
-      yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: `May I drop ${id}: Owed ${id}?`, options: [{ label: `Yes, drop ${id}` }, { label: `No, keep ${id}` }], assume: `No, keep ${id}` }], withdraw: [] }))
+      yield* applied(world, Ask.make({ sessionID: ROOT, questions: [{ question: `May I drop ${id}: Owed ${id}?`, commitment: id, options: [{ label: `Yes, drop ${id}`, closes: true }, { label: `No, keep ${id}` }], assume: `No, keep ${id}` }], withdraw: [] }))
       world.now += 1
-      yield* applied(world, AnswerQuestions.make({ answers: [{ id: `q${at + 2}`, answer: `Yes, drop ${id}` }], delivery: `a${at}` }))
+      yield* applied(world, AnswerQuestions.make({ answers: [{ id: `q${at + 2}`, answer: `Yes, drop ${id}`, picked: 0 }], delivery: `a${at}` }))
       yield* applied(world, Delivered.make({ delivery: `a${at}` }))
     }
   })

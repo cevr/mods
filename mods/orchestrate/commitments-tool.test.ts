@@ -6,7 +6,6 @@ import { describe, expect, test } from "bun:test"
 import { Array as Arr, Hash, Match, Option, Result, Schema, SchemaAST } from "effect"
 import {
   CUT,
-  isYes,
   type MessageSeen,
   userTurnOf,
   questionRefOf,
@@ -413,11 +412,6 @@ describe("an owner's commitment quotes his words, never the model's", () => {
     expect(questionRefOf("ses_other:q12", "ses_root")).toEqual(Option.some("ses_other:q12"))
     expect(questionRefOf("plan.md:1", "ses_root")).toEqual(Option.none())
     expect(questionRefOf("said in chat", "ses_root")).toEqual(Option.none())
-  })
-
-  test("his answer is a yes only when its first word says yes and no word says no, keep or wait", () => {
-    for (const yes of ["yes", "Yes, drop o1", "yes, drop it", "ok go", "OK", "sure, close it", "yep"]) expect([yes, isYes(yes)]).toEqual([yes, true])
-    for (const no of ["no", "No, keep o1", "no, keep it", "yes, keep it", "", "👍", "drop it", "yes but wait", "not yet", "maybe"]) expect([no, isYes(no)]).toEqual([no, false])
   })
 
   test("over generated sessions, a message cited by its ref is his word only when it is a user turn: a synthetic one (a harness note, a wake, a subagent's result, a delivered answer) or an assistant's never is", () => {
