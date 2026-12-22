@@ -10,6 +10,8 @@ import * as Ledger from "./ledger-store.ts"
 import * as UnitMoves from "./unit-moves.ts"
 import type { LedgerWrite, SessionRow } from "./ledger-store.ts"
 import { type Holds, NO_HOLDS, type Run } from "./idle.ts"
+import { Execution, executionWrites } from "./session-ends.ts"
+import { handedBack, writesOf } from "./session-reports.ts"
 import { type Actor, type Command, Command as Commands, EMPTY, fold, type RecordEvent } from "./record.ts"
 import {
   CallLog,
@@ -207,6 +209,69 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
           yield* written([...decide(apart, apartHistory, "implement"), ...decide(apart, apartHistory, "verify")])
           const phases = (rows: ReadonlyArray<Ledger.PlanStep>) => rows.map((plan) => Option.getOrNull(plan.phase))
           expect([phases(yield* store.plans(same)), phases(yield* store.plans(apart))]).toEqual([["implement"], ["implement", "verify"]])
+        }),
+      ))
+
+    // The binary's own rule (probed on the installed one): the first end of a session whose row names a run moves its unit.
+    test("a session whose row names a run moves its unit at its first end: ready to verify, changes to implement, else to waiting", () =>
+      law(
+        Effect.gen(function* () {
+          const ends = [
+            { from: "implement", verdict: Option.none<string>(), to: "waiting" },
+            { from: "implement", verdict: Option.some("ready"), to: "verify" },
+            { from: "implement", verdict: Option.some("blocked"), to: "waiting" },
+            { from: "verify", verdict: Option.none<string>(), to: "waiting" },
+            { from: "verify", verdict: Option.some("accepted"), to: "waiting" },
+            { from: "verify", verdict: Option.some("changes"), to: "implement" },
+          ] as const
+          for (const [n, { from, verdict }] of ends.entries()) {
+            const key = { ...KEY, unit: `law-end-${n}` }
+            const session = `ses_end_${n}`
+            const said = Option.match(verdict, { onNone: () => ({}), onSome: (word) => ({ verdict: word }) })
+            yield* written([
+              Ledger.unitOpen(key, Option.none(), Option.none()),
+              Ledger.unitPlan(key, from, 1),
+              Ledger.sessionReport(session, 1, "call", { ...key, round: 1, started: "2026-11-04T15:01:00.000Z" }),
+              Ledger.sessionReport(session, 2, "end", { ...said, ended: "2026-11-04T15:02:00.000Z" }),
+            ])
+          }
+          const phases = (rows: ReadonlyArray<Ledger.UnitRow>) => rows.map((row) => [row.id, row.phase, row.round])
+          const store = yield* LedgerStore
+          expect(phases(yield* store.units(KEY.repo))).toEqual(ends.map(({ to }, n) => [`law-end-${n}`, to, 1]))
+          // Only the first end moves it: a unit planned again stays where its plan put it, whatever ends next.
+          const again = { ...KEY, unit: "law-end-0" }
+          yield* written([Ledger.unitPlan(again, "implement", 2), Ledger.sessionReport("ses_end_0", 3, "end", { verdict: "ready", ended: "2026-11-04T15:03:00.000Z" })])
+          expect(phases(yield* store.units(KEY.repo))[0]).toEqual(["law-end-0", "implement", 2])
+        }),
+      ))
+
+    // What the plugin writes never sets that rule off: a role's turn may end with its work not done.
+    test("a role's end, as the plugin writes it, leaves its unit where it was; a ready hand-back moves it to verify", () =>
+      law(
+        Effect.gen(function* () {
+          const store = yield* LedgerStore
+          const at = Date.parse("2026-11-04T15:05:00.000Z")
+          const start = (unit: string, role: "implementor" | "verifier"): CallLine => ({
+            kind: "call", at: "2026-11-04T15:01:00.000Z", sessionID: "ses_root", callID: `call_${unit}`, agent: role, child: `ses_${unit}`, reason: "kept", from: "orchestrator",
+            step: { role, run: KEY.run, unit, round: 1 },
+          })
+          const ended = (unit: string) => executionWrites(WHERE, `ses_${unit}`, "ses_root", at, Execution.cases.Succeeded.make({}))
+          const said = (unit: string, role: string, verdict: string) => handedBack(WHERE, `ses_${unit}`, at, { role, unit, round: 1, verdict, file: Option.none() })
+          const opened = (unit: string, phase: Ledger.Phase) => [Ledger.unitOpen({ ...KEY, unit }, Option.none(), Option.none()), Ledger.unitPlan({ ...KEY, unit }, phase, 1)]
+          yield* written([
+            ...opened("law-silent-i", "implement"), ...writesOf(WHERE, start("law-silent-i", "implementor"), Option.none()).writes, ...ended("law-silent-i"),
+            ...opened("law-silent-v", "verify"), ...writesOf(WHERE, start("law-silent-v", "verifier"), Option.none()).writes, ...ended("law-silent-v"),
+            ...opened("law-spoken-i", "implement"), ...writesOf(WHERE, start("law-spoken-i", "implementor"), Option.none()).writes, said("law-spoken-i", "implementor", "ready"),
+            ...opened("law-spoken-v", "verify"), ...writesOf(WHERE, start("law-spoken-v", "verifier"), Option.none()).writes, said("law-spoken-v", "verifier", "accepted"),
+          ])
+          const ready = { ...KEY, unit: "law-spoken-i" }
+          yield* written(UnitMoves.moveWrites(WHERE, KEY.run, { unit: ready.unit, to: "verify", round: 1, note: "ready" }, Option.none(), yield* store.plans(ready)))
+          expect((yield* store.units(KEY.repo)).map((row) => [row.id, row.phase])).toEqual([
+            ["law-silent-i", "implement"],
+            ["law-silent-v", "verify"],
+            ["law-spoken-i", "verify"],
+            ["law-spoken-v", "verify"],
+          ])
         }),
       ))
 
