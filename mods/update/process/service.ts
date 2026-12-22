@@ -5,7 +5,7 @@ import type { Listed } from "../health.ts"
 import { Placement } from "../placement.ts"
 import { buildOf, parseRecord } from "../record.ts"
 import { Service, UpdateFailed } from "../service.ts"
-import type { Settings } from "../settings.ts"
+import { digestHealthUrl, type Settings } from "../settings.ts"
 import { treeOf } from "../trees.ts"
 import { run } from "./run.ts"
 import { describeSession, type Env, environOf, sessionHeal, type SessionHost } from "@dotfiles/opencode-wake/session-env"
@@ -229,14 +229,11 @@ export const configuredBy = (texts: ReadonlyArray<string>) => ({
   providers: providersOf(texts),
 })
 
-/** The digest page's health line on this host's loopback (the digest plugin's `GET /health`, unauthenticated there). */
-export const DIGEST_HEALTH = "http://127.0.0.1:8240/health"
-
 /**
- * The digest's health line, once its listener answers: tried for about ten seconds after the restart (the plugin
+ * The digest's health line at `url` (`digestHealthUrl`), once its listener answers: tried for about ten seconds after the restart (the plugin
  * binds as it starts), each try five seconds at most; none when it never answers 200.
  */
-export const digestHealth = (client: HttpClient.HttpClient, url: string = DIGEST_HEALTH): Effect.Effect<Option.Option<string>> =>
+export const digestHealth = (client: HttpClient.HttpClient, url: string): Effect.Effect<Option.Option<string>> =>
   client.get(url).pipe(
     Effect.flatMap((answer) => Effect.flatMap(answer.text, (text) => Option.match(Option.liftPredicate(text.trim(), () => answer.status === 200), { onNone: () => Effect.fail(answer.status), onSome: Effect.succeed }))),
     Effect.timeout(Duration.seconds(5)),
@@ -292,7 +289,8 @@ export const layer = (settings: Settings, env: Readonly<globalThis.Record<string
           }
         }),
         logins: ready.pipe(Effect.andThen(pool), Effect.flatMap(loginsWith)),
-        digest: digestHealth(client),
+        digest: digestHealth(client, digestHealthUrl(settings)),
+        digestPage: digestHealthUrl(settings),
         environment: said,
         session: sessionOf(host.platform, registration),
       })

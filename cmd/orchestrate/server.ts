@@ -1636,12 +1636,14 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         { startImmediately: true },
       )
       // The dock's units, as the host's ledger holds them (decider/dock-record.ts `DOCK`): every unit of this
-      // repository, its lane, phase and round, and when it was seen landed; or why the ledger does not answer, at once.
+      // repository, its lane, phase and round, and when it was seen landed, and the step of each of the root's children; or why the ledger does not answer, at once.
       yield* ctx.rpc
         .register(DockRecord.DOCK, {
-          units: () =>
-            Effect.suspend(() => ledgerStore.units(ledgerPlace.repo)).pipe(
-              Effect.map((units): DockRecord.DockUnits => ({ units: units.map(UnitMoves.dockUnitOf) })),
+          units: (input) =>
+            Schema.decodeUnknownEffect(Schema.Struct({ sessionID: Schema.String }))(input).pipe(
+              Effect.orDie,
+              Effect.flatMap(({ sessionID }) => Effect.all([ledgerStore.units(ledgerPlace.repo), ledgerStore.sessions(LedgerStoreData.sessionsWhere({ parent: sessionID }))], { concurrency: "unbounded" })),
+              Effect.map(([units, children]): DockRecord.DockUnits => ({ units: units.map(UnitMoves.dockUnitOf), steps: children.flatMap((child) => Option.toArray(UnitMoves.dockStepOf(child))) })),
               Effect.timeoutOption(LEDGER_PROBE),
               Effect.map(Option.getOrElse((): DockRecord.DockUnits => ({ unavailable: "the ledger did not answer in time" }))),
               Effect.catchTag("LedgerUnavailable", (unavailable) => Effect.succeed<DockRecord.DockUnits>({ unavailable: unavailable.reason, noProject: unavailable.noProject === true })),

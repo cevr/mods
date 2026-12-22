@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { DOCK_RECORD_MAX, DockChange, decodeDockUnits, landsOf, metadataWith, recordOf, unavailableOf } from "./dock-record.ts"
+import { DOCK_RECORD_MAX, DockChange, decodeDockUnits, landsOf, stepsOf, metadataWith, recordOf, unavailableOf } from "./dock-record.ts"
 
 describe("the dock record on a session's metadata", () => {
   const batch = { batch: "batch-u-1234567", units: ["u"] }
@@ -47,6 +47,12 @@ describe("the dock's units from the host's ledger", () => {
     })
     expect(Option.map(answer, landsOf)).toEqual(Option.some([{ path: "/w/.work/mods/u", at: 90 }, { path: "v", at: 95 }]))
     expect(Option.flatMap(answer, unavailableOf)).toEqual(Option.none())
+  })
+
+  test("a child's step is read by its session; an answer with no steps, or none at all, has none", () => {
+    const steps = [{ child: "ses_i", role: "implementor", unit: "u", round: 2 }]
+    const answers = [{ units: [], steps }, { units: [] }, { unavailable: "it is down" }]
+    expect(answers.map((answer) => Option.map(decodeDockUnits(answer), (each) => [...stepsOf(each).values()]))).toEqual([Option.some(steps), Option.some([]), Option.some([])])
   })
 
   test("a ledger that does not answer lands nothing and says why", () => {

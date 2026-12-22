@@ -13,12 +13,12 @@
 // marquee (marquee.ts): one timer for the strip, set only while a shown row moves. A
 // sideways wheel step, shift with the wheel or shift+←/→ on the caret's row moves the
 // row by hand and holds it there until it leaves view.
-import { landsOf, recordOf, unavailableOf } from "@dotfiles/decider/dock-record"
+import { landsOf, recordOf, stepsOf, unavailableOf } from "@dotfiles/decider/dock-record"
 import { once } from "@dotfiles/opencode-subagents/activity"
 import { is, list as listOf } from "@dotfiles/opencode-subagents/same"
 import { rowOf, type PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
-import { subagents, type Row } from "@dotfiles/opencode-subagents/subagent-row"
+import { stepped, subagents, type Row } from "@dotfiles/opencode-subagents/subagent-row"
 import type { BoxRenderable, MouseEvent, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { Equal, Match, Option } from "effect"
@@ -69,9 +69,6 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   const paneWorkers = props.host.paneAgents(() => Option.some(props.sessionID))
   const paneById = createMemo(() => new Map(paneWorkers().map((worker) => [worker.id, worker] as const)))
   const family = createMemo(() => props.host.subagents(props.sessionID))
-  // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the root's dock record.
-  // A change that leaves every row the object it was changes no unit.
-  const all = keptMemo((): ReadonlyArray<Row> => [...subagents(family(), family().root), ...paneWorkers().map(paneRow)], sameRows)
   // The root alone, so a change in the family reads neither its record nor its ledger again.
   const root = createMemo(() => family().root)
   // The root's dock record (decider/dock-record.ts): the candidate batches its verifies built, a batch's verifier shown
@@ -83,6 +80,11 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   // units, whose rows say `landed`; never on what a worker says.
   const [worked, setWorked] = createSignal<ReadonlyArray<string>>([], { equals: sameIDs })
   const ledger = props.host.dock(() => Option.some(root()), () => [...worked(), String(props.caret.landed())])
+  // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the ledger. A
+  // child whose start this TUI has not loaded (it opened later) has its step from the ledger too.
+  // A change that leaves every row the object it was changes no unit.
+  const steps = createMemo(() => Option.match(ledger(), { onNone: () => new Map<never, never>(), onSome: stepsOf }))
+  const all = keptMemo((): ReadonlyArray<Row> => [...stepped(family(), subagents(family(), family().root), steps()), ...paneWorkers().map(paneRow)], sameRows)
   const lands = createMemo(() => Option.match(ledger(), { onNone: () => [], onSome: landsOf }))
   const ledgerLine = createMemo(() => Option.flatMap(ledger(), unavailableOf))
   // The clock ticks while a unit is live, and settles once none is. It follows a signal set after both exist: Solid
