@@ -37,6 +37,7 @@
 //   opens, timed since it latched. A cancelled latch reads cancelled, a
 //   failed one failed.
 // The time is how long it has been in that state, not since it started.
+import { dateFormat } from "./date-format.ts"
 import { isStep } from "@dotfiles/opencode-orchestrate/described"
 import { canonical, firstSentence, lastHeard, lastSentence, liveCall, once, running, runningUpdate, sayings, waiting, waits } from "./activity.ts"
 import { unwrap } from "./envelope.ts"
@@ -430,13 +431,14 @@ function waitingUpdate(messages: ReadonlyArray<Message>, pendings: ReadonlyArray
   return `${first.what}${pendings.length > 1 ? ` +${pendings.length - 1}` : ""}`
 }
 
+const clockIn = dateFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+const dayIn = dateFormat("en-US", { weekday: "short", year: "numeric", month: "2-digit", day: "2-digit" })
+const weekdayIn = dateFormat("en-US", { weekday: "short" })
+
 /** A clock time, `14:30`, in `timeZone` (the host's own by default). */
-const clock = (ms: number, timeZone: string | undefined) =>
-  new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(timeZone === undefined ? {} : { timeZone }) }).format(ms)
-const day = (ms: number, timeZone: string | undefined) =>
-  new Intl.DateTimeFormat("en-US", { weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", ...(timeZone === undefined ? {} : { timeZone }) }).format(ms)
-const weekday = (ms: number, timeZone: string | undefined) =>
-  new Intl.DateTimeFormat("en-US", { weekday: "short", ...(timeZone === undefined ? {} : { timeZone }) }).format(ms)
+const clock = (ms: number, timeZone: string | undefined) => clockIn(timeZone).format(ms)
+const day = (ms: number, timeZone: string | undefined) => dayIn(timeZone).format(ms)
+const weekday = (ms: number, timeZone: string | undefined) => weekdayIn(timeZone).format(ms)
 
 /**
  * What a latched row says: what holds it and when it opens, `pace · opens

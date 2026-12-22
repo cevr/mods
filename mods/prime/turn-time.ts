@@ -2,31 +2,42 @@
 // the owner's zone (`9:12 PM ET`), then the host's own when its clock reads
 // another offset (the workbox runs on UTC: `9:12 PM ET · 02:12 UTC`), with the
 // date first once the turn is older than the owner's today (`Nov 16 9:12 PM ET`).
+import { dateFormat } from "@dotfiles/opencode-subagents/date-format"
 import { Option, Predicate, Schema } from "effect"
 import type { MessageTime } from "./session.ts"
+
+export { hostZone } from "@dotfiles/opencode-subagents/date-format"
 
 /** The owner's zone when the prime plugin's `zone` option names none. */
 export const OWNER_ZONE = "America/New_York"
 
-/** One part of `at` (ms) as `zone` formats it with `options`. */
-const part = (zone: string, at: number, type: Intl.DateTimeFormatPartTypes, options: Intl.DateTimeFormatOptions) =>
+const genericNameIn = dateFormat("en-US", { timeZoneName: "shortGeneric" })
+const shortNameIn = dateFormat("en-US", { timeZoneName: "short" })
+const offsetIn = dateFormat("en-US", { timeZoneName: "longOffset" })
+const dayIn = dateFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" })
+const dateIn = dateFormat("en-US", { month: "short", day: "numeric" })
+const ownerClockIn = dateFormat("en-US", { hour: "numeric", minute: "2-digit", hour12: true })
+const hostClockIn = dateFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })
+
+/** What `format` calls `zone`, its own zone, at `at` (ms). */
+const nameOf = (format: Intl.DateTimeFormat, zone: string, at: number) =>
   Option.getOrElse(
-    Option.map(Option.fromNullishOr(new Intl.DateTimeFormat("en-US", { timeZone: zone, ...options }).formatToParts(at).find((each) => each.type === type)), (found) => found.value),
+    Option.map(Option.fromNullishOr(format.formatToParts(at).find((each) => each.type === "timeZoneName")), (found) => found.value),
     () => zone,
   )
 
 /** A zone's short name at `at`: the generic one where it is short (`ET`, `PT`), else the standard one (`UTC`, `GMT+5:30`). */
 const zoneLabel = (zone: string, at: number) =>
   Option.getOrElse(
-    Option.liftPredicate(part(zone, at, "timeZoneName", { timeZoneName: "shortGeneric" }), (generic) => /^[A-Z]{1,4}$/.test(generic)),
-    () => part(zone, at, "timeZoneName", { timeZoneName: "short" }),
+    Option.liftPredicate(nameOf(genericNameIn(zone), zone, at), (generic) => /^[A-Z]{1,4}$/.test(generic)),
+    () => nameOf(shortNameIn(zone), zone, at),
   )
 
 /** The zone's offset from UTC at `at`, as `longOffset` writes it (`GMT-05:00`). */
-const offset = (zone: string, at: number) => part(zone, at, "timeZoneName", { timeZoneName: "longOffset" })
+const offset = (zone: string, at: number) => nameOf(offsetIn(zone), zone, at)
 
 /** The calendar day of `at` in `zone`. */
-const day = (zone: string, at: number) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at)
+const day = (zone: string, at: number) => dayIn(zone).format(at)
 
 /**
  * The row's text for a turn that ended at `ended` (ms), read at `now` (ms), in
@@ -35,13 +46,13 @@ const day = (zone: string, at: number) => new Intl.DateTimeFormat("en-CA", { tim
 export function turnTime(ended: number, now: number, owner: string, host: string): string {
   const date = Option.match(Option.liftPredicate(ended, () => day(owner, ended) !== day(owner, now)), {
     onNone: () => "",
-    onSome: (at) => `${new Intl.DateTimeFormat("en-US", { timeZone: owner, month: "short", day: "numeric" }).format(at)} `,
+    onSome: (at) => `${dateIn(owner).format(at)} `,
   })
   // ICU puts a narrow no-break space before AM/PM; the row reads a plain one.
-  const ownerTime = new Intl.DateTimeFormat("en-US", { timeZone: owner, hour: "numeric", minute: "2-digit", hour12: true }).format(ended).replaceAll("\u202f", " ")
+  const ownerTime = ownerClockIn(owner).format(ended).replaceAll("\u202f", " ")
   const shown = `${date}${ownerTime} ${zoneLabel(owner, ended)}`
   if (offset(owner, ended) === offset(host, ended)) return shown
-  const hostTime = new Intl.DateTimeFormat("en-GB", { timeZone: host, hour: "2-digit", minute: "2-digit", hour12: false }).format(ended)
+  const hostTime = hostClockIn(host).format(ended)
   return `${shown} · ${hostTime} ${zoneLabel(host, ended)}`
 }
 
@@ -64,9 +75,6 @@ export const maskTurnTime = (line: string): string => line.replace(TURN_TIME_ROW
 
 /** As `maskTurnTime`, but the mask keeps the row's right edge: a row drawn anywhere but the right reads differently. */
 export const maskTurnTimeInPlace = (line: string): string => line.replace(TURN_TIME_ROW, (row) => "<turn-time>".padStart(row.length))
-
-/** The host's own zone: TZ when set, else the system's. */
-export const hostZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone
 
 const Options = Schema.Struct({ zone: Schema.String })
 
