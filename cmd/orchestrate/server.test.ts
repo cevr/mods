@@ -17,7 +17,7 @@ import type { OwnerAnswer } from "../../mods/kernel/opencode/child-row.ts"
 import { MarkRead } from "../../mods/wake/latch.ts"
 import { type Latch, type LatchAsk, Opened } from "@dotfiles/opencode-wake/latch"
 import { type CallLine, FAST_AS_ASKED } from "@dotfiles/opencode-orchestrate/call-line"
-import { KEEP } from "@dotfiles/opencode-orchestrate/compaction"
+import { KEEP, ROLE_WINDOW, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as ModelsTest from "@dotfiles/opencode-orchestrate/memory/models"
@@ -40,7 +40,7 @@ import * as OpenCodePoolPace from "@dotfiles/opencode-orchestrate/opencode/pool-
 import * as OpenCodeRuns from "@dotfiles/opencode-orchestrate/opencode/runs"
 import * as OpenCodeSteer from "@dotfiles/opencode-orchestrate/opencode/steer"
 import { parseModel, type Pace } from "@dotfiles/opencode-orchestrate/pace"
-import { definitions, ORCHESTRATOR, orchestrator } from "@dotfiles/opencode-orchestrate/role"
+import { definitions, ORCHESTRATOR, orchestrator, ROLES } from "@dotfiles/opencode-orchestrate/role"
 import { KNOWLTON } from "@dotfiles/decider/sabbath"
 import { rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import { type Offered, Remind, RootHolds } from "@dotfiles/opencode-orchestrate/service"
@@ -1718,7 +1718,7 @@ describe("a root whose run saw an older skill", () => {
 })
 
 describe("the agents", () => {
-  test("each role gets its definition, each role and primary agent the 400k window; compaction keeps the files", () =>
+  test("each role gets its definition and the roles' window, each primary agent the 400k window; compaction keeps the files", () =>
     scenario(
       Effect.gen(function* () {
         // The roles' transform alone: the question tools' swap is a second one (cmd/orchestrate/asking.sim.test.ts).
@@ -1745,10 +1745,11 @@ describe("the agents", () => {
         }
         expect(plugin.transforms).toHaveLength(1)
         plugin.transforms[0]!(editor)
-        expect(agents.build!.request.settings.compactionWindow).toBe(400_000)
+        expect([WINDOW, ROLE_WINDOW]).toEqual([400_000, 270_000])
+        expect(agents.build!.request.settings.compactionWindow).toBe(WINDOW)
         // The orchestrator: build's fields under its own name, primary, the default, with the window.
         expect(chosen).toEqual(["orchestrator"])
-        expect(agents.orchestrator).toMatchObject({ id: "orchestrator", mode: "primary", permissions: agents.build!.permissions, request: { settings: { compactionWindow: 400_000 } } })
+        expect(agents.orchestrator).toMatchObject({ id: "orchestrator", mode: "primary", permissions: agents.build!.permissions, request: { settings: { compactionWindow: WINDOW } } })
         expect(agents.orchestrator!.request.settings.cacheTTL).toBeUndefined()
         expect(agents.orchestrator!.permissions).not.toBe(agents.build!.permissions)
         expect(agents.hidden!.request.settings.compactionWindow).toBeUndefined()
@@ -1758,9 +1759,9 @@ describe("the agents", () => {
           system: definitions.verifier.system,
           mode: "subagent",
           permissions: definitions.verifier.permissions,
-          request: { settings: { compactionWindow: 400_000, cacheTTL: "5m" } },
+          request: { settings: { compactionWindow: ROLE_WINDOW, cacheTTL: "5m" } },
         })
-        expect(agents.worker!.request.settings.compactionWindow).toBe(400_000)
+        for (const role of ROLES) expect(agents[role]!.request.settings.compactionWindow).toBe(ROLE_WINDOW)
         // Roles cache for five minutes; the main agent keeps the provider's lifetime.
         expect(agents.worker!.request.settings.cacheTTL).toBe("5m")
         expect(agents.build!.request.settings.cacheTTL).toBeUndefined()

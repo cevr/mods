@@ -24,8 +24,8 @@
  *   model's; never a Claude one's, owner 2026-11-28); its answer says
  *   which. Each
  *   call is a line in a JSONL log a status pane can read.
- * - Compaction: each role and each primary agent compacts at one fixed
- *   window, `WINDOW` in compaction.ts (400k tokens). The window is the
+ * - Compaction: each primary agent compacts at `WINDOW` (400k tokens) and
+ *   each role at `ROLE_WINDOW` (270k), both in compaction.ts. The window is the
  *   agent's `request.settings.compactionWindow`, which the fork's automatic
  *   compaction reads. Every compaction keeps the files, the step and the
  *   user's instructions word for word; the orchestrator, and an agent the
@@ -164,7 +164,7 @@ import * as CompactionNotes from "@dotfiles/opencode-orchestrate/compaction-note
 import { saidBy, WAKES_SECTION } from "./checkpoint-said.ts"
 import { turnOf } from "./kept-turns.ts"
 import * as CheckpointWay from "@dotfiles/opencode-orchestrate/checkpoint-way"
-import { keepMessage, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
+import { keepMessage, ROLE_WINDOW, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
 import { LedgerCalls, type LedgerRefused } from "@dotfiles/opencode-orchestrate/ledger-calls"
 import * as CheckpointRows from "./checkpoint-rows.ts"
 import { messagesWithoutPlanMode, movedTo, REPLACED, systemWithoutPlanMode } from "@dotfiles/opencode-orchestrate/primary"
@@ -1766,7 +1766,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
 
       // The roles, defined as OpenCode's own plugins define build and general: before the
       // config's agent files, so a file in the owner's config still overrides a role's fields.
-      // Each role and each primary agent compacts at `WINDOW`. Config agent files
+      // Each primary agent compacts at `WINDOW`, each role at `ROLE_WINDOW`. Config agent files
       // cannot set a window, and the config's agents arrive after this, so a primary agent
       // defined only in a config file keeps the model's ceiling.
       // The orchestrator is build as the host's plugins defined it, under
@@ -1812,7 +1812,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             item.system = definition.system
             item.mode = definition.mode
             item.permissions.push(...definition.permissions.map((rule) => ({ ...rule })))
-            item.request.settings.compactionWindow = WINDOW
+            item.request.settings.compactionWindow = ROLE_WINDOW
             // The role's default lifetime is the lifetime table's: a role works in one burst, so five minutes.
             for (const lifetime of Option.toArray(roleLifetime(role))) item.request.settings.cacheTTL = lifetime
           })
