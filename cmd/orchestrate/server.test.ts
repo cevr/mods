@@ -330,7 +330,7 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
       return handler === undefined ? Effect.die(new Error("no idle RPC")) : handler(input)
     }
     /** A session's compaction ended: the host's durable event, with its id. */
-    const compacted = (sessionID: string, id: string) => publish({ id, type: "session.compaction.ended", data: { sessionID } })
+    const compacted = (sessionID: string, id: string) => publish({ id, type: "session.compaction.ended", data: { sessionID, reason: "manual", text: "" } })
     /** One model request of the session through the `model.request` hooks: done once every hook let it go. */
     const modelRequest = Effect.fn("OrchestrateServerTest.modelRequest")(function* (sessionID: string) {
       for (const hook of hooks["model.request"] || []) yield* hook({ sessionID, agent: "build", kind: "primary", headers: {} })

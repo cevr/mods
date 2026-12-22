@@ -113,6 +113,20 @@ export interface Offered extends ModelRef {
   readonly status?: string
 }
 
+/** A model reference as `Configured` holds one (pace.ts `ModelRef`). */
+const ConfiguredRef = Schema.Struct({ providerID: Schema.String, id: Schema.String, variant: Schema.optionalKey(Schema.String) })
+
+/**
+ * What an agent's own config runs it on, read against the host's catalog. `Model`: exactly the model it names.
+ * `Family`: the id it names is no model the host offers, so it is a family (`anthropic/claude-opus`): `newest` is
+ * that family's newest model there now, none when the host offers none.
+ */
+export const Configured = Schema.TaggedUnion({
+  Model: { ref: ConfiguredRef },
+  Family: { provider: Schema.String, family: Schema.String, newest: Schema.Option(ConfiguredRef) },
+})
+export type Configured = typeof Configured.Type
+
 /** The models a new subagent of a session could run on. Anything the host cannot answer is undefined. */
 export class Models extends Context.Service<
   Models,
@@ -122,8 +136,16 @@ export class Models extends Context.Service<
     /**
      * The model an agent started from the session runs on, in the subagent
      * tool's order: the agent's own, else the session's, else the default.
+     * An agent's own given as a family is its newest model now; none when the
+     * host offers none of it, never the session's.
      */
     readonly base: (sessionID: string, agentID: string) => Effect.Effect<ModelRef | undefined>
+    /**
+     * What the agent's own config runs it on (`Configured`), a family's newest at the variant the config names, else at
+     * `variant`, when that model offers it. None when the config names no model. With the catalog unread it is the
+     * model as named: nothing then tells a family from a model.
+     */
+    readonly configured: (sessionID: string, agentID: string, variant?: string) => Effect.Effect<Option.Option<Configured>>
     /** That model at `variant` (`provider/id#variant`), when the model offers it. */
     readonly variant: (sessionID: string, agentID: string, variant: string) => Effect.Effect<string | undefined>
     /**

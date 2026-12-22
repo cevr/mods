@@ -25,6 +25,7 @@ import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { Array as Arr, Data, Option } from "effect"
 import { immutable } from "../mods/orchestrate/immutable.ts"
+import { SKILL_RULES } from "../mods/orchestrate/subagent-skills-table.ts"
 
 /** What this script uses from the orchestrate skill's scripts/agents.ts. */
 interface Source extends Compiler {
@@ -40,13 +41,14 @@ export const ROOT = resolve(import.meta.dir, "..")
 /** The installed orchestrate skill (`SKILLS_DIR`, else `~/.claude/skills`), which the dotfiles repo holds. */
 export const DEFAULT_SOURCE = resolve(process.env.SKILLS_DIR || join(homedir(), ".claude/skills"), "orchestrate")
 export const WORKER = "worker"
-const WRITTEN = "Written by scripts/agents.ts from the orchestrate skill's protocol.md and mods/orchestrate/orchestrator.md. Edit those, then run `bun run agents`."
+const WRITTEN = "Written by scripts/agents.ts from the orchestrate skill's protocol.md and mods/orchestrate/orchestrator.md and subagent-skills-table.ts. Edit those, then run `bun run agents`."
 
 /**
  * The tools Claude Code gives these agents (Bash, Read, Edit, Write, Skill,
  * Monitor, TaskStop, WebFetch, WebSearch) as OpenCode permissions, with the
  * orchestrate plugin's `principles` tool (list, search, get). Everything
- * else is denied, as the built-in explore agent does: no subagent, question,
+ * else is denied, as the built-in explore agent does (and every skill but
+ * the table's, mods/orchestrate/subagent-skills-table.ts): no subagent, question,
  * todo, glob/grep tool or MCP tool. Edit and Write are the `edit` permission
  * (edit, write and patch); Monitor and TaskStop are background `shell` work.
  * Reading a .env file still asks, as for every built-in agent.
@@ -72,7 +74,7 @@ export const PERMISSIONS = immutable([
   { action: "read", resource: "*.env.*", effect: "ask" },
   { action: "read", resource: "*.env.example", effect: "allow" },
   { action: "edit", resource: "*", effect: "allow" },
-  { action: "skill", resource: "*", effect: "allow" },
+  ...SKILL_RULES,
   { action: "webfetch", resource: "*", effect: "allow" },
   { action: "websearch", resource: "*", effect: "allow" },
   { action: "principles", resource: "*", effect: "allow" },

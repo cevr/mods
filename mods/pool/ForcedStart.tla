@@ -19,7 +19,10 @@
  * ends (`Hold`: the 5-hour line, a provider's retry-after; the Sabbath rests a
  * request within its turn) is the same run when it resumes by itself
  * (`Resume`): it keeps its force (cmd/pool/server.ts: a failed execution with
- * the pool's held row releases with `held`). A new start of a session that
+ * the pool's held row releases with `goesOn`). A turn that ends while a
+ * background shell or subagent of its own runs (`Wait`) is no hand-back either:
+ * the work's end wakes the same run (`Woken`), its force kept (the newest
+ * `experimental.idle` listed the work). A new start of a session that
  * does not ask force unforces it. A request is admitted on the even lines
  * only when its session's run is forced on that pool.
  *
@@ -33,7 +36,7 @@
  * session; "short" lets a force pass the 5-hour line; "hard" a provider's limit;
  * "evidence" a missing reading; "signin" a sign-in; "agreement" the launch
  * agreement; "sabbath" the Sabbath latch; "release" ends the force when a
- * hold ends the run's turn.
+ * hold ends the run's turn; "background" when a turn ends on background work.
  *
  * Check: bun scripts/spec.ts mods/pool/ForcedStart.tla
  *
@@ -51,10 +54,11 @@ VARIABLES
   agreed,   \* the launch agreement is given
   forced,   \* [Sessions -> Pools \cup {"none"}]: the pool a session's run is forced on
   running,  \* [Sessions -> BOOLEAN]: the session's run goes on
+  waiting,  \* [Sessions -> BOOLEAN]: the run's turn ended with background work of its own running, whose end wakes it
   held,     \* [Sessions -> BOOLEAN]: the run's turn a hold ended; the pool resumes it by itself
   broken    \* the rules some admission broke
 
-vars == <<even, never, sabbath, agreed, forced, running, held, broken>>
+vars == <<even, never, sabbath, agreed, forced, running, waiting, held, broken>>
 
 Pools == {"go", "other"}
 Sessions == {"s1", "s2"}
@@ -94,6 +98,7 @@ TypeOK ==
   /\ agreed \in BOOLEAN
   /\ forced \in [Sessions -> Pools \cup {"none"}]
   /\ running \in [Sessions -> BOOLEAN]
+  /\ waiting \in [Sessions -> BOOLEAN]
   /\ held \in [Sessions -> BOOLEAN]
   /\ broken \subseteq {"even", "pool", "never", "worker", "latch", "resume"}
 
@@ -104,6 +109,7 @@ Init ==
   /\ agreed = TRUE
   /\ forced = [s \in Sessions |-> "none"]
   /\ running = [s \in Sessions |-> FALSE]
+  /\ waiting = [s \in Sessions |-> FALSE]
   /\ held = [s \in Sessions |-> FALSE]
   /\ broken = {}
 
@@ -113,10 +119,10 @@ Read ==
        /\ p = "go" \/ n = "none"
        /\ even' = [even EXCEPT ![p] = e]
        /\ never' = [never EXCEPT ![p] = n]
-  /\ UNCHANGED <<sabbath, agreed, forced, running, held, broken>>
+  /\ UNCHANGED <<sabbath, agreed, forced, running, waiting, held, broken>>
 Clock ==
   /\ \E b, a \in BOOLEAN : sabbath' = b /\ agreed' = a
-  /\ UNCHANGED <<even, never, forced, running, held, broken>>
+  /\ UNCHANGED <<even, never, forced, running, waiting, held, broken>>
 
 \* A start of session s (a new child, or a later round) on pool p, by a caller, asking force or not. It runs only out
 \* of the Sabbath ("sabbath": a forced one in it too) and with the agreement ("agreement": a forced one without it).
@@ -130,6 +136,7 @@ Start ==
        /\ Takes(p, force)
        /\ forced' = [forced EXCEPT ![s] = IF force THEN p ELSE "none"]
        /\ running' = [running EXCEPT ![s] = TRUE]
+       /\ waiting' = [waiting EXCEPT ![s] = FALSE]
        /\ held' = [held EXCEPT ![s] = FALSE]
        /\ broken' = broken \cup Breaks(p, force, force, force /\ caller = "worker", ~sabbath /\ agreed)
   /\ UNCHANGED <<even, never, sabbath, agreed>>
@@ -138,34 +145,56 @@ Start ==
 Request ==
   /\ \E s \in Sessions, p \in Pools :
        /\ running[s]
+       /\ ~waiting[s]
        /\ ~held[s]
        /\ Takes(p, RunForced(s, p))
        /\ broken' = broken \cup Breaks(p, RunForced(s, p), forced[s] = p, FALSE, TRUE)
-  /\ UNCHANGED <<even, never, sabbath, agreed, forced, running, held>>
+  /\ UNCHANGED <<even, never, sabbath, agreed, forced, running, waiting, held>>
 
 \* A hold the force never passes ends the run's turn; the pool resumes it by itself, the same run with the same force
 \* ("release": the force ends there, which breaks "resume").
 Hold ==
   /\ \E s \in Sessions :
        /\ running[s]
+       /\ ~waiting[s]
        /\ ~held[s]
        /\ held' = [held EXCEPT ![s] = TRUE]
        /\ forced' = IF Mutant = "release" THEN [forced EXCEPT ![s] = "none"] ELSE forced
        /\ broken' = broken \cup {r \in {"resume"} : forced'[s] # forced[s]}
-  /\ UNCHANGED <<even, never, sabbath, agreed, running>>
+  /\ UNCHANGED <<even, never, sabbath, agreed, running, waiting>>
 
 \* The hold opens by itself: the same run goes on.
 Resume ==
   /\ \E s \in Sessions :
        /\ held[s]
        /\ held' = [held EXCEPT ![s] = FALSE]
-  /\ UNCHANGED <<even, never, sabbath, agreed, forced, running, broken>>
+  /\ UNCHANGED <<even, never, sabbath, agreed, forced, running, waiting, broken>>
+
+\* The run's turn ends while background work of its own runs: no hand-back, and its force stays ("background": the
+\* force ends there, which breaks "resume").
+Wait ==
+  /\ \E s \in Sessions :
+       /\ running[s]
+       /\ ~waiting[s]
+       /\ ~held[s]
+       /\ waiting' = [waiting EXCEPT ![s] = TRUE]
+       /\ forced' = IF Mutant = "background" THEN [forced EXCEPT ![s] = "none"] ELSE forced
+       /\ broken' = broken \cup {r \in {"resume"} : forced'[s] # forced[s]}
+  /\ UNCHANGED <<even, never, sabbath, agreed, running, held>>
+
+\* The background work ends and wakes the session: the same run goes on.
+Woken ==
+  /\ \E s \in Sessions :
+       /\ waiting[s]
+       /\ waiting' = [waiting EXCEPT ![s] = FALSE]
+  /\ UNCHANGED <<even, never, sabbath, agreed, forced, running, held, broken>>
 
 \* The child hands back or is stopped: its run ends, and its force with it ("noend": the force stays).
 End ==
   /\ \E s \in Sessions :
        /\ running[s]
        /\ running' = [running EXCEPT ![s] = FALSE]
+       /\ waiting' = [waiting EXCEPT ![s] = FALSE]
        /\ held' = [held EXCEPT ![s] = FALSE]
        /\ forced' = IF Mutant = "noend" THEN forced ELSE [forced EXCEPT ![s] = "none"]
   /\ UNCHANGED <<even, never, sabbath, agreed, broken>>
@@ -173,7 +202,7 @@ End ==
 \* The server restarts: the forced runs are stored with their runs, and are kept.
 Restart == UNCHANGED vars
 
-Next == Read \/ Clock \/ Start \/ Request \/ Hold \/ Resume \/ End \/ Restart
+Next == Read \/ Clock \/ Start \/ Request \/ Hold \/ Resume \/ Wait \/ Woken \/ End \/ Restart
 
 Spec == Init /\ [][Next]_vars
 
@@ -192,7 +221,7 @@ NeverPassed == "never" \notin broken
 \* A worker cannot force: a forced start is an orchestrator's.
 WorkerCannotForce == "worker" \notin broken
 
-\* A run a hold ended resumes with the force it had: a held-and-resumed run keeps its force.
+\* A run whose turn a hold ended, or that waited on its own background work, resumes with the force it had.
 HeldRunKeepsForce == "resume" \notin broken
 
 \* No start runs in the Sabbath or without the launch agreement, forced or not.

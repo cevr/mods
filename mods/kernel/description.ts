@@ -5,6 +5,7 @@ import { toolInput } from "@dotfiles/decider/tool-input"
 import { HOLD_MS } from "./hold.ts"
 import { MAX_BINDING_BYTES, MAX_CONTINUATIONS, MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
 import type { Engine } from "./engine.ts"
+import { routineNames } from "./routine.ts"
 import { catalog, IMAGE_NOTE, type Reached } from "./tools.ts"
 
 /**
@@ -41,7 +42,7 @@ const files = await tools.map(["a.ts", "b.ts"], (path) => tools.read({ path }))`
 const heldWith = (routine: string) => `A call still running after ${HOLD_MS / 1000} s throws StillRunning and runs on as its \`.handle\` (wait, refresh, stop), whose end wakes this session${routine}; \`tools.<id>(input).handle\` is that handle at once.`
 
 /** A routine call's success starts no turn. No role is offered such a tool, so only a root is told. */
-const HELD = heldWith(" (the success of a queue, message, commitments or memory_save call comes with your next request instead)")
+const HELD = heldWith(` (but the success of a ${routineNames} call no cell waits on comes with the next request)`)
 
 const DIRECT_TOOLS = `Calling tools: \`await tools.<id>(input)\` runs any other tool this session offers, with the same input it takes as a direct call, and resolves to its result (its output, or its text). Permissions apply as for a direct call. \`tools.list()\` returns the ids and descriptions. ${DOCS} A failed tool call throws; catch it to continue. ${HELD}
 

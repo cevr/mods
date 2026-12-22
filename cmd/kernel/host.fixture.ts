@@ -191,6 +191,8 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
     const announced = yield* Queue.unbounded<void>()
     const drops = yield* Queue.unbounded<string>()
     const deletions = yield* Queue.unbounded<{ readonly type: "session.deleted"; readonly data: { readonly sessionID: string } }>()
+    const reverts = yield* Queue.unbounded<{ readonly type: "session.revert.committed"; readonly data: { readonly sessionID: string } }>()
+    const reverted = yield* Queue.unbounded<string>()
     const shellsCreated = yield* Queue.unbounded<{ readonly type: "shell.created"; readonly data: { readonly info: ShellInfo } }>()
     const agentRules: Array<Rule> = []
     let added = Option.none<Added>()
@@ -229,6 +231,9 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
       },
       event: { subscribe: (input?: { types?: ReadonlyArray<string> }) => {
         if (input?.types?.length === 1 && input.types[0] === "session.deleted") return Stream.fromQueue(deletions)
+        // Each revert, and word of it once the plugin has handled it.
+        if (input?.types?.length === 1 && input.types[0] === "session.revert.committed")
+          return Stream.fromQueue(reverts).pipe(Stream.flatMap((event) => Stream.concat(Stream.make(event), Stream.fromEffectDrain(Queue.offer(reverted, event.data.sessionID)))))
         if (input?.types?.length === 1 && input.types[0] === "shell.created") return Stream.fromQueue(shellsCreated)
         return Stream.never
       } },
@@ -345,9 +350,12 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
     /** A compaction of `sessionID` completes: the hook the fork awaits before it builds the next request. */
     const compacted = (sessionID: string, agent = "build") =>
       Effect.forEach(hooks.get("experimental.compaction.ended") ?? [], (callback) => callback({ sessionID, agent, tools: {}, messages: [] }), { discard: true })
+    /** The session's staged revert is committed, and the plugin has handled it. */
+    const revert = (sessionID: string) =>
+      Queue.offer(reverts, { type: "session.revert.committed", data: { sessionID } }).pipe(Effect.andThen(Queue.take(reverted)))
     /** The host creates a shell: its `shell.created`. */
     const shellCreated = (info: ShellInfo) => Queue.offer(shellsCreated, { type: "shell.created", data: { info } })
-    return { call, parts, fail, entries, agentRules, tool, deleteSession, request, offer, compacted, carried, synthetics, announced, work, shellCreated }
+    return { call, parts, fail, entries, agentRules, tool, deleteSession, compacted, revert, request, offer, carried, synthetics, announced, work, shellCreated }
   })
 
 /** A shell as the host's `shell.created` carries it, as much as the kernel reads. */
