@@ -2,7 +2,8 @@
 // with the dock read from what the server holds (the same family read, rows and units the dock draws:
 // mods/subagents/opencode/view.ts `read`, subagent-row.ts `subagents`, mods/prime/units.ts `unitsOf` and `unitLine`).
 // - verify-dock: u goes implement → verify (changes) → implement → verify (accepted) → land on its own row, its
-//   marker on its stage at each point and no row named for its batch; a batch of two units marks both at verify.
+//   marker on its stage at each point and no row named for its batch of one; a batch of two units is one row while its
+//   verifier works, named for the batch with `2 units`, its units under it on ctrl+o, each on its own row once it ends.
 // - verify-origin: against a real bare origin, a commit pushed to origin's main before a verify is in the candidate
 //   and the land pushes exactly the batch's Head:; one pushed after the candidate was built makes the land refuse,
 //   naming verify, and origin's main stays.
@@ -317,19 +318,31 @@ const TRACKS = { implement: "●──◆──○", verify: "●──●──
 type Stage = keyof typeof TRACKS
 const reads = (row: string, stage: Stage) => row.includes(`${TRACKS[stage]}  ${stage}`)
 const batchRows = (lines: ReadonlyArray<string>) => lines.filter((line) => line.startsWith("batch-"))
+/** The row of `unit` under its batch's row (ctrl+o): its tree line, its name, then its track and stage, nothing after. */
+const underRow = (unit: string) => new RegExp(`^[├└]─ ${unit} +${TRACKS.verify}  verify$`)
+/**
+ * Whether `dock` draws the live verifier of `batch` once: its row, the only live one, reads verify and counts `units`,
+ * and each unit is under it among all of them, on no row of its own.
+ */
+const oneRowOf = (dock: { readonly live: ReadonlyArray<string>; readonly all: ReadonlyArray<string> }, batch: string, units: ReadonlyArray<string>) => {
+  const row = rowOf(dock.live, batch)
+  const listed = units.every((unit) => rowOf(dock.all, unit) === "(no row)" && dock.all.filter((line) => underRow(unit).test(line)).length === 1)
+  return dock.live.length === 1 && batchRows(dock.all).length === 1 && reads(row, "verify") && row.includes(` ${units.length} units `) && listed
+}
 /** Each row's name, track and stage: what a TUI opened later must read as the open one does (its times move on). */
 const stagesOf = (lines: ReadonlyArray<string>) => lines.map((line) => line.split(/\s+/).slice(0, 3).join(" "))
 
 /**
  * A TUI opened now against the one open all along: the check that both read the same stages on the same rows, every
- * unit's (ctrl+o) and none named for a batch. `open` is the open one's rows when they were read before (a restart).
+ * unit's (ctrl+o) and `batches` named for a batch: one while a batch of several is verified, else none. `open` is the
+ * open one's rows when they were read before (a restart).
  */
-const reopenedCheck = (m: Machine, label: string, open?: ReadonlyArray<string>) =>
+const reopenedCheck = (m: Machine, label: string, { open, batches = 0 }: { readonly open?: ReadonlyArray<string>; readonly batches?: number } = {}) =>
   Effect.gen(function* () {
     const was = open ?? (yield* dockOf(m)).all
     const now = (yield* dockOf(m, "reopened")).all
     const same = stagesOf(was).join("\n") === stagesOf(now).join("\n")
-    return [same && batchRows(now).length === 0, `a TUI opened ${label} reads what the open one does: open [${stagesOf(was).join(" / ")}], opened later [${stagesOf(now).join(" / ")}]`] as const
+    return [same && batchRows(now).length === batches, `a TUI opened ${label} reads what the open one does: open [${stagesOf(was).join(" / ")}], opened later [${stagesOf(now).join(" / ")}]`] as const
   })
 
 /** The dock once `unit` reads `stage` on a live row (at most 30 s): the frame, and whether it came. */
@@ -362,18 +375,30 @@ export const verifyDock: Scenario = {
     const notes: Array<string> = []
     const fs = yield* FileSystem.FileSystem
     const progress = `${m.evidence}/verify-dock.progress.txt`
+    /** Keeps a frame with the evidence, and checks that every row of it, live and all, draws exactly three marks. */
+    const keep = (label: string, dock: { readonly live: ReadonlyArray<string>; readonly all: ReadonlyArray<string> }, lines: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const shown = `frame ${label}:\n  ${lines.join("\n  ") || "(no rows)"}\n  all: ${dock.all.join(" / ")}`
+        notes.push(shown)
+        yield* fs.writeFileString(progress, `${shown}\n`, { flag: "a" }).pipe(Effect.orDie)
+        // No fourth mark: landing is no stage.
+        const marksOf = (row: string) => (row.match(/[●◆○]/gu) ?? []).length
+        const wrong = [...dock.live, ...dock.all].filter((row) => marksOf(row) !== 3)
+        checks.push([wrong.length === 0, `${label}: every row has three marks (${wrong.join(" / ") || "all three"})`])
+      })
     const frame = (label: string, units: ReadonlyArray<string>, stage: Stage, all = false) =>
       Effect.gen(function* () {
         const seen = yield* frameAt(m, units, stage, all)
         const lines = either(all, seen.value.all, seen.value.live)
-        const shown = `frame ${label}:\n  ${lines.join("\n  ") || "(no rows)"}\n  all: ${seen.value.all.join(" / ")}`
-        notes.push(shown)
-        yield* fs.writeFileString(progress, `${shown}\n`, { flag: "a" }).pipe(Effect.orDie)
+        yield* keep(label, seen.value, lines)
         checks.push([seen.held && batchRows(lines).length === 0, `${label}: ${units.map((unit) => rowOf(lines, unit)).join(" | ")}; rows named for a batch: ${batchRows(lines).length}`])
-        // Every row of the frame, live and all, draws exactly three marks: no fourth (landing is no stage).
-        const marksOf = (row: string) => (row.match(/[●◆○]/gu) ?? []).length
-        const wrong = [...seen.value.live, ...seen.value.all].filter((row) => marksOf(row) !== 3)
-        checks.push([wrong.length === 0, `${label}: every row has three marks (${wrong.join(" / ") || "all three"})`])
+      })
+    /** The frame once the verifier of `batch`, which covers several `units`, is one row that counts them (`oneRowOf`). */
+    const batchFrame = (label: string, batch: string, units: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const seen = yield* until(dockOf(m), (dock) => oneRowOf(dock, batch, units), 30_000)
+        yield* keep(label, seen.value, seen.value.live)
+        checks.push([seen.held, `${label}: one live row, named for the batch, counts its ${units.length} units, each listed under it: live [${seen.value.live.join(" / ")}], all [${seen.value.all.join(" / ")}]`])
       })
     const u = yield* lane(m, "u")
     // Round 1: implement, then verify with a changes verdict.
@@ -422,7 +447,7 @@ export const verifyDock: Scenario = {
     checks.push([rowOf(liveAfter, "u") === "(no row)", `after landing u has no live row (live: ${liveAfter.join(" / ") || "(no rows)"})`])
     checks.push(yield* reopenedCheck(m, "after a cut land"))
     checks.push(yield* ledgerLanded(m, Option.getOrElse(Option.map(Option.fromUndefinedOr(b2.units.find((each) => each.unit === "u")), (each) => each.head), () => b2.head), pushed))
-    // A batch of two units: both rows read verify while its verifier works, and no row is named for the batch.
+    // A batch of two units: one row, the batch's, while its verifier works; once it ended, each unit's own row at verify.
     const v = yield* lane(m, "v")
     const w = yield* lane(m, "w")
     for (const [unit, path] of [["v", v], ["w", w]] as const) {
@@ -432,14 +457,16 @@ export const verifyDock: Scenario = {
     }
     const pair = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["v", "w"] }))
     const vp = yield* verifyHeld(m, pair, [{ unit: "v", round: 1 }, { unit: "w", round: 1 }], "accepted")
-    yield* frame(`verifier of ${pair.name} (two units) working`, ["v", "w"], "verify")
+    yield* batchFrame(`verifier of ${pair.name} (two units) working`, pair.name, ["v", "w"])
+    checks.push(yield* reopenedCheck(m, "while a batch of two is verified", { batches: 1 }))
     yield* release(m, vp.tag)
     yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vp.child), 30_000)
+    yield* frame(`verifier of ${pair.name} ended (all units)`, ["v", "w"], "verify", true)
     checks.push(yield* reopenedCheck(m, "at the end"))
     // The server restarts, as after an install: a TUI opened then reads what the open one read before it.
     const before = (yield* dockOf(m)).all
     yield* m.server.restart(yield* m.server.knobs)
-    checks.push(yield* reopenedCheck(m, "after a server restart", before))
+    checks.push(yield* reopenedCheck(m, "after a server restart", { open: before }))
     return outcomeOf(checks, [...notes, ...m.timings.map((line) => `timing ${line}`)])
   }),
 }
