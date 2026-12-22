@@ -78,8 +78,8 @@ export type ReadRows<E> = (children: ReadonlyArray<string>) => Effect.Effect<Row
  *   next host event);
  * - host work that names no session, or a shell this reader did not see start, and a reconnect: every child;
  * - host work of another root's session: none (no row of this family depends on it).
- * Each answer is merged into the rows shown and the whole list published. So a busy family of hundreds of children
- * costs one row per event of a child, not every row. An owner notification establishes the RPC's presence, not a
+ * An answer to a read of every child is published whole; one to a read of some, as those children's rows alone. So a
+ * busy family of thousands of children costs one row per event of a child, not every row. An owner notification establishes the RPC's presence, not a
  * row's phase.
  */
 export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, children, publish) => {
@@ -106,8 +106,7 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
       if (abort.signal.aborted || reading || (!all && pending.size === 0)) return
       reading = true
       const whole = all
-      const wanted = Option.getOrElse(Option.liftPredicate(children, () => whole), () => children.filter((child) => pending.has(child)))
-      const asked = new Set(wanted)
+      const wanted = Option.getOrElse(Option.liftPredicate(children, () => whole), () => [...pending])
       all = false
       pending.clear()
       Effect.forEach(groupsOf(wanted), (group) => readOwner(group), { concurrency: 2 }).pipe(
@@ -127,12 +126,11 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
             // one shown; the coalesced read that follows replaces it in turn. A
             // child it answers below the revision a notification named keeps the
             // answer shown, else reads unknown. A child this read did not ask for
-            // keeps the answer shown.
+            // is not published, and keeps the answer shown.
             const received = new Map(result.value.flatMap((reply) =>
               Option.toArray(readRows(reply)).flatMap(({ rows }) => rows.map((row) => [row.child, row] as const))))
-            const views = children.map((child) => {
+            const views = wanted.map((child) => {
               const floor = revisionOf(child)
-              if (!whole && !asked.has(child)) return shown.get(child) ?? unanswered(child, floor)
               const row = received.get(child)
               if (!row || row.observation.child !== child) return unanswered(child, floor)
               if (row.observation.revision < floor) return shown.get(child) ?? unanswered(child, floor)
@@ -140,7 +138,7 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
               return rowView(row)
             })
             views.forEach((view) => shown.set(view.child, view))
-            publish(views)
+            publish(views, !whole)
         })),
         Effect.ensuring(Effect.sync(() => {
           reading = false

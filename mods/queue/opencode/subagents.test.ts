@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import type { Message, Session } from "@dotfiles/opencode-subagents/family"
-import { fromFamily } from "./subagents.ts"
+import { read, type Reads } from "@dotfiles/opencode-subagents/opencode/view"
+import { familyReader } from "@dotfiles/opencode-subagents/solid/reader"
+import { fromFamily, liveStates } from "./subagents.ts"
 
 const session = (id: string, over: Partial<Session> = {}): Session => ({
   id,
@@ -86,4 +88,27 @@ describe("fromFamily", () => {
     ] })
     expect([...live]).toEqual([["admitted", { state: "waiting" }]])
   })
+})
+
+test("the states a view asks for one by one are the whole family's", () => {
+  const ids = ["root", "run", "old", "ask", "under", "bare"]
+  const reads: Reads<string> = {
+    session: {
+      get: (id) => ({
+        id, parentID: { root: "", under: "bare" }[id] ?? "root", title: id, agent: "worker", time: { created: ids.indexOf(id), idle: 5 },
+        ...{ old: { outcome: "failed" as const } }[id],
+      }),
+      root: () => "root",
+      family: () => ids,
+      status: (id) => ({ run: "running" as const, under: "running" as const })[id] ?? "idle",
+      permission: { list: (id) => ({ ask: [{ action: "edit", resources: ["a.ts"] }] })[id] ?? [] },
+      form: { list: () => [] },
+      message: { list: () => [] },
+    },
+    shell: { list: () => [] },
+  }
+  const whole = fromFamily(read(reads, "root"))
+  const live = liveStates(reads, "root", familyReader())
+  expect(ids.map((id) => [id, live.get(id)])).toEqual(ids.map((id) => [id, whole.get(id)]))
+  expect([...whole.keys()]).toEqual(["run", "old", "ask", "bare", "under"])
 })

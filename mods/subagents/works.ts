@@ -105,6 +105,16 @@ export function childrenOf(sessions: ReadonlyArray<Session>): Map<string, Sessio
   return children
 }
 
+/** How `session` works now, given whether a subagent under it does (`atWork`, asked only when nothing of its own says). */
+export function activityOf(session: Session, atWork: () => boolean): Activity {
+  if (answered(session)) return activeOf(session.lifecycle, lostWork(session, session.lifecycle))
+  if (session.permissions.length > 0 || session.questions.length > 0) return "blocked"
+  if (session.running && !lostShell(session, false)) return "running"
+  if (latched(session)) return "latched"
+  if (session.shells.length > 0 || waitingForWake(session) || atWork()) return "waiting"
+  return undefined
+}
+
 const kept = new WeakMap<Family, (id: string) => Activity>()
 
 /**
@@ -131,18 +141,8 @@ function worksOf(family: Family): (id: string) => Activity {
     if (known.has(id)) return known.get(id)
     const session = byID.get(id)
     if (session === undefined || path.has(id)) return undefined
-    if (answered(session)) return activeOf(session.lifecycle, lostWork(session, session.lifecycle))
     const inner = new Set([...path, id])
-    const works: Activity =
-      session.permissions.length > 0 || session.questions.length > 0
-        ? "blocked"
-        : session.running && !lostShell(session, false)
-          ? "running"
-          : latched(session)
-            ? "latched"
-            : session.shells.length > 0 || waitingForWake(session) || (children.get(id) ?? []).some((child) => of(child.id, inner) !== undefined)
-              ? "waiting"
-              : undefined
+    const works = activityOf(session, () => (children.get(id) ?? []).some((child) => of(child.id, inner) !== undefined))
     known.set(id, works)
     return works
   }

@@ -344,8 +344,15 @@ export type Units = {
   readonly holding: (id: string, now: number) => ReadonlyArray<Unit>
 }
 
+/** Lands as read, and what they landed. */
+type Ground = { readonly lands: ReadonlyArray<Land>; readonly landed: ReturnType<typeof landedOf> }
+
 /** Takes a family's rows (all of its subagents, live or not, in the order they started), its lands and its batches. */
-export type TakeUnits = (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>) => Units
+export type TakeUnits = {
+  (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>): Units
+  /** Takes only the rows that are another object since the last take: no row started, left or moved. */
+  readonly changed: (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>) => Units
+}
 
 /**
  * A family's units, kept from one take to the next. A row that is the same object as at the last take is not looked
@@ -459,14 +466,14 @@ export function keptUnits(): TakeUnits {
       return Option.map(Arr.last(agent.placed.works.flatMap((name) => Option.toArray(groupOf(name))).toSorted(byStart)), (group) => group.name)
     })
 
-  return (rows, lands, batches) => {
-    const same = Equal.equals(batches, batched)
-    batched = batches
-    if (!same) regroup(rows)
-    else if (!inPlace(rows)) moved(rows)
+  /** The lands as last read: a root lands for as long as it lives, and most takes bring no land. */
+  let ground: Ground = { lands: [], landed: landedOf([]) }
+
+  const settled = (lands: ReadonlyArray<Land>): Units => {
     touched.forEach(settle)
     touched.clear()
-    const landed = landedOf(lands)
+    if (ground.lands !== lands) ground = { lands, landed: landedOf(lands) }
+    const { landed } = ground
     const read = (names: Iterable<string>, now: number): ReadonlyArray<Unit> =>
       Array.from(new Set(names))
         .flatMap((name) => Option.toArray(groupOf(name)))
@@ -485,6 +492,22 @@ export function keptUnits(): TakeUnits {
       holding: (id, now) => read(Option.match(Option.fromUndefinedOr(byID.get(id)), { onNone: () => [], onSome: (agent) => agent.placed.works }), now),
     }
   }
+
+  const take = (rows: ReadonlyArray<Row>, lands: ReadonlyArray<Land>, batches: ReadonlyArray<Batch>) => {
+    const same = Equal.equals(batches, batched)
+    batched = batches
+    if (!same) regroup(rows)
+    else if (!inPlace(rows)) moved(rows)
+    return settled(lands)
+  }
+  const changed: TakeUnits["changed"] = (rows, lands, batches) => {
+    for (const row of rows) Option.map(Option.filter(known(row), (agent) => agent.row !== row), (agent) => renew(agent, row))
+    if (Equal.equals(batches, batched)) return settled(lands)
+    batched = batches
+    regroup(agents.map((agent) => agent.row))
+    return settled(lands)
+  }
+  return Object.assign(take, { changed })
 }
 
 /** Every unit `rows` work, read once (`Units.every`). */
