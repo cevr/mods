@@ -68,14 +68,14 @@ test("a plugin's question keeps who asked it, and under which key, across a read
 })
 
 const entries = new Map<string, Schema.Json>()
-const kept = [{ id: "q1", question: "Drop part 2?", answer: "Drop it", at: 5 }, { id: "q2", question: "And 3?", answer: "Yes", at: 6, commitment: "part-3", closes: true as const }]
+const kept = [{ id: "q1", question: "Drop part 2?", answer: "Drop it", at: 5 }, { id: "q2", question: "And 3?", answer: "Yes", at: 6, commitment: "part-3", closes: true }] as const
 /** A question that names a commitment, one option closing it, answered by that pick. */
 const closing = {
   id: "q3",
   sessionID: "ses_a",
   question: "And 4?",
   commitment: "part-4",
-  options: [{ label: "Drop it", closes: true }, { label: "Keep it", description: "one more week" }],
+  options: [{ label: "Drop it", description: "gone for good", closes: true }, { label: "Keep it", description: "one more week", closes: false }],
   assume: "Keep it",
   askedAt: 7,
   answered: { answer: "Drop it", delivery: "msg_1", at: 8, closes: true as const },

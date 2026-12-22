@@ -1090,25 +1090,29 @@ const dependencyRefusal = (snapshot: Snapshot, self: Option.Option<string>, targ
 
 /**
  * An owner question `ref` as a reason of `reasonClass`, by what the questions plugin answered for it (`asked`): a
- * guarantee needs the owner's answer, which the event keeps as it stood; a dependency needs it still open. One the
+ * guarantee needs the owner's pick of an option that closes `self`, which the event keeps as it stood; a dependency needs it still open. One the
  * plugin does not hold (never asked here, withdrawn, dismissed) is neither.
  */
-const questionChecked = (reasonClass: ReasonData["reasonClass"], ref: string, asked: Option.Option<QuestionSeen>): Checked => {
+const questionChecked = (self: Option.Option<string>, reasonClass: ReasonData["reasonClass"], ref: string, asked: Option.Option<QuestionSeen>): Checked => {
   const named = printable(ref)
   return Option.match(Option.filter(asked, (seen) => seen.ref === ref), {
-    onNone: () => unchecked(`the owner question ${named} is not one this host holds (never asked here, withdrawn or dismissed): only the owner's answer to a question he was asked closes a commitment`, "referent.id"),
+    onNone: () => unchecked(`the owner question ${named} is not one this host holds (never asked here, withdrawn or dismissed): only an option the owner picks closes a commitment`, "referent.id"),
     onSome: (seen): Checked =>
       Match.value(reasonClass).pipe(
         Match.when("guarantee", (): Checked =>
           Option.match(seen.answered, {
-            onNone: () => unchecked(`the owner question ${named} is open: it closes a commitment once the owner answers it; defer on it meanwhile (reason_class dependency)`, "reason_class"),
-            onSome: (given) => Result.succeed(Option.some(EvidenceData.cases.answer.make({ answer: given.answer, answeredAt: isoOf(given.at) }))),
+            onNone: () => unchecked(`the owner question ${named} is open: it closes a commitment once the owner picks the option that closes it; defer on it meanwhile (reason_class dependency)`, "reason_class"),
+            onSome: (given): Checked =>
+              Option.match(Option.filter(self, (id) => Option.contains(given.closes, id)), {
+                onNone: () => unchecked(`the owner question ${named} is answered, but not by his pick of an option that closes ${Option.getOrElse(Option.map(self, printable), () => "this commitment")}: only such a pick closes it`, "referent.id"),
+                onSome: () => Result.succeed(Option.some(EvidenceData.cases.answer.make({ answer: given.answer, answeredAt: isoOf(given.at) }))),
+              }),
           }),
         ),
         Match.orElse((): Checked =>
           Option.match(seen.answered, {
             onNone: () => Result.succeed(Option.none()),
-            onSome: () => unchecked(`the owner question ${named} is answered: nothing waits on it; decide by it (reason_class guarantee)`, "reason_class"),
+            onSome: () => unchecked(`the owner question ${named} is answered: nothing waits on it; decide by it when he picked the option that closes this one (reason_class guarantee)`, "reason_class"),
           }),
         ),
       ),
@@ -1119,7 +1123,7 @@ const questionChecked = (reasonClass: ReasonData["reasonClass"], ref: string, as
  * A reason checked for `self` (the commitment it is given to; none for one an add makes): its pointer decodes, its class
  * takes its kind, its kind has shipped, and what it points at holds now: a declared invariant, a dependency
  * (`dependencyRefusal`), the receipt the evidence reader read (`observed`, never a caller's word), or the owner
- * question the questions plugin answered for (`asked`): answered for a guarantee, open for a dependency. Answers the
+ * question the questions plugin answered for (`asked`): his pick that closes `self` for a guarantee, open for a dependency. Answers the
  * evidence the event keeps, or why not.
  */
 const reasonChecked = (snapshot: Snapshot, self: Option.Option<string>, reason: ReasonData, seen: Seen): Checked => {
@@ -1147,7 +1151,7 @@ const reasonChecked = (snapshot: Snapshot, self: Option.Option<string>, reason: 
       onNone: () => unchecked(`the invariant ${printable(pointed.id)} is not declared: the root declares it first with commitments({ action: "invariant", id, doc_path, anchor })`, "referent.id"),
       onSome: (declared) => Result.succeed(Option.some(EvidenceData.cases.invariant.make({ blob: declared.blob, commit: declared.commit }))),
     })
-  if (pointed.kind === "owner-question") return questionChecked(reason.reasonClass, pointed.id, asked)
+  if (pointed.kind === "owner-question") return questionChecked(self, reason.reasonClass, pointed.id, asked)
   if (pointed.kind === "commit") return Result.fromOption(Option.as(Option.filter(landed, (commit) => commit === pointed.id), Option.none()), () => refusalOf(`the commit ${printable(pointed.id)} is not on the default branch, as git has it now: a close rests on a commit that landed`, "referent.id"))
   if (pointed.kind === "unit") return Result.fromOption(Option.as(Option.liftPredicate(pointed.id, (unit) => unitsOf(snapshot, seen.run).has(unit)), Option.none()), () => refusalOf(`${printable(pointed.id)} is not a unit of run ${printable(seen.run)} (no lane of it owns a commitment of that run or handed one back)`, "referent.id"))
   if (reason.reasonClass === "guarantee") {

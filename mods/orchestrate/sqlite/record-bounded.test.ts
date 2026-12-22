@@ -154,7 +154,7 @@ describe("SqliteRecord bounded cost (Law 2a)", () => {
                 id: "active-a",
                 why: "closed on owner answer",
                 reason: { reasonClass: "guarantee", referent: "owner-question/root-session:q1" },
-                asked: Option.some({ ref: "root-session:q1", answered: Option.some({ answer: "Yes, drop active-a", at: T0 + 2_000_150 }) }),
+                asked: Option.some({ ref: "root-session:q1", answered: Option.some({ answer: "Yes, drop active-a", at: T0 + 2_000_150, closes: Option.some("active-a") }) }),
               }),
               { actor: ROOT, now: T0 + 2_000_200 },
             )

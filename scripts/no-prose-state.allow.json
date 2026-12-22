@@ -541,24 +541,6 @@
   },
   {
     "file": "mods/orchestrate/commitments-tool.ts",
-    "source": "/[^A-Za-z0-9._-]+/",
-    "why": "reads whether an owner question's text names a commitment's id: replaced by the question's `commitment` field",
-    "until": "owner-closes"
-  },
-  {
-    "file": "mods/orchestrate/commitments-tool.ts",
-    "source": "/\\.+$/",
-    "why": "reads whether an owner question's text names a commitment's id: replaced by the question's `commitment` field",
-    "until": "owner-closes"
-  },
-  {
-    "file": "mods/orchestrate/commitments-tool.ts",
-    "source": "/[a-z']+/g",
-    "why": "reads whether the owner's answer is a yes from its words: replaced by the picked option's `closes` field",
-    "until": "owner-closes"
-  },
-  {
-    "file": "mods/orchestrate/commitments-tool.ts",
     "source": "/\\S+/g",
     "why": "counts the words of a decide's `why` against its minimum: validating a field's length, not its meaning",
     "until": "stays"

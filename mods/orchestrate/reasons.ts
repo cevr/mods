@@ -3,7 +3,7 @@
 //
 //   guarantee  → { kind: "invariant", id }  a repository-local invariant the root declared (`commitments invariant`)
 //              → { kind: "spec-item", id }  an accepted spec item (unit C)
-//              → { kind: "owner-question", id } an owner question the owner has answered: his word closes it
+//              → { kind: "owner-question", id } an owner question where he picked the option that closes it
 //              → { kind: "commitment", id } another commitment of this record that carries or supersedes it
 //              → { kind: "unit", id }        a unit of the commitment's run (a lane that owns one of its commitments)
 //              → { kind: "receipt", path }   a receipt the reader reads, as the evidence a close rests on
@@ -240,11 +240,11 @@ export const anchorsOf = (text: string): ReadonlyArray<string> =>
   ).anchors
 
 /**
- * An owner question as the questions plugin answered for it at the call: its ref, and the owner's answer and when he
- * gave it once answered (none: still open). One the plugin does not hold (never asked, withdrawn, dismissed) is no
+ * An owner question as the questions plugin answered for it at the call: its ref, and the owner's answer, when he
+ * gave it, and the commitment his pick closes (none: he typed, or picked an option that closes none), once answered (none: still open). One the plugin does not hold (never asked, withdrawn, dismissed) is no
  * `QuestionSeen` at all.
  */
-export const QuestionSeen = Schema.Struct({ ref: Schema.String, answered: Schema.OptionFromOptionalKey(Schema.Struct({ answer: Schema.String, at: Schema.Number })) })
+export const QuestionSeen = Schema.Struct({ ref: Schema.String, answered: Schema.OptionFromOptionalKey(Schema.Struct({ answer: Schema.String, at: Schema.Number, closes: Schema.OptionFromOptionalKey(Schema.String) })) })
 export interface QuestionSeen extends Schema.Schema.Type<typeof QuestionSeen> {}
 
 /** The receipt envelope, version 1 (see the top of this file): exactly these keys. */

@@ -154,11 +154,11 @@ const decide = (world: World, target: string, id: string, held: Option.Option<He
     const no = Option.exists(Arr.last(about.toSorted((a, b) => a.at - b.at)), (latest) => !latest.closes)
     const closing = Option.exists(answered, (each) => each.state === "answered" && each.about === target && each.closes)
     if (open) reached.add(`decide on ${stateOf(held)}`)
-    if (open && Option.isSome(answered) && no) reached.add("decide held by his no")
+    if (open && Option.isSome(answered) && no) reached.add("decide held by his latest answer")
     if (open && !no && Option.isSome(answered) && !closing) reached.add("decide on an answer that closes nothing of it")
     expect(Result.isSuccess(done)).toBe(open && closing && !no)
     Option.map(Option.filter(answered, () => open && closing && !no), (each) => world.rows.set(target, { state: "decided", on: ref, answer: Match.value(each).pipe(Match.when({ state: "answered" }, (given) => given.answer), Match.orElse(() => "")) }))
-    // A refusal on an open commitment names the question's ref, or his no.
+    // A refusal on an open commitment names the question's ref, or his latest answer about it.
     const words = String(Result.getFailure(done).pipe(Option.getOrElse(() => "")))
     if (open && no) expect(words).toContain(`not his pick of an option that closes ${target}`)
     else if (open && !closing) expect(words).toContain(ref)
@@ -192,7 +192,12 @@ const stepOf = (world: World) => {
   const move = MOVES[world.pick(MOVES.length)] ?? "ask"
   const id = `q${1 + world.pick(world.asked + 2)}`
   const held = Option.fromUndefinedOr(world.questions.get(id))
-  const target = IDS[world.pick(IDS.length)] ?? "drop-a"
+  // Half the time the commitment the picked question is about, so closing picks are decided on; else any.
+  const drawn = IDS[world.pick(IDS.length)] ?? "drop-a"
+  const target = Option.getOrElse(
+    Option.flatMap(Option.filter(held, () => world.pick(2) === 0), (each) => Match.value(each).pipe(Match.when({ state: "gone" }, () => Option.none<string>()), Match.orElse((asked) => Option.some(asked.about)))),
+    () => drawn,
+  )
   // Nothing is asked yet: the first move asks.
   const chosen = Option.match(Option.liftPredicate(world.asked, (count) => count > 0), { onNone: () => "ask" as const, onSome: () => move })
   return Match.value(chosen).pipe(
@@ -244,7 +249,7 @@ simulationTest(
   Effect.gen(function* () {
     const closed = yield* Effect.forEach(Array.from({ length: SEEDS }, (_, seed) => seed + 1), seeded)
     expect(closed.reduce((sum, each) => sum + each, 0)).toBeGreaterThan(0)
-    expect([...reached].toSorted()).toEqual(["decide held by his no", "decide on an answer that closes nothing of it", "decide on answered", "decide on gone", "decide on open", "decide on unknown", "defer on answered", "defer on gone", "defer on open", "defer on unknown", "reopen"])
+    expect([...reached].toSorted()).toEqual(["decide held by his latest answer", "decide on an answer that closes nothing of it", "decide on answered", "decide on gone", "decide on open", "decide on unknown", "defer on answered", "defer on gone", "defer on open", "defer on unknown", "reopen"])
   }),
 )
 

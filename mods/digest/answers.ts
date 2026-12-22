@@ -38,9 +38,15 @@ export const ItemReply = Schema.Struct({
 })
 export type ItemReply = typeof ItemReply.Type
 
+/** What he gave: its text, and which of the message's options it is by its place (from 0); none for words he typed. */
+export interface PageGiven {
+  readonly answer: string
+  readonly picked: Option.Option<number>
+}
+
 /** The plugins that own what is answered, as the digest plugin reaches them (their RPCs). */
 export interface Answerers {
-  readonly question: (session: string, id: string, answer: string) => Effect.Effect<QuestionReply>
+  readonly question: (session: string, id: string, given: PageGiven) => Effect.Effect<QuestionReply>
   readonly item: (root: string, id: string, answer: string) => Effect.Effect<ItemReply>
 }
 
@@ -70,16 +76,19 @@ const typedOf = (text: string): Effect.Effect<string, AnswerOutcome> => {
 }
 
 /** The answer the page gave, checked against what the message offers: one option of its own, or one text. */
-const givenOf = (input: PageAnswer, options: ReadonlyArray<string>): Effect.Effect<string, AnswerOutcome> =>
+const givenOf = (input: PageAnswer, options: ReadonlyArray<string>): Effect.Effect<PageGiven, AnswerOutcome> =>
   Match.value({ option: Option.fromUndefinedOr(input.option), text: Option.fromUndefinedOr(input.text) }).pipe(
     Match.when({ option: Option.isSome, text: Option.isNone }, ({ option }) =>
-      Effect.filterOrFail(
-        Effect.succeed(Option.getOrElse(option, () => "")),
-        (chosen) => options.includes(chosen),
-        (chosen) => refused(400, `"${chosen}" is not one of its options`),
+      Effect.map(
+        Effect.filterOrFail(
+          Effect.succeed(Option.getOrElse(option, () => "")),
+          (chosen) => options.includes(chosen),
+          (chosen) => refused(400, `"${chosen}" is not one of its options`),
+        ),
+        (chosen): PageGiven => ({ answer: chosen, picked: Option.some(options.indexOf(chosen)) }),
       ),
     ),
-    Match.when({ option: Option.isNone, text: Option.isSome }, ({ text }) => typedOf(Option.getOrElse(text, () => ""))),
+    Match.when({ option: Option.isNone, text: Option.isSome }, ({ text }) => Effect.map(typedOf(Option.getOrElse(text, () => "")), (typed): PageGiven => ({ answer: typed, picked: Option.none() }))),
     Match.orElse(() => Effect.fail(refused(400, "an answer is one option or one text"))),
   )
 
@@ -116,7 +125,7 @@ const answerItem = (state: Effect.Effect<State>, answerers: Answerers, input: Pa
     if (Option.isNone(item)) return refused(404, `no item needing you ${input.id}`)
     // The page offers an item's answer once; another goes through the Queue tab.
     if (Option.isSome(item.value.answer)) return AnswerOutcome.AlreadyClosed({ answer: item.value.answer, via: Option.none(), at: Option.some(item.value.t) })
-    const reply = yield* answerers.item(root, id, yield* givenOf(input, Option.getOrElse(item.value.choices, () => [])))
+    const reply = yield* answerers.item(root, id, (yield* givenOf(input, Option.getOrElse(item.value.choices, () => []))).answer)
     if (!reply.ok) return refused(502, Option.getOrElse(Option.fromUndefinedOr(reply.message), () => "the queue refused it"))
     return AnswerOutcome.Answered({ replaced: Option.map(Option.fromUndefinedOr(reply.replaced), (each) => each.answer) })
   }).pipe(Effect.catch(Effect.succeed))

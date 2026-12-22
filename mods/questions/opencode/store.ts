@@ -93,9 +93,12 @@ const rowJson = (row: Row): Schema.Json => {
   const json: Record<string, Schema.Json> = { id: row.id, sessionID: row.sessionID, question: row.question, assume: row.assume, askedAt: row.askedAt }
   if (row.header !== undefined) json.header = row.header
   if (row.options !== undefined)
-    json.options = row.options.map((option): Schema.Json =>
-      option.description === undefined ? { label: option.label } : { label: option.label, description: option.description },
-    )
+    json.options = row.options.map((option): Schema.Json => ({
+      label: option.label,
+      ...Rec.getSomes({ description: Option.fromUndefinedOr(option.description) }),
+      ...Rec.getSomes({ closes: Option.fromUndefinedOr(option.closes) }),
+    }))
+  Option.map(Option.fromUndefinedOr(row.commitment), (commitment) => (json.commitment = commitment))
   if (row.from !== undefined) json.from = { plugin: row.from.plugin, key: row.from.key }
   if (row.answered !== undefined) {
     // A question dismissed beside answers keeps its mark, so its message names it as dismissed, not answered.
@@ -196,8 +199,15 @@ const withReask = (storage: Storage, sessionID: string, sheet: Sheet): Effect.Ef
     ),
   )
 
-/** The JSON a kept answer is stored as: its id, question, answer and time, nothing more. */
-const keptJson = (kept: Kept): Schema.Json => ({ id: kept.id, question: kept.question, answer: kept.answer, at: kept.at })
+/** The JSON a kept answer is stored as: its id, question, answer and time, and its commitment and closing pick when it has them. */
+const keptJson = (kept: Kept): Schema.Json => ({
+  id: kept.id,
+  question: kept.question,
+  answer: kept.answer,
+  at: kept.at,
+  ...Rec.getSomes({ commitment: Option.fromUndefinedOr(kept.commitment) }),
+  ...Rec.getSomes({ closes: Option.fromUndefinedOr(kept.closes) }),
+})
 
 /** The sheet's JSON: its counter, rows and rev, and its kept answers when it has any. */
 const jsonOf = (sheet: Sheet, rev: number): Schema.Json => {

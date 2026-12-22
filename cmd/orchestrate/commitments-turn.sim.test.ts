@@ -3,7 +3,7 @@
 // its words, never the call's quote; the root closes his commitment on its why and evidence, no turn of his asked for. An owner-answer add
 // quotes his answer through the questions plugin: it cites the answer when the plugin holds one, and is refused, with
 // nothing stored, when the plugin does not answer.
-import { Effect, Option } from "effect"
+import { Effect, Option, type Schema } from "effect"
 import { textsOf } from "../../sim/canary.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
@@ -91,7 +91,7 @@ seeded("a refused decide offers the decide citing the owner's closing pick about
       const plan = yield* run.probe(root, COMMITMENTS, { action: "add", source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "p1", title: "one" }, { id: "p2", title: "two" }, { id: "p3", title: "three" }] })
       expect(plan.error).toBe(false)
       // A question about p3; the closing option's own words, typed, hold p3 open, then his pick of it on a later one closes.
-      const ask = { question: "May I drop p3: three?", commitment: "p3", options: [{ label: "Yes, drop p3", closes: true }, { label: "No, keep p3" }], assume: "No, keep p3" }
+      const ask: Schema.JsonObject = { question: "May I drop p3: three?", commitment: "p3", options: [{ label: "Yes, drop p3", closes: true }, { label: "No, keep p3" }], assume: "No, keep p3" }
       yield* run.world.tool(root, "ask_user_async", { questions: [ask] })
       yield* run.world.rpc(QUESTIONS, "answer", { sessionID: root, answers: [{ id: "q1", answer: "Yes, drop p3" }] })
       const kept = yield* run.probe(root, COMMITMENTS, { action: "decide", id: "p3", why: "the owner said drop it", referent: { kind: "owner-question", id: "q1" } })

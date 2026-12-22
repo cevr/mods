@@ -15,6 +15,7 @@ export const AskedQuestion = Schema.Struct({
   question: Schema.String.annotate({ description: "The question, self-contained: the user reads it later, maybe in another context" }),
   header: Schema.optional(Schema.String).annotate({ description: `A short label for the question (at most ${MAX_HEADER} characters)` }),
   options: Schema.optional(Schema.Array(Choice)).annotate({ description: `At most ${MAX_OPTIONS} choices; the user may also type their own answer` }),
+  commitment: Schema.optional(Schema.String).annotate({ description: "The id of the commitment the question asks to close or drop, when it asks that; then at least one option has closes: true" }),
   assume: Schema.String.annotate({ description: "What you do until an answer arrives. You continue on it now. When it is one of your options, start with that option's label: the user sees that option marked (assumed)" }),
 })
 
@@ -34,6 +35,7 @@ export const DESCRIPTION = [
   "The user sees the open questions in a tray above the prompt and answers them with /answer when they choose. An answer arrives later as a message in this session (it wakes you if you are idle), naming the question, your assumption and the answer, and saying whether they differ; when they differ, revise the work that rests on the assumption.",
   "Use it when you can go on with a reasonable assumption; when you cannot, ask in your reply and stop. While a question is open, state its assumption in your final answer. Asking the same question again replaces the open one. When the user answers an open question another way (in chat, in a file, by acting on it), or it no longer matters, withdraw it with withdraw: [id] so it leaves their tray. " +
     `At most ${MAX_OPEN} stay open; past that the oldest drops.`,
+  "To ask whether a commitment may close or be dropped, put its id in commitment and closes: true on each option that closes it. Only the user picking such an option closes it: an answer they type never does, whatever it says, so ask again then with the option.",
   `A question that work waits on (a queue item's ask, or a commitment deferred on it) stays open until the user answers it: the cap, a dismissal and asking it again do not close it, a withdrawal needs why, and it is put to the user again every ${REASK_HOURS} hours (never during the Sabbath) until answered; you get one line each time.`,
 ].join("\n\n")
 

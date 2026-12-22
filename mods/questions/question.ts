@@ -19,6 +19,7 @@ import { type Ask as OwedAsk, Closing, closes, owedOf } from "@dotfiles/decider/
 export const Choice = Schema.Struct({
   label: Schema.String.annotate({ description: "The choice, as the user picks it (1-5 words)" }),
   description: Schema.optional(Schema.String).annotate({ description: "What the choice means, if the label does not say" }),
+  closes: Schema.optional(Schema.Boolean).annotate({ description: "true on a choice that closes the question's commitment: the user picking it is what lets that commitment close" }),
 })
 export type Choice = typeof Choice.Type
 
@@ -39,6 +40,8 @@ export const Question = Schema.Struct({
   question: Schema.String,
   header: Schema.optional(Schema.String),
   options: Schema.optional(Schema.Array(Choice)),
+  /** The commitment the question asks to close, by its id: only a pick of an option marked `closes` closes it. */
+  commitment: Schema.optional(Schema.String),
   /** What the agent does until an answer arrives. */
   assume: Schema.String,
   /** Epoch ms. */
@@ -88,6 +91,8 @@ export const Answer = Schema.Struct({
   via: Schema.optional(Via),
   /** Epoch ms. */
   at: Schema.optional(Schema.Number),
+  /** The user picked an option marked `closes`; none: another option, or words of their own. */
+  closes: Schema.optional(Schema.Literal(true)),
 })
 export type Answer = typeof Answer.Type
 
@@ -110,11 +115,19 @@ export type Row = typeof Row.Type
  */
 /**
  * An owner's answer the sheet keeps after its question closes (the row goes once its answer is delivered): the
- * question's id and text, the answer and when it was given; nothing else of the session. Only the owner's own
+ * question's id and text, the answer and when it was given, the commitment it names and whether the answer is the pick
+ * that closes it; nothing else of the session. Only the owner's own
  * questions (put to no session, asked by no plugin) answered, not dismissed; the newest `MAX_KEPT` per session.
  * A decision that rests on the owner's word reads it here (`ownerQuestionOf`), however long after the answer.
  */
-export const Kept = Schema.Struct({ id: Schema.String, question: Schema.String, answer: Schema.String, at: Schema.Number })
+export const Kept = Schema.Struct({
+  id: Schema.String,
+  question: Schema.String,
+  answer: Schema.String,
+  at: Schema.Number,
+  commitment: Schema.optional(Schema.String),
+  closes: Schema.optional(Schema.Literal(true)),
+})
 export type Kept = typeof Kept.Type
 
 export const Sheet = Schema.Struct({ next: Schema.Number, rows: Schema.Array(Row), rev: Schema.optional(Schema.Number), kept: Schema.optional(Schema.Array(Kept)) })
@@ -217,6 +230,7 @@ export interface Asked {
   readonly question: string
   readonly header?: string | undefined
   readonly options?: ReadonlyArray<Choice> | undefined
+  readonly commitment?: Question["commitment"]
   readonly assume: string
 }
 
@@ -242,7 +256,13 @@ export const UNREAD = "*"
 export const Ask = Schema.TaggedStruct("Ask", {
   sessionID: Schema.String,
   questions: Schema.Array(
-    Schema.Struct({ question: Schema.String, header: Schema.optional(Schema.String), options: Schema.optional(Schema.Array(Choice)), assume: Schema.String }),
+    Schema.Struct({
+      question: Schema.String,
+      header: Schema.optional(Schema.String),
+      options: Schema.optional(Schema.Array(Choice)),
+      commitment: Schema.optional(Schema.String),
+      assume: Schema.String,
+    }),
   ),
   withdraw: Schema.Array(Schema.String),
   /** Why the withdrawn questions no longer matter: a question work waits on is withdrawn only with it (`closes`). */
@@ -255,9 +275,11 @@ export interface Ask extends Schema.Schema.Type<typeof Ask> {}
 /**
  * One question's answer as the user gave it. `keep`: the user kept the
  * assumption and `answer` is their note on it, so the answer recorded is the
- * assumption with that note (`<assumption> (note: <note>)`).
+ * assumption with that note (`<assumption> (note: <note>)`). `picked`: the
+ * user picked the question's option at that place (from 0), said by the form
+ * or page that showed it; none: words of their own, whatever they say.
  */
-export const Given = Schema.Struct({ id: Schema.String, answer: Schema.String, keep: Schema.optional(Schema.Boolean) })
+export const Given = Schema.Struct({ id: Schema.String, answer: Schema.String, keep: Schema.optional(Schema.Boolean), picked: Schema.optional(Schema.Number) })
 export type Given = typeof Given.Type
 
 /**
@@ -343,6 +365,8 @@ export const QuestionAnswered = Schema.TaggedStruct("QuestionAnswered", {
   via: Schema.optional(Via),
   /** Epoch ms. */
   at: Schema.optional(Schema.Number),
+  /** The user picked an option marked `closes`. */
+  closes: Schema.optional(Schema.Literal(true)),
 })
 export interface QuestionAnswered extends Schema.Schema.Type<typeof QuestionAnswered> {}
 
@@ -391,6 +415,12 @@ export type Rejection = AskRejection | ReplyRejection
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim()
 
+/** `closes: true` when `is`, else no key. */
+const closing = (is: boolean): { readonly closes?: true } => Option.match(Option.liftPredicate(is, (mark) => mark), { onNone: () => ({}), onSome: () => ({ closes: true }) })
+
+/** The commitment a question names, else no key. */
+const naming = (commitment: Option.Option<string>): { readonly commitment?: string } => Option.match(commitment, { onNone: () => ({}), onSome: (id) => ({ commitment: id }) })
+
 /** The question as the sheet keeps it, or why it cannot be asked. */
 const validated = (asked: Asked, index: number): Effect.Effect<Omit<Question, "id" | "sessionID" | "askedAt">, InvalidQuestion> => {
   const fail = (reason: string) => Effect.fail(new InvalidQuestion({ index: index + 1, reason }))
@@ -403,15 +433,21 @@ const validated = (asked: Asked, index: number): Effect.Effect<Omit<Question, "i
   const options = (asked.options ?? []).map((option) => ({
     label: flat(option.label),
     ...(option.description === undefined || flat(option.description) === "" ? {} : { description: flat(option.description) }),
+    ...closing(option.closes === true),
   }))
+  const commitment = Option.filter(Option.map(Option.fromUndefinedOr(asked.commitment), flat), (id) => id !== "")
+  const closable = options.some((option) => option.closes === true)
   if (options.length > MAX_OPTIONS) return fail(`more than ${MAX_OPTIONS} options`)
   if (options.some((option) => option.label === "")) return fail("an option has no label")
   const labels = options.map((option) => normalize(option.label))
   if (labels.some((label, at) => labels.indexOf(label) !== at)) return fail("two options share a label")
+  if (Option.isSome(commitment) && !closable) return fail("it names a commitment and no option closes it: put closes: true on the option that does (an answer the user types never closes one)")
+  if (Option.isNone(commitment) && closable) return fail("an option closes a commitment the question does not name: put its id in commitment")
   return Effect.succeed({
     question,
     ...(header === "" ? {} : { header }),
     ...(options.length === 0 ? {} : { options }),
+    ...naming(commitment),
     assume,
   })
 }
@@ -508,6 +544,10 @@ const unheld = (state: Sheet, command: AnswerQuestions): Option.Option<NotHeld> 
     return Option.liftPredicate(new NotHeld({ ids, held }), () => ids.length > 0)
   })
 
+/** Whether `given` is the pick of an option of `row` marked `closes`: its place says so, never its text. A note kept on the assumption is no pick. */
+const closesBy = (row: Row, given: Given): boolean =>
+  given.keep !== true && Option.exists(Option.fromUndefinedOr(row.options), (options) => options.some((option, at) => at === given.picked && option.closes === true))
+
 /**
  * What a submit records: each answer and the one message id on its open row,
  * in the order asked. An answer to a question no longer open (withdrawn or
@@ -542,7 +582,7 @@ export const decideAnswers = (state: Sheet, command: AnswerQuestions, now: numbe
       const given = givenOf(row)
       if (given !== undefined) {
         const answer = given.keep === true ? `${row.assume} (note: ${given.answer.trim()})` : given.answer.trim()
-        return [QuestionAnswered.make({ id: row.id, answer, ...recorded })]
+        return [QuestionAnswered.make({ id: row.id, answer, ...recorded, ...closing(closesBy(row, given)) })]
       }
       return isDismissed(row) ? [QuestionAnswered.make({ id: row.id, answer: row.assume, ...recorded, dismissed: true })] : []
     }),
@@ -629,6 +669,17 @@ const answerOf = (event: QuestionAnswered): Answer => {
 /** The owner's own question: put to no session, asked by no plugin. */
 const isOwners = (row: Row): boolean => Predicate.isUndefined(row.to) && Predicate.isUndefined(row.from)
 
+/** The answer `event` gives `row` at `at`, as the sheet keeps it. */
+const keptAnswerOf = (row: Row, event: QuestionAnswered, at: number): Kept =>
+  Kept.make({
+    id: row.id,
+    question: row.question,
+    answer: event.answer,
+    at,
+    ...naming(Option.fromUndefinedOr(row.commitment)),
+    ...closing(event.closes === true),
+  })
+
 /** The sheet's kept answers after `event`: the owner's own answer joins them, the newest `MAX_KEPT` kept; else no change. */
 const keptOf = (state: Sheet, event: QuestionAnswered): Pick<Sheet, "kept"> =>
   Option.match(
@@ -639,7 +690,7 @@ const keptOf = (state: Sheet, event: QuestionAnswered): Pick<Sheet, "kept"> =>
     {
       onNone: (): Pick<Sheet, "kept"> => ({}),
       onSome: ([row, at]): Pick<Sheet, "kept"> => ({
-        kept: [...keptIn(state).filter((each) => each.id !== row.id), Kept.make({ id: row.id, question: row.question, answer: event.answer, at })].slice(-MAX_KEPT),
+        kept: [...keptIn(state).filter((each) => each.id !== row.id), keptAnswerOf(row, event, at)].slice(-MAX_KEPT),
       }),
     },
   )
@@ -648,11 +699,11 @@ const keptOf = (state: Sheet, event: QuestionAnswered): Pick<Sheet, "kept"> =>
 export const keptIn = (sheet: Sheet): ReadonlyArray<Kept> => Option.getOrElse(Option.fromUndefinedOr(sheet.kept), (): ReadonlyArray<Kept> => [])
 
 /**
- * An owner question as a decision reads it (the RPC's `answered`): answered, with its text, the answer and when; open,
+ * An owner question as a decision reads it (the RPC's `answered`): answered, as kept (`Kept`); open,
  * not answered yet; or unknown: never asked here, withdrawn, dismissed, put to a session, or past the kept bound.
  */
 export const OwnerQuestion = Schema.Union([
-  Schema.Struct({ state: Schema.Literal("answered"), id: Schema.String, question: Schema.String, answer: Schema.String, at: Schema.Number }),
+  Schema.Struct({ state: Schema.Literal("answered"), ...Kept.fields }),
   Schema.Struct({ state: Schema.Literal("open"), id: Schema.String, question: Schema.String }),
   Schema.Struct({ state: Schema.Literal("unknown"), id: Schema.String }),
 ])
@@ -724,8 +775,8 @@ const text = { type: "string" } as const
 /**
  * The questions' RPC.
  * - `open({ sessionIDs })`: the open questions of those sessions, oldest first.
- * - `answer({ sessionID, answers: [{ id, answer }] })`: answer several of one
- *   session's questions as one message; `Reply` says whether it reached the
+ * - `answer({ sessionID, answers: [{ id, answer, picked? }] })`: answer several of one
+ *   session's questions as one message, `picked` the place of the option picked (`Given`); `Reply` says whether it reached the
  *   session. The TUI answers through the host's form instead (form.ts).
  * - `dismiss({ sessionID, id })`: drop one without telling the agent.
  * - `askFor({ sessionID, plugin, key, question, header?, options?, assume })`:
@@ -778,7 +829,7 @@ export const QUESTIONS = {
     open: { input: object({ sessionIDs: { type: "array", items: text } }, ["sessionIDs"]), output: { type: "object" } },
     answer: {
       input: object(
-        { sessionID: text, answers: { type: "array", items: object({ id: text, answer: text }, ["id", "answer"]) }, via: { type: "string", enum: ["tray", "page"] } },
+        { sessionID: text, answers: { type: "array", items: object({ id: text, answer: text, picked: { type: "number" } }, ["id", "answer"]) }, via: { type: "string", enum: ["tray", "page"] } },
         ["sessionID", "answers"],
       ),
       output: { type: "object" },

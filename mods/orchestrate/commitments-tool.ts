@@ -145,7 +145,7 @@ export const CommitmentsInput = exactInput(
   Schema.Struct({
     action: Schema.Literals(ACTIONS).annotate({
       description:
-        "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, the owner's included (the root's alone: no question to the owner first), with why (a few words: what was done, or why it is dropped) and the evidence it rests on (referent: another commitment, a receipt, a unit of the run, a commit on the default branch, an invariant, or an owner question he answered); refused while his latest answer about it is not a yes. defer: keep one open with why it waits (a dependency, an open owner question, or a measurement) and, with review_by, when it is looked at again; it closes nothing. reopen: undo a decision: it is back as its decision found it, its history kept. seen: record that the owner has now seen decisions the record told him of, the ids the section's notices line names; it closes nothing. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table.",
+        "add: N commitments from an approval or a plan, one per part (the call that records an owner's approval). assign: own or re-own one, with its waits and review-by time. order: start an owner's commitments; answers all its open ones. release: give one up. decide: close one by decision, the owner's included (the root's alone: no question to the owner first), with why (a few words: what was done, or why it is dropped) and the evidence it rests on (referent: another commitment, a receipt, a unit of the run, a commit on the default branch, an invariant, or an owner question where he picked the option that closes it); refused while his latest answer to a question naming it is anything else, words he typed included. defer: keep one open with why it waits (a dependency, an open owner question, or a measurement) and, with review_by, when it is looked at again; it closes nothing. reopen: undo a decision: it is back as its decision found it, its history kept. seen: record that the owner has now seen decisions the record told him of, the ids the section's notices line names; it closes nothing. invariant: declare a named invariant of this repository (id, doc_path of a committed document, anchor), which a guarantee then names. word: give a manual wait's word. route: answer a hand-back. landed: the commit on the default branch that holds one's work, when no land recorded it (a land by hand, another tool's). list, history: read. import: an Ergo register, table to table.",
     }),
     run: Schema.optional(Schema.String).annotate({ description: `add, word, list: the run (default "${DEFAULT_RUN}").` }),
     source_kind: Schema.optional(Schema.Literals(SOURCE_KINDS)).annotate({ description: "add: where the commitments come from. owner-answer and owner-ask are the owner's: closing one by decision tells the owner." }),
@@ -172,7 +172,7 @@ export const CommitmentsInput = exactInput(
       description: "decide, defer: guarantee (decide: the evidence the close rests on; a decide's class when none is named), dependency (defer: an open commitment, a unit or an open owner question it waits on), measured (defer: a receipt that orders it; never closes).",
     }),
     referent: Schema.optional(ReferentInput).annotate({
-      description: `decide, defer: what the reason points at, checked by the plugin: { kind: "commitment", id } (decide: another commitment that carries or supersedes it; defer: an open one it waits on) | { kind: "unit", id } (a unit of the run: a lane that owns one of its commitments) | { kind: "commit", id } (decide: a commit git has on the default branch, 7 to 40 hex) | { kind: "receipt", path } (a receipt envelope under ${EVIDENCE_ROOT}/ of this checkout) | { kind: "invariant", id } | { kind: "owner-question", id } (id "q<n>" for a question asked in this session with ask_user_async, else "<session>:q<n>"; a guarantee needs the owner's answer, kept with the decision; a dependency needs it open; an unknown, withdrawn or dismissed one is refused). spec-item is refused until its unit ships.`,
+      description: `decide, defer: what the reason points at, checked by the plugin: { kind: "commitment", id } (decide: another commitment that carries or supersedes it; defer: an open one it waits on) | { kind: "unit", id } (a unit of the run: a lane that owns one of its commitments) | { kind: "commit", id } (decide: a commit git has on the default branch, 7 to 40 hex) | { kind: "receipt", path } (a receipt envelope under ${EVIDENCE_ROOT}/ of this checkout) | { kind: "invariant", id } | { kind: "owner-question", id } (id "q<n>" for a question asked in this session with ask_user_async, else "<session>:q<n>"; a guarantee needs his pick of an option with closes: true on a question whose commitment is this one, kept with the decision; a dependency needs it open; an unknown, withdrawn or dismissed one is refused). spec-item is refused until its unit ships.`,
     }),
     doc_path: Schema.optional(Schema.String).annotate({ description: "invariant: the document that states it, a path in this checkout committed at HEAD." }),
     anchor: Schema.optional(Schema.String).annotate({ description: "invariant: its heading's anchor in that document (a slug)." }),
@@ -241,7 +241,7 @@ export const COMMITMENTS_DESCRIPTION = [
   "The record of what this repository's runs owe: one commitment per promised outcome, kept in a SQLite file on this host, never in prose.",
   `Record an owner's approval in the same turn: ${callOf("add", [["source_kind", '"owner-answer"'], ["source_ref", '"<session>:<q id>"'], ["quote", '"<their words>"'], ["parts", '[{ id: "auth-1", title: "…" }, …]']])}: one commitment per part, so no later part is lost.`,
   "Each open commitment has one standing, computed at each read: unowned, orphaned (its owner's lane is gone), overdue (past its review-by time), due (every wait met, not started) or held. orchestrate status, every land and the queue check list all but held.",
-  "assign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with why and its evidence, the owner's included: no question to him first. A close of the owner's is on the notices line (who, when, why, evidence) until he has seen it, and reopen puts it back as it was. Only his no holds it: when he was asked about it and his latest answer is not a yes, it stays open until he says yes. seen records that he has now seen closings the section listed (his answer to a question is not that record): the line names it with the ids it lists. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.",
+  "assign owns it (re-owning keeps it open; every owned one has a review-by time, 7 days by default). order starts an owner's and answers all its open ones. decide closes one with why and its evidence, the owner's included: no question to him first. A close of the owner's is on the notices line (who, when, why, evidence) until he has seen it, and reopen puts it back as it was. Only his answer holds it: once he answers a question that names it as its commitment (ask_user_async), it closes only when his latest answer is a pick of an option with closes: true; an answer he typed never closes it. seen records that he has now seen closings the section listed (his answer to a question is not that record): the line names it with the ids it lists. A unit's commitment lands when a land (orchestrate land, the work tool's) or the root's landed names the commit that holds its work, and git has that commit on the default branch; no read claims a commit. A lane removed with no land is orphaned until the root says landed, decide or assign.",
   "The root's tool: a subagent files what it finds with follow_up instead, and hands an owner's commitment it would close to its orchestrator.",
 ].join("\n")
 
@@ -413,8 +413,8 @@ export const reasonOfInput = (
     (why) => refusalOf(`${tool}: ${why.reason}`, why.field),
   )
 
-/** The owner question a reason names, as the questions plugin answers for it now, its words included (none: it holds no such question); none for another kind. */
-const askedOf = (reason: Reason, reads: Reads): Effect.Effect<Option.Option<QuestionRead>, Refusal> => {
+/** The owner question a reason names, as the questions plugin answers for it now (none: it holds no such question); none for another kind. */
+const askedOf = (reason: Reason, reads: Reads): Effect.Effect<Option.Option<QuestionSeen>, Refusal> => {
   const referent = reason.referent
   if (referent.kind !== "owner-question") return Effect.succeed(Option.none())
   return Effect.mapError(reads.question(referent.id), (why) => refusedBy(why, "referent.id"))
@@ -433,9 +433,6 @@ const landedCommitOf = (reason: Reason, reads: Reads): Effect.Effect<Option.Opti
       }),
   })
 }
-
-/** What the record keeps of a question read: its ref and his answer, never its words. */
-const keptOf = (read: QuestionRead): QuestionSeen => ({ ref: read.ref, answered: read.answered })
 
 /** A reason the record keeps, and the receipt the evidence reader read when it is a measurement: never a caller's word. */
 export const observedReason = (tool: string, reason: Reason, checkout: string) =>
@@ -879,7 +876,7 @@ export interface Reads {
    * The owner question `ref` (`<session>:<q id>`) as the questions plugin answers for it now: answered (with the answer),
    * open, or none when it holds no such question; why not when this host cannot ask (the CLI).
    */
-  readonly question: (ref: string) => Effect.Effect<Option.Option<QuestionRead>, Printable>
+  readonly question: (ref: string) => Effect.Effect<Option.Option<QuestionSeen>, Printable>
   /**
    * The calling session's user turn `ref` (`<session>/<message>`), or its newest when none is named: never a
    * synthetic message. A host that supplies none keeps the model's quote and source_ref, and its decide needs no turn.
@@ -894,15 +891,10 @@ export interface Reads {
   readonly landed?: (commit: string) => Effect.Effect<boolean, Printable>
 }
 
-/** An owner question as the questions plugin answers for it: what the record keeps of it, and its words when the host reads them (an owner's drop checks they are about that commitment). */
-export interface QuestionRead extends QuestionSeen {
-  readonly question?: string
-}
-
-/** An owner question he answered, as the questions plugin keeps it: its ref (`<session>:<q id>`), its text and when. */
+/** An owner question he answered, as the questions plugin keeps it: its ref (`<session>:<q id>`), the commitment its field names and when. */
 export interface AnsweredSeen {
   readonly ref: string
-  readonly question: string
+  readonly commitment: Option.Option<string>
   readonly at: number
 }
 
@@ -953,38 +945,26 @@ export interface Words {
 export const withWords = (add: Add, words: Option.Option<Words>): Add =>
   Option.match(words, { onNone: () => add, onSome: (each) => Command.cases.add.make({ ...add, sourceRef: each.ref, quote: Option.some(quoteOf(each.text)) }) })
 
-// ── His no ──
+// ── His word on it ──
+
+/** The answers about `row`: those to a question whose field names it. */
+const about = (answered: ReadonlyArray<AnsweredSeen>, row: Pick<Commitment, "id">): ReadonlyArray<AnsweredSeen> => answered.filter((each) => Option.contains(each.commitment, row.id))
 
 /**
- * Whether the owner's question `text` is about `row`: it names its id as a whole word. A title is not a name: one
- * commitment's title can sit inside another's question ("the banner" in "the banner row").
+ * What holds `id` open by the owner's word: a question of this session asked to close it, answered by `now`, and his
+ * latest answer to one is not his pick of an option that closes it (another option, or words he typed, whatever they
+ * say). A decide is then refused, quoting his answer, until he picks one. A host that keeps no answered questions holds none.
  */
-const isAbout = (text: string, row: Pick<Commitment, "id">): boolean => text.split(/[^A-Za-z0-9._-]+/).some((word) => word.replace(/\.+$/, "") === row.id)
-
-const YES = new Set(["yes", "y", "yeah", "yep", "yup", "ok", "okay", "sure", "approved", "approve", "agreed"])
-const NOT = new Set(["no", "not", "keep", "don't", "dont", "wait", "never", "stop", "hold"])
-
-/** Whether his answer is a yes: its first word says yes and no word says no, keep or wait. Nothing else is guessed. */
-export const isYes = (answer: string): boolean => {
-  const words = answer.toLowerCase().match(/[a-z']+/g) ?? []
-  return Option.exists(Arr.head(words), (first) => YES.has(first)) && !words.some((word) => NOT.has(word))
-}
-
-/**
- * The owner's no, kept: when he was asked about `id` (a question of this session naming it, answered by `now`) and his
- * latest answer about it is not a yes, a decide is refused, naming his answer, until he says yes to a later question. A
- * host that keeps no answered questions holds none.
- */
-const ownerNoOf = (id: string, reads: Reads, now: number) =>
+const heldByAnswer = (id: string, reads: Reads, now: number) =>
   Effect.gen(function* () {
     const answered = yield* Option.match(Option.fromUndefinedOr(reads.answered), { onNone: () => Effect.succeed<ReadonlyArray<AnsweredSeen>>([]), onSome: (read) => read })
-    const latest = Arr.last(Arr.sort(answered.filter((each) => each.at <= now && isAbout(each.question, { id })), Order.mapInput(Order.Number, (each: AnsweredSeen) => each.at)))
+    const latest = Arr.last(Arr.sort(about(answered, { id }).filter((each) => each.at <= now), Order.mapInput(Order.Number, (each: AnsweredSeen) => each.at)))
     if (Option.isNone(latest)) return
     const read = yield* Effect.mapError(reads.question(latest.value.ref), (why) => refusedBy(why, "referent.id"))
     const given = Option.flatMap(read, (each) => each.answered)
-    if (Option.isNone(given) || isYes(given.value.answer)) return
+    if (Option.isNone(given) || Option.contains(given.value.closes, id)) return
     return yield* Effect.fail(
-      refusedBy(printed`the owner was asked about ${printable(id)}: his latest answer about ${printable(id)} (${printable(latest.value.ref)}) is ${printableJson(quoteOf(given.value.answer))}, not a yes, and his no is never overridden: it stays open. Ask him again (ask_user_async, naming ${printable(id)}); his later yes lifts this.`, "id"),
+      refusedBy(printed`the owner was asked about ${printable(id)}: his latest answer about ${printable(id)} (${printable(latest.value.ref)}) is ${printableJson(quoteOf(given.value.answer))}, not his pick of an option that closes ${printable(id)}, and only such a pick lets it close: it stays open. Ask him again with ask_user_async, the question's commitment ${printable(id)} and closes: true on the option that closes it.`, "id"),
     )
   })
 
@@ -1121,13 +1101,12 @@ interface Help {
 }
 
 
-/** The owner questions he answered about `row`, newest first, as a referent names them: bare when asked in this session. */
+/** The owner questions he answered whose field names `row`, newest first, as a referent names them: bare when asked in this session. */
 const questionsOf = (help: Help, row: Option.Option<Commitment>): ReadonlyArray<ReferentInput> =>
   Option.match(row, {
     onNone: () => [],
     onSome: (each) =>
-      help.answered
-        .filter((question) => isAbout(question.question, each))
+      about(help.answered, each)
         .toReversed()
         .map((question): ReferentInput => ({ kind: "owner-question", id: Option.getOrElse(Option.map(Option.liftPredicate(question.ref, (ref) => ref.startsWith(`${help.session}:`)), (ref) => ref.slice(help.session.length + 1)), () => question.ref) })),
   })
@@ -1507,7 +1486,7 @@ const closingOf = (input: CommitmentsInput, action: "decide" | "defer", actor: A
       Match.when("defer", () => Effect.fromResult(msIn("the review_by", Option.fromUndefinedOr(input.review_by)))),
       Match.orElse(() => Effect.succeed(Option.none<number>())),
     )
-    const asked = Option.map(yield* askedOf(reason, reads), keptOf)
+    const asked = yield* askedOf(reason, reads)
     const command: Command = yield* Match.value(action).pipe(
       Match.when("decide", () =>
         Effect.gen(function* () {
@@ -1516,8 +1495,8 @@ const closingOf = (input: CommitmentsInput, action: "decide" | "defer", actor: A
             Match.when("guarantee", () => observedReason(COMMITMENTS, reason, reads.checkout)),
             Match.orElse(() => Effect.succeed<Observed>({ reason: dataOf(reason), observed: Option.none() })),
           )
-          // The owner's no holds it, whoever's it is; else the root closes it on its why and evidence, his included.
-          yield* ownerNoOf(id, reads, now)
+          // An answer of his about it that is no closing pick holds it, whoever's it is; else the root closes it on its why and evidence.
+          yield* heldByAnswer(id, reads, now)
           const landed = yield* landedCommitOf(reason, reads)
           return Command.cases.decide.make({ id, why: input.why ?? "", reason: seen.reason, asked, observed: seen.observed, landed })
         }),

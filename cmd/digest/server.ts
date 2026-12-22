@@ -185,7 +185,7 @@ const unreachable = (what: string) => (failure: Cause.Cause<unknown>) => Effect.
 /** The answers' owners over this host's RPC: the questions plugin (as from the page) and the queue. */
 export const answerersOf = (ctx: Plugin.Context): Answerers => ({
   question: (session, id, given) =>
-    ctx.rpc(QUESTIONS).answer({ sessionID: session, answers: [{ id, answer: given }], via: "page" }).pipe(Effect.flatMap(decodeQuestionReply), Effect.catchCause(unreachable("questions"))),
+    ctx.rpc(QUESTIONS).answer({ sessionID: session, answers: [{ id, answer: given.answer, ...Option.match(given.picked, { onNone: () => ({}), onSome: (picked) => ({ picked }) }) }], via: "page" }).pipe(Effect.flatMap(decodeQuestionReply), Effect.catchCause(unreachable("questions"))),
   item: (root, id, given) => ctx.rpc(QUEUE).answer({ sessionID: root, id, answer: given }).pipe(Effect.flatMap(decodeItemReply), Effect.catchCause(unreachable("queue"))),
 })
 
