@@ -444,9 +444,9 @@ header reading is credited to the provider's active connection.
 `bun run agents` copies role prompts from the orchestrate skill's
 `protocol.md`, writes `mods/orchestrate/orchestrator.md` as the
 orchestrator's section, and reads the Claude-family effort from that file's
-role table: implementor
-`medium`, verifier `medium`. The orchestrate mod runs each role at that
-effort on whichever model it gets. No generated prompt is edited by hand.
+role table: `medium` for implementor, verifier and worker. The orchestrate
+mod runs each role at that effort on whichever model it gets, unless the call
+or the agent's config names a variant (`model#effort`), which wins. No generated prompt is edited by hand.
 
 ## Checks
 

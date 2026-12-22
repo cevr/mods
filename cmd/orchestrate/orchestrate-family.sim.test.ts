@@ -4,121 +4,13 @@
 // test at 20 seeds. The owner (2026-12-21), after a new Opus had three hosts' configs edited by hand: "we already
 // made it so that opus always uses the latest, right, in our pool configuration." The owner's config is a plugin that
 // sets each agent's model, as the fork's config does; the catalog is the world's, whose entries a test may release.
-import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
-import { Plugin } from "@opencode/plugin/effect"
-import { Model } from "@opencode/schema/model"
-import { Provider } from "@opencode/schema/provider"
 import { Array as Arr, Effect, Option } from "effect"
-import * as Plugins from "../../sim/plugins.ts"
 import { below, generator } from "../../sim/runtime.ts"
 import { simulationRunner } from "../../sim/seed.ts"
-import * as World from "../../sim/world.ts"
+import type * as World from "../../sim/world.ts"
+import { A, at, B, B_FAST, boot, C, CATALOG, type Entry, everyRole, FAMILY, offered, ROLES, ROOT, SONNET, unreleased } from "./agent-models.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/orchestrate-family.sim.test.ts")
-
-const WORK = "/scratch/project"
-/** The orchestrate plugin's fixed clock: a Wednesday afternoon, so nothing holds a start. */
-const PIN = "2026-11-04T15:00:00Z"
-const ROLES = ["planner", "implementor", "verifier", "worker"]
-const FAMILY = "claude-opus"
-
-/** A catalog entry with the status the real catalog gives one, which the world passes on as it is. */
-interface Entry extends World.CatalogModel {
-  readonly status?: string
-}
-
-const offered = (id: string, fields: Partial<Entry> = {}): Entry => ({
-  providerID: "anthropic",
-  id,
-  modelID: id,
-  limit: { context: 128_000 },
-  cost: [],
-  variants: [{ id: "medium" }, { id: "high" }],
-  ...fields,
-})
-const opus = (id: string, released: string, fields: Partial<Entry> = {}) =>
-  offered(id, { family: FAMILY, time: { released: Date.parse(released) }, ...fields })
-
-/** The root's model: of another provider and family, so a start on it would show. */
-const ROOT = offered("root-model", { providerID: "simulation", family: "sim" })
-const A = opus("claude-opus-5-5", "2026-10-01")
-const B = opus("claude-opus-5-6", "2026-10-20")
-const B_FAST = opus("claude-opus-5-6-fast", "2026-10-25", { modelID: B.id })
-const C = opus("claude-opus-5-9", "2026-10-30", { status: "deprecated" })
-const SONNET = opus("claude-sonnet-6", "2026-11-01", { family: "claude-sonnet" })
-const CATALOG = [ROOT, A, B, B_FAST, C, SONNET]
-
-/** Opus D, newer than every other, which the catalog has as a model of no family until `release`. */
-const unreleased = () => {
-  let family = "unreleased"
-  return {
-    model: {
-      ...opus("claude-opus-6", "2026-11-03"),
-      get family() {
-        return family
-      },
-    },
-    release: () => {
-      family = FAMILY
-    },
-  }
-}
-
-/** The owner's config: each agent's model, a full id or a family, at a variant or none. */
-const configured = (models: Readonly<Record<string, World.ModelRef>>) =>
-  Plugin.define({
-    id: "fixture.agent-models",
-    effect: (ctx) =>
-      ctx.agent.transform((editor) => {
-        for (const [id, ref] of Object.entries(models))
-          editor.update(id, (agent) => {
-            agent.mode = "subagent"
-            const named = { providerID: Provider.ID.make(ref.providerID), id: Model.ID.make(ref.id) }
-            agent.model = Option.match(Option.fromUndefinedOr(ref.variant), {
-              onNone: () => named,
-              onSome: (variant) => ({ ...named, variant: Model.VariantID.make(variant) }),
-            })
-          })
-      }),
-  })
-
-const everyRole = (ref: World.ModelRef) => Object.fromEntries(ROLES.map((role) => [role, ref]))
-
-/** A world whose agents run on `models`; `start` makes one subagent call from its root and runs it to rest. */
-const boot = (seed: number, catalog: ReadonlyArray<World.CatalogModel>, models: Readonly<Record<string, World.ModelRef>>) =>
-  Effect.gen(function* () {
-    const seen: Array<{ readonly text: string; readonly model: World.ModelRef }> = []
-    const lines: Array<CallLine> = []
-    const world = World.make({
-      seed,
-      start: Date.parse(PIN),
-      script: (request) => {
-        if (request.kind !== "title") seen.push({ text: request.text, model: request.model })
-        return World.say("Done.")
-      },
-      models: catalog,
-      model: { providerID: ROOT.providerID, id: ROOT.id },
-      subagentDepth: 2,
-    })
-    yield* world.load(Plugins.orchestrate({ lines }), { directory: WORK, options: { now: PIN } })
-    yield* world.load(configured(models), { directory: WORK })
-    const root = yield* world.session(WORK)
-    let calls = 0
-    const start = (agent: string, input: { readonly model?: string; readonly sessionID?: string } = {}) =>
-      Effect.gen(function* () {
-        calls += 1
-        const brief = `Brief number ${calls}.`
-        const answer = yield* world.tool(root, "subagent", { agent, description: "Fix the export", prompt: brief, ...input })
-        yield* world.advance(60_000)
-        // The latest request that carries this brief: its child's.
-        const ran = Option.map(Arr.findLast(seen, (each) => each.text.includes(brief)), (each) => each.model)
-        const child = [...world.sessions.values()].filter((session) => Option.contains(session.parentID, root)).at(-1)?.id ?? ""
-        return { answer, ran, child }
-      })
-    return { start, lines }
-  })
-
-const at = (model: World.CatalogModel, variant: string) => Option.some({ providerID: model.providerID, id: model.id, variant })
 
 seeded("a role configured by family starts on its newest at the configured effort; a session it started stays on its model", ({ seed, expect }) =>
   Effect.gen(function* () {

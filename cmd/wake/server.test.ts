@@ -9,7 +9,7 @@
 // tests/wake.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
 import type { Tool } from "@opencode/plugin/effect"
-import { Clock, DateTime, Effect, Exit, Layer, Option, Queue, Schema, type Scope, Stream } from "effect"
+import { Clock, DateTime, Effect, Exit, Layer, Option, PubSub, Schema, type Scope, Stream } from "effect"
 import { Latched } from "@dotfiles/opencode-wake/latch"
 import { alarm, latch } from "@dotfiles/opencode-wake/laws"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
@@ -73,7 +73,7 @@ const start = (
     doubles.sessions.parents.set("ses_child", "ses_root")
     const rpc: Record<string, Record<string, Handler>> = {}
     const emitted: Array<readonly [string, unknown]> = []
-    const events = yield* Queue.unbounded<Event>()
+    const events = yield* PubSub.unbounded<Event>()
     const added = new Map<string, Added>()
     // The registry's built-in tools before the transform: OpenCode's automation tools, by either fork's ids, beside one that stays.
     const builtin = new Set<string>(["shell", ...AUTOMATION_IDS])
@@ -155,6 +155,8 @@ const start = (
             callback({ add: (tool) => void added.set(tool.name, tool), remove: (id) => void builtin.delete(id) })
             return { dispose: Effect.void }
           }),
+        // The calls here are made on the tools themselves, past the registry whose hooks these are.
+        hook: () => Effect.void,
       },
       session: {
         context: ({ sessionID }: { readonly sessionID: string }) =>
@@ -165,7 +167,7 @@ const start = (
           }),
         hook: (name: string, callback: (typeof compactions)[number]) => Effect.sync(() => void (name === "compaction" && compactions.push(callback))),
       },
-      event: { subscribe: () => Stream.fromQueue(events) },
+      event: { subscribe: () => Stream.fromPubSub(events) },
       rpc: {
         register: (definition: { readonly id: string }, handlers: Record<string, Handler>) =>
           Effect.sync(() => {
@@ -208,10 +210,10 @@ const start = (
           const data = { sessionID, id, assistantMessageID }
           if (Exit.isSuccess(ran)) {
             state.status = "completed"
-            yield* Queue.offer(events, { type: "session.tool.success", data })
+            yield* PubSub.publish(events, { type: "session.tool.success", data })
           } else {
             state.status = "error"
-            yield* Queue.offer(events, { type: "session.tool.failed", data })
+            yield* PubSub.publish(events, { type: "session.tool.failed", data })
           }
         }
         return yield* ran
@@ -241,7 +243,7 @@ const start = (
         transcripts.set(sessionID, [{ type: "compaction", id: "msg_99999999", status: "completed" }])
         context.readable = true
       })
-    return { rows, automationRuns, runRows: runRows(true), added, builtin, call, fail, pending, due, latched, cancel, set, jobs, kill, inbox, compactWith, context, emitted, emit: (event: Event) => Queue.offer(events, event).pipe(Effect.andThen(settle())), doubles }
+    return { rows, automationRuns, runRows: runRows(true), added, builtin, call, fail, pending, due, latched, cancel, set, jobs, kill, inbox, compactWith, context, emitted, emit: (event: Event) => PubSub.publish(events, event).pipe(Effect.andThen(settle())), doubles }
   })
 
 describe("the wake tools", () => {

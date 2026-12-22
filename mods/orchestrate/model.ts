@@ -39,8 +39,8 @@ import {
   ReportDraft,
   unitsOf,
 } from "./idle.ts"
-import { formatRef, namesModel, neverOpens, PaceHeld, paceOfReply, parseModel, type ModelRef, type PaceHold, type PaceReply } from "./pace.ts"
-import { effort, IMPLEMENTOR, isCodexModel, isRole, ORCHESTRATOR, Reason, roleModels, verificationModel, WORKER } from "./role.ts"
+import { bareOf, formatRef, namesModel, neverOpens, PaceHeld, paceOfReply, parseModel, variantOf, type ModelRef, type PaceHold, type PaceReply } from "./pace.ts"
+import { effort, IMPLEMENTOR, isCodexModel, isRole, ORCHESTRATOR, Reason, roleModels, verificationModel, WORKER, WORKER_CEILING } from "./role.ts"
 import { currentPlace, resumesAt, SabbathRest, type Place } from "./sabbath.ts"
 import {
   CallLog,
@@ -55,6 +55,7 @@ import {
   RootHolds,
   RunDocs,
   Runs,
+  runsOn,
   Sessions,
   Skill,
   Steer,
@@ -88,6 +89,12 @@ import {
   type SubagentStarted,
   type ToolCallId,
 } from "./tool-call.ts"
+
+/** The effort an agent runs at when neither its call nor its config names one: its role's; none for any other agent. */
+const effortOf = (agent: string) => Option.flatMap(Option.liftPredicate(agent, isRole), (role) => Option.fromUndefinedOr(effort(role)))
+
+/** A stored model as a call names it: the host reads one stored with no variant back as `default`, which it refuses in a call. */
+const keptRef = (stored: ModelRef) => formatRef(stored).replace(/#default$/, "")
 
 /** The paces a new agent's line records. */
 type Asked = CallLine.Asked
@@ -569,12 +576,21 @@ export const layer = (config: Config) =>
       const storedVerifierModel = Effect.fnUntraced(function* (parent: string, child: string) {
         const stored = yield* models.current(child)
         if (Option.isNone(stored)) return Option.none<string>()
-        const bare = `${stored.value.providerID}/${stored.value.id}`
-        const at = (variant: string) => Effect.map(models.at(parent, bare, variant), Option.fromUndefinedOr)
-        const named = Option.filter(Option.fromUndefinedOr(stored.value.variant), (variant) => variant !== "default")
-        const kept = Option.filter(Option.flatten(yield* Effect.transposeOption(Option.map(named, at))), (ref) => ref !== bare)
-        if (Option.isSome(kept)) return kept
-        return yield* at(Option.getOrElse(Option.fromUndefinedOr(effort("verifier")), () => ""))
+        return yield* models.at(parent, keptRef(stored.value), effortOf("verifier"))
+      })
+
+      /**
+       * The model a call names, as it runs: a family's newest, at the variant the call names, else at the one the agent's
+       * config gives that same model, else at the effort of the role it runs as. A named variant is kept even where the
+       * model does not offer it, and a model the host does not offer stays as written: the host refuses both, saying
+       * so, where a quiet change would hide them.
+       */
+      const calledModel = Effect.fnUntraced(function* (sessionID: string, agent: string, asked: string) {
+        const at = Option.getOrElse(yield* models.at(sessionID, asked, effortOf(agent)), () => asked)
+        const variant = variantOf(asked)
+        if (Option.isSome(variant)) return `${bareOf(at)}#${variant.value}`
+        const own = yield* models.configured(sessionID, agent, Option.getOrUndefined(effortOf(agent)))
+        return Option.match(Option.filter(Option.flatMap(own, runsOn), (ref) => namesModel(at, ref)), { onNone: () => at, onSome: formatRef })
       })
 
       /**
@@ -584,7 +600,7 @@ export const layer = (config: Config) =>
        * once, never latched and never moved to another family.
        */
       const familyModelOf = Effect.fnUntraced(function* (sessionID: string, agent: string) {
-        const own = yield* models.configured(sessionID, agent, Option.getOrUndefined(Option.map(Option.liftPredicate(agent, isRole), effort)))
+        const own = yield* models.configured(sessionID, agent, Option.getOrUndefined(effortOf(agent)))
         if (Option.isNone(own) || own.value._tag === "Model") return Option.none<string>()
         const { family, provider, newest } = own.value
         if (Option.isSome(newest)) return Option.some(formatRef(newest.value))
@@ -593,21 +609,22 @@ export const layer = (config: Config) =>
         })
       })
 
-      /** A stored model as a call names it: the host reads one stored with no variant back as `default`, which it refuses in a call. */
-      const keptRef = (stored: ModelRef) => formatRef(stored).replace(/#default$/, "")
+      /** What the worker's ceiling lowers a worker on `model` to (role.ts `capEffort`): that model at the worker's effort, bare when it does not offer it. */
+      const cappedModel = Effect.fnUntraced(function* (sessionID: string, agent: string, model: Option.Option<string>) {
+        const over = Option.filter(model, (ref) => agent === WORKER && Option.contains(variantOf(ref), WORKER_CEILING))
+        return Option.flatten(yield* Effect.transposeOption(Option.map(over, (ref) => models.at(sessionID, bareOf(ref), effortOf(WORKER)))))
+      })
 
       /**
-       * The Opus a verifier's own config names: its family's newest, or its full model id at the role's effort. None
-       * when it names no model, or one verification does not admit.
+       * The Opus a verifier's own config names: its family's newest, or its full model id, at the config's variant, else
+       * the role's effort. None when it names no model, or one verification does not admit.
        */
       const configuredVerifier = Effect.fnUntraced(function* (parent: string, allowed: (model: string) => boolean) {
         const family = yield* familyModelOf(parent, "verifier")
         if (Option.isSome(family)) return Option.filter(family, allowed)
-        const own = yield* models.configured(parent, "verifier")
+        const own = yield* models.configured(parent, "verifier", Option.getOrUndefined(effortOf("verifier")))
         if (Option.isNone(own) || own.value._tag !== "Model") return Option.none<string>()
-        const { ref } = own.value
-        const at = yield* models.at(parent, `${ref.providerID}/${ref.id}`, effort("verifier"))
-        return Option.filter(Option.some(Option.getOrElse(Option.fromUndefinedOr(at), () => formatRef(ref))), allowed)
+        return Option.filter(Option.some(formatRef(own.value.ref)), allowed)
       })
 
       /** All verifier routes pin an allowed model before asking the pace or handing a call to the host. */
@@ -676,22 +693,29 @@ export const layer = (config: Config) =>
           Option.liftPredicate(fields.fast, Predicate.isBoolean),
           Option.fromUndefinedOr(typeof fields.model === "string" && fields.model !== "" ? fields.model : undefined),
         )
-        const asks = fastAsk.asks
+        const wants = fastAsk.asks
         // An orchestrator's force passes the pool's spend-evenly lines for this start and its run; a worker's is ignored.
         const forceAsk = yield* forceOf(call.sessionID, fields.force === true)
         // A new start of a child that is not forced ends its run's force: a round is forced only if its own start is.
         yield* Option.match(Option.filter(Option.fromUndefinedOr(child), () => !forceAsk.forced), { onNone: () => Effect.void, onSome: pool.endForce })
-        // A new role start naming the role's own model (any variant or none) runs as if it named none: the
-        // orchestrator meant the role, and only an unnamed start gets the role's effort and the latch.
-        const bound = policy.kind !== "verification" && asks !== undefined && child === undefined && isRole(routed.agent) ? yield* models.base(call.sessionID, routed.agent) : undefined
+        // A new role start naming the role's own model and no variant runs as if it named none: the orchestrator meant
+        // the role. One that names a variant runs on that model at it (owner, 2026-12-21: implementors on Opus "#medium").
+        const bound = policy.kind !== "verification" && wants !== undefined && child === undefined && isRole(routed.agent) ? yield* models.base(call.sessionID, routed.agent) : undefined
         const fresh = Option.isNone(Option.fromNullishOr(child))
-        const dropped = asks !== undefined && bound !== undefined && namesModel(asks, bound) ? asks : undefined
+        const wanted = Option.fromUndefinedOr(wants)
+        const called = yield* Effect.transposeOption(Option.map(Option.filter(wanted, () => !external), (each) => calledModel(call.sessionID, routed.agent, each)))
+        const own = Option.filter(Option.fromUndefinedOr(bound), (ref) => Option.exists(called, (each) => namesModel(each, ref)))
+        const atVariant = Option.flatMap(wanted, variantOf)
+        const dropped = Option.getOrUndefined(Option.filter(wanted, () => Option.isSome(own) && Option.isNone(atVariant)))
+        // The role's own model may be named without its provider, which the host needs.
+        const ownAt = Option.map(Option.all([own, atVariant]), ([{ providerID, id }, variant]) => formatRef({ providerID, id, variant }))
+        const asks = Option.getOrUndefined(Option.firstSomeOf([ownAt, called, wanted]))
         // A start that names a model runs on it, a Codex one too, an implementor's as well (owner, 2026-11-28: "use
         // codec sol fast 6.2 for our sub-agents in ergo"); only a start that names none is moved off Codex (`offCodex`).
         const named = Option.isSome(Option.fromUndefinedOr(asks)) && Option.isNone(Option.fromUndefinedOr(dropped))
-        const level = isRole(routed.agent) ? effort(routed.agent) : undefined
+        const level = Option.getOrUndefined(effortOf(routed.agent))
         const followUp = child !== undefined
-        // A new role subagent runs at the role's effort, as a variant of the model it would run on.
+        // A new role subagent whose call and config name no variant runs at the role's effort, on the model it would run on.
         let model = dropped === undefined ? asks : undefined
         if (policy.kind === "verification") {
           let prior = Option.none<string>()
@@ -720,8 +744,8 @@ export const layer = (config: Config) =>
         const off = yield* offCodex(call.sessionID, { agent: routed.agent, followUp, named }, Option.fromNullishOr(model))
         model = Option.getOrUndefined(off.model)
         // A new worker that names no model runs on the one it inherits, at that model's variant: the aggregate caps it.
-        const runsOn = child === undefined && model === undefined && routed.agent === WORKER ? yield* models.base(call.sessionID, routed.agent) : undefined
-        const inherited = runsOn === undefined ? undefined : formatRef(runsOn)
+        const inherits = child === undefined && model === undefined && routed.agent === WORKER ? yield* models.base(call.sessionID, routed.agent) : undefined
+        const inherited = inherits === undefined ? undefined : formatRef(inherits)
         // A new agent's pace; over the Sabbath only its model, for the latch.
         const paced =
           child === undefined && !external
@@ -758,12 +782,14 @@ export const layer = (config: Config) =>
         // A start keeps the model it named or its route chose; it names one it did not only where this start's ask moved it.
         const runs = Option.getOrUndefined(Option.orElse(Option.filter(resolved, (each) => Option.isSome(Option.fromUndefinedOr(model)) || Option.isSome(fastAsk.fast) || !Option.contains(wouldRun, each)), () => Option.fromUndefinedOr(model)))
         const unasked = yield* unaskedFast(call.sessionID, wouldRun, fastAsk.fast, fresh)
+        const capped = yield* cappedModel(call.sessionID, routed.agent, Option.orElse(Option.fromUndefinedOr(runs), () => Option.fromUndefinedOr(inherited)))
         let command = StartSubagent.make({
           ...base,
           ...(childAgent ? { childAgent } : {}),
           ...(runs === undefined ? {} : { model: runs }),
           ...(dropped === undefined ? {} : { dropped }),
           ...(inherited === undefined ? {} : { inherited }),
+          ...Option.match(capped, { onNone: () => ({}), onSome: (model) => ({ capped: model }) }),
           ...(hold === undefined ? {} : { hold }),
           ...(childLatched === undefined ? {} : { childLatched }),
           ...Option.match(off.refused, { onNone: () => ({}), onSome: (codex) => ({ codex }) }),

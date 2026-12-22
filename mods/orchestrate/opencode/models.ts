@@ -3,8 +3,8 @@
 // the default, as the subagent tool picks it. A lookup that fails answers
 // undefined, and the call runs as it would have.
 import { Effect, Layer, Option } from "effect"
-import type { ModelRef } from "../pace.ts"
-import { Configured, Models, type Offered } from "../service.ts"
+import { formatRef, type ModelRef } from "../pace.ts"
+import { Configured, Models, type Offered, runsOn } from "../service.ts"
 
 export type { Offered }
 
@@ -63,17 +63,26 @@ const newestOf = (offered: ReadonlyArray<Offered>, providers: ReadonlyArray<stri
       .toSorted(newer)[0],
   )
 
-/** An agent's own model read against the catalog: the model it names, else the family of that name (service.ts `Configured`). */
-const configuredAs = (own: ModelRef, offered: ReadonlyArray<Offered>, variant: Option.Option<string>): Configured => {
-  if (offered.some((item) => item.providerID === own.providerID && item.id === own.id)) return Configured.cases.Model.make({ ref: own })
-  const wanted = Option.orElse(Option.fromUndefinedOr(own.variant), () => variant)
-  const newest = Option.map(newestOf(offered, [own.providerID], own.id), ({ providerID, id, variants }) =>
-    Option.match(Option.filter(wanted, (at) => variants.some((each) => each.id === at)), {
-      onNone: (): ModelRef => ({ providerID, id }),
-      onSome: (at): ModelRef => ({ providerID, id, variant: at }),
-    }),
-  )
-  return Configured.cases.Family.make({ provider: own.providerID, family: own.id, newest })
+/** `item` at the effort a start runs at: the variant `named`, else the role's `effort`, whichever it offers first, else its own default. */
+const atEffort = (item: Offered, named: Option.Option<string>, effort: Option.Option<string>): ModelRef => {
+  const offers = (variant: string) => item.variants.some((each) => each.id === variant)
+  return Option.match(Option.orElse(Option.filter(named, offers), () => Option.filter(effort, offers)), {
+    onNone: () => ({ providerID: item.providerID, id: item.id }),
+    onSome: (variant) => ({ providerID: item.providerID, id: item.id, variant }),
+  })
+}
+
+/**
+ * A model reference read against the catalog, its effort decided (`atEffort`): the model it names, else the newest of
+ * the family of that name (service.ts `Configured`). An agent's config, a call's model and a resumed child's all go
+ * through it, so no other path decides an effort.
+ */
+const configuredAs = (own: ModelRef, offered: ReadonlyArray<Offered>, effort: Option.Option<string>): Configured => {
+  const decided = (item: Offered) => atEffort(item, Option.fromUndefinedOr(own.variant), effort)
+  return Option.match(Option.fromUndefinedOr(offered.find((item) => item.providerID === own.providerID && item.id === own.id)), {
+    onNone: () => Configured.cases.Family.make({ provider: own.providerID, family: own.id, newest: Option.map(newestOf(offered, [own.providerID], own.id), decided) }),
+    onSome: (item) => Configured.cases.Model.make({ ref: decided(item) }),
+  })
 }
 
 export const layer = (port: Port) => {
@@ -90,8 +99,7 @@ export const layer = (port: Port) => {
     const parent = yield* port.session(sessionID)
     const own = yield* configured(parent.directory, agentID)
     if (Option.isSome(own)) {
-      const model = Configured.match(own.value, { Model: ({ ref }): ModelRef | undefined => ref, Family: ({ newest }) => Option.getOrUndefined(newest) })
-      return { directory: parent.directory, model }
+      return { directory: parent.directory, model: Option.getOrUndefined(runsOn(own.value)) }
     }
     return { directory: parent.directory, model: parent.model ?? (yield* port.defaultModel(parent.directory)) }
   })
@@ -118,26 +126,25 @@ export const layer = (port: Port) => {
     variant: Effect.fn("Models.variant")(function* (sessionID: string, agentID: string, variant: string) {
       const { directory, model } = yield* base(sessionID, agentID)
       if (model === undefined) return undefined
-      const offered = yield* port.offered(directory)
-      const found = offered.find((item) => item.providerID === model.providerID && item.id === model.id)
-      if (!found?.variants.some((item) => item.id === variant)) return undefined
-      return `${model.providerID}/${model.id}#${variant}`
+      // Only the agent's own config names an effort for it; its parent's is the parent's.
+      const own = Option.flatMap(yield* configured(directory, agentID, variant), runsOn)
+      const ref = Option.getOrElse(own, () => ({ providerID: model.providerID, id: model.id }))
+      const decided = Option.getOrUndefined(runsOn(configuredAs(ref, yield* port.offered(directory), Option.some(variant))))
+      return decided?.variant === undefined ? undefined : formatRef(decided)
     }, orNone),
     newest: Effect.fn("Models.newest")(function* (sessionID: string, providers: ReadonlyArray<string>, family: string, variant: string) {
       const { directory } = yield* port.session(sessionID)
       const offered = yield* port.offered(directory)
       return Option.getOrUndefined(Option.map(newestOf(offered, providers, family), (found) => named(found, Option.some(variant))))
     }, orNone),
-    at: Effect.fn("Models.at")(function* (sessionID: string, model: string, variant: string | undefined) {
-      const slash = model.indexOf("/")
-      if (slash <= 0) return undefined
-      const providerID = model.slice(0, slash)
-      const id = model.slice(slash + 1)
+    at: Effect.fn("Models.at")(function* (sessionID: string, model: string, effort: Option.Option<string>) {
+      const parts = partsOf(model)
+      if (Option.isNone(parts)) return Option.none<string>()
+      const { providerID, id, variant } = parts.value
       const { directory } = yield* port.session(sessionID)
-      const found = (yield* port.offered(directory)).find((item) => item.providerID === providerID && item.id === id)
-      if (found === undefined) return undefined
-      return variant !== undefined && found.variants.some((item) => item.id === variant) ? `${model}#${variant}` : model
-    }, orNone),
+      const ref = { providerID, id, ...Option.match(variant, { onNone: () => ({}), onSome: (named) => ({ variant: named }) }) }
+      return Option.map(runsOn(configuredAs(ref, yield* port.offered(directory), effort)), formatRef)
+    }, Effect.catchCause(() => Effect.succeed(Option.none<string>()))),
     fast: (sessionID, model) => offeredAs(sessionID, model, (item, offered, variant) => {
       if (!runsFast(item)) return Option.none()
       if (isFast(item)) return Option.some(named(item, variant))

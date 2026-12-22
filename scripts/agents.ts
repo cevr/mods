@@ -174,7 +174,7 @@ export const renderAgents = (
     agents[role] = define(claude.fields.description!, claude.body, effortOf(rules, role))
   }
   const worker = parseAgent(workerText)
-  agents[WORKER] = define(worker.fields.description!, worker.body)
+  agents[WORKER] = define(worker.fields.description!, worker.body, effortOf(rules, WORKER))
   // The orchestrator is no role: it takes build's fields where the plugin defines it, and only adds its section.
   const orchestrator = { description: ORCHESTRATOR_DESCRIPTION, section: orchestratorSection(rules) }
   return { path: join(root, OUT), text: `${JSON.stringify({ written: WRITTEN, agents, [ORCHESTRATOR]: orchestrator }, null, 2)}\n` }

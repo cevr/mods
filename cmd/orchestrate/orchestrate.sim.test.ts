@@ -201,7 +201,7 @@ seeded("codex pace: a subagent on a Codex-paced provider asks the Codex admissio
   }),
 )
 
-seeded("guard: an untyped subagent runs as the worker, `orchestrate-reviewer` as the verifier at medium effort", ({ seed, expect }) =>
+seeded("guard: an untyped subagent runs as the worker, `orchestrate-reviewer` as the verifier, both at medium effort", ({ seed, expect }) =>
   Effect.gen(function* () {
     const run = yield* boot(seed, { now: WEDNESDAY, pace: "none", codex: "unpaced" })
     const rootID = yield* run.root(ROOT_TASK)
@@ -211,7 +211,7 @@ seeded("guard: an untyped subagent runs as the worker, `orchestrate-reviewer` as
     expect(children.map((child) => child.agent).toSorted()).toEqual(["verifier", "worker"])
     expect(byAgent.verifier?.model._tag === "Some" && byAgent.verifier.model.value).toEqual({ id: "claude-opus-sim", providerID: "anthropic", variant: "medium" })
     const variant = Option.flatMap(Option.fromUndefinedOr(byAgent.worker), (worker) => Option.flatMap(worker.model, (model) => Option.fromUndefinedOr(model.variant)))
-    expect(variant).toEqual(Option.none())
+    expect(variant).toEqual(Option.some("medium"))
     // Each child ran on its role's prompt.
     const system = (task: string) => run.seen.find((request) => request.task === task)?.system
     expect(system(UNTYPED_TASK)).toContain(definitions.worker.system)
@@ -224,7 +224,7 @@ seeded("guard: an untyped subagent runs as the worker, `orchestrate-reviewer` as
     // since OpenCode runs every subagent in the background.
     const calls = ofKind(run.calls, "call")
     expect(calls.map((line) => ({ asked: Option.fromUndefinedOr(line.asked), agent: line.agent, reason: line.reason, model: Option.fromUndefinedOr(line.model) }))).toEqual([
-      { asked: Option.none(), agent: "worker", reason: "untyped", model: Option.none() },
+      { asked: Option.none(), agent: "worker", reason: "untyped", model: Option.some("sim/sim-model#medium") },
       { asked: Option.some("orchestrate-reviewer"), agent: "verifier", reason: "renamed", model: Option.some("anthropic/claude-opus-sim#medium") },
     ])
     const done = ofKind(run.calls, "done")
@@ -236,22 +236,18 @@ seeded("guard: an untyped subagent runs as the worker, `orchestrate-reviewer` as
   }),
 )
 
-seeded("worker ceiling: under a root at max, the untyped worker runs at its model's default and the parent is told why; the verifier at medium", ({ seed, expect }) =>
+seeded("under a root at max, the untyped worker and the verifier run at their role's medium: the parent's effort is its own", ({ seed, expect }) =>
   Effect.gen(function* () {
     const run = yield* boot(seed, { now: WEDNESDAY, pace: "none", codex: "unpaced" })
     const rootID = yield* run.root(ROOT_TASK, { model: { providerID: "sim", id: "sim-model", variant: "max" } })
     const byAgent = Object.fromEntries(run.children(rootID).map((child) => [child.agent, child]))
-    // The host names a model asked with no variant at its `default`.
-    expect(byAgent.worker?.model._tag === "Some" && byAgent.worker.model.value).toEqual({ id: "sim-model", providerID: "sim", variant: "default" })
+    expect(byAgent.worker?.model._tag === "Some" && byAgent.worker.model.value).toEqual({ id: "sim-model", providerID: "sim", variant: "medium" })
     expect(byAgent.verifier?.model._tag === "Some" && byAgent.verifier.model.value).toEqual({ id: "claude-opus-sim", providerID: "anthropic", variant: "medium" })
     const calls = ofKind(run.calls, "call")
     expect(calls.map((line) => ({ agent: line.agent, model: line.model, lowered: Option.fromUndefinedOr(line.lowered) }))).toEqual([
-      { agent: "worker", model: "sim/sim-model", lowered: Option.some("max") },
+      { agent: "worker", model: "sim/sim-model#medium", lowered: Option.none() },
       { agent: "verifier", model: "anthropic/claude-opus-sim#medium", lowered: Option.none() },
     ])
-    expect(textOf(run.world, rootID)).toContain(
-      "orchestrate: this worker runs on sim/sim-model at the model's default effort, not max: a worker runs at max only when its description ends `(mechanical)`.",
-    )
   }),
 )
 

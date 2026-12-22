@@ -2,7 +2,7 @@
 // `pace` answer and the Codex admission script's both read as one; a
 // subagent start the pace holds, new or continued, latches, and is refused
 // with PaceHeld only when the latch cannot be kept, saying why.
-import { Schema } from "effect"
+import { Option, Schema } from "effect"
 
 /** One answer about one new agent: admitted, or held with why and when it may open. */
 export const Pace = Schema.Struct({
@@ -65,6 +65,12 @@ export interface ModelRef {
 
 /** A model as the subagent tool takes it: `provider/id`, with `#variant` when it names one. */
 export const formatRef = (model: ModelRef) => `${model.providerID}/${model.id}${model.variant === undefined ? "" : `#${model.variant}`}`
+
+/** A model string without its variant. */
+export const bareOf = (model: string): string => model.split("#")[0] ?? model
+
+/** The variant a model string names after its `#`; none for an empty one. */
+export const variantOf = (model: string): Option.Option<string> => Option.filter(Option.fromUndefinedOr(model.split("#")[1]), (variant) => variant !== "")
 
 /** The provider and model a `provider/id#variant` string names; undefined without a provider. */
 export const parseModel = (model: unknown): ModelRef | undefined => {
