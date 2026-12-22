@@ -4,12 +4,10 @@
 // spells every input that changes what it names in full (the whole commit, Bun's version, the platform and the recipe),
 // so two inputs that differ never share an entry (scripts/scenario-cache.test.ts). An entry is made in a folder of its
 // own and renamed into place with its manifest last: a reader finds a whole entry or none. One make runs at a time on the
-// host: the lock is a folder (`lock`) made atomically, holding its owner's pid; a lock whose owner is gone is taken.
-import { Effect, FileSystem, Option, PubSub } from "effect"
-import { ChildProcessSpawner } from "effect/process"
+// host: the kernel's lock on `make.flock`, which ends with its holder.
+import { Effect, FileSystem, Option, Path, Stream } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { ScenarioFailed } from "./scenario.ts"
-import { watchNow } from "./watch-now.ts"
-import { exec } from "./server.ts"
 
 /** The recipe a build follows (pair.ts): raised whenever how a build or a tree is made changes, so no older entry answers. */
 export const RECIPE = 3
@@ -55,53 +53,33 @@ const LOCK_WAIT = "30 minutes"
 
 const failed = (step: string) => (cause: unknown) => new ScenarioFailed({ step, reason: String(cause) })
 
-/** Whether process `pid` is alive. */
-const alive = (pid: number) => exec("lock", "/bin/kill", ["-0", String(pid)], { cwd: "/", env: {} }).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
-
-/** Takes the lock now, or answers false: free, or held by a pid that is gone (then taken over). */
-const tryLock = (root: string, pid: number) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const lock = `${root}/lock`
-    const made = yield* fs.makeDirectory(lock).pipe(Effect.as(true), Effect.orElseSucceed(() => false))
-    if (made) return yield* fs.writeFileString(`${lock}/pid`, String(pid)).pipe(Effect.as(true), Effect.mapError(failed("lock")))
-    const owner = Number(yield* fs.readFileString(`${lock}/pid`).pipe(Effect.orElseSucceed(() => "0")))
-    // A lock with no pid yet is being taken right now; one whose owner is gone is stale.
-    const stale = owner > 0 && !(yield* alive(owner))
-    if (!stale) return false
-    yield* fs.remove(lock, { recursive: true, force: true }).pipe(Effect.ignore)
-    return false
-  })
+/** The file whose lock a make holds. */
+const LOCK = "make.flock"
 
 /**
- * Runs `make` holding the host's cache lock. Waiting is event-driven: every change in the cache folder (the lock's
- * removal among them) is the signal to try again; the deadline only bounds the wait.
+ * Holds the cache's lock for the rest of the scope, waiting while another make has it. A child holds it (hold-lock.ts):
+ * the kernel hands it over on the release itself, and ends it with the child, so a make that dies leaves none behind.
  */
-/**
- * Waits until the lock is taken for `pid`, trying again on each change in the cache folder. The watch is in place before
- * the first try that follows it, so a release between a failed try and the watch's start is never missed: it lands
- * after the watch is in place, or before that try, which sees it.
- */
-const waitForLock = (root: string, pid: number) =>
+const holdLock = (root: string) =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    const changed = yield* PubSub.sliding<true>(1)
-    const seen = yield* PubSub.subscribe(changed)
-    // In place when it returns (watch-now.ts), so the try after it cannot miss a release.
-    yield* watchNow(root, changed)
-    const loop: Effect.Effect<void, ScenarioFailed, FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner> = PubSub.takeUpTo(seen, 1_000).pipe(
-      Effect.andThen(tryLock(root, pid)),
-      Effect.flatMap((taken) => Effect.when(PubSub.take(seen).pipe(Effect.andThen(Effect.suspend(() => loop))), Effect.succeed(!taken))),
-      Effect.asVoid,
-    )
-    yield* loop.pipe(Effect.timeoutOrElse({ duration: LOCK_WAIT, orElse: () => Effect.fail(new ScenarioFailed({ step: "lock", reason: `${root}/lock held past ${LOCK_WAIT}` })) }))
-  }).pipe(Effect.scoped, Effect.mapError(failed("lock")))
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const path = yield* Path.Path
+    const program = yield* path.fromFileUrl(new URL("./hold-lock.ts", import.meta.url))
+    // A child still waiting is blocked in the kernel, where no signal but SIGKILL reaches it.
+    const holder = yield* spawner.spawn(ChildProcess.make(process.execPath, [program, `${root}/${LOCK}`], { stderr: "inherit", forceKillAfter: "1 second" }))
+    const said = yield* holder.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
+    if (!Option.contains(said, "held")) return yield* new ScenarioFailed({ step: "lock", reason: `the holder of ${root}/${LOCK} ended without it` })
+  }).pipe(
+    Effect.timeoutOrElse({ duration: LOCK_WAIT, orElse: () => Effect.fail(new ScenarioFailed({ step: "lock", reason: `${root}/${LOCK} held past ${LOCK_WAIT}` })) }),
+    Effect.mapError(failed("lock")),
+  )
 
-export const withLock = <A, E, R>(root: string, pid: number, make: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem
-    yield* fs.makeDirectory(root, { recursive: true }).pipe(Effect.mapError(failed("cache")))
-    const first = yield* tryLock(root, pid)
-    if (!first) yield* waitForLock(root, pid)
-    return yield* make.pipe(Effect.ensuring(fs.remove(`${root}/lock`, { recursive: true, force: true }).pipe(Effect.ignore)))
-  })
+/** Runs `make` holding the host's cache lock. */
+export const withLock = <A, E, R>(root: string, make: Effect.Effect<A, E, R>) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.makeDirectory(root, { recursive: true })),
+    Effect.mapError(failed("cache")),
+    Effect.andThen(holdLock(root)),
+    Effect.andThen(make),
+    Effect.scoped,
+  )

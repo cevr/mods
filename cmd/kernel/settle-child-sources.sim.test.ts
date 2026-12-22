@@ -1,6 +1,7 @@
 // Split with settle-child-attempts.sim.test.ts so each file keeps its CPU budget (their shared setup: settle-child-attempts.fixture.ts).
 import { Effect, Option, Queue, Stream } from "effect"
-import { make, live } from "./server.ts"
+import { liveOnBun } from "./live.fixture.ts"
+import { make } from "./server.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
 import { CHILD_ROWS, readRows } from "../../mods/kernel/opencode/child-row.ts"
@@ -12,7 +13,7 @@ seeded("both public observers preserve the owner phase across every source cut i
   Effect.gen(function* () {
     const world = World.make({ seed, script: () => World.say("Fixture") })
     const events = yield* Queue.unbounded<FixtureEvent>()
-    yield* world.load(fixtureLatch(make(live, () => Stream.fromQueue(events))), { directory: WORK, options: { codeOnly: false } })
+    yield* world.load(fixtureLatch(make(liveOnBun, () => Stream.fromQueue(events))), { directory: WORK, options: { codeOnly: false } })
     const hostID = "sh_every_cut"
     const otherShell = "sh_second_cut"
     const inboxID = "msg_every_cut"

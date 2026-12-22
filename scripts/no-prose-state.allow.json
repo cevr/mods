@@ -2,20 +2,20 @@
   {
     "file": "mods/orchestrate/described.ts",
     "source": "/^r\\d+$/",
-    "why": "reads role, unit and round from a call's description: replaced by `orchestrate` action `step`, deleted with the file",
-    "until": "parsers-out"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/described.ts",
     "source": "/^([a-z0-9#][a-z0-9._#/-]*)((?: r\\d+)?) (implementor|verifier)((?: r\\d+)?)((?: \\([^()]*\\))?)$/",
-    "why": "reads role, unit and round from a call's description: replaced by `orchestrate` action `step`, deleted with the file",
-    "until": "parsers-out"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/described.ts",
     "source": "/\\s+/g",
-    "why": "reads role, unit and round from a call's description: replaced by `orchestrate` action `step`, deleted with the file",
-    "until": "parsers-out"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/digest.ts",
@@ -26,32 +26,32 @@
   {
     "file": "mods/orchestrate/digest.ts",
     "source": "/^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+)\\b/",
-    "why": "reads descriptions, findings tables and post-land lines; becomes the rows, post-land's outcome from `accept.ts --json`",
-    "until": "verdict-tools"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/digest.ts",
     "source": "/^[`*\\s]*\\w+ [a-z0-9][a-z0-9._-]* r(\\d+)/i",
-    "why": "reads descriptions, findings tables and post-land lines; becomes the rows, post-land's outcome from `accept.ts --json`",
-    "until": "verdict-tools"
+    "why": "reads the round from the first line of a role's final message: replaced by the `hand_back` tool's row",
+    "until": "hand-back"
   },
   {
     "file": "mods/orchestrate/digest.ts",
     "source": "/the accept check for .* (passed|FAILED)\\b/",
-    "why": "reads descriptions, findings tables and post-land lines; becomes the rows, post-land's outcome from `accept.ts --json`",
-    "until": "verdict-tools"
+    "why": "reads the check's outcome from a land notice's text: replaced by the notice's `check` metadata",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/digest.ts",
     "source": "/\\bFAILED\\b/",
-    "why": "reads descriptions, findings tables and post-land lines; becomes the rows, post-land's outcome from `accept.ts --json`",
-    "until": "verdict-tools"
+    "why": "reads the check's outcome from a land notice's text: replaced by the notice's `check` metadata",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/digest.ts",
     "source": "/^(?:rift|lane) land: /",
-    "why": "reads descriptions, findings tables and post-land lines; becomes the rows, post-land's outcome from `accept.ts --json`",
-    "until": "verdict-tools"
+    "why": "reads the check's outcome from a land notice's text: replaced by the notice's `check` metadata",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/documents.ts",
@@ -68,26 +68,26 @@
   {
     "file": "mods/orchestrate/fleet.ts",
     "source": "/^Heads: dotfiles=([0-9a-f]{40}) fork=([0-9a-f]{40})$/",
-    "why": "reads the batch file's `Heads:` line and findings paths; becomes `batch.dotfiles_head`, `batch.fork_head`, written by `orchestrate verify`",
-    "until": "verdict-tools"
+    "why": "reads the fleet's two heads from a batch brief's `Heads:` line: replaced by the brief's JSON field `fleet`",
+    "until": "batch-rows"
   },
   {
     "file": "mods/orchestrate/fleet.ts",
     "source": "/^\\W*heads:/i",
-    "why": "reads the batch file's `Heads:` line and findings paths; becomes `batch.dotfiles_head`, `batch.fork_head`, written by `orchestrate verify`",
-    "until": "verdict-tools"
+    "why": "reads the fleet's two heads from a batch brief's `Heads:` line: replaced by the brief's JSON field `fleet`",
+    "until": "batch-rows"
   },
   {
     "file": "mods/orchestrate/fleet.ts",
     "source": "/\\r$/",
-    "why": "reads the batch file's `Heads:` line and findings paths; becomes `batch.dotfiles_head`, `batch.fork_head`, written by `orchestrate verify`",
-    "until": "verdict-tools"
+    "why": "reads the fleet's two heads from a batch brief's `Heads:` line: replaced by the brief's JSON field `fleet`",
+    "until": "batch-rows"
   },
   {
     "file": "mods/orchestrate/fleet.ts",
     "source": "/\\/[^\\s`'\"()<>[\\]]*-findings\\.md/g",
-    "why": "reads the batch file's `Heads:` line and findings paths; becomes `batch.dotfiles_head`, `batch.fork_head`, written by `orchestrate verify`",
-    "until": "verdict-tools"
+    "why": "reads findings paths in a role's final message: nothing calls it, deleted when the `hand_back` tool carries the report",
+    "until": "hand-back"
   },
   {
     "file": "mods/orchestrate/git/fleet.ts",
@@ -126,6 +126,30 @@
     "until": "stays"
   },
   {
+    "file": "mods/orchestrate/git/main-line.ts",
+    "source": "/^refs\\/remotes\\//",
+    "why": "reads git's own output (a ref's name, two counts): a field from git, not prose",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/main-line.ts",
+    "source": "/\\s+/",
+    "why": "reads git's own output (a ref's name, two counts): a field from git, not prose",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/main-line.ts",
+    "source": "/Unable to create '([^']+\\.lock)': File exists/",
+    "why": "reads the lock file's path in git's own error, which git gives in no other form: not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/main-line.ts",
+    "source": "/\\/+$/",
+    "why": "trims a path's trailing slash: a path field, not run state",
+    "until": "stays"
+  },
+  {
     "file": "mods/orchestrate/git/work-git.ts",
     "source": "/\\/+$/",
     "why": "trims a path's trailing slash: a path field, not run state",
@@ -134,14 +158,20 @@
   {
     "file": "mods/orchestrate/idle.ts",
     "source": "/\\s+/",
-    "why": "the first word of a slash command's arguments: tool input, not run state",
-    "until": "stays"
+    "why": "reads the unit from the rest of a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
+  },
+  {
+    "file": "mods/orchestrate/idle.ts",
+    "source": "/^(?:accepted|pass)\\b/i",
+    "why": "reads the verdict word from a run table's unit row: replaced by the row's typed `verdict`",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/ledger.ts",
     "source": "/^merged\\b/",
-    "why": "a state string such as `merged <hash>`; becomes a typed `unit.state`",
-    "until": "hand-back-tools"
+    "why": "reads the state word from a unit's printed state: replaced by the unit row's typed `status`",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/ledger.ts",
@@ -152,8 +182,8 @@
   {
     "file": "mods/orchestrate/lost-now.ts",
     "source": "/^(waiting|needs-you)/",
-    "why": "a queue item's state word in its text; becomes the item's `commitment` link",
-    "until": "triggers-wake"
+    "why": "reads a queue item's `state`, a literal already: replaced by an equality on that literal",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/lost-now.ts",
@@ -164,20 +194,26 @@
   {
     "file": "mods/orchestrate/lost-now.ts",
     "source": "/^verify\\b/",
-    "why": "a unit's state string from the run tables; becomes a typed `unit.state`",
-    "until": "hand-back-tools"
+    "why": "reads the state word from a unit's printed state: replaced by the unit row's typed `status` and `phase`",
+    "until": "typed-answers"
+  },
+  {
+    "file": "mods/orchestrate/lost-now.ts",
+    "source": "/^(waiting|blocked)/",
+    "why": "reads the state word from a unit's printed state: replaced by the unit row's typed `status` and `phase`",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/lost.ts",
     "source": "/^changes\\b/",
-    "why": "a state string from the run tables; becomes a typed `unit.state`",
-    "until": "hand-back-tools"
+    "why": "reads the verdict word of a unit's verification, for the unlanded list: replaced by the row's typed `verdict`",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/pace.ts",
     "source": "/; opens about (\\d{4}-\\d\\d-\\d\\d) (\\d\\d:\\d\\d)Z$/",
-    "why": "the pool's `opens about` line: not run state; a follow-up for the pool's contract to give the time as a field",
-    "until": "stays"
+    "why": "reads when a held model opens from the admission script's printed line: replaced by `opens_at` in its JSON answer",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/principles.ts",
@@ -194,7 +230,7 @@
   {
     "file": "mods/orchestrate/principles.ts",
     "source": "/[^a-z0-9]+/",
-    "why": "reads a principle skill's front matter: reading a document as a document",
+    "why": "splits a search query into words: tool input, not run state",
     "until": "stays"
   },
   {
@@ -276,21 +312,27 @@
     "until": "stays"
   },
   {
+    "file": "mods/orchestrate/repo-key.ts",
+    "source": "/[/:]/",
+    "why": "splits a git origin URL into host and path segments: a config value from git",
+    "until": "stays"
+  },
+  {
     "file": "mods/orchestrate/role.ts",
     "source": "/^status:/",
-    "why": "a model id or the `(mechanical)` note the orchestrator writes in a call's own description: validating a field",
+    "why": "drops the `status:` prefix of an agent's name: normalizing a field of the call",
     "until": "stays"
   },
   {
     "file": "mods/orchestrate/role.ts",
     "source": "/\\(mechanical\\)\\s*$/i",
-    "why": "a model id or the `(mechanical)` note the orchestrator writes in a call's own description: validating a field",
-    "until": "stays"
+    "why": "reads the `(mechanical)` note in a `subagent` call's description: replaced by the call's `mechanical` field",
+    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/role.ts",
     "source": "/^gpt-/i",
-    "why": "a model id or the `(mechanical)` note the orchestrator writes in a call's own description: validating a field",
+    "why": "tells a GPT model by its id: a field of a model reference, not run state",
     "until": "stays"
   },
   {
@@ -344,8 +386,8 @@
   {
     "file": "mods/orchestrate/tools.ts",
     "source": "/^(merged|dropped|done)\\b/",
-    "why": "a state string such as `merged <hash>`; becomes a typed `unit.state`",
-    "until": "hand-back-tools"
+    "why": "reads the state word from a unit's printed state: replaced by the unit row's typed `status`",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/tools.ts",
@@ -368,128 +410,170 @@
   {
     "file": "mods/orchestrate/tools.ts",
     "source": "/\\((?:lane|rift): ([^)]+)\\)/",
-    "why": "lanePathOf: `(lane: …)` in a description; becomes `unit.lane`",
-    "until": "hand-back-tools"
+    "why": "reads the lane's path from a `subagent` call's description: only tests use it, deleted once the call has a `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/tools.ts",
     "source": "/^Landed \\d+ (?:workspace|Rift)\\(s\\) as one push: ([0-9a-f]{7,40})\\b/m",
-    "why": "pushedOf: the pushed commit in `work land`'s text; read from git after the land (`MainLine.tip`)",
-    "until": "verdict-tools"
+    "why": "reads the pushed commit from a land's printed text: replaced by the land answer's `pushed` field",
+    "until": "typed-answers"
   },
   {
     "file": "mods/orchestrate/tools.ts",
     "source": "/\\bhead\\b[^\\n]*?\\b([0-9a-f]{7,40})\\b/i",
-    "why": "headOf: the head in a request; becomes `hand_back.head`",
-    "until": "hand-back-tools"
+    "why": "reads the head commit from a request document's body: replaced by the `hand_back` tool's `head`",
+    "until": "hand-back"
   },
   {
     "file": "mods/orchestrate/tools.ts",
     "source": "/\\b[0-9a-f]{7,40}\\.\\.([0-9a-f]{7,40})\\b/",
-    "why": "headOf: a `base..head` range in a request; becomes `hand_back.head`",
-    "until": "hand-back-tools"
+    "why": "reads the head commit from a request document's body: replaced by the `hand_back` tool's `head`",
+    "until": "hand-back"
   },
   {
     "file": "mods/orchestrate/tools.ts",
     "source": "/\\b(pass|issues|accepted|changes|stuck)\\b/i",
-    "why": "a verdict in findings and batch files; becomes the `batch` and `unit_verdict` rows",
-    "until": "verdict-tools"
+    "why": "reads a verdict from a findings document's body: replaced by the verdict of each unit in `hand_back`",
+    "until": "batch-rows"
   },
   {
     "file": "mods/orchestrate/tools.ts",
     "source": "/^[\\s>*#`_-]*(?:verifier\\s+\\S+\\s+r\\d+:\\s*|verdict:\\s*)?[*`_]*(pass|issues|accepted|changes|stuck)\\b/im",
-    "why": "a verdict in findings and batch files; becomes the `batch` and `unit_verdict` rows",
-    "until": "verdict-tools"
+    "why": "reads a verdict from a findings document's body: replaced by the verdict of each unit in `hand_back`",
+    "until": "batch-rows"
   },
   {
     "file": "mods/orchestrate/tools.ts",
     "source": "/\\bHead: ([0-9a-f]{7,40})\\b/",
-    "why": "`Head:` in findings; becomes the `unit_verdict` row's head",
-    "until": "verdict-tools"
+    "why": "reads the base or head commit from a batch brief's text: replaced by the brief's JSON fields `base` and `head`",
+    "until": "batch-rows"
   },
   {
     "file": "mods/orchestrate/tools.ts",
-    "source": "new RegExp(`^round-(\\\\d+)-${kind}\\\\.md$`)",
-    "why": "the newest round file of a unit dir; becomes `hand_back.head` and the step rows",
-    "until": "hand-back-tools"
+    "source": "/^[A-Za-z0-9][A-Za-z0-9._:/@#-]{0,119}$/",
+    "why": "validates a run's name in the tool call: the form of an input field",
+    "until": "stays"
   },
   {
     "file": "mods/orchestrate/tools.ts",
-    "source": "/^batch-.+\\.md$/",
-    "why": "finds batch files by name; becomes the `batch` rows",
-    "until": "verdict-tools"
+    "source": "/[\\s~^:?*[\\\\]/",
+    "why": "refuses characters git forbids in a branch's name: validating an input field",
+    "until": "stays"
   },
   {
     "file": "mods/orchestrate/tools.ts",
-    "source": "/\\.md$/",
-    "why": "finds a run's findings and batch files by name; becomes the `batch` rows",
-    "until": "verdict-tools"
+    "source": "/^\\|\\s*`?([a-z0-9][a-z0-9._-]*)`?[^|]*\\|\\s*r?(\\d+)\\s*\\|\\s*[*_`]*(accepted|changes|stuck)\\b/i",
+    "why": "reads each unit's round and verdict from a findings document's table: replaced by the `units` rows of `hand_back`",
+    "until": "batch-rows"
   },
   {
     "file": "mods/orchestrate/tools.ts",
-    "source": "/^batch-/",
-    "why": "finds batch files by name; becomes the `batch` rows",
-    "until": "verdict-tools"
+    "source": "/^-\\s+([a-z0-9][a-z0-9._-]*)\\s+r(\\d+):\\s+head\\s+([0-9a-f]{7,40})\\b/i",
+    "why": "reads unit, round and head from a batch brief's unit lines: replaced by the brief's JSON field `units`",
+    "until": "batch-rows"
+  },
+  {
+    "file": "mods/orchestrate/tools.ts",
+    "source": "/^[0-9a-f]{7,40}$/",
+    "why": "validates that a value is a commit hash before two are compared: the form of a field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/tools.ts",
+    "source": "/^Base: ([0-9a-f]{7,40})$/m",
+    "why": "reads the base or head commit from a batch brief's text: replaced by the brief's JSON fields `base` and `head`",
+    "until": "batch-rows"
+  },
+  {
+    "file": "mods/orchestrate/tools.ts",
+    "source": "/^Head: ([0-9a-f]{7,40})$/m",
+    "why": "reads the base or head commit from a batch brief's text: replaced by the brief's JSON fields `base` and `head`",
+    "until": "batch-rows"
   },
   {
     "file": "mods/orchestrate/unit-moves.ts",
     "source": "/^[a-z0-9][a-z0-9._-]*$/",
-    "why": "unit-moves.ts parses a hand-back's first line and a call's description from prose: replaced by the hand_back, step and unit rows, deleted with those parsers",
-    "until": "parsers-out"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/unit-moves.ts",
     "source": "/^r(\\d+)$/i",
-    "why": "unit-moves.ts parses a hand-back's first line and a call's description from prose: replaced by the hand_back, step and unit rows, deleted with those parsers",
-    "until": "parsers-out"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
+  },
+  {
+    "file": "mods/orchestrate/unit-moves.ts",
+    "source": "/^[`*\\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+):\\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\\b[`*]*\\s*([^\\s`*]*)/i",
+    "why": "reads role, unit, round, verdict and file from the first line of a role's final message: replaced by the `hand_back` tool's fields",
+    "until": "hand-back"
+  },
+  {
+    "file": "mods/orchestrate/unit-moves.ts",
+    "source": "/\\/+$/",
+    "why": "trims a path's trailing slash: a path field, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/unit-moves.ts",
+    "source": "/^##\\s+acceptance law\\b/i",
+    "why": "reads the law from a spec document's `## Acceptance law` section: replaced by the `law` field of `orchestrate` action `lane`",
+    "until": "hand-back"
+  },
+  {
+    "file": "mods/orchestrate/unit-moves.ts",
+    "source": "/^#{1,2}\\s/",
+    "why": "reads the law from a spec document's `## Acceptance law` section: replaced by the `law` field of `orchestrate` action `lane`",
+    "until": "hand-back"
   },
   {
     "file": "mods/queue/stale.ts",
     "source": "/[^A-Za-z0-9]+/",
-    "why": "names and hashes in queue text (wakeReason, commitsOf); becomes the item's `commitment` link",
-    "until": "triggers-wake"
+    "why": "reads the ended wake or monitor a queue item's text names: replaced by the item's `wake` field",
+    "until": "queue-links"
   },
   {
     "file": "mods/queue/stale.ts",
     "source": "/\\b[0-9a-f]{7,40}\\b/g",
-    "why": "names and hashes in queue text (wakeReason, commitsOf); becomes the item's `commitment` link",
-    "until": "triggers-wake"
+    "why": "reads the commits a queue item's text names: replaced by the item's `commits` field",
+    "until": "queue-links"
   },
   {
     "file": "mods/queue/stale.ts",
     "source": "/\\d/",
-    "why": "names and hashes in queue text (wakeReason, commitsOf); becomes the item's `commitment` link",
-    "until": "triggers-wake"
+    "why": "reads the commits a queue item's text names: replaced by the item's `commits` field",
+    "until": "queue-links"
   },
   {
     "file": "mods/queue/stale.ts",
     "source": "/[a-f]/",
-    "why": "names and hashes in queue text (wakeReason, commitsOf); becomes the item's `commitment` link",
-    "until": "triggers-wake"
+    "why": "reads the commits a queue item's text names: replaced by the item's `commits` field",
+    "until": "queue-links"
   },
   {
     "file": "mods/status/agent-calls.ts",
     "source": "/^(?:planner|implementor|verifier) (\\S+)/",
-    "why": "a unit from a call's description; becomes the `step` and `unit` rows",
-    "until": "hand-back-tools"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/status/agent-calls.ts",
     "source": "/^([a-z0-9#][a-z0-9._#/-]*)(?: r\\d+)? (?:planner|implementor|verifier)(?: r\\d+)?(?: \\([^()]*\\))?$/",
-    "why": "a unit from a call's description; becomes the `step` and `unit` rows",
-    "until": "hand-back-tools"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/status/agent-calls.ts",
     "source": "/^r\\d+$/",
-    "why": "a unit from a call's description; becomes the `step` and `unit` rows",
-    "until": "hand-back-tools"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/status/agent-calls.ts",
     "source": "/\\s+/g",
-    "why": "a unit from a call's description; becomes the `step` and `unit` rows",
-    "until": "hand-back-tools"
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/record.ts",
@@ -498,9 +582,231 @@
     "until": "stays"
   },
   {
+    "file": "mods/orchestrate/record.ts",
+    "source": "/^[/~]/",
+    "why": "tells a lane given as a path from one given as a name: the form of a field of the record call",
+    "until": "stays"
+  },
+  {
     "file": "mods/orchestrate/commitments-tool.ts",
     "source": "/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/",
     "why": "validates a field of a tool call (an idempotency key, a slug): validating a field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/[\\n\\r]/",
+    "why": "checks that a text the record keeps is one line: validating a field, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/\\s+/g",
+    "why": "flattens a text's whitespace to one line for the record: formatting a field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/^q\\d+$/",
+    "why": "validates a question reference's form (`qN`, or `<session>:qN`): a field of the tool call",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/^[A-Za-z0-9._-]+:q\\d+$/",
+    "why": "validates a question reference's form (`qN`, or `<session>:qN`): a field of the tool call",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/[^A-Za-z0-9._-]+/",
+    "why": "reads whether an owner question's text names a commitment's id: replaced by the question's `commitment` field",
+    "until": "owner-closes"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/\\.+$/",
+    "why": "reads whether an owner question's text names a commitment's id: replaced by the question's `commitment` field",
+    "until": "owner-closes"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/[a-z']+/g",
+    "why": "reads whether the owner's answer is a yes from its words: replaced by the picked option's `closes` field",
+    "until": "owner-closes"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/\\S+/g",
+    "why": "counts the words of a decide's `why` against its minimum: validating a field's length, not its meaning",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/^[^:/\\s]+:/",
+    "why": "drops the `<host>:` prefix of a user turn's reference: normalizing an id field of the tool call",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/[^a-z0-9]+/",
+    "why": "splits the anchor a call asked for into words, to suggest the nearest heading in a refusal: tool input",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/needs (\\w+)\\./",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/is not a heading's anchor/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/register/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/each (?:claimed )?id must be/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/source_ref|names no user turn/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/the receipt/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/why says in at least/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/his latest answer about/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/is not on the default branch|is not a unit of run|cannot rest on itself/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/a measurement orders work|a dependency is work still owed|a guarantee is a close's reason|is a close's evidence|reason_class/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/takes a referent of kind|referent is not available yet|canonical referent/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/owner question|owner-question|invariant .* is not declared|is no commitment|wait on itself|dependency/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/is unowned;/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/the owner\\b|owner_lane/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/the session\\b/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/is not an open commitment|is not an owned open commitment|is not a decided commitment|is unowned|the id\\b|is taken/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/review_by|ISO time/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/wait/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/commit \\(7 to 40|head/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/the word/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/hand-back/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/document/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/anchor/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/quote/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/part/",
+    "why": "reads the field at fault from the record's own refusal sentence: replaced by the refusal's typed `field`",
+    "until": "refusal-fields"
+  },
+  {
+    "file": "mods/orchestrate/commitments-tool.ts",
+    "source": "/[.!?]$/",
+    "why": "ends a printed `why` with a full stop when it has none: formatting a sentence",
     "until": "stays"
   },
   {
@@ -517,12 +823,6 @@
   },
   {
     "file": "mods/orchestrate/reasons.ts",
-    "source": "new RegExp(`^(?:(?:invariant|spec-item|commitment|unit)/${SLUG}|owner-question/${SLUG}:${SLUG}|receipt/${EVIDENCE_ROOT}/(?!(?:${SEGMENT}/)*\\\\.{1,2}(?:/|$))${SEGMENT}(?:/${SEGMENT})*)$`)",
-    "why": "validates a reason's pointer, a receipt envelope's fields and a git object id the evidence reader reads: validating a field, never run state",
-    "until": "stays"
-  },
-  {
-    "file": "mods/orchestrate/reasons.ts",
     "source": "/^[0-9a-f]{7,40}$/",
     "why": "validates a reason's pointer, a receipt envelope's fields and a git object id the evidence reader reads: validating a field, never run state",
     "until": "stays"
@@ -534,9 +834,393 @@
     "until": "stays"
   },
   {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "new RegExp(`^${COMMIT}$`)",
+    "why": "validates a reason's pointer (a commit, a slug or a receipt's path): the form of a field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "new RegExp(`^(?:(?:invariant|spec-item|commitment|unit)/${SLUG}|commit/${COMMIT}|owner-question/${SLUG}:${SLUG}|receipt/${EVIDENCE_ROOT}/(?!(?:${SEGMENT}/)*\\\\.{1,2}(?:/|$))${SEGMENT}(?:/${SEGMENT})*)$`)",
+    "why": "validates a reason's pointer (a commit, a slug or a receipt's path): the form of a field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/\\/+$/",
+    "why": "trims a path's trailing slash: a path field, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/^(?:\\.\\/)+/",
+    "why": "drops a leading `./` from a receipt's path: normalizing a path field of the tool call",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/[^\\p{L}\\p{N}\\s_-]/gu",
+    "why": "makes the anchors of a Markdown document's headings, to validate that a pointer's anchor exists: no state is read",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/\\s/g",
+    "why": "makes the anchors of a Markdown document's headings, to validate that a pointer's anchor exists: no state is read",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/\\r?\\n/",
+    "why": "makes the anchors of a Markdown document's headings, to validate that a pointer's anchor exists: no state is read",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/^\\s*(```|~~~)/",
+    "why": "makes the anchors of a Markdown document's headings, to validate that a pointer's anchor exists: no state is read",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/^#{1,6}\\s+\\S/",
+    "why": "makes the anchors of a Markdown document's headings, to validate that a pointer's anchor exists: no state is read",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/^#{1,6}\\s+/",
+    "why": "makes the anchors of a Markdown document's headings, to validate that a pointer's anchor exists: no state is read",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/reasons.ts",
+    "source": "/\\s+#+\\s*$/",
+    "why": "makes the anchors of a Markdown document's headings, to validate that a pointer's anchor exists: no state is read",
+    "until": "stays"
+  },
+  {
     "file": "mods/orchestrate/printable.ts",
     "source": "new RegExp(form.source.replaceAll(\"\\\\b\", \"\"), form.flags)",
     "why": "replaces the digest's known secret forms wherever they start, glued to a word: redacting a secret, not reading run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/ledger/run-docs.ts",
+    "source": "/InvalidTransition/",
+    "why": "reads the kind of a ledger refusal from its message: replaced by the refusal's typed tag",
+    "until": "typed-answers"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "new RegExp(`^round-(\\\\d+)-${kind}\\\\.md$`)",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^batch-.+\\.md$/",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/\\.md$/",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^round-(\\d+)-(request|findings)\\.md$/",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/(?:^|\\s)(\\S+)\\s*(?:→|->)\\s*(.+)$/",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/\\b(?:r|round\\s+)(\\d+)\\b/i",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^([a-z]+(?:-[a-z]+)*)(?:\\([^)]*\\))?/i",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/\\b([0-9a-f]{7,40})\\b/i",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^merged\\b/i",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^([0-9a-f]{6,40})\\b/i",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^dropped\\b/i",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^r\\d+\\b\\s*(.*)$/i",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^round-\\d+-(?:request|findings)\\.md$/",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^round-(\\d+)-(?:request|findings)\\.md$/",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^#+\\s*/",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/ledger/import-runs.ts",
+    "source": "/^goal:\\s*/i",
+    "why": "reads an old run folder's file names, log, spec or plan for the one-time import: deleted with the import",
+    "until": "import-out"
+  },
+  {
+    "file": "mods/orchestrate/memory/ledger-store.ts",
+    "source": "/\\.\\d+Z$/",
+    "why": "trims a timestamp's fraction of a second: formatting a time field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/ledger-notice.ts",
+    "source": "/; (?=its journal |the oldest kept writes are dropped)/",
+    "why": "reads what a ledger outage costs from the outage's own message: replaced by its typed `costs` list",
+    "until": "typed-answers"
+  },
+  {
+    "file": "mods/orchestrate/run-docs.ts",
+    "source": "new RegExp(`^${kind}-(\\\\d+)$`)",
+    "why": "reads the round from a document's name (`request-N`, `findings-N`): replaced by the hand-back row's `round` column",
+    "until": "hand-back"
+  },
+  {
+    "file": "mods/orchestrate/repositories.ts",
+    "source": "/\\/+$/",
+    "why": "trims a path's trailing slash: a path field, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/kept-range.ts",
+    "source": "/orchestrate: run [^:\\n]+:(?:\\n|\\\\n)- /",
+    "why": "reads whether a tool's output is a status listing from its text: replaced by the call's tool and action",
+    "until": "typed-answers"
+  },
+  {
+    "file": "mods/orchestrate/asking.ts",
+    "source": "/\\s+/g",
+    "why": "flattens whitespace in a question's header before it is cut to length: formatting a field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/model.ts",
+    "source": "/#default$/",
+    "why": "drops the `#default` variant suffix of a model reference: formatting a config value",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\s*\\([^()]*\\)/g",
+    "why": "redacts what may name a login or an account in a hold's reason before it is printed: nothing is read from it",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\s*\\[[^\\]]*\\]/g",
+    "why": "redacts what may name a login or an account in a hold's reason before it is printed: nothing is read from it",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\s*`[^`]*`/g",
+    "why": "redacts what may name a login or an account in a hold's reason before it is printed: nothing is read from it",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\S+@\\S+/g",
+    "why": "redacts what may name a login or an account in a hold's reason before it is printed: nothing is read from it",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\b[A-Za-z][\\w-]*:[A-Za-z<][\\w.<>-]*/g",
+    "why": "redacts what may name a login or an account in a hold's reason before it is printed: nothing is read from it",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\b(?=[\\w-]*\\d)(?=[\\w-]*[A-Za-z])[\\w-]{12,}\\b/g",
+    "why": "redacts what may name a login or an account in a hold's reason before it is printed: nothing is read from it",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\s+([:;,.])/g",
+    "why": "tidies the spacing and punctuation a redaction leaves in a hold's reason: formatting a sentence",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/[:;,]+(?=\\.|$)/g",
+    "why": "tidies the spacing and punctuation a redaction leaves in a hold's reason: formatting a sentence",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\s+/g",
+    "why": "tidies the spacing and punctuation a redaction leaves in a hold's reason: formatting a sentence",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/\\s+(?:with|by|at|on|to|for|as|in|from|via|of)$/i",
+    "why": "tidies the spacing and punctuation a redaction leaves in a hold's reason: formatting a sentence",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/held-notice.ts",
+    "source": "/(?<=[^.!?])$/",
+    "why": "tidies the spacing and punctuation a redaction leaves in a hold's reason: formatting a sentence",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/session-reports.ts",
+    "source": "/^r(\\d+)$/",
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
+  },
+  {
+    "file": "mods/orchestrate/session-reports.ts",
+    "source": "/\\s+/",
+    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
+    "until": "step-field"
+  },
+  {
+    "file": "mods/orchestrate/session-reports.ts",
+    "source": "/\\s+/g",
+    "why": "replaces spaces in a log line's value with `_`: formatting a field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/subagent-skills.ts",
+    "source": "/<id>([^<]+)<\\/id>(\\s*<name>[^<]*<\\/name>\\s*)<description>[\\s\\S]*?<\\/description>/g",
+    "why": "shortens entries of the host's skill list, a fixed XML form: prompt formatting, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/lanes.ts",
+    "source": "/^[0-9a-f]{40}$/i",
+    "why": "validates a full commit hash from git: the form of a field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/lanes.ts",
+    "source": "/\\/+$/",
+    "why": "trims a path's trailing slash: a path field, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/lanes.ts",
+    "source": "/^(.*?)\\/\\.(?:work|rifts)\\/([^/]+)\\//",
+    "why": "reads the base's folder from a workspace's path: the layout of a path field, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/lanes.ts",
+    "source": "/^\"|\"$/g",
+    "why": "removes the quotes git puts around a config value or a path: git's own format",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/lanes.ts",
+    "source": "/\\r?\\n/",
+    "why": "reads a git config file's lines and branch sections: git's own format, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/git/lanes.ts",
+    "source": "/^\\[\\s*branch\\s+\"((?:\\\\.|[^\"\\\\])*)\"\\s*\\]/",
+    "why": "reads a git config file's lines and branch sections: git's own format, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/process/ledger-store.ts",
+    "source": "/SQLITE_BUSY|database is locked/",
+    "why": "recognizes SQLite's own busy error, so the open is tried again: a library's error, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/process/ledger-store.ts",
+    "source": "/[^/]*$/",
+    "why": "takes the folder of the store's path: a path field, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/orchestrate/process/ledger-store.ts",
+    "source": "/^orchestrate: /",
+    "why": "drops the `orchestrate: ` prefix from the ledger process's error before it is printed: formatting a message",
+    "until": "stays"
+  },
+  {
+    "file": "mods/status/ledger/run-tables.ts",
+    "source": "/^(?:accepted|pass)\\b/i",
+    "why": "reads the verdict word from a verification row: replaced by the row's typed `verdict`",
+    "until": "typed-answers"
+  },
+  {
+    "file": "mods/status/memory/ledger-calls.ts",
+    "source": "/\\.\\d+Z$/",
+    "why": "trims a timestamp's fraction of a second: formatting a time field",
+    "until": "stays"
+  },
+  {
+    "file": "mods/status/memory/ledger-calls.ts",
+    "source": "/repo = '((?:[^']|'')*)'/",
+    "why": "reads the repository out of a SQL query in the in-memory ledger: a test double's input, not run state",
+    "until": "stays"
+  },
+  {
+    "file": "mods/status/pane.ts",
+    "source": "/^antigravity \\/ (.+?) · (\\S+)/",
+    "why": "reads each Antigravity group and its state from the pool's printed line: replaced by the reading's typed `groups`",
+    "until": "typed-answers"
+  },
+  {
+    "file": "mods/status/laws.ts",
+    "source": "/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}(:\\d{2}(\\.\\d+)?)?Z$/",
+    "why": "validates that a stamp is an ISO time: the form of a field",
     "until": "stays"
   }
 ]

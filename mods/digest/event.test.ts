@@ -73,7 +73,7 @@ describe("a digest line", () => {
 
 describe("the Digest: line", () => {
   test("is read from the first lines, after the hand-back line", () => {
-    expect(digestLineOf("implementor billing r2: ready /x/round-2-request.md\nDigest: Each seat is billed once. The test is green.")).toEqual(
+    expect(digestLineOf("implementor billing r2: ready /x/r2-ready.md\nDigest: Each seat is billed once. The test is green.")).toEqual(
       Option.some("Each seat is billed once. The test is green."),
     )
     expect(digestLineOf("ready\n**Digest:** Shipped.")).toEqual(Option.some("Shipped."))

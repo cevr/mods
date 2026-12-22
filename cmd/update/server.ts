@@ -20,7 +20,7 @@ import { UPDATE } from "@dotfiles/opencode-update/rpc"
 import { every, files, Options, shareDir, stepEnv } from "@dotfiles/opencode-update/settings"
 import { configPaths, treeOptions } from "@dotfiles/opencode-update/process/install"
 import { type Status, status, watchdog } from "@dotfiles/opencode-update/watch"
-import { Clock, Config, Context, Effect, Layer, Schema, type Scope } from "effect"
+import { Clock, Config, Context, Effect, type FileSystem, Layer, Schema, type Scope } from "effect"
 
 /** A directory as the host keys a location by it: without a trailing separator. */
 export const canonical = (directory: string): string => directory.replace(/(.)\/+$/, "$1")
@@ -52,17 +52,17 @@ export const watchLayer = (options: Options, registration: string) =>
   Layer.mergeAll(Resident.layer(options.resident, registration), Heartbeat.layer(files(options).checked), Log.layer(files(options).log, options.host))
 
 /** The systems the plugin runs on: the live ones in OpenCode, fakes in the seam tests (`server.test.ts`). */
-export interface Externals {
+export interface Externals<R = never> {
   /** Where the service runs, and the move into its own scope. */
   readonly placement: () => Layer.Layer<Placer>
   /** What the updater runs on, in the resident location. */
-  readonly live: (options: Options, env: Env) => Layer.Layer<Layer.Success<ReturnType<typeof live>>>
+  readonly live: (options: Options, env: Env) => Layer.Layer<Layer.Success<ReturnType<typeof live>>, never, R>
   /** What the watchdog runs on, outside it. */
-  readonly watch: (options: Options) => Layer.Layer<Layer.Success<ReturnType<typeof watchLayer>>>
+  readonly watch: (options: Options) => Layer.Layer<Layer.Success<ReturnType<typeof watchLayer>>, never, R>
 }
 
 /** The live systems; the service's registration is where XDG_STATE_HOME (or HOME) puts it. */
-export const liveExternals = (): Externals => ({
+export const liveExternals = (): Externals<FileSystem.FileSystem> => ({
   placement: () => ProcessPlacement.layer(ProcessPlacement.optionsOf(process.pid, process.platform)),
   live: (options, env) =>
     Layer.unwrap(
@@ -104,7 +104,7 @@ export interface Host {
  * TUI started does not, so every other copy watches (`watch.ts`): it asks the service for the
  * resident location, and logs checks that stopped.
  */
-export const plugin = Effect.fn("Update.plugin")(function* (host: Host, externals: Externals) {
+export const plugin = Effect.fn("Update.plugin")(function* <R = never>(host: Host, externals: Externals<R>) {
   const options = yield* Schema.decodeUnknownEffect(Options)(host.options).pipe(
     Effect.catch((error) => Effect.die(new Error(`dotfiles-opencode.update: invalid options: ${error.message}`))),
   )

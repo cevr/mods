@@ -23,7 +23,7 @@ const Entry = Schema.Struct({
   file: Schema.String,
   source: Schema.String,
   why: Schema.String,
-  until: Schema.Literals(["triggers-wake", "hand-back-tools", "verdict-tools", "parsers-out", "stays"]),
+  until: Schema.Literals(["import-out", "step-field", "hand-back", "batch-rows", "refusal-fields", "owner-closes", "queue-links", "typed-answers", "stays"]),
 })
 type Entry = typeof Entry.Type
 const decodeAllow = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Entry)))

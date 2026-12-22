@@ -52,7 +52,7 @@ import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Clock, Context, Effect, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
+import { Clock, Context, Effect, type FileSystem, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
 import { AUTOMATION_IDS } from "@dotfiles/opencode-wake/automations"
 import * as CronBackstop from "@dotfiles/opencode-wake/cron/backstop"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
@@ -71,7 +71,6 @@ import * as HandleProcesses from "@dotfiles/opencode-wake/process/handle-process
 import * as ProcessRunner from "@dotfiles/opencode-wake/process/runner"
 import { sessionHost } from "@dotfiles/opencode-wake/process/session-host"
 import { type Env, type SessionHost, withSession } from "@dotfiles/opencode-wake/session-env"
-import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { type Latched, LatchAsk } from "@dotfiles/opencode-wake/latch"
 import { type Backstop, Changes, type Checks, Courier, type Opener, Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
 import type { JobRecord } from "@dotfiles/opencode-wake/job"
@@ -155,8 +154,8 @@ export const runnerConfigOf = (options: Options, env: Env, host: SessionHost): P
 }
 
 /** Where jobs run: their own processes, whose end calls the service through the backstop's script unless the backstop is off. */
-export const runnerOf = (options: Options, env: Readonly<Record<string, string | undefined>> = process.env): Layer.Layer<Runner> =>
-  Layer.unwrap(Effect.map(sessionHost(process.platform), (host) => ProcessRunner.layer(runnerConfigOf(options, env, host)))).pipe(Layer.provide(BunFileSystem.layer))
+export const runnerOf = (options: Options, env: Readonly<Record<string, string | undefined>> = process.env): Layer.Layer<Runner, never, FileSystem.FileSystem> =>
+  Layer.unwrap(Effect.map(sessionHost(process.platform), (host) => ProcessRunner.layer(runnerConfigOf(options, env, host))))
 
 /** The OS backstop the options pick. */
 export const backstopOf = (options: Options, env: Readonly<Record<string, string | undefined>> = process.env): Layer.Layer<Backstop> => {
@@ -175,7 +174,7 @@ export const backstopOf = (options: Options, env: Readonly<Record<string, string
 }
 
 /** The live externals: the plugin's storage, the session inbox, owned checks, orchestrate's opener, the backstop the options pick, and job processes. */
-export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Externals> =>
+export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Externals, never, FileSystem.FileSystem> =>
   Layer.mergeAll(
     OpenCodeStore.fromContext(ctx),
     OpenCodeCourier.fromContext(ctx),
@@ -319,7 +318,7 @@ const CancelAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
 const SessionAsk = Schema.Struct({ sessionID: Schema.String })
 
 /** The plugin on `externals`: OpenCode's in a server, the memory doubles in the seam test. */
-export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Externals>) =>
+export const make = <R = never>(externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Externals, never, R>) =>
   Plugin.define({
     id: WAKES.id,
     effect: Effect.fn("Wake.plugin")(function* (ctx) {

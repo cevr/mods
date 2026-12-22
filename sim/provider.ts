@@ -284,11 +284,19 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
         type: "application/json",
         body: line({ id, type: "message", role: "assistant", model, content: [blocks.whole], stop_reason: blocks.stop, stop_sequence: NULL, usage }),
       }
+    const thinking = Option.toArray(Option.fromNullishOr(answer.thinking))
+    const thought = thinking.flatMap((said): Array<Parameters<typeof sse>[0][number]> => [
+      { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: said } },
+      { type: "content_block_stop", index: 0 },
+    ])
+    const index = thinking.length
     const body = sse([
       { type: "message_start", message: { id, type: "message", role: "assistant", model, content: [], stop_reason: NULL, stop_sequence: NULL, usage: { ...usage, output_tokens: 1 } } },
-      { type: "content_block_start", index: 0, content_block: blocks.start },
-      { type: "content_block_delta", index: 0, delta: blocks.delta },
-      { type: "content_block_stop", index: 0 },
+      ...thought,
+      { type: "content_block_start", index, content_block: blocks.start },
+      { type: "content_block_delta", index, delta: blocks.delta },
+      { type: "content_block_stop", index },
       { type: "message_delta", delta: { stop_reason: blocks.stop, stop_sequence: NULL }, usage: { output_tokens: 10 } },
       { type: "message_stop" },
     ])

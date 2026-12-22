@@ -63,7 +63,7 @@ describe("every argument a world plugin passes to the host is one a law passes",
         'session.synthetic delivery="queue" at sim/fixtures/host-calls.fixture.ts:37',
         "session.prompt metadata at sim/fixtures/host-calls.fixture.ts:38",
         'session.compact reason="manual" at sim/fixtures/host-calls.fixture.ts:39',
-        'session.hook #0="experimental.ws.handshake" at sim/fixtures/host-calls.fixture.ts:40',
+        'session.hook #0="experimental.queue.deliver" at sim/fixtures/host-calls.fixture.ts:40',
       ])
       expect(plugins.map((call) => call.operation)).toEqual(["session.synthetic", "session.prompt", "session.compact", "session.hook", "session.get"])
     }),
@@ -105,7 +105,7 @@ simulationTest("every server plugin host operation has a declared, exercised law
   const failures = unruled(plugins, laws)
   const planted = failures.filter(({ file }) => file === PLANTED_OPERATIONS)
   expect(planted.map(({ operation, facts }) => [operation, facts])).toEqual([
-    ["plugin.list", []],
+    ["mcp.list", []],
     ["reference.reload", []],
     ["command.reload", []],
     ["reference.transform", []],

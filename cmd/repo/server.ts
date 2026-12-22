@@ -9,10 +9,9 @@
  * Options (all optional): `okra`, the binary by path (default the one on
  * PATH, else ~/.bun/bin/okra).
  */
-import * as BunServices from "@effect/platform-bun/BunServices"
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema, type Scope } from "effect"
 import { explain, run } from "@dotfiles/opencode-repo/model"
 import * as ProcessOkra from "@dotfiles/opencode-repo/process/okra"
 import { Okra } from "@dotfiles/opencode-repo/service"
@@ -32,11 +31,14 @@ export const okraOf = (options: Options) =>
     onNone: () => ["okra", `${TuiDirs.dirs().home}/.bun/bin/okra`],
   })
 
+/** What OpenCode gives a server plugin to reach files and processes with; the plugin ships no platform of its own. */
+type Host = Exclude<Plugin.Environment, Scope.Scope>
+
 /** The live okra. */
-export const live = (options: Options): Layer.Layer<Okra> => ProcessOkra.layer({ binaries: okraOf(options) }).pipe(Layer.provide(BunServices.layer))
+export const live = (options: Options): Layer.Layer<Okra, never, Host> => ProcessOkra.layer({ binaries: okraOf(options) })
 
 /** The plugin on `externals`: the installed okra in a server, the memory store in a seam test. */
-export const make = (externals: (options: Options) => Layer.Layer<Okra>) =>
+export const make = <R = never>(externals: (options: Options) => Layer.Layer<Okra, never, R>) =>
   Plugin.define({
     id: ID,
     effect: Effect.fn("Repo.plugin")(function* (ctx) {

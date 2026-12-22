@@ -112,8 +112,8 @@ describe("a boxed subagent's tools run in its box", () => {
           const uri = Schema.decodeUnknownSync(Media)(image.output).uri
           expect(Uint8Array.from(Buffer.from(uri.split(",")[1] ?? "", "base64"))).toEqual(bytes)
           // The unit's files are in the box under .box/unit, by the unit's home path.
-          yield* Files.write(run, place, { path: place.unit + "/round-1-request.md", content: "ready\n" })
-          expect(yield* fs.readFileString(boxDir + "/.box/unit/round-1-request.md")).toBe("ready\n")
+          yield* Files.write(run, place, { path: place.unit + "/r1-ready.md", content: "ready\n" })
+          expect(yield* fs.readFileString(boxDir + "/.box/unit/r1-ready.md")).toBe("ready\n")
           const listing = yield* Files.read(run, place, { path: place.directory })
           expect(listing.content).toBe("img/\nsrc/")
         }),

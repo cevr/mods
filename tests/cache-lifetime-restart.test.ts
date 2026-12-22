@@ -1,4 +1,4 @@
-// accept: deep (real OpenCode booted three times per case, one implementor turn before and one after a restart)
+// accept: deep (12.5 s alone on a quiet host: 1-minute load 32 on 12 cores, none quieter to be had; real OpenCode booted three times per case, one implementor turn before and one after a restart)
 // Real OpenCode (the fork's `serve --service`, from source) with an Anthropic login, the Anthropic auth plugin, the
 // pool and a scratch role (testbeds/cache-role: the implementor, its own lifetime 1 ms, so its cache
 // mark is past its keep window at once, as the pool's 1 h is in a day), against the fake Anthropic recording each

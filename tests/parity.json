@@ -33,12 +33,6 @@
           "expects": 8,
           "carried": "both",
           "why": "real too: the host's held background summary is no law yet"
-        },
-        {
-          "name": "a session idle behind its own background shell that outlives its cache is never compacted while it waits: the shell's notice wakes it",
-          "expects": 2,
-          "carried": "both",
-          "why": "real too: the host's background shells and their notice are no law yet"
         }
       ]
     },
@@ -173,6 +167,12 @@
     }
   },
   "retired": [
+    {
+      "file": "tests/idle-compact.test.ts",
+      "name": "a session idle behind a background shell that outlives its cache is compacted a margin from expiry, before the shell's notice wakes it",
+      "by": "a session idle behind its own background shell that outlives its cache is never compacted while it waits: the shell's notice wakes it",
+      "why": "4fdffb83: a session that waits on its own background work is never compacted; the simulated and the real test both carry the new claim"
+    },
     {
       "file": "tests/pool-resets.test.ts",
       "name": "a Codex credit is claimed by itself once; a Claude grant only on the owner's yes, with a no and a lifted hold claiming nothing",

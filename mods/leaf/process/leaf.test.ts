@@ -50,7 +50,7 @@ Seed.simulationTest(
     expect(argvOf("/opt/leaf", "plan", "notes.md", FILES)).toEqual(["/opt/leaf", "plan", "--result", FILES.outcome, "--title", "notes.md", FILES.plan])
     expect(argvOf("/opt/leaf", "changes", "changes", FILES)).toEqual(["/opt/leaf", "review", "--result", FILES.outcome, "--patch", FILES.patch])
     for (const kind of ["plan", "changes"] as const) for (const word of ["--wait", "--print", "--reply-to"]) expect(argvOf("/opt/leaf", kind, "t", FILES)).not.toContain(word)
-    const parent = new Map<string, string>([["HOME", "/h"], ["PATH", "/bin"], ["XDG_DATA_HOME", "/owner/data"], ...PANE_VARIABLES.map((name) => [name, "pane"] as const)])
+    const parent = new Map<string, string>([["HOME", "/h"], ["PATH", "/bin"], ["XDG_DATA_HOME", "/owner/data"], ...[...PANE_VARIABLES, "OTHER_HOST", "OTHER_HOST_PANE_ID"].map((name) => [name, "pane"] as const)])
     expect(envOf((name) => Option.fromUndefinedOr(parent.get(name)), FILES)).toEqual({ HOME: "/h", PATH: "/bin", XDG_DATA_HOME: FILES.data })
   }),
 )

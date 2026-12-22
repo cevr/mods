@@ -172,7 +172,7 @@ const trackedSnapshots = (
   Layer.effect(
     Snapshots,
     Effect.gen(function* () {
-      const inner = Context.get(yield* Layer.build(snapshotsOf(store, keptRoot)), Snapshots)
+      const inner = Context.get(yield* Layer.build(snapshotsOf(store, keptRoot).pipe(Layer.provide(BunServices.layer))), Snapshots)
       return Snapshots.of({ ...inner, drop: (session) => inner.drop(session).pipe(Effect.andThen(Queue.offer(drops, session))) })
     }),
   )

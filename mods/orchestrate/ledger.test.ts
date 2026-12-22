@@ -21,14 +21,14 @@ const ms = (second: number) => DateTime.toEpochMillis(DateTime.makeUnsafe(at(sec
 
 test("a hand-back waits on the root until a later call goes to its child or its unit; accepted, closed and plain answers never wait", () => {
   const child = { child: "ses_a", agent: "implementor", description: Option.none(), startedAt: 1_000, calledAt: 1_000 }
-  const ready = Option.fromUndefinedOr(handBackOf("implementor", "implementor alpha r2: ready /r/alpha/round-2-request.md"))
+  const ready = Option.fromUndefinedOr(handBackOf("implementor", "implementor alpha r2: ready /r/alpha/r2-ready.md"))
   const open = () => true
   const none = new Map<string, number>()
   expect(unanswered(child, 2_000, ready, none, open)).toBe(true)
   expect(unanswered(child, 2_000, ready, new Map([["alpha", 3_000]]), open)).toBe(false)
   expect(unanswered({ ...child, calledAt: 3_000 }, 2_000, ready, none, open)).toBe(false)
   expect(unanswered(child, 2_000, ready, none, () => false)).toBe(false)
-  expect(unanswered(child, 2_000, Option.fromUndefinedOr(handBackOf("verifier", "verifier batch-1 r1: accepted /r/batch-1-findings.md")), none, open)).toBe(false)
+  expect(unanswered(child, 2_000, Option.fromUndefinedOr(handBackOf("verifier", "verifier batch-1 r1: accepted /r/batch-1-verdict.md")), none, open)).toBe(false)
   expect(unanswered(child, 2_000, Option.fromUndefinedOr(handBackOf("implementor", "Done, all green.")), none, open)).toBe(false)
   expect([closed("merged abcdef1"), closed("dropped"), closed("ready"), closed("implement")]).toEqual([true, true, false, false])
 })

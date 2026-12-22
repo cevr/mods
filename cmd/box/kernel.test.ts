@@ -214,7 +214,7 @@ describe("a boxed child's kernel", () => {
           'writeFileSync("from-cell.txt", "made by the cell\\n")',
           'Bun.spawnSync(["/bin/sh", "-c", "git add from-cell.txt && git -c user.name=cell -c user.email=cell@example.invalid commit -q -m from-the-cell"]).exitCode',
           'mkdirSync(process.env.HOME + "/.box/unit", { recursive: true })',
-          'writeFileSync(process.env.HOME + "/.box/unit/round-1-request.md", "ready from the box\\n")',
+          'writeFileSync(process.env.HOME + "/.box/unit/r1-ready.md", "ready from the box\\n")',
           '"done"',
         ].join("\n"),
         tools,
@@ -226,7 +226,7 @@ describe("a boxed child's kernel", () => {
       yield* wired.idle(CHILD, 0)
       expect(fake.boxes.size).toBe(0)
       expect(yield* ok(run, workspace, "git", "log", "--format=%s", "-1")).toBe("from-the-cell")
-      expect(yield* fs.readFileString(unit + "/round-1-request.md")).toBe("ready from the box\n")
+      expect(yield* fs.readFileString(unit + "/r1-ready.md")).toBe("ready from the box\n")
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   120_000)
 

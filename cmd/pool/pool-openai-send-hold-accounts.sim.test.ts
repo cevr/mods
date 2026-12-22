@@ -49,12 +49,12 @@ seeded(`an OpenAI account hold (${String(late)} late) sends nothing via ${provid
     })
     if (late) {
       // Another writer's hold appears after model.request and before the
-      // production final gate. A stopped or disabled final gate goes red
+      // production final gate: a socket's handshake, an HTTP request's own hook. A stopped or disabled final gate goes red
       // even when the early check is still intact.
       yield* world.load({
         id: "sim.after-early-check",
         effect: (ctx) => ctx.session.hook(Match.value(transport).pipe(
-          Match.when("http", () => "http.request" as const), Match.when("websocket", () => "experimental.ws.send" as const), Match.exhaustive,
+          Match.when("http", () => "http.request" as const), Match.when("websocket", () => "experimental.ws.handshake" as const), Match.exhaustive,
         ), () =>
           Effect.sync(() => {
             const rows = Option.fromUndefinedOr(world.storage.get(POOL))

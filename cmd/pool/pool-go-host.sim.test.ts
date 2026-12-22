@@ -1,11 +1,11 @@
 // OpenCode Go in the pool as an installed host has it: the pool's options are the ones daily writes for one of the
-// owner's hosts (scripts/daily.ts `poolEntry`, here bite-cristian-hel's), the Go key signed in the normal way (an
+// owner's hosts (scripts/host-settings.ts `poolEntry`, here bite-cristian-hel's), the Go key signed in the normal way (an
 // `opencode-go` credential of method key, active), and the usage endpoint the world's fake (sim/go.ts; nothing reaches
 // opencode.ai). The Go pool is a pool like any other: its status shows its three windows, each with its reset. And
 // where no pool paces a provider a session runs on, the push status says so in words rather than list nothing.
 import { Effect, Match, Option, Schema } from "effect"
 import { decodePools, poolStatusRows } from "../../mods/orchestrate/pool-status.ts"
-import { poolEntry } from "../../scripts/daily.ts"
+import { poolEntry } from "../../scripts/host-settings.ts"
 import * as Go from "../../sim/go.ts"
 import type { Login } from "../../sim/host.ts"
 import * as Plugins from "../../sim/plugins.ts"

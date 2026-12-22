@@ -1,4 +1,5 @@
-// Keep-warm's outside systems as OpenCode offers them:
+// Keep-warm's outside systems as OpenCode offers them to a server plugin (`@opencode/plugin`, which names this folder:
+// ../opencode/ is the TUI's reader, fenced from the host's packages):
 // - the schedules in the plugin's storage, under `keep-warm/<session>`
 //   (shared by every location's copy; each schedule names its copy);
 // - what a session waits on: `session.get` (it runs while `time.busy` is

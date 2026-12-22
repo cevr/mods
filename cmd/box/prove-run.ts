@@ -1,12 +1,12 @@
 /**
  * One proof run of boxed children on the BUILT host (cmd/box/prove.ts and prove-agy.ts): the real-host fixture
- * (real-host.fixture.ts: the fork through its SDK with every server plugin daily installs, in daily's order, a scripted
+ * (testbeds/box/real-host.fixture.ts: the fork through its SDK with every server plugin daily installs, in daily's order, a scripted
  * model) on a scratch HOME, XDG dirs and workspace, with agy the FAKE agy (scenarios/fake-agy.ts: no Antigravity
  * request, no sign-in; its sign-in marker is written in a scratch login).
  *
  * First a preflight, before any box exists: the same host with one unboxed worker, an instabox and an ssh that refuse
  * everything. The host must answer (the worker's script runs out); one that did not load stops the proof with no box
- * made. Then the run: real boxes through the mods-fix- naming wrapper (fixtures/named-instabox.ts: 2 vCPUs, 4096 MiB,
+ * made. Then the run: real boxes through the mods-fix- naming wrapper (testbeds/box/named-instabox.ts: 2 vCPUs, 4096 MiB,
  * --delete-after 30m), or with --dry-run the fake instabox and ssh over scratch directories (fixtures/fake-cli.ts).
  * Whatever box of the run is still listed at its end is removed, and the run's boxes as instabox lists them are printed.
  */
@@ -14,8 +14,8 @@ import { Config, Console, Data, Effect, Match, FileSystem, Option, Path, Schema,
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { quote } from "@dotfiles/opencode-box/cli/instabox"
 import { fakeCli } from "./fixtures/fake-cli.ts"
-import { namedCli, PREFIX } from "./fixtures/named-instabox.ts"
-import { type Child, type Plan, Result } from "./real-host.fixture.ts"
+import { namedCli, PREFIX } from "../../testbeds/box/named-instabox.ts"
+import { type Child, type Plan, Result } from "../../testbeds/box/real-host.fixture.ts"
 
 /** One check's verdict, as the proof prints it. */
 export interface Checked {
@@ -88,7 +88,7 @@ export const proveRun = (options: ProveOptions) =>
     const base = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "box-prove-" }))
     const home = path.join(base, "home")
     const state = path.join(home, ".local/state")
-    const fixture = yield* path.fromFileUrl(new URL("./real-host.fixture.ts", import.meta.url))
+    const fixture = yield* path.fromFileUrl(new URL("../../testbeds/box/real-host.fixture.ts", import.meta.url))
     const fakeAgy = yield* path.fromFileUrl(new URL("../../scenarios/fake-agy.ts", import.meta.url))
     const root = path.dirname(path.dirname(fixture))
 

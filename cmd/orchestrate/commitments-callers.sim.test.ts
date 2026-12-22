@@ -4,6 +4,7 @@
 // with its `commitments` and `follow_up` tools, on the SQLite record in a scratch file (`options.record`), so a restart
 // reopens the same file. Every answer is read from the record at the call; the plugin keeps nothing of a run.
 // Split with commitments.sim.test.ts so each file keeps its CPU budget (their shared setup: commitments.fixture.ts).
+import { EVIDENCE_ROOT } from "@dotfiles/opencode-orchestrate/reasons"
 import { Effect } from "effect"
 import { FOLLOW_UP, PARENT_REFUSAL } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import { simulationRunner } from "../../sim/seed.ts"
@@ -60,9 +61,9 @@ seeded("a worker cannot file a follow-up without a checked reason, nor the root 
         [
           [child, FOLLOW_UP, { id: "s1", title: "t", reason_class: "dependency", referent: { kind: "unit", id: "u1" } }],
           [child, FOLLOW_UP, { id: "s2", title: "t", reason_class: "dependency", referent: { kind: "commitment", id: "nothing" } }],
-          [child, FOLLOW_UP, { id: "s3", title: "t", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/x.json" } }],
+          [child, FOLLOW_UP, { id: "s3", title: "t", reason_class: "measured", referent: { kind: "receipt", path: `${EVIDENCE_ROOT}/r1/x.json` } }],
           [child, FOLLOW_UP, { id: "s4", title: "t", reason_class: "dependency", referent: { kind: "commitment", id: "delayed-piece" }, validated: true }],
-          [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "no longer needed here", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/x.json" } }],
+          [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "no longer needed here", reason_class: "measured", referent: { kind: "receipt", path: `${EVIDENCE_ROOT}/r1/x.json` } }],
           [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "no longer needed here", reason_class: "guarantee", referent: { kind: "invariant", id: "never-declared" } }],
           [root, COMMITMENTS, { action: "decide", id: "delayed-piece", why: "no longer needed here", reason_class: "guarantee", referent: { kind: "spec-item", id: "s1" } }],
           [root, COMMITMENTS, { action: "defer", id: "delayed-piece", reason_class: "dependency", referent: { kind: "commitment", id: "delayed-piece" } }],

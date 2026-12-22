@@ -1,4 +1,4 @@
-// The keep-warm runner (keep-warm-model.ts) with the host's waits (host/keep-warm.ts `waitingFrom`) on a test clock:
+// The keep-warm runner (keep-warm-model.ts) with the host's waits (plugin/keep-warm.ts `waitingFrom`) on a test clock:
 // a session whose turn waits on a tool call is pinged inside the turn, before its 5-minute cache lapses; a call that
 // settles first leaves no ping behind; in any order of turns, calls and requests no window gets two pings nor a ping
 // after its cache lapsed, and none while a request is in flight; the in-turn pings count against the 11-ping cap; and

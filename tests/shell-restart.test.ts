@@ -1,5 +1,6 @@
 // @reads cmd/*
-// accept: deep (a fork service from source started, then restarted, stopped or killed and started again while two shells run)
+// accept: deep (79.8 s alone on a quiet host: 1-minute load 22–32 on 12 cores, none quieter to be had; a fork service from source started, then restarted, stopped or killed and started again while two shells run)
+// accept: one at a time (it bounds how long a foreground shell holds its cell by the hold's own 10 s)
 // Nothing a root's cell started outlives the server unreported. Since law K1 (f6bfdd29, mods/kernel/hold.ts) a root's
 // foreground shell is held to the hold and answers the fork's own running handle there, so the fork owns it as it
 // owns a background one: no kernel handle keeps it, and no handle's letter is ever written for it.

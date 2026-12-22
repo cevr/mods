@@ -3,12 +3,12 @@
 // answered about this commitment and some about another.
 import { Array as Arr, Effect, Option, type Schema } from "effect"
 import { ACTIONS, type AnsweredSeen, type MessageSeen, type QuestionRead, type Reads, REQUIRED, userTurnOf } from "@dotfiles/opencode-orchestrate/commitments-tool"
-import { type DocumentRead, evidenceOf, REASON_CLASSES, REFERENT_KINDS, type ReceiptSeen, type ReferentInput } from "@dotfiles/opencode-orchestrate/reasons"
+import { type DocumentRead, evidenceOf, REASON_CLASSES, REFERENT_KINDS, type ReceiptSeen, type ReferentInput, EVIDENCE_ROOT } from "@dotfiles/opencode-orchestrate/reasons"
 import { printable } from "@dotfiles/opencode-orchestrate/printable"
 
 export const T0 = Date.parse("2026-12-15T10:00:00.000Z")
 export const ROOT = { id: "ses_root", role: "root" } as const
-export const RECEIPT = "tmp/orchestrate/r1/receipt.json"
+export const RECEIPT = `${EVIDENCE_ROOT}/r1/receipt.json`
 /** The committed documents: docs/record.md states the guarantees (its headings), README.md only its title. */
 export const DOC = "docs/record.md"
 export const HEADING = "the-guarantee"

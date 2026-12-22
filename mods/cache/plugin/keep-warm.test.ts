@@ -1,4 +1,4 @@
-// The law on waitingOf (host/keep-warm.ts): what a session waits on, read
+// The law on waitingOf (plugin/keep-warm.ts): what a session waits on, read
 // from its record, its children's and the waits heard from the host's events.
 // A session whose step waits on a tool call (a long shell, a blocking
 // ask_orchestrator), that went idle holding a handle or a monitor, or whose lane

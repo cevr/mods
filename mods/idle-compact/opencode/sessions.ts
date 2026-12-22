@@ -377,8 +377,6 @@ interface At {
  */
 export interface Reads {
   readonly location: Pick<Plugin.Context["location"], "directory" | "workspaceID">
-  /** The orchestrate plugin's checkpoint rpc, the one other plugin's answer the facts read. */
-  readonly rpc: (protocol: typeof CHECKPOINT_WAY) => { readonly way: (query: { readonly agent: string }) => Effect.Effect<unknown, unknown> }
   readonly session: Pick<Plugin.Context["session"], "get" | "context" | "compact"> & {
     readonly list: (
       input: Parameters<Plugin.Context["session"]["list"]>[0],
@@ -473,8 +471,14 @@ interface CompactHost {
 /** How many recent main sessions of its directory the plugin looks at when it starts. */
 const RECENT = 50
 
-/** The host's reads and compaction through the plugin context. */
-export const hostOf = (ctx: Reads, held: Host["held"]): Host => {
+/** Asks the orchestrate plugin how a session of `agent` compacts (its `CHECKPOINT_WAY` rpc), its answer unread. */
+export type AskWay = (agent: string) => Effect.Effect<unknown, unknown>
+
+/** That question asked through the plugin context. */
+export const wayThrough = (ctx: Pick<Plugin.Context, "rpc">): AskWay => (agent) => ctx.rpc(CHECKPOINT_WAY).way({ agent })
+
+/** The host's reads and compaction through the plugin context; the other plugins' answers through `held` and `way`. */
+export const hostOf = (ctx: Reads, held: Host["held"], way: AskWay): Host => {
   const location = { directory: ctx.location.directory }
   return {
     location: { directory: ctx.location.directory, workspaceID: ctx.location.workspaceID },
@@ -521,7 +525,7 @@ export const hostOf = (ctx: Reads, held: Host["held"]): Host => {
       return host.compact({ sessionID: sessionID as SessionID, reason: "auto" })
     },
     checkpoint: (agent) =>
-      Effect.suspend(() => ctx.rpc(CHECKPOINT_WAY).way({ agent })).pipe(
+      Effect.suspend(() => way(agent)).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(WayAnswer)),
         Effect.map((answer) => answer.way),
       ),
@@ -529,5 +533,5 @@ export const hostOf = (ctx: Reads, held: Host["held"]): Host => {
   }
 }
 
-/** The OpenCode Sessions through the plugin context, the pool's held starts read through `held`. */
-export const fromContext = (ctx: Reads, held: Host["held"]) => layer(hostOf(ctx, held))
+/** The OpenCode Sessions through the plugin context, the pool's held starts read through `held`, an agent's way to compact through `way`. */
+export const fromContext = (ctx: Reads, held: Host["held"], way: AskWay) => layer(hostOf(ctx, held, way))

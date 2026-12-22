@@ -11,7 +11,8 @@ import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Option, Schema } from "effect"
-import { live, make } from "../kernel/server.ts"
+import { liveOnBun } from "../kernel/live.fixture.ts"
+import { make } from "../kernel/server.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
@@ -113,7 +114,7 @@ const boot = (seed: number) =>
     yield* world.load(Plugins.orchestrate({ lines: calls }), { directory: WORK, options: { now: PIN } })
     yield* world.load(Plugins.wake(world), { directory: WORK, options: { backstop: "off" } })
     yield* world.load(pool(gate, () => world.now()), { directory: WORK })
-    yield* world.load(make(live), { directory: WORK, options: { codeOnly: false } })
+    yield* world.load(make(liveOnBun), { directory: WORK, options: { codeOnly: false } })
     const root = yield* world.session(WORK)
     const childrenOf = () => [...world.sessions.values()].filter((session) => session.parentID._tag === "Some" && session.parentID.value === root)
     const said = (sessionID: string, text: string) => world.messages(sessionID).filter((message) => message.type === "assistant" && message.text.includes(text)).length

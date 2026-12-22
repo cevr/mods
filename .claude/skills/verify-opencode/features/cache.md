@@ -20,7 +20,7 @@ A large prompt-cache miss is shown where it happened, with its cost and its caus
 
 - **Preconditions:** none.
 - **States:** default (a hit and an expired miss), and the compaction's miss. Loading, empty, refused and error are `n/a`.
-- **World suites:** none yet. The rows and the sidebar draw from the usage a real model step reports, and the world's model reports no cache usage, so a drive of this feature runs its real checks with --real.
+- **World suites:** `cmd/cache/keep-warm.sim.test.ts` (keep-warm's pings and their stops). The rows and the sidebar draw from the usage a real model step reports, and the world's model reports no cache usage, so a drive of this feature runs its real checks with --real.
 - **Code:** `mods/cache/`, `cmd/cache/`, `scenarios/cache.ts`, `scenarios/cache-compaction.ts`, `tests/cache.test.ts` (its real check); `tests/owned.ts`, `tests/scratch.ts` (the spawn helper and scratch folders its real checks run through: a change to them is due on every such check)
 - **Regression:** `cmd/cache/server.test.ts` (the server half: the ledger's lines and the clock it tells the kernel), `mods/cache/request-log.test.ts` and `mods/cache/miss.test.ts` (how a miss is judged), `mods/cache/fingerprint.test.ts`, `mods/cache/ttl.test.ts`, `mods/cache/price.test.ts`, `mods/cache/summary.test.ts`.
 

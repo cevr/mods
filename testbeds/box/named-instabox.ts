@@ -8,7 +8,7 @@ import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Clock, Effect, Exit, FileSystem, Option, Path, Schema, Stdio, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { quote } from "@dotfiles/opencode-box/cli/instabox"
+import { quote } from "../../mods/box/cli/instabox.ts"
 
 /** The prove's prefix: every box it makes is named so, and only those are its own. */
 export const PREFIX = "mods-fix-"

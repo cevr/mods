@@ -1,11 +1,11 @@
 // The box endpoint's composition: the endpoint (mods/pool/box-endpoint.ts) over the pool's own request path, with a
 // loopback listener per grant, and the box side (mods/box/endpoint.ts) over the ssh seams. Built once per plugin
 // copy; when the plugin's scope closes (the server stops) every grant ends: forwards, keys and tokens.
-import * as BunServices from "@effect/platform-bun/BunServices"
-import { Context, Effect, Layer, type Option, Scope } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Path, Scope } from "effect"
 import { SecureRandom } from "effect/crypto"
+import { ChildProcessSpawner } from "effect/process"
 import { BoxModels, layer as boxModelsLayer, type BoxModelsService, type Keys, type Tunnel } from "@dotfiles/opencode-box/endpoint"
-import type { Instabox } from "@dotfiles/opencode-box/instabox"
+import { type Instabox, InstaboxFailure } from "@dotfiles/opencode-box/instabox"
 import {
   BoxEndpoint,
   layer as endpointLayer,
@@ -37,10 +37,25 @@ export interface BoxComposition {
   readonly signer: (providerID: string) => Option.Option<BoxSigner>
 }
 
+/**
+ * `use` on the files and processes OpenCode gives a server plugin (`Plugin.Environment`); the plugin ships none of its
+ * own. Read as options, so a host without them (the simulated world) still loads the pool, and its boxes are refused.
+ */
+const onHost = <A, R>(use: Effect.Effect<A, Error, R>) =>
+  Effect.gen(function* () {
+    const fs = yield* Effect.serviceOption(FileSystem.FileSystem)
+    const path = yield* Effect.serviceOption(Path.Path)
+    const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner)
+    const host = Option.map(Option.all({ fs, path, spawner }), (given) =>
+      Context.make(FileSystem.FileSystem, given.fs).pipe(Context.add(Path.Path, given.path), Context.add(ChildProcessSpawner.ChildProcessSpawner, given.spawner)))
+    if (Option.isNone(host)) return yield* new InstaboxFailure({ kind: "exec-failed", message: "this host gives plugins no files or processes" })
+    return yield* Effect.provideContext(use, host.value)
+  })
+
 /** The live composition: a Bun listener, ssh and the instabox CLI, the platform's HTTP client, the host sides' signers. */
 export const LIVE_BOX: BoxComposition = {
   listener: bunListener,
-  seams: () => sshSeams.pipe(Effect.provide(BunServices.layer)),
+  seams: () => onHost(sshSeams),
   send: sendUpstream,
   signer: boxSignerOf,
 }

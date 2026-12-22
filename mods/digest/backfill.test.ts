@@ -20,7 +20,7 @@ const run: RunStores = {
     }),
   ),
   inbox: [
-    json({ type: "synthetic", t: 100, text: '<subagent description="implementor billing r1">\nimplementor billing r1: ready /t/billing/round-1-request.md', metadata: { source: "subagent", childID: "ses_a" } }),
+    json({ type: "synthetic", t: 100, text: '<subagent description="implementor billing r1">\nimplementor billing r1: ready /t/billing/r1-ready.md', metadata: { source: "subagent", childID: "ses_a" } }),
     json({ type: "synthetic", t: 200, text: '<subagent description="verifier batch-x r1">\nverifier batch-x r1: changes /t/verify-x/batch-x-findings.md', metadata: { source: "subagent", childID: "ses_b" } }),
     json({ type: "synthetic", t: 250, text: "lane land: the accept check for feat/billing FAILED (exit 1).", metadata: { rift: "land" } }),
     json({ type: "synthetic", t: 260, metadata: { source: "questions", answers: [{ id: "q7", question: "Keep it?", assume: "Keep", answer: "Cut", matches: false }] } }),

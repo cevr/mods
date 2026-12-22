@@ -31,7 +31,7 @@ describe("the run's digest lines", () => {
   })
 
   test("an implementor's hand-back carries its Digest: line; with none, it says none", () => {
-    const words = "implementor billing r2: ready /t/billing/round-2-request.md\nDigest: Each seat is billed once. The test is green.\n\nmore"
+    const words = "implementor billing r2: ready /t/billing/r2-ready.md\nDigest: Each seat is billed once. The test is green.\n\nmore"
     const said = Option.map(handBackFact("ses_root", "ses_c", "implementor", words, Option.none(), T), line)
     expect(Option.map(said, (event) => event._tag === "HandBack" && [event.unit, event.round, event.verdict, Option.getOrNull(event.digest)])).toEqual(
       Option.some(["billing", 2, "ready", "Each seat is billed once. The test is green."]),

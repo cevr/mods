@@ -60,7 +60,7 @@ describe("the work in and out of a box", () => {
         remove: (name) =>
           Effect.gen(function* () {
             const branch = yield* Effect.orDie(ok(run, workspace, "git", "rev-parse", "refs/heads/unit"))
-            atRemove.push({ branch, request: yield* Effect.orDie(fs.exists(unit + "/round-1-request.md")) })
+            atRemove.push({ branch, request: yield* Effect.orDie(fs.exists(unit + "/r1-ready.md")) })
             return yield* fake.remove(name)
           }),
       }
@@ -77,7 +77,7 @@ describe("the work in and out of a box", () => {
       yield* ok(run, boxDir + "/workspace", "git", "add", "b.txt")
       yield* ok(run, boxDir + "/workspace", "git", "commit", "-q", "-m", "second")
       const boxHead = yield* ok(run, boxDir + "/workspace", "git", "rev-parse", "HEAD")
-      yield* fs.writeFileString(boxDir + "/.box/unit/round-1-request.md", "implementor r1: ready\n")
+      yield* fs.writeFileString(boxDir + "/.box/unit/r1-ready.md", "implementor r1: ready\n")
       expect(boxHead).not.toBe(head)
       yield* boxes.handBack(SESSION)
       expect(atRemove).toEqual([{ branch: boxHead, request: true }])
@@ -85,7 +85,7 @@ describe("the work in and out of a box", () => {
       expect((yield* boxes.state(SESSION)).recorded).toBe(false)
       expect(yield* ok(run, workspace, "git", "log", "--format=%s", "-2")).toBe("second\nfirst")
       expect(yield* fs.readFileString(workspace + "/b.txt")).toBe("two\n")
-      expect(yield* fs.readFileString(unit + "/round-1-request.md")).toBe("implementor r1: ready\n")
+      expect(yield* fs.readFileString(unit + "/r1-ready.md")).toBe("implementor r1: ready\n")
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   )
 

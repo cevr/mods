@@ -1,4 +1,4 @@
-// One run of the real host (real-host.fixture.ts) over the fake instabox and ssh (fixtures/fake-cli.ts), in a
+// One run of the real host (testbeds/box/real-host.fixture.ts) over the fake instabox and ssh (fixtures/fake-cli.ts), in a
 // scratch home with a git workspace and a unit folder: the real-host law and the box lifecycle law boot it.
 import { Array as Arr, Config, Effect, Fiber, FileSystem, Option, Path, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -6,7 +6,7 @@ import { gitInit } from "../../tests/git-repo.ts"
 import { scratchInput } from "../../tests/read-path.ts"
 import { checkoutBun } from "../../tests/scratch-child.ts"
 import { fakeCli } from "./fixtures/fake-cli.ts"
-import { type Plan, type Result, Result as ResultSchema } from "./real-host.fixture.ts"
+import { type Plan, type Result, Result as ResultSchema } from "../../testbeds/box/real-host.fixture.ts"
 
 const CALL = Schema.fromJsonString(Schema.Struct({ at: Schema.Number, argv: Schema.Array(Schema.String), exit: Schema.Number }))
 const decodeCall = Schema.decodeUnknownOption(CALL)
@@ -55,7 +55,7 @@ export const boot = (given: Boot) => Effect.gen(function* () {
   yield* git("commit", "-q", "-m", "first")
   const planFile = path.join(base, "plan.json")
   yield* fs.writeFileString(planFile, Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(given.plan(workspace, unit)))
-  const { argv, cwd, env } = checkoutBun("cmd/box/real-host.fixture.ts", {
+  const { argv, cwd, env } = checkoutBun("testbeds/box/real-host.fixture.ts", {
     scratch: {
       HOME: home,
       TMPDIR: base,

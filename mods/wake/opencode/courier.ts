@@ -40,7 +40,7 @@ export interface Synthetic {
   readonly text: string
   readonly description: string
   readonly metadata: Record<string, unknown>
-  readonly delivery?: "steer" | "queue"
+  readonly delivery?: "steer"
   readonly resume: boolean
 }
 

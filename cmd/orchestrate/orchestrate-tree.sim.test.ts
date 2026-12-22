@@ -3,7 +3,7 @@
 // Subagents nest as deep as the pool allows (owner, 2026-12-13: "we should be
 // able to do infinitely amount of sub-agents, as long as the pool allows for
 // it"): a property test on the simulated host at 20 seeds. The host takes the
-// depth mods' generated config sets (scripts/daily.ts SUBAGENT_DEPTH); the
+// depth mods' generated config sets (scripts/host-settings.ts SUBAGENT_DEPTH); the
 // seed draws a tree of up to 12 sessions under a root, up to 6 deep, and a
 // pool stand-in that holds every start for its first stretch. Each session
 // starts its own children one by one, ends its turn while they work, and
@@ -25,7 +25,7 @@ import { paceOfReply, parseAdmission } from "@dotfiles/opencode-orchestrate/pace
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { Plugin } from "@opencode/plugin/effect"
 import { Effect, Option } from "effect"
-import { SUBAGENT_DEPTH } from "../../scripts/daily.ts"
+import { SUBAGENT_DEPTH } from "../../scripts/host-settings.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import { line } from "../../sim/runtime.ts"
 import { simulationRunner } from "../../sim/seed.ts"

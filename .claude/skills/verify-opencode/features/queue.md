@@ -26,7 +26,7 @@ The agent keeps a live list of what it has going: the `queue` tool sets it, patc
 
 - **Preconditions:** none beyond the baseline.
 - **States:** default (an empty queue), refused, and a reload. Loading and error are `n/a` (a memory store).
-- **World suites:** `cmd/queue/queue.sim.test.ts`
+- **World suites:** `cmd/queue/queue.sim.test.ts`, `cmd/queue/lv2-dual-write.sim.test.ts`
 - **Code:** `mods/queue/`, `cmd/queue/`, `sim/`; `tests/owned.ts`, `tests/scratch.ts` (the spawn helper and scratch folders its real checks run through: a change to them is due on every such check)
 - **Regression:** `cmd/queue/server.test.ts` (the seam), `cmd/orchestrate/lost.sim.test.ts` LOST3 (the note with orchestrate's lost work), `mods/queue/queue.test.ts` (the aggregate), `mods/queue/item.test.ts` (the links), `mods/queue/plan.test.ts` (the plan), `mods/queue/stale.test.ts` (which items look stale, the cadence, the note), `mods/queue/memory/fresh.test.ts` (the sweep on the test clock), `mods/queue/opencode/host.test.ts` (what the sweep reads of the host), `mods/queue/answer.test.ts` (the answer form and its reply), `mods/queue/memory/answer.test.ts` (choices and the answer's delivery on the model), `mods/queue/opencode/answer.test.ts` (opening the form).
 

@@ -58,6 +58,7 @@ import { BUILTIN_AUTOMATION_OFF, BUILTIN_BTW_OFF, SERVER_OFF, SERVER_PLUGINS, se
 import type { Settings } from "../mods/update/settings.ts"
 import type { TailnetRead, TailnetWrite } from "../mods/digest/policy.ts"
 import { readyFork } from "./fork.ts"
+import { CLAUDE_CACHE_TTL, FLEET, SUBAGENT_DEPTH, digestName, fleetKey, hostLabel, memberOf, poolEntry } from "./host-settings.ts"
 import { upstreamFile } from "../mods/prime/update.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { MergeDriverError, registerMergeDriver } from "./merge-driver.ts"
@@ -116,13 +117,6 @@ export const residentDir = (home: string): string => join(home, ".local/state/op
  */
 export const installedFile = (home: string, env: Record<string, string | undefined> = process.env): string =>
   join(env.XDG_STATE_HOME || join(home, ".local/state"), "opencode/installed.json")
-/**
- * How deep subagents nest, as the fork's `experimental.subagent_depth` (owner, 2026-12-13: "as many sub-agents as the
- * pool allows"): the fork's literal "unbounded" (schema config/experimental.ts), under which depth never refuses a start
- * (core session/subagent-depth.ts `reached`), so the pool's holds are the only bound. The fork merges `experimental`
- * key by key across config documents, so a project's own `experimental` block keeps it.
- */
-export const SUBAGENT_DEPTH = "unbounded"
 export const residentConfig: Json = { experimental: { location_idle_timeout: false, subagent_depth: SUBAGENT_DEPTH } }
 
 /**
@@ -139,91 +133,8 @@ export const roleModels = (catalog: Catalog): Record<string, string> => {
   return { implementor: claude, verifier: claude, worker: claude }
 }
 
-/** The prompt-cache lifetimes Anthropic offers, as `settings.cache.ttl` writes them, in ms. */
-const ANTHROPIC_CACHE_TTLS = { "5m": 5 * 60_000, "1h": 60 * 60_000 } as const
-
-/** The prompt-cache lifetime daily sets for Claude (`providers.anthropic.settings.cache.ttl`). */
-export const CLAUDE_CACHE_TTL: keyof typeof ANTHROPIC_CACHE_TTLS = "1h"
-
-/**
- * The same lifetime in ms, for the pool's `cacheLifeMs`: while a session's cache lives the pool
- * keeps it on the login the cache is on, so the two must agree.
- */
-export const CLAUDE_CACHE_LIFE_MS: number = ANTHROPIC_CACHE_TTLS[CLAUDE_CACHE_TTL]
-
-/** A peer a host's pool reads over SSH: its name there, and the destination that reaches it on the tailnet. */
-export interface Peer {
-  readonly name: string
-  readonly ssh: string
-}
-
-/** One of the owner's hosts: its name on the digest's page and among its peers, and the peers its pool reads. */
-export interface Member {
-  readonly name: string
-  readonly peers: ReadonlyArray<Peer>
-}
-
-/**
- * The owner's hosts by host name (lower case, without `.local`; also each host's MagicDNS first label). Membership
- * alone gives a host mail on its tailnet address and the digest beside the others (`mailEntry`, `digestEntry`); a
- * host's pool reads only the peers its entry lists. A Map, so a host name such as `constructor` finds no member.
- *
- * - The MacBook and the old workbox (`bite-cristian`) read each other.
- * - The MacBook and the Hetzner workbox (`bite-cristian-hel`, owner 2026-12-02: it runs beside the old one for the
- *   month and takes its runs one at a time) read each other: paired over SSH both ways (owner 2026-12-03, "Yes, place
- *   the key"), the Mac reaching it as `bite-hel`. Having a peer to ask for the lease, hel claims resets on its own
- *   like the others (`poolEntry`).
- * - The two workboxes are not peers: neither reads the other. Peering is symmetric: a member reads exactly the
- *   members that read it. A peer that does not answer withholds every lease grant and makes the reader's
- *   Antigravity measure unknown, so a member lists only a peer its SSH reaches.
- */
-export const FLEET: ReadonlyMap<string, Member> = new Map([
-  ["cristians-macbook-pro", { name: "macbook", peers: [{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }] }],
-  ["bite-cristian", { name: "workbox", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] }],
-  ["bite-cristian-hel", { name: "hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] }],
-])
-
-/** The name a host with an empty or unreadable host name goes by: never a member, and never empty (the pool refuses an empty `fleet.host`). */
-export const UNKNOWN_HOST = "unknown-host"
-
-/** A host name as daily uses it: the name itself, or `UNKNOWN_HOST` for one that is empty or only whitespace. */
-export const hostLabel = (name: string): string => Option.getOrElse(Option.liftPredicate(name, (each) => each.trim() !== ""), () => UNKNOWN_HOST)
-
 /** This machine's host name (`hostLabel`): `UNKNOWN_HOST` when the system cannot say. */
 export const thisHost = (): string => hostLabel(Option.getOrElse(Option.liftThrowable(hostname)(), () => ""))
-
-/** A host name as `FLEET` keys it: lower case, without `.local`. It is also the host's Tailscale host name. */
-export const fleetKey = (host: string): string => host.toLowerCase().replace(/\.local$/, "")
-
-/** The host's entry in `FLEET`; none for a host not listed. */
-export const memberOf = (host: string): Option.Option<Member> => Option.fromUndefinedOr(FLEET.get(fleetKey(host)))
-
-/** A host's peers in `FLEET`; a host not listed has none. */
-export const peersOf = (host: string): ReadonlyArray<Peer> => Option.match(memberOf(host), { onNone: () => [], onSome: (member) => member.peers })
-
-/** A `FLEET` host's name on the digest's page; its host name when it is not listed. */
-export const digestName = (host: string): string => Option.match(memberOf(host), { onNone: () => host, onSome: (member) => member.name })
-
-/**
- * The pool's plugin entry: Claude's cache lifetime, and the login store as a source of logins when
- * `store` (its directory) exists. On one of the owner's hosts (`fleet`) it also paces OpenAI's
- * agents on the ChatGPT account's own measure, and OpenCode Go's (DeepSeek, GLM) on its key's own limits, a pool like
- * any other (a host with no Go key signed in has it with no account), and reads the host's peers. A member that reads no peer claims no
- * reset on its own (`resets.auto` false; a push's approved resets still go): it could ask no other host for the
- * provider's lease, and a carried login may be the same account another member claims on.
- */
-export const poolEntry = (pool: string, store: string | undefined, fleet?: { readonly host: string }): PluginEntry => ({
-  package: pool,
-  options: {
-    cacheLifeMs: CLAUDE_CACHE_LIFE_MS,
-    ...(store === undefined ? {} : { sources: [{ kind: "store", dir: store }] }),
-    ...(fleet === undefined ? {} : { paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: hostLabel(fleet.host), peers: peersOf(fleet.host) } }),
-    ...Option.match(Option.filter(Option.fromUndefinedOr(fleet), (each) => Option.isSome(memberOf(each.host)) && peersOf(each.host).length === 0), {
-      onNone: () => ({}),
-      onSome: () => ({ resets: { auto: false } }),
-    }),
-  },
-})
 
 /**
  * Orchestrate's plugin entry: a Codex provider's new agents take the pool's pace first, which

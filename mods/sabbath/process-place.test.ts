@@ -28,7 +28,7 @@ const CONSUMERS: ReadonlyArray<Consumer> = [
   { name: "update-gate", file: "mods/update/gate.ts" },
   { name: "pool-working-time", file: "mods/pool/working-time.ts" },
   { name: "acp-agent-admission", file: "mods/acp-agent/admission.ts" },
-  { name: "cache-keep-warm", file: "mods/cache/host/keep-warm.ts" },
+  { name: "cache-keep-warm", file: "mods/cache/plugin/keep-warm.ts" },
 ]
 
 const lit = (value: string): string => `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`

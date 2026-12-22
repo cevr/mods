@@ -9,7 +9,7 @@ import { Array as Arr, Effect, Option, Predicate, Schema } from "effect"
 import { ClientAsk, type Law } from "./host-laws.ts"
 import * as Provider from "./provider.ts"
 import { plain } from "./runtime.ts"
-import { answer, BROKEN, callFor, callOf, CLIENT, DONE, KEPT, LAW_FOLDER, LAW_LOGIN, LAW_SOCKET, LAW_SOL, PROBE_OPTIONS } from "./law-names.ts"
+import { answer, BROKEN, callFor, callOf, CLIENT, DONE, KEPT, LAW_FOLDER, LAW_KEY, LAW_LOGIN, LAW_SOCKET, LAW_SOL, PROBE_OPTIONS, REASONED } from "./law-names.ts"
 import { probeFor } from "./server.ts"
 import * as World from "./world.ts"
 
@@ -59,7 +59,8 @@ const lawModel = ({ body }: Provider.RequestInfo): Provider.Answer => {
   if (Array.isArray(tools) && tools.length > 0) {
     const call = callFor("primary", text, toolResults(messages))
     if (call !== void 0) return { kind: "ok", tool: { name: call.name, input: call.input } }
-    return { kind: "ok", text: answer("primary", text) }
+    const thinking = Arr.filter(["law: thinking"], () => Option.exists(lastText(messages), (said) => said.includes(REASONED)))[0]
+    return { kind: "ok", text: answer("primary", text), ...Option.match(Option.fromUndefinedOr(thinking), { onNone: () => ({}), onSome: (said) => ({ thinking: said }) }) }
   }
   if (text.includes("summarize the conversation above")) return { kind: "ok", text: answer("compaction", text) }
   return { kind: "ok", text: answer("title", text) }
@@ -121,6 +122,8 @@ const act = (world: World.World, ask: ClientAsk) => {
   if (ask.action === "unarchive") return world.unarchive(ask.sessionID)
   if (ask.action === "cancel") return world.cancel(ask.sessionID, ask.inboxID)
   if (ask.action === "revert") return world.revert(ask.sessionID, ask.messageID)
+  if (ask.action === "forget") return world.forgetShell(ask.shellID)
+  if (ask.action === "credential") return world.connect(LAW_KEY.integrationID, { id: LAW_KEY.id, label: LAW_KEY.label, method: "key", access: LAW_KEY.key, refresh: "", expires: 0 })
   return world.form
     .create(ask.sessionID, { title: "law", fields: [{ key: ask.key }] })
     .pipe(Effect.flatMap((formID) => world.form.reply(formID, { [ask.key]: ask.value })))

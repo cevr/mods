@@ -10,7 +10,7 @@
  * shell started detached, withholds its report; that work's end wakes it. One
  * ending with none of it reports: it is done (`reported`).
  *
- * What keep-warm keeps (mods/cache/host/keep-warm.ts `heardIdle`, `waitsFrom`):
+ * What keep-warm keeps (mods/cache/plugin/keep-warm.ts `heardIdle`, `waitsFrom`):
  * at the idle, "bg" when the subagent holds its own work, "finished" when not;
  * in memory (`mem`) and in the plugin's storage (`dur`). The schedule is
  * durable (KeepWarm.tla models it alone), its timer memory. At the timer the
@@ -38,7 +38,7 @@
  *
  * Check: bun scripts/spec.ts mods/cache/KeepWarmWaits.tla
  *
- * @reads cmd/cache/keep-warm.ts mods/cache/host/keep-warm.ts mods/cache/keep-warm-model.ts
+ * @reads cmd/cache/keep-warm.ts mods/cache/plugin/keep-warm.ts mods/cache/keep-warm-model.ts
  *)
 EXTENDS Naturals
 

@@ -5,6 +5,7 @@
 // invented rows: the mapping row by row, counts in equal counts out by state, a row that does not map refused by its
 // id and column with nothing written, a second import that changes nothing, and the section of a 295-row import
 // under 40 lines.
+import { EVIDENCE_ROOT } from "@dotfiles/opencode-orchestrate/reasons"
 import { Database } from "bun:sqlite"
 import { expect } from "bun:test"
 import { file, spawnSync, write } from "bun"
@@ -82,7 +83,7 @@ const retryInput = (id: string, title: string) => ({
 simulationTest("a reopened store retries identical original payloads and refuses every changed follow-up field", Effect.gen(function* () {
   using dir = scratch("record-retry-identity-")
   const db = `${dir.path}/record.db`
-  const receiptPath = "tmp/orchestrate/retry.json"
+  const receiptPath = `${EVIDENCE_ROOT}/retry.json`
   const receipt = (exit: number) => write(`${dir.path}/${receiptPath}`, fieldsJson({
     receipt: 1, command: "synthetic check", exit, output: { value: "fixture result" }, run: "one", checkout: "a".repeat(40),
   }))
@@ -297,12 +298,12 @@ simulationTest(
         const checkout = `${held.path}/repo`
         yield* Effect.promise(() => write(`${checkout}/docs/record.md`, "# One writer\n"))
         const envelope = { receipt: 1, command: "bun test mods/orchestrate", exit: 1, output: { value: "1 fail" }, run: "r1", checkout: "a".repeat(40) }
-        yield* Effect.promise(() => write(`${checkout}/tmp/orchestrate/r1/red.json`, fieldsJson(envelope)))
+        yield* Effect.promise(() => write(`${checkout}/${EVIDENCE_ROOT}/r1/red.json`, fieldsJson(envelope)))
         gitInit(checkout, ["-q", "-b", "main"], gitEnv)
         for (const args of [["add", "docs/record.md"], ["commit", "-q", "-m", "docs"]]) spawnSync(["git", "-C", checkout, ...args], { env: gitEnv, stdout: "ignore", stderr: "ignore" })
         const run = (action: string, fields: Parameters<typeof fieldsJson>[0], ...rest: ReadonlyArray<string>) =>
           Effect.map(main([action, "--json", fieldsJson(fields), "--file", `${held.path}/record.db`, "--checkout", checkout, ...rest], checkout), (ran) => [ran.code, ran.out + ran.err] as const)
-        const receipt = { reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/red.json" } }
+        const receipt = { reason_class: "measured", referent: { kind: "receipt", path: `${EVIDENCE_ROOT}/r1/red.json` } }
         const outcomes = [
           yield* run("add", { source_kind: "plan-part", source_ref: "plan.md:1", parts: [{ id: "a1", title: "one" }, { id: "a2", title: "two" }] }),
           yield* run("decide", { id: "a1", why: "the record has one writer" }),
@@ -312,7 +313,7 @@ simulationTest(
           yield* run("decide", { id: "a2", why: "the check is red", ...receipt }),
           yield* run("defer", { id: "a2", ...receipt }),
           yield* run("follow_up", { id: "f1", title: "a flake", ...receipt }, "--actor", "worker-1"),
-          yield* run("follow_up", { id: "f2", title: "a flake", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/none.json" } }),
+          yield* run("follow_up", { id: "f2", title: "a flake", reason_class: "measured", referent: { kind: "receipt", path: `${EVIDENCE_ROOT}/r1/none.json` } }),
         ]
         expect(outcomes).toEqual([
           [0, "commitments: added a1, a2. Unowned until assigned: a1, a2."],
@@ -321,17 +322,17 @@ simulationTest(
           [0, expect.stringMatching(/^commitments: invariant one-writer declared: docs\/record\.md#one-writer at [0-9a-f]{12}; /)],
           [0, "commitments: a1 closed by decision, guarantee invariant/one-writer."],
           [1, expect.stringContaining("commitments: a measurement orders work, it never closes it: decide takes a guarantee; defer takes a measurement")],
-          [0, "commitments: a2 stays open, waiting on measured receipt/tmp/orchestrate/r1/red.json."],
-          [0, "follow_up: filed f1, unowned, waiting on measured receipt/tmp/orchestrate/r1/red.json; the root owns or decides it."],
+          [0, `commitments: a2 stays open, waiting on measured receipt/${EVIDENCE_ROOT}/r1/red.json.`],
+          [0, `follow_up: filed f1, unowned, waiting on measured receipt/${EVIDENCE_ROOT}/r1/red.json; the root owns or decides it.`],
           [1, "follow_up: the receipt does not exist"],
         ])
         expect((yield* run("history", { id: "a1" }))[1]).toContain("guarantee invariant/one-writer")
         expect((yield* run("list", { all: true }))[1]).toContain("a2")
-        // tmp/orchestrate made a link out of the checkout, to the same valid envelope: no approved root, nothing read through it.
+        // The evidence root made a link out of the checkout, to the same valid envelope: no approved root, nothing read through it.
         yield* Effect.promise(() => write(`${held.path}/outside/r1/red.json`, fieldsJson(envelope)))
-        expect(spawnSync(["mv", `${checkout}/tmp/orchestrate`, `${held.path}/moved`]).exitCode).toBe(0)
-        expect(spawnSync(["ln", "-s", `${held.path}/outside`, `${checkout}/tmp/orchestrate`]).exitCode).toBe(0)
-        expect(yield* run("defer", { id: "a2", ...receipt })).toEqual([1, expect.stringContaining("commitments: the checkout's tmp/orchestrate/ is reached through a link: it is not an approved root")])
+        expect(spawnSync(["mv", `${checkout}/${EVIDENCE_ROOT}`, `${held.path}/moved`]).exitCode).toBe(0)
+        expect(spawnSync(["ln", "-s", `${held.path}/outside`, `${checkout}/${EVIDENCE_ROOT}`]).exitCode).toBe(0)
+        expect(yield* run("defer", { id: "a2", ...receipt })).toEqual([1, expect.stringContaining(`commitments: the checkout's ${EVIDENCE_ROOT}/ is reached through a link: it is not an approved root`)])
       }),
     (held) => Effect.sync(() => held[Symbol.dispose]()),
   ),
@@ -350,7 +351,7 @@ simulationTest(
         const db = `${held.path}/record.db`
         yield* Effect.promise(() => write(`${checkout}/docs/record.md`, "# One writer\n"))
         const envelope = { receipt: 1, command: "bun test mods/orchestrate", exit: 1, output: { value: "1 fail" }, run: "r1", checkout: "a".repeat(40) }
-        yield* Effect.promise(() => write(`${checkout}/tmp/orchestrate/r1/red.json`, fieldsJson(envelope)))
+        yield* Effect.promise(() => write(`${checkout}/${EVIDENCE_ROOT}/r1/red.json`, fieldsJson(envelope)))
         gitInit(checkout, ["-q", "-b", "main"], gitEnv)
         for (const args of [["add", "docs/record.md"], ["commit", "-q", "-m", "docs"]]) spawnSync(["git", "-C", checkout, ...args], { env: gitEnv, stdout: "ignore", stderr: "ignore" })
         const on = (...args: ReadonlyArray<string>) => main([...args, "--file", db, "--checkout", checkout], checkout)
@@ -374,7 +375,7 @@ simulationTest(
           [
             ["list", "--file", `${held.path}/${CANARY}/record.db`, "--checkout", checkout],
             ["add", "--file", db, "--checkout", `/nonexistent/loop-probe-x/${CANARY}`, "--json", fieldsJson({ source_kind: "plan-part", source_ref: "plan.md:2", parts: [{ id: "a3", title: "three" }] })],
-            ["defer", "--file", db, "--checkout", `/nonexistent/loop-probe-x/${CANARY}`, "--json", fieldsJson({ id: "a2", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/red.json" } })],
+            ["defer", "--file", db, "--checkout", `/nonexistent/loop-probe-x/${CANARY}`, "--json", fieldsJson({ id: "a2", reason_class: "measured", referent: { kind: "receipt", path: `${EVIDENCE_ROOT}/r1/red.json` } })],
           ],
           (args) => main(args, checkout),
         )
@@ -423,7 +424,7 @@ simulationTest(
           ...placedCalls(FOLLOW_UP_CALLS, random, 1000).map(([input, name, placed]) => [["--file", db, "--checkout", checkout, ...argsOf(input, ["--actor", "worker-1"])], name, placed] as const),
           [["--file", db, "--checkout", checkout, ...argsOf(COMMITMENT_CALLS[4], ["--actor", actor[1].value])], `actor ${actor[0]}`, actor[1]],
           [["list", "--file", `${held.path}/${file[1].value}/record.db`, "--checkout", checkout], `file ${file[0]}`, file[1]],
-          [["defer", "--file", db, "--checkout", `/nonexistent/loop-probe-x/${path[1].value}`, "--json", fieldsJson({ id: "a2", reason_class: "measured", referent: { kind: "receipt", path: "tmp/orchestrate/r1/red.json" } })], `checkout ${path[0]}`, path[1]],
+          [["defer", "--file", db, "--checkout", `/nonexistent/loop-probe-x/${path[1].value}`, "--json", fieldsJson({ id: "a2", reason_class: "measured", referent: { kind: "receipt", path: `${EVIDENCE_ROOT}/r1/red.json` } })], `checkout ${path[0]}`, path[1]],
         ]
         const outputs = yield* Effect.forEach(calls, ([args]) => main(args, checkout))
         const exported = yield* on("export")

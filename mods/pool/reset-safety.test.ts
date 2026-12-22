@@ -1,5 +1,5 @@
 // When a reset may be spent without the owner (resets.ts), as properties: the
-// round-1 verifier's probes (batch 2026-11-11e, round-1-findings.md B1, M1,
+// round-1 verifier's probes (batch 2026-11-11e, its round 1 findings B1, M1,
 // M2, M3), each over the inputs it varied.
 //
 // - B1: one account takes one claim at a time. After a claim, nothing more is

@@ -4,7 +4,7 @@
 // approved credits schedule the existing quota before exhaustion; a hard
 // quota limit still waits for a reset sent once and observed in a fresh
 // reading. The planner's red controls
-// (tmp/orchestrate/pool-reset-backed-pace/reset-backed-pace/acceptance.sim.test.ts),
+// (the run's pool-reset-backed-pace/reset-backed-pace/acceptance.sim.test.ts),
 // moved here with package imports, and the owner's incident fixture: shared
 // week 100%, Fable 68% of its own week = 34 shared points, observed after the
 // claim at 66%, one claim.

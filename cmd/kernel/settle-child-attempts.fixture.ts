@@ -2,7 +2,6 @@
 // its CPU budget: the event types, the fixture's latch tools, the formal model's trace and the inbox traces.
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Effect, Schema } from "effect"
-import type { make } from "./server.ts"
 import { CHILD_ROWS } from "../../mods/kernel/opencode/child-row.ts"
 
 export const WORK = "/scratch/lifecycle"
@@ -29,7 +28,7 @@ export const LatchInput = Schema.Struct({
   child: Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID")),
   phase: Schema.Literals(["held", "opened", "cancelled"]),
 })
-export const fixtureLatch = (plugin: ReturnType<typeof make>) =>
+export const fixtureLatch = (plugin: Plugin.Plugin) =>
   Plugin.define({
     id: plugin.id,
     effect: Effect.fn("LifecycleFixture.install")(function* (ctx) {

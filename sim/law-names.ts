@@ -4,7 +4,7 @@
 // Effect without compiling the fork's sources: this file imports nothing.
 
 /** The model's answer to a law's request: by its kind, and a turn names every law marker its request carried. */
-export const answer = (kind: "primary" | "compaction" | "title", text: string) => {
+export const answer = (kind: "primary" | "compaction" | "title" | "generate", text: string) => {
   if (kind === "title") return "Law title"
   if (kind === "compaction" && text.includes("law: kept for the summary")) return `${SUMMARY}\n${KEPT_IN_SUMMARY}`
   if (kind === "compaction") return SUMMARY
@@ -166,7 +166,21 @@ export const LAW = {
   mail: "get and synthetic of an id the host lacks fail as not found; get answers a running session busy after idle, and its last update; a steer admitted while it runs is read by its next request; a synthetic admitted twice under one id is held once",
   automation:
     "experimental.automation creates a code row of a session (refusing an every under 15 s, a time in the past and a tool Code Mode lacks), lists it active and unrun, runs it at its time with its tool call carrying the row's id and a message id naming it, keeps the program's state and logs and lists it done after one run, and delete takes it out",
+  parts:
+    "a step publishes session.step.first-token once as its model's output begins, then session.reasoning.started and session.text.started for its parts and session.tool.called for its call, each naming the session and the step's assistant message",
+  shells:
+    "a background shell publishes shell.created with its id and command, then shell.exited once with its exit, and shell.deleted when a client removes it",
+  interrupt: "session.interrupt answers interrupted only for a live turn, which ends as the user's, and leaves the session ready for a fresh prompt",
+  generate: "session.generate answers one request of the session's own conversation with its text and usage, in no execution, and the session keeps nothing of it",
+  plugins: "plugin.list lists the location's plugins by id, the asking one among them",
+  credentials: "a client's new active login publishes credential.updated then credential.switched with its integration and id, and is the integration's active login",
 }
+
+/** The login a client adds for the credentials law, on an integration no other law reads: no real key. */
+export const LAW_KEY = { integrationID: "openai", id: "cred_law_key", label: "Law key", key: "law-api-key" }
+
+/** What a law's prompt says for its model to reason before it answers. */
+export const REASONED = "law: reasoned"
 
 /** The folder beside the law folder the `located` law runs a session in: real OpenCode's run makes it. */
 export const ELSEWHERE_FOLDER = "law-elsewhere"
@@ -199,6 +213,7 @@ export const DONE = "sim-law: done"
 /**
  * The probe's line asking the host's client (the TUI, the owner) to act, as only a client can: then the ask as
  * JSON, `{ "action": "archive", "sessionID" }`, `{ "action": "unarchive", "sessionID" }`, `{ "action": "cancel", "sessionID", "inboxID" }` (take an inbox item back)
+ * `{ "action": "credential" }` (sign in with `LAW_KEY`), `{ "action": "forget", "shellID" }` (remove a shell)
  * or `{ "action": "form", "sessionID", "key", "value" }` (create a
  * form of one string field `key` for the session and answer it `value`). The world's law run does it with the
  * world's own driver, the real run with the fork's SDK; the law waits for what the host does after.

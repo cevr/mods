@@ -87,7 +87,7 @@ const boot = (seed: number, spec: Spec) =>
   })
 
 /** A request's kind as the real run's sim names it: a primary request is a turn. */
-const kindOf = (kind: "primary" | "compaction" | "title") => {
+const kindOf = (kind: "primary" | "compaction" | "title" | "generate") => {
   if (kind === "primary") return "turn"
   return kind
 }

@@ -910,7 +910,6 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
   /** The plugin context over `catalog`, keeping the session lists it is asked for; it answers no other session read. */
   const contextOver = (catalog: Catalog, listed: Array<unknown> = []): Reads => ({
     location: { directory: AbsolutePath.make("/work") },
-    rpc: () => ({ way: () => Effect.die("no checkpoint read") }),
     session: {
       get: () => Effect.die("no session read"),
       context: () => Effect.die("no context read"),
@@ -1020,10 +1019,11 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
     { field: "agent timeout", read: false, apply: agent((entry) => ({ ...entry, request: { settings: { ...entry.request.settings, timeout: 1 } } })) },
   ]
 
+  const wayNone = () => Effect.die("no checkpoint read")
   const encode = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
   /** What the decisions read of `catalog` through the adapter: every model's view, every agent's lifetime, as one text. */
   const readsOf = (catalog: Catalog) => {
-    const host = hostOf(contextOver(catalog), heldNone)
+    const host = hostOf(contextOver(catalog), heldNone, wayNone)
     const read = <A,>(effect: Effect.Effect<A, unknown>) => effect.pipe(Effect.orElseSucceed(() => "unreadable"))
     return Effect.all({
       models: Effect.forEach(catalog.models, (entry) => read(host.model({ providerID: entry.providerID, id: entry.id }, "/work"))),
@@ -1032,7 +1032,7 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
   }
   /** The catalog's key, as the compactor reads it to decide whether to look again. */
   const keyOf = Effect.fn("IdleCompactServerTest.keyOf")(function* (catalog: Catalog) {
-    const built = yield* Layer.build(sessionsLayer(hostOf(contextOver(catalog), heldNone)))
+    const built = yield* Layer.build(sessionsLayer(hostOf(contextOver(catalog), heldNone, wayNone)))
     return yield* Context.get(built, Sessions).catalog
   })
 
@@ -1072,6 +1072,7 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
             agents: [{ id: "verifier", description: "", request: { settings: { cacheTTL: "5m" } } }],
           }),
           heldNone,
+          wayNone,
         )
         expect((yield* host.model({ providerID: "anthropic", id: "own" }, "/work"))?.ttl).toBe("5m")
         expect((yield* host.model({ providerID: "anthropic", id: "inherits" }, "/work"))?.ttl).toBe("1h")
@@ -1083,7 +1084,7 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
     onTestClock(
       Effect.gen(function* () {
         const listed: Array<unknown> = []
-        yield* hostOf(contextOver(generate(numbers(1)), listed), heldNone).children("ses_1", CHILDREN)
+        yield* hostOf(contextOver(generate(numbers(1)), listed), heldNone, wayNone).children("ses_1", CHILDREN)
         expect(listed).toEqual([{ parentID: "ses_1", order: "desc", limit: CHILDREN }])
       }),
     ))

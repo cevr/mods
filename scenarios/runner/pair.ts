@@ -188,7 +188,6 @@ export const cachedPair = Effect.fn("scenarios.cachedPair")(function* (input: Bu
   if (!have.every(Boolean))
     yield* withLock(
       cache,
-      process.pid,
       Effect.gen(function* () {
         yield* checkDisk(cache)
         if (!(yield* whole(`${buildDir}/build.json`))) yield* compileInto(input, forkHead, buildDir).pipe(Effect.tap(() => Effect.sync(() => made.push("build"))))

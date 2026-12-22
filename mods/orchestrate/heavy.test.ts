@@ -15,7 +15,7 @@ const generator = (seed: number) => {
     state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0
     return state / 2 ** 32
   }
-  const pieces = ["", " ", "\n", "\n\n", "x", "go on", "Spec: /tmp/a/spec.md", "(folds: a/M1)", "Heavy", "share", "orchestrate", "  \t", "é", "`bun test`"]
+  const pieces = ["", " ", "\n", "\n\n", "x", "go on", "Spec: /tmp/a/brief.md", "(folds: a/M1)", "Heavy", "share", "orchestrate", "  \t", "é", "`bun test`"]
   const prompt = () => Array.from({ length: Math.floor(next() * 12) }, () => pieces[Math.floor(next() * pieces.length)]).join("")
   const pick = <A>(items: ReadonlyArray<A>) => items[Math.floor(next() * items.length)]!
   return { prompt, pick }

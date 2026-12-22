@@ -1,7 +1,7 @@
 // @reads all
-// @reads-reason the child cmd/box/real-host.fixture.ts loads every server plugin daily installs (scripts/daily.ts serverEntries) and the fork's SDK through loadKernelSdk, the approved loader
+// @reads-reason the child testbeds/box/real-host.fixture.ts loads every server plugin daily installs (scripts/daily.ts serverEntries) and the fork's SDK through loadKernelSdk, the approved loader
 // accept: one at a time (it boots real OpenCode with every server plugin three times over the fake instabox).
-// A boxed child's box over its life on the REAL host (real-host.fixture.ts, every server plugin daily installs), each
+// A boxed child's box over its life on the REAL host (testbeds/box/real-host.fixture.ts, every server plugin daily installs), each
 // fake create held CREATE_MS in "creating":
 // - the start answers as fast as an unboxed one: the box is made in the background, the child's first cell waits;
 // - a child whose session is deleted after its first cell ran in its box has its box removed, once, also when its

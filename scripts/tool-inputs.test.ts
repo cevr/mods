@@ -24,7 +24,7 @@ import { QueueInput } from "../mods/queue/queue.ts"
 import { RiftInput } from "../mods/work/rift.ts"
 import { RepoInput } from "../mods/repo/tool.ts"
 import { ChangesInput, PlanInput } from "../mods/leaf/tools.ts"
-import { CancelInput, JobInput, ListInput, MonitorInput, WakeInput } from "../mods/wake/tools.ts"
+import { CancelInput, JobInput, ListInput, MonitorInput, RowInput, WakeInput } from "../mods/wake/tools.ts"
 
 // The mods build their schemas on the fork's effect, this script on the root's: typed apart, the same at run time.
 const INPUTS: Record<string, unknown> = {
@@ -45,6 +45,7 @@ const INPUTS: Record<string, unknown> = {
   CancelInput,
   ListInput,
   JobInput,
+  RowInput,
   ImageInput,
   ToolInput,
   PaneAgentInput,

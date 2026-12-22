@@ -12,7 +12,7 @@ import * as Tool from "../commitments-tool.ts"
 import { printable } from "../printable.ts"
 import { type Actor, Command } from "../record.ts"
 import { CommitmentRecord, Evidence } from "../service.ts"
-import { evidenceOf } from "../reasons.ts"
+import { evidenceOf, EVIDENCE_ROOT } from "../reasons.ts"
 import { hostServices } from "../../../sim/host-services.ts"
 import { platform as ownPlatform } from "../node/platform.ts"
 import { connected, textColumnsOf } from "./record.ts"
@@ -76,7 +76,7 @@ const paths = (store: CommitmentRecord["Service"]) =>
       yield* tool(`${kind} decide.id`, { action: "decide", id: token, why: "no longer needed here", ...GUARANTEED })
       yield* tool(`${kind} decide.referent.id`, { action: "decide", id: id(), why: "no longer needed here", reason_class: "guarantee", referent: { kind: "invariant", id: token } })
       yield* tool(`${kind} defer.referent.id`, { action: "defer", id: waited, reason_class: "dependency", referent: { kind: "commitment", id: token } })
-      yield* tool(`${kind} defer.referent.path`, { action: "defer", id: waited, reason_class: "measured", referent: { kind: "receipt", path: `tmp/orchestrate/${token}.json` } })
+      yield* tool(`${kind} defer.referent.path`, { action: "defer", id: waited, reason_class: "measured", referent: { kind: "receipt", path: `${EVIDENCE_ROOT}/${token}.json` } })
       yield* tool(`${kind} invariant.id`, { action: "invariant", id: token, doc_path: "docs/record.md", anchor: "a" })
       yield* tool(`${kind} invariant.doc_path`, { action: "invariant", id: id(), doc_path: `docs/${token}.md`, anchor: "a" })
       yield* tool(`${kind} invariant.anchor`, { action: "invariant", id: id(), doc_path: "docs/record.md", anchor: token })
@@ -89,7 +89,7 @@ const paths = (store: CommitmentRecord["Service"]) =>
       yield* followUp(`${kind} follow_up.suggest_owner (prose)`, { id: id(), title: "t", suggest_owner: `lane ${token}` })
       yield* followUp(`${kind} follow_up.run`, { id: id(), title: "t", run: token })
       yield* followUp(`${kind} follow_up.referent.id`, { id: id(), title: "t", referent: { kind: "commitment", id: token } })
-      yield* followUp(`${kind} follow_up.referent.path`, { id: id(), title: "t", reason_class: "measured", referent: { kind: "receipt", path: `tmp/orchestrate/${token}.json` } })
+      yield* followUp(`${kind} follow_up.referent.path`, { id: id(), title: "t", reason_class: "measured", referent: { kind: "receipt", path: `${EVIDENCE_ROOT}/${token}.json` } })
       yield* followUp(`${kind} follow_up.key`, { id: id(), title: "t", key: token })
       yield* command(`${kind} lane.unit`, Command.cases.lane.make({ run: "default", unit: token }), ROOT)
       yield* command(`${kind} lane.startHead`, Command.cases.lane.make({ run: "default", unit: id(), startHead: Option.some(token) }), ROOT)

@@ -1,4 +1,4 @@
-// accept: deep (about 18 s alone on a quiet host: it clones a fixture twice and boots real OpenCode twice, one turn each, through the relay)
+// accept: deep (11.4 s alone on a quiet host: 1-minute load 22 on 12 cores, none quieter to be had; it clones a fixture twice and boots real OpenCode twice, one turn each, through the relay)
 // The lent login end to end (scripts/text-eval/lend.ts): a fake login store holds one login, `lend` lends it to the
 // eval's out folder, `run` runs two conditions through the relay on the fake Anthropic API with the Anthropic auth
 // plugin and no pool, and gives the login back at its end; `blind` writes the judge's packets under the same folder.

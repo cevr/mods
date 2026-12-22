@@ -5,8 +5,8 @@
 // under the pinned prompt; a click on it folds the run again. Tall: the same with an answer taller than the view, so
 // the view stays scrolled up once the run folds: the folded row lands right under the pinned prompt, in view.
 import { Boolean as Bool, Effect } from "effect"
-import * as App from "../../sim-tui/app.ts"
-import { called, type Model, ranRead, ranShell, reasoning, text } from "../../sim-tui/server.ts"
+import * as App from "./app.ts"
+import { called, type Model, ranRead, ranShell, reasoning, text } from "./server.ts"
 
 export const ASK = "Sweep the plan."
 export const DONE = "Swept."

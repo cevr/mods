@@ -9,7 +9,8 @@ import { scratchInput } from "../tests/read-path.ts"
 import { checkoutLinks, closeLinks, linkReads, predecessorLinks } from "./test-links.ts"
 import { spellingReads, trackedSpellings } from "./test-path-spellings.ts"
 import { readMapAt } from "./test-read-map.ts"
-import { testReadInputs, type Workspace } from "./reach.ts"
+import { testReadInputs } from "./read-inputs.ts"
+import { type Workspace } from "./reach.ts"
 
 describe("tracked input links", () => {
   it.live.layer(BunServices.layer)("file, chain, directory, re-entry, dangling, external and retargeted links preserve the correct identities", () =>

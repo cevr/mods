@@ -75,7 +75,7 @@ const lane = (root: string, unit: string, purpose: string, t: number) => E.cases
 const item = (root: string, id: string, text: string, t: number, extra: { readonly state?: string; readonly level?: "red" | "amber" | "green"; readonly unit?: string } = {}) =>
   E.cases.Item.make({ answer: Option.none(), choices: Option.none(), v, t, root, id, text, state: extra.state ?? "running", owner: "mine", who: none, level: Option.fromUndefinedOr(extra.level), unit: Option.fromUndefinedOr(extra.unit) })
 const back = (root: string, unit: string, round: number, t: number, digest: string) =>
-  E.cases.HandBack.make({ v, t, root, session: `s-${unit}-${round}`, role: "implementor", unit, round, verdict: "ready", file: Option.some(`/runs/${root}/${unit}/round-${round}-request.md`), digest: Option.some(digest) })
+  E.cases.HandBack.make({ v, t, root, session: `s-${unit}-${round}`, role: "implementor", unit, round, verdict: "ready", file: Option.some(`/runs/${root}/${unit}/r${round}-ready.md`), digest: Option.some(digest) })
 const verdict = (root: string, batch: string, round: number, t: number, units: ReadonlyArray<{ readonly unit: string; readonly round: number; readonly verdict: string }>, digest: string) =>
   E.cases.Verdict.make({ v, t, root, session: `s-v-${batch}`, batch, round, verdict: units.every((each) => each.verdict === "accepted") ? "accepted" : "changes", file: Option.some(`/runs/${root}/${batch}/findings.md`), digest: Option.some(digest), units })
 const ask = (root: string, id: string, question: string, options: ReadonlyArray<string>, assume: string, t: number) =>

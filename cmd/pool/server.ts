@@ -2031,6 +2031,7 @@ export const make = <R = never,>(
       // In the plugin's scope: its end (the server stops) ends every grant. Built at the first box call, once: a server
       // that never serves a box makes no file and runs no process for it.
       const pluginScope = yield* Effect.scope
+      const boxHost = yield* Effect.context<never>()
       const boxServicesMade = yield* Ref.make(Option.none<Result.Result<BoxServices, Error>>())
       const boxServicesOnce = yield* Semaphore.make(1)
       const buildBoxServices = Effect.result(boxServices(boxPath, {
@@ -2038,7 +2039,7 @@ export const make = <R = never,>(
           onNone: () => Effect.succeed(false),
           onSome: (sessionID) => ctx.session.get({ sessionID }).pipe(Effect.as(true), Effect.orElseSucceed(() => false)),
         }),
-      }, pluginScope, box))
+      }, pluginScope, box).pipe(Effect.provideContext(boxHost)))
       const boxServicesBuilt = boxServicesOnce.withPermits(1)(Effect.gen(function* () {
         const made = yield* Ref.get(boxServicesMade)
         if (Option.isSome(made)) return made.value

@@ -99,7 +99,7 @@ export const reply = (request: ChatRequest): Reply => {
       return {
         kind: "tool",
         name: "subagent",
-        input: { agent: "implementor", description: "implementor auth r1", prompt: `Spec: ${dir}/spec.md\n${HAND_BACK} implementor auth r1: ready ${dir}/round-1-request.md` },
+        input: { agent: "implementor", description: "implementor auth r1", prompt: `Spec: ${dir}/brief.md\n${HAND_BACK} implementor auth r1: ready ${dir}/r1-ready.md` },
       }
     return { kind: "text", text: "root: the implementor handed back" }
   }

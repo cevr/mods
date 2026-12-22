@@ -1,7 +1,7 @@
 // @reads all
 // @reads-reason native TUI plugin loader reads at sim-tui/app.ts: createAppFixture({
 // A background shell's stop notice after a turn that ran a command and thought, at verbosity low (the default), on the
-// simulated TUI (sim-tui/) at 40 columns, the owner's recording's shape among them (cmd/prime/stop-notices.ts): the
+// simulated TUI (sim-tui/) at 40 columns, the owner's recording's shape among them (sim-tui/stop-notices.ts): the
 // turn's work and every notice after it are one stretch, so the notice counts in the host's one activity row
 // (`+ 1 command, 1 thought, 1 shell finished`, mods/prime/notices.ts `activityWords`), across the turn's end, whose
 // time draws once under the row; a failure keeps its count in the error tone, and beside other notices each kind
@@ -9,7 +9,7 @@
 // never. A click opens the row: the calls, then each notice's own row with what it answered.
 import { Effect } from "effect"
 import * as App from "../../sim-tui/app.ts"
-import { play } from "./stop-notices.ts"
+import { play } from "../../sim-tui/stop-notices.ts"
 
 const FILE = "cmd/prime/prime-stop-notices-low-40.sim.test.tsx"
 /** Seeds this file runs: a seed plays every case. */

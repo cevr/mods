@@ -18,7 +18,8 @@ import { waitUntil } from "../tests/wait.ts"
 import { FIXED_SEEDS, isSerial, isSimSuite, longSwarmDue, plan, poolWidth, reachedSuites, replayLine, requestedWidth, scenariosOf, swarmBox, swarmCut, swarmFirst, swarmRead, swarmSlot, TIMED_RUNS, timedCounts, timedFilter, timingSigns, unjudgedRead } from "./accept-plan.ts"
 import { offUntil, parseClosing, readLedger, SLOW_DEEP, tierOf } from "./accept-ledger.ts"
 import { table } from "./leaks.ts"
-import { acceptanceTests, acceptReach, codeOf, declaredInputs, load, packageOf, reach } from "./reach.ts"
+import { acceptReach, declaredInputs } from "./read-inputs.ts"
+import { acceptanceTests, codeOf, load, packageOf, reach } from "./reach.ts"
 import { hangGuard, measured, stamp } from "../tests/hang-guard.ts"
 
 const ROOT = process.cwd()

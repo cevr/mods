@@ -1,4 +1,4 @@
-// accept: deep (about 6 s alone on a quiet host: it boots real OpenCode with the kernel, orchestrate and acp-agent plugins and drives scripted turns and two background results)
+// accept: deep (19.3 s alone on a quiet host: 1-minute load 32–33 on 12 cores, none quieter to be had; it boots real OpenCode with the kernel, orchestrate and acp-agent plugins and drives scripted turns and two background results)
 // agy as a subagent kind in real OpenCode (scenarios/agy-subagent.ts), with the
 // fake agy (scenarios/fake-agy.ts): the parent's cell calls
 // `tools.subagent({ agent: "agy" })`; the host's child session runs its turn on

@@ -102,8 +102,8 @@ export const gapOf = (runtime: Runtime, retries: number, failure: Failure) => {
   return Option.some(Math.max(jittered, failure.retryAfterMs))
 }
 
-/** One item of a reply: text, or one tool call. */
-export type Item = { readonly type: "text"; readonly text: string } | { readonly type: "tool"; readonly id: string; readonly name: string; readonly input: Schema.Json }
+/** One item of a reply: text, what the model thought, or one tool call. */
+export type Item = { readonly type: "text" | "thinking"; readonly text: string } | { readonly type: "tool"; readonly id: string; readonly name: string; readonly input: Schema.Json }
 
 /** What a reply's stream says. */
 export interface Streamed {
@@ -115,7 +115,7 @@ const Event = Schema.Struct({
   type: Schema.String,
   index: Schema.optional(Schema.Number),
   content_block: Schema.optional(Schema.Struct({ type: Schema.String, id: Schema.optional(Schema.String), name: Schema.optional(Schema.String), text: Schema.optional(Schema.String) })),
-  delta: Schema.optional(Schema.Struct({ type: Schema.optional(Schema.String), text: Schema.optional(Schema.String), partial_json: Schema.optional(Schema.String) })),
+  delta: Schema.optional(Schema.Struct({ type: Schema.optional(Schema.String), text: Schema.optional(Schema.String), thinking: Schema.optional(Schema.String), partial_json: Schema.optional(Schema.String) })),
   message: Schema.optional(
     Schema.Struct({
       usage: Schema.optional(
@@ -142,6 +142,7 @@ export const readStream = (text: string): Streamed => {
       if (event.type === "content_block_delta") Option.map(Option.fromNullishOr(blocks[event.index ?? 0]), (block) => extend(block, event))
     })
   const items = blocks.map((block): Item => {
+    if (block.type === "thinking") return { type: "thinking", text: block.text } satisfies Item
     if (block.type !== "tool_use") return { type: "text", text: block.text }
     return { type: "tool", id: block.id, name: block.name, input: Option.getOrElse(decodeJson(block.json || "{}"), (): Schema.Json => ({})) }
   })
@@ -171,7 +172,7 @@ const blockOf = (event: typeof Event.Type): Block => {
 
 /** A `content_block_delta` added to its block. */
 const extend = (block: Block, event: typeof Event.Type) => {
-  block.text += event.delta?.text ?? ""
+  block.text += event.delta?.text ?? event.delta?.thinking ?? ""
   block.json += event.delta?.partial_json ?? ""
 }
 
