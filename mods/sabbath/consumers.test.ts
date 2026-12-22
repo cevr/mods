@@ -6,7 +6,7 @@ import { configurePlace, Place, resetPlace, rest, type Span } from "@dotfiles/de
 import { explain, resumesAt, SabbathRest, why } from "../orchestrate/sabbath.ts"
 import { requestHeldUntil } from "../orchestrate/restart-hold.ts"
 import { Admission, admit, Placed } from "../acp-agent/admission.ts"
-import { restOf } from "../cache/host/keep-warm.ts"
+import { restOf } from "../cache/plugin/keep-warm.ts"
 import { sabbathEnd } from "../pool/available.ts"
 import { restsBetween } from "../pool/working-time.ts"
 import { gate, Gate } from "../update/gate.ts"

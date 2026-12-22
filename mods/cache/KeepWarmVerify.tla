@@ -39,7 +39,7 @@
  *
  * Check: bun scripts/spec.ts mods/cache/KeepWarmVerify.tla
  *
- * @reads mods/cache/keep-warm.ts mods/cache/keep-warm-model.ts mods/cache/host/keep-warm.ts
+ * @reads mods/cache/keep-warm.ts mods/cache/keep-warm-model.ts mods/cache/plugin/keep-warm.ts
  * @reads mods/orchestrate/verify-wait.ts cmd/orchestrate/server.ts
  *)
 EXTENDS Integers

@@ -49,7 +49,7 @@
  * Check: bun scripts/spec.ts mods/cache/KeepWarm.tla
  *
  * @reads mods/cache/keep-warm.ts mods/cache/keep-warm-model.ts cmd/cache/server.ts
- * @reads cmd/cache/keep-warm.ts mods/cache/host/keep-warm.ts
+ * @reads cmd/cache/keep-warm.ts mods/cache/plugin/keep-warm.ts
  *)
 EXTENDS Integers
 

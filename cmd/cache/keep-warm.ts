@@ -17,7 +17,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Clock, Context, Deferred, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import { segments } from "@dotfiles/opencode-cache/fingerprint"
-import { generatePing, hostFrom, heardIdle, restOf, schedulesFrom, waitsFrom } from "@dotfiles/opencode-cache/host/keep-warm"
+import { generatePing, hostFrom, heardIdle, restOf, schedulesFrom, waitsFrom } from "@dotfiles/opencode-cache/plugin/keep-warm"
 import * as KeepWarmModel from "@dotfiles/opencode-cache/keep-warm-model"
 import { type Footprint, KeptFootprint, keptMismatch, keptOf, markerLifetimes, pingMismatch } from "@dotfiles/opencode-cache/ping-guard"
 import type { WarmHost } from "@dotfiles/opencode-cache/service"
