@@ -118,8 +118,7 @@
     },
     {
       "files": [
-        "mods/questions/opencode/crash.ts",
-        "scenarios/runner/watch-now.ts"
+        "mods/questions/opencode/crash.ts"
       ],
       "rules": {
         "effect/noNodeBuiltinImport": "off"

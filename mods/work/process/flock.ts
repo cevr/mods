@@ -85,6 +85,27 @@ export const exclusively =
     )
 
 /**
+ * Holds the lock on `file` exclusively for the rest of the scope, blocking the thread until the kernel gives it: for a
+ * process that has nothing else to do meanwhile (scenarios/runner/hold-lock.ts). It takes the lock on the holder's
+ * release itself, no pause between.
+ */
+export const holdBlocking = (file: string, lock: (descriptor: number, operation: number) => number = flock): Effect.Effect<void, RiftFailed, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      mkdirSync(dirname(file), { recursive: true })
+      return openSync(file, "a+")
+    }),
+    (descriptor) => Effect.sync(() => closeSync(descriptor)),
+  ).pipe(
+    Effect.flatMap((descriptor) => Effect.sync(() => lock(descriptor, OPERATIONS.exclusive))),
+    Effect.filterOrFail(
+      (code) => code === 0,
+      (code) => new RiftFailed({ operation: "flock", message: `${file}: flock returned ${code}` }),
+    ),
+    Effect.asVoid,
+  )
+
+/**
  * For a script outside Effect: runs `step`, a synchronous one, holding the lock on `file` exclusively, or
  * as is when `file` is empty. It blocks its thread while it waits for the lock: a script's step has
  * nothing else to do meanwhile. A `lock` call that does not take it (libc's `flock`, interrupted or
@@ -95,24 +116,7 @@ export const exclusivelySync =
   <A>(step: () => A): A =>
     Option.match(named(file), {
       onNone: step,
-      onSome: (path) =>
-        Effect.runSync(
-          Effect.acquireUseRelease(
-            Effect.sync(() => {
-              mkdirSync(dirname(path), { recursive: true })
-              return openSync(path, "a+")
-            }),
-            (descriptor) =>
-              Effect.sync(() => lock(descriptor, OPERATIONS.exclusive)).pipe(
-                Effect.filterOrFail(
-                  (code) => code === 0,
-                  (code) => new RiftFailed({ operation: "flock", message: `${path}: flock returned ${code}` }),
-                ),
-                Effect.andThen(Effect.sync(step)),
-              ),
-            (descriptor) => Effect.sync(() => closeSync(descriptor)),
-          ),
-        ),
+      onSome: (path) => Effect.runSync(Effect.scoped(Effect.andThen(holdBlocking(path, lock), Effect.sync(step)))),
     })
 
 /**

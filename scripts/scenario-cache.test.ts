@@ -2,7 +2,7 @@
 // changed fork commit never answers with another commit's binary, nor a changed mods commit with another's tree; the
 // cache folder follows the environment; one make runs at a time, and a lock whose owner is gone is taken.
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, FileSystem, Option, Ref } from "effect"
+import { Effect, FileSystem, Option, Ref, Stream } from "effect"
 import { describe, expect, it } from "effect-bun-test"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { hangGuard } from "../tests/hang-guard.ts"
@@ -69,13 +69,14 @@ describe("the pair cache's lock", () => {
       const make = Effect.gen(function* () {
         const now = yield* Ref.updateAndGet(inside, (count) => count + 1)
         yield* Ref.update(most, (seen) => Math.max(seen, now))
-        // Writing in the cache folder while holding the lock: the waiter is woken and must not take it.
+        // Writing in the cache folder while holding the lock: no waiter may take it for that.
         yield* fs.writeFileString(`${root}/touch-${now}`, "")
         yield* Ref.update(inside, (count) => count - 1)
       })
-      yield* Effect.all([withLock(root, process.pid, make), withLock(root, process.pid, make), withLock(root, process.pid, make)], { concurrency: 3 })
+      yield* Effect.all([withLock(root, make), withLock(root, make), withLock(root, make)], { concurrency: 3 })
       expect(yield* Ref.get(most)).toBe(1)
-      expect(yield* fs.exists(`${root}/lock`)).toBe(false)
+      // Let go by the last: the next takes it.
+      expect(yield* withLock(root, Effect.succeed("made"))).toBe("made")
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )
@@ -85,11 +86,10 @@ describe("the pair cache's lock", () => {
       const fs = yield* FileSystem.FileSystem
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "scenario-cache-" })
-      const gone = yield* spawner.spawn(ChildProcess.make("/usr/bin/true", [], { stdin: "ignore", forceKillAfter: "1 second" }))
-      yield* gone.exitCode
-      yield* fs.makeDirectory(`${root}/lock`)
-      yield* fs.writeFileString(`${root}/lock/pid`, String(gone.pid))
-      expect(yield* withLock(root, process.pid, Effect.succeed("made"))).toBe("made")
+      const gone = yield* spawner.spawn(ChildProcess.make(process.execPath, ["scenarios/runner/hold-lock.ts", `${root}/make.flock`], { forceKillAfter: "1 second" }))
+      expect(yield* gone.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)).toEqual(Option.some("held"))
+      yield* gone.kill({ killSignal: "SIGKILL" }).pipe(Effect.ignore)
+      expect(yield* withLock(root, Effect.succeed("made"))).toBe("made")
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )
