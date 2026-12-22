@@ -561,7 +561,7 @@ const keptLine = (id: string, session: string, cwd: string) =>
 const startManyHeld = (m: Machine, n: number, release: string) =>
   Effect.gen(function* () {
     const hold = `verify: call kernel ${quote({ code: `await fetch(${quote(release)}); console.log("released")` })}`
-    const specs = Array.from({ length: n }, (_, k) => ({ agent: "implementor", model: "sim/sim-model", description: `implementor many${k} r1`, prompt: `${hold}\nverify: say implementor many${k} r1: ready`, background: true }))
+    const specs = Array.from({ length: n }, (_, k) => ({ agent: "implementor", model: "sim/sim-model", step: { run: REPOSITORY_RUN, unit: `many${k}`, round: 1 }, description: `many${k}`, prompt: `${hold}\nverify: say implementor many${k} r1: ready`, background: true }))
     m.marks.n += 1
     const mark = `MANY${m.marks.n}`
     yield* cell(m.server, m.root, printed(mark, `Promise.all(${quote(specs)}.map((spec) => tools.subagent(spec))).then((handles) => handles.length)`), mark, 180_000)
@@ -990,7 +990,7 @@ export const retentionKillMissing: Scenario = {
     const rounds = Effect.gen(function* () {
       for (const n of Arr.range(1, 20)) {
         const root = yield* session(m.server)
-        const spec = { agent: "implementor", model: "sim/sim-model", description: `implementor km${n} r1`, prompt: `verify: say implementor km${n} r1: ready`, background: true }
+        const spec = { agent: "implementor", model: "sim/sim-model", step: { run: REPOSITORY_RUN, unit: `km${n}`, round: 1 }, description: `km${n}`, prompt: `verify: say implementor km${n} r1: ready`, background: true }
         m.marks.n += 1
         const mark = `KM${m.marks.n}`
         const child = Option.getOrElse(yield* cell(m.server, root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000), () => "")
