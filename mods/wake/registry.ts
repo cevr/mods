@@ -109,6 +109,8 @@ export interface Opening {
   readonly sessionID: string
   readonly kind: Handles.Kind
   readonly tool: Option.Option<string>
+  /** A routine tool's call: its success nobody awaited starts no turn (handle.ts H13). */
+  readonly routine?: boolean
   /** What a call ran, and when it started: its letter names both. */
   readonly note?: string
   readonly startedAt?: number
@@ -120,6 +122,8 @@ export interface Ending {
   readonly outcome: Handles.Outcome
   readonly value: Option.Option<Schema.Json>
   readonly to: Option.Option<string>
+  /** A cell waited on it (handle.ts H13). */
+  readonly awaited?: boolean
   /** The call's end as its kernel call's record has it, which its letter carries (handle.ts `Told.record`). */
   readonly record?: Option.Option<Schema.Json>
 }
@@ -133,6 +137,8 @@ export class Registry extends Context.Service<
     readonly settle: (ending: Ending) => Effect.Effect<void>
     /** The session's turn ended at `at`: the caps of the batches its turns left start (H12). */
     readonly ended: (sessionID: string, at: number) => Effect.Effect<void>
+    /** A turn of the session starts: what settled and is not told yet joins it, so its first request has it (H9, H13). */
+    readonly began: (sessionID: string) => Effect.Effect<void>
     /** How the session's handle stands, at once. */
     readonly get: (sessionID: string, id: string) => Effect.Effect<Handles.Reading>
     /** The session's handles. */
@@ -244,10 +250,10 @@ export const layer = (config: Config) =>
         })
 
       /** Claim the session's settled handles now; whether a letter was claimed. */
-      const claimNow = (session: string, quiet = false) =>
+      const claimNow = (session: string, quiet = false, running = config.busy(session)) =>
         Effect.gen(function* () {
           const delivery = yield* courier.newDelivery
-          const busy = yield* config.busy(session)
+          const busy = yield* running
           const now = yield* Clock.currentTimeMillis
           const { events } = yield* transact(Handles.Claim.make({ session, delivery, now, busy, quiet }))
           if (events.length === 0) return false
@@ -428,7 +434,7 @@ export const layer = (config: Config) =>
             // A call opened while a turn runs is in that turn's batch (H12).
             const turn = yield* Option.match(Option.filter(Option.fromUndefinedOr(config.turn), () => opening.kind === "call"), { onNone: () => Effect.succeedNone, onSome: (read) => read(opening.sessionID) })
             const open = {
-              ...Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["note", "startedAt"]) }),
+              ...Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["routine", "note", "startedAt"]) }),
               ...Option.match(turn, { onNone: () => ({}), onSome: (started) => ({ turn: started }) }),
             }
             const { events } = yield* transact(Option.match(opening.tool, { onNone: () => open, onSome: (tool) => ({ ...open, tool }) }))
@@ -442,7 +448,7 @@ export const layer = (config: Config) =>
               for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed") keep(handle.id, handle.session, value)
             for (const handle of Option.toArray(Option.fromNullishOr(state.handles.get(ending.id))))
               for (const record of Option.toArray(Option.flatten(Option.fromUndefinedOr(ending.record)))) records.set(handle.id, { session: handle.session, record })
-            const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis })
+            const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited"]) })
             yield* run(Option.match(ending.to, { onNone: () => settle, onSome: (to) => ({ ...settle, to }) }))
           }),
         get: (sessionID, id) =>
@@ -486,6 +492,7 @@ export const layer = (config: Config) =>
           yield* sendOwed(Option.none())
           for (const session of new Set([...Handles.unclaimedSessions(yield* current), ...Handles.pendingSessions(yield* current)])) yield* schedule(session)
         }),
+        began: (sessionID) => Effect.asVoid(claimNow(sessionID, false, Effect.succeed(true))),
         ended: (sessionID, at) =>
           Effect.gen(function* () {
             yield* transact(Handles.End.make({ session: sessionID, at }))

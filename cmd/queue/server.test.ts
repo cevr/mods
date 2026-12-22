@@ -149,6 +149,38 @@ const start = (options: Record<string, unknown> = {}, externals: Parameters<type
     return { tool, call, fail, get, deleteSession, reply, sent, answer, recorded, inCell, notedRecords, noted }
   })
 
+/** A small seeded generator (mulberry32) of numbers in [0, 1), so a failing sequence replays from its seed. */
+const randomOf = (seed: number) => {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+const MARKS = { "needs-you": "!", running: "●", waiting: "…", scheduled: "◷", next: "○", done: "✓" }
+
+/** A read's answer as it was before updates answered only their change, written out again: a read keeps it byte for byte. */
+const wholeQueue = (items: Snapshot["items"]): string =>
+  Arr.match(items, {
+    onEmpty: () => "The queue is empty.",
+    onNonEmpty: (held) =>
+      [
+        `Queue (${held.length}):`,
+        ...held.map((item) =>
+          [
+            `${MARKS[item.state]} ${item.id} [${item.state}]: ${item.text}`,
+            ...Arr.fromNullishOr(item.at).map((at) => `at ${at}`),
+            ...Arr.fromNullishOr(item.after).map((ids) => `after ${ids.join(", ")}`),
+            ...Arr.fromNullishOr(item.on).flatMap((on) => Object.entries(on).map(([outcome, next]) => `on ${outcome} ⇥ ${next}`)),
+          ].join(" · "),
+        ),
+      ].join("\n"),
+  })
+
 describe("the options", () => {
   test("dir defaults under the state directory", () => {
     const decode = Schema.decodeUnknownSync(Options)
@@ -190,7 +222,7 @@ describe("the queue tool", () => {
               { id: "panes", text: "Close old Claude panes", state: "needs-you", ask: "q1" },
             ],
           }),
-        ).toBe("Queue (2):\n● pool [running]: Sidebar pool worker · session ses_child\n! panes [needs-you]: Close old Claude panes · ask q1")
+        ).toBe("Queue: 2 open (1 needs-you, 1 running). Changed:\n● pool [running]: Sidebar pool worker · session ses_child\n! panes [needs-you]: Close old Claude panes · ask q1")
         const first = yield* plugin.get("ses_root")
         expect(first.revision).toBe(1)
         expect(first.items.map((item) => [item.id, item.state])).toEqual([
@@ -216,6 +248,65 @@ describe("the queue tool", () => {
         yield* plugin.call({ set: [{ id: "b", text: "Child's", state: "running" }] }, "ses_child")
         expect((yield* plugin.get("ses_root")).items.map((item) => item.id)).toEqual(["a"])
         expect((yield* plugin.get("ses_child")).items.map((item) => item.id)).toEqual(["b"])
+      }),
+    ))
+
+  test("law: a change answers in the size of what it changed, naming every changed item and no other; a read answers the whole queue as before", () =>
+    scenario(
+      Effect.forEach(Array.from({ length: 60 }, (_, seed) => seed), (seed) =>
+        Effect.gen(function* () {
+          const plugin = yield* start()
+          const random = randomOf(seed + 1)
+          const ids = Array.from({ length: 48 }, (_, index) => `item-${String(index).padStart(2, "0")}`)
+          const some = (chance: number) => ids.filter(() => random() < chance)
+          /** An item of a random state; a waiting one links to other items by id, which an answer must not name. */
+          const written = (id: string): ItemInput => {
+            const state = ["running", "next", "done", "scheduled", "waiting"][Math.floor(random() * 5)] ?? "next"
+            const others = some(0.3).filter((other) => other !== id)
+            const text = `Rework the thing number ${Math.floor(random() * 3)} ${"and say how it went ".repeat(4)}`
+            return { id, text, state, at: "2099-01-01T00:00:00Z", after: others.slice(0, 3), on: { accepted: others[3] ?? "land" } }
+          }
+          // 0 to 40 items: the seeds walk the sizes, both ends included.
+          yield* plugin.call({ set: ids.slice(0, seed % 41).map(written) })
+          yield* Effect.forEach(Array.from({ length: 12 }, (_, step) => step), () =>
+            Effect.gen(function* () {
+              const before = (yield* plugin.get("ses_root")).items
+              const held = before.map((item) => item.id)
+              const wrote = some(0.06)
+              const restated = held.filter((id) => !wrote.includes(id) && random() < 0.2)
+              const removed = held.filter((id) => !wrote.includes(id) && !restated.includes(id) && random() < 0.05)
+              const kept = held.filter((id) => !wrote.includes(id) && !removed.includes(id))
+              const upsert = [...wrote.map(written), ...restated.map((id) => ({ id }))]
+              // A set of the same change: the items kept restated by id, a removed one left out. An empty patch is a read.
+              const change = Option.match(Option.liftPredicate(upsert, () => random() < 0.5 && upsert.length + removed.length > 0), {
+                onNone: (): QueueInput => ({ set: [...kept.map((id) => ({ id })), ...wrote.map(written)] }),
+                onSome: (upsert): QueueInput => ({ upsert, remove: removed }),
+              })
+              const said = yield* plugin.call(change)
+              const after = (yield* plugin.get("ses_root")).items
+              const was = new Map(before.map((item) => [item.id, item]))
+              const is = new Map(after.map((item) => [item.id, item]))
+              const changed = ids.filter((id) => !Bun.deepEquals(was.get(id), is.get(id), true))
+              expect({ seed, named: ids.filter((id) => said.includes(id)) }).toEqual({ seed, named: changed })
+              expect(said.length).toBeLessThanOrEqual(120 + 200 * changed.length)
+              expect(said.split("\n")).toHaveLength(1 + changed.length)
+              const read = yield* plugin.call({})
+              expect(read).toBe(wholeQueue(after))
+              expect(yield* plugin.call({ upsert: [], remove: [] })).toBe(read)
+            }), { discard: true })
+        }), { discard: true }),
+    ))
+
+  test("a change counts the open items by state; one that changes nothing says so, and a removed item is named", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* start()
+        const set = { set: [{ id: "a", text: "A", state: "running" }, { id: "b", text: "B", state: "next" }, { id: "c", text: "C", state: "next" }, { id: "d", text: "D", state: "done" }] }
+        yield* plugin.call(set)
+        expect(yield* plugin.call({ upsert: [{ id: "a", text: "A2" }] })).toBe("Queue: 3 open (1 running, 2 next). Changed:\n● a [running]: A2")
+        expect(yield* plugin.call({ upsert: [{ id: "a" }] })).toBe("Queue: 3 open (1 running, 2 next). No item changed.")
+        expect(yield* plugin.call({ remove: ["b"] })).toBe("Queue: 2 open (1 running, 1 next). Changed:\n- b removed")
+        expect(yield* plugin.call({ set: [] })).toBe("Queue: nothing open. Changed:\n- a removed\n- c removed\n- d removed")
       }),
     ))
 
@@ -287,8 +378,8 @@ describe("what an item waits on", () => {
         )
         expect(yield* plugin.fail(go("ses_root:q4"))).toContain("ask ses_root:q4, which is not an open question")
         expect((yield* plugin.get("ses_root")).revision).toBe(0)
-        expect(yield* plugin.call(go("ses_other:q4"))).toBe("Queue (1):\n! go [needs-you]: Units 2-7 · ask ses_other:q4")
-        expect(yield* plugin.call(go("q1", "waiting"))).toBe("Queue (1):\n… go [waiting]: Units 2-7 · ask q1")
+        expect(yield* plugin.call(go("ses_other:q4"))).toBe("Queue: 1 open (1 needs-you). Changed:\n! go [needs-you]: Units 2-7 · ask ses_other:q4")
+        expect(yield* plugin.call(go("q1", "waiting"))).toBe("Queue: 1 open (1 waiting). Changed:\n… go [waiting]: Units 2-7 · ask q1")
       }),
     ))
 
@@ -300,7 +391,7 @@ describe("what an item waits on", () => {
         yield* plugin.call({ upsert: [{ id: "go", text: "Units 2-7", state: "needs-you", ask: "q1" }] })
         questions.set("ses_root:q1", "answered")
         expect(yield* plugin.fail({ upsert: [{ id: "go", text: "Units 2 to 7" }] })).toContain('item "go" waits on ask q1, which the owner has answered')
-        expect(yield* plugin.call({ upsert: [{ id: "go", state: "done" }] })).toBe("Queue (1):\n✓ go [done]: Units 2-7")
+        expect(yield* plugin.call({ upsert: [{ id: "go", state: "done" }] })).toBe("Queue: nothing open. Changed:\n✓ go [done]: Units 2-7")
       }),
     ))
 
@@ -311,7 +402,7 @@ describe("what an item waits on", () => {
         expect(yield* plugin.fail({ set: [{ id: "go", text: "Units 2-7", state: "needs-you", ask: "q1" }] })).toBe(
           'Nothing changed: the questions plugin did not answer, so ask q1 of item "go" cannot be checked now; try again.',
         )
-        expect(yield* plugin.call({ set: [{ id: "a", text: "A", state: "waiting", after: ["b"] }] })).toBe("Queue (1):\n… a [waiting]: A · after b")
+        expect(yield* plugin.call({ set: [{ id: "a", text: "A", state: "waiting", after: ["b"] }] })).toBe("Queue: 1 open (1 waiting). Changed:\n… a [waiting]: A")
       }),
     ))
 
@@ -329,7 +420,8 @@ describe("what an item waits on", () => {
         memory.queues.set("ses_root", old)
         const plugin = yield* start({}, () => MemoryStore.layer(memory))
         expect(yield* plugin.get("ses_root")).toEqual({ revision: 3, items: old.items })
-        expect(yield* plugin.call({ upsert: [{ id: "next", text: "Next", state: "next" }] })).toBe(
+        yield* plugin.call({ upsert: [{ id: "next", text: "Next", state: "next" }] })
+        expect(yield* plugin.call({})).toBe(
           "Queue (3):\n! word [needs-you]: Ledger units 2-7 · waits on your word\n… review [waiting]: Owner review · owner\n○ next [next]: Next",
         )
         expect(yield* plugin.call({ upsert: [{ id: "word", state: "done" }] })).toContain("✓ word [done]: Ledger units 2-7")
@@ -600,17 +692,6 @@ describe("the log's records fold to the store's queue", () => {
     Step.Call({ input: { upsert: [{ id: "task-2", state: "done" }], remove: ["task-1"] } }),
   ]
 
-  /** A small seeded generator (mulberry32), so a failing sequence replays from its seed. */
-  const randomOf = (seed: number) => {
-    let state = seed >>> 0
-    return () => {
-      state = (state + 0x6d2b79f5) >>> 0
-      let t = state
-      t = Math.imul(t ^ (t >>> 15), t | 1)
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-    }
-  }
   const IDS: Arr.NonEmptyReadonlyArray<string> = ["a", "b", "c"]
   const ASKS: Arr.NonEmptyReadonlyArray<string> = ["q1", "q2", "q3"]
   const STATES: Arr.NonEmptyReadonlyArray<string> = ["needs-you", "running", "waiting", "scheduled", "next", "done"]

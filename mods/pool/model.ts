@@ -404,10 +404,10 @@ export class Pool extends Context.Service<
      */
     readonly retry: (input: { readonly providerID: string; readonly sessionID: string; readonly error?: string; readonly model?: string; readonly kind?: RequestKind }) => Effect.Effect<boolean>
     /**
-     * A session went idle: its run ends in every pool. `held`: its turn ended on the pool's own hold, which resumes it
-     * by itself; the run goes on then, so a forced run keeps its force.
+     * A session went idle: its run ends in every pool. `goesOn`: its turn ended on the pool's own hold, or with
+     * background work of its own still running; either resumes it by itself, the same run, so a forced run keeps its force.
      */
-    readonly release: (sessionID: string, held?: boolean) => Effect.Effect<void>
+    readonly release: (sessionID: string, goesOn?: boolean) => Effect.Effect<void>
     /** The session's run is no longer forced: it was removed, or started again without force. */
     readonly endForce: (sessionID: string) => Effect.Effect<void>
     /**
@@ -1388,7 +1388,7 @@ export const layer = (config: Config) =>
       }
 
       const endForce = (sessionID: string) => sendFleet(FleetModel.EndForce.make({ sessionID })).pipe(Effect.asVoid)
-      const release = (sessionID: string, held = false) =>
+      const release = (sessionID: string, goesOn = false) =>
         Effect.gen(function* () {
           busySessions.delete(sessionID)
           const messages = new Set<string>()
@@ -1397,8 +1397,8 @@ export const layer = (config: Config) =>
           }
           if (messages.size > 0) yield* sendFleet(FleetModel.CompleteWork.make({ sessionID, messageIDs: [...messages] }))
           // A forced run ends with its run: a later round is forced only when its own start is. A turn the pool's own
-          // hold ended is the same run when the pool resumes it: its force stays.
-          if (!held) yield* endForce(sessionID)
+          // hold ended, or that waits on its own background work, is the same run when it resumes: its force stays.
+          if (!goesOn) yield* endForce(sessionID)
           yield* Effect.forEach(every, ({ id, pool }) => apply(pool, id, ReleaseRun.make({ sessionID })), { discard: true })
         })
 
