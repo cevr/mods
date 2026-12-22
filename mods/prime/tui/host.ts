@@ -76,6 +76,12 @@ export type DockKey = { readonly title: string; readonly bind: string; readonly 
  */
 export type DockLayer = { readonly where: "prompt" | "dock"; readonly keys: ReadonlyArray<DockKey> }
 
+/** The children a dock read names (dock-steps.ts), and where it says the ledger answered them. */
+export interface DockChildren {
+  readonly children: Accessor<ReadonlyArray<string>>
+  readonly answered: (children: ReadonlyArray<string>) => void
+}
+
 export interface Host {
   /** The colours of the theme in use. */
   theme(): Palette
@@ -128,9 +134,9 @@ export interface Host {
   /**
    * The units of the root the accessor names, as the host's ledger holds them (the orchestrate plugin's dock RPC):
    * each with its lane and when it landed, or why the ledger does not answer; none until the first reading.
-   * Read again too when `again` changes.
+   * Read again too when `again` or the children asked about change.
    */
-  dock(sessionID: Accessor<Option.Option<string>>, again: Accessor<ReadonlyArray<string>>): Accessor<Option.Option<DockUnits>>
+  dock(sessionID: Accessor<Option.Option<string>>, ask: DockChildren, again: Accessor<ReadonlyArray<string>>): Accessor<Option.Option<DockUnits>>
   /** Stops one of the session's running jobs; its end letter still wakes the session: why not, or none once asked. */
   killJob(sessionID: string, id: string): Promise<Option.Option<string>>
   /** Every session of the session's family. */

@@ -5,15 +5,23 @@
 import { decodeDockUnits, DOCK, type DockUnits } from "@dotfiles/decider/dock-record"
 import type { Plugin } from "@opencode/plugin/tui"
 import { Option } from "effect"
-import type { Accessor } from "solid-js"
+import { type Accessor, untrack } from "solid-js"
+import type { DockChildren } from "../tui/host.ts"
 import { readSession } from "./reading.ts"
 
-export function readDock(context: Plugin.Context, sessionID: Accessor<Option.Option<string>>, again: Accessor<ReadonlyArray<string>>): Accessor<Option.Option<DockUnits>> {
-  return readSession(context, sessionID, (id, signal) =>
-    context.client
+export function readDock(context: Plugin.Context, sessionID: Accessor<Option.Option<string>>, ask: DockChildren, again: Accessor<ReadonlyArray<string>>): Accessor<Option.Option<DockUnits>> {
+  return readSession(context, sessionID, (id, signal) => {
+    // Untracked: the first read runs inside the effect that follows the session, which must not start over on a new ask.
+    const children = untrack(ask.children)
+    return context.client
       .rpc(DOCK)
-      .units({ sessionID: id }, { location: context.location, signal })
-      .then(decodeDockUnits, () => Option.none<DockUnits>()),
-    { again },
+      .units({ sessionID: id, children: [...children] }, { location: context.location, signal })
+      .then(decodeDockUnits, () => Option.none<DockUnits>())
+      .then((answer) => {
+        if (children.length > 0 && Option.exists(answer, (each) => "units" in each)) ask.answered(children)
+        return answer
+      })
+  },
+    { again: () => [...again(), ...ask.children()] },
   )
 }

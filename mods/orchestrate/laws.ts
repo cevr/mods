@@ -134,6 +134,26 @@ export const ledgerStoreLaws = (name: string, make: Effect.Effect<Layer.Layer<Le
         }),
       ))
 
+    test("a read of the live sessions takes the ones not ended or started again since, and the ones it names", () =>
+      law(
+        Effect.gen(function* () {
+          const at = (minute: number) => `2026-11-04T15:0${minute}:00.000Z`
+          const child = (id: string, fields: Ledger.SessionFields) => Ledger.sessionReport(id, 1, "call", { repo: "law-repo", parent: "ses_root", agent: "implementor", ...fields })
+          yield* written([
+            child("ses_held", {}),
+            child("ses_runs", { started: at(1) }),
+            child("ses_done", { started: at(2), ended: at(3), outcome: "succeeded" }),
+            child("ses_named", { started: at(2), ended: at(3), outcome: "succeeded" }),
+            child("ses_again", { started: at(3), ended: at(4), outcome: "succeeded" }),
+            Ledger.sessionReport("ses_again", 2, "run", { started: at(5) }),
+            Ledger.sessionReport("ses_other", 1, "call", { repo: "law-repo", parent: "ses_else", agent: "worker", started: at(1) }),
+          ])
+          const live = (liveOr: ReadonlyArray<string>) => Effect.map(LedgerStore.use((store) => store.sessions(Ledger.sessionsWhere({ parent: "ses_root", liveOr }))), (rows) => rows.map((row) => row.id).toSorted())
+          expect(yield* live([])).toEqual(["ses_again", "ses_held", "ses_runs"])
+          expect(yield* live(["ses_named", "ses_other"])).toEqual(["ses_again", "ses_held", "ses_named", "ses_runs"])
+        }),
+      ))
+
     test("a unit goes open, implement, verify, accepted and landed, each write again a no-op", () =>
       law(
         Effect.gen(function* () {
