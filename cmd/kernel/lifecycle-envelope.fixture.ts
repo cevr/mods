@@ -34,7 +34,7 @@ const placement = (type: string, child: string, seq: number, location: Location)
 // Representative payloads for the native producer paths in the matrix.
 // The World supplies scenario values over these defaults, not another envelope.
 const payloads = (sessionID: string, directory: string) => ({
-  "session.created": { sessionID, parentID: "ses_parent", location: { directory }, projectID: "fixture", slug: "fixture", subpath: "", agent: "worker", title: "Fixture", version: "fixture" },
+  "session.created": { sessionID, parentID: "ses_parent", location: { directory }, projectID: "fixture", slug: "fixture", subpath: "", agent: "worker", model: { providerID: "fixture", id: "fixture" }, title: "Fixture", version: "fixture" },
   "session.deleted": { sessionID },
   "session.revert.committed": { sessionID, to: "msg_fixture" },
   "session.execution.started": { sessionID },
