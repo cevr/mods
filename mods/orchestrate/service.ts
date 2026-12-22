@@ -1,7 +1,7 @@
 // The contracts the orchestrate model needs from outside, each with what its
 // implementations owe (laws.ts). Implementations live in the folders named
 // after their dependency: filestore/, opencode/, codex/ and memory/.
-import { Context, type Effect, type Option, Schema, type Scope } from "effect"
+import { Context, type Effect, Option, Schema, type Scope } from "effect"
 import type { CallLine } from "./call-line.ts"
 import type { EvidenceRefused, RecordFailed } from "./printable.ts"
 import type { FleetOutcome } from "./fleet.ts"
@@ -126,6 +126,8 @@ export const Configured = Schema.TaggedUnion({
   Family: { provider: Schema.String, family: Schema.String, newest: Schema.Option(ConfiguredRef) },
 })
 export type Configured = typeof Configured.Type
+/** The model a `Configured` runs on; none for a family with nothing offered. */
+export const runsOn = Configured.match({ Model: ({ ref }) => Option.some<ModelRef>(ref), Family: ({ newest }) => Option.map(newest, (ref): ModelRef => ref) })
 
 /** The models a new subagent of a session could run on. Anything the host cannot answer is undefined. */
 export class Models extends Context.Service<
@@ -141,12 +143,15 @@ export class Models extends Context.Service<
      */
     readonly base: (sessionID: string, agentID: string) => Effect.Effect<ModelRef | undefined>
     /**
-     * What the agent's own config runs it on (`Configured`), a family's newest at the variant the config names, else at
-     * `variant`, when that model offers it. None when the config names no model. With the catalog unread it is the
+     * What the agent's own config runs it on (`Configured`), a model or a family's newest, at the variant the config
+     * names, else at `variant`, when that model offers it. None when the config names no model. With the catalog unread it is the
      * model as named: nothing then tells a family from a model.
      */
     readonly configured: (sessionID: string, agentID: string, variant?: string) => Effect.Effect<Option.Option<Configured>>
-    /** That model at `variant` (`provider/id#variant`), when the model offers it. */
+    /**
+     * That model (`provider/id#variant`) at the variant the agent's own config names, else at `variant`, the role's
+     * effort, when the model offers it. A variant of the parent session's is the parent's own, never the agent's.
+     */
     readonly variant: (sessionID: string, agentID: string, variant: string) => Effect.Effect<string | undefined>
     /**
      * The newest model of `family` (such as `gpt-sol`) on one of `providers`
@@ -157,11 +162,10 @@ export class Models extends Context.Service<
      */
     readonly newest: (sessionID: string, providers: ReadonlyArray<string>, family: string, variant: string) => Effect.Effect<string | undefined>
     /**
-     * `model` (`provider/id`) at `variant` (`provider/id#variant`) when the
-     * session's host offers both, the bare model when it offers the model
-     * without that variant, and none when it does not offer the model.
+     * `model` (`provider/id[#variant]`, or a family in place of the id, read as its newest) at the variant it names,
+     * else at `effort`, whichever the model offers first, else bare. None when the session's host offers no such model.
      */
-    readonly at: (sessionID: string, model: string, variant: string | undefined) => Effect.Effect<string | undefined>
+    readonly at: (sessionID: string, model: string, effort: Option.Option<string>) => Effect.Effect<Option.Option<string>>
     /**
      * The fast mode of `model` (`provider/id[#variant]`) the session's host offers: the catalog's `<id>-fast`, a mode
      * of the same model, at `model`'s variant when the mode offers it, bare when it does not. A fast mode is its own.

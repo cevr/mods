@@ -17,9 +17,10 @@ test("the shipped agents.json decodes", () => {
 
 test("the shipped orchestrator section and role efforts are orchestrator.md's as it stands (run `bun run agents` after an edit)", () => {
   expect(written.orchestrator.section).toBe(orchestratorSection(source))
-  expect({ implementor: written.agents.implementor.effort, verifier: written.agents.verifier.effort }).toEqual({
+  expect({ implementor: written.agents.implementor.effort, verifier: written.agents.verifier.effort, worker: written.agents.worker.effort }).toEqual({
     implementor: effortOf(source, "implementor"),
     verifier: effortOf(source, "verifier"),
+    worker: effortOf(source, "worker"),
   })
 })
 
