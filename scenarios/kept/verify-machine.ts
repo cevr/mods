@@ -15,12 +15,12 @@ import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option
 import { batchUnitsOf, headMatches, laneNote } from "../../mods/orchestrate/tools.ts"
 import { REPOSITORY_RUN } from "../../mods/orchestrate/record.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
-import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
+import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, stepsOf, unavailableOf } from "../../decider/dock-record.ts"
 import { LEDGER_BINARY, ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
 import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
-import { subagents } from "../../mods/subagents/subagent-row.ts"
+import { stepped, subagents } from "../../mods/subagents/subagent-row.ts"
 import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, SIM, until } from "../runner/drive.ts"
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
@@ -261,11 +261,11 @@ const dockOf = (m: Machine, opened: Opened = "open") =>
       shell: { list: () => [] },
     }
     const read_ = read(reads, m.root)
-    const rows = subagents(read_, m.root)
     // The root's dock record, as the TUI reads it from the root session, and the units the host's ledger holds, as the
     // TUI reads them over the plugin's dock RPC (mods/prime/tui/live.tsx).
     const record = recordOf(Option.fromUndefinedOr(byId.get(m.root)))
     const ledger = yield* dockUnitsOf(m)
+    const rows = stepped(read_, subagents(read_, m.root), Option.match(ledger, { onNone: () => new Map<never, never>(), onSome: stepsOf }))
     const units = unitsOf(rows, Option.match(ledger, { onNone: () => [], onSome: landsOf }), yield* Clock.currentTimeMillis, record.batches)
     const all = shownUnits(units, true)
     const cols = unitColumns(all, WIDTH)
