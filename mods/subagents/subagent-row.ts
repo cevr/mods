@@ -248,7 +248,7 @@ export function order(family: Family, rootSessionID: string): ReadonlyArray<{ re
 
 type Launch = { readonly call?: Call; readonly notice?: Extract<Message, { type: "notice" }> }
 
-/** Each child's launch in a parent's messages, by child id: read once per messages list, not once per child. */
+/** Each child's launch in a parent's messages (its own call or a kernel cell's), by child id: read once per messages list, not once per child. */
 const launches = once((parent: ReadonlyArray<Message>): ReadonlyMap<string, Launch> => {
   const by = new Map<string, { call?: Call; notice?: Extract<Message, { type: "notice" }> }>()
   const of = (child: string) => {
@@ -262,9 +262,12 @@ const launches = once((parent: ReadonlyArray<Message>): ReadonlyMap<string, Laun
   for (const message of parent) {
     if (message.type === "assistant")
       for (const part of message.parts) {
-        const child = part.type === "call" && canonical(part.tool) === "subagent" ? part.metadata.sessionID : undefined
-        // The newest call wins: a reused child works on its latest description.
-        if (part.type === "call" && typeof child === "string") of(child).call = part
+        if (part.type !== "call") continue
+        for (const call of [part, ...(part.calls ?? [])]) {
+          const child = canonical(call.tool) === "subagent" ? call.metadata.sessionID : undefined
+          // The newest call wins: a reused child works on its latest description.
+          if (typeof child === "string") of(child).call = call
+        }
       }
     if (message.type === "notice") of(message.childID).notice = message
   }

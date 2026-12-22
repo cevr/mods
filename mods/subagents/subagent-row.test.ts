@@ -66,6 +66,13 @@ describe("a row's role, unit and order", () => {
     ])
   })
 
+  test("a child a kernel cell started shows its call's step, as one started directly does", () => {
+    const started = launch("i", { description: "Fold it" }, { step: { unit: "run-state", round: 1 } })
+    const cell = call("kernel", { code: "start it" }, { calls: [started] })
+    const world = family(session("root", { messages: [step([cell])] }), session("i", { parentID: "root", agent: "implementor", title: "Fold it", time: { created: 1 }, running: true }))
+    expect(subagents(world, "root").map((row) => row.unit)).toEqual(["run-state r1 — Fold it"])
+  })
+
   test("a reused child shows the step and description of its newest call", () => {
     const step1 = { unit: "run-state", round: 1 }
     const world = family(
