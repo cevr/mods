@@ -1,7 +1,7 @@
 // The plan the real-host law (real-host.test.ts) and the proofs (prove.ts, prove-agy.ts) run on the built host
-// (real-host.fixture.ts): the children, their scripts and the cells they run.
+// (testbeds/box/real-host.fixture.ts): the children, their scripts and the cells they run.
 import { Schema } from "effect"
-import type { Plan } from "./real-host.fixture.ts"
+import type { Plan } from "../../testbeds/box/real-host.fixture.ts"
 
 /** A string as a JavaScript string literal (JSON's quoting is JavaScript's). */
 const quoted = Schema.encodeSync(Schema.fromJsonString(Schema.String))

@@ -1,8 +1,8 @@
 // @reads all
-// @reads-reason the child cmd/box/real-host.fixture.ts loads every server plugin daily installs (scripts/daily.ts serverEntries) and the fork's SDK through loadKernelSdk, the approved loader
+// @reads-reason the child testbeds/box/real-host.fixture.ts loads every server plugin daily installs (scripts/daily.ts serverEntries) and the fork's SDK through loadKernelSdk, the approved loader
 // accept: one at a time (it boots real OpenCode with every server plugin twice, a home restart, over the fake instabox).
 // A boxed child on the REAL host: the fork through its SDK with every server plugin daily installs, in daily's order
-// (cmd/box/real-host.fixture.ts), on a scripted model, its boxes the fake instabox and ssh over scratch directories
+// (testbeds/box/real-host.fixture.ts), on a scripted model, its boxes the fake instabox and ssh over scratch directories
 // (fixtures/fake-cli.ts), each create held a few seconds in "creating". One run, three children started from a root
 // kernel cell:
 // - A, a boxed worker (the kernel is its runtime): its first cell runs while its box is still being made; a direct
