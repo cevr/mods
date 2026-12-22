@@ -263,6 +263,33 @@ describe("the kernel tool", () => {
       }).pipe(Effect.provide(TestClock.layer())),
     ))
 
+  test("shows a subagent a long run it already read as one line, once, until a compaction, a revert or a delete; a root reads it whole", () =>
+    scenario(
+      Effect.gen(function* () {
+        const print = (from: number, to: number) => `for (let line = ${from}; line <= ${to}; line++) console.log("line " + line + " of a file read more than once by one session")`
+        const file = (from: number, to: number) => Arr.range(from, to).map((line) => `line ${line} of a file read more than once by one session`)
+        const whole = file(1, 40).join("\n")
+        const once = `${file(1, 1)[0]} … ${file(40, 40)[0]} [40 lines, shown earlier in this session; print them again to see them]`
+        const { call, fail, compacted, revert, deleteSession } = yield* start({}, { parentID: "ses_root", others: { ses_root: {} } })
+        const read = call(print(1, 40))
+        expect(yield* read).toBe(whole)
+        expect(yield* call(print(1, 42))).toBe([once, ...file(41, 42)].join("\n"))
+        expect(yield* read).toBe(whole)
+        for (const reset of [compacted("ses_1"), revert("ses_1"), deleteSession("ses_1")]) {
+          yield* reset
+          expect(yield* read).toBe(whole)
+          expect(yield* read).toBe(once)
+        }
+        yield* compacted("ses_1")
+        expect(yield* read).toBe(whole)
+        // A failed cell's words are the error, whole.
+        expect(yield* fail(`${print(1, 40)}; throw new Error("after")`)).toContain(whole)
+        const root = { session: "ses_root" }
+        expect(yield* call(print(1, 40), root)).toBe(whole)
+        expect(yield* call(print(1, 40), root)).toBe(whole)
+      }),
+    ))
+
   test("drops a deleted session's worker and its stored bindings", () =>
     scenario(
       Effect.gen(function* () {

@@ -29,6 +29,7 @@ import { makeBoundedOutput } from "../output.ts"
 import { notHere, reasonFor } from "../tools.ts"
 import { reaching } from "./declarations.ts"
 import { errorText, IDLE_TIMER_MS, idleTimerText, makeAttach, makeTools, toolPath, type Evaluator, type Host, type Ledger, type ToolCore } from "./program.ts"
+import { jsonInputOf, notJsonAt, pathOfKeys } from "./json-input.ts"
 import { bunFilesOf, fetchOf, fsOf, pathOf, performanceOf, processOf, type MachineServices } from "./psycho-host.ts"
 import { crossing, Crossing, isHostObject, isHostValue, makeLifting, notAMethod, settled, Thrown, type HostObject, type HostValue, type Revived } from "./psycho-lift.ts"
 import { restoredShells } from "./shell-handle.ts"
@@ -315,7 +316,7 @@ export const makePsychoEvaluator =
             if (Option.match(cell, { onNone: () => !running, onSome: (each) => each.over }))
               return Effect.fail(new CellEnded({ message: "A tool call from a cell that has ended" }))
             const made = Option.getOrUndefined(Option.map(cell, (each) => each.id))
-            return Effect.tryPromise({ try: () => host.call(id, Schema.decodeUnknownSync(Schema.Json)(input ?? {}), mark, made, key), catch: (cause) => cause })
+            return Effect.flatMap(Effect.fromResult(jsonInputOf(id, input)), (json) => Effect.tryPromise({ try: () => host.call(id, json, mark, made, key), catch: (cause) => cause }))
           }),
         )
         // In flight for its cell's program, which waits for it before it ends (`drain`).
@@ -491,7 +492,7 @@ export const makePsychoEvaluator =
           if (Option.exists(cell, (each) => dropping.has(each.id))) return Effect.fail(new Crossing(lostAnswer(cell)))
           if (made >= MAX_CALLS_PER_CELL) return Effect.fail(new Crossing({ name: "Error", message: `More than ${MAX_CALLS_PER_CELL} tool calls in one cell` }))
           Option.match(cell, { onNone: () => void calls++, onSome: (each) => void each.calls++ })
-          return Effect.try({ try: () => within(cell, () => begin(String(id), Schema.decodeUnknownSync(Schema.Json)(input ?? {}), explicit === true)), catch: caught })
+          return Effect.flatMap(Effect.fromResult(jsonInputOf(String(id), input)), (json) => Effect.try({ try: () => within(cell, () => begin(String(id), json, explicit === true)), catch: caught }))
         }),
       ),
       // Safe to run again (a suspend interrupts it, and the resumed run calls it again): it waits, the call ran once, at
@@ -513,6 +514,7 @@ export const makePsychoEvaluator =
       ns: Psycho.fn(([path, key, args]) => outcome(namespaceCall(String(path), String(key), args)), { type: "async", snapshot: codec }),
       listing: Psycho.fn(() => ({ ids: listing.map((tool) => tool.id), withheld: unlisted(), namespaces: NAMESPACES })),
       unknown: Psycho.fn(([id]) => unknownWords(String(id))),
+      notJson: Psycho.fn(([id, keys, what]) => notJsonAt(String(id), pathOfKeys(keys), `a ${String(what)}`)),
       list: Psycho.fn(() => core.list()),
       docs: Psycho.fn(([id]) => Effect.try({ try: () => core.docs(String(id)), catch: caught })),
       search: Psycho.fn(([query, limit]) => Effect.try({ try: () => core.search(query, limit), catch: caught })),

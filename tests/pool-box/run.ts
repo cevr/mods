@@ -4,16 +4,18 @@
 // `ssh` and `instabox` of tests/pool-box/ on PATH (the "box" is a scratch HOME on this machine). Then requests go
 // to the grant's home port, where the box's forward lands, with the token the box holds, as a box's opencode sends them.
 // The box's home session is not the local turn's: its steps are the only ones it has, as on a server where a box works
-// for a session that never ran a turn here. The key's rolling window is rate-limited from the start: a local session's turn is held, and so is the box's first
+// for a session that never ran a turn here. The key's rolling window is rate-limited from the start until the box's first request
+// was answered (the clock is stopped till then): a local session's turn is held, and so is the box's first
 // request (the pool's 429 with a Retry-After, nothing sent). The local turn goes out by itself once the window resets
 // and ends (its step is the count a box's must equal). Then the box's: a streamed and a non-streamed completion each
 // with a usage block, a stream the box aborts before its usage, and one the provider refuses (its 429 passed through).
 // It writes what it saw to POOL_FIXTURE_RESULT; the test reads spends.db once the host has stopped.
 import { testHostOptions } from "../../scripts/test-host.ts"
+import { setSystemTime } from "bun:test"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
-import { Clock, Config, Data, Effect, FileSystem, Match, Option, Path, Predicate, Result, Schema, Scope, Stream } from "effect"
+import { Clock, Config, Data, Duration, Effect, FileSystem, Match, Option, Path, Predicate, Result, Schema, Scope, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { OpenCode as sdk } from "pool-fixture-sdk"
 import { hangGuard } from "../hang-guard.ts"
@@ -24,9 +26,20 @@ const POOL = "dotfiles-opencode.pool"
 const HAND = "dotfiles-opencode.pool-hand"
 const BOX = "fixture-box"
 const KEY = SYNTHETIC_KEY
-/** How long the rolling window stays rate-limited from the fixture's start. */
+/**
+ * How far behind the real time this process's clock stands (`setSystemTime`) until the box's first request was answered:
+ * the limited window resets at the real start, which the stopped clock never reaches, so no reader of it (the pool, the
+ * host, the fake provider) sees the reset however slow the machine is. Setting the clock right is the reset. Timers keep
+ * real time: a held turn's ends this long after it was held, asks again, and is held again while the clock stands.
+ */
 const LIMITED_MS = 4_000
 const HOUR = 3_600_000
+const Loads = Schema.Struct({ "opencode-go": Schema.Struct({ accounts: Schema.Array(Schema.Struct({ load: Schema.Finite })) }) })
+/** The accounts' load a status shows, or NaN of an answer that is no status. */
+const load = (status: Schema.Json) => Option.match(Schema.decodeUnknownOption(Loads)(status), {
+  onNone: () => Number.NaN,
+  onSome: (read) => read["opencode-go"].accounts.reduce((total, each) => total + each.load, 0),
+})
 const DAY = 24 * HOUR
 /** What the fake provider reports for each completion: 120 prompt tokens, 20 of them read from its cache, 30 out. */
 export const USAGE = { prompt_tokens: 120, completion_tokens: 30, total_tokens: 150, prompt_tokens_details: { cached_tokens: 20 } }
@@ -59,6 +72,7 @@ interface Client {
     readonly prompt: (input: Schema.JsonObject) => Effect.Effect<unknown, Error>
   }
   readonly experimental: { readonly session: { readonly log: (input: Schema.JsonObject) => Stream.Stream<Schema.Json, Error> } }
+  readonly events: { readonly subscribe: (input: Schema.JsonObject) => Stream.Stream<Schema.Json, Error> }
   readonly credential: { readonly create: (input: Schema.JsonObject) => Effect.Effect<{ readonly id: string }, Error> }
   readonly rpc: { readonly call: (input: Schema.JsonObject) => Effect.Effect<typeof RpcOutput.Type, Error> }
 }
@@ -106,7 +120,9 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const boxHome = yield* Config.String("POOL_BOX_HOME")
-  const pricing = PRICINGS[yield* Config.Literals(["catalog-zero", "reported-zero", "priced"], "POOL_BOX_PRICING")]
+  const pricingName = yield* Config.Literals(["catalog-zero", "reported-zero", "priced"], "POOL_BOX_PRICING")
+  const pricing = PRICINGS[pricingName]
+  const late = yield* Config.Finite("POOL_BOX_LATE_MS")
   // The usage every completion reports: the same for a local turn and the box's, with the pricing's charge if it reports one.
   const usage = { ...USAGE, ...pricing.charge }
   const directory = path.join(base, "project")
@@ -114,8 +130,9 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
   // Another location on the same server, as the operator's status read goes to the installed service's resident one.
   const resident = path.join(base, "resident")
   yield* fs.makeDirectory(resident)
-  const began = yield* Clock.currentTimeMillis
-  const reopenAt = began + LIMITED_MS
+  const reopenAt = yield* Clock.currentTimeMillis
+  const began = reopenAt - LIMITED_MS
+  yield* Effect.acquireRelease(Effect.sync(() => setSystemTime(began)), () => Effect.sync(() => setSystemTime()))
   const go = fakeGo()
   const meters = (now: number) => ({
     rolling: Match.value(now >= reopenAt).pipe(
@@ -196,6 +213,20 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
       Stream.runHead,
       Effect.timeout(hangGuard("local-fixture")),
     )
+    /**
+     * `statuses` now and again on each change it can see, until `counted` holds of them: each event of the host and each
+     * file written under the scratch base (the pool's records, kept as it counts a step). No timer reads them. The host
+     * tells the pool of a local step's end by its event, after the turn ends, so a step counted late is not read as a
+     * later one's. A step that costs 0 moves no load: nothing to wait for.
+     */
+    const statusesOnce = (counted: (now: { readonly here: Schema.Json; readonly resident: Schema.Json }) => boolean, what: string) =>
+      Stream.mergeAll([Stream.make("now"), Stream.map(client.events.subscribe({}), () => "event"), Stream.map(fs.watch(base, { recursive: true }), () => "file")], { concurrency: 3 }).pipe(
+        Stream.mapEffect(() => Effect.option(statuses)),
+        Stream.filterMap((answer) => Result.fromOption(Option.filter(answer, (now) => pricingName !== "priced" || counted(now)), () => "not yet")),
+        Stream.runHead,
+        Effect.flatMap((answer) => Effect.mapError(Effect.fromOption(answer), () => new FixtureFailure({ message: `${what}: the changes ended first` }))),
+        Effect.timeout(hangGuard("local-fixture")),
+      )
     // The resident turn, held while the window is spent.
     yield* client.session.prompt({ sessionID: residentSession.id, text: "say ok" })
     const opened = yield* call(HAND, "boxOpen", { box: BOX, session: boxSession.id })
@@ -205,17 +236,20 @@ const run = (base: string, pool: string, host: Sdk) => Effect.gen(function* () {
     )
     const token = (yield* fs.readFileString(path.join(boxHome, ".config/opencode-box/token"))).trim()
     const message = (content: string, stream: boolean): Schema.JsonObject => ({ model: MODEL.id, stream, messages: [{ role: "user", content }] })
+    // A slow host's box sends its first request late: `late` ms on, or when the held turn went out, were the window to reset.
+    yield* Effect.timeoutOption(ended(residentSession.id), Duration.millis(late))
     const sentBeforeHeld = upstream.length
     const held = yield* ask(port, token, message("say ok", true), Option.none())
     const sentAfterHeld = upstream.length
-    // The resident turn goes out once the window resets, and ends.
+    // The box's request was answered: only now does the window reset. The resident turn goes out then, and ends.
+    yield* Effect.sync(() => setSystemTime())
     const residentTurn = yield* ended(residentSession.id)
     // The operator's status line, read as the verifier reads it (the pool's status RPC, the account's load), at the
     // resident location and where the work runs; then one local turn, and one box completion, of the same model.
-    const start = yield* statuses
+    const start = yield* statusesOnce((now) => load(now.resident) > 0, "the resident step's count")
     yield* client.session.prompt({ sessionID: session.id, text: "say ok" })
     const local = yield* ended(session.id)
-    const afterLocal = yield* statuses
+    const afterLocal = yield* statusesOnce((now) => load(now.here) > load(start.here), "the local step's count")
     const streamed = yield* ask(port, token, message("say ok", true), Option.none())
     const afterBox = yield* statuses
     const whole = yield* ask(port, token, message("say ok", false), Option.none())

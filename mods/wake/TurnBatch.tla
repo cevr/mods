@@ -9,11 +9,14 @@
  *   - at the cap after the turn's end, a batch still running is told once (the cap letter), and the calls it named
  *     still running wake the session once more, when the last of them is done: at most two wakes a batch;
  *   - a turn that runs meanwhile takes what settled so far, and nothing is told twice;
+ *   - a routine call's success (a queue update, a message sent) that no cell waited on starts no turn: it is a notice,
+ *     told at once, before its batch is whole (H13);
+ *   - a turn that starts has every result settled before it;
  *   - nothing settled is left untold: whenever a letter is due, the session's timer is set (also after a restart).
  *
  * Steps:
  *   TurnEnd / OtherStart / OtherEnd  the turn that left the calls ends; another turn runs and ends;
- *   Settle(h, k)  call h ends (ok, fail, stop): a running turn takes every untold result at once, else the timer is set;
+ *   Settle(h, k)  call h ends (ok, fail, stop, or routine: a routine call's success nobody waited on): a running turn takes every untold result at once, else the timer is set;
  *   CapPass       the cap's time after the turn's end passes;
  *   Fire          the timer claims what is due: a whole batch, or the cap letter (naming the open calls "late");
  *   Disarm        the timer ends: nothing due and no cap ahead;
@@ -27,6 +30,8 @@
  *   "repeatCap"   - the late calls get a cap letter of their own         -> WakeBound
  *   "retell"      - a batch's letter tells again what a turn already took -> NoRepeat
  *   "restartDrop" - a start does not set the timers of what was owed     -> NoStuck
+ *   "routineWakes" - a routine success is told as any other is           -> NoRoutineWake
+ *   "lateStart"   - a turn starts without what settled before it          -> StartKnows
  *   "noCap"       - no cap: a stuck call holds its batch's results forever -> NoStuck
  *
  * Check: bun scripts/spec.ts mods/wake/TurnBatch.tla
@@ -37,20 +42,23 @@ EXTENDS Integers, FiniteSets
 
 CONSTANT Mutant
 
-VARIABLES st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap
+VARIABLES st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart
 
-vars == <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap>>
+vars == <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart>>
 
 H == {1, 2}
-Kinds == {"ok", "fail", "stop"}
+Kinds == {"ok", "fail", "stop", "routine"}
 MaxWakes == 3
 
 \* Done for its batch: anything but open (the failOpen mutant: only a success or a loss).
 Done(h) == st[h] # "open"
-DoneM(h) == IF Mutant = "failOpen" THEN st[h] \in {"ok", "lost"} ELSE Done(h)
+DoneM(h) == IF Mutant = "failOpen" THEN st[h] \in {"ok", "lost", "routine"} ELSE Done(h)
 \* A result to tell: a stopped call is named, not told.
-Result(h) == st[h] \in {"ok", "fail", "lost"}
+Result(h) == st[h] \in {"ok", "fail", "lost", "routine"}
 Untold == {h \in H : Result(h) /\ told[h] = 0}
+
+\* Routine successes not told yet: due at once, whatever their batch.
+Riding == {h \in Untold : st[h] = "routine"}
 
 First == {h \in H : ~late[h]}
 Late == {h \in H : late[h]}
@@ -61,42 +69,45 @@ CapRule(done(_)) == ended /\ capPassed /\ ~capSent /\ \E h \in First : ~done(h)
 CapDue(done(_)) == Mutant # "noCap" /\ CapRule(done)
 LateCapDue(done(_)) == Mutant = "repeatCap" /\ capSent /\ capPassed /\ ~lateCapSent /\ \E h \in Late : ~done(h)
 
-DueTrue == WholeDue(First, Done) \/ WholeDue(Late, Done) \/ CapRule(Done)
+DueTrue == WholeDue(First, Done) \/ WholeDue(Late, Done) \/ CapRule(Done) \/ Riding # {}
 DueM ==
   IF Mutant = "early" THEN Untold # {} \/ CapDue(DoneM)
-  ELSE WholeDue(First, DoneM) \/ WholeDue(Late, DoneM) \/ CapDue(DoneM) \/ LateCapDue(DoneM)
+  ELSE WholeDue(First, DoneM) \/ WholeDue(Late, DoneM) \/ CapDue(DoneM) \/ LateCapDue(DoneM) \/ Riding # {}
 \* A cap still ahead: the timer sleeps for it.
 FutureM == Mutant # "noCap" /\ ended /\ ~capPassed /\ ~capSent /\ \E h \in First : ~DoneM(h)
 
 TypeOK ==
-  /\ st \in [H -> {"open", "ok", "fail", "stop", "lost"}]
+  /\ st \in [H -> {"open", "ok", "fail", "stop", "lost", "routine"}]
   /\ told \in [H -> 0..2]
   /\ late \in [H -> BOOLEAN]
   /\ busy \in BOOLEAN /\ ended \in BOOLEAN /\ capPassed \in BOOLEAN /\ capSent \in BOOLEAN /\ lateCapSent \in BOOLEAN
   /\ wakes \in 0..MaxWakes
-  /\ armed \in BOOLEAN /\ up \in BOOLEAN /\ badCap \in BOOLEAN
+  /\ armed \in BOOLEAN /\ up \in BOOLEAN /\ badCap \in BOOLEAN /\ badWake \in BOOLEAN /\ badStart \in BOOLEAN
 
 Init ==
   /\ st = [h \in H |-> "open"]
   /\ told = [h \in H |-> 0]
   /\ late = [h \in H |-> FALSE]
   /\ busy = TRUE /\ ended = FALSE /\ capPassed = FALSE /\ capSent = FALSE /\ lateCapSent = FALSE
-  /\ wakes = 0 /\ armed = FALSE /\ up = TRUE /\ badCap = FALSE
+  /\ wakes = 0 /\ armed = FALSE /\ up = TRUE /\ badCap = FALSE /\ badWake = FALSE /\ badStart = FALSE
 
 TurnEnd ==
   /\ up /\ busy /\ ~ended
   /\ busy' = FALSE /\ ended' = TRUE /\ armed' = TRUE
-  /\ UNCHANGED <<st, told, late, capPassed, capSent, lateCapSent, wakes, up, badCap>>
+  /\ UNCHANGED <<st, told, late, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart>>
 
 OtherStart ==
   /\ up /\ ~busy /\ ended
   /\ busy' = TRUE
-  /\ UNCHANGED <<st, told, late, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap>>
+  \* The turn takes what settled before it, before its first request.
+  /\ told' = IF Mutant = "lateStart" THEN told ELSE [h \in H |-> IF h \in Untold THEN told[h] + 1 ELSE told[h]]
+  /\ badStart' = (badStart \/ \E h \in H : Result(h) /\ told'[h] = 0)
+  /\ UNCHANGED <<st, late, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake>>
 
 OtherEnd ==
   /\ up /\ busy /\ ended
   /\ busy' = FALSE /\ armed' = TRUE
-  /\ UNCHANGED <<st, told, late, ended, capPassed, capSent, lateCapSent, wakes, up, badCap>>
+  /\ UNCHANGED <<st, told, late, ended, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart>>
 
 \* Every untold result, told once more (the retell mutant may name one already told).
 Tell(S) == [h \in H |-> IF h \in S THEN told[h] + 1 ELSE told[h]]
@@ -109,12 +120,12 @@ Settle(h, k) ==
        ELSE IF Mutant = "perHandle" /\ k # "stop" /\ wakes < MaxWakes
          THEN told' = Tell(untold) /\ wakes' = wakes + 1 /\ armed' = TRUE
          ELSE told' = told /\ wakes' = wakes /\ armed' = TRUE
-  /\ UNCHANGED <<late, busy, ended, capPassed, capSent, lateCapSent, up, badCap>>
+  /\ UNCHANGED <<late, busy, ended, capPassed, capSent, lateCapSent, up, badCap, badWake, badStart>>
 
 CapPass ==
   /\ ended /\ ~capPassed
   /\ capPassed' = TRUE
-  /\ UNCHANGED <<st, told, late, busy, ended, capSent, lateCapSent, wakes, armed, up, badCap>>
+  /\ UNCHANGED <<st, told, late, busy, ended, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart>>
 
 Fire ==
   /\ up /\ armed /\ DueM /\ wakes < MaxWakes
@@ -123,32 +134,36 @@ Fire ==
          taken == IF busy \/ Mutant = "early" THEN Untold
                   ELSE (IF WholeDue(First, DoneM) \/ cap THEN First \cap Untold ELSE {})
                        \cup (IF WholeDue(Late, DoneM) THEN Late \cap Untold ELSE {})
+                       \cup Riding
          again == IF Mutant = "retell" THEN {h \in H : told[h] = 1 /\ Result(h)} ELSE {}
+         \* A letter of routine successes alone, naming no call still running, is a notice.
+         notice == ~cap /\ ~lateCap /\ Mutant # "routineWakes" /\ \A h \in taken \cup again : st[h] = "routine"
      IN /\ told' = Tell(taken \cup again)
+        /\ badWake' = (badWake \/ (~busy /\ ~notice /\ ~cap /\ ~lateCap /\ \A h \in taken \cup again : st[h] = "routine"))
         /\ late' = IF cap THEN [h \in H |-> late[h] \/ ~DoneM(h)] ELSE late
         /\ capSent' = (capSent \/ cap)
         /\ lateCapSent' = (lateCapSent \/ lateCap)
         /\ badCap' = (badCap \/ (cap /\ \A h \in First : Done(h)))
-        /\ wakes' = IF busy THEN wakes ELSE wakes + 1
+        /\ wakes' = IF busy \/ notice THEN wakes ELSE wakes + 1
   /\ armed' = TRUE
-  /\ UNCHANGED <<st, busy, ended, capPassed, up>>
+  /\ UNCHANGED <<st, busy, ended, capPassed, up, badStart>>
 
 Disarm ==
   /\ armed /\ ~DueM /\ ~FutureM
   /\ armed' = FALSE
-  /\ UNCHANGED <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, up, badCap>>
+  /\ UNCHANGED <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart>>
 
 \* The server goes: its open calls are lost (done), its timers and running turn with it.
 Crash ==
   /\ up
   /\ up' = FALSE /\ armed' = FALSE /\ busy' = FALSE /\ ended' = TRUE
   /\ st' = [h \in H |-> IF st[h] = "open" THEN "lost" ELSE st[h]]
-  /\ UNCHANGED <<told, late, capPassed, capSent, lateCapSent, wakes, badCap>>
+  /\ UNCHANGED <<told, late, capPassed, capSent, lateCapSent, wakes, badCap, badWake, badStart>>
 
 Start ==
   /\ ~up
   /\ up' = TRUE /\ armed' = (Mutant # "restartDrop")
-  /\ UNCHANGED <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, badCap>>
+  /\ UNCHANGED <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, badCap, badWake, badStart>>
 
 Next ==
   \/ TurnEnd \/ OtherStart \/ OtherEnd \/ CapPass \/ Fire \/ Disarm \/ Crash \/ Start
@@ -164,4 +179,8 @@ NoRepeat == \A h \in H : told[h] <= 1
 NoStuck == (up /\ DueTrue) => armed
 \* A cap letter goes only for a batch with a call truly still running.
 NoNeedlessCap == ~badCap
+\* A routine success nobody waited on starts no turn.
+NoRoutineWake == ~badWake
+\* A turn that starts has every result settled before it.
+StartKnows == ~badStart
 =============================================================================

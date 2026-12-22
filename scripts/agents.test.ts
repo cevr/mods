@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { Generated } from "../mods/orchestrate/role.ts"
 import written from "../mods/orchestrate/agents.json"
+import { SUBAGENT_SKILLS } from "../mods/orchestrate/subagent-skills-table.ts"
 import { effortOf, orchestratorRules, orchestratorSection } from "./agents.ts"
 
 const source = orchestratorRules()
@@ -20,6 +21,17 @@ test("the shipped orchestrator section and role efforts are orchestrator.md's as
     implementor: effortOf(source, "implementor"),
     verifier: effortOf(source, "verifier"),
   })
+})
+
+test("each role is denied every skill but the table's, in the shipped agents.json; the orchestrator has no rule of its own", () => {
+  expect(Object.keys(written.agents).toSorted()).toEqual(["implementor", "verifier", "worker"])
+  for (const [role, agent] of Object.entries(written.agents)) {
+    const rules = agent.permissions.filter((rule) => rule.action === "skill")
+    expect([role, rules[0]]).toEqual([role, { action: "skill", resource: "*", effect: "deny" }])
+    expect([role, rules.slice(1)]).toEqual([role, Object.keys(SUBAGENT_SKILLS).map((resource) => ({ action: "skill", resource, effect: "allow" }))])
+  }
+  // The orchestrator takes build's permissions and the planner is the owner's config's: neither is written here.
+  expect(Object.keys(written.orchestrator).toSorted()).toEqual(["description", "section"])
 })
 
 test("the root's rules stay small: under 6,500 characters", () => {

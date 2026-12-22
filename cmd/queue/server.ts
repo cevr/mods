@@ -5,7 +5,8 @@
  * (`@dotfiles/opencode-queue/queue`, `QUEUE`) the sidebar reads.
  *
  * - `queue({ set } | { upsert?, remove? })` changes the calling session's
- *   queue and answers with it. A subagent keeps its own queue; the sidebar
+ *   queue and answers with the open items' counts and the items it changed; a
+ *   call with nothing answers with the whole queue. A subagent keeps its own queue; the sidebar
  *   shows the root session's. The tool is an ordinary tool, so a kernel cell
  *   reaches it as `tools.queue(...)`; such a call leaves no tool part in the
  *   transcript, which is why the queue lives in the store and not in parts.
@@ -40,7 +41,7 @@ import { Array as Arr, Context, Effect, Layer, Option, Schedule, Schema, Stream 
 import { DIGEST } from "@dotfiles/opencode-digest/event"
 import * as Relay from "@dotfiles/opencode-digest/relay"
 import { answersOf } from "@dotfiles/opencode-queue/answer"
-import { DESCRIPTION, listing } from "@dotfiles/opencode-queue/description"
+import { answerText, DESCRIPTION } from "@dotfiles/opencode-queue/description"
 import * as FileStore from "@dotfiles/opencode-queue/filestore/store"
 import * as Fresh from "@dotfiles/opencode-queue/fresh"
 import * as Model from "@dotfiles/opencode-queue/model"
@@ -231,14 +232,15 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
           execute: (input, context) =>
             Effect.gen(function* () {
               yield* askHeld(context.sessionID, input).pipe(Effect.mapError((message) => new Tool.Error({ message })))
-              const snapshot = yield* queue.change(context.sessionID, input).pipe(
+              const { snapshot, difference } = yield* queue.change(context.sessionID, input).pipe(
                 Effect.mapError((failure) => new Tool.Error({ message: messageOf(failure), error: failure })),
               )
+              const content = [{ type: "text" as const, text: answerText(input, snapshot.items, difference) }]
               // One record per write the store made: every call of a kernel cell shares the cell's call id, so the claim
               // and the record's id carry the queue's revision after the write. A call that wrote nothing (a host's retry
               // of a write already recorded) claims a key already claimed and adds no record.
               const fresh = yield* calls.claim(callKey(context.sessionID, context.messageID, context.id, "queue") + "\u0000" + snapshot.revision)
-              if (!fresh) return { content: [{ type: "text" as const, text: listing(snapshot.items) }] }
+              if (!fresh) return { content }
               const seq = yield* sequencer.next(context.sessionID)
               const at = yield* nowIso
               const items = snapshot.items.map(itemRecordOf)
@@ -254,7 +256,7 @@ export const make = (externals: (options: Options) => Layer.Layer<QueueStore>) =
                 ...Option.match(Option.fromUndefinedOr(snapshot.touched), { onNone: () => ({}), onSome: (touched) => ({ touched }) }),
                 at,
               }
-              return { content: [{ type: "text" as const, text: listing(snapshot.items) }], metadata: { record } }
+              return { content, metadata: { record } }
             }),
         })
       })

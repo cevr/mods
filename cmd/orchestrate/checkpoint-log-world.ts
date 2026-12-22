@@ -11,6 +11,7 @@
 // of the model.
 import { Array as Arr, Effect, Match, Option, Schema } from "effect"
 import { citedIn } from "../../mods/log-view/checkpoint-laws.ts"
+import type { MemoryRunLedger } from "@dotfiles/opencode-status/memory/ledger-calls"
 import * as MemoryFiles from "../../mods/memory/memory/files.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import * as World from "../../sim/world.ts"
@@ -33,23 +34,36 @@ type Loaded = { now: string; record: string; checkpoint?: Readonly<Record<string
 const ProbeCall = Schema.fromJsonString(Schema.Struct({ name: Schema.String, input: Schema.Record(Schema.String, Schema.Json) }))
 const decodeProbe = Schema.decodeUnknownOption(ProbeCall)
 
+/** What a world may add: a law's own, each absent by default. */
+export interface Given {
+  /** The host's run rows, read by the status plugin, which is loaded with them. */
+  readonly runs?: MemoryRunLedger
+  /** The tokens of recent turns a compaction keeps word for word (sim/host.ts `compactionTail`). */
+  readonly compactionTail?: number
+  /** The call a turn of his asks for, by the turn's words: his words then hold nothing of the call's input. */
+  readonly planned?: ReadonlyMap<string, typeof ProbeCall.Type>
+}
+
 /**
  * One world: the plugins loaded for WORK, the orchestrate plugin under the checkpoint option given (none: the option
  * absent, its default). record: where the commitment record's file goes (a scratch folder of the test's).
  */
-export const open = Effect.fn("CheckpointLogWorld.open")(function* (seed: number, record: string, checkpoint: Option.Option<Readonly<Record<string, Way>>>) {
+export const open = Effect.fn("CheckpointLogWorld.open")(function* (seed: number, record: string, checkpoint: Option.Option<Readonly<Record<string, Way>>>, given: Given = {}) {
   const calls = { count: 0 }
+  const planned = Option.getOrElse(Option.fromUndefinedOr(given.planned), (): ReadonlyMap<string, typeof ProbeCall.Type> => new Map())
   const script: World.Script = (request) => {
     if (request.kind === "title") return World.say("Checkpoint from the log")
     if (request.kind === "compaction") return World.say(MODEL_SUMMARY)
     const messages = world.context(request.sessionID)
-    const probed = messages.findLastIndex((message) => message.type === "user" && message.text.startsWith(PROBE))
-    const asked = Option.flatMap(Arr.get(messages, probed), (message) => Option.flatMap(Option.liftPredicate(message, (each) => each.type === "user"), (each) => decodeProbe(each.text.slice(PROBE.length))))
+    const probed = messages.findLastIndex((message) => message.type === "user" && (message.text.startsWith(PROBE) || planned.has(message.text)))
+    const asked = Option.flatMap(Arr.get(messages, probed), (message) =>
+      Option.flatMap(Option.liftPredicate(message, (each) => each.type === "user"), (each) => Option.orElse(Option.fromUndefinedOr(planned.get(each.text)), () => decodeProbe(each.text.slice(PROBE.length)))),
+    )
     if (Option.isNone(asked) || messages.slice(probed + 1).some((message) => message.type === "tool")) return World.say("noted")
     calls.count += 1
     return World.call("call_ckpt_" + calls.count, asked.value.name, asked.value.input)
   }
-  const world = World.make({ seed, start: Date.parse(PIN), script })
+  const world = World.make({ seed, start: Date.parse(PIN), script, ...Option.match(Option.fromUndefinedOr(given.compactionTail), { onNone: () => ({}), onSome: (compactionTail) => ({ compactionTail }) }) })
   // The options object the orchestrate plugin is loaded with: a restart builds the plugin again from it, so setting
   // its checkpoint field and restarting is the owner editing the option and the server reloading.
   const options: Loaded = { now: PIN, record }
@@ -58,6 +72,7 @@ export const open = Effect.fn("CheckpointLogWorld.open")(function* (seed: number
   const keeper = makeKeeper()
   const fork = makeForkSession(world, keeper)
   yield* world.load(Plugins.orchestrate(), { directory: WORK, options })
+  yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(given.runs)), (runs) => world.load(Plugins.status(runs), { directory: WORK }), { discard: true })
   yield* world.load(Plugins.questions, { directory: WORK })
   yield* world.load(Plugins.queue(), { directory: WORK })
   yield* world.load(keeper.plugin, { directory: WORK })

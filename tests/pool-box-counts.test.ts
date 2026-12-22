@@ -47,10 +47,18 @@ const keptSpends = (file: string) => {
  * from the cache, 30 out) costs a local turn there: the catalog's 0, the endpoint's reported 0, and the catalog row's price.
  */
 const PRICED = (100 * 0.15 + 20 * 0.003 + 30 * 0.6) / 1_000_000
-const PRICINGS = [["catalog-zero", 0], ["reported-zero", 0], ["priced", PRICED]] as const
+/**
+ * The box's first request arrives while the key's window is spent however late it is: the last case sends it this long
+ * after the box opens, longer than the fixture's limited window by the wall clock, as on a loaded host.
+ */
+const LATE_MS = 6_000
+const CASES = [
+  { pricing: "catalog-zero", price: 0, late: 0 }, { pricing: "reported-zero", price: 0, late: 0 },
+  { pricing: "priced", price: PRICED, late: 0 }, { pricing: "priced", price: PRICED, late: LATE_MS },
+] as const
 
 describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
-  for (const [pricing, price] of PRICINGS) it.live.layer(BunServices.layer)(`held, streamed, whole and aborted box requests keep the spends and the cost a local session's would (${pricing})`, () =>
+  for (const { pricing, price, late } of CASES) it.live.layer(BunServices.layer)(`held, streamed, whole and aborted box requests keep the spends and the cost a local session's would (${pricing}, the first sent ${late} ms late)`, () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -81,7 +89,7 @@ describe.skipIf(!forkRuns)("a box's requests counted by the home pool", () => {
         env: {
           PATH: `${bin}:${search}`, HOME: home, XDG_CONFIG_HOME: config, XDG_DATA_HOME: data, XDG_STATE_HOME: state, XDG_CACHE_HOME: cache, TMPDIR: temp,
           OPENCODE_DISABLE_MODELS_FETCH: "1", POOL_FIXTURE_BASE: base, POOL_FIXTURE_PLUGIN: path.dirname(matchingInput("cmd/pool/package.json")),
-          POOL_FIXTURE_RESULT: result, POOL_BOX_HOME: box, POOL_BOX_PRICING: pricing,
+          POOL_FIXTURE_RESULT: result, POOL_BOX_HOME: box, POOL_BOX_PRICING: pricing, POOL_BOX_LATE_MS: String(late),
         },
       }))
       const [stdout, stderr, code] = yield* Effect.all([out(child.stdout), out(child.stderr), child.exitCode], { concurrency: 3 })
