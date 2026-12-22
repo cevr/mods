@@ -357,8 +357,9 @@ describe("what an item waits on", () => {
         const plugin = yield* start()
         expect(yield* plugin.fail({ set: [{ id: "go", text: "Units 2-7", state: "needs-you", detail: "waits on your word" }] })).toBe(`Item "go": ${NEEDS_ASK}.`)
         expect(yield* plugin.fail({ set: [{ id: "go", text: "Units 2-7", state: "waiting", detail: "owner" }] })).toBe(`Item "go": ${WAITING_ON}.`)
-        // A wait on a job, alarm or monitor, or a session cleared with '': the refusal says to give a time to look again.
+        // A wait on a monitor named only in the text, or a session cleared with '': the refusal says which field takes it.
         const cleared = yield* plugin.fail({ set: [{ id: "go", text: "Waits on the install (monitor w1)", state: "waiting", session: "" }] })
+        expect(cleared).toContain("wake to the id of the alarm or monitor")
         expect(cleared).toContain("at to an ISO time to look again")
         expect(cleared).toContain("'' names nothing")
         expect(yield* plugin.get("ses_root")).toEqual({ revision: 0, items: [] })

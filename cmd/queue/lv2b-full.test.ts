@@ -233,7 +233,7 @@ const script: ReadonlyArray<Step> = [
   Step.Call({
     input: {
       set: [
-        { id: "task-1", text: "First", state: "next", detail: "pane 3", unit: "lv-2b", level: "amber", on: { accepted: "land", changes: "fix round 2" } },
+        { id: "task-1", text: "First", state: "next", detail: "pane 3", unit: "lv-2b", level: "amber", on: { accepted: "land", changes: "fix round 2" }, wake: "w0ab12c", commits: ["c0ffee1"] },
         { id: "task-2", text: "Wait for owner", state: "needs-you", ask: "q1", choices: [{ label: "Yes", description: "Ship it" }, { label: "No" }] },
         { id: "task-3", text: "Theirs", state: "waiting", owner: "other", who: "wC:p6", session: "ses_child", after: ["task-1"] },
         { id: "task-4", text: "Nightly", state: "scheduled", at: AT },
@@ -286,6 +286,8 @@ const extrasOf = (dice: Dice): Partial<ItemInput> => ({
   ...dice.sometimes(0.2, { unit: dice.pick(["lv-2b", ""]) }),
   ...dice.sometimes(0.2, { level: dice.pick(["red", "amber", "green", ""]) }),
   ...dice.sometimes(0.2, { on: dice.pick<Readonly<Record<string, string>>>([{ accepted: "land" }, { accepted: "land", changes: "fix round 2" }, {}]) }),
+  ...dice.sometimes(0.2, { wake: dice.pick(["w0ab12c", ""]) }),
+  ...dice.sometimes(0.2, { commits: dice.pick([["c0ffee1", "abc1234"], []]) }),
   ...dice.sometimes(0.2, { choices: dice.pick([[{ label: "Yes", description: "Ship it" }, { label: "No" }], [{ label: "Later" }], []]) }),
 })
 
@@ -293,7 +295,7 @@ const extrasOf = (dice: Dice): Partial<ItemInput> => ({
 const waitsOf = (dice: Dice, state: string): Partial<ItemInput> => {
   if (state === "needs-you") return dice.sometimes(0.8, { ask: dice.pick(ASKS) })
   if (state === "scheduled") return { at: AT }
-  if (state === "waiting") return dice.pick<Partial<ItemInput>>([{ ask: dice.pick(ASKS) }, { after: [dice.pick(IDS)] }, { session: "ses_child" }, { at: AT }, {}])
+  if (state === "waiting") return dice.pick<Partial<ItemInput>>([{ ask: dice.pick(ASKS) }, { after: [dice.pick(IDS)] }, { session: "ses_child" }, { at: AT }, { wake: "w0ab12c" }, {}])
   // Leaving an ask state: sometimes clear the ask, mostly leave it for the item to keep.
   return dice.sometimes(0.2, { ask: "" })
 }

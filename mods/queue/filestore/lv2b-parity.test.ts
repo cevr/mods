@@ -76,6 +76,7 @@ const itemOf = (random: () => number, id: string): Item => {
     ...sometimes(0.3, { session: "ses_child", unit: "lv-2b", level: "red" as const }),
     ...sometimes(0.3, { after: ["z"], on: { accepted: "land" }, choices: [{ label: "Yes", description: "Ship it" }, { label: "No" }] }),
     ...sometimes(0.3, { at: "2099-01-01T00:00:00.000Z" }),
+    ...sometimes(0.3, { wake: "w0ab12c", commits: ["c0ffee1", "abc1234"] }),
     ...sometimes(0.3, { doneAt: 1_700_000_000_000 }),
     ...sometimes(0.3, { answered: { answer: "Yes", at: 1_700_000_000_001 } }),
   }
