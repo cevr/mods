@@ -41,7 +41,7 @@ export type Usage = {
   readonly tokens: number
   readonly percent?: number | undefined
   readonly cache?: number | undefined
-  readonly rate?: number | undefined
+  readonly rate?: number
 }
 
 /**
@@ -53,7 +53,10 @@ export function usageLabel(usage: Usage | undefined) {
   if (!usage) return undefined
   const context = usage.percent === undefined ? compactTokens(usage.tokens) : `${compactTokens(usage.tokens)} (${usage.percent}%)`
   const cache = usage.cache === undefined ? "" : ` · cache ${usage.cache}%`
-  const rate = usage.rate === undefined || !Number.isFinite(usage.rate) || usage.rate < 1 ? "" : ` · ${usage.rate} tok/s`
+  const rate = Option.fromNullishOr(usage.rate).pipe(
+    Option.filter((value) => Number.isFinite(value) && value >= 1),
+    Option.match({ onNone: () => "", onSome: (value) => ` · ${value} tok/s` }),
+  )
   return `${context}${cache}${rate}`
 }
 

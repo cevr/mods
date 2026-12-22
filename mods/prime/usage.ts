@@ -7,6 +7,7 @@
 // compacts at 400k reads 207k as 52%, not 21%. Beside it, the latest turn's
 // cache share, by the cache mod's measure.
 import { cacheShare } from "@dotfiles/opencode-cache/line"
+import { Option } from "effect"
 import type { Usage } from "./chrome.ts"
 import type { Tokens } from "./session.ts"
 
@@ -45,24 +46,25 @@ export function effectiveWindow(limit: Limit | undefined, compactionWindow: unkn
   return model > 0 && model <= cap ? model : cap
 }
 
+const positive = Option.liftPredicate((value: number) => value > 0)
+
 /**
  * The output rate of a step: its output and reasoning tokens over the time it
  * spent producing output, from the first streamed token (the step's start when
- * that is unknown) to the step's end. Absent without output tokens, with a
+ * that is unknown) to the step's end. None without output tokens, with a
  * missing time or without positive time; a whole number of at least 1.
  */
-export function stepRate(step: Metered): number | undefined {
-  if (!step.tokens) return undefined
-  const tokens = step.tokens.output + step.tokens.reasoning
-  if (tokens <= 0) return undefined
-  const start = step.time?.firstToken ?? step.time?.created
-  const end = step.time?.completed
-  if (start === undefined || end === undefined) return undefined
-  const seconds = (end - start) / 1000
-  if (!(seconds > 0)) return undefined
-  const rate = tokens / seconds
-  return Number.isFinite(rate) ? Math.max(1, Math.round(rate)) : undefined
-}
+const stepRate = (step: Metered): Option.Option<number> =>
+  Option.gen(function* () {
+    const { output, reasoning } = yield* Option.fromNullishOr(step.tokens)
+    const time = yield* Option.fromNullishOr(step.time)
+    const start = yield* Option.fromNullishOr(time.firstToken ?? time.created)
+    const end = yield* Option.fromNullishOr(time.completed)
+    const tokens = yield* positive(output + reasoning)
+    const seconds = yield* positive((end - start) / 1000)
+    const rate = yield* Option.liftPredicate(tokens / seconds, Number.isFinite)
+    return Math.max(1, Math.round(rate))
+  })
 
 /** The index of the newest assistant step with usage, after the last completed compaction and before `boundary` (a revert point); -1 for none. */
 const lastMetered = (messages: ReadonlyArray<Metered>, boundary?: string) => {
@@ -116,11 +118,10 @@ export function contextUsage(
   if (tokens <= 0) return undefined
   const limit = last.model ? window(last.model, last.agent) : undefined
   const cache = turnCache(messages, at)
-  const rate = stepRate(last)
-  return {
+  const usage: Usage = {
     tokens,
     percent: limit ? Math.round((tokens / limit) * 100) : undefined,
     ...(cache === undefined ? {} : { cache }),
-    ...(rate === undefined ? {} : { rate }),
   }
+  return Option.match(stepRate(last), { onNone: () => usage, onSome: (rate) => ({ ...usage, rate }) })
 }

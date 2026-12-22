@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import { partOf, type AssistantMessage } from "./session.ts"
 import { contextUsage, effectiveWindow, type Metered } from "./usage.ts"
 
@@ -75,7 +76,7 @@ describe("the latest turn's cache share", () => {
 
 describe("the latest step's output rate", () => {
   type Span = Metered["time"]
-  const stepWith = (output: number, reasoning: number, time: Span): Metered => ({
+  const stepWith = (output: number, reasoning: number, time?: Span): Metered => ({
     id: "a",
     type: "assistant",
     model,
@@ -84,43 +85,49 @@ describe("the latest step's output rate", () => {
   })
   const at = (messages: ReadonlyArray<Metered>) => contextUsage(messages, window(100_000))?.rate
 
+  /** The times a step can carry, each with the duration its rate is over: none where the start or the end is missing. */
+  type Timed = { readonly time?: Span; readonly over: Option.Option<number> }
+  const streamed = (created: number, firstToken: number, duration: number): Timed => ({
+    time: { created, firstToken, completed: firstToken + duration },
+    over: Option.some(duration),
+  })
+  const SPANS: ReadonlyArray<typeof streamed> = [
+    streamed,
+    (created, _, duration) => ({ time: { created, completed: created + duration }, over: Option.some(duration) }),
+    (created, firstToken) => ({ time: { created, firstToken }, over: Option.none() }),
+    (created, _, duration) => ({ time: { completed: created + duration }, over: Option.none() }),
+    streamed,
+    () => ({ over: Option.none() }),
+  ]
+  /** The first cases, their bounds pinned; every other value is drawn. */
+  const PINNED: ReadonlyArray<{ readonly total?: number; readonly duration?: number; readonly kind?: number }> = [
+    { total: 0, kind: 0 },
+    { total: 200_000, kind: 1 },
+    { duration: 0, kind: 0 },
+    { duration: 600_000, kind: 1 },
+  ]
+
   test("over generated steps, is absent exactly without output, time or positive duration, else round(tokens/seconds), finite and at least 1", () => {
     let seed = 0x2f6e2b1
-    const random = () => {
+    const below = (bound: number) => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-      return seed / 2 ** 32
+      return Math.floor((seed / 2 ** 32) * bound)
     }
-    const failures: Array<{ generated: unknown; expected: number | undefined; actual: number | undefined }> = []
-    for (let index = 0; index < 500; index++) {
-      const total = index === 0 ? 0 : index === 1 ? 200_000 : Math.floor(random() * 200_001)
-      const reasoning = total === 0 ? 0 : Math.floor(random() * (total + 1))
-      const output = total - reasoning
-      const duration = index === 2 ? 0 : index === 3 ? 600_000 : Math.floor(random() * 600_001)
-      const created = 1_000_000 + Math.floor(random() * 5000)
-      const firstToken = created + Math.floor(random() * 2000)
-      const mode = index < 4 ? index % 2 : Math.floor(random() * 6)
-      const time: Span =
-        mode === 0
-          ? { created, firstToken, completed: firstToken + duration }
-          : mode === 1
-            ? { created, completed: created + duration }
-            : mode === 2
-              ? { created, firstToken }
-              : mode === 3
-                ? { completed: created + duration }
-                : mode === 4
-                  ? { created, firstToken, completed: firstToken + duration }
-                  : undefined
-      const start = mode === 0 || mode === 4 ? firstToken : mode === 1 ? created : undefined
-      const end = mode === 2 || mode === 3 ? undefined : time?.completed
-      const seconds = start === undefined || end === undefined ? 0 : (end - start) / 1000
-      const expected = total <= 0 || start === undefined || end === undefined || seconds <= 0 ? undefined : Math.max(1, Math.round(total / seconds))
-      const actual = at([stepWith(output, reasoning, time)])
-      if (actual !== expected) failures.push({ generated: { output, reasoning, duration, mode, time }, expected, actual })
-      if (expected !== undefined && (actual === undefined || !Number.isFinite(actual) || actual < 1 || !Number.isInteger(actual)))
-        failures.push({ generated: { output, reasoning, duration, mode, time, gate: "finite whole at least 1" }, expected, actual })
-    }
-    expect(failures).toEqual([])
+    const cases = Array.from({ length: 500 }, (_, index) => {
+      const drawn = { total: below(200_001), duration: below(600_001), kind: below(SPANS.length), ...PINNED[index] }
+      const reasoning = below(drawn.total + 1)
+      const created = 1_000_000 + below(5000)
+      const { time, over } = SPANS[drawn.kind]!(created, created + below(2000), drawn.duration)
+      const expected = over.pipe(
+        Option.filter((duration) => drawn.total > 0 && duration > 0),
+        Option.map((duration) => Math.max(1, Math.round(drawn.total / (duration / 1000)))),
+      )
+      const actual = Option.fromUndefinedOr(at([stepWith(drawn.total - reasoning, reasoning, time)]))
+      return { ...drawn, reasoning, time, expected, actual }
+    })
+    expect(cases.filter(({ expected, actual }) => Option.isSome(expected) !== Option.isSome(actual))).toEqual([])
+    expect(cases.filter(({ expected, actual }) => Option.getOrElse(expected, () => 0) !== Option.getOrElse(actual, () => 0))).toEqual([])
+    expect(cases.filter(({ actual }) => Option.exists(actual, (rate) => !Number.isInteger(rate) || rate < 1))).toEqual([])
   })
 
   test("uses first output to the step's end, and the step's start to its end when first output is unknown", () => {

@@ -24,12 +24,12 @@ const USAGES: ReadonlyArray<Option.Option<Usage>> = [
     ...[0, 99, 100].map((cache) => ({ tokens: percent * 2000, percent, cache })),
   ]).map(Option.some),
   Option.some({ tokens: 64_000, cache: 0 }),
-  ...([
+  ...[
     { tokens: 84_000, percent: 42, cache: 99, rate: 84 },
     { tokens: 84_000, percent: 42, rate: 84 },
     { tokens: 64_000, cache: 0, rate: 84 },
     { tokens: 850, percent: 3, rate: 1 },
-  ] as ReadonlyArray<Usage>).map(Option.some),
+  ].map(Option.some),
 ]
 const HINTS = [
   { child: false, others: 0 },
