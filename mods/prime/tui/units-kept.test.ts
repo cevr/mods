@@ -6,7 +6,7 @@ import type { Message, Session } from "@dotfiles/opencode-subagents/family"
 import { live, subagents, type Row } from "@dotfiles/opencode-subagents/subagent-row"
 import { Array as Arr, Option } from "effect"
 import fc from "fast-check"
-import { keptUnits, shownUnits, type Batch, type Land } from "../units.ts"
+import { keptUnits, shownUnits, textOf, unitColumns, unitLine, unitsOf, type Batch, type Land, type Unit } from "../units.ts"
 import { wholeShown, wholeUnits } from "../units-whole.fixture.ts"
 
 const NOW = 10_000_000
@@ -25,6 +25,8 @@ const step = fc.oneof(
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("placed" as const), who: fc.nat() }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constantFrom("read" as const, "clock" as const, "pane" as const, "paneEnds" as const, "paneGone" as const) }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constantFrom("land" as const, "verify" as const), unit: fc.nat(12), other: fc.nat(12) }) },
+  // A batch of one to eight units and its verifier, started by the root as a verify does.
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("batch" as const), first: fc.nat(12), size: fc.integer({ min: 1, max: 8 }) }) },
 )
 type Step = typeof step extends fc.Arbitrary<infer A> ? A : never
 
@@ -114,6 +116,11 @@ function world(finished: number) {
       batches = [...batches, { batch: `unit-${each.unit}`, units: [`unit-${each.other}`, `batch-${each.unit}`] }]
       return
     }
+    if (each.kind === "batch") {
+      const batch = `cand-${batches.length}`
+      batches = [...batches, { batch, units: Array.from({ length: each.size }, (_, at) => `unit-${(each.first + at) % 13}`) }]
+      return start("root", `verifier ${batch} r1`)
+    }
     if (each.kind === "pane") panes = [...panes, { id: `pane_${count++}`, depth: 0, role: "worker", tone: "worker", unit: `worker pane-${count} r1`, state: "working", update: "types", since: now }]
     if (each.kind === "paneEnds") panes = panes.map((row, at) => Option.getOrElse(Option.map(Option.liftPredicate(row, () => at === 0), (first): Row => ({ ...first, state: "done", ended: now })), () => row))
     if (each.kind === "paneGone") panes = panes.slice(1)
@@ -125,6 +132,19 @@ function world(finished: number) {
     /** The rows with nothing kept: every session another object. */
     afresh: () => [...subagents(family(sessions.map((each) => ({ ...each }))), "root"), ...panes],
   }
+}
+
+/**
+ * One live agent is one row: every live session is on exactly one row that has a live agent. Two agents of one unit
+ * share its row, which says how many (`×2`), so with those counted the rows are as many as the live sessions.
+ */
+const oneRowEach = (rows: ReadonlyArray<Row>, shown: ReadonlyArray<Unit>) => {
+  const alive = rows.flatMap((row) => Arr.filter([row.id], () => live(row.state)))
+  const on = shown.flatMap((unit) => Arr.filter([unit.ids.filter((id) => alive.includes(id))], () => unit.active))
+  expect(on.flat().toSorted()).toEqual(alive.toSorted())
+  const shared = on.reduce((sum, ids) => sum + ids.length - 1, 0)
+  expect(on.length).toBe(alive.length - shared)
+  expect(on.every((ids) => ids.length > 0)).toBe(true)
 }
 
 describe("the units kept are the units worked out whole", () => {
@@ -140,6 +160,7 @@ describe("the units kept are the units worked out whole", () => {
           const whole = wholeUnits(afresh, lands, now, batches)
           expect(rows).toEqual(afresh)
           expect(units.front(now)).toEqual(wholeShown(whole, false))
+          oneRowEach(rows, units.front(now))
           expect(units.size).toBe(whole.length)
           expect(units.working).toEqual(whole.filter((unit) => unit.active).map((unit) => unit.name).toSorted())
           if (!deep) return
@@ -223,4 +244,84 @@ describe("what is read is the live units and the finished ones they hang under",
     })
   }
   test("the family has the live rows it says", () => expect(familyOf(100).filter((row) => live(row.state))).toHaveLength(LIVE))
+})
+
+describe("a batch's verifier is one row", () => {
+  const BATCH = "cand-1234567"
+  const row = (id: string, unit: string, state: Row["state"], extra: Partial<Row> = {}): Row => ({
+    id, depth: 0, role: "implementor", tone: "implementor", unit, state, update: `${id} says`, modelID: "claude-opus-5-5:high", ...extra,
+  })
+  const verifier = (extra: Partial<Row> = {}) =>
+    row("ver", `verifier ${BATCH} r2`, "working", { role: "verifier", tone: "verifier", modelID: "claude-opus-5-5:medium", since: NOW - 43_000, update: "Put the partial findings", ...extra })
+  /** A verifier of `size` units (the first `built` with an implementor that ended) beside `others` implementors of other units. */
+  const family = fc
+    .record({ size: fc.integer({ min: 1, max: 8 }), built: fc.nat(8), others: fc.nat(6), state: fc.constantFrom("working" as const, "waiting" as const, "blocked" as const) })
+    .map(({ size, built, others, state }) => {
+      const units = Array.from({ length: size }, (_, at) => `part-${at}`)
+      const before = [
+        ...units.slice(0, built).map((unit) => row(`impl-${unit}`, `implementor ${unit} r1 — work (lane: ${LANE}/${unit})`, "done", { ended: NOW - 60_000 })),
+        ...Array.from({ length: others }, (_, at) => row(`other-${at}`, `implementor other-${at} r1`, "working", { since: NOW - 5_000 })),
+      ]
+      return { size, others, units, batches: [{ batch: BATCH, units }], before, rows: [...before, verifier({ state })] }
+    })
+  const shownOf = (rows: ReadonlyArray<Row>, batches: ReadonlyArray<Batch>, all = false) => shownUnits(unitsOf(rows, [], NOW, batches), all)
+  const drawn = (units: ReadonlyArray<Unit>) => {
+    const cols = unitColumns(units, 160)
+    return units.map((unit) => textOf(unitLine(unit, 160, cols, Option.none())))
+  }
+
+  test("named for the batch with its count of units, the rows as many as the live agents; the units' names under it on ctrl+o", () => {
+    fc.assert(
+      fc.property(family, ({ size, others, units, batches, rows }) => {
+        const shown = shownOf(rows, batches)
+        expect(shown).toHaveLength(others + 1)
+        const lines = drawn(shown).filter((line) => line.includes("Put the partial findings"))
+        expect(lines).toHaveLength(1)
+        if (size === 1) expect(lines[0]).toStartWith("part-0 ")
+        if (size === 1) return expect(lines[0]).not.toContain("unit")
+        expect(lines[0]).toMatch(new RegExp(`^${BATCH} +●──●──◆  verify +${size} units  opus medium +43s  Put the partial findings$`))
+        const under = shownOf(rows, batches, true).filter((unit) => Option.contains(unit.parent, BATCH))
+        expect(under.map((unit) => unit.name).toSorted()).toEqual(units.toSorted())
+        // The verifier's model, time and words are said once, on its own row.
+        for (const line of drawn(under)) expect(line).toMatch(/^[├└]─ part-\d  ●──●──◆  verify$/)
+      }),
+      { seed: 1221 },
+    )
+  })
+
+  test("a batch of one reads as its unit, to the character", () => {
+    expect(drawn(shownOf([verifier()], [{ batch: BATCH, units: ["part-0"] }]))).toEqual(["part-0  ●──●──◆  verify     opus medium     43s  Put the partial findings"])
+  })
+
+  test("a unit has its own row again once an implementor of its own starts, beside its batch's", () => {
+    fc.assert(
+      fc.property(family.filter(({ size }) => size > 1), ({ others, batches, rows }) => {
+        const shown = shownOf([...rows, row("fix", "implementor part-0 r2", "working", { since: NOW })], batches)
+        expect(shown).toHaveLength(others + 2)
+        const part = Arr.findFirst(shown, (unit) => unit.name === "part-0")
+        expect(Option.getOrUndefined(Option.map(part, (unit) => [unit.id, unit.stage, unit.working]))).toEqual(["fix", "implement", 1])
+      }),
+      { seed: 1221 },
+    )
+  })
+
+  test("a unit that landed while its verifier still runs reads landed on its own row", () => {
+    const rows = [row("a", `implementor part-0 r1 (lane: ${LANE}/part-0)`, "done", { ended: NOW - 60_000 }), verifier()]
+    const units = unitsOf(rows, [{ path: `${LANE}/part-0`, at: NOW }], NOW, [{ batch: BATCH, units: ["part-0", "part-1"] }])
+    expect(units.map((unit) => [unit.name, unit.landed])).toEqual([["part-1", false], [BATCH, false], ["part-0", true]])
+  })
+
+  test("once the verifier ends, each unit has its verdict on its own row and the batch has none", () => {
+    fc.assert(
+      fc.property(family, fc.constantFrom("done" as const, "failed" as const), ({ others, units, batches, before }, state) => {
+        const rows = [...before, verifier({ state, ended: NOW - 1_000, update: "verdict: approve" })]
+        expect(shownOf(rows, batches)).toHaveLength(others)
+        const ended = unitsOf(rows, [], NOW, batches).filter((unit) => !unit.active)
+        expect(ended.map((unit) => [unit.name, unit.id, unit.stage, unit.state, unit.update]).toSorted()).toEqual(
+          units.map((unit) => [unit, "ver", "verify", state, "verdict: approve"]).toSorted(),
+        )
+      }),
+      { seed: 1221 },
+    )
+  })
 })

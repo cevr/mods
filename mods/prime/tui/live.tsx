@@ -72,7 +72,7 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   // The root alone, so a change in the family reads neither its record nor its ledger again.
   const root = createMemo(() => family().root)
   // The root's dock record (decider/dock-record.ts): the candidate batches its verifies built, a batch's verifier shown
-  // on its units' rows. The session holds it, so a TUI opened later reads it too.
+  // as one row that counts its units. The session holds it, so a TUI opened later reads it too.
   const batches = keptMemo(() => recordOf(Option.fromUndefinedOr(props.host.session(root()))).batches, Equal.equals)
   // The units as the host's ledger holds them (the orchestrate plugin's dock RPC): the workspaces its lands pushed, read
   // by any TUI opened at any time. A ledger that does not answer lands none, and its line says why.
