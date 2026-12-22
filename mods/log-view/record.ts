@@ -259,6 +259,8 @@ export const QueueItemRecord = Schema.Struct({
   unit: Schema.optionalKey(Schema.String),
   level: Schema.optionalKey(Schema.String),
   after: Schema.optionalKey(Schema.Array(Schema.String)),
+  wake: Schema.optionalKey(Schema.String),
+  commits: Schema.optionalKey(Schema.Array(Schema.String)),
   on: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   choices: Schema.optionalKey(Schema.Array(QueueChoiceRecord)),
   doneAt: Schema.optionalKey(Schema.Number),

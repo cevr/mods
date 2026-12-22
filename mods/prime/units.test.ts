@@ -87,7 +87,7 @@ describe("a unit's stage", () => {
 })
 
 describe("a unit's row", () => {
-  const unit = (name: string, stage: Unit["stage"], working: number, update: string, landed = false): Unit => ({ name, id: name, ids: [name], stage, landed, active: true, done: false, working, update, state: "working", age: Option.some(90_000), wait: Option.none(), parent: Option.none(), branch: "", model: "", effort: "" })
+  const unit = (name: string, stage: Unit["stage"], working: number, update: string, landed = false): Unit => ({ name, covers: [], id: name, ids: [name], stage, landed, active: true, done: false, working, update, state: "working", age: Option.some(90_000), wait: Option.none(), parent: Option.none(), branch: "", model: "", effort: "" })
   const units = [unit("dock-routes", "implement", 2, "running bun test"), unit("batch-7", "verify", 1, "editing"), unit("old", "verify", 0, "12 steps", true), unit("spec", "plan", 1, "reading the spec")]
   const cols = unitColumns(units, 80)
   const lines = units.map((each) => textOf(unitLine(each, 80, cols, Option.none())))

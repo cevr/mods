@@ -89,7 +89,7 @@ const placed = (item: Item, live: Live | undefined): { readonly group: Group; re
  * order. A done item drops off `linger` after it finished; a failed one stays
  * until the agent changes it.
  */
-export const board = (items: ReadonlyArray<Item>, live: ReadonlyMap<string, Live>, now: number, linger = LINGER_MS): ReadonlyArray<Row> => {
+export const board = (items: ReadonlyArray<Item>, live: Pick<ReadonlyMap<string, Live>, "get">, now: number, linger = LINGER_MS): ReadonlyArray<Row> => {
   const rows: Array<Row & { readonly order: number; readonly at?: number }> = []
   for (const item of items) {
     const place = placed(item, item.session === undefined ? undefined : live.get(item.session))

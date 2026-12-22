@@ -60,7 +60,7 @@ export function QueueSection(props: { ctx: Plugin.Context; sessionID: string }) 
   const rows = createMemo(() => {
     const current = queue()
     const items = current?.root === root() ? current.snapshot.items : []
-    return board(items, liveStates(ctx.data, root(), ctx.location, family), now())
+    return board(items, liveStates(ctx.data, root(), family, ctx.location), now())
   })
   // A click on a row answers its item, in the form the Queue tab opens (../answer.ts).
   const forms = fromContext(ctx)

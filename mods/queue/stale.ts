@@ -82,7 +82,7 @@ const linkedReason = (item: Item, facts: Facts): Option.Option<string> =>
 
 const wakeReason = (item: Item, facts: Facts): Option.Option<string> =>
   Option.map(
-    Arr.findFirst(`${item.text} ${Option.getOrElse(Option.fromNullishOr(item.detail), () => "")}`.split(/[^A-Za-z0-9]+/), (word) => facts.endedWakes.has(word)),
+    Option.filter(Option.fromNullishOr(item.wake), (wake) => facts.endedWakes.has(wake)),
     (gone) => `the wake or monitor ${gone} it names is no longer pending`,
   )
 
@@ -112,8 +112,9 @@ const untouchedReason = (item: Item, facts: Facts): Option.Option<string> => {
 /**
  * The items of a queue that look stale, in the queue's order, each with the
  * first reason that holds: its subagent ended or is gone while it still runs
- * or waits; a wake or monitor it names ended; a needs-you item with no open
- * question; untouched past UNTOUCHED_MS. Done items never are.
+ * or waits; its `wake` ended; one of its `commits` is not on the default
+ * branch past the threshold; a needs-you item with no open question; untouched
+ * past UNTOUCHED_MS. Done items never are.
  */
 export const staleOf = (items: ReadonlyArray<Item>, facts: Facts): ReadonlyArray<Stale> =>
   Arr.flatMap(items, (item): ReadonlyArray<Stale> => {
@@ -126,15 +127,8 @@ export const staleOf = (items: ReadonlyArray<Item>, facts: Facts): ReadonlyArray
     )
   })
 
-/** A word that names a commit: 7 to 40 hex, with a digit and a letter (so neither a hex word nor a number). */
-const COMMIT = /\b[0-9a-f]{7,40}\b/g
-const isCommit = (word: string): boolean => /\d/.test(word) && /[a-f]/.test(word)
-
-/** An item's words: its text and its detail. */
-const wordsOf = (item: Item): string => `${item.text} ${Option.getOrElse(Option.fromNullishOr(item.detail), () => "")}`
-
 /** The commits an item names, in order. */
-const commitsOf = (item: Item): ReadonlyArray<string> => Arr.filter([...wordsOf(item).matchAll(COMMIT)].map((match) => match[0]), isCommit)
+const commitsOf = (item: Item): ReadonlyArray<string> => Option.getOrElse(Option.fromNullishOr(item.commits), Arr.empty)
 
 /** The commits the open items name, once each, in the queue's order: what the sweep asks orchestrate about. */
 export const hashesOf = (items: ReadonlyArray<Item>): ReadonlyArray<string> => Arr.dedupe(items.filter((item) => item.state !== "done").flatMap(commitsOf))

@@ -245,6 +245,8 @@ export class Service extends Context.Service<
      * logs it and warns on a sick or silent digest; it never counts toward the build's health.
      */
     readonly digest: Effect.Effect<Option.Option<string>>
+    /** The address `digest` asks, for the warning about a silent page. */
+    readonly digestPage: string
     /**
      * The session environment the restart gives the service (`session-env.ts` `sessionHeal`): the
      * line that says which names it added, or why not. The handoff logs it before the restart.

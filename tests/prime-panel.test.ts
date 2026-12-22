@@ -22,10 +22,10 @@ const fork = process.env.OPENCODE_DEV
 if (!fork) console.warn("tests/prime-panel.test.ts: skipped. Set OPENCODE_DEV to the fork to run it.")
 
 const LANES = [
-  { role: "implementor", unit: "Corpus HP r1" },
-  { role: "implementor", unit: "EX3 later clauses r1" },
-  { role: "verifier", unit: "Corpus MD r2" },
-  { role: "verifier", unit: "port phase d r1" },
+  { role: "implementor", unit: "corpus-hp" },
+  { role: "implementor", unit: "ex3-later-clauses" },
+  { role: "verifier", unit: "corpus-md" },
+  { role: "verifier", unit: "port-phase-d" },
   { role: "general", unit: "Fold the MONO1 IR-G pass" },
 ]
 const NAMES = ["subagents", "tick", "jobs", "automations"] as const
@@ -78,7 +78,7 @@ function expectSubagents(wide: Shown, narrow: Shown) {
   // The columns line up: every track starts in one column.
   expect(new Set(LANES.map(({ unit }) => (rows.find((each) => each.includes(unit)) ?? "").search(/[●◆○]──/))).size).toBe(1)
   // The time moves on with the clock, the row redrawn in place.
-  const time = (frame?: Panel) => lane(frame?.rows.find((each) => each.includes("Corpus HP")) ?? "")?.[4] ?? ""
+  const time = (frame?: Panel) => lane(frame?.rows.find((each) => each.includes("corpus-hp")) ?? "")?.[4] ?? ""
   expect(time(wide.subagents)).toMatch(/^\d+s$/)
   expect(time(wide.tick)).toMatch(/^\d+s$/)
   expect(Number.parseInt(time(wide.tick), 10)).toBeGreaterThan(Number.parseInt(time(wide.subagents), 10))

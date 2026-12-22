@@ -2,6 +2,7 @@
 // (@dotfiles/decider/sabbath: 15 minutes before Friday's sunset to 15 minutes after Saturday's); here, how a call reads
 // it. Over the rest a call is refused with SabbathRest. The place is the one configured by the Sabbath mod, read
 // through currentPlace() in @dotfiles/decider/sabbath.
+import { dateFormat } from "@dotfiles/decider/date-format"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { AFTER_MS, currentPlace, Place, rest } from "@dotfiles/decider/sabbath"
 import { Schema } from "effect"
@@ -13,15 +14,10 @@ const margin = (ms: number): string => {
   return `${ms} ms`
 }
 
+const dayClockIn = dateFormat("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false })
+
 /** A time as the place reads it: `Sat 17:38`. */
-export const local = (t: number, place: Place = currentPlace()) =>
-  new Intl.DateTimeFormat("en-US", {
-    timeZone: place.timeZone,
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(t)
+export const local = (t: number, place: Place = currentPlace()) => dayClockIn(place.timeZone).format(t)
 
 /** When agent work resumes, if `t` falls in the rest; undefined when work may run. */
 export const resumesAt = (t: number, place: Place = currentPlace()): number | undefined => {

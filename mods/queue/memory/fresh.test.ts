@@ -166,9 +166,9 @@ describe("the sweep", () => {
     }),
   )
 
-  sweepTest("a monitor seen pending and pending no more makes the item naming it stale", (world) =>
+  sweepTest("a monitor seen pending and pending no more makes the item whose wake it is stale", (world) =>
     Effect.gen(function* () {
-      yield* write("ses_root", [{ id: "ci", text: "Wait for CI", state: "waiting", at: "2099-01-01T00:00:00Z", detail: "monitor w0ab12c" }])
+      yield* write("ses_root", [{ id: "ci", text: "Wait for CI", state: "waiting", wake: "w0ab12c" }])
       world.wakes = Option.some(new Map([["ses_root", ["w0ab12c"]]]))
       yield* active(world, ["ses_root"])
       expect(yield* sweep).toEqual([])
@@ -223,14 +223,14 @@ describe("work not on the default branch, from orchestrate", () => {
       Effect.gen(function* () {
         answering(world)
         yield* write("ses_root", [
-          { id: "land", text: "land c0ffee1 after review", state: "next" },
-          { id: "ok", text: "watch abc1234 deploy", state: "waiting", owner: "other", at: "2099-01-01T00:00:00Z" },
+          { id: "land", text: "land it after review", state: "next", commits: ["c0ffee1"] },
+          { id: "ok", text: "watch the deploy", state: "waiting", owner: "other", at: "2099-01-01T00:00:00Z", commits: ["abc1234"] },
         ])
         yield* active(world, ["ses_root"])
         expect(yield* sweep).toEqual([{ sessionID: "ses_root", stale: ["land"], open: 2, woke: true }])
         expect(world.asked).toEqual([["ses_root", ["c0ffee1", "abc1234"]]])
         expect(world.notes.map((note) => note.description)).toEqual(["Queue check: 1 stale of 2 open, 1 not on main"])
-        expect(texts(world).split("\n").slice(1, 6)).toEqual(["This item looks stale:", `- land [next]: land c0ffee1 after review (it names commit c0ffee1, ${WHY})`, ...LINES])
+        expect(texts(world).split("\n").slice(1, 6)).toEqual(["This item looks stale:", `- land [next]: land it after review (it names commit c0ffee1, ${WHY})`, ...LINES])
         // Within the gap nothing is asked, of the queue or of orchestrate.
         yield* later(GAP_MS - 1)
         expect(yield* sweep).toEqual([])
@@ -255,7 +255,7 @@ describe("work not on the default branch, from orchestrate", () => {
 
   sweepTest("without orchestrate's answer the sweep is as before: an item naming a commit is not stale for it", (world) =>
     Effect.gen(function* () {
-      yield* write("ses_root", [{ id: "land", text: "land c0ffee1", state: "next" }])
+      yield* write("ses_root", [{ id: "land", text: "land it", state: "next", commits: ["c0ffee1"] }])
       yield* active(world, ["ses_root"])
       expect(yield* sweep).toEqual([])
       expect(world.asked).toEqual([["ses_root", ["c0ffee1"]]])

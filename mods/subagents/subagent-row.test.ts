@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import type { Call, Latch, Message, Part, Session } from "./family.ts"
 import { columns, format } from "./line.ts"
-import { heldOf, latchUpdate, rows, subagents, visible, type Row } from "./subagent-row.ts"
+import { heldOf, latchUpdate, rows, stepped, subagents, visible, type Row } from "./subagent-row.ts"
 
 const call = (tool: string, input: Record<string, unknown>, over: Partial<Call> = {}): Call => ({
   type: "call",
@@ -64,6 +64,22 @@ describe("a row's role, unit and order", () => {
       ["i1", 1, "worker", "worker", "Read the parser"],
       ["v", 0, "verifier", "verifier", "Check CSV quoting"],
     ])
+  })
+
+  test("a child a kernel cell started shows its call's step, as one started directly does", () => {
+    const started = launch("i", { description: "Fold it" }, { step: { unit: "run-state", round: 1 } })
+    const cell = call("kernel", { code: "start it" }, { calls: [started] })
+    const world = family(session("root", { messages: [step([cell])] }), session("i", { parentID: "root", agent: "implementor", title: "Fold it", time: { created: 1 }, running: true }))
+    expect(subagents(world, "root").map((row) => row.unit)).toEqual(["run-state r1 — Fold it"])
+  })
+
+  test("a child whose start is not loaded shows the step it is given; one whose start is loaded keeps its call's", () => {
+    const child = (id: string, created: number) => session(id, { parentID: "root", agent: "implementor", title: "Fold it", time: { created }, running: true })
+    const world = family(session("root", { messages: [step([launch("seen", { description: "Fold it" }, { step: { unit: "run-state", round: 2 } })])] }), child("seen", 1), child("unseen", 2), child("plain", 3))
+    const steps = new Map(["seen", "unseen"].map((id) => [id, { role: "implementor", unit: "ledger", round: 1 }]))
+    const read = () => stepped(world, subagents(world, "root"), steps)
+    expect(read().map((row) => row.unit)).toEqual(["run-state r2 — Fold it", "ledger r1 — Fold it", "Fold it"])
+    expect(read()[1]).toBe(read()[1]!)
   })
 
   test("a reused child shows the step and description of its newest call", () => {

@@ -36,9 +36,13 @@ describe("staleOf", () => {
     ])
   })
 
-  test("an item naming a wake or monitor that ended is stale", () => {
-    const items = [item("ci", "waiting", { detail: "monitor w0ab12c on CI" }), item("other", "waiting", { text: "watching w9zz99z" })]
-    expect(reasons(items, { touched: { ci: NOW, other: NOW }, endedWakes: new Set(["w0ab12c"]) })).toEqual([
+  test("an item whose wake field names a wake or monitor that ended is stale; one that only says it in its words is not checked", () => {
+    const items = [
+      item("ci", "waiting", { wake: "w0ab12c" }),
+      item("other", "waiting", { wake: "w9zz99z" }),
+      item("words", "waiting", { text: "watching w0ab12c", detail: "monitor w0ab12c on CI" }),
+    ]
+    expect(reasons(items, { touched: { ci: NOW, other: NOW, words: NOW }, endedWakes: new Set(["w0ab12c"]) })).toEqual([
       ["ci", "the wake or monitor w0ab12c it names is no longer pending"],
     ])
   })
@@ -116,18 +120,18 @@ describe("noteOf", () => {
 describe("work not on the default branch", () => {
   const WHY = "not on main: 2 commits not there, committed 9 h ago; land it, or mark it superseded or dropped"
 
-  test("the commits an open item names: 7 to 40 hex with a digit and a letter, from its text and detail, once each; a done item's, a word or a number are not", () => {
+  test("the commits the open items name in their commits field, once each; a done item's, or one only in an item's words, are not", () => {
     const items = [
-      item("land", "next", { text: "land c0ffee1 then abc1234def", detail: "from c0ffee1; see PR 1234567" }),
-      item("word", "waiting", { text: "deadbeef cafebabe" }),
-      item("old", "done", { text: "beef123 landed" }),
-      item("full", "running", { detail: "head 0123456789abcdef0123456789abcdef01234567" }),
+      item("land", "next", { commits: ["c0ffee1", "abc1234def"] }),
+      item("words", "waiting", { text: "land beef124", detail: "from beef125" }),
+      item("old", "done", { commits: ["beef123"] }),
+      item("full", "running", { commits: ["c0ffee1", "0123456789abcdef0123456789abcdef01234567"] }),
     ]
     expect(hashesOf(items)).toEqual(["c0ffee1", "abc1234def", "0123456789abcdef0123456789abcdef01234567"])
   })
 
   test("an item naming a commit that is not on main past the threshold is stale, with why and what to do; once restated after a note it is not again", () => {
-    const items = [item("land", "next", { text: "land c0ffee1" }), item("other", "next", { text: "unrelated" })]
+    const items = [item("land", "next", { commits: ["c0ffee1"] }), item("other", "next", { text: "land c0ffee1" })]
     const touched = { land: NOW - HOUR, other: NOW - HOUR }
     expect(reasons(items, { touched, unlanded: new Map([["c0ffee1", WHY]]) })).toEqual([["land", `it names commit c0ffee1, ${WHY}`]])
     expect(reasons(items, { touched, unlanded: new Map([["c0ffee1", WHY]]), acknowledged: new Set(["land"]) })).toEqual([])

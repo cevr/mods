@@ -37,14 +37,15 @@
 //   opens, timed since it latched. A cancelled latch reads cancelled, a
 //   failed one failed.
 // The time is how long it has been in that state, not since it started.
+import { dateFormat } from "./date-format.ts"
 import { isStep } from "@dotfiles/opencode-orchestrate/described"
 import { canonical, firstSentence, lastHeard, lastSentence, liveCall, once, running, runningUpdate, sayings, waiting, waits } from "./activity.ts"
 import { unwrap } from "./envelope.ts"
-import type { Call, Family, Latch, Lifecycle, Message, Session } from "./family.ts"
+import type { Call, Family, Latch, Lifecycle, Message, Session, StepShown } from "./family.ts"
 import { modelName, type ModelName } from "./model.ts"
 import { fields, is } from "./same.ts"
 import { label } from "./shell.ts"
-import { answered, childrenOf, waitingForWake, worksNow, type Answered, type Works } from "./works.ts"
+import { answered, childrenOf, waitingForWake, worksNow, type Answered } from "./works.ts"
 
 /**
  * How a subagent stands. `working`, `waiting` and `latched` are live (see
@@ -246,9 +247,18 @@ export function order(family: Family, rootSessionID: string): ReadonlyArray<{ re
   return walk(rootSessionID, new Set([rootSessionID]), 0)
 }
 
+/** The calls a message's step made in order, each with the step's call that made it: itself, or the kernel cell it ran in. */
+const callsOf = (message: Message): ReadonlyArray<{ readonly call: Call; readonly by: Call }> => {
+  if (message.type !== "assistant") return []
+  return message.parts.flatMap((part) => {
+    if (part.type !== "call") return []
+    return [part, ...(part.calls ?? [])].map((call) => ({ call, by: part }))
+  })
+}
+
 type Launch = { readonly call?: Call; readonly notice?: Extract<Message, { type: "notice" }> }
 
-/** Each child's launch in a parent's messages, by child id: read once per messages list, not once per child. */
+/** Each child's launch in a parent's messages (its own call or a kernel cell's), by child id: read once per messages list, not once per child. */
 const launches = once((parent: ReadonlyArray<Message>): ReadonlyMap<string, Launch> => {
   const by = new Map<string, { call?: Call; notice?: Extract<Message, { type: "notice" }> }>()
   const of = (child: string) => {
@@ -260,12 +270,11 @@ const launches = once((parent: ReadonlyArray<Message>): ReadonlyMap<string, Laun
     return found
   }
   for (const message of parent) {
-    if (message.type === "assistant")
-      for (const part of message.parts) {
-        const child = part.type === "call" && canonical(part.tool) === "subagent" ? part.metadata.sessionID : undefined
-        // The newest call wins: a reused child works on its latest description.
-        if (part.type === "call" && typeof child === "string") of(child).call = part
-      }
+    for (const { call } of callsOf(message)) {
+      const child = canonical(call.tool) === "subagent" ? call.metadata.sessionID : undefined
+      // The newest call wins: a reused child works on its latest description.
+      if (typeof child === "string") of(child).call = call
+    }
     if (message.type === "notice") of(message.childID).notice = message
   }
   return by
@@ -273,6 +282,22 @@ const launches = once((parent: ReadonlyArray<Message>): ReadonlyMap<string, Laun
 
 /** The parent's newest subagent call that runs `child`, and the parent's stop notice for it. */
 const launch = (parent: ReadonlyArray<Message>, child: string): Launch => launches(parent).get(child) ?? {}
+
+/** The children one message names: its subagent calls' and its stop notice's. */
+const childrenNamed = once((message: Message): ReadonlyArray<string> => [...launches([message]).keys()])
+
+/** The children whose launch in a parent's messages is another in `next` than in `was`, read from the messages that changed. */
+export function launchesChanged(was: ReadonlyArray<Message>, next: ReadonlyArray<Message>): ReadonlySet<string> {
+  const changed = new Set<string>()
+  if (was === next) return changed
+  const [before, after] = [launches(was), launches(next)]
+  for (let at = 0; at < Math.max(was.length, next.length); at++) {
+    if (was[at] === next[at]) continue
+    for (const child of [was[at], next[at]].flatMap((message) => (message && childrenNamed(message)) || []))
+      if (before.get(child)?.call !== after.get(child)?.call || before.get(child)?.notice !== after.get(child)?.notice) changed.add(child)
+  }
+  return changed
+}
 
 /** The agent its newest step that names one ran as. */
 function stepAgent(messages: ReadonlyArray<Message>): string | undefined {
@@ -309,15 +334,11 @@ type Pending = { readonly what: string; readonly by?: Call; readonly child: stri
 const backgroundCalls = once((messages: ReadonlyArray<Message>): ReadonlyArray<{ readonly call: Call; readonly by: Call }> => {
   const out: Array<{ readonly call: Call; readonly by: Call }> = []
   for (const message of messages) {
-    if (message.type !== "assistant") continue
-    for (const part of message.parts) {
-      if (part.type !== "call") continue
-      for (const call of [part, ...(part.calls ?? [])]) {
-        if (call.status !== "completed") continue
-        const tool = canonical(call.tool)
-        const named = tool === "shell" ? call.metadata.shellID : tool === "subagent" ? call.metadata.sessionID : undefined
-        if (typeof named === "string") out.push({ call, by: part })
-      }
+    for (const { call, by } of callsOf(message)) {
+      if (call.status !== "completed") continue
+      const tool = canonical(call.tool)
+      const named = tool === "shell" ? call.metadata.shellID : tool === "subagent" ? call.metadata.sessionID : undefined
+      if (typeof named === "string") out.push({ call, by })
     }
   }
   return out
@@ -332,9 +353,9 @@ const backgroundCalls = once((messages: ReadonlyArray<Message>): ReadonlyArray<{
  * call's record lost) reads by the registry's own words; a working child no
  * call names, by its title.
  */
-function pendingWork(session: Session, children: ReadonlyArray<Session>, works: (id: string) => Works | undefined): ReadonlyArray<Pending> {
+function pendingWork(session: Session, atWork: ReadonlyArray<Session>): ReadonlyArray<Pending> {
   const shells = new Map(session.shells.map((shell) => [shell.id, shell]))
-  const busy = new Map(children.filter((child) => works(child.id) !== undefined).map((child) => [child.id, child]))
+  const busy = new Map(atWork.map((child) => [child.id, child]))
   const named = new Set<string>()
   const of = (call: Call): Omit<Pending, "by"> | undefined => {
     if (call.status !== "completed") return undefined
@@ -426,13 +447,14 @@ function waitingUpdate(messages: ReadonlyArray<Message>, pendings: ReadonlyArray
   return `${first.what}${pendings.length > 1 ? ` +${pendings.length - 1}` : ""}`
 }
 
+const clockIn = dateFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+const dayIn = dateFormat("en-US", { weekday: "short", year: "numeric", month: "2-digit", day: "2-digit" })
+const weekdayIn = dateFormat("en-US", { weekday: "short" })
+
 /** A clock time, `14:30`, in `timeZone` (the host's own by default). */
-const clock = (ms: number, timeZone: string | undefined) =>
-  new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(timeZone === undefined ? {} : { timeZone }) }).format(ms)
-const day = (ms: number, timeZone: string | undefined) =>
-  new Intl.DateTimeFormat("en-US", { weekday: "short", year: "numeric", month: "2-digit", day: "2-digit", ...(timeZone === undefined ? {} : { timeZone }) }).format(ms)
-const weekday = (ms: number, timeZone: string | undefined) =>
-  new Intl.DateTimeFormat("en-US", { weekday: "short", ...(timeZone === undefined ? {} : { timeZone }) }).format(ms)
+const clock = (ms: number, timeZone: string | undefined) => clockIn(timeZone).format(ms)
+const day = (ms: number, timeZone: string | undefined) => dayIn(timeZone).format(ms)
+const weekday = (ms: number, timeZone: string | undefined) => weekdayIn(timeZone).format(ms)
 
 /**
  * What a latched row says: what holds it and when it opens, `pace · opens
@@ -452,6 +474,11 @@ export function latchUpdate(latch: Latch, timeZone?: string): string {
   return `${what} · opens ${sameDay ? "" : `${weekday(latch.opensAt, timeZone)} `}${clock(latch.opensAt, timeZone)}`
 }
 
+const stepLabel = (agent: string, description: string, { role = "", unit, round }: StepShown): string => {
+  const named = [role, `${unit} r${round}`].slice(Number(isStep(agent) || !role)).join(" ")
+  return [named, description].filter((words) => words !== "").join(" — ")
+}
+
 /**
  * The row's role and unit: the agent, and what its call's `step` names,
  * `<unit> r<N>` with the description after it; an agent that is not a role (an
@@ -459,12 +486,45 @@ export function latchUpdate(latch: Latch, timeZone?: string): string {
  * its description as written.
  */
 function roleAndUnit(agent: string, description: string, step: Call["step"]): { readonly role: string; readonly unit?: string } {
-  if (step) {
-    const { role = "", unit, round } = step
-    const named = [role, `${unit} r${round}`].slice(Number(isStep(agent) || !role)).join(" ")
-    return { role: agent, unit: [named, description].filter((words) => words !== "").join(" — ") }
-  }
+  if (step) return { role: agent, unit: stepLabel(agent, description, step) }
   return { role: agent, ...(description ? { unit: description } : {}) }
+}
+
+/** A row with its step's words, by the row it was made from: the same row and words are the same object. */
+const relabelled = new WeakMap<Row, Row>()
+
+const labelled = (row: Row, unit: string): Row => {
+  const last = relabelled.get(row)
+  if (last?.unit === unit) return last
+  const next = { ...row, unit }
+  relabelled.set(row, next)
+  return next
+}
+
+/** Whether `messages` hold the start of `child` with its step. */
+export const startIn = (messages: ReadonlyArray<Message>, child: string): boolean => Boolean(launch(messages, child).call?.step)
+
+/** Whether the messages read of the family's root, which starts every child the ledger has a step for, hold a child's start with its step. */
+export function startLoaded(family: Family): (child: string) => boolean {
+  const roots = family.sessions.filter((session) => session.id === family.root)
+  return (child) => roots.some((root) => startIn(root.messages, child))
+}
+
+/**
+ * The rows with each child's step from `steps` (by its session) where the messages read do not hold the call that
+ * started it: a view opened later loads only the newest ones, and the child's title names no unit.
+ */
+export function stepped(family: Family, rows: ReadonlyArray<Row>, steps: ReadonlyMap<string, StepShown>): ReadonlyArray<Row> {
+  if (steps.size === 0) return rows
+  const loaded = startLoaded(family)
+  return rows.map((row) => steppedRow(row, steps, loaded))
+}
+
+/** One row of `stepped`. */
+export function steppedRow(row: Row, steps: ReadonlyMap<string, StepShown>, loaded: (child: string) => boolean): Row {
+  const step = steps.get(row.id)
+  if (!step || loaded(row.id)) return row
+  return labelled(row, stepLabel(row.role, row.unit, step))
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`
@@ -514,119 +574,127 @@ type AnyWait = { readonly on: Wait["on"]; readonly what?: string; readonly until
 const sameWait = fields<AnyWait>({ on: is(), what: is(), until: is(), id: is() })
 const sameModel = fields<ModelName>({ name: is(), version: is(), fast: is() })
 /** Whether two rows say the same: a field added to `Row` fails typecheck here until it is compared too. */
-const sameRow = fields<Row>({
+export const sameRow = fields<Row>({
   id: is(), depth: is(), role: is(), tone: is(), modelID: is(), unit: is(), state: is(), update: is(),
   since: is(), heard: is(), ended: is(), elapsed: is(), quiet: is(), parent: is(),
   model: (a, b) => a === b || Boolean(a && b && sameModel(a, b)),
   wait: (a, b) => a === b || Boolean(a && b && sameWait(a, b)),
 })
 
+/** What a row reads of its family beside its own session. */
+export type Around = {
+  /** How a session works now. */
+  readonly works: ReturnType<typeof worksNow>
+  /** The sessions under one that work now, in the family's order. */
+  readonly atWork: (id: string) => ReadonlyArray<Session>
+  /** A session's messages, none for one the family does not hold. */
+  readonly messages: (id: string) => ReadonlyArray<Message>
+}
+
+/** The family's rows (`rowIn`), in `order`. */
+function rowsOf(family: Family, rootSessionID: string, options: ReadOptions): ReadonlyArray<Row> {
+  const works = worksNow(family)
+  const byID = new Map(family.sessions.map((session) => [session.id, session]))
+  const children = childrenOf(family.sessions)
+  const around: Around = {
+    works,
+    atWork: (id) => (children.get(id) ?? []).filter((child) => works(child.id) !== undefined),
+    messages: (id) => byID.get(id)?.messages ?? [],
+  }
+  return order(family, rootSessionID).map((placed) => rowIn(around, placed, options))
+}
+
 /**
- * The family's rows, each kept while nothing it reads changes. A session is one object while it says the same
+ * One subagent's row, kept while nothing it reads changes. A session is one object while it says the same
  * (solid/reader.ts), and a stopped row reads only it and its launch, so a finished subagent's row is worked out once.
  * Any other row is worked out again, and stays the object it was while it says the same.
  */
-function rowsOf(family: Family, rootSessionID: string, options: ReadOptions): ReadonlyArray<Row> {
-  const now = worksNow(family)
-  const byID = new Map(family.sessions.map((session) => [session.id, session]))
-  const worded = wordedRow(family, options)
-  const settled = (row: Row): Row => {
-    if (!live(row.state) || now(row.id)) return row
-    return atRest(row)
-  }
-  return order(family, rootSessionID).map((placed): Row => {
-    const { session, depth } = placed
-    const parent = session.parentID ? (byID.get(session.parentID)?.messages ?? []) : []
-    const found = launch(parent, session.id)
-    const read: Read = { depth, call: found.call, notice: found.notice, works: now(session.id), timeZone: options.timeZone }
-    const last = stood.get(session)
-    if (last?.stopped && sameRead(last.read, read)) return last.row
-    const words = worded(placed, found)
-    const next = settled(words)
-    const stopped = !live(words.state)
-    if (last && sameRow(last.row, next)) {
-      stood.set(session, { read, stopped, row: last.row })
-      return last.row
-    }
-    stood.set(session, { read, stopped, row: next })
-    return next
-  })
+export function rowIn(around: Around, placed: { readonly session: Session; readonly depth: number }, options: ReadOptions = {}): Row {
+  const { session, depth } = placed
+  const works = around.works(session.id)
+  const found = launch(around.messages(session.parentID ?? ""), session.id)
+  const read: Read = { depth, call: found.call, notice: found.notice, works, timeZone: options.timeZone }
+  const last = stood.get(session)
+  if (last?.stopped && sameRead(last.read, read)) return last.row
+  const words = wordedRow(around, placed, found, options)
+  const stopped = !live(words.state)
+  let row = words
+  if (!stopped && !works) row = atRest(words)
+  if (last && sameRow(last.row, row)) row = last.row
+  stood.set(session, { read, stopped, row })
+  return row
 }
 
-/** A placed session's row in its own words, before the host's live state settles it (`rowsOf`). */
-function wordedRow(family: Family, options: ReadOptions): (placed: { readonly session: Session; readonly depth: number }, found: Launch) => Row {
-  const children = childrenOf(family.sessions)
-  const now = worksNow(family)
-  return ({ session, depth }, found) => {
-    const input = found.call?.input ?? {}
-    const described = typeof input.description === "string" ? input.description.trim() : ""
-    const agent = session.agent ?? stepAgent(session.messages) ?? (typeof input.agent === "string" ? input.agent : "subagent")
-    const { role, unit } = roleAndUnit(agent, described, found.call?.step)
-    const model = modelName(session.model)
-    const busy = session.time.busy ?? session.time.created
-    const heard = lastHeard(session.messages)
-    const base = {
-      id: session.id,
-      depth,
-      role,
-      tone: tone(role),
-      ...(model === undefined ? {} : { model }),
-      modelID: session.model,
-      unit: unit || session.title || "subagent",
-      parent: session.parentID,
-    }
-    const timed = (since: number) => ({ since, ...(heard === undefined ? {} : { heard }) })
-    const pendings = () => pendingWork(session, children.get(session.id) ?? [], now)
-    if (answered(session)) return ownedRow(session, session.lifecycle, base, options, timed, pendings)
-    const works = now(session.id)
-    const permission = session.permissions[0]
-    if (permission !== undefined)
-      return { ...base, state: "blocked", update: `permission: ${permission}`.trim(), wait: { on: "you", what: `permission ${permission}`.trim() }, ...timed(busy) }
-    const question = session.questions[0]
-    if (question !== undefined) return { ...base, state: "blocked", update: `question: ${question}`, wait: { on: "you", what: question }, ...timed(busy) }
-    if (works === "running") {
-      const call = liveCall(session.messages)
-      const update = runningUpdate(session.messages)
-      if (call && waiting(call)) return { ...base, state: "waiting", update, wait: { on: "shell" }, ...timed(call.started ?? busy) }
-      return { ...base, state: "working", update, ...timed(workingSince(session.messages, busy)) }
-    }
-    // A latched child has never run: its latch says how it stands until it opens.
-    const latch = session.latch
-    if (works === "latched" && latch !== undefined)
-      return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), wait: heldWait(latch), since: latch.at }
-    if (latch !== undefined && session.time.busy === undefined && session.outcome === undefined) {
-      if (latch.cancelledAt !== undefined) return { ...base, state: "cancelled", update: "", ended: latch.cancelledAt }
-      if (latch.failed !== undefined)
-        return { ...base, state: "failed", update: firstSentence(latch.failed), ended: session.time.updated ?? latch.at }
-    }
-    if (works === "waiting") {
-      const pending = pendings()
-      const idle = session.time.idle
-      const since = idle !== undefined && idle >= busy ? idle : (heard ?? busy)
-      const update = waitingText(session, pending)
-      return {
-        ...base,
-        state: "waiting",
-        update: continuationUpdate(update, session.outcome === "failed" || session.execution?.kind === "failed"),
-        wait: waitOf(pending),
-        ...timed(since),
-      }
-    }
-    if (session.execution?.kind === "undetermined") {
-      return {
-        ...base, state: "waiting", wait: { on: "host" },
-        update: "Undetermined: a step failed; its background command ended; the host does not say whether a result is still to be delivered",
-        ...timed(session.execution.at),
-      }
-    }
-    const end = ending(session, found)
-    const steps = stepCount(session.messages)
-    // The symbol says how it ended (line.ts); the words say only what more there is.
-    const update = end.state === "done" ? plural(steps, "step") : (end.why || "")
-    const row = { ...base, state: end.state, update, ...(end.at === undefined ? {} : { ended: end.at }) }
-    if (end.state === "idle" && found.notice) return { ...row, heard: found.notice.at }
-    return row
+/** A placed session's row in its own words, before the host's live state settles it (`rowIn`). */
+function wordedRow(around: Around, { session, depth }: { readonly session: Session; readonly depth: number }, found: Launch, options: ReadOptions): Row {
+  const input = found.call?.input ?? {}
+  const described = typeof input.description === "string" ? input.description.trim() : ""
+  const agent = session.agent ?? stepAgent(session.messages) ?? (typeof input.agent === "string" ? input.agent : "subagent")
+  const { role, unit } = roleAndUnit(agent, described, found.call?.step)
+  const model = modelName(session.model)
+  const busy = session.time.busy ?? session.time.created
+  const heard = lastHeard(session.messages)
+  const base = {
+    id: session.id,
+    depth,
+    role,
+    tone: tone(role),
+    ...(model === undefined ? {} : { model }),
+    modelID: session.model,
+    unit: unit || session.title || "subagent",
+    parent: session.parentID,
   }
+  const timed = (since: number) => ({ since, ...(heard === undefined ? {} : { heard }) })
+  const pendings = () => pendingWork(session, around.atWork(session.id))
+  if (answered(session)) return ownedRow(session, session.lifecycle, base, options, timed, pendings)
+  const works = around.works(session.id)
+  const permission = session.permissions[0]
+  if (permission !== undefined)
+    return { ...base, state: "blocked", update: `permission: ${permission}`.trim(), wait: { on: "you", what: `permission ${permission}`.trim() }, ...timed(busy) }
+  const question = session.questions[0]
+  if (question !== undefined) return { ...base, state: "blocked", update: `question: ${question}`, wait: { on: "you", what: question }, ...timed(busy) }
+  if (works === "running") {
+    const call = liveCall(session.messages)
+    const update = runningUpdate(session.messages)
+    if (call && waiting(call)) return { ...base, state: "waiting", update, wait: { on: "shell" }, ...timed(call.started ?? busy) }
+    return { ...base, state: "working", update, ...timed(workingSince(session.messages, busy)) }
+  }
+  // A latched child has never run: its latch says how it stands until it opens.
+  const latch = session.latch
+  if (works === "latched" && latch !== undefined)
+    return { ...base, state: "latched", update: latchUpdate(latch, options.timeZone), wait: heldWait(latch), since: latch.at }
+  if (latch !== undefined && session.time.busy === undefined && session.outcome === undefined) {
+    if (latch.cancelledAt !== undefined) return { ...base, state: "cancelled", update: "", ended: latch.cancelledAt }
+    if (latch.failed !== undefined)
+      return { ...base, state: "failed", update: firstSentence(latch.failed), ended: session.time.updated ?? latch.at }
+  }
+  if (works === "waiting") {
+    const pending = pendings()
+    const idle = session.time.idle
+    const since = idle !== undefined && idle >= busy ? idle : (heard ?? busy)
+    const update = waitingText(session, pending)
+    return {
+      ...base,
+      state: "waiting",
+      update: continuationUpdate(update, session.outcome === "failed" || session.execution?.kind === "failed"),
+      wait: waitOf(pending),
+      ...timed(since),
+    }
+  }
+  if (session.execution?.kind === "undetermined") {
+    return {
+      ...base, state: "waiting", wait: { on: "host" },
+      update: "Undetermined: a step failed; its background command ended; the host does not say whether a result is still to be delivered",
+      ...timed(session.execution.at),
+    }
+  }
+  const end = ending(session, found)
+  const steps = stepCount(session.messages)
+  // The symbol says how it ended (line.ts); the words say only what more there is.
+  const update = end.state === "done" ? plural(steps, "step") : (end.why || "")
+  const row = { ...base, state: end.state, update, ...(end.at === undefined ? {} : { ended: end.at }) }
+  if (end.state === "idle" && found.notice) return { ...row, heard: found.notice.at }
+  return row
 }
 
 /**

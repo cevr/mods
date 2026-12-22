@@ -94,7 +94,7 @@ seeded("LOST3: the queue plugin's staleness check tells the orchestrator of the 
     yield* run.world.until(run.settled, 60_000)
     run.memory.rifts.rifts.set(ORPHAN, { ...MemoryRifts.clean(ORPHAN, "feat/orphan"), head: "0fa0fa0fa" })
     run.workGit.heads.set("0fa0fa0fa", { onMain: OnMain.cases.Absent.make({ missing: ["0fa0fa0fa", "0fb"], own: ["0fa0fa0fa", "0fb"], subject: "orphan work" }), at: Option.some(run.world.now() - 48 * HOUR) })
-    yield* run.probe(root, "queue", { set: [{ id: "orphan", text: "land 0fa0fa0fa (orphan work)", state: "next" }] })
+    yield* run.probe(root, "queue", { set: [{ id: "orphan", text: "land the orphan work", state: "next", commits: ["0fa0fa0fa"] }] })
     const noted = () =>
       run.world
         .messages(root)
@@ -103,7 +103,7 @@ seeded("LOST3: the queue plugin's staleness check tells the orchestrator of the 
         .filter((text) => text.startsWith("Queue check"))
     yield* run.world.until(() => noted().length > 0, HOUR)
     const note = noted().join("\n")
-    expect(note).toContain("- orphan [next]: land 0fa0fa0fa (orphan work) (it names commit 0fa0fa0fa, not on main: 2 commits not there, committed 2 d ago")
+    expect(note).toContain("- orphan [next]: land the orphan work (it names commit 0fa0fa0fa, not on main: 2 commits not there, committed 2 d ago")
     expect(note).toContain(`orchestrate: committed work not on main, nobody on it (1, oldest first):\n- ${ORPHAN} · 2 d · 2 commits · orphan work · no session known`)
   }),
 )

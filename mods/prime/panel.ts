@@ -17,6 +17,7 @@
 // terminal (`narrowParts`, rows.ts `narrow`) drops nothing: the mark and the
 // name stay put and every word after them moves through the room left as a
 // marquee (marquee.ts), so the row reads whole.
+import { dateFormat } from "@dotfiles/opencode-subagents/date-format"
 import { duration, fit, glyph, stale, stateTone, type StateTone } from "@dotfiles/opencode-subagents/line"
 import { modelLabel } from "@dotfiles/opencode-subagents/model"
 import { live, visible, type Row as SubagentRow, type Tone as RoleTone } from "@dotfiles/opencode-subagents/subagent-row"
@@ -377,16 +378,15 @@ export function jobLine(job: JobEntry, now: number, frame: string): Line {
   return { ...row, glyph: glyph("done"), tone: "error" }
 }
 
-/** A clock time, `14:30`, in `timeZone` (the host's own by default). */
-const clock = (ms: number, timeZone?: string) =>
-  new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...Option.match(Option.fromUndefinedOr(timeZone), { onNone: () => ({}), onSome: (zone) => ({ timeZone: zone }) }) }).format(ms)
+/** A clock time, `14:30`, in a zone (the host's own by default). */
+const clockIn = dateFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
 
 /**
  * A Jobs tab row, a job's or a shell's: which it is where a subagent's role goes, its own words (jobLine, shellLine),
  * its state (`running`, or how it ended), how long it ran, and when it started (`started 14:20`).
  */
 export function jobRowLine(row: JobRow, now: number, output: string, frame: string, timeZone?: string): Line {
-  const started = `started ${clock(row.startedAt, timeZone)}`
+  const started = `started ${clockIn(timeZone).format(row.startedAt)}`
   if (row.kind === "job") return { ...jobLine(row.job, now, frame), role: "job", stale: started }
   return { ...shellLine(row.shell, now, output, frame), role: "shell", roleTone: "general", stale: started }
 }

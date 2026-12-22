@@ -26,13 +26,13 @@ export function workingIDs(family: Family): ReadonlyArray<string> {
   return family.sessions.filter((session) => works(session.id)).map((session) => session.id)
 }
 
-/** The subagents of the session's family that work now; the same list while the same ones work (`sameIDs`). */
-export function useWorking(host: Pick<Host, "subagents">, sessionID: Accessor<Option.Option<string>>): Accessor<ReadonlyArray<string>> {
+/** The subagents of the session's family that work now (kept-family.ts), as `workingIDs` gives them; the same list while the same ones work. */
+export function useWorking(host: Pick<Host, "family">, sessionID: Accessor<Option.Option<string>>): Accessor<ReadonlyArray<string>> {
   return keptMemo(
     () =>
       Option.match(sessionID(), {
         onNone: () => NONE,
-        onSome: (id) => workingIDs(host.subagents(id)),
+        onSome: (id) => host.family(id).working(),
       }),
     sameIDs,
   )
@@ -43,7 +43,7 @@ export function useWorking(host: Pick<Host, "subagents">, sessionID: Accessor<Op
  * how many of its subagents do (subagent.ts `othersWorking`), from
  * `useWorking`: it runs again only when who works changes.
  */
-export function useOthers(host: Pick<Host, "subagents">, sessionID: Accessor<Option.Option<string>>): Accessor<number> {
+export function useOthers(host: Pick<Host, "family">, sessionID: Accessor<Option.Option<string>>): Accessor<number> {
   const busy = useWorking(host, sessionID)
   return createMemo(() => othersWorking(busy(), Option.getOrElse(sessionID(), () => ""), () => true))
 }

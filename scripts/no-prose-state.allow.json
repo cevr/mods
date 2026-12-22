@@ -474,30 +474,6 @@
     "until": "hand-back"
   },
   {
-    "file": "mods/queue/stale.ts",
-    "source": "/[^A-Za-z0-9]+/",
-    "why": "reads the ended wake or monitor a queue item's text names: replaced by the item's `wake` field",
-    "until": "queue-links"
-  },
-  {
-    "file": "mods/queue/stale.ts",
-    "source": "/\\b[0-9a-f]{7,40}\\b/g",
-    "why": "reads the commits a queue item's text names: replaced by the item's `commits` field",
-    "until": "queue-links"
-  },
-  {
-    "file": "mods/queue/stale.ts",
-    "source": "/\\d/",
-    "why": "reads the commits a queue item's text names: replaced by the item's `commits` field",
-    "until": "queue-links"
-  },
-  {
-    "file": "mods/queue/stale.ts",
-    "source": "/[a-f]/",
-    "why": "reads the commits a queue item's text names: replaced by the item's `commits` field",
-    "until": "queue-links"
-  },
-  {
     "file": "mods/orchestrate/record.ts",
     "source": "/^[0-9a-f]{64}$/",
     "why": "validates a field of a record call (a slug, a pointer, one line): validating a field",

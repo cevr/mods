@@ -30,6 +30,8 @@ export const Settings = Schema.Struct({
   notice: Schema.String,
   /** The update's own directory: its log, the stage's output, the handoff's mark. */
   state: Schema.String,
+  /** The digest page's port on this host's loopback, where this user's server is not on the plugin's default. */
+  digestPort: Schema.optionalKey(Schema.Int),
 })
 export interface Settings extends Schema.Schema.Type<typeof Settings> {}
 
@@ -49,6 +51,12 @@ export const shareDir = (home: string): string => `${home}/.local/share/opencode
  * last delete, so a prune never sees a build the record does not name yet.
  */
 export const buildsLock = (home: string): string => `${home}/.local/state/opencode-prime/builds.lock`
+
+/** The digest plugin's default port (`mods/digest/http/listener.ts` `PORT`). */
+const DIGEST_PORT = 8240
+
+/** The digest page's health line on this host's loopback (the digest plugin's `GET /health`, unauthenticated there), at the port of the user whose settings these are. */
+export const digestHealthUrl = ({ digestPort = DIGEST_PORT }: Pick<Settings, "digestPort">): string => `http://127.0.0.1:${digestPort}/health`
 
 /** The settings in the handoff's environment variable. */
 export const SettingsJson = Schema.fromJsonString(Settings)

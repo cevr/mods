@@ -7,7 +7,8 @@
 // described for the batch (`verifier batch-u-<sha> r1`), works those units' own rows. Unit u goes plan → implement →
 // verify → implement → verify → landed on its own row, three marks on its track (plan, implement, verify; landing is
 // none: a landed unit's marks are all done), visible at each point (the landed one under ctrl+o, as every finished
-// unit), and no row is named for its batch; a batch of two units marks both at verify.
+// unit), and no row is named for its batch of one; a batch of two units is one row while its verifier works, named for
+// the batch with `2 units`, and ctrl+o lists the units' names under it.
 import { DockChange, metadataWith } from "../../decider/dock-record.ts"
 import { Effect, Option } from "effect"
 import * as App from "../../sim-tui/app.ts"
@@ -154,7 +155,7 @@ const scenario = (seed: number) =>
     onNone: () => play(seed).pipe(Effect.tap((run) => Effect.sync(() => played.set(seed, run)))),
   })
 
-seeded("u reads plan → implement → verify → implement → verify → landed on its own row, three marks on its track; no row is named for its batch", ({ seed, expect }) =>
+seeded("u reads plan → implement → verify → implement → verify → landed on its own row, three marks on its track; no row is named for its batch of one", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shots = yield* scenario(seed)
     const stages: ReadonlyArray<readonly [Name, RegExp]> = [
@@ -171,14 +172,20 @@ seeded("u reads plan → implement → verify → implement → verify → lande
       for (const line of shots(name).filter((each) => /[●◆○]──[●◆○]/.test(each)))
         expect([name, line, line.replace(/[^●◆○]/g, "")]).toEqual([name, line, expect.stringMatching(/^(●*◆○*|●*○*)$/)])
     for (const name of NAMES) for (const line of shots(name)) expect([name, line]).toEqual([name, expect.not.stringMatching(/[●◆○](──[●◆○]){3}/)])
-    for (const name of NAMES) expect([name, shots(name).join("\n")]).toEqual([name, expect.not.stringMatching(/batch-u-|batch-cand-/)])
+    for (const name of NAMES) expect([name, shots(name).join("\n")]).toEqual([name, expect.not.stringMatching(/batch-u-/)])
   }),
 )
 
-seeded("a batch of two units marks both at verify, each on its own row, with the verifier's update", ({ seed, expect }) =>
+seeded("a batch of two units is one row while its verifier works, as the header counts; ctrl+o lists its units under it", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const pair = (yield* scenario(seed))("pair")
-    for (const unit of ["v", "w"]) expect(Option.getOrElse(rowOf(pair, unit), () => "")).toMatch(new RegExp(`^${unit} +●──●──◆ {2}verify .*checking the pair`))
+    const shots = yield* scenario(seed)
+    const pair = shots("pair")
+    expect(Option.getOrElse(rowOf(pair, PAIR), () => "")).toMatch(/●──●──◆ {2}verify +2 units .*checking the pair/)
+    expect(pair.filter((line) => line.includes("checking the pair"))).toHaveLength(1)
+    expect(pair.join("\n")).toMatch(/\b1 subagent\b/)
+    for (const unit of ["v", "w"]) expect([unit, rowOf(pair, unit)]).toEqual([unit, Option.none()])
+    const under = shots("landed").flatMap((line) => Option.toArray(Option.fromNullishOr(/[├└]─ (\S+) +●──●──◆ {2}verify/.exec(line)?.[1])))
+    expect(under).toEqual(["w", "v"])
   }),
 )
 
