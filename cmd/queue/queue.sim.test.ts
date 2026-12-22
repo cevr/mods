@@ -43,7 +43,7 @@ describe("the queue on the world", () => {
 
       yield* world.prompt(root, SET)
       yield* world.until(() => Read.texts(world, root).length === 1 && Read.idle(world, root), 60_000)
-      expect(Read.answers(world, root, "queue")).toEqual(["Queue (2):\n● pool [running]: Sidebar pool worker\n! panes [needs-you]: Close old Claude panes · ask q1"])
+      expect(Read.answers(world, root, "queue")).toEqual(["Queue: 2 open (1 needs-you, 1 running). Changed:\n● pool [running]: Sidebar pool worker\n! panes [needs-you]: Close old Claude panes · ask q1"])
       expect(Read.texts(world, root)).toEqual(["verify: 1 call(s) done; the last answered: ! panes [needs-you]: Close old Claude panes · ask q1"])
       const first = yield* get(root)
       expect([first.revision, first.items.map((item) => [item.id, item.state])]).toEqual([1, [["pool", "running"], ["panes", "needs-you"]]])

@@ -482,6 +482,9 @@ ratchet, and a changed `tests/*.test.ts` is named as owed to `bun run accept`.
 The debt ratchet scans only the files it holds. The laws never run there. After
 the land the post-land step runs `bun scripts/gate.ts --deep`, every test
 outside `tests/` and then every law, and a red is reported, never a block.
+Before that it moves the fork checkout to `prime-look`'s commit, installs when
+a package link is missing or stale and links the fork; when it cannot, it runs
+nothing and says why.
 
 The gate also runs in a Linux box (instabox), so several heads check at once
 and none takes this machine's cores:

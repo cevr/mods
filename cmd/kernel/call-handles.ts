@@ -7,6 +7,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import { CallHandles, type HandleAction } from "@dotfiles/opencode-kernel/service"
+import { isRoutine } from "@dotfiles/opencode-kernel/routine"
 import { CallFailed, messageOf } from "@dotfiles/opencode-kernel/tools"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { Cause, Effect, Layer, Option, Schema, Stream } from "effect"
@@ -49,16 +50,17 @@ export const fromContext = (ctx: Plugin.Context) => {
     CallHandles,
     CallHandles.of({
       open: (session, id, tool, ran) =>
-        Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, ...ran })).pipe(
+        Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, routine: isRoutine(tool), ...ran })).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Opened)),
           Effect.map((answer) => answer.opened),
           Effect.catchCause((cause) => Effect.logWarning("kernel: could not record a cut call's handle", { id, cause }).pipe(Effect.as(false))),
         ),
-      settle: (id, outcome, value, to, record) =>
+      settle: (id, outcome, value, to, record, awaited) =>
         Effect.suspend(() =>
           rpc().settle({
             id,
             outcome,
+            awaited,
             ...Option.match(value, { onNone: () => ({}), onSome: (kept) => ({ value: kept }) }),
             ...Option.match(to, { onNone: () => ({}), onSome: (started) => ({ to: started }) }),
             ...Option.match(record, { onNone: () => ({}), onSome: (ended) => ({ record: ended }) }),

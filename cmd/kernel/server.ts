@@ -33,6 +33,8 @@
  *   through the `subagents` tool the plugin adds beside the kernel: a session
  *   lists, reads and stops its own subagents, and only its own
  *   (mods/kernel/subagents.ts). A stop is the host's own session interrupt.
+ * - A subagent's answer shows a long run of lines it was already shown since its last compaction as one line
+ *   (../../mods/kernel/shown.ts); printed again, the run is whole. A root's answers are never shortened.
  * - Each call's time, from its arrival to its answer, is kept per session for
  *   the last hour (../../mods/kernel/cell-time.ts), in the plugin's storage so
  *   a restart keeps it. The `time({ sessionIDs })` RPC (`KERNEL_TIME`) answers
@@ -456,6 +458,16 @@ export const make = (
 
       // A second look at a running shell's state with nothing new ends the turn (../../mods/kernel/second-look.ts).
       const looks = yield* OpenCodeSecondLook.install(ctx)
+
+      // A compaction or a revert takes a session's earlier answers out of its reach: nothing it reads next points at them
+      // (../../mods/kernel/shown.ts). The host awaits the compaction's hook before it builds the next request.
+      yield* ctx.session.hook("experimental.compaction.ended", (event) => kernel.forgetShown(KernelSessionId.make(event.sessionID)))
+      yield* Effect.forkScoped(
+        ctx.event.subscribe({ types: ["session.revert.committed"] }).pipe(
+          Stream.runForEach((event) => kernel.forgetShown(KernelSessionId.make(event.data.sessionID))),
+          Effect.ignoreCause,
+        ),
+      )
 
       // A deleted session's worker stops and its stored bindings go, and its frozen description and its looks.
       yield* Effect.forkScoped(

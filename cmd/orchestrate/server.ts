@@ -234,6 +234,7 @@ import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
 import * as RecordFileLive from "@dotfiles/opencode-orchestrate/filestore/record-file"
 import * as RetentionIndex from "@dotfiles/opencode-orchestrate/retention-index"
 import * as SqliteRecord from "@dotfiles/opencode-orchestrate/sqlite/record"
+import * as RecordMark from "@dotfiles/opencode-orchestrate/sqlite/record-mark"
 import { failureText, printed, type Printable, printable } from "@dotfiles/opencode-orchestrate/printable"
 import * as Reasons from "@dotfiles/opencode-orchestrate/reasons"
 import { answeredInput, decodeAnswered, decodeKept, keptSeenOf, questionSeenOf, Subagents } from "@dotfiles/opencode-orchestrate/asking"
@@ -245,6 +246,8 @@ import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
 import { NOT_VERIFYING, verifyWaitOf } from "@dotfiles/opencode-orchestrate/verify-wait"
 import { UNIT_WAIT, type UnitWaitQuery } from "../../mods/cache/service.ts"
 import { definitions, ORCHESTRATOR, orchestrator, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
+import * as RefusedSkill from "@dotfiles/opencode-orchestrate/opencode/refused-skill"
+import { withShortSkills } from "@dotfiles/opencode-orchestrate/subagent-skills"
 import { roleLifetime } from "@dotfiles/opencode-pool/lifetimes"
 import { AGY, type Step } from "@dotfiles/opencode-orchestrate/described"
 import { stepOf } from "@dotfiles/opencode-orchestrate/step"
@@ -388,7 +391,7 @@ export const memoryRecord: RecordLayer = () => Layer.mergeAll(MemoryRecord.layer
 
 /** The file `options.record` names when it names one (a test's scratch file, kept across a restart), else memory. */
 export const namedRecord: RecordLayer = (ctx, options) =>
-  Option.match(Option.fromUndefinedOr(options.record), { onNone: () => memoryRecord(ctx, options), onSome: (record) => Layer.mergeAll(SqliteRecord.layerScratch(record), Reasons.noEvidence, RecordFileLive.layer(Option.some(record))) })
+  Option.match(Option.fromUndefinedOr(options.record), { onNone: () => memoryRecord(ctx, options), onSome: (record) => Layer.mergeAll(SqliteRecord.layerScratch(record), Reasons.noEvidence, RecordMark.layerScratch(record)) })
 
 /** The outside systems the model runs on. */
 export type Externals =
@@ -820,7 +823,7 @@ const Described = Schema.Struct({ description: Schema.String })
 
 const ForceField = Schema.optionalKey(Schema.Boolean).annotate({
   description:
-    "Orchestrators only, default false: true lets this start, and its child's requests until it hands back or is stopped, pass the spend-evenly lines (the month's and the week's) of the pool it runs on. Nothing else is passed: the 5-hour hold line, spent windows, provider refusals and every other limit still hold. A later round is forced only if it says so again. A worker's force is ignored.",
+    "Orchestrators only, default false: true lets this start, and its child's requests until it hands back or is stopped, pass the spend-evenly lines (the month's and the week's) of the pool it runs on. The hand-back is the first turn that ends with no background shell or subagent of its still running: a turn that ends to wait on one is woken by it still forced, as is one a hold ended; any other failed turn ends the force. Nothing else is passed: the 5-hour hold line, spent windows, provider refusals and every other limit still hold. A later round is forced only if it says so again. A worker's force is ignored.",
 })
 
 /** A message the parent reads first in a start's answer: what came of its force (call-line.ts `FORCED`, `FORCE_IGNORED`). */
@@ -1815,6 +1818,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         }
       })
 
+      yield* RefusedSkill.install(ctx)
+
       // A subagent asks its orchestrator, not the owner: the two tools,
       // the swap and the documents' nudge (mods/orchestrate/opencode/asking.ts) over the questions plugin's RPC.
       if (options.subagents === "orchestrator") {
@@ -1960,11 +1965,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // host's history fallback (a conversation too large to send whole) drops what follows the kept tail, so on that
       // path the summary goes without the keep-list.
       // The orchestrator's section goes after build's prompt in every request it makes: the turn's (`context`), the
-      // summary's and the host's own (`generate`), so the three keep one cached prefix. Other agents' stay as they are.
+      // summary's and the host's own (`generate`), so the three keep one cached prefix. A role's skill list
+      // has the table's short descriptions (subagent-skills.ts); other agents' stay as they are.
       // Plan's mode texts, which a session once on plan still holds in its stored prompt and history, go from every
       // request (primary.ts).
       const sectioned = <M extends { readonly role: string; readonly content: ReadonlyArray<{ readonly type: string }> }>(event: { readonly agent: string; readonly system: Array<{ type: "text"; text: string }>; readonly messages: Array<M> }) => {
-        event.system.splice(0, event.system.length, ...withSection(event.agent, systemWithoutPlanMode(event.system)))
+        const system = withShortSkills(event.agent, systemWithoutPlanMode(event.system))
+        event.system.splice(0, event.system.length, ...withSection(event.agent, system))
         event.messages.splice(0, event.messages.length, ...messagesWithoutPlanMode(event.messages))
       }
       // A root session on build or plan runs its next input as the orchestrator, recorded on the session, so it shows

@@ -41,7 +41,7 @@ const deepReport = (red: number): DeepReport => ({
 /** Steps answering `outcome`, recording each call; the deep run answers `deep` (default green), and a merge moves the fork when `moved`. */
 const stand = (
   outcome: Outcome | undefined,
-  options: { readonly host?: string; readonly work?: ForkWork; readonly deep?: Option.Option<DeepReport>; readonly after?: Option.Option<DeepReport>; readonly moved?: boolean; readonly laws?: boolean } = {},
+  options: { readonly host?: string; readonly work?: ForkWork; readonly deep?: Option.Option<DeepReport>; readonly after?: Option.Option<DeepReport>; readonly moved?: boolean; readonly unready?: string; readonly laws?: boolean } = {},
 ) => {
   const calls: Array<string> = []
   const { deep = Option.some(deepReport(0)), laws = true } = options
@@ -52,6 +52,7 @@ const stand = (
   const fork = () => (merged && options.moved && MOVED) || "before0000"
   const steps: Steps = {
     host: options.host ?? `${FORK_OWNER}.local`,
+    ready: Effect.succeed(Option.fromUndefinedOr(options.unready)),
     head: () => {
       calls.push("head")
       return fork()
@@ -148,6 +149,16 @@ describe("the fork post-land works on", () => {
 describe("the post-land step", () => {
   /** The step's report at `load` (default settled), answered into an Effect. */
   const report = (steps: Steps, load?: Load) => Effect.promise(() => postLand(steps, load))
+
+  it.effect("a fork or a workspace that is not what the hosts run stops the step before any test, says why and wakes the land", () =>
+    Effect.gen(function* () {
+      const { steps, calls } = stand({ kind: "up-to-date" }, { unready: "/fork is at 41ff19948f, not prime-look's 9b82f9ea8f." })
+      const said = yield* Effect.promise(() => reportOf(steps))
+      expect(said.text).toStartWith(`accept deep: NOT RUN at c0ffee000000 on ${FORK_OWNER}.local: /fork is at 41ff19948f, not prime-look's 9b82f9ea8f.`)
+      expect(said.action).toBe(true)
+      expect(calls).toEqual([])
+    }),
+  )
 
   it.effect("on a host that does not own the fork (the workbox) it runs the deep run, merges nothing and says so", () =>
     Effect.gen(function* () {
