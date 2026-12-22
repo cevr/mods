@@ -2,11 +2,13 @@
 // units a whole recomputation gives (units-whole.fixture.ts), and what a change or a clock step reads is the live
 // units and the finished ones they hang under, however many the root ever started. Reads are counted, never timed.
 import { describe, expect, test } from "bun:test"
-import type { Message, Session } from "@dotfiles/opencode-subagents/family"
-import { live, subagents, type Row } from "@dotfiles/opencode-subagents/subagent-row"
+import type { Message, Session, StepShown } from "@dotfiles/opencode-subagents/family"
+import { stepped, live, subagents, type Row } from "@dotfiles/opencode-subagents/subagent-row"
+import { keptFamily } from "@dotfiles/opencode-subagents/kept-family"
 import { Array as Arr, Option } from "effect"
 import fc from "fast-check"
 import { keptUnits, shownUnits, textOf, unitColumns, unitLine, unitsOf, type Batch, type Land, type Unit } from "../units.ts"
+import { dockUnits } from "./dock-units.ts"
 import { wholeShown, wholeUnits } from "../units-whole.fixture.ts"
 
 const NOW = 10_000_000
@@ -128,6 +130,8 @@ function world(finished: number) {
   const family = (each: ReadonlyArray<Session>) => ({ root: "root", sessions: [root, ...each] })
   return {
     act,
+    /** The family's sessions and the panes' rows apart, as the dock takes them. */
+    parts: () => ({ sessions: family(sessions).sessions, panes }),
     look: () => ({ now, lands, batches, ids: sessions.map((each) => each.id), rows: [...subagents(family(sessions), "root"), ...panes] }),
     /** The rows with nothing kept: every session another object. */
     afresh: () => [...subagents(family(sessions.map((each) => ({ ...each }))), "root"), ...panes],
@@ -148,11 +152,34 @@ const oneRowEach = (rows: ReadonlyArray<Row>, shown: ReadonlyArray<Unit>) => {
 }
 
 describe("the units kept are the units worked out whole", () => {
+  /** The dock's own take (dock-units.ts), handed the rows that changed alone, with ledger steps that come now and then. */
+  const dock = () => {
+    const kept = keptFamily("root")
+    const take = dockUnits()
+    let held = new Map<string, Session>()
+    let ids: ReadonlyArray<string> = []
+    let steps: ReadonlyMap<string, StepShown> = new Map()
+    return ({ look, parts }: ReturnType<typeof world>, turn: number) => {
+      const { sessions, panes } = parts()
+      const { now, lands, batches } = look()
+      const names = sessions.map((each) => each.id)
+      if (names.join() !== ids.join()) ids = names
+      kept.take(ids, new Map(sessions.filter((each) => held.get(each.id) !== each).map((each) => [each.id, each])))
+      held = new Map(sessions.map((each) => [each.id, each]))
+      if (turn % 7 === 6) steps = new Map(names.slice(-3).map((id) => [id, { role: "verifier", unit: `unit-${turn % 13}`, round: 2 }]))
+      const units = take(kept.change(), steps, panes, lands, batches)
+      const afresh = { root: "root", sessions: sessions.map((each) => ({ ...each })) }
+      const whole = wholeUnits([...stepped(afresh, subagents(afresh, "root"), steps), ...panes], lands, now, batches)
+      expect(units.front(now)).toEqual(wholeShown(whole, false))
+      expect(units.every(now)).toEqual(whole)
+    }
+  }
   const holds = (finished: number, runs: number, steps: number) =>
     fc.assert(
       fc.property(fc.array(step, { minLength: Math.floor(steps / 2), maxLength: steps }), (history) => {
         const at = world(finished)
         const take = keptUnits()
+        const docked = dock()
         const check = (deep: boolean) => {
           const { rows, now, lands, batches, ids } = at.look()
           const units = take(rows, lands, batches)
@@ -169,8 +196,11 @@ describe("the units kept are the units worked out whole", () => {
           for (const id of ids.slice(-5)) expect(units.holding(id, now)).toEqual(whole.filter((unit) => unit.ids.includes(id)))
         }
         check(true)
+        docked(at, 0)
         history.forEach((each, index) => {
           at.act(each)
+          // Some steps reach the dock together, as one update of the host's data can.
+          if (index % 3 !== 1) docked(at, index)
           check(index % 10 === 9)
         })
       }),
@@ -179,6 +209,16 @@ describe("the units kept are the units worked out whole", () => {
   test("after every step of a young family", () => holds(0, 60, 60))
   test("after every step of a family with a hundred behind it", () => holds(100, 12, 60))
   test("after every step of a family with 2,900 behind it", () => holds(2_900, 1, 80), 60_000)
+})
+
+test("a pane worker that takes another's place in one change is the one the dock shows", () => {
+  const { change } = keptFamily("root")
+  const take = dockUnits()
+  const none = { steps: new Map(), lands: [], batches: [] }
+  const pane = (id: string): Row => ({ id, depth: 0, role: "worker", tone: "worker", unit: `worker ${id} r1`, state: "working", update: "types", since: NOW })
+  const shown = (id: string) => take(change(), none.steps, [pane(id)], none.lands, none.batches).front(NOW).flatMap((unit) => unit.ids)
+  expect(shown("first")).toEqual(["first"])
+  expect(shown("second")).toEqual(["second"])
 })
 
 const LIVE = 40

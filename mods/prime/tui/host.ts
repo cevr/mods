@@ -5,6 +5,7 @@
 import type { DockUnits } from "@dotfiles/decider/dock-record"
 import type { PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import type { Family } from "@dotfiles/opencode-subagents/family"
+import type { LiveFamily } from "@dotfiles/opencode-subagents/solid/reader"
 import type { RGBA } from "@opentui/core"
 import type { Option } from "effect"
 import type { Accessor, JSX } from "solid-js"
@@ -141,8 +142,10 @@ export interface Host {
   killJob(sessionID: string, id: string): Promise<Option.Option<string>>
   /** Every session of the session's family. */
   familyIDs(sessionID: string): ReadonlyArray<string>
-  /** The session's family as the subagent rows read it. */
+  /** The session's family as a value, for a read outside a computation: it reads every session. */
   subagents(sessionID: string): Family
+  /** The session's family kept while a computation reads it: who works and the rows, each change its own session's work. */
+  family(sessionID: string): LiveFamily
   /** The pane-agent workers of the session the accessor names; empty when none or plugin absent. */
   paneAgents(sessionID: Accessor<Option.Option<string>>): Accessor<ReadonlyArray<PaneWorkerView>>
   /** Read the host's persisted transcript for a child in the dock's visible window. */

@@ -87,6 +87,7 @@ export function host(
     familyIDs: (sessionID) => data.session.family(sessionID),
     // The same registry as the shells count, so a row waits on a shell exactly while the dock counts it.
     subagents: (sessionID) => family(data, sessionID, context.location),
+    family: (sessionID) => family.follow(data, sessionID, context.location),
     paneAgents: (sessionID) => readPaneAgents(context, sessionID),
     // The host syncs only the open transcript on route entry. Drawing a row
     // also needs that child's messages; the host coalesces and retains this
