@@ -287,7 +287,7 @@ describe("a lane named by its workspace's path", () => {
   test("is the unit its last segment names; a name is kept as given, trimmed; a bare root path is still refused as an owner", () => {
     for (const written of ["/nonexistent/.work/mods/lane-x", "/nonexistent/.work/mods/lane-x/", "~/Developer/.work/mods/lane-x", " lane-x "]) expect(laneOf(written)).toBe("lane-x")
     expect(laneOf("root")).toBe("root")
-    expect(Option.isSome(tokenRefusal("the owner", laneOf("/")))).toBe(true)
-    expect(Option.isSome(tokenRefusal("the owner", laneOf("~")))).toBe(true)
+    expect(Option.isSome(tokenRefusal("the owner", laneOf("/"), "owner_lane"))).toBe(true)
+    expect(Option.isSome(tokenRefusal("the owner", laneOf("~"), "owner_lane"))).toBe(true)
   })
 })

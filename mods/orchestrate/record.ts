@@ -4,8 +4,8 @@
 // command's events and the rows they fold to in one transaction, and replaying the events into an empty store gives
 // the same rows (laws.ts). Nothing here reads a document: every field comes from a tool call's input.
 import { Array as Arr, Brand, DateTime, Effect, Match, Option, Order, Predicate, Result, Schema } from "effect"
-import { type Printable, prefixOf, RecordRefused, printable, secretFree, trimmed } from "./printable.ts"
-import { DocumentSeen, KINDS_OF, QuestionSeen, REASON_CLASSES, ReasonData, ReceiptSeen, referentOf, UNAVAILABLE } from "./reasons.ts"
+import { type Printable, prefixOf, RecordRefused, type RefusalField, printable, secretFree, trimmed } from "./printable.ts"
+import { DocumentSeen, KINDS_OF, QuestionSeen, REASON_CLASSES, ReasonData, ReceiptSeen, type Refusal, refusalOf, referentOf, UNAVAILABLE } from "./reasons.ts"
 
 export const SOURCE_KINDS = ["owner-answer", "owner-ask", "assignment", "follow-up", "bug", "plan-part"] as const
 export type SourceKind = (typeof SOURCE_KINDS)[number]
@@ -592,16 +592,20 @@ export interface Context {
 
 type Decided = Result.Result<ReadonlyArray<RecordEvent>, RecordRefused>
 
-const refuse = (reason: string): Decided => Result.fail(new RecordRefused({ reason: printable(reason) }))
+const recordRefused = (refusal: Refusal) => new RecordRefused({ reason: refusal.reason, field: refusal.field })
+const refuse = (refusal: Refusal): Decided => Result.fail(recordRefused(refusal))
 const decided = (events: ReadonlyArray<RecordEvent>): Decided => Result.succeed(events)
 
 /** The first refusal of `checks`, else none. */
-const firstOf = (checks: ReadonlyArray<Option.Option<string>>): Option.Option<string> => Option.firstSomeOf(checks)
+const firstOf = (checks: ReadonlyArray<Option.Option<Refusal>>): Option.Option<Refusal> => Option.firstSomeOf(checks)
 
-const when = (refused: boolean, reason: string): Option.Option<string> => Option.liftPredicate(reason, () => refused)
+const when = (refused: boolean, reason: string, field: RefusalField): Option.Option<Refusal> => {
+  if (!refused) return Option.none()
+  return Option.some(refusalOf(reason, field))
+}
 
-/** A slug id, or why not. */
-export const idRefusal = (id: string): Option.Option<string> => when(!ID.test(id), `the id is not a slug (letters, digits, ".", "_", "-", at most 80, starting with a letter or digit); the value is not repeated`)
+/** A slug id, or why not; `field` is the call's field it is given in. */
+export const idRefusal = (id: string, field: RefusalField = "id"): Option.Option<Refusal> => when(!ID.test(id), `the id is not a slug (letters, digits, ".", "_", "-", at most 80, starting with a letter or digit); the value is not repeated`, field)
 /**
  * A lane as the record names it: a path to its workspace (absolute, or under `~`) names the unit its last segment is, the
  * name the lane hook gave it; anything else as given, trimmed. A path's segment that is no token is still refused, as
@@ -613,10 +617,10 @@ export const laneOf = (value: string): string => {
   return Option.getOrElse(Arr.last(given.split("/").filter((segment) => segment !== "")), () => given)
 }
 /** A one-token name (a lane, a session, a commit, a word), or why not. */
-export const tokenRefusal = (what: string, value: string): Option.Option<string> => when(!TOKEN.test(value), `${what} is not one token of at most 120 characters; the value is not repeated`)
+export const tokenRefusal = (what: string, value: string, field: RefusalField): Option.Option<Refusal> => when(!TOKEN.test(value), `${what} is not one token of at most 120 characters; the value is not repeated`, field)
 /** One line of at most `max` characters that says something, or why not. */
-export const lineRefusal = (what: string, value: string, max = TEXT_MAX): Option.Option<string> =>
-  firstOf([when(value.trim() === "", `${what} is empty`), when(!ONE_LINE.test(value), `${what} is more than one line`), when(value.length > max, `${what} is ${value.length} characters, more than ${max}`)])
+export const lineRefusal = (what: string, value: string, field: RefusalField, max = TEXT_MAX): Option.Option<Refusal> =>
+  firstOf([when(value.trim() === "", `${what} is empty`, field), when(!ONE_LINE.test(value), `${what} is more than one line`, field), when(value.length > max, `${what} is ${value.length} characters, more than ${max}`, field)])
 
 /** The text a record keeps of `text`: every secret shape the digest redacts replaced, ends trimmed. */
 const kept = (text: string): Printable => trimmed(printable(text))
@@ -743,6 +747,20 @@ type DataOnly = keyof typeof DATA_ONLY
 /** Each column's and data-only field's kind, by name. */
 const KINDS = { ...COLUMNS, ...DATA_ONLY } satisfies Record<Column | DataOnly, ColumnKind>
 
+/** The call's field each column is written from, where one is named: a refusal of the column's value is about it. */
+const COLUMN_FIELDS: Partial<Record<Column | DataOnly, RefusalField>> = {
+  "commitment.source_ref": "ref",
+  "commitment.quote": "quote",
+  "commitment.part": "parts",
+  "commitment.owner_lane": "owner_lane",
+  "commitment.reason_class": "reason_class",
+  "hand_back.owner_lane": "owner_lane",
+  "invariant.anchor": "anchor",
+}
+/** The field a column that names none is about, by its kind: a commit is a head, a time a review-by. */
+const KIND_FIELDS: Partial<Record<ColumnKind, RefusalField>> = { head: "head", time: "review_by" }
+const fieldOf = (column: Column | DataOnly, kind: ColumnKind): RefusalField => COLUMN_FIELDS[column] ?? KIND_FIELDS[kind] ?? "none"
+
 /** The values a literal column takes. */
 const LITERALS = new Map<string, ReadonlyArray<string>>([
   ["commitment.source_kind", SOURCE_KINDS],
@@ -767,20 +785,22 @@ const PATH = /^[^\n\r\0]+$/
 const holdsSecret = (value: string): boolean => secretFree(value) !== value
 
 /** Why `value` does not fit a one-word kind, else none. The value is never repeated. */
-const wordRefusal = (kind: ColumnKind, column: string, value: string): Option.Option<string> =>
-  Match.value(kind).pipe(
-    Match.when("slug", () => firstOf([when(!ID.test(value), SLUG_RULE), when(holdsSecret(value), "holds a secret's shape")])),
-    Match.when("head", () => when(!HEAD.test(value), "is not a commit (7 to 40 lowercase hex digits)")),
-    Match.when("time", () => when(!ISO.test(value) || Number.isNaN(msOf(value)), "is not an ISO time")),
-    Match.when("pointer", () => firstOf([when(Option.isNone(referentOf(value)), "is not a canonical referent (invariant/<id>, commitment/<id>, receipt/<path>, …)"), when(holdsSecret(value), "holds a secret's shape")])),
-    Match.when("digest", () => when(!HEX_DIGEST.test(value), "is not a SHA-256 (64 lowercase hex digits)")),
-    Match.when("path", () => firstOf([when(!PATH.test(value) || value.length > PATH_MAX, `is not one line of at most ${PATH_MAX} characters`), when(holdsSecret(value), "holds a secret's shape")])),
+const wordRefusal = (kind: ColumnKind, column: Column | DataOnly, value: string): Option.Option<Refusal> => {
+  const field = fieldOf(column, kind)
+  return Match.value(kind).pipe(
+    Match.when("slug", () => firstOf([when(!ID.test(value), SLUG_RULE, field), when(holdsSecret(value), "holds a secret's shape", field)])),
+    Match.when("head", () => when(!HEAD.test(value), "is not a commit (7 to 40 lowercase hex digits)", field)),
+    Match.when("time", () => when(!ISO.test(value) || Number.isNaN(msOf(value)), "is not an ISO time", field)),
+    Match.when("pointer", () => firstOf([when(Option.isNone(referentOf(value)), "is not a canonical referent (invariant/<id>, commitment/<id>, receipt/<path>, …)", "referent.kind"), when(holdsSecret(value), "holds a secret's shape", field)])),
+    Match.when("digest", () => when(!HEX_DIGEST.test(value), "is not a SHA-256 (64 lowercase hex digits)", field)),
+    Match.when("path", () => firstOf([when(!PATH.test(value) || value.length > PATH_MAX, `is not one line of at most ${PATH_MAX} characters`, field), when(holdsSecret(value), "holds a secret's shape", field)])),
     Match.when("literal", () => {
       const values = Option.getOrElse(Option.fromUndefinedOr(LITERALS.get(column)), (): ReadonlyArray<string> => [])
-      return when(!values.includes(value), `is not one of ${values.join(", ")}`)
+      return when(!values.includes(value), `is not one of ${values.join(", ")}`, field)
     }),
     Match.orElse(() => Option.none()),
   )
+}
 
 /** Where a refusal is: an imported row's (`row <id>, `), else the command's. */
 type Where = string
@@ -792,12 +812,12 @@ type Where = string
  */
 const held = (where: Where, column: Column | DataOnly, value: string, kind: ColumnKind = KINDS[column]): Held<string> =>
   Match.value(kind).pipe(
-    Match.when("free", () => freeText(`${where}column ${column}`, value)),
-    Match.when("why", () => freeText(`${where}column ${column}`, value, WHY_MAX)),
+    Match.when("free", () => freeText(`${where}column ${column}`, value, fieldOf(column, kind))),
+    Match.when("why", () => freeText(`${where}column ${column}`, value, fieldOf(column, kind), WHY_MAX)),
     Match.when("note", () => Result.succeed(prefixOf(kept(value), NOTE_MAX))),
     Match.orElse(() =>
       Option.match(wordRefusal(kind, column, value), {
-        onSome: (why) => Result.fail(new RecordRefused({ reason: printable(`${where}column ${column} ${why}; the value is not repeated`) })),
+        onSome: (why) => Result.fail(recordRefused(refusalOf(`${where}column ${column} ${why.reason}; the value is not repeated`, why.field))),
         onNone: () => Result.succeed(value),
       }),
     ),
@@ -807,8 +827,8 @@ const heldOpt = (where: Where, column: Column | DataOnly, value: Option.Option<s
   Option.match(value, { onNone: () => Result.succeed(Option.none()), onSome: (text) => Result.map(held(where, column, text), Option.some) })
 
 /** One free-text field as the record holds it: one line of at most `max` that says something, redacted (`kept`); else refused. */
-const freeText = (what: string, value: string, max = TEXT_MAX): Held<string> =>
-  Option.match(lineRefusal(what, value, max), { onSome: (reason) => Result.fail(new RecordRefused({ reason: printable(reason) })), onNone: () => Result.succeed(kept(value)) })
+const freeText = (what: string, value: string, field: RefusalField, max = TEXT_MAX): Held<string> =>
+  Option.match(lineRefusal(what, value, field, max), { onSome: (refusal) => Result.fail(recordRefused(refusal)), onNone: () => Result.succeed(kept(value)) })
 
 /** The kind a wait's ref takes, by the wait's kind. */
 const REF_KINDS: Record<PrerequisiteKind, ColumnKind> = { "commit-on-main": "head", "commitment-closed": "slug", date: "time", manual: "slug" }
@@ -1008,18 +1028,19 @@ const onCommitment = (context: Context, row: Commitment, happening: Happening, t
 /** The plugin, as the actor of a placeholder's close: a lifecycle event with its own authority, never a caller's. */
 export const PLACER: Actor = { id: "orchestrate", role: "plugin" }
 
-const rootOnly = (context: Context, what: string): Option.Option<string> =>
-  when(context.actor.role !== "root" && context.actor.role !== "plugin", `${what} is the root's: a ${printable(context.actor.role)} cannot`)
+const rootOnly = (context: Context, what: string, field: RefusalField = "none"): Option.Option<Refusal> =>
+  when(context.actor.role !== "root" && context.actor.role !== "plugin", `${what} is the root's: a ${printable(context.actor.role)} cannot`, field)
 
 // ── add ──
 
-const afterRefusal = (snapshot: Snapshot, after: ReadonlyArray<AfterItem>): Option.Option<string> =>
+/** Why a call's waits are refused; `idField` is the field a wait's bad id is told by. */
+const afterRefusal = (snapshot: Snapshot, after: ReadonlyArray<AfterItem>, idField: RefusalField): Option.Option<Refusal> =>
   firstOf(
     after.map((item) =>
       Match.value(item.kind).pipe(
-        Match.when("commitment-closed", () => firstOf([idRefusal(item.ref), when(!snapshot.commitments.has(item.ref), `the wait names ${printable(item.ref)}, which is no commitment`)])),
-        Match.when("date", () => when(Number.isNaN(msOf(item.ref)), `the wait's date is not an ISO time; the value is not repeated`)),
-        Match.orElse(() => tokenRefusal(`the ${item.kind} wait`, item.ref)),
+        Match.when("commitment-closed", () => firstOf([idRefusal(item.ref, idField), when(!snapshot.commitments.has(item.ref), `the wait names ${printable(item.ref)}, which is no commitment`, "referent.id")])),
+        Match.when("date", () => when(Number.isNaN(msOf(item.ref)), `the wait's date is not an ISO time; the value is not repeated`, "review_by")),
+        Match.orElse(() => tokenRefusal(`the ${item.kind} wait`, item.ref, "after")),
       ),
     ),
   )
@@ -1030,7 +1051,7 @@ const uniqueAfter = (after: ReadonlyArray<AfterItem>): ReadonlyArray<AfterItem> 
 /** A review-by time ahead of now, the default when none is named. */
 const reviewOf = (context: Context, reviewBy: Option.Option<number>): Result.Result<string, RecordRefused> => {
   const at = Option.getOrElse(reviewBy, () => context.now + REVIEW_MS)
-  if (at <= context.now) return Result.fail(new RecordRefused({ reason: printable(`the review-by time ${isoOf(at)} is not ahead of now (${isoOf(context.now)})`) }))
+  if (at <= context.now) return Result.fail(recordRefused(refusalOf(`the review-by time ${isoOf(at)} is not ahead of now (${isoOf(context.now)})`, "head")))
   return Result.succeed(isoOf(at))
 }
 
@@ -1040,27 +1061,29 @@ const assignedEvent = (context: Context, row: Commitment, input: { readonly owne
 // ── reasons ──
 
 /** What a reason's check found: its evidence when its referent has any (an invariant's document, a receipt's hashes). */
-type Checked = Result.Result<Option.Option<EvidenceData>, string>
+type Checked = Result.Result<Option.Option<EvidenceData>, Refusal>
+const unchecked = (reason: string, field: RefusalField): Checked => Result.fail(refusalOf(reason, field))
 
 /**
  * Why `target` is no dependency of `self`: not an open commitment, `self` itself, or a chain (each open commitment
  * waiting on the next by a dependency reason) that reaches a closed one or comes back to itself. Read on the snapshot
  * the command is decided against, so inside the store's immediate transaction.
  */
-const dependencyRefusal = (snapshot: Snapshot, self: Option.Option<string>, target: string): Option.Option<string> => {
-  if (Option.contains(self, target)) return Option.some(`${printable(target)} cannot wait on itself`)
+const dependencyRefusal = (snapshot: Snapshot, self: Option.Option<string>, target: string): Option.Option<Refusal> => {
+  const refused = (reason: string) => Option.some(refusalOf(reason, "referent.id"))
+  if (Option.contains(self, target)) return refused(`${printable(target)} cannot wait on itself`)
   const seen = new Set<string>(Option.toArray(self))
   let at = target
   for (;;) {
     const row = snapshot.commitments.get(at)
-    if (Predicate.isUndefined(row)) return Option.some(`the dependency "${printable(at)}" is no commitment of this repository's record`)
-    if (row.state !== "open" && at === target) return Option.some(`the dependency ${printable(at)} is ${row.state}, not open: a dependency names work still owed`)
-    if (row.state !== "open") return Option.some(`the dependency ${printable(target)} waits through ${printable(at)}, which is ${row.state}: no path around a closed prerequisite`)
-    if (seen.has(at)) return Option.some(`the dependency ${printable(target)} waits on ${printable(at)} again: a cycle`)
+    if (Predicate.isUndefined(row)) return refused(`the dependency "${printable(at)}" is no commitment of this repository's record`)
+    if (row.state !== "open" && at === target) return refused(`the dependency ${printable(at)} is ${row.state}, not open: a dependency names work still owed`)
+    if (row.state !== "open") return refused(`the dependency ${printable(target)} waits through ${printable(at)}, which is ${row.state}: no path around a closed prerequisite`)
+    if (seen.has(at)) return refused(`the dependency ${printable(target)} waits on ${printable(at)} again: a cycle`)
     seen.add(at)
     const next = Option.flatMap(row.reason, (reason) => Option.filter(referentOf(reason.referent), (each) => reason.reasonClass === "dependency" && each.kind === "commitment"))
     if (Option.isNone(next) || next.value.kind === "receipt") return Option.none()
-    if (Option.contains(self, next.value.id)) return Option.some(`the dependency ${printable(target)} waits on ${printable(next.value.id)}, the commitment itself: a cycle`)
+    if (Option.contains(self, next.value.id)) return refused(`the dependency ${printable(target)} waits on ${printable(next.value.id)}, the commitment itself: a cycle`)
     at = next.value.id
   }
 }
@@ -1073,19 +1096,19 @@ const dependencyRefusal = (snapshot: Snapshot, self: Option.Option<string>, targ
 const questionChecked = (reasonClass: ReasonData["reasonClass"], ref: string, asked: Option.Option<QuestionSeen>): Checked => {
   const named = printable(ref)
   return Option.match(Option.filter(asked, (seen) => seen.ref === ref), {
-    onNone: () => Result.fail(`the owner question ${named} is not one this host holds (never asked here, withdrawn or dismissed): only the owner's answer to a question he was asked closes a commitment`),
+    onNone: () => unchecked(`the owner question ${named} is not one this host holds (never asked here, withdrawn or dismissed): only the owner's answer to a question he was asked closes a commitment`, "referent.id"),
     onSome: (seen): Checked =>
       Match.value(reasonClass).pipe(
         Match.when("guarantee", (): Checked =>
           Option.match(seen.answered, {
-            onNone: () => Result.fail(`the owner question ${named} is open: it closes a commitment once the owner answers it; defer on it meanwhile (reason_class dependency)`),
+            onNone: () => unchecked(`the owner question ${named} is open: it closes a commitment once the owner answers it; defer on it meanwhile (reason_class dependency)`, "reason_class"),
             onSome: (given) => Result.succeed(Option.some(EvidenceData.cases.answer.make({ answer: given.answer, answeredAt: isoOf(given.at) }))),
           }),
         ),
         Match.orElse((): Checked =>
           Option.match(seen.answered, {
             onNone: () => Result.succeed(Option.none()),
-            onSome: () => Result.fail(`the owner question ${named} is answered: nothing waits on it; decide by it (reason_class guarantee)`),
+            onSome: () => unchecked(`the owner question ${named} is answered: nothing waits on it; decide by it (reason_class guarantee)`, "reason_class"),
           }),
         ),
       ),
@@ -1103,33 +1126,33 @@ const reasonChecked = (snapshot: Snapshot, self: Option.Option<string>, reason: 
   const { observed, asked = Option.none(), landed = Option.none() } = seen
   // Its pointer at the boundary first: a secret's shape is refused naming the column, before any lookup names the value.
   const bounded = heldReason("", reason)
-  if (Result.isFailure(bounded)) return Result.fail(bounded.failure.reason)
+  if (Result.isFailure(bounded)) return Result.fail(bounded.failure)
   const referent = referentOf(reason.referent)
-  if (Option.isNone(referent)) return Result.fail("the referent is not a canonical pointer")
+  if (Option.isNone(referent)) return unchecked("the referent is not a canonical pointer", "none")
   const kind = referent.value.kind
-  if (!KINDS_OF[reason.reasonClass].includes(kind)) return Result.fail(`a ${reason.reasonClass} reason takes a referent of kind ${KINDS_OF[reason.reasonClass].join(" or ")}; ${kind} is not one`)
+  if (!KINDS_OF[reason.reasonClass].includes(kind)) return unchecked(`a ${reason.reasonClass} reason takes a referent of kind ${KINDS_OF[reason.reasonClass].join(" or ")}; ${kind} is not one`, "referent.kind")
   const ships = UNAVAILABLE.get(kind)
-  if (Predicate.isNotUndefined(ships)) return Result.fail(`a ${kind} referent is not available yet: it ships with ${ships}`)
+  if (Predicate.isNotUndefined(ships)) return unchecked(`a ${kind} referent is not available yet: it ships with ${ships}`, "referent.kind")
   const pointed = referent.value
   if (pointed.kind === "receipt")
     return Option.match(
       Option.filter(observed, (seen) => seen.path === pointed.path),
       {
-        onNone: () => Result.fail("the receipt was not read by the evidence reader: a measured reason names a receipt the plugin reads"),
+        onNone: () => unchecked("the receipt was not read by the evidence reader: a measured reason names a receipt the plugin reads", "referent.path"),
         onSome: (seen) => Result.succeed(Option.some(EvidenceData.cases.receipt.make({ receiptSha: seen.receiptSha, outputSha: seen.outputSha, exit: seen.exit, run: seen.run, checkout: seen.checkout }))),
       },
     )
   if (pointed.kind === "invariant")
     return Option.match(Option.fromUndefinedOr(snapshot.invariants.get(pointed.id)), {
-      onNone: () => Result.fail(`the invariant ${printable(pointed.id)} is not declared: the root declares it first with commitments({ action: "invariant", id, doc_path, anchor })`),
+      onNone: () => unchecked(`the invariant ${printable(pointed.id)} is not declared: the root declares it first with commitments({ action: "invariant", id, doc_path, anchor })`, "referent.id"),
       onSome: (declared) => Result.succeed(Option.some(EvidenceData.cases.invariant.make({ blob: declared.blob, commit: declared.commit }))),
     })
   if (pointed.kind === "owner-question") return questionChecked(reason.reasonClass, pointed.id, asked)
-  if (pointed.kind === "commit") return Result.fromOption(Option.as(Option.filter(landed, (commit) => commit === pointed.id), Option.none()), () => `the commit ${printable(pointed.id)} is not on the default branch, as git has it now: a close rests on a commit that landed`)
-  if (pointed.kind === "unit") return Result.fromOption(Option.as(Option.liftPredicate(pointed.id, (unit) => unitsOf(snapshot, seen.run).has(unit)), Option.none()), () => `${printable(pointed.id)} is not a unit of run ${printable(seen.run)} (no lane of it owns a commitment of that run or handed one back)`)
+  if (pointed.kind === "commit") return Result.fromOption(Option.as(Option.filter(landed, (commit) => commit === pointed.id), Option.none()), () => refusalOf(`the commit ${printable(pointed.id)} is not on the default branch, as git has it now: a close rests on a commit that landed`, "referent.id"))
+  if (pointed.kind === "unit") return Result.fromOption(Option.as(Option.liftPredicate(pointed.id, (unit) => unitsOf(snapshot, seen.run).has(unit)), Option.none()), () => refusalOf(`${printable(pointed.id)} is not a unit of run ${printable(seen.run)} (no lane of it owns a commitment of that run or handed one back)`, "referent.id"))
   if (reason.reasonClass === "guarantee") {
-    if (Option.contains(self, pointed.id)) return Result.fail(`${printable(pointed.id)} cannot rest on itself: name another commitment`)
-    return Result.fromOption(Option.as(Option.liftPredicate(pointed.id, (id) => snapshot.commitments.has(id)), Option.none()), () => `the commitment "${printable(pointed.id)}" is no commitment of this repository's record`)
+    if (Option.contains(self, pointed.id)) return unchecked(`${printable(pointed.id)} cannot rest on itself: name another commitment`, "referent.id")
+    return Result.fromOption(Option.as(Option.liftPredicate(pointed.id, (id) => snapshot.commitments.has(id)), Option.none()), () => refusalOf(`the commitment "${printable(pointed.id)}" is no commitment of this repository's record`, "referent.id"))
   }
   return Option.match(dependencyRefusal(snapshot, self, pointed.id), { onSome: (why) => Result.fail(why), onNone: () => Result.succeed(Option.none()) })
 }
@@ -1192,19 +1215,20 @@ const isRetry = (filings: Snapshot["filings"], command: Extract<Command, { _tag:
   command.sourceKind === "follow-up" && command.parts.length > 0 &&
   Option.exists(Option.fromUndefinedOr(context.filing), (identity) => command.parts.every((part) => sameFiling(filings, part.id, identity)))
 
-const filingRefusal = (filings: Snapshot["filings"], command: Extract<Command, { _tag: "add" }>, context: Context): Option.Option<string> => {
+const filingRefusal = (filings: Snapshot["filings"], command: Extract<Command, { _tag: "add" }>, context: Context): Option.Option<Refusal> => {
   if (command.sourceKind !== "follow-up") return Option.none()
   const ids = command.parts.map((part) => part.id)
   const identity = Option.fromUndefinedOr(context.filing)
   return firstOf([
-    when(legacyFiling(filings, command, context), "this follow-up namespace has a legacy filing without proof of exact identity; inspect its history and use a new actor for new work"),
-    when(Option.isNone(identity), "the record cannot establish this follow-up's replay identity"),
+    when(legacyFiling(filings, command, context), "this follow-up namespace has a legacy filing without proof of exact identity; inspect its history and use a new actor for new work", "none"),
+    when(Option.isNone(identity), "the record cannot establish this follow-up's replay identity", "none"),
     when(Option.exists(identity, (key) => ids.some((id) =>
       Option.exists(Option.fromUndefinedOr(filings.get(id)), (filing) => matchingFiling(filing, key)) && !sameFiling(filings, id, key))),
-    "this idempotency key filed this follow-up already, saying something else: a retry repeats its filing exactly; a new finding takes a new key"),
+    "this idempotency key filed this follow-up already, saying something else: a retry repeats its filing exactly; a new finding takes a new key", "none"),
     when(
       Option.exists(identity, (key) => [...filings.values()].some((filing) => matchingFiling(filing, key))),
       "this idempotency key filed another follow-up already: a new finding takes a new key",
+      "none",
     ),
   ])
 }
@@ -1214,28 +1238,28 @@ export const replayFiling = (filings: Snapshot["filings"], command: Extract<Comm
   if (isRetry(filings, command, context)) return Result.succeed(true)
   return Option.match(filingRefusal(filings, command, context), {
     onNone: () => Result.succeed(false),
-    onSome: (reason) => Result.fail(new RecordRefused({ reason: printable(reason) })),
+    onSome: (refusal) => Result.fail(recordRefused(refusal)),
   })
 }
 
-const addRefusal = (snapshot: Snapshot, command: Extract<Command, { _tag: "add" }>, context: Context): Option.Option<string> => {
+const addRefusal = (snapshot: Snapshot, command: Extract<Command, { _tag: "add" }>, context: Context): Option.Option<Refusal> => {
   const ids = command.parts.map((part) => part.id)
   const worker = context.actor.role === "worker"
   return firstOf([
-    when(command.parts.length === 0, "an add names at least one part"),
-    tokenRefusal("the run", command.run),
-    when(worker && !WORKER_KINDS.includes(command.sourceKind), `a worker files only ${WORKER_KINDS.join(" or ")}; ${command.sourceKind} is the root's`),
-    when(worker && Option.isNone(command.reason), "a follow-up names its reason: reason_class (dependency or measured) and its referent; difficulty is not one"),
+    when(command.parts.length === 0, "an add names at least one part", "parts"),
+    tokenRefusal("the run", command.run, "none"),
+    when(worker && !WORKER_KINDS.includes(command.sourceKind), `a worker files only ${WORKER_KINDS.join(" or ")}; ${command.sourceKind} is the root's`, "none"),
+    when(worker && Option.isNone(command.reason), "a follow-up names its reason: reason_class (dependency or measured) and its referent; difficulty is not one", "reason_class"),
     filingRefusal(snapshot.filings, command, context),
-    when(Option.exists(command.reason, (reason) => reason.reasonClass === "guarantee"), "a guarantee is a close's reason, not a filing's: file with a dependency or a measurement"),
+    when(Option.exists(command.reason, (reason) => reason.reasonClass === "guarantee"), "a guarantee is a close's reason, not a filing's: file with a dependency or a measurement", "reason_class"),
     Option.flatMap(command.reason, (reason) => Result.match(reasonChecked(snapshot, Option.none(), reason, { run: command.run, observed: command.observed }), { onFailure: Option.some, onSuccess: () => Option.none() })),
-    when(worker && command.parts.some((part) => Option.isSome(part.ownerLane)), "a worker files a follow-up unowned; suggest an owner instead"),
-    when(Option.isSome(command.quote) && !OWNER_KINDS.includes(command.sourceKind), "a quote is the owner's words: only an owner-answer or owner-ask carries one"),
-    firstOf(ids.map(idRefusal)),
-    when(Arr.dedupe(ids).length !== ids.length, "two parts share an id"),
-    Option.map(Arr.findFirst(ids, (id) => snapshot.commitments.has(id)), (id) => `the id ${printable(id)} is taken`),
-    firstOf(command.parts.map((part) => Option.flatMap(part.ownerLane, (lane) => tokenRefusal("the owner", lane)))),
-    firstOf(command.parts.map((part) => afterRefusal(snapshot, Option.getOrElse(part.after, () => [])))),
+    when(worker && command.parts.some((part) => Option.isSome(part.ownerLane)), "a worker files a follow-up unowned; suggest an owner instead", "none"),
+    when(Option.isSome(command.quote) && !OWNER_KINDS.includes(command.sourceKind), "a quote is the owner's words: only an owner-answer or owner-ask carries one", "owner_lane"),
+    firstOf(ids.map((id) => idRefusal(id, "parts[].id"))),
+    when(Arr.dedupe(ids).length !== ids.length, "two parts share an id", "parts"),
+    Option.map(Arr.findFirst(ids, (id) => snapshot.commitments.has(id)), (id) => refusalOf(`the id ${printable(id)} is taken`, "parts[].id")),
+    firstOf(command.parts.map((part) => Option.flatMap(part.ownerLane, (lane) => tokenRefusal("the owner", lane, "owner_lane")))),
+    firstOf(command.parts.map((part) => afterRefusal(snapshot, Option.getOrElse(part.after, () => []), "parts[].id"))),
   ])
 }
 
@@ -1281,16 +1305,19 @@ const decideAdd = (snapshot: Snapshot, command: Extract<Command, { _tag: "add" }
 
 // ── assign, order, release ──
 
+/** Never said: a missing row has its own refusal, checked before. */
+const NO_ROW = refusalOf("", "none")
+
 const decideAssign = (snapshot: Snapshot, command: Extract<Command, { _tag: "assign" }>, context: Context): Decided => {
   const row = openRow(snapshot, command.id)
   const refused = firstOf([
     rootOnly(context, "owning a commitment"),
-    when(Option.isNone(row), `${printable(command.id)} is not an open commitment`),
-    tokenRefusal("the owner", command.ownerLane),
-    Option.flatMap(command.ownerSession, (session) => tokenRefusal("the session", session)),
-    afterRefusal(snapshot, command.after),
+    when(Option.isNone(row), `${printable(command.id)} is not an open commitment`, "id"),
+    tokenRefusal("the owner", command.ownerLane, "owner_lane"),
+    Option.flatMap(command.ownerSession, (session) => tokenRefusal("the session", session, "owner_session")),
+    afterRefusal(snapshot, command.after, "id"),
   ])
-  if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => ""))
+  if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => NO_ROW))
   const review = reviewOf(context, command.reviewBy)
   if (Result.isFailure(review)) return Result.fail(review.failure)
   return decided([assignedEvent(context, row.value, { ownerLane: command.ownerLane, ownerSession: command.ownerSession, after: command.after, reviewBy: review.success })])
@@ -1300,7 +1327,7 @@ const decideOrder = (snapshot: Snapshot, command: Extract<Command, { _tag: "orde
   const rows = command.ids.map((id) => openRow(snapshot, id))
   const refused = firstOf([
     rootOnly(context, "an order"),
-    when(rows.some((row) => !Option.exists(row, (each) => Option.contains(each.ownerLane, command.ownerLane))), `each id must be an open commitment of ${printable(command.ownerLane)}`),
+    when(rows.some((row) => !Option.exists(row, (each) => Option.contains(each.ownerLane, command.ownerLane))), `each id must be an open commitment of ${printable(command.ownerLane)}`, "ids"),
   ])
   if (Option.isSome(refused)) return refuse(refused.value)
   const unstarted = Arr.dedupeWith(Arr.getSomes(rows), (a, b) => a.id === b.id).filter((row) => Option.isNone(row.startedAt))
@@ -1309,9 +1336,9 @@ const decideOrder = (snapshot: Snapshot, command: Extract<Command, { _tag: "orde
 
 const decideRelease = (snapshot: Snapshot, command: Extract<Command, { _tag: "release" }>, context: Context): Decided => {
   const row = Option.filter(openRow(snapshot, command.id), (each) => Option.isSome(each.ownerLane))
-  if (Option.isNone(row)) return refuse(`${printable(command.id)} is not an owned open commitment`)
+  if (Option.isNone(row)) return refuse(refusalOf(`${printable(command.id)} is not an owned open commitment`, "id"))
   const own = context.actor.role === "worker" && Option.contains(row.value.ownerSession, context.actor.id)
-  if (Option.isSome(rootOnly(context, "releasing a commitment")) && !own) return refuse("only the root, or the owner's own session, releases a commitment")
+  if (Option.isSome(rootOnly(context, "releasing a commitment")) && !own) return refuse(refusalOf("only the root, or the owner's own session, releases a commitment", "owner_lane"))
   return decided([onCommitment(context, row.value, Happening.cases.released.make({}))])
 }
 
@@ -1326,13 +1353,13 @@ const outsideRunOf = (snapshot: Snapshot, row: Commitment, context: Context): bo
 
 const decideDecide = (snapshot: Snapshot, command: Extract<Command, { _tag: "decide" }>, context: Context): Decided => {
   const row = openRow(snapshot, command.id)
-  if (Option.isNone(row)) return refuse(`${printable(command.id)} is not an open commitment`)
+  if (Option.isNone(row)) return refuse(refusalOf(`${printable(command.id)} is not an open commitment`, "id"))
   const ownerSourced = isOwnerSourced(row.value)
   // A close is the root's alone, with a guarantee: a measurement orders and a dependency waits, neither closes.
   const refused = firstOf([
-    when(context.actor.role !== "root", `a close by decision is the root's: a ${printable(context.actor.role)} cannot decide`),
-    when(command.reason.reasonClass === "measured", "a measurement orders work, it never closes it: decide takes a guarantee; defer takes a measurement"),
-    when(command.reason.reasonClass === "dependency", "a dependency is work still owed: it never closes a commitment; defer it on the dependency instead"),
+    when(context.actor.role !== "root", `a close by decision is the root's: a ${printable(context.actor.role)} cannot decide`, "none"),
+    when(command.reason.reasonClass === "measured", "a measurement orders work, it never closes it: decide takes a guarantee; defer takes a measurement", "reason_class"),
+    when(command.reason.reasonClass === "dependency", "a dependency is work still owed: it never closes a commitment; defer it on the dependency instead", "reason_class"),
   ])
   if (Option.isSome(refused)) return refuse(refused.value)
   const checked = reasonChecked(snapshot, Option.some(row.value.id), command.reason, { run: row.value.run, observed: command.observed, asked: command.asked, landed: command.landed })
@@ -1351,10 +1378,10 @@ const decideDefer = (snapshot: Snapshot, command: Extract<Command, { _tag: "defe
   const evidenceOnly = Option.exists(referentOf(command.reason.referent), (referent) => command.reason.reasonClass === "guarantee" && CLOSE_EVIDENCE.includes(referent.kind))
   const refused = firstOf([
     rootOnly(context, "deferring a commitment"),
-    when(Option.isNone(row), `${printable(command.id)} is not an open commitment`),
-    when(evidenceOnly, "another commitment, a unit, a receipt or a commit is a close's evidence: a defer waits on a dependency or a measurement, or rests on an invariant or an owner's answer"),
+    when(Option.isNone(row), `${printable(command.id)} is not an open commitment`, "id"),
+    when(evidenceOnly, "another commitment, a unit, a receipt or a commit is a close's evidence: a defer waits on a dependency or a measurement, or rests on an invariant or an owner's answer", "reason_class"),
   ])
-  if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => ""))
+  if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => NO_ROW))
   const checked = reasonChecked(snapshot, Option.some(row.value.id), command.reason, { run: row.value.run, observed: command.observed, asked: command.asked })
   if (Result.isFailure(checked)) return refuse(checked.failure)
   // A review-by time it names is when it is looked at again: ahead of now, as an assign's.
@@ -1365,19 +1392,19 @@ const decideDefer = (snapshot: Snapshot, command: Extract<Command, { _tag: "defe
 
 /** `invariant`: the root declares a named invariant, its document as git held it; an id names one document for good. */
 const decideInvariant = (snapshot: Snapshot, command: Extract<Command, { _tag: "invariant" }>, context: Context): Decided => {
-  const refused = firstOf([when(context.actor.role !== "root", `declaring an invariant is the root's: a ${printable(context.actor.role)} cannot`), idRefusal(command.id), idRefusal(command.anchor)])
+  const refused = firstOf([when(context.actor.role !== "root", `declaring an invariant is the root's: a ${printable(context.actor.role)} cannot`, "none"), idRefusal(command.id), idRefusal(command.anchor)])
   if (Option.isSome(refused)) return refuse(refused.value)
   const found = Option.fromUndefinedOr(snapshot.invariants.get(command.id))
   const seen = command.observed
   if (Option.exists(found, (held) => held.docPath === seen.path && held.anchor === command.anchor && held.blob === seen.blob)) return decided([])
-  if (Option.isSome(found)) return refuse(`the invariant ${printable(command.id)} is declared already, for another document or revision: a changed invariant takes a new id`)
+  if (Option.isSome(found)) return refuse(refusalOf(`the invariant ${printable(command.id)} is declared already, for another document or revision: a changed invariant takes a new id`, "doc_path"))
   return decided([event(context, REPOSITORY_RUN, "invariant", command.id, Happening.cases.invariant_declared.make({ docPath: seen.path, anchor: command.anchor, blob: seen.blob, commit: seen.commit }))])
 }
 
 const decideReopen = (snapshot: Snapshot, command: Extract<Command, { _tag: "reopen" }>, context: Context): Decided => {
   const row = Option.filter(Option.fromUndefinedOr(snapshot.commitments.get(command.id)), (each) => each.state === "decided")
-  const refused = firstOf([rootOnly(context, "reopening a decision"), when(Option.isNone(row), `${printable(command.id)} is not a decided commitment`)])
-  if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => ""))
+  const refused = firstOf([rootOnly(context, "reopening a decision"), when(Option.isNone(row), `${printable(command.id)} is not a decided commitment`, "id")])
+  if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => NO_ROW))
   return decided([onCommitment(context, row.value, Happening.cases.reopened.make({ outsideRun: Option.some(outsideRunOf(snapshot, row.value, context)), restored: command.restored }), Option.some("open"))])
 }
 
@@ -1388,7 +1415,7 @@ const decideSeen = (snapshot: Snapshot, command: Extract<Command, { _tag: "seen"
 }
 
 const decideWord = (snapshot: Snapshot, command: Extract<Command, { _tag: "word" }>, context: Context): Decided => {
-  const refused = firstOf([rootOnly(context, "a manual word"), tokenRefusal("the run", command.run), tokenRefusal("the word", command.word)])
+  const refused = firstOf([rootOnly(context, "a manual word"), tokenRefusal("the run", command.run, "none"), tokenRefusal("the word", command.word, "word")])
   if (Option.isSome(refused)) return refuse(refused.value)
   if (snapshot.words.has(wordKey(command.run, command.word))) return decided([])
   return decided([event(context, command.run, "word", command.word, Happening.cases.word_given.make({}))])
@@ -1401,12 +1428,12 @@ const nextHandBack = (snapshot: Snapshot): number => Math.max(0, ...snapshot.han
 const decideHandBack = (snapshot: Snapshot, command: Extract<Command, { _tag: "hand_back" }>, context: Context): Decided => {
   const rows = command.claims.map((id) => openRow(snapshot, id))
   const refused = firstOf([
-    when(context.actor.role === "import" || context.actor.role === "owner", `a ${printable(context.actor.role)} does not hand back`),
-    tokenRefusal("the owner", command.ownerLane),
-    tokenRefusal("the session", command.session),
-    Option.flatMap(command.head, (head) => tokenRefusal("the head", head)),
-    when(command.claims.length > 0 && Option.isNone(command.head), "a hand-back that claims commitments names its head"),
-    when(rows.some((row) => !Option.exists(row, (each) => Option.contains(each.ownerLane, command.ownerLane))), `each claimed id must be an open commitment of ${printable(command.ownerLane)}`),
+    when(context.actor.role === "import" || context.actor.role === "owner", `a ${printable(context.actor.role)} does not hand back`, "none"),
+    tokenRefusal("the owner", command.ownerLane, "owner_lane"),
+    tokenRefusal("the session", command.session, "owner_session"),
+    Option.flatMap(command.head, (head) => tokenRefusal("the head", head, "head")),
+    when(command.claims.length > 0 && Option.isNone(command.head), "a hand-back that claims commitments names its head", "head"),
+    when(rows.some((row) => !Option.exists(row, (each) => Option.contains(each.ownerLane, command.ownerLane))), `each claimed id must be an open commitment of ${printable(command.ownerLane)}`, "ids"),
   ])
   if (Option.isSome(refused)) return refuse(refused.value)
   const id = nextHandBack(snapshot)
@@ -1419,8 +1446,8 @@ const decideHandBack = (snapshot: Snapshot, command: Extract<Command, { _tag: "h
 
 const decideRoute = (snapshot: Snapshot, command: Extract<Command, { _tag: "route" }>, context: Context): Decided => {
   const row = Option.filter(Option.fromUndefinedOr(snapshot.handBacks.get(command.handBack)), (each) => each.routing === "unrouted")
-  const refused = firstOf([rootOnly(context, "routing a hand-back"), when(Option.isNone(row), `hand-back ${command.handBack} is not an unrouted hand-back`)])
-  if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => ""))
+  const refused = firstOf([rootOnly(context, "routing a hand-back", "hand_back"), when(Option.isNone(row), `hand-back ${command.handBack} is not an unrouted hand-back`, "hand_back")])
+  if (Option.isSome(refused) || Option.isNone(row)) return refuse(Option.getOrElse(refused, () => NO_ROW))
   const happening = Match.value(command.as).pipe(
     Match.when("routed", () => Happening.cases.routed.make({})),
     Match.orElse(() => Happening.cases.rejected.make({})),
@@ -1432,7 +1459,7 @@ const decideRoute = (snapshot: Snapshot, command: Extract<Command, { _tag: "rout
 
 /** `orchestrate lane`: the unit's commitment got or made (source `assignment`), owned by the unit and started. */
 const decideLane = (snapshot: Snapshot, command: Extract<Command, { _tag: "lane" }>, context: Context): Decided => {
-  const refused = firstOf([rootOnly(context, "a lane"), idRefusal(command.unit), tokenRefusal("the run", command.run)])
+  const refused = firstOf([rootOnly(context, "a lane"), idRefusal(command.unit), tokenRefusal("the run", command.run, "none")])
   if (Option.isSome(refused)) return refuse(refused.value)
   const found = Option.fromUndefinedOr(snapshot.commitments.get(command.unit))
   if (Option.exists(found, (row) => row.state !== "open")) return decided([])
@@ -1466,16 +1493,16 @@ const decideLane = (snapshot: Snapshot, command: Extract<Command, { _tag: "lane"
 
 // ── import ──
 
-const importRefusal = (row: ImportRow): Option.Option<string> =>
+const importRefusal = (row: ImportRow): Option.Option<Refusal> =>
   firstOf([
-    Option.map(idRefusal(row.id), (why) => `row ${printable(row.id)}, column id: ${why}`),
-    when(row.row.state === "landed" && Option.isNone(row.row.landedCommit), `row ${printable(row.id)}, column landed_commit: a landed row needs the commit on the default branch`),
-    when(row.row.state === "decided" && Option.isNone(row.row.decidedWhy), `row ${printable(row.id)}, column state: a decided row needs a closing event's note`),
-    when(Option.isSome(row.row.ownerLane) && Option.isNone(row.row.reviewBy) && row.row.state === "open", `row ${printable(row.id)}, column review_by: an owned open row needs one`),
+    Option.map(idRefusal(row.id), (why) => refusalOf(`row ${printable(row.id)}, column id: ${why.reason}`, why.field)),
+    when(row.row.state === "landed" && Option.isNone(row.row.landedCommit), `row ${printable(row.id)}, column landed_commit: a landed row needs the commit on the default branch`, "none"),
+    when(row.row.state === "decided" && Option.isNone(row.row.decidedWhy), `row ${printable(row.id)}, column state: a decided row needs a closing event's note`, "none"),
+    when(Option.isSome(row.row.ownerLane) && Option.isNone(row.row.reviewBy) && row.row.state === "open", `row ${printable(row.id)}, column review_by: an owned open row needs one`, "review_by"),
   ])
 
 const decideImport = (snapshot: Snapshot, command: Extract<Command, { _tag: "import" }>, context: Context): Decided => {
-  const refused = firstOf([when(context.actor.role !== "import", "only an import imports"), tokenRefusal("the run", command.run), firstOf(command.rows.map(importRefusal))])
+  const refused = firstOf([when(context.actor.role !== "import", "only an import imports", "none"), tokenRefusal("the run", command.run, "none"), firstOf(command.rows.map(importRefusal))])
   if (Option.isSome(refused)) return refuse(refused.value)
   const fresh = command.rows.filter((row) => !snapshot.commitments.has(row.id))
   return decided(

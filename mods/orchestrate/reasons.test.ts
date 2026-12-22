@@ -3,9 +3,9 @@
 // is node/evidence.test.ts (the domain fence keeps node:*, bun and the test helpers out of the root).
 import { describe, expect, test } from "bun:test"
 import { Option, Result } from "effect"
-import { anchorsOf, EVIDENCE_ROOT, pointerOf, receiptPathOf, type Referent, type ReferentInput, reasonFrom, referentIn, referentOf } from "./reasons.ts"
+import { anchorsOf, EVIDENCE_ROOT, pointerOf, receiptPathOf, type Referent, type ReferentInput, reasonFrom, type Refusal, referentIn, referentOf } from "./reasons.ts"
 
-const why = <A>(result: Result.Result<A, string>) => Result.match(result, { onFailure: (reason) => reason, onSuccess: () => "taken" })
+const why = <A>(result: Result.Result<A, Refusal>): string => Result.match(result, { onFailure: (refusal) => refusal.reason, onSuccess: () => "taken" })
 
 describe("the reason payload", () => {
   test("each class takes its kinds (a guarantee: the evidence a close rests on); a kind not shipped is refused naming the unit that brings it", () => {

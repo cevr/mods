@@ -155,6 +155,14 @@ export const failureText = (cause: Cause.Cause<Printable>): Printable =>
 // these enclosing error schemas checks its text; ordinary callers construct them with an already-safe value.
 const PrintableField = Schema.declare<Printable>((value): value is Printable => Predicate.isString(value) && secretFree(value) === value)
 
-export class RecordRefused extends Schema.TaggedError<RecordRefused>()("RecordRefused", { reason: PrintableField }) {}
+/** The call's fields a refusal can be about; `none`: no field of the call is at fault. */
+const REFUSAL_FIELDS = [
+  "none", "id", "ids", "parts", "parts[].id", "source_kind", "source_ref", "ref", "quote", "owner_lane", "owner_session", "after", "review_by", "why",
+  "reason_class", "referent", "referent.kind", "referent.id", "referent.path", "head", "word", "hand_back", "as", "doc_path", "anchor", "from", "map",
+] as const
+export type RefusalField = (typeof REFUSAL_FIELDS)[number]
+const FieldAtFault = Schema.Literals(REFUSAL_FIELDS)
+
+export class RecordRefused extends Schema.TaggedError<RecordRefused>()("RecordRefused", { reason: PrintableField, field: FieldAtFault }) {}
 export class RecordFailed extends Schema.TaggedError<RecordFailed>()("RecordFailed", { message: PrintableField }) {}
-export class EvidenceRefused extends Schema.TaggedError<EvidenceRefused>()("EvidenceRefused", { reason: PrintableField }) {}
+export class EvidenceRefused extends Schema.TaggedError<EvidenceRefused>()("EvidenceRefused", { reason: PrintableField, field: FieldAtFault }) {}

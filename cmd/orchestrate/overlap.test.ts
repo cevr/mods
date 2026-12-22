@@ -148,10 +148,10 @@ test("a raw string cannot be turned into Printable by decoding an exported schem
   const decodeFailure = Schema.decodeUnknownExit(Schema.fromJsonString(PrintableModule.RecordFailed))
   const decodeEvidence = Schema.decodeUnknownExit(Schema.fromJsonString(PrintableModule.EvidenceRefused))
   const cases = [
-    decodeRefusal(`{"_tag":"RecordRefused","reason":"${raw}"}`),
+    decodeRefusal(`{"_tag":"RecordRefused","reason":"${raw}","field":"none"}`),
     decodeFailure(`{"_tag":"RecordFailed","message":"${raw}"}`),
-    decodeEvidence(`{"_tag":"EvidenceRefused","reason":"${raw}"}`),
-    decodeRefusal(`{"_tag":"RecordRefused","reason":"${typed}"}`),
+    decodeEvidence(`{"_tag":"EvidenceRefused","reason":"${raw}","field":"none"}`),
+    decodeRefusal(`{"_tag":"RecordRefused","reason":"${typed}","field":"none"}`),
   ]
   expect(cases.map((result) => result._tag)).toEqual(["Failure", "Failure", "Failure", "Success"])
 })

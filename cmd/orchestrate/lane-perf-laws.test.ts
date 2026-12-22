@@ -276,12 +276,12 @@ const bootPlugin = (opts: BootOptions) =>
         receipt: () =>
           Effect.suspend(() => {
             counts.evidenceCalls += 1
-            return Effect.fail(new EvidenceRefused({ reason: printable("no receipt") }))
+            return Effect.fail(new EvidenceRefused({ reason: printable("no receipt"), field: "referent.path" }))
           }),
         document: () =>
           Effect.suspend(() => {
             counts.evidenceCalls += 1
-            return Effect.fail(new EvidenceRefused({ reason: printable("no doc") }))
+            return Effect.fail(new EvidenceRefused({ reason: printable("no doc"), field: "doc_path" }))
           }),
       }),
     )

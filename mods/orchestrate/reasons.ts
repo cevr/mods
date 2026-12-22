@@ -35,7 +35,7 @@ import { Array as Arr, Effect, Layer, Match, Option, Predicate, Result, Schema, 
 import { Digest } from "effect/crypto"
 import { FileSystem, Path } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
-import { printed, type Printable, printable } from "./printable.ts"
+import { printed, type Printable, printable, type RefusalField } from "./printable.ts"
 import { Evidence, EvidenceRefused } from "./service.ts"
 
 export const REASON_CLASSES = ["guarantee", "dependency", "measured"] as const
@@ -154,6 +154,14 @@ export const dataOf = (reason: Reason): ReasonData => ({ reasonClass: reason.rea
 /** The reason a pointer and class name, in a line: `guarantee invariant/root-owns`. */
 export const lineOf = (data: ReasonData): Printable => printed`${printable(data.reasonClass)} ${printable(data.referent)}`
 
+/** A refusal, built once where it is made: its words, and the call's field at fault. Nothing reads the field from the words. */
+export interface Refusal {
+  readonly reason: Printable
+  readonly field: RefusalField
+}
+export const refusalOf = (reason: string, field: RefusalField): Refusal => ({ reason: printable(reason), field })
+const refusing = (reason: string, field: RefusalField): Result.Result<never, Refusal> => Result.fail(refusalOf(reason, field))
+
 /** Why `path` is not a checkout-relative path the record takes, else none. The path is never repeated. */
 const pathRefusal = (what: string, path: string): Option.Option<string> =>
   Option.liftPredicate(`${what} is not a checkout-relative path (segments of letters, digits, ".", "_", "-"; no "." or ".." segment)`, () => !RELATIVE.test(path))
@@ -163,32 +171,32 @@ const pathRefusal = (what: string, path: string): Option.Option<string> =>
  * id is a slug and a receipt's path a normalised path under the evidence root; else why not. Nothing a caller says of
  * its own evidence is taken: the referent is a pointer, and what it points at is checked where it is used.
  */
-export const reasonFrom = (reasonClass: ReasonClass, input: ReferentInput, asker: Option.Option<string> = Option.none()): Result.Result<Reason, string> => {
+export const reasonFrom = (reasonClass: ReasonClass, input: ReferentInput, asker: Option.Option<string> = Option.none()): Result.Result<Reason, Refusal> => {
   const kind = input.kind
-  if (!KINDS_OF[reasonClass].includes(kind)) return Result.fail(`a ${reasonClass} reason takes a referent of kind ${KINDS_OF[reasonClass].join(" or ")}; ${kind} is not one`)
+  if (!KINDS_OF[reasonClass].includes(kind)) return refusing(`a ${reasonClass} reason takes a referent of kind ${KINDS_OF[reasonClass].join(" or ")}; ${kind} is not one`, "referent.kind")
   const ships = UNAVAILABLE.get(kind)
-  if (Predicate.isNotUndefined(ships)) return Result.fail(`a ${kind} referent is not available yet: it ships with ${ships}`)
+  if (Predicate.isNotUndefined(ships)) return refusing(`a ${kind} referent is not available yet: it ships with ${ships}`, "referent.kind")
   if ("path" in input) {
     const path = input.path
     const refused = Option.orElse(pathRefusal("the receipt's path", path), () =>
       Option.liftPredicate(`the receipt's path is not under ${EVIDENCE_ROOT}/ (the runs' folders)`, () => !path.startsWith(`${EVIDENCE_ROOT}/`)),
     )
-    if (Option.isSome(refused)) return Result.fail(refused.value)
+    if (Option.isSome(refused)) return refusing(refused.value, "referent.path")
     const referent: Referent = { kind: "receipt", path }
-    if (pointerOf(referent).length > POINTER_MAX) return Result.fail(`the receipt's pointer is longer than ${POINTER_MAX} characters`)
+    if (pointerOf(referent).length > POINTER_MAX) return refusing(`the receipt's pointer is longer than ${POINTER_MAX} characters`, "referent.path")
     return Result.succeed({ reasonClass, referent })
   }
   if (input.kind === "owner-question") {
     // A bare `q<n>` is the calling session's question; a ref names its session.
     const ref = Option.match(Option.filter(asker, () => SLUG_ONLY.test(input.id)), { onNone: () => input.id, onSome: (session) => `${session}:${input.id}` })
-    if (!isQuestionRef(ref)) return Result.fail("the owner-question id is not a question's ref (<session>:<question id>) or, for one asked in this session, its id (q<n>); the value is not repeated")
+    if (!isQuestionRef(ref)) return refusing("the owner-question id is not a question's ref (<session>:<question id>) or, for one asked in this session, its id (q<n>); the value is not repeated", "referent.id")
     return Result.succeed({ reasonClass, referent: { kind: "owner-question", id: ref } })
   }
   if (input.kind === "commit") {
-    if (!COMMIT_ONLY.test(input.id)) return Result.fail("the commit id is not a commit (7 to 40 lower-case hex); the value is not repeated")
+    if (!COMMIT_ONLY.test(input.id)) return refusing("the commit id is not a commit (7 to 40 lower-case hex); the value is not repeated", "head")
     return Result.succeed({ reasonClass, referent: { kind: "commit", id: input.id } })
   }
-  if (!SLUG_ONLY.test(input.id)) return Result.fail(`the ${kind} id is not a slug (letters, digits, ".", "_", "-", at most 80, starting with a letter or digit); the value is not repeated`)
+  if (!SLUG_ONLY.test(input.id)) return refusing(`the ${kind} id is not a slug (letters, digits, ".", "_", "-", at most 80, starting with a letter or digit); the value is not repeated`, "none")
   return Result.succeed({ reasonClass, referent: { kind: input.kind, id: input.id } })
 }
 
@@ -271,7 +279,7 @@ export const envelopeRefusal = (envelope: ReceiptEnvelope, subject: string): Opt
   ])
 }
 
-const refused = (reason: string) => new EvidenceRefused({ reason: printable(reason) })
+const refused = (reason: string, field: RefusalField) => new EvidenceRefused(refusalOf(reason, field))
 
 /** What git prints for `args` in `dir`, trimmed, when it exits 0 and prints something; else none. Bounded in time. */
 const gitOut = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"], dir: string, args: ReadonlyArray<string>) =>
@@ -301,7 +309,7 @@ export const evidenceLayer = Layer.effect(
      */
     const topOf = (checkout: string) =>
       Effect.flatMap(Effect.map(gitOut(spawner, checkout, ["rev-parse", "--show-toplevel"]), Option.getOrElse(() => checkout)), (top) =>
-        Effect.mapError(fs.realPath(top), () => refused("the checkout is not a directory this host reads")),
+        Effect.mapError(fs.realPath(top), () => refused("the checkout is not a directory this host reads", "none")),
       )
     /**
      * An approved root: `relative` under the canonical `top`, as the configuration names it, approved only when its own
@@ -311,52 +319,52 @@ export const evidenceLayer = Layer.effect(
     const approvedRoot = (top: string, relative: string, what: string) =>
       Effect.gen(function* () {
         const root = paths.join(top, relative)
-        const real = yield* Effect.mapError(fs.realPath(root), () => refused(`${what} does not exist`))
-        if (real !== root) return yield* Effect.fail(refused(`${what} is reached through a link: it is not an approved root`))
+        const real = yield* Effect.mapError(fs.realPath(root), () => refused(`${what} does not exist`, "none"))
+        if (real !== root) return yield* Effect.fail(refused(`${what} is reached through a link: it is not an approved root`, "none"))
         return root
       })
     /**
      * The one containment rule every reader of a referent's file uses: `relative` under the approved `root`, a regular
      * file of at most `max` bytes whose real path is inside `root`; its real path.
      */
-    const regularIn = (root: string, relative: string, what: string, max: number) =>
+    const regularIn = (root: string, relative: string, what: string, field: RefusalField, max: number) =>
       Effect.gen(function* () {
-        const real = yield* Effect.mapError(fs.realPath(paths.join(root, relative)), () => refused(`${what} does not exist`))
-        if (!real.startsWith(`${root}${paths.sep}`)) return yield* Effect.fail(refused(`${what} resolves outside its root`))
-        const info = yield* Effect.mapError(fs.stat(real), () => refused(`${what} cannot be read`))
-        if (info.type !== "File") return yield* Effect.fail(refused(`${what} is not a regular file`))
-        if (Number(info.size) > max) return yield* Effect.fail(refused(`${what} is larger than ${max} bytes`))
+        const real = yield* Effect.mapError(fs.realPath(paths.join(root, relative)), () => refused(`${what} does not exist`, field))
+        if (!real.startsWith(`${root}${paths.sep}`)) return yield* Effect.fail(refused(`${what} resolves outside its root`, field))
+        const info = yield* Effect.mapError(fs.stat(real), () => refused(`${what} cannot be read`, field))
+        if (info.type !== "File") return yield* Effect.fail(refused(`${what} is not a regular file`, field))
+        if (Number(info.size) > max) return yield* Effect.fail(refused(`${what} is larger than ${max} bytes`, field))
         return real
       })
     /**
      * `relative`'s bytes, read under the containment rule, and its real path the same after the read: a root or a folder
      * swapped for a link between the check and the read is refused, not read through.
      */
-    const readIn = (root: string, relative: string, what: string, max: number) =>
+    const readIn = (root: string, relative: string, what: string, field: RefusalField, max: number) =>
       Effect.gen(function* () {
-        const real = yield* regularIn(root, relative, what, max)
-        const bytes = yield* Effect.mapError(fs.readFile(real), () => refused(`${what} cannot be read`))
-        const after = yield* regularIn(root, relative, what, max)
-        if (after !== real) return yield* Effect.fail(refused(`${what} moved while it was read`))
+        const real = yield* regularIn(root, relative, what, field, max)
+        const bytes = yield* Effect.mapError(fs.readFile(real), () => refused(`${what} cannot be read`, field))
+        const after = yield* regularIn(root, relative, what, field, max)
+        if (after !== real) return yield* Effect.fail(refused(`${what} moved while it was read`, field))
         return bytes
       })
     const shaOf = (bytes: Uint8Array) => digest.digestHex(Digest.sha256, bytes)
     return Evidence.of({
       receipt: (checkout, path) =>
         Effect.gen(function* () {
-          if (!path.startsWith(`${EVIDENCE_ROOT}/`)) return yield* Effect.fail(refused(`the receipt is not under ${EVIDENCE_ROOT}/`))
+          if (!path.startsWith(`${EVIDENCE_ROOT}/`)) return yield* Effect.fail(refused(`the receipt is not under ${EVIDENCE_ROOT}/`, "referent.path"))
           const top = yield* topOf(checkout)
           const root = yield* approvedRoot(top, EVIDENCE_ROOT, `the checkout's ${EVIDENCE_ROOT}/`)
-          const bytes = yield* readIn(root, path.slice(EVIDENCE_ROOT.length + 1), "the receipt", RECEIPT_MAX)
+          const bytes = yield* readIn(root, path.slice(EVIDENCE_ROOT.length + 1), "the receipt", "referent.path", RECEIPT_MAX)
           const envelope = yield* Result.match(decodeEnvelope(new TextDecoder().decode(bytes), { onExcessProperty: "error" }), {
-            onFailure: () => Effect.fail(refused("the receipt is not a version 1 receipt envelope (receipt, command, exit, output, run, checkout; nothing else)")),
+            onFailure: () => Effect.fail(refused("the receipt is not a version 1 receipt envelope (receipt, command, exit, output, run, checkout; nothing else)", "referent.path")),
             onSuccess: Effect.succeed,
           })
           const why = envelopeRefusal(envelope, "the receipt's")
-          if (Option.isSome(why)) return yield* Effect.fail(refused(why.value))
+          if (Option.isSome(why)) return yield* Effect.fail(refused(why.value, "referent.path"))
           const output = envelope.output
           const outputBytes = yield* Match.value(output).pipe(
-            Match.when({ path: Match.string }, (each) => readIn(root, each.path.slice(EVIDENCE_ROOT.length + 1), "the receipt's output file", OUTPUT_MAX)),
+            Match.when({ path: Match.string }, (each) => readIn(root, each.path.slice(EVIDENCE_ROOT.length + 1), "the receipt's output file", "referent.path", OUTPUT_MAX)),
             Match.orElse((each) => Effect.succeed(new TextEncoder().encode(each.value))),
           )
           return { path, receiptSha: yield* shaOf(bytes), outputSha: yield* shaOf(outputBytes), exit: envelope.exit, run: envelope.run, checkout: envelope.checkout }
@@ -364,14 +372,14 @@ export const evidenceLayer = Layer.effect(
       document: (checkout, path) =>
         Effect.gen(function* () {
           const refusal = pathRefusal("the document's path", path)
-          if (Option.isSome(refusal)) return yield* Effect.fail(refused(refusal.value))
+          if (Option.isSome(refusal)) return yield* Effect.fail(refused(refusal.value, "doc_path"))
           const top = yield* topOf(checkout)
-          yield* regularIn(top, path, "the document", Number.MAX_SAFE_INTEGER)
+          yield* regularIn(top, path, "the document", "doc_path", Number.MAX_SAFE_INTEGER)
           const commit = yield* gitOut(spawner, top, ["rev-parse", "--verify", "HEAD"])
           const blob = yield* gitOut(spawner, top, ["rev-parse", "--verify", `HEAD:${path}`])
           const text = yield* gitOut(spawner, top, ["show", `HEAD:${path}`])
           return yield* Option.match(Option.all([blob, commit]), {
-            onNone: () => Effect.fail(refused("the document is not in git at HEAD: commit it, then declare the invariant")),
+            onNone: () => Effect.fail(refused("the document is not in git at HEAD: commit it, then declare the invariant", "doc_path")),
             onSome: ([held, at]): Effect.Effect<DocumentRead> => Effect.succeed({ path, blob: held, commit: at, anchors: anchorsOf(Option.getOrElse(text, () => "")) }),
           })
         }),
@@ -383,14 +391,14 @@ export const evidenceLayer = Layer.effect(
 export const noEvidence = Layer.succeed(
   Evidence,
   Evidence.of({
-    receipt: () => Effect.fail(refused("this host reads no receipts")),
-    document: () => Effect.fail(refused("this host reads no documents")),
+    receipt: () => Effect.fail(refused("this host reads no receipts", "none")),
+    document: () => Effect.fail(refused("this host reads no documents", "doc_path")),
   }),
 )
 
 /** A reader over maps: what a model or a stand-in says the host's files hold, by checkout-relative path. */
 export const evidenceOf = (receipts: ReadonlyMap<string, ReceiptSeen>, documents: ReadonlyMap<string, DocumentRead>) =>
   Evidence.of({
-    receipt: (_checkout, path) => Option.match(Option.fromUndefinedOr(receipts.get(path)), { onNone: () => Effect.fail(refused("the receipt does not exist")), onSome: Effect.succeed }),
-    document: (_checkout, path) => Option.match(Option.fromUndefinedOr(documents.get(path)), { onNone: () => Effect.fail(refused("the document does not exist")), onSome: Effect.succeed }),
+    receipt: (_checkout, path) => Option.match(Option.fromUndefinedOr(receipts.get(path)), { onNone: () => Effect.fail(refused("the receipt does not exist", "referent.path")), onSome: Effect.succeed }),
+    document: (_checkout, path) => Option.match(Option.fromUndefinedOr(documents.get(path)), { onNone: () => Effect.fail(refused("the document does not exist", "doc_path")), onSome: Effect.succeed }),
   })

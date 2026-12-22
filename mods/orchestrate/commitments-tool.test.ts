@@ -38,7 +38,7 @@ import { type Actor, Command, type Context, contextForFiling, EMPTY, fold, type 
 import { decideCommand as decideBounded, type Facts } from "./standing.ts"
 import { printable } from "./printable.ts"
 import { TEXT_MAX } from "./record.ts"
-import { REASON_CLASSES, EVIDENCE_ROOT } from "./reasons.ts"
+import { REASON_CLASSES, EVIDENCE_ROOT, refusalOf } from "./reasons.ts"
 
 const decideCommand = (snapshot: Snapshot, command: Command, context: Context) =>
   decideBounded(snapshot, command, contextForFiling(context, command, (text) => (Hash.string(text) >>> 0).toString(16).padStart(64, "0")))
@@ -78,10 +78,10 @@ const assign = (id: string, owner_lane: string, after: CommitmentsInput["after"]
 describe("inputRefusal", () => {
   test("a field the action does not use is no refusal (the call ignores it); a field it needs is", () => {
     expect(inputRefusal({ action: "release", id: "a", why: "x" })).toEqual(Option.none())
-    expect(inputRefusal({ action: "decide", id: "a" })).toEqual(Option.some("commitments: decide needs why."))
+    expect(inputRefusal({ action: "decide", id: "a" })).toEqual(Option.some(refusalOf("commitments: decide needs why.", "why")))
     expect(inputRefusal({ action: "list" })).toEqual(Option.none())
     expect(inputRefusal({ action: "seen", ids: ["o1"] })).toEqual(Option.none())
-    expect(inputRefusal({ action: "seen" })).toEqual(Option.some("commitments: seen needs ids."))
+    expect(inputRefusal({ action: "seen" })).toEqual(Option.some(refusalOf("commitments: seen needs ids.", "ids")))
   })
 })
 
@@ -122,7 +122,7 @@ describe("decodeRefusal", () => {
 describe("commandOf", () => {
   test("a review_by that is not an ISO time makes no command, and says which", () => {
     const refused = commandOf({ action: "assign", id: "p1", owner_lane: "u1", review_by: "next week" }, "assign")
-    expect(Result.match(refused, { onFailure: (why) => why, onSuccess: () => "made" })).toBe("commitments: the review_by is not an ISO time; the value is not repeated")
+    expect(Result.match(refused, { onFailure: (why) => why, onSuccess: () => "made" })).toEqual(refusalOf("commitments: the review_by is not an ISO time; the value is not repeated", "review_by"))
   })
 
   // 76 of 206 commitments calls failed in a day, most a decide or defer with its why and no reason_class, each retried
@@ -152,7 +152,8 @@ describe("commandOf", () => {
             expect(derivable).toEqual([reason.reasonClass])
             expect(reasonOfInput("commitments", action, { reason_class: reason.reasonClass, referent }, Option.some("ses_root"))).toEqual(bare)
           },
-          onFailure: (why) => {
+          onFailure: ({ reason: why, field }) => {
+            expect(field).toBe("reason_class")
             expect(derivable.length === 1).toBe(false)
             expect(why.includes("\n")).toBe(false)
             for (const need of ["guarantee", "dependency", "measured", "invariant", "commitment", "receipt", "owner-question"]) expect(why).toContain(need)

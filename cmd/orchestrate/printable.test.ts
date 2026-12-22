@@ -46,9 +46,9 @@ describe("printable", () => {
 
   test("each output maker passes it whole: a refusal, a failure, a tool's refusal, the CLI's refusal and a defect", () => {
     const outputs: ReadonlyArray<readonly [string, (value: string) => string]> = [
-      ["a refusal", (value) => whyOf(new RecordRefused({ reason: printable(`the owner ${value} is not one token`) }))],
+      ["a refusal", (value) => whyOf(new RecordRefused({ reason: printable(`the owner ${value} is not one token`), field: "owner_lane" }))],
       ["a failure", (value) => whyOf(new RecordFailed({ message: printable(`record add: SQLiteError: CHECK constraint failed: ${value}`) }))],
-      ["an evidence refusal", (value) => new EvidenceRefused({ reason: printable(`the receipt ${value} does not exist`) }).reason],
+      ["an evidence refusal", (value) => new EvidenceRefused({ reason: printable(`the receipt ${value} does not exist`), field: "referent.path" }).reason],
       ["a tool's refusal", (value) => whyOf(`follow_up: the id ${value} is taken`)],
       ["the CLI's answer", (value) => ranOf(Exit.succeed(printable(`commitments: ${value}`))).out],
       ["a defect, as the CLI prints it", (value) => ranOf(Exit.die(new Error(`SQLiteError: UNIQUE constraint failed: ${value}`))).err],
@@ -66,11 +66,11 @@ describe("printable", () => {
   test("an output maker takes only a printable text: a raw one does not compile", () => {
     const typecheckOnly = (raw: string) => [
       // @ts-expect-error -- the point of the test: a refusal's reason is printable, never a raw text
-      new RecordRefused({ reason: raw }),
+      new RecordRefused({ reason: raw, field: "none" }),
       // @ts-expect-error -- the point of the test: a failure's message is printable
       new RecordFailed({ message: raw }),
       // @ts-expect-error -- the point of the test: an evidence refusal's reason is printable
-      new EvidenceRefused({ reason: raw }),
+      new EvidenceRefused({ reason: raw, field: "none" }),
       // @ts-expect-error -- the point of the test: the CLI's answer is printable
       ranOf(Exit.succeed(raw)),
       // @ts-expect-error -- composition requires already rewritten original leaves
