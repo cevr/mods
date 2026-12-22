@@ -13,12 +13,12 @@
 // marquee (marquee.ts): one timer for the strip, set only while a shown row moves. A
 // sideways wheel step, shift with the wheel or shift+←/→ on the caret's row moves the
 // row by hand and holds it there until it leaves view.
-import { landsOf, recordOf, stepsOf, unavailableOf } from "@dotfiles/decider/dock-record"
+import { landsOf, recordOf, unavailableOf } from "@dotfiles/decider/dock-record"
 import { once } from "@dotfiles/opencode-subagents/activity"
 import { is, list as listOf } from "@dotfiles/opencode-subagents/same"
 import { rowOf, type PaneWorkerView } from "@dotfiles/opencode-pane-agent/worker"
 import { keptMemo } from "@dotfiles/opencode-subagents/solid/kept"
-import { stepped, subagents, type Row } from "@dotfiles/opencode-subagents/subagent-row"
+import { startLoaded, stepped, subagents, type Row } from "@dotfiles/opencode-subagents/subagent-row"
 import type { BoxRenderable, MouseEvent, RGBA } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/solid"
 import { Equal, Match, Option } from "effect"
@@ -30,6 +30,7 @@ import { cellsOf, marqueeAt, MARQUEE_STEP_MS, nudged, overflowOf, sidewaysOf, wi
 import { CAP, countLine, narrow, rowWidth, scrolled, windowed } from "../rows.ts"
 import { keptUnits, narrowColumns, shownUnits, toneOf, unitColumns, unitLine, unitParts, type StateTone, type Unit, type UnitColumns, type UnitKind, type UnitSegment } from "../units.ts"
 import { useNow } from "./clock.ts"
+import { dockSteps } from "./dock-steps.ts"
 import { sameIDs } from "./family.ts"
 import { FootLine, type DockFoot } from "./dock.tsx"
 import { Words } from "./words.tsx"
@@ -79,13 +80,21 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
   // Between its polls it is read again when a unit starts or stops being worked and when ctrl+o lists the finished
   // units, whose rows say `landed`; never on what a worker says.
   const [worked, setWorked] = createSignal<ReadonlyArray<string>>([], { equals: sameIDs })
-  const ledger = props.host.dock(() => Option.some(root()), () => [...worked(), String(props.caret.landed())])
+  // It names the rows shown whose step this TUI does not know (dock-steps.ts), set once the rows are.
+  const kept = dockSteps()
+  const [asked, setAsked] = createSignal<ReadonlyArray<string>>([], { equals: sameIDs })
+  const [answers, setAnswers] = createSignal(0)
+  const answered = (children: ReadonlyArray<string>) => {
+    kept.answered(children)
+    setAnswers((count) => count + 1)
+  }
+  const ledger = props.host.dock(() => Option.some(root()), { children: asked, answered }, () => [...worked(), String(props.caret.landed())])
   // Every subagent, live or not: a unit with none live stays at its last stage, and its land is read from the ledger. A
   // child whose start this TUI has not loaded (it opened later) has its step from the ledger too.
   // A change that leaves every row the object it was changes no unit.
-  const steps = createMemo(() => Option.match(ledger(), { onNone: () => new Map<never, never>(), onSome: stepsOf }))
+  const steps = createMemo(() => kept.take(ledger()))
   const all = keptMemo((): ReadonlyArray<Row> => [...stepped(family(), subagents(family(), family().root), steps()), ...paneWorkers().map(paneRow)], sameRows)
-  const lands = createMemo(() => Option.match(ledger(), { onNone: () => [], onSome: landsOf }))
+  const lands = keptMemo(() => Option.match(ledger(), { onNone: () => [], onSome: landsOf }), Equal.equals)
   const ledgerLine = createMemo(() => Option.flatMap(ledger(), unavailableOf))
   // The clock ticks while a unit is live, and settles once none is. It follows a signal set after both exist: Solid
   // may run useNow's effect at once, before a later `const` is initialised.
@@ -106,6 +115,11 @@ export function SubagentRows(props: { host: Host; sessionID: string; child: bool
     if (!props.lined) return [props.sessionID].filter(() => props.child).flatMap((id) => units().holding(id, now()))
     if (props.caret.landed()) return shownUnits(units().every(now()), true)
     return front()
+  })
+  createEffect(() => {
+    answers()
+    steps()
+    setAsked(kept.ask(list().flatMap((unit) => unit.ids), startLoaded(family())))
   })
   const ids = keptMemo(() => list().map((unit) => unit.id), sameIDs)
   // What ctrl+o adds: the units not shown without it (a parent kept for its live descendants is shown already).

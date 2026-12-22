@@ -485,19 +485,22 @@ const labelled = (row: Row, unit: string): Row => {
   return next
 }
 
+/** Whether the messages read of the family's root, which starts every child the ledger has a step for, hold a child's start with its step. */
+export function startLoaded(family: Family): (child: string) => boolean {
+  const roots = family.sessions.filter((session) => session.id === family.root)
+  return (child) => roots.some((root) => Boolean(launch(root.messages, child).call?.step))
+}
+
 /**
  * The rows with each child's step from `steps` (by its session) where the messages read do not hold the call that
  * started it: a view opened later loads only the newest ones, and the child's title names no unit.
  */
 export function stepped(family: Family, rows: ReadonlyArray<Row>, steps: ReadonlyMap<string, StepShown>): ReadonlyArray<Row> {
   if (steps.size === 0) return rows
-  const loaded = new Set(family.sessions.flatMap((session) => [...launches(session.messages)].flatMap(([child, { call }]) => {
-    if (call?.step) return [child]
-    return []
-  })))
+  const loaded = startLoaded(family)
   return rows.map((row) => {
     const step = steps.get(row.id)
-    if (!step || loaded.has(row.id)) return row
+    if (!step || loaded(row.id)) return row
     return labelled(row, stepLabel(row.role, row.unit, step))
   })
 }

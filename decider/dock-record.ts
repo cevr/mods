@@ -45,18 +45,26 @@ export const recordIn = (metadata: Schema.Json): DockRecord =>
 /**
  * The orchestrate plugin's dock RPC: `units({ sessionID })` answers the units of the root's repository as the host's
  * ledger holds them (`DockUnits`), each with its run, lane, phase, round and status and, once landed, the head and
- * when, and the step each of the root's children runs, which a TUI that has not loaded its start cannot see; or, when the ledger does not answer, why (`{ unavailable }`). The dock reads a unit landed from it.
+ * when, and the step of each of the root's children that has not ended, and of each one `children` names (at most
+ * `ASK_MAX`), which a TUI that has not loaded its start cannot see; or, when the ledger does not answer, why
+ * (`{ unavailable }`). The dock reads a unit landed from it.
  */
 export const DOCK = {
   id: "dotfiles-opencode.orchestrate.dock",
   methods: {
     units: {
-      input: { type: "object", properties: { sessionID: { type: "string" } }, required: ["sessionID"] },
+      input: { type: "object", properties: { sessionID: { type: "string" }, children: { type: "array", items: { type: "string" } } }, required: ["sessionID"] },
       output: { type: "object" },
     },
   },
   events: {},
 } as const
+
+/** The most children one ask names: a dock that shows more names the next ones once these are answered. */
+export const ASK_MAX = 200
+/** What a dock asks: the root, and the children it shows whose step it does not know. */
+export const DockAsk = Schema.Struct({ sessionID: Schema.String, children: Schema.optionalKey(Schema.Array(Schema.String)) })
+export type DockAsk = typeof DockAsk.Type
 
 /** One unit as the dock reads it from the ledger. `landedAt` (epoch ms) is the latest the ledger says it was seen landed. */
 export const DockUnit = Schema.Struct({

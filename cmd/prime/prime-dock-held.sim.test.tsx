@@ -5,7 +5,8 @@
 // implementor whose hold opens 90 seconds on: its row reads its recorded cause, `held: all pool accounts are held · 2m
 // left` (minutes round up),
 // and once the clock moves 40 seconds, `50s left`. The root's transcript holds no call that started it, as a TUI opened
-// later reads it, so the row's unit is the one its step has on the host's ledger (sim-tui/dock-ledger.ts).
+// later reads it, so the row's unit is the one its step has on the host's ledger (sim-tui/dock-ledger.ts). A finished
+// child listed by ctrl+o is named the same way, though the ledger gives an ended child's step only when asked for it.
 import { Effect } from "effect"
 import * as App from "../../sim-tui/app.ts"
 import { dockLedger } from "../../sim-tui/dock-ledger.ts"
@@ -37,11 +38,18 @@ const play = (seed: number) => {
       const child = tui.server.session({ title: "Scan once per wake", parentID: tui.sessionID, agent: "implementor", metadata: () => ({ latch }) })
       tui.server.updateMetadata(child, (metadata) => metadata)
       ledger.runs({ child, role: "implementor", unit: "wake-scan", round: 1 })
+      const old = tui.server.session({ title: "Read the old wakes", parentID: tui.sessionID, agent: "implementor", metadata: () => ({}) })
+      tui.server.updateMetadata(old, (metadata) => metadata)
+      ledger.ran({ child: old, role: "implementor", unit: "wake-old", round: 1 })
       yield* tui.until("the held row", (frame) => heldRow(frame).includes("held:"), 30_000)
       const before = heldRow(App.textOf(tui.frame()))
       yield* tui.advance(40 * SECOND)
       yield* tui.until("the held row counted down", (frame) => heldRow(frame).includes("50s left"), 30_000)
-      return { before, after: heldRow(App.textOf(tui.frame())) }
+      const after = heldRow(App.textOf(tui.frame()))
+      yield* tui.press({ name: "down" })
+      yield* tui.press({ name: "o", ctrl: true })
+      yield* tui.until("the finished child listed by its unit", has("wake-old"), 30_000)
+      return { before, after }
     }),
   )
 }

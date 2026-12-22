@@ -20,7 +20,8 @@ import { LEDGER_BINARY, ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits 
 import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
 import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/prime/units.ts"
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
-import { stepped, subagents } from "../../mods/subagents/subagent-row.ts"
+import { dockSteps } from "../../mods/prime/tui/dock-steps.ts"
+import { startLoaded, stepped, subagents } from "../../mods/subagents/subagent-row.ts"
 import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, SIM, until } from "../runner/drive.ts"
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
@@ -29,7 +30,7 @@ import { exec, type Knobs, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "
 import { firePass, gate, publishIndex, TRIGGERED } from "../runner/kit.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
-const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "decider/dock-record.ts", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
+const COVERS = ["mods/orchestrate/", "cmd/orchestrate/", "mods/prime/units.ts", "mods/prime/tui/live.tsx", "mods/prime/tui/dock-steps.ts", "decider/dock-record.ts", "mods/kernel/operations.ts", "mods/subagents/", "scenarios/kept/verify-machine.ts"]
 const WIDTH = 140
 /** The messages a TUI opened now holds of a session: the newest page the host's client reads on open (its messagePageLimit). */
 const REOPENED_PAGE = 20
@@ -264,8 +265,10 @@ const dockOf = (m: Machine, opened: Opened = "open") =>
     // The root's dock record, as the TUI reads it from the root session, and the units the host's ledger holds, as the
     // TUI reads them over the plugin's dock RPC (mods/prime/tui/live.tsx).
     const record = recordOf(Option.fromUndefinedOr(byId.get(m.root)))
-    const ledger = yield* dockUnitsOf(m)
-    const rows = stepped(read_, subagents(read_, m.root), Option.match(ledger, { onNone: () => new Map<never, never>(), onSome: stepsOf }))
+    const children = subagents(read_, m.root)
+    // Every row is shown (ctrl+o), so the ones whose start is not loaded are named, as the dock names them.
+    const ledger = yield* dockUnitsOf(m, dockSteps().ask(children.map((row) => row.id), startLoaded(read_)))
+    const rows = stepped(read_, children, Option.match(ledger, { onNone: () => new Map<never, never>(), onSome: stepsOf }))
     const units = unitsOf(rows, Option.match(ledger, { onNone: () => [], onSome: landsOf }), yield* Clock.currentTimeMillis, record.batches)
     const all = shownUnits(units, true)
     const cols = unitColumns(all, WIDTH)
@@ -275,8 +278,8 @@ const dockOf = (m: Machine, opened: Opened = "open") =>
 
 const DockAnswer = Schema.fromJsonString(Schema.Struct({ output: Schema.Unknown }))
 /** The plugin's dock RPC answer for the root, as the TUI reads it (mods/prime/opencode/dock.ts); none when it does not answer. */
-const dockUnitsOf = (m: Machine): Effect.Effect<Option.Option<DockUnits>> =>
-  m.server.post(`/api/rpc/${DOCK.id}/units`, { input: { sessionID: m.root } }).pipe(
+const dockUnitsOf = (m: Machine, children: ReadonlyArray<string>): Effect.Effect<Option.Option<DockUnits>> =>
+  m.server.post(`/api/rpc/${DOCK.id}/units`, { input: { sessionID: m.root, children: [...children] } }).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(DockAnswer)),
     Effect.map((answer) => decodeDockUnits(answer.output)),
     Effect.orElseSucceed(() => Option.none<DockUnits>()),

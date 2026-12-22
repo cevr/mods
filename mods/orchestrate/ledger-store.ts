@@ -256,7 +256,8 @@ export type SessionRow = typeof SessionRow.Type
 
 /**
  * Which sessions a read wants: each field given narrows it; `since` is the earliest first start (ISO 8601), `open`
- * a session that started and has no end, `id` the one session.
+ * a session that started and has no end, `id` the one session, `liveOr` a session that has not ended, or started again
+ * since its end, and those it names whatever their state.
  */
 export interface SessionFilter {
   readonly parent: Option.Option<string>
@@ -266,6 +267,7 @@ export interface SessionFilter {
   readonly host: Option.Option<string>
   readonly open: boolean
   readonly id: Option.Option<string>
+  readonly liveOr: Option.Option<ReadonlyArray<string>>
 }
 
 /** The sessions a read wants, from the fields given. */
@@ -277,6 +279,7 @@ export const sessionsWhere = (given: {
   readonly host?: string
   readonly open?: boolean
   readonly id?: string
+  readonly liveOr?: ReadonlyArray<string>
 }): SessionFilter => ({
   parent: Option.fromUndefinedOr(given.parent),
   agents: Option.fromUndefinedOr(given.agents),
@@ -285,6 +288,7 @@ export const sessionsWhere = (given: {
   host: Option.fromUndefinedOr(given.host),
   open: given.open === true,
   id: Option.fromUndefinedOr(given.id),
+  liveOr: Option.fromUndefinedOr(given.liveOr),
 })
 
 /** A unit as the ledger holds it. */
@@ -313,6 +317,7 @@ export const passes = (filter: SessionFilter, row: SessionRow): boolean => {
     holds(filter.host, (host) => Option.contains(row.host, host)) &&
     holds(filter.id, (id) => row.id === id) &&
     (!filter.open || (Option.isSome(row.started) && Option.isNone(row.ended))) &&
+    holds(filter.liveOr, (ids) => Option.isNone(row.ended) || Option.exists(Option.all([row.started, row.ended]), ([started, ended]) => started > ended) || ids.includes(row.id)) &&
     holds(filter.since, (since) => Option.exists(Option.orElse(row.firstStart, () => row.started), (start) => start >= since))
   )
 }
@@ -339,6 +344,7 @@ export const sessionsSql = (filter: SessionFilter): string => {
     ...Option.toArray(Option.map(filter.host, (host) => `host = ${quoted(host)}`)),
     ...Option.toArray(Option.map(filter.id, (id) => `id = ${quoted(id)}`)),
     ...Arr.filter(["started IS NOT NULL AND ended IS NULL"], () => filter.open),
+    ...Option.toArray(Option.map(filter.liveOr, (ids) => `(ended IS NULL OR started > ended OR id IN (${[...ids, ""].map(quoted).join(", ")}))`)),
     ...Option.toArray(Option.map(filter.since, (since) => `COALESCE(first_start, started) >= ${quoted(since)}`)),
   ]
   return `SELECT ${SESSION_COLUMNS} FROM sessions WHERE ${where.join(" AND ")} ORDER BY COALESCE(first_start, started), id`
