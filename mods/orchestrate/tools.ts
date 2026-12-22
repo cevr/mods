@@ -1182,9 +1182,11 @@ export const resolveVerify = (
   return { units }
 }
 
+/** The compaction note's last line: what the root does first. */
+export const REREAD = 'Re-read your plan (plan.md in the run dir) and run `orchestrate({ action: "status" })` before any other action.'
+
 /** What a compacted root that runs units is told: its status, and to re-read its plan and run status. Its rules are its agent's own. */
-export const compactedNote = (status: string): string =>
-  [status, 'Re-read your plan (plan.md in the run dir) and run `orchestrate({ action: "status" })` before any other action.'].join("\n\n")
+export const compactedNote = (status: string): string => [status, REREAD].join("\n\n")
 
 /** The notice row the compaction note draws. */
 export const COMPACTED_DESCRIPTION = "orchestrate: your run, after the compaction"

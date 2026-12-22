@@ -444,6 +444,9 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
         ),
       )
 
+      // What settled since the last turn and is not told yet is in the inbox before the turn's first request reads it.
+      yield* ctx.session.hook("experimental.wake", (event) => registry.began(event.sessionID).pipe(Effect.ignoreCause))
+
       // A deleted session's wakes go; a notice goes once the session's turn took its message; a `job` call's answer
       // committed to its session (or failed there) settles the end it took; a revert gives the ends its calls held
       // back to their letters.
@@ -576,13 +579,13 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
         .register(Handles.HANDLES, {
           open: (input) =>
             Schema.decodeUnknownEffect(Handles.OpenAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["note", "startedAt"]) })),
+              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt"]) })),
               Effect.map((opened) => ({ opened })),
               Effect.orElseSucceed(() => ({ opened: false })),
             ),
           settle: (input) =>
             Schema.decodeUnknownEffect(Handles.SettleAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record) })),
+              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited"]) })),
               Effect.as({ settled: true }),
               Effect.orElseSucceed(() => ({ settled: false })),
             ),

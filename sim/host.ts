@@ -175,6 +175,8 @@ export type Message =
       readonly created: number
       readonly status: "completed"
       readonly summary: string
+      /** The turns kept word for word beside the summary, as their text; empty when none was (or the world keeps none, `compactionTail`). */
+      readonly recent: string
       readonly reason: Reason
     }
   | {
@@ -268,6 +270,8 @@ export interface Session {
   running: boolean
   /** A summary a background compaction holds for the next compaction. */
   held: Option.Option<string>
+  /** The message a compaction hook chose to keep the conversation from (`metadata.keepID`), for the compaction running. */
+  keepID: Option.Option<unknown>
   readonly shells: Array<Shell>
 }
 
@@ -533,6 +537,12 @@ export interface Options {
   readonly shell?: string
   /** The fork records a compaction's `reason`; a host without it records every compaction `manual`. */
   readonly compactionReason?: boolean
+  /**
+   * The tokens of recent conversation a compaction keeps word for word beside its summary (the fork's
+   * `compaction.keep`; its hosts run 15,000), from the message the fork's rule or the compaction hook's own
+   * `metadata.keepID` names. Absent, a compaction keeps none.
+   */
+  readonly compactionTail?: number
   /** Background compaction: a session idle with a prompt at or past `trigger` and under `ceiling` gets a summary written ahead. */
   readonly backgroundCompaction?: { readonly trigger: number; readonly ceiling: number }
   /** `automations` on: the automation tools are built in. */
@@ -816,7 +826,57 @@ const MessageString = Schema.Struct({ content: Schema.String })
 const AddedMessage = Schema.Union([MessageString, MessageParts])
 
 /** A compaction hook's own summary (the plugin API's `SessionCompaction.result`), which skips the model request. */
-const HookSummary = Schema.Struct({ result: Schema.Struct({ summary: Schema.String }) })
+const HookSummary = Schema.Struct({ result: Schema.Struct({ summary: Schema.String, metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)) }) })
+
+/** The most characters of a tool's output a kept turn carries (the fork's recent-text.ts). */
+const RECENT_OUTPUT = 1_250
+
+/** One message as the kept part of a compaction shows it (the fork's recent-text.ts `messageToText`); empty for one it leaves out. */
+const recentText = (message: Message): string => {
+  switch (message.type) {
+    case "user":
+      return `[User]: ${message.text}`
+    case "synthetic":
+      return `[Synthetic context]: ${message.text}`
+    case "assistant":
+      return [...Arr.filter([`[Assistant]: ${message.text}`], () => message.text !== ""), ...Option.toArray(message.call).map((used) => `[Assistant tool call]: ${used.name}(${line(used.input)})`)].join("\n")
+    case "tool":
+      return `[Tool result]: ${message.output.slice(0, RECENT_OUTPUT)}`
+    default:
+      return ""
+  }
+}
+
+/**
+ * The turns a compaction of `context` keeps, as their text (the fork's core session/compaction.ts `recentStart` and
+ * history.ts `withRecentText`): from the message `chosen` names, a name no message has keeping none; else the newest
+ * within `keep` tokens from a user's turn on, only the latest exchange when all fit, and with no user's turn past the
+ * first nothing, unless the compaction before kept some, when everything is kept.
+ */
+const recentOf = (context: ReadonlyArray<Message>, keep: number, chosen: Option.Option<unknown>): string => {
+  const entries = context.filter((message) => recentText(message) !== "")
+  const from = (at: number) => entries.slice(at).map(recentText).join("\n\n")
+  const none = entries.length
+  if (Option.isSome(chosen)) {
+    return from(Option.getOrElse(Arr.findFirstIndex(entries, (message) => message.id === chosen.value), () => none))
+  }
+  let used = 0
+  let dropped = entries.length
+  while (dropped > 0) {
+    used += Math.round(entries.slice(dropped - 1, dropped).map(recentText).join("").length / 4)
+    if (used > keep) break
+    dropped--
+  }
+  const boundary = entries.findLastIndex((message, at) => at <= Math.min(dropped, entries.length - 1) && message.type === "user")
+  if (boundary > 0) return from(boundary)
+  const latest = entries.findLastIndex((message) => message.type === "user")
+  if (latest > 0) return from(latest)
+  if (context.some((message) => message.type === "compaction" && message.status === "completed" && message.recent !== "")) return from(0)
+  return from(none)
+}
+
+/** A completed compaction as a request carries it: its summary, then the turns it kept. */
+const checkpointText = (message: Extract<Message, { readonly status: "completed" }>): string => [message.summary, ...Arr.filter([message.recent], (recent) => recent !== "")].join("\n\n")
 
 /** An added message's text: its string content, or its text parts. */
 const addedText = (message: typeof AddedMessage.Type): ReadonlyArray<string> => {
@@ -1143,7 +1203,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         return `tool ${message.callID} ${message.name}: ${message.output}`
       case "compaction":
         if (message.status === "failed") return ""
-        return `compaction: ${message.summary}`
+        return `compaction: ${checkpointText(message)}`
       case "error":
         return `error ${message.tag}: ${message.message}`
       // The transcript's record of a switch: a request carries it only as an effort change between variants (the
@@ -1207,7 +1267,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       case "compaction":
         // A failed compaction is no message to the model (the fork's to-llm-message skips all but a completed one).
         if (message.status === "failed") return []
-        return [{ role: "user", content: [{ type: "text", text: message.summary }] }]
+        return [{ role: "user", content: [{ type: "text", text: checkpointText(message) }] }]
       case "error":
       case "model-switched":
         return []
@@ -1347,7 +1407,10 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       // A compaction hook that supplied the summary itself (`result.summary`): the fork builds the request (its
       // `model.request` hook runs) and then takes that summary with no model call (core session/compaction.ts `deliver`
       // → `fromHook`), so nothing is recorded as asked and the script is not called; `LAW.compactionResult` holds this.
-      const supplied = Option.filter(Option.map(Schema.decodeUnknownOption(HookSummary)(prompted), (hooked) => hooked.result.summary), () => kind === "compaction")
+      const hooked = Option.filter(Schema.decodeUnknownOption(HookSummary)(prompted), () => kind === "compaction")
+      const supplied = Option.map(hooked, (by) => by.result.summary)
+      // The range the hook chose to keep (`metadata.keepID`), for the compaction this request serves.
+      session.keepID = Option.flatMap(hooked, (by) => Option.fromUndefinedOr(by.result.metadata?.["keepID"]))
       if (Option.isSome(supplied)) return { outcome: Result.succeed<Reply>({ items: [{ type: "textDelta", text: supplied.value }], usage: { input: 0, read: 0, write: 0 } }), startedAt: runtime.now() }
       const startedAt = runtime.now()
       const text = [...contextOf(session).map(renderOf), words].filter((part) => part !== "").join("\n")
@@ -1785,6 +1848,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       yield* publish({ type: "session.compaction.started", data: { sessionID: session.id, reason, inputID: item.id } })
       const held = session.held
       session.held = Option.none()
+      session.keepID = Option.none()
       // The model the compaction runs under: the hook's event names it (`trigger.context.model.ref`).
       const under = modelOf(session)
       let summary = ""
@@ -1805,7 +1869,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         record("compaction-failed", { sessionID: session.id })
         return yield* publish({ type: "session.compaction.failed", data: { sessionID: session.id, reason, inputID: item.id } })
       }
-      session.messages.push({ type: "compaction", id: item.id, created: runtime.now(), status: "completed", summary, reason })
+      const recent = Option.getOrElse(Option.map(Option.fromUndefinedOr(options.compactionTail), (keep) => recentOf(contextOf(session), keep, session.keepID)), () => "")
+      session.messages.push({ type: "compaction", id: item.id, created: runtime.now(), status: "completed", summary, recent, reason })
       record("compacted", { sessionID: session.id })
       yield* publish({ type: "session.compaction.ended", data: { sessionID: session.id, reason, text: summary } })
       // Awaited after the compaction is recorded and before the next request is built, from the session as the hooks
@@ -2187,6 +2252,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         admitted: new Set(),
         running: false,
         held: Option.none(),
+        keepID: Option.none(),
         shells: [],
       }
       sessions.set(session.id, session)

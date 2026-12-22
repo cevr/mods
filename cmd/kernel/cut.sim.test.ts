@@ -173,7 +173,7 @@ const settleDown = (world: World.World, session: string) =>
 
 describe("a cut cell's calls on the simulated host", () => {
   simulationTest(
-    "17, 23 and 1: a cut Promise.all with one call done and two pending is two handles, each with its value, told in one letter while the next cell runs",
+    "17, 23 and 1: a cut Promise.all with one call done and two pending is two handles, each with its value, told once while the next cell runs: what settled before the turn in its first request",
     Effect.gen(function* () {
       const { world, kept } = yield* worldOf()
       const session = yield* world.session(WORK)
@@ -189,8 +189,7 @@ describe("a cut cell's calls on the simulated host", () => {
       yield* Deferred.succeed(second!.end, "page two")
       yield* world.until(() => world.sessions.get(session)?.running !== true, 60 * SECOND, 100)
       yield* settleDown(world, session)
-      expect(letters(world, session)).toHaveLength(1)
-      expect(letters(world, session)[0]?.text).toContain("2 handles settled")
+      expect(letters(world, session).map((letter) => [...letter.text.matchAll(/^- (h_\d) call/gm)].map((match) => match[1]))).toEqual([["h_1"], ["h_2"]])
       expect(yield* read(world, session, "h_1")).toEqual({ state: "settled", disposition: "succeeded", value: "page one" })
       expect(yield* read(world, session, "h_2")).toEqual({ state: "settled", disposition: "succeeded", value: "page two" })
     }),

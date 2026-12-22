@@ -81,7 +81,7 @@ describe("the queue's digest lines", () => {
       expect(refused._tag).toBe("InvalidItem")
       yield* write([{ id: "a", text: "A.", state: "running", level: "red", unit: "u" }])
       const cleared = yield* write([{ id: "a", level: "", unit: "" }])
-      expect(cleared.items.map((item) => ["level" in item, "unit" in item])).toEqual([[false, false]])
+      expect(cleared.snapshot.items.map((item) => ["level" in item, "unit" in item])).toEqual([[false, false]])
     }),
   )
 })

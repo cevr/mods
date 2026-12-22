@@ -3,6 +3,9 @@
 // and the other plugins already keep, one line each. Nothing here is stored.
 //
 // - Its queue's items that are not done (the queue plugin's).
+//   What the checkpoint above it already says is not said again: a queue item
+//   or a wake it lists is left out, a running subagent stands by its id alone.
+//   One the checkpoint cut or could not read (UNREAD) is said here in full.
 // - Its subagents now, from the host's ledger (its children's session rows:
 //   starts, latches and follow-ups, ledger/step-log.ts) and each child's session: those running, those latched, and
 //   each idle one whose hand-back no later call of the root answered (a
@@ -157,20 +160,53 @@ const subagentLines = (subagents: ReadonlyArray<SubagentNow>): ReadonlyArray<str
 
 const queueLine = (item: QueueItem) => `- [${item.state}] ${item.text}${Option.match(item.detail, { onNone: () => "", onSome: (detail) => ` (${detail})` })}`
 
-/** The ledger's lines: the queue not done, the subagents now, the wakes and jobs; an empty part says none. */
-export const ledgerText = (held: Held, subagents: ReadonlyArray<SubagentNow>): string =>
+/** The ledger's first line. */
+export const LEDGER_HEADING = "Your ledger, as it stood at the compaction:"
+
+/** What the checkpoint above the note says whole: whether it lists a queue item, a wake, a running subagent (by its session). */
+export interface Said {
+  readonly queue: (item: QueueItem) => boolean
+  readonly wake: (wake: WakeItem) => boolean
+  readonly running: (child: string) => boolean
+}
+/** A summary that lists none of them. */
+export const SAYS_NOTHING: Said = { queue: () => false, wake: () => false, running: () => false }
+
+/** A running subagent the checkpoint describes stands by its id alone. */
+const briefly = (said: Said) => (now: SubagentNow): SubagentNow =>
+  Option.match(Option.filter(Option.liftPredicate(now, SubagentNow.guards.Running), (running) => said.running(running.child.child)), {
+    onNone: () => now,
+    onSome: ({ child }) => SubagentNow.cases.Running.make({ child: { ...child, description: Option.none() } }),
+  })
+
+/** The queue's lines: those the checkpoint does not say, and a word for those it does. */
+const queueLines = (queue: ReadonlyArray<QueueItem>, said: Said): ReadonlyArray<string> => {
+  const rest = queue.filter((item) => !said.queue(item))
+  if (rest.length === queue.length) return part(rest.map(queueLine), "Queue: nothing open.", "Queue, not done:")
+  return part(rest.map(queueLine), "Queue, not done: as the checkpoint above lists it; the queue holds the details.", "Queue, not done, beside what the checkpoint above lists:")
+}
+
+/** The wakes' and jobs' lines: a wake the checkpoint lists is left to it. */
+const wakeLines = (held: Held, said: Said): ReadonlyArray<string> => {
+  const rest = held.wakes.filter((wake) => !said.wake(wake))
+  const lines = [...rest.map((wake) => `- ${wake.kind} ${wake.note}, due ${iso(wake.dueAt)}`), ...held.jobs.map((job) => `- job ${job.note}: ${job.state}`)]
+  if (rest.length === held.wakes.length) return part(lines, "Wakes, monitors and jobs: none.", "Wakes, monitors and jobs:")
+  return part(lines, "Wakes and monitors: as the checkpoint above lists them; no job runs.", "Wakes, monitors and jobs, beside what the checkpoint above lists:")
+}
+
+/**
+ * The ledger's lines: the queue not done, the subagents now, the wakes and jobs; an empty part says none. What the
+ * checkpoint above the note says (`said`) is left to it.
+ */
+export const ledgerText = (held: Held, subagents: ReadonlyArray<SubagentNow>, said: Said = SAYS_NOTHING): string =>
   [
-    "Your ledger, as it stood at the compaction:",
-    ...part(held.queue.map(queueLine), "Queue: nothing open.", "Queue, not done:"),
+    LEDGER_HEADING,
+    ...queueLines(held.queue, said),
     ...Arr.match(subagents, {
       onEmpty: () => ["Subagents: none running, latched or waiting on you."],
-      onNonEmpty: (some) => ["Subagents now:", ...subagentLines(some)],
+      onNonEmpty: (some) => ["Subagents now:", ...subagentLines(some.map(briefly(said)))],
     }),
-    ...part(
-      [...held.wakes.map((wake) => `- ${wake.kind} ${wake.note}, due ${iso(wake.dueAt)}`), ...held.jobs.map((job) => `- job ${job.note}: ${job.state}`)],
-      "Wakes, monitors and jobs: none.",
-      "Wakes, monitors and jobs:",
-    ),
+    ...wakeLines(held, said),
   ].join("\n")
 
 /** At most this many started units are named when the tables cannot be read: the newest started. */

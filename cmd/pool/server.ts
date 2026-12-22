@@ -2097,6 +2097,16 @@ export const make = <R = never,>(
         )
       }
 
+      // The sessions whose newest turn ended with background work still running (their own shell or subagent, or a
+      // descendant's): the host reports such a turn as `running` and the work's end wakes the session, so it has not
+      // handed back. Each turn's end sets it again before its execution's end is published. A plugin reload between the
+      // two forgets it; one in the wait does not matter, for the run's force is stored.
+      const waitingOnWork = new Set<string>()
+      yield* ctx.session.hook("experimental.idle", (event) => Effect.sync(() => {
+        if (event.background.length > 0) waitingOnWork.add(event.sessionID)
+        else waitingOnWork.delete(event.sessionID)
+      }))
+
       // A session going idle ends its run; a step's price counts on its account, and its tokens in the limit tally.
       // The host has no idle event: an execution that succeeded, failed or was interrupted is the session going
       // idle, as the host's own Idle message reads it. A shutdown is not: the resumed execution goes on with the run.
@@ -2116,12 +2126,14 @@ export const make = <R = never,>(
             // A removed session's run is gone: its force with it.
             if (event.type === "session.deleted")
               return sendRecords.withPermits(1)(removeHeld(event.data.sessionID)).pipe(
+                Effect.tap(() => Effect.sync(() => waitingOnWork.delete(event.data.sessionID))),
                 Effect.andThen(withPool((pool) => pool.endForce(event.data.sessionID))), Effect.ignoreCause)
             if (event.type === "session.execution.interrupted") {
               if (event.data.reason === "shutdown") return Effect.void
               return withPool((pool) => pool.release(event.data.sessionID))
             }
-            if (event.type === "session.execution.succeeded") return withPool((pool) => pool.release(event.data.sessionID))
+            // A turn that ended to wait on its own background work is woken by it: the same run goes on then.
+            if (event.type === "session.execution.succeeded") return withPool((pool) => pool.release(event.data.sessionID, waitingOnWork.has(event.data.sessionID)))
             // A turn the pool's own hold ended (its held row, still held) resumes by itself: the same run goes on then.
             if (event.type === "session.execution.failed")
               return heldSend(event.data.sessionID).pipe(
