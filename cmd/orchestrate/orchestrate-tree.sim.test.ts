@@ -16,8 +16,9 @@
 //   and no depth limit is ever said;
 // - each session's tree is the drawn one, at every depth;
 // - a parent whose turn ended before its children finished is not left: each
-//   child reports to its own parent (the session that started it), which the
-//   host wakes, and so on up to the root, which hears the whole tree.
+//   child reports its answer once to its own parent (the session that started
+//   it), before or after that parent's turn ends; the last wakes it, and so on
+//   up to the root, which hears the whole tree.
 // Stopping a session stops its whole subtree: mods/kernel/subagents.test.ts
 // ("a tree of any depth"), the stop the kernel's tools.subagent handle runs.
 import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
@@ -147,17 +148,26 @@ seeded("a tree up to 6 deep: every start admitted or held by the pool alone, nev
     // The parent that started a held one is told so in the pool's words.
     expect(told.filter((text) => text.includes(`the pool's pace holds this agent: ${POOL_WORDS}`)).length).toBe(latched.length)
 
-    // Each parent ended its turn while its children worked, and heard each child's report all the same.
+    // Each parent ended its turn while a child worked, and holds each child's answer once, wherever its waiting line
+    // is: a child quick enough reports while its parent still starts the next one. The last answer comes after the
+    // waiting line (it woke the parent), and the parent's own answer after them all.
     for (const [index] of parents.entries()) {
       const children = childrenOf(parents, index)
       if (children.length === 0) continue
-      const said = world.messages(sessionOf.get(index) ?? "").map(line)
-      const waited = said.findIndex((text) => text.includes("waiting on my subagents"))
+      const messages = world.messages(sessionOf.get(index) ?? "")
+      const said = (text: string) => messages.findIndex((message) => message.type === "assistant" && message.text === text)
+      const waited = said("waiting on my subagents")
       expect([index, waited >= 0]).toEqual([index, true])
-      for (const child of children) {
-        const reported = said.findIndex((text, at) => at > waited && text.includes("background-result") && text.includes(done(child)))
-        expect([index, child, reported > waited]).toEqual([index, child, true])
-      }
+      const reports = children.map((child) => {
+        const parts = ["<background-result", `sessionID="${sessionOf.get(child)}"`, done(child)]
+        return [...messages.keys()].filter((at) => {
+          const message = messages[at]
+          return message?.type === "synthetic" && parts.every((part) => message.text.includes(part))
+        })
+      })
+      expect([index, children.map((child, at) => [child, reports[at]?.length])]).toEqual([index, children.map((child) => [child, 1])])
+      const last = Math.max(...reports.flat())
+      expect([index, last > waited, said(done(index)) > last]).toEqual([index, true, true])
     }
   }),
 )
