@@ -1,10 +1,11 @@
 // What the model reads about the kernel tool, and the input it calls it with.
 // The words are the model's contract: they change only on purpose.
-import { Schema } from "effect"
+import { Boolean as Bool, Option, Schema } from "effect"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { HOLD_MS } from "./hold.ts"
 import { MAX_BINDING_BYTES, MAX_CONTINUATIONS, MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
 import type { Engine } from "./engine.ts"
+import { routineNames } from "./routine.ts"
 import { catalog, IMAGE_NOTE, type Reached } from "./tools.ts"
 
 /**
@@ -37,8 +38,11 @@ const PARALLEL = `Calls you start without awaiting run at the same time: start e
 const [status, log] = await Promise.all([tools.shell({ command: "git status --short" }), tools.shell({ command: "git log -5 --oneline" })])
 const files = await tools.map(["a.ts", "b.ts"], (path) => tools.read({ path }))`
 
-/** What an await of a call still running at its hold gives: the one sentence on the call handle. */
-const HELD = `A call still running after ${HOLD_MS / 1000} s throws StillRunning and runs on as its \`.handle\` (wait, refresh, stop), whose end wakes this session; \`tools.<id>(input).handle\` is that handle at once.`
+/** What an await of a call still running at its hold gives: the one sentence on the call handle. `routine` is what it says of a routine call. */
+const heldWith = (routine: string) => `A call still running after ${HOLD_MS / 1000} s throws StillRunning and runs on as its \`.handle\` (wait, refresh, stop), whose end wakes this session${routine}; \`tools.<id>(input).handle\` is that handle at once.`
+
+/** A routine call's success starts no turn. No role is offered such a tool, so only a root is told. */
+const HELD = heldWith(` (but the success of a ${routineNames} call no cell waits on comes with the next request)`)
 
 const DIRECT_TOOLS = `Calling tools: \`await tools.<id>(input)\` runs any other tool this session offers, with the same input it takes as a direct call, and resolves to its result (its output, or its text). Permissions apply as for a direct call. \`tools.list()\` returns the ids and descriptions. ${DOCS} A failed tool call throws; catch it to continue. ${HELD}
 
@@ -50,7 +54,7 @@ const runtimeOpening = (direct: boolean) =>
     ? "Calling tools: the kernel is your main tool. The few tools offered beside it you call directly; a cell reaches them on `tools` too, and they are not listed below. Every other tool"
     : "Calling tools: the kernel is your only tool. Every other tool"
 
-const runtimeTools = (direct: boolean) => `${runtimeOpening(direct)} is a function on \`tools\`, listed below with its input and the first sentence of its description: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). ${DOCS} Read files, edit, run commands and start subagents from here. Permissions apply and a refused or failed call throws; catch it to continue. ${HELD} A tool that joins or leaves later is announced in a message; this list stays as it is. Print only what you need to read.
+const runtimeTools = (direct: boolean) => `${runtimeOpening(direct)} is a function on \`tools\`, listed below with its input and the first sentence of its description: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). ${DOCS} Read files, edit, run commands and start subagents from here. Permissions apply and a refused or failed call throws; catch it to continue. ${HELD} A tool that joins or leaves later is announced in a message; this list stays as it is until a compaction. Print only what you need to read.
 
 ${PARALLEL}`
 
@@ -66,13 +70,28 @@ export interface Words extends Limits {
   readonly direct?: ReadonlyArray<string>
   /** The engine the cells run on; Bun when absent. */
   readonly engine?: Engine
+  /** Who reads the words; a root when absent. */
+  readonly audience?: Audience
 }
+
+/** Who reads the runtime's description: a root (any session that is no role's), or a role, which reads the short form. */
+export const Audience = Schema.Literals(["root", "role"])
+export type Audience = typeof Audience.Type
+
+const ROLES: ReadonlySet<string> = new Set(["implementor", "verifier", "worker"])
+
+/** The audience a session of `agent` is. */
+export const audienceOf = (agent: string): Audience => Bool.match(ROLES.has(agent), { onTrue: () => "role", onFalse: () => "root" })
 
 /** What the model reads about the kernel; `tools` when it is the runtime, which reaches them. */
 export const description = (limits: Words, tools?: ReadonlyArray<Reached>) => {
   const direct = new Set(limits.direct ?? [])
-  if (limits.engine === "psychoscript") return describeWith(limits, PSYCHOSCRIPT, direct.size > 0, tools?.filter((tool) => !direct.has(tool.name)))
-  return describeWith(limits, BUN, direct.size > 0, tools?.filter((tool) => !direct.has(tool.name)))
+  const words = Bool.match(limits.engine === "psychoscript", { onTrue: () => PSYCHOSCRIPT, onFalse: () => BUN })
+  const listed = tools?.filter((tool) => !direct.has(tool.name))
+  return Option.match(Option.filter(Option.fromUndefinedOr(listed), () => limits.audience === "role"), {
+    onSome: (reached) => describeRole(limits, words, reached),
+    onNone: () => describeWith(limits, words, direct.size > 0, listed),
+  })
 }
 
 /** What differs between the JavaScript engines' words: the opening, what persists, and what the compute limit does. */
@@ -82,6 +101,10 @@ interface EngineWords {
   /** Between what persists and the result; empty for Bun. */
   readonly missing: string
   readonly limit: string
+  /** What persists and what is missing, in a role's short form: the result names what a restart dropped, so this does not. */
+  readonly short: string
+  /** What a cut keeps, in the same form. */
+  readonly shortLimit: string
 }
 
 const BUN: EngineWords = {
@@ -90,6 +113,8 @@ const BUN: EngineWords = {
     "What persists: top-level bindings (let, const, var, function, class) stay defined for the next kernel call in this session. They also survive a kernel restart: top-level imports and function and class declarations (const f = () => … included) run again from their source, each name at its latest version; then data comes back, cycles included: primitives and BigInt, plain objects, arrays, Map, Set, Date, RegExp, Buffer, typed arrays, errors (type, name, message) and instances of those classes, up to 16 MiB per binding and 256 MiB in all. Closures made inside a function, instances of classes with #private members, promises and other live objects do not. The result names each binding it dropped and why. reset: true starts an empty kernel.",
   missing: "",
   limit: "past it the kernel is killed and bindings since the last call are lost.",
+  short: "Top-level bindings stay defined for the next kernel call; after a kernel restart the result names each one it dropped and why. reset: true starts an empty kernel.",
+  shortLimit: "past it the kernel is killed and bindings since the last call are lost.",
 }
 
 /**
@@ -116,7 +141,26 @@ const PSYCHOSCRIPT: EngineWords = {
   persists: [PSYCHOSCRIPT_SENTENCES.persists, PSYCHOSCRIPT_SENTENCES.restart, PSYCHOSCRIPT_SENTENCES.dead, PSYCHOSCRIPT_SENTENCES.lost, PSYCHOSCRIPT_SENTENCES.whole].join(" "),
   missing: `\n\n${[PSYCHOSCRIPT_SENTENCES.imports, PSYCHOSCRIPT_SENTENCES.language, PSYCHOSCRIPT_SENTENCES.timers, PSYCHOSCRIPT_SENTENCES.continuation].join(" ")}`,
   limit: `${PSYCHOSCRIPT_SENTENCES.limit} ${PSYCHOSCRIPT_SENTENCES.regex}`,
+  short: `Top-level bindings stay defined for the next kernel call and over a kernel restart; the result names each one that would come back dead. reset: true starts an empty kernel.\n\n${PSYCHOSCRIPT_SENTENCES.imports} ${PSYCHOSCRIPT_SENTENCES.language} A timer, or work a cell started and did not await, runs on after the cell answers, and its end wakes the session.`,
+  shortLimit: PSYCHOSCRIPT_SENTENCES.limit,
 }
+
+/** A role's short form of the runtime's words: what it needs to write a cell, and the tools it can call. */
+const describeRole = (limits: Limits, words: EngineWords, tools: ReadonlyArray<Reached>) => `${words.opening} ${words.short}
+
+The result is what the code printed, then the value of its last expression; promises in a returned array or object are awaited. Top-level await works. Give \`description\`, a few words in the present tense, whenever the cell calls tools or changes anything: the user sees it as the call's header.
+
+\`attach(...paths: string[])\` shows you image files after this call. An image a tool returns reaches your code as a marker with its path ("${IMAGE_NOTE}").
+
+Every other tool is a function on \`tools\`, listed below: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). Read a tool's docs before its first call: \`tools.docs(name)\`. A refused or failed call throws; catch it to continue. ${heldWith("")} A tool that joins or leaves later is announced in a message.
+
+Calls you start without awaiting run at the same time, so start every call that doesn't need another's result, then await them together: \`const [a, b] = await Promise.all([tools.shell({ command: "git status --short" }), tools.read({ path: "a.ts" })])\`. \`tools.all([...])\` and \`tools.map(items, fn, { concurrency? })\` settle each as \`{ ok, value | error }\`.
+
+Limits: ${limits.timeoutMs / 1000} s of compute per call, paused while tool calls run; ${words.shortLimit} You see at most ${limits.viewChars.toLocaleString("en-US")} characters of output, its head and tail: keep large data in variables and print what you need. Kernel calls run one at a time, so put independent work in one cell.
+
+## Tools
+
+${catalog(tools)}`
 
 const describeWith = (limits: Limits, words: EngineWords, direct: boolean, tools?: ReadonlyArray<Reached>) => `${words.opening}
 

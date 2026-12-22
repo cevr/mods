@@ -347,9 +347,9 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
         for (const callback of hooks.get(hook) ?? []) yield* callback(event)
         return { kernel: event.tools.kernel!.description, input: schemaText(event.tools.kernel!.input), schema: event.tools.kernel!.input, tools: Object.keys(event.tools), carried: event.messages.map((message) => message.content.map((part) => part.text).join("")) }
       })
-    /** The session's compaction ends: the host awaits the hook. */
-    const compacted = (sessionID: string) =>
-      Effect.forEach(hooks.get("experimental.compaction.ended") ?? [], (callback) => callback({ sessionID, agent: "build", tools: {}, messages: [] }), { discard: true })
+    /** A compaction of `sessionID` completes: the hook the fork awaits before it builds the next request. */
+    const compacted = (sessionID: string, agent = "build") =>
+      Effect.forEach(hooks.get("experimental.compaction.ended") ?? [], (callback) => callback({ sessionID, agent, tools: {}, messages: [] }), { discard: true })
     /** The session's staged revert is committed, and the plugin has handled it. */
     const revert = (sessionID: string) =>
       Queue.offer(reverts, { type: "session.revert.committed", data: { sessionID } }).pipe(Effect.andThen(Queue.take(reverted)))

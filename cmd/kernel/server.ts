@@ -21,13 +21,15 @@
  * - With `codeOnly` (the default) the kernel is the agent's runtime, as Prime
  *   Agent's REPL is: the model is offered the kernel alone, its description
  *   lists every other tool on a line with its input (frozen per session at
- *   its first request; a later change in the tools is a message, never a new
- *   description: ../../mods/kernel/frozen.ts), and a cell's call runs through the
+ *   its first request and at its first after a compaction; a change in the
+ *   tools in between is a message, never a new description:
+ *   ../../mods/kernel/frozen.ts; an implementor, a verifier and a worker read a
+ *   short form), and a cell's call runs through the
  *   registry's hooks, so `tools.subagent` passes the orchestrate guard, pace
  *   and Sabbath. Deny `kernel` to an agent to give it its usual tools. Needs
  *   the fork's `options.runtime`. The tools `direct` names are offered beside
  *   it with their own definitions (the runtime's `direct`), left off its
- *   list, and still reached from a cell; the set is frozen per session too.
+ *   list, and still reached from a cell; the set is frozen as the list is.
  * - `tools.subagent(input)` in a cell resolves to a live handle whose methods
  *   read and stop the subagent (mods/kernel/worker/subagent-handle.ts),
  *   through the `subagents` tool the plugin adds beside the kernel: a session
@@ -62,7 +64,7 @@
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { BunServices } from "@effect/platform-bun"
 import { Config, Context, Effect, type JsonSchema, Layer, Option, Predicate, Schema, Stream } from "effect"
-import { description, KernelInput } from "@dotfiles/opencode-kernel/description"
+import { Audience, audienceOf, description, KernelInput } from "@dotfiles/opencode-kernel/description"
 import { TITLE_KEY, titledMetadata, titleOf } from "@dotfiles/opencode-kernel/header"
 import { Engine, enginesOf, guardForeign, Named, settle, routedSnapshots, routedWorkers, SessionEngines } from "@dotfiles/opencode-kernel/engine"
 import * as Frozen from "@dotfiles/opencode-kernel/frozen"
@@ -280,30 +282,38 @@ export const make = (
       // Each session's runtime description, frozen at its first request (../../mods/kernel/frozen.ts), in the words of
       // its engine. The default engine's words are the options as given, so its text is the one it always was.
       const wordsOf = (engine: Engine): Options => ({ ...options, engine })
-      const frozen = new Map<Engine, Frozen.Catalogs>()
-      for (const engine of Engine.literals) frozen.set(engine, yield* Frozen.make((tools) => description(wordsOf(engine), tools), description(wordsOf(engine), []), ctx.storage))
-      const catalogsOf = (engine: Engine) => frozen.get(engine) ?? frozen.get(options.engine)!
-      const catalogs = catalogsOf(options.engine)
-      // The runtime describes the tools once for every session, in the default engine's words; every other engine
-      // describes the same tools too, so its sessions' requests find their own text for the one the runtime wrote: a
-      // session the map names, and one the store keeps on an engine no agent maps to now (a Bun session from before
-      // the default changed).
-      const others = Engine.literals.filter((engine) => engine !== options.engine)
-      const translated = new Map<string, ReadonlyMap<Engine, string>>()
+      const frozenIn = (engine: Engine, audience: Audience) => {
+        const words = { ...wordsOf(engine), audience }
+        return Frozen.make((tools) => description(words, tools), description(words, []), ctx.storage)
+      }
+      // One per engine and audience (a root's words, a role's short ones).
+      const frozen: Readonly<Record<Engine, Readonly<Record<Audience, Frozen.Catalogs>>>> = yield* Effect.all({
+        bun: Effect.all({ root: frozenIn("bun", "root"), role: frozenIn("bun", "role") }),
+        psychoscript: Effect.all({ root: frozenIn("psychoscript", "root"), role: frozenIn("psychoscript", "role") }),
+      })
+      const everyCatalogs = Engine.literals.flatMap((engine) => Audience.literals.map((audience) => frozen[engine][audience]))
+      const forgetFrozen = (sessionID: string) => Effect.forEach(everyCatalogs, (each) => each.forget(sessionID), { discard: true })
+      const catalogs = frozen[options.engine].root
+      // The runtime describes the tools once for every session, in the default engine's words to a root; every other
+      // pair describes the same tools too, so its sessions' requests find their own text for the one the runtime
+      // wrote: a role's, a session the map names, and one the store keeps on an engine no agent maps to now (a Bun
+      // session from before the default changed).
+      const translated = new Map<string, ReadonlyMap<Frozen.Catalogs, string>>()
       const describe = (tools: ReadonlyArray<Reached>): string => {
         const text = catalogs.describe(tools)
         translated.delete(text)
-        translated.set(text, new Map(others.map((engine) => [engine, catalogsOf(engine).describe(tools)])))
+        translated.set(text, new Map(everyCatalogs.filter((each) => each !== catalogs).map((each) => [each, each.describe(tools)])))
         while (translated.size > Frozen.REMEMBERED) translated.delete(translated.keys().next().value!)
         return text
       }
       /**
-       * The live text of `engine` for `text`, the one the request carries: the default engine's is that text; another's is
-       * its own for the tools the runtime described, or its description without them when the runtime wrote none it knows.
+       * The live text of `engine` for `audience`, `text` being the one the request carries: the default engine's to a root
+       * is that text; another's is its own for the tools the runtime described, or its description without them when the
+       * runtime wrote none it knows.
        */
-      const liveOf = (engine: Engine, text: string) =>
-        Option.liftPredicate(text, () => engine === options.engine).pipe(
-          Option.orElse(() => Option.flatMap(Option.fromUndefinedOr(translated.get(text)), (texts) => Option.fromUndefinedOr(texts.get(engine)))),
+      const liveOf = (engine: Engine, audience: Audience, text: string) =>
+        Option.liftPredicate(text, () => frozen[engine][audience] === catalogs).pipe(
+          Option.orElse(() => Option.flatMap(Option.fromUndefinedOr(translated.get(text)), (texts) => Option.fromUndefinedOr(texts.get(frozen[engine][audience])))),
           Option.getOrElse(() => description(wordsOf(engine))),
         )
       // The shells the host creates, so a kept shell call's status reads the newest line of its output.
@@ -379,8 +389,9 @@ export const make = (
         // first request after the change carries it just before its newest user message, which stays
         // last, and every later one carries it at that same place, byte for byte, kept in the
         // session's entry over restarts and installs (Frozen.Told). A compaction's request carries it
-        // too; after one, the next request places it before its newest user message again.
-        // A session on another engine than the default offers that engine's text (`engines`).
+        // too; once one completes the session's entry goes, so its next request freezes the current
+        // description and direct tools and carries no earlier notice.
+        // A session on another engine than the default offers that engine's text (`engines`), a role's its short form.
         const freeze = <M extends Frozen.Sent>(event: Request<M>, notice: (text: string) => M) =>
           Effect.suspend(() =>
             Option.match(Option.fromUndefinedOr(event.tools.kernel), {
@@ -388,7 +399,8 @@ export const make = (
               onSome: (offered) => {
                 const direct = options.direct.filter((name) => Object.hasOwn(event.tools, name))
                 return engines.fix(event.sessionID, event.agent).pipe(Effect.flatMap((engine) => {
-                return catalogsOf(engine).offer(event.sessionID, liveOf(engine, offered.description), direct, event.messages).pipe(
+                const audience = audienceOf(event.agent)
+                return frozen[engine][audience].offer(event.sessionID, liveOf(engine, audience, offered.description), direct, event.messages).pipe(
                   Effect.map((offer) => {
                     offered.description = offer.description
                     const kept = Option.getOrElse(Option.fromUndefinedOr(offer.direct), (): ReadonlyArray<string> => [])
@@ -404,6 +416,8 @@ export const make = (
         yield* ctx.session.hook("context", (event) => freeze(event, notice))
         yield* ctx.session.hook("compaction", (event) => freeze(event, notice))
         yield* ctx.session.hook("generate", (event) => freeze(event, notice))
+        // Awaited by the host before it builds the next request; a failed compaction runs no such hook.
+        yield* ctx.session.hook("experimental.compaction.ended", (event) => forgetFrozen(event.sessionID))
       } else {
         // Without the runtime the description is the same for every request; a session on another engine than the
         // default reads its own engine's.
@@ -473,7 +487,7 @@ export const make = (
       yield* Effect.forkScoped(
         ctx.event.subscribe({ types: ["session.deleted"] }).pipe(
           Stream.runForEach((event) =>
-            Effect.all([...[...frozen.values()].map((each) => each.forget(event.data.sessionID)), kernel.deleted(KernelSessionId.make(event.data.sessionID))], { discard: true }).pipe(
+            Effect.all([forgetFrozen(event.data.sessionID), kernel.deleted(KernelSessionId.make(event.data.sessionID))], { discard: true }).pipe(
               Effect.ensuring(Effect.sync(() => {
                 engines.forget(event.data.sessionID)
                 looks.forget(event.data.sessionID)

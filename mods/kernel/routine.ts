@@ -5,6 +5,9 @@
 // open (mods/wake/handle.ts `Handle.routine`).
 const ROUTINE: ReadonlySet<string> = new Set(["queue", "message", "commitments", "memory_save"])
 
+/** The routine tools as a sentence names them (description.ts): "a, b or c". */
+export const routineNames = [...ROUTINE].join(", ").replace(/, ([^,]*)$/, " or $1")
+
 /** Whether a success of `tool` nobody waited on is told without a turn. */
 export const isRoutine = (tool: string) => ROUTINE.has(tool)
 
