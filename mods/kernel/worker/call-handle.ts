@@ -16,6 +16,7 @@
  */
 import { Clock, Effect, Option, Predicate, Schema } from "effect"
 import type { Json } from "../frame.ts"
+import { isRoutine } from "../routine.ts"
 import { waitMs, type WaitLimit } from "./shell-handle.ts"
 
 /** Where a call stands: running, its value (`done`), its failure, stopped by `stop()`, refused by the owner, or lost with its server. */
@@ -127,10 +128,16 @@ export const liveCall = (data: CallHandleData, handles: CallHandles): CallHandle
   return live
 }
 
+/** What the end of a kept call of `tool` does for the session. */
+const endOf = (tool: string) => {
+  if (isRoutine(tool)) return "its failure wakes this session; its success comes with the next request, unless a cell waits for it with .handle.wait()"
+  return "its end wakes this session"
+}
+
 /** What an await of a call still running past its hold throws: its live handle, which the cell can keep, read or stop. */
 export class StillRunning extends Error {
   constructor(readonly handle: CallHandle) {
-    super(`${handle.tool} → ${handle.id}: still running after the hold; it runs on and its end wakes this session. Read it later with .handle.refresh(), or stop it with .handle.stop()`)
+    super(`${handle.tool} → ${handle.id}: still running after the hold; it runs on and ${endOf(handle.tool)}. Read it later with .handle.refresh(), or stop it with .handle.stop()`)
     this.name = "StillRunning"
   }
 }

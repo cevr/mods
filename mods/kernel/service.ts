@@ -253,13 +253,14 @@ export type CallOutcome = "succeeded" | "failed" | "lost" | "declined" | "starte
 export class CallHandles extends Context.Service<
   CallHandles,
   {
-    /** Records a `call` handle of `session`, with what it ran and when it started; false when it was not recorded. */
+    /** Records a `call` handle of `session`, with what it ran and when it started; false when it was not recorded. A routine tool's (routine.ts) is recorded as one: its success nobody awaited starts no turn. */
     readonly open: (session: KernelSessionId, id: string, tool: string, ran: { readonly note: string; readonly startedAt: number }) => Effect.Effect<boolean>
     /**
      * Its end, once: a value, the reason it failed, or what it started; with `record`, the call's end as its kernel
      * call's record has it, which the handle's letter carries for the transcript to read as that call's completion.
+     * `awaited`: a cell waited on the handle, so its end wakes the session whatever its tool.
      */
-    readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>, record: Option.Option<Operation>) => Effect.Effect<void>
+    readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>, record: Option.Option<Operation>, awaited: boolean) => Effect.Effect<void>
     /** The handles whose work is to be interrupted, as the registry tells them. */
     readonly cancelled: Stream.Stream<ReadonlyArray<string>>
     /** `tools.handles.<action>(input)` in a cell of `session`: `get`, `list` or `cancel`, answered at once. */
