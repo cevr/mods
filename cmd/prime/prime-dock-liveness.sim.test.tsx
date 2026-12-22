@@ -32,7 +32,7 @@ const model: Model = ({ text: prompt, step }) => {
       UNITS.map((unit, index) =>
         subagent({
           id: `call_${index}`,
-          input: { agent: "implementor", description: `implementor ${unit} r1 — work (lane: /w/.work/mods/${unit})`, prompt: brief(unit), background: true },
+          input: { agent: "implementor", step: { run: "repository", unit: unit, round: 1 }, description: `work (lane: /w/.work/mods/${unit})`, prompt: brief(unit), background: true },
           title: unit,
           agent: "implementor",
           model: MODEL_REF,

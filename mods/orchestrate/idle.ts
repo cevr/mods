@@ -18,8 +18,7 @@
 // agent starts, so none is nudged then. A draft that ends with no new input
 // decides the idle period again.
 //
-// A root owns a run when it started a step (`<role> <unit> r<N>`, described.ts)
-// of one of the run's units; the run's units and their states are the
+// A root owns a run when it started a step (step.ts) of one of the run's units; the run's units and their states are the
 // orchestrate skill's status script's, as the status mod reads them.
 import { Effect, Option, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
@@ -62,9 +61,6 @@ export interface Run {
   readonly dir?: string
   readonly units: ReadonlyArray<RunUnit>
 }
-
-/** The unit a step's description names: the first word after the role (described.ts's `rest`). */
-export const unitOf = (rest: string): string | undefined => rest.trim().split(/\s+/)[0] || undefined
 
 /** Whether a run table's unit row shows an accepted verdict (`accepted` or `pass`). */
 const isAcceptedUnit = (unit: RunUnit, accepted: ReadonlySet<string>): boolean =>

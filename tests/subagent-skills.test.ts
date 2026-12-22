@@ -37,11 +37,11 @@ const listIn = (request: string) => Option.getOrElse(Option.fromNullishOr(/<avai
 const idsIn = (list: string) => Arr.sort([...list.matchAll(/<id>([^<]+)<\/id>/g)].flatMap(([, id]) => Option.toArray(Option.fromUndefinedOr(id))), Order.String)
 
 const say = (text: string) => Stream.make(Llm.text(text), Llm.finish())
-const call = (id: string, name: string, input: Readonly<Record<string, string>>) => Stream.make(Llm.toolCall({ index: 0, id, name, input }), Llm.finish("tool-calls"))
+const call = (id: string, name: string, input: Parameters<typeof Llm.toolCall>[0]["input"]) => Stream.make(Llm.toolCall({ index: 0, id, name, input }), Llm.finish("tool-calls"))
 
 /** Each answer by the newest marker its request holds: the root starts the implementor, which loads a listed skill, then an unlisted one. */
 const answers = [
-  [ROOT_TASK, () => call("call_start", "subagent", { agent: "implementor", model: CHILD_MODEL, description: "implementor alpha r1", prompt: CHILD_TASK })],
+  [ROOT_TASK, () => call("call_start", "subagent", { agent: "implementor", model: CHILD_MODEL, step: { run: "repository", unit: "alpha", round: 1 }, description: "alpha", prompt: CHILD_TASK })],
   ["call_start", () => say("Started.")],
 ] as const
 const childAnswers = [

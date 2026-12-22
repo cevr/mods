@@ -45,12 +45,12 @@ seeded("A4: the harm rules still refuse: a subagent's land, an implementor on Co
 
     const codex = yield* boot(seed, true, { models: [SOL] })
     const onSol = yield* codex.world.session(WORK, { model: { providerID: SOL.providerID, id: SOL.id } })
-    const implementor = yield* codex.probe(onSol, "subagent", { agent: "implementor", description: "implementor a r1", prompt: "Build it.", background: true })
+    const implementor = yield* codex.probe(onSol, "subagent", { agent: "implementor", step: { run: "repository", unit: "a", round: 1 }, description: "a", prompt: "Build it.", background: true })
     expect([implementor.error, implementor.text]).toEqual([true, expect.stringContaining("an implementor that names no model never runs on Codex")])
 
     const sabbath = yield* boot(seed, true, { now: FRIDAY_EVENING })
     const resting = yield* sabbath.world.session(WORK)
-    const held = yield* sabbath.probe(resting, "subagent", { agent: "implementor", description: "implementor a r1", prompt: "Build it.", background: true })
+    const held = yield* sabbath.probe(resting, "subagent", { agent: "implementor", step: { run: "repository", unit: "a", round: 1 }, description: "a", prompt: "Build it.", background: true })
     expect([held.error, held.text]).toEqual([true, expect.stringMatching(/It is the Sabbath; agent work resumes at Oct 31, 2026, 5:\d{2}:\d{2} PM EDT/)])
   }),
 )
@@ -82,12 +82,12 @@ seeded("A6: publishing the fleet target happens at land, not at the verifier ver
   Effect.gen(function* () {
     const run = yield* boot(seed, true)
     const root = yield* run.world.session(WORK)
-    const start = (agent: string, description: string, line: string) =>
-      run.probe(root, "subagent", { agent, description, prompt: `${HAND_BACK} ${line}`, background: true }).pipe(Effect.andThen(run.world.until(run.settled, 60_000)))
+    const start = (agent: string, unit: string, line: string) =>
+      run.probe(root, "subagent", { agent, step: { run: "repository", unit, round: 1 }, description: unit, prompt: `${HAND_BACK} ${line}`, background: true }).pipe(Effect.andThen(run.world.until(run.settled, 60_000)))
     yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "a" })
-    yield* implement(run, root, "a", 1, "implementor a r1", "ready")
+    yield* implement(run, root, "a", 1, "a", "ready")
     yield* verifyAndAccept(run, root, ["a"])
-    yield* start("verifier", "verifier batch-1 r1", `verifier batch-1 r1: accepted ${FINDINGS}`)
+    yield* start("verifier", "batch-1", `verifier batch-1 r1: accepted ${FINDINGS}`)
     // Verdict alone never publishes the fleet target.
     expect(run.fleet).toEqual([])
     const verifier = Option.getOrElse(Option.map(Arr.last(run.children(root)), (session) => session.id), () => "")
@@ -101,8 +101,8 @@ seeded("A6: publishing the fleet target happens at land, not at the verifier ver
     expect(landed.error).toBe(false)
     expect(run.fleet.length).toBe(1)
     expect(run.fleet[0]?.dotfiles).toMatch(/^[0-9a-f]{40}$/)
-    yield* start("verifier", "verifier batch-2 r1", `verifier batch-2 r1: changes ${FINDINGS}`)
-    yield* start("implementor", "implementor b r1", `verifier batch-3 r1: accepted ${FINDINGS}`)
+    yield* start("verifier", "batch-2", `verifier batch-2 r1: changes ${FINDINGS}`)
+    yield* start("implementor", "b", `verifier batch-3 r1: accepted ${FINDINGS}`)
     expect(run.fleet.length).toBe(1)
   }),
 )

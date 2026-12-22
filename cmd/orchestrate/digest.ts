@@ -5,6 +5,7 @@ import { Clock, Effect, Option, Schema } from "effect"
 import type { DigestEvent, DigestLog } from "@dotfiles/opencode-digest/event"
 import * as Facts from "@dotfiles/opencode-orchestrate/digest"
 import { hostName, readText } from "@dotfiles/opencode-orchestrate/filestore/digest-reads"
+import type { UnitStep } from "@dotfiles/opencode-orchestrate/step"
 import type { Lane } from "@dotfiles/opencode-orchestrate/tools"
 
 /** An inbox item that is the work plugin's land notice: synthetic, its metadata `{ rift: "land" }`. */
@@ -32,8 +33,8 @@ export const make = (log: DigestLog["Service"], checkout: string) => {
      * A step `root` started at `t`, written once the host ran its call (the hook's `execute.after`), so a call the host
      * refused writes none; `child` its session when known.
      */
-    started: (root: string, child: Option.Option<string>, agent: string, description: string, t: number) =>
-      append(Option.toArray(Facts.startFact(root, Option.getOrElse(child, () => ""), agent, description, t))).pipe(Effect.ignoreCause),
+    started: (root: string, child: Option.Option<string>, step: UnitStep, t: number) =>
+      append([Facts.startFact(root, Option.getOrElse(child, () => ""), step, t)]).pipe(Effect.ignoreCause),
     /**
      * A step's last words, read as its hand-back; a verifier's findings file is read for its rows. A session idle
      * again with the same words wrote its line already, so it writes none.

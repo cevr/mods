@@ -18,7 +18,7 @@ seeded("candidate verify merges main + awaiting-verify units, opens a batch whos
     const root = yield* run.world.session(WORK)
     for (const unit of ["u1", "u2"]) {
       yield* run.probe(root, ORCHESTRATE, { action: "lane", unit })
-      yield* implement(run, root, unit, 1, `implementor ${unit} r1`, "ready")
+      yield* implement(run, root, unit, 1, unit, "ready")
     }
     const status = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(status.text).toContain('next: orchestrate({ action: "verify", units: ["u1", "u2"] })')

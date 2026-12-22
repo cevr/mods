@@ -1,6 +1,6 @@
 # Orchestrate's tool and the land
 
-A root on the orchestrator agent, whose section is the root's rules (`mods/orchestrate/orchestrator.md`), starts role agents (implementor, verifier, worker) with the `subagent` tool, named in that form (`<role> <unit> r<N>`), and moves its units with the `orchestrate` tool. The plugin keeps no batch machine: no call is refused for a batch rule, and every `orchestrate` answer is computed at the call from the run tables (the skill's `status.ts`, over the status RPC) and the base's workspace list, so a restart or another root gets the same answer. A land goes through the work tool's `land` (merge each workspace, one gate or the workspaces' receipts, one push). After a compaction the root is told its status, its ledger and to re-read its plan; no skill.
+A root on the orchestrator agent, whose section is the root's rules (`mods/orchestrate/orchestrator.md`), starts role agents (implementor, verifier, worker) with the `subagent` tool, each with its unit in the call's `step` field (`{ run, unit, round }`; a role's start without one is refused by name), and moves its units with the `orchestrate` tool. The plugin keeps no batch machine: no call is refused for a batch rule, and every `orchestrate` answer is computed at the call from the run tables (the skill's `status.ts`, over the status RPC) and the base's workspace list, so a restart or another root gets the same answer. A land goes through the work tool's `land` (merge each workspace, one gate or the workspaces' receipts, one push). After a compaction the root is told its status, its ledger and to re-read its plan; no skill.
 
 ## Sub-features
 
@@ -33,7 +33,7 @@ A root on the orchestrator agent, whose section is the root's rules (`mods/orche
 
 ## How to get to it (user POV)
 
-- The root agent's `subagent` call with a role and a description in the skill's form.
+- The root agent's `subagent` call with a role and its `step`.
 - The work tool's `{ "action": "land", "workspaces": [...] }` (on the owner's machines only).
 - The root's `orchestrate` tool: `{ "action": "lane", "unit": "billing" }`, `{ "action": "land" }`, `{ "action": "verify" }`, `{ "action": "verify", "batch": "batch-7" }`, `{ "action": "status" }`.
 - The root's `commitments` tool: `{ "action": "add", "source_kind": "owner-answer", "source_ref": "<session>:<q id>", "parts": [{ "id": "p1", "title": "…" }] }`, `{ "action": "list" }`; a worker's `follow_up` with its reason; `bun cmd/orchestrate/record.ts <action> --json '<fields>'` in a shell.
@@ -63,8 +63,8 @@ A root on the orchestrator agent, whose section is the root's rules (`mods/orche
 
 - **Real:** `tests/work.test.ts`
 
-1. **A verifier named for a unit.** Type `verify: call subagent {"agent":"implementor","description":"implementor alpha r1","prompt":"verify: say alpha ready","background":true}`, Enter. Wait for the call's answer; the implementor's row shows under the composer.
-2. **It starts.** Type `verify: call subagent {"agent":"verifier","description":"verifier alpha r1","prompt":"verify: say accepted"}`, Enter. Wait for `accepted`. The verifier session starts; no answer says a batch rule.
+1. **A verifier named for a unit.** Type `verify: call subagent {"agent":"implementor","step":{"run":"repository","unit":"alpha","round":1},"description":"Build alpha","prompt":"verify: say alpha ready","background":true}`, Enter. Wait for the call's answer; the implementor's row shows under the composer.
+2. **It starts.** Type `verify: call subagent {"agent":"verifier","step":{"run":"repository","unit":"alpha","round":1},"description":"Check alpha","prompt":"verify: say accepted"}`, Enter. Wait for `accepted`. The verifier session starts; no answer says a batch rule.
 3. **Status.** Type `verify: call orchestrate {"action":"status"}`, Enter. Wait for `orchestrate:`. The scratch checkout has no `tmp/orchestrate` run, so the answer is `orchestrate: no run of this repository holds a unit; …`, the same after a restart; it is not an error.
 4. **Proof.** Snapshot after steps 2 and 3 into `$EVIDENCE/orchestrate/`; `$ROOT/home/.cache/orchestrate/` holds no ledger file.
 
@@ -76,7 +76,7 @@ The land itself is never driven on a scratch server (`verify:seed` refuses the r
 
 - The run tables come from the status plugin of the repository's location; with no status plugin, or no `tmp/orchestrate/<run>` and no `orchestrate.dir`, `status` says no run holds a unit, a land with no units has nothing to land, and no verify is ever due.
 - A unit merged by a squash (a PR repository) puts no request head on the default branch: it keeps its log's state until the root logs `merged`.
-- `(departs: …)` and `(folds: …)` still parse in a description and mean nothing; `departs` still decodes in a land's input.
+- `(departs: …)` and `(folds: …)` in a description mean nothing; `departs` still decodes in a land's input.
 - No role falls back to Codex: a held start latches and waits.
 - Fast is per start and only when asked (`fast: true` or a named `<id>-fast`): no setting and no command turns it on, and a start that does not ask never runs on a fast mode even when its model offers one or its parent or the default runs on one.
-- Verification runs on Claude Opus or on an agy worker (`agent: "agy"`, read as the step its description names), never on Codex or Sonnet; an agy start is held by the acp-agent plugin, never by the Claude pool's pace. The server routing matrix covers explicit Opus, refused explicit Codex, both parent families, and starting, continuing, or opening a latch with or without room. Held verification latches on Claude, including a follow-up on its existing child. A measured soft hold also latches an implementor; no role takes a Codex fallback. Other held follow-ups are refused (`PaceHeld`, with when they open).
+- Verification runs on Claude Opus or on an agy worker (`agent: "agy"`, read as the role its `step` names), never on Codex or Sonnet; an agy start is held by the acp-agent plugin, never by the Claude pool's pace. The server routing matrix covers explicit Opus, refused explicit Codex, both parent families, and starting, continuing, or opening a latch with or without room. Held verification latches on Claude, including a follow-up on its existing child. A measured soft hold also latches an implementor; no role takes a Codex fallback. Other held follow-ups are refused (`PaceHeld`, with when they open).

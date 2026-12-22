@@ -34,7 +34,7 @@ type Phase = {
   /** What the phase's land writes to the host's ledger, given the server's now. */
   readonly lands?: (at: number) => ReadonlyArray<Landed>
   readonly call: ReadonlyArray<Parameters<typeof called>[0]>
-  readonly agents: ReadonlyArray<{ readonly id: string; readonly agent: string; readonly description: string; readonly brief: string; readonly says: string }>
+  readonly agents: ReadonlyArray<{ readonly id: string; readonly agent: string; readonly step?: { readonly run: string; readonly unit: string; readonly round: number }; readonly description: string; readonly brief: string; readonly says: string }>
 }
 const verifyCall = (id: string, batch: string, units: ReadonlyArray<string>) => ({
   id,
@@ -46,10 +46,10 @@ const verifyCall = (id: string, batch: string, units: ReadonlyArray<string>) => 
 const verified = (batch: string, units: ReadonlyArray<string>): DockChange => DockChange.cases.Verified.make({ batch: { batch, units } })
 const PHASES: ReadonlyArray<Phase> = [
   { prompt: "Plan u.", call: [], agents: [{ id: "call_p1", agent: "planner", description: `planner u r1 — the plan (lane: ${LANE_U})`, brief: "Brief P1.", says: "planning u r1" }] },
-  { prompt: "Implement u.", call: [], agents: [{ id: "call_i1", agent: "implementor", description: `implementor u r1 — the work (lane: ${LANE_U})`, brief: "Brief I1.", says: "writing u r1" }] },
-  { prompt: "Verify u.", records: () => verified(BATCH_1, ["u"]), call: [verifyCall("call_v1", BATCH_1, ["u"])], agents: [{ id: "call_r1", agent: "verifier", description: `verifier ${BATCH_1} r1`, brief: "Brief R1.", says: "checking u r1" }] },
-  { prompt: "Implement u again.", call: [], agents: [{ id: "call_i2", agent: "implementor", description: `implementor u r2 — the fix (lane: ${LANE_U})`, brief: "Brief I2.", says: "writing u r2" }] },
-  { prompt: "Verify u again.", records: () => verified(BATCH_2, ["u"]), call: [verifyCall("call_v2", BATCH_2, ["u"])], agents: [{ id: "call_r2", agent: "verifier", description: `verifier ${BATCH_2} r1`, brief: "Brief R2.", says: "checking u r2" }] },
+  { prompt: "Implement u.", call: [], agents: [{ id: "call_i1", agent: "implementor", step: { run: "repository", unit: "u", round: 1 }, description: `the work (lane: ${LANE_U})`, brief: "Brief I1.", says: "writing u r1" }] },
+  { prompt: "Verify u.", records: () => verified(BATCH_1, ["u"]), call: [verifyCall("call_v1", BATCH_1, ["u"])], agents: [{ id: "call_r1", agent: "verifier", step: { run: "repository", unit: BATCH_1, round: 1 }, description: BATCH_1, brief: "Brief R1.", says: "checking u r1" }] },
+  { prompt: "Implement u again.", call: [], agents: [{ id: "call_i2", agent: "implementor", step: { run: "repository", unit: "u", round: 2 }, description: `the fix (lane: ${LANE_U})`, brief: "Brief I2.", says: "writing u r2" }] },
+  { prompt: "Verify u again.", records: () => verified(BATCH_2, ["u"]), call: [verifyCall("call_v2", BATCH_2, ["u"])], agents: [{ id: "call_r2", agent: "verifier", step: { run: "repository", unit: BATCH_2, round: 1 }, description: BATCH_2, brief: "Brief R2.", says: "checking u r2" }] },
   {
     prompt: "Land u.",
     lands: (at) => [{ path: LANE_U, at }],
@@ -60,11 +60,11 @@ const PHASES: ReadonlyArray<Phase> = [
     prompt: "Implement v and w.",
     call: [],
     agents: [
-      { id: "call_iv", agent: "implementor", description: "implementor v r1 — v (lane: /w/.work/mods/v)", brief: "Brief IV.", says: "writing v" },
-      { id: "call_iw", agent: "implementor", description: "implementor w r1 — w (lane: /w/.work/mods/w)", brief: "Brief IW.", says: "writing w" },
+      { id: "call_iv", agent: "implementor", step: { run: "repository", unit: "v", round: 1 }, description: "v (lane: /w/.work/mods/v)", brief: "Brief IV.", says: "writing v" },
+      { id: "call_iw", agent: "implementor", step: { run: "repository", unit: "w", round: 1 }, description: "w (lane: /w/.work/mods/w)", brief: "Brief IW.", says: "writing w" },
     ],
   },
-  { prompt: "Verify v and w.", records: () => verified(PAIR, ["v", "w"]), call: [verifyCall("call_vp", PAIR, ["v", "w"])], agents: [{ id: "call_rp", agent: "verifier", description: `verifier ${PAIR} r1`, brief: "Brief RP.", says: "checking the pair" }] },
+  { prompt: "Verify v and w.", records: () => verified(PAIR, ["v", "w"]), call: [verifyCall("call_vp", PAIR, ["v", "w"])], agents: [{ id: "call_rp", agent: "verifier", step: { run: "repository", unit: PAIR, round: 1 }, description: PAIR, brief: "Brief RP.", says: "checking the pair" }] },
 ]
 const AGENTS = PHASES.flatMap((phase) => phase.agents)
 
@@ -74,7 +74,7 @@ const model: Model = ({ text: prompt, step }) => {
     return [
       [
         ...phase.call.map((each) => called(each)),
-        ...phase.agents.map((each) => subagent({ id: each.id, input: { agent: each.agent, description: each.description, prompt: each.brief, background: true }, title: each.description, agent: each.agent, model: MODEL_REF })),
+        ...phase.agents.map((each) => subagent({ id: each.id, input: { agent: each.agent, ...Option.match(Option.fromUndefinedOr(each.step), { onNone: () => ({}), onSome: (step) => ({ step }) }), description: each.description, prompt: each.brief, background: true }, title: each.description, agent: each.agent, model: MODEL_REF })),
       ],
       [text(OK)],
     ][step] ?? []

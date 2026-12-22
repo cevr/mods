@@ -91,7 +91,7 @@ const model = (seen: Array<Seen>, tokens: Readonly<Record<string, number>> = {})
   const results = lines(request.text).filter((line) => line.startsWith("tool ")).length
   if (task === ROOT_TASK && request.tools.includes("subagent")) {
     if (results === 0) return World.call("call_untyped", "subagent", { description: "Untyped task", prompt: UNTYPED_TASK }, usage)
-    if (results === 1) return World.call("call_review", "subagent", { agent: "orchestrate-reviewer", description: "Review task", prompt: REVIEW_TASK }, usage)
+    if (results === 1) return World.call("call_review", "subagent", { agent: "orchestrate-reviewer", step: { run: "repository", unit: "batch-1", round: 1 }, description: "Review task", prompt: REVIEW_TASK }, usage)
     return World.say("root: both subagents answered", usage)
   }
   return World.say(`sim: ${lines(lastOf(request.text)).at(-1) || "nothing"}`, usage)

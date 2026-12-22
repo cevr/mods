@@ -3,7 +3,7 @@
 // protocol.md and the root's rules (orchestrator.md), holds each role's agent fields and reasoning effort; it is decoded here once.
 import { Array as Arr, Option, Schema } from "effect"
 import generated from "./agents.json"
-import { described, STEPS } from "./described.ts"
+import { type Step, STEPS } from "./described.ts"
 import { immutable } from "./immutable.ts"
 import { parseModel } from "./pace.ts"
 
@@ -86,7 +86,7 @@ export const RENAMED: Readonly<Record<string, Role>> = Object.freeze({
 
 /**
  * Why a call runs as the agent it does; `described` is role work asked of the
- * worker, run as the role its description names; `continued` is a follow-up
+ * worker, run as the role its step names; `continued` is a follow-up
  * keeping its child's agent; `model-dropped` is a new role start that named
  * the role's own model, which runs as if it named none (tool-call.ts).
  */
@@ -96,7 +96,7 @@ export type Reason = typeof Reason.Type
 /**
  * Whether a call names no particular agent: it is untyped, asks for a general
  * one, or for the worker. Such a call would run as the worker, so its
- * description may name the role it is (`route`), and as a follow-up it keeps
+ * step may name the role it is (`route`), and as a follow-up it keeps
  * its child's agent (tool-call.ts).
  */
 export const unspecific = (requested: unknown): boolean => {
@@ -120,48 +120,42 @@ const named = (requested: unknown, full: boolean): { readonly agent: string; rea
  * The agent a subagent call asking for `requested` runs as. An untyped or
  * general call runs as the lean worker unless `full`; a former role name runs
  * as the role; anything else runs as asked. A call that would run as the
- * worker and whose `description` names an orchestrate step in the skill's
- * form (`verifier <unit> r1`, `<unit> implementor`; described.ts) runs as that
- * role: the orchestrator meant the role, and the role agent carries the
+ * worker and whose `step` names its role (step.ts) runs as that role: the orchestrator meant the role, and the role agent carries the
  * protocol, its effort and its cache lifetime. A role or another agent asked
  * by name stays as asked.
  */
 export const route = (
   requested: unknown,
   full = false,
-  description?: string,
+  role: Option.Option<Step> = Option.none(),
 ): { readonly agent: string; readonly reason: Exclude<Reason, "continued"> } => {
   const routed = named(requested, full)
-  const step = routed.agent === WORKER ? described(description) : undefined
-  return step ? { agent: step.role, reason: "described" } : routed
+  return Option.match(Option.filter(role, () => routed.agent === WORKER), { onNone: () => routed, onSome: (agent) => ({ agent, reason: "described" }) })
 }
 
 /** The effort a worker runs at only for mechanical work. */
 export const WORKER_CEILING = "max"
 
-/** A step the orchestrator marks as mechanical ends its description with this note, such as `rename sweep (mechanical)`. */
-const MECHANICAL = /\(mechanical\)\s*$/i
-
 /**
  * The model a call runs on with the worker's ceiling applied: a worker on a
  * model at `#max` runs on `capped` instead, that model at the worker's own
- * effort (its default effort when absent), unless its description ends
- * `(mechanical)`; `lowered` names the variant it dropped. Any other agent, model or variant is as asked.
+ * effort (its default effort when absent), unless its start says the work is
+ * `mechanical`; `lowered` names the variant it dropped. Any other agent, model or variant is as asked.
  *
  * Lowered, not refused (dream 2026-11-06, candidate 2): a refused call costs a turn and teaches the
- * parent to add `(mechanical)` to get through. The parent reads why in the
+ * parent to say `mechanical` to get through. The parent reads why in the
  * answer instead (cmd/orchestrate `effortNote`).
  */
 export const capEffort = (
   agent: string,
-  description: string | undefined,
+  mechanical: boolean,
   model: string | undefined,
   capped?: string,
 ): { readonly model: string | undefined; readonly lowered?: string } => {
   if (agent !== WORKER || model === undefined) return { model }
   const at = model.indexOf("#")
   if (at === -1 || model.slice(at + 1) !== WORKER_CEILING) return { model }
-  if (description !== undefined && MECHANICAL.test(description)) return { model }
+  if (mechanical) return { model }
   return { model: capped ?? model.slice(0, at), lowered: WORKER_CEILING }
 }
 

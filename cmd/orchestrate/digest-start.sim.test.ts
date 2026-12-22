@@ -16,7 +16,7 @@ import * as World from "../../sim/world.ts"
 const { seeded } = simulationRunner("cmd/orchestrate/digest-start.sim.test.ts")
 
 const WORK = "/scratch/project"
-const STEP = { agent: "implementor", description: "implementor demo r1", prompt: "Build demo.", background: true }
+const STEP = { agent: "implementor", step: { run: "repository", unit: "demo", round: 1 }, description: "demo", prompt: "Build demo.", background: true }
 const STARTED = "Started demo's implementor."
 const REFUSAL = "No tool named subagent is currently available."
 

@@ -283,7 +283,7 @@ seeded(
       putDoc(run, unitName, requestName(1), `Head: ${h1}\n`, stampOf(run))
       const subStarted = yield* run.probe(root, "subagent", {
         agent: "implementor",
-        description: `implementor ${unitName} r1 ${laneNote(lanePath)}`,
+        step: { run: "repository", unit: unitName, round: 1 }, description: laneNote(lanePath),
         prompt: `${HAND_BACK} implementor ${unitName} r1: ready ${requestName(1)}`,
         background: true,
       })

@@ -8,7 +8,8 @@
 // gives the very unit rows the scratch ledger holds, every field of every row. Answer time itself is the evidence, not
 // a law: on a shared machine it moves with the load (cmd/orchestrate/answer-latency.test.ts holds the count law).
 import { Array as Arr, Clock, Config, Effect, FileSystem, Option, Order, Predicate, Schema } from "effect"
-import { laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
+import { laneNote } from "../../mods/orchestrate/tools.ts"
+import { REPOSITORY_RUN } from "../../mods/orchestrate/record.ts"
 import { ORCHESTRATOR } from "../../mods/orchestrate/role.ts"
 import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
 import { foldStores } from "../../mods/log-view/stores-fold.ts"
@@ -103,6 +104,10 @@ const runOf = (m: Machine, unit: string) => Effect.sync(() => Arr.findFirst(ledg
 const unitDocPut = (m: Machine, unit: string, name: string, body: string) =>
   Effect.flatMap(runOf(m, unit), (run) => Effect.forEach(Option.toArray(run), (each) => docPut(m, each, Option.some(unit), name, body), { discard: true }))
 
+/** The path a lane's answer ends with, in its last line `(lane: <path>)`. */
+const lanePathOf = (answer: string): Option.Option<string> =>
+  Option.map(Option.filter(Arr.last(answer.trimEnd().split("\n")), (line) => line.startsWith("(lane: ")), (line) => line.slice("(lane: ".length, -1))
+
 /** Lanes `unit`, timed, and puts its spec: its lane's path. */
 const lane = (m: Machine, unit: string, log: Array<Timed>) =>
   Effect.gen(function* () {
@@ -115,10 +120,10 @@ const lane = (m: Machine, unit: string, log: Array<Timed>) =>
   })
 
 /** An agent started held on the release gate's `tag`, then saying `line`: its session. */
-const startHeld = (m: Machine, agent: string, model: string, description: string, tag: string, line: string) =>
+const startHeld = (m: Machine, agent: string, model: string, step: { readonly run: string; readonly unit: string; readonly round: number }, description: string, tag: string, line: string) =>
   Effect.gen(function* () {
     const hold = `verify: call kernel ${quote({ code: `await fetch(${quote(m.gate.url(tag))}); console.log("released")` })}`
-    const spec = { agent, model, description, prompt: `${hold}\nverify: say ${line}`, background: true }
+    const spec = { agent, model, step, description, prompt: `${hold}\nverify: say ${line}`, background: true }
     m.marks.n += 1
     const mark = `START${m.marks.n}`
     const said = yield* cell(m.server, m.root, `let r; try { r = await tools.subagent(${quote(spec)}).then((h) => h.sessionID) } catch (e) { r = "ERR " + (e?.message ?? e) }; console.log(${quote(mark)} + "=" + r)`, mark, 120_000)
@@ -138,7 +143,7 @@ const implement = (m: Machine, lanes: ReadonlyArray<readonly [string, string]>) 
       yield* m.git(path, ["add", "-A"])
       yield* m.git(path, ["commit", "-qm", `feat: ${unit} r1`])
       yield* unitDocPut(m, unit, requestName(1), `Head: ${yield* m.git(path, ["rev-parse", "HEAD"])}\n`)
-      children.push(yield* startHeld(m, "implementor", "sim/sim-model", `implementor ${unit} r1 — round 1 ${laneNote(path)}`, `${unit}-i1`, `implementor ${unit} r1: ready ${requestName(1)}`))
+      children.push(yield* startHeld(m, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit, round: 1 }, `round 1 ${laneNote(path)}`, `${unit}-i1`, `implementor ${unit} r1: ready ${requestName(1)}`))
     }
     for (const [unit] of lanes) yield* m.gate.open(`${unit}-i1`)
     for (const child of children) yield* ended(m, child)
@@ -161,7 +166,7 @@ const accept = (m: Machine, batch: { readonly run: string; readonly name: string
     const findings = batchFindingsName(batch.name)
     const line = `verifier ${batch.name} r1: accepted ${findings}`
     yield* docPut(m, batch.run, Option.none(), findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${units.map((unit) => `| ${unit} | r1 | accepted |`).join("\n")}\n`)
-    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, `verifier ${batch.name} r1`, `${batch.name}-v`, line)
+    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, { run: batch.run, unit: batch.name, round: 1 }, `verify ${batch.name}`, `${batch.name}-v`, line)
     yield* m.gate.open(`${batch.name}-v`)
     yield* ended(m, child)
   })

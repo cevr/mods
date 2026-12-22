@@ -66,9 +66,10 @@ import { departuresOf, descriptionOf, type Drift, noteOf, stepOf } from "./skill
 import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
 import { FLEET_DESCRIPTION, type FleetOutcome, fleetLineOf } from "./fleet.ts"
 import { batchFindingsName, findingsName, SKILL_SEEN, SPEC, PLAN } from "./run-docs.ts"
-import { handBackOf, lawOf, moveWrites, runHolding, startOf, type Transition, verdictWrites } from "./unit-moves.ts"
+import { handBackOf, lawOf, moveWrites, holds, openElsewhere, runHolding, startOf, type Transition, verdictWrites } from "./unit-moves.ts"
 import { handedBack } from "./session-reports.ts"
 import { AGY, isStep } from "./described.ts"
+import { stepField, StepRefused, stepOf as startedStep, UnitStep } from "./step.ts"
 import {
   type CodexNeverImplements,
   NeverStarts,
@@ -77,6 +78,7 @@ import {
   OpenLatch,
   routeOf,
   StartSubagent,
+  type StepMisplaced,
   type StillLatched,
   ToolCall,
   UseTool,
@@ -131,8 +133,12 @@ interface OffCodex {
   readonly refused: Option.Option<string>
 }
 
-/** What `startSubagent` may refuse: the Sabbath or a still-latched child for a follow-up, a held start no latch could be kept for, and an implementor with no Opus to run on. */
-export type StartRefusal = SabbathRest | PaceHeld | StillLatched | CodexNeverImplements | VerificationRequiresOpus | NeverStarts
+/** What `startSubagent` may refuse: a step that is missing, misread or in the wrong run, the Sabbath or a still-latched child for a follow-up, a held start no latch could be kept for, and an implementor with no Opus to run on. */
+export type StartRefusal = StepRefused | StepMisplaced | SabbathRest | PaceHeld | StillLatched | CodexNeverImplements | VerificationRequiresOpus | NeverStarts
+
+/** What a step in the wrong run is told: the run that holds its unit. */
+export const misplacedStep = (rejection: StepMisplaced): string =>
+  `unit ${rejection.unit} is open in run ${rejection.openIn}, not ${rejection.run}: send that run in \`step\``
 
 export const verificationRefusal = (rejection: VerificationRequiresOpus): string => {
   const rule = "Verification runs on Claude Opus only, never Codex."
@@ -275,15 +281,18 @@ export const layer = (config: Config) =>
       /** The providers a model counts as Codex's on, beside role.ts `CODEX_PROVIDERS`: the `codex` option's. */
       const codexProviders = config.codex?.providers ?? []
 
+      /** The ledger's unit rows, read for `unit`; none when it does not answer. */
+      const unitRowsFor = (unit: string) =>
+        ledger.units(where.repo).pipe(
+          Effect.map(Option.some),
+          Effect.catchTag("LedgerUnavailable", (down) => Effect.as(Effect.logWarning("orchestrate: a unit's run is not known: the ledger does not answer").pipe(Effect.annotateLogs({ unit, reason: down.reason })), Option.none())),
+        )
+
       /**
        * The run the ledger holds `unit` in: its open row's (the newest), else its newest row's; none when the ledger holds
        * no such unit, or does not answer (a move is then not written: its run is not known).
        */
-      const runOfUnit = (unit: string) =>
-        ledger.units(where.repo).pipe(
-          Effect.map((rows) => runHolding(rows, unit)),
-          Effect.catchTag("LedgerUnavailable", (down) => Effect.as(Effect.logWarning("orchestrate: a unit's move is not written: the ledger does not answer").pipe(Effect.annotateLogs({ unit, reason: down.reason })), Option.none<string>())),
-        )
+      const runOfUnit = (unit: string) => Effect.map(unitRowsFor(unit), (rows) => Option.flatMap(rows, (each) => runHolding(each, unit)))
 
       /** One move decided at a time: each reads the plans the one before it wrote (a read waits for the queued writes). */
       const moving = yield* Semaphore.make(1)
@@ -313,11 +322,15 @@ export const layer = (config: Config) =>
           }),
         )
 
-      /** A role's start moves its unit in the run the ledger holds it in. */
+      /** A role's start moves its unit in the run its step names, when the ledger holds it there. */
       const moveOnStart = Effect.fnUntraced(function* (started: SubagentStarted) {
-        const transition = startOf(started.agent, started.description)
-        if (transition === undefined) return
-        yield* move(transition)
+        const step = Option.fromUndefinedOr(started.step)
+        const transition = Option.flatMap(step, startOf)
+        if (Option.isNone(step) || Option.isNone(transition)) return
+        const { run, unit } = step.value
+        const rows = yield* unitRowsFor(unit)
+        if (Option.exists(rows, (each) => holds(each, run, unit))) return yield* move(transition.value, Option.some(run))
+        yield* Effect.logWarning("orchestrate: a start moved nothing: the ledger does not hold its unit in the run its step names").pipe(Effect.annotateLogs({ run, unit }))
       })
 
       /**
@@ -673,6 +686,8 @@ export const layer = (config: Config) =>
           ...(child === undefined ? {} : { child }),
           background: fields.background === true,
           ...(typeof fields.description === "string" ? { description: fields.description } : {}),
+          step: fields.step,
+          mechanical: fields.mechanical === true,
           fullAgent: config.fullAgent,
           place,
         }
@@ -682,7 +697,17 @@ export const layer = (config: Config) =>
         let childAgent: string | undefined
         if (child) childAgent = yield* sessions.agentOf(child)
         const childLatched = child === undefined ? undefined : yield* sessions.latchOf(child)
-        const routed = routeOf({ ...base, ...(childAgent ? { childAgent } : {}) })
+        const told = { ...base, ...(childAgent ? { childAgent } : {}) }
+        const routed = routeOf(told)
+        // A step that does not read, or whose unit is open in another run, is refused here: nothing more is gathered for it.
+        const step = startedStep(routed.agent, Option.fromNullishOr(fields.step))
+        if (step instanceof StepRefused) return yield* decide(StartSubagent.make(told), now, SUBAGENT).pipe(Effect.as(Option.none()))
+        const openIn = yield* Option.match(step, {
+          onNone: () => Effect.succeedNone,
+          onSome: ({ run, unit }) => Effect.map(unitRowsFor(unit), (rows) => Option.flatMap(rows, (each) => openElsewhere(each, run, unit))),
+        })
+        if (Option.isSome(openIn))
+          return yield* decide(StartSubagent.make({ ...told, openIn: openIn.value }), now, SUBAGENT).pipe(Effect.as(Option.none()))
         const policy = roleModels(routed.agent)
         // An agy worker runs on agy's own quota: the plugin holds it (the Sabbath, its quota, four running), so no
         // pool pace asks about the parent's model for it.
@@ -828,6 +853,8 @@ export const layer = (config: Config) =>
               recheckAt: latched.recheckAt + ahead,
               context: {
                 reason: latched.reason,
+                // The step its start named: the unit moves by it at the opening.
+                ...Option.match(Option.fromUndefinedOr(latched.step), { onNone: () => ({}), onSome: (each) => ({ step: { ...each } }) }),
                 ...Option.match(Option.fromUndefinedOr(child), { onNone: () => ({}), onSome: () => ({ continuation: true }) }),
                 // A latch keeps its fast ask: its open runs on the fast mode of the model it opens on.
                 ...Option.match(fastAsk.fast, { onNone: () => ({}), onSome: (fast) => ({ fast }) }),
@@ -1011,6 +1038,7 @@ export const layer = (config: Config) =>
             reason: reason._tag === "Some" ? reason.value : "kept",
             ...(opensOn === undefined ? {} : { model: opensOn }),
             description: latch.description,
+            ...stepField(Schema.decodeUnknownOption(UnitStep)(latch.context.step)),
             child: latch.child,
             place,
             ...(paced?.hold === undefined ? {} : { hold: paced.hold }),
@@ -1082,7 +1110,7 @@ export const layer = (config: Config) =>
         const resting = resumesAt(now, place) !== undefined
         const inSubagent = resting ? Boolean(yield* sessions.parentOf(call.sessionID)) : false
         // Another tool is never paced.
-        yield* decide(UseTool.make({ call, tool, inSubagent, place }), now, tool).pipe(Effect.catchTags({ StillLatched: Effect.die, CodexNeverImplements: Effect.die, VerificationRequiresOpus: Effect.die, NeverStarts: Effect.die }))
+        yield* decide(UseTool.make({ call, tool, inSubagent, place }), now, tool).pipe(Effect.catchTags({ StepRefused: Effect.die, StepMisplaced: Effect.die, StillLatched: Effect.die, CodexNeverImplements: Effect.die, VerificationRequiresOpus: Effect.die, NeverStarts: Effect.die }))
       })
 
       const finish = Effect.fn("Orchestrate.finishSubagent")(function* (input: {
@@ -1433,6 +1461,8 @@ const startAgentOf = (command: Command): Option.Option<string> => {
 const whyOf = (rejection: Rejection | PaceHeld): string =>
   Match.value(rejection).pipe(
     Match.tagsExhaustive({
+      StepRefused: (step) => step.why,
+      StepMisplaced: misplacedStep,
       SabbathRest: (rest) => rest.why,
       PaceHeld: (held) => held.reason,
       CodexNeverImplements: (codex) => `an implementor that names no model never runs on Codex: the ${codex.agent} would run on ${codex.model} and no Opus is offered`,

@@ -80,6 +80,7 @@ interface Asks {
 /** A subagent call's input as these tests make one. */
 interface SubagentCall {
   readonly agent: string
+  readonly step?: { readonly role?: string; readonly run: string; readonly unit: string; readonly round: number }
   readonly description: string
   readonly prompt: string
   readonly model?: string
@@ -255,10 +256,10 @@ seeded("a fast start the pace holds latches as any start does, and opens on the 
 
 /** Each agent a start can ask for, by name or by none (`general` runs as the worker); a reviewer is a verifier. */
 const UNASKED: ReadonlyArray<{ readonly start: SubagentCall; readonly runs: string }> = [
-  { start: { agent: "implementor", description: "Fix the export", prompt: BRIEF }, runs: "claude-opus-5-5" },
+  { start: { agent: "implementor", step: { run: "repository", unit: "export", round: 1 }, description: "Fix the export", prompt: BRIEF }, runs: "claude-opus-5-5" },
   { start: WORKER, runs: "gpt-sim-model" },
   { start: { ...WORKER, agent: "general" }, runs: "gpt-sim-model" },
-  { start: { agent: "verifier", description: "Review the export", prompt: BRIEF }, runs: "claude-opus-5-5" },
+  { start: { agent: "verifier", step: { run: "repository", unit: "batch-1", round: 1 }, description: "Review the export", prompt: BRIEF }, runs: "claude-opus-5-5" },
 ]
 
 seeded("under a parent on a fast mode (the default model here), a start that asks nothing runs standard, whatever its agent", ({ seed, expect }) =>

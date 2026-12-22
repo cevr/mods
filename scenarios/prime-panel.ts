@@ -30,13 +30,13 @@ const text = (frame: Frame) => frame.lines.map((line) => line.spans.map((span) =
 
 const ASK = "Start the five lanes, two servers, an alarm and a monitor."
 const DONE = "All set."
-/** The subagents, by call id: `<role> <unit> rN`, so the rows read the role apart from the unit. */
-const LANES = [
-  { id: "call_lane_a", description: "implementor Corpus HP r1", prompt: "Lane brief A.", look: "call_look_a", unit: "Corpus HP" },
-  { id: "call_lane_b", description: "implementor EX3 later clauses r1", prompt: "Lane brief B.", look: "call_look_b", unit: "EX3 later clauses" },
-  { id: "call_lane_c", description: "verifier Corpus MD r2", prompt: "Lane brief C.", look: "call_look_c", unit: "Corpus MD" },
-  { id: "call_lane_d", description: "verifier port phase d r1", prompt: "Lane brief D.", look: "call_look_d", unit: "port phase d" },
-  { id: "call_lane_e", description: "Fold the MONO1 IR-G pass", prompt: "Lane brief E.", look: "call_look_e", unit: "Fold the MONO1" },
+/** The subagents, by call id, each role's with the step it runs, so the rows read the role apart from the unit. */
+const LANES: ReadonlyArray<{ readonly id: string; readonly agent: string; readonly step?: { readonly run: string; readonly unit: string; readonly round: number }; readonly description: string; readonly prompt: string; readonly look: string; readonly unit: string }> = [
+  { id: "call_lane_a", agent: "implementor", step: { run: "repository", unit: "corpus-hp", round: 1 }, description: "Corpus HP", prompt: "Lane brief A.", look: "call_look_a", unit: "corpus-hp" },
+  { id: "call_lane_b", agent: "implementor", step: { run: "repository", unit: "ex3-later-clauses", round: 1 }, description: "EX3 later clauses", prompt: "Lane brief B.", look: "call_look_b", unit: "ex3-later-clauses" },
+  { id: "call_lane_c", agent: "verifier", step: { run: "repository", unit: "corpus-md", round: 2 }, description: "Corpus MD", prompt: "Lane brief C.", look: "call_look_c", unit: "corpus-md" },
+  { id: "call_lane_d", agent: "verifier", step: { run: "repository", unit: "port-phase-d", round: 1 }, description: "port phase d", prompt: "Lane brief D.", look: "call_look_d", unit: "port-phase-d" },
+  { id: "call_lane_e", agent: "general", description: "Fold the MONO1 IR-G pass", prompt: "Lane brief E.", look: "call_look_e", unit: "Fold the MONO1" },
 ]
 const SHELLS = ["printf 'serving on :4000\\n'; sleep 600", "printf 'watching src\\n'; sleep 600"]
 const ALARM = "Check the deploy"
@@ -48,7 +48,7 @@ const say = (words: string) => Stream.make(Llm.text(words), Llm.finish())
 
 /** The root's steps, in order, by the call id each is seen by in the next request. */
 const STEPS: ReadonlyArray<{ readonly id: string; readonly name: string; readonly input: ToolInput }> = [
-  ...LANES.map((lane) => ({ id: lane.id, name: "subagent", input: { agent: "general", description: lane.description, prompt: lane.prompt, background: true } })),
+  ...LANES.map((lane) => ({ id: lane.id, name: "subagent", input: { agent: lane.agent, ...Option.match(Option.fromUndefinedOr(lane.step), { onNone: () => ({}), onSome: (step) => ({ step }) }), description: lane.description, prompt: lane.prompt, background: true } })),
   ...SHELLS.map((command, at) => ({ id: `call_server_${at}`, name: "shell", input: { command, background: true } })),
   { id: "call_wake", name: "wake", input: { afterSeconds: 600, note: `${ALARM}: the canary` } },
   { id: "call_monitor", name: "monitor", input: { command: MONITOR, intervalSeconds: 1, until: "^READY$", note: "the service is up" } },
@@ -56,7 +56,7 @@ const STEPS: ReadonlyArray<{ readonly id: string; readonly name: string; readonl
 
 /** The time the dock's Corpus HP row shows, in its column before the status: `12s`. */
 const corpusTime = (frame: string) =>
-  Option.fromNullishOr(panelOf(frame, []).rows.find((row) => row.includes("Corpus HP"))).pipe(
+  Option.fromNullishOr(panelOf(frame, []).rows.find((row) => row.includes("corpus-hp"))).pipe(
     Option.flatMap((row) => Option.fromNullishOr(/ (\d+s) {2}\S/.exec(row)?.[1])),
     Option.getOrElse(() => ""),
   )

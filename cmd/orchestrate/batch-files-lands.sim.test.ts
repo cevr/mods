@@ -17,7 +17,7 @@ seeded("six consecutive verified lands produce no post-land verify-due line or p
     for (let n = 1; n <= 6; n += 1) {
       const unit = `u${n}`
       yield* run.probe(root, ORCHESTRATE, { action: "lane", unit })
-      yield* implement(run, root, unit, 1, `implementor ${unit} r1`, "ready")
+      yield* implement(run, root, unit, 1, unit, "ready")
       yield* verifyAndAccept(run, root, [unit])
       const landed = yield* run.probe(root, ORCHESTRATE, { action: "land", units: [unit] })
       expect(landed.error).toBe(false)

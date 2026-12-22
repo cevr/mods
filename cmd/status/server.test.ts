@@ -110,9 +110,9 @@ describe("the status RPC", () => {
           AgentCalled.make({ sessionID: "ses_1", callID: "a", agent: "worker", description: "implementor pane r1" }),
           AgentReturned.make({ sessionID: "ses_1", callID: "a", child: "ses_a", status: "running" }),
           AgentCalled.make({ sessionID: "ses_1", callID: "b", agent: "worker" }),
-          /** The run port's steps: an older one from ses_old, the latest (returned, in the suffix form) from ses_orch, which owns the run. */
-          AgentCalled.make({ sessionID: "ses_old", callID: "c", agent: "planner", description: "planner wake r1" }),
-          AgentCalled.make({ sessionID: "ses_orch", callID: "d", agent: "verifier", description: "wake r1 verifier (Opus)" }),
+          /** The run port's steps: an older one from ses_old, the latest (returned) from ses_orch, which owns the run. */
+          AgentCalled.make({ sessionID: "ses_old", callID: "c", agent: "implementor", description: "Build it", run: "port", unit: "wake" }),
+          AgentCalled.make({ sessionID: "ses_orch", callID: "d", agent: "verifier", description: "Check it", run: "port", unit: "wake" }),
           AgentReturned.make({ sessionID: "ses_orch", callID: "d", status: "completed" }),
           AgentReturned.make({ sessionID: "ses_old", callID: "c", status: "completed" }),
           AgentReturned.make({ sessionID: "ses_1", callID: "b", status: "completed" }),

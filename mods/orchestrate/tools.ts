@@ -11,6 +11,7 @@ import { headsOf } from "./fleet.ts"
 import { CLOSING } from "./heavy.ts"
 import type { Run, RunUnit } from "./idle.ts"
 import { normalizeState } from "./idle.ts"
+import { REPOSITORY_RUN } from "./record.ts"
 import { batchFindingsName, roundOf } from "./run-docs.ts"
 import type { LaneBaseSync } from "./service.ts"
 
@@ -73,10 +74,10 @@ export const REQUIRED = { status: [], lane: ["unit"], land: [], verify: [] } as 
 
 const ALL_FIELDS: ReadonlyArray<Field> = ["unit", "run", "branch", "source", "purpose", "units", "departs", "batch", "head"]
 
-/** A unit's name: what a Rift's name and a role call's description can hold. A verify's name is one too. */
+/** A unit's name: what a Rift's name and a role call's step can hold. A verify's name is one too. */
 export const UNIT_NAME = /^[a-z0-9][a-z0-9._-]*$/
 /** A run name on a lane call: one token without whitespace or control chars (matches the record's run column). */
-const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@#-]{0,119}$/
+export const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@#-]{0,119}$/
 /** Whether `branch` is a valid git branch name (rejects whitespace, control chars, .., @{, //, and reserved punctuation). */
 const validBranch = (branch: string): boolean => {
   if (branch === "" || branch.length > 255) return false
@@ -140,9 +141,9 @@ export const STEP_ORDER = ["lane", "implement", "verify", "land"] as const
 
 export const ORCHESTRATE_DESCRIPTION = [
   "The steps of an orchestrate run, for the root session that runs its units, in this order: lane → implement → verify → land. Every answer is read at the call from the run tables, the run's records (each unit's moves, the run's documents, its batches and their verdicts) and the base's workspaces, so a restart or another root session gets the same answer; status names the one next call.",
-  `lane: ${callOf("lane", [["unit", quote("billing")], ["run", quote("pc")], ["purpose", quote("Bill each seat once")]])} makes the unit's workspace (an isolated copy-on-write copy of the base), named for the unit, on branch \`branch\` (\`<prefix>/<unit>\`), else \`<run>/<unit>\`, else \`feat/<unit>\`, with its one-line purpose. A lane that exists is answered, never made again by hand. One lane is one unit's, on one branch, for its life: a lane it made that now holds another unit's branch is refused; an older one only warns. Name a unit for its outcome in words, with no round and no run prefix. Each answer ends with the \`(lane: <path>)\` its implementor's description takes.`,
-  'implement: a subagent call, not an action: subagent({ agent: "implementor", description: "implementor <unit> r1 — <purpose> (lane: <path>)", prompt, background: true }). Its start moves the unit to implement and its hand-back moves the unit directly to verify; a planner stays outside the loop.',
-  `verify: ${VERIFY_CALL} (or ${verifyUnitsCallOf(["billing"])}) builds a candidate checkout (\`verify-<batch>\`) by merging origin's default branch head (or \`head\`) with the named (default: all awaiting-verify) units' lane heads, records the batch, its brief listing each unit's verified lane head, and answers the subagent call that starts its verifier: subagent({ agent: "verifier", description: "verifier <batch> r1", prompt, background: true }). A verifier's \`changes\` moves the unit back to implement at the next round; \`accepted\` records the verdict at that head.`,
+  `lane: ${callOf("lane", [["unit", quote("billing")], ["run", quote("pc")], ["purpose", quote("Bill each seat once")]])} makes the unit's workspace (an isolated copy-on-write copy of the base), named for the unit, on branch \`branch\` (\`<prefix>/<unit>\`), else \`<run>/<unit>\`, else \`feat/<unit>\`, with its one-line purpose. A lane that exists is answered, never made again by hand. One lane is one unit's, on one branch, for its life: a lane it made that now holds another unit's branch is refused; an older one only warns. Name a unit for its outcome in words, with no round and no run prefix. Each answer ends with the subagent call that starts its implementor, its \`step\` filled in.`,
+  'implement: a subagent call, not an action: subagent({ agent: "implementor", step: { run: "<run>", unit: "<unit>", round: 1 }, description: "<purpose> (lane: <path>)", prompt, background: true }). `step` says which unit of which run it works on and in which round, and an implementor or a verifier without it is refused; the description is free text for people. Its start moves the unit to implement and its hand-back moves the unit directly to verify; a planner stays outside the loop.',
+  `verify: ${VERIFY_CALL} (or ${verifyUnitsCallOf(["billing"])}) builds a candidate checkout (\`verify-<batch>\`) by merging origin's default branch head (or \`head\`) with the named (default: all awaiting-verify) units' lane heads, records the batch, its brief listing each unit's verified lane head, and answers the subagent call that starts its verifier: subagent({ agent: "verifier", step: { run: "<run>", unit: "<batch>", round: 1 }, description: "verify <batch>", prompt, background: true }). A verifier's \`changes\` moves the unit back to implement at the next round; \`accepted\` records the verdict at that head.`,
   `land: land means merged to main and pushed. ${landCallOf([])} merges and pushes every unit with an accepted verdict at its current lane head; ${landCallOf(["billing", "auth"])} lands those named (\`{ unit, path }\` picks a workspace by path). Any unit without an accepted verdict at its current lane head (unverified, \`changes\`, or new commits after verify) is refused and pointed at verify. A land does not wait for the deep run or the post-land step: they run in the background and wake you only when one fails or needs action: no notice means green.`,
   `status: ${STATUS_CALL} answers the run tables, each open unit's lane, and one next: line naming the call to make. Call it after a compaction, or whenever the next step is unclear.`,
   "A subagent never lanes, lands or verifies: the root does. The work tool is for a session that runs no units; in a root that runs units, lane replaces work's create and land replaces work's land.",
@@ -580,12 +581,11 @@ const resolveNamedLand = (
 
 // ── The answers ──
 
-/** The description an implementor's call takes: `implementor <unit> r<N> — <purpose> (lane: <path>)`, the purpose left out when the lane has none. */
-export const implementorDescriptionOf = (unit: string, round: number, lane: Lane): string =>
-  `implementor ${unit} r${round}${Option.getOrElse(
-    Option.map(Option.fromUndefinedOr(lane.purpose), (purpose) => ` — ${purpose}`),
-    () => "",
-  )} ${laneNote(lane.path)}`
+/** A role call's `step` as the call writes it: the run, the unit and the round it works on. */
+export const stepLiteral = (run: string, unit: string, round: number): string => `step: { run: ${quote(run)}, unit: ${quote(unit)}, round: ${round} }`
+
+/** The description an implementor's call takes, for people: the lane's purpose (the unit's name when it has none), and its lane. */
+export const implementorDescriptionOf = (unit: string, lane: Lane): string => `${Option.getOrElse(Option.fromUndefinedOr(lane.purpose), () => unit)} ${laneNote(lane.path)}`
 
 /** The hint a lane with no purpose answers with: missing is allowed for one release. */
 export const purposeHint = (unit: string): string =>
@@ -596,7 +596,7 @@ export const purposeHint = (unit: string): string =>
 
 /**
  * A lane's answer: the naming warnings first, then the Rift, its branch, head and unsaved work, whether it was made,
- * its purpose (or the hint to give one), and the implementor's call and suffix last.
+ * its purpose (or the hint to give one), and the implementor's call last, with its step in `run`, and its lane's note.
  */
 const madeSuffixOf = (made: boolean, baseSync?: LaneBaseSync): string => {
   if (!made) return "; it existed, so nothing was made."
@@ -616,12 +616,12 @@ const madeSuffixOf = (made: boolean, baseSync?: LaneBaseSync): string => {
   })
 }
 
-export const laneAnswer = (unit: string, lane: Lane, made: boolean, warnings: ReadonlyArray<string> = [], baseSync?: LaneBaseSync): string =>
+export const laneAnswer = (run: string, unit: string, lane: Lane, made: boolean, warnings: ReadonlyArray<string> = [], baseSync?: LaneBaseSync): string =>
   [
     ...warnings,
     `orchestrate: lane ${unit}: ${lane.path} · ${Option.getOrElse(Option.map(Option.fromUndefinedOr(lane.branch), (branch) => `branch ${branch}`), () => `detached at ${lane.head}`)} · head ${lane.head} · ${lane.state}${madeSuffixOf(made, baseSync)}`,
     Option.match(Option.fromUndefinedOr(lane.purpose), { onNone: () => purposeHint(unit), onSome: (purpose) => `Purpose: ${purpose}` }),
-    `Start its implementor: subagent({ agent: "implementor", description: ${quote(implementorDescriptionOf(unit, 1, lane))}, prompt, background: true }).`,
+    `Start its implementor: subagent({ agent: "implementor", ${stepLiteral(run, unit, 1)}, description: ${quote(implementorDescriptionOf(unit, lane))}, prompt, background: true }).`,
     laneNote(lane.path),
   ].join("\n")
 
@@ -665,12 +665,6 @@ export const namingWarnings = (unit: string, lanes: ReadonlyArray<Lane>): Readon
 export const laneNote = (path: string): string => `(lane: ${path})`
 
 /**
- * The lane path a description or a lane's answer names in its note: `(lane: <path>)`, or `(rift: <path>)` as
- * notes said before the rename (stored sessions and sessions in flight hold it); none without a note.
- */
-export const lanePathOf = (text: string): Option.Option<string> => Option.fromNullishOr(/\((?:lane|rift): ([^)]+)\)/.exec(text)?.[1])
-
-/**
  * The commit a land pushed, as the land's answer names it first (`Landed <n> workspace(s) as one push: <sha> …`, or
  * `Rift(s)` from a plugin before the words changed); none when it pushed nothing.
  */
@@ -689,7 +683,7 @@ export const landAnswer = (warnings: ReadonlyArray<string>, text: string): strin
 export type HeadChosen = "given" | "origin"
 
 /** A verify's answer: its Rift at the commit, how the commit was chosen, and the subagent call to make last. */
-export const verifyAnswer = (batch: string, lane: Lane, made: boolean, chosen: HeadChosen): string =>
+export const verifyAnswer = (run: string, batch: string, lane: Lane, made: boolean, chosen: HeadChosen): string =>
   [
     `orchestrate: verify ${batch}: ${lane.path}, detached at ${lane.head} (${Match.value(chosen).pipe(
       Match.when("given", () => "the head you gave"),
@@ -698,7 +692,7 @@ export const verifyAnswer = (batch: string, lane: Lane, made: boolean, chosen: H
       Match.when(true, () => "; made now."),
       Match.orElse(() => "; it existed, so nothing was made."),
     )}`,
-    `Start its verifier, in that checkout: subagent({ agent: "verifier", description: "verifier ${batch} r1", prompt, background: true }).`,
+    `Start its verifier, in that checkout: subagent({ agent: "verifier", ${stepLiteral(run, batch, 1)}, description: "verify ${batch}", prompt, background: true }).`,
   ].join("\n")
 
 /** A repository whose run tables hold no unit, as status answers it. */
@@ -1111,7 +1105,7 @@ export const candidateVerifyAnswer = (batch: CandidateBatch, run: Option.Option<
       Match.when(true, () => "; made now."),
       Match.orElse(() => "; it existed, so nothing was made."),
     )}`,
-    `Start its verifier, in that checkout: subagent({ agent: "verifier", description: "verifier ${batch.name} r1", prompt: ${quote(
+    `Start its verifier, in that checkout: subagent({ agent: "verifier", ${stepLiteral(Option.getOrElse(run, () => REPOSITORY_RUN), batch.name, 1)}, description: "verify ${batch.name}", prompt: ${quote(
       Option.match(run, {
         onSome: (name) =>
           `Verify ${batch.name}: its brief is the ledger's document \`orchestrate doc-get -run ${name} -name ${batch.name}\`. Put your findings as the document ${batchFindingsName(batch.name)} of run ${name} (\`orchestrate doc-put -run ${name} -name ${batchFindingsName(batch.name)}\`, the body on stdin). ${CLOSING}`,

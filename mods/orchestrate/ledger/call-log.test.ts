@@ -32,7 +32,7 @@ const call = (callID: string, at: string, fields: Partial<Call> = {}): Call => (
   agent: "implementor",
   reason: "described",
   model: "anthropic/claude-opus",
-  description: "implementor auth r2",
+  step: { role: "implementor", run: "pc", unit: "auth", round: 2 },
   ...fields,
 })
 
@@ -87,8 +87,8 @@ describe("the call log on the ledger", () => {
     "a kernel cell's starts share one call id: each answer names the child of the next start waiting",
     Effect.map(
       rows([
-        call("cell", "2026-11-04T15:00:00.000Z", { description: "implementor a r1" }),
-        call("cell", "2026-11-04T15:00:01.000Z", { description: "implementor b r1" }),
+        call("cell", "2026-11-04T15:00:00.000Z", { step: { role: "implementor", run: "pc", unit: "a", round: 1 } }),
+        call("cell", "2026-11-04T15:00:01.000Z", { step: { role: "implementor", run: "pc", unit: "b", round: 1 } }),
         { kind: "done", at: "2026-11-04T15:00:02.000Z", sessionID: "root", callID: "cell", child: "ses_a", status: "running" },
         { kind: "done", at: "2026-11-04T15:00:03.000Z", sessionID: "root", callID: "cell", child: "ses_b", status: "running" },
       ]),

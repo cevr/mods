@@ -16,6 +16,7 @@ import { Array as Arr, Effect, Option, Schema } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
+import { stepFor } from "./models.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/orchestrate-codex-named.sim.test.ts")
 
@@ -47,6 +48,7 @@ const CATALOG = [OPUS, fastMode(OPUS), SOL, fastMode(SOL)]
 /** A subagent call's input as these tests make one. */
 interface SubagentCall {
   readonly agent: string
+  readonly step?: { readonly role?: string; readonly run: string; readonly unit: string; readonly round: number }
   readonly description: string
   readonly prompt: string
   readonly model?: string
@@ -121,7 +123,7 @@ const SOL_FAST_ASKS: ReadonlyArray<{ readonly ask: Pick<SubagentCall, "model" | 
   { ask: { model: "openai/gpt-6.2-sol-fast" }, line: "openai/gpt-6.2-sol-fast" },
   { ask: { model: "openai/gpt-6.2-sol", fast: true }, line: "openai/gpt-6.2-sol-fast" },
 ]
-const startOf = (agent: string, ask: Pick<SubagentCall, "model" | "fast">): SubagentCall => ({ agent, description: "Fix the export", prompt: BRIEF, ...ask })
+const startOf = (agent: string, ask: Pick<SubagentCall, "model" | "fast">): SubagentCall => ({ agent, ...stepFor(agent, "export"), description: "Fix the export", prompt: BRIEF, ...ask })
 
 seeded("an implementor, worker or general naming Codex Sol fast runs on it, paced by the openai pool, under an Opus root", ({ seed, expect }) =>
   Effect.gen(function* () {
@@ -151,12 +153,12 @@ seeded("with openai as the Codex provider, a start naming Codex Sol fast is admi
   }),
 )
 
-// A worker or general described as an implementor step (`implementor <unit> r<N>`, orchestrator.md's form) routes as the
-// implementor (described.ts): before this unit, that route dropped a Codex model it named for Opus.
-seeded("a worker or general described as an implementor step and naming Codex Sol fast runs on it", ({ seed, expect }) =>
+// A worker or general whose step names the implementor role routes as the implementor (role.ts `route`): that route once
+// dropped a Codex model it named for Opus.
+seeded("a worker or general whose step names the implementor and naming Codex Sol fast runs on it", ({ seed, expect }) =>
   Effect.gen(function* () {
     for (const agent of ["worker", "general"]) {
-      const { line, child } = yield* boot(seed, { ...startOf(agent, { model: "openai/gpt-6.2-sol-fast#high" }), description: "implementor codex-named r1" })
+      const { line, child } = yield* boot(seed, { ...startOf(agent, { model: "openai/gpt-6.2-sol-fast#high" }), step: { role: "implementor", run: "repository", unit: "codex-named", round: 1 }, description: "codex-named" })
       expect([agent, line]).toMatchObject([agent, { agent: "implementor", model: "openai/gpt-6.2-sol-fast#high", fast: FAST_AS_ASKED }])
       expect([agent, child.length > 0]).toEqual([agent, true])
       for (const model of child) expect([agent, model.id]).toEqual([agent, "gpt-6.2-sol-fast"])

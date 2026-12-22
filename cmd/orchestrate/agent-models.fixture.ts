@@ -7,6 +7,7 @@ import { Provider } from "@opencode/schema/provider"
 import { Array as Arr, Effect, Option } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import * as World from "../../sim/world.ts"
+import { stepFor } from "./models.fixture.ts"
 
 const WORK = "/scratch/project"
 /** The orchestrate plugin's fixed clock: a Wednesday afternoon, so nothing holds a start. */
@@ -96,11 +97,11 @@ export const boot = (seed: number, catalog: ReadonlyArray<World.CatalogModel>, m
     yield* world.load(configured(models), { directory: WORK })
     const root = yield* world.session(WORK)
     let calls = 0
-    const start = (agent: string, input: { readonly model?: string; readonly sessionID?: string; readonly description?: string } = {}) =>
+    const start = (agent: string, input: { readonly model?: string; readonly sessionID?: string; readonly description?: string; readonly mechanical?: boolean } = {}) =>
       Effect.gen(function* () {
         calls += 1
         const brief = `Brief number ${calls}.`
-        const answer = yield* world.tool(root, "subagent", { agent, description: "Fix the export", prompt: brief, ...input })
+        const answer = yield* world.tool(root, "subagent", { agent, ...stepFor(agent, "export"), description: "Fix the export", prompt: brief, ...input })
         yield* world.advance(60_000)
         // The latest request that carries this brief: its child's.
         const ran = Option.map(Arr.findLast(seen, (each) => each.text.includes(brief)), (each) => each.model)

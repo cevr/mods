@@ -99,7 +99,7 @@ export const reply = (request: ChatRequest): Reply => {
       return {
         kind: "tool",
         name: "subagent",
-        input: { agent: "implementor", description: "implementor auth r1", prompt: `Spec: ${dir}/brief.md\n${HAND_BACK} implementor auth r1: ready ${dir}/r1-ready.md` },
+        input: { agent: "implementor", step: { run: "repository", unit: "auth", round: 1 }, description: "auth", prompt: `Spec: ${dir}/brief.md\n${HAND_BACK} implementor auth r1: ready ${dir}/r1-ready.md` },
       }
     return { kind: "text", text: "root: the implementor handed back" }
   }
@@ -116,7 +116,7 @@ export const reply = (request: ChatRequest): Reply => {
       return {
         kind: "tool",
         name: "subagent",
-        input: { agent: "orchestrate-reviewer", description: "Review task", prompt: REVIEW_TASK },
+        input: { agent: "orchestrate-reviewer", step: { run: "repository", unit: "batch-1", round: 1 }, description: "Review task", prompt: REVIEW_TASK },
       }
     return { kind: "text", text: "root: both subagents answered" }
   }

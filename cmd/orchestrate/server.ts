@@ -17,7 +17,7 @@
  *   runs as the role. A new role subagent runs at the variant its call names,
  *   else its agent's config, else at the role's reasoning effort, when the
  *   model has one. A worker asked `#max` runs at the worker's effort
- *   unless its description ends `(mechanical)`, and its answer says so. A
+ *   unless its start says `mechanical: true`, and its answer says so. A
  *   start with `fast: true` (a field this plugin adds to the subagent tool,
  *   for when the owner asked fast), or naming a fast mode, runs on the fast
  *   mode of the model it would run on, when there is one (a Codex Sol
@@ -81,7 +81,7 @@
  *   Once per version per run; a run seen first records its version silently.
  *
  * - Unit moves: a role's start (implementor, by its call's
- *   `<role> <unit> r<N>` description) and its hand-back (the first line of its
+ *   `step`, in the run it names; one with no step is refused) and its hand-back (the first line of its
  *   last answer when its session goes idle) move its unit on the host's ledger,
  *   in the run the ledger holds it in; a unit it holds in no run moves nowhere.
  *   A run's plan, a unit's spec, requests and findings, and a verify batch's
@@ -252,7 +252,7 @@ import * as RefusedSkill from "@dotfiles/opencode-orchestrate/opencode/refused-s
 import { withShortSkills } from "@dotfiles/opencode-orchestrate/subagent-skills"
 import { roleLifetime } from "@dotfiles/opencode-pool/lifetimes"
 import { AGY, type Step } from "@dotfiles/opencode-orchestrate/described"
-import { stepOf } from "@dotfiles/opencode-orchestrate/step"
+import { stepField, StepInput, UnitStep } from "@dotfiles/opencode-orchestrate/step"
 import { requestHeldUntil } from "@dotfiles/opencode-orchestrate/restart-hold"
 import { currentPlace } from "@dotfiles/decider/sabbath"
 import { local, Place, rest } from "@dotfiles/opencode-orchestrate/sabbath"
@@ -609,6 +609,8 @@ const withProtocol = (agent: string, step: Option.Option<Step>, fresh: boolean, 
 
 /** What the model reads when a call is refused. */
 const refusal = (tool: string, rejection: Model.StartRefusal, place: Place): Tool.Error => {
+  if (rejection._tag === "StepRefused") return new Tool.Error({ message: `orchestrate: ${rejection.why}. Nothing started.`, error: rejection })
+  if (rejection._tag === "StepMisplaced") return new Tool.Error({ message: `orchestrate: ${Model.misplacedStep(rejection)}. Nothing started.`, error: rejection })
   if (rejection._tag === "VerificationRequiresOpus")
     return new Tool.Error({ message: `orchestrate: ${Model.verificationRefusal(rejection)}`, error: rejection })
   if (rejection._tag === "CodexNeverImplements")
@@ -801,7 +803,7 @@ const SubagentOutput = Schema.Struct({
 
 /** What the parent reads first in a lowered worker's answer: the effort it runs at, and why. */
 const effortNote = (started: { readonly model?: string; readonly lowered?: string }) =>
-  `orchestrate: this worker runs on ${started.model ?? "its model"} at ${Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(started.model), variantOf), () => "the model's default")} effort, not ${started.lowered}: a worker runs at ${started.lowered} only when its description ends \`(mechanical)\`. Bulk model work (a critique of many images, a sweep) is a script, not a worker at ${started.lowered}.`
+  `orchestrate: this worker runs on ${started.model ?? "its model"} at ${Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(started.model), variantOf), () => "the model's default")} effort, not ${started.lowered}: a worker runs at ${started.lowered} only when its start says \`mechanical: true\`. Bulk model work (a critique of many images, a sweep) is a script, not a worker at ${started.lowered}.`
 
 /** What the parent reads first in the answer of a start that asked fast: the model it runs on, and whether it is fast. */
 const fastNote = (model: Option.Option<string>, fast: string) => `orchestrate: this agent runs on ${Option.getOrElse(model, () => "its model")}: ${fast}.`
@@ -828,6 +830,16 @@ const ForceField = Schema.optionalKey(Schema.Boolean).annotate({
     "Orchestrators only, default false: true lets this start, and its child's requests until it hands back or is stopped, pass the spend-evenly lines (the month's and the week's) of the pool it runs on. The hand-back is the first turn that ends with no background shell or subagent of its still running: a turn that ends to wait on one is woken by it still forced, as is one a hold ended; any other failed turn ends the force. Nothing else is passed: the 5-hour hold line, spent windows, provider refusals and every other limit still hold. A later round is forced only if it says so again. A worker's force is ignored.",
 })
 
+/** The subagent tool's `step` field: the only place a start's unit, run and round are read from. */
+const StepField = Schema.optionalKey(StepInput).annotate({
+  description:
+    "Required for an implementor or a verifier, on every call that starts or continues one: the unit it works on, the run that holds the unit, and the round. The start moves that unit. An agy worker that runs a unit's step sends it too, with its `role`. Leave it out for any other agent. The description is free text for people: no unit, run or round is read from it.",
+})
+
+const MechanicalField = Schema.optionalKey(Schema.Boolean).annotate({
+  description: "For a worker on a model at max effort only: true says the work is mechanical, so it keeps max. Without it the worker runs at its own effort.",
+})
+
 /** A message the parent reads first in a start's answer: what came of its force (call-line.ts `FORCED`, `FORCE_IGNORED`). */
 const forceNote = (force: string) => `orchestrate: ${force}.`
 
@@ -835,9 +847,9 @@ const forceNote = (force: string) => `orchestrate: ${force}.`
 const isStruct = (input: Tool.Info["input"]): input is Schema.Struct<{ readonly [field: string]: Schema.Codec<unknown, unknown> }> =>
   Schema.isSchema(input) && "mapFields" in input && "fields" in input
 
-/** The subagent tool's input with `fast` and `force`, when the host's input is a struct; any other input is kept as it is. */
-const withFast = (input: Tool.Info["input"]): Tool.Info["input"] => {
-  if (isStruct(input)) return input.mapFields((fields) => ({ ...fields, fast: FastField, force: ForceField }))
+/** The subagent tool's input with the guard's own fields (`step`, `mechanical`, `fast`, `force`), when the host's input is a struct; any other input is kept as it is. */
+const withGuard = (input: Tool.Info["input"]): Tool.Info["input"] => {
+  if (isStruct(input)) return input.mapFields((fields) => ({ ...fields, step: StepField, mechanical: MechanicalField, fast: FastField, force: ForceField }))
   return input
 }
 
@@ -2075,7 +2087,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const tellings = new Map<string, Telling>()
       // A step's start, by its call, from the guard's answer until the host has run the call (execute.after); a call
       // refused after the guard never gets there. Its time is the start's, not the call's end.
-      const starting = new Map<string, { readonly child: Option.Option<string>; readonly agent: string; readonly description: string; readonly t: number }>()
+      const starting = new Map<string, { readonly child: Option.Option<string>; readonly step: UnitStep; readonly t: number }>()
       const callKey = (sessionID: string, callID: string) => `${sessionID}\n${callID}`
       yield* ctx.tool.transform((editor) =>
         editor.update(SUBAGENT, (tool) => {
@@ -2083,6 +2095,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           const SubagentMetaInput = Schema.Struct({
             agent: Schema.optionalKey(Schema.String),
             description: Schema.optionalKey(Schema.String),
+            step: Schema.optionalKey(Schema.Unknown),
           })
           const decodeSubagentMetaInput = Schema.decodeUnknownOption(SubagentMetaInput)
           const executeOwned = (...args: Parameters<typeof execute>) => execute(...args).pipe(
@@ -2107,6 +2120,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                       childID: child,
                       agent: Option.flatMap(parsed, (p) => Option.fromUndefinedOr(p.agent)),
                       description: Option.flatMap(parsed, (p) => Option.fromUndefinedOr(p.description)),
+                      step: Option.flatMap(parsed, (p) => Schema.decodeUnknownOption(UnitStep)(p.step)),
                       status: "running",
                     },
                     sequencer.next,
@@ -2136,7 +2150,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           )
           subagent = execute
           tool.output = SubagentOutput
-          tool.input = withFast(tool.input)
+          tool.input = withGuard(tool.input)
           tool.execute = (input, context) => {
             const child = isObject(input) && typeof input.sessionID === "string" ? input.sessionID : undefined
             const answer = child === undefined ? undefined : latched.get(child)
@@ -2306,7 +2320,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             })
             yield* noteLane(sessionID, unit, lane, Option.fromUndefinedOr(input.run))
             return {
-              answer: Tools.laneAnswer(unit, lane, false, [...warnings, ...Tools.laneWarnings(unit, lane, listed.workrift)]),
+              answer: Tools.laneAnswer(UnitMoves.laneRun(Option.none(), Option.fromUndefinedOr(input.run)), unit, lane, false, [...warnings, ...Tools.laneWarnings(unit, lane, listed.workrift)]),
               start: Option.none<string>(),
               path: lane.path,
               branch: Option.getOrElse(Option.fromUndefinedOr(lane.branch), () => branch),
@@ -2330,7 +2344,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           yield* noteLane(sessionID, unit, madeLane, Option.fromUndefinedOr(input.run))
           // The record keeps the lane's workspace (a land of it claims for the unit) and the commit it started at (shown only).
           return {
-            answer: Tools.laneAnswer(unit, madeLane, true, warnings, Option.getOrUndefined(baseSyncOpt)),
+            answer: Tools.laneAnswer(UnitMoves.laneRun(Option.none(), Option.fromUndefinedOr(input.run)), unit, madeLane, true, warnings, Option.getOrUndefined(baseSyncOpt)),
             start: Option.some(madeLane.head),
             path: madeLane.path,
             branch: Option.getOrElse(Option.fromUndefinedOr(madeLane.branch), () => branch),
@@ -2356,7 +2370,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         Effect.gen(function* () {
           const chosen = Option.match(Option.fromUndefinedOr(input.head), { onNone: () => "origin" as const, onSome: () => "given" as const })
           const { lane, made } = yield* verifyLane(sessionID, batch, input.head ?? "origin/HEAD")
-          return Tools.verifyAnswer(batch, lane, made, chosen)
+          return Tools.verifyAnswer(Option.getOrElse(Option.fromUndefinedOr(input.run), () => REPOSITORY_RUN), batch, lane, made, chosen)
         })
 
 
@@ -2854,6 +2868,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             delete input.fast
             // So is the force (model.ts `forceOf`): the pool hears it, the host's tool does not.
             delete input.force
+            // And the mechanical note. The step stays, with the role it runs as: the call's record and its row read it.
+            delete input.mechanical
+            Object.assign(input, stepField(Option.fromUndefinedOr(routed.step)))
             if (routed.model !== undefined) input.model = routed.model
             // A named model was dropped (the role's own, or a Codex model an implementor named): with no variant chosen,
             // the role runs on its own model, a follow-up on its child's.
@@ -2883,15 +2900,14 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           // a later hook or the host may still refuse it.
           Effect.tap((outcome) =>
             Effect.forEach(
-              Option.toArray(Option.filter(outcome, (begun) => begun._tag === "SubagentStarted")),
+              Option.toArray(
+                Option.flatMap(Option.filter(outcome, (one) => one._tag === "SubagentStarted"), (begun) =>
+                  Option.map(Option.fromUndefinedOr(begun.step), (step) => ({ step, child: Option.fromUndefinedOr(begun.child) })),
+                ),
+              ),
               (begun) =>
                 Effect.map(Clock.currentTimeMillis, (t) => {
-                  starting.set(callKey(event.sessionID, event.id), {
-                    child: Option.fromUndefinedOr(begun.child),
-                    agent: begun.agent,
-                    description: Option.getOrElse(Option.fromUndefinedOr(begun.description), () => ""),
-                    t,
-                  })
+                  starting.set(callKey(event.sessionID, event.id), { ...begun, t })
                 }),
               { discard: true },
             ),
@@ -2903,9 +2919,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             const asked = decodePrompted(input)
             if (Option.isNone(outcome) || outcome.value._tag !== "SubagentStarted" || Option.isNone(asked) || !isObject(input)) return Effect.void
             const begun = outcome.value
-            // An agy worker runs as the step its description names: its footer is that step's, and a new one's prompt
+            // An agy worker runs as the role its step names: its footer is that step's, and a new one's prompt
             // carries the step's protocol, as the step's own agent carries it in its system prompt.
-            const step = stepOf(begun.agent, Option.fromUndefinedOr(begun.description))
+            const step = Option.map(Option.fromUndefinedOr(begun.step), (each) => each.role)
             const child = Option.fromNullishOr(begun.child)
             return footed(Option.getOrElse(step, () => begun.agent), child, asked.value.prompt).pipe(
               Effect.map((prompt) => {
@@ -2963,7 +2979,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         starting.delete(key)
         const noted = Option.filter(begun, () => event.status === "completed").pipe(
           Option.map((step) =>
-            digest.started(event.sessionID, Option.orElse(Option.fromUndefinedOr(child), () => step.child), step.agent, step.description, step.t).pipe(fork, Effect.asVoid),
+            digest.started(event.sessionID, Option.orElse(Option.fromUndefinedOr(child), () => step.child), step.step, step.t).pipe(fork, Effect.asVoid),
           ),
           Option.getOrElse(() => Effect.void),
         )

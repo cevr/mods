@@ -288,9 +288,9 @@ export class Latches extends Context.Service<
 
 /**
  * The steps a session started, as the call log keeps them: the unit each
- * step's description names (`<role> <unit> r<N>`, described.ts), once each,
+ * step names, once each,
  * in the order first started. No log, a line that does not read, or a
- * description that names no step gives nothing. `calls`: the session's
+ * start with no step gives nothing. `calls`: the session's
  * subagents and when it last started a step of each unit (ledger.ts
  * `callsIn`); none likewise. A ledger that does not answer fails each read
  * with `LedgerUnavailable`: unread is never "no steps".

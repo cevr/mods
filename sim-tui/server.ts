@@ -72,7 +72,7 @@ export const Step = Schema.TaggedUnion({
   /** A background subagent call: a child session starts on `input.prompt`; the model answers it as any session (by `Asked.sessionID`). */
   Subagent: {
     id: Schema.String,
-    input: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])),
+    input: Schema.Record(Schema.String, Schema.Json),
     title: Schema.String,
     agent: Schema.String,
     model: Schema.Struct({ id: Schema.String, providerID: Schema.String }),

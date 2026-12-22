@@ -26,7 +26,7 @@ seeded("B3: a land of a unit with an open changes verdict is refused; once round
     const run = yield* boot(seed, true)
     const root = yield* run.world.session(WORK)
     yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "a" })
-    yield* implement(run, root, "a", 1, "implementor a r1", "ready")
+    yield* implement(run, root, "a", 1, "a", "ready")
     yield* verifyAndAccept(run, root, ["a"])
     // The unit's own changes findings, newer than the batch's accepted verdict.
     putDoc(run, "a", findingsName(1), `verifier a r1: changes ${findingsName(1)}\n`, stampOf(run))
@@ -35,7 +35,7 @@ seeded("B3: a land of a unit with an open changes verdict is refused; once round
     expect([refused.error, refused.text]).toEqual([true, expect.stringContaining("verify")])
     expect(mergedSince(run, from)).toEqual([])
     // Round 2 implements, verifies, and gets accepted: now land succeeds and logs merged.
-    yield* implement(run, root, "a", 2, "implementor a r2", "ready")
+    yield* implement(run, root, "a", 2, "a", "ready")
     yield* verifyAndAccept(run, root, ["a"])
     const landed = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["a"] })
     expect([landed.error, landed.text]).toEqual([false, expect.not.stringContaining("orchestrate: warning:")])
@@ -51,7 +51,7 @@ seeded("A2: a restart and a new root lose nothing: the new root lands the unit t
     const run = yield* boot(seed, true)
     const root = yield* run.world.session(WORK)
     const laned = yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "a" })
-    yield* implement(run, root, "a", 1, `implementor a r1 ${laneNote(suffixOf(laned.text))}`, "ready")
+    yield* implement(run, root, "a", 1, laneNote(suffixOf(laned.text)), "ready")
     yield* verifyAndAccept(run, root, ["a"])
     yield* run.world.restart
     const next = yield* run.world.session(WORK)
@@ -67,8 +67,8 @@ seeded("A3: a land of a unit without an accepted verdict refuses and merges noth
     const run = yield* boot(seed, true)
     const root = yield* run.world.session(WORK)
     for (const unit of ["a", "b"]) yield* run.probe(root, ORCHESTRATE, { action: "lane", unit })
-    yield* implement(run, root, "a", 1, "implementor a r1", "blocked")
-    yield* implement(run, root, "b", 2, "implementor b r2", "none")
+    yield* implement(run, root, "a", 1, "a", "blocked")
+    yield* implement(run, root, "b", 2, "b", "none")
     const from = run.memory.landing.steps.length
     const refused = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["a", "b"] })
     expect([refused.error, refused.text]).toEqual([true, expect.stringContaining("verify")])

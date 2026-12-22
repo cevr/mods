@@ -175,7 +175,7 @@ export const DROP_TASK = "kernel drop"
  */
 const dropCell = (task: string) =>
   [
-    `await tools.subagent({ agent: "implementor", description: "implementor alpha r1", prompt: "Say hi" })`,
+    `await tools.subagent({ agent: "implementor", step: { run: "repository", unit: "alpha", round: 1 }, description: "alpha", prompt: "Say hi" })`,
     `const run = await tools.shell({ command: \`${task.slice(0, -DROP_TASK.length).trim()}\` })`,
     `await run.wait()`,
     `run.output`,

@@ -158,7 +158,7 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
       moved(model, unit, "implement", round)
       if (verdict !== "none") moved(model, unit, stateOf(verdict), round)
       const expected = Option.getOrElse(Option.fromUndefinedOr(model.logs.get(unit)), () => ({ state: stateOf(verdict), round }))
-      const answer = yield* implement(run, root(), unit, round, [`implementor ${unit} r${round}`, ...suffixes].join(" "), verdict, expected)
+      const answer = yield* implement(run, root(), unit, round, [unit, ...suffixes].join(" "), verdict, expected)
       checked(answer, false, `implementor ${unit} r${round}`)
       // A new request head invalidates any prior accepted head if the head changed.
       if (model.accepted.get(unit) !== headOf(unit)) model.accepted.delete(unit)
@@ -195,7 +195,7 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
       const rows = chosen.units.map((u) => `| ${u.unit} | r${u.round} | ${verdict} |`).join("\n")
       putFindings(run, chosen.batch, `verifier ${chosen.name} r1: ${verdict} ${findings}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`)
       const prompt = promptOf(verdict, "Verify it.", `verifier ${chosen.name} r1: ${verdict} ${findings}`)
-      const answer = yield* run.probe(root(), "subagent", { agent: "verifier", description: `verifier ${chosen.name} r1`, prompt, background: true })
+      const answer = yield* run.probe(root(), "subagent", { agent: "verifier", step: { run: chosen.batch.run, unit: chosen.name, round: 1 }, description: chosen.name, prompt, background: true })
       checked(answer, false, `verifier ${chosen.name}`)
       yield* run.world.until(run.settled, 60_000)
       for (const u of chosen.units) {

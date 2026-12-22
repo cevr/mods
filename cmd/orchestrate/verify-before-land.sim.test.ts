@@ -32,7 +32,7 @@ seeded("acceptance law: implement → verify → land (candidate verify, changes
     putDoc(run, "u", requestName(1), `Head: ${h1}\n`, stampOf(run))
     yield* run.probe(root, "subagent", {
       agent: "implementor",
-      description: `implementor u r1 ${laneNote(lanePath)}`,
+      step: { run: "repository", unit: "u", round: 1 }, description: laneNote(lanePath),
       prompt: `${HAND_BACK} implementor u r1: ready ${requestName(1)}`,
       background: true,
     })
@@ -66,7 +66,7 @@ seeded("acceptance law: implement → verify → land (candidate verify, changes
     putFindings(run, batch1, `verifier ${batch1.id} r1: changes ${batchFindingsName(batch1.id)}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n`)
     yield* run.probe(root, "subagent", {
       agent: "verifier",
-      description: `verifier ${batch1.id} r1`,
+      step: { run: "repository", unit: batch1.id, round: 1 }, description: batch1.id,
       prompt: `${HAND_BACK} verifier ${batch1.id} r1: changes ${batchFindingsName(batch1.id)}`,
       background: true,
     })
@@ -83,7 +83,7 @@ seeded("acceptance law: implement → verify → land (candidate verify, changes
     putDoc(run, "u", requestName(2), `Head: ${h2}\n`, stampOf(run))
     yield* run.probe(root, "subagent", {
       agent: "implementor",
-      description: `implementor u r2 ${laneNote(lanePath)}`,
+      step: { run: "repository", unit: "u", round: 2 }, description: laneNote(lanePath),
       prompt: `${HAND_BACK} implementor u r2: ready ${requestName(2)}`,
       background: true,
     })
@@ -100,7 +100,7 @@ seeded("acceptance law: implement → verify → land (candidate verify, changes
     putFindings(run, batch2, `verifier ${batch2.id} r1: accepted ${batchFindingsName(batch2.id)}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r2 | accepted |\n`)
     yield* run.probe(root, "subagent", {
       agent: "verifier",
-      description: `verifier ${batch2.id} r1`,
+      step: { run: "repository", unit: batch2.id, round: 1 }, description: batch2.id,
       prompt: `${HAND_BACK} verifier ${batch2.id} r1: accepted ${batchFindingsName(batch2.id)}`,
       background: true,
     })

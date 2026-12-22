@@ -4,7 +4,9 @@
 // while its child is latched; another tool call in a subagent is refused over
 // the Sabbath; a subagent call finishes.
 import { describe, expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
+import { isStep } from "./described.ts"
+import { stepField, StepRefused } from "./step.ts"
 import * as Story from "@dotfiles/decider/story"
 // `Story.then` by another name: a story step, not a Promise chain (effect/noPromiseChainsInTests reads any `.then` call as one).
 import { then as thenEvents } from "@dotfiles/decider/story"
@@ -21,6 +23,7 @@ import {
   routeOf,
   StartSubagent,
   Started,
+  StepMisplaced,
   StillLatched,
   SubagentFinished,
   SubagentLatched,
@@ -39,14 +42,22 @@ const story = Story.make(ToolCall)
 const run = (...steps: Parameters<typeof story>) => Effect.runPromise(story(...steps))
 
 const call = { sessionID: "root", callID: "call-1" }
-/** A new subagent call from the build agent asking for `asked`, on Wednesday's terms. */
-const start = (asked: unknown, fields: Partial<StartSubagent> = {}) =>
+const STEP = { run: "pc", unit: "auth", round: 1 }
+/** The step a role's start names, as its event carries it; no other agent has one. */
+const stepped = (agent: string) => stepField(Option.map(Option.liftPredicate(agent, isStep), (role) => ({ role, ...STEP })))
+/** A subagent call from the build agent asking for `asked`, on Wednesday's terms, as given: a role's names no step. */
+const stepless = (asked: StartSubagent["asked"], fields: Partial<StartSubagent> = {}) =>
   StartSubagent.make({ call, from: "build", asked, background: false, fullAgent: false, place: KNOWLTON, ...fields })
-const started = (fields: Omit<SubagentStarted, "_tag" | "call" | "from">) => SubagentStarted.make({ call, from: "build", ...fields })
-const latched = (fields: Omit<SubagentLatched, "_tag" | "call" | "from">) => SubagentLatched.make({ call, from: "build", ...fields })
+/** The same call; one that runs as a role names `STEP`. */
+const start = (asked: unknown, fields: Partial<StartSubagent> = {}) => {
+  const input = stepless(asked, fields)
+  return StartSubagent.make({ ...stepped(routeOf(input).agent), ...input })
+}
+const started = (fields: Omit<SubagentStarted, "_tag" | "call" | "from">) => SubagentStarted.make({ call, from: "build", ...stepped(fields.agent), ...fields })
+const latched = (fields: Omit<SubagentLatched, "_tag" | "call" | "from">) => SubagentLatched.make({ call, from: "build", ...stepped(fields.agent), ...fields })
 /** The latch for an implementor's start, at its time, with what the guard gathered then. */
 const open = (fields: Partial<OpenLatch> = {}) =>
-  OpenLatch.make({ call, from: "build", agent: "implementor", reason: "kept", child: "child-1", place: KNOWLTON, started: false, ...fields })
+  OpenLatch.make({ call, from: "build", agent: "implementor", reason: "kept", child: "child-1", place: KNOWLTON, started: false, ...stepped(fields.agent ?? "implementor"), ...fields })
 
 describe("a subagent starts", () => {
   test("as the role it asks for, on its model, and finishes", () =>
@@ -99,13 +110,13 @@ describe("a subagent starts", () => {
   test("a worker at max runs at max for mechanical work, and a role at max runs as asked", () =>
     run(
       Story.clock(WEDNESDAY),
-      Story.when(start("worker", { model: "anthropic/claude-opus#max", description: "Rename the rows (mechanical)" })),
-      Story.then(started({ asked: "worker", agent: "worker", reason: "kept", model: "anthropic/claude-opus#max", description: "Rename the rows (mechanical)" })),
+      Story.when(start("worker", { model: "anthropic/claude-opus#max", description: "Rename the rows", mechanical: true })),
+      Story.then(started({ asked: "worker", agent: "worker", reason: "kept", model: "anthropic/claude-opus#max", description: "Rename the rows" })),
       Story.when(start("verifier", { model: "anthropic/claude-opus#max", description: "verifier deep-1 r1" })),
       Story.then(started({ asked: "verifier", agent: "verifier", reason: "kept", model: "anthropic/claude-opus#max", description: "verifier deep-1 r1" })),
-      // A worker call whose description names a step runs as that role, at the effort it asked.
-      Story.when(start("general", { model: "anthropic/claude-opus#max", description: "verifier deep-1 r1" })),
-      Story.then(started({ asked: "general", agent: "verifier", reason: "described", model: "anthropic/claude-opus#max", description: "verifier deep-1 r1" })),
+      // A worker call whose step names its role runs as that role, at the effort it asked.
+      Story.when(start("general", { model: "anthropic/claude-opus#max", description: "Look deep", step: { ...STEP, role: "verifier" } })),
+      Story.then(started({ asked: "general", agent: "verifier", reason: "described", model: "anthropic/claude-opus#max", description: "Look deep" })),
     ))
 
   test("a held worker asked at max latches at its model's default", () =>
@@ -206,21 +217,40 @@ describe("the guard's routing", () => {
       Story.then(started({ asked: "implementor", agent: "implementor", reason: "kept", child: "child-1" })),
     ))
 
-  test("a follow-up whose child's agent is unknown never changes agent by its description", () =>
+  test("a follow-up whose child's agent is unknown runs as the worker, whatever its description says", () =>
     run(
       Story.clock(WEDNESDAY),
       Story.when(start("general", { child: "child-1", description: "verifier sso r3 (resume)" })),
       Story.then(started({ asked: "general", agent: "worker", reason: "general", child: "child-1", description: "verifier sso r3 (resume)" })),
     ))
 
-  test("role work asked of a general agent runs as the role its description names", () =>
+  test("role work asked of a general agent runs as the role its step names, never the one its description does", () =>
     run(
       Story.clock(WEDNESDAY),
-      Story.when(start("general", { description: "closure-flake verifier r1 (Opus)", background: true })),
-      Story.then(
-        started({ asked: "general", agent: "verifier", reason: "described", background: true, description: "closure-flake verifier r1 (Opus)" }),
-      ),
+      Story.when(start("general", { description: "implementor auth r1", background: true, step: { ...STEP, role: "verifier" } })),
+      Story.then(started({ asked: "general", agent: "verifier", reason: "described", background: true, description: "implementor auth r1" })),
       Story.state(Started.make({ agent: "verifier" })),
+      Story.when(start("general", { description: "implementor auth r1" })),
+      thenEvents(started({ asked: "general", agent: "worker", reason: "general", description: "implementor auth r1" })),
+    ))
+
+  test("a role without its step is refused, held or not, a new start and a follow-up alike", () => {
+    const refused = (agent: string) =>
+      new StepRefused({ agent, why: `the ${agent} needs \`step\`, the unit it works on: step: { run: "<run>", unit: "<unit>", round: <n> }. The description is only for people` })
+    return run(
+      Story.clock(WEDNESDAY),
+      Story.when(stepless("implementor", { description: "implementor auth r1", hold: { whose: "pool", reason: "held" } })),
+      Story.rejected(refused("implementor")),
+      Story.when(stepless("general", { child: "child-1", childAgent: "verifier" })),
+      Story.rejected(refused("verifier")),
+    )
+  })
+
+  test("a step in a run that does not hold its unit is refused with the run that does", () =>
+    run(
+      Story.clock(WEDNESDAY),
+      Story.when(start("implementor", { openIn: "ops" })),
+      Story.rejected(new StepMisplaced({ unit: "auth", run: "pc", openIn: "ops" })),
     ))
 })
 

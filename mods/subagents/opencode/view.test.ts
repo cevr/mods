@@ -1,6 +1,6 @@
 // Reading the family from the TUI's data, as `context.data` answers.
 import { describe, expect, test } from "bun:test"
-import { message, read, type Reads, type SessionInfo, type ShellInfo } from "./view.ts"
+import { message, read, stepShown, type Reads, type SessionInfo, type ShellInfo } from "./view.ts"
 
 interface Fixture {
   readonly info: SessionInfo
@@ -25,6 +25,13 @@ const reads = (sessions: Readonly<Record<string, Fixture>>, shells: Readonly<Rec
     message: { list: (id) => sessions[id]?.messages ?? [] },
   },
   shell: { list: (location) => shells[location ?? "default"] ?? [] },
+})
+
+test("a call's step is read from its input as the row shows it; words in its place, or half a step, are none", () => {
+  const step = { run: "pc", unit: "auth", round: 2 }
+  expect(stepShown({ description: "Build it", step })).toEqual({ step: { unit: "auth", round: 2 } })
+  expect(stepShown({ step: { ...step, role: "implementor" } })).toEqual({ step: { role: "implementor", unit: "auth", round: 2 } })
+  for (const input of [{}, { step: "auth r2" }, { step: { unit: "auth" } }, { description: "implementor auth r2" }]) expect(stepShown(input)).toEqual({})
 })
 
 describe("read", () => {

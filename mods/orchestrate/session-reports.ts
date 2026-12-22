@@ -7,9 +7,9 @@
 // why and until when, or denied with why; a later decision of the same start replaces its row.
 import { Array as Arr, DateTime, Option } from "effect"
 import type { Admission, CallLine } from "./call-line.ts"
-import { described } from "./described.ts"
 import { eventRecord, type LedgerWrite, type SessionFields, sessionReport } from "./ledger-store.ts"
 import { REPOSITORY_RUN } from "./record.ts"
+import type { UnitStep } from "./step.ts"
 
 /** Where the plugin runs: its repository's name, and the host's. */
 export interface Where {
@@ -22,25 +22,8 @@ export interface Started {
   readonly at: string
   readonly agent: string
   readonly model: Option.Option<string>
-  readonly description: Option.Option<string>
+  readonly step: Option.Option<UnitStep>
 }
-
-const ROUND = /^r(\d+)$/
-
-/** The step a description names: its role, unit and round, each only when it names it. */
-export const stepFields = (description: Option.Option<string>): Pick<SessionFields, "role" | "unit" | "round"> =>
-  Option.match(Option.flatMap(description, (text) => Option.fromUndefinedOr(described(text))), {
-    onNone: () => ({}),
-    onSome: (step) => {
-      const [unit, ...rest] = step.rest.trim().split(/\s+/)
-      const round = Option.firstSomeOf(rest.map((word) => Option.map(Option.fromNullishOr(ROUND.exec(word)), (match) => Number(match[1]))))
-      return {
-        role: step.role,
-        ...Option.match(Option.filter(Option.fromUndefinedOr(unit), (word) => word !== "" && !ROUND.test(word)), { onNone: () => ({}), onSome: (each) => ({ unit: each }) }),
-        ...Option.match(round, { onNone: () => ({}), onSome: (n) => ({ round: n }) }),
-      }
-    },
-  })
 
 /** A time the log wrote (ISO 8601) as a report's rev: its epoch ms; 1 when it does not read. */
 export const revOf = (at: string): number => Option.getOrElse(Option.map(DateTime.make(at), DateTime.toEpochMillis), () => 1)
@@ -78,7 +61,7 @@ const startReport = (where: Where, parent: string, child: string, rev: number, w
     parent,
     agent: start.agent,
     ...Option.match(start.model, { onNone: () => ({}), onSome: (model) => ({ model }) }),
-    ...stepFields(start.description),
+    ...Option.match(start.step, { onNone: () => ({}), onSome: ({ role, run, unit, round }) => ({ role, run, unit, round }) }),
     ...fields,
   })
 
@@ -103,8 +86,8 @@ export const writesOf = (where: Where, line: CallLine, waiting: Option.Option<St
   const rev = revOf(line.at)
   switch (line.kind) {
     case "call": {
-      const start: Started = { at: line.at, agent: line.agent, model: Option.fromUndefinedOr(line.model), description: Option.fromUndefinedOr(line.description) }
-      const unit = Option.fromUndefinedOr(stepFields(start.description).unit)
+      const start: Started = { at: line.at, agent: line.agent, model: Option.fromUndefinedOr(line.model), step: Option.fromUndefinedOr(line.step) }
+      const unit = Option.map(start.step, (step) => step.unit)
       const child = Option.fromUndefinedOr(line.child)
       return {
         writes: [event(where, line, "subagent-call", unit, routing(line)), ...Option.toArray(Option.map(child, (id) => startReport(where, line.sessionID, id, rev, "call", start, { started: line.at })))],
@@ -112,8 +95,8 @@ export const writesOf = (where: Where, line: CallLine, waiting: Option.Option<St
       }
     }
     case "latched": {
-      const start: Started = { at: line.at, agent: line.agent, model: Option.fromUndefinedOr(line.model), description: Option.fromUndefinedOr(line.description) }
-      const unit = Option.fromUndefinedOr(stepFields(start.description).unit)
+      const start: Started = { at: line.at, agent: line.agent, model: Option.fromUndefinedOr(line.model), step: Option.fromUndefinedOr(line.step) }
+      const unit = Option.map(start.step, (step) => step.unit)
       return {
         writes: [
           event(where, line, "latched", unit, `${routing(line)} hold=${line.hold} opens=${line.opens}`),

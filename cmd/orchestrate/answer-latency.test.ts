@@ -98,7 +98,7 @@ describe("lane-latency: the orchestrate tool answers without waiting on the ledg
       const implement = (unit: string, path: string) =>
         Effect.gen(function* () {
           putDoc(run, unit, requestName(1), `Head: ${requestHeadFor(unit, 1)}\n`, stampOf(run))
-          const started = yield* ask({ agent: "implementor", description: `implementor ${unit} r1 ${laneNote(path)}`, prompt: `${HAND_BACK} implementor ${unit} r1: ready ${requestName(1)}`, background: true }, "subagent")
+          const started = yield* ask({ agent: "implementor", step: { run: "repository", unit: unit, round: 1 }, description: laneNote(path), prompt: `${HAND_BACK} implementor ${unit} r1: ready ${requestName(1)}`, background: true }, "subagent")
           expect(started.error).toBe(false)
           yield* run.world.until(quiet, 60_000)
         })

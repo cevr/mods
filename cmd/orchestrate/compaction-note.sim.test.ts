@@ -62,7 +62,7 @@ const compacted = (seed: number, plan: ReturnType<typeof planOf>, logReads = tru
       Effect.gen(function* () {
         const set = { name: "queue", input: { set: Array.from({ length: plan.items }, (_, n) => ({ id: `row-${two(n)}`, text: itemText(n), state: "next" })) } }
         const planned = new Map<string, Call>([
-          [START, { name: "subagent", input: { agent: "implementor", description: "implementor u00 r1", prompt: "Implement it.", background: true } }],
+          [START, { name: "subagent", input: { agent: "implementor", step: { run: "repository", unit: "u00", round: 1 }, description: "u00", prompt: "Implement it.", background: true } }],
           [SET, set],
           [STATUS, { name: "orchestrate", input: { action: "status" } }],
         ])

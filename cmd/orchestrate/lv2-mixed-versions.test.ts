@@ -150,7 +150,7 @@ describe("LV-2 T5 mixed-version compatibility with installed pair (mods 925b8220
         putDoc(run, "u-cand", requestName(1), `Head: ${requestHeadFor("u-cand", 1)}\n`, stampOf(run))
         const cSub = yield* run.probe(root, "subagent", {
           agent: "implementor",
-          description: `implementor u-cand r1 ${laneNote(lanePath)}`,
+          step: { run: "repository", unit: "u-cand", round: 1 }, description: laneNote(lanePath),
           prompt: `${HAND_BACK} implementor u-cand r1: ready ${requestName(1)}`,
           background: true,
         })

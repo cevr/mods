@@ -21,6 +21,7 @@ import { LaunchStatus } from "@dotfiles/opencode-kernel/launch-status"
 import { PaceHold, Whose } from "./pace.ts"
 import { capEffort, IMPLEMENTOR, Reason, roleModels, route, unspecific, verificationModel } from "./role.ts"
 import { explain, Place, resumesAt, SabbathRest } from "./sabbath.ts"
+import { roleOf, stepField, StepRefused, stepOf, UnitStep } from "./step.ts"
 
 // ── The id ──
 
@@ -67,6 +68,12 @@ export const StartSubagent = Schema.TaggedStruct("StartSubagent", {
   capped: Schema.optionalKey(Schema.String),
   background: Schema.Boolean,
   description: Schema.optionalKey(Schema.String),
+  /** The input's `step`, as the model passed it (step.ts `stepOf` reads it). */
+  step: Schema.optionalKey(Schema.Unknown),
+  /** The run the ledger holds the step's unit open in, when the run the step names does not hold it. */
+  openIn: Schema.optionalKey(Schema.String),
+  /** The input's `mechanical`: the work needs no thought, so a worker keeps `max` for it. */
+  mechanical: Schema.optionalKey(Schema.Boolean),
   /** The full-agent escape: an untyped or general call runs as asked. */
   fullAgent: Schema.Boolean,
   place: Place,
@@ -93,6 +100,8 @@ export const SubagentStarted = Schema.TaggedStruct("SubagentStarted", {
   child: Schema.optionalKey(Schema.String),
   background: Schema.optionalKey(Schema.Literal(true)),
   description: Schema.optionalKey(Schema.String),
+  /** The unit, run and round it works on, and as which role; none for an agent that runs no step. */
+  step: Schema.optionalKey(UnitStep),
   /** A worker asked for this variant (`max`) and runs at the worker's effort: the worker's ceiling (role.ts `capEffort`). */
   lowered: Schema.optionalKey(Schema.String),
   /** The model the call named and does not run on: the role's own model. */
@@ -123,6 +132,8 @@ export const SubagentLatched = Schema.TaggedStruct("SubagentLatched", {
   child: Schema.optionalKey(Schema.String),
   background: Schema.optionalKey(Schema.Literal(true)),
   description: Schema.optionalKey(Schema.String),
+  /** The step it starts at the opening. */
+  step: Schema.optionalKey(UnitStep),
   /** A worker asked for this variant (`max`) and latched at the worker's effort. */
   lowered: Schema.optionalKey(Schema.String),
   /** The model the call named and does not run on. */
@@ -168,8 +179,15 @@ export class VerificationRequiresOpus extends Schema.TaggedError<VerificationReq
   requested: Schema.optionalKey(Schema.String),
 }) {}
 
+/** A step in a run that does not hold its unit, which is open in another: started, it would move nothing. */
+export class StepMisplaced extends Schema.TaggedError<StepMisplaced>()("StepMisplaced", {
+  unit: Schema.String,
+  run: Schema.String,
+  openIn: Schema.String,
+}) {}
+
 export declare namespace StartSubagent {
-  export type Rejections = SabbathRest | StillLatched | CodexNeverImplements | VerificationRequiresOpus | NeverStarts
+  export type Rejections = StepRefused | StepMisplaced | SabbathRest | StillLatched | CodexNeverImplements | VerificationRequiresOpus | NeverStarts
 }
 
 /** A held agent asks again no sooner than this after now. */
@@ -218,15 +236,14 @@ export const continues = (command: Pick<StartSubagent, "asked" | "child">) =>
 /**
  * The agent a call runs as and why: a follow-up naming no particular agent
  * keeps its child's; otherwise the guard's route (role.ts), which reads the
- * description only for a new subagent: a follow-up never changes agent by it.
+ * step's role only for a new subagent: a follow-up never changes agent by it.
  */
 export const routeOf = (
-  command: Pick<StartSubagent, "asked" | "child" | "childAgent" | "fullAgent" | "description">,
+  command: Pick<StartSubagent, "asked" | "child" | "childAgent" | "fullAgent" | "step">,
 ) => {
   if (command.childAgent && roleModels(command.childAgent).kind === "verification") return { agent: "verifier", reason: "continued" as const }
   if (command.childAgent && continues(command)) return { agent: command.childAgent, reason: "continued" as const }
-  const description = Option.getOrUndefined(Option.filter(Option.fromUndefinedOr(command.description), () => !command.child))
-  return route(command.asked, command.fullAgent, description)
+  return route(command.asked, command.fullAgent, Option.filter(roleOf(Option.fromNullishOr(command.step)), () => !command.child))
 }
 
 /** Supplied model evidence must obey the role policy, even if a caller skipped model selection. */
@@ -235,6 +252,7 @@ const forbiddenModel = (agent: string, model: string | undefined) =>
 
 const decideStart = (
   command: StartSubagent,
+  step: Option.Option<UnitStep>,
   now: number,
 ): Effect.Effect<ReadonlyArray<SubagentStarted | SubagentLatched>, StartSubagent.Rejections> => {
   const resumes = resumesAt(now, command.place)
@@ -252,7 +270,7 @@ const decideStart = (
   if (Option.isSome(forbidden)) return Effect.fail(new VerificationRequiresOpus({ requested: forbidden.value }))
   const reason: Reason = command.dropped !== undefined && command.child === undefined ? "model-dropped" : routed
   // The worker's ceiling: a worker at max, asked or inherited, runs at the worker's effort unless its work is mechanical.
-  const capped = capEffort(agent, command.description, command.model ?? command.inherited, command.capped)
+  const capped = capEffort(agent, command.mechanical === true, command.model ?? command.inherited, command.capped)
   const model = capped.lowered === undefined ? command.model : capped.model
   const fields = {
     call: command.call,
@@ -264,6 +282,7 @@ const decideStart = (
     ...(command.child === undefined ? {} : { child: command.child }),
     ...(command.background ? { background: true as const } : {}),
     ...(command.description === undefined ? {} : { description: command.description }),
+    ...stepField(step),
     ...(capped.lowered === undefined ? {} : { lowered: capped.lowered }),
     ...(command.dropped === undefined ? {} : { dropped: command.dropped }),
   }
@@ -271,15 +290,24 @@ const decideStart = (
   return Effect.succeed([admit(fields, now, rests, command.hold)])
 }
 
-/** A new implementor that named no model and would run on a Codex model is refused. Any other start is decided. */
-const decideStartOnModel = (command: StartSubagent, now: number) =>
-  Option.match(
-    Option.filter(Option.fromNullishOr(command.codex), () => routeOf(command).agent === IMPLEMENTOR),
+/**
+ * A start whose step does not read, or names a run that does not hold its unit, is refused first, before anything
+ * latches. A new implementor that named no model and would run on a Codex model is refused. Any other start is decided.
+ */
+const decideStartOnModel = (command: StartSubagent, now: number): Effect.Effect<ReadonlyArray<SubagentStarted | SubagentLatched>, StartSubagent.Rejections> => {
+  const { agent } = routeOf(command)
+  const step = stepOf(agent, Option.fromNullishOr(command.step))
+  if (step instanceof StepRefused) return Effect.fail(step)
+  const openIn = Option.fromUndefinedOr(command.openIn)
+  if (Option.isSome(step) && Option.isSome(openIn)) return Effect.fail(new StepMisplaced({ unit: step.value.unit, run: step.value.run, openIn: openIn.value }))
+  return Option.match(
+    Option.filter(Option.fromNullishOr(command.codex), () => agent === IMPLEMENTOR),
     {
-      onNone: () => decideStart(command, now),
+      onNone: () => decideStart(command, step, now),
       onSome: (model) => Effect.fail(new CodexNeverImplements({ agent: IMPLEMENTOR, model })),
     },
   )
+}
 
 // ── OpenLatch ──
 // A latch's time came: the start is decided again on its own terms, on its
@@ -296,6 +324,8 @@ export const OpenLatch = Schema.TaggedStruct("OpenLatch", {
   /** The model it latched on. */
   model: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
+  /** The step its start named, kept with the latch. */
+  step: Schema.optionalKey(UnitStep),
   child: Schema.String,
   place: Place,
   hold: Schema.optionalKey(PaceHold),
@@ -322,6 +352,7 @@ const decideOpen = (command: OpenLatch, now: number): Effect.Effect<ReadonlyArra
     child: command.child,
     background: true as const,
     ...(command.description === undefined ? {} : { description: command.description }),
+    ...stepField(Option.fromUndefinedOr(command.step)),
   }
   const rests = resumes === undefined ? undefined : { resumes, place: command.place }
   return Effect.succeed([admit(fields, now, rests, command.hold)])

@@ -23,11 +23,9 @@ describe("the run's digest lines", () => {
     expect(lane?._tag === "Lane" && Option.getOrNull(lane.purpose)).toBe("Bill each seat once")
   })
 
-  test("a step's start names its role, unit and round; another agent's call writes none", () => {
-    const started = Option.map(startFact("ses_root", "ses_c", "implementor", "implementor billing r2", T), line)
-    expect(Option.map(started, (event) => event._tag === "Start" && [event.unit, event.round])).toEqual(Option.some(["billing", 2]))
-    expect(startFact("ses_root", "ses_c", "general", "look around", T)).toEqual(Option.none())
-    expect(startFact("ses_root", "ses_c", "verifier", "implementor billing r2", T)).toEqual(Option.none())
+  test("a step's start names its role, unit and round", () => {
+    const started = line(startFact("ses_root", "ses_c", { role: "implementor", run: "pc", unit: "billing", round: 2 }, T))
+    expect(started._tag === "Start" && [started.role, started.unit, started.round]).toEqual(["implementor", "billing", 2])
   })
 
   test("an implementor's hand-back carries its Digest: line; with none, it says none", () => {

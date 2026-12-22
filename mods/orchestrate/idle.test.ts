@@ -27,7 +27,6 @@ import {
   Nudged,
   ReportDraft,
   reportsOf,
-  unitOf,
   unitsOf,
   WentIdle,
 } from "./idle.ts"
@@ -230,12 +229,6 @@ describe("the units and the line", () => {
     expect(lineOf({ moving: [], accepted: many })).toBe(
       'idle with units accepted to land: u0, u1, u2, u3, u4, u5, u6, u7 and 1 more; land them with orchestrate({ action: "land" }).',
     )
-  })
-
-  test("a step's unit is the first word after its role", () => {
-    expect(unitOf("closure-flake r1 (Opus)")).toBe("closure-flake")
-    expect(unitOf("  pkg-lower r2")).toBe("pkg-lower")
-    expect(unitOf("")).toBeUndefined()
   })
 })
 

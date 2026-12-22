@@ -37,7 +37,7 @@ describe("LV-2b hand-back note", () => {
       const before = turns()
       const started = yield* run.probe(root, "subagent", {
         agent: "implementor",
-        description: `implementor ${UNIT} r1 ${laneNote(suffixOf(laned.text))}`,
+        step: { run: "repository", unit: UNIT, round: 1 }, description: laneNote(suffixOf(laned.text)),
         prompt: `${HAND_BACK} implementor ${UNIT} r1: ready ${requestName(1)}`,
         background: true,
       })

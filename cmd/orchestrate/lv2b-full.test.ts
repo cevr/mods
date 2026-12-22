@@ -114,7 +114,7 @@ const play = Effect.fn("Lv2bOrchestrate.play")(function* (kind: Kind) {
   putDoc(run, UNIT, requestName(1), `Head: ${requestHeadFor(UNIT, 1)}\n`, stampOf(run))
   const started = yield* run.probe(root, "subagent", {
     agent: "implementor",
-    description: `implementor ${UNIT} r1 ${laneNote(suffixOf(laned.text))}`,
+    step: { run: "repository", unit: UNIT, round: 1 }, description: laneNote(suffixOf(laned.text)),
     prompt: `${HAND_BACK} implementor ${UNIT} r1: ready ${requestName(1)}`,
     background: true,
   })

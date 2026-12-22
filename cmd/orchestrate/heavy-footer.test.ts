@@ -52,6 +52,7 @@ type Host = Parameters<(typeof Orchestrate)["effect"]>[0]
 /** A subagent or rift call's input, as these tests send it. */
 interface CallInput {
   readonly agent?: string
+  readonly step?: { readonly run: string; readonly unit: string; readonly round: number }
   readonly description?: string
   readonly prompt?: string
   readonly sessionID?: string
@@ -233,7 +234,7 @@ describe("the heavy footer", () => {
     Effect.gen(function* () {
       const heavy = HeavyHostTest.host(12, 1)
       const plugin = yield* start({ heavy })
-      const called = yield* plugin.call("subagent", { agent: "implementor", description: "implementor alpha r1", prompt: "Spec: the run's spec of alpha" })
+      const called = yield* plugin.call("subagent", { agent: "implementor", step: { run: "repository", unit: "alpha", round: 1 }, description: "alpha", prompt: "Spec: the run's spec of alpha" })
       expect(called.refused).toBe(false)
       // 12 cores, one other heavy agent working: 12 / 3 = 4, never the 6 the cores alone would give.
       expect(called.input.prompt).toBe(`Spec: the run's spec of alpha\n\n${footerOf("implementor", 4, 12)}`)
@@ -246,12 +247,12 @@ describe("the heavy footer", () => {
     Effect.gen(function* () {
       const heavy = HeavyHostTest.host(64, 2)
       const plugin = yield* start({ heavy, sessions: { root: {}, impl: { parentID: "root", agent: "implementor" } } })
-      const plain = yield* plugin.call("subagent", { sessionID: "impl", prompt: "go on" })
+      const plain = yield* plugin.call("subagent", { sessionID: "impl", step: { run: "repository", unit: "alpha", round: 2 }, prompt: "go on" })
       expect(plain.refused).toBe(false)
       expect(plain.input.prompt).toBe(`go on\n\n${footerOf("implementor", 16, 64)}`)
       // An orchestrator that pasted the last prompt back, footer and all: still one footer, the newest.
       heavy.working = 6
-      const pasted = yield* plugin.call("subagent", { sessionID: "impl", prompt: `go on\n\n${footerOf("implementor", 16, 64)}\nand fix M1` })
+      const pasted = yield* plugin.call("subagent", { sessionID: "impl", step: { run: "repository", unit: "alpha", round: 2 }, prompt: `go on\n\n${footerOf("implementor", 16, 64)}\nand fix M1` })
       endsWithOne(String(pasted.input.prompt), footerOf("implementor", 8, 64))
       expect(pasted.input.prompt).toStartWith("go on\n\n")
       expect(heavy.asked).toEqual([Option.some("impl"), Option.some("impl")])
@@ -268,13 +269,13 @@ describe("the heavy footer", () => {
       }
       const heavy = HeavyHostTest.host(12, 0)
       const plugin = yield* start({ heavy, sessions })
-      yield* plugin.begin({ agent: "implementor", description: "implementor alpha r1 (folds: beta/M1)", prompt: "go", background: true }, "ses_a")
+      yield* plugin.begin({ agent: "implementor", step: { run: "repository", unit: "alpha", round: 1 }, description: "(folds: beta/M1)", prompt: "go", background: true }, "ses_a")
       yield* plugin.idle("ses_a")
       yield* plugin.land(["alpha"])
-      const first = yield* plugin.begin({ agent: "verifier", description: "verifier batch-1 r1", prompt: "verify batch-1", background: true }, "ses_v")
+      const first = yield* plugin.begin({ agent: "verifier", step: { run: "repository", unit: "batch-1", round: 1 }, description: "batch-1", prompt: "verify batch-1", background: true }, "ses_v")
       expect(first).toBe(`verify batch-1\n\n${footerOf("verifier", 6, 12)}`)
       heavy.working = 2
-      const two = yield* plugin.call("subagent", { agent: "verifier", description: "verifier alpha r1", prompt: "verify alpha", background: true })
+      const two = yield* plugin.call("subagent", { agent: "verifier", step: { run: "repository", unit: "alpha", round: 1 }, description: "alpha", prompt: "verify alpha", background: true })
       expect(two.refused).toBe(false)
       endsWithOne(String(two.input.prompt), footerOf("verifier", 4, 12))
       expect(String(two.input.prompt)).toStartWith("verify alpha\n\n")
@@ -287,7 +288,7 @@ describe("the heavy footer", () => {
       const heavy = HeavyHostTest.host(64, 0)
       const kept: Array<LatchAsk & { readonly child: string }> = []
       const held = yield* start({ heavy, pool: HELD, kept })
-      const latched = yield* held.call("subagent", { agent: "implementor", description: "implementor alpha r1", prompt: "go" })
+      const latched = yield* held.call("subagent", { agent: "implementor", step: { run: "repository", unit: "alpha", round: 1 }, description: "alpha", prompt: "go" })
       expect(latched.refused).toBe(false)
       expect(latched.input.sessionID).toBe("ses_latched1")
       // The latch keeps the prompt as asked; the share it would have had now (32) is not the one it opens with.
@@ -326,7 +327,7 @@ describe("the heavy footer", () => {
     Effect.gen(function* () {
       const heavy = { ...HeavyHostTest.host(12, 5), failing: Option.some("loadavg does not read") }
       const plugin = yield* start({ heavy })
-      const called = yield* plugin.call("subagent", { agent: "implementor", description: "implementor alpha r1", prompt: "go" })
+      const called = yield* plugin.call("subagent", { agent: "implementor", step: { run: "repository", unit: "alpha", round: 1 }, description: "alpha", prompt: "go" })
       expect(called.refused).toBe(false)
       expect(called.input.prompt).toBe(`go\n\n${footerOf("implementor", 6, 12)}`)
     }),

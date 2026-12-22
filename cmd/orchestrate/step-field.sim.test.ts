@@ -38,7 +38,7 @@ const moves = (ledger: MemoryLedgerStore.Memory) =>
 /** The steps the session rows of `parent`'s children hold. */
 const steps = (ledger: MemoryLedgerStore.Memory, parent: string) =>
   onLedger(ledger, LedgerStore.use((store) => store.sessions(sessionsWhere({ parent })))).pipe(
-    Effect.map((rows) => rows.map((row) => [row.role, row.run, row.unit, row.round].map(Option.getOrUndefined))),
+    Effect.map((rows) => rows.map((row) => [Option.getOrUndefined(row.role), Option.getOrUndefined(row.run), Option.getOrUndefined(row.unit), Option.getOrUndefined(row.round)])),
   )
 
 /** A start in `root`, waited out until every session rests. */
@@ -54,7 +54,7 @@ seeded("a start moves the unit, run and round its step names, whatever its descr
     const run = yield* boot(seed, true)
     const root = yield* run.world.session(WORK)
     const description = DESCRIPTIONS[seed % DESCRIPTIONS.length] ?? "zz"
-    const [named, other] = seed % 2 === 0 ? ["pc", "ops"] : ["ops", "pc"]
+    const [named, other] = [["pc", "ops"], ["ops", "pc"]][seed % 2] ?? []
     yield* opened(run.ledger, ["pc", "ops"], UNIT)
     yield* opened(run.ledger, ["pc"], "audit")
     const before = yield* moves(run.ledger)
@@ -142,7 +142,7 @@ seeded("a held start keeps its step: its unit moves when the latch opens", ({ se
       if (!request.text.includes("call_start")) return World.call("call_start", "subagent", call)
       return World.say("Started.")
     }
-    const world = World.make({ seed, start: Date.parse(PIN), script, models: [SIM_OPUS] })
+    const world = World.make({ seed, start: Date.parse(PIN), script, models: [World.SIM_MODEL, SIM_OPUS] })
     yield* world.load(Plugins.orchestrate({ ledger, lines }), { directory: WORK, options: { now: PIN } })
     yield* world.load(Plugins.wake(world), { directory: WORK, options: { backstop: "off" } })
     yield* world.load(holdsOnce(() => world.now()), { directory: WORK })

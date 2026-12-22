@@ -12,7 +12,8 @@
 // The lanes' work is committed by the scenario itself; each agent runs the scripted model, held working on a shell
 // that waits for the scenario's release file, then says its hand-back line.
 import { Array as Arr, Boolean as Bool, Clock, Effect, FileSystem, Match, Option, Random, Schema } from "effect"
-import { batchUnitsOf, headMatches, laneNote, lanePathOf } from "../../mods/orchestrate/tools.ts"
+import { batchUnitsOf, headMatches, laneNote } from "../../mods/orchestrate/tools.ts"
+import { REPOSITORY_RUN } from "../../mods/orchestrate/record.ts"
 import { numberAt } from "../../mods/orchestrate/ledger-store.ts"
 import { decodeDockUnits, DOCK, type DockUnits, landsOf, recordOf, unavailableOf } from "../../decider/dock-record.ts"
 import { LEDGER_BINARY, ledgerQuery, ledgerSessions, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
@@ -149,6 +150,10 @@ const docGet = (m: Machine, run: string, name: string) =>
 
 const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? ""
 
+/** The path a lane's answer ends with, in its last line `(lane: <path>)`. */
+const lanePathOf = (answer: string): Option.Option<string> =>
+  Option.map(Option.filter(Arr.last(answer.trimEnd().split("\n")), (line) => line.startsWith("(lane: ")), (line) => line.slice("(lane: ".length, -1))
+
 /** Lanes `unit` and puts its spec in the run the lane opened it in: its lane's path. */
 const lane = (m: Machine, unit: string) =>
   Effect.gen(function* () {
@@ -164,11 +169,11 @@ const lane = (m: Machine, unit: string) =>
   })
 
 /** An agent held working until the scenario writes `release`, then saying `line`: its session. */
-const startHeld = (m: Machine, agent: string, model: string, description: string, release: string, line: string) =>
+const startHeld = (m: Machine, agent: string, model: string, step: { readonly run: string; readonly unit: string; readonly round: number }, description: string, release: string, line: string) =>
   Effect.gen(function* () {
     // A kernel cell that waits, no tool called, until the scenario opens its gate: the agent works till then.
     const hold = `verify: call kernel ${quote({ code: `await fetch(${quote(release)}); console.log("released")` })}`
-    const spec = { agent, model, description, prompt: `${hold}\nverify: say ${line}`, background: true }
+    const spec = { agent, model, step, description, prompt: `${hold}\nverify: say ${line}`, background: true }
     m.marks.n += 1
     const mark = `START${m.marks.n}`
     const said = yield* cell(m.server, m.root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000)
@@ -197,7 +202,7 @@ const implementHeld = (m: Machine, unit: string, path: string, round: number) =>
   Effect.gen(function* () {
     const head = yield* commitRound(m, unit, path, round)
     const tag = `${unit}-i${round}`
-    const child = yield* startHeld(m, "implementor", "sim/sim-model", `implementor ${unit} r${round} — round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${requestName(round)}`)
+    const child = yield* startHeld(m, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit, round }, `round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${requestName(round)}`)
     return { head, tag, child }
   })
 
@@ -227,7 +232,7 @@ const verifyHeld = (m: Machine, batch: { readonly run: string; readonly name: st
     const table = units.map((each) => `| ${each.unit} | r${each.round} | ${verdict} |`).join("\n")
     yield* docPut(m, batch.run, Option.none(), findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`)
     const tag = `${batch.name}-v`
-    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, `verifier ${batch.name} r1`, releaseFile(m, tag), line)
+    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, { run: batch.run, unit: batch.name, round: 1 }, `verify ${batch.name}`, releaseFile(m, tag), line)
     return { tag, child }
   })
 
@@ -602,7 +607,7 @@ export const ledgerJournalUnwritable: Scenario = {
         yield* m.server.restart({ ...knobs, ledgerJournal: each.journal })
         yield* storeMode(m, 0o444)
         const tag = `journal-${n}`
-        const child = yield* startHeld(m, "implementor", "sim/sim-model", `implementor journal${n} r1`, releaseFile(m, tag), `implementor journal${n} r1: ready`)
+        const child = yield* startHeld(m, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit: `journal${n}`, round: 1 }, `journal${n}`, releaseFile(m, tag), `implementor journal${n} r1: ready`)
         const first = yield* orch(m, { action: "status" })
         const second = yield* orch(m, { action: "status" })
         const clause = `; its journal ${each.journal} cannot be written: `
@@ -702,7 +707,7 @@ export const ledgerRetention: Scenario = {
     const phases = Effect.gen(function* () {
       // The step tree: a root that started an implementor's step, the child gone idle; the plain tree: a root alone.
       const stepRoot = yield* session(m.server)
-      const child = yield* startHeld({ ...m, root: stepRoot }, "implementor", "sim/sim-model", "implementor kept r1", releaseFile(m, "kept"), "implementor kept r1: ready")
+      const child = yield* startHeld({ ...m, root: stepRoot }, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit: "kept", round: 1 }, "kept", releaseFile(m, "kept"), "implementor kept r1: ready")
       yield* release(m, "kept")
       yield* idleOf(m, child)
       yield* idleOf(m, stepRoot)
@@ -765,7 +770,7 @@ export const ledgerRetention: Scenario = {
 const stepTree = (m: Machine, tag: string) =>
   Effect.gen(function* () {
     const root = yield* session(m.server)
-    const spec = { agent: "implementor", model: "sim/sim-model", description: `implementor ${tag} r1`, prompt: `verify: say implementor ${tag} r1: ready`, background: true }
+    const spec = { agent: "implementor", model: "sim/sim-model", step: { run: "repository", unit: tag, round: 1 }, description: tag, prompt: `verify: say implementor ${tag} r1: ready`, background: true }
     m.marks.n += 1
     const mark = `STEP${m.marks.n}`
     const child = Option.getOrElse(yield* cell(m.server, root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000), () => "")
@@ -920,7 +925,7 @@ export const retentionNoOrigin: Scenario = {
     yield* m.git(loose, ["init", "-q"])
     const rootIn = Effect.map(m.server.post("/api/session", { agent: "orchestrator", model: SIM, location: { directory: loose } }), (text) => Option.getOrElse(Option.map(Option.fromNullishOr(/"id":"(ses_[^"]+)"/.exec(text)), (match) => match[1] ?? ""), () => ""))
     const root = yield* rootIn
-    const spec = { agent: "implementor", model: "sim/sim-model", description: "implementor loose r1", prompt: "verify: say implementor loose r1: ready", background: true }
+    const spec = { agent: "implementor", model: "sim/sim-model", step: { run: "repository", unit: "loose", round: 1 }, description: "loose", prompt: "verify: say implementor loose r1: ready", background: true }
     const child = Option.getOrElse(yield* cell(m.server, root, printed("LOOSE", `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), "LOOSE", 120_000), () => "")
     yield* idleOf(m, child)
     yield* idleOf(m, root)

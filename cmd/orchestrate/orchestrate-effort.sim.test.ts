@@ -29,7 +29,8 @@ seeded("over generated starts the effort sent is the variant named, else the rol
       const [config, call] = [oneOf(NAMES), oneOf(NAMES)]
       const configAt = Option.flatMap(config, () => oneOf(VARIANTS))
       const callAt = Option.flatMap(call, () => oneOf(VARIANTS))
-      const description = oneOf(["Fix the export", "Check the export", "Rename the rows (mechanical)"])
+      const description = oneOf(["Fix the export", "Check the export"])
+      const mechanical = oneOf([true, false])
       const own = Option.match(config, {
         onNone: () => ({}),
         onSome: (id) => ({ [role]: { providerID: "anthropic", id, ...Option.match(configAt, { onNone: () => ({}), onSome: (variant) => ({ variant }) }) } }),
@@ -37,6 +38,7 @@ seeded("over generated starts the effort sent is the variant named, else the rol
       const { start, lines } = yield* boot(seed, EVERY, own)
       const { ran } = yield* start(role, {
         description,
+        mechanical,
         ...Option.match(call, {
           onNone: () => ({}),
           onSome: (id) => ({ model: `anthropic/${id}${Option.getOrElse(Option.map(callAt, (variant) => `#${variant}`), () => "")}` }),
@@ -47,7 +49,7 @@ seeded("over generated starts the effort sent is the variant named, else the rol
       // The config's variant is that of the model it names: a call for another model does not take it.
       const configs = Option.filter(configAt, () => Option.isNone(called) || Option.exists(called, (id) => Option.contains(configured, id)))
       const named = Option.orElse(callAt, () => configs)
-      const lowered = Option.filter(named, (variant) => variant === "max" && role === "worker" && !description.endsWith("(mechanical)"))
+      const lowered = Option.filter(named, (variant) => variant === "max" && role === "worker" && !mechanical)
       const variant = Option.getOrElse(Option.filter(named, () => Option.isNone(lowered)), () => ROLE_EFFORT)
       const id = Option.getOrElse(Option.orElse(called, () => configured), () => UNNAMED[role])
       const world = { role, config, configAt, call, callAt, description }

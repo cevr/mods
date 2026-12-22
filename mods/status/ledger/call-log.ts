@@ -39,7 +39,7 @@ const openStatus = (row: SessionRow, run: HostRun): string => {
 /** The host's record of a session by its id, as a run; none when the host cannot say (no session it holds). */
 export type HostRuns = (id: string) => Effect.Effect<Option.Option<HostRun>>
 
-/** A session's step, as its description said it: `<role> <unit> r<N>`. */
+/** A session's step in words, for people: `<role> <unit> r<N>`. */
 const descriptionOf = (row: SessionRow): Option.Option<string> =>
   Option.map(Option.all({ role: row.role, unit: row.unit }), ({ role, unit }) => [role, unit, ...Option.toArray(Option.map(row.round, (n) => `r${n}`))].join(" "))
 
@@ -53,6 +53,8 @@ export const eventsOf = (row: SessionRow, run: Option.Option<HostRun> = Option.n
         callID: row.id,
         agent: Option.getOrElse(row.agent, () => "subagent"),
         ...Option.match(descriptionOf(row), { onNone: () => ({}), onSome: (description) => ({ description }) }),
+        ...Option.match(row.unit, { onNone: () => ({}), onSome: (unit) => ({ unit }) }),
+        ...Option.match(row.run, { onNone: () => ({}), onSome: (run) => ({ run }) }),
         child: row.id,
       }),
       AgentReturned.make({ sessionID: parent, callID: row.id, child: row.id, status: statusOf(row, run) }),

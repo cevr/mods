@@ -31,7 +31,7 @@ const play = (seed: number) =>
       yield* tui.until("the root answered", has("Held."))
       const at = tui.server.clock()
       const latch = { hold: "rate-limit", reason: "all pool accounts are held", opensAt: at + 90 * SECOND, at }
-      const child = tui.server.session({ title: "implementor wake-scan r1", parentID: tui.sessionID, agent: "implementor", metadata: () => ({ latch }) })
+      const child = tui.server.session({ title: "wake-scan", parentID: tui.sessionID, agent: "implementor", metadata: () => ({ latch }) })
       tui.server.updateMetadata(child, (metadata) => metadata)
       yield* tui.until("the held row", (frame) => heldRow(frame).includes("held:"), 30_000)
       const before = heldRow(App.textOf(tui.frame()))

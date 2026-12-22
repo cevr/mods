@@ -1,40 +1,17 @@
 // A unit's moves as the plugin reads them: a role's start from its call's
-// description, and its hand-back from its last answer.
+// step, and its hand-back from its last answer.
 import { describe, expect, test } from "bun:test"
+import { Option } from "effect"
 import { handBackOf, startOf } from "./unit-moves.ts"
 
 describe("a role's start", () => {
-  test("moves its unit to the role's state in the round its description names, citing the document it starts from", () => {
-    expect(startOf("implementor", "implementor auth r1")).toEqual({ unit: "auth", to: "implement", round: 1, note: "spec" })
-    // An agy worker started as an implementor moves its unit the same; as a planner (outside the machine), none.
-    expect(startOf("agy", "implementor auth r1 — build it (lane: /x/auth)")).toEqual({ unit: "auth", to: "implement", round: 1, note: "spec" })
-    expect(startOf("agy", "planner routing r1 — a routing plan")).toBeUndefined()
-    expect(startOf("implementor", "implementor auth r3 (fresh)")).toEqual({ unit: "auth", to: "implement", round: 3, note: "findings-2" })
-    // The lane tool's form, with a purpose (whose words may look like a round) and without, and the old (rift: …) form.
-    expect(startOf("implementor", "implementor land-notices r2 — Land notices only when red, not r9 (lane: /x/land-notices)")).toEqual({ unit: "land-notices", to: "implement", round: 2, note: "findings-1" })
-    expect(startOf("implementor", "implementor land-notices r1 (lane: /x/land-notices)")).toEqual({ unit: "land-notices", to: "implement", round: 1, note: "spec" })
-    expect(startOf("implementor", "implementor land-notices r1 (rift: /x/land-notices)")).toEqual({ unit: "land-notices", to: "implement", round: 1, note: "spec" })
-    // The lane note a lane's answer hands on, in its words now and before the rename (a session in flight holds either).
-    for (const note of ["(lane: /code/.work/app/auth)", "(rift: /code/.rifts/app/auth)"])
-      expect(startOf("implementor", `implementor auth r1 ${note}`)).toEqual({ unit: "auth", to: "implement", round: 1, note: "spec" })
-    // The suffix form the guard routes too.
-    expect(startOf("implementor", "pkg-lower r2 implementor")).toEqual({ unit: "pkg-lower", to: "implement", round: 2, note: "findings-1" })
+  test("moves its unit to implement in its round, citing the document it starts from", () => {
+    expect(startOf({ role: "implementor", run: "pc", unit: "auth", round: 1 })).toEqual(Option.some({ unit: "auth", to: "implement", round: 1, note: "spec" }))
+    expect(startOf({ role: "implementor", run: "pc", unit: "auth", round: 3 })).toEqual(Option.some({ unit: "auth", to: "implement", round: 3, note: "findings-2" }))
   })
 
   test("a verifier's start moves nothing: it verifies a batch, whose units the orchestrator moves", () => {
-    expect(startOf("verifier", "verifier batch-2 r1")).toBeUndefined()
-    expect(startOf("verifier", "verifier auth r2")).toBeUndefined()
-    expect(startOf("verifier", "closure-flake verifier r1 (Opus)")).toBeUndefined()
-  })
-
-  test("moves nothing for the worker, another agent, another role, no round, or prose", () => {
-    expect(startOf("worker", "implementor auth r1")).toBeUndefined()
-    expect(startOf("explore", "verifier auth r1")).toBeUndefined()
-    expect(startOf("implementor", "verifier auth r1")).toBeUndefined()
-    expect(startOf("implementor", "pkg-lower implementor")).toBeUndefined()
-    expect(startOf("verifier", "Fix the verifier's timeout")).toBeUndefined()
-    expect(startOf("verifier", "verifier Auth r1")).toBeUndefined()
-    expect(startOf("verifier", undefined)).toBeUndefined()
+    expect(startOf({ role: "verifier", run: "pc", unit: "batch-2", round: 1 })).toEqual(Option.none())
   })
 })
 

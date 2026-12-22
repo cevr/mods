@@ -3,6 +3,7 @@ import { Array as Arr, Effect, Hash, Option, Predicate, Schema, Semaphore } from
 import type { LedgerWrite, UnitRow } from "../orchestrate/ledger-store.ts"
 import { encodeRecordEvent, type RecordEvent } from "../orchestrate/record.ts"
 import type { LedgerStore, LedgerUnavailable } from "../orchestrate/service.ts"
+import type { UnitStep } from "../orchestrate/step.ts"
 import type { IngestedReceipt } from "../work/process/landing.ts"
 import { nowIso } from "./envelope.ts"
 import type {
@@ -162,6 +163,8 @@ export interface SubagentStartInput {
   readonly childID: string
   readonly agent: Option.Option<string>
   readonly description: Option.Option<string>
+  /** The unit, run and round it works on, and as which role. */
+  readonly step: Option.Option<UnitStep>
   readonly status: string
 }
 
@@ -191,7 +194,7 @@ export const buildSubagentStartRecord = Effect.fn("OrchRecords.buildSubagentStar
     onNone: () => withAgent,
     onSome: (description): typeof SubagentStartRecord.Type => ({ ...withAgent, description }),
   })
-  return encodeLogJson(full)
+  return encodeLogJson(Option.match(input.step, { onNone: () => full, onSome: (step): typeof SubagentStartRecord.Type => ({ ...full, step }) }))
 })
 
 export const buildGateReceiptRecords = Effect.fn("OrchRecords.buildGateReceipts")(function* (

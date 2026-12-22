@@ -7,6 +7,7 @@
 import { Option } from "effect"
 import type { PaceReply } from "./pace.ts"
 import type { Reason } from "./role.ts"
+import { stepField, type UnitStep } from "./step.ts"
 import type { Hold, Status, SubagentFinished, SubagentLatched, SubagentStarted, ToolCallId } from "./tool-call.ts"
 
 /** What one pace said of a new agent, as the log keeps it: its answer, or why it gave none and failed open. */
@@ -94,6 +95,8 @@ export type CallLine =
       readonly child?: string
       readonly background?: boolean
       readonly description?: string
+      /** The unit, run and round it works on, and as which role. */
+      readonly step?: UnitStep
       /** A worker asked for this variant (`max`) and runs at its model's default. */
       readonly lowered?: string
       /** It asked fast: `fast, as asked`, or why it runs standard. */
@@ -121,6 +124,8 @@ export type CallLine =
       readonly model?: string
       readonly child?: string
       readonly description?: string
+      /** The unit, run and round it works on, and as which role. */
+      readonly step?: UnitStep
       /** A worker asked for this variant (`max`) and latched at its model's default. */
       readonly lowered?: string
       /** It asked fast: `fast, as asked`, or why it runs standard. */
@@ -158,6 +163,7 @@ export const started = (event: SubagentStarted, at: string, asked?: Asked): Call
   ...(event.child === undefined ? {} : { child: event.child }),
   ...(event.background === undefined ? {} : { background: event.background }),
   ...(event.description === undefined ? {} : { description: event.description }),
+  ...stepField(Option.fromUndefinedOr(event.step)),
   ...(event.lowered === undefined ? {} : { lowered: event.lowered }),
   ...fastOf(event.fast),
   ...forceOf(event.force),
@@ -177,6 +183,7 @@ export const latched = (event: SubagentLatched, at: string, asked?: Asked): Call
   ...(event.model === undefined ? {} : { model: event.model }),
   ...(event.child === undefined ? {} : { child: event.child }),
   ...(event.description === undefined ? {} : { description: event.description }),
+  ...stepField(Option.fromUndefinedOr(event.step)),
   ...(event.lowered === undefined ? {} : { lowered: event.lowered }),
   ...fastOf(event.fast),
   ...forceOf(event.force),

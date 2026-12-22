@@ -14,6 +14,9 @@ export const AgentCalled = Schema.TaggedStruct("AgentCalled", {
   callID: Schema.String,
   agent: Schema.String,
   description: Schema.optionalKey(Schema.String),
+  /** The unit its step works on, and the run that unit is in. */
+  unit: Schema.optionalKey(Schema.String),
+  run: Schema.optionalKey(Schema.String),
   child: Schema.optionalKey(Schema.String),
 })
 export interface AgentCalled extends Schema.Schema.Type<typeof AgentCalled> {}
@@ -29,9 +32,15 @@ export interface AgentReturned extends Schema.Schema.Type<typeof AgentReturned> 
 
 export type Event = AgentCalled | AgentReturned
 
+/** The unit a call's step works on, and its run; each none when the call names none. */
+interface Step {
+  readonly unit: Option.Option<string>
+  readonly run: Option.Option<string>
+}
+
 /** Each call by `sessionID/callID`, with the place it first appeared in. */
 export interface AgentCallsState {
-  readonly calls: HashMap.HashMap<string, { readonly order: number; readonly call: AgentCall }>
+  readonly calls: HashMap.HashMap<string, { readonly order: number; readonly call: AgentCall; readonly step: Step }>
   readonly next: number
 }
 
@@ -51,10 +60,11 @@ export const AgentCalls: Fold<AgentCallsState, Event> = {
           ...(event.description === undefined ? {} : { description: event.description }),
           ...(event.child === undefined ? {} : { child: event.child }),
         }
+        const step: Step = { unit: Option.fromUndefinedOr(event.unit), run: Option.fromUndefinedOr(event.run) }
         // A call seen again starts over, in its first place.
         return Option.isSome(known)
-          ? { ...state, calls: HashMap.set(state.calls, key, { order: known.value.order, call }) }
-          : { calls: HashMap.set(state.calls, key, { order: state.next, call }), next: state.next + 1 }
+          ? { ...state, calls: HashMap.set(state.calls, key, { order: known.value.order, call, step }) }
+          : { calls: HashMap.set(state.calls, key, { order: state.next, call, step }), next: state.next + 1 }
       }
       case "AgentReturned": {
         if (Option.isNone(known)) return state
@@ -63,7 +73,7 @@ export const AgentCalls: Fold<AgentCallsState, Event> = {
           ...(event.child === undefined ? {} : { child: event.child }),
           ...(event.status === undefined ? {} : { status: event.status }),
         }
-        return { ...state, calls: HashMap.set(state.calls, key, { order: known.value.order, call }) }
+        return { ...state, calls: HashMap.set(state.calls, key, { ...known.value, call }) }
       }
     }
   },
@@ -76,36 +86,17 @@ export const live = (state: AgentCallsState): ReadonlyArray<AgentCall> =>
     .map((entry) => entry.call)
     .filter((call) => call.status !== "completed" && call.status !== "error")
 
-/** `<role> <unit> r<N>`: the hand-back form. */
-const ROLE_FIRST = /^(?:planner|implementor|verifier) (\S+)/
-/** `<unit>[ rN] <role>[ rN][ (note)]`: a one-word lowercase slug, the role, and only a round and a note after it. */
-const ROLE_AFTER = /^([a-z0-9#][a-z0-9._#/-]*)(?: r\d+)? (?:planner|implementor|verifier)(?: r\d+)?(?: \([^()]*\))?$/
-const ROUND = /^r\d+$/
-
-/** The first group `pattern` captures in `text`, if it matches. */
-const captured = (pattern: RegExp, text: string): Option.Option<string> => Option.fromNullishOr(pattern.exec(text)?.[1])
-
-/**
- * The unit an orchestrate step's description names, in the skill's two forms:
- * `<role> <unit> r<N>`, or `<unit>[ rN] <role>[ rN][ (note)]`. The same
- * reading as orchestrate's described.ts, which the status domain may not
- * import; prose that only mentions a role names none.
- */
-export const stepUnit = (description: string): Option.Option<string> => {
-  const text = description.trim().replace(/\s+/g, " ")
-  return Option.orElse(captured(ROLE_FIRST, text), () => Option.filter(captured(ROLE_AFTER, text), (unit) => !ROUND.test(unit)))
-}
-
 /**
  * The session that owns a run: the one that started the latest step of one of
  * its `units` (a root owns a run once it starts one of its steps, as
  * orchestrate's idle.ts reads it), over every call the log recorded, live or
- * returned. None when no step of the run was started.
+ * returned. A step that names its run counts for that run alone. None when no
+ * step of the run was started.
  */
-export const runSession = (state: AgentCallsState, units: ReadonlyArray<string>): Option.Option<string> => {
+export const runSession = (state: AgentCallsState, run: string, units: ReadonlyArray<string>): Option.Option<string> => {
   const names = new Set(units)
   const steps = HashMap.toValues(state.calls)
-    .filter(({ call }) => Option.exists(stepUnit(call.description ?? ""), (unit) => names.has(unit)))
+    .filter(({ step }) => Option.exists(step.unit, (unit) => names.has(unit)) && Option.getOrElse(step.run, () => run) === run)
     .toSorted((left, right) => left.order - right.order)
   return Option.map(Option.fromNullishOr(steps.at(-1)), ({ call }) => call.sessionID)
 }

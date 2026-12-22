@@ -93,6 +93,17 @@ function latchOf(fields: Fields): Session["latch"] {
 
 const STATUSES = ["streaming", "running", "completed", "error"] as const
 
+/** A call's `step` field (mods/orchestrate/step.ts) as its row shows it, or no field where its input holds none. */
+export function stepShown(input: Call["input"]): Pick<Call, "step"> {
+  const fields = record(input.step)
+  const unit = string(fields.unit)
+  const round = number(fields.round)
+  const role = string(fields.role)
+  if (!unit || !present(round)) return {}
+  if (role) return { step: { role, unit, round } }
+  return { step: { unit, round } }
+}
+
 /** One tool a kernel cell called, from the kernel call's record (mods/kernel/operations.ts); undefined when it is not one. */
 function operation(value: unknown): Call | undefined {
   const fields = record(value)
@@ -105,6 +116,7 @@ function operation(value: unknown): Call | undefined {
     tool,
     status,
     input: record(fields.input),
+    ...stepShown(record(fields.input)),
     metadata: record(fields.metadata),
     ...(error === undefined ? {} : { error }),
   }
@@ -138,6 +150,7 @@ function part(value: unknown, step: number | undefined): Part | undefined {
     tool: string(fields.name) ?? "",
     status,
     input: record(state.input),
+    ...stepShown(record(state.input)),
     metadata,
     ...(error === undefined ? {} : { error }),
     ...(started === undefined ? {} : { started }),

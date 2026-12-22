@@ -30,7 +30,7 @@ const detachedAt = (path: string, head: string) => ({ ...MemoryRifts.clean(path,
 /** An implementor's start in `root` that hands back ready, waited out until its log reads ready in its round. */
 const implement = Effect.fn("Lanes.implement")(function* (run: Run, root: string, unit: string, round: number, description: string) {
   putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n`)
-  const answer = yield* run.probe(root, "subagent", { agent: "implementor", description, prompt: `${HAND_BACK} implementor ${unit} r${round}: ready ${requestName(round)}`, background: true })
+  const answer = yield* run.probe(root, "subagent", { agent: "implementor", step: { run: "repository", unit, round }, description, prompt: `${HAND_BACK} implementor ${unit} r${round}: ready ${requestName(round)}`, background: true })
   yield* run.world.until(run.settled, 60_000)
   yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get(unit)), (log) => log.state === "verify" && log.round === round), 30_000)
   return answer
@@ -44,7 +44,7 @@ seeded("L1: a lane reused for another unit is refused by lane and land and flagg
     expect(laned.error).toBe(false)
     // orchestrate lane marks the lane it makes, on its branch.
     expect(run.memory.rifts.marked.get(pathOf("billing"))).toBe("feat/billing")
-    const started = yield* implement(run, root, "billing", 1, `implementor billing r1 — Bill each seat once (lane: ${suffixOf(laned.text)})`)
+    const started = yield* implement(run, root, "billing", 1, `Bill each seat once (lane: ${suffixOf(laned.text)})`)
     expect(started.error).toBe(false)
     // Round 2 of the same unit: its lane is answered, nothing made.
     const again = yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "billing" })
@@ -76,10 +76,10 @@ seeded("L2: a purpose round-trips through the lane's branch description into the
     const root = yield* run.world.session(WORK)
     const made = yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "land-notices", purpose: "Land notices only when red" })
     expect(made.text).toContain("Purpose: Land notices only when red")
-    expect(made.text).toContain(`description: "implementor land-notices r1 — Land notices only when red (lane: ${pathOf("land-notices")})"`)
+    expect(made.text).toContain(`step: { run: "repository", unit: "land-notices", round: 1 }, description: "Land notices only when red (lane: ${pathOf("land-notices")})"`)
     expect(MemoryRifts.purposeOf(run.memory.rifts, pathOf("land-notices"))).toEqual(Option.some("Land notices only when red"))
-    // The described form starts the implementor and moves its log, as the plain one does.
-    yield* implement(run, root, "land-notices", 1, `implementor land-notices r1 — Land notices only when red (lane: ${pathOf("land-notices")})`)
+    // The form it answers starts the implementor and moves its log, as the plain one does.
+    yield* implement(run, root, "land-notices", 1, `Land notices only when red (lane: ${pathOf("land-notices")})`)
     expect(run.logs.get("land-notices")).toEqual({ state: "verify", round: 1 })
     const status = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(status.text).toContain(`lane ${pathOf("land-notices")} (branch feat/land-notices) — Land notices only when red`)
@@ -113,7 +113,7 @@ seeded("L3: a lane orchestrate lane did not make (Ergo's, in flight before the r
       expect.stringContaining("; it existed, so nothing was made."),
     ])
     expect(run.memory.rifts.marked.has(pathOf("ui-input"))).toBe(false)
-    yield* implement(run, root, "ui-input", 1, `implementor ui-input r1 (lane: ${pathOf("ui-input")})`)
+    yield* implement(run, root, "ui-input", 1, `(lane: ${pathOf("ui-input")})`)
     yield* verifyAndAccept(run, root, ["ui-input"])
     const status = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(status.text).toContain(`- ui-input: verify (accepted) · lane ${pathOf("ui-input")} (branch wf10/ui-hover-areas) · warning: it holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it, so it lands as asked.`)

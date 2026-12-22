@@ -13,7 +13,7 @@ let seq = 0
 const nextSeq = () => Effect.sync(() => ++seq)
 
 const start = (childID: string) =>
-  buildSubagentStartRecord({ sessionID: "ses_root", callID: CELL, childID, agent: Option.some("worker"), description: Option.none(), status: "running" }, nextSeq)
+  buildSubagentStartRecord({ sessionID: "ses_root", callID: CELL, childID, agent: Option.some("worker"), description: Option.none(), step: Option.none(), status: "running" }, nextSeq)
 const lane = (unit: string) =>
   buildUnitLaneRecord({ sessionID: "ses_root", callID: CELL, run: "run-1", unit, branch: "unit/" + unit, path: "/scratch/" + unit, purpose: Option.none() }, nextSeq)
 

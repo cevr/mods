@@ -71,7 +71,7 @@ seeded("INDEX1: after any sequence of record changes, the location's index entry
       // A unit's step from one root, once: lost work names its lane to that root.
       if (step === 3) {
         yield* run.probe(root, "orchestrate", { action: "lane", unit: "billing", purpose: "Bill each seat once" })
-        yield* run.probe(root, "subagent", { agent: "implementor", description: `implementor billing r1 (lane: ${LANE})`, prompt: `${HAND_BACK} implementor billing r1: ready ${READY}`, background: true })
+        yield* run.probe(root, "subagent", { agent: "implementor", step: { run: "repository", unit: "billing", round: 1 }, description: `(lane: ${LANE})`, prompt: `${HAND_BACK} implementor billing r1: ready ${READY}`, background: true })
         yield* run.world.until(run.settled, 60_000)
       }
       const seen = yield* agreed(since)

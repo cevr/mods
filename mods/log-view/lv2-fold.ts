@@ -217,8 +217,8 @@ const phaseOfTransition = (to: UnitMoves.Transition["to"]): string =>
     Match.orElse((phase) => phase),
   )
 
-const applyUnitTransition = (state: MutableFold, transition: UnitMoves.Transition, at: string): void => {
-  const run = Option.getOrElse(Option.fromUndefinedOr(state.unitRun.get(transition.unit)), () => Rec.REPOSITORY_RUN)
+const applyUnitTransition = (state: MutableFold, transition: UnitMoves.Transition, at: string, named: Option.Option<string> = Option.none()): void => {
+  const run = Option.getOrElse(Option.orElse(named, () => Option.fromUndefinedOr(state.unitRun.get(transition.unit))), () => Rec.REPOSITORY_RUN)
   const key = unitKey(run, transition.unit)
   const prev = Option.fromUndefinedOr(state.units.get(key))
   state.unitRun.set(transition.unit, run)
@@ -256,11 +256,10 @@ const applySubagentStart = (state: MutableFold, rec: typeof RecordMod.SubagentSt
     onSome: (agent) => ({ childID: rec.childID, agent, status: Option.getOrElse(Option.fromUndefinedOr(rec.status), () => "running") }),
   })
   state.subagents[rec.childID] = entry
-  const both = Option.all({ agent: Option.fromUndefinedOr(rec.agent), description: Option.fromUndefinedOr(rec.description) })
-  if (Option.isNone(both)) return
-  const transition = Option.fromUndefinedOr(UnitMoves.startOf(both.value.agent, both.value.description))
-  if (Option.isSome(transition)) {
-    applyUnitTransition(state, transition.value, Option.getOrElse(Option.fromUndefinedOr(rec.at), () => ""))
+  const step = Option.fromUndefinedOr(rec.step)
+  const transition = Option.flatMap(step, UnitMoves.startOf)
+  if (Option.isSome(step) && Option.isSome(transition)) {
+    applyUnitTransition(state, transition.value, Option.getOrElse(Option.fromUndefinedOr(rec.at), () => ""), Option.some(step.value.run))
   }
 }
 

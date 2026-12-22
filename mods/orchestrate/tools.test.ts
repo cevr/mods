@@ -36,7 +36,6 @@ import {
   laneBranchOf,
   laneDecision,
   laneNote,
-  lanePathOf,
   lanesOf,
   lanesRefusal,
   laneWarnings,
@@ -181,25 +180,20 @@ describe("the orchestrate tool's description", () => {
     expect(ORCHESTRATE_DESCRIPTION).not.toMatch(/machine|ledger|fold/)
   })
 
-  test("names the two subagent calls with their description forms", () => {
-    expect(paragraphs[headings.indexOf("implement")]).toContain('subagent({ agent: "implementor", description: "implementor <unit> r1 — <purpose> (lane: <path>)"')
-    expect(paragraphs[headings.indexOf("verify")]).toContain('subagent({ agent: "verifier", description: "verifier <batch> r1"')
+  test("names the two subagent calls with the step each one names", () => {
+    expect(paragraphs[headings.indexOf("implement")]).toContain('subagent({ agent: "implementor", step: { run: "<run>", unit: "<unit>", round: 1 }, description: "<purpose> (lane: <path>)"')
+    expect(paragraphs[headings.indexOf("verify")]).toContain('subagent({ agent: "verifier", step: { run: "<run>", unit: "<batch>", round: 1 }, description: "verify <batch>"')
   })
 
-  test("a lane's answer ends with the (lane: <path>) note its implementor's description takes; the note's reader takes the old (rift: <path>) too", () => {
+  test("a lane's answer ends with the (lane: <path>) note, after the call that starts its implementor with its step", () => {
     const lane: Lane = { path: "/code/.work/app/auth", branch: "run/auth", head: "abc1234", state: "clean" }
-    const answer = laneAnswer("auth", lane, true)
+    const answer = laneAnswer("run", "auth", lane, true)
     expect(answer.split("\n").slice(-2)).toEqual([
-      'Start its implementor: subagent({ agent: "implementor", description: "implementor auth r1 (lane: /code/.work/app/auth)", prompt, background: true }).',
+      'Start its implementor: subagent({ agent: "implementor", step: { run: "run", unit: "auth", round: 1 }, description: "auth (lane: /code/.work/app/auth)", prompt, background: true }).',
       "(lane: /code/.work/app/auth)",
     ])
     expect(laneNote(lane.path)).toBe("(lane: /code/.work/app/auth)")
     expect(answer).not.toContain("(rift:")
-    expect([lanePathOf(answer), lanePathOf("implementor auth r1 (rift: /code/.rifts/app/auth)"), lanePathOf("implementor auth r1 (Opus)")]).toEqual([
-      Option.some("/code/.work/app/auth"),
-      Option.some("/code/.rifts/app/auth"),
-      Option.none(),
-    ])
   })
 
   test("is at most 4,000 characters, with no line over 700", () => {
@@ -291,10 +285,10 @@ const textsOf = (random: () => number): ReadonlyArray<string> => {
     ...Option.toArray(inputRefusal(input)),
     ...Option.toArray(nameRefusal(input)),
     ...ACTIONS.map(parentRefusal),
-    laneAnswer(unit, lane, random() < 0.5),
+    laneAnswer("pc", unit, lane, random() < 0.5),
     landAnswer([], "Landed 1 workspace(s) as one push."),
     unverifiedRefusal([unit]),
-    verifyAnswer(`batch-${Math.floor(random() * 9)}`, lane, random() < 0.5, pick(["given", "origin"] as const, "origin")),
+    verifyAnswer("pc", `batch-${Math.floor(random() * 9)}`, lane, random() < 0.5, pick(["given", "origin"] as const, "origin")),
     NO_UNITS,
     statusAnswer(runs, lanes, workrift),
     statusAnswer(runs, lanes, workrift, accepted),
@@ -374,7 +368,7 @@ describe("every call an answer or a refusal names", () => {
       const lane = laneOf(unit, false)
       const lines = [
         ...units.map((name) => landCallOf([name])),
-        laneAnswer(unit, Option.match(purpose, { onNone: () => lane, onSome: (text) => ({ ...lane, purpose: text }) }), false),
+        laneAnswer("pc", unit, Option.match(purpose, { onNone: () => lane, onSome: (text) => ({ ...lane, purpose: text }) }), false),
       ]
       checkTexts(lines)
       const count = lines.flatMap(callsIn).length
@@ -529,7 +523,7 @@ describe("a lane is one unit's for its life, once orchestrate lane made it", () 
     expect(laneDecision("ui-input", "feat/ui-input", "ui-input", false, [stray])).toEqual({ found: stray })
     expect(laneWarnings("ui-input", stray, false)).toEqual([expect.stringContaining("orchestrate: warning: ui-input's lane /code/.work/app/ui-input holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it")])
     expect(laneWarnings("ui-input", stray, false)).toEqual([expect.stringContaining('orchestrate({ action: "lane", unit: "ui-hover-areas" })')])
-    expect(laneAnswer("ui-input", stray, false, laneWarnings("ui-input", stray, false)).split("\n")[0]).toContain("orchestrate: warning: ui-input's lane")
+    expect(laneAnswer("pc", "ui-input", stray, false, laneWarnings("ui-input", stray, false)).split("\n")[0]).toContain("orchestrate: warning: ui-input's lane")
     const strayAccepted = acceptedMapOf([["ui-input", stray]])
     for (const units of [["ui-input"], [{ unit: "ui-input", path: stray.path }]]) {
       const landed = resolveLand({ action: "land", units }, runs, [stray], false, strayAccepted)
@@ -633,15 +627,15 @@ describe("a lane's purpose", () => {
   })
 
   test("shows in the lane's answer, its implementor's description and status; a lane with none answers the hint", () => {
-    const answer = laneAnswer("land-notices", lane, true)
+    const answer = laneAnswer("pc", "land-notices", lane, true)
     expect(answer).toContain("Purpose: Land notices only when red")
-    expect(answer).toContain(`description: "implementor land-notices r1 — Land notices only when red (lane: ${lane.path})"`)
+    expect(answer).toContain(`step: { run: "pc", unit: "land-notices", round: 1 }, description: "Land notices only when red (lane: ${lane.path})"`)
     expect(answer.split("\n").at(-1)).toBe(`(lane: ${lane.path})`)
-    const bare = laneAnswer("land-notices", laneOf("land-notices", false), false)
+    const bare = laneAnswer("pc", "land-notices", laneOf("land-notices", false), false)
     expect(bare).toContain(purposeHint("land-notices"))
-    expect(bare).toContain(`description: "implementor land-notices r1 (lane: ${lane.path})"`)
+    expect(bare).toContain(`description: "land-notices (lane: ${lane.path})"`)
     expect(statusAnswer([{ name: "app", units: [{ unit: "land-notices", state: "implement" }] }], [lane], false)).toContain(`lane ${lane.path} (branch feat/land-notices) — Land notices only when red`)
-    expect(implementorDescriptionOf("land-notices", 2, lane)).toBe(`implementor land-notices r2 — Land notices only when red (lane: ${lane.path})`)
+    expect(implementorDescriptionOf("land-notices", lane)).toBe(`Land notices only when red (lane: ${lane.path})`)
   })
 })
 
@@ -664,7 +658,7 @@ describe("the naming rule warns, never refuses", () => {
   })
 
   test("the warnings head the lane's answer, which still makes the lane", () => {
-    const answer = laneAnswer("poll-entry-r2", laneOf("poll-entry-r2", false), true, namingWarnings("poll-entry-r2", []))
+    const answer = laneAnswer("pc", "poll-entry-r2", laneOf("poll-entry-r2", false), true, namingWarnings("poll-entry-r2", []))
     expect(answer.split("\n")[0]).toContain("orchestrate: warning: poll-entry-r2 ends in a round")
     expect(answer).toContain("; made now.")
   })

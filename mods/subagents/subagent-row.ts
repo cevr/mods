@@ -37,7 +37,7 @@
 //   opens, timed since it latched. A cancelled latch reads cancelled, a
 //   failed one failed.
 // The time is how long it has been in that state, not since it started.
-import { described as stepOf } from "@dotfiles/opencode-orchestrate/described"
+import { isStep } from "@dotfiles/opencode-orchestrate/described"
 import { canonical, firstSentence, lastHeard, lastSentence, liveCall, once, running, runningUpdate, sayings, waiting, waits } from "./activity.ts"
 import { unwrap } from "./envelope.ts"
 import type { Call, Family, Latch, Lifecycle, Message, Session } from "./family.ts"
@@ -452,18 +452,18 @@ export function latchUpdate(latch: Latch, timeZone?: string): string {
   return `${what} · opens ${sameDay ? "" : `${weekday(latch.opensAt, timeZone)} `}${clock(latch.opensAt, timeZone)}`
 }
 
-/** The agents that run role work asked of no particular agent: the worker the guard routes it to, or the general agent under the full-agent escape. */
-const LEAN = new Set(["worker", "general"])
-
 /**
- * The row's role and unit: the step the description names, when the child
- * runs as that role or as the worker or general agent (a session started
- * before the guard routed by the description), with the role word dropped
- * from the unit; else the agent and the whole description.
+ * The row's role and unit: the agent, and what its call's `step` names,
+ * `<unit> r<N>` with the description after it; an agent that is not a role (an
+ * agy worker) has the step's role in front. A call with no step is labelled by
+ * its description as written.
  */
-function roleAndUnit(agent: string, description: string): { readonly role: string; readonly unit?: string } {
-  const step = stepOf(description)
-  if (step && (step.role === agent || LEAN.has(agent))) return { role: step.role, unit: step.rest }
+function roleAndUnit(agent: string, description: string, step: Call["step"]): { readonly role: string; readonly unit?: string } {
+  if (step) {
+    const { role = "", unit, round } = step
+    const named = [role, `${unit} r${round}`].slice(Number(isStep(agent) || !role)).join(" ")
+    return { role: agent, unit: [named, description].filter((words) => words !== "").join(" — ") }
+  }
   return { role: agent, ...(description ? { unit: description } : {}) }
 }
 
@@ -561,7 +561,7 @@ function wordedRow(family: Family, options: ReadOptions): (placed: { readonly se
     const input = found.call?.input ?? {}
     const described = typeof input.description === "string" ? input.description.trim() : ""
     const agent = session.agent ?? stepAgent(session.messages) ?? (typeof input.agent === "string" ? input.agent : "subagent")
-    const { role, unit } = roleAndUnit(agent, described)
+    const { role, unit } = roleAndUnit(agent, described, found.call?.step)
     const model = modelName(session.model)
     const busy = session.time.busy ?? session.time.created
     const heard = lastHeard(session.messages)

@@ -4,6 +4,7 @@
 // round-trip byte-for-byte through encode/decode. Identity is deterministic and
 // idempotent from (callId, who, what).
 import { Option, Schema } from "effect"
+import { UnitStep } from "../orchestrate/step.ts"
 
 /** Who made the call: the session id and, for a subagent, its parent session id. */
 export const RecordWho = Schema.Struct({
@@ -161,8 +162,7 @@ export const SubagentStartRecord = Schema.Struct({
   parentID: Schema.optionalKey(Schema.String),
   agent: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
-  unit: Schema.optionalKey(Schema.String),
-  round: Schema.optionalKey(Schema.Number),
+  step: Schema.optionalKey(UnitStep),
   status: Schema.optionalKey(Schema.String),
   at: Schema.optionalKey(Schema.String),
 })

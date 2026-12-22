@@ -34,12 +34,17 @@ export const MAX_PATCH_CHARS = 4_000
 /** How an operation stands. */
 export type OperationStatus = "running" | "completed" | "error"
 
+type Scalar = string | number | boolean
+/** A `subagent` start's `step` as the call sent it (mods/orchestrate/step.ts): its role is said only for an agent that is none itself. */
+const SentStep = Schema.Struct({ role: Schema.optionalKey(Schema.Literals(["implementor", "verifier"])), run: Schema.String, unit: Schema.String, round: Schema.Number })
+const decodeSentStep = Schema.decodeUnknownOption(SentStep)
+
 /** One `tools.<name>(input)` call a cell made. */
 export interface Operation {
   readonly tool: string
   readonly status: OperationStatus
-  /** The input's scalar fields, strings cut to `MAX_INPUT_CHARS`. */
-  readonly input: Record<string, string | number | boolean>
+  /** The input's scalar fields, strings cut to `MAX_INPUT_CHARS`; a `subagent` start's `step` too, whose row names its unit by it. */
+  readonly input: Record<string, Scalar | typeof SentStep.Type>
   /** The head of the result's text, cut to `MAX_OUTPUT_CHARS`. */
   readonly output?: string
   /** Why it failed. */
@@ -61,15 +66,15 @@ const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0,
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-/** The input's scalar fields, as a row names the call by them. */
-export const briefInput = (input: unknown): Operation["input"] => {
+/** The input's scalar fields, as a row names the call by them, and a `subagent` start's step. */
+export const briefInput = (tool: string, input: unknown): Operation["input"] => {
   if (!isRecord(input)) return {}
-  const brief: Record<string, string | number | boolean> = {}
+  const brief: Record<string, Scalar> = {}
   for (const [key, value] of Object.entries(input)) {
     if (typeof value === "string") brief[key] = cut(value, MAX_INPUT_CHARS)
     else if (typeof value === "number" || typeof value === "boolean") brief[key] = value
   }
-  return brief
+  return Option.match(Option.filter(decodeSentStep(input.step), () => tool === "subagent"), { onNone: () => brief, onSome: (step) => ({ ...brief, step }) })
 }
 
 /** A result's text: a string, or the text items of its content. */
@@ -156,8 +161,13 @@ const decodeMetadataRecords = Schema.decodeUnknownOption(MetadataWithRecords)
 const SubagentLaunchInput = Schema.Struct({
   agent: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
+  step: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
 const decodeSubagentInput = Schema.decodeUnknownOption(SubagentLaunchInput)
+
+/** The start's step as its record keeps it (mods/log-view record.ts `SubagentStartRecord`): the role it runs as filled in. */
+const StartStep = Schema.Struct({ role: Schema.Literals(["implementor", "verifier"]), run: Schema.String, unit: Schema.String, round: Schema.Number })
+const decodeStartStep = Schema.decodeUnknownOption(StartStep)
 
 const SubagentLaunchMeta = Schema.Struct({
   sessionID: Schema.String,
@@ -171,6 +181,7 @@ const SubagentStartRecord = Schema.Struct({
   childID: Schema.String,
   agent: Schema.optionalKey(Schema.String),
   description: Schema.optionalKey(Schema.String),
+  step: Schema.optionalKey(StartStep),
   status: Schema.optionalKey(Schema.String),
 })
 type SubagentStartRecord = typeof SubagentStartRecord.Type
@@ -190,9 +201,13 @@ const subagentStartOf = (
       onNone: () => withAgent,
       onSome: (description): SubagentStartRecord => ({ ...withAgent, description }),
     })
-    return Option.match(readLaunchStatus(meta.status), {
+    const withStep = Option.match(Option.flatMap(parsedInput, ({ agent, step }) => decodeStartStep({ role: agent, ...step })), {
       onNone: () => withDesc,
-      onSome: (status): SubagentStartRecord => ({ ...withDesc, status }),
+      onSome: (step): SubagentStartRecord => ({ ...withDesc, step }),
+    })
+    return Option.match(readLaunchStatus(meta.status), {
+      onNone: () => withStep,
+      onSome: (status): SubagentStartRecord => ({ ...withStep, status }),
     })
   })
 
@@ -334,7 +349,7 @@ export const journal = (publish: (metadata: Record<string, unknown>) => Effect.E
   return {
     around: (tool, input, run, handle) =>
       Effect.flatMap(clockMs, (start) => {
-        const started: Operation = { tool, status: "running", input: briefInput(input) }
+        const started: Operation = { tool, status: "running", input: briefInput(tool, input) }
         const index = operations.length < MAX_OPERATIONS ? operations.push(started) - 1 : -1
         if (index < 0) dropped++
         for (const id of Option.toArray(Option.fromUndefinedOr(handle))) indexOf.set(id, index)

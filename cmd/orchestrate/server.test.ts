@@ -122,6 +122,12 @@ interface EditedAgent {
   request: { settings: { compactionWindow?: number; cacheTTL?: string } }
 }
 
+/** The step `call` gives a role's start that names none; a test about steps names another unit. */
+const STEP = { run: "given", unit: "given-by-the-harness", round: 1 }
+const ROLE_STARTS = new Set(["implementor", "verifier", "orchestrate-implementor", "orchestrate-verifier", "orchestrate-reviewer"])
+const readAsk = Schema.decodeUnknownOption(Schema.Struct({ agent: Schema.optionalKey(Schema.String), sessionID: Schema.optionalKey(Schema.String), step: Schema.optionalKey(Schema.Unknown) }))
+const hasGivenStep = Schema.is(Schema.Struct({ step: Schema.Struct({ unit: Schema.Literal(STEP.unit) }) }))
+
 interface HostEvent {
   readonly type: string
   readonly data: object
@@ -276,27 +282,46 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
       return handler === undefined ? Effect.die(new Error("no opener")) : handler(latch)
     }
 
-    /** One tool call through the `execute.before` hooks: the input the tool then runs with, or the refusal. */
-    const call = Effect.fn("OrchestrateServerTest.call")(function* (tool: string, sessionID: string, input: unknown = {}) {
-      const event: Record<string, unknown> = { tool, sessionID, agent: "build", messageID: "msg", id: "call", input }
+    /** `STEP` for a subagent call that runs as a role and names no step itself, in a test that is not about steps. */
+    const stepFor = <A>(tool: string, input: A) =>
+      Option.match(
+        readAsk(input).pipe(
+          Option.filter((ask) => tool === "subagent" && !("step" in ask)),
+          Option.flatMap(({ agent, sessionID }) =>
+            Option.orElse(Option.fromUndefinedOr(agent), () => Option.flatMap(Option.fromUndefinedOr(sessionID), (id) => Option.fromUndefinedOr(world.sessions?.[id]?.agent)))),
+          Option.filter((agent) => ROLE_STARTS.has(agent)),
+        ),
+        { onNone: () => ({}), onSome: () => ({ step: STEP }) },
+      )
+    const withoutGiven = <A>(from: A) => {
+      if (!hasGivenStep(from)) return from
+      return Object.fromEntries(Object.entries(from).filter(([key]) => key !== "step"))
+    }
+    /**
+     * One tool call through the `execute.before` hooks: the input the tool then runs with (without the step
+     * `stepFor` gave it), or the refusal.
+     */
+    const call = Effect.fn("OrchestrateServerTest.call")(function* (tool: string, sessionID: string, asked: unknown = {}) {
+      const event: Record<string, unknown> = { tool, sessionID, agent: "build", messageID: "msg", id: "call", input: asked }
+      if (Predicate.isObject(asked)) event.input = { ...asked, ...stepFor(tool, asked) }
       for (const hook of hooks["execute.before"] ?? []) {
         const exit = yield* Effect.exit(hook(event))
         if (exit._tag === "Failure") {
           const reason = exit.cause.reasons.find((item) => item._tag === "Fail")
-          return { refused: reason?._tag === "Fail" ? reason.error : undefined, input: event.input }
+          return { refused: reason?._tag === "Fail" ? reason.error : undefined, input: withoutGiven(event.input) }
         }
       }
-      return { refused: undefined, input: event.input }
+      return { refused: undefined, input: withoutGiven(event.input) }
     })
     /** A subagent call returning through the `execute.after` hooks. */
     const finish = Effect.fn("OrchestrateServerTest.finish")(function* (result: Record<string, unknown>) {
       const event = { tool: "subagent", sessionID: "root", agent: "build", messageID: "msg", id: "call", input: {}, ...result }
       for (const hook of hooks["execute.after"] ?? []) yield* hook(event)
     })
-    /** The log's lines without their wall-clock times, which are checked once. */
+    /** The log's lines without the step `stepFor` gave, and without their wall-clock times, which are checked once. */
     const logged = () => {
       for (const line of lines) expect(Number.isFinite(Date.parse(line.at))).toBe(true)
-      return lines.map(({ at: _, ...line }) => JSON.stringify(line))
+      return lines.map(({ at: _, ...line }) => JSON.stringify(withoutGiven(line)))
     }
     /** The session ends its turn with nothing pending: the host's `experimental.idle` hook, with what still runs for it. */
     const idle = Effect.fn("OrchestrateServerTest.idle")(function* (sessionID: string, background: ReadonlyArray<unknown> = []) {
@@ -423,7 +448,7 @@ describe("the guard", () => {
           expect((yield* plugin.call("subagent", "root", { agent: "verifier", model: named })).input).toEqual({ agent: "verifier", model: `anthropic/claude-opus-5-5#${runs}` })
         // A described role too; a variant the model does not offer is left for the host to refuse; a model named
         // without its provider gets it.
-        const described = { agent: "general", model: "anthropic/claude-opus-5-5", description: "pkg-lower implementor r2" }
+        const described = { agent: "general", model: "anthropic/claude-opus-5-5", description: "Lower the package", step: { role: "implementor", run: "pc", unit: "pkg-lower", round: 2 } }
         expect((yield* plugin.call("subagent", "root", described)).input).toEqual({ ...described, agent: "implementor", model: "anthropic/claude-opus-5-5#medium" })
         expect((yield* plugin.call("subagent", "root", { agent: "worker", model: "anthropic/claude-opus-5-5#low" })).input).toEqual({ agent: "worker", model: "anthropic/claude-opus-5-5#low" })
         expect((yield* plugin.call("subagent", "root", { agent: "implementor", model: "claude-opus-5-5#high" })).input).toEqual({ agent: "implementor", model: "anthropic/claude-opus-5-5#high" })
@@ -485,10 +510,10 @@ describe("the guard", () => {
     scenario(
       Effect.gen(function* () {
         const plugin = yield* start({ now: WEDNESDAY }, { model: { providerID: "anthropic", id: "claude-opus" }, variants: ["medium"] })
-        const input = { agent: "general", description: "closure-flake verifier r1 (Opus)", prompt: "x", background: true }
+        const input = { agent: "general", description: "Look at the flake", step: { role: "verifier", run: "pc", unit: "closure-flake", round: 1 }, prompt: "x", background: true }
         expect((yield* plugin.call("subagent", "root", input)).input).toEqual({ ...input, agent: "verifier", model: "anthropic/claude-opus#medium" })
         expect(plugin.logged()).toEqual([
-          '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"general","agent":"verifier","reason":"described","model":"anthropic/claude-opus#medium","background":true,"description":"closure-flake verifier r1 (Opus)","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
+          '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"general","agent":"verifier","reason":"described","model":"anthropic/claude-opus#medium","background":true,"description":"Look at the flake","step":{"role":"verifier","run":"pc","unit":"closure-flake","round":1},"pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
         ])
       }),
     ))
@@ -532,7 +557,7 @@ describe("the guard", () => {
         expect(lowered.input).toMatchObject({ model: "anthropic/claude-opus#medium" })
         expect((yield* offers.runTool(lowered.input)).content).toContain("this worker runs on anthropic/claude-opus#medium at medium effort, not max: a worker runs at max only when")
         const NOTE =
-          "orchestrate: this worker runs on anthropic/claude-opus at the model's default effort, not max: a worker runs at max only when its description ends `(mechanical)`. Bulk model work (a critique of many images, a sweep) is a script, not a worker at max."
+          "orchestrate: this worker runs on anthropic/claude-opus at the model's default effort, not max: a worker runs at max only when its start says `mechanical: true`. Bulk model work (a critique of many images, a sweep) is a script, not a worker at max."
         // The root session runs at max, so a worker that names no model inherits it.
         const plugin = yield* start({ now: WEDNESDAY }, { model: { providerID: "anthropic", id: "claude-opus", variant: "max" }, variants: ["high", "max"] })
         const inherited = yield* plugin.call("subagent", "root", { agent: "general", description: "Critique the stills", prompt: "x" })
@@ -542,12 +567,12 @@ describe("the guard", () => {
         expect(answer.output).toMatchObject({ note: NOTE, model: "anthropic/claude-opus" })
         const asked = yield* plugin.call("subagent", "root", { agent: "worker", description: "Check the export", prompt: "x", model: "anthropic/claude-opus#max" })
         expect((asked.input as { model?: string }).model).toBe("anthropic/claude-opus")
-        const mechanical = yield* plugin.call("subagent", "root", { description: "Rename the rows (mechanical)", prompt: "x" })
+        const mechanical = yield* plugin.call("subagent", "root", { description: "Rename the rows", mechanical: true, prompt: "x" })
         expect((mechanical.input as { model?: string }).model).toBeUndefined()
         expect(plugin.logged()).toEqual([
           '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"general","agent":"worker","reason":"general","model":"anthropic/claude-opus","description":"Critique the stills","lowered":"max","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
           '{"kind":"call","sessionID":"root","callID":"call","from":"build","asked":"worker","agent":"worker","reason":"kept","model":"anthropic/claude-opus","description":"Check the export","lowered":"max","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
-          '{"kind":"call","sessionID":"root","callID":"call","from":"build","agent":"worker","reason":"untyped","description":"Rename the rows (mechanical)","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
+          '{"kind":"call","sessionID":"root","callID":"call","from":"build","agent":"worker","reason":"untyped","description":"Rename the rows","pace":{"ok":true,"measured":false,"reason":"provider is not pooled"}}',
         ])
       }),
     ))
@@ -1127,7 +1152,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
   const verifying = [
     { start: { agent: "verifier" }, saved: "verifier" },
     { start: { agent: "orchestrate-reviewer" }, saved: "orchestrate-reviewer" },
-    { start: { agent: "worker", description: "verifier matrix r1" }, saved: "verifier" },
+    { start: { agent: "worker", description: "Check the matrix", step: { role: "verifier", run: "pc", unit: "matrix", round: 1 } }, saved: "verifier" },
   ]
   const requests = [
     { input: {}, saved: SOL_MODEL, refused: false },
@@ -1242,7 +1267,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
       Effect.gen(function* () {
         const asked: Array<string> = []
         const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered, codex: admits(asked), pool: held })
-        const call = yield* plugin.call("subagent", "root", { agent: "implementor", description: "pkg-lower implementor (mechanical)", prompt: "x" })
+        const call = yield* plugin.call("subagent", "root", { agent: "implementor", description: "Lower the package", mechanical: true, prompt: "x" })
         expect(call.input).toMatchObject({ model: "anthropic/claude-opus#medium", sessionID: "ses_latched1" })
         expect(asked).toEqual([])
       }),
@@ -1260,7 +1285,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
         const codexHeld = (): Pace => ({ ok: false, measured: true, reason: "the Codex 5h window is full", retryAt: now + 600_000 })
         const held = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered, codex: codexHeld })
         expect((yield* held.call("subagent", "root", { agent: "implementor", model: "openai/gpt-6.1-sol#high", prompt: "x" })).input).toMatchObject({ model: "openai/gpt-6.1-sol#high", sessionID: "ses_latched1" })
-        expect(held.kept.map((each) => each.context)).toEqual([{ reason: "kept", named: true }])
+        expect(held.kept.map((each) => each.context)).toEqual([{ reason: "kept", named: true, step: { role: "implementor", ...STEP } }])
         const later = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered })
         expect(yield* later.open(implementorLatch("openai/gpt-6.1-sol#high", { reason: "kept", named: true }))).toEqual({ outcome: "opened" })
         expect(later.ran).toMatchObject([{ input: { model: "openai/gpt-6.1-sol#high" } }])
@@ -1377,7 +1402,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
         const call = yield* plugin.call("subagent", "root", { agent: "verifier", model: "anthropic/claude-opus-4", prompt: "x" })
         expect(call.input).toMatchObject({ model: "anthropic/claude-opus-4", sessionID: "ses_latched1" })
         expect(asked).toEqual([])
-        expect(plugin.kept[0]!.context).toEqual({ reason: "kept" })
+        expect(plugin.kept[0]!.context).toEqual({ reason: "kept", step: { role: "verifier", ...STEP } })
       }),
     ))
 
@@ -1386,15 +1411,15 @@ describe("a held start latches on its own model; Codex never implements", () => 
       Effect.gen(function* () {
         const asked: Array<string> = []
         const plugin = yield* start({ now: WEDNESDAY }, { model, variants: ["medium"], others: codexOffered, codex: admits(asked), pool: held })
-        const call = yield* plugin.call("subagent", "root", { agent: "verifier", model: "anthropic/claude-opus", description: "verifier sso r1", prompt: "x" })
-        expect(call.input).toEqual({ agent: "verifier", description: "verifier sso r1", prompt: "x", model: "anthropic/claude-opus#medium", sessionID: "ses_latched1" })
+        const call = yield* plugin.call("subagent", "root", { agent: "verifier", model: "anthropic/claude-opus", description: "Check sso", prompt: "x" })
+        expect(call.input).toEqual({ agent: "verifier", description: "Check sso", prompt: "x", model: "anthropic/claude-opus#medium", sessionID: "ses_latched1" })
         expect(asked).toEqual([])
-        expect(plugin.kept[0]?.context).toEqual({ reason: "kept" })
+        expect(plugin.kept[0]?.context).toEqual({ reason: "kept", step: { role: "verifier", ...STEP } })
         expect(plugin.logged()[0]).toContain('"kind":"latched"')
         // A role naming its own model latches as an unnamed start does, and the latch keeps the reason.
         const both = yield* start({ now: WEDNESDAY }, { model, others: codexOffered, codex: () => ({ ok: false, measured: true, reason: "5h pace", retryAt: now + 900_000 }), pool: held })
         yield* both.call("subagent", "root", { agent: "implementor", model: "claude-opus", prompt: "x" })
-        expect(both.kept[0]!.context).toEqual({ reason: "model-dropped" })
+        expect(both.kept[0]!.context).toEqual({ reason: "model-dropped", step: { role: "implementor", ...STEP } })
       }),
     ), hangGuard("short-fixture"))
 
@@ -1816,7 +1841,7 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
       expect(called.refused).toBeUndefined()
       yield* plugin.finish({ input, status: "completed", result: { metadata: { sessionID: child, status: "running" } } })
     })
-  const verifier = (batch: string) => ({ agent: "verifier", description: `verifier ${batch} r1`, prompt: "v", background: true })
+  const verifier = (batch: string) => ({ agent: "verifier", step: { run: "pc", unit: batch, round: 1 }, description: "Verify it", prompt: "v", background: true })
 
   test("a root that runs units is told its status, its ledger and the re-read once per compaction; a subagent and a root that runs none are not", () =>
     scenario(
@@ -1856,7 +1881,7 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
     scenario(
       Effect.gen(function* () {
         const plugin = yield* start({ now: WEDNESDAY }, { sessions: steps({ ses_a: { agent: "implementor" }, ses_v: { agent: "verifier" }, ses_w: { agent: "verifier" } }) })
-        yield* begin(plugin, { agent: "implementor", description: "implementor alpha r1 (folds: beta/M1) (departs: owner)", prompt: "go", background: true }, "ses_a")
+        yield* begin(plugin, { agent: "implementor", step: { run: "pc", unit: "alpha", round: 1 }, description: "alpha (folds: beta/M1) (departs: owner)", prompt: "go", background: true }, "ses_a")
         expect((yield* plugin.call("work", "root", { action: "land", workspaces: ["alpha"] })).refused).toBeUndefined()
         yield* begin(plugin, verifier("batch-1"), "ses_v")
         yield* begin(plugin, verifier("alpha"), "ses_w")
@@ -1885,7 +1910,7 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
         const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet })
         yield* begin(plugin, verifier("batch-1"), "ses_v")
         yield* plugin.idle("ses_v")
-        yield* begin(plugin, { agent: "implementor", description: "implementor alpha r1", prompt: "go", background: true }, "ses_i")
+        yield* begin(plugin, { agent: "implementor", step: { run: "pc", unit: "alpha", round: 1 }, description: "Build it", prompt: "go", background: true }, "ses_i")
         yield* plugin.idle("ses_i")
         yield* begin(plugin, verifier("batch-2"), "ses_w")
         yield* plugin.idle("ses_w")
@@ -1903,9 +1928,9 @@ describe("a verifier's verdict and a root's compaction, with no machine", () => 
         const retryAt = Date.parse("2026-12-02T18:00:00Z")
         const plugin = yield* start({ now: WEDNESDAY }, { sessions, fleet, model: { providerID: "anthropic", id: "claude-opus" }, pool: { anthropic: { ok: false, measured: true, reason: "over the weekly line", retryAt } } })
         const asks = [
-          { agent: "agy", description: "verifier batch-5 r1", prompt: "verify it", background: true },
-          { agent: "agy", description: "implementor alpha r1 — build it (lane: /x/alpha)", prompt: "build it", background: true },
-          { agent: "agy", description: "planner routing r1 — a routing plan", prompt: "plan it", background: true },
+          { agent: "agy", step: { role: "verifier", run: "pc", unit: "batch-5", round: 1 }, description: "Verify it", prompt: "verify it", background: true },
+          { agent: "agy", step: { role: "implementor", run: "pc", unit: "alpha", round: 1 }, description: "build it (lane: /x/alpha)", prompt: "build it", background: true },
+          { agent: "agy", description: "A routing plan", prompt: "plan it", background: true },
         ]
         const called = []
         for (const ask of asks) called.push(yield* plugin.call("subagent", "root", ask))

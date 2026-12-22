@@ -5,7 +5,7 @@
 import { Array as Arr, Option } from "effect"
 import { DigestEvent, digestLineOf, VERSION } from "@dotfiles/opencode-digest/event"
 import { findingsRowsOf, type Lane } from "./tools.ts"
-import { stepOf } from "./step.ts"
+import type { UnitStep } from "./step.ts"
 import { handBackOf } from "./unit-moves.ts"
 
 /** Where a run is: its host, its repository's name and, when the run tables know it, its run dir. */
@@ -31,14 +31,8 @@ export const laneFacts = (root: string, unit: string, lane: Lane, place: Place, 
   }),
 ]
 
-/** A step's call description: `<role> <unit> r<N>`. */
-const STEP = /^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+)\b/
-
-/** A role's start, from its call's description; none for a call that is not a step's. */
-export const startFact = (root: string, session: string, agent: string, description: string, t: number): Option.Option<DigestEvent> =>
-  Option.flatMap(Option.fromNullishOr(STEP.exec(description.trim())), ([, role = "", unit = "", round = "0"]) =>
-    Option.liftPredicate(DigestEvent.cases.Start.make({ v: VERSION, t, root, session, role, unit, round: Number(round) }), () => Option.contains(stepOf(agent, Option.some(description)), role)),
-  )
+/** A role's start, from its call's step. */
+export const startFact = (root: string, session: string, { role, unit, round }: UnitStep, t: number): DigestEvent => DigestEvent.cases.Start.make({ v: VERSION, t, root, session, role, unit, round })
 
 /** The round a hand-back line names: `r<N>` after its unit. */
 const roundOf = (words: string): number =>

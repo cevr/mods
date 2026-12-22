@@ -54,7 +54,7 @@ seeded("a land through the work tool and one through orchestrate land each claim
       expect(read.text.split("\n").map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual(["commitments: 2", "land-by-orchestrate [held]", "land-by-work [held]"])
       const worked = yield* run.probe(root, "work", { action: "land", workspaces: [byWork] })
       expect(worked.text).toStartWith("Landed 1 workspace(s) as one push")
-      yield* implement(run, root, "land-by-orchestrate", 1, "implementor land-by-orchestrate r1", "ready")
+      yield* implement(run, root, "land-by-orchestrate", 1, "land-by-orchestrate", "ready")
       yield* verifyAndAccept(run, root, ["land-by-orchestrate"])
       const orchestrated = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["land-by-orchestrate"] })
       expect(orchestrated.error).toBe(false)

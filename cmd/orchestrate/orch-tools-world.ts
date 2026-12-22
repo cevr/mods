@@ -8,7 +8,6 @@
 import { Array as Arr, Effect, Layer, Match, Option, Order, Schema } from "effect"
 import type { Asked } from "@dotfiles/opencode-orchestrate/memory/fleet"
 import type * as MemoryMainLine from "@dotfiles/opencode-orchestrate/memory/main-line"
-import { lanePathOf } from "@dotfiles/opencode-orchestrate/tools"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import { batchFindingsName, requestName, roundOf } from "@dotfiles/opencode-orchestrate/run-docs"
@@ -426,8 +425,11 @@ export type Run = Effect.Success<ReturnType<typeof boot>>
 export const ORCHESTRATE = "orchestrate"
 export const FINDINGS = "/nonexistent/loop-probe-x/batch-findings.md"
 
-/** The workspace a lane's answer ends with: its `(lane: <path>)` (tools.ts `lanePathOf`, which takes the old `(rift: <path>)` too). */
-export const suffixOf = (answer: string): string => Option.getOrElse(lanePathOf(answer), () => "")
+/** The workspace a lane's answer ends with: its `(lane: <path>)` line. */
+export const suffixOf = (answer: string): string => {
+  const last = answer.trimEnd().split("\n").at(-1) ?? ""
+  return Option.getOrElse(Option.map(Option.liftPredicate(last, (line) => line.startsWith("(lane: ")), (line) => line.slice("(lane: ".length, -1)), () => "")
+}
 
 /** The run the world's ledger holds `unit` in (its lane opened it there), else the run the status script lists. */
 export const runHoldingIn = (run: Run, unit: string): string =>
@@ -515,7 +517,7 @@ export const implement = Effect.fn("OrchTools.implement")(function* (
   yield* opened(run, unit)
   if (verdict === "ready") putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n`)
   const prompt = promptOf(verdict, "Work on it.", `implementor ${unit} r${round}: ${verdict} ${requestName(round)}`)
-  const answer = yield* run.probe(root, "subagent", { agent: "implementor", description, prompt, background: true })
+  const answer = yield* run.probe(root, "subagent", { agent: "implementor", step: { run: RUN, unit, round }, description, prompt, background: true })
   yield* run.world.until(run.settled, 60_000)
   if (!answer.error) yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get(unit)), (log) => log.state === expected.state && log.round === expected.round), 30_000)
   return answer

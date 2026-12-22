@@ -36,7 +36,7 @@ The owner's standing rule, "nothing is hard", reaches every orchestrate role age
 
 - **Real:** `tests/idle-root.test.ts` (a real root starts an implementor from the plugin's role agents); the prompts' words are checked in dotfiles, beside the orchestrate skill they come from.
 
-1. **Start a role.** Type `verify: call subagent {"agent":"implementor","description":"implementor alpha r1","prompt":"verify: say alpha ready"}`, Enter. Wait for `alpha ready`.
+1. **Start a role.** Type `verify: call subagent {"agent":"implementor","step":{"run":"repository","unit":"alpha","round":1},"description":"Build alpha","prompt":"verify: say alpha ready"}`, Enter. Wait for `alpha ready`.
 2. **Proof.** Snapshot after step 1 into `$EVIDENCE/nothing-is-hard-rule/`. The TUI does not show a request's system prompt: the Real check reads it from the requests the scripted model receives.
 
 ## Gotchas

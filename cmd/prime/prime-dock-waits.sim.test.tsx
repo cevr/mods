@@ -17,13 +17,15 @@ App.bootTest(BOOT)
 const GO = "Start the units."
 const STARTED = "The units are on it."
 const brief = (unit: string) => `Brief for ${unit}.`
+const stepOn = (agent: string, unit: string) =>
+  Option.match(Option.liftPredicate(agent, (each) => each === "implementor"), { onNone: () => ({}), onSome: () => ({ step: { run: "repository", unit, round: 1 } }) })
 const start = (id: string, agent: string, description: string, unit: string) =>
-  subagent({ id, input: { agent, description, prompt: brief(unit), background: true }, title: unit, agent, model: MODEL_REF })
+  subagent({ id, input: { agent, ...stepOn(agent, unit), description, prompt: brief(unit), background: true }, title: unit, agent, model: MODEL_REF })
 
 const model: Model = ({ text: prompt, step }) => {
   if (prompt === GO)
-    return [[start("call_parse", "implementor", "implementor parse r1 — parse (lane: /w/.work/mods/parse)", "parse"), start("call_pool", "implementor", "implementor pool r1 — pool (lane: /w/.work/mods/pool)", "pool")], [text(STARTED)]][step] ?? []
-  if (prompt.includes(brief("parse"))) return [[start("call_scan", "worker", "worker scan r1 — read the parser", "scan")], [text("Scan is on it.")]][step] ?? []
+    return [[start("call_parse", "implementor", "parse (lane: /w/.work/mods/parse)", "parse"), start("call_pool", "implementor", "pool (lane: /w/.work/mods/pool)", "pool")], [text(STARTED)]][step] ?? []
+  if (prompt.includes(brief("parse"))) return [[start("call_scan", "worker", "scan", "scan")], [text("Scan is on it.")]][step] ?? []
   if (step !== 0) return []
   return Option.match(Option.fromUndefinedOr(["scan", "pool"].find((unit) => prompt.includes(brief(unit)))), {
     onNone: () => [text("Done.")],

@@ -138,12 +138,17 @@ export type Part = Words | Call
 /** Words the model wrote or thought, with when, if the data says (the reasoning's end, else its step's). */
 export type Words = { readonly type: "words"; readonly text: string; readonly at?: number }
 
+/** The step of a unit a subagent call starts, as its row shows it. */
+export type StepShown = { readonly role?: string; readonly unit: string; readonly round: number }
+
 /** A tool call, by the name the model called it. */
 export type Call = {
   readonly type: "call"
   readonly tool: string
   readonly status: "streaming" | "running" | "completed" | "error"
   readonly input: Readonly<Record<string, unknown>>
+  /** The input's `step`, when it holds one (a subagent call of an orchestrate role). */
+  readonly step?: StepShown
   readonly metadata: Readonly<Record<string, unknown>>
   /** A failed call's error message. */
   readonly error?: string

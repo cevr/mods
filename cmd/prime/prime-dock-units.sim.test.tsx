@@ -33,15 +33,16 @@ const STARTED = "The units are on it."
 const LANDED = "It landed."
 const LANE = "/w/.work/mods/retired-unit"
 const DIRECT = "/w/.work/mods/direct-unit"
-const AGENTS = [
+type Started = { readonly id: string; readonly agent: string; readonly step?: { readonly run: string; readonly unit: string; readonly round: number }; readonly description: string; readonly brief: string; readonly says: string }
+const AGENTS: ReadonlyArray<Started> = [
   // Started in this order, so the dock (the newest first) lists dock-routes, batch-7, then the explorers, the newest first.
   ...Array.from({ length: 6 }, (_, at) => ({ id: `call_g${at}`, agent: "general", description: `Explore parser ${at + 1}`, brief: `Brief G${at}.`, says: `reading parser ${at + 1}` })),
   { id: "call_f", agent: "general", description: "Check the logs", brief: "Brief F.", says: "" },
-  { id: "call_d", agent: "implementor", description: `implementor direct-unit r1 — done work (lane: ${DIRECT})`, brief: "Brief D.", says: "" },
-  { id: "call_r", agent: "implementor", description: `implementor retired-unit r1 — done work (lane: ${LANE})`, brief: "Brief R.", says: "" },
-  { id: "call_v", agent: "verifier", description: "verifier batch-7 r1", brief: "Brief V.", says: "reading the batch" },
-  { id: "call_a", agent: "implementor", description: "implementor dock-routes r1 — the units (lane: /w/.work/mods/dock-routes)", brief: "Brief A.", says: "running bun test" },
-  { id: "call_b", agent: "implementor", description: "implementor dock-routes r1 — the height (lane: /w/.work/mods/dock-routes)", brief: "Brief B.", says: "writing the law" },
+  { id: "call_d", agent: "implementor", step: { run: "repository", unit: "direct-unit", round: 1 }, description: `done work (lane: ${DIRECT})`, brief: "Brief D.", says: "" },
+  { id: "call_r", agent: "implementor", step: { run: "repository", unit: "retired-unit", round: 1 }, description: `done work (lane: ${LANE})`, brief: "Brief R.", says: "" },
+  { id: "call_v", agent: "verifier", step: { run: "repository", unit: "batch-7", round: 1 }, description: "batch-7", brief: "Brief V.", says: "reading the batch" },
+  { id: "call_a", agent: "implementor", step: { run: "repository", unit: "dock-routes", round: 1 }, description: "the units (lane: /w/.work/mods/dock-routes)", brief: "Brief A.", says: "running bun test" },
+  { id: "call_b", agent: "implementor", step: { run: "repository", unit: "dock-routes", round: 1 }, description: "the height (lane: /w/.work/mods/dock-routes)", brief: "Brief B.", says: "writing the law" },
 ]
 
 /** The kernel call's metadata for a cell that ran `await tools.work({ action: "land" })`: the journal's own record of it (`landCell`). */
@@ -60,7 +61,7 @@ const landCell = Effect.gen(function* () {
 const model: Model = ({ text: prompt, step }) => {
   if (prompt === GO)
     return [
-      AGENTS.map((each) => subagent({ id: each.id, input: { agent: each.agent, description: each.description, prompt: each.brief, background: true }, title: each.description, agent: each.agent, model: MODEL_REF })),
+      AGENTS.map((each) => subagent({ id: each.id, input: { agent: each.agent, ...Option.match(Option.fromUndefinedOr(each.step), { onNone: () => ({}), onSome: (step) => ({ step }) }), description: each.description, prompt: each.brief, background: true }, title: each.description, agent: each.agent, model: MODEL_REF })),
       [text(STARTED)],
     ][step] ?? []
   if (prompt === LAND)

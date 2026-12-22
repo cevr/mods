@@ -51,7 +51,7 @@ const linesOf = (steps: Readonly<Record<string, ReadonlyArray<string>>>): Readon
       agent: "implementor",
       reason: "described",
       child: `${sessionID}-${index}`,
-      description: `implementor ${unit} r1`,
+      step: { role: "implementor", run: "repository", unit, round: 1 },
     })),
   )
 

@@ -34,7 +34,7 @@ export const layer = Layer.effect(
           listed.runs.map((run) => {
             const units = unitsOf(run.table)
             const row = { name: run.name, ...(run.dir === undefined ? {} : { dir: run.dir }), units }
-            const session = Option.flatMap(Result.getSuccess(calls), (state) => runSession(state, units.map((unit) => unit.unit)))
+            const session = Option.flatMap(Result.getSuccess(calls), (state) => runSession(state, run.name, units.map((unit) => unit.unit)))
             return Option.match(session, { onNone: () => row, onSome: (owner) => ({ ...row, session: owner }) })
           }),
         )

@@ -20,7 +20,7 @@ import * as Plugins from "../../sim/plugins.ts"
 import { below, generator } from "../../sim/runtime.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
-import { SIM_OPUS } from "./models.fixture.ts"
+import { SIM_OPUS, stepFor } from "./models.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/orchestrate-faults.sim.test.ts")
 
@@ -66,7 +66,7 @@ const commandsOf = (seed: number): ReadonlyArray<Command> => {
   return [...Array.from({ length: count - 1 }, () => commandOf(below(random, 12), random)), { type: "call", asked: below(random, ASKED.length) }]
 }
 
-const SubagentInput = Schema.fromJsonString(Schema.Struct({ agent: Schema.optional(Schema.String), description: Schema.String, prompt: Schema.String }))
+const SubagentInput = Schema.fromJsonString(Schema.Struct({ agent: Schema.optional(Schema.String), step: Schema.optional(Schema.Struct({ run: Schema.String, unit: Schema.String, round: Schema.Number })), description: Schema.String, prompt: Schema.String }))
 
 /** The root's model: its `call` task makes that one subagent call, then closes; a child answers its task. */
 const model: World.Script = (request) => {
@@ -132,7 +132,7 @@ const run = (seed: number, check: (outcome: { readonly admitted: boolean; readon
       if (command.type === "restart") yield* world.restart
       if (command.type === "call") {
         const { asked, role } = ASKED[command.asked] ?? ASKED[0]
-        const input = { description: "Faults task", prompt: "faults: the child task", ...Option.match(asked, { onNone: () => ({}), onSome: (agent) => ({ agent }) }) }
+        const input = { description: "Faults task", prompt: "faults: the child task", ...Option.match(asked, { onNone: () => ({}), onSome: (agent) => ({ agent }) }), ...stepFor(role, "faults") }
         const root = yield* world.session(WORK)
         yield* world.prompt(root, `${CALL}${Schema.encodeSync(SubagentInput)(input)}`)
         // The pace's own timeout is 8 s; a minute is room for the call, the child's turn and the root's close.

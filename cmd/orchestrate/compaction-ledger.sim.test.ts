@@ -35,7 +35,7 @@ const runs = (fails: boolean) => {
   return ledger
 }
 
-const IMPLEMENT = { agent: "implementor", description: "implementor alpha r1", prompt: "Implement alpha.", background: true }
+const IMPLEMENT = { agent: "implementor", step: { run: "repository", unit: "alpha", round: 1 }, description: "alpha", prompt: "Implement alpha.", background: true }
 const HAND_BACK = "implementor alpha r1: ready request-1"
 const QUEUED = { set: [{ id: "land-alpha", text: "Land alpha", state: "next" }, { id: "old", text: "Old thing", state: "done" }] }
 const STARTED = "Started alpha's implementor."

@@ -1,33 +1,9 @@
 [
   {
-    "file": "mods/orchestrate/described.ts",
-    "source": "/^r\\d+$/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/orchestrate/described.ts",
-    "source": "/^([a-z0-9#][a-z0-9._#/-]*)((?: r\\d+)?) (implementor|verifier)((?: r\\d+)?)((?: \\([^()]*\\))?)$/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/orchestrate/described.ts",
-    "source": "/\\s+/g",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
     "file": "mods/orchestrate/digest.ts",
     "source": "/\\/+$/",
     "why": "trims a path's trailing slash: a path field, not run state",
     "until": "stays"
-  },
-  {
-    "file": "mods/orchestrate/digest.ts",
-    "source": "/^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+)\\b/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/digest.ts",
@@ -154,12 +130,6 @@
     "source": "/\\/+$/",
     "why": "trims a path's trailing slash: a path field, not run state",
     "until": "stays"
-  },
-  {
-    "file": "mods/orchestrate/idle.ts",
-    "source": "/\\s+/",
-    "why": "reads the unit from the rest of a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/idle.ts",
@@ -325,12 +295,6 @@
   },
   {
     "file": "mods/orchestrate/role.ts",
-    "source": "/\\(mechanical\\)\\s*$/i",
-    "why": "reads the `(mechanical)` note in a `subagent` call's description: replaced by the call's `mechanical` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/orchestrate/role.ts",
     "source": "/^gpt-/i",
     "why": "tells a GPT model by its id: a field of a model reference, not run state",
     "until": "stays"
@@ -406,12 +370,6 @@
     "source": "/[a-z]{4,}/",
     "why": "validates or shapes a field of tool input (a unit slug, a lane name, the `orchestrate:` prefix of the tool's own words): validating a field",
     "until": "stays"
-  },
-  {
-    "file": "mods/orchestrate/tools.ts",
-    "source": "/\\((?:lane|rift): ([^)]+)\\)/",
-    "why": "reads the lane's path from a `subagent` call's description: only tests use it, deleted once the call has a `step` field",
-    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/tools.ts",
@@ -493,18 +451,6 @@
   },
   {
     "file": "mods/orchestrate/unit-moves.ts",
-    "source": "/^[a-z0-9][a-z0-9._-]*$/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/orchestrate/unit-moves.ts",
-    "source": "/^r(\\d+)$/i",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/orchestrate/unit-moves.ts",
     "source": "/^[`*\\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+):\\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\\b[`*]*\\s*([^\\s`*]*)/i",
     "why": "reads role, unit, round, verdict and file from the first line of a role's final message: replaced by the `hand_back` tool's fields",
     "until": "hand-back"
@@ -550,30 +496,6 @@
     "source": "/[a-f]/",
     "why": "reads the commits a queue item's text names: replaced by the item's `commits` field",
     "until": "queue-links"
-  },
-  {
-    "file": "mods/status/agent-calls.ts",
-    "source": "/^(?:planner|implementor|verifier) (\\S+)/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/status/agent-calls.ts",
-    "source": "/^([a-z0-9#][a-z0-9._#/-]*)(?: r\\d+)? (?:planner|implementor|verifier)(?: r\\d+)?(?: \\([^()]*\\))?$/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/status/agent-calls.ts",
-    "source": "/^r\\d+$/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/status/agent-calls.ts",
-    "source": "/\\s+/g",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/record.ts",
@@ -964,18 +886,6 @@
     "source": "/(?<=[^.!?])$/",
     "why": "tidies the spacing and punctuation a redaction leaves in a hold's reason: formatting a sentence",
     "until": "stays"
-  },
-  {
-    "file": "mods/orchestrate/session-reports.ts",
-    "source": "/^r(\\d+)$/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
-  },
-  {
-    "file": "mods/orchestrate/session-reports.ts",
-    "source": "/\\s+/",
-    "why": "reads role, unit and round from a `subagent` call's description: replaced by the call's `step` field",
-    "until": "step-field"
   },
   {
     "file": "mods/orchestrate/session-reports.ts",

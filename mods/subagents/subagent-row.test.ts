@@ -15,8 +15,8 @@ const call = (tool: string, input: Record<string, unknown>, over: Partial<Call> 
 })
 const words = (text: string): Part => ({ type: "words", text })
 const step = (parts: ReadonlyArray<Part>, agent = "worker"): Message => ({ type: "assistant", agent, parts })
-const launch = (child: string, input: Record<string, unknown>) =>
-  call("subagent", { background: true, ...input }, { metadata: { sessionID: child, status: "running" } })
+const launch = (child: string, input: Record<string, unknown>, step: Pick<Call, "step"> = {}) =>
+  call("subagent", { background: true, ...input }, { metadata: { sessionID: child, status: "running" }, ...step })
 const notice = (child: string, state: string, at: number, text = ""): Message => ({ type: "notice", childID: child, state, at, text })
 const session = (id: string, over: Partial<Session> = {}): Session => ({
   id,
@@ -66,17 +66,18 @@ describe("a row's role, unit and order", () => {
     ])
   })
 
-  test("a reused child shows the description of its newest call", () => {
+  test("a reused child shows the step and description of its newest call", () => {
+    const step1 = { unit: "run-state", round: 1 }
     const world = family(
       session("root", {
         messages: [
-          step([launch("i", { description: "implementor run-state r1" })]),
-          step([launch("i", { description: "implementor run-state r3" })]),
+          step([launch("i", { description: "Fold it" }, { step: step1 })]),
+          step([launch("i", { description: "Fix M1" }, { step: { ...step1, round: 3 } })]),
         ],
       }),
-      session("i", { parentID: "root", agent: "implementor", title: "implementor run-state r3", time: { created: 1 }, running: true }),
+      session("i", { parentID: "root", agent: "implementor", title: "Fix M1", time: { created: 1 }, running: true }),
     )
-    expect(subagents(world, "root").map((row) => row.unit)).toEqual(["run-state r3"])
+    expect(subagents(world, "root").map((row) => row.unit)).toEqual(["run-state r3 — Fix M1"])
   })
 
   test("the role falls back to the child's own steps, then the call's agent; other agents tone as other", () => {
@@ -93,52 +94,46 @@ describe("a row's role, unit and order", () => {
     ])
   })
 
-  test("a worker or general child whose description names an orchestrate step reads as that role, the role word out of its unit", () => {
+  test("a row names the unit and round its call's step does; an agy worker's, the role too; a description is never read", () => {
+    const at = { unit: "auth", round: 2 }
     const children = [
-      ["a", "worker", "pkg-lower implementor"],
-      ["b", "worker", "closure-flake verifier r1 (Opus)"],
-      ["c", "general", "planner hsdaily r1"],
-      ["d", "implementor", "implementor hsdaily r2"],
-      ["e", "worker", "Fix the verifier's timeout"],
-      ["f", "worker", "Fix money parsing"],
-      ["g", "verifier", "implementor pkg-lower r1"],
-      ["h", "explore", "verifier pkg-lower r1"],
+      ["a", "implementor", "Build it", { step: at }],
+      ["b", "verifier", "", { step: at }],
+      ["c", "agy", "Build it", { step: { ...at, role: "implementor" } }],
+      ["d", "worker", "pkg-lower implementor", {}],
+      ["e", "implementor", "implementor hsdaily r2", {}],
     ] as const
     const world = family(
-      session("root", { messages: [step(children.map(([id, , description]) => launch(id, { agent: "general", description })))] }),
+      session("root", { messages: [step(children.map(([id, , description, named]) => launch(id, { description }, named)))] }),
       ...children.map(([id, agent], index) => session(id, { parentID: "root", agent, time: { created: index } })),
     )
-    expect(subagents(world, "root").map((row) => [row.role, row.tone, row.unit])).toEqual([
-      ["implementor", "implementor", "pkg-lower"],
-      ["verifier", "verifier", "closure-flake r1 (Opus)"],
-      // The planner role is gone from orchestrate (53e68e7f): its word names no step.
-      ["general", "general", "planner hsdaily r1"],
-      ["implementor", "implementor", "hsdaily r2"],
-      ["worker", "worker", "Fix the verifier's timeout"],
-      ["worker", "worker", "Fix money parsing"],
-      ["verifier", "verifier", "implementor pkg-lower r1"],
-      ["explore", "other", "verifier pkg-lower r1"],
+    expect(subagents(world, "root").map((row) => [row.role, row.unit])).toEqual([
+      ["implementor", "auth r2 — Build it"],
+      ["verifier", "auth r2"],
+      ["agy", "implementor auth r2 — Build it"],
+      ["worker", "pkg-lower implementor"],
+      ["implementor", "implementor hsdaily r2"],
     ])
   })
 
-  test("the workbox's worker lanes draw as the steps they run (ergo's dock)", () => {
+  test("the lanes line up by role, model and unit (ergo's dock)", () => {
     const lanes = [
-      ["p", "pkg-lower implementor"],
-      ["c", "closure-flake verifier r1 (Opus)"],
-      ["g", "gate-test-disk verifier r1 (Opus)"],
+      ["p", "implementor", "pkg-lower"],
+      ["c", "verifier", "closure-flake"],
+      ["g", "verifier", "gate-test-disk"],
     ] as const
     const world = family(
-      session("root", { messages: [step(lanes.map(([id, description]) => launch(id, { agent: "general", description })))] }),
-      ...lanes.map(([id], index) =>
-        session(id, { parentID: "root", agent: "worker", model: "claude-opus-5-5", time: { created: index, busy: 0 }, running: true }),
+      session("root", { messages: [step(lanes.map(([id, agent, unit]) => launch(id, { agent, description: "" }, { step: { unit, round: 1 } })))] }),
+      ...lanes.map(([id, agent], index) =>
+        session(id, { parentID: "root", agent, model: "claude-opus-5-5", time: { created: index, busy: 0 }, running: true }),
       ),
     )
     const shown = rows(world, "root", 0)
     const cols = columns(shown)
     expect(shown.map((row) => format(row, 80, { columns: cols, spinner: "◆" }).map((segment) => segment.text).join(""))).toEqual([
-      "◆ implementor opus 5.5  pkg-lower                 starting · 0s",
-      "◆ verifier    opus 5.5  closure-flake r1 (Opus)   starting · 0s",
-      "◆ verifier    opus 5.5  gate-test-disk r1 (Opus)  starting · 0s",
+      "◆ implementor opus 5.5  pkg-lower r1       starting · 0s",
+      "◆ verifier    opus 5.5  closure-flake r1   starting · 0s",
+      "◆ verifier    opus 5.5  gate-test-disk r1  starting · 0s",
     ])
   })
 

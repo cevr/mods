@@ -46,7 +46,7 @@ seeded("status and land answers show Antigravity per group beside Claude and Ope
     expect(status.text).toContain("antigravity / Claude & GPT (shared) · limited")
 
     yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "a" })
-    yield* implement(run, root, "a", 1, "implementor a r1", "ready")
+    yield* implement(run, root, "a", 1, "a", "ready")
     yield* verifyAndAccept(run, root, ["a"])
     const landed = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["a"] })
     expect(landed.error).toBe(false)
