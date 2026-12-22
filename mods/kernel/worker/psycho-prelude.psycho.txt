@@ -253,9 +253,29 @@ function __kernelCall(token) {
   });
   return call;
 }
+// A symbol or a BigInt cannot cross to the host, so the host never sees where it was: the keys that lead to the first
+// one in `input`, and what it is.
+function __kernelUncrossed(input) {
+  const queue = [{ value: input, keys: [] }];
+  const seen = new Set();
+  for (const { value, keys } of queue) {
+    if (typeof value === "symbol" || typeof value === "bigint") return { keys, what: typeof value };
+    if (value === null || typeof value !== "object" || seen.has(value)) continue;
+    seen.add(value);
+    if (Array.isArray(value)) value.forEach((item, i) => queue.push({ value: item, keys: [...keys, i] }));
+    else for (const [key, field] of Object.entries(value)) queue.push({ value: field, keys: [...keys, key] });
+  }
+}
+function __kernelBegin(id, input, explicit) {
+  try { return __kernel.begin(id, input, explicit) } catch (e) {
+    const found = __kernelUncrossed(input);
+    if (found === undefined) throw e;
+    throw new TypeError(__kernel.notJson(id, found.keys, found.what));
+  }
+}
 function __kernelTool(id, explicit) {
   return (input) => {
-    const token = __kernel.begin(id, input, explicit);
+    const token = __kernelBegin(id, input, explicit);
     return explicit ? __kernel.handle(token).then(__kernelUnwrap) : __kernelCall(token);
   };
 }

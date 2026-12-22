@@ -1,5 +1,5 @@
 {
-  "written": "Written by scripts/agents.ts from the orchestrate skill's protocol.md and mods/orchestrate/orchestrator.md. Edit those, then run `bun run agents`.",
+  "written": "Written by scripts/agents.ts from the orchestrate skill's protocol.md and mods/orchestrate/orchestrator.md and subagent-skills-table.ts. Edit those, then run `bun run agents`.",
   "agents": {
     "implementor": {
       "description": "The sole writer of one orchestrate unit: builds it until its acceptance law is green and hands back a stat block. Its prompt carries the worker protocol.",
@@ -43,6 +43,81 @@
         {
           "action": "skill",
           "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "code-review",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "writing-tests",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "effect",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "diagnosing-bugs",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "opencode",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "writing-for-agents",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "browse",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "ui",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "cli",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "repo",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "codebase-design",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "prototype",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "pilotty",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "create-pr",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "reclaim",
           "effect": "allow"
         },
         {
@@ -141,6 +216,81 @@
         {
           "action": "skill",
           "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "code-review",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "writing-tests",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "effect",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "diagnosing-bugs",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "opencode",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "writing-for-agents",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "browse",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "ui",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "cli",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "repo",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "codebase-design",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "prototype",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "pilotty",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "create-pr",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "reclaim",
           "effect": "allow"
         },
         {
@@ -239,6 +389,81 @@
         {
           "action": "skill",
           "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "code-review",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "writing-tests",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "effect",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "diagnosing-bugs",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "opencode",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "writing-for-agents",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "browse",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "ui",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "cli",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "repo",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "codebase-design",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "prototype",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "pilotty",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "create-pr",
+          "effect": "allow"
+        },
+        {
+          "action": "skill",
+          "resource": "reclaim",
           "effect": "allow"
         },
         {

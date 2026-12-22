@@ -71,6 +71,24 @@ describe("the handle registry", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("H13: a routine success is a notice at once, idle or busy; its failure and an awaited one wake", () =>
+    Effect.gen(function* () {
+      const w = world()
+      const { registry } = yield* instance(w)
+      for (const id of ["h1", "h2", "h3", "h4"]) yield* registry.open({ ...call(id), tool: Option.some("queue"), routine: true })
+      yield* registry.settle(ended("h1"))
+      w.busy.add("ses_a")
+      yield* registry.settle(ended("h2"))
+      w.busy.delete("ses_a")
+      expect(inbox(w, "ses_a").map((message) => message.resume)).toEqual([false, false])
+      yield* registry.settle(ended("h3", "failed"))
+      yield* registry.settle({ ...ended("h4"), awaited: true })
+      yield* TestClock.adjust(Handles.WINDOW_MS)
+      expect(inbox(w, "ses_a").map((message) => message.resume)).toEqual([false, false, true])
+      expect(inbox(w, "ses_a")[2]?.letter.text).toContain("2 handles settled: 1 succeeded, 1 failed")
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("H9: a settle while the session's turn runs joins that turn at once and starts none", () =>
     Effect.gen(function* () {
       const w = world()
