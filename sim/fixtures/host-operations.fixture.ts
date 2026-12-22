@@ -3,11 +3,11 @@ import type { Plugin } from "@opencode/plugin/effect"
 import { Effect } from "effect"
 
 export const planted = (ctx: Plugin.Context) => Effect.gen(function* () {
-  const { list: allPlugins } = ctx.plugin
+  const { list: allServers } = ctx.mcp
   const refresh = ctx.reference.reload
   const { transform: changeReference } = ctx.reference
   const editSkills = ctx.skill.transform
-  yield* allPlugins()
+  yield* allServers()
   yield* refresh()
   yield* ctx["command"]["reload"]()
   yield* changeReference(() => Effect.void)

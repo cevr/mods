@@ -127,7 +127,7 @@ export const heldByPool = (ctx: Pick<Plugin.Context, "rpc">) => (sessionID: stri
 
 /** The outside systems as OpenCode provides them. */
 export const live = (ctx: Plugin.Context): Layer.Layer<Externals> =>
-  Layer.merge(OpenCodeSessions.fromContext(ctx, heldByPool(ctx)), OpenCodeMoves.layer(askPool(ctx)))
+  Layer.merge(OpenCodeSessions.fromContext(ctx, heldByPool(ctx), OpenCodeSessions.wayThrough(ctx)), OpenCodeMoves.layer(askPool(ctx)))
 
 const WAKES = ["session.inbox.enqueued", "session.execution.started"] as const
 const ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const

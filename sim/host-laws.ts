@@ -34,12 +34,14 @@ import {
   LAW,
   LAW_FOLDER,
   lawCall,
+  LAW_KEY,
   LAW_LOGIN,
   LAW_MOVED,
   LAW_SOL,
   LAW_SHELL,
   LAW_SOCKET,
   RATE_LIMITED,
+  REASONED,
   REFUSAL,
   REFUSED,
   REPAIRED,
@@ -89,6 +91,8 @@ export const ClientAsk = Schema.Union([
   Schema.Struct({ action: Schema.Literal("form"), sessionID: Schema.String, key: Schema.String, value: Schema.String }),
   Schema.Struct({ action: Schema.Literal("cancel"), sessionID: Schema.String, inboxID: Schema.String }),
   Schema.Struct({ action: Schema.Literal("revert"), sessionID: Schema.String, messageID: Schema.String }),
+  Schema.Struct({ action: Schema.Literal("credential") }),
+  Schema.Struct({ action: Schema.Literal("forget"), shellID: Schema.String }),
 ])
 export type ClientAsk = typeof ClientAsk.Type
 const encodeAsk = Schema.encodeSync(Schema.fromJsonString(ClientAsk))
@@ -710,7 +714,7 @@ export const LAWS: ReadonlyArray<Law> = [
   },
   {
     name: LAW.sessions,
-    operations: ["session.create", "session.list", "session.get", "session.update", "session.prompt"],
+    operations: ["session.create", "session.list", "session.get", "session.update", "session.prompt", "event.subscribe"],
     // Every argument our plugins pass to session.list (idle-compact: parentID, ROOT with directory,
     // order "desc", limit) and the key it sorts by: the last update (an update or an admitted prompt
     // bumps it), newest first by default.
@@ -719,6 +723,16 @@ export const LAWS: ReadonlyArray<Law> = [
         const ids = (list: { readonly data: ReadonlyArray<{ readonly id: string }> }) => list.data.map((session) => session.id).join(",")
         // A session created as wake creates one: its own id, a location and metadata; created again, the same session.
         const chosen = { id: SessionID.make("ses_lawchosen0000001"), location: { directory: ctx.location.directory }, title: "law chosen", metadata: { law: "chosen" } }
+        const told = yield* Ref.make<ReadonlyArray<string>>([])
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.created", "session.metadata.updated"] }).pipe(
+            Stream.runForEach((event) => {
+              if (event.type === "session.created") return Ref.update(told, (all) => [...all, `created ${event.data.sessionID}`])
+              return Ref.update(told, (all) => [...all, `metadata ${event.data.sessionID} ${String(event.data.metadata["law"])}`])
+            }),
+          ),
+          { startImmediately: true },
+        )
         const made = yield* ctx.session.create(chosen)
         const again = yield* ctx.session.create({ ...chosen, metadata: { law: "again" } })
         const found = yield* ctx.session.get({ sessionID: chosen.id })
@@ -744,6 +758,11 @@ export const LAWS: ReadonlyArray<Law> = [
         const info = yield* ctx.session.get({ sessionID: older.id })
         yield* ensure(Schema.is(Schema.Struct({ law: Schema.Literal("kept") }))(info.metadata), "get does not answer the updated metadata")
         const latest = yield* ctx.session.list({ parentID: parent.id, order: "desc", limit: 1 })
+        yield* ensure(Option.exists(Option.fromNullishOr(latest.cursor.next), (next) => next !== ""), "a full page has no cursor to the next one")
+        const following = yield* ctx.session.list({ cursor: latest.cursor.next!, limit: 1 })
+        yield* ensure(ids(following) === newer.id, `the page after the updated child was ${ids(following)}, not the other child: a cursor carries its list's filter and order`)
+        const past = yield* ctx.session.list({ cursor: following.cursor.next!, limit: 1 })
+        yield* ensure(past.data.length === 0 && Option.isNone(Option.fromNullishOr(past.cursor.next)), `past the last page came ${ids(past)}`)
         yield* ensure(ids(latest) === older.id, `desc limit 1 after the older child's update was ${ids(latest)}, not the updated child`)
         const ascending = yield* ctx.session.list({ parentID: parent.id, order: "asc" })
         yield* ensure(ids(ascending) === `${newer.id},${older.id}`, `asc after the update was ${ids(ascending)}`)
@@ -751,6 +770,10 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* probe.turn(newer.id, ctx.session.prompt({ sessionID: newer.id, text: "law: list order" }))
         const prompted = yield* ctx.session.list({ parentID: parent.id, order: "desc", limit: 1 })
         yield* ensure(ids(prompted) === newer.id, `desc limit 1 after a prompt to the newer child was ${ids(prompted)}`)
+        const events = yield* Ref.get(told)
+        const once = (line: string) => events.filter((each) => each === line).length === 1
+        yield* ensure([made.id, parent.id, older.id, newer.id].every((id) => once(`created ${id}`)), `the creates published ${events.join(", ")}`)
+        yield* ensure(once(`metadata ${older.id} kept`), `the update of the metadata published ${events.join(", ")}`)
       }),
   },
   {
@@ -1014,6 +1037,9 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* ctx.session.hook("model.request", (event) =>
           see(event.sessionID, `request ${event.kind} ${event.model.providerID}/${event.model.id}`),
         )
+        yield* ctx.session.hook("experimental.ws.handshake", (event) =>
+          see(event.sessionID, `handshake ${event.kind} ${event.model.providerID}/${event.model.id} ${event.url.endsWith("/responses")}`),
+        )
         yield* ctx.session.hook("experimental.ws.send", (event) =>
           see(event.sessionID, `send ${event.kind} ${event.model.providerID}/${event.model.id} ${frameType(event.frame)}`),
         )
@@ -1025,8 +1051,8 @@ export const LAWS: ReadonlyArray<Law> = [
           yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text }))
           const seen = (yield* Ref.get(frames)).filter((fact) => fact.includes(" primary "))
           const on = `primary ${LAW_SOCKET.providerID}/${LAW_SOCKET.id}`
-          const before = [`resolve ${on}`, `request ${on}`, `send ${on} response.create`, `receive ${on} response.created`]
-          yield* ensure(seen.slice(0, 4).join(",") === before.join(",") && seen.at(-1) === `receive ${on} response.completed`, `the socket hooks were ${seen.join(",")}`)
+          const before = [`resolve ${on}`, `request ${on}`, `handshake ${on} true`, `send ${on} response.create`, `receive ${on} response.created`]
+          yield* ensure(seen.slice(0, 5).join(",") === before.join(",") && seen.at(-1) === `receive ${on} response.completed`, `the socket hooks were ${seen.join(",")}`)
           yield* ensure(seen.includes(`receive ${on} response.output_text.delta`), `no text frame among ${seen.join(",")}`)
         }
       }),
@@ -1111,6 +1137,13 @@ export const LAWS: ReadonlyArray<Law> = [
         const session = yield* fresh(ctx)
         const answered = yield* Ref.make(0)
         const decisions = yield* Ref.make<ReadonlyArray<string>>([])
+        const scheduled = yield* Ref.make<ReadonlyArray<number>>([])
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.retry.scheduled"] }).pipe(
+            Stream.runForEach((event) => Effect.when(Ref.update(scheduled, (all) => [...all, event.data.attempt]), Effect.succeed(event.data.sessionID === session.id))),
+          ),
+          { startImmediately: true },
+        )
         yield* ctx.session.hook("http.response", (event) =>
           Effect.gen(function* () {
             if (event.sessionID !== session.id || event.kind !== "primary") return
@@ -1132,6 +1165,7 @@ export const LAWS: ReadonlyArray<Law> = [
         const primary = (yield* probe.requests).filter((request) => request.sessionID === session.id && request.kind === "primary")
         yield* ensure(primary.length === 3, `model.request ran ${primary.length} times for the retried turn`)
         yield* ensure(count(yield* contextText(ctx, session.id), "heard retry") === 1, "the retried request was not answered once")
+        yield* ensure((yield* Ref.get(scheduled)).join() === "2,3", `the retries were scheduled as attempts ${(yield* Ref.get(scheduled)).join()}`)
       }),
   },
   {
@@ -1141,6 +1175,13 @@ export const LAWS: ReadonlyArray<Law> = [
       Effect.gen(function* () {
         const session = yield* fresh(ctx)
         const idles = yield* Ref.make(0)
+        const failed = yield* Ref.make<ReadonlyArray<string>>([])
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.step.failed"] }).pipe(
+            Stream.runForEach((event) => Effect.when(Ref.update(failed, (all) => [...all, event.data.error.message]), Effect.succeed(event.data.sessionID === session.id))),
+          ),
+          { startImmediately: true },
+        )
         yield* ctx.session.hook("http.response", (event) =>
           Effect.sync(() => {
             if (event.sessionID === session.id && event.kind === "primary") event.response = limited(USAGE_LIMITED)
@@ -1152,6 +1193,8 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* ensure(primary.length === 1, `a refused turn made ${primary.length} requests`)
         yield* ensure(count(yield* contextText(ctx, session.id), "heard refused") === 0, "a refused turn was answered")
         yield* ensure((yield* Ref.get(idles)) === 0, "experimental.idle ran after a failed turn")
+        const said = yield* Ref.get(failed)
+        yield* ensure(said.length === 1 && (said[0] ?? "").includes("session usage limit"), `the failed step published ${said.join(" / ")}`)
       }),
   },
   {
@@ -1229,11 +1272,11 @@ export const LAWS: ReadonlyArray<Law> = [
           Option.exists(credential, (value) => value.type === "oauth" && value.access === LAW_LOGIN.access),
           "resolve does not answer the login's credential",
         )
-        yield* ctx.integration.connection.status({ integrationID: "anthropic", connection: login[0], status: { status: "needs_auth", message: "law: sign in again" } })
+        yield* ctx.integration.connection.status({ integrationID: "anthropic", connection: login[0], status: { status: "needs_auth", message: "law: sign in again", url: "https://law.invalid/sign-in" } })
         const marked = (yield* ctx.integration.get({ integrationID: Integration.ID.make("anthropic") })).data.connections.filter(
           (connection) => connection.type === "credential" && connection.id === LAW_LOGIN.id,
         )
-        yield* ensure(marked[0]?.type === "credential" && marked[0].status?.status === "needs_auth", "the login's mark is not on its connection")
+        yield* ensure(marked[0]?.type === "credential" && marked[0].status?.status === "needs_auth" && marked[0].status.url === "https://law.invalid/sign-in", "the login's mark is not on its connection")
         yield* ctx.integration.transform((draft) => {
           draft.method.update({
             integrationID: "anthropic",
@@ -2123,6 +2166,158 @@ export const LAWS: ReadonlyArray<Law> = [
         yield* ensure(quieted?.runCount === 1 && quieted.lastOutcome !== "failed", `a program that returns nothing ran as ${quieted?.lastOutcome}, ${quieted?.runCount} runs: ${quieted?.lastOutput}`)
         yield* ensure(Option.getOrElse(Option.fromNullishOr(quieted?.lastOutput), () => "").includes("law: quiet"), "the quiet row does not keep its logs")
         yield* ctx.experimental.automation.delete({ automationID: quiet.id }).pipe(Effect.orDie)
+      }),
+  },
+  {
+    // What tells a plugin a child answers again after a hold (mods/orchestrate/opencode/held-notices.ts).
+    name: LAW.parts,
+    operations: ["event.subscribe", "tool.transform", "session.prompt", "session.context"],
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const session = yield* fresh(ctx)
+        const tool = "law_parts"
+        yield* ctx.tool.transform((editor) =>
+          editor.add({ name: tool, description: "Answers, for the parts law.", options: { codemode: false }, input: Schema.Struct({}), execute: () => Effect.succeed({ content: "law: parts answered" }) }),
+        )
+        const seen = yield* Ref.make<ReadonlyArray<string>>([])
+        const see = (sessionID: string, line: string) => Effect.when(Ref.update(seen, (all) => [...all, line]), Effect.succeed(sessionID === session.id))
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.step.first-token", "session.reasoning.started", "session.text.started", "session.tool.called"] }).pipe(
+            Stream.runForEach((event) => see(event.data.sessionID, `${event.type} ${event.data.assistantMessageID}`)),
+          ),
+          { startImmediately: true },
+        )
+        const assistants = ctx.session.context({ sessionID: session.id }).pipe(Effect.map((messages) => messages.filter((message) => message.type === "assistant").map((message) => message.id)))
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: REASONED }))
+        const answered = (yield* assistants)[0]
+        const thought = (yield* Ref.getAndSet(seen, [])).join(", ")
+        yield* ensure(thought === `session.step.first-token ${answered}, session.reasoning.started ${answered}, session.text.started ${answered}`, `a reasoned answer published ${thought}`)
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: callFor(tool, {}) }))
+        const [, asked, last] = yield* assistants
+        const called = (yield* Ref.get(seen)).filter((line) => line.endsWith(` ${asked}`)).join(", ")
+        yield* ensure(called === `session.step.first-token ${asked}, session.tool.called ${asked}`, `a step that calls a tool published ${called}`)
+        const after = (yield* Ref.get(seen)).filter((line) => line.startsWith("session.step.first-token ")).join(", ")
+        yield* ensure(after === `session.step.first-token ${asked}, session.step.first-token ${last}`, `the two steps' first tokens were ${after}`)
+      }),
+  },
+  {
+    // The wakes read a shell's end from these (mods/wake/opencode/ends.ts).
+    name: LAW.shells,
+    operations: ["event.subscribe", "session.prompt"],
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const session = yield* fresh(ctx)
+        const command = "echo law-shells"
+        const seen = yield* Ref.make<ReadonlyArray<string>>([])
+        const started = yield* Ref.make(Option.none<string>())
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["shell.created", "shell.exited", "shell.deleted"] }).pipe(
+            Stream.runForEach((event) =>
+              Effect.gen(function* () {
+                if (event.type === "shell.created") {
+                  if (event.data.info.command !== command) return
+                  yield* Ref.set(started, Option.some(event.data.info.id))
+                  return yield* Ref.update(seen, (all) => [...all, "created"])
+                }
+                if (!Option.contains(yield* Ref.get(started), event.data.id)) return
+                if (event.type === "shell.exited") return yield* Ref.update(seen, (all) => [...all, `exited ${event.data.status} ${event.data.exit}`])
+                return yield* Ref.update(seen, (all) => [...all, "deleted"])
+              }),
+            ),
+          ),
+          { startImmediately: true },
+        )
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: callFor("shell", { command, background: true }) }))
+        const lines = Effect.map(Ref.get(seen), (all) => all.join(", "))
+        yield* waitFor(Effect.map(lines, (all) => all.includes("exited")), "the background shell published no end")
+        yield* ensure((yield* lines) === "created, exited exited 0", `the background shell published ${yield* lines}`)
+        yield* probe.client({ action: "forget", shellID: Option.getOrElse(yield* Ref.get(started), () => "") })
+        yield* waitFor(Effect.map(lines, (all) => all.includes("deleted")), "the removed shell published no shell.deleted")
+        yield* ensure((yield* lines) === "created, exited exited 0, deleted", `the removed shell published ${yield* lines}`)
+      }),
+  },
+  {
+    name: LAW.interrupt,
+    operations: ["session.interrupt", "session.hook", "session.prompt", "event.subscribe"],
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const { id: sessionID } = yield* fresh(ctx)
+        const interrupt = Effect.flatMap(Effect.suspend(() => ctx.session.interrupt({ sessionID })), (reply) => readStopReply(reply, { onExcessProperty: "error" }))
+        const idle = yield* interrupt
+        const entered = yield* Deferred.make<void>()
+        const ended = yield* Deferred.make<string>()
+        yield* Effect.scoped(Effect.gen(function* () {
+          yield* ctx.session.hook("model.request", (input) => {
+            if (input.sessionID !== sessionID || input.kind !== "primary") return Effect.void
+            return Deferred.succeed(entered, void 0).pipe(Effect.andThen(Effect.never))
+          })
+          yield* Effect.forkScoped(ctx.event.subscribe({ types: ["session.execution.interrupted"] }).pipe(
+            Stream.runForEach((event) => Effect.when(Deferred.succeed(ended, event.data.reason), Effect.succeed(event.data.sessionID === sessionID))),
+          ), { startImmediately: true })
+          yield* ctx.session.prompt({ sessionID, text: "law: interrupt running" })
+          yield* Deferred.await(entered).pipe(Effect.timeout(STOP_WITNESS_DEADLINE))
+          const live = yield* interrupt
+          const reason = yield* Deferred.await(ended).pipe(Effect.timeout(STOP_WITNESS_DEADLINE))
+          const again = yield* interrupt
+          yield* ensure(!idle.interrupted && live.interrupted && !again.interrupted && reason === "user", `interrupt answered ${idle.interrupted}, ${live.interrupted}, ${again.interrupted}, the turn ended as ${reason}`)
+        }))
+        yield* probe.turn(sessionID, ctx.session.prompt({ sessionID, text: "law: interrupt fresh" }))
+        yield* ensure((yield* contextText(ctx, sessionID)).includes("interrupt fresh"), "a fresh prompt was not answered after the interrupt")
+      }),
+  },
+  {
+    // The cache's keep-warm ping (mods/cache/plugin/keep-warm.ts).
+    name: LAW.generate,
+    operations: ["session.generate", "session.context", "session.prompt", "event.subscribe"],
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const session = yield* fresh(ctx)
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: "law: before generate" }))
+        const before = yield* contextText(ctx, session.id)
+        const asked = yield* Ref.make<ReadonlyArray<string>>([])
+        const ran = yield* Ref.make(0)
+        yield* ctx.session.hook("model.request", (event) => Effect.when(Ref.update(asked, (all) => [...all, event.kind]), Effect.succeed(event.sessionID === session.id)))
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.execution.started"] }).pipe(Stream.runForEach((event) => Effect.when(Ref.update(ran, (n) => n + 1), Effect.succeed(event.data.sessionID === session.id)))),
+          { startImmediately: true },
+        )
+        const answer = yield* ctx.session.generate({ sessionID: session.id, prompt: "law: the ping" })
+        yield* settle
+        yield* ensure(answer.text.startsWith("heard ") && answer.text.includes("before generate") && answer.text.endsWith("the ping"), `the request was answered ${answer.text}`)
+        yield* ensure(answer.tokens.input + answer.tokens.cache.read + answer.tokens.cache.write > 0, "the answer carries no usage")
+        yield* ensure((yield* Ref.get(asked)).join() === "generate", `the requests were ${(yield* Ref.get(asked)).join()}`)
+        yield* ensure((yield* Ref.get(ran)) === 0, "session.generate started an execution")
+        yield* ensure((yield* contextText(ctx, session.id)) === before, "the session keeps something of the generated answer")
+      }),
+  },
+  {
+    name: LAW.plugins,
+    operations: ["plugin.list"],
+    check: (ctx) =>
+      Effect.gen(function* () {
+        const ids = (yield* ctx.plugin.list()).data.flatMap((plugin) => Option.toArray(Option.fromNullishOr(plugin.id)))
+        yield* ensure(ids.filter((id) => id === LAW_RPC.id).length === 1, `the plugins were ${ids.join(", ")}`)
+      }),
+  },
+  {
+    // The pool reads the logins again on either (cmd/pool/server.ts).
+    name: LAW.credentials,
+    operations: ["event.subscribe", "integration.connection"],
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const seen = yield* Ref.make<ReadonlyArray<string>>([])
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["credential.updated", "credential.switched"] }).pipe(
+            Stream.runForEach((event) => Effect.when(Ref.update(seen, (all) => [...all, `${event.type} ${event.data.integrationID}`]), Effect.succeed(event.data.credentialID === LAW_KEY.id))),
+          ),
+          { startImmediately: true },
+        )
+        yield* probe.client({ action: "credential" })
+        const lines = Effect.map(Ref.get(seen), (all) => all.join(", "))
+        yield* waitFor(Effect.map(lines, (all) => all.includes("credential.switched")), "a new active login published no credential.switched")
+        yield* ensure((yield* lines) === `credential.updated ${LAW_KEY.integrationID}, credential.switched ${LAW_KEY.integrationID}`, `the new login published ${yield* lines}`)
+        const active = yield* ctx.integration.connection.active(LAW_KEY.integrationID)
+        yield* ensure(active?.type === "credential" && active.id === LAW_KEY.id, "the new login is not the active one")
       }),
   },
 ]

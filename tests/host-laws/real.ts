@@ -26,12 +26,14 @@ import {
   ELSEWHERE_FOLDER,
   KEPT,
   LAW_FOLDER,
+  LAW_KEY,
   LAW_LOGIN,
   LAW_MOVED,
   LAW_SOL,
   LAW_SOCKET,
   type LawCall,
   PROBE_OPTIONS,
+  REASONED,
 } from "../../sim/law-names.ts"
 import { externalInput, matchingInput, scratchInput } from "../read-path.ts"
 
@@ -105,6 +107,7 @@ const responseEvents = (request: ResponsesRequest, id: string) => {
 interface Delta {
   readonly role?: string
   readonly content?: string
+  readonly reasoning_content?: string
   readonly tool_calls?: ReadonlyArray<{
     readonly index: number
     readonly id: string
@@ -118,7 +121,7 @@ interface Delta {
  * (law-names.ts `callOf`: its input already a JSON object's text).
  */
 type Reply =
-  | { readonly kind: "text"; readonly text: string }
+  | { readonly kind: "text"; readonly text: string; readonly reasoned: boolean }
   | { readonly kind: "tool"; readonly call: LawCall }
   | { readonly kind: "asked"; readonly name: string; readonly input: string }
 
@@ -137,7 +140,7 @@ const events = (reply: Reply, model: string, id: string) => {
     chunk({}, Option.some("tool_calls")),
   ]
   const body = Match.value(reply).pipe(
-    Match.when({ kind: "text" }, (text) => [chunk({ content: text.text }, Option.none()), chunk({}, Option.some("stop"))]),
+    Match.when({ kind: "text" }, (text) => [...Arr.filter([chunk({ reasoning_content: "law: thinking" }, Option.none())], () => text.reasoned), chunk({ content: text.text }, Option.none()), chunk({}, Option.some("stop"))]),
     Match.when({ kind: "tool" }, (tool) => called(tool.call.name, toJson(tool.call.input))),
     Match.when({ kind: "asked" }, (asked) => called(asked.name, asked.input)),
     Match.exhaustive,
@@ -186,7 +189,7 @@ const replyTo = (request: ChatRequest): Reply => {
   if (Option.isSome(asked)) return { kind: "asked", ...asked.value }
   const call = callFor(kind, text, messages.filter((message) => message.role === "tool").length)
   if (call !== void 0) return { kind: "tool", call }
-  return { kind: "text", text: answer(kind, text) }
+  return { kind: "text", text: answer(kind, text), reasoned: kind === "primary" && textOf(Option.flatMap(Option.fromNullishOr(messages.at(-1)), (last) => last.content)).includes(REASONED) }
 }
 
 /**
@@ -220,6 +223,7 @@ interface Embedded {
       readonly activate: boolean
     }) => Promise<object>
   }
+  readonly shell: { readonly remove: (input: { readonly id: string; readonly location: { readonly directory: string } }) => Promise<void> }
   readonly session: {
     readonly update: (input: { readonly sessionID: string; readonly archived: boolean }) => Promise<{ readonly id: string }>
     readonly form: {
@@ -247,16 +251,23 @@ const ClientAsk = Schema.fromJsonString(
     Schema.Struct({ action: Schema.Literal("form"), sessionID: Schema.String, key: Schema.String, value: Schema.String }),
     Schema.Struct({ action: Schema.Literal("cancel"), sessionID: Schema.String, inboxID: Schema.String }),
     Schema.Struct({ action: Schema.Literal("revert"), sessionID: Schema.String, messageID: Schema.String }),
+    Schema.Struct({ action: Schema.Literal("credential") }),
+    Schema.Struct({ action: Schema.Literal("forget"), shellID: Schema.String }),
   ]),
 )
 type ClientAsk = typeof ClientAsk.Type
 
 /** Does what the probe asked, through the same client API an owner uses. */
-const act = (opencode: Embedded, ask: ClientAsk) => {
+const act = (opencode: Embedded, directory: string, ask: ClientAsk) => {
   const client = <A>(request: () => Promise<A>) => Effect.tryPromise({ try: request, catch: (cause) => new RealRunFailed({ message: `the client did not ${ask.action}`, cause }) })
   if (ask.action === "archive") return client(() => opencode.session.update({ sessionID: ask.sessionID, archived: true }))
   if (ask.action === "unarchive") return client(() => opencode.session.update({ sessionID: ask.sessionID, archived: false }))
   if (ask.action === "cancel") return client(() => opencode.session.inbox.cancel({ sessionID: ask.sessionID, inboxID: ask.inboxID }))
+  if (ask.action === "forget") return client(() => opencode.shell.remove({ id: ask.shellID, location: { directory } }))
+  if (ask.action === "credential") {
+    const { key, ...login } = LAW_KEY
+    return client(() => opencode.credential.create({ ...login, value: { type: "key", key }, activate: true }))
+  }
   if (ask.action === "revert") {
     return client(() => opencode.session.revert.stage({ sessionID: ask.sessionID, messageID: ask.messageID, files: false })).pipe(
       Effect.andThen(client(() => opencode.session.revert.commit({ sessionID: ask.sessionID }))),
@@ -416,7 +427,7 @@ const run = Effect.gen(function* () {
       asks.splice(0),
       (json) =>
         Schema.decodeUnknownEffect(ClientAsk)(json).pipe(
-          Effect.flatMap((ask) => act(opencode, ask)),
+          Effect.flatMap((ask) => act(opencode, law, ask)),
           Effect.catch((failure) => Effect.sync(() => note({ level: "warn", message: `client ask ${json}: ${failure.message}` }))),
         ),
       { discard: true },

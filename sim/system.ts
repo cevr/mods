@@ -23,7 +23,7 @@ export interface SystemPart {
 }
 
 /** The request hook a request of each kind runs, as the fork's `prepare` names it. */
-export const HOOK_OF = { primary: "context", compaction: "compaction", title: "title" } as const
+export const HOOK_OF = { primary: "context", compaction: "compaction", title: "title", generate: "generate" } as const
 
 export type RequestHook = (typeof HOOK_OF)[keyof typeof HOOK_OF]
 

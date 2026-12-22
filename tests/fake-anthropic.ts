@@ -61,6 +61,8 @@ export type FakeAnswer =
       readonly kind: "ok"
       readonly text?: string
       readonly tool?: { readonly name: string; readonly input: unknown }
+      /** What it thought first: a streamed answer opens with it. */
+      readonly thinking?: string
       readonly usage?: { readonly input: number; readonly read: number; readonly write: number }
     }
   /** A transient rate limit (requests per minute), with `retry-after`. */
@@ -300,6 +302,13 @@ const replyBody = (answer: Extract<FakeAnswer, { kind: "ok" }>, model: string, s
     block.type === "tool_use"
       ? { type: "input_json_delta", partial_json: JSON.stringify(block.input) }
       : { type: "text_delta", text: block.text }
+  const thinking = Option.toArray(Option.fromNullishOr(answer.thinking))
+  const thought = thinking.flatMap((said) => [
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: said } },
+    { type: "content_block_stop", index: 0 },
+  ])
+  const index = thinking.length
   return {
     type: "text/event-stream",
     body: sse([
@@ -316,9 +325,10 @@ const replyBody = (answer: Extract<FakeAnswer, { kind: "ok" }>, model: string, s
           usage: { ...usage, output_tokens: 1 },
         },
       },
-      { type: "content_block_start", index: 0, content_block: start },
-      { type: "content_block_delta", index: 0, delta },
-      { type: "content_block_stop", index: 0 },
+      ...thought,
+      { type: "content_block_start", index, content_block: start },
+      { type: "content_block_delta", index, delta },
+      { type: "content_block_stop", index },
       { type: "message_delta", delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 10 } },
       { type: "message_stop" },
     ]),

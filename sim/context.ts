@@ -7,7 +7,7 @@
 // host the world made up.
 import type { Plugin } from "@opencode/plugin/effect"
 import { Provider } from "@opencode/schema/provider"
-import { Effect, Option, Order, Predicate, Queue, Schema, type Scope, Stream, type Types } from "effect"
+import { Array as Arr, Effect, Option, Order, Predicate, Queue, Schema, type Scope, Stream, Struct, type Types } from "effect"
 import { type AgentEditor, AutomationCreateInput, AutomationListInput, type Handler, type Hook, type HookInput, type Host, type Login, type Published, SessionArchived, type Subscriber } from "./host.ts"
 import { permissionAssert, permissionGet, permissionList, permissionReply } from "./host-permission.ts"
 import { makeSkillCatalog } from "./host-skills.ts"
@@ -34,6 +34,12 @@ const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number 
 
 type ProviderEditor = Parameters<Parameters<Plugin.Context["provider"]["transform"]>[0]>[0]
 
+/** Where a session stands in a list: its last update, then its id. */
+interface ListedAt {
+  readonly id: string
+  readonly updated: number
+}
+
 /** The operations the world's plugin context offers, by path: the static test holds a law to each one. */
 export const OPERATIONS = [
   "options",
@@ -59,6 +65,9 @@ export const OPERATIONS = [
   "session.create",
   "session.prompt",
   "session.stop",
+  "session.interrupt",
+  "session.generate",
+  "plugin.list",
   "permission.assert",
   "permission.list",
   "permission.get",
@@ -133,7 +142,13 @@ const ListInput = Schema.Struct({
   archived: Schema.optional(Schema.Boolean),
   order: Schema.optional(Schema.Literals(["asc", "desc"])),
   limit: Schema.optional(Schema.Number),
+  cursor: Schema.optional(Schema.String),
 })
+/** A list's cursor to its next page, as the fork makes one (session.ts `list`): the list's filter and the last session read. */
+const ListCursor = Schema.fromJsonString(
+  Schema.Struct({ filter: ListInput.mapFields(Struct.omit(["limit", "cursor"])), after: Schema.Struct({ id: Schema.String, updated: Schema.Number }) }),
+)
+const GenerateInput = Schema.Struct({ sessionID: Schema.String, prompt: Schema.String })
 /** The Location a catalog read names: the plugin's own when absent. */
 const At = Schema.optional(Schema.Struct({ directory: Schema.String }))
 const ProviderInput = Schema.Struct({ providerID: Schema.String, location: At })
@@ -158,6 +173,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
   const namespace = host.storage.get(plugin) ?? new Map<string, Schema.Json>()
   host.storage.set(plugin, namespace)
   host.directories.set(instance, loaded.directory)
+  host.plugins.set(instance, plugin)
 
   /** An unmodelled reach: recorded for the world to fail on, and a call of it dies naming it. */
   const unmodelled = (path: string) => {
@@ -442,7 +458,11 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
       () => void 0,
     )
 
-  const list = (input: typeof ListInput.Type) => {
+  const list = (asked: typeof ListInput.Type) => {
+    // A cursor carries the filter and order of the list that made it: what the call names beside it is ignored.
+    const from = Option.map(Option.fromUndefinedOr(asked.cursor), Schema.decodeUnknownSync(ListCursor))
+    const { limit: _limit, cursor: _cursor, ...named } = asked
+    const input = Option.match(from, { onNone: () => named, onSome: (cursor) => cursor.filter })
     const matching = [...host.sessions.values()].filter((session) => {
       const parent = Option.getOrElse(session.parentID, () => "")
       const parentMatches = input.parentID === void 0 || parent === (input.parentID ?? "")
@@ -452,13 +472,17 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
     // As the fork's store (packages/core/src/session/store.ts `list`): by last update, newest first unless
     // `order: "asc"`, the id string breaking a tie the same way; then `limit`.
     const ascending = Order.combine(
-      Order.mapInput(Order.Number, (session: (typeof matching)[number]) => session.updated),
-      Order.mapInput(Order.String, (session: (typeof matching)[number]) => session.id),
+      Order.mapInput(Order.Number, (session: ListedAt) => session.updated),
+      Order.mapInput(Order.String, (session: ListedAt) => session.id),
     )
     const orders = { asc: ascending, desc: Order.flip(ascending) }
-    const ordered = matching.toSorted(orders[input.order ?? "desc"])
-    // One page, as the fork's store gives a list that fits its limit: no cursor to a next page.
-    return { data: ordered.slice(0, input.limit ?? ordered.length).map(host.infoOf), cursor: {} }
+    const order = orders[input.order ?? "desc"]
+    const ordered = matching.toSorted(order)
+    const rest = Option.match(from, { onNone: () => ordered, onSome: ({ after }) => ordered.filter((session) => order(session, after) > 0) })
+    const page = rest.slice(0, asked.limit ?? rest.length)
+    // As the fork: a page that holds anything names the next one, which may be empty; an empty page names none.
+    const next = Option.map(Arr.last(page), (last) => Schema.encodeSync(ListCursor)({ filter: input, after: { id: last.id, updated: last.updated } }))
+    return { data: page.map(host.infoOf), cursor: Option.match(next, { onNone: () => ({}), onSome: (cursor) => ({ next: cursor }) }) }
   }
 
   /** A hook of the copy's location, by its domain-qualified name (a session hook's is its own), for the copy's life. */
@@ -501,6 +525,14 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
         Effect.flatMap(({ sessionID }) => host.sessionOr(sessionID)),
         Effect.flatMap(host.removeSession),
       ),
+    interrupt: <I>(input: I) =>
+      parse(SessionInput, "session.interrupt")(input).pipe(
+        Effect.flatMap(({ sessionID }) => host.sessionOr(sessionID)),
+        Effect.flatMap(host.interrupt),
+        Effect.map((interrupted) => ({ interrupted })),
+      ),
+    generate: <I>(input: I) =>
+      parse(GenerateInput, "session.generate")(input).pipe(Effect.flatMap((parsed) => host.sessionOr(parsed.sessionID).pipe(Effect.flatMap((found) => host.generate(found, parsed.prompt))))),
     stop: <I>(input: I) =>
       parse(SessionInput, "session.stop")(input).pipe(
         Effect.flatMap(({ sessionID }) => host.sessionOr(sessionID)),
@@ -580,12 +612,13 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
                 host.touch(found)
                 host.record("session-updated", { sessionID: found.id, metadata: found.metadata })
               }
+              const told = Effect.when(host.publish({ type: "session.metadata.updated", data: { sessionID: found.id, metadata: found.metadata } }), Effect.succeed(parsed.metadata !== void 0))
               const archiving = Option.match(Option.fromUndefinedOr(parsed.archived), {
                 onNone: () => Effect.void,
                 onSome: (archived) =>
                   Effect.asVoid(Effect.all([Effect.when(host.archive(found), Effect.succeed(archived)), Effect.when(host.unarchive(found), Effect.succeed(!archived))])),
               })
-              return archiving.pipe(Effect.map(() => host.infoOf(found)))
+              return told.pipe(Effect.andThen(archiving), Effect.map(() => host.infoOf(found)))
             }),
           ),
         ),
@@ -679,6 +712,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
         ),
       hook: domainHook("tool", new Set(["execute.before", "execute.after"])),
     },
+    plugin: { list: () => Effect.sync(() => ({ data: host.pluginsAt(loaded.directory).map((id) => ({ id })) })) },
     shell: { hook: domainHook("shell", new Set(["create.before"])) },
     rpc: Object.assign(client, { register }),
     session,

@@ -203,6 +203,7 @@ export const make = (worldOptions: WorldOptions) => {
     for (const instance of instances.splice(0)) {
       host.record("plugin-closing", { id: instance.loaded.plugin.id, directory: instance.loaded.directory })
       host.directories.delete(instance.number)
+      host.plugins.delete(instance.number)
       yield* Scope.close(instance.scope, Exit.void)
     }
   })
@@ -241,6 +242,10 @@ export const make = (worldOptions: WorldOptions) => {
       for (const held of Option.toArray(Option.fromNullishOr(host.integrations.get(integrationID))))
         host.integrations.set(integrationID, { ...held, logins: [...held.logins.filter((each) => each.id !== login.id), login] })
     },
+    /** A client signs in to `integrationID` with a new login, active at once (`credential.create` with `activate`): `credential.updated`, then `credential.switched`. */
+    connect: (integrationID: string, login: Login) => run(host.connect(integrationID, login)),
+    /** A client removes a shell (`shell.remove`): `shell.deleted`. */
+    forgetShell: (id: string) => run(host.forgetShell(id)),
     storage: host.storage,
     /** Faults to put into the host: a storage write that fails (sim/faults.ts). */
     faults: host.faults,
@@ -298,6 +303,7 @@ export const make = (worldOptions: WorldOptions) => {
               instances.splice(instances.indexOf(instance), 1)
               host.record("plugin-closing", { id: instance.loaded.plugin.id, directory })
               host.directories.delete(instance.number)
+              host.plugins.delete(instance.number)
               return Scope.close(instance.scope, Exit.void)
             }),
           { discard: true },

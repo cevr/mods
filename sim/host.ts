@@ -79,7 +79,7 @@ export interface Reply {
   readonly usage?: Usage
 }
 
-export type Kind = "primary" | "compaction" | "title"
+export type Kind = "primary" | "compaction" | "title" | "generate"
 
 /** One model request, as the script reads it. */
 export interface Request {
@@ -431,6 +431,16 @@ interface ModelResolveInput {
   compact?: true
 }
 
+/** A socket turn's connection, before it opens or is reused (`experimental.ws.handshake`). */
+interface SocketHandshakeInput {
+  readonly sessionID: string
+  readonly agent: string
+  readonly model: ModelRef
+  readonly kind: Kind
+  url: string
+  headers: Record<string, string>
+}
+
 interface SocketSendInput {
   readonly sessionID: string
   readonly agent: string
@@ -492,6 +502,7 @@ export type HookInput =
   | HttpResponseInput
   | RetryInput
   | SocketReceiveInput
+  | SocketHandshakeInput
   | SocketSendInput
   | ModelResolveInput
   | ToolBefore
@@ -982,6 +993,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   const rpcCalls = new Map<string, number>()
   const subscribers = new Set<Subscriber>()
   const directories = new Map<number, string>()
+  /** Each copy's plugin, by its instance: the ids a location lists (`plugin.list`) are those of its copies. */
+  const plugins = new Map<number, string>()
+  const pluginsAt = (directory: string) => [...plugins].flatMap(([instance, id]) => Arr.filter([id], () => directories.get(instance) === directory))
   const fibers = new Set<Fiber.Fiber<unknown, unknown>>()
   const executions = new Map<string, Fiber.Fiber<unknown, unknown>>()
   const processes = options.processes ?? PROCESSES
@@ -1157,9 +1171,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
    * request, as the host's `hooks.trigger` does in the model request's build and its HTTP call.
    */
   const runRequestHooks = (
-    name: "model.request" | "http.request" | "http.response" | "experimental.model.resolve" | "experimental.ws.send" | "experimental.ws.receive" | System.RequestHook,
+    name: "model.request" | "http.request" | "http.response" | "experimental.model.resolve" | "experimental.ws.handshake" | "experimental.ws.send" | "experimental.ws.receive" | System.RequestHook,
     session: Session,
-    event: ModelRequestInput | ModelResolveInput | HttpRequestInput | HttpResponseInput | SocketReceiveInput | SocketSendInput | System.SystemInput,
+    event: ModelRequestInput | ModelResolveInput | HttpRequestInput | HttpResponseInput | SocketHandshakeInput | SocketReceiveInput | SocketSendInput | System.SystemInput,
     detail: JsonObject = {},
   ) =>
     Effect.gen(function* () {
@@ -1332,8 +1346,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       yield* streaming
       const streamed = Http.readStream(text)
       const items = streamed.items.map((item): Item => {
-        if (item.type === "text") return { type: "textDelta", text: item.text }
-        return { type: "toolCall", index: 0, id: item.id, name: item.name, input: item.input }
+        if (item.type === "tool") return { type: "toolCall", index: 0, id: item.id, name: item.name, input: item.input }
+        if (item.type === "thinking") return { type: "reasoningDelta", text: item.text }
+        return { type: "textDelta", text: item.text }
       })
       return Result.succeed<Reply>({ items, usage: streamed.usage })
     })
@@ -1417,7 +1432,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       record("request", { sessionID: session.id, requestKind: kind })
       asked.push({ at: startedAt - start, sessionID: session.id, kind, text, system: system.join("\n") })
       const offered = offeredTo(session)
-      const tools = Arr.filter(offered, () => kind === "primary")
+      const tools = Arr.filter(offered, () => kind === "primary" || kind === "generate")
       const asking: Request = { sessionID: session.id, kind, agent: event.agent, system: system.join("\n"), model: event.model, text, tools: offered }
       const outcome = yield* Option.match(
         Option.filter(Option.fromNullishOr(options.provider), (provider) => provider.id === event.model.providerID),
@@ -1425,6 +1440,10 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
           onNone: () => Effect.gen(function* () {
             const socket = kind === "primary" && socketed(event.model)
             if (socket) {
+              // Before each turn's first frame, on a reused socket too (host law: socket). The world opens no real
+              // connection, so only the hooks read the address and the headers `model.request` left.
+              const opening: SocketHandshakeInput = { ...scope, kind, url: `${event.baseURL.replace(/^http/, "ws")}/responses`, headers: { ...event.headers } }
+              yield* runRequestHooks("experimental.ws.handshake", session, opening)
               const frame = line({ type: "response.create", input: conversation })
               const sending: SocketSendInput = { ...scope, kind, ...stepField(session, kind, number), frame }
               yield* runRequestHooks("experimental.ws.send", session, sending)
@@ -1466,7 +1485,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       Effect.catchDefect((defect) => {
         if (!(defect instanceof HookDied)) return Effect.die(defect)
         record("request-failed", { sessionID: session.id, requestKind: kind, tag: "Unknown", message: defect.message })
-        return Effect.succeed({ reply: { items: [] } satisfies Reply, startedAt: runtime.now(), failed: true })
+        const none: Reply = { items: [] }
+        return Effect.succeed({ reply: none, startedAt: runtime.now(), failed: true })
       }),
     )
 
@@ -1543,6 +1563,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     shellRuns.set(shell.id, run)
     spawn(
       Effect.gen(function* () {
+        yield* publish({ type: "shell.created", data: { info: { id: shell.id, command, status: run.state } } }, session.directory)
         yield* Effect.raceFirst(Effect.sleep(Math.max(0, run.process.ms - ran)), Deferred.await(run.done))
         if (run.state === "running") run.state = "exited"
         run.endedAt = runtime.now()
@@ -1563,6 +1584,30 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     )
     return run
   }
+
+  /** A client removes a shell: one still running is killed first, then `shell.deleted` (the fork's shell.ts `forget`). */
+  const forgetShell = (id: string) =>
+    Effect.gen(function* () {
+      const run = shellRuns.get(id)
+      if (run === void 0) return
+      shellRuns.delete(id)
+      if (run.state === "running") {
+        run.state = "killed"
+        run.answered = true
+        yield* Deferred.succeed(run.done, void 0)
+      }
+      yield* publish({ type: "shell.deleted", data: { id } }, Option.getOrUndefined(Option.map(Option.fromUndefinedOr(sessions.get(run.sessionID)), (session) => session.directory)))
+    })
+
+  /** A client's new login, active at once: held by its integration, then told to every location. */
+  const connect = (integrationID: string, login: Login) =>
+    Effect.gen(function* () {
+      const held = Option.getOrElse(Option.fromUndefinedOr(integrations.get(integrationID)), () => ({ logins: [], marks: new Map<string, Schema.Json>() }))
+      integrations.set(integrationID, { ...held, logins: [...held.logins.filter((each) => each.id !== login.id), login], active: Option.some(login.id) })
+      const data = { integrationID, credentialID: login.id }
+      yield* publish({ type: "credential.updated", data })
+      yield* publish({ type: "credential.switched", data })
+    })
 
   /** A shell's handle as a call answers it (the fork's shell.ts `shellState` and `header`): its state, and its output once it ended and no handle showed it. */
   const handleOf = (run: ShellRun) => {
@@ -1970,7 +2015,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         const failure = answered.failure
         session.messages.push({ type: "error", id: messageID, created: runtime.now(), tag: failure.tag, message: failure.message })
         record("step-failed", { sessionID: session.id, tag: failure.tag })
-        yield* publish({ type: "session.step.failed", data: { sessionID: session.id, assistantMessageID: messageID } })
+        yield* publish({ type: "session.step.failed", data: { sessionID: session.id, assistantMessageID: messageID, error: { type: failure.tag, message: failure.message } } })
         return "failed" as const
       }
       const { reply, startedAt } = answered.success
@@ -1986,6 +2031,12 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         model: { providerID: requestModel(session).providerID, id: requestModel(session).id },
         agent: requestAgent(session),
       })
+      // What the step's stream published, all at the reply's end here: the world has no moment inside a stream.
+      const part = { sessionID: session.id, assistantMessageID: messageID }
+      if (reply.items.length > 0) yield* publish({ type: "session.step.first-token", data: part })
+      if (reply.items.some((item) => item.type === "reasoningDelta")) yield* publish({ type: "session.reasoning.started", data: { ...part, ordinal: 0 } })
+      if (textOf(reply) !== "") yield* publish({ type: "session.text.started", data: { ...part, ordinal: 0 } })
+      for (const call of Option.toArray(used)) yield* publish({ type: "session.tool.called", data: { ...part, id: call.id, input: call.input, executed: false } })
       const answers = Option.match(used, {
         onNone: () => Effect.succeedNone,
         onSome: (call) =>
@@ -2424,6 +2475,28 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       return publish({ type: "session.inbox.cancelled", data: { sessionID: session.id, inboxID } })
     })
 
+  /** Interrupts the live execution as the user's; whether one was live. */
+  const interrupt = (session: Session) =>
+    Effect.gen(function* () {
+      const execution = Option.filter(Option.fromUndefinedOr(executions.get(session.id)), () => session.running)
+      if (Option.isNone(execution)) return false
+      yield* Fiber.interrupt(execution.value)
+      session.running = false
+      session.idle = Option.some(runtime.now())
+      yield* publish({ type: "session.execution.interrupted", data: { sessionID: session.id, reason: "user" } })
+      yield* report(session, Option.some({ status: "cancelled", body: Subagents.CANCELLED }))
+      return true
+    })
+
+  /** `Plugin.Context.session.generate`: one request on the session's conversation, which keeps nothing of it. */
+  const generate = (session: Session, prompt: string) =>
+    Effect.gen(function* () {
+      const { reply, failed } = yield* request(session, "generate", prompt)
+      if (failed) return yield* toolError("sim: the generate request failed")
+      const { input, read, write } = reply.usage ?? USAGE
+      return { text: textOf(reply), cost: 0, tokens: { input, output: 0, reasoning: 0, cache: { read, write } } }
+    })
+
   /**
    * `Plugin.Context.session.stop`: interrupt the live execution and cancel input it did not take. A running subagent
    * reports cancelled to its parent once, as the fork's stop does (packages/core/src/session/execution/subagent-report.ts
@@ -2432,16 +2505,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
    */
   const stopSession = (session: Session) =>
     Effect.gen(function* () {
-      const execution = Option.filter(Option.fromUndefinedOr(executions.get(session.id)), () => session.running)
-      if (Option.isSome(execution)) {
-        yield* Fiber.interrupt(execution.value)
-        session.running = false
-        session.idle = Option.some(runtime.now())
-        yield* publish({ type: "session.execution.interrupted", data: { sessionID: session.id, reason: "user" } })
-        yield* report(session, Option.some({ status: "cancelled", body: Subagents.CANCELLED }))
-      }
+      const interrupted = yield* interrupt(session)
       yield* Effect.forEach([...session.inbox], ({ id }) => cancel(session, id), { discard: true })
-      return { interrupted: Option.isSome(execution) }
+      return { interrupted }
     })
 
   /** The owner takes the newest queued prompt back into the composer (the TUI's take-back: `session.inbox.cancel`). */
@@ -2772,6 +2838,8 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     rpcFaults,
     subscribers,
     directories,
+    plugins,
+    pluginsAt,
     models,
     state,
     unmodelled,
@@ -2813,6 +2881,10 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     takeBack,
     cancel,
     stopSession,
+    interrupt,
+    generate,
+    connect,
+    forgetShell,
     merge,
     stop,
     resume,
