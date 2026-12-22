@@ -45,7 +45,7 @@ export const recordIn = (metadata: Schema.Json): DockRecord =>
 /**
  * The orchestrate plugin's dock RPC: `units({ sessionID })` answers the units of the root's repository as the host's
  * ledger holds them (`DockUnits`), each with its run, lane, phase, round and status and, once landed, the head and
- * when; or, when the ledger does not answer, why (`{ unavailable }`). The dock reads a unit landed from it.
+ * when, and the step each of the root's children runs, which a TUI that has not loaded its start cannot see; or, when the ledger does not answer, why (`{ unavailable }`). The dock reads a unit landed from it.
  */
 export const DOCK = {
   id: "dotfiles-opencode.orchestrate.dock",
@@ -71,8 +71,12 @@ export const DockUnit = Schema.Struct({
 })
 export type DockUnit = typeof DockUnit.Type
 
-/** The dock RPC's answer: the units, or why the ledger does not answer (`noProject`: the checkout is in no project it knows). */
-export const DockUnits = Schema.Union([Schema.Struct({ units: Schema.Array(DockUnit) }), Schema.Struct({ unavailable: Schema.String, noProject: Schema.optionalKey(Schema.Boolean) })])
+/** The step a child of the root runs, from the child's own row on the ledger. */
+export const DockStep = Schema.Struct({ child: Schema.String, role: Schema.String, unit: Schema.String, round: Schema.Number })
+export type DockStep = typeof DockStep.Type
+
+/** The dock RPC's answer: the units and the children's steps (none from a server started before it told them), or why the ledger does not answer (`noProject`: the checkout is in no project it knows). */
+export const DockUnits = Schema.Union([Schema.Struct({ units: Schema.Array(DockUnit), steps: Schema.optionalKey(Schema.Array(DockStep)) }), Schema.Struct({ unavailable: Schema.String, noProject: Schema.optionalKey(Schema.Boolean) })])
 export type DockUnits = typeof DockUnits.Type
 export const decodeDockUnits = Schema.decodeUnknownOption(DockUnits)
 
@@ -82,6 +86,12 @@ export const unavailableOf = (answer: DockUnits): Option.Option<string> =>
     if (each.noProject === true) return `no project: ${each.unavailable}`
     return `ledger unavailable: ${each.unavailable}`
   })
+
+/** The step each child runs, by its session. */
+export const stepsOf = (answer: DockUnits): ReadonlyMap<string, DockStep> => {
+  if ("unavailable" in answer) return new Map()
+  return new Map(Option.getOrElse(Option.fromUndefinedOr(answer.steps), () => []).map((step) => [step.child, step]))
+}
 
 /** The workspaces the ledger's landed units name, and when: a unit's lane, else its name as a workspace's folder. */
 export const landsOf = (answer: DockUnits): ReadonlyArray<RecordedLand> => {

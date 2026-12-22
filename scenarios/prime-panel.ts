@@ -38,6 +38,8 @@ const LANES: ReadonlyArray<{ readonly id: string; readonly agent: string; readon
   { id: "call_lane_d", agent: "verifier", step: { run: "repository", unit: "port-phase-d", round: 1 }, description: "port phase d", prompt: "Lane brief D.", look: "call_look_d", unit: "port-phase-d" },
   { id: "call_lane_e", agent: "general", description: "Fold the MONO1 IR-G pass", prompt: "Lane brief E.", look: "call_look_e", unit: "Fold the MONO1" },
 ]
+/** The role agents the lanes run as: orchestrate's, which this scenario does not load. */
+const ROLES = { implementor: { description: "Builds a unit.", mode: "subagent" }, verifier: { description: "Checks a unit.", mode: "subagent" } } as const
 const SHELLS = ["printf 'serving on :4000\\n'; sleep 600", "printf 'watching src\\n'; sleep 600"]
 const ALARM = "Check the deploy"
 const MONITOR = "echo still-waiting"
@@ -64,7 +66,7 @@ const corpusTime = (frame: string) =>
 export default OpenCodeDriver.use(
   {
     opencode: { dev: process.env.OPENCODE_DEV || "" },
-    config: { autoupdate: false, username: "Demo", plugins: [{ package: `${root}/cmd/wake`, options: { backstop: "off" } }] },
+    config: { autoupdate: false, username: "Demo", agents: ROLES, plugins: [{ package: `${root}/cmd/wake`, options: { backstop: "off" } }] },
     tuiConfig: {
       animations: false,
       tabs: { mode: "off" },

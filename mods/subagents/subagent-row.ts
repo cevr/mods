@@ -40,7 +40,7 @@
 import { isStep } from "@dotfiles/opencode-orchestrate/described"
 import { canonical, firstSentence, lastHeard, lastSentence, liveCall, once, running, runningUpdate, sayings, waiting, waits } from "./activity.ts"
 import { unwrap } from "./envelope.ts"
-import type { Call, Family, Latch, Lifecycle, Message, Session } from "./family.ts"
+import type { Call, Family, Latch, Lifecycle, Message, Session, StepShown } from "./family.ts"
 import { modelName, type ModelName } from "./model.ts"
 import { fields, is } from "./same.ts"
 import { label } from "./shell.ts"
@@ -246,9 +246,18 @@ export function order(family: Family, rootSessionID: string): ReadonlyArray<{ re
   return walk(rootSessionID, new Set([rootSessionID]), 0)
 }
 
+/** The calls a message's step made in order, each with the step's call that made it: itself, or the kernel cell it ran in. */
+const callsOf = (message: Message): ReadonlyArray<{ readonly call: Call; readonly by: Call }> => {
+  if (message.type !== "assistant") return []
+  return message.parts.flatMap((part) => {
+    if (part.type !== "call") return []
+    return [part, ...(part.calls ?? [])].map((call) => ({ call, by: part }))
+  })
+}
+
 type Launch = { readonly call?: Call; readonly notice?: Extract<Message, { type: "notice" }> }
 
-/** Each child's launch in a parent's messages, by child id: read once per messages list, not once per child. */
+/** Each child's launch in a parent's messages (its own call or a kernel cell's), by child id: read once per messages list, not once per child. */
 const launches = once((parent: ReadonlyArray<Message>): ReadonlyMap<string, Launch> => {
   const by = new Map<string, { call?: Call; notice?: Extract<Message, { type: "notice" }> }>()
   const of = (child: string) => {
@@ -260,12 +269,11 @@ const launches = once((parent: ReadonlyArray<Message>): ReadonlyMap<string, Laun
     return found
   }
   for (const message of parent) {
-    if (message.type === "assistant")
-      for (const part of message.parts) {
-        const child = part.type === "call" && canonical(part.tool) === "subagent" ? part.metadata.sessionID : undefined
-        // The newest call wins: a reused child works on its latest description.
-        if (part.type === "call" && typeof child === "string") of(child).call = part
-      }
+    for (const { call } of callsOf(message)) {
+      const child = canonical(call.tool) === "subagent" ? call.metadata.sessionID : undefined
+      // The newest call wins: a reused child works on its latest description.
+      if (typeof child === "string") of(child).call = call
+    }
     if (message.type === "notice") of(message.childID).notice = message
   }
   return by
@@ -309,15 +317,11 @@ type Pending = { readonly what: string; readonly by?: Call; readonly child: stri
 const backgroundCalls = once((messages: ReadonlyArray<Message>): ReadonlyArray<{ readonly call: Call; readonly by: Call }> => {
   const out: Array<{ readonly call: Call; readonly by: Call }> = []
   for (const message of messages) {
-    if (message.type !== "assistant") continue
-    for (const part of message.parts) {
-      if (part.type !== "call") continue
-      for (const call of [part, ...(part.calls ?? [])]) {
-        if (call.status !== "completed") continue
-        const tool = canonical(call.tool)
-        const named = tool === "shell" ? call.metadata.shellID : tool === "subagent" ? call.metadata.sessionID : undefined
-        if (typeof named === "string") out.push({ call, by: part })
-      }
+    for (const { call, by } of callsOf(message)) {
+      if (call.status !== "completed") continue
+      const tool = canonical(call.tool)
+      const named = tool === "shell" ? call.metadata.shellID : tool === "subagent" ? call.metadata.sessionID : undefined
+      if (typeof named === "string") out.push({ call, by })
     }
   }
   return out
@@ -452,6 +456,11 @@ export function latchUpdate(latch: Latch, timeZone?: string): string {
   return `${what} · opens ${sameDay ? "" : `${weekday(latch.opensAt, timeZone)} `}${clock(latch.opensAt, timeZone)}`
 }
 
+const stepLabel = (agent: string, description: string, { role = "", unit, round }: StepShown): string => {
+  const named = [role, `${unit} r${round}`].slice(Number(isStep(agent) || !role)).join(" ")
+  return [named, description].filter((words) => words !== "").join(" — ")
+}
+
 /**
  * The row's role and unit: the agent, and what its call's `step` names,
  * `<unit> r<N>` with the description after it; an agent that is not a role (an
@@ -459,12 +468,36 @@ export function latchUpdate(latch: Latch, timeZone?: string): string {
  * its description as written.
  */
 function roleAndUnit(agent: string, description: string, step: Call["step"]): { readonly role: string; readonly unit?: string } {
-  if (step) {
-    const { role = "", unit, round } = step
-    const named = [role, `${unit} r${round}`].slice(Number(isStep(agent) || !role)).join(" ")
-    return { role: agent, unit: [named, description].filter((words) => words !== "").join(" — ") }
-  }
+  if (step) return { role: agent, unit: stepLabel(agent, description, step) }
   return { role: agent, ...(description ? { unit: description } : {}) }
+}
+
+/** A row with its step's words, by the row it was made from: the same row and words are the same object. */
+const relabelled = new WeakMap<Row, Row>()
+
+const labelled = (row: Row, unit: string): Row => {
+  const last = relabelled.get(row)
+  if (last?.unit === unit) return last
+  const next = { ...row, unit }
+  relabelled.set(row, next)
+  return next
+}
+
+/**
+ * The rows with each child's step from `steps` (by its session) where the messages read do not hold the call that
+ * started it: a view opened later loads only the newest ones, and the child's title names no unit.
+ */
+export function stepped(family: Family, rows: ReadonlyArray<Row>, steps: ReadonlyMap<string, StepShown>): ReadonlyArray<Row> {
+  if (steps.size === 0) return rows
+  const loaded = new Set(family.sessions.flatMap((session) => [...launches(session.messages)].flatMap(([child, { call }]) => {
+    if (call?.step) return [child]
+    return []
+  })))
+  return rows.map((row) => {
+    const step = steps.get(row.id)
+    if (!step || loaded.has(row.id)) return row
+    return labelled(row, stepLabel(row.role, row.unit, step))
+  })
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`

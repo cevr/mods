@@ -1,6 +1,6 @@
 // The orchestrate plugin's dock RPC (decider/dock-record.ts `DOCK`) stood in for on the double's server: the units the
-// host's ledger holds, landed as a test says a land landed them. The dock reads them as it reads the real plugin's.
-import { DOCK, type DockUnit } from "../decider/dock-record.ts"
+// host's ledger holds, landed as a test says a land landed them, and the steps it says children run. The dock reads them as it reads the real plugin's.
+import { DOCK, type DockStep, type DockUnit } from "../decider/dock-record.ts"
 import { Option } from "effect"
 import type { Rpc } from "./server.ts"
 
@@ -10,12 +10,13 @@ export interface Landed {
   readonly at: number
 }
 
-/** A ledger the dock reads: its RPC, and its lands; or none answering, as a ledger that is down says `unavailable`. */
+/** A ledger the dock reads: its RPC, its lands and its children's steps; or none answering, as a ledger that is down says `unavailable`. */
 export const dockLedger = (down: Option.Option<string> = Option.none()) => {
   const units: Array<DockUnit> = []
+  const steps: Array<DockStep> = []
   const answer = () =>
     Option.match(down, {
-      onNone: () => ({ units: [...units] }),
+      onNone: () => ({ units: [...units], steps: [...steps] }),
       onSome: (unavailable) => ({ unavailable }),
     })
   const rpc: Rpc = (call) => Option.map(Option.liftPredicate(call, (each) => each.rpcID === DOCK.id && each.method === "units"), answer)
@@ -23,5 +24,6 @@ export const dockLedger = (down: Option.Option<string> = Option.none()) => {
     for (const land of lands)
       units.push({ unit: land.path.split("/").at(-1) ?? land.path, run: "run", lane: land.path, phase: "verify", round: 1, status: "landed", landedAt: land.at })
   }
-  return { rpc, landed }
+  const runs = (step: DockStep) => void steps.push(step)
+  return { rpc, landed, runs }
 }

@@ -1,12 +1,12 @@
 // The call log's lines on the host's ledger: each start, latch, end and hand-back as its child's session row.
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { Effect, Layer, Option } from "effect"
 import { effectTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import type { CallLine } from "../call-line.ts"
 import { sessionsWhere } from "../ledger-store.ts"
 import * as MemoryLedgerStore from "../memory/ledger-store.ts"
-import { handedBack } from "../session-reports.ts"
+import { handedBack, writesOf } from "../session-reports.ts"
 import { CallLog, LedgerPlace, LedgerStore } from "../service.ts"
 import * as LedgerCallLog from "./call-log.ts"
 
@@ -54,6 +54,14 @@ describe("the call log on the ledger", () => {
     ),
     hangGuard("in-memory"),
   )
+
+  test("a start's event is on the run its step names; its child's row names no run, which would let the row's end move the unit", () => {
+    const { writes } = writesOf({ repo: "world", host: "mac" }, call("c1", "2026-11-04T15:00:00.000Z", { child: "ses_i" }), Option.none())
+    expect(writes.map((write) => [write._tag, "run" in write && write.run, write._tag === "SessionReport" && "run" in write.fields])).toEqual([
+      ["EventRecord", "pc", false],
+      ["SessionReport", false, false],
+    ])
+  })
 
   const background: ReadonlyArray<CallLine> = [
     call("c1", "2026-11-04T15:00:00.000Z", { background: true }),
