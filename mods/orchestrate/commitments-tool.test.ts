@@ -38,7 +38,7 @@ import { type Actor, Command, type Context, contextForFiling, EMPTY, fold, type 
 import { decideCommand as decideBounded, type Facts } from "./standing.ts"
 import { printable } from "./printable.ts"
 import { TEXT_MAX } from "./record.ts"
-import { REASON_CLASSES } from "./reasons.ts"
+import { REASON_CLASSES, EVIDENCE_ROOT } from "./reasons.ts"
 
 const decideCommand = (snapshot: Snapshot, command: Command, context: Context) =>
   decideBounded(snapshot, command, contextForFiling(context, command, (text) => (Hash.string(text) >>> 0).toString(16).padStart(64, "0")))
@@ -133,7 +133,7 @@ describe("commandOf", () => {
       { kind: "invariant", id: "one-writer" },
       { kind: "commitment", id: "p1" },
       { kind: "owner-question", id: "q1" },
-      { kind: "receipt", path: "tmp/orchestrate/r/receipt.json" },
+      { kind: "receipt", path: `${EVIDENCE_ROOT}/r/receipt.json` },
       { kind: "unit", id: "lane-a" },
       { kind: "commit", id: "abc1234" },
     ] as const

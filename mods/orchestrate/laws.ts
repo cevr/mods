@@ -1,5 +1,6 @@
 // What every implementation of a contract in service.ts owes, as shared test
 // suites. Each implementation's test beside it runs the suite over its Layer.
+import { EVIDENCE_ROOT } from "./reasons.ts"
 import { describe, expect, test } from "bun:test"
 import { Array as Arr, Effect, Layer, Option, type Scope } from "effect"
 import type { CallLine } from "./call-line.ts"
@@ -1266,7 +1267,7 @@ export const commitmentRecordLaws = (name: string, make: Effect.Effect<Layer.Lay
             [Commands.cases.decide.make({ id: "part-a", why: "not mine", reason: GUARANTEE }), WORKER_ACTOR, T0],
             [Commands.cases.decide.make({ id: "part-b", why: " ", reason: GUARANTEE }), ROOT_ACTOR, T0],
             [Commands.cases.decide.make({ id: "part-b", why: "no invariant", reason: { reasonClass: "guarantee", referent: "invariant/never-declared" } }), ROOT_ACTOR, T0],
-            [Commands.cases.decide.make({ id: "part-b", why: "measured", reason: { reasonClass: "measured", referent: "receipt/tmp/orchestrate/r/x.json" } }), ROOT_ACTOR, T0],
+            [Commands.cases.decide.make({ id: "part-b", why: "measured", reason: { reasonClass: "measured", referent: `receipt/${EVIDENCE_ROOT}/r/x.json` } }), ROOT_ACTOR, T0],
             [Commands.cases.add.make({ run: "r1", sourceKind: "follow-up", sourceRef: "x", parts: [{ id: "f-1", title: "t" }] }), WORKER_ACTOR, T0],
             [Commands.cases.assign.make({ id: "part-c", ownerLane: "lane-c", after: [], reviewBy: Option.some(T0 - 1) }), ROOT_ACTOR, T0],
             [Commands.cases.assign.make({ id: "part-c", ownerLane: "lane-c", after: [] }), WORKER_ACTOR, T0],

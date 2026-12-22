@@ -92,7 +92,7 @@ simulationTest(
       ["file", "0 r1 64/64"],
       // A link inside the root to a file inside it is the file.
       ["linked-value", "0 r1 64/64"],
-      ["outside-out", "the receipt's output path is not under tmp/orchestrate/"],
+      ["outside-out", `the receipt's output path is not under ${EVIDENCE_ROOT}/`],
       ["escape-out", "the receipt's output file resolves outside its root"],
       ["missing-out", "the receipt's output file does not exist"],
       ["validated", "the receipt is not a version 1 receipt envelope (receipt, command, exit, output, run, checkout; nothing else)"],
@@ -106,7 +106,7 @@ simulationTest(
       ["dir", "the receipt is not a regular file"],
       ["nope", "the receipt does not exist"],
       // The reader is a port of its own: a path a caller did not check first is refused by its place, not read.
-      ["not-under", "the receipt is not under tmp/orchestrate/"],
+      ["not-under", `the receipt is not under ${EVIDENCE_ROOT}/`],
     ])
     expect(seen.outputSha).toBe(seen.expectedSha)
     expect(seen.documents).toEqual([
@@ -124,7 +124,7 @@ simulationTest(
 /**
  * Each placement of a link, and where it points: inside the approved root, elsewhere inside the checkout, or out of it.
  * `above` puts the link over the checkout itself (the caller names the checkout through it, as macOS's /var); `root`
- * makes `tmp/orchestrate` the link; `tmp` makes its parent one; `below` a folder under the root; `file` the receipt; and
+ * makes the evidence root the link; `tmp` makes its parent one; `below` a folder under the root; `file` the receipt; and
  * `output` the receipt's output file.
  */
 const PLACEMENTS = ["above", "root", "tmp", "below", "file", "output"] as const
@@ -142,7 +142,7 @@ const takenOf = (placement: Placement, target: Target): boolean =>
 
 /**
  * A fresh checkout with a link at `placement` pointing at `target` (each target holds the same valid files), and the
- * reader's answer for `tmp/orchestrate/r1/proof.json`: "taken" or its refusal.
+ * reader's answer for `r1/proof.json` under the evidence root: "taken" or its refusal.
  */
 const placed = (placement: Placement, target: Target) =>
   Effect.acquireUseRelease(
@@ -197,7 +197,7 @@ simulationTest(
     expect(answers.map(([placement, target, answer]) => [placement, target, answer === "taken"])).toEqual(cases.map(([placement, target]) => [placement, target, takenOf(placement, target)]))
     // Each refusal names the rule it broke, never the place a link points.
     expect([...new Set(answers.filter(([, , answer]) => answer !== "taken").map(([, , answer]) => answer))].toSorted()).toEqual([
-      "the checkout's tmp/orchestrate/ is reached through a link: it is not an approved root",
+      `the checkout's ${EVIDENCE_ROOT}/ is reached through a link: it is not an approved root`,
       "the receipt resolves outside its root",
       "the receipt's output file resolves outside its root",
     ])
@@ -219,7 +219,7 @@ simulationTest(
         const before = yield* read
         yield* fs.remove(`${checkout}/${EVIDENCE_ROOT}`, { recursive: true })
         yield* fs.symlink(`${dir.path}/outside/orchestrate`, `${checkout}/${EVIDENCE_ROOT}`)
-        expect([before, yield* read]).toEqual(["taken", "the checkout's tmp/orchestrate/ is reached through a link: it is not an approved root"])
+        expect([before, yield* read]).toEqual(["taken", `the checkout's ${EVIDENCE_ROOT}/ is reached through a link: it is not an approved root`])
       }),
     (dir) => Effect.sync(() => dir[Symbol.dispose]()),
   ).pipe(Effect.provide(evidenceLayer.pipe(Layer.provideMerge(Layer.mergeAll(hostServices, ownPlatform))))),

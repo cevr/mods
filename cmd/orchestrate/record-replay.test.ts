@@ -7,7 +7,7 @@ import { expect } from "bun:test"
 import { file, spawnSync, write } from "bun"
 import { Array as Arr, Effect, FileSystem, Layer, Match, Option, Ref, Schema } from "effect"
 import * as RecordFile from "@dotfiles/opencode-orchestrate/filestore/record-file"
-import { evidenceOf, noEvidence, type ReceiptSeen } from "@dotfiles/opencode-orchestrate/reasons"
+import { evidenceOf, noEvidence, type ReceiptSeen, EVIDENCE_ROOT } from "@dotfiles/opencode-orchestrate/reasons"
 import { ACTIONS } from "@dotfiles/opencode-orchestrate/commitments-tool"
 import { Command, isoOf } from "@dotfiles/opencode-orchestrate/record"
 import { CommitmentRecord, Evidence } from "@dotfiles/opencode-orchestrate/service"
@@ -24,7 +24,7 @@ const json = Schema.encodeSync(Schema.fromJsonString(Schema.Json))
 const NOW = 1_800_000_000_000
 const DAY = 86_400_000
 const CHECKOUT = "a".repeat(40)
-const pathAt = (at: number) => `tmp/orchestrate/r${at}.json`
+const pathAt = (at: number) => `${EVIDENCE_ROOT}/r${at}.json`
 const envelope = (exit: number) => json({ receipt: 1, command: "synthetic check", exit, output: { value: "a result" }, run: "one", checkout: CHECKOUT })
 const receiptClaim = (at: number) => ({ id: `receipt-${at}`, key: `key-r${at}`, title: "Read a result", reason_class: "measured", referent: { kind: "receipt", path: pathAt(at) } })
 const dependency = (id: string, target: string) => ({ id, key: `key-${id}`, title: "Wait on work", reason_class: "dependency", referent: { kind: "commitment", id: target } })
@@ -141,7 +141,7 @@ simulationTest("20 exact replays ignore receipt lifecycle through the CLI and re
       yield* Ref.set(receipts, new Map([[path, { ...receiptSeen(path), exit: 0 }]]))
     }
     if (step === "archived") yield* fs.rename(full, `${dir.path}/archive-${at}.json`)
-    if (step === "moved") yield* fs.rename(full, `${dir.path}/tmp/orchestrate/moved-${at}.json`)
+    if (step === "moved") yield* fs.rename(full, `${dir.path}/${EVIDENCE_ROOT}/moved-${at}.json`)
     if (step === "deleted") yield* fs.remove(full)
     if (step === "archived" || step === "moved" || step === "deleted") yield* Ref.set(receipts, new Map())
     expect(yield* call("follow_up", input)).toEqual(before)

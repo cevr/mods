@@ -75,7 +75,7 @@ describe("the call log on the ledger", () => {
       rows(
         background,
         Effect.flatMap(LedgerStore, (store) =>
-          store.write([handedBack(WHERE, "ses_i", Date.parse("2026-11-04T15:30:00.000Z"), { role: "implementor", unit: "auth", round: 2, verdict: "ready", file: Option.some("/run/auth/round-2-request.md") })]),
+          store.write([handedBack(WHERE, "ses_i", Date.parse("2026-11-04T15:30:00.000Z"), { role: "implementor", unit: "auth", round: 2, verdict: "ready", file: Option.some("/run/auth/r2-ready.md") })]),
         ),
       ),
       (ended) => expect(ended.map((row) => [row.verdict, row.ended, row.outcome])).toEqual([[Option.some("ready"), Option.some("2026-11-04T15:30:00.000Z"), Option.some("succeeded")]]),

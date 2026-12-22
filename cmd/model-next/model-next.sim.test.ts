@@ -5,7 +5,7 @@
 // the simulated host, each test at 20 seeds. Destined for
 // `opencode/cmd/model-next/model-next.sim.test.ts`. Written by the planner; red
 // today because `Plugins.modelNext`, the world's `session.switchModel` and its
-// `experimental.compaction.ended` and `experimental.wake` hooks do not exist (spec.md, Acceptance check).
+// `experimental.compaction.ended` and `experimental.wake` hooks do not exist (the unit's spec, Acceptance check).
 //
 // The test names and what each asserts are binding. The helpers' bodies are the
 // implementor's to finish against the world as it then is (how a small window

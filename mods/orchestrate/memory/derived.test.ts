@@ -9,14 +9,14 @@ import { Array as Arr, Effect, Exit, Layer, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
 import { answerOf, type CommitmentsInput, CommitmentsInput as CommitmentsSchema, type MessageSeen, type QuestionRead, type Reads, userTurnOf } from "../commitments-tool.ts"
 import { type Actor, ROOT as ROOT_LANE } from "../record.ts"
-import { evidenceOf, type ReceiptSeen } from "../reasons.ts"
+import { evidenceOf, type ReceiptSeen, EVIDENCE_ROOT } from "../reasons.ts"
 import { CommitmentRecord, Evidence } from "../service.ts"
 import * as MemoryRecord from "./record.ts"
 
 const T0 = Date.parse("2026-12-15T10:00:00.000Z")
 const ROOT: Actor = { id: "ses_root", role: "root" }
 const CHECKOUT = "/nonexistent/derived-checkout"
-const RECEIPT = "tmp/orchestrate/r1/receipt.json"
+const RECEIPT = `${EVIDENCE_ROOT}/r1/receipt.json`
 const SEEN: ReceiptSeen = { path: RECEIPT, receiptSha: "a".repeat(64), outputSha: "b".repeat(64), exit: 0, run: "r1", checkout: "c".repeat(40) }
 
 /** What the host holds around the calls: the session's messages and the owner's questions, by ref. */
@@ -207,7 +207,7 @@ describe("what stays refused", () => {
     Effect.gen(function* () {
       const answers = (yield* played([
         plan(["m1"]),
-        { action: "defer", id: "m1", reason_class: "measured", referent: { kind: "receipt", path: "/nonexistent/elsewhere/tmp/orchestrate/r1/receipt.json" } },
+        { action: "defer", id: "m1", reason_class: "measured", referent: { kind: "receipt", path: `/nonexistent/elsewhere/${EVIDENCE_ROOT}/r1/receipt.json` } },
         { action: "decide", id: "m1", why: "the work is done", reason_class: "measured", referent: { kind: "receipt", path: RECEIPT } },
       ])).answers
       expect(answers.map((each) => each.ok)).toEqual([true, false, false])

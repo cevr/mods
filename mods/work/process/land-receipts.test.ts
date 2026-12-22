@@ -651,7 +651,7 @@ if (real)
           expect(Option.map(yield* kit.newest(made.x), (kept) => kept.checks.map((check) => [check.command, check.code]))).toEqual(
             Option.some([["true", 0], ["exit 3", 3]]),
           )
-          expect(receipt("--attest", "verifier batch-7 r1: accepted /run/batch-7-findings.md").exitCode).toBe(0)
+          expect(receipt("--attest", "verifier batch-7 r1: accepted /run/batch-7-verdict.md").exitCode).toBe(0)
           expect((yield* kit.standing(made.x))._tag).toBe("Current")
           // Another checkout on the host at the same head and tree reads Current from the shared ledger.
           const second = made.clone("feat-x-host", "feat/x")

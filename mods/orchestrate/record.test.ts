@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test"
 import { Hash, Option, Result } from "effect"
 import { type Actor, closeKindOf, type Command, type Commitment, Command as Commands, type Context, contextForFiling, decide, EMPTY, fold, laneOf, PartInput, type Snapshot, tokenRefusal } from "./record.ts"
-import type { ReasonData } from "./reasons.ts"
+import { EVIDENCE_ROOT, type ReasonData } from "./reasons.ts"
 import { decideCommand as decideBounded } from "./standing.ts"
 
 const T0 = 1_800_000_000_000
@@ -184,7 +184,7 @@ describe("import", () => {
 })
 
 describe("reasons", () => {
-  const RECEIPT = { path: "tmp/orchestrate/r1/check.json", receiptSha: "a".repeat(64), outputSha: "b".repeat(64), exit: 0, run: "r1", checkout: "c".repeat(40) }
+  const RECEIPT = { path: `${EVIDENCE_ROOT}/r1/check.json`, receiptSha: "a".repeat(64), outputSha: "b".repeat(64), exit: 0, run: "r1", checkout: "c".repeat(40) }
   const MEASURED: ReasonData = { reasonClass: "measured", referent: `receipt/${RECEIPT.path}` }
 
   test("a worker's follow-up names a dependency or a measurement the plugin checks; a guarantee or none is refused", () => {
@@ -198,7 +198,7 @@ describe("reasons", () => {
   test("a measurement takes only the receipt the evidence reader read, never the caller's word", () => {
     const filed = (observed: Option.Option<typeof RECEIPT>) => Commands.cases.add.make({ ...followUp("f", Option.some(MEASURED)), observed })
     expect(reasonOf(EMPTY, filed(Option.none()), WORKER)).toBe("the receipt was not read by the evidence reader: a measured reason names a receipt the plugin reads")
-    expect(reasonOf(EMPTY, filed(Option.some({ ...RECEIPT, path: "tmp/orchestrate/r1/other.json" })), WORKER)).toBe("the receipt was not read by the evidence reader: a measured reason names a receipt the plugin reads")
+    expect(reasonOf(EMPTY, filed(Option.some({ ...RECEIPT, path: `${EVIDENCE_ROOT}/r1/other.json` })), WORKER)).toBe("the receipt was not read by the evidence reader: a measured reason names a receipt the plugin reads")
     expect(reasonOf(EMPTY, filed(Option.some(RECEIPT)), WORKER)).toBe("taken")
   })
 

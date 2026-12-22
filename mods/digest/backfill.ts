@@ -187,7 +187,7 @@ const VERDICT = /\b(accepted|changes|stuck)\b/i
 const verdictOfText = (text: string): Option.Option<string> =>
   Option.map(Option.fromNullishOr(VERDICT.exec(Option.getOrElse(Arr.findFirst(text.split("\n"), (line) => line.trim() !== ""), () => ""))), (found) => (found[1] ?? "").toLowerCase())
 
-/** The findings files of the run's folders: a batch's (`batch-*-findings.md`, its table) and a unit's (`round-N-findings.md`). */
+/** The findings files of the run's folders: a batch's (its table) and a unit's. */
 const findingsOf = (run: RunStores, dirOf: (unit: UnitDir, file: UnitFile) => string): ReadonlyArray<DigestEvent> =>
   run.units.flatMap((unit) =>
     unit.files.flatMap((file) => {

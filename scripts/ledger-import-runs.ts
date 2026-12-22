@@ -1,4 +1,4 @@
-// Host CLI to import old run folders (`tmp/orchestrate/<run>/...`) into the host's ledger, once and idempotently.
+// Host CLI to import the old store's run folders into the host's ledger, once and idempotently.
 //
 //   bun scripts/ledger-import-runs.ts [--store <ledger.db>] [--binary <orchestrate>] [--repo <key>] [--cwd <checkout>] [--runs-dir <dir>] [--json]
 //

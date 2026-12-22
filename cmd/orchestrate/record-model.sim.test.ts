@@ -20,6 +20,7 @@
 //      SIM_SEED=<n> replays one seed.
 // Moved from an earlier unit's acceptance/record-model.test.ts: the generator rewritten within the effect-debt rules on the
 // seed runner's generator, the assertions the same.
+import { EVIDENCE_ROOT } from "@dotfiles/opencode-orchestrate/reasons"
 import { expect } from "bun:test"
 import { Array as Arr, Config, Effect, Layer, Match, Option, type Random } from "effect"
 import { below, generator } from "../../sim/runtime.ts"
@@ -157,7 +158,7 @@ const reasonOf = (run: Run): Reason => {
   // Mostly an open commitment (a dependency that may hold), else any promised one (perhaps closed) or a ghost.
   const open = openIds(run)
   if (kind === "dependency") return { class: "dependency", ref: `commitment/${maybePick(run, open, 0.7, () => maybePick(run, run.books.promised, 0.8, () => "ghost"))}` }
-  return { class: "measured", ref: `receipt/${maybePick(run, run.books.receipts, 0.8, () => "tmp/orchestrate/r1/never.json")}` }
+  return { class: "measured", ref: `receipt/${maybePick(run, run.books.receipts, 0.8, () => `${EVIDENCE_ROOT}/r1/never.json`)}` }
 }
 
 const whyOf = (run: Run) => {
@@ -212,7 +213,7 @@ const defer = (run: Run) =>
 // The world's evidence moves: an invariant's document committed or edited, a receipt written or lost.
 const commitDocument = (run: Run) => void run.world.documents.set(pick(run, INVARIANTS), (++run.books.counts.minted).toString(16).padStart(40, "0"))
 const receiptMade = (run: Run) => {
-  const path = `tmp/orchestrate/r1/r${run.books.receipts.length + 1}.json`
+  const path = `${EVIDENCE_ROOT}/r1/r${run.books.receipts.length + 1}.json`
   run.books.receipts.push(path)
   run.world.receipts.add(path)
 }
@@ -461,7 +462,7 @@ const KINDS = ["invariant", "commitment", "receipt", "spec-item", "unit", "owner
 const EXISTENCE = ["held", "missing", "stale"] as const
 type Case = readonly [(typeof CALLERS)[number], (typeof OPERATIONS)[number], (typeof STATES)[number], (typeof CLASSES)[number], (typeof KINDS)[number], (typeof EXISTENCE)[number]]
 
-const RECEIPT = { held: "tmp/orchestrate/r1/held.json", missing: "tmp/orchestrate/r1/never.json", stale: "tmp/orchestrate/r1/lost.json" } as const
+const RECEIPT = { held: `${EVIDENCE_ROOT}/r1/held.json`, missing: `${EVIDENCE_ROOT}/r1/never.json`, stale: `${EVIDENCE_ROOT}/r1/lost.json` } as const
 const INVARIANT = { held: "i1", missing: "ghost", stale: "i2" } as const
 
 /**

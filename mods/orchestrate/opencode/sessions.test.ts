@@ -26,8 +26,8 @@ test("the last words are the newest assistant message that wrote text, its text 
   const text = (words: string) => ({ type: "text", text: words })
   const tool = { type: "tool", name: "shell" }
   expect(
-    lastWords([said(text("first")), { type: "user", text: "more" }, said(text("implementor auth r1: ready /r/auth/round-1-request.md"), tool, text("Gate green.")), said(tool), said(text("  "))]),
-  ).toBe("implementor auth r1: ready /r/auth/round-1-request.md\nGate green.")
+    lastWords([said(text("first")), { type: "user", text: "more" }, said(text("implementor auth r1: ready /r/auth/r1-ready.md"), tool, text("Gate green.")), said(tool), said(text("  "))]),
+  ).toBe("implementor auth r1: ready /r/auth/r1-ready.md\nGate green.")
   expect(lastWords([{ type: "user", text: "go" }, said({ type: "reasoning", text: "thinking" })])).toBeUndefined()
   expect(lastWords([])).toBeUndefined()
 })
