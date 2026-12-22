@@ -11,7 +11,7 @@ import { answerWords, BOUNDS, CHAIN, droppedLine, NONE, OPENING, quote, refOf, S
 import { openOf } from "../questions/question.ts"
 import { foldLogRecords, orderedLogRecords } from "./lv2-fold.ts"
 import * as RecordMod from "./record.ts"
-import { foldStores } from "./stores-fold.ts"
+import { foldStores, liveRecords } from "./stores-fold.ts"
 
 /** A turn as the host holds it: its id, its type, and a user turn's words (a compaction's: its checkpoint). */
 export interface SeenTurn {
@@ -53,8 +53,14 @@ export interface LogCheckpointInput {
   readonly session: string
   /** The session's turns up to the cut, oldest first (those before the checkpoint before may be left out), or why not. */
   readonly turns: Result.Result<ReadonlyArray<SeenTurn>, string>
-  /** The session's log up to the cut, whole, oldest first, each with its turn; or why it did not read. */
+  /** The session's log up to the cut, oldest first, each with its turn, whole or what the checkpoint before carried and all since; or why it did not read. */
   readonly records: Result.Result<ReadonlyArray<TurnRecord>, string>
+  /**
+   * The log since the checkpoint before, read apart, or why it did not read: what ended since is named from it, so it
+   * stands for a log whose earlier part did not read, or is only what that checkpoint carried (carriedOf). Absent, it
+   * is taken from `records`.
+   */
+  readonly since?: Result.Result<ReadonlyArray<TurnRecord>, string>
   /** The sections no fold exists for, in the order they are printed. */
   readonly stored: ReadonlyArray<StoredSection>
   /**
@@ -142,13 +148,15 @@ interface Line {
   readonly turn: string
   readonly words: string
   readonly opened: number
+  /** Where in the log the row was last named: the entry its citation is of. */
+  readonly named: number
 }
 
 /** The line of row when some entry names it: cited by the newest, ordered by the oldest. */
 const lineOf = (row: string, naming: ReadonlyArray<Entry>, words: string): ReadonlyArray<Line> =>
   Option.match(Option.all({ first: Arr.head(naming), last: Arr.last(naming) }), {
     onNone: () => [],
-    onSome: ({ first, last }) => [{ row, turn: last.turn, words, opened: first.at }],
+    onSome: ({ first, last }) => [{ row, turn: last.turn, words, opened: first.at, named: last.at }],
   })
 
 const byOpening = Order.mapInput(Order.Number, (line: Line) => line.opened)
@@ -161,6 +169,10 @@ const UnitNames = Schema.Struct({
   rows: Schema.optionalKey(Schema.Array(Schema.Struct({ run: Schema.String, id: Schema.String }))),
 })
 const decodeUnitNames = Schema.decodeUnknownOption(UnitNames)
+
+const decodeRows = Schema.decodeUnknownOption(Schema.Struct({ rows: Schema.Array(RecordMod.UnitRowRecord) }))
+/** The unit rows a record carries. */
+const rowsIn = (record: RecordMod.LogRecord): ReadonlyArray<typeof RecordMod.UnitRowRecord.Type> => Option.getOrElse(Option.map(decodeRows(record), (each) => each.rows), () => [])
 
 /** Whether record names the unit id of run: among its rows, or as the unit (or one of the units) it is about. */
 const unitNamed = (record: RecordMod.LogRecord, run: string, id: string): boolean =>
@@ -229,7 +241,7 @@ const openSections = (session: string, entries: ReadonlyArray<Entry>, raw: Reado
     onFalse: () => Option.getOrElse(Option.map(Option.fromUndefinedOr(projection.questions[session]), (sheet) => sheet.open.map((row): Asked => ({ ...row, asked: Option.none() }))), () => []),
   })
   const queue = Option.getOrElse(Option.map(Option.fromUndefinedOr(projection.queues[session]), (snapshot) => snapshot.items), () => [])
-  const units = Object.values(stores.units).flat().filter((unit) => unit.status === "open" || unit.status === "accepted")
+  const units = Object.values(stores.units).flat().filter(isLive)
   const running = Object.values(projection.subagents).filter((child) => child.status === "running")
   return {
     questions: questions.flatMap((row) =>
@@ -250,16 +262,82 @@ const openSections = (session: string, entries: ReadonlyArray<Entry>, raw: Reado
   }
 }
 
+const asJson = Schema.decodeUnknownSync(Schema.Json)
+const isLive = (unit: { readonly status: string }): boolean => unit.status === "open" || unit.status === "accepted"
+
+/**
+ * What a log up to a checkpoint leaves for the next one: of its entries, those the state sections still read, each cut
+ * to the rows still open. With any later log after it, the state sections are those of the whole log: the newest queue
+ * and question sheet, the entry that first and last named each open row, the open units' rows, the running subagents'
+ * starts. What ended before the checkpoint goes, so it is the size of what is open, not of the session.
+ */
+export const carriedOf = (session: string, records: ReadonlyArray<TurnRecord>): ReadonlyArray<TurnRecord> => {
+  const entries = entriesOf(records)
+  const raw = records.map((each) => each.record)
+  const live = new Set(liveRecords(raw))
+  const open = openSections(session, entries, raw)
+  const units = Object.values(foldStores(raw).units).flat().filter(isLive)
+  const opened = new Map([...open.questions, ...open.queue, ...open.running].map((line) => [line.row, line.opened]))
+  const named = new Set([...open.questions, ...open.queue, ...open.units].map((line) => line.named))
+  const firstUnit = new Set(open.units.map((line) => line.opened))
+  // A section stands vouched for or healed by the last record of the pair before (standingOf), so that one stays.
+  const lastCell = Option.getOrElse(Option.map(Arr.findLast(entries, (entry) => isQuestion(entry.record) && cellRecord(entry.record)), (entry) => entry.at), () => -1)
+  // The newest entry holding each open unit's row, which its state is read from.
+  const holding = new Set(units.flatMap((unit) => Option.toArray(Option.map(Arr.findLast(entries, (entry) => rowsIn(entry.record).some((row) => row.repo === unit.repo && row.run === unit.run && row.id === unit.id)), (entry) => entry.at))))
+  const kept = (entry: Entry): Option.Option<RecordMod.LogRecord> => {
+    const { at, record } = entry
+    const whole = named.has(at) || at === lastCell || Option.exists(Arr.get(raw, at), (each) => live.has(each))
+    switch (record.t) {
+      case "queue.set": {
+        if (whole) return Option.some(record)
+        const items = record.items.filter((item) => opened.get("queue:" + item.id) === at)
+        return Option.liftPredicate({ ...record, items }, () => items.length > 0)
+      }
+      case "queue.answer":
+        return Option.liftPredicate(record, () => whole)
+      case "question.ask":
+      case "question.withdraw":
+      case "question.answer":
+      case "question.dismiss": {
+        if (whole) return Option.some(record)
+        const sheet = Option.filter(
+          Option.map(Option.fromUndefinedOr(record.sheet), (each) => ({ ...each, rows: each.rows.filter((row) => Option.exists(decodeSheetId(row), (own) => opened.get("question:" + own.id) === at)) })),
+          (each) => each.rows.length > 0,
+        )
+        const { sheet: _, ...bare } = record
+        const stored = Option.match(sheet, { onNone: () => ({}), onSome: (each) => ({ sheet: each }) })
+        if (bare.t !== "question.ask") return Option.map(sheet, () => ({ ...bare, ...stored }))
+        const asked = bare.asked.filter((each) => opened.has("question:" + each.id))
+        return Option.liftPredicate({ ...bare, asked, ...stored }, () => asked.length > 0 || Option.isSome(sheet))
+      }
+      case "subagent.start":
+        return Option.liftPredicate(record, () => opened.has("subagent:" + record.childID))
+      case "unit.lane":
+      case "unit.verify":
+      case "unit.verdict":
+      case "unit.land":
+      case "unit.rows": {
+        if (!named.has(at) && !firstUnit.has(at) && !holding.has(at)) return Option.none()
+        const rows = rowsIn(record).filter((row) => units.some((unit) => unit.repo === row.repo && unit.run === row.run && unit.id === row.id))
+        return Option.some({ ...record, rows })
+      }
+      default:
+        return Option.none()
+    }
+  }
+  return entries.flatMap((entry) => Option.toArray(Option.map(kept(entry), (record) => ({ turn: entry.turn, record: asJson(record) }))))
+}
+
 /** A subagent's hand-back as its line, cited by the turn its end came in. */
 const handedIn = (entry: Entry): ReadonlyArray<Line> => {
   if (entry.record.t !== "subagent.end") return []
-  return [{ row: "subagent:" + entry.record.childID, turn: entry.turn, words: entry.record.agent + " " + entry.record.state, opened: entry.at }]
+  return [{ row: "subagent:" + entry.record.childID, turn: entry.turn, words: entry.record.agent + " " + entry.record.state, opened: entry.at, named: entry.at }]
 }
 
 /** A job's end as its line, cited by the turn its end came in. */
 const jobIn = (entry: Entry): ReadonlyArray<Line> => {
   if (entry.record.t !== "job.end") return []
-  return [{ row: "job:" + entry.record.jobID, turn: entry.turn, words: entry.record.command + " exit " + entry.record.exit + " (" + entry.record.status + ")", opened: entry.at }]
+  return [{ row: "job:" + entry.record.jobID, turn: entry.turn, words: entry.record.command + " exit " + entry.record.exit + " (" + entry.record.status + ")", opened: entry.at, named: entry.at }]
 }
 
 // ── His words since the checkpoint before ──
@@ -419,6 +497,9 @@ const storedLines = (section: StoredSection): ReadonlyArray<string> => {
   return [heading, ...lines]
 }
 
+/** The checkpoint before among a session's turns: its last compaction. */
+export const previousOf = (turns: ReadonlyArray<SeenTurn>): Option.Option<string> => fromTurns(turns).previous
+
 const fromTurns = (turns: ReadonlyArray<SeenTurn>) => {
   const cut = turns.findLastIndex((turn) => turn.type === "compaction")
   return { previous: Option.map(Arr.get(turns, cut), (turn) => turn.id), since: turns.slice(cut + 1) }
@@ -491,9 +572,16 @@ const hisLines = (session: string, turns: Result.Result<ReturnType<typeof fromTu
 export const checkpointOfLog = (input: LogCheckpointInput): string => {
   const { session } = input
   const turns = Result.map(input.turns, fromTurns)
-  const recordsWhy = Result.match(input.records, { onFailure: Option.some, onSuccess: () => Option.none<string>() })
+  const sinceRead = Option.getOrElse(Option.fromUndefinedOr(input.since), () => input.records)
+  const recordsWhy = Result.match(sinceRead, { onFailure: Option.some, onSuccess: () => Option.none<string>() })
   const entries = Result.mapError(Result.map(input.records, entriesOf), (why) => unreadLine("the session's log", why))
-  const since = Result.flatMap(entries, (all) =>
+  // The log since the checkpoint before is the end of the log: its entries keep the places they have there.
+  const total = Result.match(input.records, { onFailure: () => 0, onSuccess: (records) => records.length })
+  const ended = Result.mapError(
+    Result.map(sinceRead, (records) => entriesOf(records).map((entry): Entry => ({ ...entry, at: entry.at + Math.max(0, total - records.length) }))),
+    (why) => unreadLine("the session's log", why),
+  )
+  const since = Result.flatMap(ended, (all) =>
     Result.map(
       Result.mapError(turns, (why) => unreadLine("his turns, so where the checkpoint before stands,", why)),
       (read) => all.filter((entry) => read.since.some((turn) => turn.id === entry.turn)),

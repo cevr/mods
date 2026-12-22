@@ -72,3 +72,61 @@ describe("a subagent's end is its letter in the log (orchestrator's ruling on q4
     }),
   )
 })
+
+describe("a compaction's checkpoint names every child whose report reached the parent since the checkpoint before", () => {
+  const session = "ses_ckpt_reports"
+  const at = "2026-11-04 15:00"
+  const letter = (child: string): Schema.Json => ({ source: "subagent", childID: child, agent: "worker", state: "completed", background: true })
+  const turn = (id: string, metadata: Schema.Json): Schema.Json => ({ messageID: id, type: "synthetic", time: at, text: "", metadata })
+  /** The fork's raw read over turns, 50 a page, counting the pages it answered. */
+  const readerOf = (turns: ReadonlyArray<{ readonly id: string; readonly raw: Schema.Json }>) => {
+    const pages = { count: 0 }
+    const reader: RawReader = {
+      sessionReadRaw: (input) =>
+        Effect.sync(() => {
+          pages.count += 1
+          const from = turns.findIndex((each) => each.id === input.messageID) + 1
+          const page = turns.slice(from, from + 50)
+          const newer = Option.filter(Option.map(Arr.last(page), (each) => each.id), () => from + 50 < turns.length)
+          return { messages: page.map((each) => each.raw), ...Option.match(newer, { onNone: () => ({}), onSome: (id) => ({ newer: id }) }) }
+        }),
+      sessionSearchRaw: () => Effect.succeed({ sessions: [] }),
+    }
+    return { reader, pages }
+  }
+
+  it.effect("alone, and as one of several results in a <background-digest>, each citing the turn it came in", () =>
+    Effect.gen(function* () {
+      const turns = [
+        { id: "msg_1", raw: turn("msg_1", letter("child-alone")) },
+        { id: "msg_2", raw: turn("msg_2", { digest: ["msg_a", "msg_b", "msg_c"], results: [{ id: "msg_a", metadata: { source: "wake" } }, { id: "msg_b", metadata: letter("child-b") }, { id: "msg_c", metadata: letter("child-c") }] }) },
+      ]
+      const records = yield* logOf(readerOf(turns).reader, session)
+      const text = checkpointOfLog({ session, turns: Result.succeed(turns.map((each) => ({ id: each.id, type: "synthetic", text: "" }))), records: Result.succeed(records), stored: [] })
+      expect(saidUnder(text, SECTIONS.handed, session)).toEqual([
+        { row: "subagent:child-alone", cites: ["msg_1"] },
+        { row: "subagent:child-b", cites: ["msg_2"] },
+        { row: "subagent:child-c", cites: ["msg_2"] },
+      ])
+    }),
+  )
+
+  it.effect("however long the session is: the read starts at the checkpoint before, so 40 turns after it cost one page behind 10 turns or 20,000", () =>
+    Effect.gen(function* () {
+      const costs = yield* Effect.forEach([10, 20_000], (before) =>
+        Effect.gen(function* () {
+          const turns = [
+            ...Arr.makeBy(before, (index) => ({ id: "msg_old_" + index, raw: turn("msg_old_" + index, {}) })),
+            { id: "msg_cut", raw: turn("msg_cut", {}) },
+            ...Arr.makeBy(39, (index) => ({ id: "msg_new_" + index, raw: turn("msg_new_" + index, {}) })),
+            { id: "msg_report", raw: turn("msg_report", letter("child-late")) },
+          ]
+          const { reader, pages } = readerOf(turns)
+          const records = yield* logOf(reader, session, Option.some("msg_cut"))
+          return { pages: pages.count, turns: records.map((each) => each.turn) }
+        }),
+      )
+      expect(costs).toEqual([{ pages: 1, turns: ["msg_report"] }, { pages: 1, turns: ["msg_report"] }])
+    }),
+  )
+})

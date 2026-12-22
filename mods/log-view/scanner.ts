@@ -15,7 +15,7 @@
 //
 // A fork without the read patch answers a full read with no metadata on any call or message: a scan that read settled
 // calls and met no metadata at all answers "cannot rebuild" and writes nothing, so a cache is never emptied by it.
-import { Array as Arr, Data, Effect, Option, Order, Result, Schema } from "effect"
+import { Array as Arr, Cause, Data, Effect, Option, Order, Result, Schema } from "effect"
 import type { SharedStore } from "./cache.ts"
 import { orderedLogRecords, retryKeyOf } from "./lv2-fold.ts"
 import * as RecordMod from "./record.ts"
@@ -159,6 +159,9 @@ const missingOf = (named: string): Missing => {
   return "other"
 }
 
+/** What a read's failure is called: its tag, or the type an RPC gives it. */
+const namedOf = <F>(failure: F): Option.Option<string> => Option.orElse(Option.map(decodeTagged(failure), (each) => each._tag), () => Option.map(decodeTyped(failure), (each) => each.type))
+
 /** The records a call's or a message's metadata carries: record, then records (envelope.ts withRecords; a kernel cell's records). */
 const recordsIn = (metadata: Readonly<Record<string, Schema.Json>>): ReadonlyArray<Schema.Json> => [
   ...Option.toArray(Option.fromUndefinedOr(metadata["record"])),
@@ -195,7 +198,7 @@ const readSession = Effect.fn("LogViewScan.readSession")(function* (reader: RawR
     const input: RawReadInput = { sessionID, direction: "after", limit: PAGE, full: true, ...Option.match(state.anchor, { onNone: () => ({}), onSome: (messageID) => ({ messageID }) }) }
     const answer = yield* Effect.result(reader.sessionReadRaw(input))
     if (Result.isFailure(answer)) {
-      const missing = missingOf(Option.getOrElse(Option.orElse(Option.map(decodeTagged(answer.failure), (each) => each._tag), () => Option.map(decodeTyped(answer.failure), (each) => each.type)), () => ""))
+      const missing = missingOf(Option.getOrElse(namedOf(answer.failure), () => ""))
       if (missing === "session") return { gone: true, restarted: false, cursor: Option.none(), records: [], calls: 0, tagged: 0 } satisfies Read
       if (missing === "message" && Option.isSome(state.anchor) && !state.restarted) {
         state.anchor = Option.none()
@@ -225,62 +228,117 @@ const readSession = Effect.fn("LogViewScan.readSession")(function* (reader: RawR
   return { gone: false, restarted: state.restarted, cursor: state.anchor, records, calls: state.calls, tagged: state.tagged } satisfies Read
 })
 
-/** The fork's letter of a subagent's end to its parent (core session/subagent-completion.ts): its child, agent and end state. */
-const SubagentLetter = Schema.Struct({
-  type: Schema.Literal("synthetic"),
-  time: Schema.String,
-  metadata: Schema.Struct({ source: Schema.Literal("subagent"), childID: Schema.String, agent: Schema.String, state: Schema.String }),
-})
+/** The metadata of the fork's letter of a subagent's end to its parent (core session/subagent-completion.ts): its child, agent and end state. */
+const SubagentLetter = Schema.Struct({ source: Schema.Literal("subagent"), childID: Schema.String, agent: Schema.String, state: Schema.String })
 const decodeSubagentLetter = Schema.decodeUnknownOption(SubagentLetter)
+/** A digest's metadata: several results the fork gave the parent as one message, each with the metadata it had alone. */
+const decodeDigest = Schema.decodeUnknownOption(Schema.Struct({ results: Schema.Array(Schema.Struct({ metadata: Schema.optionalKey(Schema.Json) })) }))
+const decodeSynthetic = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.Literal("synthetic"), time: Schema.String, metadata: Schema.Json }))
 const decodeEnd = Schema.decodeUnknownOption(Schema.Struct({ t: Schema.Literal("subagent.end"), childID: Schema.String }))
 /** The child a subagent.end record ends; none for any other record. */
 const endedChild = (record: Schema.Json): string => Option.getOrElse(Option.map(decodeEnd(record), (end) => end.childID), () => "")
 const decodeMessages = Schema.decodeUnknownOption(Schema.Struct({ messages: Schema.Array(Schema.Json) }))
 
 /**
- * A subagent's end as the log holds it: the fork's letter to the parent IS the end (it is sent once the child is
- * completed, failed or cancelled), so it reads as the subagent.end it is; nothing is written. The letter's time has
- * minute precision ("YYYY-MM-DD HH:MM"), so the end stands at the last instant of that minute: after the child's start.
+ * The subagents' ends a message holds: the fork's letter to the parent IS the end (it is sent once the child is
+ * completed, failed or cancelled), so it reads as the subagent.end it is; nothing is written. A digest holds one per
+ * letter among its results. The message's time has minute precision ("YYYY-MM-DD HH:MM"), so an end stands at the last
+ * instant of that minute: after the child's start.
  */
-const endOf = (sessionID: string, raw: Schema.Json): ReadonlyArray<Schema.Json> =>
-  Option.toArray(
-    Option.map(decodeSubagentLetter(raw), (letter) => ({
-      v: 1,
-      t: "subagent.end",
-      sessionID,
-      childID: letter.metadata.childID,
-      parentID: sessionID,
-      agent: letter.metadata.agent,
-      state: letter.metadata.state,
-      at: letter.time.replace(" ", "T") + ":59.999Z",
-    })),
-  )
+const endsOf = (sessionID: string, raw: Schema.Json): ReadonlyArray<Schema.Json> =>
+  Option.toArray(decodeSynthetic(raw)).flatMap((message) => {
+    const results = Option.match(decodeDigest(message.metadata), { onNone: (): ReadonlyArray<unknown> => [], onSome: (digest) => digest.results.map((result) => result.metadata) })
+    return [message.metadata, ...results].flatMap((metadata) =>
+      Option.toArray(
+        Option.map(decodeSubagentLetter(metadata), (letter) => ({
+          v: 1,
+          t: "subagent.end",
+          sessionID,
+          childID: letter.childID,
+          parentID: sessionID,
+          agent: letter.agent,
+          state: letter.state,
+          at: message.time.replace(" ", "T") + ":59.999Z",
+        })),
+      ),
+    )
+  })
+
+/** One entry of a session's log and the turn it came in. */
+export interface LogEntry {
+  readonly turn: string
+  readonly record: Schema.Json
+}
+
+/** Why a session's log did not read, in one line, and what was missing when that is why. */
+export class LogUnread extends Data.TaggedError("LogView.LogUnread")<{ readonly reason: string; readonly missing: Missing }> {}
+
+/** Where a read of a session's log starts and ends. */
+export interface LogSpan {
+  /** The turn it starts after; none, the first turn. */
+  readonly after: Option.Option<string>
+  /** The turn it ends with; none, the last turn. */
+  readonly until: Option.Option<string>
+  /** The most pages it reads. */
+  readonly pages: number
+}
+
+/** What a read of a session's log answered: its entries, the last turn read, and whether it met its end. */
+export interface LogSpanRead {
+  readonly entries: ReadonlyArray<LogEntry>
+  readonly cursor: Option.Option<string>
+  /** It read the turn it was to end with. */
+  readonly reached: boolean
+  /** The log goes on after the last turn read. */
+  readonly more: boolean
+}
+
+const UNREADABLE = new LogUnread({ reason: "the raw read answered in a form the checkpoint does not read", missing: "other" })
 
 /**
- * A session's log whole, oldest first, a page of PAGE turns at a time: each record its turns' settled calls and the
- * turns' own metadata carry, and each subagent's end its letter tells, with the turn it came in (what a compaction's
- * checkpoint is the view of).
+ * A span of a session's log, oldest first, a page of PAGE turns at a time: each record its turns' settled calls and the
+ * turns' own metadata carry, and each subagent's end its letters tell, with the turn it came in. A read that fails is
+ * logged with its cause: what the caller shows of it is one line.
  */
-export const logOf = Effect.fn("LogViewScan.logOf")(function* (reader: RawReader, sessionID: string) {
-  const state = { anchor: Option.none<string>(), pages: 0, done: false }
-  const entries: Array<{ readonly turn: string; readonly record: Schema.Json }> = []
-  while (!state.done && state.pages < READ_PAGES) {
+export const readSpan = Effect.fn("LogViewScan.readSpan")(function* (reader: RawReader, sessionID: string, span: LogSpan) {
+  const state = { anchor: span.after, pages: 0, reached: false, more: true }
+  const entries: Array<LogEntry> = []
+  while (state.more && !state.reached && state.pages < span.pages) {
     state.pages += 1
     const input: RawReadInput = { sessionID, direction: "after", limit: PAGE, full: true, ...Option.match(state.anchor, { onNone: () => ({}), onSome: (messageID) => ({ messageID }) }) }
-    const answer = yield* Effect.mapError(reader.sessionReadRaw(input), () => "the raw read of the session failed")
-    const page = yield* Effect.fromOption(decodePage(answer)).pipe(Effect.mapError(() => "the raw read answered in a form the checkpoint does not read"))
-    const whole = yield* Effect.fromOption(decodeMessages(answer)).pipe(Effect.mapError(() => "the raw read answered in a form the checkpoint does not read"))
+    // Suspended: a reader that throws when called (its plugin is not loaded) is a failed read with a cause like any other.
+    const answer = yield* Effect.suspend(() => reader.sessionReadRaw(input)).pipe(
+      Effect.tapCause((cause) =>
+        // An interrupted read is the caller's budget running out, not the read's own failure.
+        Effect.when(Effect.logWarning("log-view: the raw read of a session's log failed", { sessionID, page: state.pages, after: Option.getOrElse(state.anchor, () => "the first turn") }, cause), Effect.sync(() => !Cause.hasInterruptsOnly(cause))),
+      ),
+      Effect.mapError((failure) => {
+        const named = namedOf(failure)
+        return new LogUnread({ reason: "the raw read of the session failed (" + Option.getOrElse(named, () => "no name") + ")", missing: missingOf(Option.getOrElse(named, () => "")) })
+      }),
+    )
+    const page = yield* Effect.fromOption(decodePage(answer)).pipe(Effect.mapError(() => UNREADABLE))
+    const whole = yield* Effect.fromOption(decodeMessages(answer)).pipe(Effect.mapError(() => UNREADABLE))
     for (const [at, raw] of page.messages.entries()) {
       const records = turnOf(raw).records
       // A letter that carries its own subagent.end record (a host that writes one) is read once.
-      const ended = Option.getOrElse(Option.map(Arr.get(whole.messages, at), (message) => endOf(sessionID, message)), () => []).filter((end) => !records.some((record) => endedChild(record) === endedChild(end)))
+      const ended = Option.getOrElse(Option.map(Arr.get(whole.messages, at), (message) => endsOf(sessionID, message)), () => []).filter((end) => !records.some((record) => endedChild(record) === endedChild(end)))
       entries.push(...[...records, ...ended].map((record) => ({ turn: raw.messageID, record })))
       state.anchor = Option.some(raw.messageID)
+      state.reached = Option.contains(span.until, raw.messageID)
+      if (state.reached) break
     }
-    state.done = Option.isNone(Option.fromUndefinedOr(page.newer)) || page.messages.length === 0
+    state.more = Option.isSome(Option.fromUndefinedOr(page.newer)) && page.messages.length > 0
   }
-  return entries
+  return { entries, cursor: state.anchor, reached: state.reached, more: state.more } satisfies LogSpanRead
 })
+
+/** A session's log after a turn (none: whole), to its end: what a compaction's checkpoint is the view of. */
+export const logOf = (reader: RawReader, sessionID: string, after: Option.Option<string> = Option.none()): Effect.Effect<ReadonlyArray<LogEntry>, string> =>
+  readSpan(reader, sessionID, { after, until: Option.none(), pages: READ_PAGES }).pipe(
+    Effect.map((read) => read.entries),
+    Effect.mapError((unread) => unread.reason),
+  )
 
 /** Every session the project's log holds, roots and subagents, a listing page at a time. */
 const listSessions = Effect.fn("LogViewScan.listSessions")(function* (reader: RawReader) {
