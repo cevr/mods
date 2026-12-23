@@ -138,6 +138,7 @@ interface State {
   readonly asks: Map<string, number>
   /** Sessions archived: they ask no more; a question put to R from below one is not lost. */
   readonly archived: Set<string>
+  readonly heard: Heard
 }
 
 /** The session's chain from R to it, R first. */
@@ -336,16 +337,28 @@ const Enqueued = Schema.fromJsonString(
   }),
 )
 
-/** The question letters put in `sessionID`'s inbox, read or not yet (its own blocked ask holds them until it ends). */
-const lettersIn = (world: World.World, sessionID: string) =>
-  world
-    .trace()
-    .split("\n")
-    .flatMap((line) => Option.toArray(Schema.decodeUnknownOption(Enqueued)(line)))
-    .filter((event) => event.data.sessionID === sessionID)
-    .flatMap((event) => Option.toArray(Schema.decodeUnknownOption(QuestionLetter)({ id: event.data.inboxID, metadata: event.data.item.payload.metadata })))
-
 const Admitted = Schema.fromJsonString(Schema.Struct({ kind: Schema.Literal("admitted"), id: Schema.String, resume: Schema.Boolean }))
+
+/** What the trace has said of the letters so far. It only grows, so each check reads the records since the last one. */
+interface Heard {
+  /** How many of the trace's records are read. */
+  records: number
+  /** The question letters put in each session's inbox, read or not yet (its own blocked ask holds them until it ends). */
+  readonly letters: Map<string, Array<typeof QuestionLetter.Type>>
+  /** The messages admitted to wake their session. */
+  readonly woke: Set<string>
+}
+
+const hear = (world: World.World, heard: Heard) => {
+  const records = world.traceFrom(heard.records)
+  heard.records += records.length
+  for (const text of records) {
+    for (const entry of Option.toArray(Schema.decodeUnknownOption(Admitted)(text))) if (entry.resume) heard.woke.add(entry.id)
+    for (const { data } of Option.toArray(Schema.decodeUnknownOption(Enqueued)(text)))
+      for (const letter of Option.toArray(Schema.decodeUnknownOption(QuestionLetter)({ id: data.inboxID, metadata: data.item.payload.metadata })))
+        heard.letters.set(data.sessionID, [...(heard.letters.get(data.sessionID) ?? []), letter])
+  }
+}
 
 /** A value as JSON text. */
 const jsonOf = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
@@ -356,10 +369,10 @@ const read = <A,>(world: World.World, sessionID: string, schema: Schema.Decoder<
 const sorted = (items: ReadonlyArray<string>) => items.toSorted()
 
 /** Where one session's letters and the model disagree, in words. */
-const brokenIn = (world: World.World, state: State, sessionID: string, woke: ReadonlySet<string>, differ: (what: string, got: ReadonlyArray<string>, want: ReadonlyArray<string>) => void, failures: Array<string>) => {
-  const letters = lettersIn(world, sessionID)
+const brokenIn = (world: World.World, state: State, sessionID: string, differ: (what: string, got: ReadonlyArray<string>, want: ReadonlyArray<string>) => void, failures: Array<string>) => {
+  const letters = state.heard.letters.get(sessionID) ?? []
   differ(`the question letters in ${sessionID}`, letters.flatMap((letter) => letter.metadata.asked.questions.map((question) => question.ref)), state.entries.filter((entry) => Option.contains(entry.to, sessionID)).map((entry) => entry.ref))
-  for (const letter of letters) if (!woke.has(letter.id)) failures.push(`the question letter ${letter.id} did not wake ${sessionID}`)
+  for (const letter of letters) if (!state.heard.woke.has(letter.id)) failures.push(`the question letter ${letter.id} did not wake ${sessionID}`)
   for (const letter of letters)
     if (letter.metadata.childID !== letter.metadata.asked.sessionID) failures.push(`the question letter ${letter.id} names child ${letter.metadata.childID}, not its asker ${letter.metadata.asked.sessionID}`)
   for (const letter of letters) {
@@ -399,8 +412,8 @@ const broken = (world: World.World, state: State) =>
     }
     differ("the owner's open questions", open.questions.map((question) => `${question.sessionID}:${question.id}`), openOf(state).filter((entry) => Option.isNone(entry.to)).map((entry) => entry.ref))
     differ("the questions held by a session", (open.held ?? []).map((question) => `${question.sessionID}:${question.id} -> ${question.to}`), heldOf(state).map((entry) => `${entry.ref} -> ${toOf(entry)}`))
-    const woke = new Set(world.trace().split("\n").flatMap((text) => Option.toArray(Schema.decodeUnknownOption(Admitted)(text))).filter((entry) => entry.resume).map((entry) => entry.id))
-    for (const sessionID of state.sessions) brokenIn(world, state, sessionID, woke, differ, failures)
+    hear(world, state.heard)
+    for (const sessionID of state.sessions) brokenIn(world, state, sessionID, differ, failures)
     return failures
   })
 
@@ -420,7 +433,7 @@ seeded("a subagent's question goes to the root of its tree at any depth, skippin
       sessions.push(made)
       parent.set(made, under)
     }
-    const state: State = { sessions, parent, entries: [], asks: new Map(), archived: new Set() }
+    const state: State = { sessions, parent, entries: [], asks: new Map(), archived: new Set(), heard: { records: 0, letters: new Map(), woke: new Set() } }
     const receipts: Array<string> = []
     const failures: Array<string> = []
     for (const command of commandsOf(seed)) {
