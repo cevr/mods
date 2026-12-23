@@ -71,6 +71,8 @@ export interface Grid {
   readonly columnGap: number
 }
 
+const sameGrid = (a: Grid, b: Grid) => a.paddingX === b.paddingX && a.borders === b.borders && a.outerBorder === b.outerBorder && a.columnGap === b.columnGap
+
 /**
  * The narrowest the grid reads at with its cells wrapping: each column as wide as it needs (its widest cell when that
  * is narrower than its workable width, else its longest word held between `COLUMN_FLOOR` and `COLUMN_CAP`), with its
@@ -129,6 +131,8 @@ class FitTable extends BoxRenderable {
   private readonly entries: Array<TextRenderable> = []
   private readonly rules: Array<BoxRenderable> = []
   private drawn: Option.Option<TextTableContent> = Option.none()
+  /** What the last fit measured, and what it found. */
+  private measured: Option.Option<{ readonly content: TextTableContent; readonly grid: Grid; readonly width: number; readonly narrow: boolean }> = Option.none()
   /** The colour of a rule: Markdown's thematic break's, read when Markdown shows the table. */
   ruleColor: ColorInput
 
@@ -156,7 +160,13 @@ class FitTable extends BoxRenderable {
 
   private fit(width: number): void {
     const content = this.table.content
-    const isNarrow = narrow(content, this.grid(), width)
+    const grid = this.grid()
+    // Asked each frame, and measured only when the table was filled anew or its room changed.
+    const isNarrow = Option.getOrElse(
+      Option.map(Option.filter(this.measured, (last) => last.content === content && last.width === width && sameGrid(last.grid, grid)), (last) => last.narrow),
+      () => narrow(content, grid, width),
+    )
+    this.measured = Option.some({ content, grid, width, narrow: isNarrow })
     if (isNarrow && !Option.contains(this.drawn, content)) {
       this.draw(listEntries(content))
       this.drawn = Option.some(content)
