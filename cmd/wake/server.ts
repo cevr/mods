@@ -578,9 +578,15 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         .register(Handles.HANDLES, {
           open: (input) =>
             Schema.decodeUnknownEffect(Handles.OpenAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt"]) })),
+              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt", "line", "lines", "call"]) })),
               Effect.map((opened) => ({ opened })),
               Effect.orElseSucceed(() => ({ opened: false })),
+            ),
+          line: (input) =>
+            Schema.decodeUnknownEffect(Handles.LineAsk)(input).pipe(
+              Effect.flatMap(registry.line),
+              Effect.map((written) => ({ written })),
+              Effect.orElseSucceed(() => ({ written: false })),
             ),
           settle: (input) =>
             Schema.decodeUnknownEffect(Handles.SettleAsk)(input).pipe(
