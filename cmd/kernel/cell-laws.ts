@@ -13,18 +13,7 @@ interface Owed {
 
 export const OWED = new Map<string, Owed>([
   // The hosts' engine.
-  ["CodeAfterRuns (bun)", { unit: "cell-runs-on", fails: "the code after the slow call never ran" }],
-  ["WakesOnceWithTheRest (bun)", { unit: "cell-runs-on", fails: "the answer names no running cell" }],
-  ["SubagentIsWokenItself (bun)", { unit: "cell-runs-on", fails: "the answer names no running cell" }],
-  ["QuickCallIsNoHandle (bun)", { unit: "cell-runs-on", fails: "a call became a handle: queue" }],
-  ["ForegroundShellIsAwaited (bun)", { unit: "cell-runs-on", fails: "the shell was given a limit its caller did not ask for" }],
-  ["BindingsConsistent (bun)", { unit: "cell-runs-on", fails: "the running cell's later write is missing: shared is 5" }],
-  ["OutputIsItsCells (bun)", { unit: "cell-runs-on", fails: "the running cell printed nothing" }],
-  ["AwaitsARunningCell (bun)", { unit: "cell-runs-on", fails: "the second cell never got the running cell's value" }],
-  ["OneComputeClock (bun)", { unit: "cell-runs-on", fails: "no cell was cut at its compute limit after its turn" }],
   ["InterruptSparesTheOthers (bun)", { unit: "cell-survives-restart", fails: "the running cell was lost with the interrupted one" }],
-  ["IdleSparesARunningCell (bun)", { unit: "cell-survives-restart", fails: "the idle stop took the running cell" }],
-  ["RestartRunsNothingTwice (bun)", { unit: "cell-survives-restart", fails: "not one wake for the cell" }],
   ["RestartNamesTheUnrunLines (bun)", { unit: "cell-survives-restart", fails: "the lost cell's lines were not named" }],
   ["CrashIsToldAtOnce (bun)", { unit: "cell-survives-restart", fails: "nothing was told of the crash" }],
   ["ServerStopNamesTheUnrunLines (bun)", { unit: "cell-survives-restart", fails: "the lost cell's lines were not named" }],

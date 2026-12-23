@@ -3,7 +3,9 @@
 // or the reason the worker was lost.
 import type { Fold } from "@dotfiles/decider/decider"
 import { Array as Arr, Match, Option } from "effect"
+import { lineWords, unrunWords, type Standing } from "./cell-line.ts"
 import type { Engine } from "./engine.ts"
+import { MAX_CONTINUATIONS } from "./limits.ts"
 import { viewOf } from "./output.ts"
 import { byRoutine } from "./routine.ts"
 import type { CutNote, Event } from "./session.ts"
@@ -22,6 +24,8 @@ export type Outcome =
       readonly cut: Option.Option<CutNote>
       /** The calls it left running past their holds, each by its handle. */
       readonly kept: ReadonlyArray<{ readonly name: string; readonly handle: string }>
+      /** Its turn ended and it runs on: its handle, and where it stood. */
+      readonly runsOn: Option.Option<Standing & { readonly handle: string; readonly unkept?: boolean }>
     }
   | { readonly _tag: "Lost"; readonly message: string }
 
@@ -116,6 +120,13 @@ export const keptLines = (kept: ReadonlyArray<{ readonly name: string; readonly 
   ]
 }
 
+/** The line of a cell that runs on past its answer, or of one that no registry could keep and was stopped there. */
+export const runsOnLine = (cell: Standing & { readonly handle: string; readonly unkept?: boolean }): string => {
+  const stopped = `[stopped: the cell's turn ended at ${lineWords(cell)} and no handle registry could keep it, so what it waited on may have run${Option.match(unrunWords(cell), { onNone: () => "", onSome: (words) => `, ${words}` })}, and nothing will wake for it]`
+  if (cell.unkept === true) return stopped
+  return `[still running: ${cell.handle}, at ${lineWords(cell)}. It runs on to its last line, and its end wakes this session with the rest. Stop it with tools.handles.cancel("${cell.handle}")]`
+}
+
 /**
  * A cut cell's lines, after its output (spec "How a cell ends"): why it ended and that the code after did not run,
  * then each kind of call the cut names, each `tools.map` in flight, and what a poll should be instead. Nothing for a
@@ -137,8 +148,18 @@ const CUT_WORDS: Record<Engine, { readonly retired: (calls: number) => string; r
   },
 }
 
+/** Why it ended, what of it did not run, and what stands. A cell that found as many running on as may says so. */
+const headOf = (cut: CutNote, words: (typeof CUT_WORDS)[Engine]): string => {
+  const why = Option.match(Option.fromUndefinedOr(cut.full), {
+    onNone: () => `${WHY[cut.reason]}; the code after it did not run`,
+    onSome: (at) => `${WHY[cut.reason]}, and ${MAX_CONTINUATIONS} cells run on already, the most at once; it stopped in ${lineWords(at)}${Option.match(unrunWords(at), { onNone: () => "", onSome: (unrun) => `; ${unrun}` })}`,
+  })
+  if (cut.spared === true) return `[cut: ${why}. Bindings kept; kernel.cut lists the ${plural(cut.calls, "call")} it made]`
+  return `[cut: ${why}. ${words.retired(cut.calls)}]`
+}
+
 const linesOf = (cut: CutNote, words: (typeof CUT_WORDS)[Engine]): ReadonlyArray<string> => {
-  const lines = [`[cut: ${WHY[cut.reason]}; the code after it did not run. ${words.retired(cut.calls)}]`]
+  const lines = [headOf(cut, words)]
   const running = Option.getOrElse(Option.fromUndefinedOr(cut.running), () => [])
   if (running.length > 0) lines.push(...statusLines(running.map((call) => ({ ...call, last: Option.fromUndefinedOr(call.last) }))))
   else lines.push(...keptLines(cut.detached))
@@ -175,7 +196,7 @@ export const cellAnswerOf = (engine: Engine): Fold<CellAnswerState, Event> => ({
           )
           return {
             ...noted,
-            outcome: { _tag: "Ran", ok: event.ok, output: event.output, display: event.display, attached: event.attached ?? [], cut: Option.fromUndefinedOr(event.cut), kept: Option.getOrElse(Option.fromUndefinedOr(event.kept), () => []) },
+            outcome: { _tag: "Ran", ok: event.ok, output: event.output, display: event.display, attached: event.attached ?? [], cut: Option.fromUndefinedOr(event.cut), kept: Option.getOrElse(Option.fromUndefinedOr(event.kept), () => []), runsOn: Option.fromUndefinedOr(event.runsOn) },
           }
         },
         KernelLost: (event): CellAnswerState => ({ ...state, outcome: { _tag: "Lost", message: event.message } }),
@@ -240,7 +261,7 @@ export const readOnce = (state: CellAnswerState, viewChars: number, engine: Engi
 const answerWith = (state: CellAnswerState, body: string, viewChars: number, engine: Engine): Answer => {
   const { notes, outcome } = state
   if (outcome._tag === "Lost") return { ok: false, text: [...notes, outcome.message].join("\n") }
-  const text = joined(outcome._tag === "Ran" ? [...notes, body, ...keptLines(outcome.kept), ...cutLines(outcome.cut, engine)] : notes)
+  const text = joined(outcome._tag === "Ran" ? [...notes, body, ...keptLines(outcome.kept), ...Option.toArray(Option.map(outcome.runsOn, runsOnLine)), ...cutLines(outcome.cut, engine)] : notes)
   const ok = outcome._tag === "Ran" ? outcome.ok : true
   const attached = outcome._tag === "Ran" && ok && outcome.attached.length > 0 ? { attached: outcome.attached } : {}
   return { ok, text: viewOf(text === "" ? "(no output)" : text, viewChars), ...attached }

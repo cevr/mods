@@ -130,12 +130,13 @@ export const Request = Schema.Union([
     /** The last cut's record, as the cell reads it at `kernel.cut`. */
     cut: Schema.optionalKey(Schema.Json),
   }),
-  /** The host decided to cut the running cell: where each of its calls stood. The worker answers `cut` and is retired. */
+  /** The host decided to cut the running cell: where each of its calls stood. The worker answers `cut` and is retired; with `spare` it lives on for the other cells that run in it. */
   Schema.Struct({
     type: Schema.Literal("cut"),
     id: Schema.String,
     reason: CutReason,
     calls: Schema.Array(Schema.Struct({ call: Schema.String, state: CallState, handle: Schema.optionalKey(Schema.String) })),
+    spare: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String }),
   /**
@@ -155,7 +156,12 @@ export const Request = Schema.Union([
     ended: Schema.optionalKey(Schema.Array(Schema.String)),
     keep: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
-  /** The continuation of cell `id` used its compute: the worker stops it, and tells its end as `cut`. */
+  /**
+   * The open cell's wait is over, so its turn ends and it runs on: the worker answers `evaluated` with `continues`, the
+   * cell as it stands, and tells its end later (`continued`). Only to a worker that said it can (`ready.outlives`).
+   */
+  Schema.Struct({ type: Schema.Literal("outlive"), id: Schema.String }),
+  /** The cell `id` that runs on used its compute, or was cancelled: the worker stops it, and tells its end as `cut`. */
   Schema.Struct({ type: Schema.Literal("stop"), id: Schema.String }),
   /** `running`: the call runs on past its hold as this handle, and `value` is what it answered then. */
   Schema.Struct({ type: Schema.Literal("reply"), call: Schema.String, ok: Schema.Literal(true), value: Schema.Json, running: Schema.optionalKey(Schema.String) }),
@@ -165,10 +171,13 @@ export type Request = typeof Request.Type
 
 /** Worker to host. */
 export const Response = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("ready") }),
-  /** `continues`: the cell's top level ended with work it did not await still running, as its continuation (`continued` tells its end). */
+  /** `outlives`: this worker can run an open cell on past its turn (`outlive`). */
+  Schema.Struct({ type: Schema.Literal("ready"), outlives: Schema.optionalKey(Schema.Boolean) }),
+  /** Cell `id` starts its top-level line `line`, of `lines`: where it stands, for its answer and its row. */
+  Schema.Struct({ type: Schema.Literal("line"), id: Schema.String, line: Schema.Number, lines: Schema.Number }),
+  /** `continues`: the cell runs on past this answer: its turn ended first (`outlive`), or its top level did with work it did not await (psychoscript). `continued` tells its end. */
   Schema.Struct({ type: Schema.Literal("evaluated"), id: Schema.String, ...evaluationFields, continues: Schema.optionalKey(Schema.Boolean) }),
-  /** The continuation of cell `id` ended: how, and what it wrote after its cell answered. */
+  /** Cell `id`, which ran on, ended: how, and what it wrote after its answer, its last value or failure included. */
   Schema.Struct({ type: Schema.Literal("continued"), id: Schema.String, outcome: ContinuationOutcome, output: Schema.String }),
   /** A restore resumed the continuation of cell `id` (its program was suspended into the snapshot): it runs on. */
   Schema.Struct({ type: Schema.Literal("resumed"), id: Schema.String }),

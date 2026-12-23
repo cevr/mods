@@ -60,6 +60,11 @@ export declare namespace StartKernel {
   export type Rejections = never
 }
 
+/** Where a cell stands (cell-line.ts `Standing`). */
+const Standing = Schema.Struct({ line: Schema.Number, lines: Schema.Number, call: Schema.optional(Schema.String) })
+/** A cell that runs on past its turn. */
+const RunsOn = Schema.Struct({ handle: Schema.String, unkept: Schema.optional(Schema.Boolean), line: Schema.Number, lines: Schema.Number, call: Schema.optional(Schema.String) })
+
 // ── A cut: the host ended the cell at a bound, or where a call answered with work still running ──
 
 /** A call the cut names. */
@@ -81,6 +86,10 @@ export const CutNote = Schema.Struct({
   calls: Schema.Number,
   maps: Schema.Array(Schema.Struct({ items: Schema.Number, finished: Schema.Number, running: Schema.Array(Schema.String), notStarted: Schema.Number })),
   sleeps: Schema.Number,
+  /** As many cells ran on as may, so this one could not: where it stood. */
+  full: Schema.optional(Standing),
+  /** Its kernel lives on: other cells run in it. */
+  spared: Schema.optional(Schema.Boolean),
   /** A status cut's calls kept running, each with how long it has run and its newest line of output (status.ts). */
   running: Schema.optional(Schema.Array(Schema.Struct({ name: Schema.String, handle: Schema.String, ranMs: Schema.Number, last: Schema.optional(Schema.String) }))),
 })
@@ -109,6 +118,8 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
   cut: Schema.optional(CutNote),
   /** The calls it left running past their holds, each a handle whose end wakes the session. */
   kept: Schema.optional(Schema.Array(NamedHandle)),
+  /** Its turn ended and it runs on: its handle, and where it stood. */
+  runsOn: Schema.optional(RunsOn),
   /** Its bindings were not stored this time: storing them took past this bound, in ms (the cell's wait). */
   unsaved: Schema.optional(Schema.Number),
   /** What the session's bindings hold now, as its worker's own file stores them: the bytes, and the largest by name. */
@@ -132,6 +143,8 @@ export const CellRan = Schema.TaggedStruct("CellRan", {
   cut: Schema.optional(CutNote),
   /** The calls it left running past their holds, each a handle whose end wakes the session. */
   kept: Schema.optional(Schema.Array(NamedHandle)),
+  /** Its turn ended and it runs on: its handle, and where it stood. */
+  runsOn: Schema.optional(RunsOn),
   /** Its bindings were not stored this time: storing them took past this bound, in ms. */
   unsaved: Schema.optional(Schema.Number),
   /** What the session's bindings hold now: the bytes, and the largest by name. */
@@ -213,6 +226,7 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
             ...(command.attached !== undefined && command.attached.length > 0 ? { attached: command.attached } : {}),
             ...Option.match(Option.fromUndefinedOr(command.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
             ...Option.match(Option.fromUndefinedOr(command.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }),
+            ...Option.match(Option.fromUndefinedOr(command.runsOn), { onNone: () => ({}), onSome: (runsOn) => ({ runsOn }) }),
             ...Option.match(Option.fromUndefinedOr(command.unsaved), { onNone: () => ({}), onSome: (unsaved) => ({ unsaved }) }),
             ...Option.match(Option.fromUndefinedOr(command.held), { onNone: () => ({}), onSome: (held) => ({ held }) }),
           }),
@@ -229,8 +243,8 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
       case "KernelStarted":
         return LiveKernel.make({})
       case "CellRan":
-        // A cut retires the worker: its bindings are stored, and the next call starts a new one.
-        return event.stored && Predicate.isUndefined(event.cut) ? LiveKernel.make({}) : NoKernel.make({})
+        // A cut retires the worker, unless other cells run in it: its bindings are stored, and the next call starts a new one.
+        return event.stored && (Predicate.isUndefined(event.cut) || event.cut.spared === true) ? LiveKernel.make({}) : NoKernel.make({})
       case "KernelReset":
       case "KernelLost":
       case "KernelStopped":

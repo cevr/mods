@@ -240,7 +240,7 @@ const PINS = {
         const ended = yield* Deferred.make<ContinuationEnd>()
         const echo: Cell["call"] = (_name, input) => Effect.as(Effect.sleep(100), input)
         const hooks: Cell["continuation"] = {
-          opened: (handle) => Effect.sync(() => void told.push(handle)),
+          opened: (handle) => Effect.sync(() => void told.push(handle)).pipe(Effect.as(true)),
           ended: (end) => Deferred.succeed(ended, end).pipe(Effect.asVoid),
         }
         const left = yield* Workers.use((workers) =>

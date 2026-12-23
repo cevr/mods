@@ -16,7 +16,7 @@ export const cutLine = (input: { readonly session: string; readonly bound: strin
   `kernel: cell cut session=${input.session} bound=${input.bound} ${counts({ waitedMs: input.waitedMs, computeMs: input.computeMs, inflight: input.inflight })}`
 
 /** Why a worker is retired or killed under a cell. */
-export type RetireWhy = "cut" | "cut-unheard" | "cut-store-past-limit" | "compute" | "restore" | "snapshot"
+export type RetireWhy = "cut" | "cut-unheard" | "stop-unheard" | "cut-store-past-limit" | "compute" | "restore" | "snapshot"
 
 /** A session's worker was retired, and why; `ms` from the cut's decision (or the step's start) to the worker's end. */
 export const retiredLine = (input: { readonly session: string; readonly why: RetireWhy; readonly ms: number }) =>

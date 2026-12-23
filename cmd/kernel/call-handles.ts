@@ -55,7 +55,7 @@ export const fromContext = (ctx: Plugin.Context) => {
           Effect.map((answer) => answer.opened),
           Effect.catchCause((cause) => Effect.logWarning("kernel: could not record a cut call's handle", { id, cause }).pipe(Effect.as(false))),
         ),
-      settle: (id, outcome, value, to, record, awaited) =>
+      settle: (id, outcome, value, to, record, awaited, cell) =>
         Effect.suspend(() =>
           rpc().settle({
             id,
@@ -64,6 +64,7 @@ export const fromContext = (ctx: Plugin.Context) => {
             ...Option.match(value, { onNone: () => ({}), onSome: (kept) => ({ value: kept }) }),
             ...Option.match(to, { onNone: () => ({}), onSome: (started) => ({ to: started }) }),
             ...Option.match(record, { onNone: () => ({}), onSome: (ended) => ({ record: ended }) }),
+            ...cell,
           }),
         ).pipe(Effect.asVoid, Effect.catchCause((cause) => Effect.logWarning("kernel: could not settle a call's handle", { id, cause }))),
       cancelled: Stream.suspend(() => rpc().events.subscribe("cancelled")).pipe(

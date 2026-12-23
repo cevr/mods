@@ -137,7 +137,7 @@ describe("a psychoscript continuation across a stop and a restore", () => {
       yield* onHost("a", wakes)(
         Effect.gen(function* () {
           const cancels: Array<Effect.Effect<ReadonlyArray<unknown>>> = []
-          const hooks: Cell["continuation"] = { opened: (_handle, _at, cancel) => Effect.sync(() => void cancels.push(cancel)), ended: () => Effect.void }
+          const hooks: Cell["continuation"] = { opened: (_handle, _at, cancel) => Effect.sync(() => cancels.push(cancel)).pipe(Effect.as(true)), ended: () => Effect.void }
           yield* Workers.use((workers) => workers.evaluate(session, { source: "setTimeout(() => console.log('rang'), 400); 'left'", tools: listing, call, continuation: hooks }))
           expect(yield* Effect.forEach(cancels, (cancel) => cancel)).toEqual([[]])
           yield* pause(200)

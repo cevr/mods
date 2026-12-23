@@ -29,7 +29,8 @@ const eventsOf = (frame: Response): ReadonlyArray<Event> => {
       return [Event.Cutting({ cell: frame.id })]
     case "cut":
       return [Event.CutAnswer({ cell: frame.id })]
-    // A continuation's end: Bun's cells never leave one, and the contract's events have none.
+    // A cell that runs on, and its end: the contract's cells end in their turn, so its events have none.
+    case "line":
     case "continued":
     case "resting":
     case "resumed":

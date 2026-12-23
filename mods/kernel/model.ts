@@ -9,10 +9,13 @@ import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Fib
 import { fold } from "@dotfiles/decider/decider"
 import { cellAnswerOf, read, readOnce, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
+import { unrunWords, type Standing } from "./cell-line.ts"
+import { viewOf } from "./output.ts"
+import { isRoutine } from "./routine.ts"
 import type { Json, Snapshot } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable, type Stands } from "./service.ts"
 import type { Engine } from "./engine.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
@@ -24,7 +27,33 @@ import { clampShell, heldAnswer, holdOf, waitOf, type Role } from "./hold.ts"
 
 /** What a continuation's handle ran, as its letter names it. */
 const CONTINUATION_NOTE = "the work a cell left running past its top level"
-/** A continuation's end as its handle settles: a compute cut fails, with what it wrote. */
+/** What a cell lost with its worker says of itself. */
+const LOST = "The kernel's worker ended while this cell ran, so the rest of it did not run, and nothing is run again"
+/** What a running cell's letter calls it: its description, else its first line; and what it holds while it runs. */
+const cellNote = (call: Call): string =>
+  `${Option.getOrElse(call.description, () => call.code.trim().split("\n")[0] ?? "")} (a cell; it holds this session's kernel worker until it ends or is cancelled)`
+
+/** A running cell's end as its row's: a compute cut is a failure. */
+const SETTLES = { succeeded: "succeeded", failed: "failed", cut: "failed", lost: "lost" } as const satisfies Record<ContinuationEnd["outcome"], CallOutcome>
+
+/** The end of a cell that ran on, as its row settles: a compute cut fails and names the lines not run, a lost one says that its rest did not run. */
+const cellSettled = (end: ContinuationEnd, at: Standing, viewChars: number): readonly [CallOutcome, Json] => {
+  const words = Match.value(end.outcome).pipe(
+    Match.when("cut", () => [end.output, `It used its compute limit and was stopped at line ${at.line}${Option.match(unrunWords(at), { onNone: () => "", onSome: (unrun) => `; ${unrun}` })}`]),
+    Match.when("lost", () => [end.output, LOST]),
+    Match.orElse(() => [end.output]),
+  )
+  return [SETTLES[end.outcome], viewOf(words.filter((each) => each !== "").join("\n"), viewChars)]
+}
+
+/**
+ * Whether a cell's end is routine (H13): it succeeded, printed nothing since its answer, has no last value, and called
+ * only routine tools since. One that called none waited on a timer or its own work, which is what its end tells.
+ */
+const isQuiet = (end: ContinuationEnd): boolean =>
+  end.outcome === "succeeded" && end.output === "" && Option.exists(Option.fromUndefinedOr(end.since), (since) => since.length > 0 && since.every(isRoutine))
+
+/** A psychoscript continuation's end as its handle settles: a compute cut fails, with what it wrote. */
 const continuationSettled = (end: ContinuationEnd): readonly [CallOutcome, Json] =>
   Match.value(end.outcome).pipe(
     Match.when("cut", (): readonly [CallOutcome, Json] => ["failed", `It used its compute and was stopped. ${end.output}`]),
@@ -56,9 +85,9 @@ export interface Config {
  */
 const HANDLE_WORDS: Record<CellHandleAction, string> = {
   get: "tools.handles.get(id) or tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. Its end wakes this session.",
-  list: "tools.handles.list(): this session's handles of every kind (its calls, shells and subagents), each a live one { id, state, … } with refresh(), stop() and, for a call or a shell, wait(ms); tools.handles.handle(id) builds one again from its id.",
+  list: "tools.handles.list(): this session's handles of every kind (its running cells, calls, shells and subagents), each a live one { id, state, runtimeMs, … } with refresh() and stop(), a running cell's with its line, lines and call; tools.handles.handle(id) builds one again from its id.",
   cancel: "tools.handles.cancel(id) or tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
-  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) and never past the hold or this cell's bound, then reads it as get does.",
+  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) or, on psychoscript, the hold; then reads it as get does.",
 }
 
 /** The shell tool's name, whose own limits hold a cell (hold.ts `clampShell`). */
@@ -84,7 +113,7 @@ const heldShell = (id: string, role: Role, input: Json, how: Option.Option<How>,
     },
   )
 
-/** The tools whose answer is already a live handle with its own deliverer: held by their own time inputs, never as a `call` handle (one thing, one wake). */
+/** The tools whose answer is already a live handle with its own deliverer: never a `call` handle (one thing, one wake). */
 const OWN = new Set([SHELL, "subagent"])
 
 /** A call's hold: none when the cell asked for its handle, else its role's. */
@@ -110,6 +139,9 @@ const CELL_HANDLE_ACTIONS: ReadonlyArray<CellHandleAction> = [...HANDLE_ACTIONS,
 /** `tools.handles.wait`'s input. */
 const WaitAsk = Schema.Struct({ id: Schema.String, ms: Schema.optionalKey(Schema.Finite) })
 const decodeWait = Schema.decodeUnknownEffect(WaitAsk)
+
+/** The registry's list, its handles as they come. */
+const decodeHandles = Schema.decodeUnknownOption(Schema.StructWithRest(Schema.Struct({ handles: Schema.Array(Schema.Record(Schema.String, Schema.Json)) }), [Schema.Record(Schema.String, Schema.Json)]))
 
 /** How long before the cell's bound a wait gives up, so the wait itself is never what the bound cuts. */
 export const WAIT_MARGIN_MS = 50
@@ -343,27 +375,56 @@ export const layer = (config: Config) =>
           const going = Option.fromUndefinedOr(continuing.get(id))
           // A continuation's handle is cancelled already (the registry's word): its end settles nothing more.
           continuing.delete(id)
-          if (Option.isSome(going)) return Effect.asVoid(going.value.cancel)
+          if (Option.isSome(going)) return Effect.andThen(going.value.cancel, restIdle(going.value.session))
           const found = kept.get(id)
           kept.delete(id)
           return Effect.all([FiberMap.remove(observers, id), Option.match(Option.fromUndefinedOr(found), { onNone: () => Effect.void, onSome: (each) => each.call.interrupt })], { discard: true })
         })
 
-      // ── the continuations cells left running (psychoscript) ──
+      // ── the cells that run on past their answer ──
 
-      /** Each continuation's handle, from its cell's top-level end until its end is told: its session, and how to stop it. */
-      const continuing = new Map<string, { readonly session: KernelSessionId; readonly cancel: Effect.Effect<ReadonlyArray<Detached>> }>()
-      /** A cell's continuation as a `call` handle of `session`: opened before the cell answers, settled at its end, which wakes the session. */
-      const continuationOf = (session: KernelSessionId, tools: CellTools): NonNullable<Cell["continuation"]> => ({
-        opened: (handle, startedAt, cancel) =>
-          Effect.map(handles.open(session, handle, "continuation", { note: CONTINUATION_NOTE, startedAt }), (opened) => {
-            if (opened) continuing.set(handle, { session, cancel: Effect.flatMap(cancel, (calls) => keepEach(session, calls, tools).pipe(Effect.as(calls))) })
+      /** Each running cell's handle, from its answer until its end is told: its session, since when, where it stands now, and how to stop it. */
+      const continuing = new Map<string, { readonly session: KernelSessionId; readonly startedAt: number; readonly stands: Option.Option<Stands>; readonly cancel: Effect.Effect<ReadonlyArray<Detached>> }>()
+      const runsIn = (session: KernelSessionId) => [...continuing.values()].some((each) => each.session === session)
+
+      /**
+       * Stops the session's worker once it has been idle: no call, and no cell that runs on. The time counts from the
+       * last call or the last such cell's end, whichever is later.
+       */
+      const restIdle = (session: KernelSessionId) => {
+        if (busy.has(session) || runsIn(session)) return FiberMap.remove(idle, session)
+        const rest = Effect.suspend(() => {
+          if (busy.has(session) || runsIn(session)) return Effect.void
+          return stop(session, "idle")
+        })
+        return Effect.asVoid(FiberMap.run(idle, session, Effect.sleep(config.idleMs).pipe(Effect.andThen(rest))))
+      }
+
+      /** A cell that runs on as a `call` handle of `session`: opened before the cell answers, settled at its end, which wakes the session. */
+      const continuationOf = (session: KernelSessionId, tools: CellTools, call: Call): NonNullable<Cell["continuation"]> => ({
+        opened: (handle, startedAt, cancel, stands) =>
+          Effect.gen(function* () {
+            const opened = yield* Option.match(stands, {
+              onNone: () => handles.open(session, handle, "continuation", { note: CONTINUATION_NOTE, startedAt }),
+              onSome: ({ at }) => Effect.flatMap(at, (standing) => handles.open(session, handle, "cell", { note: cellNote(call), startedAt, ...standing })),
+            })
+            if (opened) continuing.set(handle, { session, startedAt, stands, cancel: Effect.flatMap(cancel, (calls) => keepEach(session, calls, tools).pipe(Effect.as(calls))) })
+            return opened
           }),
         ended: (end) =>
           Effect.suspend(() => {
             if (!continuing.delete(end.handle)) return Effect.void
-            const [outcome, value] = continuationSettled(end)
-            return handles.settle(end.handle, outcome, Option.some(value), Option.none(), Option.none(), false)
+            const settled = Option.match(Option.fromUndefinedOr(end.at), {
+              onNone: () => {
+                const [outcome, value] = continuationSettled(end)
+                return handles.settle(end.handle, outcome, Option.some(value), Option.none(), Option.none(), false)
+              },
+              onSome: (at) => {
+                const [outcome, value] = cellSettled(end, at, config.viewChars)
+                return handles.settle(end.handle, outcome, Option.some(value), Option.none(), Option.none(), false, { viewChars: config.viewChars, routine: isQuiet(end) })
+              },
+            })
+            return Effect.andThen(settled, restIdle(session))
           }),
       })
 
@@ -399,6 +460,14 @@ export const layer = (config: Config) =>
         Effect.forEach(
           [...kept].flatMap(([handle, each]) => Option.toArray(Option.liftPredicate({ handle, call: each.call }, () => each.session === session))),
           ({ handle, call }) => runningCall(call, handle, now),
+        ).pipe(
+          Effect.zipWith(
+            Effect.forEach(
+              [...continuing].flatMap(([handle, each]) => Option.toArray(Option.map(Option.filter(each.stands, () => each.session === session), ({ last }) => ({ handle, startedAt: each.startedAt, last })))),
+              ({ handle, startedAt, last }) => Effect.map(last, (line): Running => ({ name: "cell", handle, ranMs: now - startedAt, last: line })),
+            ),
+            (calls, cells) => [...calls, ...cells],
+          ),
         )
 
       /**
@@ -509,6 +578,8 @@ export const layer = (config: Config) =>
               notStarted: map.notStarted.length,
             })),
             sleeps: cut.sleeps,
+            ...Option.match(Option.fromUndefinedOr(cut.full), { onNone: () => ({}), onSome: (full) => ({ full }) }),
+            spared: cut.spared === true,
           }
           return note
         })
@@ -517,7 +588,8 @@ export const layer = (config: Config) =>
        * One call of a cell's tool held to its hold (hold.ts): its answer when it ends within it, else it runs on in the
        * plugin's scope as a `call` handle the registry records, observed to its end (record, then observe: spec rule 3),
        * and the cell is answered `Unfinished`, uncut. A call the cell asked the handle of (`explicit`) is held for no
-       * time at all. With no registry to record it, the call is stopped at the hold and may have run.
+       * time at all. With no registry to record it, the call is stopped at the hold and may have run. A call of a cell that
+       * can outlive its turn (`How.outlasts`) is never a handle: past its hold the turn ends, and the call goes on for its cell.
        */
       const heldCall = (session: KernelSessionId, id: string, input: Json, how: How, hold: number, tools: CellTools) =>
         Effect.gen(function* () {
@@ -535,10 +607,13 @@ export const layer = (config: Config) =>
                 Effect.andThen(Option.match(Option.fromUndefinedOr(how.follow), { onNone: () => Effect.void, onSome: (follow) => follow(read) })),
               ),
           }
-          yield* Option.match(Option.fromUndefinedOr(how.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded })
+          const outlasts = Option.filter(Option.fromUndefinedOr(how.outlasts), () => !how.explicit)
+          // Its answer at the hold is in before the cell's bound is decided; one its cell waits on gives none.
+          if (Option.isNone(outlasts)) yield* Option.match(Option.fromUndefinedOr(how.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded })
           const fiber = yield* forkCall(tools.call(id, input, told))
           const ended = yield* heldUntil(session, hold, Effect.yieldNow.pipe(Effect.andThen(Fiber.await(fiber)))).pipe(Effect.onInterrupt(() => stopWithin(fiber)))
           if (Option.isSome(ended)) return yield* ended.value
+          if (Option.isSome(outlasts)) return yield* outlasts.value.pipe(Effect.andThen(Fiber.join(fiber)), Effect.onInterrupt(() => stopWithin(fiber)))
           const handle = yield* Option.match(Option.fromUndefinedOr(how.handle), { onNone: () => freshHandle, onSome: Effect.succeed })
           // A cut kept it first, as this handle, and observes this answer: the call's own end is its, with no hold.
           if (claimed.has(handle)) return yield* Fiber.join(fiber)
@@ -560,6 +635,19 @@ export const layer = (config: Config) =>
       const freshHandle = Effect.map(Random.nextIntBetween(0, 0x7fff_ffff), (drawn) => `h_${drawn.toString(16).padStart(8, "0")}${++handlesMade}`)
       let handlesMade = 0
 
+      /** The registry's list with where each running cell stands now (its row has the line it was opened at). */
+      const withStanding = (listed: Json): Effect.Effect<Json> =>
+        Option.match(decodeHandles(listed), {
+          onNone: () => Effect.succeed(listed),
+          onSome: ({ handles: entries, ...rest }) =>
+            Effect.map(
+              Effect.forEach(entries, (entry) =>
+                Option.match(Option.flatMap(Option.fromUndefinedOr(continuing.get(String(entry.id))), (each) => each.stands), { onNone: () => Effect.succeed(entry), onSome: ({ at }) => Effect.map(at, (stands) => ({ ...entry, ...stands })) }),
+              ),
+              (stood): Json => ({ ...rest, handles: stood }),
+            ),
+        })
+
       /** A cell's tools, and `tools.handles.get/list/cancel`, which read the session's handles at once. The shell is held to the role's hold. */
       const withHandles = (session: KernelSessionId, role: Role, tools: CellTools): Omit<CellTools, "call"> & { readonly call: Cell["call"] } => {
         const own = new Set(tools.listing.map((tool) => tool.id))
@@ -575,7 +663,8 @@ export const layer = (config: Config) =>
                 onNone: () =>
                   Option.match(
                     Option.flatMap(
-                      Option.filter(Option.fromUndefinedOr(how), () => !OWN.has(id)),
+                      // One of a cell that can outlive its turn is held like any other: its answer is its own, whatever its tool.
+                      Option.filter(Option.fromUndefinedOr(how), (told) => !OWN.has(id) || Option.exists(Option.fromUndefinedOr(told.outlasts), () => !told.explicit)),
                       (told) => Option.map(holdOf(role, told.remainingMs), (hold) => ({ told, hold: holdFor(told, hold) })),
                     ),
                     {
@@ -585,6 +674,7 @@ export const layer = (config: Config) =>
                   ),
                 onSome: (action) => {
                   if (action === "wait") return wait(session, role, askOf(input), Option.fromUndefinedOr(how))
+                  if (action === "list") return Effect.flatMap(handles.read(session, action, askOf(input)), withStanding)
                   return handles.read(session, action, askOf(input))
                 },
               },
@@ -594,7 +684,8 @@ export const layer = (config: Config) =>
 
       /**
        * `tools.handles.wait`: a call this kernel keeps is awaited to its end and its registry entry settled, for at
-       * most `ms` and never past the cell's bound less `WAIT_MARGIN_MS`; then the handle is read as `get` reads it.
+       * most `ms` and, in a cell that cannot outlive its turn, never past its bound less `WAIT_MARGIN_MS`; then the handle
+       * is read as `get` reads it.
        */
       const wait = (session: KernelSessionId, role: Role, input: Json, how: Option.Option<How>) =>
         decodeWait(input).pipe(
@@ -609,8 +700,15 @@ export const layer = (config: Config) =>
               const ours = Option.filter(Option.fromUndefinedOr(kept.get(id)), (each) => each.session === session)
               if (Option.isSome(ours)) awaited.add(id)
               const observer = yield* Option.match(ours, { onNone: () => Effect.succeedNone, onSome: () => FiberMap.get(observers, id) })
+              const outlasts = Option.flatMap(how, (told) => Option.fromUndefinedOr(told.outlasts))
               for (const fiber of Option.toArray(observer)) {
-                if (Number.isFinite(bound)) yield* heldUntil(session, bound, Fiber.await(fiber))
+                // A cell that can outlive its turn waits as long as it asked: past the hold its turn ends.
+                if (Option.isSome(outlasts)) {
+                  const ended = yield* heldUntil(session, Math.min(asked, hold), Fiber.await(fiber))
+                  if (Option.isSome(ended) || asked <= hold) continue
+                  yield* outlasts.value
+                  yield* Fiber.await(fiber).pipe(Effect.timeoutOption(asked - hold))
+                } else if (Number.isFinite(bound)) yield* heldUntil(session, bound, Fiber.await(fiber))
                 else yield* Fiber.await(fiber)
               }
               return yield* handles.read(session, "get", { id })
@@ -686,7 +784,7 @@ export const layer = (config: Config) =>
                   ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
                   ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
                   automation: call.automation === true,
-                  continuation: continuationOf(session, tools),
+                  continuation: continuationOf(session, tools, call),
                   // A root's cell waits at most its own 30 s, inside its cache's margin, so it is never cut for its status (hold.ts).
                   ...Option.match(waitOf(role), { onNone: () => ({ statusAt: statusAtOf(session) }), onSome: (waitMs) => ({ waitMs }) }),
                 })
@@ -702,8 +800,9 @@ export const layer = (config: Config) =>
                 bindings: result.bindings,
                 attached: result.attached,
                 ...Option.match(Option.fromUndefinedOr(result.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }),
+                ...Option.match(Option.fromUndefinedOr(result.runsOn), { onNone: () => ({}), onSome: (runsOn) => ({ runsOn }) }),
               }
-              // A cut retired the worker: its calls in flight become handles (or were stopped), its bindings are stored.
+              // A cut retired the worker, unless other cells run in it: its calls in flight become handles (or were stopped), its bindings are stored.
               if (Predicate.isNotUndefined(result.cut)) {
                 const note = yield* detach(session, result.cut, tools)
                 entry.lastCut = Option.some(recordOf(result.cut))
@@ -711,7 +810,8 @@ export const layer = (config: Config) =>
                   onNone: () => Effect.succeed([]),
                   onSome: (snapshot) => keep(session, snapshot).pipe(Effect.as(snapshot.omitted)),
                 })
-                return yield* record(RecordCell.make({ ...cell, omitted, cut: note, ...heldOf(Option.fromUndefinedOr(result.snapshot)) }))
+                yield* record(RecordCell.make({ ...cell, omitted, cut: note, ...heldOf(Option.fromUndefinedOr(result.snapshot)) }))
+                return yield* restIdle(session)
               }
               if (!(yield* workers.alive(session))) return yield* record(RecordCell.make(cell))
               // Taking and storing the bindings is waited on within the cell's wait, never its compute: past it the cell's
@@ -740,7 +840,7 @@ export const layer = (config: Config) =>
                   crossed: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.getOrElse(Option.fromUndefinedOr(snapshot.crossed), () => 0) }),
                 }),
               )
-              yield* FiberMap.run(idle, session, Effect.sleep(config.idleMs).pipe(Effect.andThen(stop(session, "idle"))))
+              yield* restIdle(session)
             }).pipe(
               // The worker is gone; the next call starts a new one from the stored bindings.
               Effect.catchTag("WorkerLost", (lost) =>

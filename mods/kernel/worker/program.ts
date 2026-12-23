@@ -18,6 +18,11 @@
  * - `kernel.bindings(filter?)` lists the bindings the worker holds, each
  *   with how a restart keeps it and its stored bytes (`BindingInfo`): what
  *   a new kernel's notice points to when a restore lost something.
+ * - A cell can outlive its turn (../CELL-OUTLIVES-TURN.md): the host ends the
+ *   turn, the cell runs on beside the next ones, and its end is told with the
+ *   rest. What a cell shows, attaches, calls and waits on is its own
+ *   (`CellRun`), found across its awaits by AsyncLocalStorage; names it
+ *   declares follow cell-scope.ts.
  * - A binding is any global a cell added or changed. The host takes a
  *   snapshot of them after each cell and restores it into a fresh worker:
  *   top-level functions, classes and imports as their source
@@ -49,6 +54,7 @@ import { makeBoundedOutput } from "../output.ts"
 import { notHere, reasonFor } from "../tools.ts"
 import { encodeFrame, makeFrameReader, outputMarker, oversized, REQUEST_FD, RESPONSE_FD } from "../wire.ts"
 import { decodeBinding, encodeSnapshot } from "./codec.ts"
+import { compileCell, type CellScope } from "./cell-scope.ts"
 import * as Fanout from "./fanout.ts"
 import { append, declarationsOf, decodeDeclaration, makeDeclarations, reaching, type Declared } from "./declarations.ts"
 import { searcher, type Searcher } from "../summary.ts"
@@ -81,6 +87,8 @@ export interface Host {
   readonly continued?: (id: string, outcome: ContinuationOutcome, output: string) => void
   /** Tells that cell `id`'s continuation waits on its timers alone (`true`), or runs again (`false`). */
   readonly resting?: (id: string, resting: boolean) => void
+  /** Tells the top-level line cell `id` stands at, of `lines` (Bun). */
+  readonly line?: (id: string, line: number, lines: number) => void
   /** Asks again for the call a restored continuation awaited, by its lasting `key`: its answer, or a CALL_LOST rejection. */
   readonly rejoin?: (key: string, cell: string) => Promise<Json>
   /** Tells that a restore resumed cell `id`'s continuation. */
@@ -96,7 +104,8 @@ export interface Host {
 /**
  * One call as the cell made it: `explicit` when the cell wrote `tools.start.<tool>`, `awaited` once the cell
  * awaited its promise (or handed it to `tools.all` or `tools.map`), and the `tools.map` item it was made for. The
- * host is told the call is explicit unless it was awaited in the tick it was made (spec W2b).
+ * host is told a call is explicit when its handle was asked for; on an engine whose cells cannot outlive their turn, also
+ * when it was not awaited in the tick it was made (spec W2b).
  */
 export interface Mark {
   explicit: boolean
@@ -127,8 +136,8 @@ interface Held<T> {
 
 /**
  * A call's promise, as the cell gets it: awaiting it, or reading it with `then`, marks the call awaited. A call the
- * host may keep running past its hold (`Held`) settles through an await: awaited where it was made, it throws
- * `StillRunning` with its live handle; sent explicit, a later await waits on the handle. `.handle` is its live
+ * host may keep running past its hold (`Held`) settles through an await: awaited where it was made, it gives the value
+ * however long it takes, or, in a cell that cannot outlive its turn, throws `StillRunning` with its live handle; sent explicit, a later await waits on the handle. `.handle` is its live
  * handle at once, and asks the host for no hold; a shell's or a subagent's call is its handle already.
  */
 class CallPromise<T> extends Promise<T> {
@@ -180,7 +189,7 @@ const once = <A>(make: () => Promise<A>) => {
 
 /**
  * A call of a tool the host holds to its hold: its promise, whose `.handle` is the live call handle (born settled
- * when it ended inside the hold), and whose await gives the value, or `StillRunning` past the hold.
+ * when it ended inside the hold), and whose await gives the value, or, in a cell that cannot outlive its turn, `StillRunning` past the hold.
  */
 const heldOf = (mark: Mark, tool: string, inner: Promise<Json>, handles: CallHandles): CallPromise<Json> => {
   const promise = markedOf(mark, inner)
@@ -570,6 +579,7 @@ export const makeAttach = (directory: string, running: () => boolean, record: (p
 const evaluateInRealm: (compiled: string) => unknown = globalThis.eval
 
 /** Taken at load: a cell may replace the globals later. */
+const { stderr, stdout } = process
 const inspect = Bun.inspect
 const isNativeError = types.isNativeError
 
@@ -609,78 +619,151 @@ const display = (value: unknown): string => {
   }
 }
 
+/** One cell of the realm, from its first line to its end: what it shows and attaches, and what it waits on. */
+interface CellRun {
+  readonly id: string
+  readonly listing: ReadonlyArray<Listing>
+  readonly withheld: ReadonlyArray<Withheld>
+  /** What `kernel.cut` gives it. */
+  readonly cut: Option.Option<Json>
+  output: ReturnType<typeof makeBoundedOutput>
+  /** The files it attached, each once. */
+  readonly attached: Array<string>
+  /** Its maps, for the record a cut makes of those in flight. */
+  readonly maps: Array<Ledger>
+  /** The timers it awaited. */
+  sleeps: number
+  /** Its work in flight (tool calls, subprocesses, fetches): a long timer beside it guards it, not a sleep. */
+  working: number
+  /** Its sleeps that have not ended. */
+  sleeping: number
+  /**
+   * Its timers that have not rung (an interval's, for the cell's life). A cleared one stays until its deadline: the
+   * cell may rest on it meanwhile, which is never compute.
+   */
+  readonly armed: Set<ReturnType<typeof setTimeout>>
+  /** Its intervals, for its stop. */
+  readonly ticking: Set<ReturnType<typeof setInterval>>
+  /** Whether the host was last told it rests. */
+  rested: boolean
+  /** Its turn ended and it runs on. */
+  outlived: boolean
+  /** It runs no further: no line of it starts, and nothing it waits on through the host comes back. */
+  stopped: boolean
+  line: number
+  lines: number
+  declared: ReadonlyArray<Declared>
+  /** The names it declares. */
+  names: ReadonlyArray<string>
+  scope: Option.Option<CellScope>
+}
+
+/** What a stopped cell's next line throws; no one reads it. */
+class CellStopped extends Data.TaggedError("CellStopped") {}
+
+/** What was written to a stream, as text. */
+const textOf = (chunk: string | Uint8Array): string => {
+  if (Predicate.isString(chunk)) return chunk
+  return Buffer.from(chunk).toString()
+}
+
+/** What a stopped cell waits on: nothing comes. */
+const forever = <A>() => Promise.withResolvers<A>().promise
+
 /**
- * The realm's evaluator. Each cell runs alone (the worker loop makes sure of
- * that); `call` is how `tools` reaches the host for the running cell.
+ * The realm's evaluator. One cell is open at a time (the worker loop makes sure of that) and others run on beside it;
+ * `call` is how `tools` reaches the host for each.
  */
 export const makeEvaluator = (host: Host, workingDirectory: string) => {
   const transpiler = new Bun.Transpiler({ loader: "ts", target: "node", replMode: true })
-  const output = makeBoundedOutput({ limit: MAX_DISPLAY_CHARS, headLimit: MAX_DISPLAY_HEAD_CHARS, separator: "\n" })
-  let listing: ReadonlyArray<Listing> = []
-  let withheld: ReadonlyArray<Withheld> = []
-  let running = false
+  const newOutput = () => makeBoundedOutput({ limit: MAX_DISPLAY_CHARS, headLimit: MAX_DISPLAY_HEAD_CHARS, separator: "\n" })
+  let unnamed = 0
+  const newCell = (listing: ReadonlyArray<Listing> = [], withheld: ReadonlyArray<Withheld> = [], cut = Option.none<Json>()): CellRun => ({
+    id: Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(host.current), (current) => current()), () => `cell-${++unnamed}`),
+    listing,
+    withheld,
+    cut,
+    output: newOutput(),
+    attached: [],
+    maps: [],
+    sleeps: 0,
+    working: 0,
+    sleeping: 0,
+    armed: new Set(),
+    ticking: new Set(),
+    rested: false,
+    outlived: false,
+    stopped: false,
+    line: 1,
+    lines: 1,
+    declared: [],
+    names: [],
+    scope: Option.none(),
+  })
+  /** The cells whose code runs or waits: the open one, and those that outlived their turn. */
+  // A list, walked as one: a cell may replace a Set's iterator, and no code it wrote runs here.
+  let live: ReadonlyArray<CellRun> = []
+  /** The cell the host asked for last: the open one while it is live and its turn is not over. */
+  let latest = newCell()
+  const open = () => Option.liftPredicate(latest, (cell) => live.includes(cell) && !cell.outlived)
+  /** Whose code this is, across its awaits, timers and callbacks. */
+  const owner = new AsyncLocalStorage<CellRun>()
+  /** The cell the code running now is of; code of a cell that ended (a callback it left) is the open cell's. */
+  const here = () => Option.orElse(Option.filter(Option.fromUndefinedOr(owner.getStore()), (cell) => live.includes(cell)), open)
+  /** Whether the code running now is of a cell that was stopped. */
+  const isStopped = () => owner.getStore()?.stopped === true
   let strays: string[] = []
-  /** The files the running cell attached, each once. */
-  let attached: string[] = []
 
-  /** The running cell's maps, for the record a cut makes of those in flight. */
-  let maps: Ledger[] = []
-  /** The timers the running cell awaited. */
-  let sleeps = 0
-  /** The work in flight (tool calls, subprocesses, fetches): a long timer beside it guards it, not a sleep. */
-  let working = 0
-  /** `pending`, counted in `working` until it settles. */
-  const track = <A>(pending: Promise<A>): Promise<A> => {
-    working++
-    const settle = () => {
-      working--
-      woke()
-      restLater()
-    }
-    pending.then(settle, settle)
-    return pending
+  // A wait is not compute (spec "How a cell ends"): once a cell's code is idle with a timer of it armed, or with nothing
+  // of its own in flight while another cell's work is (it may wait on that cell's promise), the host is told it rests,
+  // and its compute stands still until something of either settles.
+  const onTimer = (cell: CellRun) => cell.armed.size + cell.sleeping > 0
+  const waits = (cell: CellRun) => onTimer(cell) || (cell.working === 0 && live.some((other) => other !== cell && (other.working > 0 || onTimer(other))))
+  const tell = (cell: CellRun, resting: boolean) => {
+    cell.rested = resting
+    for (const told of Option.toArray(Option.fromUndefinedOr(host.resting))) told(cell.id, resting)
   }
-  // A wait on a timer is not compute (spec "How a cell ends"): once the running cell's code is idle with a timer of
-  // it armed, the host is told it rests, and its compute stands still until a timer rings or a call answers.
-  /**
-   * The running cell's timers that have not rung (an interval's, for the cell's life). A cleared one stays until its
-   * deadline: the cell may rest on it meanwhile, which is never compute.
-   */
-  const armed = new Set<ReturnType<typeof setTimer>>()
-  /** The running cell's sleeps that have not ended. */
-  let sleeping = 0
-  /** Whether the host was last told the running cell rests. */
-  let rested = false
-  const tell = (resting: boolean) => {
-    rested = resting
-    for (const id of Option.toArray(Option.flatMap(Option.fromUndefinedOr(host.current), (current) => current())))
-      for (const told of Option.toArray(Option.fromUndefinedOr(host.resting))) told(id, resting)
-  }
-  /** After the code running now, and what it settled: the cell rests if it is still running with a timer armed. */
+  /** After the code running now, and what it settled: each live cell that waits rests. */
   const restLater = () =>
     void sleep(0).then(() => {
-      if (running && !rested && armed.size + sleeping > 0) tell(true)
+      for (const cell of live) if (!cell.rested && waits(cell)) tell(cell, true)
     })
-  /** The cell's code runs again: it rests no more. */
-  const woke = () => {
-    if (rested) tell(false)
+  /** Something `cell` waited on settled: its code runs again, and so may that of a cell which waits on no timer of its own. */
+  const woke = (cell: CellRun) => {
+    for (const each of live) if (each.rested && (each === cell || !onTimer(each))) tell(each, false)
   }
-  /** The last cut's record, as `kernel.cut` reads it. */
-  let lastCut = Option.none<Json>()
+  /** `pending`, counted as the work of the cell that started it until it settles. */
+  const track = <A>(pending: Promise<A>): Promise<A> => {
+    for (const cell of Option.toArray(here())) {
+      cell.working++
+      const settle = () => {
+        cell.working--
+        woke(cell)
+        restLater()
+      }
+      pending.then(settle, settle)
+    }
+    return pending
+  }
   installHostGlobal(
     "tools",
     makeTools(
-      () => listing,
-      () => withheld,
+      () => Option.getOrElse(here(), () => latest).listing,
+      () => Option.getOrElse(here(), () => latest).withheld,
       (id, input, mark) => {
-        if (!running) return Promise.reject(new Error("A tool call from a cell that has ended"))
-        try {
-          return track(host.call(id, jsonInput(input), mark))
-        } catch (cause) {
-          return Promise.reject(cause)
-        }
+        if (isStopped()) return forever<Json>()
+        return Option.match(here(), {
+          onNone: () => Effect.runPromise(Effect.fail(new Error("A tool call from a cell that has ended"))),
+          onSome: (cell) => {
+            try {
+              return track(host.call(id, jsonInput(input), mark, cell.id))
+            } catch (cause) {
+              return Promise.reject(cause)
+            }
+          },
+        })
       },
-      (ledger) => void maps.push(ledger),
+      (ledger) => Option.map(here(), (cell) => void cell.maps.push(ledger)),
     ),
     "the host tool namespace",
   )
@@ -691,7 +774,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   // (A Date's sleep is left to the cut.)
   const refuseIdle = (ms: number) =>
     Option.getOrThrowWith(
-      Option.liftPredicate(ms, (wait) => !running || working > 0 || !(wait >= IDLE_TIMER_MS)),
+      Option.liftPredicate(ms, (wait) => Option.match(here(), { onNone: () => true, onSome: (cell) => cell.working > 0 }) || !(wait >= IDLE_TIMER_MS)),
       () => new IdleTimer({ message: idleTimerText(ms) }),
     )
   const setTimer = globalThis.setTimeout
@@ -700,58 +783,80 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
   const isResolver = (handler: Parameters<typeof setTimer>[0]) => Predicate.isFunction(handler) && functionText.call(handler).endsWith("[native code] }")
   const spawn = Bun.spawn
   Bun.spawn = Object.assign((...args: Parameters<typeof spawn>) => {
+    Option.getOrThrowWith(Option.liftPredicate(args, () => !isStopped()), () => new CellStopped())
     const child = spawn(...args)
     track(child.exited)
     return child
   }, spawn)
   const fetchBefore = globalThis.fetch
-  globalThis.fetch = Object.assign((...args: Parameters<typeof fetchBefore>) => track(fetchBefore(...args)), fetchBefore)
+  globalThis.fetch = Object.assign((...args: Parameters<typeof fetchBefore>) => {
+    if (isStopped()) return forever<Response>()
+    return track(fetchBefore(...args))
+  }, fetchBefore)
   const sleep = Bun.sleep
   Bun.sleep = (ms: number | Date) => {
     Option.map(Option.liftPredicate(ms, Predicate.isNumber), refuseIdle)
-    if (!running) return sleep(ms)
-    sleeps++
-    sleeping++
-    restLater()
-    return sleep(ms).finally(() => {
-      sleeping--
-      woke()
-      restLater()
+    return Option.match(here(), {
+      onNone: () => sleep(ms),
+      onSome: (cell) => {
+        cell.sleeps++
+        cell.sleeping++
+        restLater()
+        return sleep(ms).then(() => {
+          cell.sleeping--
+          woke(cell)
+          restLater()
+          if (cell.stopped) return forever<void>()
+        })
+      },
     })
   }
   /**
-   * Arms the timer `set` makes as the running cell's, until it rang. A companion sleep of the same `ms` starts first,
+   * Arms the timer `set` makes as its cell's, until it rang. A companion sleep of the same `ms` starts first,
    * so it ends just before the timer rings (equal deadlines ring in the order they were set): the cell wakes before
    * the timer's code runs, and rests again after it. (An interval is not armed: its ticks stay compute.)
    */
-  const arming = (ms: number, set: () => ReturnType<typeof setTimer>) => {
-    if (!running) return set()
-    let made = Option.none<ReturnType<typeof setTimer>>()
-    void sleep(ms).then(() => {
-      for (const timer of Option.toArray(made)) armed.delete(timer)
-      woke()
-      restLater()
+  const arming = (ms: number, set: () => ReturnType<typeof setTimer>) =>
+    Option.match(here(), {
+      onNone: set,
+      onSome: (cell) => {
+        let made = Option.none<ReturnType<typeof setTimer>>()
+        void sleep(ms).then(() => {
+          for (const timer of Option.toArray(made)) cell.armed.delete(timer)
+          woke(cell)
+          restLater()
+        })
+        const timer = set()
+        made = Option.some(timer)
+        cell.armed.add(timer)
+        restLater()
+        return timer
+      },
     })
-    const timer = set()
-    made = Option.some(timer)
-    armed.add(timer)
-    restLater()
-    return timer
-  }
   globalThis.setTimeout = Object.assign((...args: Parameters<typeof setTimer>) => {
     Option.map(Option.liftPredicate(args[0], isResolver), () => refuseIdle(Number(args[1])))
     return arming(Number(args[1]) || 0, () => setTimer(...args))
   }, setTimer)
+  const setTicker = globalThis.setInterval
+  /** `make`, what it makes noted as the running cell's. */
+  const noted = <Args extends ReadonlyArray<unknown>, Made>(make: (...args: Args) => Made, note: (cell: CellRun, made: Made) => void) => (...args: Args) => {
+    const made = make(...args)
+    for (const cell of Option.toArray(here())) note(cell, made)
+    return made
+  }
+  globalThis.setInterval = Object.assign(noted(setTicker, (cell, timer) => void cell.ticking.add(timer)), setTicker)
 
   installHostGlobal(
     "attach",
     makeAttach(
       workingDirectory,
-      () => running,
+      () => Option.isSome(here()),
       (path) => {
-        if (attached.includes(path)) return true
-        if (attached.length >= MAX_ATTACHMENTS_PER_CELL) return false
-        attached.push(path)
+        const cell = Option.getOrElse(here(), () => latest)
+        // Only an answer carries images: past it, the cell's end names what the next cell is to attach.
+        if (cell.outlived) cell.output.append(`[${path} was attached after this cell's answer, so it is not shown; attach it in a next cell]`)
+        else if (cell.attached.length >= MAX_ATTACHMENTS_PER_CELL && !cell.attached.includes(path)) return false
+        else if (!cell.attached.includes(path)) cell.attached.push(path)
         return true
       },
     ),
@@ -768,7 +873,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     Object.freeze({
       bindings: (filter = "") => bindingsOf(filter),
       get cut() {
-        return Option.getOrUndefined(lastCut)
+        return Option.getOrUndefined(Option.flatMap(here(), (cell) => cell.cut))
       },
     }),
     "the kernel's own namespace",
@@ -809,7 +914,8 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       const key = keys[index]!
       if (!changed(key)) continue
       const descriptor = getOwnPropertyDescriptor(globalThis, key)
-      if (descriptor === undefined) continue
+      // The cells' console, set while one runs, is the worker's: no binding.
+      if (descriptor === undefined || (key === "console" && descriptor.value === cellConsole)) continue
       apply(mapSet, bindings, [key, hasOwn(descriptor, "value") ? descriptor.value : descriptor.get])
     }
     return bindings
@@ -828,8 +934,25 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     return named.sort()
   }
 
-  const write = (...values: unknown[]) => output.append(values.map(display).join(" "))
   const hostConsole = globalThis.console
+  const write = (...values: unknown[]) => {
+    if (isStopped()) return
+    Option.match(here(), { onNone: () => hostConsole.log(...values), onSome: (cell) => cell.output.append(values.map(display).join(" ")) })
+  }
+  // Written past `console`, the open cell's words go down its pipe; those of a cell that runs on are told with its end.
+  for (const stream of [stdout, stderr]) {
+    const plain = stream.write.bind(stream)
+    const own = (cell: CellRun, chunk: string | Uint8Array, after: ReadonlyArray<unknown>) => {
+      cell.output.append(textOf(chunk))
+      for (const done of after) if (Predicate.isFunction(done)) void sleep(0).then(() => done())
+      return true
+    }
+    stream.write = (chunk: string | Uint8Array, ...after: Array<never>) => {
+      const cell = owner.getStore()
+      if (cell?.outlived === true && live.includes(cell)) return own(cell, chunk, after)
+      return plain(chunk, ...after)
+    }
+  }
   const cellConsole: Console = { ...hostConsole, log: write, info: write, warn: write, error: write, debug: write }
   const setConsole = (value: Console) =>
     Object.defineProperty(globalThis, "console", { value, writable: true, configurable: true })
@@ -850,8 +973,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     }
     const listed: BindingInfo[] = []
     for (const [name, value] of globals) {
-      // The cell's own console is the worker's, set while the cell runs: no binding.
-      if (!name.includes(filter) || (name === "console" && value === cellConsole)) continue
+      if (!name.includes(filter)) continue
       if (sources.carried.has(name)) {
         listed.push(sourced.get(name) || { name, kind: "import", bytes: 0 })
         continue
@@ -887,29 +1009,69 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
    * (fanout.ts `lastValue`), awaited while the cell still runs so a chained
    * call can start.
    */
-  const run = async (compiled: string): Promise<{ readonly value: Option.Option<unknown> } | { readonly thrown: unknown }> => {
-    armed.clear()
-    sleeping = 0
-    rested = false
-    running = true
+  const run = async <A>(cell: CellRun, start: () => A): Promise<{ readonly value: Option.Option<unknown> } | { readonly thrown: unknown }> => {
+    live = [...live, cell]
     setConsole(cellConsole)
+    restLater()
     try {
-      return { value: await Fanout.lastValue(evaluateInRealm(compiled), errorText) }
+      return { value: await owner.run(cell, () => Fanout.lastValue(start(), errorText)) }
     } catch (cause) {
       return { thrown: cause }
     } finally {
-      running = false
-      setConsole(hostConsole)
+      over(cell)
     }
   }
+  /** `cell` is over: its end, or its stop. */
+  const over = (cell: CellRun) => {
+    live = live.filter((each) => each !== cell)
+    if (live.length === 0) setConsole(hostConsole)
+  }
+  /** `cell` runs no further: no line, timer or call of it. */
+  const stopCell = (cell: CellRun) => {
+    cell.stopped = true
+    over(cell)
+    for (const timer of cell.armed) clearTimeout(timer)
+    for (const timer of cell.ticking) clearInterval(timer)
+  }
+  /** A cell's marks: where it stands, and, once it runs on, a moment in which the worker hears its stop before the line starts. */
+  const marksOf = (cell: CellRun) => {
+    const stands = (line: number) => {
+      Option.getOrThrowWith(Option.liftPredicate(cell, (each) => !each.stopped), () => new CellStopped())
+      cell.line = line
+      // Where an open cell stands is asked at its bound (`outlive`); one that runs on tells each line.
+      if (cell.outlived) told(cell)
+      else if (live.length > 1) restLater()
+    }
+    return {
+      line: (line: number) => {
+        if (cell.outlived && !cell.stopped) return true
+        stands(line)
+        return false
+      },
+      heard: (line: number) => sleep(0).then(() => stands(line)),
+    }
+  }
+  /** Tells the host where `cell` stands. */
+  const told = (cell: CellRun) => {
+    for (const tellLine of Option.toArray(Option.fromUndefinedOr(host.line))) tellLine(cell.id, cell.line, cell.lines)
+    restLater()
+  }
 
-  let declared: ReadonlyArray<Declared> = []
-  /** The names the running cell bound; what it declared among them is kept as source. */
-  const bound = (ok: boolean) => {
+  /** The declared names of `cell` that are globals it set: what it declared among them is kept as source. */
+  const heldBy = (cell: CellRun) => Option.match(cell.scope, { onNone: (): ReadonlyArray<string> => [], onSome: (scope) => cell.names.filter(scope.holds) })
+  /** What the cells that run on declared so far, kept as source: a save beside them has it. */
+  const recordLive = (but: Option.Option<CellRun>) => {
+    for (const cell of live) if (!Option.contains(but, cell)) declarations.record(cell.declared, heldBy(cell), false, valueOf)
+  }
+  /** The names bound since a result last named them; what `cell` declared among them is kept as source. */
+  const bound = (cell: CellRun, ok: boolean) => {
     const names = newBindings()
-    declarations.record(declared, names, ok, valueOf)
+    declarations.record(cell.declared, [...names, ...heldBy(cell)], ok, valueOf)
+    recordLive(Option.some(cell))
     return names
   }
+  /** `cell` as its answer shows it. */
+  const evaluationOf = (cell: CellRun, ok: boolean): Evaluation => ({ ok, display: cell.output.read(), truncated: cell.output.truncated(), bindings: bound(cell, ok), attached: [...cell.attached] })
 
   return {
     /**
@@ -918,53 +1080,76 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
      * its worker is retired.
      */
     cut: () => {
-      running = false
-      setConsole(hostConsole)
+      const cell = latest
+      // Cut because as many run on as may: the host names the line it stood at.
+      if (live.length > 1) told(cell)
+      stopCell(cell)
       // A declaration the cell had not reached yet is hoisted, unset: it was never bound, so it is not kept.
       const before = reported
-      for (const name of newBindings()) if (Predicate.isUndefined(valueOf(name))) Reflect.deleteProperty(globalThis, name)
+      for (const name of newBindings()) if (cell.names.includes(name) && Predicate.isUndefined(valueOf(name))) Reflect.deleteProperty(globalThis, name)
       reported = before
-      const evaluation: Evaluation = { ok: true, display: output.read(), truncated: output.truncated(), bindings: bound(true), attached }
-      return { evaluation, ledgers: maps.filter((ledger) => !ledger.done), sleeps }
+      return { evaluation: evaluationOf(cell, true), ledgers: cell.maps.filter((ledger) => !ledger.done), sleeps: cell.sleeps }
+    },
+    /** What lets a cell outlive its turn (Bun; another engine that lacks it has its cells cut at the bound). */
+    runsOn: {
+      /** The open cell's turn is over: the cell as its answer shows it. What it shows from now is told with its end. */
+      outlive: (): Evaluation => {
+        const cell = latest
+        cell.outlived = true
+        told(cell)
+        const evaluation = evaluationOf(cell, true)
+        cell.output = newOutput()
+        return evaluation
+      },
+      /** Stops cell `id`, which runs on: what it showed since its answer. */
+      stop: (id: string): string =>
+        Option.match(Arr.findFirst(live, (cell) => cell.id === id), {
+          onNone: () => "",
+          onSome: (cell) => {
+            stopCell(cell)
+            declarations.record(cell.declared, heldBy(cell), false, valueOf)
+            // A cell that waited on this one's work waits on nothing now: its compute counts again.
+            for (const each of live) if (each.rested && !waits(each)) tell(each, false)
+            return cell.output.read()
+          },
+        }),
     },
     /** A moment, on the realm's own timer: the continuations of what already settled run in it. */
     moment: () => sleep(0),
-    /** Stops cell `id`'s continuation: a Bun cell never answers before its calls settle, so it leaves none. */
+    /** Stops cell `id`'s continuation (psychoscript); Bun's cells that run on stop through `runsOn`. */
     stop: (_id: string) => {},
     /** Runs one cell to its end, its promise included. */
     evaluate: async (source: string, tools: ReadonlyArray<Listing>, withholding: ReadonlyArray<Withheld>, cut?: Json): Promise<Evaluation> => {
-      output.reset()
-      for (const text of strays) output.append(text)
+      const cell = newCell(tools, withholding, Option.fromUndefinedOr(cut))
+      latest = cell
+      for (const text of strays) cell.output.append(text)
       strays = []
-      attached = []
-      maps = []
-      sleeps = 0
-      lastCut = Option.fromUndefinedOr(cut)
-      listing = tools
-      withheld = withholding
-      declared = []
       const failed = (cause: unknown): Evaluation => {
-        output.append(errorText(cause))
-        return { ok: false, display: output.read(), truncated: output.truncated(), bindings: bound(false), attached }
+        cell.output.append(errorText(cause))
+        return evaluationOf(cell, false)
       }
       if (source.length > MAX_SOURCE_CHARS) return failed(new RangeError(`The code is over ${MAX_SOURCE_CHARS} characters`))
-      let compiled: string
-      try {
-        compiled = transpiler.transformSync(source)
-      } catch (cause) {
-        return failed(cause)
-      }
+      const compiling = Result.try({ try: () => compileCell(source, compile, evaluateInRealm, marksOf(cell)), catch: (cause) => cause })
+      if (Result.isFailure(compiling)) return failed(compiling.failure)
+      const compiled = compiling.success
+      cell.names = compiled.names
+      cell.scope = compiled.scope
+      cell.lines = compiled.lines
+      if (Option.isNone(compiled.scope)) cell.line = compiled.lines
+      // A name declared again is the newer cell's: each cell that runs on keeps its own from now.
+      for (const each of live) Option.map(each.scope, (scope) => scope.yields(cell.names))
       // Before the cell runs: what it does to the globals cannot reach the parse.
-      declared = declarationsOf(source, compile)
-      const ran = await run(compiled)
-      // After the console is back, so the cell's console never reads as a binding.
+      cell.declared = declarationsOf(source, compile)
+      const ran = await run(cell, compiled.run)
       if ("thrown" in ran) return failed(ran.thrown)
-      for (const value of Option.toArray(ran.value)) output.append(display(value))
-      return { ok: true, display: output.read(), truncated: output.truncated(), bindings: bound(true), attached }
+      for (const value of Option.toArray(ran.value)) cell.output.append(display(value))
+      return evaluationOf(cell, true)
     },
     /** An error cell code raised outside any awaited path: the running cell's, else held for the next. */
     uncaught: (cause: unknown) => {
-      if (running) output.append(`Uncaught: ${errorText(cause)}`)
+      const cell = here()
+      if (isStopped()) return
+      if (Option.isSome(cell)) cell.value.output.append(`Uncaught: ${errorText(cause)}`)
       else if (strays.length < MAX_STRAY_ERRORS) strays.push(`Uncaught (after an earlier cell ended): ${errorText(cause)}`)
     },
     /**
@@ -972,6 +1157,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
      * engine that suspends its continuations into the snapshot answers it later (psycho.ts).
      */
     snapshot: (): Snapshot | Promise<Snapshot> => {
+      recordLive(Option.none())
       const globals = namespace()
       const sources = declarations.snapshot(globals)
       const values = new BindingMap<string, unknown>()
@@ -1026,11 +1212,10 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
         } catch {
           continue
         }
-        if ("thrown" in (await run(compiled))) continue
+        if ("thrown" in (await run(newCell(), () => evaluateInRealm(compiled)))) continue
         declarations.record(declarationsOf(source.code, compile), source.name === "" ? [] : [source.name], true, valueOf)
         if (source.name !== "") names.push(source.name)
       }
-      output.reset()
       for (const binding of bindings) {
         if (decodeDeclaration(binding.value) !== undefined) continue
         const decoded = decodeBinding(binding.value, prototypeOfClass)
@@ -1101,12 +1286,15 @@ const settled = async (inflight: ReadonlyArray<Flight>, id: string, continues: b
   while (!continues && owned().length > 0) await Promise.allSettled(owned().map((each) => each.reply))
 }
 
-/** The frame that sends `entry` as call `call`: a rejoin asks the host for the call its key names. */
-const frameOf = (call: string, entry: { readonly name: string; readonly input: Json; readonly mark: Mark; readonly cell: Option.Option<string>; readonly key: Option.Option<string>; readonly rejoin: boolean }): Response => {
+/**
+ * The frame that sends `entry` as call `call`: a rejoin asks the host for the call its key names. Where a cell can outlive
+ * its turn (`outlives`) a call it did not await is the cell's all the same; elsewhere it is handed on as its handle.
+ */
+const frameOf = (outlives: boolean, call: string, entry: { readonly name: string; readonly input: Json; readonly mark: Mark; readonly cell: Option.Option<string>; readonly key: Option.Option<string>; readonly rejoin: boolean }): Response => {
   const cell = Option.match(entry.cell, { onNone: () => ({}), onSome: (each) => ({ cell: each }) })
   if (entry.rejoin) return { type: "rejoin", call, key: Option.getOrElse(entry.key, () => ""), ...cell }
   const key = Option.match(entry.key, { onNone: () => ({}), onSome: (each) => ({ key: each }) })
-  return { type: "call", call, name: entry.name, input: entry.input, explicit: (entry.mark.told = entry.mark.explicit || !entry.mark.awaited), ...cell, ...key }
+  return { type: "call", call, name: entry.name, input: entry.input, explicit: (entry.mark.told = entry.mark.explicit || (!outlives && !entry.mark.awaited)), ...cell, ...key }
 }
 
 /** `f` of `value`, at once when it is one, else once it settles (a snapshot an engine answers later). */
@@ -1119,64 +1307,100 @@ const after = <A, B>(value: A | Promise<A>, f: (value: A) => B | Promise<B>): B 
 const continuesOf = (result: Evaluation) => "continues" in result && result.continues === true
 
 /**
- * Serves the requests that come whether a cell runs or not: a cut (not awaited: the host sends no reply past it, and
- * the worker is retired once it answers), and a continuation's stop. Whether `request` was one.
+ * Serves the requests that come whether a cell is open or not: a cut (not awaited: the host sends the cell no reply
+ * past it), the end of the open cell's turn, and the stop of a cell that runs on. Whether `request` was one.
  */
 const heard = (
   request: Request,
-  cut: (request: Extract<Request, { type: "cut" }>) => Promise<void>,
-  evaluator: Evaluator,
-): request is Extract<Request, { type: "cut" | "stop" }> => {
+  on: {
+    readonly cut: (request: Extract<Request, { type: "cut" }>) => Promise<void>
+    readonly outlive: (id: string) => void
+    readonly stop: (id: string) => void
+  },
+): request is Extract<Request, { type: "cut" | "outlive" | "stop" }> => {
   if (request.type === "cut") {
-    cut(request).catch(die)
+    on.cut(request).catch(die)
     return true
   }
-  if (request.type !== "stop") return false
-  evaluator.stop(request.id)
+  if (request.type === "outlive") on.outlive(request.id)
+  else if (request.type === "stop") on.stop(request.id)
+  else return false
   return true
 }
 
-/** The running cell: its id and output token; its result once it ended (it may wait on its calls after). */
+/** One cell the worker runs: the open one, or one that runs on past its turn. */
 interface Cell {
   readonly id: string
   readonly token: string
+  /** Its result once it ended (it may wait on its calls after). */
   result: Option.Option<Evaluation>
+  /** Every call of it by its id, for the record a cut makes of its maps. */
+  readonly made: Map<string, Mark>
+  calls: number
+  /** Its output on stdout is closed: at its end or its turn's, whichever is first. */
+  closed: Option.Option<Promise<void>>
+  /** Its turn ended and it runs on: settles once that answer is sent, so its end is never told before it. */
+  answered: Option.Option<Promise<void>>
+  /** A cut or a stop: it runs no further, no call of it reaches the host and no reply reaches it. */
+  stopped: boolean
+}
+
+/** What runs the cells: the Bun realm's evaluator by default; another engine's (psycho.ts) with the same shape. */
+type BunEvaluator = ReturnType<typeof makeEvaluator>
+export type Evaluator = Omit<BunEvaluator, "runsOn"> & Partial<Pick<BunEvaluator, "runsOn">>
+
+/** A call the host has, or one waiting for a free slot: its mark, and how it settles. */
+interface Pending {
+  readonly name: string
+  readonly input: Json
+  readonly mark: Mark
+  readonly cell: Option.Option<string>
+  /** The call's lasting key (psychoscript); a rejoin asks for the call it names, made before a restart. */
+  readonly key: Option.Option<string>
+  readonly rejoin: boolean
+  readonly resolve: (value: Json) => void
+  readonly reject: (error: Error) => void
+}
+
+const errorOf = (cause: unknown): Error => {
+  if (Predicate.isError(cause)) return cause
+  return new Error(String(cause))
+}
+
+/** Settles call `entry` by the host's reply. */
+const settleBy = (entry: Pending, reply: Extract<Request, { type: "reply" }>) => {
+  if (!reply.ok) return entry.reject(new Error(reply.message))
+  if (Predicate.isString(reply.running)) return entry.reject(new HeldReply(reply.running, reply.value))
+  return entry.resolve(reply.value)
+}
+
+/** How a cell that ran on ended by itself. */
+const outcomeOf = (result: Evaluation): ContinuationOutcome => {
+  if (result.ok) return "succeeded"
+  return "failed"
 }
 
 /** Serves requests until the host closes the request pipe. */
-/** What runs the cells: the Bun realm's evaluator by default; another engine's (psycho.ts) with the same shape. */
-export type Evaluator = ReturnType<typeof makeEvaluator>
-
 export const runWorker = async (
   transport: Transport,
   workingDirectory: string,
   onUncaught: (report: (cause: unknown) => void) => void,
   evaluatorOf: (host: Host, workingDirectory: string) => Evaluator = makeEvaluator,
 ) => {
-  /** A call the host has, or one waiting for a free slot: its mark, and how it settles. */
-  interface Pending {
-    readonly name: string
-    readonly input: Json
-    readonly mark: Mark
-    readonly cell: Option.Option<string>
-    /** The call's lasting key (psychoscript); a rejoin asks for the call it names, made before a restart. */
-    readonly key: Option.Option<string>
-    readonly rejoin: boolean
-    readonly resolve: (value: Json) => void
-    readonly reject: (error: Error) => void
-  }
   const pending = new Map<string, Pending>()
-  /** Every call of the running cell by its id, for the record a cut makes of its maps. */
-  const made = new Map<string, Mark>()
   let sequence = 0
-  let calls = 0
+  /** The open cell. */
   let active = Option.none<Cell>()
-  /** Set by a cut: the cell runs no further, and no call of it reaches the host. */
+  /** The open cell and those that run on, by id. */
+  const cells = new Map<string, Cell>()
+  const cellOf = (id: Option.Option<string>) => Option.match(id, { onNone: () => active, onSome: (each) => Option.fromUndefinedOr(cells.get(each)) })
+  /** Set by a cut that spares no other cell: nothing more reaches the host. */
   let retired = false
+  const isStopped = (entry: { readonly cell: Option.Option<string> }) => retired || Option.exists(cellOf(entry.cell), (cell) => cell.stopped)
   /** The host calls in flight, each with the cell that made it when its engine says (psycho.ts). */
   const inflight: Array<Flight> = []
-  // Calls made in one tick go to the host together, after the tick: by then the cell has awaited each one it
-  // awaits, so the host is told which ones it did not (spec W2b), and sees siblings as siblings. At most
+  // Calls made in one tick go to the host together, after the tick: by then the cell has asked for each handle it
+  // wants, so the host is told which (spec W2b), and sees siblings as siblings. At most
   // `MAX_PENDING_CALLS` reach the host at once; a call past them waits for a free slot.
   const queued: Array<readonly [string, Pending]> = []
   let flushing = false
@@ -1184,12 +1408,13 @@ export const runWorker = async (
     flushing = false
     while (queued.length > 0 && pending.size < MAX_PENDING_CALLS && !retired) {
       const [call, entry] = queued.shift()!
+      if (isStopped(entry)) continue
       pending.set(call, entry)
       transport
-        .send(frameOf(call, entry))
+        .send(frameOf(Predicate.isNotUndefined(evaluator.runsOn), call, entry))
         .catch((cause: unknown) => {
           pending.delete(call)
-          entry.reject(cause instanceof Error ? cause : new Error(String(cause)))
+          entry.reject(errorOf(cause))
         })
     }
   }
@@ -1197,9 +1422,9 @@ export const runWorker = async (
   const enqueue = (entry: Omit<Pending, "resolve" | "reject">) => {
     const reply = Effect.runPromise(
       Effect.callback<Json, Error>((resume) => {
-        if (retired) return
+        if (isStopped(entry)) return
         const call = String(++sequence)
-        if (!entry.rejoin) made.set(call, entry.mark)
+        if (!entry.rejoin) Option.map(cellOf(entry.cell), (cell) => cell.made.set(call, entry.mark))
         queued.push([call, { ...entry, resolve: (value) => resume(Effect.succeed(value)), reject: (error) => resume(Effect.fail(error)) }])
         if (!flushing) {
           flushing = true
@@ -1251,9 +1476,11 @@ export const runWorker = async (
   const evaluator = evaluatorOf(
     {
       call: (name, input, mark, cell, key) => {
-        if (calls >= MAX_CALLS_PER_CELL) return Promise.reject(new Error(`More than ${MAX_CALLS_PER_CELL} tool calls in one cell`))
-        calls++
-        return enqueue({ name, input, mark, cell: Option.fromUndefinedOr(cell), key: Option.fromUndefinedOr(key), rejoin: false })
+        const by = Option.fromUndefinedOr(cell)
+        const counted = Option.orElse(cellOf(by), () => active)
+        if (Option.exists(counted, (each) => each.calls >= MAX_CALLS_PER_CELL)) return Promise.reject(new Error(`More than ${MAX_CALLS_PER_CELL} tool calls in one cell`))
+        for (const each of Option.toArray(counted)) each.calls++
+        return enqueue({ name, input, mark, cell: by, key: Option.fromUndefinedOr(key), rejoin: false })
       },
       rejoin: (key, cell) => enqueue({ name: "", input: {}, mark: { explicit: false, awaited: true, told: false, item: Option.none() }, cell: Option.some(cell), key: Option.some(key), rejoin: true }),
       resumed: (id) => void transport.send({ type: "resumed", id }).catch(die),
@@ -1262,29 +1489,75 @@ export const runWorker = async (
       current: () => Option.map(active, (each) => each.id),
       continued: (id, outcome, output) => void transport.send({ type: "continued", id, outcome, output }).catch(die),
       resting: (id, resting) => void transport.send({ type: "resting", id, resting }).catch(die),
+      line: (id, line, lines) => void transport.send({ type: "line", id, line, lines }).catch(die),
     },
     workingDirectory,
   )
   onUncaught(evaluator.uncaught)
+  /** Closes `cell`'s output on stdout, once. */
+  const close = (cell: Cell) => {
+    const closing = Option.getOrElse(cell.closed, () => transport.endOutput(cell.token))
+    cell.closed = Option.some(closing)
+    return closing
+  }
   const evaluate = async (request: Extract<Request, { type: "evaluate" }>) => {
-    const cell: Cell = { id: request.id, token: request.token, result: Option.none() }
+    const cell: Cell = { id: request.id, token: request.token, result: Option.none(), made: new Map(), calls: 0, closed: Option.none(), answered: Option.none(), stopped: false }
     active = Option.some(cell)
-    calls = 0
-    made.clear()
+    cells.set(cell.id, cell)
     const result = await evaluator.evaluate(request.source, request.tools, request.withheld, request.cut)
-    if (retired) return
+    if (cell.stopped) return
+    // What it showed since its answer, when its turn ended first.
+    const since = Option.match(cell.answered, { onNone: () => "", onSome: () => result.display })
     cell.result = Option.some(result)
-    await transport.endOutput(request.token)
-    // A cell that runs on as its continuation (psychoscript) answers now: its calls are its continuation's.
+    await close(cell)
     const continues = continuesOf(result)
     // The calls it made reach the host before its answer. A cell that runs on (psychoscript) answers now: its
     // continuation holds them; any other once they settled.
     flush()
     await settled(inflight, request.id, continues)
-    if (retired) return
+    if (cell.stopped) return
+    cells.delete(cell.id)
+    if (Option.isSome(cell.answered)) {
+      await cell.answered.value
+      return transport.send({ type: "continued", id: cell.id, outcome: outcomeOf(result), output: since })
+    }
     active = Option.none()
     await transport.send({ type: "evaluated", id: request.id, ...result })
   }
+  /** The open cell's turn is over: it is answered as it stands, and runs on. One that ended meanwhile has answered. */
+  const outlive = (id: string) => {
+    for (const cell of Option.toArray(Option.filter(active, (each) => each.id === id && !each.stopped)))
+      for (const engine of Option.toArray(Option.fromUndefinedOr(evaluator.runsOn))) {
+        active = Option.none()
+        const stood = engine.outlive()
+        const evaluation = Option.getOrElse(cell.result, () => stood)
+        const answered = close(cell).then(() => transport.send({ type: "evaluated", id, ...evaluation, continues: true }))
+        cell.answered = Option.some(answered)
+        answered.catch(die)
+      }
+  }
+  /** Drops `cell`: it runs no further, and its calls not sent yet are not made. */
+  const drop = (cell: Cell) => {
+    cell.stopped = true
+    cells.delete(cell.id)
+    for (const [call, entry] of [...pending]) if (Option.contains(entry.cell, cell.id)) pending.delete(call)
+    const kept = queued.filter(([, entry]) => !Option.contains(entry.cell, cell.id))
+    queued.splice(0, queued.length, ...kept)
+    for (const flight of inflight.filter((each) => Option.contains(each.cell, cell.id))) inflight.splice(inflight.indexOf(flight), 1)
+    if (queued.length > 0) flush()
+  }
+  /** Stops cell `id`, which runs on, and tells its end; one that ended meanwhile has told it. */
+  const stop = (id: string) =>
+    Option.match(Option.fromUndefinedOr(evaluator.runsOn), {
+      onNone: () => void evaluator.stop(id),
+      onSome: (engine) => {
+        for (const cell of Option.toArray(Option.filter(Option.fromUndefinedOr(cells.get(id)), (each) => Option.isSome(each.answered)))) {
+          drop(cell)
+          const output = engine.stop(id)
+          Option.map(cell.answered, (answered) => answered.then(() => transport.send({ type: "continued", id, outcome: "cut", output })).catch(die))
+        }
+      },
+    })
   /** The handle a call the cut names as `started` handed on. */
   const startedOf = (told: Map<string, Extract<Request, { type: "cut" }>["calls"][number]>, call: string) =>
     Option.fromUndefinedOr(told.get(call)).pipe(
@@ -1301,8 +1574,15 @@ export const runWorker = async (
         // What the replies already in settled is the cell's before it is read: a moment, then nothing more of it runs.
         .then(evaluator.moment)
         .then(() => {
-          retired = true
-          queued.length = 0
+          // With `spare` the worker lives on for the cells that run in it.
+          if (request.spare === true) {
+            for (const each of Option.toArray(cell)) drop(each)
+            active = Option.none()
+          } else {
+            retired = true
+            queued.length = 0
+          }
+          for (const each of Option.toArray(cell)) each.stopped = true
           const stood = evaluator.cut()
           const evaluation = Option.getOrElse(
             Option.flatMap(cell, (each) => each.result),
@@ -1310,7 +1590,7 @@ export const runWorker = async (
           )
           const told = new Map(request.calls.map((each) => [each.call, each]))
           const itemsOf = (ledger: Ledger) =>
-            [...made].flatMap(([call, mark]) =>
+            [...Option.match(cell, { onNone: () => new Map<string, Mark>(), onSome: (each) => each.made })].flatMap(([call, mark]) =>
               Option.toArray(Option.filter(mark.item, (item) => item.ledger === ledger)).map((item) => ({ index: item.index, started: startedOf(told, call) })),
             )
           const maps = stood.ledgers.map((ledger) => mapRecord(ledger, itemsOf(ledger)))
@@ -1319,27 +1599,27 @@ export const runWorker = async (
             // A cell still running closes its output first; one that ended (and waits on its calls) closed it then.
             return Option.match(
               Option.filter(cell, (each) => Option.isNone(each.result)),
-              { onNone: answer, onSome: (each) => transport.endOutput(each.token).then(answer) },
+              { onNone: answer, onSome: (each) => close(each).then(answer) },
             )
           })
         })
     )
   }
-  await transport.send({ type: "ready" })
+  const outlives = Predicate.isNotUndefined(evaluator.runsOn)
+  await transport.send({ type: "ready", outlives })
   for await (const request of transport.requests) {
     if (request.type === "reply") {
       const entry = pending.get(request.call)
       if (!entry) continue
       pending.delete(request.call)
-      if (request.ok && Predicate.isString(request.running)) entry.reject(new HeldReply(request.running, request.value))
-      else if (request.ok) entry.resolve(request.value)
-      else entry.reject(new Error(request.message))
+      if (isStopped(entry)) continue
+      settleBy(entry, request)
       if (queued.length > 0) flush()
       continue
     }
-    if (heard(request, cut, evaluator)) {
-      // A cut or a continuation's stop: served whether a cell runs or not.
-    } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell runs`))
+    if (heard(request, { cut, outlive, stop })) {
+      // Served whether a cell runs or not.
+    } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell is open`))
     else if (request.type === "evaluate") evaluate(request).catch(die)
     else if (request.type === "snapshot") await after(after(evaluator.snapshot(), stored), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
     else await restored(request)
@@ -1353,9 +1633,11 @@ export const end = (code: number): never => process.exit(code)
 
 /** The worker's end on a fault: its words on stderr, the host's diagnostics, and exit 1. */
 export const die = (cause: unknown): never => {
-  process.stderr.write(`kernel worker: ${errorText(cause)}\n`)
+  stderr.write(`kernel worker: ${errorText(cause)}\n`)
   return end(1)
 }
+
+const frameJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
 
 /** Frames on fd 3 and 4; stdout carries the cell's own output and the end markers. */
 export const descriptorTransport = (): Transport => {
@@ -1367,7 +1649,7 @@ export const descriptorTransport = (): Transport => {
       for await (const chunk of Bun.file(REQUEST_FD).stream()) {
         const read = reader.push(chunk)
         // The host encoded each frame from `Request`, so its JSON is one.
-        for (const text of read.frames) yield JSON.parse(text) as Request
+        for (const text of read.frames) yield frameJson(text) as Request
         for (const error of Option.toArray(Option.fromUndefinedOr(read.error))) die(error)
       }
     })(),
@@ -1378,14 +1660,12 @@ export const descriptorTransport = (): Transport => {
       writer.write(encoded.bytes)
       // A rest's end is out before the code that woke runs on: a loop after a timer never hides it from the host.
       if (response.type === "resting") void writer.flush()
-      queue = queue.then(async () => {
-        await writer.flush()
-      })
+      queue = queue.then(() => writer.flush()).then(() => {})
       return queue
     },
     // The callback fires once the marker reached the OS, so all the cell wrote before it is in the pipe.
     endOutput: (token) =>
-      new Promise((resolve, reject) => process.stdout.write(outputMarker(token), (error) => (error ? reject(error) : resolve()))),
+      new Promise((resolve, reject) => stdout.write(outputMarker(token), (error) => (error ? reject(error) : resolve()))),
   }
 }
 
