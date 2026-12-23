@@ -230,7 +230,7 @@ What `description.ts` promises; an engine that lacks one needs its own descripti
 7. `attach(...paths)` for PNG, JPEG, GIF, WebP, relative to the working directory; an image a tool returns reaches the code as a marker object.
 8. `await tools.<id>(input)`, `tools.list()`, `tools.docs(name)`, `tools.docs.search(query)`; a failed call throws and can be caught.
 9. Concurrency: calls started without awaiting run at the same time; `tools.all` and `tools.map(items, fn, { concurrency })` settle each as `{ ok, value | error }`; past 32 in flight a call waits its turn; a JavaScript `Promise.all` example.
-10. Holds: a call still running after the hold throws `StillRunning` and runs on as its `.handle` (wait, refresh, stop); `tools.<id>(input).handle` is the handle at once.
+10. Holds: a cell still waiting at its bound answers with what it printed and runs on to its last line, its end waking the session; `tools.<id>(input).handle` is a call's handle at once.
 11. Limits: the compute limit per call, paused while tool calls run; past it the kernel is killed and bindings since the last call are lost; the characters of output shown and the 64 KiB kept; calls in one session run one at a time.
 12. In code-only mode, the tool catalog: each tool as `tools.<path>(input: <TypeScript-like type>)` (`tools.ts` `catalog`, `typeOf`, `pathOf`).
 
