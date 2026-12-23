@@ -182,7 +182,7 @@ at the head of the letter, in an answer's own words, since no later cell made it
   what was left out. A server that stops before then loses them with the open call, whose answer is lost too.
 - *The cell failed, or its compute was cut:* the same, since the lines that ran set names the next cell reads.
 - *It was stopped:* no letter, and the same save: it stores the names as they stood, and no longer holds the stopped cell.
-- *It is lost:* its worker is gone, and there is nothing to save.
+- *It is lost:* its worker is gone, so its letter names what no save has (below). A stop of the server saves first.
 - *The plugin stops as the save is taken:* the letter waits 1 s for it, then goes as the cell ended and says that it was not saved.
 
 *Why the save first and the letter after:* the other order has a moment where the session is told of values that a crash takes, unsaid.
@@ -190,12 +190,39 @@ The debt is cleared as the save is asked for and not as it lands: a cell that en
 
 A call its cell awaited has no handle to read later (`NoCallHandle`). Its whole value is the binding the cell gave it.
 
+### What a lost cell set
+
+A lost cell's letter names each binding it set that no save has, in its words and in the field `unsaved` of its handle: `; not saved
+when it stopped, so each holds what the last save has: late, rows`. A name the letter does not have is there with its latest value.
+
+- *A stop that gives time* (a restart, SIGTERM, a plugin reload) saves first: with no call open, the cells that run on run no further, the
+  worker's bindings are stored within the 1 s an end's save has, and each cell is told lost after it. A closing location answers no
+  RPC by then, so the kernel tells the registry what the save left out by an event, before the registry's own end tells the cells lost. Only what that save left
+  out (a live object, one too large) is named. Under an open call no save can be taken, so the names are told instead.
+- *A kill* gives no moment to save in, so the names are on the row before the line that sets them runs, beside its number. The worker
+  reads them from the line's text (`worker/cell-sets.ts`): what it declares and assigns, the objects it writes into or hands on, and
+  what the cells' functions it calls do. A set no text shows (`globalThis[key] = 1`) is found at the next line or call. A save that
+  lands takes off the names it has.
+
+*Why names and not a save at each line:* a save copies every binding, so a cell of many short lines would pay for all the session holds
+at each. The names cost the same whatever the bindings weigh. Measured on an M-series Mac, a cell of 1,000 lines, CPU in the worker:
+
+| Bindings held | Names, per line (Bun / psychoscript) | One save (Bun / psychoscript) |
+|---|---|---|
+| none | +16 bytes, +0.2 ms / +0.3 ms | 77 B, under 10 ms / 173 kB, 60 to 210 ms |
+| 1 MiB | +16 bytes, +0.1 ms / +0.3 ms | 1.4 MB, 10 to 20 ms / 1.6 MB, 60 to 150 ms |
+| 100 MiB | +22 bytes, +0.1 ms / +0.3 ms | refused as too large, about 100 ms / 150 ms: named |
+
+A name too many is safe: its words are true of a binding whose saved value is its latest.
+
 The model: `bun scripts/spec.ts mods/kernel/CellEndSaves.tla`.
 
 | Invariant | Mutant that breaks it |
 |---|---|
 | IdleKeeps | noSave, paidLate, runsOn |
 | NothingUnsaid | noSave, tellFirst, paidLate |
+| LostNamed | saysLate, landClears |
+| StopKeeps | stopTakesNone |
 | WakesOnce | tellTwice |
 | StoppedStays | runsOn |
 
