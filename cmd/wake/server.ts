@@ -64,6 +64,7 @@ import * as Registry from "@dotfiles/opencode-wake/registry"
 import * as OpenCodeAutomations from "@dotfiles/opencode-wake/opencode/automations"
 import * as OpenCodeCourier from "@dotfiles/opencode-wake/opencode/courier"
 import * as OpenCodeEnds from "@dotfiles/opencode-wake/opencode/ends"
+import * as OpenCodeFate from "@dotfiles/opencode-wake/opencode/fate"
 import * as OpenCodeHeld from "@dotfiles/opencode-wake/opencode/held"
 import * as OpenCodeInbox from "@dotfiles/opencode-wake/opencode/inbox"
 import * as OpenCodeWaits from "@dotfiles/opencode-wake/opencode/waits"
@@ -78,6 +79,7 @@ import { type Latched, LatchAsk } from "@dotfiles/opencode-wake/latch"
 import { type Backstop, Changes, type Checks, Courier, type Opener, Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
 import type { JobRecord } from "@dotfiles/opencode-wake/job"
 import type { Letter } from "@dotfiles/opencode-wake/message"
+import { tail } from "../../mods/kernel/filestore/files.ts"
 import { omittedNotice, viewOf } from "../../mods/kernel/output.ts"
 import { isoOf, makeSequencer } from "../../mods/log-view/envelope.ts"
 import type { JobEndRecord } from "../../mods/log-view/record.ts"
@@ -375,6 +377,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             turn: held.turn(OpenCodeCourier.turnOf(ctx)),
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
             processes: HandleProcesses.processes,
+            fate: OpenCodeFate.make(ctx, inboxes, tail),
           }),
         ).pipe(Layer.provide(Layer.mergeAll(providedExternals, changes, OpenCodeAutomations.fromContext(ctx)))),
       )
@@ -657,6 +660,7 @@ interface Created {
   readonly id: string
   readonly command: string
   readonly pid?: number
+  readonly file: string
   readonly metadata: { readonly sessionID?: unknown }
   readonly time: { readonly started: number }
 }
@@ -669,6 +673,7 @@ const seenOf = (info: Created): Option.Option<Registry.Seen> =>
       command: info.command,
       pid,
       created: info.time.started,
+      file: info.file,
     })),
   )
 

@@ -83,8 +83,20 @@ export type Mode = typeof Mode.Type
  * and the OS's start time of that pid when it was recorded. It is the leader of its own process group, so its pid is
  * its group. A pid whose start time differs is another process, and is never signalled.
  */
-export const Process = Schema.Struct({ shell: Schema.String, pid: Schema.Number, start: Schema.String })
+export const Process = Schema.Struct({ shell: Schema.String, pid: Schema.Number, start: Schema.String, /** The file its output goes to, which outlives it. */ file: Schema.optionalKey(Schema.String) })
 export type Process = typeof Process.Type
+
+/**
+ * What became of the shell a lost cell waited on, as its letter says it. `Noticed`: the host's own notice of that shell
+ * tells it. `Ended`: the host knows its end and tells it nobody, so the letter does. `Unknown`: no one saw it end.
+ * `output`: the last lines it wrote.
+ */
+export const ShellFate = Schema.TaggedUnion({
+  Noticed: {},
+  Ended: { exit: Schema.optionalKey(Schema.Number), signal: Schema.optionalKey(Schema.String), output: Schema.String },
+  Unknown: { output: Schema.String },
+})
+export type ShellFate = typeof ShellFate.Type
 
 /**
  * What became of a lost or cancelled handle's processes: `stopped` (one was still running: TERM to its group, KILL after
@@ -153,8 +165,10 @@ export const Handle = Schema.Struct({
   value: Schema.optionalKey(Schema.Json),
   /** The call that line waits on, as its letter names it (`tools.slow`). */
   call: Schema.optionalKey(Schema.String),
-  /** The host's shell a running cell waits on. The host tells that shell's end itself: a cell lost with its server is told with it. */
+  /** The host's shell a running cell waits on: a cell lost with its server is told once that shell is over. */
   shell: Schema.optionalKey(Process),
+  /** What became of that shell, once the lost cell's letter is let go. */
+  fate: Schema.optionalKey(ShellFate),
   phase: Phase,
 })
 export type Handle = typeof Handle.Type
@@ -203,8 +217,8 @@ export const Retired = Schema.TaggedStruct("Retired", { owner: Schema.String, at
 export const Forget = Schema.TaggedStruct("Forget", { session: Schema.String })
 /** A process the open call `id` started: recorded, so its end or its reap can find it. */
 export const Track = Schema.TaggedStruct("Track", { id: Schema.String, process: Process })
-/** The shell the running cell `id` waits on; none once its call answered, or once a lost cell's shell ended. */
-export const Await = Schema.TaggedStruct("Await", { id: Schema.String, shell: Schema.optionalKey(Process) })
+/** The shell the running cell `id` waits on; none once its call answered, or once a lost cell's shell ended (`fate`: what became of it). */
+export const Await = Schema.TaggedStruct("Await", { id: Schema.String, shell: Schema.optionalKey(Process), fate: Schema.optionalKey(ShellFate) })
 /** The reap of a lost or cancelled handle's processes found `outcome`. */
 export const Reaping = Schema.TaggedStruct("Reaping", { id: Schema.String, outcome: Reap })
 
@@ -241,7 +255,7 @@ export const Cancelled = Schema.TaggedStruct("Cancelled", { id: Schema.String })
 export const Handed = Schema.TaggedStruct("Handed", { id: Schema.String, to: Schema.String })
 export const Forgotten = Schema.TaggedStruct("Forgotten", { session: Schema.String })
 export const Tracked = Schema.TaggedStruct("Tracked", { id: Schema.String, process: Process })
-export const Awaited = Schema.TaggedStruct("Awaited", { id: Schema.String, shell: Schema.optionalKey(Process) })
+export const Awaited = Schema.TaggedStruct("Awaited", { id: Schema.String, shell: Schema.optionalKey(Process), fate: Schema.optionalKey(ShellFate) })
 export const Reaped = Schema.TaggedStruct("Reaped", { id: Schema.String, outcome: Reap })
 
 export type Event =
@@ -723,7 +737,7 @@ const changedBy = (state: State, event: Event): State =>
     Cancelled: ({ id }) => moved(state, id, () => Option.some(CANCELLED)),
     Handed: ({ id, to }) => edited(moved(state, id, () => Option.some(Phase.cases.Handed.make({ to }))), id, untracked),
     Tracked: ({ id, process }) => edited(state, id, (handle) => ({ ...handle, processes: [...processesOf(handle), process] })),
-    Awaited: ({ id, shell }) => edited(state, id, (handle) => ({ ...Struct.omit(handle, ["shell"]), ...Option.match(Option.fromUndefinedOr(shell), { onNone: () => ({}), onSome: (kept) => ({ shell: kept }) }) })),
+    Awaited: (event) => edited(state, event.id, (handle) => ({ ...Struct.omit(handle, ["shell"]), ...Struct.pick(event, ["shell", "fate"]) })),
     Reaped: ({ id, outcome }) => edited(state, id, (handle) => ({ ...untracked(handle), reaped: outcome })),
     // The last by id first: the member a batch's cap runs from leaves after the others, so it is looked for once.
     Forgotten: (event) => ({ ...touched(state, event).toReversed().reduce(dropped, state), gone: new Set(state.gone).add(event.session) }),
@@ -895,6 +909,8 @@ export interface Told {
   readonly line?: number
   readonly lines?: number
   readonly call?: string
+  /** A lost cell's that waited on a shell: what became of that shell. */
+  readonly fate?: ShellFate
   /**
    * Its call's end as the cut kernel call's record would have had it (mods/kernel/operations.ts `Operation`), when
    * kept: the letter's metadata carries it, and the transcript reads it as that call's completion.
@@ -953,11 +969,30 @@ const unrunOf = (stood: Stood) =>
     },
   })
 
-/** What is said of a call with no answer; a shell's end is told by the host's own notice of that shell. */
-const unansweredWords = (call: string) => {
-  if (call === "tools.shell") return "; the shell's own notice tells its end"
-  return "; what the call answered is not known"
-}
+/** What is said of a call with no answer; what became of a shell it ran is said beside it (`fateWords`). */
+const UNANSWERED = "; what the call answered is not known"
+
+/** What a lost cell's line says of the shell it waited on; nothing when it waited on none. */
+const fateWords = (told: Told): string =>
+  Option.match(Option.fromUndefinedOr(told.fate), {
+    onNone: () => "",
+    onSome: ShellFate.match({
+      Noticed: () => "; the shell's own notice tells its end",
+      Ended: ({ exit, signal }) =>
+        Option.match(Option.fromUndefinedOr(exit), {
+          onSome: (code) => `; the shell exited ${code}`,
+          onNone: () => Option.match(Option.fromUndefinedOr(signal), { onSome: (name) => `; the shell was ended by ${name}`, onNone: () => "; the shell was stopped" }),
+        }),
+      Unknown: () => "; how the shell ended is not known",
+    }),
+  })
+
+/** The last lines that shell wrote, below its cell's entry; nothing when there are none, or the host's notice has them. */
+const fateOutput = (told: Told): string =>
+  Option.match(
+    Option.filter(Option.flatMap(Option.fromUndefinedOr(told.fate), ShellFate.match({ Noticed: () => Option.none<string>(), Ended: ({ output }) => Option.some(output), Unknown: ({ output }) => Option.some(output) })), (output) => output.trim() !== ""),
+    { onNone: () => "", onSome: (output) => `\n  The shell's last output:\n${output.trimEnd().replace(/^(?=.)/gm, "    ")}` },
+  )
 
 /**
  * What a lost cell's end says: `stopped in line 3 (tools.slow), which may have run in part; lines 4 to 9 did not run;
@@ -966,7 +1001,7 @@ const unansweredWords = (call: string) => {
  */
 export const lostCell = (stood: Stood): string => {
   const answered = Option.match(Option.fromNullishOr(stood.answered), {
-    onNone: () => Option.match(Option.fromNullishOr(stood.call), { onNone: () => "", onSome: unansweredWords }),
+    onNone: () => Option.match(Option.fromNullishOr(stood.call), { onNone: () => "", onSome: () => UNANSWERED }),
     onSome: (answer) => `; the call answered: ${answer}`,
   })
   return `stopped in ${placeOf(stood)}, which may have run in part${unrunOf(stood)}${answered}`
@@ -994,17 +1029,20 @@ const withSaid = (line: string, after: string, said: string): CellEntry => {
   return { bare, whole: `${bare}:\n${said.trimEnd().replace(/^(?=.)/gm, "  ")}` }
 }
 
+/** `entry` with the last output of the shell its cell waited on, which does not count to the letter's bound. */
+const withFate = (told: Told, entry: CellEntry): CellEntry => ({ ...entry, whole: `${entry.whole}${fateOutput(told)}` })
+
 /** A cell as its letter names it. One lost with no words of its own has its row's: its server went. */
 const cellOf = (told: Told, stood: Stood): CellEntry => {
   const lost = told.disposition === "lost"
-  const after = Arr.filter(["; nothing was rerun"], () => lost).join("")
-  return Option.match(saidOf(told), {
+  const after = Arr.filter([`${fateWords(told)}; nothing was rerun`], () => lost).join("")
+  return withFate(told, Option.match(saidOf(told), {
     onNone: () => {
       const line = `${endedOf(told)}${Arr.filter([`${WORDS.lost[1]}: ${lostCell(stood)}`], () => lost).join("")}${after}`
       return { bare: line, whole: line }
     },
     onSome: (said) => withSaid(endedOf(told), after, said),
-  })
+  }))
 }
 
 /** A cell in few words, for a letter with no room for its line: a lost one's lines are always said. */
@@ -1014,10 +1052,10 @@ const briefOf = (told: Told) =>
     onSome: (stood) => `${told.id.slice(0, TOOL_CHARS)} lost in ${placeOf(stood)}${unrunOf(stood)}`,
   })
 const briefCell = (told: Told): CellEntry =>
-  Option.match(saidOf(told), {
-    onNone: () => ({ bare: `- ${briefOf(told)}`, whole: `- ${briefOf(told)}` }),
-    onSome: (said) => withSaid(`- ${briefOf(told)}`, "", said),
-  })
+  withFate(told, Option.match(saidOf(told), {
+    onNone: () => ({ bare: `- ${briefOf(told)}${fateWords(told)}`, whole: `- ${briefOf(told)}${fateWords(told)}` }),
+    onSome: (said) => withSaid(`- ${briefOf(told)}`, fateWords(told), said),
+  }))
 
 /** A time as the letter writes it: UTC, to the second. */
 const timeOf = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(Math.floor(at / 1000) * 1000)).replace(".000Z", "Z")
@@ -1103,9 +1141,9 @@ export const letterOf = (handles: ReadonlyArray<Told>, beside: Beside = NOTHING_
   const shown = handles.slice(0, LETTER_LINES)
   const more = handles.length - shown.length
   const [cells, calls] = Arr.partition(handles, (told) => Option.match(stoodOf(told), { onNone: () => Result.fail(told), onSome: (stood) => Result.succeed({ told, stood }) }))
-  // A cell with a value has its line whatever their number; one with none may be named by id.
+  // A cell with a value, or with a shell to tell of, has its line whatever their number; one with neither may be named by id.
   const [linedCells, foldedCells] = Arr.partition(cells, (cell, at) => {
-    if (at < LETTER_LINES || Option.isSome(saidOf(cell.told))) return Result.succeed(cell)
+    if (at < LETTER_LINES || Option.isSome(saidOf(cell.told)) || Option.isSome(Option.fromUndefinedOr(cell.told.fate))) return Result.succeed(cell)
     return Result.fail(cell)
   })
   const others = [...calls.map((told) => ({ line: lineOf(told), brief: briefOf(told) })), ...beside.running.map((running) => ({ line: runningLineOf(running), brief: `${running.id.slice(0, TOOL_CHARS)} still running` }))]
@@ -1183,7 +1221,7 @@ export const toldOf = (handle: Handle): Option.Option<Told> => {
     for (const note of Option.toArray(noteOfHandle(handle))) named.note = note
     for (const startedAt of Option.toArray(Option.fromNullishOr(handle.startedAt))) named.startedAt = startedAt
     for (const reaped of Option.toArray(Option.fromNullishOr(handle.reaped))) named.reaped = reaped
-    return Option.some({ ...named, ...Struct.pick(handle, ["line", "lines", "call"]) })
+    return Option.some({ ...named, ...Struct.pick(handle, ["line", "lines", "call", "fate"]) })
   }
   return Match.valueTags(handle.phase, {
     Claimed: told,

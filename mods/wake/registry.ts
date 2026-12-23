@@ -52,6 +52,12 @@ export interface Config {
   readonly turn?: (sessionID: string) => Effect.Effect<Option.Option<number>>
   /** The handles a stop or a cancel ended: their work is to be interrupted by whoever runs it. */
   readonly cancelled?: (ids: ReadonlyArray<string>) => Effect.Effect<void>
+  /**
+   * What became of the ended shell a lost cell of `session` waited on. `starting`: a turn of the session starts now, which
+   * may be the one the host's notice of that shell started. None: not to be said yet. Left out: the host's notice starts
+   * that turn, and past it nothing is known.
+   */
+  readonly fate?: (session: string, shell: Handles.Process, starting: boolean) => Effect.Effect<Option.Option<Handles.ShellFate>>
   /** The host's processes: how a recorded pid is found again, and how its group is signalled. None: nothing is ever found alive. */
   readonly processes?: Processes
 }
@@ -77,6 +83,8 @@ export interface Seen {
   readonly command: string
   readonly pid: number
   readonly created: number
+  /** The file its output goes to. */
+  readonly file?: string
 }
 
 /** How long a reaped group has after TERM before KILL. */
@@ -215,6 +223,12 @@ export const layer = (config: Config) =>
       /** Each settled call's record (`Ending.record`), by handle id, with its session, until its letter carries it. */
       const records = new Map<string, { readonly session: string; readonly record: Schema.Json }>()
       const cancelled = config.cancelled ?? (() => Effect.void)
+      const fateOf =
+        config.fate ??
+        ((_session: string, _shell: Handles.Process, starting: boolean) => {
+          if (starting) return Effect.succeedSome(Handles.ShellFate.cases.Noticed.make({}))
+          return Effect.succeedSome(Handles.ShellFate.cases.Unknown.make({ output: "" }))
+        })
       const processes: Processes = config.processes ?? { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }
       /** Shells seen that no open call took yet, newest last. */
       const unclaimed: Array<Seen> = []
@@ -429,20 +443,23 @@ export const layer = (config: Config) =>
           for (const cell of Handles.cellsAt(yield* current, session)) {
             const shell = Option.fromUndefinedOr([...waitedOn.values()].findLast((each) => each.sessionID === session && each.created + SKEW_MS >= cell.startedAt))
             if (Option.getOrUndefined(shell)?.shell === Option.getOrUndefined(cell.shell)?.shell) continue
-            const process = yield* Option.match(shell, { onNone: () => Effect.succeedNone, onSome: (seen) => Effect.map(processes.find(seen.pid), Option.map((found): Handles.Process => ({ shell: seen.shell, pid: seen.pid, start: found.start }))) })
+            const process = yield* Option.match(shell, { onNone: () => Effect.succeedNone, onSome: (seen) => Effect.map(processes.find(seen.pid), Option.map((found): Handles.Process => ({ shell: seen.shell, pid: seen.pid, start: found.start, ...Struct.pick(seen, ["file"]) }))) })
             yield* transact(Handles.Await.make({ id: cell.id, ...Option.match(process, { onNone: () => ({}), onSome: (kept) => ({ shell: kept }) }) }))
           }
         })
 
-      /** Let go the letters of lost cells whose shell runs no more (`within`: only the session's); the sessions they are due in. */
+      /** Let go the letters of lost cells whose shell runs no more, each with what became of it (`within`: only the session's, whose turn starts); the sessions they are due in. */
       const releaseShells = (within: Option.Option<string>) =>
         Effect.gen(function* () {
           const due = new Set<string>()
           for (const { id, session, shell } of Handles.shellWaits(yield* current, within)) {
             const found = yield* processes.find(shell.pid)
             if (Option.exists(found, ({ start }) => start === shell.start)) continue
-            yield* transact(Handles.Await.make({ id }))
-            due.add(session)
+            // Not to be said yet: `releaseLater` says it.
+            for (const fate of Option.toArray(yield* fateOf(session, shell, Option.isSome(within)))) {
+              yield* transact(Handles.Await.make({ id, fate }))
+              due.add(session)
+            }
           }
           return due
         })

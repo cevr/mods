@@ -2,11 +2,17 @@
 // by the letter that joins a turn as it starts (registry.ts `began`).
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Option, Schema, Stream } from "effect"
+import { SHELL } from "../ends.ts"
 
 /** The host's source of the notice that a child waits (its `SessionInbox.HELD_SOURCE`; mods/subagents/child-wake.ts). */
 export const WAITING = "subagent-waiting"
 /** An input, as much as this reads: the host's held notice is no input a turn starts on. */
 const isNotice = Schema.is(Schema.Struct({ payload: Schema.Struct({ metadata: Schema.Struct({ source: Schema.Literal(WAITING) }) }) }))
+
+/** The host's notice of a shell's end. */
+const isShellNotice = Schema.is(Schema.Struct({ payload: Schema.Struct({ metadata: Schema.Struct({ source: Schema.Literal(SHELL), shellID: Schema.String }) }) }))
+/** The shells kept as noticed: the newest this many. */
+const NOTICED_KEPT = 200
 
 export type Delivery = "steer" | "queue"
 
@@ -15,6 +21,8 @@ export const make = () => {
   const unread = new Map<string, Map<string, Delivery>>()
   const listeners: Array<(session: string) => Effect.Effect<void>> = []
   return {
+    /** The shells whose end the host's notice brought to an inbox, oldest first. */
+    noticed: new Set<string>(),
     listeners,
     unread,
     /** Whether the session has input it has not read. */
@@ -46,6 +54,10 @@ export const install = (ctx: Plugin.Context, inboxes: Inboxes) =>
             inbox.delete(event.data.inboxID)
             if (inbox.size === 0) inboxes.unread.delete(session)
             return Effect.void
+          }
+          if (isShellNotice(event.data.item)) {
+            inboxes.noticed.add(event.data.item.payload.metadata.shellID)
+            for (const oldest of [...inboxes.noticed].slice(0, -NOTICED_KEPT)) inboxes.noticed.delete(oldest)
           }
           if (isNotice(event.data.item)) return Effect.void
           inboxes.unread.set(session, inbox.set(event.data.inboxID, event.data.item.delivery))
