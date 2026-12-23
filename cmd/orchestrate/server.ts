@@ -248,7 +248,7 @@ import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from
 import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
 import { NOT_VERIFYING, verifyWaitOf } from "@dotfiles/opencode-orchestrate/verify-wait"
 import { UNIT_WAIT, type UnitWaitQuery } from "../../mods/cache/service.ts"
-import { variantOf } from "@dotfiles/opencode-orchestrate/pace"
+import { codeOf, variantOf } from "@dotfiles/opencode-orchestrate/pace"
 import { definitions, ORCHESTRATOR, orchestrator, ROLES, withSection } from "@dotfiles/opencode-orchestrate/role"
 import * as RefusedSkill from "@dotfiles/opencode-orchestrate/opencode/refused-skill"
 import { withShortSkills } from "@dotfiles/opencode-orchestrate/subagent-skills"
@@ -651,7 +651,7 @@ interface Telling {
 const tellingOf = (fields: Telling): Telling =>
   Object.fromEntries(Object.entries(fields).filter(([, value]) => Predicate.isString(value) && value !== ""))
 
-type HeldTiming = Pick<Mark, "hold" | "reason" | "opensAt"> & {
+type HeldTiming = Pick<Mark, "hold" | "reason" | "reasonCode" | "opensAt"> & {
   readonly recheck: Option.Option<number>
   readonly words: string
 }
@@ -684,6 +684,7 @@ const latchedResult = (latched: Model.LatchedStart, place: Place, timing: HeldTi
     id: latched.id,
     hold,
     reason,
+    ...codeOf(timing),
     opensAt,
     ...Option.match(recheck, { onNone: () => ({}), onSome: (recheckAt) => ({ recheckAt }) }),
     opens: new Date(opensAt).toISOString(),
@@ -764,7 +765,7 @@ const heldAnswer = (ctx: Plugin.Context, latched: Model.LatchedStart, place: Pla
       const { hold, why, whose, opensAt } = latched.latched
       const words = hold === "sabbath" ? why : `${whoseOf(whose)} pace holds this agent: ${why}.`
       return recheckOf(ctx, latched.child).pipe(Effect.map((recheck) =>
-        latchedResult(latched, place, { hold, reason: why, opensAt, recheck, words }, Option.none())))
+        latchedResult(latched, place, { hold, reason: why, ...codeOf(latched.latched), opensAt, recheck, words }, Option.none())))
     }
     if (Option.isSome(answer)) {
       const { observation, mark } = answer.value
@@ -788,6 +789,7 @@ const SubagentOutput = Schema.Struct({
       id: Schema.String,
       hold: Schema.Literals(["pace", "sabbath"]),
       reason: Schema.String,
+      reasonCode: Schema.optionalKey(Schema.String),
       opensAt: Schema.Number,
       recheckAt: Schema.optionalKey(Schema.Number),
       opens: Schema.String,

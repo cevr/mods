@@ -72,7 +72,7 @@ const string = (value: unknown) => (typeof value === "string" ? value : undefine
 const number = (value: unknown) => (typeof value === "number" ? value : undefined)
 const list = (value: unknown): ReadonlyArray<unknown> => (Array.isArray(value) ? value : [])
 const present = <A>(value: A): value is NonNullable<A> => value != null
-interface LatchTiming { recheckAt?: number; cancelledAt?: number; failed?: string }
+interface LatchTiming { reasonCode?: string; recheckAt?: number; cancelledAt?: number; failed?: string }
 
 /** The native row's view of Wake's persisted latch, including legacy marks without a recheck time. */
 function latchOf(fields: Fields): Session["latch"] {
@@ -82,6 +82,8 @@ function latchOf(fields: Fields): Session["latch"] {
   const at = number(fields.at)
   if (!present(hold) || !present(reason) || !present(opensAt) || !present(at)) return
   const timing: LatchTiming = {}
+  const reasonCode = string(fields.reasonCode)
+  if (present(reasonCode)) timing.reasonCode = reasonCode
   const recheckAt = number(fields.recheckAt)
   if (present(recheckAt)) timing.recheckAt = recheckAt
   const cancelledAt = number(fields.cancelledAt)

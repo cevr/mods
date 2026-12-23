@@ -169,6 +169,10 @@ const holdCause = (reason: string): string => {
   return clause
 }
 
+/** The code of a start the fleet's launch agreement holds, and its words: `fleet-unavailable: workbox` (as decider/hold-reason.ts). */
+const FLEET_UNAVAILABLE = "fleet-unavailable"
+const fleetWords = (reason: string): string => `${FLEET_UNAVAILABLE}: ${reason.replace(/^launch agreement unavailable: /, "")}`
+
 /**
  * A latch's hold as a row carries it: `sign-in` when only a new sign-in clears it (no time), else what holds it and the
  * time it opens (`until`). An agy start keeps its own words, up to the first stop, with a time only for a quota or pace.
@@ -176,6 +180,8 @@ const holdCause = (reason: string): string => {
 export function heldWait(latch: Latch): Held {
   const until = { on: "held" as const, until: latch.opensAt }
   if (latch.hold === "sabbath" || /\bSabbath\b/.test(latch.reason)) return { ...until, what: "Sabbath" }
+  // No time opens it, only the silent peer: its words name the peer, and carry no time left.
+  if (latch.reasonCode === FLEET_UNAVAILABLE) return { on: "held", what: fleetWords(latch.reason) }
   if (/sign.?in|no logins/i.test(latch.reason)) return { on: "held", what: "sign-in" }
   if (AGY.test(latch.reason)) {
     const words = latch.reason.split(/[;:.](?:\s|$)/)[0] ?? latch.reason
@@ -469,6 +475,7 @@ function holdWord(latch: Latch): string {
 }
 
 export function latchUpdate(latch: Latch, timeZone?: string): string {
+  if (latch.reasonCode === FLEET_UNAVAILABLE) return fleetWords(latch.reason)
   const what = holdWord(latch)
   const sameDay = day(latch.opensAt, timeZone) === day(latch.at, timeZone)
   return `${what} · opens ${sameDay ? "" : `${weekday(latch.opensAt, timeZone)} `}${clock(latch.opensAt, timeZone)}`

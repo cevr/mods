@@ -1,6 +1,6 @@
 import { Match, Option, Schema } from "effect"
 import { RowFact } from "./child-row.ts"
-import { signInHold } from "@dotfiles/decider/hold-reason"
+import { FLEET_UNAVAILABLE, signInHold } from "@dotfiles/decider/hold-reason"
 
 /** The one rule that a hold is a sign-in's (decider/hold-reason.ts), for the readers of a child's hold. */
 export { signInHold }
@@ -25,9 +25,19 @@ type Diagnostic = typeof Diagnostic.Type
 export const Hold = Schema.TaggedUnion({
   Pace: {},
   Sabbath: {},
+  /** The fleet's launch agreement cannot be had: the pool's code of it, and its words, which name the peer. */
+  Fleet: { reasonCode: Schema.String, reason: Schema.String },
   Unknown: {},
 })
 export type Hold = typeof Hold.Type
+
+/** What holds a latched start, by its latch's own fields (mods/wake/latch.ts `Mark`, or a start's latched answer). */
+export const holdOf = (latch: { readonly hold?: "pace" | "sabbath"; readonly reasonCode?: string; readonly reason?: string }): Hold => {
+  if (latch.reasonCode === FLEET_UNAVAILABLE) return Hold.cases.Fleet.make({ reasonCode: latch.reasonCode, reason: latch.reason ?? "" })
+  if (latch.hold === "pace") return Hold.cases.Pace.make({})
+  if (latch.hold === "sabbath") return Hold.cases.Sabbath.make({})
+  return Hold.cases.Unknown.make({})
+}
 
 const Ref = Schema.Struct({ provider: Schema.String, model: Schema.String, effort: Schema.optionalKey(Schema.String) })
 const Route = Schema.TaggedUnion({ Pending: { requested: Schema.optionalKey(Ref) }, Committed: { effective: Ref } })

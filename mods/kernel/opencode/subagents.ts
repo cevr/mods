@@ -25,7 +25,7 @@
 import { type Plugin, Tool } from "@opencode/plugin/effect"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { SessionID as HostSessionID } from "@opencode/schema/session-id"
-import { holdCause } from "@dotfiles/decider/hold-reason"
+import { fleetHeld, holdCause } from "@dotfiles/decider/hold-reason"
 import { DateTime, Effect, Match, Option, Schema } from "effect"
 import { Diagnostic, type Observation, Phase, signInHold } from "../child-lifecycle.ts"
 import { Listed, make, type Host, type Session, type Subagents, type View } from "../subagents.ts"
@@ -179,7 +179,11 @@ const phaseOf = Match.type<Phase>().pipe(Match.tagsExhaustive({
   Latched: (phase) => {
     const recheck = Option.flatMap(Option.fromUndefinedOr(phase.recheckAt), DateTime.make)
     const time = Option.match(recheck, { onNone: () => "", onSome: (at) => `; recheck ${DateTime.formatIso(at)}` })
-    return `latched (${phase.hold._tag.toLowerCase()}${time})`
+    const what = Match.value(phase.hold).pipe(
+      Match.tag("Fleet", ({ reasonCode, reason }) => fleetHeld(reasonCode, reason)),
+      Match.orElse((hold) => hold._tag.toLowerCase()),
+    )
+    return `latched (${what}${time})`
   },
   Continuing: ({ on }) => {
     if (on === "Wake") return "continuing (awaiting host wake)"

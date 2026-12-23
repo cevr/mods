@@ -77,6 +77,8 @@ export type Latch = {
   /** `pace` or `sabbath`. */
   readonly hold: string
   readonly reason: string
+  /** The pool's code of the hold, when it gave one (`fleet-unavailable`: a peer of the launch agreement is silent). */
+  readonly reasonCode?: string
   readonly opensAt: number
   readonly recheckAt?: number
   readonly at: number
