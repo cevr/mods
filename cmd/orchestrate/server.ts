@@ -200,6 +200,7 @@ import * as LedgerSettle from "@dotfiles/opencode-orchestrate/ledger-settle"
 import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
 import * as HeldNotices from "@dotfiles/opencode-orchestrate/opencode/held-notices"
+import * as SessionsHere from "@dotfiles/opencode-orchestrate/opencode/sessions-here"
 import * as LatchesLive from "@dotfiles/opencode-orchestrate/opencode/latches"
 import * as ModelsLive from "@dotfiles/opencode-orchestrate/opencode/models"
 import * as PoolPaceLive from "@dotfiles/opencode-orchestrate/opencode/pool-pace"
@@ -1560,11 +1561,14 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             ).pipe(Effect.orDie),
         })
         .pipe(Effect.orDie)
+      // Which sessions are this location's, for the retention index below: kept until their own events name them.
+      const sessionsHere = SessionsHere.make(ctx.location.directory, (sessionID) => Effect.map(ctx.session.get({ sessionID: sessionID as SessionID }), (session) => session.location.directory))
       yield* Effect.forkScoped(
         ctx.event
           .subscribe({
             types: [
               "session.created",
+              "session.moved",
               "session.inbox.enqueued",
               "session.inbox.delivered",
               "session.inbox.cancelled",
@@ -1578,6 +1582,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           })
           .pipe(
           Stream.runForEach((event) => {
+            if (event.type === "session.created" || event.type === "session.moved" || event.type === "session.deleted") sessionsHere.changed(event.data.sessionID)
+            if (event.type === "session.moved") return Effect.void
             // A child session made is its row on the host's ledger, under its parent; its first run starts it.
             if (event.type === "session.created")
               return Effect.forEach(Option.toArray(Option.fromUndefinedOr(event.data.parentID)), (parent) =>
@@ -1674,18 +1680,6 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // session of this location that wrote to the record or started a unit's step (no other session's answer holds a
       // key), written at start, after each record change, and every few minutes (units and lanes change with git); and
       // every location's entries, each with whether its record changed since, to a reader.
-      /** Every session id of this location, page by page. */
-      const locationSessions = Effect.gen(function* () {
-        const first = yield* ctx.session.list({ directory: ctx.location.directory, limit: 500 })
-        const found: Array<string> = first.data.map((session) => session.id)
-        let next = Option.liftPredicate(Option.fromNullishOr(first.cursor.next), () => first.data.length === 500).pipe(Option.flatten)
-        while (Option.isSome(next)) {
-          const page = yield* ctx.session.list({ cursor: next.value, limit: 500 })
-          found.push(...page.data.map((session) => session.id))
-          next = Option.liftPredicate(Option.fromNullishOr(page.cursor.next), () => page.data.length === 500).pipe(Option.flatten)
-        }
-        return new Set(found)
-      })
       const entries = Effect.gen(function* () {
         const found: Array<RetentionIndex.Entry> = []
         let after = Option.none<string>()
@@ -1706,10 +1700,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           // advances the mark past `startedAt` and increments `writeGen`, forcing a re-loop.
           const markedAt = yield* Option.match(recordFileOf.path, { onNone: () => Effect.succeedNone, onSome: recordFileOf.changedAt })
           const startedAt = Math.max(yield* Clock.currentTimeMillis, Option.getOrElse(markedAt, () => 0))
-          const [actorIds, here, stepped] = yield* Effect.all(
+          const [actorIds, stepped] = yield* Effect.all(
             [
               Option.getOrElse(Option.fromUndefinedOr(commitments.actors), () => Effect.map(commitments.events, (all) => Arr.dedupe(all.map((event) => event.actor.id)))),
-              locationSessions,
               // The sessions that started a step, as this location's project holds them: a ledger that cannot be read gives
               // none, so the entry says so (`ledgerUnread`); one that answers the checkout is in no project records no step
               // here (`noProject`). Either way retention keeps every tree of this location while the entry says it.
@@ -1719,9 +1712,11 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                 ),
               ),
             ],
-            { concurrency: 3 },
+            { concurrency: 2 },
           )
-          const candidates = Arr.dedupe([...actorIds, ...Result.getOrElse(stepped, (): ReadonlyArray<string> => [])]).filter((id) => here.has(id))
+          const named = Arr.dedupe([...actorIds, ...Result.getOrElse(stepped, (): ReadonlyArray<string> => [])])
+          const here = yield* sessionsHere.among(named)
+          const candidates = named.filter((id) => here.has(id))
           const answers = new Map<string, LostAnswer>()
           if (candidates.length > 0) {
             const first = candidates[0]!
