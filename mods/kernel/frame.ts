@@ -56,8 +56,10 @@ const snapshotFields = {
   /** The bindings, for the host to store; none when the worker stored them in its own file (`kept`). */
   bindings: Schema.Array(SnapshotBinding),
   omitted: Schema.Array(Omission),
-  /** The continuations the snapshot carries, suspended, by their cell's id: a restore resumes them (psychoscript). */
+  /** The cells the snapshot carries, suspended, by id: a restore resumes them (psychoscript). */
   continuations: Schema.optionalKey(Schema.Array(Schema.String)),
+  /** What each of those had written since its answer, by id: its end tells it, also when a next worker runs it to there. */
+  said: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The worker stored the bindings in its own file, and what that took. */
   kept: Schema.optionalKey(KeptReport),
 }
@@ -138,7 +140,8 @@ export const Request = Schema.Union([
     calls: Schema.Array(Schema.Struct({ call: Schema.String, state: CallState, handle: Schema.optionalKey(Schema.String) })),
     spare: Schema.optionalKey(Schema.Boolean),
   }),
-  Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String }),
+  /** `final`: the worker is to be stopped once this is stored, so the cells the snapshot carries run no further in it. */
+  Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, final: Schema.optionalKey(Schema.Boolean) }),
   /**
    * `ended`: the continuations whose end the host already told; a resumed snapshot does not run them again. `keep`:
    * the continuations this host parked and serves; with it, any other the snapshot carries ran under an earlier host,
@@ -173,8 +176,10 @@ export type Request = typeof Request.Type
 
 /** Worker to host. */
 export const Response = Schema.Union([
-  /** `outlives`: this worker can run an open cell on past its turn (`outlive`). */
-  Schema.Struct({ type: Schema.Literal("ready"), outlives: Schema.optionalKey(Schema.Boolean) }),
+  /** `outlives`: this worker can run an open cell on past its turn (`outlive`). `parks`: its snapshot carries the cells that run on, for a next worker to resume. */
+  Schema.Struct({ type: Schema.Literal("ready"), outlives: Schema.optionalKey(Schema.Boolean), parks: Schema.optionalKey(Schema.Boolean) }),
+  /** Cell `id`, which runs on, reaches the machine (a file, a fetch) for the first time since the last snapshot: it no longer stands where that has it. */
+  Schema.Struct({ type: Schema.Literal("moved"), id: Schema.String }),
   /** Cell `id` stands at its top-level line `line`, of `lines`. With `ahead` it runs on and waits to start that line until the host's `go`. */
   Schema.Struct({ type: Schema.Literal("line"), id: Schema.String, line: Schema.Number, lines: Schema.Number, ahead: Schema.optionalKey(Schema.Boolean) }),
   /** `continues`: the cell runs on past this answer: its turn ended first (`outlive`), or its top level did with work it did not await (psychoscript). `continued` tells its end. */

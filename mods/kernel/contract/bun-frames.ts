@@ -31,6 +31,7 @@ const eventsOf = (frame: Response): ReadonlyArray<Event> => {
       return [Event.CutAnswer({ cell: frame.id })]
     // A cell that runs on, and its end: the contract's cells end in their turn, so its events have none.
     case "line":
+    case "moved":
     case "continued":
     case "resting":
     case "resumed":

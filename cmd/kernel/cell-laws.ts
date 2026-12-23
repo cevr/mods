@@ -14,19 +14,6 @@ interface Owed {
 export const OWED = new Map<string, Owed>([
   // The wakes' registry, whatever the engine.
   // The other engine.
-  ["CodeAfterRuns (psychoscript)", { unit: "psychoscript-follows", fails: "the code after the slow call never ran" }],
-  ["WakesOnceWithTheRest (psychoscript)", { unit: "psychoscript-follows", fails: "the answer names no running cell" }],
-  ["SubagentIsWokenItself (psychoscript)", { unit: "psychoscript-follows", fails: "the answer names no running cell" }],
-  ["QuickCallIsNoHandle (psychoscript)", { unit: "psychoscript-follows", fails: "a call became a handle: queue" }],
-  ["ForegroundShellIsAwaited (psychoscript)", { unit: "psychoscript-follows", fails: "the shell was given a limit its caller did not ask for" }],
-  ["BindingsConsistent (psychoscript)", { unit: "psychoscript-follows", fails: "the running cell's later write is missing: shared is 5" }],
-  ["OutputIsItsCells (psychoscript)", { unit: "psychoscript-follows", fails: "the running cell printed nothing" }],
-  ["AwaitsARunningCell (psychoscript)", { unit: "psychoscript-follows", fails: "the second cell never got the running cell's value" }],
-  ["OneComputeClock (psychoscript)", { unit: "psychoscript-follows", fails: "no cell was cut at its compute limit after its turn" }],
-  ["InterruptSparesTheOthers (psychoscript)", { unit: "psychoscript-follows", fails: "the running cell was lost with the interrupted one" }],
-  ["IdleSparesARunningCell (psychoscript)", { unit: "psychoscript-follows", fails: "the idle stop took the running cell" }],
-  ["RestartNamesTheUnrunLines (psychoscript)", { unit: "psychoscript-follows", fails: "the lost cell's lines were not named" }],
-  ["ServerStopNamesTheUnrunLines (psychoscript)", { unit: "psychoscript-follows", fails: "the lost cell's lines were not named" }],
 ])
 
 /** What a law found broken. */

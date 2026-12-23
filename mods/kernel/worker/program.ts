@@ -87,10 +87,12 @@ export interface Host {
   readonly continued?: (id: string, outcome: ContinuationOutcome, output: string) => void
   /** Tells that cell `id`'s continuation waits on its timers alone (`true`), or runs again (`false`). */
   readonly resting?: (id: string, resting: boolean) => void
-  /** Tells the top-level line cell `id` stands at, of `lines` (Bun). */
+  /** Tells the top-level line cell `id` stands at, of `lines`. */
   readonly line?: (id: string, line: number, lines: number) => void
-  /** Cell `id`, which runs on, is to start line `line`: resolves once the host stored that, and never when the line may not run (Bun). */
+  /** Cell `id`, which runs on, is to start line `line`: resolves once the host stored that, and never when the line may not run. */
   readonly ahead?: (id: string, line: number, lines: number) => Promise<void>
+  /** Cell `id`, which runs on, is to reach the machine for the first time since the last save: resolves once the host was sent it (psychoscript). */
+  readonly moved?: (id: string) => Promise<void>
   /** Asks again for the call a restored continuation awaited, by its lasting `key`: its answer, or a CALL_LOST rejection. */
   readonly rejoin?: (key: string, cell: string) => Promise<Json>
   /** Tells that a restore resumed cell `id`'s continuation. */
@@ -1100,10 +1102,11 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       reported = before
       return { evaluation: evaluationOf(cell, true), ledgers: cell.maps.filter((ledger) => !ledger.done), sleeps: cell.sleeps }
     },
-    /** What lets a cell outlive its turn (Bun; another engine that lacks it has its cells cut at the bound). */
+    /** What lets a cell outlive its turn. */
     runsOn: {
+      parks: false,
       /** The open cell's turn is over: the cell as its answer shows it. What it shows from now is told with its end. */
-      outlive: (): Evaluation => {
+      outlive: (): Evaluation | Promise<Evaluation> => {
         const cell = latest
         cell.outlived = true
         told(cell)
@@ -1125,8 +1128,8 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
         }),
     },
     /** A moment, on the realm's own timer: the continuations of what already settled run in it. */
-    moment: () => sleep(0),
-    /** Stops cell `id`'s continuation (psychoscript); Bun's cells that run on stop through `runsOn`. */
+    moment: (_spare: boolean) => sleep(0),
+    /** Stops cell `id`, whose end the engine itself tells (psychoscript); Bun's cells that run on stop through `runsOn`. */
     stop: (_id: string) => {},
     /** Runs one cell to its end, its promise included. */
     evaluate: async (source: string, tools: ReadonlyArray<Listing>, withholding: ReadonlyArray<Withheld>, cut?: Json): Promise<Evaluation> => {
@@ -1166,7 +1169,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
      * The declarations as source, then every other binding as a clone. Runs no code a cell wrote. At once here; an
      * engine that suspends its continuations into the snapshot answers it later (psycho.ts).
      */
-    snapshot: (): Snapshot | Promise<Snapshot> => {
+    snapshot: (_final?: boolean): Snapshot | Promise<Snapshot> => {
       recordLive(Option.none())
       const globals = namespace()
       const sources = declarations.snapshot(globals)
@@ -1487,6 +1490,11 @@ export const runWorker = async (
       onNone: (): Snapshot | Promise<Snapshot> => snapshot,
       onSome: (file) => Effect.runPromise(Effect.map(file.write(snapshot.bindings), (report): Snapshot => ({ ...snapshot, bindings: [], kept: report }))),
     })
+  /** `snapshot` stored, once the calls its cells made reached the host: each is held there for a cell the next worker resumes. */
+  const savedCalls = (snapshot: Snapshot) => {
+    flush()
+    return stored(snapshot)
+  }
   const evaluator = evaluatorOf(
     {
       call: (name, input, mark, cell, key) => {
@@ -1503,6 +1511,7 @@ export const runWorker = async (
       current: () => Option.map(active, (each) => each.id),
       continued: (id, outcome, output) => void transport.send({ type: "continued", id, outcome, output }).catch(die),
       resting: (id, resting) => void transport.send({ type: "resting", id, resting }).catch(die),
+      moved: (id) => transport.send({ type: "moved", id }).catch(die),
       line: (id, line, lines) => void transport.send({ type: "line", id, line, lines }).catch(die),
       ahead: (id, line, lines) => {
         const { promise, resolve } = settledLater<void>()
@@ -1538,6 +1547,8 @@ export const runWorker = async (
     if (cell.stopped) return
     cells.delete(cell.id)
     if (Option.isSome(cell.answered)) {
+      // Work left past its top level: the engine tells its end (`Host.continued`).
+      if (continues) return
       await cell.answered.value
       return transport.send({ type: "continued", id: cell.id, outcome: outcomeOf(result), output: since })
     }
@@ -1549,9 +1560,9 @@ export const runWorker = async (
     for (const cell of Option.toArray(Option.filter(active, (each) => each.id === id && !each.stopped)))
       for (const engine of Option.toArray(Option.fromUndefinedOr(evaluator.runsOn))) {
         active = Option.none()
+        const ended = cell.result
         const stood = engine.outlive()
-        const evaluation = Option.getOrElse(cell.result, () => stood)
-        const answered = close(cell).then(() => transport.send({ type: "evaluated", id, ...evaluation, continues: true }))
+        const answered = close(cell).then(() => stood).then((soFar) => transport.send({ type: "evaluated", id, ...Option.getOrElse(ended, () => soFar), continues: true }))
         cell.answered = Option.some(answered)
         answered.catch(die)
       }
@@ -1572,7 +1583,10 @@ export const runWorker = async (
     Option.match(Option.fromUndefinedOr(evaluator.runsOn), {
       onNone: () => void evaluator.stop(id),
       onSome: (engine) => {
-        for (const cell of Option.toArray(Option.filter(Option.fromUndefinedOr(cells.get(id)), (each) => Option.isSome(each.answered)))) {
+        const own = Option.filter(Option.fromUndefinedOr(cells.get(id)), (each) => Option.isSome(each.answered))
+        // Work past a top level, or a cell a restore resumed: the engine tells its end.
+        if (Option.isNone(own)) evaluator.stop(id)
+        for (const cell of Option.toArray(own)) {
           drop(cell)
           const output = engine.stop(id)
           Option.map(cell.answered, (answered) => answered.then(() => transport.send({ type: "continued", id, outcome: "cut", output })).catch(die))
@@ -1599,7 +1613,7 @@ export const runWorker = async (
       transport
         .send({ type: "cutting", id: request.id })
         // What the replies already in settled is the cell's before it is read: a moment, then nothing more of it runs.
-        .then(evaluator.moment)
+        .then(() => evaluator.moment(request.spare === true))
         .then(() => {
           // With `spare` the worker lives on for the cells that run in it.
           if (request.spare === true) {
@@ -1633,7 +1647,7 @@ export const runWorker = async (
     )
   }
   const outlives = Predicate.isNotUndefined(evaluator.runsOn)
-  await transport.send({ type: "ready", outlives })
+  await transport.send({ type: "ready", outlives, ...Option.match(Option.liftPredicate(evaluator.runsOn, (engine) => engine?.parks === true), { onNone: () => ({}), onSome: () => ({ parks: true }) }) })
   for await (const request of transport.requests) {
     if (request.type === "reply") {
       const entry = pending.get(request.call)
@@ -1648,7 +1662,7 @@ export const runWorker = async (
       // Served whether a cell runs or not.
     } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell is open`))
     else if (request.type === "evaluate") evaluate(request).catch(die)
-    else if (request.type === "snapshot") await after(after(evaluator.snapshot(), stored), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
+    else if (request.type === "snapshot") await after(after(evaluator.snapshot(request.final === true), savedCalls), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
     else await restored(request)
   }
 }

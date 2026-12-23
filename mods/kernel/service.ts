@@ -117,6 +117,8 @@ export interface Cell {
      */
     readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>, stands: Option.Option<Stands>, lost: Effect.Effect<ContinuationEnd>) => Effect.Effect<boolean>
     readonly ended: (end: ContinuationEnd) => Effect.Effect<void>
+    /** Its worker ended and it did not: the next worker resumes it where it stood. `lost` gives it up, unless one did. */
+    readonly parked?: (lost: Effect.Effect<void>) => Effect.Effect<void>
     /** Where it is to stand, stored before the line runs: false, and the line does not run. Absent: nothing stores it. */
     readonly line?: (handle: string, at: Standing) => Effect.Effect<boolean>
   }

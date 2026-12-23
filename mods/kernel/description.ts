@@ -5,7 +5,6 @@ import { toolInput } from "@dotfiles/decider/tool-input"
 import { HOLD_MS, ROOT_WAIT_MS } from "./hold.ts"
 import { MAX_BINDING_BYTES, MAX_CONTINUATIONS, MAX_DISPLAY_CHARS, MAX_PENDING_CALLS } from "./limits.ts"
 import type { Engine } from "./engine.ts"
-import { routineNames } from "./routine.ts"
 import { catalog, IMAGE_NOTE, type Reached } from "./tools.ts"
 
 /**
@@ -38,16 +37,13 @@ const PARALLEL = `Calls you start without awaiting run at the same time: start e
 const [status, log] = await Promise.all([tools.shell({ command: "git status --short" }), tools.shell({ command: "git log -5 --oneline" })])
 const files = await tools.map(["a.ts", "b.ts"], (path) => tools.read({ path }))`
 
-/** What a wait past a root's hold does on Bun: the turn ends and the cell does not (CELL-OUTLIVES-TURN.md). */
+/** What a wait past a root's hold does: the turn ends and the cell does not (CELL-OUTLIVES-TURN.md). */
 const RUNS_ON = `A cell whose wait outlasts its turn (a call past ${HOLD_MS / 1000} s, or ${ROOT_WAIT_MS / 1000} s in all) answers so far and runs on beside later cells to its last line; its end wakes this session with the rest. \`tools.<id>(input).handle\` is a call's live handle at once.`
 
-/** What an await of a call still running at its hold gives where a cell cannot outlive its turn (psychoscript). `routine` is what it says of a routine call. */
-const heldWith = (routine: string) => `A call still running after ${HOLD_MS / 1000} s throws StillRunning and runs on as its \`.handle\` (refresh, stop), whose end wakes this session${routine}; \`tools.<id>(input).handle\` is that handle at once.`
+/** The same in a role's short form, whose waits have another bound. */
+const RUNS_ON_SHORT = "A cell that outwaits its turn answers so far and runs on, its end waking this session with the rest; `tools.<id>(input).handle` is a call's handle at once."
 
-/** A routine call's success starts no turn. No role is offered such a tool, so only a root is told. */
-const HELD = heldWith(` (but the success of a ${routineNames} call no cell waits on comes with the next request)`)
-
-const directTools = (held: string) => `Calling tools: \`await tools.<id>(input)\` runs any other tool this session offers, with the same input it takes as a direct call, and resolves to its result (its output, or its text). Permissions apply as for a direct call. \`tools.list()\` returns the ids and descriptions. ${DOCS} A failed tool call throws; catch it to continue. ${held}
+const directTools = `Calling tools: \`await tools.<id>(input)\` runs any other tool this session offers, with the same input it takes as a direct call, and resolves to its result (its output, or its text). Permissions apply as for a direct call. \`tools.list()\` returns the ids and descriptions. ${DOCS} A failed tool call throws; catch it to continue. ${RUNS_ON}
 
 ${PARALLEL}`
 
@@ -57,7 +53,7 @@ const runtimeOpening = (direct: boolean) =>
     ? "Calling tools: the kernel is your main tool. The few tools offered beside it you call directly; a cell reaches them on `tools` too, and they are not listed below. Every other tool"
     : "Calling tools: the kernel is your only tool. Every other tool"
 
-const runtimeTools = (direct: boolean, held: string) => `${runtimeOpening(direct)} is a function on \`tools\`, listed below with its input and the first sentence of its description: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). ${DOCS} Read files, edit, run commands and start subagents from here. Permissions apply and a refused or failed call throws; catch it to continue. ${held} A tool that joins or leaves later is announced in a message; this list stays as it is until a compaction. Print only what you need to read.
+const runtimeTools = (direct: boolean) => `${runtimeOpening(direct)} is a function on \`tools\`, listed below with its input and the first sentence of its description: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). ${DOCS} Read files, edit, run commands and start subagents from here. Permissions apply and a refused or failed call throws; catch it to continue. ${RUNS_ON} A tool that joins or leaves later is announced in a message; this list stays as it is until a compaction. Print only what you need to read.
 
 ${PARALLEL}`
 
@@ -108,9 +104,6 @@ interface EngineWords {
   readonly short: string
   /** What a cut keeps, in the same form. */
   readonly shortLimit: string
-  /** What a wait past its bound does, and in a role's short form. */
-  readonly held: string
-  readonly heldShort: string
 }
 
 const BUN: EngineWords = {
@@ -121,8 +114,6 @@ const BUN: EngineWords = {
   limit: "past it the kernel is killed and bindings since the last call are lost.",
   short: "Top-level bindings stay defined for the next kernel call; after a kernel restart the result names each one it dropped and why. reset: true starts an empty kernel.",
   shortLimit: "past it the kernel is killed and bindings since the last call are lost.",
-  held: RUNS_ON,
-  heldShort: "A cell that outwaits its turn answers so far and runs on, its end waking this session with the rest; `tools.<id>(input).handle` is a call's handle at once.",
 }
 
 /**
@@ -151,8 +142,6 @@ const PSYCHOSCRIPT: EngineWords = {
   limit: `${PSYCHOSCRIPT_SENTENCES.limit} ${PSYCHOSCRIPT_SENTENCES.regex}`,
   short: `Top-level bindings stay defined for the next kernel call and over a kernel restart; the result names each one that would come back dead. reset: true starts an empty kernel.\n\n${PSYCHOSCRIPT_SENTENCES.imports} ${PSYCHOSCRIPT_SENTENCES.language} A timer, or work a cell started and did not await, runs on after the cell answers, and its end wakes the session.`,
   shortLimit: PSYCHOSCRIPT_SENTENCES.limit,
-  held: HELD,
-  heldShort: heldWith(""),
 }
 
 /** A role's short form of the runtime's words: what it needs to write a cell, and the tools it can call. */
@@ -162,7 +151,7 @@ The result is what the code printed, then the value of its last expression; prom
 
 \`attach(...paths: string[])\` shows you image files after this call. An image a tool returns reaches your code as a marker with its path ("${IMAGE_NOTE}").
 
-Every other tool is a function on \`tools\`, listed below: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). Read a tool's docs before its first call: \`tools.docs(name)\`. A refused or failed call throws; catch it to continue. ${words.heldShort} A tool that joins or leaves later is announced in a message.
+Every other tool is a function on \`tools\`, listed below: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). Read a tool's docs before its first call: \`tools.docs(name)\`. A refused or failed call throws; catch it to continue. ${RUNS_ON_SHORT} A tool that joins or leaves later is announced in a message.
 
 Calls you start without awaiting run at the same time, so start every call that doesn't need another's result, then await them together: \`const [a, b] = await Promise.all([tools.shell({ command: "git status --short" }), tools.read({ path: "a.ts" })])\`. \`tools.all([...])\` and \`tools.map(items, fn, { concurrency? })\` settle each as \`{ ok, value | error }\`.
 
@@ -182,7 +171,7 @@ Describing a call: description is a few words in the present tense saying what t
 
 ${ATTACH}
 
-${tools === undefined ? directTools(words.held) : runtimeTools(direct, words.held)}
+${tools === undefined ? directTools : runtimeTools(direct)}
 
 Limits: ${limits.timeoutMs / 1000} s of compute per call, paused while tool calls run; ${words.limit} You see at most ${limits.viewChars.toLocaleString("en-US")} characters of output, its head and tail; ${MAX_DISPLAY_CHARS / 1024} KiB at most are kept. Keep large data in variables and print what you need. Kernel calls in one session run one at a time, so put independent work in one cell rather than in several kernel calls.${tools === undefined ? `
 

@@ -105,7 +105,12 @@ const HANDLE_WORDS: Record<CellHandleAction, string> = {
   get: "tools.handles.get(id) or tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. Its end wakes this session.",
   list: "tools.handles.list(): this session's handles of every kind (its running cells, calls, shells and subagents), each a live one { id, state, runtimeMs, … } with refresh() and stop(), a running cell's with its line, lines and call; tools.handles.handle(id) builds one again from its id.",
   cancel: "tools.handles.cancel(id) or tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
-  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) or, on psychoscript, the hold; then reads it as get does.",
+  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own); then reads it as get does.",
+}
+
+/** Adds `value` to `map`'s list at `key`. */
+const getOrPush = <K, V>(map: Map<K, Array<V>>, key: K, value: V) => {
+  map.set(key, [...Option.getOrElse(Option.fromUndefinedOr(map.get(key)), (): Array<V> => []), value])
 }
 
 /** The shell tool's name, whose own limits hold a cell (hold.ts `clampShell`). */
@@ -246,6 +251,8 @@ interface Entry {
   readonly calls: Semaphore.Semaphore
   /** The last cut's record, which the next cell reads as `kernel.cut`. */
   lastCut: Option.Option<Json>
+  /** What a worker started between its calls recorded: its next answer tells it. */
+  readonly untold: Array<Event>
   /** What the session was shown since its last compaction (shown.ts): a subagent's alone, in memory only. */
   shown: Shown
 }
@@ -309,7 +316,7 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const existing = entries.get(session)
           if (existing !== undefined) return existing
-          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none(), shown: nothingShown }
+          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none(), untold: [], shown: nothingShown }
           entries.set(session, created)
           return created
         })
@@ -440,6 +447,11 @@ export const layer = (config: Config) =>
             })
             if (opened) continuing.set(handle, { session, startedAt, stands, lost, cancel: Effect.flatMap(cancel, (calls) => keepEach(session, calls, tools).pipe(Effect.as(calls))) })
             return opened
+          }),
+        parked: (lost) =>
+          Effect.suspend(() => {
+            getOrPush(parked, session, lost)
+            return resumeParked(session, call)
           }),
         ended: (end) =>
           Effect.suspend(() => {
@@ -770,6 +782,66 @@ export const layer = (config: Config) =>
             ),
         )
 
+      /** Starts the session's worker and restores its bindings, each cell its last save holds resumed; one the restore left parked is lost. */
+      const startWorker = (session: KernelSessionId, directory: string, role: Role, record: (command: Command) => Effect.Effect<unknown>) =>
+        Effect.gen(function* () {
+          const wait = Option.getOrUndefined(waitOf(role))
+          const spawned = yield* Clock.currentTimeMillis
+          yield* workers.start(session, directory)
+          const ready = yield* Clock.currentTimeMillis
+          const loaded = yield* Clock.currentTimeMillis
+          // The worker's own file first; one that holds no snapshot yet (a session last stored by an earlier
+          // version, in the store's entry) restores the entry, once: the worker's next snapshot goes to its file.
+          const { stored, restored } = yield* Option.match(yield* workers.reopen(session, wait), {
+            onSome: (reopened) => Effect.succeed({ stored: reopened.kept, restored: reopened.restored }),
+            onNone: () =>
+              snapshots.load(session).pipe(
+                Effect.flatMap((entry) =>
+                  (entry.length === 0 ? Effect.succeed([]) : workers.restore(session, entry, wait)).pipe(Effect.map((names) => ({ stored: entry.map((binding) => binding.name), restored: names }))),
+                ),
+              ),
+          })
+          const lost = lostOf(stored, restored)
+          const restoredAt = yield* Clock.currentTimeMillis
+          yield* Effect.logInfo(readyLine({ session, readyMs: ready - spawned, restoreMs: restoredAt - loaded, restored: restored.length, lost: lost.length }))
+          yield* record(StartKernel.make({ session, stored: stored.length, restored, lost }))
+          yield* giveUp(session)
+        })
+
+      /** Per session: how to give up each of its cells that waits for a worker to resume it. */
+      const parked = new Map<KernelSessionId, Array<Effect.Effect<void>>>()
+      const giveUp = (session: KernelSessionId) =>
+        Effect.suspend(() => {
+          const waiting = Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), (): ReadonlyArray<Effect.Effect<void>> => [])
+          parked.delete(session)
+          return Effect.forEach(waiting, (lost) => lost, { discard: true })
+        })
+      /**
+       * A cell that runs on was parked as its worker ended. Once the session has no call open, a worker is started for it,
+       * unless a call's own has resumed it: at most one, stopped once idle as any is. One that cannot be started ends the
+       * cell as lost, so a parked cell always runs on or is told.
+       */
+      const resumeParked = (session: KernelSessionId, call: Call) =>
+        Effect.gen(function* () {
+          const entry = yield* entryOf(session)
+          yield* entry.calls.withPermits(1)(
+            Effect.gen(function* () {
+              if (!parked.has(session) || !runsIn(session)) return
+              if (yield* workers.alive(session)) return yield* giveUp(session)
+              const scope = yield* sessions.scope(session, call.agent)
+              // What it could not bring back is told by the session's next answer.
+              const record = (command: Command) => Effect.tap(send(entry, command), (events) => Effect.sync(() => entry.untold.push(...events)))
+              yield* startWorker(session, scope.directory, roleOf(call.automation === true, scope.root), record)
+              yield* restIdle(session)
+            }),
+          )
+        }).pipe(
+          Effect.catchCause((cause) => Effect.andThen(Effect.logWarning("kernel: could not start a worker for a parked cell", { session, cause }), giveUp(session))),
+          (resume) => FiberMap.run(resuming, session, resume, { onlyIfMissing: true }),
+          Effect.asVoid,
+        )
+      const resuming = yield* FiberMap.make<KernelSessionId>()
+
       const run = Effect.fn("Kernel.run")(function* (call: Call) {
         const { session } = call
         // The cell's time counts from the call's arrival: waiting behind the session's earlier call is in it.
@@ -779,7 +851,7 @@ export const layer = (config: Config) =>
         const entry = yield* entryOf(session)
         return yield* entry.calls.withPermits(1)(
           Effect.gen(function* () {
-            const recorded: Array<Event> = []
+            const recorded: Array<Event> = entry.untold.splice(0)
             const record = (command: Command) =>
               send(entry, command).pipe(Effect.tap((events) => Effect.sync(() => recorded.push(...events))))
 
@@ -795,28 +867,7 @@ export const layer = (config: Config) =>
 
             yield* Effect.gen(function* () {
               const role = roleOf(call.automation === true, scope.root)
-              if (!(yield* workers.alive(session))) {
-                const spawned = yield* Clock.currentTimeMillis
-                yield* workers.start(session, scope.directory)
-                const ready = yield* Clock.currentTimeMillis
-                const wait = Option.getOrUndefined(waitOf(role))
-                const loaded = yield* Clock.currentTimeMillis
-                // The worker's own file first; one that holds no snapshot yet (a session last stored by an earlier
-                // version, in the store's entry) restores the entry, once: the worker's next snapshot goes to its file.
-                const { stored, restored } = yield* Option.match(yield* workers.reopen(session, wait), {
-                  onSome: (reopened) => Effect.succeed({ stored: reopened.kept, restored: reopened.restored }),
-                  onNone: () =>
-                    snapshots.load(session).pipe(
-                      Effect.flatMap((entry) =>
-                        (entry.length === 0 ? Effect.succeed([]) : workers.restore(session, entry, wait)).pipe(Effect.map((names) => ({ stored: entry.map((binding) => binding.name), restored: names }))),
-                      ),
-                    ),
-                })
-                const lost = lostOf(stored, restored)
-                const restoredAt = yield* Clock.currentTimeMillis
-                yield* Effect.logInfo(readyLine({ session, readyMs: ready - spawned, restoreMs: restoredAt - loaded, restored: restored.length, lost: lost.length }))
-                yield* record(StartKernel.make({ session, stored: stored.length, restored, lost }))
-              }
+              if (!(yield* workers.alive(session))) yield* startWorker(session, scope.directory, role, record)
               const reached = withHandles(session, role, tools)
               // The last cut's record is the next cell's alone.
               const lastCut = entry.lastCut
@@ -940,6 +991,8 @@ export const layer = (config: Config) =>
       const deleted = Effect.fn("Kernel.deleted")(function* (session: KernelSessionId) {
         // Nothing follows a deleted session (H5): its running cells end untold.
         yield* Effect.forEach([...continuing].flatMap(([id, each]) => Option.toArray(Option.liftPredicate(id, () => each.session === session))), cancel, { discard: true })
+        parked.delete(session)
+        yield* FiberMap.remove(resuming, session)
         yield* FiberMap.remove(idle, session)
         yield* stop(session, "deleted")
         // The calls its cuts kept stop.

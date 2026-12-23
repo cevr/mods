@@ -113,6 +113,9 @@ const removeTree = (fs: FileSystem.FileSystem, file: string, force: boolean) =>
     return yield* fs.remove(here, { recursive: true, force })
   })
 
+/** Wraps what a cell does to the machine: `sync` while the program stands still for it, `async` when it goes on. */
+export type Reach = <A, E, R>(work: Effect.Effect<A, E, R>, type: "sync" | "async") => Effect.Effect<A, E | Crossing, R>
+
 /** A file function as a cell calls it: its arguments, and its answer or failure. */
 type FileFunction = (args: ReadonlyArray<Arg>) => Effect.Effect<unknown, Crossing, FileSystem.FileSystem | Path.Path>
 /**
@@ -132,19 +135,19 @@ const NODE_FUNCTIONS = [
 ]
 
 /** `functions` as module `name`'s, and each function Node has and a cell lacks as one that says so when it is called. */
-const moduleOf = (name: string, functions: Readonly<Record<string, FileFunction>>, type: "sync" | "async") => {
+const moduleOf = (name: string, functions: Readonly<Record<string, FileFunction>>, type: "sync" | "async", reach: Reach) => {
   const has = Object.keys(functions).sort().join(", ")
   const lacks = (missing: string): FileFunction => () => refused(`${name} has no ${missing} in a cell. It has: ${has}. For anything else use tools.shell`)
   const missing = NODE_FUNCTIONS.filter((each) => !Object.hasOwn(functions, each))
   return {
     ...Object.fromEntries(missing.map((each) => [each, Host.fn(lacks(each))])),
-    ...Object.fromEntries(Object.entries(functions).map(([each, run]) => [each, Host.fn(run, { type })])),
+    ...Object.fromEntries(Object.entries(functions).map(([each, run]) => [each, Host.fn((args: ReadonlyArray<Arg>) => reach(run(args), type), { type })])),
     constants: CONSTANTS,
   }
 }
 
-/** `node:fs` (its synchronous functions) and `node:fs/promises` as far as cells use them. */
-export const fsOf = (directory: string) => {
+/** `node:fs` (its synchronous functions) and `node:fs/promises` as far as cells use them; `reach` wraps each operation. */
+export const fsOf = (directory: string, reach: Reach) => {
   const files = filesIn(directory)
   const functions = {
     readFile: ([path, encoding]) => files.read(path, encoding),
@@ -163,8 +166,8 @@ export const fsOf = (directory: string) => {
     rm: ([path, options]) => files.remove(path, options),
   } satisfies Readonly<Record<string, FileFunction>>
   const synchronous = Object.fromEntries(Object.entries(functions).map(([name, run]) => [`${name}Sync`, run]))
-  const promises = moduleOf("node:fs/promises", functions, "async")
-  return { sync: { ...moduleOf("node:fs", { ...synchronous, existsSync: ([path]) => files.exists(path) }, "sync"), promises }, promises }
+  const promises = moduleOf("node:fs/promises", functions, "async", reach)
+  return { sync: { ...moduleOf("node:fs", { ...synchronous, existsSync: ([path]) => files.exists(path) }, "sync", reach), promises }, promises }
 }
 
 /** `node:path`, a relative path resolved under `directory`. */
@@ -184,18 +187,18 @@ export const pathOf = (directory: string) => ({
 })
 
 /** `Bun.file` and `Bun.write`, over the same file operations. */
-export const bunFilesOf = (directory: string) => {
+export const bunFilesOf = (directory: string, reach: Reach) => {
   const files = filesIn(directory)
   const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Json))
   return {
     file: Host.fn(([path]) => ({
-      text: Host.fn(() => files.read(path, "utf8"), { type: "async" }),
-      json: Host.fn(() => Effect.flatMap(files.read(path, "utf8"), (text) => caught(decodeJson(String(text)))), { type: "async" }),
-      exists: Host.fn(() => files.exists(path), { type: "async" }),
-      bytes: Host.fn(() => files.read(path, false), { type: "async" }),
+      text: Host.fn(() => reach(files.read(path, "utf8"), "async"), { type: "async" }),
+      json: Host.fn(() => reach(Effect.flatMap(files.read(path, "utf8"), (text) => caught(decodeJson(String(text)))), "async"), { type: "async" }),
+      exists: Host.fn(() => reach(files.exists(path), "async"), { type: "async" }),
+      bytes: Host.fn(() => reach(files.read(path, false), "async"), { type: "async" }),
       size: Host.getter(() => Effect.map(files.stat(path), (stat) => stat.size)),
     })),
-    write: Host.fn(([path, data]) => Effect.as(files.write(path, data), String(data).length), { type: "async" }),
+    write: Host.fn(([path, data]) => reach(Effect.as(files.write(path, data), String(data).length), "async"), { type: "async" }),
   }
 }
 
@@ -208,7 +211,7 @@ const Init = Schema.Struct({
 const initOf = Schema.decodeUnknownOption(Init)
 
 /** `fetch(url, init)`: the platform's HTTP client, its response streamed to the program as a `Response`; `inFlight` wraps each request. */
-export const fetchOf = (inFlight: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> = (work) => work) =>
+export const fetchOf = (inFlight: <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.Effect<A, E | Crossing, R> = (work) => work) =>
   Host.fn(
     ([url, init]) =>
       inFlight(Effect.gen(function* () {
@@ -246,15 +249,26 @@ const written = (data: Arg) => {
   if (data instanceof Uint8Array) return data
   return String(data)
 }
+const asText = (data: Arg) => {
+  if (data instanceof Uint8Array) return new TextDecoder().decode(data)
+  return String(data)
+}
 
-/** `process` as far as cells use it: its directory, environment, platform, output streams, and `exit`, which ends the worker. */
-export const processOf = (directory: string, exit: (code: number) => Effect.Effect<void>) => ({
+/** Writes `data` by `write`, unless `own` took it as text. */
+const unlessOwn = <E, R>(own: (text: string) => Effect.Effect<boolean>, data: Arg, write: Effect.Effect<void, E, R>) =>
+  Effect.flatMap(own(asText(data)), (took) => caught(Effect.asVoid(Effect.when(write, Effect.succeed(!took)))))
+
+/**
+ * `process` as far as cells use it: its directory, environment, platform, output streams, and `exit`, which ends the
+ * worker. A write goes to the process's stream unless `own` took its text.
+ */
+export const processOf = (directory: string, exit: (code: number) => Effect.Effect<void>, own: (text: string) => Effect.Effect<boolean>) => ({
   cwd: Host.fn(() => directory),
   exit: Host.fn(([code]) => exit(Number(code ?? 0))),
   env: Host.getter(() => caught(environment)),
   platform: process.platform,
-  stdout: { write: Host.fn(([data]) => caught(Effect.flatMap(Stdio.Stdio, (stdio) => Stream.run(Stream.make(written(data)), stdio.stdout({ endOnDone: false }))))) },
-  stderr: { write: Host.fn(([data]) => caught(Effect.flatMap(Stdio.Stdio, (stdio) => Stream.run(Stream.make(written(data)), stdio.stderr({ endOnDone: false }))))) },
+  stdout: { write: Host.fn(([data]) => unlessOwn(own, data, Effect.flatMap(Stdio.Stdio, (stdio) => Stream.run(Stream.make(written(data)), stdio.stdout({ endOnDone: false }))))) },
+  stderr: { write: Host.fn(([data]) => unlessOwn(own, data, Effect.flatMap(Stdio.Stdio, (stdio) => Stream.run(Stream.make(written(data)), stdio.stderr({ endOnDone: false }))))) },
 })
 
 /** `performance.now()`: milliseconds since `origin` (nanoseconds), as the clock reads them. */
