@@ -636,7 +636,8 @@ export const layer = (config: Config) =>
           return recordWaits(shell.sessionID)
         }),
         answered: (shell) => Effect.suspend(() => {
-          if (!waitedOn.delete(shell.shell)) return Effect.void
+          // Its end came first, and took it from the shells waited on: the cell that waited still has it on record.
+          waitedOn.delete(shell.shell)
           return recordWaits(shell.sessionID)
         }),
         shellOver: (shell) =>

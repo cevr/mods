@@ -13,8 +13,8 @@ import * as MemoryStore from "./store.ts"
 const SES = "ses_a"
 const { Ended, Noticed, Unknown } = Handles.ShellFate.cases
 
-/** The next instance after a server was killed under a cell that awaited a shell, which is over. `starting`, `later`: what the host shows as a turn starts, and once its time is up. */
-const world = (starting: Option.Option<Handles.ShellFate>, later: Handles.ShellFate) =>
+/** The next instance after a server was killed under a cell that awaited a shell, which is over. `starting`, `later`: what the host shows as a turn starts, and once its time is up. `answers`: the shell ended and its call answered before the server went. */
+const world = (starting: Option.Option<Handles.ShellFate>, later: Handles.ShellFate, answers = false) =>
   Effect.gen(function* () {
     const alive = new Set([7])
     const sessions = MemoryCourier.empty(SES)
@@ -36,8 +36,11 @@ const world = (starting: Option.Option<Handles.ShellFate>, later: Handles.ShellF
     })
     const first = yield* instance
     yield* first.open({ id: "c1", sessionID: SES, kind: "call", tool: Option.some("continuation"), note: "Await the shell", line: 1, lines: 2, call: "tools.shell" })
-    yield* first.waitsOn({ shell: "sh_1", sessionID: SES, command: "make", pid: 7, created: 0 })
+    const shell = { shell: "sh_1", sessionID: SES, command: "make", pid: 7, created: 0 }
+    yield* first.waitsOn(shell)
     alive.clear()
+    // The host tells a shell's end before the call that ran it answers.
+    if (answers) yield* first.shellOver(shell.shell).pipe(Effect.andThen(first.answered(shell)))
     const next = yield* instance
     yield* next.start
     yield* next.began(SES)
@@ -69,6 +72,17 @@ describe("what a lost cell's letter says of the shell it awaited", () => {
         expect(letters()).toHaveLength(1)
       }).pipe(Effect.scoped),
     )
+})
+
+describe("a cell whose shell ended, then answered its call", () => {
+  it.effect("waits on that shell no more: its loss is told at once, with no word of a notice", () =>
+    Effect.gen(function* () {
+      const { letters } = yield* world(Option.some(Noticed.make({})), Unknown.make({ output: "" }), true)
+      expect(letters()).toHaveLength(1)
+      expect(letters()[0]).toContain("lost")
+      expect(letters()[0]).not.toContain("own notice")
+    }).pipe(Effect.scoped),
+  )
 })
 
 describe("what the host shows of a shell", () => {
