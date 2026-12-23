@@ -273,6 +273,21 @@ const verifiedOf = (group: Group, own: ReadonlyArray<Row>, verifier: Agent): Uni
   parent: Arr.head(verifier.placed.works),
 })
 
+/** The model and effort each row's agent runs on, read from its name once per row: the units are read again each tick. */
+const models = new WeakMap<Row, Pick<Unit, "model" | "effort">>()
+const modelOf = (row: Row): Pick<Unit, "model" | "effort"> =>
+  Option.getOrElse(Option.fromUndefinedOr(models.get(row)), () => {
+    const read = Option.match(Option.fromUndefinedOr(row.modelID), {
+      onNone: () => ({ model: "", effort: "" }),
+      onSome: (id) => {
+        const { name, effort } = modelID(id)
+        return { model: name, effort }
+      },
+    })
+    models.set(row, read)
+    return read
+  })
+
 const unitOf = (group: Group, lands: Landed, now: number, nameOf: NameOf): Option.Option<Unit> => {
   const own = group.agents.filter((agent) => agent.placed.works.includes(group.name))
   const verifiers = group.agents.filter((agent) => !own.includes(agent))
@@ -319,13 +334,7 @@ const unitOf = (group: Group, lands: Landed, now: number, nameOf: NameOf): Optio
         (name) => name !== group.name,
       ),
       branch: "",
-      ...Option.match(Option.fromUndefinedOr(lead.modelID), {
-        onNone: () => ({ model: "", effort: "" }),
-        onSome: (id) => {
-          const { name, effort } = modelID(id)
-          return { model: name, effort }
-        },
-      }),
+      ...modelOf(lead),
     }
   })
 }
