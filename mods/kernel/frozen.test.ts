@@ -21,7 +21,7 @@ const memoryStore = (entries = new Map<string, Json>()): Frozen.Store & { readon
   remove: (key) => Effect.sync(() => void entries.delete(key)),
 })
 
-const catalogs = (store: Frozen.Store, stamp = "words-1") => Effect.runSync(Frozen.make((tools) => description(limits, tools), stamp, store))
+const catalogs = (store: Frozen.Store, stamp = "words-1", breaking = 0) => Effect.runSync(Frozen.make((tools) => description(limits, tools), stamp, store, { breaking }))
 const run = <A>(effect: Effect.Effect<A>) => Effect.runPromise(effect)
 
 describe("a session's description", () => {
@@ -72,19 +72,23 @@ describe("a session's description", () => {
     expect(await run(after.offer("ses_1", joined))).toEqual({ notices: [], description: joined })
   })
 
-  test("takes the kernel's new words once when they change, and ignores a text it did not write", async () => {
+  test("keeps its description when the kernel's words change, told once with the tools that joined; a text it did not write changes nothing", async () => {
     const store = memoryStore()
-    const old = catalogs(store, "words-1")
+    const old = catalogs(store, "limit 1\nsame")
     const first = old.describe([read])
     await run(old.offer("ses_1", first))
-    const renewed = catalogs(store, "words-2")
-    expect(await run(renewed.offer("ses_1", "a text no describe wrote"))).toEqual({ notices: [], description: "a text no describe wrote" })
+    const renewed = catalogs(store, "limit 2\nsame")
     const next = renewed.describe([read, edit])
-    expect(await run(renewed.offer("ses_1", next))).toEqual({ notices: [], description: next })
-    expect(await run(renewed.offer("ses_1", "a text no describe wrote"))).toEqual({ notices: [], description: next })
+    expect(await run(renewed.offer("ses_1", next))).toEqual({
+      notices: [],
+      description: first,
+      change: { added: [{ name: "edit", summary: "Edit a file." }], removed: [], words: ["New or changed lines:", "limit 2", "Lines that no longer hold:", "limit 1"] },
+    })
+    expect(await run(renewed.offer("ses_1", next))).toEqual({ notices: [], description: first })
+    expect(await run(renewed.offer("ses_1", "a text no describe wrote"))).toEqual({ notices: [], description: first })
   })
 
-  test("keeps the direct tools its first request carried; new words refreeze them once, and an older entry kept none", async () => {
+  test("keeps the direct tools its first request carried; a breaking mark refreezes them once, and an older entry kept none", async () => {
     const store = memoryStore()
     const frozen = catalogs(store)
     const first = frozen.describe([read])
@@ -99,8 +103,8 @@ describe("a session's description", () => {
     // An entry written before the direct tools offered none, and keeps offering none under the same words.
     store.entries.set(`${Frozen.FROZEN_PREFIX}ses_old`, { stamp: "words-1", description: first, names: ["read"] })
     expect((await run(frozen.offer("ses_old", first, ["memory_save"]))).direct).toEqual([])
-    // New words freeze the session again, its direct tools with it.
-    const renewed = catalogs(store, "words-2")
+    // A breaking mark freezes the session again, its direct tools with it.
+    const renewed = catalogs(store, "words-2", 1)
     const next = renewed.describe([read])
     expect((await run(renewed.offer("ses_old", next, ["memory_save"]))).direct).toEqual(["memory_save"])
   })

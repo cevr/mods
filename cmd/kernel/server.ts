@@ -286,7 +286,7 @@ export const make = <R = never>(
       const wordsOf = (engine: Engine): Options => ({ ...options, engine })
       const frozenIn = (engine: Engine, audience: Audience) => {
         const words = { ...wordsOf(engine), audience }
-        return Frozen.make((tools) => description(words, tools), description(words, []), ctx.storage)
+        return Frozen.make((tools) => description(words, tools), description(words, []), ctx.storage, { kind: `${engine}.${audience}` })
       }
       // One per engine and audience (a root's words, a role's short ones).
       const frozen: Readonly<Record<Engine, Readonly<Record<Audience, Frozen.Catalogs>>>> = yield* Effect.all({
