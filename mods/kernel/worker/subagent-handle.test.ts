@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Deferred, Effect, Schema } from "effect"
-import { Phase } from "../child-lifecycle.ts"
+import { Hold, Phase } from "../child-lifecycle.ts"
 import type { Json } from "../frame.ts"
 import { Workers, type Cell } from "../service.ts"
 import { KernelSessionId } from "../session.ts"
@@ -47,6 +47,16 @@ test("the launch decoder reads a structured latch without extending the old stat
     expect(handle.observation?.phase._tag).toBe("Latched")
     expect(handle.observation?.phase).toMatchObject({ opensAt: 200, recheckAt: 100 })
     expect(handle.observation).not.toHaveProperty("route")
+  })),
+)
+
+test("a latch held on a silent peer reads its code and words, not the pace's name", () =>
+  Effect.runPromise(Effect.gen(function* () {
+    const held = { reasonCode: "fleet-unavailable", reason: "launch agreement unavailable: workbox" }
+    const handle = yield* Effect.promise(() => runSubagent(ask, () =>
+      Effect.runPromise(Effect.succeed({ sessionID: "ses_c", status: "latched", latch: { id: "w_fixture", hold: "pace", ...held, opensAt: 200, recheckAt: 100 } })),
+    ))
+    expect(handle.observation?.phase).toEqual(Phase.cases.Latched.make({ hold: Hold.cases.Fleet.make(held), opensAt: 200, recheckAt: 100 }))
   })),
 )
 
