@@ -23,16 +23,17 @@
 //
 // An install that changes the kernel's own words (its limits and text, the
 // `stamp`) leaves the description alone too, and tells the changed lines in the
-// same notice. Only a change marked breaking (breaking.ts) refreshes it at
-// once. held.ts holds the system prompt and every other tool's text this way.
+// same notice. held.ts holds the system prompt and every other tool's text this
+// way, and one rule drops both in the same request (front.ts `stillFront`):
+// another agent or model, a change marked breaking, a day without a request.
 //
 // The runtime writes the live description without knowing the session
 // (`describe`); the request hook knows the session and sees that text. So
 // `describe` keeps the tools each text it wrote names, by the text, and
 // `offer` reads them back from the text the request carries.
 import { Array as Arr, Effect, Hash, Option, Order, Schema, Semaphore } from "effect"
-import { BREAKING } from "./breaking.ts"
 import type { Json } from "./frame.ts"
+import { due, Mark, stillFront } from "./front.ts"
 import { firstSentence } from "./summary.ts"
 import { pathOf, reachable, type Reached } from "./tools.ts"
 
@@ -56,8 +57,8 @@ export interface Told extends Schema.Schema.Type<typeof Told> {}
  * `stamp` of the kernel's words it was last told of, the tools the session
  * was last told of, by name, and the tools offered directly beside the kernel
  * at that first request (`direct`; absent in an entry written before them,
- * which offered none). `breaking` is the mark it was written under (none is
- * 0), and `kind` whose words it holds (none is whoever asks).
+ * which offered none). `mark` is the front it was made for (front.ts); an
+ * entry from before marks has none, and takes its next request's.
  */
 export const Frozen = Schema.Struct({
   stamp: Schema.String,
@@ -65,8 +66,7 @@ export const Frozen = Schema.Struct({
   names: Schema.Array(Schema.String),
   direct: Schema.optional(Schema.Array(Schema.String)),
   told: Schema.optional(Schema.Array(Told)),
-  breaking: Schema.optional(Schema.Number),
-  kind: Schema.optional(Schema.String),
+  mark: Schema.optional(Mark),
 })
 export interface Frozen extends Schema.Schema.Type<typeof Frozen> {}
 
@@ -199,32 +199,23 @@ const byName = (left: string, right: string) => (left < right ? -1 : left > righ
  * The frozen descriptions over `store`. `write` is the live description of
  * the tools; `stamp` is the kernel's own words (its limits and text), so a
  * session frozen under other words is told the lines that changed, once.
- * `mark` says whose words these are (`kind`: an agent of another kind reads
- * other ones, so its session freezes anew) and the breaking mark an entry
- * must carry to be used.
  */
-export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: string, store: Store, mark: { readonly kind?: string; readonly breaking?: number } = {}) =>
+export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: string, store: Store) =>
   Effect.gen(function* () {
     const lock = yield* Semaphore.make(1)
-    const breaking = Option.getOrElse(Option.fromUndefinedOr(mark.breaking), () => BREAKING)
-    const kind = Option.fromUndefinedOr(mark.kind)
-    const written = { stamp, breaking, ...Option.match(kind, { onNone: () => ({}), onSome: (name) => ({ kind: name }) }) }
-    /** Whether an entry holds: written under this breaking mark, for this kind of agent. */
-    const holds = (frozen: Frozen): boolean =>
-      Option.getOrElse(Option.fromUndefinedOr(frozen.breaking), () => 0) === breaking &&
-      Option.getOrElse(Option.zipWith(kind, Option.fromUndefinedOr(frozen.kind), (mine, its) => mine === its), () => true)
+    const markIn = (frozen: Frozen) => Option.fromUndefinedOr(frozen.mark)
+    /** Whether an entry holds for a request marked `now`; one from before marks was written under breaking mark 0. */
+    const holds = (now: Mark) => (frozen: Frozen): boolean =>
+      Option.match(markIn(frozen), { onNone: () => now.breaking === 0, onSome: (was) => stillFront(was, now) })
+    /** Whether a request marked `now` writes its mark in the entry: held.ts writes its own at the same requests. */
+    const remark = (frozen: Frozen, now: Mark): boolean => !Option.exists(markIn(frozen), (was) => !due(was, now))
     /** Each live description `describe` wrote, newest last, with the tools it names. */
     const described = new Map<string, ReadonlyArray<Named>>()
-    /** The entries read or written, so a request reads storage once per session. */
-    const sessions = new Map<string, Frozen>()
 
+    // Read from the store at every request: another agent's words are another `make`, over the same entries.
     const load = (session: string): Effect.Effect<Option.Option<Frozen>> =>
-      Option.match(Option.fromUndefinedOr(sessions.get(session)), {
-        onSome: (known) => Effect.succeedSome(known),
-        onNone: () => store.get(FROZEN_PREFIX + session).pipe(Effect.map(decodeFrozen), Effect.catchCause(() => Effect.succeedNone)),
-      })
-    const save = (session: string, frozen: Frozen) =>
-      Effect.sync(() => void sessions.set(session, frozen)).pipe(Effect.andThen(store.set(FROZEN_PREFIX + session, encodeFrozen(frozen))))
+      store.get(FROZEN_PREFIX + session).pipe(Effect.map(decodeFrozen), Effect.catchCause(() => Effect.succeedNone))
+    const save = (session: string, frozen: Frozen) => store.set(FROZEN_PREFIX + session, encodeFrozen(frozen))
 
     /** The runtime's `describe`: the live description, remembered with the tools it names. */
     const describe = (tools: ReadonlyArray<Reached>): string => {
@@ -250,11 +241,11 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
      * those of them, so a tool that joins mid-session stays off the
      * definitions (a cell still reaches it, and the change tells of it).
      */
-    const offer = (session: string, live: string, offered?: ReadonlyArray<string>, messages?: ReadonlyArray<Sent>): Effect.Effect<Offer> =>
+    const answer = (freezes: boolean) => (session: string, live: string, mark: Mark, offered?: ReadonlyArray<string>, messages?: ReadonlyArray<Sent>): Effect.Effect<Offer> =>
       lock.withPermits(1)(
         Effect.gen(function* () {
           const tools = Option.fromUndefinedOr(described.get(live))
-          const current = Option.filter(yield* load(session), holds)
+          const current = Option.filter(yield* load(session), holds(mark))
           const carried = Option.fromUndefinedOr(offered)
           /** The direct tools this request keeps: those it carries that the session froze, or all of them when it freezes now. */
           const keep = (kept: Option.Option<ReadonlyArray<string>>) =>
@@ -263,9 +254,9 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
               onSome: (list) => ({ direct: Option.match(kept, { onNone: () => [...list], onSome: (frozen) => list.filter((name) => frozen.includes(name)) }) }),
             })
           if (Option.isNone(current)) {
-            yield* Option.match(tools, {
+            yield* Option.match(Option.filter(tools, () => freezes), {
               onNone: () => Effect.void,
-              onSome: (list) => save(session, { ...written, description: live, names: list.map((tool) => tool.name), ...keep(Option.none()) }),
+              onSome: (list) => save(session, { stamp, mark, description: live, names: list.map((tool) => tool.name), ...keep(Option.none()) }),
             })
             return { description: live, notices: [], ...keep(Option.none()) }
           }
@@ -284,7 +275,8 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
           const placed = Option.match(sent, { onNone: () => before, onSome: (list) => before.map((item) => Option.getOrElse(placeIn(list, item), () => item)) })
           // Stored when a notice is new or moved to another message; a request that finds every one where it was writes nothing.
           const moved = placed.some((item, index) => !Option.exists(Arr.get(was, index), (earlier) => earlier.anchor === item.anchor))
-          if (Option.isSome(change) || moved) yield* save(session, { ...entry, ...written, names, told: placed })
+          const marked = freezes && remark(entry, mark)
+          if (Option.isSome(change) || moved || marked) yield* save(session, { ...entry, ...Option.getOrElse(Option.liftPredicate({ mark }, () => marked), () => ({})), stamp, names, told: placed })
           return {
             description: entry.description,
             ...Option.match(change, { onNone: () => ({}), onSome: (each) => ({ change: each }) }),
@@ -294,11 +286,28 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
         }),
       )
 
-    /** Drops a session's entry: a deleted one's, or a compacted one's, whose next request then freezes what is live. */
-    const forget = (session: string) =>
-      Effect.sync(() => void sessions.delete(session)).pipe(Effect.andThen(store.remove(FROZEN_PREFIX + session)))
+    /** What a request of the session's conversation offers. */
+    const offer = answer(true)
+    /** The same for a request beside the conversation (a compaction's, a generation's): with nothing held it freezes nothing, and it never moves the entry's mark. */
+    const aside = answer(false)
 
-    return { describe, offer, forget }
+    /** Drops a session's entry: a deleted one's, or a compacted one's, whose next request then freezes what is live. */
+    const forget = (session: string) => store.remove(FROZEN_PREFIX + session)
+
+    /** A conversation request that carries no kernel (its agent has none): it offers nothing, and drops or keeps the entry as `offer` would. */
+    const without = (session: string, mark: Mark): Effect.Effect<void> =>
+      lock.withPermits(1)(
+        Effect.flatMap(load(session), Option.match({
+          onNone: () => Effect.void,
+          onSome: (entry) => {
+            if (!holds(mark)(entry)) return forget(session)
+            if (remark(entry, mark)) return save(session, { ...entry, mark })
+            return Effect.void
+          },
+        })),
+      )
+
+    return { describe, offer, aside, without, forget }
   })
 
 export type Catalogs = Effect.Success<ReturnType<typeof make>>

@@ -15,23 +15,17 @@
 //
 // When an entry goes, and the next request holds the current texts, as a new session's first does:
 // - the session compacts or is deleted (`forget`);
-// - the session's agent or model changed: the front of the prompt is another one, and no cache of it is lost;
-// - `BREAKING` (breaking.ts) moved: the author marked the change as one no session may run without;
-// - nothing asked for it in `KEEP_MS`: every provider's cache of the prompt has expired. `sweep` removes those from the
-//   storage, so it holds at most the sessions of the last day.
+// - front.ts `stillFront` says the request's front is another one: another agent or model, a breaking mark
+//   (breaking.ts), or a day without a request. The kernel's description (frozen.ts) goes by the same rule.
+// `sweep` removes the entries past that day from the storage, so it holds at most the sessions of the last day.
 import { Array as Arr, Clock, Effect, Hash, Option, Record as Rec, Schema } from "effect"
-import { BREAKING } from "./breaking.ts"
 import type { Json } from "./frame.ts"
 import { changedLines, placeIn, type Sent, type Store as KeyStore, TOLD, Told } from "./frozen.ts"
+import { due, KEEP_MS, Mark, stillFront } from "./front.ts"
 
 /** The storage key prefix of a session's held texts: `held-prompt:<sessionID>`. */
 export const HELD_PREFIX = "held-prompt:"
 
-const HOUR_MS = 3_600_000
-/** How long an entry outlives its session's last request: past the longest a provider's cache is kept warm. */
-export const KEEP_MS = 24 * HOUR_MS
-/** How old an entry's `seen` grows before a request writes it again. */
-export const TOUCH_MS = HOUR_MS
 /** The entries one `sweep` step reads. */
 export const SWEEP_PAGE = 8
 
@@ -52,10 +46,7 @@ type HeldTool = typeof HeldTool.Type
 
 /** One session's entry. `live` is the fingerprint of each changed text the session was last told of, by its source. */
 export const Held = Schema.Struct({
-  breaking: Schema.Number,
-  agent: Schema.String,
-  model: Schema.String,
-  seen: Schema.Number,
+  mark: Mark,
   system: Schema.Array(Slot),
   tools: Schema.Array(HeldTool),
   live: Schema.Record(Schema.String, Schema.String),
@@ -74,8 +65,7 @@ export interface Store extends KeyStore {
 
 /** What a request carries at its front, as the plugins before this one left it. */
 export interface Front {
-  readonly agent: string
-  readonly model: string
+  readonly mark: Mark
   readonly system: ReadonlyArray<Slot>
   readonly tools: ReadonlyArray<HeldTool>
 }
@@ -97,10 +87,9 @@ interface Change {
 
 const decodeHeld = Schema.decodeUnknownOption(Held)
 const encodeHeld = Schema.encodeSync(Held)
-const decodeSeen = Schema.decodeUnknownOption(Schema.Struct({ seen: Schema.Number }))
+const decodeSeen = Schema.decodeUnknownOption(Schema.Struct({ mark: Schema.Struct({ seen: Schema.Number }) }))
 const printOf = (text: string) => `${(Hash.string(text) >>> 0).toString(16)}.${text.length.toString(36)}`
 const systemText = (system: ReadonlyArray<Slot>) => system.flatMap((slot) => Arr.filter([slot.text], () => !slot.host)).join("\n\n")
-const hostParts = (system: ReadonlyArray<Slot>) => system.filter((slot) => slot.host).length
 
 const changesOf = (held: Held, front: Front): ReadonlyArray<Change> => {
   const pairs = held.tools.flatMap((was) => Option.toArray(Option.map(Arr.findFirst(front.tools, (now) => now.name === was.name), (now) => ({ was, now }))))
@@ -131,16 +120,14 @@ export const changeNotice = (changes: ReadonlyArray<Change>): string => {
   ].join("\n\n")
 }
 
-/** The held texts over `store`. `breaking` is the mark an entry must carry to be used (`BREAKING`; a test passes its own). */
-export const make = (store: Store, breaking: number = BREAKING) => {
+/** The held texts over `store`. */
+export const make = (store: Store) => {
   const load = (session: string): Effect.Effect<Option.Option<Held>> => store.get(HELD_PREFIX + session).pipe(Effect.map(decodeHeld), Effect.catchCause(() => Effect.succeedNone))
   const encode = (held: Held): Json => encodeHeld(held)
   const save = (session: string, held: Held) => store.set(HELD_PREFIX + session, encode(held))
 
-  const current = (session: string, front: Front, now: number) =>
-    Effect.map(load(session), (found) =>
-      Option.filter(found, (held) =>
-        held.breaking === breaking && held.agent === front.agent && held.model === front.model && now - held.seen < KEEP_MS && hostParts(held.system) === hostParts(front.system)))
+  const current = (session: string, front: Front) =>
+    Effect.map(load(session), (found) => Option.filter(found, (held) => stillFront(held.mark, front.mark)))
 
   const offerOf = (held: Held, front: Front, notices: ReadonlyArray<Told>): Offer => {
     const hosts = front.system.filter((slot) => slot.host)
@@ -162,10 +149,9 @@ export const make = (store: Store, breaking: number = BREAKING) => {
   /** What `session`'s next request in its conversation offers for `front`; it holds `front` when nothing current is held. */
   const offer = (session: string, front: Front, messages: ReadonlyArray<Sent>): Effect.Effect<Offer> =>
     Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis
-      const found = yield* current(session, front, now)
+      const found = yield* current(session, front)
       if (Option.isNone(found)) {
-        yield* save(session, { breaking, agent: front.agent, model: front.model, seen: now, system: front.system.map((slot) => ({ host: slot.host, text: hostless(slot) })), tools: [...front.tools], live: {}, told: [] })
+        yield* save(session, { mark: front.mark, system: front.system.map((slot) => ({ host: slot.host, text: hostless(slot) })), tools: [...front.tools], live: {}, told: [] })
         return { system: front.system, tools: front.tools, notices: [] }
       }
       const held = found.value
@@ -177,12 +163,13 @@ export const make = (store: Store, breaking: number = BREAKING) => {
       const moved = told.some((item, index) => !Option.exists(Arr.get(held.told, index), (earlier) => earlier.anchor === item.anchor))
       const next: Held = {
         ...held,
-        seen: now,
+        // Moved only when due, never by another save, so it stays the mark of the kernel's entry (front.ts).
+        mark: Option.getOrElse(Option.liftPredicate(front.mark, (now) => due(held.mark, now)), () => held.mark),
         tools: [...held.tools, ...joined],
         live: { ...held.live, ...Object.fromEntries(changes.map((change) => [change.source, printOf(change.now)])) },
         told,
       }
-      if (changes.length > 0 || joined.length > 0 || moved || now - held.seen >= TOUCH_MS) yield* save(session, next)
+      if (changes.length > 0 || joined.length > 0 || moved || due(held.mark, front.mark)) yield* save(session, next)
       return offerOf(next, front, told.filter((item) => item.at >= 0))
     })
 
@@ -192,7 +179,7 @@ export const make = (store: Store, breaking: number = BREAKING) => {
    */
   const aside = (session: string, front: Front, messages: ReadonlyArray<Sent>): Effect.Effect<Offer> =>
     Effect.gen(function* () {
-      const found = yield* current(session, front, yield* Clock.currentTimeMillis)
+      const found = yield* current(session, front)
       return Option.match(found, {
         onNone: () => ({ system: front.system, tools: front.tools, notices: [] }),
         onSome: (held) => offerOf(held, front, held.told.flatMap((item) => Option.toArray(placeIn(messages, item)))),
@@ -208,7 +195,7 @@ export const make = (store: Store, breaking: number = BREAKING) => {
     const from = (after: Option.Option<string>): Effect.Effect<void> =>
       Effect.gen(function* () {
         const page = yield* store.scan({ prefix: HELD_PREFIX, limit: SWEEP_PAGE, ...Option.match(after, { onNone: () => ({}), onSome: (key) => ({ after: key }) }) })
-        const old = page.entries.filter((entry) => !Option.exists(decodeSeen(entry.value), (each) => now - each.seen < KEEP_MS))
+        const old = page.entries.filter((entry) => !Option.exists(decodeSeen(entry.value), (each) => now - each.mark.seen < KEEP_MS))
         yield* Effect.forEach(old, (entry) => store.remove(entry.key), { discard: true })
         yield* Option.match(Option.fromUndefinedOr(page.next), {
           onNone: () => Effect.void,

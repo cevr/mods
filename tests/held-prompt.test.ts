@@ -3,7 +3,8 @@
 // prompt, in that order) and a scratch plugin whose agent prompt and direct tool are the texts an install changes.
 // Each boot is a new server on the same store, over the plugin sources of the next install. A live session's next
 // request keeps the bytes of its last one, is told of the change once behind them, and takes the new texts when it
-// compacts; a new session takes them at once, and so does every session when the change is marked breaking.
+// compacts; a new session takes them at once, and so does one that switches its model or agent, and every session when
+// the change is marked breaking.
 import { describe } from "bun:test"
 import { Array as Arr, Effect, Exit, FileSystem, Option, Scope, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
@@ -28,6 +29,8 @@ interface Client {
   readonly session: {
     readonly create: (input: { title: string; location: { directory: string } }) => Promise<{ readonly id: string }>
     readonly prompt: (input: { sessionID: string; text: string }) => Promise<object>
+    readonly switchModel: (input: { sessionID: string; model: { providerID: string; id: string } }) => Promise<void>
+    readonly switchAgent: (input: { sessionID: string; agent: string }) => Promise<void>
     readonly compact: (input: { sessionID: string }) => Promise<void>
   }
   readonly experimental: { readonly session: { readonly wait: (input: { sessionID: string }) => Promise<void> } }
@@ -61,6 +64,14 @@ export default {
           options: { codemode: false },
           execute: () => Effect.succeed({ content: "saved" }),
         }))
+      // One tool a cell reaches, under each install's own name: the kernel's description lists it.
+      yield* ctx.tool.transform((editor) =>
+        editor.add({
+          name: "tool_of_${install.replaceAll("-", "_")}",
+          description: "Joined with ${install}.",
+          input: { type: "object", properties: {} },
+          execute: () => Effect.succeed({ content: "ran" }),
+        }))
     }),
 }
 `
@@ -71,6 +82,7 @@ const systemOf = (seen: Seen) => (seen.body.messages ?? []).filter((message) => 
 const front = (seen: Seen) => toJson([seen.body.tools, systemOf(seen)])
 const NOTICE = "An update changed this session's instructions or tool texts"
 const KERNEL_NOTICE = "The kernel's tools changed since"
+const noticesIn = (seen: Seen) => told(seen, NOTICE).length + told(seen, KERNEL_NOTICE).length
 const told = (seen: Seen, words: string) => (seen.body.messages ?? []).filter((message) => message.role === "user" && textOf(message).includes(words))
 
 describe.skipIf(!forkRuns)("an install's changed texts and a live session (real OpenCode, scripted model)", () => {
@@ -113,7 +125,11 @@ describe.skipIf(!forkRuns)("an install's changed texts and a live session (real 
                 return dir
               })
             const texts = yield* plugin("texts", textsPlugin(next.name))
-            const marked = yield* Effect.forEach(Option.toArray(next.breaking), (mark) => plugin("held", `import { make } from "${ROOT}/cmd/held/server.ts"\nexport default make(${mark})\n`))
+            const marked = yield* Effect.forEach(Option.toArray(next.breaking), (mark) =>
+              Effect.all([
+                plugin("kernel", `import { live, make } from "${ROOT}/cmd/kernel/server.ts"\nexport default make(live, undefined, undefined, ${mark})\n`),
+                plugin("held", `import { make } from "${ROOT}/cmd/held/server.ts"\nexport default make(${mark})\n`),
+              ]))
             const options = new Map<string, object>([
               ["kernel", { timeoutMs: next.timeoutMs, direct: ["memory_save"] }],
               ["prime", {}],
@@ -121,7 +137,7 @@ describe.skipIf(!forkRuns)("an install's changed texts and a live session (real 
             ])
             const plugins = SERVER_PLUGINS.flatMap((name) =>
               Option.toArray(Option.map(Option.fromUndefinedOr(options.get(name)), (given) => ({
-                package: Option.getOrElse(Option.filter(Arr.head(marked), () => name === "held"), () => `${ROOT}/cmd/${name}`),
+                package: Option.getOrElse(Arr.findFirst(marked.flat(), (dir) => dir.endsWith(`/${name}`)), () => `${ROOT}/cmd/${name}`),
                 options: given,
               }))))
             yield* fs.writeFileString(
@@ -133,7 +149,7 @@ describe.skipIf(!forkRuns)("an install's changed texts and a live session (real 
                     name: "Sim",
                     package: "@opencode/ai/providers/openai-compatible",
                     settings: { baseURL: `http://127.0.0.1:${sim.server.port}/v1`, apiKey: "sim-key" },
-                    models: { "sim-model": { name: "Sim", capabilities: { tools: true, input: ["text"], output: ["text"] }, limit: { context: 128_000, output: 16_000 } } },
+                    models: Object.fromEntries(["sim-model", "sim-other"].map((id) => [id, { name: id, capabilities: { tools: true, input: ["text"], output: ["text"] }, limit: { context: 128_000, output: 16_000 } }])),
                   },
                 },
                 plugins: [texts, ...plugins],
@@ -177,7 +193,9 @@ describe.skipIf(!forkRuns)("an install's changed texts and a live session (real 
             const other = yield* start(client)
             const last = yield* turn(client, live, "say hello")
             yield* turn(client, other, "say hello too")
-            return { live, other, last }
+            const [model, agent, bare] = [yield* start(client), yield* start(client), yield* start(client)]
+            yield* Effect.forEach([model, agent, bare], (sessionID) => turn(client, sessionID, "say hello before the switch"))
+            return { live, other, last, model, agent, bare }
           }))
         expect(front(one.last)).toContain("Rule of install-one")
         expect(front(one.last)).toContain("Saves a note, as install-one says.")
@@ -186,7 +204,16 @@ describe.skipIf(!forkRuns)("an install's changed texts and a live session (real 
           Effect.gen(function* () {
             const next = yield* turn(client, one.live, "say hello again")
             const fresh = yield* turn(client, yield* start(client), "say hello as a new session")
-            return { next, fresh }
+            yield* Effect.promise(() => client.session.switchModel({ sessionID: one.model, model: { providerID: "sim", id: "sim-other" } }))
+            const model = yield* turn(client, one.model, "say hello on another model")
+            yield* Effect.promise(() => client.session.switchAgent({ sessionID: one.agent, agent: "general" }))
+            const agent = yield* turn(client, one.agent, "say hello as another agent")
+            // An agent without the kernel, then back: the session's old kernel text went with the first switch.
+            yield* Effect.promise(() => client.session.switchAgent({ sessionID: one.bare, agent: "explore" }))
+            const bare = yield* turn(client, one.bare, "say hello without a kernel")
+            yield* Effect.promise(() => client.session.switchAgent({ sessionID: one.bare, agent: "build" }))
+            const back = yield* turn(client, one.bare, "say hello with the kernel again")
+            return { next, fresh, model, agent, bare, back }
           }))
         // The live session: the same front, and the history it sent, then the news just before the new prompt.
         expect(front(two.next)).toBe(front(one.last))
@@ -202,6 +229,21 @@ describe.skipIf(!forkRuns)("an install's changed texts and a live session (real 
         expect(front(two.fresh)).toContain("Saves a note, as install-two says.")
         expect(front(two.fresh)).not.toContain("install-one")
         expect(told(two.fresh, NOTICE).length + told(two.fresh, KERNEL_NOTICE).length).toBe(0)
+
+        // A session that switches its model or its agent: the current kernel text, the joined tool in it, and no notice.
+        expect(toJson(two.model.body.tools)).toBe(toJson(two.fresh.body.tools))
+        for (const switched of [two.model, two.agent, two.back]) {
+          expect(front(switched)).toContain("Limits: 32 s")
+          expect(front(switched)).toContain("tool_of_install_two")
+        }
+        expect(front(two.back)).toBe(front(two.fresh))
+        for (const switched of [two.model, two.agent, two.bare, two.back]) {
+          expect(front(switched)).not.toContain("Limits: 31 s")
+          expect(front(switched)).not.toContain("install-one")
+          expect(front(switched)).not.toContain("tool_of_install_one")
+          expect(noticesIn(switched)).toBe(0)
+        }
+        expect(front(two.bare)).not.toContain("Limits: ")
 
         // A second restart on the same sources: still held, the same one notice at its place; then a compaction.
         const three = yield* booted(second, (client) =>
@@ -227,7 +269,8 @@ describe.skipIf(!forkRuns)("an install's changed texts and a live session (real 
         expect(front(four)).toContain("Rule of install-three")
         expect(front(four)).toContain("Saves a note, as install-three says.")
         expect(front(four)).not.toContain("install-one")
-        expect(told(four, NOTICE).length).toBe(0)
+        expect(front(four)).toContain("Limits: 33 s")
+        expect(noticesIn(four)).toBe(0)
       }),
     hangGuard("installer"),
   )

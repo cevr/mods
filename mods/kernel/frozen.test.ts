@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test"
 import { Array as Arr, Effect, Option, Schema } from "effect"
 import { description } from "./description.ts"
 import type { Json } from "./frame.ts"
+import type { Mark } from "./front.ts"
 import * as Frozen from "./frozen.ts"
 import type { Reached } from "./tools.ts"
 
@@ -21,7 +22,15 @@ const memoryStore = (entries = new Map<string, Json>()): Frozen.Store & { readon
   remove: (key) => Effect.sync(() => void entries.delete(key)),
 })
 
-const catalogs = (store: Frozen.Store, stamp = "words-1", breaking = 0) => Effect.runSync(Frozen.make((tools) => description(limits, tools), stamp, store, { breaking }))
+/** The front every request here is made for (front.ts), under a breaking mark. */
+const markOf = (breaking: number): Mark => ({ breaking, agent: "build", model: "sim/one", hosts: 1, seen: 0 })
+const catalogs = (store: Frozen.Store, stamp = "words-1", breaking = 0) => {
+  const made = Effect.runSync(Frozen.make((tools) => description(limits, tools), stamp, store))
+  return {
+    ...made,
+    offer: (session: string, live: string, offered?: ReadonlyArray<string>, messages?: ReadonlyArray<Frozen.Sent>) => made.offer(session, live, markOf(breaking), offered, messages),
+  }
+}
 const run = <A>(effect: Effect.Effect<A>) => Effect.runPromise(effect)
 
 describe("a session's description", () => {

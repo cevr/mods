@@ -1,12 +1,13 @@
 // A session's held front over a store in memory: what a later request offers in place of the current texts, what it is
 // told and where, and when the entry goes.
 import { describe } from "bun:test"
-import { Array as Arr, Effect, Fiber, Option } from "effect"
+import { Array as Arr, Effect, Fiber, Option, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { expect, it } from "effect-bun-test"
 import { description } from "../description.ts"
 import type { Json } from "../frame.ts"
 import * as Frozen from "../frozen.ts"
+import { KEEP_MS, type Mark, markOf, TOUCH_MS } from "../front.ts"
 import * as Held from "../held.ts"
 import type { Reached } from "../tools.ts"
 
@@ -36,10 +37,11 @@ const memoryStore = () => {
   return { entries, store }
 }
 
+const MARK: Mark = { breaking: 1, agent: "build", model: "sim/one", hosts: 1, seen: 0 }
+
 /** The front an install's texts make: the agent's prompt, the host's own part and one tool. */
 const front = (words: string, over: Partial<Held.Front> = {}): Held.Front => ({
-  agent: "build",
-  model: "sim/one",
+  mark: MARK,
   system: [{ host: false, text: `Be kind.\nRule: ${words}.` }, { host: true, text: "instructions" }],
   tools: [{ name: "save", description: `Saves ${words}.`, input: `{"type":"object","title":"${words}"}` }],
   ...over,
@@ -95,24 +97,15 @@ describe("a session's held front", () => {
     }),
   )
 
-  it.effect("is dropped by a compaction, a breaking mark, and another agent or model", () =>
+  it.effect("is dropped by a compaction", () =>
     Effect.gen(function* () {
       const { store } = memoryStore()
-      const held = Held.make(store, 1)
+      const held = Held.make(store)
       const fresh = { system: front("new").system, tools: front("new").tools, notices: [] }
       const old = held.offer("ses_1", front("old"), [user("a")])
       yield* old
       yield* held.forget("ses_1")
       expect(yield* held.offer("ses_1", front("new"), [user("a")])).toEqual(fresh)
-      yield* held.forget("ses_1")
-      yield* old
-      expect(yield* Held.make(store, 2).offer("ses_1", front("new"), [user("a")])).toEqual(fresh)
-      yield* Effect.forEach([{ agent: "plan" }, { model: "sim/two" }], (other) =>
-        Effect.gen(function* () {
-          yield* held.forget("ses_1")
-          yield* old
-          expect(yield* held.offer("ses_1", front("new", other), [user("a")])).toEqual(fresh)
-        }))
     }),
   )
 
@@ -127,7 +120,7 @@ describe("a session's held front", () => {
       const offer = yield* held.aside("ses_1", front("new"), [user("a"), reply("b"), user("summarize")])
       expect(offer.tools).toEqual(front("old").tools)
       expect(offer.notices).toEqual([])
-      yield* held.aside("ses_1", front("new", { model: "sim/two" }), [user("summarize")])
+      yield* held.aside("ses_1", front("new", { mark: { ...MARK, model: "sim/two" } }), [user("summarize")])
       expect(entries.get(`${Held.HELD_PREFIX}ses_1`)).toEqual(before)
     }),
   )
@@ -148,8 +141,8 @@ describe("a session's held front", () => {
       const { store, entries } = memoryStore()
       const held = Held.make(store)
       yield* Effect.forEach(Arr.range(1, Held.SWEEP_PAGE * 2), (index) => held.offer(`ses_${index}`, front("old"), [user("a")]))
-      yield* TestClock.adjust(Held.KEEP_MS - 1)
-      yield* held.offer("ses_1", front("old"), [user("a")])
+      yield* TestClock.adjust(KEEP_MS - 1)
+      yield* held.offer("ses_1", front("old", { mark: { ...MARK, seen: KEEP_MS - 1 } }), [user("a")])
       yield* TestClock.adjust(1)
       const swept = yield* Effect.forkChild(held.sweep)
       yield* TestClock.adjust("1 second")
@@ -159,22 +152,86 @@ describe("a session's held front", () => {
   )
 })
 
-describe("the kernel's frozen description", () => {
+describe("the one rule for the held front and the kernel's frozen description (front.ts)", () => {
   const read: Reached = { name: "read", description: "Read a file.", input: {} }
   const edit: Reached = { name: "edit", description: "Edit a file.", input: {} }
 
-  it.effect("takes the current words at once under another breaking mark, and for an agent of another kind", () =>
+  /** Both holders over one store, first asked under `MARK`; whether each still holds its old text at a later request. */
+  const both = Effect.gen(function* () {
+    const { store, entries } = memoryStore()
+    const held = Held.make(store)
+    const kernel = (stamp: string) => Frozen.make((tools) => description({ timeoutMs: 1_000, viewChars: 8_000 }, tools), stamp, store)
+    const [was, now] = [yield* kernel("words-1"), yield* kernel("words-2")]
+    const [old, next] = [was.describe([read]), now.describe([read, edit])]
+    yield* was.offer("ses_1", old, MARK, [], [user("a")])
+    yield* held.offer("ses_1", front("old"), [user("a")])
+    const messages = [user("a"), reply("b"), user("c")]
+    const holding = (mark: Mark) =>
+      Effect.gen(function* () {
+        const mine = yield* now.offer("ses_1", next, mark, [], messages)
+        const its = yield* held.offer("ses_1", front("new", { mark }), messages)
+        // What takes the current texts is told of no change.
+        expect(mine.notices.length > 0).toBe(mine.description === old)
+        expect(its.notices.length > 0).toBe(mine.description === old)
+        expect([old, next]).toContain(mine.description)
+        return { kernel: mine.description === old, held: its.tools.some((tool) => tool.description === "Saves old.") }
+      })
+    return { now, next, held, holding, entries }
+  })
+  const HELD = { kernel: true, held: true }
+  const DROPPED = { kernel: false, held: false }
+
+  it.effect("another agent, model, breaking mark or host part, and a day without a request, drop both in the same request", () =>
     Effect.gen(function* () {
-      const { store } = memoryStore()
-      const marked = (mark: { readonly kind: string; readonly breaking: number }, stamp: string) => Frozen.make((tools) => description({ timeoutMs: 1_000, viewChars: 8_000 }, tools), stamp, store, mark)
-      const old = yield* marked({ kind: "root", breaking: 1 }, "words-1")
-      yield* old.offer("ses_1", old.describe([read]))
-      const broken = yield* marked({ kind: "root", breaking: 2 }, "words-2")
-      const next = broken.describe([read, edit])
-      expect(yield* broken.offer("ses_1", next)).toEqual({ notices: [], description: next })
-      const role = yield* marked({ kind: "role", breaking: 2 }, "words-3")
-      const short = role.describe([read])
-      expect(yield* role.offer("ses_1", short)).toEqual({ notices: [], description: short })
+      const cases: ReadonlyArray<readonly [Partial<Mark>, typeof HELD]> = [
+        [{}, HELD],
+        [{ seen: KEEP_MS - 1 }, HELD],
+        [{ agent: "general" }, DROPPED],
+        [{ model: "sim/two" }, DROPPED],
+        [{ breaking: 2 }, DROPPED],
+        [{ hosts: 2 }, DROPPED],
+        [{ seen: KEEP_MS }, DROPPED],
+      ]
+      yield* Effect.forEach(cases, ([over, expected]) =>
+        Effect.gen(function* () {
+          const { holding } = yield* both
+          expect(yield* holding({ ...MARK, ...over })).toEqual(expected)
+        }))
+    }),
+  )
+
+  it.effect("a save between touches moves neither mark, so both go a day after the same request", () =>
+    Effect.gen(function* () {
+      const { holding, entries } = yield* both
+      yield* holding({ ...MARK, seen: TOUCH_MS - 1 })
+      const Marked = Schema.Struct({ mark: Schema.Struct({ seen: Schema.Number }) })
+      const seen = yield* Effect.forEach([...entries.values()], (entry) => Schema.decodeUnknownEffect(Marked)(entry))
+      expect(seen.map((entry) => entry.mark.seen)).toEqual([0, 0])
+      expect(yield* holding({ ...MARK, seen: KEEP_MS })).toEqual(DROPPED)
+    }),
+  )
+
+  it.effect("an agent without the kernel drops the description too, and a request beside the conversation drops neither", () =>
+    Effect.gen(function* () {
+      const { now, next, held, holding } = yield* both
+      const elsewhere = { ...MARK, agent: "explore", model: "sim/two" }
+      const summary = yield* now.aside("ses_1", next, elsewhere, [], [user("summarize")])
+      expect(summary).toEqual({ description: next, notices: [], direct: [] })
+      yield* held.aside("ses_1", front("new", { mark: elsewhere }), [user("summarize")])
+      expect(yield* holding(MARK)).toEqual(HELD)
+      yield* now.without("ses_1", elsewhere)
+      yield* held.offer("ses_1", front("bare", { mark: elsewhere, tools: [] }), [user("d")])
+      expect(yield* now.offer("ses_1", next, MARK)).toEqual({ description: next, notices: [] })
+    }),
+  )
+
+  it.effect("both plugins read one time from a request event, however late the second asks", () =>
+    Effect.gen(function* () {
+      const event = { agent: "build", model: { providerID: "sim", id: "one" }, system: [{ metadata: { experimental: { instructions: [] } } }, {}] }
+      const first = yield* markOf(event, 1)
+      yield* TestClock.adjust(5)
+      expect(yield* markOf(event, 1)).toEqual(first)
+      expect(first).toEqual(MARK)
     }),
   )
 })
