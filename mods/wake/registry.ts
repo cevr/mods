@@ -14,7 +14,7 @@
 //   are read, it retires every other owner proven dead: the same server and location at an earlier
 //   epoch, or a server that no longer runs. Nothing else retires a call, and no timer does.
 // - A call's value is kept in this instance's memory only (at most VALUE_BYTES each and SESSION_BYTES
-//   per session; past that it reads `Unavailable`), never in the store. Its letter carries it when its JSON is
+//   per session; past that it reads `Unavailable`), never in the store (a running cell's is, below). Its letter carries it when its JSON is
 //   at most VALUE_CHARS (handle.ts), else says how long it is and how to read it; a running cell's, whole.
 //
 // - What a call started: each shell the host reports created (`seen`) for a session's open call that runs
@@ -26,8 +26,9 @@
 //   call waits for its reap and says what it found. A reap owed by a server that went is done at the next
 //   start. A shell the host still reports itself is never on a lost handle's record, so it is never touched.
 //
-// - A running cell's row (handle.ts `isCell`) goes with the delivery of its letter, or its stop. A value it ended with
-//   stays in this instance's memory like any call's, so `get` still reads it; after a restart its id is unknown.
+// - A running cell's row (handle.ts `isCell`) goes with the delivery of its letter, or its stop. Until then it holds what
+//   the cell ended with (at most VALUE_BYTES), so a server that dies between the settle and the letter loses none of it.
+//   The value stays in this instance's memory like any call's, so `get` still reads it; after a restart its id is unknown.
 //
 // The registry opens only `call` and `land` (H8): no path here sends for an entry, a shell or a subagent.
 import { Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Predicate, Ref, Schema, Semaphore, Struct } from "effect"
@@ -240,7 +241,7 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const state = yield* current
           const told = letter.ids.flatMap((id) =>
-            Option.toArray(Option.flatMap(Handles.handleIn(state, id), (handle) => Option.map(Handles.toldOf(handle), withValue))),
+            Option.toArray(Option.flatMap(Handles.handleIn(state, id), (handle) => Option.map(Handles.toldOf(handle), (each) => withValue(each, Option.fromUndefinedOr(handle.value))))),
           )
           const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice").pipe(
             Effect.as("sent" as const),
@@ -399,10 +400,10 @@ export const layer = (config: Config) =>
           yield* FiberMap.remove(timers, session)
         })
 
-      /** A handle as its letter names it, with its call's value and record when this instance keeps them. */
-      const withValue = (told: Handles.Told): Handles.Told => {
+      /** A handle as its letter names it, with its value (this instance's, else the one its row holds, `stored`) and its call's record when this instance keeps it. */
+      const withValue = (told: Handles.Told, stored: Option.Option<Schema.Json>): Handles.Told => {
         const valued = Option.getOrElse(
-          Option.map(Option.flatMap(Option.fromNullishOr(values.get(told.id)), (kept) => encodedLength(kept.value)), (value) => ({ ...told, value })),
+          Option.map(Option.flatMap(Option.orElse(Option.map(Option.fromNullishOr(values.get(told.id)), (kept) => kept.value), () => stored), encodedLength), (value) => ({ ...told, value })),
           () => told,
         )
         return Option.match(Option.fromUndefinedOr(records.get(told.id)), { onNone: () => valued, onSome: (kept) => ({ ...valued, record: kept.record }) })
@@ -441,7 +442,7 @@ export const layer = (config: Config) =>
         const settled = (disposition: Handles.Disposition): Handles.Reading => ({
           state: "settled",
           disposition,
-          value: Option.getOrElse(Option.map(Option.fromNullishOr(values.get(handle.id)), (kept) => kept.value), () =>
+          value: Option.getOrElse(Option.orElse(Option.map(Option.fromNullishOr(values.get(handle.id)), (kept) => kept.value), () => Option.fromUndefinedOr(handle.value)), () =>
             Handles.Unavailable.make({ reason: `${handle.id}'s value is not kept: its server went, or it was past the bound` }),
           ),
         })
@@ -496,12 +497,16 @@ export const layer = (config: Config) =>
         settle: (ending) =>
           Effect.gen(function* () {
             const state = yield* current
+            let stored = Option.none<Schema.Json>()
             for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
-              for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed" || (ending.outcome === "lost" && Handles.isCell(handle)))
-                keep(state, handle.id, handle.session, ending.outcome, Option.match(Option.liftPredicate(handle, Handles.isCell), { onNone: () => value, onSome: () => viewed(ending, value) }))
+              for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed" || (ending.outcome === "lost" && Handles.isCell(handle))) {
+                const shown = Option.match(Option.liftPredicate(handle, Handles.isCell), { onNone: () => value, onSome: () => viewed(ending, value) })
+                keep(state, handle.id, handle.session, ending.outcome, shown)
+                stored = Option.filter(Option.some(shown), (each) => Handles.isCell(handle) && Option.exists(encodedLength(each), (text) => text.length <= VALUE_BYTES))
+              }
             for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
               for (const record of Option.toArray(Option.flatten(Option.fromUndefinedOr(ending.record)))) records.set(handle.id, { session: handle.session, record })
-            const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited", "routine"]) })
+            const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited", "routine"]), ...Option.match(stored, { onNone: () => ({}), onSome: (value) => ({ value }) }) })
             yield* run(Option.match(ending.to, { onNone: () => settle, onSome: (to) => ({ ...settle, to }) }))
           }),
         get: (sessionID, id) =>

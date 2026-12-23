@@ -149,6 +149,8 @@ export const Handle = Schema.Struct({
   line: Schema.optionalKey(Schema.Number),
   /** The cell's last source line. */
   lines: Schema.optionalKey(Schema.Number),
+  /** What a cell's end said, from its settle until its letter is known to have reached the session: its row goes with it. A call's value is never stored. */
+  value: Schema.optionalKey(Schema.Json),
   /** The call that line waits on, as its letter names it (`tools.slow`). */
   call: Schema.optionalKey(Schema.String),
   phase: Phase,
@@ -179,7 +181,8 @@ const Place = { line: Schema.optionalKey(Schema.Number), lines: Schema.optionalK
 export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number), ...Place })
 /** The open cell `id` is about to run line `line`; `call`: what that line waits on. */
 export const Line = Schema.TaggedStruct("Line", { id: Schema.String, line: Schema.Number, call: Schema.optionalKey(Schema.String) })
-export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String), awaited: Schema.optionalKey(Schema.Boolean), routine: Schema.optionalKey(Schema.Boolean) })
+/** The end of the open handle `id`; `value`: what a running cell's end says, stored with its row. */
+export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String), awaited: Schema.optionalKey(Schema.Boolean), routine: Schema.optionalKey(Schema.Boolean), value: Schema.optionalKey(Schema.Json) })
 /** The session's turn ended at `at` (its execution's end): the caps of the batches its turns left start (H12). */
 export const End = Schema.TaggedStruct("End", { session: Schema.String, at: Schema.Number })
 /** Take every settled, unclaimed handle of the session into one letter under `delivery`; `busy`: a turn of the session runs now (H9). */
@@ -221,7 +224,7 @@ export type Command =
 
 export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number), ...Place })
 export const Lined = Schema.TaggedStruct("Lined", { id: Schema.String, line: Schema.Number, call: Schema.optionalKey(Schema.String) })
-export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number, awaited: Schema.optionalKey(Schema.Boolean), routine: Schema.optionalKey(Schema.Boolean) })
+export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number, awaited: Schema.optionalKey(Schema.Boolean), routine: Schema.optionalKey(Schema.Boolean), value: Schema.optionalKey(Schema.Json) })
 export const TurnEnded = Schema.TaggedStruct("TurnEnded", { ids: Schema.Array(Schema.String), at: Schema.Number })
 /** The open calls `ids` were named still running in the cap letter `delivery`. */
 export const CapPassed = Schema.TaggedStruct("CapPassed", { ids: Schema.Array(Schema.String), delivery: Schema.String, mode: Mode, at: Schema.Number })
@@ -402,7 +405,7 @@ const settle = (state: State, command: typeof Settle.Type): ReadonlyArray<Event>
       if (command.disposition === "started") return when(handle.kind === "call", Handed.make({ id: command.id, to: command.to ?? "" }))
       // Only a success is routine, and an end that is not says nothing of how the row was opened.
       const quiet = command.routine === true && command.disposition === "succeeded"
-      return [Settled.make({ id: command.id, disposition: command.disposition, at: command.at, ...Struct.pick(command, ["awaited", ...Arr.filter(["routine" as const], () => quiet)]) })]
+      return [Settled.make({ id: command.id, disposition: command.disposition, at: command.at, ...Struct.pick(command, ["awaited", ...Arr.filter(["routine" as const], () => quiet), ...Arr.filter(["value" as const], () => isCell(handle))]) })]
     },
   })
 
@@ -645,7 +648,7 @@ const changedBy = (state: State, event: Event): State =>
     Settled: (settled) =>
       edited(moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))), settled.id, (handle) => ({
         ...Option.getOrElse(Option.map(Option.liftPredicate(handle, () => settled.disposition !== "lost"), untracked), () => handle),
-        ...Struct.pick(settled, ["awaited", "routine"]),
+        ...Struct.pick(settled, ["awaited", "routine", "value"]),
       })),
     TurnEnded: ({ ids, at }) => ids.reduce((next, id) => edited(next, id, (handle) => ({ ...handle, ended: at })), state),
     CapPassed: ({ ids, delivery, mode, at }) =>

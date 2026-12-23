@@ -123,6 +123,40 @@ describe("a running cell's row", () => {
     }).pipe(Effect.scoped),
   )
 
+  it.effect("a server that dies between a cell's settle and its letter, even one parked, loses none of the value: the next letter has it once, and it goes with the row", () =>
+    Effect.gen(function* () {
+      const { w, registry, next } = yield* started
+      const said = "the rest\nand the last value"
+      yield* registry.open(cell("c1"))
+      yield* registry.settle({ ...ended("c1", "succeeded", Option.some(`${said}${"x".repeat(50)}`)), view: (text) => text.slice(0, said.length) })
+      expect(Option.map(Option.fromUndefinedOr(w.handles.get("c1")), (row) => row.value)).toEqual(Option.some(said))
+      // Killed before its letter; the next server's meets an archived session, and the one after it sends.
+      w.sessions.archived?.add(SES)
+      const second = yield* next
+      yield* told
+      expect(texts(w)).toEqual([])
+      expect(yield* second.get(SES, "c1")).toEqual({ state: "settled", disposition: "succeeded", value: said })
+      w.sessions.archived?.clear()
+      yield* next
+      yield* told
+      expect(texts(w)).toHaveLength(1)
+      expect(texts(w)[0]).toContain("  the rest\n  and the last value")
+      expect(w.handles.size).toBe(0)
+      yield* next
+      yield* told
+      expect(texts(w)).toHaveLength(1)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("a call's value is never stored with its row", () =>
+    Effect.gen(function* () {
+      const { w, registry } = yield* started
+      yield* registry.open({ id: "h1", sessionID: SES, kind: "call", tool: Option.some("queue") })
+      yield* registry.settle(ended("h1", "succeeded", Option.some("a call's answer")))
+      expect(Option.exists(Option.fromUndefinedOr(w.handles.get("h1")), (row) => "value" in row)).toBe(false)
+    }).pipe(Effect.scoped),
+  )
+
   it.effect("a cell whose server was killed is told by its row's line; one settled lost says its words once", () =>
     Effect.gen(function* () {
       const { w, registry, next } = yield* started
