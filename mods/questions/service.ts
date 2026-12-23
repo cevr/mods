@@ -34,6 +34,8 @@ export class QuestionStore extends Context.Service<
     readonly replace: (sessionID: string, sheet: Sheet) => Effect.Effect<void>
     readonly remove: (sessionID: string) => Effect.Effect<void>
     readonly sessions: Effect.Effect<ReadonlyArray<string>>
+    /** Every session's sheet that reads. Asked often: a store answers it from memory while no sheet is written. */
+    readonly sheets: Effect.Effect<ReadonlyArray<readonly [string, Sheet]>>
   }
 >()("dotfiles-opencode/questions/QuestionStore") {}
 

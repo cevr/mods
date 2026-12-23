@@ -154,3 +154,46 @@ simulationTest(
     expect(map.has(reaskKeyOf(sid))).toBe(false)
   }),
 )
+
+// The tray's poll (server-reads-follow-events-not-timers): it asks for every sheet twice a second in each terminal,
+// and a sheet nobody wrote since is not read again, however many there are.
+test("every sheet, asked for again, costs one read; after a write by any copy, that sheet's reads and one more", async () => {
+  const measured = async (asked: number) => {
+    const entries = new Map<string, Schema.Json>()
+    const calls = { get: 0, scan: 0 }
+    const under = storage(entries)
+    const counted: Storage = {
+      ...under,
+      get: (key) => Effect.suspend(() => (calls.get++, under.get(key))),
+      scan: (options) => Effect.suspend(() => (calls.scan++, under.scan(options))),
+    }
+    const open = () => Effect.map(Layer.build(layer(counted)), Context.get(QuestionStore))
+    const sheetOf = (sessionID: string, question: string) => ({ next: 2, rows: [{ id: "q1", sessionID, question, header: undefined, options: [], assume: "a", askedAt: 1 }] })
+    return await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+      const [reader, writer] = [yield* open(), yield* open()]
+      for (let index = 0; index < asked; index++) yield* writer.writeIf(`ses_${index}`, sheetOf(`ses_${index}`, "Port?"), Option.none())
+      const cost = Effect.fn("cost")(function* (sheets: number) {
+        Object.assign(calls, { get: 0, scan: 0 })
+        const found = new Map(yield* reader.sheets)
+        const { get, scan } = calls
+        expect(found.size).toBe(sheets)
+        // What the kept sheets say is what the stored ones do.
+        for (const sessionID of yield* reader.sessions) expect(found.get(sessionID)).toEqual(yield* reader.read(sessionID))
+        return { get, scan }
+      })
+      yield* cost(asked)
+      const quiet = yield* cost(asked)
+      yield* writer.writeIf("ses_0", sheetOf("ses_0", "Which port?"), Option.some(1))
+      const written = yield* cost(asked)
+      yield* writer.remove("ses_1")
+      const removed = yield* cost(asked - 1)
+      // More writes than the count names: every sheet is listed again.
+      for (let index = 0; index < 40; index++) yield* writer.replace(`ses_${2 + (index % 3)}`, sheetOf(`ses_${2 + (index % 3)}`, `Port ${index}?`))
+      yield* cost(asked - 1)
+      return { quiet, written, removed }
+    })))
+  }
+  const few = await measured(10)
+  expect(await measured(300)).toEqual(few)
+  expect(few).toEqual({ quiet: { get: 1, scan: 0 }, written: { get: 3, scan: 0 }, removed: { get: 2, scan: 0 } })
+}, 60_000)

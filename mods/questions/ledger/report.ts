@@ -545,4 +545,5 @@ export const wrapStore = (
       yield* reportDiff(report, before, EMPTY)
     }),
     sessions: store.sessions,
+    sheets: store.sheets,
   })

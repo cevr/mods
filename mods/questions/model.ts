@@ -495,22 +495,17 @@ export const layer = Layer.effect(
     /** The open rows of `sessionIDs` that `pick` keeps, as questions, oldest first. */
     const reading = Effect.fn("QuestionsModel.reading")(function* (sessionIDs: ReadonlyArray<string>, pick: (rows: ReadonlyArray<Row>) => ReadonlyArray<Row>) {
       // Reading sends nothing: a recorded answer goes when it is given, again with the session's next answer, and at the plugin's start.
-      // Only the sessions that have a sheet are read: the tray asks for a whole family, hundreds of subagents
-      // of which a few asked, every two seconds and on every change.
-      const asked = new Set(yield* store.sessions)
-      const sheets = yield* Effect.forEach(
-        sessionIDs.filter((sessionID) => asked.has(sessionID)),
-        (sessionID) => store.read(sessionID).pipe(Effect.map(Option.some), Effect.orElseSucceed(Option.none<Sheet>)),
-      )
-      return sheets
-        .flatMap((sheet) => Option.toArray(sheet).flatMap((found) => pick(openOf(found.rows)).map(questionOf)))
+      // The store's kept sheets answer: the tray asks for a whole family, hundreds of subagents of which a few
+      // asked, every two seconds and on every change.
+      const asked = new Map(yield* store.sheets)
+      return sessionIDs
+        .flatMap((sessionID) => Option.toArray(Option.fromUndefinedOr(asked.get(sessionID))).flatMap((found) => pick(openOf(found.rows)).map(questionOf)))
         .toSorted((left, right) => left.askedAt - right.askedAt)
     })
 
     /** The refs of the open questions put to `by`, in every sheet. */
     const heldBy = Effect.fn("QuestionsModel.heldBy")(function* (by: string) {
-      const sheets = yield* Effect.forEach(yield* store.sessions, (sessionID) => store.read(sessionID).pipe(Effect.orElseSucceed(() => EMPTY)))
-      return sheets.flatMap((sheet) => openOf(sheet.rows).flatMap((row) => Arr.filter([refOf(row)], () => row.to === by)))
+      return (yield* store.sheets).flatMap(([, sheet]) => openOf(sheet.rows).flatMap((row) => Arr.filter([refOf(row)], () => row.to === by)))
     })
 
     const answer = Effect.fn("QuestionsModel.answer")(function* (
@@ -549,12 +544,7 @@ export const layer = Layer.effect(
       const now = yield* Clock.currentTimeMillis
       // Never during the rest: a question due in it is put again once, at the first pass after it.
       if (rest(now).on) return []
-      const sheets = yield* Effect.forEach(yield* store.sessions, (sessionID) =>
-        store.read(sessionID).pipe(
-          Effect.map((sheet) => ({ sessionID, sheet })),
-          Effect.orElseSucceed(() => ({ sessionID, sheet: EMPTY })),
-        ),
-      )
+      const sheets = (yield* store.sheets).map(([sessionID, sheet]) => ({ sessionID, sheet }))
       // Only a sheet with a question past due reads the sources: most passes read nothing but the sheets.
       const due = sheets.filter(({ sheet }) => ownersOf(ownOf(sheet.rows)).some(pastDue(now))).map(({ sessionID }) => sessionID)
       if (due.length === 0) return []
@@ -602,8 +592,7 @@ export const layer = Layer.effect(
 
     /** The open rows put to a session, of every sheet, with their sheet's session. */
     const heldRows = Effect.gen(function* () {
-      const sheets = yield* Effect.forEach(yield* store.sessions, (sessionID) => store.read(sessionID).pipe(Effect.orElseSucceed(() => EMPTY)))
-      return sheets.flatMap((sheet) => heldOf(openOf(sheet.rows)))
+      return (yield* store.sheets).flatMap(([, sheet]) => heldOf(openOf(sheet.rows)))
     })
 
     const putBlocking = Effect.fn("QuestionsModel.putBlocking")(function* (

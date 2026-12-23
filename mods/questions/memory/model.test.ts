@@ -392,7 +392,7 @@ describe("QuestionsModel", () => {
     expect(changed).toEqual(["ses_a", "ses_a"])
   })
 
-  test("reading a large family's questions reads only the sheets of the sessions that asked", async () => {
+  test("reading a large family's questions asks the store once, for the sheets it keeps, and reads no session's sheet", async () => {
     const { run, sheets } = rig()
     await run((model) => model.ask("ses_a", { questions: [port] }))
     const reads: Array<string> = []
@@ -403,6 +403,7 @@ describe("QuestionsModel", () => {
         return {
           ...inner,
           read: (sessionID: string) => Effect.sync(() => void reads.push(sessionID)).pipe(Effect.andThen(inner.read(sessionID))),
+          sheets: Effect.sync(() => void reads.push("every sheet")).pipe(Effect.andThen(inner.sheets)),
         }
       }),
     ).pipe(Layer.provide(MemoryStore.layer(sheets)))
@@ -416,6 +417,6 @@ describe("QuestionsModel", () => {
     const family = ["ses_a", ...Array.from({ length: 500 }, (_, at) => `ses_child_${at}`)]
     const open = await Effect.runPromise(QuestionsModel.use((model) => model.open(family)).pipe(Effect.provide(layer)))
     expect(open.map((question) => question.id)).toEqual(["q1"])
-    expect(reads).toEqual(["ses_a"])
+    expect(reads).toEqual(["every sheet"])
   })
 })

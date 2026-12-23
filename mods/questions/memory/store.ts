@@ -1,7 +1,7 @@
 // Sheets held in memory: each session's sheet, or why it cannot be read. The
 // model's tests and the plugin's seam test use it. A write is conditional on
 // the rev read, as the fork's storage `setIf` is (opencode/store.ts).
-import { Effect, Equal, Layer, Option } from "effect"
+import { Array as Arr, Effect, Equal, Layer, Option } from "effect"
 import { EMPTY, type Sheet } from "../question.ts"
 import { QuestionStore, QuestionsUnreadable } from "../service.ts"
 
@@ -45,4 +45,6 @@ export const layer = (memory: MemorySheets) =>
         memory.sheets.delete(sessionID)
       }),
     sessions: Effect.sync(() => [...new Set([...memory.sheets.keys(), ...memory.broken.keys()])]),
+    sheets: Effect.sync(() =>
+      [...memory.sheets].flatMap(([sessionID, sheet]) => Arr.filter([[sessionID, { ...sheet, rev: Option.getOrElse(revOf(memory, sessionID), () => 0) }] as const], () => !memory.broken.has(sessionID)))),
   })

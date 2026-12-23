@@ -29,8 +29,15 @@
 // - When `reask:<id>` is absent, any inline `lastAskedAt` / `asks` on
 //   `session:<id>` (from a pre-sidecar candidate store) is kept; an
 //   installed-only sheet has neither and reads unchanged.
+//
+// `sheets` answers from memory. Every write of a sheet also counts itself in the
+// key `changes`, which names the last RECENT sessions written, so a reader of
+// every sheet (the tray, twice a second in each terminal) reads that one key, and
+// then only the sheets written since it last looked: whoever wrote them, another
+// directory's copy or another server. `read` stays a read of the stored sheet: a
+// decision is made on that.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Array as Arr, Effect, Layer, Option, Predicate, Record as Rec, Schema } from "effect"
+import { Array as Arr, Effect, Layer, Option, Predicate, Record as Rec, Schema, Semaphore } from "effect"
 import type { Ancestry } from "../ancestry.ts"
 import { EMPTY, type Kept, type Row, Sheet } from "../question.ts"
 import { QuestionStore, QuestionsUnreadable } from "../service.ts"
@@ -53,6 +60,11 @@ export const REASK_PREFIX = "reask:"
 /** How many keys one scan asks for. */
 export const PAGE = 200
 
+/** The count of the sheets' writes, and the sessions of the last RECENT of them, the newest last. */
+export const CHANGES = "changes"
+const RECENT = 32
+const Changes = Schema.Struct({ rev: Schema.Number, recent: Schema.Array(Schema.String) })
+
 export const keyOf = (sessionID: string) => `${PREFIX}${sessionID}`
 export const reaskKeyOf = (sessionID: string) => `${REASK_PREFIX}${sessionID}`
 
@@ -71,6 +83,7 @@ type ReaskSidecar = typeof ReaskSidecar.Type
 
 const decode = Schema.decodeUnknownEffect(Sheet)
 const decodeReask = Schema.decodeUnknownEffect(ReaskSidecar)
+const decodeChanges = Schema.decodeUnknownOption(Changes)
 const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number }))
 
 /** An ancestry's JSON, with no `undefined` left in. */
@@ -218,9 +231,29 @@ const jsonOf = (sheet: Sheet, rev: number): Schema.Json => {
   })
 }
 
-export const layer = (storage: Storage) =>
-  Layer.succeed(QuestionStore, {
-    read: (sessionID) =>
+export const layer = (storage: Storage) => {
+  const changes = Effect.map(storage.get(CHANGES), (value) => Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(value), decodeChanges), () => ({ rev: 0, recent: [] })))
+  /** Count a write of `sessionID`'s sheet, after it: a reader that sees the count sees the write. */
+  const changed = (sessionID: string) =>
+    Effect.gen(function* () {
+      while (true) {
+        const { rev, recent } = yield* changes
+        const next = { rev: rev + 1, recent: [...recent, sessionID].slice(-RECENT) }
+        if (yield* rev === 0 ? storage.setIf(CHANGES, next) : storage.setIf(CHANGES, next, rev)) return
+        yield* Effect.yieldNow
+      }
+    })
+  const sessions = Effect.gen(function* () {
+    const found: Array<string> = []
+    let after: string | undefined
+    do {
+      const page = yield* storage.scan({ prefix: PREFIX, ...(after === undefined ? {} : { after }), limit: PAGE })
+      for (const entry of page.entries) found.push(entry.key.slice(PREFIX.length))
+      after = page.next
+    } while (after !== undefined)
+    return found
+  })
+  const read = (sessionID: string): Effect.Effect<Sheet, QuestionsUnreadable> =>
       storage.get(keyOf(sessionID)).pipe(
         Effect.flatMap((value) =>
           value === undefined
@@ -231,7 +264,12 @@ export const layer = (storage: Storage) =>
                 Effect.flatMap((sheet) => withReask(storage, sessionID, sheet)),
               ),
         ),
-      ),
+      )
+  /** The sheets that read, by session, as of the write counted `rev`; -1: none read yet. */
+  const seen = { rev: -1, sheets: new Map<string, Sheet>() }
+  const looking = Semaphore.makeUnsafe(1)
+  return Layer.succeed(QuestionStore, {
+    read,
     writeIf: (sessionID, sheet, rev) =>
       Effect.gen(function* () {
         const wrote = yield* Option.match(rev, {
@@ -240,8 +278,9 @@ export const layer = (storage: Storage) =>
         })
         if (!wrote) return false
         yield* writeReask(storage, sessionID, reaskRowsOf(sheet))
+        yield* changed(sessionID)
         return true
-      }),
+      }).pipe(Effect.uninterruptible),
     replace: (sessionID, sheet) =>
       Effect.gen(function* () {
         const key = keyOf(sessionID)
@@ -255,19 +294,32 @@ export const layer = (storage: Storage) =>
           onNone: () => Effect.andThen(storage.remove(key), storage.setIf(key, payload)),
         })
         yield* writeReask(storage, sessionID, reaskRowsOf(sheet))
+        yield* changed(sessionID)
+      }).pipe(Effect.uninterruptible),
+    remove: (sessionID) => 
+      storage.remove(keyOf(sessionID)).pipe(Effect.andThen(storage.remove(reaskKeyOf(sessionID))), Effect.andThen(changed(sessionID)), Effect.uninterruptible),
+    sessions,
+    sheets: Semaphore.withPermit(
+      looking,
+      Effect.gen(function* () {
+        const now = yield* changes
+        const since = now.rev - seen.rev
+        if (since === 0) return [...seen.sheets]
+        const listed = seen.rev < 0 || since < 0 || since > now.recent.length
+        const written = listed ? yield* sessions : Arr.dedupe(now.recent.slice(-since))
+        const found = yield* Effect.forEach(written, (sessionID) => Effect.map(Effect.option(read(sessionID)), (sheet) => [sessionID, sheet] as const))
+        if (listed) seen.sheets.clear()
+        for (const [sessionID, sheet] of found)
+          Option.match(Option.filter(sheet, (each) => each !== EMPTY), {
+            onNone: () => void seen.sheets.delete(sessionID),
+            onSome: (each) => void seen.sheets.set(sessionID, each),
+          })
+        seen.rev = now.rev
+        return [...seen.sheets]
       }),
-    remove: (sessionID) => Effect.andThen(storage.remove(keyOf(sessionID)), storage.remove(reaskKeyOf(sessionID))),
-    sessions: Effect.gen(function* () {
-      const found: Array<string> = []
-      let after: string | undefined
-      do {
-        const page = yield* storage.scan({ prefix: PREFIX, ...(after === undefined ? {} : { after }), limit: PAGE })
-        for (const entry of page.entries) found.push(entry.key.slice(PREFIX.length))
-        after = page.next
-      } while (after !== undefined)
-      return found
-    }),
+    ),
   })
+}
 
 /** A fork whose storage has no `setIf` (older than this plugin): the plugin does not start, and says why. */
 export class NoConditionalWrite extends Schema.TaggedError<NoConditionalWrite>()("NoConditionalWrite", { message: Schema.String }) {}
