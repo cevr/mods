@@ -115,7 +115,8 @@ A copy of the bindings per cell would lose writes.
 - *An idle session's worker is not stopped while a cell runs in it*, on either engine. The idle time counts from the last call or
   the last cell's end, whichever is later. So a cell that waits for good keeps its worker; `handles.list` shows it, and H12's
   cap names it once.
-- *Planned stop for another reason* (a plugin reload under the same server). Psychoscript saves first, parks every cell that
+- *Planned stop for another reason*: one of the worker alone, the plugin that owns it living on. (A plugin reload is none: it ends
+  the calls too, so each cell is lost, on either engine.) Psychoscript saves first, parks every cell that
   stands where the save has it, and the next worker resumes it there with its call's answer. Bun cannot save a running cell
   (a promise is not data): each is **lost**.
 - *Crash of the worker.* On psychoscript a cell that has not moved since the last save is parked likewise; one that moved is
