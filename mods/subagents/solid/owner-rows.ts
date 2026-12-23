@@ -154,7 +154,7 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
     /** Whether `session` belongs to this family's root: the root itself, or one of its sessions the family list lacks. */
     const ofThisRoot = (session: string) =>
       Option.exists(Option.fromUndefinedOr(children[0]), (child) => reads.session.root(session) === reads.session.root(child))
-    const unsettled = (child: string) => !Option.exists(Option.fromUndefinedOr(shown.get(child)), ({ lifecycle }) => SETTLED.has(lifecycle.kind))
+    const unsettled = (child: string) => !Option.exists(Option.flatMap(Option.fromUndefinedOr(shown.get(child)), ({ lifecycle }) => Option.fromUndefinedOr(lifecycle)), ({ kind }) => SETTLED.has(kind))
     const mark = (child: string) => {
       if (family.has(child)) pending.add(child)
     }
