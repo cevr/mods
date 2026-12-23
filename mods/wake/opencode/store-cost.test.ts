@@ -126,6 +126,33 @@ describe("the wake store's lists are bounded", () => {
       expect(view(after)).toEqual(view(stateOf(yield* other.handles)))
     }).pipe(Effect.scoped))
 
+  it.effect("a write decodes the stored stamp once, however many changes it names", () =>
+    Effect.gen(function* () {
+      const host = fork()
+      const seen = { keys: 0 }
+      /** The stamp as stored, each `key` its changes name counted as it is read. */
+      const watched = (stamp: Store.Stamp) => ({
+        rev: stamp.rev,
+        recent: stamp.recent.map(({ n, key }) => ({
+          n,
+          get key() {
+            seen.keys += 1
+            return key
+          },
+        })),
+      })
+      const full = Array.from({ length: Store.RECENT }).reduce<Store.Stamp>((stamp) => Store.stamped(Option.some(stamp), `${Store.HANDLE}${handle(1).id}`), { rev: 0, recent: [] })
+      Store.stamped(Option.some(watched(full)), Store.HANDLE)
+      const once = seen.keys
+      expect(once).toBeGreaterThanOrEqual(Store.RECENT)
+      seen.keys = 0
+      host.rows.set(Store.STAMP, toText(full))
+      const one = yield* storeOn({ ...host.storage, get: (key) => Effect.map(host.storage.get(key), (value) => Option.getOrElse(Option.map(Option.liftPredicate(key, (asked) => asked === Store.STAMP), () => watched(full)), () => value)) })
+      yield* one.writeHandle(handle(1))
+      expect(seen.keys).toBe(once)
+      expect(fromText(host.rows.get(Store.STAMP) ?? "null")).toMatchObject({ rev: full.rev + 1 })
+    }).pipe(Effect.scoped))
+
   it.effect("a copy that fell behind more than the stamp names reads whole again, and sees every change", () =>
     Effect.gen(function* () {
       const host = fork()
