@@ -186,3 +186,56 @@ describe("the status", () => {
     expect(status(state, T0 + 1, DEFAULT_RULES).find((account) => account.credentialID === "a")?.load).toBe(0.25)
   })
 })
+
+// The law of a busy pool (server-reads-follow-events-not-timers): a request asks for the accounts several times, so
+// what it asks is worked out once for a state and stands until a mark or a step of it lapses, saying what a fresh
+// reading of the same state says at every time.
+describe("the accounts, asked again", () => {
+  const MINUTE = 60_000
+  const stateOf = (seed: number) => {
+    let state = seed
+    const next = (below: number) => (state = (state * 16_807) % 2_147_483_647) % below
+    const login = () => ["a", "b", "c"][next(3)]!
+    const mark = () => ({ credentialID: login(), at: T0 - next(120) * MINUTE, ...(next(3) === 0 ? { lifeMs: 5 * MINUTE } : {}) })
+    const marks = (count: number) => Object.fromEntries(Array.from({ length: count }, () => [`s${next(60)}`, mark()]))
+    return {
+      ...pool(),
+      credentials: ["a", "b", "c"],
+      recent: marks(40),
+      runs: marks(10),
+      steps: Array.from({ length: 50 }, () => ({ at: T0 - next(400) * MINUTE, sessionID: `s${next(60)}`, credentialID: login(), cost: next(5) / 10 })).toSorted((left, right) => left.at - right.at),
+    }
+  }
+
+  test("say at every time what a fresh reading of the same state says", () => {
+    for (let seed = 1; seed <= 20; seed++) {
+      const state = stateOf(seed)
+      // Forward, then back to a time already passed.
+      for (const minute of [0, 1, 2, 5, 9, 14, 30, 59, 60, 61, 120, 299, 300, 400, 3]) {
+        const now = T0 + minute * MINUTE
+        for (const rules of [DEFAULT_RULES, { cacheLifeMs: HOUR }]) {
+          expect(status(state, now, rules)).toEqual(status(structuredClone(state), now, rules))
+          for (const session of ["s1", "s2", "new"]) expect(rank(state, session, now, rules)).toEqual(rank(structuredClone(state), session, now, rules))
+        }
+      }
+    }
+  })
+
+  test("read each session's mark once for a state, not once an ask", () => {
+    const counted = (sessions: number) => {
+      let reads = 0
+      const recent = {}
+      for (let index = 0; index < sessions; index++)
+        Object.defineProperty(recent, `s${index}`, { enumerable: true, get: () => (reads++, { credentialID: "a", at: T0 }) })
+      const state = { ...pool(), recent }
+      status(state, T0, DEFAULT_RULES)
+      const first = reads
+      for (let ask = 1; ask <= 20; ask++) {
+        status(state, T0 + ask, DEFAULT_RULES)
+        rank(state, "new", T0 + ask, DEFAULT_RULES)
+      }
+      return { first, again: reads - first }
+    }
+    expect(counted(3_000)).toEqual({ first: 3_000, again: 0 })
+  })
+})

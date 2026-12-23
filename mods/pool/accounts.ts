@@ -239,15 +239,75 @@ const freshReading = (state: AccountPoolState, credentialID: string, now: number
 const noRoom = (reading: QuotaReading | undefined): boolean =>
   reading !== undefined && reading.windows.some((window) => window.name === "5h" && window.utilization >= FIVE_HOUR_SHARE)
 
-/** Each session whose run, or cache, is on an account now. */
-const liveSessions = (state: AccountPoolState, now: number, rules: Rules): Map<string, string> => {
-  const where = new Map<string, string>()
-  for (const [sessionID, mark] of Object.entries(state.recent))
-    if (cacheLives(rules, mark, now)) where.set(sessionID, mark.credentialID)
-  for (const [sessionID, mark] of Object.entries(state.runs))
-    if (now - mark.at < PIN_IDLE_MS) where.set(sessionID, mark.credentialID)
-  return where
+/** What was worked out from a part of the state at `from`, which stands until `until`: the first of its marks or steps to lapse. */
+interface Standing<A> {
+  readonly from: number
+  readonly until: number
+  readonly answer: A
 }
+/**
+ * `work` of a part of the state, kept while that part is the same object and nothing in it has lapsed: every request
+ * asks several times, of every session and step the pool still holds, and most asks find the part as it was.
+ */
+const standingOver = <K extends object, A>(work: (part: K, now: number, lapses: (at: number) => void) => A) => {
+  const kept = new WeakMap<K, Standing<A>>()
+  return (part: K, now: number): A => {
+    const held = kept.get(part)
+    if (held !== undefined && held.from <= now && now < held.until) return held.answer
+    let until = Number.POSITIVE_INFINITY
+    const answer = work(part, now, (at) => {
+      until = Math.min(until, at)
+    })
+    kept.set(part, { from: now, until, answer })
+    return answer
+  }
+}
+
+interface Live {
+  readonly where: ReadonlyMap<string, string>
+  /** How many of them each account has. */
+  readonly counts: ReadonlyMap<string, number>
+}
+/** By the runs, the pool's default cache life and the caches: a new object of either is worked out anew. */
+const liveOver = new WeakMap<AccountPoolState["runs"], Map<number, (recent: AccountPoolState["recent"], now: number) => Live>>()
+/** Each session whose run, or cache, is on an account now. */
+const liveSessions = (state: AccountPoolState, now: number, rules: Rules): Live => {
+  const byLife = liveOver.get(state.runs) ?? new Map<number, (recent: AccountPoolState["recent"], now: number) => Live>()
+  liveOver.set(state.runs, byLife)
+  const work = byLife.get(rules.cacheLifeMs) ?? standingOver((recent: AccountPoolState["recent"], now, lapses) => {
+    const where = new Map<string, string>()
+    for (const [sessionID, mark] of Object.entries(recent))
+      if (cacheLives(rules, mark, now)) {
+        where.set(sessionID, mark.credentialID)
+        lapses(mark.at + (mark.lifeMs ?? rules.cacheLifeMs))
+      }
+    for (const [sessionID, mark] of Object.entries(state.runs))
+      if (now - mark.at < PIN_IDLE_MS) {
+        where.set(sessionID, mark.credentialID)
+        lapses(mark.at + PIN_IDLE_MS)
+      }
+    const counts = new Map<string, number>()
+    for (const account of where.values()) counts.set(account, (counts.get(account) ?? 0) + 1)
+    return { where, counts }
+  })
+  byLife.set(rules.cacheLifeMs, work)
+  return work(state.recent, now)
+}
+
+/** The steps of the last 5 hours: what each account, and all of them, spent, and the sessions that spent. */
+const recentLoad = standingOver((steps: AccountPoolState["steps"], now, lapses) => {
+  const loads = new Map<string, number>()
+  const sessions = new Set<string>()
+  let spent = 0
+  for (const step of steps)
+    if (now - step.at < WINDOW_MS) {
+      lapses(step.at + WINDOW_MS)
+      loads.set(step.credentialID, (loads.get(step.credentialID) ?? 0) + step.cost)
+      spent += step.cost
+      if (step.cost > 0) sessions.add(step.sessionID)
+    }
+  return { loads, spent, sessions: sessions.size }
+})
 
 const PENDING_PREFIX = "\u0000pending-launch:"
 
@@ -329,17 +389,15 @@ export const rank = (
 ): ReadonlyArray<string> => {
   const [first, ...others] = state.credentials
   if (first === undefined) return []
-  const steps = state.steps.filter((step) => now - step.at < WINDOW_MS)
-  const spent = steps.reduce((total, step) => total + step.cost, 0)
-  const sessions = new Set(steps.filter((step) => step.cost > 0).map((step) => step.sessionID)).size
-  const where = liveSessions(state, now, rules)
+  const { loads, spent, sessions } = recentLoad(state.steps, now)
+  const { where, counts } = liveSessions(state, now, rules)
   const slot = (credentialID: string): PlacementSlot<string> => {
     const reading = freshReading(state, credentialID, now)
     const weekly = reading?.windows.find((window) => window.name === "7d")
     return {
       slot: credentialID,
-      load: steps.filter((step) => step.credentialID === credentialID).reduce((total, step) => total + step.cost, 0),
-      live: [...where].filter(([session, account]) => session !== sessionID && account === credentialID).length,
+      load: loads.get(credentialID) ?? 0,
+      live: (counts.get(credentialID) ?? 0) - Number(where.get(sessionID) === credentialID),
       held: held(state, credentialID, now),
       noRoom: noRoom(reading),
       ...(weekly?.resetAt === undefined ? {} : { weeklyResetAt: weekly.resetAt, weeklyUsed: weekly.utilization }),
@@ -417,11 +475,8 @@ export const sessionAccount = (
 
 /** Each account as the status method reports it. */
 export const status = (state: AccountPoolState, now: number, rules: Rules): ReadonlyArray<AccountStatus> => {
-  // One pass over the steps and the sessions, not one per account.
-  const loads = new Map<string, number>()
-  for (const step of state.steps) if (now - step.at < WINDOW_MS) loads.set(step.credentialID, (loads.get(step.credentialID) ?? 0) + step.cost)
-  const lives = new Map<string, number>()
-  for (const account of liveSessions(state, now, rules).values()) lives.set(account, (lives.get(account) ?? 0) + 1)
+  const { loads } = recentLoad(state.steps, now)
+  const { counts: lives } = liveSessions(state, now, rules)
   return state.credentials.map((credentialID) => {
     const hold = state.holds[credentialID]
     const reading = state.readings[credentialID]
