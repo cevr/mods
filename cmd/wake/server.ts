@@ -64,6 +64,9 @@ import * as Registry from "@dotfiles/opencode-wake/registry"
 import * as OpenCodeAutomations from "@dotfiles/opencode-wake/opencode/automations"
 import * as OpenCodeCourier from "@dotfiles/opencode-wake/opencode/courier"
 import * as OpenCodeEnds from "@dotfiles/opencode-wake/opencode/ends"
+import * as OpenCodeHeld from "@dotfiles/opencode-wake/opencode/held"
+import * as OpenCodeInbox from "@dotfiles/opencode-wake/opencode/inbox"
+import * as OpenCodeWaits from "@dotfiles/opencode-wake/opencode/waits"
 import * as OpenCodeOpener from "@dotfiles/opencode-wake/opencode/opener"
 import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
 import * as ProcessChecks from "@dotfiles/opencode-wake/process/checks"
@@ -345,12 +348,15 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       const baseRunner = Context.get(builtExternals, Runner)
       const wrappedCourier = Courier.of({
         ...baseCourier,
-        deliver: (sessionID, delivery, letter, resume) =>
+        deliver: (sessionID, delivery, letter, resume, joins) =>
           attachJobEndRecord(sessionID, delivery, letter, baseRunner, sequencer.next).pipe(
-            Effect.flatMap((enriched) => baseCourier.deliver(sessionID, delivery, enriched, resume)),
+            Effect.flatMap((enriched) => baseCourier.deliver(sessionID, delivery, enriched, resume, joins)),
           ),
       })
       const providedExternals = Layer.succeedContext(Context.add(builtExternals, Courier, wrappedCourier))
+      const held = OpenCodeHeld.make()
+      const inboxes = OpenCodeInbox.make()
+      yield* OpenCodeInbox.install(ctx, inboxes)
       const services = yield* Layer.build(
         Layer.merge(
           Model.layer({
@@ -363,8 +369,10 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             server: server.id,
             location: ctx.location.directory,
             live: server.live,
-            busy: OpenCodeCourier.busyOf(ctx),
-            turn: OpenCodeCourier.turnOf(ctx),
+            queued: inboxes.queued,
+            held: (session) => held.holding.has(session),
+            busy: held.busy(OpenCodeCourier.busyOf(ctx)),
+            turn: held.turn(OpenCodeCourier.turnOf(ctx)),
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
             processes: HandleProcesses.processes,
           }),
@@ -372,6 +380,8 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       )
       const wakes = Context.get(services, Model.WakesModel)
       const registry = Context.get(services, Registry.Registry)
+      // Which shell a running cell waits on.
+      const waitedOn = yield* OpenCodeWaits.install(ctx, registry)
       const turnEnded = (sessionID: string) => Clock.currentTimeMillis.pipe(Effect.flatMap((at) => registry.ended(sessionID, at)), Effect.ignoreCause)
 
       yield* ctx.tool.transform((editor) => {
@@ -441,6 +451,9 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       // A shell's end a call took in a turn that ended before any request read it is told as the turn ends.
       yield* OpenCodeEnds.install(ctx)
 
+      // A subagent whose cell runs on hands back once that cell is told, not before.
+      yield* OpenCodeHeld.install(ctx, held, inboxes, registry)
+
       // A compaction takes a session's calls out of every later read: each end a call of it holds is settled by the
       // call's part in the view it replaces, before it goes.
       yield* ctx.session.hook("compaction", (event) =>
@@ -471,6 +484,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
               "session.execution.succeeded",
               "session.execution.failed",
               "shell.created",
+              "shell.exited",
             ],
           })
           .pipe(
@@ -497,7 +511,9 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
                 return wakes.answered(event.data.sessionID, { id: event.data.id, message: event.data.assistantMessageID }, "failed").pipe(Effect.ignoreCause)
               // A shell a kept call started is recorded on its handle, so a lost or cancelled call's reap finds it.
               case "shell.created":
-                return Option.match(seenOf(event.data.info), { onNone: () => Effect.void, onSome: (shell) => registry.seen(shell).pipe(Effect.ignoreCause) })
+                return Option.match(seenOf(event.data.info), { onNone: () => Effect.void, onSome: (shell) => registry.seen(shell).pipe(Effect.andThen(waitedOn(shell)), Effect.ignoreCause) })
+              case "shell.exited":
+                return registry.shellOver(event.data.id).pipe(Effect.ignoreCause)
               case "session.revert.committed":
               case "session.moved":
                 return wakes.recheckOwner(event.data.sessionID).pipe(Effect.ignoreCause)
@@ -551,14 +567,15 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             ),
           jobs: (input) =>
             Schema.decodeUnknownEffect(SessionAsk)(input).pipe(
-              Effect.flatMap(({ sessionID }) => wakes.board(sessionID)),
+              Effect.flatMap(({ sessionID }) => Effect.zipWith(wakes.board(sessionID), registry.list(sessionID), (board, handles) => ({ ...board, cells: Handles.runningCells(handles) }))),
               Effect.map((answer): Board => ({ ...answer, complete: true, covers: "host" })),
               Effect.catch(() => Clock.currentTimeMillis.pipe(Effect.map((now): Board => ({ now, jobs: [] })))),
             ),
           kill: (input) =>
             Schema.decodeUnknownEffect(CancelAsk)(input).pipe(
               Effect.mapError((error) => ({ reason: `not a kill: ${error.message}` })),
-              Effect.flatMap(({ sessionID, id }) => wakes.stop(sessionID, id)),
+              // A running cell is stopped as `tools.handles.cancel` stops it; any other id is a job's.
+              Effect.flatMap(({ sessionID, id }) => Effect.flatMap(registry.cancel(sessionID, id), (cancelled) => Effect.asVoid(Effect.when(wakes.stop(sessionID, id), Effect.succeed(!cancelled))))),
               Effect.map((): Killed => ({ outcome: "killed" })),
               Effect.catch((failure) => Effect.succeed<Killed>({ outcome: "refused", reason: failure.reason })),
             ),

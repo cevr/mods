@@ -13,6 +13,8 @@ export interface Received {
   readonly id: string
   readonly letter: Letter
   readonly resume: boolean
+  /** The turn starting then was to read it. */
+  readonly joins?: boolean
 }
 
 export interface Started {
@@ -59,14 +61,14 @@ export const layer = (memory: MemorySessions) =>
   Layer.succeed(Courier, {
     newDelivery: mint(memory, "msg_"),
     newSession: mint(memory, "ses_"),
-    deliver: (sessionID, delivery, letter, resume) =>
+    deliver: (sessionID, delivery, letter, resume, joins = false) =>
       Effect.suspend(() => {
         const inbox = memory.inboxes.get(sessionID)
         const refusing = memory.refusing.get(sessionID)
         if (inbox === undefined) return Effect.fail(new DeliveryRefused({ sessionID, message: `no session ${sessionID}`, gone: true }))
         if (memory.archived?.has(sessionID) === true) return Effect.fail(new DeliveryRefused({ sessionID, message: `Session ${sessionID} is archived`, gone: false, archived: true }))
         if (refusing !== undefined) return Effect.fail(new DeliveryRefused({ sessionID, message: refusing, gone: false }))
-        if (!inbox.some((message) => message.id === delivery)) inbox.push({ id: delivery, letter, resume })
+        if (!inbox.some((message) => message.id === delivery)) inbox.push({ id: delivery, letter, resume, ...(joins && { joins }) })
         return Effect.void
       }),
     start: ({ sessionID, directory, delivery, text }) =>

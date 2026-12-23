@@ -250,7 +250,7 @@ describe("a running cell's row", () => {
       yield* registry.ended(SES, 2)
       yield* TestClock.adjust(Handles.CAP_MS + 2)
       expect(texts(w)).toHaveLength(1)
-      expect(texts(w)[0]).toContain("- c1 call continuation `Start the run`: still running after 10 min")
+      expect(texts(w)[0]).toContain("- c1 call continuation `Start the run` (a cell; it holds this session's kernel worker until it ends or is cancelled): still running after 10 min")
       yield* registry.settle({ ...ended("c1", "succeeded"), routine: true })
       yield* told
       expect((w.sessions.inboxes.get(SES) ?? []).map((each) => each.resume)).toEqual([true, false])

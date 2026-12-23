@@ -153,6 +153,8 @@ export const Handle = Schema.Struct({
   value: Schema.optionalKey(Schema.Json),
   /** The call that line waits on, as its letter names it (`tools.slow`). */
   call: Schema.optionalKey(Schema.String),
+  /** The host's shell a running cell waits on. The host tells that shell's end itself: a cell lost with its server is told with it. */
+  shell: Schema.optionalKey(Process),
   phase: Phase,
 })
 export type Handle = typeof Handle.Type
@@ -201,6 +203,8 @@ export const Retired = Schema.TaggedStruct("Retired", { owner: Schema.String, at
 export const Forget = Schema.TaggedStruct("Forget", { session: Schema.String })
 /** A process the open call `id` started: recorded, so its end or its reap can find it. */
 export const Track = Schema.TaggedStruct("Track", { id: Schema.String, process: Process })
+/** The shell the running cell `id` waits on; none once its call answered, or once a lost cell's shell ended. */
+export const Await = Schema.TaggedStruct("Await", { id: Schema.String, shell: Schema.optionalKey(Process) })
 /** The reap of a lost or cancelled handle's processes found `outcome`. */
 export const Reaping = Schema.TaggedStruct("Reaping", { id: Schema.String, outcome: Reap })
 
@@ -218,6 +222,7 @@ export type Command =
   | typeof Retired.Type
   | typeof Forget.Type
   | typeof Track.Type
+  | typeof Await.Type
   | typeof Reaping.Type
 
 // ── Events ──
@@ -236,6 +241,7 @@ export const Cancelled = Schema.TaggedStruct("Cancelled", { id: Schema.String })
 export const Handed = Schema.TaggedStruct("Handed", { id: Schema.String, to: Schema.String })
 export const Forgotten = Schema.TaggedStruct("Forgotten", { session: Schema.String })
 export const Tracked = Schema.TaggedStruct("Tracked", { id: Schema.String, process: Process })
+export const Awaited = Schema.TaggedStruct("Awaited", { id: Schema.String, shell: Schema.optionalKey(Process) })
 export const Reaped = Schema.TaggedStruct("Reaped", { id: Schema.String, outcome: Reap })
 
 export type Event =
@@ -252,6 +258,7 @@ export type Event =
   | typeof Handed.Type
   | typeof Forgotten.Type
   | typeof Tracked.Type
+  | typeof Awaited.Type
   | typeof Reaped.Type
 
 // ── Deciding ──
@@ -295,6 +302,10 @@ const isLive = (handle: Handle) =>
 
 /** Whether the row is a running cell's: it was opened with a line. */
 export const isCell = (handle: Handle) => Option.isSome(Option.fromNullishOr(handle.line))
+
+/** Whether the lost cell's letter waits for the end of the shell it waited on. */
+const waitsForShell = (handle: Handle) =>
+  isCell(handle) && Option.isSome(Option.fromNullishOr(handle.shell)) && handle.phase._tag === "Settled" && handle.phase.disposition === "lost"
 
 /** Whether the row goes: a cell's, once nothing is owed of it (its letter reached the session, or it was stopped). No other row does. */
 const isOver = (handle: Handle) => isCell(handle) && !isLive(handle)
@@ -376,10 +387,10 @@ export const dropped = (state: State, id: string): State =>
     },
   })
 
-/** A session's settled handles, each with its settle; a lost one waits until its processes are reaped. */
+/** A session's settled handles, each with its settle; a lost one waits until its processes are reaped, or the shell its cell waited on ended. */
 const settledOf = (state: State, session: string) =>
   Arr.flatMap(inGroup(state, liveIn(session)), (handle) =>
-    Option.match(Option.filter(settledPhase(handle), () => !owesReap(handle)), { onNone: () => [], onSome: (phase) => [{ id: handle.id, phase }] }),
+    Option.match(Option.filter(settledPhase(handle), () => !owesReap(handle) && !waitsForShell(handle)), { onNone: () => [], onSome: (phase) => [{ id: handle.id, phase }] }),
   )
 
 /** Whether any handle is claimed under `delivery` and `also` holds of its phase. */
@@ -454,6 +465,35 @@ const unawaitedRoutine = (handle: Handle) => handle.routine === true && handle.a
 
 /** Whether the handle settled as a routine success nobody waited on: told at once, starting no turn. */
 const rides = (handle: Handle) => unawaitedRoutine(handle) && Option.exists(settledPhase(handle), (phase) => phase.disposition === "succeeded")
+
+/** Whether all the session is owed is quiet ends (H13), which wait for its next turn. */
+export const onlyRides = (state: State, session: string): boolean => settledOf(state, session).every(({ id }) => Option.exists(find(state, id), rides))
+
+/** The session's cells owed a letter that starts a turn: running, or ended and not told, but for a quiet end (H13). */
+export const owingCells = (state: State, session: string): ReadonlyArray<Handle> =>
+  inGroup(state, liveIn(session)).filter((handle) => isCell(handle) && !rides(handle) && !(handle.phase._tag === "Claimed" && handle.phase.parked === true))
+
+/** The lost cells of the state (`within`: only the session's) whose letter waits for the end of the shell each waited on. */
+export const shellWaits = (state: State, within: Option.Option<string>) =>
+  inGroup(state, Option.match(within, { onNone: () => LIVE, onSome: liveIn })).flatMap((handle) =>
+    Option.toArray(Option.filter(Option.fromNullishOr(handle.shell), () => waitsForShell(handle))).map((shell) => ({ id: handle.id, session: handle.session, shell })),
+  )
+
+/** The session's running cells, each with the shell it is known to wait on. */
+export const cellsAt = (state: State, session: string) =>
+  inGroup(state, liveIn(session)).filter((handle) => isOpen(handle) && isCell(handle)).map((handle) => ({ id: handle.id, startedAt: Option.getOrElse(Option.fromNullishOr(handle.startedAt), () => 0), shell: Option.fromNullishOr(handle.shell) }))
+
+/** The running cells of `handles`, as a dock lists them (wake.ts `CellShown`). */
+export const runningCells = (handles: ReadonlyArray<Handle>) =>
+  handles.flatMap((handle) =>
+    Option.toArray(Option.filter(Option.fromNullishOr(handle.line), () => isOpen(handle))).map((line) => ({
+      id: handle.id,
+      note: Option.getOrElse(noteOfHandle(handle), () => "a kernel cell"),
+      line,
+      startedAt: Option.getOrElse(Option.fromNullishOr(handle.startedAt), () => 0),
+      ...Struct.pick(handle, ["lines", "call"]),
+    })),
+  )
 
 /** The handles `ids` names. */
 const named = (state: State, ids: ReadonlyArray<string>) => ids.flatMap((id) => Option.toArray(find(state, id)))
@@ -552,6 +592,11 @@ const decide = (state: State, command: Command): ReadonlyArray<Event> =>
         Option.exists(find(state, id), (handle) => isOpen(handle) && handle.kind === "call" && !processesOf(handle).some((each) => each.shell === process.shell)),
         Tracked.make({ id, process }),
       ),
+    Await: (command) =>
+      when(
+        Option.exists(find(state, command.id), (handle) => isCell(handle) && ((isOpen(handle) && command.shell?.shell !== handle.shell?.shell) || (waitsForShell(handle) && Option.isNone(Option.fromUndefinedOr(command.shell))))),
+        Awaited.make(Struct.omit(command, ["_tag"])),
+      ),
     Reaping: ({ id, outcome }) => when(Option.exists(find(state, id), owesReap), Reaped.make({ id, outcome })),
   })
 
@@ -617,6 +662,7 @@ export const touched = (state: State, event: Event): ReadonlyArray<string> =>
     Handed: ({ id }) => [id],
     Forgotten: ({ session }) => sorted(idsIn(state.groups, everyIn(session))),
     Tracked: ({ id }) => [id],
+    Awaited: ({ id }) => [id],
     Reaped: ({ id }) => [id],
   })
 
@@ -677,6 +723,7 @@ const changedBy = (state: State, event: Event): State =>
     Cancelled: ({ id }) => moved(state, id, () => Option.some(CANCELLED)),
     Handed: ({ id, to }) => edited(moved(state, id, () => Option.some(Phase.cases.Handed.make({ to }))), id, untracked),
     Tracked: ({ id, process }) => edited(state, id, (handle) => ({ ...handle, processes: [...processesOf(handle), process] })),
+    Awaited: ({ id, shell }) => edited(state, id, (handle) => ({ ...Struct.omit(handle, ["shell"]), ...Option.match(Option.fromUndefinedOr(shell), { onNone: () => ({}), onSome: (kept) => ({ shell: kept }) }) })),
     Reaped: ({ id, outcome }) => edited(state, id, (handle) => ({ ...untracked(handle), reaped: outcome })),
     // The last by id first: the member a batch's cap runs from leaves after the others, so it is looked for once.
     Forgotten: (event) => ({ ...touched(state, event).toReversed().reduce(dropped, state), gone: new Set(state.gone).add(event.session) }),
@@ -906,6 +953,12 @@ const unrunOf = (stood: Stood) =>
     },
   })
 
+/** What is said of a call with no answer; a shell's end is told by the host's own notice of that shell. */
+const unansweredWords = (call: string) => {
+  if (call === "tools.shell") return "; the shell's own notice tells its end"
+  return "; what the call answered is not known"
+}
+
 /**
  * What a lost cell's end says: `stopped in line 3 (tools.slow), which may have run in part; lines 4 to 9 did not run;
  * the call answered: …`. The value a lost cell is settled with; the registry says the same from the row when no one
@@ -913,7 +966,7 @@ const unrunOf = (stood: Stood) =>
  */
 export const lostCell = (stood: Stood): string => {
   const answered = Option.match(Option.fromNullishOr(stood.answered), {
-    onNone: () => Arr.filter(["; what the call answered is not known"], () => Option.isSome(Option.fromNullishOr(stood.call))).join(""),
+    onNone: () => Option.match(Option.fromNullishOr(stood.call), { onNone: () => "", onSome: unansweredWords }),
     onSome: (answer) => `; the call answered: ${answer}`,
   })
   return `stopped in ${placeOf(stood)}, which may have run in part${unrunOf(stood)}${answered}`
@@ -996,6 +1049,8 @@ export interface Running {
   readonly tool?: string
   readonly note?: string
   readonly startedAt?: number
+  /** It is a running cell: the letter says what it holds. */
+  readonly cell?: boolean
 }
 
 /** What a batch's letter names beside the handles it tells: the calls still running at the cap, those of the batch an earlier letter told, those stopped. */
@@ -1023,6 +1078,9 @@ const headOf = (dispositions: ReadonlyArray<Disposition>, stopped: number, runni
   return `${counted(total)} settled${counts}${still}.${read}`
 }
 
+/** What a cell still running keeps to itself, as the cap's letter says it. */
+const CELL_HOLDS = "(a cell; it holds this session's kernel worker until it ends or is cancelled)"
+
 /** `- <id> call <tool> \`<what it ran>\` started <time>: still running after 10 min; read it …, stop it …`. */
 const runningLineOf = (running: Running) => {
   const part = <A>(value: Option.Option<A>, shown: (present: A) => string) => Option.getOrElse(Option.map(value, shown), () => "")
@@ -1030,7 +1088,8 @@ const runningLineOf = (running: Running) => {
   const note = part(Option.fromNullishOr(running.note), (text) => ` \`${text.replace(/\s+/g, " ").slice(0, NOTE_CHARS)}\``)
   const started = part(Option.fromNullishOr(running.startedAt), (at) => ` started ${timeOf(at)}`)
   const id = running.id.slice(0, TOOL_CHARS)
-  return `- ${id} ${running.kind}${tool}${note}${started}: still running after ${CAP_WORDS}; read it with \`await tools.handles.get("${id}")\`, stop it with \`await tools.handles.cancel("${id}")\``
+  const holds = Arr.filter([` ${CELL_HOLDS}`], () => running.cell === true).join("")
+  return `- ${id} ${running.kind}${tool}${note}${holds}${started}: still running after ${CAP_WORDS}; read it with \`await tools.handles.get("${id}")\`, stop it with \`await tools.handles.cancel("${id}")\``
 }
 
 /**
@@ -1107,18 +1166,21 @@ export const besideOf = (state: State, letter: Owed): Beside => {
       Handed: () => Option.none(),
     })
   return {
-    running: cappedHere.values().filter(isOpen).map((handle) => ({ id: handle.id, kind: handle.kind, ...Struct.pick(handle, ["tool", "note", "startedAt"]) })).toArray(),
+    running: cappedHere.values().filter(isOpen).map((handle) => ({ id: handle.id, kind: handle.kind, ...Struct.pick(handle, ["tool", "startedAt"]), ...Option.match(noteOfHandle(handle), { onNone: () => ({}), onSome: (note) => ({ note }) }), cell: isCell(handle) })).toArray(),
     before: Arr.sort(members.flatMap((handle) => Option.toArray(toldElsewhere(handle))), Order.mapInput(Order.String, (told: { readonly id: string }) => told.id)),
     stopped: sorted(members.values().filter((handle) => handle.phase._tag === "Cancelled").map((handle) => handle.id)),
   }
 }
+
+/** A handle's note; a cell's row an older kernel opened has what a cell holds after it, which its name leaves out. */
+export const noteOfHandle = (handle: Handle): Option.Option<string> => Option.map(Option.fromNullishOr(handle.note), (note) => note.replace(` ${CELL_HOLDS}`, ""))
 
 /** A claimed or delivered handle as its letter names it; none for a handle no letter carries. */
 export const toldOf = (handle: Handle): Option.Option<Told> => {
   const told = (phase: { readonly disposition: Disposition; readonly at: number }): Option.Option<Told> => {
     const named: Types.Mutable<Told> = { id: handle.id, kind: handle.kind, disposition: phase.disposition, at: phase.at }
     for (const tool of Option.toArray(Option.fromNullishOr(handle.tool))) named.tool = tool
-    for (const note of Option.toArray(Option.fromNullishOr(handle.note))) named.note = note
+    for (const note of Option.toArray(noteOfHandle(handle))) named.note = note
     for (const startedAt of Option.toArray(Option.fromNullishOr(handle.startedAt))) named.startedAt = startedAt
     for (const reaped of Option.toArray(Option.fromNullishOr(handle.reaped))) named.reaped = reaped
     return Option.some({ ...named, ...Struct.pick(handle, ["line", "lines", "call"]) })

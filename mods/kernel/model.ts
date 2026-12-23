@@ -27,9 +27,9 @@ import { clampShell, heldAnswer, holdOf, waitOf, type Role } from "./hold.ts"
 
 /** What a continuation's handle ran, as its letter names it. */
 const CONTINUATION_NOTE = "the work a cell left running past its top level"
-/** What a running cell's letter calls it: its description, else its first line; and what it holds while it runs. */
+/** What a running cell's letter calls it: its description, else its first line. */
 const cellNote = (call: Call): string =>
-  `${Option.getOrElse(call.description, () => call.code.trim().split("\n")[0] ?? "")} (a cell; it holds this session's kernel worker until it ends or is cancelled)`
+  Option.getOrElse(call.description, () => call.code.trim().split("\n")[0] ?? "")
 
 /** A running cell's end as its row's: a compute cut is a failure. */
 const SETTLES = { succeeded: "succeeded", failed: "failed", cut: "failed", lost: "lost" } as const satisfies Record<ContinuationEnd["outcome"], CallOutcome>

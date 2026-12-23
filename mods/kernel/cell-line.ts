@@ -21,12 +21,18 @@ export const lineWords = (at: Standing): string =>
 export const stoppedWords = (at: Standing): string =>
   `stopped in ${lineWords(at)}, which may have run in part${Option.match(unrunWords(at), { onNone: () => "", onSome: (unrun) => `; ${unrun}` })}`
 
+/** What is said of a call with no answer; a shell's end is told by the host's own notice of that shell. */
+const unansweredWords = (call: string) => {
+  if (call === "shell") return "; the shell's own notice tells its end"
+  return "; what the call answered is not known"
+}
+
 /**
  * What a lost cell says of itself, in the words its row says when no one settled it (@dotfiles/opencode-wake `lostCell`):
  * `answered` is what the call it waited on answered, as text; none when that is not known.
  */
 export const lostWords = (at: Standing, answered: Option.Option<string>): string => {
-  const unknown = Option.match(Option.fromUndefinedOr(at.call), { onNone: () => "", onSome: () => "; what the call answered is not known" })
+  const unknown = Option.match(Option.fromUndefinedOr(at.call), { onNone: () => "", onSome: unansweredWords })
   return `${stoppedWords(at)}${Option.match(answered, { onNone: () => unknown, onSome: (answer) => `; the call answered: ${answer}` })}`
 }
 

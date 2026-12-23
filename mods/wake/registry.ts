@@ -37,6 +37,10 @@ import { Courier, WakeStore } from "./service.ts"
 
 /** Where this instance runs, and the host's facts the registry reads at the moment it decides. */
 export interface Config {
+  /** Whether all the input the session has not read waits in its queue. */
+  readonly queued?: (session: string) => boolean
+  /** Whether the end of the session's turn is held for its cells now (opencode/held.ts). */
+  readonly held?: (session: string) => boolean
   /** The server's id (`Config.server`) and this plugin's location; the instance's epoch there is the store's next one, taken as it starts. */
   readonly server: string
   readonly location: string
@@ -79,6 +83,11 @@ export interface Seen {
 export const GRACE_MS = 2_000
 /** A shell may be reported up to this long before the call it belongs to says it started (clocks of two processes). */
 const SKEW_MS = 1_000
+/**
+ * How long a lost cell's letter leaves the host to tell the end of the shell the cell waited on: the turn that notice
+ * starts takes the letter with it (`began`). A host that tells nothing within it leaves the letter a turn of its own.
+ */
+export const NOTICE_MS = 5_000
 /** The shells seen and not yet recorded on a handle: the newest this many. */
 const SEEN_KEPT = 200
 
@@ -157,6 +166,10 @@ export class Registry extends Context.Service<
     readonly get: (sessionID: string, id: string) => Effect.Effect<Handles.Reading>
     /** The session's handles. */
     readonly list: (sessionID: string) => Effect.Effect<ReadonlyArray<Handles.Handle>>
+    /** The session's cells owed a letter that starts a turn. */
+    readonly owing: (sessionID: string) => Effect.Effect<ReadonlyArray<Handles.Handle>>
+    /** Done once no cell of the session is owed a letter that starts a turn. */
+    readonly cellsOver: (sessionID: string) => Effect.Effect<void>
     /** Cancel the session's open handle; whether it was open. */
     readonly cancel: (sessionID: string, id: string) => Effect.Effect<boolean>
     /** The owner stopped the session (H10): its open handles cancelled, no letter. The ids cancelled. */
@@ -169,6 +182,11 @@ export class Registry extends Context.Service<
     readonly start: Effect.Effect<void>
     /** The host created a shell: recorded on the open call it belongs to, now or when that call's handle opens. */
     readonly seen: (shell: Seen) => Effect.Effect<void>
+    /** A call of the session waits on `shell` now (`answered`: that call has its answer): recorded on the cell that waits, now or when its row opens. */
+    readonly waitsOn: (shell: Seen) => Effect.Effect<void>
+    readonly answered: (shell: Seen) => Effect.Effect<void>
+    /** The host's shell ended: the letter of a lost cell that waited on it is due. */
+    readonly shellOver: (shell: string) => Effect.Effect<void>
     /** Reap every handle owed one; done when they are reaped. */
     readonly reap: Effect.Effect<void>
   }
@@ -208,6 +226,9 @@ export const layer = (config: Config) =>
         return { ...held, gone: yield* Ref.get(gone) }
       })
 
+      /** Done at the next change of the handles. */
+      let change = Deferred.makeUnsafe<void>()
+
       /** Decide `command` on the stored handles and commit what changed; the events and the state after. */
       const transact = (command: Handles.Command) =>
         locked(
@@ -222,6 +243,10 @@ export const layer = (config: Config) =>
               else if (!Option.exists(was, (handle) => handle === is.value)) yield* store.writeHandle(is.value)
             }
             yield* Ref.set(gone, after.gone)
+            if (events.length > 0) {
+              yield* Deferred.done(change, Exit.void)
+              change = Deferred.makeUnsafe<void>()
+            }
             return { events, before, after }
           }),
         )
@@ -236,6 +261,9 @@ export const layer = (config: Config) =>
           },
         })
 
+      /** The sessions whose starting turn takes the letters sent now. */
+      const joining = new Set<string>()
+
       /** Send the owed letter: admitted, it is delivered; an archived session parks it; a deleted one is forgotten. */
       const send = (letter: Handles.Owed): Effect.Effect<void> =>
         Effect.gen(function* () {
@@ -243,7 +271,7 @@ export const layer = (config: Config) =>
           const told = letter.ids.flatMap((id) =>
             Option.toArray(Option.flatMap(Handles.handleIn(state, id), (handle) => Option.map(Handles.toldOf(handle), (each) => withValue(each, Option.fromUndefinedOr(handle.value))))),
           )
-          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice").pipe(
+          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice", joining.has(letter.session)).pipe(
             Effect.as("sent" as const),
             Effect.catchTag("DeliveryRefused", (refused) => {
               if (refused.archived === true) return Effect.succeed("archived" as const)
@@ -268,6 +296,8 @@ export const layer = (config: Config) =>
       /** Claim the session's settled handles now; whether a letter was claimed. */
       const claimNow = (session: string, quiet = false, running = config.busy(session)) =>
         Effect.gen(function* () {
+          // A notice in the inbox of a session whose turn's end is held would start the turn a quiet end does not.
+          if (config.held?.(session) === true && Handles.onlyRides(yield* current, session)) return false
           const delivery = yield* courier.newDelivery
           const busy = yield* running
           const now = yield* Clock.currentTimeMillis
@@ -390,6 +420,39 @@ export const layer = (config: Config) =>
           for (const owner of Handles.openOwners(yield* current, within)) if (yield* dead(owner)) yield* run(Handles.Retired.make({ owner, at: yield* Clock.currentTimeMillis }))
         })
 
+      /** The shells a call waits on now, by id. */
+      const waitedOn = new Map<string, Seen>()
+
+      /** Record on each running cell of the session the newest shell waited on since it started. */
+      const recordWaits = (session: string) =>
+        Effect.gen(function* () {
+          for (const cell of Handles.cellsAt(yield* current, session)) {
+            const shell = Option.fromUndefinedOr([...waitedOn.values()].findLast((each) => each.sessionID === session && each.created + SKEW_MS >= cell.startedAt))
+            if (Option.getOrUndefined(shell)?.shell === Option.getOrUndefined(cell.shell)?.shell) continue
+            const process = yield* Option.match(shell, { onNone: () => Effect.succeedNone, onSome: (seen) => Effect.map(processes.find(seen.pid), Option.map((found): Handles.Process => ({ shell: seen.shell, pid: seen.pid, start: found.start }))) })
+            yield* transact(Handles.Await.make({ id: cell.id, ...Option.match(process, { onNone: () => ({}), onSome: (kept) => ({ shell: kept }) }) }))
+          }
+        })
+
+      /** Let go the letters of lost cells whose shell runs no more (`within`: only the session's); the sessions they are due in. */
+      const releaseShells = (within: Option.Option<string>) =>
+        Effect.gen(function* () {
+          const due = new Set<string>()
+          for (const { id, session, shell } of Handles.shellWaits(yield* current, within)) {
+            const found = yield* processes.find(shell.pid)
+            if (Option.exists(found, ({ start }) => start === shell.start)) continue
+            yield* transact(Handles.Await.make({ id }))
+            due.add(session)
+          }
+          return due
+        })
+
+      /** `releaseShells` once the host has had its time to tell those ends itself, each letter then due by the window's rule. */
+      const releaseLater = Effect.gen(function* () {
+        yield* Effect.sleep(Duration.millis(NOTICE_MS))
+        for (const session of yield* releaseShells(Option.none())) yield* schedule(session)
+      })
+
       const forget = (session: string) =>
         Effect.gen(function* () {
           for (const [id, kept] of values) if (kept.session === session) values.delete(id)
@@ -488,6 +551,7 @@ export const layer = (config: Config) =>
             }
             const { events } = yield* transact(Option.match(opening.tool, { onNone: () => open, onSome: (tool) => ({ ...open, tool }) }))
             if (events.length > 0) yield* offerSeen(opening.sessionID)
+            if (events.length > 0) yield* recordWaits(opening.sessionID)
             return events.length > 0
           }),
         line: (at) =>
@@ -516,6 +580,15 @@ export const layer = (config: Config) =>
             return Option.match(found, { onNone: () => toldCell(sessionID, id), onSome: readingOf })
           }),
         list: (sessionID) => retireDead(Option.some(sessionID)).pipe(Effect.andThen(ofSession(sessionID))),
+        owing: (sessionID) => Effect.map(current, (state) => Handles.owingCells(state, sessionID)),
+        cellsOver: (sessionID) =>
+          Effect.gen(function* () {
+            for (;;) {
+              const next = change
+              if (Handles.owingCells(yield* current, sessionID).length === 0) return
+              yield* Deferred.await(next)
+            }
+          }),
         cancel: (sessionID, id) =>
           Effect.gen(function* () {
             const mine = Option.exists(Handles.handleIn(yield* current, id), (handle) => handle.session === sessionID)
@@ -541,16 +614,39 @@ export const layer = (config: Config) =>
             unclaimed.push(shell)
             if (unclaimed.length > SEEN_KEPT) unclaimed.splice(0, unclaimed.length - SEEN_KEPT)
           }),
+        waitsOn: (shell) => Effect.suspend(() => {
+          waitedOn.set(shell.shell, shell)
+          return recordWaits(shell.sessionID)
+        }),
+        answered: (shell) => Effect.suspend(() => {
+          if (!waitedOn.delete(shell.shell)) return Effect.void
+          return recordWaits(shell.sessionID)
+        }),
+        shellOver: (shell) =>
+          Effect.gen(function* () {
+            waitedOn.delete(shell)
+            if (Handles.shellWaits(yield* current, Option.none()).some((each) => each.shell.shell === shell)) yield* FiberSet.run(later, releaseLater)
+          }),
         reap,
         start: Effect.gen(function* () {
           yield* retireDead(Option.none())
           // What a server that went left owed a reap; its letters wait for it.
           yield* FiberSet.run(later, reap)
+          if (Handles.shellWaits(yield* current, Option.none()).length > 0) yield* FiberSet.run(later, releaseLater)
           for (const session of Handles.parkedSessions(yield* current)) yield* transact(Handles.Unpark.make({ session }))
           yield* sendOwed(Option.none())
           for (const session of new Set([...Handles.unclaimedSessions(yield* current), ...Handles.pendingSessions(yield* current)])) yield* schedule(session)
         }),
-        began: (sessionID) => Effect.asVoid(claimNow(sessionID, false, Effect.succeed(true))),
+        // The host's notice of a shell may start this turn before the instance's start got here: what its server's end
+        // lost is told in the same turn, not after it.
+        began: (sessionID) =>
+          Effect.gen(function* () {
+            yield* retireDead(Option.some(sessionID))
+            const released = (yield* releaseShells(Option.some(sessionID))).size > 0
+            // A queue's head starts its turn alone: a letter behind it goes with it, as every queued result does.
+            if (released && config.queued?.(sessionID) !== true) joining.add(sessionID)
+            yield* claimNow(sessionID, false, Effect.succeed(true)).pipe(Effect.ensuring(Effect.sync(() => joining.delete(sessionID))))
+          }),
         ended: (sessionID, at) =>
           Effect.gen(function* () {
             yield* transact(Handles.End.make({ session: sessionID, at }))

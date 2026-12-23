@@ -138,6 +138,12 @@ const refusal = (sessionID: string) => (cause: unknown): DeliveryRefused =>
     Match.orElse(() => new DeliveryRefused({ sessionID, message: messageOf(cause), gone: false })),
   )
 
+/** How the host is to place a letter: as a background result, or in the turn that starts. */
+const placed = (letter: Letter, joins: boolean): Pick<Synthetic, "metadata" | "delivery"> => {
+  if (joins) return { metadata: { ...letter.metadata }, delivery: "steer" }
+  return { metadata: { ...letter.metadata, background: true } }
+}
+
 export const layer = (host: Host, mintMessage: Effect.Effect<string> = minted("msg_"), mintSession: Effect.Effect<string> = minted("ses_", true)) =>
   Layer.succeed(Courier, {
     newDelivery: mintMessage,
@@ -151,10 +157,11 @@ export const layer = (host: Host, mintMessage: Effect.Effect<string> = minted("m
         Effect.orElseSucceed(() => false),
       ),
     newSession: mintSession,
-    deliver: (sessionID: string, delivery: string, letter: Letter, resume: boolean) =>
+    deliver: (sessionID: string, delivery: string, letter: Letter, resume: boolean, joins = false) =>
       host
-        // A background result: the host decides its delivery (it waits for a root's turn to end, steers a subagent's).
-        .synthetic({ sessionID, id: delivery, text: letter.text, description: letter.description, metadata: { ...letter.metadata, background: true }, resume })
+        // A background result: the host decides its delivery (it waits for a root's turn to end, steers a subagent's),
+        // but for one that joins the turn starting now, which is no background result there.
+        .synthetic({ sessionID, id: delivery, text: letter.text, description: letter.description, resume, ...placed(letter, joins) })
         .pipe(Effect.asVoid, Effect.mapError(refusal(sessionID))),
     start: (start: Start) =>
       host.create({ id: start.sessionID, directory: start.directory }).pipe(
