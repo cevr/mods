@@ -64,7 +64,7 @@ looks its name up once the value is there, not before as JavaScript would, so it
 whose line has not run, so reading one is a `ReferenceError` and not `undefined`; a `var`, and a `let` without a value, are
 there from the start, as in any cell. Its last value is the last code's, as in any cell: `5; var a` shows 5.
 Cost, for 2 million of each (CPU, five runs): calls of a function that reads two names, 3 ms, as in a cell with none; reads and
-writes in a top-level loop 6 ms against 3.6; writes 1.7 ms against 1.1. A `with (scope)` took 180, 366 and 131 ms: the engine
+writes in a top-level loop 6 ms against 3.6; writes 1.7 to 2.3 ms against 1.0 to 1.2. A `with (scope)` took 180, 366 and 131 ms: the engine
 searches a `with` at each name. Once a running cell was given its own of a name, that worker's later cells with a top-level
 await pay about that (150 to 180, 290 to 330 and 115 to 135 ms): the engine trusts global names under an `eval` only until the
 first `eval` declares one, for all code of its realm at once. A cell with no top-level await, which cannot outlive its turn by
