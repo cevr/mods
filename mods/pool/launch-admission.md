@@ -12,6 +12,8 @@ Starts of one provider that ask at once share one round (model.ts `joinRound`, L
 
 A launch on a provider this host does not pace still gets a reservation. The reservation carries the launch identity and no price, and is typed `unpaced: true`. It asks no peer for agreement and is not held by peer state. A peer may pace that provider on the same accounts (its `paced`). If it does, the peer counts the launch once among its unsettled starts, across retries, restarts and repeated reads, at its own launch estimate for the model. A start with neither a price nor the type comes from an older host and counts at the reader's floor. An unpaced reservation settles like a priced one. A reservation that cannot be written holds the launch, as for any other launch.
 
+A start held on a peer that gives no usable answer is told of, since no time opens that hold: `pool_available` reads `HELD: launch agreement unavailable: <peer>: <why>` for the provider (from the last polls and asks; it asks no peer), the held child's phase and row read `fleet-unavailable: <peer>`, and the root session above it is told once the hold is ten minutes old, at most hourly after, and once when a start opens (mods/wake/fleet-hold.ts). None of it changes when a start is admitted.
+
 ## Learning
 
 The configured `startCost` is the cold-start floor. Completed workers contribute whole-agent shared weekly cost estimated from actual token classes and the limit tally's measured model-family rate. Three completed samples in the past hour select that cohort; otherwise use the past day, adding floor-valued prior samples until the cohort has three observations. Running work, missing messages and uncalibrated records do not masquerade as cheap completed jobs.
