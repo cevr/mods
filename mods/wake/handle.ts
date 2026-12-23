@@ -23,7 +23,7 @@
 //
 // Held trace for trace to the reference model of the run (kernel-wake `acceptance/reference.ts`).
 import type { Decider } from "@dotfiles/decider/decider"
-import { Array as Arr, DateTime, Effect, HashMap, HashSet, Match, Option, Order, Schema, Struct, type Types } from "effect"
+import { Array as Arr, DateTime, Effect, HashMap, HashSet, Match, Option, Order, Result, Schema, Struct, type Types } from "effect"
 import type { Letter } from "./message.ts"
 import { dueOf, type Entry } from "./wake.ts"
 
@@ -811,13 +811,19 @@ export const unclaimedSessions = (state: State): ReadonlyArray<string> =>
 
 // ── The letter ──
 
-/** A letter's text is at most this long (about 500 tokens); its metadata at most `METADATA_CHARS`. */
+/** A letter's `metadata.source`: how a reader knows one, never by its text. */
+export const LETTER_SOURCE = "handles"
+
+/** A letter's text is at most this long (about 500 tokens), its cells' values beside it; its metadata at most `METADATA_CHARS`. */
 export const LETTER_CHARS = 2_000
 export const METADATA_CHARS = 4_000
 /** A letter names this many handles, a line each, then how many more. */
 export const LETTER_LINES = 8
 const TOOL_CHARS = 40
-/** A call's value is in its letter when its JSON is at most this long; a longer one is read with `tools.handles.get`. */
+/**
+ * A call's value is in its letter when its JSON is at most this long; a longer one is read with `tools.handles.get`. A
+ * cell's is always whole: its letter is the rest of its answer, and its row goes with it.
+ */
 export const VALUE_CHARS = 200
 
 /** One settled handle, as a letter names it, with its call's value (its JSON) when the registry still holds it. */
@@ -915,39 +921,64 @@ const decodeText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Strin
 /** Where a told cell stood; none for a handle that is no cell's. */
 const stoodOf = (told: Told): Option.Option<Stood> => Option.map(Option.fromNullishOr(told.line), (line) => ({ line, ...Struct.pick(told, ["lines", "call"]) }))
 
-/** A lost cell's end: the words it was settled with, their start when they are long; else its server went, and the row's words. */
-const lostWords = (told: Told, stood: Stood) =>
-  Option.match(Option.flatMap(Option.fromNullishOr(told.value), decodeText), {
-    onNone: () => `${WORDS.lost[1]}: ${lostCell(stood)}`,
-    onSome: (text) => {
-      const said = `: ${text.replace(/\s+/g, " ").slice(0, VALUE_CHARS)}`
-      if (text.length <= VALUE_CHARS) return said
-      return `${said}…; all ${text.length} characters: \`await tools.handles.get("${told.id}")\``
+/** What a cell's value says, whole: a text as it is, anything else as its JSON; none when it says nothing. */
+const saidOf = (told: Told): Option.Option<string> =>
+  Option.filter(Option.map(Option.fromNullishOr(told.value), (json) => Option.getOrElse(decodeText(json), () => json)), (text) => text.trim() !== "")
+
+/** One cell in its letter: its line, which counts to the letter's bound, and the line with what the cell said, which does not. */
+interface CellEntry {
+  readonly bare: string
+  readonly whole: string
+}
+
+/** `line`, then `after`, with what the cell said: beside it when it is one short line, else below it, indented. */
+const withSaid = (line: string, after: string, said: string): CellEntry => {
+  const bare = `${line}${after}`
+  if (said.length <= VALUE_CHARS && !said.includes("\n")) return { bare, whole: `${line}: ${said}${after}` }
+  return { bare, whole: `${bare}:\n${said.trimEnd().replace(/^(?=.)/gm, "  ")}` }
+}
+
+/** A cell as its letter names it. One lost with no words of its own has its row's: its server went. */
+const cellOf = (told: Told, stood: Stood): CellEntry => {
+  const lost = told.disposition === "lost"
+  const after = Arr.filter(["; nothing was rerun"], () => lost).join("")
+  return Option.match(saidOf(told), {
+    onNone: () => {
+      const line = `${endedOf(told)}${Arr.filter([`${WORDS.lost[1]}: ${lostCell(stood)}`], () => lost).join("")}${after}`
+      return { bare: line, whole: line }
     },
+    onSome: (said) => withSaid(endedOf(told), after, said),
   })
+}
 
 /** A cell in few words, for a letter with no room for its line: a lost one's lines are always said. */
 const briefOf = (told: Told) =>
-  Option.match(Option.filter(stoodOf(told), () => told.disposition === "lost"), {
+  Option.match(Option.filter(stoodOf(told), () => told.disposition === "lost" && Option.isNone(saidOf(told))), {
     onNone: () => `${told.id.slice(0, TOOL_CHARS)} ${WORDS[told.disposition][0]}`,
     onSome: (stood) => `${told.id.slice(0, TOOL_CHARS)} lost in ${placeOf(stood)}${unrunOf(stood)}`,
+  })
+const briefCell = (told: Told): CellEntry =>
+  Option.match(saidOf(told), {
+    onNone: () => ({ bare: `- ${briefOf(told)}`, whole: `- ${briefOf(told)}` }),
+    onSome: (said) => withSaid(`- ${briefOf(told)}`, "", said),
   })
 
 /** A time as the letter writes it: UTC, to the second. */
 const timeOf = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(Math.floor(at / 1000) * 1000)).replace(".000Z", "Z")
 
-/** `- <id> call <tool> \`<what it ran>\` started <time>: lost at <time>: …`; what the opener did not say, it leaves out. */
-const lineOf = (told: Told) => {
+/** `- <id> call <tool> \`<what it ran>\` started <time>: lost at <time>`; what the opener did not say, it leaves out. */
+const endedOf = (told: Told) => {
   const part = <A>(value: Option.Option<A>, shown: (present: A) => string) => Option.getOrElse(Option.map(value, shown), () => "")
   const tool = part(Option.fromNullishOr(told.tool), (name) => ` ${name.slice(0, TOOL_CHARS)}`)
   const note = part(Option.fromNullishOr(told.note), (text) => ` \`${text.replace(/\s+/g, " ").slice(0, NOTE_CHARS)}\``)
   const started = part(Option.fromNullishOr(told.startedAt), (at) => ` started ${timeOf(at)}`)
-  const [word, rest] = WORDS[told.disposition]
-  const ended = `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${word} at ${timeOf(told.at)}`
-  const lost = Option.filter(stoodOf(told), () => told.disposition === "lost")
-  if (Option.isSome(lost)) return `${ended}${lostWords(told, lost.value)}; nothing was rerun`
+  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${WORDS[told.disposition][0]} at ${timeOf(told.at)}`
+}
+
+/** A handle that is no cell's as its letter names it: how it ended, then its value when it is short. */
+const lineOf = (told: Told) => {
   const after = Arr.filter([`; ${REAPS[Option.getOrElse(Option.fromNullishOr(told.reaped), (): Reap | "none" => "none")]}; nothing was rerun: check what it did`], () => told.disposition === "lost").join("")
-  return `${ended}${rest}${after}${valueOf(told)}`
+  return `${endedOf(told)}${WORDS[told.disposition][1]}${after}${valueOf(told)}`
 }
 
 const counted = (count: number) => {
@@ -974,7 +1005,7 @@ export interface Beside {
 const NOTHING_BESIDE: Beside = { running: [], before: [], stopped: [] }
 
 /** The letter's first line (H12, owner 2026-12-20): how many settled, how many succeeded and failed, what still runs. */
-const headOf = (dispositions: ReadonlyArray<Disposition>, stopped: number, running: number) => {
+const headOf = (dispositions: ReadonlyArray<Disposition>, stopped: number, running: number, whole: boolean) => {
   const total = dispositions.length + stopped
   const count = (word: Disposition) => dispositions.filter((each) => each === word).length
   const extra = [
@@ -984,11 +1015,10 @@ const headOf = (dispositions: ReadonlyArray<Disposition>, stopped: number, runni
   ]
   const counts = Arr.filter([[`: ${count("succeeded")} succeeded`, `${count("failed")} failed`, ...extra].join(", ")], () => total > 0).join("")
   const still = Arr.filter([`; ${running} still running after ${CAP_WORDS}`], () => running > 0).join("")
-  return `${counted(total)} settled${counts}${still}. Read each with \`await tools.handles.get(id)\`.`
+  // A letter of cells says all there is: nothing is left to read by an id.
+  const read = Arr.filter([" Read each with `await tools.handles.get(id)`."], () => !whole).join("")
+  return `${counted(total)} settled${counts}${still}.${read}`
 }
-
-/** Any letter of the registry's, by its first line and the lines it names (one per handle, `… and`, `- `): what a reader that sets notices apart matches. */
-export const HANDLES_LETTER = /^\d+ handles? settled(?:: [^.\n]*)?(?:; \d+ still running after [^.\n]*)?\. Read each with `await tools\.handles\.get\(id\)`\.(?:\n(?:- |… and )[^\n]*)*/gm
 
 /** `- <id> call <tool> \`<what it ran>\` started <time>: still running after 10 min; read it …, stop it …`. */
 const runningLineOf = (running: Running) => {
@@ -1001,31 +1031,45 @@ const runningLineOf = (running: Running) => {
 }
 
 /**
- * The one letter of a claim: eight handles a line each (what settled, with each call's value when it is short, then
- * what still runs at the cap), then every other by id (`… and N more: …`), then those of its batch an earlier letter
- * told and those stopped, by id only.
+ * The one letter of a claim. Its cells first, each with its value whole: the letter is the rest of the cell's answer,
+ * and its row goes with it. Then the others, to eight handles a line each (what settled, with each call's value when it
+ * is short, then what still runs at the cap), then every other by id (`… and N more: …`), then those of its batch an
+ * earlier letter told and those stopped, by id only. `LETTER_CHARS` bounds all but the cells' values, which their
+ * settler bounds (`SettleAsk.viewChars`).
  */
 export const letterOf = (handles: ReadonlyArray<Told>, beside: Beside = NOTHING_BESIDE): Letter => {
-  const full = [...handles.map(lineOf), ...beside.running.map(runningLineOf)]
   const shown = handles.slice(0, LETTER_LINES)
-  const rest = [...handles.map(briefOf), ...beside.running.map((running) => `${running.id.slice(0, TOOL_CHARS)} still running`)].slice(LETTER_LINES)
   const more = handles.length - shown.length
+  const [cells, calls] = Arr.partition(handles, (told) => Option.match(stoodOf(told), { onNone: () => Result.fail(told), onSome: (stood) => Result.succeed({ told, stood }) }))
+  // A cell with a value has its line whatever their number; one with none may be named by id.
+  const [linedCells, foldedCells] = Arr.partition(cells, (cell, at) => {
+    if (at < LETTER_LINES || Option.isSome(saidOf(cell.told))) return Result.succeed(cell)
+    return Result.fail(cell)
+  })
+  const others = [...calls.map((told) => ({ line: lineOf(told), brief: briefOf(told) })), ...beside.running.map((running) => ({ line: runningLineOf(running), brief: `${running.id.slice(0, TOOL_CHARS)} still running` }))]
+  const room = Math.max(0, LETTER_LINES - linedCells.length)
+  const rest = [...foldedCells.map((cell) => briefOf(cell.told)), ...others.slice(room).map((other) => other.brief)]
   const dispositions = [...handles.map((told) => told.disposition), ...beside.before.map((told) => told.disposition)]
-  const head = headOf(dispositions, beside.stopped.length, beside.running.length)
+  const head = headOf(dispositions, beside.stopped.length, beside.running.length, cells.length > 0 && others.length + beside.before.length === 0)
   const tail = [
+    ...others.slice(0, room).map((other) => other.line),
     ...Arr.filter([`… and ${rest.length} more: ${rest.join(", ")} · tools.handles.list()`], () => rest.length > 0),
     ...Arr.filter([`- Told before: ${beside.before.map((told) => told.id).join(", ")}.`], () => beside.before.length > 0),
     ...Arr.filter([`- Stopped: ${beside.stopped.join(", ")}.`], () => beside.stopped.length > 0),
   ]
-  const textOf = (lines: ReadonlyArray<string>) => [head, ...lines.slice(0, LETTER_LINES), ...tail].join("\n")
-  // A told cell's row goes, so a letter past its bound names its cells in few words rather than cut one off.
-  const brief = () => textOf(full.map((line, at) => Option.getOrElse(Option.map(Option.filter(Arr.get(handles, at), (told) => Option.isSome(stoodOf(told))), (told) => `- ${briefOf(told)}`), () => line)))
-  const text = Option.getOrElse(Option.liftPredicate(textOf(full), (whole) => whole.length <= LETTER_CHARS), brief)
+  const boundedOf = (entries: ReadonlyArray<CellEntry>) => [head, ...entries.map((entry) => entry.bare), ...tail].join("\n").length
+  // A letter past its bound names its cells in few words rather than cut one off.
+  const entries = Option.getOrElse(
+    Option.liftPredicate(linedCells.map((cell) => cellOf(cell.told, cell.stood)), (full) => boundedOf(full) <= LETTER_CHARS),
+    () => linedCells.map((cell) => briefCell(cell.told)),
+  )
+  const kept = [head, ...entries.map((entry) => entry.bare)].join("\n").length
+  const text = [head, ...entries.map((entry) => entry.whole)].join("\n") + tail.map((line) => `\n${line}`).join("").slice(0, Math.max(0, LETTER_CHARS - kept))
   return {
-    text: text.slice(0, LETTER_CHARS),
+    text,
     description: `${counted(dispositions.length + beside.stopped.length)} settled`,
     metadata: {
-      source: "handles",
+      source: LETTER_SOURCE,
       handles: shown.map((told) => ({
         id: told.id.slice(0, TOOL_CHARS),
         kind: told.kind,
@@ -1112,6 +1156,8 @@ export const SettleAsk = Schema.Struct({
   record: Schema.optionalKey(Schema.Json),
   /** A cell waited on the handle (H13). */
   awaited: Schema.optionalKey(Schema.Boolean),
+  /** The most characters a cell's value may have, as its kernel bounds an answer: a longer one is cut in its middle, with the same words. */
+  viewChars: Schema.optionalKey(Schema.Number),
   /** True: this success is routine (a cell that printed nothing since its turn, has no value and called only routine tools): it starts no turn (H13). */
   routine: Schema.optionalKey(Schema.Boolean),
 })

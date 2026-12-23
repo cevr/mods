@@ -6,7 +6,7 @@ import { Context, Effect, Exit, Layer, Option, Schema, Scope } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import * as Handles from "../handle.ts"
-import { layer, Registry, RETRY_MS } from "../registry.ts"
+import { layer, Registry, RETRY_MS, SESSION_BYTES, VALUE_BYTES } from "../registry.ts"
 import * as MemoryCourier from "./courier.ts"
 import * as MemoryStore from "./store.ts"
 
@@ -115,7 +115,7 @@ describe("a running cell's row", () => {
       yield* registry.open(cell("c1"))
       yield* registry.settle(ended("c1", "failed", Option.some(long)))
       yield* told
-      expect(texts(w)[0]).toContain('tools.handles.get("c1")')
+      expect(texts(w)[0]).toContain(long)
       expect(w.handles.size).toBe(0)
       expect(yield* registry.get(SES, "c1")).toEqual({ state: "settled", disposition: "failed", value: long })
       expect(yield* registry.get("ses_other", "c1")).toEqual({ state: "unknown" })
@@ -221,6 +221,86 @@ describe("a running cell's row", () => {
       yield* told
       expect((w.sessions.inboxes.get(SES) ?? []).map((each) => each.resume)).toEqual([true, false])
       expect(w.handles.size).toBe(0)
+    }).pipe(Effect.scoped),
+  )
+
+  /** Lines of what a cell printed, `chars` long together. */
+  const printed = (name: string, chars: number) => `${`${name} says ${"y".repeat(60)}\n`.repeat(chars)}`.slice(0, chars - 1) + "!"
+  /** What a letter says below a cell's line, with the letter's own indent taken off. */
+  const below = (text: string, id: string) => {
+    const lines = text.split("\n")
+    const from = lines.findIndex((line) => line.startsWith(`- ${id} `)) + 1
+    const rest = lines.slice(from)
+    const end = rest.findIndex((line) => line.startsWith("- "))
+    return rest.slice(0, Option.getOrElse(Option.liftPredicate(end, (at) => at >= 0), () => rest.length)).map((line) => line.replace(/^ {2}/, "")).join("\n")
+  }
+
+  it.effect("a cell that printed 3,000 characters is told with all of them in its one letter, which the session still has after a restart", () =>
+    Effect.gen(function* () {
+      const { w, registry, next } = yield* started
+      const said = printed("c1", 3_000)
+      yield* registry.open(cell("c1"))
+      yield* registry.settle(ended("c1", "succeeded", Option.some(said)))
+      yield* told
+      yield* next
+      yield* told
+      expect(texts(w)).toHaveLength(1)
+      expect(below(texts(w)[0] ?? "", "c1")).toBe(said)
+      expect(texts(w)[0]).not.toContain("tools.handles.get")
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("each cell of one letter has its whole value, however many they are, before the calls, which keep the letter's bound", () =>
+    Effect.gen(function* () {
+      const { w, registry } = yield* started
+      w.turns.set(SES, 1)
+      const ids = Array.from({ length: 10 }, (_, at) => `c${at}`)
+      const calls = Array.from({ length: 9 }, (_, at) => `h${at}`)
+      for (const id of calls) yield* registry.open({ id, sessionID: SES, kind: "call", tool: Option.some("webfetch"), note: "n".repeat(100) })
+      for (const id of ids) yield* registry.open({ ...cell(id), note: "n".repeat(100), startedAt: 1 })
+      w.turns.clear()
+      yield* registry.ended(SES, 2)
+      for (const id of calls) yield* registry.settle(ended(id, "succeeded", Option.some("z".repeat(Handles.VALUE_CHARS + 1))))
+      for (const id of ids) yield* registry.settle(ended(id, "succeeded", Option.some(printed(id, 8_000))))
+      yield* told
+      expect(texts(w)).toHaveLength(1)
+      const text = texts(w)[0] ?? ""
+      for (const id of ids.slice(0, -1)) expect(below(text, id)).toBe(printed(id, 8_000))
+      expect(text).toContain("Read each with `await tools.handles.get(id)`")
+      expect(text).not.toContain("zzz")
+      expect(text.split("\n").filter((line) => !line.startsWith("  ")).join("\n").length).toBeLessThanOrEqual(Handles.LETTER_CHARS)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("a settle's view bounds a cell's value, never another handle's", () =>
+    Effect.gen(function* () {
+      const { w, registry } = yield* started
+      const view = (text: string) => text.slice(0, 5)
+      yield* registry.open(cell("c1"))
+      yield* registry.settle({ ...ended("c1", "failed", Option.some("0123456789")), view })
+      yield* told
+      expect(texts(w)[0]).toContain("Z: 01234")
+      expect(texts(w)[0]).not.toContain("012345")
+      yield* registry.open({ id: "h1", sessionID: SES, kind: "call", tool: Option.some("webfetch") })
+      yield* registry.settle({ ...ended("h1", "failed", Option.some("0123456789")), view })
+      yield* told
+      expect(texts(w)[1]).toContain('Z: "0123456789"')
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("a session's told cells make room for a later one's value, so its letter has it", () =>
+    Effect.gen(function* () {
+      const { w, registry } = yield* started
+      const big = "v".repeat(VALUE_BYTES - 2)
+      const count = SESSION_BYTES / VALUE_BYTES + 1
+      for (const at of Array.from({ length: count }, (_, index) => index)) {
+        yield* registry.open(cell(`c${at}`))
+        yield* registry.settle(ended(`c${at}`, "succeeded", Option.some(big)))
+        yield* told
+      }
+      expect(texts(w)).toHaveLength(count)
+      expect(texts(w).at(-1)).toContain(big)
+      expect(yield* registry.get(SES, "c0")).toEqual({ state: "unknown" })
     }).pipe(Effect.scoped),
   )
 })

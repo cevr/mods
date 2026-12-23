@@ -15,7 +15,7 @@
 //   epoch, or a server that no longer runs. Nothing else retires a call, and no timer does.
 // - A call's value is kept in this instance's memory only (at most VALUE_BYTES each and SESSION_BYTES
 //   per session; past that it reads `Unavailable`), never in the store. Its letter carries it when its JSON is
-//   at most VALUE_CHARS (handle.ts), else says how long it is and how to read it.
+//   at most VALUE_CHARS (handle.ts), else says how long it is and how to read it; a running cell's, whole.
 //
 // - What a call started: each shell the host reports created (`seen`) for a session's open call that runs
 //   that command, started after the call did, is recorded on the call's handle with its pid and the OS's
@@ -133,6 +133,8 @@ export interface Ending {
   readonly awaited?: boolean
   /** True: this success is routine, whatever its row was opened as (handle.ts H13). */
   readonly routine?: boolean
+  /** Bounds a running cell's value (its text, or its JSON) as an answer is bounded: its letter carries what this leaves. */
+  readonly view?: (text: string) => string
   /** The call's end as its kernel call's record has it, which its letter carries (handle.ts `Told.record`). */
   readonly record?: Option.Option<Schema.Json>
 }
@@ -406,9 +408,28 @@ export const layer = (config: Config) =>
         return Option.match(Option.fromUndefinedOr(records.get(told.id)), { onNone: () => valued, onSome: (kept) => ({ ...valued, record: kept.record }) })
       }
 
+      /** What a cell's letter carries of its value: `view` bounds it; a value within the bound stays as it is. */
+      const viewed = (ending: Ending, value: Schema.Json): Schema.Json => {
+        const text = Option.getOrElse(Option.orElse(Option.liftPredicate(value, Predicate.isString), () => encodedLength(value)), () => "")
+        const view = Option.getOrElse(Option.fromNullishOr(ending.view), () => (whole: string) => whole)
+        return Option.getOrElse(Option.liftPredicate(view(text), (shown) => shown !== text), () => value)
+      }
+
+      /** Room for `bytes` more of a session's values: those of its told cells go, oldest first, since their letters carried them. */
+      const makeRoom = (state: Handles.State, session: string, bytes: number) => {
+        for (const [id, kept] of values) {
+          const held = bytesHeld.get(session) ?? 0
+          if (held + bytes <= SESSION_BYTES) return
+          if (kept.session !== session || Option.isSome(Handles.handleIn(state, id))) continue
+          values.delete(id)
+          bytesHeld.set(session, held - kept.bytes)
+        }
+      }
+
       /** Keep a call's value for `get`, within the bounds; a value past them reads `Unavailable`. */
-      const keep = (id: string, session: string, disposition: Handles.Disposition, value: Schema.Json) => {
+      const keep = (state: Handles.State, id: string, session: string, disposition: Handles.Disposition, value: Schema.Json) => {
         const bytes = Option.getOrElse(Option.map(encodedLength(value), (text) => text.length), () => VALUE_BYTES + 1)
+        makeRoom(state, session, bytes)
         const held = bytesHeld.get(session) ?? 0
         if (bytes > VALUE_BYTES || held + bytes > SESSION_BYTES) return
         const replaced = Option.getOrElse(Option.map(Option.fromUndefinedOr(values.get(id)), (kept) => kept.bytes), () => 0)
@@ -476,7 +497,8 @@ export const layer = (config: Config) =>
           Effect.gen(function* () {
             const state = yield* current
             for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
-              for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed" || (ending.outcome === "lost" && Handles.isCell(handle))) keep(handle.id, handle.session, ending.outcome, value)
+              for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed" || (ending.outcome === "lost" && Handles.isCell(handle)))
+                keep(state, handle.id, handle.session, ending.outcome, Option.match(Option.liftPredicate(handle, Handles.isCell), { onNone: () => value, onSome: () => viewed(ending, value) }))
             for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
               for (const record of Option.toArray(Option.flatten(Option.fromUndefinedOr(ending.record)))) records.set(handle.id, { session: handle.session, record })
             const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited", "routine"]) })
