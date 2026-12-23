@@ -110,9 +110,15 @@ export interface Cell {
    * stands (`stands`; none for work a psychoscript cell left past its top level); `ended` once, when it ends, so the session wakes.
    */
   readonly continuation?: {
-    /** `cancel` stops it: its calls in flight are answered as a cut cell's are, each kept running as its own handle. */
-    readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>, stands: Option.Option<Stands>) => Effect.Effect<boolean>
+    /**
+     * `cancel` stops it, and no line, call or timer of it starts after. The calls a cell has in flight are interrupted;
+     * those of work left past a top level (psychoscript) are answered, each kept running as its own handle. `lost`: its end
+     * were it lost now, with this server, so what its call answers is not known.
+     */
+    readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>, stands: Option.Option<Stands>, lost: Effect.Effect<ContinuationEnd>) => Effect.Effect<boolean>
     readonly ended: (end: ContinuationEnd) => Effect.Effect<void>
+    /** Where it is to stand, stored before the line runs: false, and the line does not run. Absent: nothing stores it. */
+    readonly line?: (handle: string, at: Standing) => Effect.Effect<boolean>
   }
 }
 
@@ -131,6 +137,12 @@ export interface ContinuationEnd {
   readonly at?: Standing
   /** The tools it called since its answer, those in flight then too. */
   readonly since?: ReadonlyArray<string>
+  /** The last call of work that stands at no line, lost. */
+  readonly lastCall?: string
+  /** A lost one's: what the call it waited on answered, as text (of several, each by its name). None: it waited on none, or that is not known. */
+  readonly answered?: string
+  /** It was stopped because the line it was to run next could not be stored. */
+  readonly unwritten?: boolean
 }
 
 /** One of a cut cell's calls in flight, kept running: a handle by `handle`, and its own answer when it ends. */
@@ -277,6 +289,8 @@ export class CallHandles extends Context.Service<
   {
     /** Records a `call` handle of `session`, with what it ran and when it started; false when it was not recorded. A routine tool's (routine.ts) is recorded as one: its success nobody awaited starts no turn. */
     readonly open: (session: KernelSessionId, id: string, tool: string, ran: { readonly note: string; readonly startedAt: number } & Partial<Standing>) => Effect.Effect<boolean>
+    /** The running cell `id` is about to stand at `at`: whether its row says so, stored when this returns. False: the line must not run. */
+    readonly line: (id: string, at: Standing) => Effect.Effect<boolean>
     /**
      * Its end, once: a value, the reason it failed, or what it started; with `record`, the call's end as its kernel
      * call's record has it, which the handle's letter carries for the transcript to read as that call's completion.

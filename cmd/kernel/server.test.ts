@@ -592,7 +592,7 @@ describe("as the runtime", () => {
         expect(yield* call("keep()")).toBe("closure kept")
         const listed = `(await tools.handles.list()).filter((each) => each.id === "${ids[0]}").map((each) => [each.state, each.line, each.lines, each.call].join(" ")).join()`
         expect(yield* call(listed)).toBe("running 2 3 hang")
-        expect(yield* call(`JSON.stringify(await tools.handles.cancel("${ids[0]}"))`)).toBe('{"cancelled":true}')
+        expect(yield* call(`JSON.stringify(await tools.handles.cancel("${ids[0]}"))`)).toBe('{"cancelled":true,"stopped":"stopped in line 2 (tools.hang), which may have run in part; line 3 did not run"}')
         // One fewer runs: the next cell may.
         expect(yield* call("await tools.hang({})").pipe(Effect.delay(300))).toContain("[still running: cont_")
         expect(done).toBe(0)

@@ -13,11 +13,15 @@ import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { Cause, Effect, Layer, Option, Schema, Stream } from "effect"
 
 const Opened = Schema.Struct({ opened: Schema.Boolean })
+const Written = Schema.Struct({ written: Schema.Boolean })
 /** The registry's `cancelled` event: the handles whose work is to stop. */
 const Cancelled = Schema.Struct({ ids: Schema.Array(Schema.String) })
 
 /** What a cell asks of a handle: its id. */
 const ById = Schema.Struct({ id: Schema.String })
+
+/** A call by the name a letter gives it. */
+const named = (ran: { readonly call?: string }) => Option.match(Option.fromUndefinedOr(ran.call), { onNone: () => ({}), onSome: (call) => ({ call: `tools.${call}` }) })
 
 /** The registry's answer as the cell reads it: JSON, whatever the RPC's own type. */
 const asJson = Schema.decodeUnknownEffect(Schema.Json)
@@ -50,10 +54,16 @@ export const fromContext = (ctx: Plugin.Context) => {
     CallHandles,
     CallHandles.of({
       open: (session, id, tool, ran) =>
-        Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, routine: isRoutine(tool), ...ran })).pipe(
+        Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, routine: isRoutine(tool), ...ran, ...named(ran) })).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Opened)),
           Effect.map((answer) => answer.opened),
           Effect.catchCause((cause) => Effect.logWarning("kernel: could not record a cut call's handle", { id, cause }).pipe(Effect.as(false))),
+        ),
+      line: (id, at) =>
+        Effect.suspend(() => rpc().line({ id, line: at.line, ...named(at) })).pipe(
+          Effect.flatMap(Schema.decodeUnknownEffect(Written)),
+          Effect.map((answer) => answer.written),
+          Effect.catchCause((cause) => Effect.logWarning("kernel: could not record the line a cell is to run", { id, cause }).pipe(Effect.as(false))),
         ),
       settle: (id, outcome, value, to, record, awaited, cell) =>
         Effect.suspend(() =>

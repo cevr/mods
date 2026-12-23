@@ -9,7 +9,7 @@
 // The state lives in memory, as the worker does. What a restart keeps is not
 // this history but the worker's bindings, stored as its snapshot (service.ts,
 // `Snapshots`).
-import { Effect, Option, Predicate, Schema } from "effect"
+import { Effect, Option, Predicate, Schema, Struct } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { CutReason, Omission } from "./frame.ts"
 
@@ -17,13 +17,19 @@ import { CutReason, Omission } from "./frame.ts"
 export const KernelSessionId = Schema.String.pipe(Schema.brand("KernelSessionId"))
 export type KernelSessionId = typeof KernelSessionId.Type
 
+/** Where a cell stands (cell-line.ts `Standing`). */
+const Standing = Schema.Struct({ line: Schema.Number, lines: Schema.Number, call: Schema.optional(Schema.String) })
+
 // ── ResetKernel: a call asked for `reset`; the worker and its stored bindings go ──
 
-export const ResetKernel = Schema.TaggedStruct("ResetKernel", { session: KernelSessionId })
+/** The cells a reset stopped as they ran on, each where it stood. */
+const StoppedCells = Schema.Array(Schema.Struct({ handle: Schema.String, ...Standing.fields }))
+
+export const ResetKernel = Schema.TaggedStruct("ResetKernel", { session: KernelSessionId, stopped: Schema.optional(StoppedCells) })
 export interface ResetKernel extends Schema.Schema.Type<typeof ResetKernel> {}
 
 /** Always recorded: the call's answer opens with it. */
-export const KernelReset = Schema.TaggedStruct("KernelReset", { session: KernelSessionId })
+export const KernelReset = Schema.TaggedStruct("KernelReset", { session: KernelSessionId, stopped: Schema.optional(StoppedCells) })
 export interface KernelReset extends Schema.Schema.Type<typeof KernelReset> {}
 
 export declare namespace ResetKernel {
@@ -60,8 +66,6 @@ export declare namespace StartKernel {
   export type Rejections = never
 }
 
-/** Where a cell stands (cell-line.ts `Standing`). */
-const Standing = Schema.Struct({ line: Schema.Number, lines: Schema.Number, call: Schema.optional(Schema.String) })
 /** A cell that runs on past its turn. */
 const RunsOn = Schema.Struct({ handle: Schema.String, unkept: Schema.optional(Schema.Boolean), line: Schema.Number, lines: Schema.Number, call: Schema.optional(Schema.String) })
 
@@ -204,7 +208,7 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
   decide: (state, command) => {
     switch (command._tag) {
       case "ResetKernel":
-        return Effect.succeed([KernelReset.make({ session: command.session })])
+        return Effect.succeed([KernelReset.make({ session: command.session, ...Struct.pick(command, ["stopped"]) })])
       case "StartKernel":
         return Effect.succeed([
           KernelStarted.make({

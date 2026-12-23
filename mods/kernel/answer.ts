@@ -3,7 +3,7 @@
 // or the reason the worker was lost.
 import type { Fold } from "@dotfiles/decider/decider"
 import { Array as Arr, Match, Option } from "effect"
-import { lineWords, unrunWords, type Standing } from "./cell-line.ts"
+import { lineWords, stoppedWords, unrunWords, type Standing } from "./cell-line.ts"
 import type { Engine } from "./engine.ts"
 import { MAX_CONTINUATIONS } from "./limits.ts"
 import { viewOf } from "./output.ts"
@@ -180,7 +180,7 @@ export const cellAnswerOf = (engine: Engine): Fold<CellAnswerState, Event> => ({
   evolve: (state, event) =>
     Match.value(event).pipe(
       Match.tagsExhaustive({
-        KernelReset: () => note(state, "[kernel reset]"),
+        KernelReset: (event) => note(state, ["[kernel reset]", ...(event.stopped ?? []).map(({ handle, ...at }) => `[running cell ${handle} ${stoppedWords(at)}]`)].join("\n")),
         KernelStarted: (event): CellAnswerState => {
           // A start that lost nothing is no news.
           const lost = event.lost || []

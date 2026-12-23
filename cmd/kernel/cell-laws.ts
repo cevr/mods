@@ -12,11 +12,6 @@ interface Owed {
 }
 
 export const OWED = new Map<string, Owed>([
-  // The hosts' engine.
-  ["InterruptSparesTheOthers (bun)", { unit: "cell-survives-restart", fails: "the running cell was lost with the interrupted one" }],
-  ["RestartNamesTheUnrunLines (bun)", { unit: "cell-survives-restart", fails: "the lost cell's lines were not named" }],
-  ["CrashIsToldAtOnce (bun)", { unit: "cell-survives-restart", fails: "nothing was told of the crash" }],
-  ["ServerStopNamesTheUnrunLines (bun)", { unit: "cell-survives-restart", fails: "the lost cell's lines were not named" }],
   // The wakes' registry, whatever the engine.
   // The other engine.
   ["CodeAfterRuns (psychoscript)", { unit: "psychoscript-follows", fails: "the code after the slow call never ran" }],
@@ -30,9 +25,7 @@ export const OWED = new Map<string, Owed>([
   ["OneComputeClock (psychoscript)", { unit: "psychoscript-follows", fails: "no cell was cut at its compute limit after its turn" }],
   ["InterruptSparesTheOthers (psychoscript)", { unit: "psychoscript-follows", fails: "the running cell was lost with the interrupted one" }],
   ["IdleSparesARunningCell (psychoscript)", { unit: "psychoscript-follows", fails: "the idle stop took the running cell" }],
-  ["RestartRunsNothingTwice (psychoscript)", { unit: "psychoscript-follows", fails: "a line ran twice: mark one" }],
   ["RestartNamesTheUnrunLines (psychoscript)", { unit: "psychoscript-follows", fails: "the lost cell's lines were not named" }],
-  ["CrashIsToldAtOnce (psychoscript)", { unit: "psychoscript-follows", fails: "nothing was told of the crash" }],
   ["ServerStopNamesTheUnrunLines (psychoscript)", { unit: "psychoscript-follows", fails: "the lost cell's lines were not named" }],
 ])
 

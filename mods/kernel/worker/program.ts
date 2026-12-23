@@ -89,6 +89,8 @@ export interface Host {
   readonly resting?: (id: string, resting: boolean) => void
   /** Tells the top-level line cell `id` stands at, of `lines` (Bun). */
   readonly line?: (id: string, line: number, lines: number) => void
+  /** Cell `id`, which runs on, is to start line `line`: resolves once the host stored that, and never when the line may not run (Bun). */
+  readonly ahead?: (id: string, line: number, lines: number) => Promise<void>
   /** Asks again for the call a restored continuation awaited, by its lasting `key`: its answer, or a CALL_LOST rejection. */
   readonly rejoin?: (key: string, cell: string) => Promise<Json>
   /** Tells that a restore resumed cell `id`'s continuation. */
@@ -668,7 +670,9 @@ const textOf = (chunk: string | Uint8Array): string => {
 }
 
 /** What a stopped cell waits on: nothing comes. */
-const forever = <A>() => Promise.withResolvers<A>().promise
+const forever = <A>() => settledLater<A>().promise
+/** A promise settled from outside it. */
+const settledLater = <A>() => Promise.withResolvers<A>()
 
 /**
  * The realm's evaluator. One cell is open at a time (the worker loop makes sure of that) and others run on beside it;
@@ -1033,14 +1037,13 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     for (const timer of cell.armed) clearTimeout(timer)
     for (const timer of cell.ticking) clearInterval(timer)
   }
-  /** A cell's marks: where it stands, and, once it runs on, a moment in which the worker hears its stop before the line starts. */
+  /** A cell's marks: where it stands, and, once it runs on, the wait for the host to store the line before it starts. */
   const marksOf = (cell: CellRun) => {
     const stands = (line: number) => {
       Option.getOrThrowWith(Option.liftPredicate(cell, (each) => !each.stopped), () => new CellStopped())
       cell.line = line
-      // Where an open cell stands is asked at its bound (`outlive`); one that runs on tells each line.
-      if (cell.outlived) told(cell)
-      else if (live.length > 1) restLater()
+      // Where an open cell stands is asked at its bound (`outlive`); one that runs on asks before each line.
+      if (live.length > 1) restLater()
     }
     return {
       line: (line: number) => {
@@ -1048,9 +1051,16 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
         stands(line)
         return false
       },
-      heard: (line: number) => sleep(0).then(() => stands(line)),
+      heard: (line: number) =>
+        ahead(cell.id, line, cell.lines).then(() => {
+          // Its code runs again, whatever it was taken to wait on.
+          if (cell.rested) tell(cell, false)
+          stands(line)
+        }),
     }
   }
+  /** The host's word that a line may start; on a host that stores none, a moment in which the worker hears a stop. */
+  const ahead = Option.getOrElse(Option.fromUndefinedOr(host.ahead), () => () => sleep(0))
   /** Tells the host where `cell` stands. */
   const told = (cell: CellRun) => {
     for (const tellLine of Option.toArray(Option.fromUndefinedOr(host.line))) tellLine(cell.id, cell.line, cell.lines)
@@ -1308,7 +1318,7 @@ const continuesOf = (result: Evaluation) => "continues" in result && result.cont
 
 /**
  * Serves the requests that come whether a cell is open or not: a cut (not awaited: the host sends the cell no reply
- * past it), the end of the open cell's turn, and the stop of a cell that runs on. Whether `request` was one.
+ * past it), the end of the open cell's turn, the stop of a cell that runs on, and the word that its next line may start. Whether `request` was one.
  */
 const heard = (
   request: Request,
@@ -1316,14 +1326,16 @@ const heard = (
     readonly cut: (request: Extract<Request, { type: "cut" }>) => Promise<void>
     readonly outlive: (id: string) => void
     readonly stop: (id: string) => void
+    readonly go: (id: string) => void
   },
-): request is Extract<Request, { type: "cut" | "outlive" | "stop" }> => {
+): request is Extract<Request, { type: "cut" | "outlive" | "stop" | "go" }> => {
   if (request.type === "cut") {
     on.cut(request).catch(die)
     return true
   }
   if (request.type === "outlive") on.outlive(request.id)
   else if (request.type === "stop") on.stop(request.id)
+  else if (request.type === "go") on.go(request.id)
   else return false
   return true
 }
@@ -1397,6 +1409,8 @@ export const runWorker = async (
   /** Set by a cut that spares no other cell: nothing more reaches the host. */
   let retired = false
   const isStopped = (entry: { readonly cell: Option.Option<string> }) => retired || Option.exists(cellOf(entry.cell), (cell) => cell.stopped)
+  /** The cells that wait to start a line, by id: each goes on by the host's `go`, and one that is stopped never does. */
+  const starting = new Map<string, () => void>()
   /** The host calls in flight, each with the cell that made it when its engine says (psycho.ts). */
   const inflight: Array<Flight> = []
   // Calls made in one tick go to the host together, after the tick: by then the cell has asked for each handle it
@@ -1490,6 +1504,12 @@ export const runWorker = async (
       continued: (id, outcome, output) => void transport.send({ type: "continued", id, outcome, output }).catch(die),
       resting: (id, resting) => void transport.send({ type: "resting", id, resting }).catch(die),
       line: (id, line, lines) => void transport.send({ type: "line", id, line, lines }).catch(die),
+      ahead: (id, line, lines) => {
+        const { promise, resolve } = settledLater<void>()
+        starting.set(id, resolve)
+        transport.send({ type: "line", id, line, lines, ahead: true }).catch(die)
+        return promise
+      },
     },
     workingDirectory,
   )
@@ -1540,6 +1560,7 @@ export const runWorker = async (
   const drop = (cell: Cell) => {
     cell.stopped = true
     cells.delete(cell.id)
+    starting.delete(cell.id)
     for (const [call, entry] of [...pending]) if (Option.contains(entry.cell, cell.id)) pending.delete(call)
     const kept = queued.filter(([, entry]) => !Option.contains(entry.cell, cell.id))
     queued.splice(0, queued.length, ...kept)
@@ -1558,6 +1579,12 @@ export const runWorker = async (
         }
       },
     })
+  /** The host stored the line cell `id` waits to start. */
+  const go = (id: string) => {
+    const start = Option.fromUndefinedOr(starting.get(id))
+    starting.delete(id)
+    for (const each of Option.toArray(start)) each()
+  }
   /** The handle a call the cut names as `started` handed on. */
   const startedOf = (told: Map<string, Extract<Request, { type: "cut" }>["calls"][number]>, call: string) =>
     Option.fromUndefinedOr(told.get(call)).pipe(
@@ -1617,7 +1644,7 @@ export const runWorker = async (
       if (queued.length > 0) flush()
       continue
     }
-    if (heard(request, { cut, outlive, stop })) {
+    if (heard(request, { cut, outlive, stop, go })) {
       // Served whether a cell runs or not.
     } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell is open`))
     else if (request.type === "evaluate") evaluate(request).catch(die)

@@ -141,6 +141,7 @@ export const standInRegistry = Effect.gen(function* () {
   const reading = (id: string) => Option.fromUndefinedOr(readings.get(id))
   const client = {
     open: (ask: { readonly id: string }) => Effect.sync(() => void readings.set(ask.id, { state: "open" })).pipe(Effect.as({ opened: true })),
+    line: (ask: { readonly id: string }) => Effect.sync(() => ({ written: Option.exists(reading(ask.id), (each) => each.state === "open") })),
     settle: (ask: { readonly id: string; readonly outcome: string; readonly value?: Json }) =>
       Effect.sync(() => {
         const value = Option.match(Option.fromUndefinedOr(ask.value), { onNone: () => ({}), onSome: (kept) => ({ value: kept }) })

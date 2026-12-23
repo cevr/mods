@@ -17,6 +17,19 @@ export interface Standing {
 export const lineWords = (at: Standing): string =>
   `line ${at.line}${Option.match(Option.fromUndefinedOr(at.call), { onNone: () => "", onSome: (call) => ` (tools.${call})` })}`
 
+/** `stopped in line 3 (tools.slow), which may have run in part; lines 4 to 9 did not run`: a cell stopped where it stood. */
+export const stoppedWords = (at: Standing): string =>
+  `stopped in ${lineWords(at)}, which may have run in part${Option.match(unrunWords(at), { onNone: () => "", onSome: (unrun) => `; ${unrun}` })}`
+
+/**
+ * What a lost cell says of itself, in the words its row says when no one settled it (@dotfiles/opencode-wake `lostCell`):
+ * `answered` is what the call it waited on answered, as text; none when that is not known.
+ */
+export const lostWords = (at: Standing, answered: Option.Option<string>): string => {
+  const unknown = Option.match(Option.fromUndefinedOr(at.call), { onNone: () => "", onSome: () => "; what the call answered is not known" })
+  return `${stoppedWords(at)}${Option.match(answered, { onNone: () => unknown, onSome: (answer) => `; the call answered: ${answer}` })}`
+}
+
 /** `lines 4 to 9 did not run`; none at its last line. */
 export const unrunWords = (at: Standing): Option.Option<string> => {
   if (at.lines <= at.line) return Option.none()
