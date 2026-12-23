@@ -204,9 +204,12 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
   Effect.gen(function* () {
     const lock = yield* Semaphore.make(1)
     const markIn = (frozen: Frozen) => Option.fromUndefinedOr(frozen.mark)
-    /** Whether an entry holds for a request marked `now`; one from before marks was written under breaking mark 0. */
-    const holds = (now: Mark) => (frozen: Frozen): boolean =>
-      Option.match(markIn(frozen), { onNone: () => now.breaking === 0, onSome: (was) => stillFront(was, now) })
+    /**
+     * Whether an entry holds for a request marked `now`. One from before marks never does: no prompt was held beside
+     * it, so its session's next request carries a new system prompt whatever this keeps, and it takes the new words
+     * once, as it did before marks.
+     */
+    const holds = (now: Mark) => (frozen: Frozen): boolean => Option.exists(markIn(frozen), (was) => stillFront(was, now))
     /** Whether a request marked `now` writes its mark in the entry: held.ts writes its own at the same requests. */
     const remark = (frozen: Frozen, now: Mark): boolean => !Option.exists(markIn(frozen), (was) => !due(was, now))
     /** Each live description `describe` wrote, newest last, with the tools it names. */

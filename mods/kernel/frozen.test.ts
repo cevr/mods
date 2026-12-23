@@ -109,13 +109,29 @@ describe("a session's description", () => {
     expect(store.entries.get(`${Frozen.FROZEN_PREFIX}ses_1`)).toMatchObject({ direct: ["memory_save"] })
     // A text no describe wrote keeps the frozen set too.
     expect((await run(frozen.offer("ses_1", "a text no describe wrote", ["memory_save", "memory_forget"]))).direct).toEqual(["memory_save"])
-    // An entry written before the direct tools offered none, and keeps offering none under the same words.
+    // An entry from before marks is frozen again at its session's next request, its direct tools with it.
     store.entries.set(`${Frozen.FROZEN_PREFIX}ses_old`, { stamp: "words-1", description: first, names: ["read"] })
-    expect((await run(frozen.offer("ses_old", first, ["memory_save"]))).direct).toEqual([])
+    expect((await run(frozen.offer("ses_old", first, ["memory_save"]))).direct).toEqual(["memory_save"])
     // A breaking mark freezes the session again, its direct tools with it.
     const renewed = catalogs(store, "words-2", 1)
     const next = renewed.describe([read])
-    expect((await run(renewed.offer("ses_old", next, ["memory_save"]))).direct).toEqual(["memory_save"])
+    expect((await run(renewed.offer("ses_old", next, ["memory_forget"]))).direct).toEqual(["memory_forget"])
+  })
+
+  test("an entry from before marks takes the kernel's new words at its session's next request, once and with no notice", () => {
+    const store = memoryStore()
+    const old = catalogs(store, "limit 1\nsame")
+    const first = old.describe([read])
+    store.entries.set(`${Frozen.FROZEN_PREFIX}ses_base`, { stamp: "limit 1\nsame", description: first, names: ["read"], direct: [] })
+    const renewed = catalogs(store, "limit 2\nsame")
+    const next = renewed.describe([read, edit])
+    return run(
+      Effect.gen(function* () {
+        expect(yield* renewed.offer("ses_base", next)).toEqual({ notices: [], description: next })
+        expect(yield* renewed.offer("ses_base", next)).toEqual({ notices: [], description: next })
+        expect(store.entries.get(`${Frozen.FROZEN_PREFIX}ses_base`)).toMatchObject({ mark: { breaking: 0 } })
+      }),
+    )
   })
 
   test("reads an entry it cannot decode as none", async () => {
