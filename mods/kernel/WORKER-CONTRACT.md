@@ -34,7 +34,7 @@ service, `service.ts`); the plugin's use of it `model.ts` (`run`); the Bun worke
 ## Protocol and Bun specifics
 
 **Protocol** (any worker): the process start below, the descriptors, the frame format and every frame, the
-output marker, the order of frames, one cell at a time, calls batched per turn of the worker's loop with at most
+output marker, the order of frames, one open cell at a time, calls batched per turn of the worker's loop with at most
 `MAX_PENDING_CALLS` unanswered, the cut handshake, snapshot and restore as opaque per-binding JSON, exit when
 the request pipe ends, death with the host, `attached` as absolute paths.
 
@@ -90,7 +90,9 @@ Host to worker (`Request`):
 | `evaluate` | `id`, `token`, `source`, `tools: {id, description, input?}[]`, `withheld: {id, reason}[]`, `cut?` | run one cell; `tools` is what it may call; `withheld` the tools it is refused, with why; `cut` the last cut's record (`kernel.cut`) |
 | `reply` | `call`, `ok: true`, `value`, `running?` | a call's result; with `running` the call runs on past its hold as that handle |
 | `reply` | `call`, `ok: false`, `message` | a call failed (refused, errored, over `MAX_REPLY_BYTES`) |
-| `cut` | `id`, `reason: waiting\|idle\|started\|asking\|status`, `calls: {call, state: finished\|pending\|interrupted\|started, handle?}[]` | the host decided to end the running cell; where each call stood |
+| `cut` | `id`, `reason: waiting\|idle\|started\|asking\|status`, `calls: {call, state: finished\|pending\|interrupted\|started, handle?}[]`, `spare?` | the host decided to end the running cell; where each call stood; with `spare` other cells run on in the worker, so it lives on |
+| `outlive` | `id` | the open cell's wait is over: end its turn and run it on (only to a worker whose `ready` said `outlives`) |
+| `stop` | `id` | stop the cell `id` that runs on: its compute is spent, or its handle was cancelled |
 | `snapshot` | `id` | store the bindings (in the worker's own file once a restore opened one), or send them for the store |
 | `restore` | `id`, `bindings: {name, value}[]`, `store?` | open and take over the session's own file (`store`) and restore what it holds, then put `bindings` back |
 
@@ -98,11 +100,13 @@ Worker to host (`Response`):
 
 | type | fields | meaning |
 |---|---|---|
-| `ready` | | started, serving requests |
-| `call` | `call`, `name`, `input`, `explicit` | run tool `name` with `input`; `call` unique in the worker; `explicit` when the cell asked for the call's handle or did not await it in the turn it made it |
-| `evaluated` | `id`, `ok`, `display`, `truncated`, `bindings: string[]`, `attached: string[]` | the cell ended: console output then the last value or the error; the names it added or rebound; the files it attached |
+| `ready` | `outlives?` | started, serving requests; `outlives`: it can run an open cell on past its turn (Bun's) |
+| `line` | `id`, `line`, `lines` | the top-level line the cell stands at, of `lines`: before the `evaluated` that ends its turn, at each line after, and before the answer of a `cut` with `spare` |
+| `call` | `call`, `name`, `input`, `explicit` | run tool `name` with `input`; `call` unique in the worker; `explicit` when the cell asked for the call's handle or, on an engine that cannot outlive a turn, did not await it in the turn it made it |
+| `evaluated` | `id`, `ok`, `display`, `truncated`, `bindings: string[]`, `attached: string[]`, `continues?` | the cell's turn ended (with `continues` the cell runs on): console output then the last value or the error; the names it added or rebound; the files it attached |
 | `snapshot` | `id`, `bindings: {name, value}[]`, `omitted: {name, reason}[]`, `kept?: {held, written, count, largest}` | the bindings, each value opaque JSON the worker alone reads back, none when the worker stored them in its own file (`kept`: the bytes it holds, the bytes this snapshot wrote, only what changed, and the largest); each one left out with its reason (`function`, `live`, `unsupported`, `too-deep`, `too-large`, `instance of X`) |
 | `restored` | `id`, `names: string[]`, `kept?: string[]` | the names the restore defined; the names the worker's own file held, when it held a snapshot |
+| `continued` | `id`, `outcome`, `output` | a cell that ran on ended: how, and what it showed since its `evaluated`, its last value or failure included |
 | `cutting` | `id` | the cut was heard; its answer follows |
 | `cut` | `id`, `ok`, `display`, `truncated`, `bindings`, `attached`, `snapshot: {bindings, omitted}`, `maps: MapRecord[]`, `sleeps` | the cell as it stood, its bindings for the store, its `tools.map` runs in flight, how many timers it awaited |
 
@@ -123,10 +127,17 @@ reaches the host: the cell fails with the tool's withheld reason or the list of 
 **The time bound** is the host's alone (`workers.ts`, header and `bounded`, `startWaiting`): a compute clock
 (`timeoutMs`, 30 s) runs while no call is in flight and stops at the first `call` frame; a waiting clock
 (`WAIT_MS`, 2 min) runs while one is. When one is spent the host decides a cut in one step: no reply reaches the
-worker after it. It sends `cut`; the worker must answer `cutting` within `GRACE_MS` (1 s), then `cut` within
+worker after it. On an engine that can (`outlives`), for a cell whose end can be told, a spent wait ends the turn and not the
+cell (below). Else it sends `cut`; the worker must answer `cutting` within `GRACE_MS` (1 s), then `cut` within
 the compute limit; the host then kills it (retired) and stores `cut.snapshot`. A worker that does not answer in
 time (it is computing and never yields) is killed, and every binding since the last snapshot is lost. An
 automation's cell is never cut: its compute limit kills the worker.
+
+**A cell that outlives its turn** (`CELL-OUTLIVES-TURN.md`). `outlive(id)` → `line(id)` → marker → `evaluated(id, continues)`
+within `GRACE_MS`, else the worker is killed. The next `evaluate` may come at once: each cell keeps its own output, calls,
+attachments, timers, line and top-level names. The cell's calls go on and are its own, never handles. It then tells each
+`line` it starts and, once, `continued`. Its compute clock carries what the turn left of the one limit. At most
+`MAX_CONTINUATIONS` run on; the next is cut, with `spare`. A `stop` it does not answer within `GRACE_MS` kills the worker.
 
 **Restart.** Any end of the worker (idle timeout, abort, a kill, a crash, a plugin reload) loses only the
 process: the next cell starts a new worker, which restores its file (or the entry), and the plugin compares
@@ -137,7 +148,7 @@ worker sees only the kill, and the next cell starts an empty one.
 
 **Shutdown and crash.** The host kills the process group (`workers.ts` `kill`); it never closes the request
 pipe to ask the worker to stop. A worker that exits on its own (code or signal) ends every wait with "The kernel
-worker exited". A worker that receives `evaluate`, `snapshot` or `restore` while a cell runs may exit (the Bun
+worker exited". A worker that receives `evaluate` or `restore` while a cell's turn is open may exit (the Bun
 worker does); the host never sends one.
 
 **Persistence.** Within a worker, top-level bindings are the engine's globals between cells. Across workers,
