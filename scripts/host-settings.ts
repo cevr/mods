@@ -55,20 +55,23 @@ const NO_FURTHER_USERS: ReadonlyMap<string, HostUser> = new Map()
  * alone gives a host mail on its tailnet address and the digest beside the others (`mailEntry`, `digestEntry`); a
  * host's pool reads only the peers its entry lists. A Map, so a host name such as `constructor` finds no member.
  *
- * - The MacBook and the old workbox (`bite-cristian`) read each other.
- * - The MacBook and the Hetzner workbox (`bite-cristian-hel`, owner 2026-12-02: it runs beside the old one for the
- *   month and takes its runs one at a time) read each other: paired over SSH both ways (owner 2026-12-03, "Yes, place
- *   the key"), the Mac reaching it as `bite-hel`. Having a peer to ask for the lease, hel claims resets on its own
- *   like the others (`poolEntry`).
- * - The two workboxes are not peers: neither reads the other. Peering is symmetric: a member reads exactly the
- *   members that read it. A peer that does not answer withholds every lease grant and makes the reader's
- *   Antigravity measure unknown, so a member lists only a peer its SSH reaches.
- * - hel has a second user, `bite` (owner, 2026-12-22), with a server of its own beside the first's. Loopback and the
- *   tailnet address are the host's, so no two of a host's users share a port (scripts/host-users.test.ts).
+ * - The MacBook and the Hetzner workbox (`bite-cristian-hel`) read each other, paired over SSH both ways (owner
+ *   2026-12-03, "Yes, place the key"), the Mac reaching it as `bite-hel`. Having a peer to ask for the lease, hel
+ *   claims resets on its own like the Mac (`poolEntry`).
+ * - hel has a second user, `bite` (owner, 2026-12-22): Bite's own server, pool and logins, beside the first user's
+ *   (Bite moved there from the old workbox, whose server is stopped for good, on 2026-12-23). The Mac's pool reads it
+ *   as a peer of its own, `hel-bite`, over the SSH alias `bite-workbox`: the name the Mac's SSH config kept when Bite
+ *   moved, which now reaches that user on hel. Loopback and the tailnet address are the host's, so no two of a host's
+ *   users share a port (scripts/host-users.test.ts).
+ * - Peering is symmetric, user by user: a server's pool reads exactly the servers that read it, a further user reading
+ *   its host's `peers`. A peer that does not answer withholds every lease grant and makes the reader's Antigravity
+ *   measure unknown, so an entry names only a server that runs and that its SSH reaches.
+ * - The digest pages are peers the same way (`digestEntry`): the Mac's with each of hel's two, each on its own port.
+ *   hel's two users are not peers of each other, in the pool or on the digest: a digest peer is found as another
+ *   device of the tailnet, and they are one device.
  */
 export const FLEET: ReadonlyMap<string, Member> = new Map([
-  ["cristians-macbook-pro", { name: "macbook", peers: [{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }], users: NO_FURTHER_USERS }],
-  ["bite-cristian", { name: "workbox", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }], users: NO_FURTHER_USERS }],
+  ["cristians-macbook-pro", { name: "macbook", peers: [{ name: "hel", ssh: "bite-hel" }, { name: "hel-bite", ssh: "bite-workbox" }], users: NO_FURTHER_USERS }],
   ["bite-cristian-hel", { name: "hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }], users: new Map([["bite", { digestPort: 8241, mailPort: 4197, digestName: "hel-bite", poolHost: "bite-cristian-hel-bite" }]]) }],
 ])
 

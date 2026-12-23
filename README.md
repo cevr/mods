@@ -415,11 +415,11 @@ server on loopback (`~/.local/state/opencode/service.json`) for the pool's
 replaces the plugin's registration. report.ts then asks once more a second
 later. Any refusal that remains names the server's RPC error, such as
 `the pool's report answered 400 (rpc.unavailable: …)`. daily configures the
-peers (`scripts/daily.ts` `FLEET`): the Mac reads `bite-workbox` and `bite-hel`, and
-each workbox reads `cvr@cristians-macbook-pro`. The Hetzner workbox
-(`bite-cristian-hel`) is a member (mail on its tailnet address, the digest beside
-the others) paired with the Mac over SSH both ways; the two workboxes are not
-peers. Peering is symmetric: a member reads exactly the members that read it,
+peers (`scripts/host-settings.ts` `FLEET`): the Mac reads `bite-hel` (the Hetzner
+workbox, `bite-cristian-hel`) and `bite-workbox` (the same host's second user,
+`bite`, a peer of its own named `hel-bite`), and each of the two reads
+`cvr@cristians-macbook-pro`. Hel's two users are not peers of each other.
+Peering is symmetric: a server reads exactly the servers that read it,
 since an unread peer withholds every lease grant and would cost the reader its
 resets. A member with no peer to ask for a lease claims no reset on its own
 (`resets.auto` false); every member today has one. A host name not in `FLEET` gets no peer, mail that listens nowhere and the

@@ -64,7 +64,7 @@ import { hostLocks } from "../mods/work/process/landing.ts"
 import { MergeDriverError, registerMergeDriver } from "./merge-driver.ts"
 import { forkChecks, mergeUpstream, type Outcome as UpstreamOutcome, ownsFork, type SyncOutcome, syncFork, upstreamReadingAt, withUpstreamLock } from "./upstream.ts"
 import { builtForTree, flagValue, headOf, installByHand, refusals, restartThroughHandoff, settingsFor, STAGED_LINE, treeOptions, treeStage, updateEntry } from "../mods/update/process/install.ts"
-import { buildsLock, shareDir, stepEnv } from "../mods/update/settings.ts"
+import { buildsLock, DIGEST_PORT, shareDir, stepEnv } from "../mods/update/settings.ts"
 import { stageBuild } from "../mods/update/filestore/stage.ts"
 import { treeStageCommand } from "../mods/update/process/builder.ts"
 import { treeProgram } from "../mods/update/process/handoff.ts"
@@ -178,12 +178,12 @@ export const OWNER_TIMEZONE = "America/Montreal"
  *   reads included (`OWNER_EXCLUDED_DEVICES`). Names only: the installer never looks a device up. Each host's device
  *   store keys them by stable node ID, once, by hand (`bun cmd/digest/devices.ts agent|exclude <name>`); until it
  *   does, an unkeyed exclusion closes the tailnet to "paired" and an unkeyed agent host closes its writes.
- * - `digest.name` is the host's `FLEET` name, and `digest.peers` the other fleet hosts (`fleetOthersOf`, so
- *   every peer is also an agent host, keyed by the same store entry), each by its page name and its MagicDNS first
- *   label: the page shows their projects beside its own and writes to each directly (owner, 2026-11-22: "the digest
+ * - `digest.name` is the host's `FLEET` name, and `digest.peers` the pages of the other fleet hosts
+ *   (`fleetOthersOf`, so every peer is also an agent host, keyed by the same store entry), each by its page name and
+ *   its MagicDNS first label: the page shows their projects beside its own and writes to each directly (owner, 2026-11-22: "the digest
  *   is available over all environments").
- * A host's further user (`hostUserOf`) has its own `port` and `name`, and no peers: the plugin looks for a peer's page
- * on its own port, where no other host's page listens.
+ * A host's further user (`hostUserOf`) has its own `port` and `name`, and is a peer of its own to the other hosts
+ * (`digestPeersOf`); a host's users are not each other's peers, being one device of the tailnet.
  * Set `tailnetWrite` to `"paired"` here to make marks and answers need pairing again, or `"member"` to let the agent
  * machines write too.
  *
@@ -192,8 +192,8 @@ export const OWNER_TIMEZONE = "America/Montreal"
 export const digestEntry = (digest: string, fleet: { readonly host: string; readonly user: string }): PluginEntry => {
   if (Option.isNone(memberOf(fleet.host))) return digest
   const page = Option.match(hostUserOf(fleet.host, fleet.user), {
-    onNone: () => ({ name: digestName(fleet.host), peers: fleetOthersOf(fleet.host).map((host) => ({ name: digestName(host), host })) }),
-    onSome: (user) => ({ port: user.digestPort, name: user.digestName, peers: [] }),
+    onNone: () => ({ name: digestName(fleet.host), peers: digestPeersOf(fleet.host, DIGEST_PORT) }),
+    onSome: (user) => ({ port: user.digestPort, name: user.digestName, peers: digestPeersOf(fleet.host, user.digestPort) }),
   })
   return {
     package: digest,
@@ -217,6 +217,16 @@ export const OWNER_EXCLUDED_DEVICES: ReadonlyArray<string> = ["lenovo-rescue"]
 /** The fleet's other hosts by their Tailscale names (each host's `FLEET` key is its MagicDNS first label); none off the fleet. */
 export const fleetOthersOf = (host: string): ReadonlyArray<string> =>
   Option.match(memberOf(host), { onNone: () => [], onSome: () => [...FLEET.keys()].filter((name) => name !== fleetKey(host)) })
+
+/**
+ * The digest pages of the fleet's other hosts, one for each of a host's users, as a page on `port` names them: the
+ * plugin looks for a peer on the reader's own port, so only a page on another one has its `port` written.
+ */
+const digestPeersOf = (host: string, port: number): ReadonlyArray<{ readonly name: string; readonly host: string; readonly port?: number }> =>
+  fleetOthersOf(host).flatMap((other) =>
+    [{ name: digestName(other), port: DIGEST_PORT }, ...Option.match(memberOf(other), { onNone: () => [], onSome: (member) => [...member.users.values()].map((user) => ({ name: user.digestName, port: user.digestPort })) })]
+      .map((page) => ({ name: page.name, host: other, ...Option.match(Option.liftPredicate(page.port, (each) => each !== port), { onNone: () => ({}), onSome: (its) => ({ port: its }) }) })),
+  )
 
 /** This machine's Tailscale IPv4 address, from the `tailscale` CLI (on PATH, or the Mac app's), or undefined. */
 export const tailscaleAddress = async (): Promise<string | undefined> => {

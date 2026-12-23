@@ -141,6 +141,14 @@ describe("the origins a host lets write here cross-origin (round 2's B1)", () =>
     return places.flatMap((place) => [`http://${place}:${PORT}`, `http://${place}:${PORT + 1}`, `https://${place}:${PORT}`, `http://${place.toUpperCase()}:${PORT}`, `http://${place}`])
   }
 
+  test("two pages on one device, one for each of its users: each is read, and may write here, on its own port", () => {
+    const named = [{ name: "workbox", host: "workbox" }, { name: "second", host: "workbox", port: 8241 }]
+    const seen = sightingOf([WORKBOX])
+    expect([...locateIn(named, seen, T, 8240).values()].map((each) => each.base)).toEqual(["http://100.101.102.104:8240", "http://100.101.102.104:8241"])
+    expect(peerOriginsOf(named, seen, T, 8240)).toEqual([8240, 8241].flatMap((port) => [`http://100.101.102.104:${port}`, `http://[fd7a:115c:a1e0::9]:${port}`]))
+    expect(peerOriginsOf(named.slice(1), seen, T, 8240)).not.toContain("http://100.101.102.104:8240")
+  })
+
   test("over generated statuses: allowed iff it is exactly http://<address>:<port> of the keyed device's current addresses; never a name", () => {
     for (let seed = 1; seed <= 400; seed++) {
       const draw = drawer(seed)
