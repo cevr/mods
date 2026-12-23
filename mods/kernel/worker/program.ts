@@ -1155,6 +1155,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       cell.declared = declarationsOf(source, compile)
       const ran = await run(cell, compiled.run)
       if ("thrown" in ran) return failed(ran.thrown)
+      Option.map(compiled.scope, (scope) => scope.ended())
       for (const value of Option.toArray(ran.value)) cell.output.append(display(value))
       return evaluationOf(cell, true)
     },

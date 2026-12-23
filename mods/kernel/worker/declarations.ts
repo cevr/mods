@@ -131,15 +131,15 @@ export const declarationsOf = (source: string, compile: (code: string) => string
   return out
 }
 
-/** A cell's top level, as a cell that can outlive its turn is compiled by (program.ts): where each line that runs starts, and what it declares. */
+/** A cell's top level, as a cell that can outlive its turn is compiled by (cell-scope.ts, psycho.ts): where each line that runs starts, and what it declares. */
 export interface TopLevel {
-  /** Each statement that runs: its offset in the source, and its line (from 1). */
-  readonly marks: ReadonlyArray<{ readonly at: number; readonly line: number }>
-  /** Each `let` statement with a name it gives no value: the offsets those names' declarations end at, and its own end. */
-  readonly bare: ReadonlyArray<{ readonly names: ReadonlyArray<number>; readonly end: number }>
-  /** The names `let`, `const`, `class`, `function` and `import` declare: unset, and no binding, until their line runs. */
+  /** Each statement that runs: its offset in the source, its line (from 1), and the names of `unset` it declares. */
+  readonly marks: ReadonlyArray<{ readonly at: number; readonly line: number; readonly names: ReadonlyArray<string> }>
+  /** The names `const`, `class`, `function`, `import` and a `let` with a value declare: unset, and no binding, until their line runs. */
   readonly unset: ReadonlySet<string>
   readonly functions: ReadonlyArray<string>
+  /** Whether it is strict: such code cannot set a name that nothing declares. */
+  readonly strict: boolean
   /** The line its last statement ends on. */
   readonly lines: number
 }
@@ -163,23 +163,25 @@ const boundBy = (part: Extract<Node, { type: "ObjectPattern" }>["properties"][nu
   return part.value
 }
 
-/** The names statement `node` declares that hold nothing until it runs; a `var`'s and an enum's are set from the start. */
+/** The names statement `node` declares that hold nothing until it runs. A `var`'s, an enum's and those of a `let` without a value, which no code sets, are there from the start. */
 const unsetBy = (node: Statement): ReadonlyArray<string> => {
   if (node.type === "ImportDeclaration") return node.specifiers.map((each) => each.local.name)
   if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") return namesOf(Option.fromNullishOr(node.id))
-  if (node.type === "VariableDeclaration" && node.kind !== "var") return node.declarations.flatMap((each) => namesIn(each.id))
+  if (node.type === "VariableDeclaration" && node.kind !== "var") return node.declarations.filter((each) => !Predicate.isNull(each.init)).flatMap((each) => namesIn(each.id))
   return []
 }
 
-/** Where statement `node` declares names by `let` without a value; nothing when it declares none. */
-const bareIn = (node: Statement): TopLevel["bare"] => {
-  if (node.type !== "VariableDeclaration" || node.kind !== "let" || node.declare) return []
-  const names = node.declarations.filter((each) => Predicate.isNull(each.init)).map((each) => each.end)
-  return [{ names, end: node.end }].filter(() => names.length > 0)
+/** Statements no code is left of. */
+const TYPES = new Set(["TSDeclareFunction", "TSTypeAliasDeclaration", "TSInterfaceDeclaration", "EmptyStatement"])
+/** Whether code is left of statement `node`: none is of a type, or of declarations without a value. */
+const leavesCode = (node: Statement): boolean => {
+  if (TYPES.has(node.type) || ("declare" in node && node.declare)) return false
+  if (node.type === "ExportNamedDeclaration") return Option.exists(Option.fromNullishOr(node.declaration), leavesCode)
+  return node.type !== "VariableDeclaration" || node.declarations.some((each) => !Predicate.isNull(each.init))
 }
 
-/** Statements that run nothing of their own where they stand: no line starts at one (a mark would part a function's overloads). */
-const STILL = new Set(["FunctionDeclaration", "TSDeclareFunction", "TSTypeAliasDeclaration", "TSInterfaceDeclaration", "EmptyStatement"])
+/** No line starts at a function (a mark would part its overloads), nor where no code is left: a mark after the last code would be the cell's value. */
+const isStill = (node: Statement) => node.type === "FunctionDeclaration" || !leavesCode(node)
 
 /** `source`'s top level; none when it does not parse. */
 export const topLevelOf = (source: string): Option.Option<TopLevel> =>
@@ -190,16 +192,17 @@ export const topLevelOf = (source: string): Option.Option<TopLevel> =>
       for (; read < offset; read++) if (source.charCodeAt(read) === 10) line++
       return line
     }
-    const marks: Array<{ readonly at: number; readonly line: number }> = []
+    const marks: Array<TopLevel["marks"][number]> = []
     let lines = 1
     for (const node of body) {
       const starts = lineAt(node.start)
       // A directive stays first: a mark before it would make it a plain string.
-      if (!STILL.has(node.type) && !("directive" in node && Predicate.isString(node.directive))) marks.push({ at: node.start, line: starts })
+      if (!isStill(node) && !("directive" in node && Predicate.isString(node.directive))) marks.push({ at: node.start, line: starts, names: unsetBy(node) })
       lines = lineAt(node.end)
     }
     const functions = body.filter((node) => node.type === "FunctionDeclaration").flatMap(unsetBy)
-    return { marks, bare: body.flatMap(bareIn), unset: new Set(body.flatMap(unsetBy)), functions, lines }
+    const strict = body.some((node) => "directive" in node && node.directive === "use strict")
+    return { marks, strict, unset: new Set(body.flatMap(unsetBy)), functions, lines }
   })
 
 /** A declaration that ran, with the value it bound. */

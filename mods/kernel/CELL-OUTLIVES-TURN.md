@@ -57,11 +57,17 @@ holds nothing else up. In one realm, with the first cell waiting on a call:
 | Can one cell be stopped and not the other? | Yes, between lines: a mark before each top-level statement throws in the stopped cell. A line that never waits can only be ended with the worker |
 | Do two cells that declare one name collide? | As compiled today, yes: `const r` becomes one global, and the running cell reads the newer one's. With the scope below, no |
 
-**The scope Bun needs.** A cell with a top-level await runs inside `with (scope)`, a proxy that answers for the names the cell
-declares. It passes each to the global until a newer cell declares the same name; from then the running cell keeps its own.
-The compiled cell's hoisted `var` lines are dropped, so a name not set yet is a `ReferenceError` and not `undefined`. Tried:
-all three of (c)'s name rules held. Cost: 3 million writes to a top-level name took 444 ms against 6 ms; names inside
-functions cost nothing more. So a cell with no top-level await, which cannot outlive its turn by its own code, gets none.
+**The scope Bun needs.** A cell with a top-level await runs inside a generator that waits at a direct `eval`. Each name it
+declares is a global, as in any cell, until a newer cell declares the same name; then the `eval` gives the running cell a `var`
+of its own, which its code and its functions find from there. The compiled cell's hoisted `var` lines are dropped for names
+whose line has not run, so reading one is a `ReferenceError` and not `undefined`; a `var`, and a `let` without a value, are
+there from the start, as in any cell. Its last value is the last code's, as in any cell: `5; var a` shows 5.
+Cost, for 2 million of each (CPU, five runs): calls of a function that reads two names, 3 ms, as in a cell with none; reads and
+writes in a top-level loop 6 ms against 3.6; writes 1.7 ms against 1.1. A `with (scope)` took 180, 366 and 131 ms: the engine
+searches a `with` at each name. Once a running cell was given its own of a name, that worker's later cells with a top-level
+await pay about that (150 to 180, 290 to 330 and 115 to 135 ms): the engine trusts global names under an `eval` only until the
+first `eval` declares one, for all code of its realm at once. A cell with no top-level await, which cannot outlive its turn by
+its own code, gets no scope and never pays it.
 
 ## The design, and why
 
