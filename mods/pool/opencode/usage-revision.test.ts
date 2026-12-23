@@ -8,6 +8,7 @@
 // write: late, never invented.
 import { describe, expect } from "bun:test"
 import { Context, Effect, Layer, Option, Schema } from "effect"
+import { TestClock } from "effect/testing"
 import { it } from "effect-bun-test"
 import type { Storage } from "./ledger.ts"
 import { PAGE } from "./ledger.ts"
@@ -112,6 +113,53 @@ describe("a worth read over unchanged stores touches a bounded count of keys", (
       }
       expect(counts[1]).toEqual(counts[0])
       expect(counts[2]).toEqual(counts[0])
+    }), 120_000)
+})
+
+// A login's usage is read about once a minute on every directory's copy, and each reading is written: what a status or
+// a placement reads after a write, and what a directory opened later reads at all, must not grow with the history.
+describe("a worth read after a write touches a bounded count of keys, on every copy in the process", () => {
+  const measured = (size: number) =>
+    Effect.scoped(Effect.gen(function* () {
+      const made = countingStorage(PAGE)
+      for (const record of bulk(size)) made.entries.set(keyOf(record), encodeRecord(record))
+      const touches = <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.gen(function* () {
+        made.state.touched = 0
+        yield* work
+        return made.state.touched
+      })
+      const spends = MemorySpends.empty()
+      const copy = () => Layer.build(Layer.provideMerge(WorthLayer.layer([WORTH_PROVIDER], () => Effect.succeed([]), NO_PROBE), Layer.merge(UsageStoreLive.layer(made.storage, { shared: true }), MemorySpends.layer(spends))))
+      const reading = (minute: number): UsageRecord => ({ provider: WORTH_PROVIDER.id, account: BULK, window: WORTH_WINDOW, reading: { used: (minute % 50) / 100 }, at: NOW + minute * 60_000 })
+      yield* TestClock.setTime(NOW)
+      const first = yield* copy()
+      const usage = Context.get(first, UsageStore)
+      yield* usage.record(WORLD.readings)
+      yield* SpendStore.use((kept) => kept.record(WORLD.spends)).pipe(Effect.provideContext(first))
+      yield* standingsOf(Context.get(first, Worth))
+      const minutes: Array<number> = []
+      for (let minute = 1; minute <= 10; minute++) {
+        yield* TestClock.setTime(NOW + minute * 60_000)
+        yield* usage.record([reading(minute)])
+        minutes.push(yield* touches(standingsOf(Context.get(first, Worth))))
+      }
+      const second = yield* copy()
+      const opened = yield* touches(standingsOf(Context.get(second, Worth)))
+      const written = yield* touches(Context.get(second, UsageStore).record([reading(11)]))
+      // What both answer is what a copy that lists every key answers.
+      const answers = yield* Effect.all([standingsOf(Context.get(first, Worth)), standingsOf(Context.get(second, Worth))])
+      const whole = yield* fullScan(made.storage, spends)
+      expect(answers).toEqual([whole, whole])
+      return { most: Math.max(...minutes), opened, written }
+    }))
+  it.effect("at 1k and 100k samples alike", () =>
+    Effect.gen(function* () {
+      const few = yield* measured(1_000)
+      const many = yield* measured(100_000)
+      expect(many).toEqual(few)
+      expect(many.most).toBeLessThanOrEqual(PAGE + 40)
+      expect(many.opened).toBeLessThanOrEqual(PAGE + 8)
+      expect(many.written).toBeLessThanOrEqual(120)
     }), 120_000)
 })
 

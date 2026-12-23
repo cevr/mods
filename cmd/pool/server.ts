@@ -590,7 +590,7 @@ export const liveWith = (
     const storage = ctx.storage
     const stores = records(storage)
     // The kept usage, one for the Quota that records into it and for Worth; the kept tokens in the host's file beside the tally's.
-    const usage = UsageStoreLive.layer(storage)
+    const usage = UsageStoreLive.layer(storage, { shared: true })
     const spends = SpendStoreLive.beside(options.limitsFile ?? LimitsLive.defaultPath())
     // State an older pool wrote names store logins by their legacy id: renamed before anything reads it.
     return Layer.unwrap(Effect.as(migrate(storage), Layer.mergeAll(

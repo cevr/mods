@@ -12,12 +12,20 @@
 // window's unchanged reading at most once a minute. After its records a write
 // sets `usage-revision/<provider>/`, a fresh token (as mods 47ad3f1a does).
 // The storage keeps no version of its own, so a provider's revision (see
-// `revision`) reads that token, one key, and one page of the provider's keys,
-// a cursor that walks them a page a read, against the keys it last saw there:
-// a write through a store sets the token and is seen at the next read; a key
-// set or removed by a writer that sets no token (an older build, a hand) is
-// seen once the cursor reaches it, within a read per page of keys. A read
-// lists every key only when the token moved since the last, or the first time.
+// `revision`) is the count of changes to an index of the provider's keys, kept
+// in memory: listed whole once, then followed. The token says when a write was
+// made: a moved token reads the newest keys of each window, those past the
+// newest one held less OVERLAP_MS, and no older one, whatever the history. A
+// record that is older than that when it is written (a period's start, a
+// backfill) sets `usage-late/<provider>/` too, and a moved late token lists the
+// keys again. A key set or removed by a writer that sets no token (an older
+// build's late record, a hand) is seen by a cursor that walks the keys a page a
+// read, within a read per page of keys. A key is the whole record, so what the
+// index answers it answers from the keys, and reads no record again.
+//
+// With `shared`, every copy in the process keeps one index of a storage between
+// them, under the name the storage carries (`usage-store/`, minted once): the
+// keys are listed once a process, not once for each directory it opens.
 import { Array as Arr, Clock, Effect, Layer, Option, Order, Random, Schema, Semaphore } from "effect"
 import type { AccountId, ProviderId, UsageKey } from "../provider/domain.ts"
 import { USAGE_RETAIN_MS, UsageRecord } from "../provider/domain.ts"
@@ -27,16 +35,30 @@ import { PAGE, type Storage } from "./ledger.ts"
 const ROOT = "usage/"
 /** A provider's revision, `usage-revision/<provider>/`: set after every write of its records, by whichever copy wrote. */
 const REVISION = "usage-revision/"
+/** A provider's late token, `usage-late/<provider>/`: set after a write of a record older than OVERLAP_MS. */
+const LATE = "usage-late/"
+/** The storage's own name, by which the copies of one process know they read the same one. */
+const NAME = "usage-store/"
 
 const part = (text: string | number) => encodeURIComponent(String(text))
 const accountPrefix = (provider: ProviderId, account: AccountId) => `${ROOT}${part(provider)}/${part(account)}/`
 const windowPrefix = (key: UsageKey) => `${accountPrefix(key.provider, key.account)}${part(key.window)}/`
 const revisionKey = (provider: ProviderId) => `${REVISION}${part(provider)}/`
+const lateKey = (provider: ProviderId) => `${LATE}${part(provider)}/`
 const recordKey = (record: UsageRecord) =>
   `${windowPrefix(record)}${part(record.at)}/${part(record.reading.used)}/${part(Option.getOrElse(Option.fromUndefinedOr(record.reading.resetsAt), () => "-"))}`
 
 const decodeRecord = Schema.decodeUnknownOption(UsageRecord)
 const decodeToken = Schema.decodeUnknownOption(Schema.String)
+/** The record a key names; none for a key that is no record's. */
+const recordOf = (key: string): Option.Option<UsageRecord> => {
+  const [, provider, account, window, at, used, resetsAt] = key.split("/").map(decodeURIComponent)
+  return decodeRecord({ provider, account, window, at: Number(at), reading: { used: Number(used), ...(resetsAt === "-" ? {} : { resetsAt: Number(resetsAt) }) } })
+}
+/** The window a record's key is under. */
+const windowOf = (key: string) => key.split("/", 4).join("/") + "/"
+/** Past every key under `prefix` that goes on with `text`: no character of an encoded part or a slash sorts after it. */
+const PAST = "~"
 const encodeRecord = Schema.encodeSync(Schema.toCodecJson(UsageRecord))
 
 const unavailable = (what: string) => () => new UsageStoreUnavailable({ message: `the usage store could not be ${what}` })
@@ -55,6 +77,12 @@ const RECORD_EVERY_MS = 60_000
 /** How often (in a window's record time) a copy of the store removes a window's records past the retention: rarely, since a read already leaves them out. */
 const FORGET_EVERY_MS = 24 * 3_600_000
 
+/** How far behind a window's newest record another writer's may still land without the late token: writers read the same clock, minutes apart at most. */
+const OVERLAP_MS = 10 * 60_000
+
+/** How many of a window's oldest records a sweep reads at a time. */
+const SWEEP = 100
+
 /** Whether a window's record is within the retention of its newest one (`newest`, the newest record's time). */
 const retained = (newest: number) => (record: UsageRecord) => record.at >= newest - USAGE_RETAIN_MS
 
@@ -69,13 +97,29 @@ const joined = (records: ReadonlyArray<UsageRecord>): ReadonlyArray<UsageRecord>
     byTime,
   )
 
-interface Seen {
-  readonly token: string
-  /** The provider's keys, sorted, as last seen. */
-  readonly keys: ReadonlyArray<string>
-  /** The key the next page starts after; none: from the first. */
-  readonly cursor: Option.Option<string>
-  readonly changes: number
+/** A provider's keys, sorted, as last read, and what was worked out from them. */
+interface Index {
+  token: string
+  late: string
+  keys: Array<string>
+  /** The key the cursor's next page starts after; none: from the first. */
+  cursor: Option.Option<string>
+  changes: number
+  /** Each window's joined records, by its prefix, until one of its keys changes. */
+  readonly windows: Map<string, ReadonlyArray<UsageRecord>>
+}
+interface Book {
+  readonly indexes: Map<string, Index>
+  readonly reading: Semaphore.Semaphore
+}
+const bookOf = (): Book => ({ indexes: new Map(), reading: Semaphore.makeUnsafe(1) })
+
+/** Every named storage's book in this process: on `globalThis`, since each directory loads its own copy of this module. */
+const BOOKS = Symbol.for("dotfiles-opencode.pool.usage-books.v1")
+const books = (): Map<string, Book> => {
+  const global: Record<symbol, Map<string, Book>> = globalThis
+  global[BOOKS] ||= new Map()
+  return global[BOOKS]
 }
 
 const afterOf = (after: Option.Option<string>) => Option.match(after, { onNone: () => ({}), onSome: (key) => ({ after: key }) })
@@ -92,24 +136,12 @@ const firstAfter = (keys: ReadonlyArray<string>, key: string) => {
   return low
 }
 
-export const layer = (storage: Storage) => {
-  /** Every record under `prefix` that reads, with its key, a page at a time. */
-  const entries = (prefix: string) =>
-    Effect.gen(function* () {
-      const found: Array<{ readonly key: string; readonly record: UsageRecord }> = []
-      let after = Option.none<string>()
-      do {
-        const page = yield* storage.scan({ prefix, ...Option.match(after, { onNone: () => ({}), onSome: (key) => ({ after: key }) }), limit: PAGE })
-        for (const entry of page.entries) found.push(...Option.toArray(Option.map(decodeRecord(entry.value), (record) => ({ key: entry.key, record }))))
-        after = Option.fromUndefinedOr(page.next)
-      } while (Option.isSome(after))
-      return found
-    })
-  /** Every key under `prefix`, sorted, a page at a time, yielding to the loop between pages. */
-  const keysOf = (prefix: string) =>
+export const layer = (storage: Storage, { shared = false }: { readonly shared?: boolean } = {}) => {
+  /** Every key under `prefix` past `start`, sorted, a page at a time, yielding to the loop between pages. */
+  const keysOf = (prefix: string, start = Option.none<string>()) =>
     Effect.gen(function* () {
       const found: Array<string> = []
-      let after = Option.none<string>()
+      let after = start
       do {
         const page = yield* storage.scan({ prefix, ...afterOf(after), limit: PAGE })
         for (const entry of page.entries) found.push(entry.key)
@@ -118,45 +150,125 @@ export const layer = (storage: Storage) => {
       } while (Option.isSome(after))
       return found.sort()
     })
-  /** Per provider: the token and keys its revision was last read from, where its cursor stands, and how many changes it has seen. */
-  const seen = new Map<string, Seen>()
-  const reading = Semaphore.makeUnsafe(1)
-  /** A provider's revision: the token, then a page of keys past the cursor against the keys last seen in that span. */
-  const revisionOf = (provider: ProviderId) =>
+  const own = bookOf()
+  const named = { book: Option.none<Book>() }
+  const text = (prefix: string) =>
+    Effect.map(storage.scan({ prefix, limit: 1 }), (page) => Option.flatMap(Arr.head(page.entries), (entry) => decodeToken(entry.value)))
+  const tokenOf = (key: string) => Effect.map(text(key), Option.getOrElse(() => "none"))
+  /** The book this copy reads by: its own, or the process's for this storage. */
+  const book = Effect.suspend(() => {
+    if (!shared) return Effect.succeed(own)
+    return Option.match(named.book, {
+      onSome: Effect.succeed,
+      onNone: () =>
+        Effect.gen(function* () {
+          if (Option.isNone(yield* text(NAME))) yield* storage.set(NAME, `${yield* Clock.currentTimeMillis}-${yield* Random.nextInt}`)
+          // Read back: of two copies that name it at once, the later name is the storage's.
+          const name = yield* tokenOf(NAME)
+          const found = Option.getOrElse(Option.fromUndefinedOr(books().get(name)), bookOf)
+          books().set(name, found)
+          named.book = Option.some(found)
+          return found
+        }),
+    })
+  })
+
+  /** Put the keys the index lacks in their places; whether there was one. */
+  const insert = (index: Index, keys: ReadonlyArray<string>) => {
+    const missing = keys.filter((key) => index.keys[firstAfter(index.keys, key) - 1] !== key)
+    for (const key of missing) {
+      index.keys.splice(firstAfter(index.keys, key), 0, key)
+      const window = windowOf(key)
+      const records = index.windows.get(window)
+      const record = recordOf(key)
+      const last = records?.at(-1)
+      // The usual record is its window's newest: it goes on the end, and the others are not worked out again.
+      if (records && last && Option.isSome(record) && record.value.at > last.at) index.windows.set(window, [...records, record.value].filter(retained(record.value.at)))
+      else index.windows.delete(window)
+    }
+    if (missing.length > 0) index.changes++
+  }
+  const load = (indexes: Map<string, Index>, provider: ProviderId) =>
+    Effect.gen(function* () {
+      // The tokens first: a write made while the keys are listed moves them again, and is read at the next call.
+      const token = yield* tokenOf(revisionKey(provider))
+      const late = yield* tokenOf(lateKey(provider))
+      const keys = yield* keysOf(`${ROOT}${part(provider)}/`)
+      const changes = Option.match(Option.fromUndefinedOr(indexes.get(provider)), { onNone: () => 0, onSome: (last) => last.changes }) + 1
+      const index: Index = { token, late, keys, cursor: Option.none(), changes, windows: new Map() }
+      indexes.set(provider, index)
+      return index
+    })
+  /** Read what each window holds past its newest key less OVERLAP_MS: one row to find the window, then its tail. */
+  const follow = (index: Index, provider: ProviderId) =>
     Effect.gen(function* () {
       const prefix = `${ROOT}${part(provider)}/`
-      const token = Option.getOrElse(
-        Option.flatMap(Arr.head((yield* storage.scan({ prefix: revisionKey(provider), limit: 1 })).entries), (entry) => decodeToken(entry.value)),
-        () => "none",
-      )
-      const before = Option.fromUndefinedOr(seen.get(provider))
-      const held = Option.filter(before, (last) => last.token === token)
-      if (Option.isNone(held)) {
-        const keys = yield* keysOf(prefix)
-        const changes = Option.getOrElse(Option.map(before, (last) => last.changes), () => 0) + 1
-        seen.set(provider, { token, keys, cursor: Option.none(), changes })
-        return String(changes)
+      let after = Option.none<string>()
+      while (true) {
+        const first = Arr.head((yield* storage.scan({ prefix, ...afterOf(after), limit: 1 })).entries)
+        if (Option.isNone(first)) return
+        const window = windowOf(first.value.key)
+        const end = firstAfter(index.keys, window + PAST)
+        const newest = Option.filter(Option.fromUndefinedOr(index.keys[end - 1]), (key) => key.startsWith(window)).pipe(Option.flatMap(recordOf))
+        insert(index, yield* keysOf(window, Option.map(newest, (record) => `${window}${part(record.at - OVERLAP_MS)}`)))
+        after = Option.some(window + PAST)
       }
-      const last = held.value
-      const page = yield* storage.scan({ prefix, ...afterOf(last.cursor), limit: PAGE })
+    })
+  /** The provider's index, with every write made through a store. */
+  const current = (indexes: Map<string, Index>, provider: ProviderId) =>
+    Effect.gen(function* () {
+      const held = Option.fromUndefinedOr(indexes.get(provider))
+      if (Option.isNone(held)) return { index: yield* load(indexes, provider), listed: true }
+      const index = held.value
+      const token = yield* tokenOf(revisionKey(provider))
+      if (token === index.token) return { index, listed: false }
+      if ((yield* tokenOf(lateKey(provider))) !== index.late) return { index: yield* load(indexes, provider), listed: true }
+      yield* follow(index, provider)
+      index.token = token
+      return { index, listed: false }
+    })
+  /** The next page of keys past the cursor against the index's in that span. */
+  const walk = (index: Index, provider: ProviderId) =>
+    Effect.gen(function* () {
+      const before = index.changes
+      const page = yield* storage.scan({ prefix: `${ROOT}${part(provider)}/`, ...afterOf(index.cursor), limit: PAGE })
+      // A record written here while the page was read is not in it: the page is read again at the next call.
+      if (index.changes !== before) return
       const next = Option.fromUndefinedOr(page.next)
       const found = page.entries.map((entry) => entry.key).sort()
-      const from = Option.match(last.cursor, { onNone: () => 0, onSome: (key) => firstAfter(last.keys, key) })
-      const to = Option.match(next, { onNone: () => last.keys.length, onSome: (key) => firstAfter(last.keys, key) })
-      const same = to - from === found.length && found.every((key, index) => key === last.keys[from + index])
-      const keys = Option.getOrElse(Option.liftPredicate(last.keys, () => same), () => [...last.keys.slice(0, from), ...found, ...last.keys.slice(to)])
-      const changes = last.changes + Number(!same)
-      seen.set(provider, { token, keys, cursor: next, changes })
-      return String(changes)
+      const from = Option.match(index.cursor, { onNone: () => 0, onSome: (key) => firstAfter(index.keys, key) })
+      const to = Option.match(next, { onNone: () => index.keys.length, onSome: (key) => firstAfter(index.keys, key) })
+      index.cursor = next
+      if (to - from === found.length && found.every((key, at) => key === index.keys[from + at])) return
+      index.keys.splice(from, to - from, ...found)
+      index.windows.clear()
+      index.changes++
     })
-  const scan = (prefix: string) => Effect.map(entries(prefix), (found) => found.map((each) => each.record)).pipe(Effect.mapError(unavailable("read")))
+  const using = <A, E>(work: (indexes: Map<string, Index>) => Effect.Effect<A, E>) =>
+    Effect.flatMap(book, ({ indexes, reading }) => Semaphore.withPermit(reading, work(indexes))).pipe(Effect.mapError(unavailable("read")))
+  const recordsOf = (index: Index, window: string) =>
+    Option.getOrElse(Option.fromUndefinedOr(index.windows.get(window)), () => {
+      const records = joined(index.keys.slice(firstAfter(index.keys, window), firstAfter(index.keys, window + PAST)).flatMap((key) => Option.toArray(recordOf(key))))
+      index.windows.set(window, records)
+      return records
+    })
 
-  /** Remove a window's records older than the retention of its newest one. */
-  const forget = (key: UsageKey) =>
+  /**
+   * Remove a window's records older than the retention of `record`, its newest one, reading no more than a page of
+   * those that stay. When a newer one is there, that one's writer sweeps.
+   */
+  const forget = (record: UsageRecord) =>
     Effect.gen(function* () {
-      const found = yield* entries(windowPrefix(key))
-      const keep = retained(Math.max(...found.map((each) => each.record.at)))
-      yield* Effect.forEach(found.filter((each) => !keep(each.record)), (each) => storage.remove(each.key), { discard: true })
+      const window = windowPrefix(record)
+      if ((yield* storage.scan({ prefix: window, after: `${window}${part(record.at)}${PAST}`, limit: 1 })).entries.length > 0) return
+      const keep = retained(record.at)
+      let after = Option.none<string>()
+      do {
+        const page = yield* storage.scan({ prefix: window, ...afterOf(after), limit: SWEEP })
+        const old = page.entries.map((entry) => entry.key).filter((key) => Option.exists(recordOf(key), (each) => !keep(each)))
+        yield* Effect.forEach(old, (key) => storage.remove(key), { discard: true })
+        after = Option.filter(Option.fromUndefinedOr(page.next), () => old.length === page.entries.length)
+      } while (Option.isSome(after))
     })
 
   /** When each window was last swept, by the time of the record that swept it: a window is swept at most once a FORGET_EVERY_MS of its records. */
@@ -186,21 +298,47 @@ export const layer = (storage: Storage) => {
           const fresh = records.filter(news)
           yield* Effect.forEach(fresh, (record) => Effect.andThen(storage.set(recordKey(record), encodeRecord(record)), Effect.sync(() => void written.set(windowPrefix(record), record))), { discard: true })
           yield* Effect.forEach(Arr.dedupeWith(fresh.filter(due), (one, other) => windowPrefix(one) === windowPrefix(other)), sweep, { discard: true })
-          // After the records, never before: a reader that sees the new revision sees what was written under it.
-          const token = `${yield* Clock.currentTimeMillis}-${yield* Random.nextInt}`
-          yield* Effect.forEach(Arr.dedupe(fresh.map((record) => record.provider)), (provider) => storage.set(revisionKey(provider), token), { discard: true })
+          // After the records, never before: a reader that sees the new revision sees what was written under it. The late
+          // token before the revision's: a reader looks at it only when that one moved.
+          const now = yield* Clock.currentTimeMillis
+          const token = `${now}-${yield* Random.nextInt}`
+          const { indexes } = yield* book
+          yield* Effect.forEach(Arr.dedupe(fresh.map((record) => record.provider)), (provider) =>
+            Effect.gen(function* () {
+              const written = fresh.filter((record) => record.provider === provider)
+              const index = Option.fromUndefinedOr(indexes.get(provider))
+              if (written.some((record) => record.at < now - OVERLAP_MS)) {
+                const before = yield* tokenOf(lateKey(provider))
+                yield* storage.set(lateKey(provider), token)
+                // This index holds its own late records: only another process has to list the keys again.
+                Option.map(Option.filter(index, (each) => each.late === before), (each) => (each.late = token))
+              }
+              Option.map(index, (each) => insert(each, written.map(recordKey)))
+              yield* storage.set(revisionKey(provider), token)
+            }), { discard: true })
         }).pipe(Effect.mapError(unavailable("written"))),
-      // The count of changes seen: a moved token (every write through a store), or a span of keys the cursor finds
-      // otherwise than last seen (a key is the whole record, so the same keys are the same records). Decodes no record.
-      revision: (provider) => Semaphore.withPermit(reading, revisionOf(provider)).pipe(Effect.mapError(unavailable("read"))),
+      // A page of the cursor's walk a call, but on the call that listed every key.
+      revision: (provider) =>
+        using((indexes) =>
+          Effect.gen(function* () {
+            const { index, listed } = yield* current(indexes, provider)
+            if (!listed) yield* walk(index, provider)
+            return String(index.changes)
+          })),
       latest: (provider, account) =>
-        Effect.map(scan(accountPrefix(provider, account)), (records) =>
-          Arr.sort(
-            Object.values(Arr.groupBy(records.filter((record) => record.provider === provider && record.account === account), (record) => record.window)).flatMap((each) => Arr.takeRight(joined(each), 1)),
-            byWindow,
-          ),
-        ),
-      history: (key, since) => Effect.map(scan(windowPrefix(key)), (records) => joined(records).filter((record) => record.at >= since)),
+        using((indexes) =>
+          Effect.map(current(indexes, provider), ({ index }) => {
+            const prefix = accountPrefix(provider, account)
+            const last: Array<UsageRecord> = []
+            let at = firstAfter(index.keys, prefix)
+            while (at < index.keys.length && index.keys[at].startsWith(prefix)) {
+              const window = windowOf(index.keys[at])
+              last.push(...Arr.takeRight(recordsOf(index, window), 1))
+              at = firstAfter(index.keys, window + PAST)
+            }
+            return Arr.sort(last, byWindow)
+          })),
+      history: (key, since) => using((indexes) => Effect.map(current(indexes, key.provider), ({ index }) => recordsOf(index, windowPrefix(key)).filter((record) => record.at >= since))),
     }),
   )
 }
