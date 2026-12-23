@@ -12,6 +12,8 @@ export interface Standing {
   readonly line: number
   readonly lines: number
   readonly call?: string
+  /** What it set that no save has, by name (worker/cell-sets.ts); absent, nothing. */
+  readonly unsaved?: ReadonlyArray<string>
 }
 
 /** `line 2 (tools.slow)`. */
@@ -42,13 +44,17 @@ const answeredWords = (at: Standing, answer: Answered): string =>
     onSome: () => `; no further notice of that shell comes; the call answered: ${answer.text}`,
   })
 
+/** `; not saved when it stopped, so each holds what the last save has: late, rows`; nothing when all it set was saved. The registry says the same from the row (@dotfiles/opencode-wake `lostCell`). */
+export const unsavedWords = (names: ReadonlyArray<string> | undefined): string =>
+  Option.match(Option.filter(Option.fromUndefinedOr(names), (all) => all.length > 0), { onNone: () => "", onSome: (all) => `; not saved when it stopped, so each holds what the last save has: ${all.join(", ")}` })
+
 /**
  * What a lost cell says of itself, in the words its row says when no one settled it (@dotfiles/opencode-wake `lostCell`):
  * `answered` is what the call it waited on answered, as text; none when that is not known.
  */
 export const lostWords = (at: Standing, answered: Option.Option<Answered>): string => {
   const unknown = Option.match(Option.fromUndefinedOr(at.call), { onNone: () => "", onSome: () => UNANSWERED })
-  return `${stoppedWords(at)}${Option.match(answered, { onNone: () => unknown, onSome: (answer) => answeredWords(at, answer) })}`
+  return `${stoppedWords(at)}${unsavedWords(at.unsaved)}${Option.match(answered, { onNone: () => unknown, onSome: (answer) => answeredWords(at, answer) })}`
 }
 
 /** `lines 4 to 9 did not run`; none at its last line. */

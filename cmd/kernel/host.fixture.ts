@@ -9,6 +9,7 @@ import type { SessionEngines } from "@dotfiles/opencode-kernel/engine"
 import { Children, Snapshots, Workers } from "@dotfiles/opencode-kernel/service"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
 import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/child-lifecycle"
+import { KERNEL } from "@dotfiles/opencode-wake/handle"
 import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
 import type { Reached, Rule } from "@dotfiles/opencode-kernel/tools"
 import * as FileStoreFiles from "@dotfiles/opencode-kernel/filestore/files"
@@ -134,14 +135,18 @@ export type Reading = { readonly state: "open" } | { readonly state: "cancelled"
 /** The wakes' handle registry stood in: what the kernel opened, settled and was told to cancel, as `get` reads it. */
 export interface Registry {
   readonly readings: Map<string, Reading>
-  readonly client: object
+  /** `hear`: the kernel's own event as it stops (KERNEL `stopped`), which the registry answers with `recorded`. */
+  readonly client: { readonly hear: (stopped: { readonly cells: ReadonlyArray<{ readonly id: string }> }) => Effect.Effect<unknown> }
 }
 
 export const standInRegistry = Effect.gen(function* () {
   const readings = new Map<string, Reading>()
   const cancels = yield* Queue.unbounded<{ readonly ids: ReadonlyArray<string> }>()
+  const recorded = yield* Queue.unbounded<{ readonly ids: ReadonlyArray<string> }>()
   const reading = (id: string) => Option.fromUndefinedOr(readings.get(id))
+  const events = { cancelled: Stream.fromQueue(cancels), recorded: Stream.fromQueue(recorded) }
   const client = {
+    hear: ({ cells }: { readonly cells: ReadonlyArray<{ readonly id: string }> }) => Queue.offer(recorded, { ids: cells.map((each) => each.id) }),
     open: (ask: { readonly id: string }) => Effect.sync(() => void readings.set(ask.id, { state: "open" })).pipe(Effect.as({ opened: true })),
     line: (ask: { readonly id: string }) => Effect.sync(() => ({ written: Option.exists(reading(ask.id), (each) => each.state === "open") })),
     settle: (ask: { readonly id: string; readonly outcome: string; readonly value?: Json }) =>
@@ -154,7 +159,7 @@ export const standInRegistry = Effect.gen(function* () {
     list: () => Effect.sync(() => ({ handles: [...readings].map(([id, reading]) => ({ id, state: reading.state })) })),
     cancel: (ask: { readonly id: string }) =>
       Effect.sync(() => void readings.set(ask.id, { state: "cancelled" })).pipe(Effect.andThen(Queue.offer(cancels, { ids: [ask.id] })), Effect.as({ cancelled: true })),
-    events: { subscribe: (event: string) => Option.match(Option.liftPredicate(event, (each) => each === "cancelled"), { onNone: () => Stream.never, onSome: () => Stream.fromQueue(cancels) }) },
+    events: { subscribe: (event: string) => Option.getOrElse(Option.map(Option.liftPredicate(event, (each): each is keyof typeof events => each in events), (each) => events[each]), () => Stream.never) },
   }
   return { readings, client } satisfies Registry
 })
@@ -211,7 +216,16 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
             }
           return Option.getOrThrow(Option.map(Option.fromUndefinedOr(world.registry), (registry) => registry.client))
         },
-        { register: () => Effect.succeed({ events: { emit: () => Effect.void }, dispose: Effect.void }) },
+        {
+          register: (definition: { readonly id: string }) =>
+            Effect.succeed({
+              events: {
+                emit: (_event: string, data: { readonly cells: ReadonlyArray<{ readonly id: string }> }) =>
+                  Effect.forEach(Option.toArray(Option.filter(Option.fromUndefinedOr(world.registry), () => definition.id === KERNEL.id)), (registry) => registry.client.hear(data), { discard: true }),
+              },
+              dispose: Effect.void,
+            }),
+        },
       ),
       tool: {
         list: () => Effect.succeed([...(world.tools ?? []), { id: "kernel", description: "itself", input: {}, execute: () => Effect.die("not called") }]),

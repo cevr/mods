@@ -24,6 +24,8 @@ export class WorkerLost extends Schema.TaggedError<WorkerLost>()("WorkerLost", {
 export interface Taken extends Snapshot {
   readonly bytes?: number
   readonly crossed?: number
+  /** To be run once the bindings are stored: until then each cell that runs on still names what it set before them. */
+  readonly landed?: Effect.Effect<void>
 }
 
 /** What a reopened worker found in its session's own file: the names it held, and the names the worker defined of them. */
@@ -142,6 +144,8 @@ export interface ContinuationEnd {
   readonly since?: ReadonlyArray<string>
   /** The last call of work that stands at no line, lost. */
   readonly lastCall?: string
+  /** What such work set that no save has; a cell's own is in `at`. */
+  readonly unsaved?: ReadonlyArray<string>
   /** A lost one's: what the call it waited on answered, as text (of several, each by its name). None: it waited on none, or that is not known. */
   readonly answered?: string
   /** The `state` field of that answer, when it waited on one call whose answer has one (a shell's: `running`, or its end). */
@@ -220,8 +224,9 @@ export class Workers extends Context.Service<
      * The worker's bindings as structured clones, with those it could not encode named, and the bytes its frame took.
      * Waited on, never the cell's compute: within the waiting budget (the kernel's, or `waitMs` when less). Past it
      * the worker lives on and finishes it before its next cell (that cell's wait pays for it): `SnapshotLate`.
+     * `final`: the worker is to be stopped after, so the cells that run on in it run no further once it is taken.
      */
-    readonly snapshot: (session: KernelSessionId, waitMs?: number) => Effect.Effect<Taken, WorkerLost | SnapshotLate>
+    readonly snapshot: (session: KernelSessionId, waitMs?: number, final?: boolean) => Effect.Effect<Taken, WorkerLost | SnapshotLate>
     /**
      * Puts stored bindings back into the worker: the names it defined. The session waits on it as on a call, so it is
      * bounded by the waiting budget (the kernel's, or `waitMs` when less: the next cell's own) and never by the compute
@@ -298,6 +303,8 @@ export class CallHandles extends Context.Service<
     readonly open: (session: KernelSessionId, id: string, tool: string, ran: { readonly note: string; readonly startedAt: number } & Partial<Standing>) => Effect.Effect<boolean>
     /** The running cell `id` is about to stand at `at`: whether its row says so, stored when this returns. False: the line must not run. */
     readonly line: (id: string, at: Standing) => Effect.Effect<boolean>
+    /** The cells that ran on, as the plugin stops, each as its last save left it: on their rows when this returns, if a registry still hears. */
+    readonly stopped: (cells: ReadonlyArray<{ readonly id: string; readonly at: Standing }>) => Effect.Effect<void>
     /**
      * Its end, once: a value, the reason it failed, or what it started; with `record`, the call's end as its kernel
      * call's record has it, which the handle's letter carries for the transcript to read as that call's completion.

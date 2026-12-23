@@ -1111,7 +1111,7 @@ export const makePsychoEvaluator =
           const suspended = yield* Effect.exit(suspendInPlace(final))
           if (Exit.isSuccess(suspended)) return { ...carry(names, suspended.value.state), continuations: suspended.value.cells, said: suspended.value.said }
           const since = changedSince(savedCells)
-          return { bindings: lastSaved.bindings, omitted: [...lastSaved.omitted.filter((each) => !since.includes(each.name)), ...since.map((name): Omission => ({ name, reason: "live" }))] }
+          return { stale: true, bindings: lastSaved.bindings, omitted: [...lastSaved.omitted.filter((each) => !since.includes(each.name)), ...since.map((name): Omission => ({ name, reason: "live" }))] }
         }
         if (names.length === 0) {
           savedCells = written()
@@ -1296,10 +1296,12 @@ export const makePsychoEvaluator =
       stop: (id: string) => {
         for (const cell of Option.toArray(Option.fromUndefinedOr(programs.get(id)))) stopRun(cell)
       },
+      /** Each binding a cell made, by the cell that set it last; what is inside one the session does not say. */
+      globals: () => new Map([...written()].map(([name, stamp]) => [name, { stamp, fixed: false }] as const)),
       snapshot: (final?: boolean): Snapshot | Promise<Snapshot> => {
         if (!tripped) return run(save(final === true))
         retireIn(200)
-        return lastSaved
+        return { ...lastSaved, stale: true }
       },
       restore: (bindings: ReadonlyArray<SnapshotBinding>): Promise<ReadonlyArray<string>> => run(restoreSession(bindings)),
     }

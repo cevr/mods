@@ -140,6 +140,7 @@ export interface Opening {
   /** A running cell's row: the line it stands in, its last line, and the call it waits on (handle.ts `Handle.line`). */
   readonly line?: number
   readonly lines?: number
+  readonly unsaved?: ReadonlyArray<string>
   readonly call?: string
 }
 
@@ -165,7 +166,7 @@ export class Registry extends Context.Service<
     /** Record a handle of this instance's; whether it was opened (not for a deleted session, nor an id opened before). Committed when this returns (H11). */
     readonly open: (opening: Opening) => Effect.Effect<boolean>
     /** The open cell `id` is about to run `line`: whether its row says so, stored when this returns. False: the row is not open, and the line must not run. */
-    readonly line: (at: { readonly id: string; readonly line: number; readonly call?: string }) => Effect.Effect<boolean>
+    readonly line: (at: { readonly id: string; readonly line: number; readonly call?: string; readonly unsaved?: ReadonlyArray<string> }) => Effect.Effect<boolean>
     /** The handle's end, once (H3); its letter follows by the claim's rule. */
     readonly settle: (ending: Ending) => Effect.Effect<void>
     /** The session's turn ended at `at`: the caps of the batches its turns left start (H12). */
@@ -571,7 +572,7 @@ export const layer = (config: Config) =>
             // A call opened while a turn runs is in that turn's batch (H12).
             const turn = yield* Option.match(Option.filter(Option.fromUndefinedOr(config.turn), () => opening.kind === "call"), { onNone: () => Effect.succeedNone, onSome: (read) => read(opening.sessionID) })
             const open = {
-              ...Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["routine", "note", "startedAt", "line", "lines", "call"]) }),
+              ...Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["routine", "note", "startedAt", "line", "lines", "call", "unsaved"]) }),
               ...Option.match(turn, { onNone: () => ({}), onSome: (started) => ({ turn: started }) }),
             }
             const { events } = yield* transact(Option.match(opening.tool, { onNone: () => open, onSome: (tool) => ({ ...open, tool }) }))

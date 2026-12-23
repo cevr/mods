@@ -185,6 +185,9 @@ interface Running {
   full: boolean
   /** The top-level line it stands at and its last one, as its worker told them; none on an engine that tells none. */
   stands: Option.Option<{ readonly line: number; readonly lines: number }>
+  /** What it set that no save has, as its worker last said; and what a save took that is not stored yet, if it will be. */
+  unsaved: ReadonlyArray<string>
+  unlanded: ReadonlyArray<string>
   /** The calls in flight at its answer, and those it made after. */
   since: Array<CallRecord>
   /** Its row's writes, in turn: a line's never lands before the write of the line it left. */
@@ -407,10 +410,15 @@ const keptOf = (running: Running) => {
 /** The newest call the cell has in flight. */
 const newestCall = (running: Running) => Arr.findLast(running.calls, (record) => record.state === "running")
 
+/** What it set that no save has, when there is any. */
+const unsavedOf = (running: Running): Pick<Standing, "unsaved"> =>
+  Option.match(Option.liftPredicate([...new Set([...running.unlanded, ...running.unsaved])].sort(), (names) => names.length > 0), { onNone: () => ({}), onSome: (unsaved) => ({ unsaved }) })
+
 /** Where the cell stands: its line, and the newest call it waits on; none on an engine that tells no line. */
 const standingOf = (running: Running): Option.Option<Standing> =>
   Option.map(running.stands, (at) => ({
     ...at,
+    ...unsavedOf(running),
     ...Option.match(newestCall(running), { onNone: () => ({}), onSome: (record) => ({ call: record.name }) }),
   }))
 
@@ -450,7 +458,10 @@ const endOf = (running: Running, outcome: ContinuationOutcome, output: string, a
   outcome,
   output,
   ...Option.match(Option.filter(standingOf(running), () => running.outliving), {
-    onNone: () => Option.match(Option.filter(Arr.last(running.calls), () => outcome === "lost"), { onNone: () => ({}), onSome: (record) => ({ lastCall: record.name }) }),
+    onNone: () => ({
+      ...Option.match(Option.filter(Arr.last(running.calls), () => outcome === "lost"), { onNone: () => ({}), onSome: (record) => ({ lastCall: record.name }) }),
+      ...Option.match(Option.liftPredicate(running, () => outcome === "lost"), { onNone: () => ({}), onSome: unsavedOf }),
+    }),
     onSome: (at) => ({ at, since: sinceOf(running) }),
   }),
   ...Option.match(answered, { onNone: () => ({}), onSome: (each) => ({ answered: each.words, ...Option.match(each.state, { onNone: () => ({}), onSome: (state) => ({ answeredState: state }) }) }) }),
@@ -863,6 +874,8 @@ export const layer = (config: Config) =>
         unkept: Option.none(),
         stands: Option.none(),
         since: [],
+        unsaved: [],
+        unlanded: [],
         rowWrites: Semaphore.makeUnsafe(1),
         moved: false,
         revived: false,
@@ -1225,8 +1238,9 @@ export const layer = (config: Config) =>
           if (running.continuing) {
             running.since.push(record)
             moves(running)
+            running.unsaved = frame.unsaved ?? running.unsaved
             // Named on its row too, for the server that finds it after a kill; nothing waits on this write.
-            for (const at of Option.toArray(Option.filter(standingOf(running), () => running.outliving))) yield* fork(writeRow(running, at))
+            yield* fork(writeStanding(running))
           }
           for (const key of Option.toArray(Option.fromUndefinedOr(frame.key))) heldOf(running.session).set(key, { record, cell: running.id })
           return Option.some(record)
@@ -1370,12 +1384,17 @@ export const layer = (config: Config) =>
 
       // ── the line written ahead ──
 
-      /** Where the cell stands, on its row; each write in its turn. True when nothing keeps a row for it. */
+      /** Where the cell stands, on its row. True when nothing keeps a row for it. */
       const writeRow = (running: Running, at: Standing) =>
         Option.match(Option.flatMap(Option.fromUndefinedOr(running.cell.continuation), (hook) => Option.fromUndefinedOr(hook.line)), {
           onNone: () => Effect.succeed(true),
-          onSome: (write) => running.rowWrites.withPermit(write(continuationIdOf(running), at)),
+          onSome: (write) => write(continuationIdOf(running), at),
         })
+      /** Its row as it stands in its turn: read then, so it never takes back a line written meanwhile. */
+      const writeStanding = (running: Running) =>
+        running.rowWrites.withPermit(
+          Effect.suspend(() => Effect.forEach(Option.toArray(Option.filter(standingOf(running), () => running.outliving)), (at) => writeRow(running, at), { discard: true })),
+        )
 
       /**
        * A cell that runs on is to start line `at`: its row says so first, so a killed server leaves no row that calls a line
@@ -1384,10 +1403,17 @@ export const layer = (config: Config) =>
       const lineAhead = (handle: Handle, running: Running, at: { readonly line: number; readonly lines: number }) =>
         Effect.gen(function* () {
           if (running.cancelled) return
-          const written = yield* writeRow(running, at)
+          const written = yield* running.rowWrites.withPermit(
+            Effect.suspend(() => writeRow(running, { ...at, ...unsavedOf(running) })).pipe(
+              Effect.tap((stored) =>
+                Effect.sync(() => {
+                  if (stored && !running.cancelled && Option.isNone(handle.ended)) running.stands = Option.some(at)
+                }),
+              ),
+            ),
+          )
           if (running.cancelled || Option.isSome(handle.ended)) return
           if (written) {
-            running.stands = Option.some(at)
             moves(running)
             return yield* send(handle, { type: "go", id: running.id, line: at.line })
           }
@@ -1404,10 +1430,17 @@ export const layer = (config: Config) =>
               take(handle, "ready", frame)
             })
           if (frame.type === "line" && frame.ahead === true)
-            return Effect.forEach(Option.toArray(madeBy(handle, Option.some(frame.id))), (running) => fork(lineAhead(handle, running, { line: frame.line, lines: frame.lines })), { discard: true })
+            return Effect.forEach(Option.toArray(madeBy(handle, Option.some(frame.id))), (running) => {
+              // From before the line runs: what it is to set is not saved whenever it stops.
+              running.unsaved = frame.unsaved ?? []
+              return fork(lineAhead(handle, running, { line: frame.line, lines: frame.lines }))
+            }, { discard: true })
           if (frame.type === "line")
             return Effect.sync(() => {
-              for (const running of Option.toArray(madeBy(handle, Option.some(frame.id)))) running.stands = Option.some({ line: frame.line, lines: frame.lines })
+              for (const running of Option.toArray(madeBy(handle, Option.some(frame.id)))) {
+                running.stands = Option.some({ line: frame.line, lines: frame.lines })
+                running.unsaved = frame.unsaved ?? []
+              }
             })
           if (frame.type === "moved") return Effect.sync(() => {
               for (const running of Option.toArray(madeBy(handle, Option.some(frame.id)))) moves(running)
@@ -1452,6 +1485,14 @@ export const layer = (config: Config) =>
             })
           // A cut is answered twice under one id: `cutting`, then the cell as it stood.
           if (frame.type === "cut") return Effect.sync(() => take(handle, `${frame.id}/cut`, frame))
+          if (frame.type === "snapshot")
+            return Effect.sync(() => {
+              for (const running of handle.continuations.values()) for (const names of Option.toArray(Option.fromUndefinedOr(frame.unsaved?.[running.id]))) {
+                running.unlanded = [...running.unlanded, ...running.unsaved]
+                running.unsaved = names
+              }
+              take(handle, frame.id, frame)
+            })
           // A continuation ended: its session is woken once, by the handle its cell's answer named.
           if (frame.type === "continued") return ended(handle, frame)
           if (frame.type === "resumed") return resumedOn(handle, frame.id)
@@ -1734,7 +1775,7 @@ export const layer = (config: Config) =>
           handle.waitedMs += (yield* Clock.currentTimeMillis) - began
         })
 
-      const snapshot = Effect.fn("Workers.snapshot")(function* (session: KernelSessionId, cellWaitMs?: number) {
+      const snapshot = Effect.fn("Workers.snapshot")(function* (session: KernelSessionId, cellWaitMs?: number, final?: boolean) {
         const handle = yield* live(session)
         // Waited on as a call is: within the waiting budget, never the compute limit. Past it the worker lives on.
         const within = Math.min(waitMs, cellWaitMs ?? waitMs)
@@ -1742,7 +1783,7 @@ export const layer = (config: Config) =>
         const reply = Deferred.makeUnsafe<Response, WorkerLost>()
         handle.waiting.set(id, reply)
         for (const running of handle.continuations.values()) running.moved = false
-        yield* send(handle, { type: "snapshot", id })
+        yield* send(handle, { type: "snapshot", id, ...Option.match(Option.liftPredicate(final, (asked) => asked === true), { onNone: () => ({}), onSome: () => ({ final: true }) }) })
         const answered = yield* Deferred.await(reply).pipe(Effect.tap(() => config.snapshotDelay ?? Effect.void), Effect.timeoutOption(within))
         if (Option.isNone(answered)) {
           handle.saving = Option.some(reply)
@@ -1755,7 +1796,16 @@ export const layer = (config: Config) =>
         carry(session, frame)
         const crossed = handle.crossed
         handle.crossed = 0
-        return { bindings: frame.bindings, omitted: frame.omitted, bytes: handle.snapshotBytes, crossed, ...Option.match(Option.fromUndefinedOr(frame.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }) }
+        const landed = Effect.forEach(
+          [...handle.continuations.values()].filter((running) => running.unlanded.length > 0),
+          (running) => {
+            running.unlanded = []
+            // Its row too, for the server that finds it after a kill; nothing waits on this write.
+            return fork(writeStanding(running))
+          },
+          { discard: true },
+        )
+        return { bindings: frame.bindings, omitted: frame.omitted, bytes: handle.snapshotBytes, crossed, landed, ...Option.match(Option.fromUndefinedOr(frame.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }) }
       })
 
       const restore = (session: KernelSessionId, bindings: ReadonlyArray<SnapshotBinding>, cellWaitMs?: number) =>
@@ -1781,9 +1831,11 @@ export const layer = (config: Config) =>
         const began = yield* Clock.currentTimeMillis
         const ended = Option.getOrElse(Option.fromUndefinedOr(told.get(session)), (): ReadonlyArray<string> => [])
         // Only the continuations parked here are served; any other the snapshot carries ran under an earlier host.
-        const keep = [...Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>()).keys()]
+        const waiting = Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), () => new Map<string, Running>())
+        const keep = [...waiting.keys()]
+        const sources = Option.match(Option.liftPredicate(waiting, (each) => each.size > 0), { onNone: () => ({}), onSome: (each) => ({ sources: Object.fromEntries([...each].map(([id, running]) => [id, running.cell.source] as const)) }) })
         const file = Option.match(store, { onNone: () => ({}), onSome: (path) => ({ store: path }) })
-        const asked = yield* Effect.andThen(config.beforeRestore ?? Effect.void, request(handle, { type: "restore", id: nextId(handle), bindings, ...file, ended, keep })).pipe(Effect.timeoutOption(within))
+        const asked = yield* Effect.andThen(config.beforeRestore ?? Effect.void, request(handle, { type: "restore", id: nextId(handle), bindings, ...file, ended, keep, ...sources })).pipe(Effect.timeoutOption(within))
         if (Option.isNone(asked)) {
           const spent = restoreSpent(Option.match(store, { onSome: () => "its stored bindings", onNone: () => `${bindings.length} stored bindings` }), within)
           yield* retire(handle, session, "restore", spent, began)

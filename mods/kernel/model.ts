@@ -9,13 +9,13 @@ import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Fib
 import { fold } from "@dotfiles/decider/decider"
 import { cellAnswerOf, endUnsavedNote, read, readOnce, unkeptNote, unsavedNote, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
-import { lostWords, stoppedWords, unrunWords, type Standing } from "./cell-line.ts"
+import { lostWords, stoppedWords, unrunWords, unsavedWords, type Standing } from "./cell-line.ts"
 import { viewOf } from "./output.ts"
 import { isRoutine } from "./routine.ts"
 import type { Json, Omission, Snapshot } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable, type Stands } from "./service.ts"
+import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable, type Stands, type Taken } from "./service.ts"
 import type { Engine } from "./engine.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
@@ -70,7 +70,7 @@ const lastCallWords = (end: ContinuationEnd): string =>
 const continuationSettled = (end: ContinuationEnd): readonly [CallOutcome, Json] =>
   Match.value(end.outcome).pipe(
     Match.when("cut", (): readonly [CallOutcome, Json] => ["failed", `It used its compute and was stopped. ${end.output}`]),
-    Match.when("lost", (): readonly [CallOutcome, Json] => ["lost", [lastCallWords(end), end.output].filter((each) => each !== "").join("\n")]),
+    Match.when("lost", (): readonly [CallOutcome, Json] => ["lost", [`${lastCallWords(end)}${unsavedWords(end.unsaved)}`.replace(/^; /, ""), end.output].filter((each) => each !== "").join("\n")]),
     Match.orElse((outcome): readonly [CallOutcome, Json] => [outcome, end.output]),
   )
 
@@ -339,13 +339,16 @@ export const layer = (config: Config) =>
       const keep = (session: KernelSessionId, snapshot: Snapshot) =>
         Option.match(Option.fromUndefinedOr(snapshot.kept), { onNone: () => snapshots.save(session, snapshot.bindings), onSome: () => Effect.void })
 
+      /** Stores what a worker gave, then has the cells that run on name it no more. */
+      const store = (session: KernelSessionId, taken: Taken) => Effect.andThen(keep(session, taken), taken.landed ?? Effect.void)
+
       /** Takes the worker's bindings and stores them: with them is what every cell that ended by now set. */
       const save = (session: KernelSessionId, entry: Entry, role: Role) =>
         Effect.gen(function* () {
           // Before it is asked for: a cell that ends as it is taken may be past it, and is owed the next.
           entry.owed = false
           const taken = yield* workers.snapshot(session, Option.getOrUndefined(waitOf(role)))
-          yield* keep(session, taken)
+          yield* store(session, taken)
           return taken
         })
 
@@ -562,8 +565,18 @@ export const layer = (config: Config) =>
           const ends = [...ending.values()]
           kept.clear()
           continuing.clear()
+          // What the cells that run on set is saved first, so that nothing they set is lost, in the moment the ends have.
+          // Not under an open call: that one's cell is half run, and its worker takes no save.
+          const last = [...new Set(cells.map((each) => each.session))].flatMap((session) => Option.toArray(Option.map(Option.fromUndefinedOr(entries.get(session)), (entry) => ({ session, entry }))))
+          const saves = Effect.forEach(last, ({ session, entry }) => Effect.ignore(entry.calls.withPermitsIfAvailable(1)(Effect.flatMap(workers.snapshot(session, END_SAVE_MS, true), (taken) => store(session, taken)))), { discard: true, concurrency: "unbounded" })
+          // Then its row says only what that save left out: the registry tells the cell from it when its own end comes first.
+          const stood = Effect.forEach(cells, (each) => each.lost).pipe(
+            Effect.map((all) => all.flatMap((end) => Option.toArray(Option.map(Option.fromUndefinedOr(end.at), (at) => ({ id: end.handle, at }))))),
+            Effect.flatMap(handles.stopped),
+          )
           return Effect.all(
             [
+              Effect.timeoutOption(Effect.andThen(saves, stood), END_SAVE_MS),
               Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none(), false), { discard: true }),
               Effect.forEach(cells, (each) => Effect.flatMap(each.lost, settleEnd), { discard: true }),
               // One that ended is told as it ended: its save, begun already, is given a moment to land first.

@@ -168,13 +168,14 @@ const start = (
         hook: (name: string, callback: (typeof compactions)[number]) => Effect.sync(() => void (name === "compaction" && compactions.push(callback))),
       },
       event: { subscribe: () => Stream.fromPubSub(events) },
-      rpc: {
+      // No kernel is beside it here, so none is heard to stop.
+      rpc: Object.assign(() => ({ events: { subscribe: () => Stream.never } }), {
         register: (definition: { readonly id: string }, handlers: Record<string, Handler>) =>
           Effect.sync(() => {
             rpc[definition.id] = handlers
             return { dispose: Effect.void, events: { emit: (name: string, data: unknown) => Effect.sync(() => void emitted.push([name, data])) } }
           }),
-      },
+      }),
     } as unknown as Host
     yield* make(() =>
       Layer.mergeAll(

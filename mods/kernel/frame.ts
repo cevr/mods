@@ -60,6 +60,8 @@ const snapshotFields = {
   continuations: Schema.optionalKey(Schema.Array(Schema.String)),
   /** What each of those had written since its answer, by id: its end tells it, also when a next worker runs it to there. */
   said: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  /** True: it could not be taken now, and these are the last one's bindings; nothing set since is in it. */
+  stale: Schema.optionalKey(Schema.Boolean),
   /** The worker stored the bindings in its own file, and what that took. */
   kept: Schema.optionalKey(KeptReport),
 }
@@ -158,6 +160,8 @@ export const Request = Schema.Union([
     store: Schema.optionalKey(Schema.String),
     ended: Schema.optionalKey(Schema.Array(Schema.String)),
     keep: Schema.optionalKey(Schema.Array(Schema.String)),
+    /** The source of each cell in `keep`, by id: what its next lines set is read from it. */
+    sources: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   }),
   /**
    * The open cell's wait is over, so its turn ends and it runs on: the worker answers `evaluated` with `continues`, the
@@ -174,14 +178,17 @@ export const Request = Schema.Union([
 ])
 export type Request = typeof Request.Type
 
+/** The names a cell that runs on set since the last save that stands (worker/cell-sets.ts). */
+const Unsaved = Schema.Array(Schema.String)
+
 /** Worker to host. */
 export const Response = Schema.Union([
   /** `outlives`: this worker can run an open cell on past its turn (`outlive`). `parks`: its snapshot carries the cells that run on, for a next worker to resume. */
   Schema.Struct({ type: Schema.Literal("ready"), outlives: Schema.optionalKey(Schema.Boolean), parks: Schema.optionalKey(Schema.Boolean) }),
   /** Cell `id`, which runs on, reaches the machine (a file, a fetch) for the first time since the last snapshot: it no longer stands where that has it. */
   Schema.Struct({ type: Schema.Literal("moved"), id: Schema.String }),
-  /** Cell `id` stands at its top-level line `line`, of `lines`. With `ahead` it runs on and waits to start that line until the host's `go`. */
-  Schema.Struct({ type: Schema.Literal("line"), id: Schema.String, line: Schema.Number, lines: Schema.Number, ahead: Schema.optionalKey(Schema.Boolean) }),
+  /** Cell `id` stands at its top-level line `line`, of `lines`. With `ahead` it runs on and waits to start that line until the host's `go`. `unsaved`: what it set, or may set in that line, that no save has; absent, nothing. */
+  Schema.Struct({ type: Schema.Literal("line"), id: Schema.String, line: Schema.Number, lines: Schema.Number, ahead: Schema.optionalKey(Schema.Boolean), unsaved: Schema.optionalKey(Unsaved) }),
   /** `continues`: the cell runs on past this answer: its turn ended first (`outlive`), or its top level did with work it did not await (psychoscript). `continued` tells its end. */
   Schema.Struct({ type: Schema.Literal("evaluated"), id: Schema.String, ...evaluationFields, continues: Schema.optionalKey(Schema.Boolean) }),
   /** Cell `id`, which ran on, ended: how, and what it wrote after its answer, its last value or failure included. */
@@ -198,15 +205,17 @@ export const Response = Schema.Union([
    * a call answered): its compute stands still while it rests, and the open cell's wait runs instead.
    */
   Schema.Struct({ type: Schema.Literal("resting"), id: Schema.String, resting: Schema.Boolean }),
-  Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, ...snapshotFields }),
+  /** `unsaved`: what each cell that runs on has set and this snapshot, once stored, does not have. */
+  Schema.Struct({ type: Schema.Literal("snapshot"), id: Schema.String, ...snapshotFields, unsaved: Schema.optionalKey(Schema.Record(Schema.String, Unsaved)) }),
   /** `kept`: the names the worker's own file held, when it held a snapshot (a restore that opened one, `store`). */
   Schema.Struct({ type: Schema.Literal("restored"), id: Schema.String, names: Schema.Array(Schema.String), kept: Schema.optionalKey(Schema.Array(Schema.String)) }),
   /** A call the cell made; `explicit` when the cell asked for its handle (`tools.start`, or a promise it did not await in the tick it made it). */
   /**
    * `cell`: the id of the cell whose program made it, from an engine whose cells run on as continuations (psychoscript);
-   * `key`: the call's lasting key there, by which a restored continuation asks for it again (`rejoin`).
+   * `key`: the call's lasting key there, by which a restored continuation asks for it again (`rejoin`). `unsaved`: what
+   * its cell, which runs on, set and no save has, when that is not what it last said.
    */
-  Schema.Struct({ type: Schema.Literal("call"), call: Schema.String, name: Schema.String, input: Schema.Json, explicit: Schema.Boolean, cell: Schema.optionalKey(Schema.String), key: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({ type: Schema.Literal("call"), call: Schema.String, name: Schema.String, input: Schema.Json, explicit: Schema.Boolean, cell: Schema.optionalKey(Schema.String), key: Schema.optionalKey(Schema.String), unsaved: Schema.optionalKey(Unsaved) }),
   /** A cut request heard: the worker is not computing, and its answer follows (it may take a snapshot's time). */
   Schema.Struct({ type: Schema.Literal("cutting"), id: Schema.String }),
   /** The cut cell as it stood: what it showed and bound so far, its bindings for the store, its maps in flight and the timers it awaited. */

@@ -57,6 +57,7 @@ import { decodeBinding, encodeSnapshot } from "./codec.ts"
 import { compileCell, type CellScope } from "./cell-scope.ts"
 import * as Fanout from "./fanout.ts"
 import { append, declarationsOf, decodeDeclaration, makeDeclarations, reaching, type Declared } from "./declarations.ts"
+import { makeCellSets, type Global } from "./cell-sets.ts"
 import { searcher, type Searcher } from "../summary.ts"
 import { handleOf, listShells, runShell } from "./shell-handle.ts"
 import { handlesOf } from "./handles.ts"
@@ -1165,12 +1166,20 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
       if (Option.isSome(cell)) cell.value.output.append(`Uncaught: ${errorText(cause)}`)
       else if (strays.length < MAX_STRAY_ERRORS) strays.push(`Uncaught (after an earlier cell ended): ${errorText(cause)}`)
     },
+    /** Each binding as it stands: its value, and whether nothing can change inside it. No cell code runs. */
+    globals: (): ReadonlyMap<string, Global> => {
+      const all = new BindingMap<string, Global>()
+      apply(mapForEach, namespace(), [(value: unknown, name: string) => void apply(mapSet, all, [name, { stamp: value, fixed: !Predicate.isObjectKeyword(value) || Predicate.isFunction(value) }])])
+      return all
+    },
     /**
      * The declarations as source, then every other binding as a clone. Runs no code a cell wrote. At once here; an
-     * engine that suspends its continuations into the snapshot answers it later (psycho.ts).
+     * engine that suspends its continuations into the snapshot answers it later (psycho.ts). `final`: the cells that run
+     * on stop first, so nothing they set comes after it.
      */
-    snapshot: (_final?: boolean): Snapshot | Promise<Snapshot> => {
+    snapshot: (final?: boolean): Snapshot | Promise<Snapshot> => {
       recordLive(Option.none())
+      if (final === true) for (const cell of live) stopCell(cell)
       const globals = namespace()
       const sources = declarations.snapshot(globals)
       const values = new BindingMap<string, unknown>()
@@ -1302,12 +1311,13 @@ const settled = async (inflight: ReadonlyArray<Flight>, id: string, continues: b
 /**
  * The frame that sends `entry` as call `call`: a rejoin asks the host for the call its key names. Where a cell can outlive
  * its turn (`outlives`) a call it did not await is the cell's all the same; elsewhere it is handed on as its handle.
+ * `unsaved`: what the cell set that no save has, when that is not what it last said.
  */
-const frameOf = (outlives: boolean, call: string, entry: { readonly name: string; readonly input: Json; readonly mark: Mark; readonly cell: Option.Option<string>; readonly key: Option.Option<string>; readonly rejoin: boolean }): Response => {
+const frameOf = (outlives: boolean, call: string, entry: { readonly name: string; readonly input: Json; readonly mark: Mark; readonly cell: Option.Option<string>; readonly key: Option.Option<string>; readonly rejoin: boolean }, unsaved: (cell: string) => Option.Option<ReadonlyArray<string>>): Response => {
   const cell = Option.match(entry.cell, { onNone: () => ({}), onSome: (each) => ({ cell: each }) })
   if (entry.rejoin) return { type: "rejoin", call, key: Option.getOrElse(entry.key, () => ""), ...cell }
   const key = Option.match(entry.key, { onNone: () => ({}), onSome: (each) => ({ key: each }) })
-  return { type: "call", call, name: entry.name, input: entry.input, explicit: (entry.mark.told = entry.mark.explicit || (!outlives && !entry.mark.awaited)), ...cell, ...key }
+  return { type: "call", call, name: entry.name, input: entry.input, explicit: (entry.mark.told = entry.mark.explicit || (!outlives && !entry.mark.awaited)), ...cell, ...key, ...Option.match(Option.flatMap(entry.cell, unsaved), { onNone: () => ({}), onSome: (names) => ({ unsaved: names }) }) }
 }
 
 /** `f` of `value`, at once when it is one, else once it settles (a snapshot an engine answers later). */
@@ -1421,6 +1431,9 @@ export const runWorker = async (
   // `MAX_PENDING_CALLS` reach the host at once; a call past them waits for a free slot.
   const queued: Array<readonly [string, Pending]> = []
   let flushing = false
+  /** What each cell that runs on has set since the last save that stands: said with its lines, its calls and the saves. */
+  const sets = makeCellSets(() => evaluator.globals())
+  const unsaved = (names: ReadonlyArray<string>) => Option.match(Option.liftPredicate(names, (all) => all.length > 0), { onNone: () => ({}), onSome: (all) => ({ unsaved: all }) })
   const flush = () => {
     flushing = false
     while (queued.length > 0 && pending.size < MAX_PENDING_CALLS && !retired) {
@@ -1428,7 +1441,7 @@ export const runWorker = async (
       if (isStopped(entry)) continue
       pending.set(call, entry)
       transport
-        .send(frameOf(Predicate.isNotUndefined(evaluator.runsOn), call, entry))
+        .send(frameOf(Predicate.isNotUndefined(evaluator.runsOn), call, entry, sets.called))
         .catch((cause: unknown) => {
           pending.delete(call)
           entry.reject(errorOf(cause))
@@ -1476,7 +1489,12 @@ export const runWorker = async (
       const held = Option.flatMap(opened, (each) => each.held)
       const bindings = [...Option.getOrElse(held, (): ReadonlyArray<SnapshotBinding> => []), ...request.bindings]
       const names = Option.match(held, { onNone: () => ({}), onSome: (each) => ({ kept: each.map((binding) => binding.name) }) })
-      return evaluator.restore(bindings).then((restoredNames) => transport.send({ type: "restored", id: request.id, names: restoredNames, ...names }))
+      for (const { value } of bindings) for (const { code } of Option.toArray(Option.fromUndefinedOr(decodeDeclaration(value)))) sets.learn(code)
+      for (const [id, source] of Object.entries(request.sources ?? {})) sets.begin(id, source)
+      return evaluator.restore(bindings).then((restoredNames) => {
+        sets.restored()
+        return transport.send({ type: "restored", id: request.id, names: restoredNames, ...names })
+      })
     })
   }
   /**
@@ -1495,6 +1513,16 @@ export const runWorker = async (
     flush()
     return stored(snapshot)
   }
+  /** A save of the session, and what it leaves out of what the cells that run on set. `final`: they run no further. */
+  const saved = (final: boolean) => {
+    sets.taking()
+    return after(after(evaluator.snapshot(final), savedCalls), (snapshot) => {
+      if (snapshot.stale === true) return snapshot
+      const left = sets.landed(snapshot.omitted.map((each) => each.name), final)
+      if (Object.keys(left).length === 0) return snapshot
+      return { ...snapshot, unsaved: left }
+    })
+  }
   const evaluator = evaluatorOf(
     {
       call: (name, input, mark, cell, key) => {
@@ -1509,14 +1537,17 @@ export const runWorker = async (
       ended: () => ending,
       keeps: () => keeping,
       current: () => Option.map(active, (each) => each.id),
-      continued: (id, outcome, output) => void transport.send({ type: "continued", id, outcome, output }).catch(die),
+      continued: (id, outcome, output) => {
+        sets.end(id)
+        transport.send({ type: "continued", id, outcome, output }).catch(die)
+      },
       resting: (id, resting) => void transport.send({ type: "resting", id, resting }).catch(die),
       moved: (id) => transport.send({ type: "moved", id }).catch(die),
-      line: (id, line, lines) => void transport.send({ type: "line", id, line, lines }).catch(die),
+      line: (id, line, lines) => void transport.send({ type: "line", id, line, lines, ...unsaved(sets.at(id, line)) }).catch(die),
       ahead: (id, line, lines) => {
         const { promise, resolve } = settledLater<void>()
         starting.set(id, resolve)
-        transport.send({ type: "line", id, line, lines, ahead: true }).catch(die)
+        transport.send({ type: "line", id, line, lines, ahead: true, ...unsaved(sets.at(id, line)) }).catch(die)
         return promise
       },
     },
@@ -1533,6 +1564,7 @@ export const runWorker = async (
     const cell: Cell = { id: request.id, token: request.token, result: Option.none(), made: new Map(), calls: 0, closed: Option.none(), answered: Option.none(), stopped: false }
     active = Option.some(cell)
     cells.set(cell.id, cell)
+    sets.begin(cell.id, request.source)
     const result = await evaluator.evaluate(request.source, request.tools, request.withheld, request.cut)
     if (cell.stopped) return
     // What it showed since its answer, when its turn ended first.
@@ -1546,6 +1578,9 @@ export const runWorker = async (
     await settled(inflight, request.id, continues)
     if (cell.stopped) return
     cells.delete(cell.id)
+    // Work left past its top level may still set what any line's callback does.
+    if (continues) sets.at(cell.id, Number.MAX_SAFE_INTEGER)
+    else sets.end(cell.id)
     if (Option.isSome(cell.answered)) {
       // Work left past its top level: the engine tells its end (`Host.continued`).
       if (continues) return
@@ -1571,6 +1606,7 @@ export const runWorker = async (
   const drop = (cell: Cell) => {
     cell.stopped = true
     cells.delete(cell.id)
+    sets.end(cell.id)
     starting.delete(cell.id)
     for (const [call, entry] of [...pending]) if (Option.contains(entry.cell, cell.id)) pending.delete(call)
     const kept = queued.filter(([, entry]) => !Option.contains(entry.cell, cell.id))
@@ -1662,7 +1698,7 @@ export const runWorker = async (
       // Served whether a cell runs or not.
     } else if (Option.isSome(active)) die(new Error(`a ${request.type} request while a cell is open`))
     else if (request.type === "evaluate") evaluate(request).catch(die)
-    else if (request.type === "snapshot") await after(after(evaluator.snapshot(request.final === true), savedCalls), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
+    else if (request.type === "snapshot") await after(saved(request.final === true), (snapshot) => transport.send({ type: "snapshot", id: request.id, ...snapshot }))
     else await restored(request)
   }
 }

@@ -607,7 +607,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         .register(Handles.HANDLES, {
           open: (input) =>
             Schema.decodeUnknownEffect(Handles.OpenAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt", "line", "lines", "call"]) })),
+              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt", "line", "lines", "call", "unsaved"]) })),
               Effect.map((opened) => ({ opened })),
               Effect.orElseSucceed(() => ({ opened: false })),
             ),
@@ -650,6 +650,18 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         .pipe(Effect.orDie)
       yield* Ref.set(cancelledTo, (ids) => handles.events.emit("cancelled", { ids }).pipe(Effect.ignore))
       yield* Ref.set(lostTo, (ids) => handles.events.emit("lost", { ids }).pipe(Effect.ignore))
+
+      // A stopping kernel's last save, in its rows before this instance's end tells the cells lost.
+      yield* Effect.forkScoped(
+        ctx.rpc(Handles.KERNEL).events.subscribe("stopped").pipe(
+          Stream.map((heard) => Option.getOrElse(Schema.decodeUnknownOption(Handles.CellsStopped)(heard.data), () => ({ cells: [] }))),
+          Stream.runForEach(({ cells }) =>
+            Effect.andThen(Effect.forEach(cells, registry.line, { discard: true }), handles.events.emit("recorded", { ids: cells.map((each) => each.id) })).pipe(Effect.ignoreCause),
+          ),
+          Effect.ignoreCause,
+        ),
+        { startImmediately: true },
+      )
 
       // Arm what was set before this start, and fire what came due meanwhile, without holding up the start; the
       // registry retires the dead owners, then sends every owed letter again under its delivery id.

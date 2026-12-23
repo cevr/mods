@@ -7,10 +7,11 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import { CallHandles, type HandleAction } from "@dotfiles/opencode-kernel/service"
+import type { Standing } from "@dotfiles/opencode-kernel/cell-line"
 import { isRoutine } from "@dotfiles/opencode-kernel/routine"
 import { CallFailed, messageOf } from "@dotfiles/opencode-kernel/tools"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
-import { Cause, Effect, Layer, Option, Schema, Stream } from "effect"
+import { Cause, Effect, Fiber, Layer, Option, Schema, Stream, Struct } from "effect"
 
 const Opened = Schema.Struct({ opened: Schema.Boolean })
 const Written = Schema.Struct({ written: Schema.Boolean })
@@ -22,6 +23,8 @@ const ById = Schema.Struct({ id: Schema.String })
 
 /** A call by the name a letter gives it. */
 const named = (ran: { readonly call?: string }) => Option.match(Option.fromUndefinedOr(ran.call), { onNone: () => ({}), onSome: (call) => ({ call: `tools.${call}` }) })
+
+const lineOf = (id: string, at: Standing) => ({ id, line: at.line, ...named(at), ...Struct.pick(at, ["unsaved"]) })
 
 /** The registry's answer as the cell reads it: JSON, whatever the RPC's own type. */
 const asJson = Schema.decodeUnknownEffect(Schema.Json)
@@ -51,24 +54,36 @@ export const fromContext = (ctx: Plugin.Context) => {
     )
   }
   /** The ids each of the registry's `event`s names. */
-  const told = (event: "cancelled" | "lost") =>
+  const told = (event: "cancelled" | "lost" | "recorded") =>
     Stream.suspend(() => rpc().events.subscribe(event)).pipe(
       // Its data, whether the host hands the event that carries it or the data alone.
       Stream.map((heard) => Option.match(Option.orElse(decodeTold(heard.data), () => decodeTold(heard)), { onNone: () => [], onSome: ({ ids }) => ids })),
       // With no registry there is nothing to stop. No retry: an idle kernel polls nothing (W5a).
       Stream.catchCause(() => Stream.empty),
     )
-  return Layer.succeed(
+  return Layer.effect(
     CallHandles,
-    CallHandles.of({
+    Effect.map(Effect.orDie(ctx.rpc.register(Handles.KERNEL, {})), (registration) => CallHandles.of({
       open: (session, id, tool, ran) =>
         Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, routine: isRoutine(tool), ...ran, ...named(ran) })).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Opened)),
           Effect.map((answer) => answer.opened),
           Effect.catchCause((cause) => Effect.logWarning("kernel: could not record a cut call's handle", { id, cause }).pipe(Effect.as(false))),
         ),
+      stopped: (cells) =>
+        Effect.gen(function* () {
+          if (cells.length === 0) return
+          const ids = new Set(cells.map((each) => each.id))
+          // Heard before it is asked for: the answer is an event, and none waits for a later listener.
+          const recorded = yield* Effect.forkScoped(told("recorded").pipe(Stream.filter((all) => all.some((id) => ids.has(id))), Stream.take(1), Stream.runDrain), { startImmediately: true })
+          yield* registration.events.emit("stopped", { cells: cells.map(({ id, at }) => lineOf(id, at)) })
+          yield* Fiber.join(recorded)
+        }).pipe(
+          Effect.scoped,
+          Effect.catchCause((cause) => Effect.logWarning("kernel: could not record what the cells that ran on saved", { cause })),
+        ),
       line: (id, at) =>
-        Effect.suspend(() => rpc().line({ id, line: at.line, ...named(at) })).pipe(
+        Effect.suspend(() => rpc().line(lineOf(id, at))).pipe(
           Effect.flatMap(Schema.decodeUnknownEffect(Written)),
           Effect.map((answer) => answer.written),
           Effect.catchCause((cause) => Effect.logWarning("kernel: could not record the line a cell is to run", { id, cause }).pipe(Effect.as(false))),
@@ -88,6 +103,6 @@ export const fromContext = (ctx: Plugin.Context) => {
       cancelled: told("cancelled"),
       lost: told("lost"),
       read,
-    }),
+    })),
   )
 }

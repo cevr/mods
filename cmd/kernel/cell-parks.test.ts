@@ -202,7 +202,7 @@ describe("a psychoscript cell whose worker ends under it", () => {
       expect(yield* within(() => settles.length > 2, 300)).toBe(false)
       const mine = settles.filter((each) => each.id === cell)
       expect(mine.map((each) => each.outcome)).toEqual(["lost"])
-      expect(saidOf(Arr.head(mine))).toContain("stopped in line 4 (tools.slow), which may have run in part; lines 5 to 6 did not run; the call answered: b answered")
+      expect(saidOf(Arr.head(mine))).toContain("stopped in line 4 (tools.slow), which may have run in part; lines 5 to 6 did not run; not saved when it stopped, so each holds what the last save has: got, last; the call answered: b answered")
       expect(count(log, "mark two")).toBe(1)
       expect(log).not.toContain("mark three")
     }), 30_000)
