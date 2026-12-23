@@ -1583,6 +1583,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           })
           .pipe(
           Stream.tap((event) => Effect.sync(() => sessionsHere.heard(event))),
+          // A move changes a session's place and nothing else here.
+          Stream.filter((event): event is Exclude<typeof event, { readonly type: "session.moved" }> => event.type !== "session.moved"),
           Stream.runForEach((event) => {
             // A child session made is its row on the host's ledger, under its parent; its first run starts it.
             if (event.type === "session.created")

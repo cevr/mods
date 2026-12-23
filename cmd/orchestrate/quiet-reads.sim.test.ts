@@ -36,7 +36,7 @@ const counted = (plugin: Plugin.Plugin, reads: Reads): Plugin.Plugin => {
       const real: unknown = Object.entries(target).find(([name]) => name === method)?.[1]
       if (!Predicate.isFunction(real)) return []
       return [[method, (...input: ReadonlyArray<unknown>) =>
-        Effect.tap(real.apply(target, input), (answer: Schema.Json) => Effect.sync(() => {
+        Effect.tap(real.apply(target, input), (answer) => Effect.sync(() => {
           const rows = Option.getOrElse(Option.map(readPage(answer), (page) => ("entries" in page && page.entries) || ("data" in page && page.data) || []), () => [answer])
           const name = `${domain}.${method}`
           reads.rows[name] = (reads.rows[name] ?? 0) + rows.length

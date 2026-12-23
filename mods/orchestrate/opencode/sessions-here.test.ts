@@ -14,7 +14,7 @@ it.effect("each session is read once, and again only after its own event; a fail
     const places = new Map([["ses_a", HERE], ["ses_b", "/nonexistent/loop-probe-y"], ["ses_down", "down"]])
     const reads: Array<string> = []
     const here = SessionsHere.make(HERE, (session) =>
-      Effect.suspend(() => {
+      Effect.suspend((): Effect.Effect<string, HostDown | NotFound> => {
         reads.push(session)
         if (places.get(session) === "down") return Effect.fail(new HostDown())
         return Effect.mapError(Effect.fromOption(Option.fromUndefinedOr(places.get(session))), () => new NotFound())
