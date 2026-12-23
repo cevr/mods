@@ -35,7 +35,7 @@ import { reaching, topLevelOf } from "./declarations.ts"
 import { errorText, IDLE_TIMER_MS, idleTimerText, makeAttach, makeTools, toolPath, type Evaluator, type Host, type Ledger, type ToolCore } from "./program.ts"
 import { jsonInputOf, notJsonAt, pathOfKeys } from "./json-input.ts"
 import { bunFilesOf, fetchOf, fsOf, pathOf, performanceOf, processOf, type MachineServices, type Reach } from "./psycho-host.ts"
-import { crossing, Crossing, isHostObject, isHostValue, makeLifting, notAMethod, settled, Thrown, type HostObject, type HostValue, type Revived } from "./psycho-lift.ts"
+import { crossing, Crossing, isHostObject, isHostValue, makeLifting, notAMethod, settled, Thrown, type AsCell, type HostObject, type HostValue, type Revived } from "./psycho-lift.ts"
 import { restoredShells } from "./shell-handle.ts"
 
 /** The psychoscript build the snapshots are written in: a restore into another build fails, and its bindings are lost. */
@@ -484,14 +484,20 @@ export const makePsychoEvaluator =
     /** Runs `work` as cell `cell`'s, when a cell's program asks: the host calls it makes are that cell's. */
     const within = <A>(cell: Option.Option<CellRun>, work: () => A): A =>
       Option.match(cell, { onNone: work, onSome: (each) => making.run(each, work) })
+    /**
+     * Runs `work` as the cell's whose program asks (a handle's method, a namespace's function), open or run on past its
+     * turn: the host refuses a call of no cell once none is open. A dropped continuation makes none.
+     */
+    const asCell: AsCell = (work) =>
+      Effect.flatMap(cellHere, (cell) => {
+        if (Option.exists(cell, isDropped)) return Effect.mapError(refused(cell), (cause) => new Thrown({ cause }))
+        return Effect.try({ try: () => within(cell, work), catch: (cause) => new Thrown({ cause }) })
+      })
     /** A namespace function of a tool path (`tools.shell.handle`), called with `args`, and what it answered. */
     const namespaceCall = (path: string, key: string, args: ReadonlyArray<Json>): Effect.Effect<Option.Option<HostValue>, Thrown> =>
       Option.match(Option.flatMap(core.namespace(path), (functions) => Option.fromUndefinedOr(functions.get(key))), {
         onNone: () => Effect.fail(new Thrown({ cause: notAMethod(`${toolPath(path)}.${key} is not a function`) })),
-        onSome: (method) =>
-          Effect.flatMap(cellHere, (cell) =>
-            Effect.try({ try: () => within(cell, () => method(...args)), catch: (cause) => new Thrown({ cause }) }),
-          ).pipe(Effect.flatMap(settled), Effect.map(answerOf)),
+        onSome: (method) => asCell(() => method(...args)).pipe(Effect.flatMap(settled), Effect.map(answerOf)),
       })
     /** The live handle of `id`, built again by its namespace: a shell's, a subagent's, or a call's. */
     const revive = (id: string): Effect.Effect<HostObject, Thrown> => {
@@ -514,7 +520,7 @@ export const makePsychoEvaluator =
           onSome: (listed: ReadonlyArray<HostValue>) => Effect.succeed<ReadonlyMap<string, Revived>>(restoredShells(ids, listed.filter(isHostObject))),
         }),
       )
-    const { lift, codec, checkRestored, isLost } = makeLifting({ one: revive, many: { takes: (id) => id.startsWith("sh_"), revive: reviveShells } })
+    const { lift, codec, checkRestored, isLost } = makeLifting({ one: revive, many: { takes: (id) => id.startsWith("sh_"), revive: reviveShells } }, asCell)
     const liftAnswer = (value: Option.Option<HostValue>) => Option.getOrUndefined(Option.map(value, lift))
     /** How a call ended, as the program reads it: never a rejection, so a StillRunning keeps its handle across. */
     const outcome = (answer: Effect.Effect<Option.Option<HostValue>, Thrown>) =>
