@@ -1,0 +1,13 @@
+{
+  "name": "@dotfiles/opencode-cmd-held",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The held prompt's OpenCode server plugin: the composition root of @dotfiles/opencode-kernel/held, which keeps a live session's system prompt and tool texts over an install.",
+  "exports": {
+    "./server": "./server.ts"
+  },
+  "dependencies": {
+    "@dotfiles/opencode-kernel": "workspace:*"
+  }
+}

@@ -18,7 +18,7 @@
 // The plugins see the same clock and a seeded `Random` (Effect's
 // `Random.withSeed`); the world's own choices draw from a second generator on
 // the same seed, so a plugin's ids do not move when the world draws.
-import { Array as Arr, Clock, Context, Data, Duration, Effect, Exit, type Fiber, Logger, Option, Random, References, Scheduler, Schema } from "effect"
+import { Array as Arr, Clock, Context, Data, Duration, Effect, Exit, type Fiber, Logger, Option, Predicate, Random, References, Scheduler, Schema } from "effect"
 
 /** A run the world cannot finish: it waits outside the world, it does not settle, or it failed. */
 export class SimError extends Data.TaggedError("SimError")<{ readonly message: string }> {}
@@ -99,21 +99,29 @@ export interface LogLine {
 }
 
 const JsonText = Schema.fromJsonString(Schema.Unknown)
-const JsonValue = Schema.fromJsonString(Schema.Json)
+/**
+ * JSON text's value. What the parser gives back is JSON already, so nothing walks it again: `Schema.Json` would, node by
+ * node, and every trace record, storage write and RPC of a world passes here (a fifth of a long world's CPU).
+ */
+const Parsed = Schema.fromJsonString(Schema.declare((_value): _value is Schema.Json => true))
 
 /** A value as one line of JSON text; what JSON cannot hold (a bigint, a lone undefined) as its text. */
 export const line = <A>(value: A): string =>
   Exit.match(Schema.encodeUnknownExit(JsonText)(value), { onSuccess: (text) => text, onFailure: () => line(String(value)) })
 
+/** `head` and then `data`'s fields as one line of JSON text; `head` alone when `data` is no object, or JSON cannot hold it. */
+export const lineWith = <A>(head: JsonObject, data: A): string =>
+  Exit.match(Schema.encodeUnknownExit(JsonText)({ ...head, ...Option.getOrElse(Option.liftPredicate(data, Predicate.isObject), () => ({})) }), { onSuccess: (text) => text, onFailure: () => line(head) })
+
 /** A value as plain JSON, as it would cross the wire: what JSON drops dropped. */
 export const plain = <A>(value: A): Schema.Json =>
-  Exit.match(Schema.decodeUnknownExit(JsonValue)(line(value)), { onSuccess: (json): Schema.Json => json, onFailure: () => "" })
+  Exit.match(Schema.decodeUnknownExit(Parsed)(line(value)), { onSuccess: (json): Schema.Json => json, onFailure: () => "" })
 
-const JsonObject = Schema.Record(Schema.String, Schema.Json)
-export type JsonObject = typeof JsonObject.Type
+export type JsonObject = { readonly [key: string]: Schema.Json }
+const isJsonObject = (value: Schema.Json): value is JsonObject => Predicate.isObject(value)
 
 /** A value as a JSON object: `plain`, and an empty object for anything that is not one. */
-export const record = <A>(value: A): JsonObject => Option.getOrElse(Schema.decodeUnknownOption(JsonObject)(plain(value)), () => ({}))
+export const record = <A>(value: A): JsonObject => Option.getOrElse(Option.liftPredicate(plain(value), isJsonObject), () => ({}))
 
 export interface RuntimeOptions {
   readonly seed: number

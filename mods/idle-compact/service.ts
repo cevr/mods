@@ -21,6 +21,18 @@ export class CatalogUnreadable extends Schema.TaggedError<CatalogUnreadable>()("
   message: Schema.String,
 }) {}
 
+/** A session's derived checkpoint: its text, and the turn the turns kept beside it start at; without one, the host picks it. */
+export interface DerivedCheckpoint {
+  readonly summary: string
+  readonly keepID?: string
+}
+
+/** The session's derived checkpoint could not be had: no orchestrate plugin answers, or its answer did not read. */
+export class CheckpointUnavailable extends Schema.TaggedError<CheckpointUnavailable>()("CheckpointUnavailable", {
+  sessionID: Schema.String,
+  message: Schema.String,
+}) {}
+
 /** What the session's own record says, read without its context or its children. */
 export interface Standing {
   /** The session is in this copy's location: its idle windows are this copy's to decide. */
@@ -49,6 +61,8 @@ export class Sessions extends Context.Service<
     readonly facts: (sessionID: string) => Effect.Effect<Facts, SessionUnreadable>
     /** Starts the host's own compaction of the session; it runs when the session is next free. */
     readonly compact: (sessionID: string) => Effect.Effect<void, CompactionRefused>
+    /** The session's checkpoint as the view of its log, with no model request: what its next compaction leaves. */
+    readonly checkpoint: (sessionID: string) => Effect.Effect<DerivedCheckpoint, CheckpointUnavailable>
     /** The main sessions this copy serves worth a look when the plugin starts, newest first. */
     readonly recent: Effect.Effect<ReadonlyArray<string>, SessionUnreadable>
     /**

@@ -8,7 +8,7 @@
 // the background, and its answer wakes the parent as any background
 // subagent's does. The wakes write the child's `latch` metadata (`Mark`),
 // which the subagent rows read; nothing else writes it.
-import { Option, Schema } from "effect"
+import { Option, Schema, Struct } from "effect"
 
 /** What holds the start: an account's pace, or the Sabbath. */
 export const Hold = Schema.Literals(["pace", "sabbath"])
@@ -28,6 +28,19 @@ export const Ask = Schema.Struct({
 })
 export type Ask = typeof Ask.Type
 
+/**
+ * A start held on the fleet's launch agreement (fleet-hold.ts): since when, when it was last decided so, in which
+ * words, the root session above its parent, and when that root was last told.
+ */
+export const Stuck = Schema.Struct({
+  root: Schema.String,
+  reason: Schema.String,
+  since: Schema.Number,
+  lastAt: Schema.Number,
+  toldAt: Schema.optionalKey(Schema.Number),
+})
+export type Stuck = typeof Stuck.Type
+
 export const Latch = Schema.Struct({
   kind: Schema.Literal("latch"),
   /** `w` and six base-36 characters, as every wake's. */
@@ -44,6 +57,10 @@ export const Latch = Schema.Struct({
   hold: Hold,
   /** Why it is held, in the hold's own words. */
   reason: Schema.String,
+  /** The pool's code of the hold, when it gave one. */
+  reasonCode: Schema.optionalKey(Schema.String),
+  /** Held on a silent peer of the launch agreement; none once it is not. */
+  stuck: Schema.optionalKey(Stuck),
   /** Epoch ms: when the hold says it opens. The OS backstop is set for it. */
   opensAt: Schema.Number,
   /** Epoch ms: when it is decided again. Wake's minimum delay can put this after `opensAt`. */
@@ -70,6 +87,8 @@ export const MARK_KEY = "latch"
 const Mark = Schema.Struct({
   hold: Hold,
   reason: Schema.String,
+  /** The pool's code of the hold, when it gave one. */
+  reasonCode: Schema.optionalKey(Schema.String),
   opensAt: Schema.Finite,
   /** Older marks did not carry the decision time. */
   recheckAt: Schema.optionalKey(Schema.Finite),
@@ -93,7 +112,7 @@ export const readMark = (metadata?: { readonly [MARK_KEY]?: unknown }): MarkRead
   })
 
 export const markOf = (latch: Latch): Mark => ({
-  hold: latch.hold, reason: latch.reason, opensAt: latch.opensAt, recheckAt: latch.recheckAt, at: latch.setAt,
+  hold: latch.hold, reason: latch.reason, ...Struct.pick(latch, ["reasonCode"]), opensAt: latch.opensAt, recheckAt: latch.recheckAt, at: latch.setAt,
 })
 
 // ── Latching ──
@@ -105,6 +124,7 @@ export const LatchAsk = Schema.Struct({
   subagent: Ask,
   hold: Hold,
   reason: Schema.String,
+  reasonCode: Schema.optionalKey(Schema.String),
   opensAt: Schema.Number,
   recheckAt: Schema.Number,
   context: Schema.Record(Schema.String, Schema.Json),
@@ -127,7 +147,7 @@ export type Latched = typeof Latched.Type
  */
 export const Opened = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("opened") }),
-  Schema.Struct({ outcome: Schema.Literal("held"), hold: Hold, reason: Schema.String, opensAt: Schema.Number, recheckAt: Schema.Number }),
+  Schema.Struct({ outcome: Schema.Literal("held"), hold: Hold, reason: Schema.String, reasonCode: Schema.optionalKey(Schema.String), opensAt: Schema.Number, recheckAt: Schema.Number }),
   Schema.Struct({ outcome: Schema.Literal("failed"), message: Schema.String }),
 ])
 export type Opened = typeof Opened.Type

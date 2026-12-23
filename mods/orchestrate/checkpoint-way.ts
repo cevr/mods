@@ -37,6 +37,31 @@ export const CHECKPOINT_WAY = {
   events: {},
 } as const
 
+/** The question for a session's derived checkpoint. */
+export const ViewQuery = Schema.Struct({ sessionID: Schema.String })
+
+/** A session's derived checkpoint: its text, and the turn the turns kept beside it start at; without one, the host picks it. */
+export const CheckpointView = Schema.Struct({ summary: Schema.NonEmptyString, keepID: Schema.optionalKey(Schema.String) })
+export type CheckpointView = typeof CheckpointView.Type
+
+/**
+ * A session's derived checkpoint, whatever way its agent compacts: idle compaction asks it for a subagent that resumes
+ * after its cache expired, and leaves it as that session's compaction (mods/idle-compact/idle.ts `atResume`).
+ */
+export const CHECKPOINT_VIEW = {
+  id: "dotfiles-opencode.orchestrate.checkpoint-view",
+  methods: {
+    view: { input: Schema.toStandardSchemaV1(ViewQuery), output: Schema.toStandardSchemaV1(CheckpointView) },
+  },
+  events: {},
+} as const
+
+/** A derived checkpoint as the compaction hook's result: no model request, and marked so (the recall note and the log's carry read the mark). */
+export const resultOf = (view: CheckpointView) => {
+  const { summary, ...kept } = view
+  return { summary, metadata: { checkpoint: "derived", ...kept } }
+}
+
 /** The rpc's answer to a query, over the option: `wayFor`'s way for the query's agent. */
 export const answerOf = (option: Option.Option<Named>) => {
   const way = wayFor(option)

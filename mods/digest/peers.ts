@@ -119,9 +119,9 @@ export const keyedOf = (host: string, sighting: Sighting, now: number): Option.O
  */
 export const originsOf = (keyed: Keyed, port: number): ReadonlyArray<string> => keyed.ips.map((ip) => `http://${hostOf(ip)}:${port}`)
 
-/** The named peers' pages' origins on `port`, as `sighting` keys them at `now`: all this host's CORS allows (policy.ts isPeerWrite). */
+/** The named peers' pages' origins, each on its page's port (`pagePortOf`, `port` being this host's), as `sighting` keys them at `now`: all this host's CORS allows (policy.ts isPeerWrite). */
 export const peerOriginsOf = (named: ReadonlyArray<NamedPeer>, sighting: Sighting, now: number, port: number): ReadonlyArray<string> => [
-  ...new Set(named.flatMap((each) => Option.toArray(keyedOf(each.host, sighting, now)).flatMap((keyed) => originsOf(keyed, port)))),
+  ...new Set(named.flatMap((each) => Option.toArray(keyedOf(each.host, sighting, now)).flatMap((keyed) => originsOf(keyed, pagePortOf(each, port))))),
 ]
 
 /**
@@ -142,9 +142,9 @@ export const selfPagesOf = (sighting: Sighting, now: number, port: number): Read
       ),
   })
 
-/** Where each of `named` is read now, by name: its keyed device's first address on `port` (keyedOf). */
+/** Where each of `named` is read now, by name: its keyed device's first address (keyedOf) on its page's port (`pagePortOf`, `port` being this host's). */
 export const locateIn = (named: ReadonlyArray<NamedPeer>, sighting: Sighting, now: number, port: number): ReadonlyMap<string, Target> =>
-  new Map(named.flatMap((each) => Option.toArray(keyedOf(each.host, sighting, now)).flatMap((keyed) => Option.toArray(targetOf(each, keyed, port)).map((target): readonly [string, Target] => [each.name, target]))))
+  new Map(named.flatMap((each) => Option.toArray(keyedOf(each.host, sighting, now)).flatMap((keyed) => Option.toArray(targetOf(each, keyed, pagePortOf(each, port))).map((target): readonly [string, Target] => [each.name, target]))))
 
 /** The wire format's version this build reads and writes. */
 export const WIRE = 1
@@ -153,9 +153,15 @@ export const PEER_TIMEOUT = Duration.seconds(3)
 /** How often each peer is read. */
 export const PULL_EVERY = Duration.seconds(15)
 
-/** A peer as the config names it: how the page shows it, and the agent-host name its device store keys it by (never looked up). */
-export const NamedPeer = Schema.Struct({ name: Schema.NonEmptyString, host: Schema.NonEmptyString })
+/**
+ * A peer as the config names it: how the page shows it, the agent-host name its device store keys it by (never looked
+ * up), and its page's port where that is not this host's own: one device may serve a page for each of its users.
+ */
+export const NamedPeer = Schema.Struct({ name: Schema.NonEmptyString, host: Schema.NonEmptyString, port: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))) })
 export type NamedPeer = typeof NamedPeer.Type
+
+/** The port `named`'s page is on, to a host whose own page is on `port`. */
+const pagePortOf = (named: NamedPeer, port: number): number => Option.getOrElse(Option.fromUndefinedOr(named.port), () => port)
 
 /** The wire envelope a peer answers at `/peer/view.json`. */
 export const Envelope = Schema.Struct({ wire: Schema.Literal(WIRE), host: Schema.String, view: View })

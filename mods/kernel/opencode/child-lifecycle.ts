@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Array as Arr, DateTime, Effect, Match, Option, Order, Predicate, Ref, Result, Schema, Semaphore, Stream, type Types } from "effect"
-import { Diagnostic, Fact, Hold, Phase, Terminal, Undetermined, decide, evolve, executionActive, forIncarnation, initial, endsHold, markEndsHold, needsPositions, present, Projection, workEvidence, type Cause, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
+import { Diagnostic, Fact, holdOf, Phase, Terminal, Undetermined, decide, evolve, executionActive, forIncarnation, initial, endsHold, markEndsHold, needsPositions, present, Projection, workEvidence, type Cause, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
 import { RowFact } from "../child-row.ts"
 import { Observation } from "../child-lifecycle.ts"
 import { readMark, MarkRead } from "../../wake/latch.ts"
@@ -137,11 +137,6 @@ const sampleKey = Schema.encodeSync(Schema.fromJsonString(Schema.Struct({
   mark: MarkRead, at: Schema.Finite, attention: Schema.optionalKey(Schema.Literals(["permission", "question"])),
 })))
 
-const holdOf = (hold: "pace" | "sabbath"): Hold => {
-  if (hold === "pace") return Hold.cases.Pace.make({})
-  return Hold.cases.Sabbath.make({})
-}
-
 const causeOf = (type: string): Cause => {
   switch (type) {
     case "provider.content-filter": return "PolicyDenied"
@@ -227,11 +222,11 @@ const snapshotOf = (info: Info, mark: MarkRead): Snapshot => {
   if (Option.isSome(busyAt)) value.busyAt = busyAt.value
   if (Option.isSome(idleAt)) value.idleAt = idleAt.value
   if (mark._tag === "Readable") {
-    const { hold, opensAt, recheckAt, cancelledAt, failed } = mark.mark
+    const { opensAt, recheckAt, cancelledAt, failed } = mark.mark
     value.latchCancelled = Option.isSome(Option.fromUndefinedOr(cancelledAt))
     value.latchFailed = Option.isSome(Option.fromUndefinedOr(failed))
     if (!value.latchCancelled && Option.isNone(Option.fromUndefinedOr(failed))) {
-      const times = { opensAt, hold: holdOf(hold) }
+      const times = { opensAt, hold: holdOf(mark.mark) }
       const checked = Option.fromUndefinedOr(recheckAt)
       if (Option.isSome(checked)) value.latch = Phase.cases.Latched.make({ ...times, recheckAt: checked.value })
       else value.latch = Phase.cases.Latched.make(times)

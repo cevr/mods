@@ -66,6 +66,8 @@ import { Config, Context, Effect, type JsonSchema, Layer, Option, Predicate, Sch
 import { Audience, audienceOf, description, KernelInput } from "@dotfiles/opencode-kernel/description"
 import { TITLE_KEY, titledMetadata, titleOf } from "@dotfiles/opencode-kernel/header"
 import { Engine, enginesOf, guardForeign, Named, settle, routedSnapshots, routedWorkers, SessionEngines } from "@dotfiles/opencode-kernel/engine"
+import { BREAKING } from "@dotfiles/opencode-kernel/breaking"
+import { type Asked, markOf } from "@dotfiles/opencode-kernel/front"
 import * as Frozen from "@dotfiles/opencode-kernel/frozen"
 import type { Reply } from "@dotfiles/opencode-kernel/attachment"
 import type { Reached } from "@dotfiles/opencode-kernel/tools"
@@ -151,9 +153,8 @@ export const settled = (given: Given): Options => ({
 
 
 /** A model request as the request hooks see it, as much as the kernel reads and changes. */
-interface Request<M> {
+interface Request<M> extends Asked {
   readonly sessionID: SessionID
-  readonly agent: string
   readonly tools: Record<string, { description: string; input: JsonSchema.JsonSchema }>
   messages: Array<M>
 }
@@ -259,6 +260,8 @@ export const make = <R = never>(
   subscribe: OpenCodeChildLifecycle.Subscribe = OpenCodeChildLifecycle.eventsOf,
   // The session's running subagents, as its status names them; the host's by default.
   childrenOf: (ctx: Plugin.Context, lifecycle: OpenCodeChildLifecycle.ChildLifecycle) => Layer.Layer<Children> = OpenCodeChildren.fromHost,
+  // The breaking mark of its sources, or the one a test names, as cmd/held's.
+  breaking: number = BREAKING,
 ) =>
   Plugin.define({
     id: "dotfiles-opencode.kernel",
@@ -294,8 +297,7 @@ export const make = <R = never>(
         psychoscript: Effect.all({ root: frozenIn("psychoscript", "root"), role: frozenIn("psychoscript", "role") }),
       })
       const everyCatalogs = Engine.literals.flatMap((engine) => Audience.literals.map((audience) => frozen[engine][audience]))
-      const forgetFrozen = (sessionID: string) => Effect.forEach(everyCatalogs, (each) => each.forget(sessionID), { discard: true })
-      const catalogs = frozen[options.engine].root
+            const catalogs = frozen[options.engine].root
       // The runtime describes the tools once for every session, in the default engine's words to a root; every other
       // pair describes the same tools too, so its sessions' requests find their own text for the one the runtime
       // wrote: a role's, a session the map names, and one the store keeps on an engine no agent maps to now (a Bun
@@ -394,15 +396,15 @@ export const make = <R = never>(
         // too; once one completes the session's entry goes, so its next request freezes the current
         // description and direct tools and carries no earlier notice.
         // A session on another engine than the default offers that engine's text (`engines`), a role's its short form.
-        const freeze = <M extends Frozen.Sent>(event: Request<M>, notice: (text: string) => M) =>
-          Effect.suspend(() =>
+        const freeze = <M extends Frozen.Sent>(event: Request<M>, notice: (text: string) => M, by: "offer" | "aside") =>
+          Effect.flatMap(markOf(event, breaking), (mark) =>
             Option.match(Option.fromUndefinedOr(event.tools.kernel), {
-              onNone: () => Effect.void,
+              onNone: () => Effect.when(catalogs.without(event.sessionID, mark), Effect.succeed(by === "offer")),
               onSome: (offered) => {
                 const direct = options.direct.filter((name) => Object.hasOwn(event.tools, name))
                 return engines.fix(event.sessionID, event.agent).pipe(Effect.flatMap((engine) => {
                 const audience = audienceOf(event.agent)
-                return frozen[engine][audience].offer(event.sessionID, liveOf(engine, audience, offered.description), direct, event.messages).pipe(
+                return frozen[engine][audience][by](event.sessionID, liveOf(engine, audience, offered.description), mark, direct, event.messages).pipe(
                   Effect.map((offer) => {
                     offered.description = offer.description
                     const kept = Option.getOrElse(Option.fromUndefinedOr(offer.direct), (): ReadonlyArray<string> => [])
@@ -415,11 +417,11 @@ export const make = <R = never>(
             }),
           )
         const notice = (text: string) => ({ role: "user" as const, content: [{ type: "text" as const, text }] })
-        yield* ctx.session.hook("context", (event) => freeze(event, notice))
-        yield* ctx.session.hook("compaction", (event) => freeze(event, notice))
-        yield* ctx.session.hook("generate", (event) => freeze(event, notice))
+        yield* ctx.session.hook("context", (event) => freeze(event, notice, "offer"))
+        yield* ctx.session.hook("compaction", (event) => freeze(event, notice, "aside"))
+        yield* ctx.session.hook("generate", (event) => freeze(event, notice, "aside"))
         // Awaited by the host before it builds the next request; a failed compaction runs no such hook.
-        yield* ctx.session.hook("experimental.compaction.ended", (event) => forgetFrozen(event.sessionID))
+        yield* ctx.session.hook("experimental.compaction.ended", (event) => catalogs.forget(event.sessionID))
       } else {
         // Without the runtime the description is the same for every request; a session on another engine than the
         // default reads its own engine's.
@@ -489,7 +491,7 @@ export const make = <R = never>(
       yield* Effect.forkScoped(
         ctx.event.subscribe({ types: ["session.deleted"] }).pipe(
           Stream.runForEach((event) =>
-            Effect.all([forgetFrozen(event.data.sessionID), kernel.deleted(KernelSessionId.make(event.data.sessionID))], { discard: true }).pipe(
+            Effect.all([catalogs.forget(event.data.sessionID), kernel.deleted(KernelSessionId.make(event.data.sessionID))], { discard: true }).pipe(
               Effect.ensuring(Effect.sync(() => {
                 engines.forget(event.data.sessionID)
                 looks.forget(event.data.sessionID)

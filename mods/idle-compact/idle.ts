@@ -28,8 +28,12 @@
 // - compacting costs less than the next request writing the whole prompt
 //   again (price.ts), when the catalog prices the model. An unpriced model
 //   compacts on the threshold alone.
-import { Data, Match, Option } from "effect"
+//
+// A subagent's session does not compact while idle; one that receives input
+// after its cache expired starts from its derived checkpoint (`atResume`).
+import { Data, Match, Option, Result } from "effect"
 import { marginOf, type Margins } from "./cache.ts"
+import type { NoCacheReason } from "./cache-end.ts"
 import { type Bill, billOf, type Price } from "./price.ts"
 
 /** The session's last model request, as the cache sees it. */
@@ -220,6 +224,58 @@ export const beforeMove = (facts: Pick<Facts, "last" | "compacted" | "onSummary"
   if (last.prompt <= threshold) return MoveDecision.Stay({ reason: "too-small", bill })
   if (Option.isSome(bill) && bill.value.cost >= bill.value.avoided) return MoveDecision.Stay({ reason: "costs-more", bill })
   return MoveDecision.Compact({ on, prompt: last.prompt, threshold, bill })
+}
+
+/** The cache of the session's last request and its lifetime; the reason when it has none that ends. */
+export const lifeOf = (facts: Pick<Facts, "last">, policy: Pick<Policy, "ttl">): Result.Result<{ readonly startedAt: number; readonly ttlMs: number }, NoCacheReason> =>
+  Result.gen(function* () {
+    const last = yield* Result.fromOption(facts.last, (): NoCacheReason => "no-request")
+    if (!last.cached) return yield* Result.fail<NoCacheReason>("no-cache")
+    const ttlMs = yield* Result.fromOption(ttlOf(last, policy), (): NoCacheReason => "ttl-unknown")
+    return { startedAt: last.startedAt, ttlMs }
+  })
+
+/** How long ago, at `now`, a cache expired; zero or less while it lives. */
+export const expiredFor = (life: { readonly startedAt: number; readonly ttlMs: number }, now: number): number => now - (life.startedAt + life.ttlMs)
+
+/** The prompt a subagent's cold resume starts from its checkpoint above, in tokens. */
+export const COLD_TOKENS = 100_000
+
+/** Why a subagent's session that receives input sends its transcript as it is. */
+export type ResumeReason = "root-session" | "compacted" | "no-request" | "no-new-work" | "too-small" | "no-cache" | "ttl-unknown" | "warm"
+
+export type ResumeDecision = Data.TaggedEnum<{
+  /** Its cache expired `agoMs` ago: the whole prompt would be written again, so it starts from its derived checkpoint. */
+  Fold: { readonly prompt: number; readonly ttl: number; readonly agoMs: number }
+  /** It sends its transcript. */
+  Send: { readonly reason: ResumeReason }
+}>
+export const ResumeDecision = Data.taggedEnum<ResumeDecision>()
+
+/**
+ * What a session that receives input at `now` (epoch ms) builds its next request from. A subagent whose last request
+ * is older than its cache's lifetime, on a prompt above `COLD_TOKENS`, folds: nothing reads the old prefix any more, so
+ * the request would write it whole. Its checkpoint is the view of its log, which asks no model, so nothing is priced:
+ * only a model's summary, which would write or read that same prompt, could cost more than it saves. A root's session
+ * never folds here (idle compaction is its own), nor one whose cache or lifetime is not known.
+ */
+export const atResume = (facts: Pick<Facts, "child" | "last" | "compacted" | "onSummary">, now: number, policy: Pick<Policy, "ttl">): ResumeDecision => {
+  const send = (reason: ResumeReason) => ResumeDecision.Send({ reason })
+  if (!facts.child) return send("root-session")
+  if (facts.compacted) return send("compacted")
+  if (Option.isNone(facts.last)) return send("no-request")
+  if (facts.onSummary) return send("no-new-work")
+  const last = facts.last.value
+  if (last.prompt <= COLD_TOKENS) return send("too-small")
+  if (!last.cached) return send("no-cache")
+  return Option.match(ttlOf(last, policy), {
+    onNone: () => send("ttl-unknown"),
+    onSome: (ttl) => {
+      const agoMs = expiredFor({ startedAt: last.startedAt, ttlMs: ttl }, now)
+      if (agoMs <= 0) return send("warm")
+      return ResumeDecision.Fold({ prompt: last.prompt, ttl, agoMs })
+    },
+  })
 }
 
 /** Whether and when the session compacts, judged at `now` (epoch ms). */

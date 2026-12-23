@@ -130,4 +130,4 @@ The verify model is `sim/verify-model.ts` (`chatResponse` behind `verify:launch`
 ## Hosts
 
 - **Mac**: the fork at `~/Developer/personal/.rifts/opencode/prime-look`; the owner's service and TUIs are his, never driven: pick a port of your own, and never `opencode service` anything.
-- **Workbox** (`bite-workbox`): the same commands from its dotfiles checkout, with its fork workspace as `OPENCODE_DEV`; the owner's service there is his too. pilotty runs on the box itself; nothing opens a browser, so no Tailscale address is needed. Unproven there until a run covers it.
+- **Workbox** (`bite-workbox`, the user `bite` on hel): the same commands from its dotfiles checkout, with its fork workspace as `OPENCODE_DEV`; the owner's service there is his too. pilotty runs on the box itself; nothing opens a browser, so no Tailscale address is needed. Unproven there until a run covers it.

@@ -9,7 +9,7 @@
 // and checks that a session's idle window gets one decision and one compaction.
 // tests/idle-compact.test.ts runs it in OpenCode, on a scripted model.
 import { describe, expect, test } from "bun:test"
-import { Context, Duration, Effect, Exit, Layer, Logger, Option, PubSub, References, Schema, type Scope, Stream } from "effect"
+import { Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Logger, Option, PubSub, References, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import {
   type CatalogAgent,
@@ -23,6 +23,7 @@ import {
   type ModelView,
   type Reads,
 } from "@dotfiles/opencode-idle-compact/opencode/sessions"
+import type { CACHE_END, CacheEnd } from "@dotfiles/opencode-idle-compact/cache-end"
 import * as OpenCodeMoves from "@dotfiles/opencode-idle-compact/opencode/moves"
 import { Sessions } from "@dotfiles/opencode-idle-compact/service"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -74,6 +75,8 @@ const world = () => {
   const compactions: Array<string> = []
   /** The sessions whose start the pool holds (its `heldSend` answers `held`). */
   const held = new Set<string>()
+  /** The derived checkpoints the orchestrate plugin answers with, by session; any other's cannot be had. */
+  const views = new Map<string, { readonly summary: string; readonly keepID?: string }>()
   /** The host's heavy reads, as the plugin made them: a session's whole context, its children, the recent main sessions. */
   const reads = { messages: new Array<string>(), children: new Array<{ readonly sessionID: string; readonly limit: number }>(), roots: 0 }
   const view = (id: string, session: WorldSession) => ({ id, ...session, directory: session.directory ?? "/work" })
@@ -109,6 +112,7 @@ const world = () => {
     }),
     compact: (id) => Effect.sync(() => void compactions.push(id)),
     held: (id) => Effect.sync(() => held.has(id)),
+    view: (id) => Effect.fromOption(Option.fromUndefinedOr(views.get(id))),
     checkpoint: (agent) =>
       Option.match(Option.fromUndefinedOr(catalog.checkpoint.get(agent)), {
         onNone: () => Effect.fail(`no way for ${agent}`),
@@ -120,7 +124,7 @@ const world = () => {
     sessions.set(id, made)
     return made
   }
-  return { sessions, compactions, held, host, session, catalog, reads }
+  return { sessions, compactions, held, views, host, session, catalog, reads }
 }
 type World = ReturnType<typeof world>
 
@@ -129,6 +133,9 @@ const heldNone = () => Effect.succeed(false)
 
 /** Let the plugin's fibers take in what was just offered: a real moment, on the test clock too. */
 const settle = TestClock.adjust(0)
+
+/** The plugin's `CACHE_END` method. */
+type Ended = (input: { readonly sessionID: string }) => Effect.Effect<CacheEnd>
 
 /**
  * The plugin started on a stand-in host over `state`, and the host's moves. `at` places it as one copy of several on
@@ -143,6 +150,7 @@ const start = (
   Effect.gen(function* () {
     const hooks: Record<string, Array<Hook>> = {}
     const events = at.bus ?? (yield* PubSub.unbounded<HostEvent>())
+    const ended = yield* Deferred.make<Ended>()
     const host = {
       options,
       location: { directory: at.directory ?? "/work" },
@@ -154,6 +162,7 @@ const start = (
           }),
       },
       event: { subscribe: () => Stream.fromPubSub(events) },
+      rpc: { register: (_contract: typeof CACHE_END, methods: { readonly ended: Ended }) => Deferred.succeed(ended, methods.ended) },
     } as unknown as Host
     yield* make(() => Layer.merge(sessionsLayer({ ...state.host, location: { directory: at.directory ?? "/work" } }), OpenCodeMoves.none)).effect(host)
     yield* settle
@@ -209,7 +218,7 @@ const start = (
       if (at > current) yield* TestClock.adjust(at - current)
       yield* settle
     })
-    return { hook, emit, publish, turn, until, now }
+    return { hook, emit, publish, turn, until, now, cacheEnded: (sessionID: string) => Effect.flatMap(Deferred.await(ended), (method) => method({ sessionID })) }
   })
 
 interface LogLine {
@@ -258,6 +267,79 @@ describe("the idle compaction plugin", () => {
         expect(state.compactions).toEqual([])
         yield* plugin.until(55 * MINUTE)
         expect(state.compactions).toEqual(["ses_1"])
+      }),
+    ))
+
+  // A subagent resumed after its cache expired: its checkpoint first, then the compaction, which takes it.
+  const VIEW = { summary: "the view of its log", keepID: "msg_kept" }
+  type CompactionEvent = { readonly sessionID: string; result?: object }
+  /** What a compaction of the session takes from the plugin: the hook's result, none when it leaves it to the host. */
+  const taken = (plugin: Effect.Success<ReturnType<typeof start>>, sessionID: string) =>
+    Effect.gen(function* () {
+      const event: CompactionEvent = { sessionID }
+      yield* plugin.hook("compaction", event)
+      return Option.fromUndefinedOr(event.result)
+    })
+
+  test("a subagent that receives input after its cache expired compacts to its derived checkpoint once, and its next request ends that", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        state.views.set("ses_1", VIEW)
+        state.session("ses_1", { parentID: "ses_root" })
+        const plugin = yield* start(state)
+        yield* plugin.turn("ses_1", { input: 10, read: 150_000, write: 0 })
+        yield* plugin.until(5 * MINUTE)
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_1" })
+        expect(state.compactions).toEqual([])
+        yield* plugin.until(5 * MINUTE + 1)
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_1" })
+        expect(state.compactions).toEqual(["ses_1"])
+        expect(yield* taken(plugin, "ses_1")).toEqual(Option.some({ summary: VIEW.summary, metadata: { checkpoint: "derived", keepID: VIEW.keepID } }))
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_1" })
+        expect(state.compactions).toEqual(["ses_1"])
+        // Its next request is on its way: a later compaction is the host's own again.
+        yield* plugin.hook("model.request", { sessionID: "ses_1", agent: "build", model: { providerID: "anthropic", id: "claude-x" }, kind: "primary", headers: {} })
+        expect(yield* taken(plugin, "ses_1")).toEqual(Option.none())
+      }),
+    ))
+
+  test("a subagent whose checkpoint cannot be had, or whose session another request kept warm, resumes on its transcript", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        state.views.set("ses_warm", VIEW)
+        state.session("ses_none", { parentID: "ses_root" })
+        state.session("ses_warm", { parentID: "ses_root" })
+        const plugin = yield* start(state)
+        yield* plugin.turn("ses_none", { input: 10, read: 150_000, write: 0 })
+        yield* plugin.turn("ses_warm", { input: 10, read: 150_000, write: 0 })
+        yield* plugin.until(4 * MINUTE)
+        yield* plugin.hook("model.request", { sessionID: "ses_warm", agent: "build", model: { providerID: "anthropic", id: "claude-x" }, kind: "generate", headers: {} })
+        yield* plugin.until(8 * MINUTE)
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_none" })
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_warm" })
+        expect(state.compactions).toEqual([])
+        expect(yield* taken(plugin, "ses_none")).toEqual(Option.none())
+      }),
+    ))
+
+  test("the end of a session's cache is answered as it expires, a request made meanwhile waited past; a session with none is answered at once", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        state.session("ses_1", { parentID: "ses_root" })
+        state.session("ses_new", { parentID: "ses_root" })
+        const plugin = yield* start(state)
+        expect(yield* plugin.cacheEnded("ses_new")).toEqual({ state: "none", reason: "no-request" })
+        yield* plugin.turn("ses_1", { read: 150_000 })
+        const waiting = yield* Effect.forkChild(plugin.cacheEnded("ses_1"))
+        yield* plugin.until(4 * MINUTE)
+        yield* plugin.hook("model.request", { sessionID: "ses_1", agent: "build", model: { providerID: "anthropic", id: "claude-x" }, kind: "generate", headers: {} })
+        yield* plugin.until(9 * MINUTE)
+        expect(Option.isNone(Option.fromUndefinedOr(waiting.pollUnsafe()))).toBe(true)
+        yield* plugin.until(9 * MINUTE + 1)
+        expect(yield* Fiber.join(waiting)).toEqual({ state: "expired", startedAt: 4 * MINUTE, ttlMs: 5 * MINUTE, expiredAt: 9 * MINUTE })
       }),
     ))
 
@@ -1020,10 +1102,11 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
   ]
 
   const wayNone = () => Effect.die("no checkpoint read")
+  const viewNone = () => Effect.die("no checkpoint made")
   const encode = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))
   /** What the decisions read of `catalog` through the adapter: every model's view, every agent's lifetime, as one text. */
   const readsOf = (catalog: Catalog) => {
-    const host = hostOf(contextOver(catalog), heldNone, wayNone)
+    const host = hostOf(contextOver(catalog), heldNone, wayNone, viewNone)
     const read = <A,>(effect: Effect.Effect<A, unknown>) => effect.pipe(Effect.orElseSucceed(() => "unreadable"))
     return Effect.all({
       models: Effect.forEach(catalog.models, (entry) => read(host.model({ providerID: entry.providerID, id: entry.id }, "/work"))),
@@ -1032,7 +1115,7 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
   }
   /** The catalog's key, as the compactor reads it to decide whether to look again. */
   const keyOf = Effect.fn("IdleCompactServerTest.keyOf")(function* (catalog: Catalog) {
-    const built = yield* Layer.build(sessionsLayer(hostOf(contextOver(catalog), heldNone, wayNone)))
+    const built = yield* Layer.build(sessionsLayer(hostOf(contextOver(catalog), heldNone, wayNone, viewNone)))
     return yield* Context.get(built, Sessions).catalog
   })
 
@@ -1073,6 +1156,7 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
           }),
           heldNone,
           wayNone,
+          viewNone,
         )
         expect((yield* host.model({ providerID: "anthropic", id: "own" }, "/work"))?.ttl).toBe("5m")
         expect((yield* host.model({ providerID: "anthropic", id: "inherits" }, "/work"))?.ttl).toBe("1h")
@@ -1084,7 +1168,7 @@ describe("the OpenCode adapter's reads of the plugin context", () => {
     onTestClock(
       Effect.gen(function* () {
         const listed: Array<unknown> = []
-        yield* hostOf(contextOver(generate(numbers(1)), listed), heldNone, wayNone).children("ses_1", CHILDREN)
+        yield* hostOf(contextOver(generate(numbers(1)), listed), heldNone, wayNone, viewNone).children("ses_1", CHILDREN)
         expect(listed).toEqual([{ parentID: "ses_1", order: "desc", limit: CHILDREN }])
       }),
     ))

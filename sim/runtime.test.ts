@@ -4,7 +4,7 @@
 import { describe, expect } from "bun:test"
 import { simulationTest } from "./seed.ts"
 import { Duration, Effect, Exit, Fiber, Stream } from "effect"
-import { makeRuntime } from "./runtime.ts"
+import { line, lineWith, makeRuntime, plain, record } from "./runtime.ts"
 
 /** 2026-01-01T00:00:00Z. */
 const START = 1_767_225_600_000
@@ -30,6 +30,30 @@ const fibersOn = (seed: number) =>
     yield* runtime.settle
     return seen.join(" ")
   })
+
+describe("a value as the world keeps it", () => {
+  simulationTest(
+    "plain JSON: what JSON drops is dropped, what it cannot hold is its text, and a record is an object or empty",
+    Effect.sync(() => {
+      const kept = plain({ a: 1, gone: void 0, own: { toJSON: () => "its text" }, deep: [{ n: Number.NaN }] })
+      expect(Object.keys(record(kept))).toEqual(["a", "own", "deep"])
+      expect(line(kept)).toBe('{"a":1,"own":"its text","deep":[{"n":null}]}')
+      expect(plain(1n)).toBe("1")
+      expect(record({ a: { b: void 0 } })).toStrictEqual({ a: {} })
+      expect([record([1]), record("text"), record(Number.NaN)]).toEqual([{}, {}, {}])
+    }),
+  )
+
+  simulationTest(
+    "a line holds its head, then the data's own fields over it, and the head alone when the data is no object or not JSON",
+    Effect.sync(() => {
+      const head = { t: 5, kind: "check" }
+      expect(lineWith(head, { id: "a", gone: void 0 })).toBe('{"t":5,"kind":"check","id":"a"}')
+      expect(lineWith(head, { kind: "own" })).toBe('{"t":5,"kind":"own"}')
+      expect([lineWith(head, [1]), lineWith(head, "text"), lineWith(head, { big: 1n })]).toEqual(Array.from({ length: 3 }, () => '{"t":5,"kind":"check"}'))
+    }),
+  )
+})
 
 describe("the runtime", () => {
   simulationTest(

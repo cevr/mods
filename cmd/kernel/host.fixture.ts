@@ -344,6 +344,8 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
         const event: RequestEvent = {
           sessionID,
           agent,
+          model: { providerID: "sim", id: "sim-model" },
+          system: [],
           tools: { kernel: { description: live, input: Schema.toJsonSchemaDocument(KernelInput).schema }, ...Object.fromEntries(direct.map((item) => [item.name, { description: item.description, input: item.input }])) },
           messages: [{ role: "user", content: [{ type: "text", text: "PROMPT" }] }],
         }
@@ -352,7 +354,7 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
       })
     /** A compaction of `sessionID` completes: the hook the fork awaits before it builds the next request. */
     const compacted = (sessionID: string, agent = "build") =>
-      Effect.forEach(hooks.get("experimental.compaction.ended") ?? [], (callback) => callback({ sessionID, agent, tools: {}, messages: [] }), { discard: true })
+      Effect.forEach(hooks.get("experimental.compaction.ended") ?? [], (callback) => callback({ sessionID, agent, model: { providerID: "sim", id: "sim-model" }, system: [], tools: {}, messages: [] }), { discard: true })
     /** The session's staged revert is committed, and the plugin has handled it. */
     const revert = (sessionID: string) =>
       Queue.offer(reverts, { type: "session.revert.committed", data: { sessionID } }).pipe(Effect.andThen(Queue.take(reverted)))
@@ -374,6 +376,8 @@ export interface ShellInfo {
 export interface RequestEvent {
   readonly sessionID: string
   readonly agent: string
+  readonly model: { readonly providerID: string; readonly id: string }
+  readonly system: ReadonlyArray<object>
   readonly tools: Record<string, { description: string; input: unknown }>
   readonly messages: Array<{ readonly role: string; readonly content: ReadonlyArray<{ readonly type: string; readonly text: string }> }>
 }

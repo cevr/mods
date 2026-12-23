@@ -12,7 +12,7 @@ export const Pace = Schema.Struct({
   retryAt: Schema.optional(Schema.Number),
   /** A hold of the pool's spend-evenly target only: its accounts still have quota. */
   soft: Schema.optional(Schema.Boolean),
-  /** The pool's hold reason (its `HoldReason`), when held; read here only for `NeverOpens`. */
+  /** The pool's hold reason (its `HoldReason`), when held: kept with the latch, and read here only for `NeverOpens`. */
   reasonCode: Schema.optional(Schema.String),
 })
 export interface Pace extends Schema.Schema.Type<typeof Pace> {}
@@ -37,11 +37,17 @@ export type Whose = typeof Whose.Type
 export const NeverOpens = Schema.Literal("model-unavailable")
 export const neverOpens = (pace: Pick<Pace, "reasonCode">): boolean => Schema.is(NeverOpens)(pace.reasonCode)
 
+/** A held pace's code as a hold, a latch and an open carry it: the field only when the pace has one. */
+export const codeOf = (held: Pick<Pace, "reasonCode">): { readonly reasonCode?: string } =>
+  Option.match(Option.fromUndefinedOr(held.reasonCode), { onNone: () => ({}), onSome: (reasonCode) => ({ reasonCode }) })
+
 /** A pace that holds a new agent: whose it is, why, and when it may open; `never`: no wait opens it (`NeverOpens`). */
 export const PaceHold = Schema.Struct({
   whose: Whose,
   reason: Schema.String,
   retryAt: Schema.optional(Schema.Number),
+  /** The pool's own code of the hold, kept with the latch it makes. */
+  reasonCode: Schema.optionalKey(Schema.String),
   never: Schema.optionalKey(Schema.Literal(true)),
 })
 export interface PaceHold extends Schema.Schema.Type<typeof PaceHold> {}

@@ -309,7 +309,7 @@ describe("the pool's entry", () => {
   test("on the MacBook and the workbox alike, the pool reads the login store in the home's opencode-prime data", () => {
     for (const [host, home] of [
       ["Cristians-MacBook-Pro.local", "/Users/cvr"],
-      ["bite-cristian", "/home/exedev"],
+      ["bite-cristian-hel", "/home/exedev"],
     ] as const) {
       expect(poolEntry(`${MODS}/pool`, loginStoreDir(home), { host, user: FIRST_USER })).toMatchObject({
         options: { sources: [{ kind: "store", dir: `${home}/.local/share/opencode-prime/pool-auth` }] },
@@ -319,22 +319,24 @@ describe("the pool's entry", () => {
 })
 
 describe("the pool's fleet", () => {
-  test("on the MacBook and the workboxes, paces OpenAI on the ChatGPT account and reads its peers over SSH: the Mac reads both workboxes", () => {
+  test("on the MacBook and the workbox, paces OpenAI on the ChatGPT account and reads its peers over SSH: the Mac reads both of hel's users", () => {
     expect(poolEntry(`${MODS}/pool`, undefined, { host: "Cristians-MacBook-Pro.local", user: FIRST_USER })).toEqual({
       package: `${MODS}/pool`,
       options: {
         cacheLifeMs: 3_600_000,
         paced: { openai: "openai", "opencode-go": "opencode-go" },
-        fleet: { host: "Cristians-MacBook-Pro.local", peers: [{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }] },
+        fleet: { host: "Cristians-MacBook-Pro.local", peers: [{ name: "hel", ssh: "bite-hel" }, { name: "hel-bite", ssh: "bite-workbox" }] },
       },
     })
-    expect(peersOf("bite-cristian")).toEqual([{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }])
-    expect(peersOf("cristians-macbook-pro")).toEqual([{ name: "workbox", ssh: "bite-workbox" }, { name: "hel", ssh: "bite-hel" }])
+    // The old workbox runs no server: it is no member, and nothing reads it.
+    expect(memberOf("bite-cristian")).toEqual(Option.none())
+    expect(peersOf("bite-cristian")).toEqual([])
+    expect(peersOf("cristians-macbook-pro")).toEqual([{ name: "hel", ssh: "bite-hel" }, { name: "hel-bite", ssh: "bite-workbox" }])
     expect(peersOf("bite-cristian-hel")).toEqual([{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }])
   })
 
   test("mail listens on the Tailscale address on the owner's hosts only, and nowhere without one", () => {
-    expect(mailEntry(`${MODS}/mail`, { host: "bite-cristian", user: FIRST_USER, tailscale: "100.64.0.2" })).toEqual({
+    expect(mailEntry(`${MODS}/mail`, { host: "bite-cristian-hel", user: FIRST_USER, tailscale: "100.64.0.2" })).toEqual({
       package: `${MODS}/mail`,
       options: { listen: { hostname: "100.64.0.2" } },
     })
@@ -343,26 +345,25 @@ describe("the pool's fleet", () => {
   })
 
   test("on his hosts the digest's morning is his zone (the workbox is UTC), his own devices read, mark and answer unpaired but for the agent machines, each host naming the other as agent host and as peer; elsewhere the host's zone and the plugin's paired defaults", () => {
-    const his = (others: ReadonlyArray<readonly [string, string]>, name: string) => ({ package: `${MODS}/digest`, options: { timezone: "America/Montreal", tailnetRead: "member", tailnetWrite: "member-except-hosts", agentHosts: [...others.map(([host]) => host), "cristians-macbook-pro-rex"], excludedDevices: ["lenovo-rescue"], name, peers: others.map(([host, peer]) => ({ name: peer, host })) } })
+    const his = (others: ReadonlyArray<string>, name: string, peers: ReadonlyArray<unknown>) => ({ package: `${MODS}/digest`, options: { timezone: "America/Montreal", tailnetRead: "member", tailnetWrite: "member-except-hosts", agentHosts: [...others, "cristians-macbook-pro-rex"], excludedDevices: ["lenovo-rescue"], name, peers } })
     // Names only, never an address or an ID: each host's device store keys them (cmd/digest/devices.ts), and the
     // installer looks nothing up, so a configure with Tailscale up, down or lying ships the same entry. Every peer is
     // an agent host: its store entry is what finds it (peers.ts).
-    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian", user: FIRST_USER })).toEqual(his([["cristians-macbook-pro", "macbook"], ["bite-cristian-hel", "hel"]], "workbox"))
-    expect(digestEntry(`${MODS}/digest`, { host: "Cristians-MacBook-Pro.local", user: FIRST_USER })).toEqual(his([["bite-cristian", "workbox"], ["bite-cristian-hel", "hel"]], "macbook"))
-    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian-hel", user: FIRST_USER })).toEqual(his([["cristians-macbook-pro", "macbook"], ["bite-cristian", "workbox"]], "hel"))
+    expect(digestEntry(`${MODS}/digest`, { host: "Cristians-MacBook-Pro.local", user: FIRST_USER })).toEqual(his(["bite-cristian-hel"], "macbook", [{ name: "hel", host: "bite-cristian-hel" }, { name: "hel-bite", host: "bite-cristian-hel", port: 8241 }]))
+    expect(digestEntry(`${MODS}/digest`, { host: "bite-cristian-hel", user: FIRST_USER })).toEqual(his(["cristians-macbook-pro"], "hel", [{ name: "macbook", host: "cristians-macbook-pro" }]))
     expect(digestEntry(`${MODS}/digest`, { host: "ci-runner", user: FIRST_USER })).toBe(`${MODS}/digest`)
   })
 
   test("each host's agent hosts are the other fleet host, by its MagicDNS first label (resolved by the plugin: mods/digest/agenthost.test.ts)", () => {
-    expect(fleetOthersOf("Cristians-MacBook-Pro.local")).toEqual(["bite-cristian", "bite-cristian-hel"])
-    expect(fleetOthersOf("bite-cristian")).toEqual(["cristians-macbook-pro", "bite-cristian-hel"])
-    expect(fleetOthersOf("bite-cristian-hel")).toEqual(["cristians-macbook-pro", "bite-cristian"])
+    expect(fleetOthersOf("Cristians-MacBook-Pro.local")).toEqual(["bite-cristian-hel"])
+    expect(fleetOthersOf("bite-cristian")).toEqual([])
+    expect(fleetOthersOf("bite-cristian-hel")).toEqual(["cristians-macbook-pro"])
     expect(fleetOthersOf("ci-runner")).toEqual([])
   })
 
-  test("every fleet host's server plugin list is the list before the guard's removal minus exactly the guard, plus the repo tool and the box plugin", () => {
-    // The list daily built before the guard plugin was removed (owner, 2026-12-03: its shell walk held the server's event loop), with the repo tool after work (2026-12-08), the box plugin (cmd/box, opt-in per subagent start) after escape, and the sabbath mod first (2026-12-19).
-    const BEFORE = ["sabbath", "anthropic-auth", "pool", "digest", "orchestrate", "guard", "kernel", "acp-agent", "status", "queue", "git", "idle-compact", "model-next", "auto-title", "mail", "questions", "leaf", "wake", "image", "skills", "work", "repo", "tool-names", "cache", "prime", "memory", "stall", "rex", "pane-agent", "escape", "box", "update"]
+  test("every fleet host's server plugin list is the list before the guard's removal minus exactly the guard, plus the repo tool, the box plugin and the held prompt", () => {
+    // The list daily built before the guard plugin was removed (owner, 2026-12-03: its shell walk held the server's event loop), with the repo tool after work (2026-12-08), the box plugin (cmd/box, opt-in per subagent start) after escape, the sabbath mod first (2026-12-19), and the held prompt (cmd/held) last (2026-12-23).
+    const BEFORE = ["sabbath", "anthropic-auth", "pool", "digest", "orchestrate", "guard", "kernel", "acp-agent", "status", "queue", "git", "idle-compact", "model-next", "auto-title", "mail", "questions", "leaf", "wake", "image", "skills", "work", "repo", "tool-names", "cache", "prime", "memory", "stall", "rex", "pane-agent", "escape", "box", "update", "held"]
     const dirs = [...FLEET.keys()].map((host) => {
       const facts = { host, user: FIRST_USER, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
       // Each entry names its plugin's directory, bare or as its package: /t/<name>; the built-ins turned off are not plugins.
@@ -376,11 +377,11 @@ describe("the pool's fleet", () => {
   })
 
   test("a tree's overlay replaces an earlier build's digest entry whole: its plugin list comes whole from the host's facts", () => {
-    const facts = { host: "bite-cristian", user: FIRST_USER, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host: "bite-cristian", home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
+    const facts = { host: "bite-cristian-hel", user: FIRST_USER, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host: "bite-cristian-hel", home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
     // The overlay's plugins are serverEntries' list, written whole (writeTree's writeJson); an earlier build's entry does not survive.
     const earlier = { package: "/t/digest", options: { timezone: "America/Montreal", tailnetRead: "paired" } }
     const plugins = serverEntries(facts, (name) => `/t/${name}`)
-    expect(plugins).toContainEqual({ package: "/t/digest", options: { timezone: "America/Montreal", tailnetRead: "member", tailnetWrite: "member-except-hosts", agentHosts: ["cristians-macbook-pro", "bite-cristian-hel", "cristians-macbook-pro-rex"], excludedDevices: ["lenovo-rescue"], name: "workbox", peers: [{ name: "macbook", host: "cristians-macbook-pro" }, { name: "hel", host: "bite-cristian-hel" }] } })
+    expect(plugins).toContainEqual({ package: "/t/digest", options: { timezone: "America/Montreal", tailnetRead: "member", tailnetWrite: "member-except-hosts", agentHosts: ["cristians-macbook-pro", "cristians-macbook-pro-rex"], excludedDevices: ["lenovo-rescue"], name: "hel", peers: [{ name: "macbook", host: "cristians-macbook-pro" }] } })
     expect(plugins).not.toContainEqual(earlier)
   })
 
@@ -401,34 +402,19 @@ describe("the pool's fleet", () => {
       package: `${MODS}/pool`,
       options: { cacheLifeMs: 3_600_000, sources: [{ kind: "store", dir: "/g" }], paced: { openai: "openai", "opencode-go": "opencode-go" }, fleet: { host: "bite-cristian-hel", peers: [{ name: "macbook", ssh: "cvr@cristians-macbook-pro" }] } },
     })
-    // The old workbox and hel are not peers.
-    expect(peersOf("bite-cristian").map((peer) => peer.name)).not.toContain("hel")
-    expect(peersOf("bite-cristian-hel").map((peer) => peer.name)).not.toContain("workbox")
     // Every member reads a peer, so none withholds its resets.
     for (const host of FLEET.keys()) expect(jsonOf(poolEntry(`${MODS}/pool`, "/g", { host, user: FIRST_USER }))).not.toContain('"resets"')
   })
 
-  test("law: peering is symmetric: a member reads exactly the members that read it, each peer by that member's own name", () => {
-    for (const [host, member] of FLEET) {
-      for (const peer of member.peers) {
-        const read = [...FLEET.values()].filter((other) => other.name === peer.name)
-        expect([host, peer.name, read.length]).toEqual([host, peer.name, 1])
-        for (const other of read) expect([host, other.name, other.peers.map((each) => each.name)]).toEqual([host, other.name, expect.arrayContaining([member.name])])
-      }
-    }
-  })
-
-  test("no workbox is the only one: each member's digest names every other member, so a third (or a fourth) is seen by all, and a member's pool reads only members", () => {
+  test("no workbox is the only one: each member's digest names every other member, so a third (or a fourth) is seen by all (whom a pool reads: host-users.test.ts)", () => {
     const members = [...FLEET.keys()]
     for (const host of members) expect(fleetOthersOf(host)).toEqual(members.filter((other) => other !== host))
-    const names = new Set(members.map((host) => FLEET.get(host)?.name))
-    for (const host of members) for (const peer of peersOf(host)) expect(names).toContain(peer.name)
   })
 
   test("law: an unknown host name (empty, whitespace, very long, unreadable or any other) never gets a peer, a listener beyond loopback, or another member's record, and the pool always gets a host it accepts", () => {
     const next = random(0x5eedf1e)
     const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-._ \t"
-    const awkward = ["__proto__", "constructor", "toString", "hasOwnProperty", "ci-runner", "bite-cristian-hel2", "bite-cristian.", " bite-cristian", "bite-cristian-hel ", "BITE-CRISTIAN-HEL.local.local", "", " ", "\t\n", ".local", "valueOf.local", "x".repeat(4096)]
+    const awkward = ["__proto__", "constructor", "toString", "hasOwnProperty", "ci-runner", "bite-cristian", "bite-cristian-hel2", "bite-cristian.", " bite-cristian", "bite-cristian-hel ", "BITE-CRISTIAN-HEL.local.local", "", " ", "\t\n", ".local", "valueOf.local", "x".repeat(4096)]
     const nameOf = (length: number) => Array.from({ length }, () => alphabet[Math.floor(next() * alphabet.length)]).join("")
     const generated = [...Array.from({ length: 300 }, () => nameOf(Math.floor(next() * 21))), ...Array.from({ length: 30 }, () => nameOf(256 + Math.floor(next() * 4096)))]
     const members = new Set([...FLEET.keys()])

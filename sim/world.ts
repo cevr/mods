@@ -252,6 +252,8 @@ export const make = (worldOptions: WorldOptions) => {
     record: host.record,
     /** The trace so far, one JSON line per record. */
     trace: () => host.trace.join("\n"),
+    /** The trace's records from the `from`th on: what a check after every step reads, each record once. */
+    traceFrom: (from: number): ReadonlyArray<string> => host.trace.slice(from),
     /** Every model request with the conversation it carried, at its virtual time (ms since the start). */
     asked: (): ReadonlyArray<Asked> => host.asked,
     /** The model requests in order: when, which session, which kind. */
