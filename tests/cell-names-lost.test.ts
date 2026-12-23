@@ -55,15 +55,24 @@ const Letters = Schema.Struct({
 })
 
 type Ending = "restart" | "SIGTERM" | "SIGKILL" | "worker SIGKILL" | "reload" | "reload, a turn running"
-/** Whether the ending gives the kernel time to save. */
-const ENDINGS = { restart: true, SIGTERM: true, SIGKILL: false, "worker SIGKILL": false, reload: true, "reload, a turn running": true } satisfies Record<Ending, boolean>
+/** Each ending, whether it gives the kernel time to save, and what is owed after it. */
+const SAVED = "each value is there, none lost"
+const NAMED = "each value is there, or its letter names it as not saved"
+const ENDINGS: ReadonlyArray<readonly [ending: Ending, saves: boolean, owed: string]> = [
+  ["restart", true, SAVED],
+  ["SIGTERM", true, SAVED],
+  ["SIGKILL", false, NAMED],
+  ["worker SIGKILL", false, NAMED],
+  ["reload", true, SAVED],
+  ["reload, a turn running", true, SAVED],
+]
 
 describe.skipIf(!forkRuns)("what a cell set after its turn, when it is lost", () => {
   const kept = keptScratch(forkRuns, "cell-names-lost-")
   for (const engine of ["bun", "psychoscript"] as const)
-    for (const [ending, saves] of Object.entries(ENDINGS) as ReadonlyArray<[Ending, boolean]>)
+    for (const [ending, saves, owed] of ENDINGS)
       it.scopedLive.layer(Platform)(
-        `law (${engine}, ${ending}): ${saves ? "each value is there, none lost" : "each value is there, or its letter names it as not saved"}`,
+        `law (${engine}, ${ending}): ${owed}`,
         () =>
           Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem

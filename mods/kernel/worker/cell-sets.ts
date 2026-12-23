@@ -18,7 +18,7 @@
  * @module
  */
 import { parseSync, Visitor, type ArrowFunctionExpression, type Function as FunctionNode, type Node } from "oxc-parser"
-import { Option, Result } from "effect"
+import { Match, Option, Predicate, Result } from "effect"
 import { namesRead } from "./declarations.ts"
 
 /** A global as the engine has it now: `stamp` differs once it was set again; `fixed` when nothing can change inside it. */
@@ -93,19 +93,26 @@ const setsOf = (frame: Frame): Sets => ({
   calls: frame.calls,
 })
 
+interface Bound {
+  readonly names: ReadonlyArray<string>
+  readonly into: ReadonlyArray<string>
+}
+const UNBOUND: Bound = { names: [], into: [] }
+
 /** The names a pattern binds or assigns, and the objects it writes into. */
-const boundIn = (node: Node | null): { readonly names: ReadonlyArray<string>; readonly into: ReadonlyArray<string> } => {
-  const all = (nodes: ReadonlyArray<Node | null>) => {
+const boundIn = (node: Node): Bound => {
+  const all = (nodes: ReadonlyArray<Node>): Bound => {
     const parts = nodes.map(boundIn)
     return { names: parts.flatMap((each) => each.names), into: parts.flatMap((each) => each.into) }
   }
-  if (node === null) return { names: [], into: [] }
   if (node.type === "Identifier") return { names: [node.name], into: [] }
-  if (node.type === "ObjectPattern") return all(node.properties.map((each) => (each.type === "RestElement" ? each.argument : each.value)))
-  if (node.type === "ArrayPattern") return all(node.elements)
+  if (node.type === "ObjectPattern") return all(node.properties)
+  if (node.type === "ArrayPattern") return all(node.elements.flatMap((each) => Option.toArray(Option.fromNullishOr(each))))
+  if (node.type === "Property") return boundIn(node.value)
+  if (node.type === "TSParameterProperty") return boundIn(node.parameter)
   if (node.type === "RestElement") return boundIn(node.argument)
   if (node.type === "AssignmentPattern") return boundIn(node.left)
-  if (node.type !== "MemberExpression") return { names: [], into: [] }
+  if (node.type !== "MemberExpression") return UNBOUND
   const root = rootOf(node)
   const own = Option.filter(keyOf(node), () => Option.contains(root, GLOBAL) && node.object.type === "Identifier")
   return Option.match(own, { onSome: (name) => ({ names: [name], into: [] }), onNone: () => ({ names: [], into: Option.toArray(root) }) })
@@ -114,7 +121,7 @@ const boundIn = (node: Node | null): { readonly names: ReadonlyArray<string>; re
 /** The property a member expression names in its text. */
 const keyOf = (node: Extract<Node, { type: "MemberExpression" }>): Option.Option<string> => {
   if (!node.computed && node.property.type === "Identifier") return Option.some(node.property.name)
-  if (node.property.type === "Literal" && typeof node.property.value === "string") return Option.some(node.property.value)
+  if (node.property.type === "Literal" && Predicate.isString(node.property.value)) return Option.some(node.property.value)
   return Option.none()
 }
 
@@ -124,6 +131,12 @@ const rootOf = (node: Node): Option.Option<string> => {
   if (node.type === "MemberExpression") return rootOf(node.object)
   if (node.type === "CallExpression") return rootOf(node.callee)
   if (node.type === "ChainExpression" || node.type === "ParenthesizedExpression" || node.type === "TSNonNullExpression" || node.type === "TSAsExpression") return rootOf(node.expression)
+  return Option.none()
+}
+
+/** The name a function or class statement declares. */
+const ownId = (node: Node) => {
+  if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") return Option.fromNullishOr(node.id)
   return Option.none()
 }
 
@@ -152,6 +165,11 @@ const readCell = (source: string, functions: Map<string, Fn>): Read => {
       if (frames.length === 1) from.set(name, [...(from.get(name) ?? []), ...sources])
     }
   }
+  /** `value` goes to `names`: a function takes the name, and what another value is made from stands for them. */
+  const given = (names: ReadonlyArray<string>, value: Node) => {
+    if (isFunction(value)) for (const name of names) named.set(value.start, name)
+    else made(names, value)
+  }
   const sets = (target: Node) => {
     const { names, into } = boundIn(target)
     for (const name of names) frame().writes.add(name)
@@ -159,7 +177,7 @@ const readCell = (source: string, functions: Map<string, Fn>): Read => {
     return names
   }
   const enter = (node: FunctionNode | ArrowFunctionExpression) => {
-    const own = "id" in node && node.id !== null ? Option.some(node.id.name) : Option.fromUndefinedOr(named.get(node.start))
+    const own = Option.orElse(Option.map(Option.fromNullishOr(node.id), (id) => id.name), () => Option.fromUndefinedOr(named.get(node.start)))
     if (node.type === "FunctionDeclaration") {
       const name = Option.toArray(own)
       for (const each of name) {
@@ -168,15 +186,13 @@ const readCell = (source: string, functions: Map<string, Fn>): Read => {
       }
     }
     const inner = new Frame(own, held === 0, node.async)
-    for (const param of node.params) for (const name of boundIn(param.type === "TSParameterProperty" ? param.parameter : param).names) {
+    for (const param of node.params) for (const name of boundIn(param).names) {
       inner.locals.add(name)
       inner.from.set(name, params.get(node.start) ?? [])
     }
     frames.push(inner)
   }
-  const leave = () => {
-    const inner = frames.pop()
-    if (inner === undefined) return
+  const left = (inner: Frame) => {
     const read = setsOf(inner)
     if (Option.isSome(inner.name)) {
       functions.set(inner.name.value, { ...read, async: inner.async })
@@ -190,6 +206,7 @@ const readCell = (source: string, functions: Map<string, Fn>): Read => {
     outer.handed.push(...read.handed)
     if (inner.later && frames.length === 1) lines.at(-1)?.later.push(read)
   }
+  const leave = () => void Option.map(Option.fromUndefinedOr(frames.pop()), left)
   const called = (node: Extract<Node, { type: "CallExpression" | "NewExpression" }>) => {
     const root = rootOf(node.callee)
     const still = node.callee.type === "MemberExpression" && Option.exists(keyOf(node.callee), (key) => STILL.has(key))
@@ -201,7 +218,7 @@ const readCell = (source: string, functions: Map<string, Fn>): Read => {
     }
     const given = node.arguments.filter((each) => !isFunction(each))
     const names = given.flatMap((each) => {
-      if (each.type === "Identifier" || each.type === "ArrayExpression" || each.type === "ObjectExpression" || each.type === "SpreadElement") return namesRead(`(${each.type === "SpreadElement" ? textOf(each.argument) : textOf(each)})`)
+      if (each.type === "Identifier" || each.type === "ArrayExpression" || each.type === "ObjectExpression" || each.type === "SpreadElement") return namesRead(`[${textOf(each)}]`)
       return []
     })
     for (const each of node.arguments) {
@@ -234,22 +251,20 @@ const readCell = (source: string, functions: Map<string, Fn>): Read => {
       const isTop = top.has(node.start) || (node.kind === "var" && frames.length === 1)
       for (const each of node.declarations) {
         const { names } = boundIn(each.id)
+        const init = Option.fromNullishOr(each.init)
         for (const name of names) {
           if (isTop) declared.add(name)
           else frame().locals.add(name)
-          if (each.init !== null || isTop) frame().writes.add(name)
+          if (Option.isSome(init) || isTop) frame().writes.add(name)
         }
-        if (each.init === null) continue
-        if (isFunction(each.init)) for (const name of names) named.set(each.init.start, name)
-        else made(names, each.init)
+        for (const value of Option.toArray(init)) given(names, value)
       }
     },
     ForOfStatement: (node) => made(loopNames(node.left), node.right),
     ForInStatement: (node) => made(loopNames(node.left), node.right),
     AssignmentExpression: (node) => {
       const names = sets(node.left)
-      if (isFunction(node.right)) for (const name of names) named.set(node.right.start, name)
-      else made(names, node.right)
+      given(names, node.right)
     },
     UpdateExpression: (node) => void sets(node.argument),
     UnaryExpression: (node) => {
@@ -267,11 +282,12 @@ const readCell = (source: string, functions: Map<string, Fn>): Read => {
     lines.push(each)
     top.add(node.start)
     if (node.type === "ImportDeclaration") for (const one of node.specifiers) declared.add(one.local.name)
-    if ((node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") && node.id !== null) declared.add(node.id.name)
+    const ids = Option.toArray(ownId(node))
+    for (const id of ids) declared.add(id.name)
     const own = new Frame(Option.none(), false, false)
     frames.splice(0, frames.length, own)
     visitor.visit({ ...program, body: [node], start: node.start, end: node.end })
-    if (node.type === "ClassDeclaration" && node.id !== null) own.writes.add(node.id.name)
+    if (node.type === "ClassDeclaration") for (const id of ids) own.writes.add(id.name)
     each.now.push(setsOf(own))
   }
   return { lines, declared, from }
@@ -314,11 +330,12 @@ export const makeCellSets = (globals: () => ReadonlyMap<string, Global>) => {
       for (const { by, name } of each.handed) if (mine(by) || WRITERS.has(by)) touches.add(name)
       for (const call of each.calls.values()) {
         const later = call.startsWith("async ")
-        const name = later ? call.slice("async ".length) : call
-        const fn = functions.get(name)
-        if (fn === undefined || seen.has(name) || (later && !fn.async)) continue
-        seen.add(name)
-        take(fn)
+        const name = call.replace(/^async /, "")
+        if (seen.has(name)) continue
+        for (const fn of Option.toArray(Option.filter(Option.fromUndefinedOr(functions.get(name)), (one) => !later || one.async))) {
+          seen.add(name)
+          take(fn)
+        }
       }
     }
     for (const each of sets) take(each)
@@ -330,8 +347,7 @@ export const makeCellSets = (globals: () => ReadonlyMap<string, Global>) => {
     const running = [...cells.values()]
     const shown = running.map((cell) => ({ cell, names: reached(cell, cell.read.lines.flatMap((each) => each.now), now) }))
     for (const [name, { stamp }] of now.entries()) {
-      const before = saved.get(name)
-      if (before !== undefined && Object.is(before.stamp, stamp)) continue
+      if (Option.exists(Option.fromUndefinedOr(saved.get(name)), (before) => Object.is(before.stamp, stamp))) continue
       if (shown.some((each) => each.names.has(name))) continue
       for (const cell of running) cell.found.add(name)
     }
@@ -344,6 +360,8 @@ export const makeCellSets = (globals: () => ReadonlyMap<string, Global>) => {
     })
     return [...reached(cell, sets, now).union(cell.found).union(cell.owed).values()].filter((name) => !cell.yielded.has(name)).sort()
   }
+  /** What cell `cell` had set by a save after which it runs no further: only what that save left out. */
+  const owedBy = (cell: Tracked): ReadonlyArray<string> => [...cell.owed.values()].filter((name) => !cell.yielded.has(name)).sort()
   const quietly = <A>(work: () => A, fallback: A): A => Result.getOrElse(Result.try(work), () => fallback)
 
   return {
@@ -358,29 +376,28 @@ export const makeCellSets = (globals: () => ReadonlyMap<string, Global>) => {
     end: (id: string) => void cells.delete(id),
     /** Cell `id`, which runs on, stands in `line`, or is to: what it has set, or is to set in that line, that no save has. */
     at: (id: string, line: number): ReadonlyArray<string> =>
-      quietly(() => {
-        const cell = cells.get(id)
-        if (cell === undefined) return []
-        cell.runsOn = true
-        cell.line = line
-        const now = globals()
-        look(now)
-        const names = namesOf(cell, now)
-        cell.told = names.join()
-        return names
-      }, []),
+      quietly(() => Option.match(Option.fromUndefinedOr(cells.get(id)), {
+        onNone: () => [],
+        onSome: (cell) => {
+          cell.runsOn = true
+          cell.line = line
+          const now = globals()
+          look(now)
+          const names = namesOf(cell, now)
+          cell.told = names.join()
+          return names
+        },
+      }), []),
     /** A call of cell `id` goes out: its names, when there are others than it last said. */
     called: (id: string): Option.Option<ReadonlyArray<string>> =>
-      quietly(() => {
-        const cell = cells.get(id)
-        if (cell === undefined || !cell.runsOn) return Option.none()
+      quietly(() => Option.flatMap(Option.filter(Option.fromUndefinedOr(cells.get(id)), (cell) => cell.runsOn), (cell) => {
         const now = globals()
         look(now)
         const names = namesOf(cell, now)
         if (cell.told === names.join()) return Option.none()
         cell.told = names.join()
         return Option.some(names)
-      }, Option.none()),
+      }), Option.none()),
     /** A save is to be taken: what it takes is owed until it lands. */
     taking: () =>
       quietly(() => {
@@ -405,7 +422,7 @@ export const makeCellSets = (globals: () => ReadonlyMap<string, Global>) => {
         for (const cell of cells.values()) {
           for (const name of cell.owed.values()) if (!out.has(name)) cell.owed.delete(name)
           if (!cell.runsOn) continue
-          const names = final ? [...cell.owed.values()].filter((name) => !cell.yielded.has(name)).sort() : namesOf(cell, now)
+          const names = Match.value(final).pipe(Match.when(true, () => owedBy(cell)), Match.orElse(() => namesOf(cell, now)))
           cell.told = names.join()
           all[cell.id] = names
         }

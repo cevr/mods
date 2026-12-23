@@ -187,6 +187,8 @@ const recordOf = (cut: Cut): Json => ({
 
 /** How long the plugin's end waits for the saves its ended cells began. */
 const END_SAVE_MS = 1_000
+/** How many sessions' workers save at once as the kernel stops; one that finds no time is named instead. */
+const SAVES_AT_ONCE = 8
 
 /** What a call interrupted under its cell records: the worker was killed with it. */
 export const ABORTED = "Aborted: the kernel worker was stopped and its state since the last call is lost"
@@ -568,7 +570,7 @@ export const layer = (config: Config) =>
           // What the cells that run on set is saved first, so that nothing they set is lost, in the moment the ends have.
           // Not under an open call: that one's cell is half run, and its worker takes no save.
           const last = [...new Set(cells.map((each) => each.session))].flatMap((session) => Option.toArray(Option.map(Option.fromUndefinedOr(entries.get(session)), (entry) => ({ session, entry }))))
-          const saves = Effect.forEach(last, ({ session, entry }) => Effect.ignore(entry.calls.withPermitsIfAvailable(1)(Effect.flatMap(workers.snapshot(session, END_SAVE_MS, true), (taken) => store(session, taken)))), { discard: true, concurrency: "unbounded" })
+          const saves = Effect.forEach(last, ({ session, entry }) => Effect.ignore(entry.calls.withPermitsIfAvailable(1)(Effect.flatMap(workers.snapshot(session, END_SAVE_MS, true), (taken) => store(session, taken)))), { discard: true, concurrency: SAVES_AT_ONCE })
           // Then its row says only what that save left out: the registry tells the cell from it when its own end comes first.
           const stood = Effect.forEach(cells, (each) => each.lost).pipe(
             Effect.map((all) => all.flatMap((end) => Option.toArray(Option.map(Option.fromUndefinedOr(end.at), (at) => ({ id: end.handle, at }))))),

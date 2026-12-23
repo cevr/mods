@@ -1,12 +1,14 @@
 // @reads mods/kernel/*
 // What a cell's lines set, from their text: the names a lost cell's letter says were not saved.
 import { describe, expect, test } from "bun:test"
+import { Option, Predicate } from "effect"
+import type { Json } from "../frame.ts"
 import { makeCellSets, type Global } from "./cell-sets.ts"
 
 /** Globals as a worker has them: `fixed` for a value nothing can change inside. */
-const realm = (held: Readonly<Record<string, unknown>>) => {
+const realm = (held: Readonly<Record<string, Json>>) => {
   const values = new Map<string, unknown>(Object.entries(held))
-  const globals = () => new Map(values.entries().map(([name, stamp]): readonly [string, Global] => [name, { stamp, fixed: typeof stamp !== "object" }]))
+  const globals = () => new Map(values.entries().map(([name, stamp]): readonly [string, Global] => [name, { stamp, fixed: !Predicate.isObject(stamp) && !Array.isArray(stamp) }]))
   return { values, sets: makeCellSets(globals) }
 }
 const HELD = { rows: [], box: {}, n: 1, text: "a" }
@@ -79,7 +81,7 @@ describe("what a save has", () => {
     sets.at("c", 1)
     values.set("made", 1)
     expect(sets.called("c")).toMatchObject({ value: ["made"] })
-    expect(sets.called("c")).toMatchObject({ _tag: "None" })
+    expect(Option.isNone(sets.called("c"))).toBe(true)
   })
   test("a name a newer cell declares is that cell's", () => {
     const { sets } = realm(HELD)

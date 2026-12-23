@@ -45,8 +45,8 @@ const answeredWords = (at: Standing, answer: Answered): string =>
   })
 
 /** `; not saved when it stopped, so each holds what the last save has: late, rows`; nothing when all it set was saved. The registry says the same from the row (@dotfiles/opencode-wake `lostCell`). */
-export const unsavedWords = (names: ReadonlyArray<string> | undefined): string =>
-  Option.match(Option.filter(Option.fromUndefinedOr(names), (all) => all.length > 0), { onNone: () => "", onSome: (all) => `; not saved when it stopped, so each holds what the last save has: ${all.join(", ")}` })
+export const unsavedWords = (names: ReadonlyArray<string> = []): string =>
+  Option.match(Option.liftPredicate(names, (all) => all.length > 0), { onNone: () => "", onSome: (all) => `; not saved when it stopped, so each holds what the last save has: ${all.join(", ")}` })
 
 /**
  * What a lost cell says of itself, in the words its row says when no one settled it (@dotfiles/opencode-wake `lostCell`):

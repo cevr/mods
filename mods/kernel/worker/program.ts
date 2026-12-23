@@ -1169,7 +1169,7 @@ export const makeEvaluator = (host: Host, workingDirectory: string) => {
     /** Each binding as it stands: its value, and whether nothing can change inside it. No cell code runs. */
     globals: (): ReadonlyMap<string, Global> => {
       const all = new BindingMap<string, Global>()
-      apply(mapForEach, namespace(), [(value: unknown, name: string) => void apply(mapSet, all, [name, { stamp: value, fixed: !Predicate.isObjectKeyword(value) || Predicate.isFunction(value) }])])
+      apply(mapForEach, namespace(), [(value: Global["stamp"], name: string) => void apply(mapSet, all, [name, { stamp: value, fixed: !Predicate.isObjectKeyword(value) || Predicate.isFunction(value) }])])
       return all
     },
     /**
