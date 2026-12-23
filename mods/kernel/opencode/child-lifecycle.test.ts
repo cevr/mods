@@ -3,6 +3,7 @@
 import { describe, expect } from "bun:test"
 import type { Plugin } from "@opencode/plugin/effect"
 import { DateTime, Effect, Match, Option, Order, Predicate, Queue, Schema, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import { it } from "effect-bun-test"
 import { Diagnostic, Fact, Phase, Projection, Terminal, decide, evolve, executionActive, forIncarnation, initial, present, workEvidence, type Snapshot, type WorkEvidence } from "../child-lifecycle.ts"
 import { make } from "./child-lifecycle.ts"
@@ -56,12 +57,15 @@ const idleOf = (kind: Kind) => Option.map(Option.filter(Option.some(kind), (each
   Match.orElse(() => 20),
 ))
 
+interface RowsHandlers { readonly read: (input: { readonly children: ReadonlyArray<string> }) => Effect.Effect<{ readonly rows: ReadonlyArray<unknown> }> }
+
 /** A host over memory: its storage, its sessions, and how often a read scanned or got a session. */
 const host = () => {
   const store = new Map<string, Stored>()
   const sessions = new Map<string, Session>()
   const calls = { scan: 0, get: 0, stored: 0, bytesRead: 0 }
   const changed: Array<string> = []
+  const served: Array<RowsHandlers> = []
   const infoOf = (session: Session) => ({
     id: session.id, parentID: session.parentID, location: { directory: DIRECTORY }, metadata: {},
     time: {
@@ -116,7 +120,10 @@ const host = () => {
       }),
     },
     rpc: {
-      register: () => Effect.succeed({ events: { emit: (_name: string, data: { readonly child: string }) => Effect.sync(() => void changed.push(data.child)) } }),
+      register: (_contract: unknown, handlers: RowsHandlers) => Effect.sync(() => {
+        served.push(handlers)
+        return { events: { emit: (_name: string, data: { readonly child: string }) => Effect.sync(() => void changed.push(data.child)) } }
+      }),
     },
   })
   const add = (id: string, parentID: string, kind: Kind, created: number, seenIn = 1) => {
@@ -127,7 +134,9 @@ const host = () => {
   /** `id`'s stored record also owns `shell`. */
   const own = (id: string, shell: string) => Option.map(readStored(store.get(`${PREFIX}${id}`)), (state) =>
     store.set(`${PREFIX}${id}`, evolve(state, Fact.cases.ShellObserved.make({ child: id, parent: state.parent, id: shell, startedAt: 15 }))))
-  return { ctx, store, sessions, calls, changed, add, own }
+  /** The rows of `children`, as one request of a client reads them. */
+  const rowsOf = (children: ReadonlyArray<string>) => Effect.forEach(served, (handlers) => handlers.read({ children })).pipe(Effect.map((each) => each.flatMap(({ rows }) => rows)))
+  return { ctx, store, sessions, calls, changed, add, own, rowsOf }
 }
 type Host = ReturnType<typeof host>
 
@@ -255,6 +264,50 @@ describe("a child's host events read its stored record once, however many there 
   )
 })
 
+// The law of a long root (server-reads-follow-events-not-timers): what the owner reads follows what happens and what
+// is live, never how many children ever ended.
+describe("a root's ended children cost the owner no read", () => {
+  const LIVE = 40
+  const measured = (ended: number) =>
+    Effect.scoped(Effect.gen(function* () {
+      const world = host()
+      world.sessions.set(ROOT, { id: ROOT, parentID: "", created: 1, busy: Option.none(), idle: Option.none() })
+      const old = Array.from({ length: ended }, (_, index) => `ses_old_${String(index).padStart(4, "0")}`)
+      const live = Array.from({ length: LIVE }, (_, index) => `ses_live_${String(index).padStart(2, "0")}`)
+      for (const id of old) world.add(id, ROOT, "done", 5)
+      for (const id of live) world.add(id, ROOT, "running", 5)
+      const { fold } = yield* start(world)
+      const reads = <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.gen(function* () {
+        const before = world.calls.get + world.calls.stored
+        yield* work
+        return world.calls.get + world.calls.stored - before
+      })
+      const event = (type: string, seq: number, extra: Readonly<Record<string, Schema.Json>>, directory = DIRECTORY) => fold({
+        id: `evt_${type}_${seq}`, created: 50 + seq, type, location: { directory },
+        ...extra, data: { sessionID: live[0]! },
+      })
+      yield* event("session.step.started", 9, { durable: { aggregateID: live[0]!, seq: 9, version: 1 } })
+      const quiet = yield* reads(TestClock.adjust("10 minutes"))
+      // Each `fold` also sends one flush event, whose own child costs one session read.
+      const flush = yield* reads(event("session.text.delta", 10, {}))
+      const elsewhere = yield* reads(event("session.execution.started", 11, { durable: { aggregateID: live[0]!, seq: 11, version: 1 } }, "/nonexistent/loop-probe-y"))
+      const one = yield* reads(event("session.execution.started", 12, { durable: { aggregateID: live[0]!, seq: 12, version: 1 } }))
+      const before = world.calls.get
+      yield* world.rowsOf([...old, ...live])
+      return { quiet, flush, elsewhere, one: one - flush, beyondAsked: world.calls.get - before - (ended + LIVE) }
+    }))
+  it.effect("the same reads at 100 and 3,000 ended: none in ten quiet minutes or per token, one for a live child's event, and at most each live child once more for a request for every row", () =>
+    Effect.gen(function* () {
+      const few = yield* measured(100)
+      const many = yield* measured(3_000)
+      expect(many).toEqual(few)
+      expect(many.quiet).toBe(0)
+      expect(many.elsewhere).toBe(many.flush)
+      expect(many.one).toBeLessThanOrEqual(1)
+      expect(many.beyondAsked).toBeLessThanOrEqual(LIVE + 2)
+    }), 60_000)
+})
+
 describe("a child's Step the host holds on the pool's word", () => {
   const SIGN_IN = "dotfiles-opencode.pool: every pool account needs a new sign-in (store:a). Sign in to them again"
   const event = (id: string, seq: number, type: string, data: Readonly<Record<string, Schema.Json>>) => ({
@@ -339,9 +392,9 @@ describe("a child's row", () => {
       world.calls.get = 0
       for (let index = 1; index <= read; index++) yield* row(`ses_idle_${String(index).padStart(4, "0")}`)
       // Per child: its own session, then one ancestry walk per stored parent of live records (the
-      // four share one: from it up, 2 reads), and no read of a record that parent does not reach
-      // to the child; never a scan.
-      expect({ scans: world.calls.scan / read, gets: world.calls.get / read }).toEqual({ scans: 0, gets: 1 + 2 })
+      // four share one: its link is kept, and the missing session above it is asked again), and no
+      // read of a record that parent does not reach to the child; never a scan.
+      expect({ scans: world.calls.scan / read, gets: world.calls.get / read }).toEqual({ scans: 0, gets: 1 + 1 })
     })),
   )
 
@@ -475,10 +528,9 @@ describe("a child's row", () => {
         expect(view).toEqual({ ...fullScanRow(world, "ses_x"), revision: view.revision })
         expect(view.phase._tag).toBe("Continuing")
       }
-      // Per read: ses_x itself (1); the walk from the finished records' parent up (ses_p, root: 2),
-      // once for all 5,000; ses_x reaches itself with no read; then its one live descendant (1).
-      // Bounded by 1 + the ancestry of the stored parents + the live records under the child (≤ 3).
-      expect(world.calls.get / reads).toBe(1 + 2 + 1)
+      // Per read: ses_x itself (1), then its one live descendant (1). The walk from the finished
+      // records' parent up (ses_p, its root: 2) reads what no read before said, once for all the reads.
+      expect(world.calls.get).toBe(reads * (1 + 1) + 2)
     })),
   )
 })

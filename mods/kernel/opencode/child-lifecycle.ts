@@ -86,6 +86,15 @@ const PublicPosition = Schema.Struct({
   durable: Schema.Struct({ aggregateID: Schema.String, seq: Schema.Int, version: Schema.Int }),
   data: Schema.Struct({ ...Session, metadata: Schema.optionalKey(Schema.Struct({ [HOLD_ENDED_KEY]: Schema.optionalKey(Schema.Json) })) }),
 })
+/** The events that can give a session another parent or place, or end it. */
+const REPLACES = new Set(["session.created", "session.moved", "session.deleted"])
+/** The little of an event that says whether it can matter here. */
+const readGlance = Schema.decodeUnknownOption(Schema.Struct({
+  type: Schema.String,
+  durable: Schema.optional(Schema.Unknown),
+  location: Schema.optional(Schema.Struct({ directory: Schema.String, workspaceID: Schema.optional(Schema.String) })),
+  data: Schema.optional(Schema.Struct({ sessionID: Schema.optional(Schema.String) })),
+}))
 const readPosition = Schema.decodeUnknownOption(PublicPosition)
 const shellPayload = Schema.decodeUnknownOption(Schema.Struct({
   metadata: Schema.Struct({ source: Schema.Literal("shell"), shellID: Schema.String }),
@@ -316,6 +325,10 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
   const shells = new Map<string, Set<string>>()
   const lineage = new Map<string, Set<string>>()
   const loaded = new Map<string, Projection>()
+  // Each session's parent ("" for a root), as its last read here said it, so a walk up the tree reads no session twice.
+  // A session's parent and place change only by the three events of REPLACES, which drop its link before anything folds.
+  // A session of another location is none; one that cannot be read is not kept.
+  const links = new Map<string, Option.Option<string>>()
   const built = yield* Ref.make(false)
   let indexChecked = false
   let indexReady = false
@@ -416,9 +429,19 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
   const infoOf = Effect.fn("ChildLifecycle.info")(function* (child: string) {
     const id = yield* Effect.fromOption(sessionID(child))
     const info = yield* ctx.session.get({ sessionID: id })
-    if (!sameLocation(info.location, ctx.location)) return yield* Effect.fail("unowned location")
+    if (!sameLocation(info.location, ctx.location)) {
+      links.set(child, Option.none())
+      return yield* Effect.fail("unowned location")
+    }
+    links.set(child, Option.some(Option.getOrElse(Option.fromUndefinedOr(info.parentID), () => "")))
     return info
   })
+  /** `child`'s parent, "" for a root; none for a session this location cannot read. */
+  const linkOf = (child: string, read: (child: string) => Effect.Effect<Option.Option<Info>> = (id) => Effect.option(infoOf(id))) =>
+    Option.match(Option.fromUndefinedOr(links.get(child)), {
+      onSome: Effect.succeed,
+      onNone: () => Effect.map(read(child), Option.map((info) => Option.getOrElse(Option.fromUndefinedOr(info.parentID), () => ""))),
+    })
 
   const fullOf = (key: string) =>
     Option.match(Option.fromUndefinedOr(loaded.get(key)), {
@@ -441,11 +464,11 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
   /**
    * The first liveable projection in key order whose session runs or continues and whose stored parent's
    * ancestry (32 deep) reaches `child`. Ancestry comes first, once per stored parent, so a child's
-   * finished siblings and cousins cost no read; each session is read at most once per call.
+   * finished siblings and cousins cost no read; each session is read at most once per `read`, which the rows of one
+   * request share: a request for every child of a long root reads each live one once, not once per finished child.
    */
-  const childWork = Effect.fn("ChildLifecycle.childWork")(function* (child: string) {
+  const childWork = Effect.fn("ChildLifecycle.childWork")(function* (child: string, read: Map<string, Option.Option<Info>>) {
     yield* indexed()
-    const read = new Map<string, Option.Option<Info>>()
     const info = (id: string) => Option.match(Option.fromUndefinedOr(read.get(id)), {
       onSome: Effect.succeed,
       onNone: () => infoOf(id).pipe(Effect.option, Effect.tap((found) => Effect.sync(() => void read.set(id, found)))),
@@ -457,9 +480,9 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
       while (!seen.has(id)) {
         if (id === child) return true
         seen.add(id)
-        const found = yield* info(id)
-        if (Option.isNone(found) || !found.value.parentID) return false
-        id = found.value.parentID
+        const parent = yield* linkOf(id, info)
+        if (Option.isNone(parent) || parent.value === "") return false
+        id = parent.value
       }
       return false
     })
@@ -639,10 +662,10 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     const seen = new Set<string>()
     while (!seen.has(ancestor)) {
       seen.add(ancestor)
-      const found = yield* infoOf(ancestor).pipe(Effect.option)
-      if (Option.isNone(found) || !found.value.parentID) return
+      const parent = yield* linkOf(ancestor)
+      if (Option.isNone(parent) || parent.value === "") return
       yield* publish(ancestor)
-      ancestor = found.value.parentID
+      ancestor = parent.value
     }
   })
 
@@ -654,12 +677,12 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     return yield* Effect.fail("lifecycle revision changed")
   })
 
-  const readOwner = Effect.fn("ChildLifecycle.readOwner")(function* (child: string) {
+  const readOwner = Effect.fn("ChildLifecycle.readOwner")(function* (child: string, sessions: Map<string, Option.Option<Info>>) {
     const info = yield* infoOf(child)
     if (!info.parentID) return { info, answer: Option.none() }
     const state = yield* load(child, info.parentID, info)
     let background = workEvidence(state, Option.some(activation))
-    if (Option.isNone(background) && !executionActive(state)) background = yield* childWork(child)
+    if (Option.isNone(background) && !executionActive(state)) background = yield* childWork(child, sessions)
     const mark = readMark(info.metadata)
     const snapshot = snapshotOf(info, mark)
     const presented = present(state, { ...snapshot, stopUncertain: Option.isSome(Option.fromUndefinedOr(state.stopAfter)) }, activation, background)
@@ -677,22 +700,35 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
     return { info, answer }
   })
 
-  const read = Effect.fn("ChildLifecycle.read")((child: string) => lock.withPermits(1)(readOwner(child)).pipe(
+  const read = Effect.fn("ChildLifecycle.read")((child: string) => lock.withPermits(1)(Effect.suspend(() => readOwner(child, new Map()))).pipe(
     Effect.map(({ info, answer }) => ({ info, observation: Option.map(answer, ({ observation }) => observation) })),
     Effect.option,
   ))
   const rows = yield* ctx.rpc.register(CHILD_ROWS, {
-    read: ({ children }) => lock.withPermits(1)(
-      Effect.forEach(children, (child) => readOwner(child).pipe(
+    read: ({ children }) => lock.withPermits(1)(Effect.suspend(() => {
+      const sessions = new Map<string, Option.Option<Info>>()
+      return Effect.forEach(children, (child) => readOwner(child, sessions).pipe(
         Effect.map(({ answer }) => answer),
         Effect.orElseSucceed(() => Option.none()),
-      )).pipe(Effect.map((rows) => ({ rows: Arr.getSomes(rows) }))),
-    ),
+      )).pipe(Effect.map((rows) => ({ rows: Arr.getSomes(rows) })))
+    })),
   }).pipe(Effect.orDie)
   yield* Ref.set(announce, (child, revision) => rows.events.emit("changed", {
     child, ...Option.match(Option.fromUndefinedOr(revision), { onNone: () => ({}), onSome: (revision) => ({ revision }) }),
   }).pipe(Effect.ignore))
+  // Every location's lifecycle hears every event of the host, each token of every session among them: one that folds to
+  // nothing here is let go before it is decoded, and never waits on the lock.
+  const heeded = (raw: unknown) => {
+    const glance = readGlance(raw)
+    if (Option.isNone(glance)) return false
+    const { type, durable, location, data } = glance.value
+    if (REPLACES.has(type)) Option.map(Option.fromUndefinedOr(data?.sessionID), (id) => links.delete(id))
+    if (type === "session.deleted") return true
+    if (location && !sameLocation(location, ctx.location)) return false
+    return Known.has(type) || durable !== undefined
+  }
   const stream = subscribe(ctx).pipe(
+    Stream.filter(heeded),
     Stream.runForEach((raw) => lock.withPermits(1)(Result.match(decodeEvent(raw), {
       onSuccess: fold, onFailure: () => Option.match(readPosition(raw), { onNone: () => Effect.void, onSome: position }),
     }))),
@@ -702,10 +738,7 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
 
   return {
     read,
-    parent: (child: string) => infoOf(child).pipe(
-      Effect.map(({ parentID }) => Option.map(Option.fromUndefinedOr(parentID), String)),
-      Effect.option,
-    ),
+    parent: (child: string) => Effect.map(linkOf(child), Option.map(Option.liftPredicate((parent) => parent !== ""))),
     stopUncertain: (child: string, seq: number) =>
       lock.withPermits(1)(Effect.gen(function* () {
         const found = yield* infoOf(child).pipe(Effect.option)

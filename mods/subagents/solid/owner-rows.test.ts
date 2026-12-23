@@ -241,6 +241,8 @@ it.effect("a lost shell's child is read again on the root's next host event", ()
     yield* settle
     yield* Effect.sync(stop)
     expect(asked.slice(before).some((wanted) => wanted.includes(child))).toBe(true)
+    // The finished children are not read again for the root's work.
+    expect(asked.slice(before).flat().filter((each) => each !== child)).toEqual([])
   }),
 )
 // An owner that cannot answer (no rows RPC, as in a sim with no owner) is not asked again in a loop: the read that

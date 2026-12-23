@@ -29,6 +29,9 @@ const unanswered = (child: string, revision: number): OwnedRow => ({
   child, lifecycle: { kind: "unknown", revision, at: 0, sinceReload: false, waitingOn: "", diagnostic: false },
 })
 
+/** The rows a child's end leaves: none changes without a notice that names the child. */
+const SETTLED = new Set<Lifecycle["kind"]>(["done", "failed", "cancelled"])
+
 /** A slow owner gets one bounded read before we return to the native snapshot. */
 const OWNER_READ_DEADLINE = "2 seconds"
 
@@ -74,9 +77,10 @@ export type ReadRows<E> = (children: ReadonlyArray<string>) => Effect.Effect<Row
  * - host work of a child: its shell's start, end and deletion (an end and a deletion name only the shell: the child
  *   that started it, as this reader saw), its job, execution, inbox, permission or form: that child;
  * - host work of the family's root (a prompt it queues, its own shells and turns), or of a session of the same root
- *   the family list does not hold yet: every child, as the reader always did (a newer answer is read on the root's
- *   next host event);
- * - host work that names no session, or a shell this reader did not see start, and a reconnect: every child;
+ *   the family list does not hold yet, that names no session, or of a shell this reader did not see start: every child
+ *   whose shown answer is not final (a newer answer is read on the root's next host event). A finished child is not read
+ *   again for work that is not its own: whatever changes its row is one of the notices above;
+ * - a reconnect: every child;
  * - host work of another root's session: none (no row of this family depends on it).
  * An answer to a read of every child is published whole; one to a read of some, as those children's rows alone. So a
  * busy family of thousands of children costs one row per event of a child, not every row. An owner notification establishes the RPC's presence, not a
@@ -150,6 +154,7 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
     /** Whether `session` belongs to this family's root: the root itself, or one of its sessions the family list lacks. */
     const ofThisRoot = (session: string) =>
       Option.exists(Option.fromUndefinedOr(children[0]), (child) => reads.session.root(session) === reads.session.root(child))
+    const unsettled = (child: string) => !Option.exists(Option.fromUndefinedOr(shown.get(child)), ({ lifecycle }) => SETTLED.has(lifecycle.kind))
     const mark = (child: string) => {
       if (family.has(child)) pending.add(child)
     }
@@ -194,7 +199,7 @@ export const followOwner = <E>(readOwner: ReadRows<E>): FollowRows => (reads, ch
       // Placed in the family: that child. The family's root (or a session the family list does not hold yet, of the same
       // root), or no session at all: every child, as before. Another root's session: none.
       if (Option.isSome(session) && family.has(session.value)) mark(session.value)
-      else if (Option.isNone(session) || ofThisRoot(session.value)) all = true
+      else if (Option.isNone(session) || ofThisRoot(session.value)) children.filter(unsettled).forEach(mark)
       refresh()
     })
     refresh()
