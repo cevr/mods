@@ -6,7 +6,7 @@ import { BunServices } from "@effect/platform-bun"
 import { Array as Arr, Context, Effect, FileSystem, Layer, Match, Option, Queue, Record as Rec, Schema, Stream } from "effect"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import type { SessionEngines } from "@dotfiles/opencode-kernel/engine"
-import { Children, Snapshots } from "@dotfiles/opencode-kernel/service"
+import { Children, Snapshots, Workers } from "@dotfiles/opencode-kernel/service"
 import type { RunningChild } from "@dotfiles/opencode-kernel/status"
 import * as OpenCodeChildLifecycle from "@dotfiles/opencode-kernel/opencode/child-lifecycle"
 import { CACHE_LEDGER } from "@dotfiles/opencode-cache/request-log"
@@ -116,6 +116,8 @@ export interface World {
   readonly others?: Readonly<Record<string, { readonly parentID?: string }>>
   /** ses_1's parent: ses_1 is a subagent's session, whose cell is held to its whole wait (hold.ts). */
   readonly parentID?: string
+  /** The plugin's own workers as the kernel gets them: a test may watch their starts, and stop one as the kernel does. */
+  readonly workers?: (own: Workers["Service"]) => Workers["Service"]
   /** The wakes' handle registry (HANDLES), stood in; without it no RPC answers. */
   readonly registry?: Registry
   /** The cache mod's clock of ses_1's newest request (its CACHE_LEDGER `clock`), stood in; without it none is known. */
@@ -264,7 +266,7 @@ export const start = (options: Host["options"] = {}, world: World = {}, stored: 
     yield* make((_ctx, decoded) =>
       Layer.mergeAll(
         // The plugin's own workers and stored bindings, each session's on its engine (the `engines` option).
-        workersOf(decoded, keptRoot),
+        Layer.effect(Workers, Effect.map(Workers, Option.getOrElse(Option.fromUndefinedOr(world.workers), () => (own: Workers["Service"]) => own))).pipe(Layer.provide(workersOf(decoded, keptRoot))),
         trackedSnapshots(snapshotStore, keptRoot, drops),
         MemorySessions.layer({ sessions: Option.match(Option.liftPredicate(world, (each) => each.noSessions !== true), { onNone: () => ({}), onSome: () => ({ ses_1: { directory: work, ...Option.match(Option.fromUndefinedOr(world.parentID), { onNone: () => ({}), onSome: (parentID) => ({ parentID }) }) }, ...Rec.map(Option.getOrElse(Option.fromUndefinedOr(world.others), () => ({})), (other) => ({ directory: work, ...other })) }) }), agents: {} }),
         FileStoreFiles.layer,
