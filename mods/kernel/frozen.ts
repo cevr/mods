@@ -205,9 +205,10 @@ export const make = (write: (tools: ReadonlyArray<Reached>) => string, stamp: st
     const lock = yield* Semaphore.make(1)
     const markIn = (frozen: Frozen) => Option.fromUndefinedOr(frozen.mark)
     /**
-     * Whether an entry holds for a request marked `now`. One from before marks never does: no prompt was held beside
-     * it, so its session's next request carries a new system prompt whatever this keeps, and it takes the new words
-     * once, as it did before marks.
+     * Whether an entry holds for a request marked `now`. One from before marks never does: it names no agent or model,
+     * so a switch could not be told from none, and its session takes the live description once at its next request.
+     * That request's bytes are those it had unless the kernel's words or tools changed, or it had been told of a tool
+     * that joined: then its description is written again once, at the first install that brings marks.
      */
     const holds = (now: Mark) => (frozen: Frozen): boolean => Option.exists(markIn(frozen), (was) => stillFront(was, now))
     /** Whether a request marked `now` writes its mark in the entry: held.ts writes its own at the same requests. */
