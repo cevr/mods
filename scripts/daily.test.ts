@@ -361,9 +361,9 @@ describe("the pool's fleet", () => {
     expect(fleetOthersOf("ci-runner")).toEqual([])
   })
 
-  test("every fleet host's server plugin list is the list before the guard's removal minus exactly the guard, plus the repo tool and the box plugin", () => {
-    // The list daily built before the guard plugin was removed (owner, 2026-12-03: its shell walk held the server's event loop), with the repo tool after work (2026-12-08), the box plugin (cmd/box, opt-in per subagent start) after escape, and the sabbath mod first (2026-12-19).
-    const BEFORE = ["sabbath", "anthropic-auth", "pool", "digest", "orchestrate", "guard", "kernel", "acp-agent", "status", "queue", "git", "idle-compact", "model-next", "auto-title", "mail", "questions", "leaf", "wake", "image", "skills", "work", "repo", "tool-names", "cache", "prime", "memory", "stall", "rex", "pane-agent", "escape", "box", "update"]
+  test("every fleet host's server plugin list is the list before the guard's removal minus exactly the guard, plus the repo tool, the box plugin and the held prompt", () => {
+    // The list daily built before the guard plugin was removed (owner, 2026-12-03: its shell walk held the server's event loop), with the repo tool after work (2026-12-08), the box plugin (cmd/box, opt-in per subagent start) after escape, the sabbath mod first (2026-12-19), and the held prompt (cmd/held) last (2026-12-23).
+    const BEFORE = ["sabbath", "anthropic-auth", "pool", "digest", "orchestrate", "guard", "kernel", "acp-agent", "status", "queue", "git", "idle-compact", "model-next", "auto-title", "mail", "questions", "leaf", "wake", "image", "skills", "work", "repo", "tool-names", "cache", "prime", "memory", "stall", "rex", "pane-agent", "escape", "box", "update", "held"]
     const dirs = [...FLEET.keys()].map((host) => {
       const facts = { host, user: FIRST_USER, tailscale: Option.some("100.64.0.2"), fleet: CHECKOUTS, catalog: CATALOG, store: Option.none(), settings: settingsFor({ host, home: "/h", state: "/s", checkout: "/repo", fork: "/fork", bun: "/bun", resident: "/r", launcher: "/l" }) }
       // Each entry names its plugin's directory, bare or as its package: /t/<name>; the built-ins turned off are not plugins.

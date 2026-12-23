@@ -283,6 +283,9 @@ export const SERVER_PLUGINS: ReadonlyArray<string> = [
   // Boxed subagents (cmd/box): wraps the shell, file and job tools after every plugin that adds or wraps them.
   "box",
   "update",
+  // Holds a live session's system prompt and tool texts over an install (cmd/held): last, so its request hooks see them
+  // as every other plugin leaves them.
+  "held",
 ]
 
 /**
