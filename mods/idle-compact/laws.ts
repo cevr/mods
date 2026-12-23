@@ -55,6 +55,8 @@ export interface World {
   readonly held?: ReadonlyArray<string>
   /** How a session of each agent compacts, as the orchestrate plugin answers; for any other agent the answer fails. */
   readonly checkpoint: Readonly<Record<string, "summary" | "derived">>
+  /** The sessions the orchestrate plugin gives a derived checkpoint, by id; any other's cannot be had. */
+  readonly views: Readonly<Record<string, { readonly summary: string; readonly keepID?: string }>>
 }
 
 /** An implementation over a world, and the compactions it started. */
@@ -124,6 +126,7 @@ const WORLD: World = {
   refuse: ["refused"],
   held: ["idle-held"],
   checkpoint: { build: "summary", verifier: "summary", orchestrator: "derived" },
+  views: { done: { summary: "the view of its log", keepID: "msg_kept" } },
 }
 
 const check = <A, E>(
@@ -207,6 +210,15 @@ export const sessionsLaws = (name: string, bench: (world: World) => Effect.Effec
           expect((yield* facts("idle")).checkpoint).toEqual({ way: "summary" })
           expect((yield* facts("ghost")).checkpoint.way).toBe("unread")
           expect((yield* facts("fresh")).checkpoint).toEqual({ way: "unread", why: "no request to compact" })
+        }),
+      ))
+
+    test("a session's derived checkpoint is the orchestrate plugin's, with the turn it keeps from; one that cannot be had is unavailable", () =>
+      check(bench, () =>
+        Effect.gen(function* () {
+          const sessions = yield* Sessions
+          expect(yield* sessions.checkpoint("done")).toEqual({ summary: "the view of its log", keepID: "msg_kept" })
+          expect((yield* Effect.flip(sessions.checkpoint("idle")))._tag).toBe("CheckpointUnavailable")
         }),
       ))
 

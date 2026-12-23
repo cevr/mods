@@ -72,6 +72,8 @@
  *   before, his turns and answers since it verbatim, and the sections no fold exists for (commitments, rules, unrouted
  *   hand-backs, alarms) as their stores answer, labelled so; all read at once under one 5 s budget, and what did not
  *   read in time stands as a named UNREAD line in its own section. Naming `summary` for the orchestrator goes back.
+ *   A subagent resumed after its prompt cache expired starts from the same view whatever its agent's way
+ *   (idle-compact asks the `CHECKPOINT_VIEW` rpc for it), with the task it was given where its turns leave it out.
  *
  * - Skill drift: when a root that owns a run goes idle and the installed
  *   skill is newer than the version the run last saw (the run's document
@@ -1534,17 +1536,21 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // is read at a time.
       const carrying = yield* Semaphore.make(1)
       const carried = new Set<string>()
-      const carry = (sessionID: string) =>
+      const carry = (sessionID: string, at: "start" | "checkpoint") =>
         Effect.gen(function* () {
           const session = yield* hostSession(sessionID)
           const here = samePlace(
             { directory: session.location.directory, workspaceID: session.location.workspaceID },
             { directory: ctx.location.directory, workspaceID: ctx.location.workspaceID },
           )
-          if (!here || wayOf(Option.getOrElse(Option.fromUndefinedOr(session.agent), () => ORCHESTRATOR)) !== "derived") return
+          // A subagent whose agent compacts by a model's summary has a derived checkpoint only from a cold resume, so its
+          // turns are read as a compaction ends, not at each start.
+          const derives = wayOf(Option.getOrElse(Option.fromUndefinedOr(session.agent), () => ORCHESTRATOR)) === "derived"
+          if (!here || (!derives && at === "start")) return
           const messages = yield* ctx.session.context({ sessionID: session.id })
           const last = Arr.findLast(messages, (message) => message.type === "compaction" && message.status === "completed")
-          yield* Effect.forEach(Option.toArray(last), (checkpoint) => SessionLog.advance(logView, rawReader, sessionID, checkpoint.id), { discard: true })
+          const standing = Option.filter(last, (checkpoint) => derives || Option.exists(Option.fromUndefinedOr(checkpoint.metadata), (metadata) => metadata["checkpoint"] === "derived"))
+          yield* Effect.forEach(Option.toArray(standing), (checkpoint) => SessionLog.advance(logView, rawReader, sessionID, checkpoint.id), { discard: true })
         }).pipe(
           carrying.withPermits(1),
           Effect.catchCause((cause) => Effect.logWarning("orchestrate: what the session's log left open at its last checkpoint was not kept; its next checkpoint reads further back", { sessionID }, cause)),
@@ -1595,12 +1601,12 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             if (event.type === "session.execution.started") {
               const first = !carried.has(event.data.sessionID)
               carried.add(event.data.sessionID)
-              return Effect.andThen(Effect.when(carry(event.data.sessionID), Effect.succeed(first)), childRun(event.data.sessionID, SessionEnds.Execution.cases.Started.make({})))
+              return Effect.andThen(Effect.when(carry(event.data.sessionID, "start"), Effect.succeed(first)), childRun(event.data.sessionID, SessionEnds.Execution.cases.Started.make({})))
             }
             if (event.type === "session.execution.succeeded") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Succeeded.make({}))
             if (event.type === "session.execution.failed") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Failed.make({}))
             if (event.type === "session.execution.interrupted") return childRun(event.data.sessionID, SessionEnds.Execution.cases.Interrupted.make({ reason: event.data.reason }))
-            if (event.type === "session.compaction.ended") return Effect.andThen(carry(event.data.sessionID), compacted(event.id, event.data.sessionID, event.data.text))
+            if (event.type === "session.compaction.ended") return Effect.andThen(carry(event.data.sessionID, "checkpoint"), compacted(event.id, event.data.sessionID, event.data.text))
             if (event.type === "session.deleted")
               return Effect.sync(() => {
                 backgrounds.delete(event.data.sessionID)
@@ -1931,23 +1937,25 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               return yield* calls.call("query", { sql: sql(key), limit: 500 }).pipe(Effect.mapError(ledgerWhy))
             }),
         })
-      const derivedCheckpoint = (sessionID: SessionID) =>
-        Effect.scoped(Effect.flatMap(SessionLog.open(logView, rawReader, sessionID), (log) => CheckpointRows.logCheckpoint({
-          sessionID,
-          // The turns up to the cut: a compaction not completed (the one this hook answers for) is no checkpoint before.
-          turns: ctx.session.context({ sessionID }).pipe(
-            Effect.map((messages) =>
-              messages.flatMap((message) =>
-                Match.value(message).pipe(
-                  Match.when({ type: "user" }, (user): ReadonlyArray<SeenTurn> => [{ id: user.id, type: user.type, text: user.text }]),
-                  Match.when({ type: "compaction", status: "completed" }, (compaction): ReadonlyArray<SeenTurn> => [{ id: compaction.id, type: compaction.type, text: compaction.summary }]),
-                  Match.when({ type: "compaction" }, (): ReadonlyArray<SeenTurn> => []),
-                  Match.orElse((other): ReadonlyArray<SeenTurn> => [{ id: other.id, type: other.type, text: "" }]),
-                ),
+      // The session's turns up to the cut: a compaction not completed (the one the hook answers for) is no checkpoint before.
+      const seenTurns = (sessionID: SessionID): Effect.Effect<ReadonlyArray<SeenTurn>, string> =>
+        ctx.session.context({ sessionID }).pipe(
+          Effect.map((messages) =>
+            messages.flatMap((message) =>
+              Match.value(message).pipe(
+                Match.when({ type: "user" }, (user): ReadonlyArray<SeenTurn> => [{ id: user.id, type: user.type, text: user.text }]),
+                Match.when({ type: "compaction", status: "completed" }, (compaction): ReadonlyArray<SeenTurn> => [{ id: compaction.id, type: compaction.type, text: compaction.summary }]),
+                Match.when({ type: "compaction" }, (): ReadonlyArray<SeenTurn> => []),
+                Match.orElse((other): ReadonlyArray<SeenTurn> => [{ id: other.id, type: other.type, text: "" }]),
               ),
             ),
-            Effect.mapError(() => "the session store did not answer"),
           ),
+          Effect.mapError(() => "the session store did not answer"),
+        )
+      const derivedCheckpoint = (sessionID: SessionID, own: ReadonlyArray<CheckpointRows.StoredSource> = []) =>
+        Effect.scoped(Effect.flatMap(SessionLog.open(logView, rawReader, sessionID), (log) => CheckpointRows.logCheckpoint({
+          sessionID,
+          turns: seenTurns(sessionID),
           records: log.records,
           since: log.since,
           // Read only for a section the log cannot vouch for (a session the pair before this one wrote it in).
@@ -1964,6 +1972,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             ),
           },
           stored: [
+            ...own,
             {
               name: "Commitments: his open directives and the open work",
               how: 'commitments({ action: "list" })',
@@ -2058,15 +2067,39 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             }).pipe(Effect.catchCause(() => Effect.succeed(NOT_VERIFYING))),
         })
         .pipe(Effect.orDie)
+      /** A session's derived checkpoint and the turn kept from; `sent`: the turns the host asked to have summarized. */
+      const checkpointView = (sessionID: SessionID, sent: ReadonlySet<string>, own: ReadonlyArray<CheckpointRows.StoredSource> = []) =>
+        Effect.map(
+          Effect.all([derivedCheckpoint(sessionID, own), keptOf(sessionID, sent)], { concurrency: "unbounded" }),
+          ([summary, kept]): CheckpointWay.CheckpointView => ({ summary, ...Option.match(kept, { onNone: () => ({}), onSome: (keepID) => ({ keepID }) }) }),
+        )
+      // The checkpoint of a subagent that resumes after its cache expired (mods/idle-compact/idle.ts `atResume`): the same
+      // view, with the task it was given where its turns no longer hold it, which no other section says to a subagent.
+      yield* ctx.rpc
+        .register(CheckpointWay.CHECKPOINT_VIEW, {
+          view: (input: typeof CheckpointWay.ViewQuery.Type) =>
+            Effect.gen(function* () {
+              const { id } = yield* hostSession(input.sessionID)
+              const turns = yield* seenTurns(id)
+              const task: CheckpointRows.StoredSource = {
+                name: "The task this session was given",
+                how: "sessions_read of this session's oldest messages (direction \"after\", no messageID)",
+                read: Effect.suspend(() => rawReader.sessionReadRaw({ sessionID: id, direction: "after", limit: 5 })).pipe(
+                  Effect.mapError(() => "the raw read of its first turns failed"),
+                  Effect.flatMap(CheckpointRows.decodeFirstTurns),
+                  Effect.flatMap(CheckpointRows.taskRowsOf(id)),
+                ),
+              }
+              return yield* checkpointView(id, new Set(), Arr.filter([task], () => CheckpointRows.leavesTask(turns)))
+            }).pipe(Effect.orDie),
+        })
+        .pipe(Effect.orDie)
       yield* ctx.session.hook("compaction", (event) =>
         Match.value(wayOf(event.agent)).pipe(
           Match.when("derived", () =>
-            Effect.map(
-              Effect.all([derivedCheckpoint(event.sessionID), keptOf(event.sessionID, new Set(event.messages.flatMap((message) => Option.toArray(Option.fromUndefinedOr(message.id)))))], { concurrency: "unbounded" }),
-              ([summary, kept]) => {
-                event.result = { summary, metadata: { checkpoint: "derived", ...Option.match(kept, { onNone: () => ({}), onSome: (keepID) => ({ keepID }) }) } }
-              },
-            ),
+            Effect.map(checkpointView(event.sessionID, new Set(event.messages.flatMap((message) => Option.toArray(Option.fromUndefinedOr(message.id))))), (view) => {
+              event.result = CheckpointWay.resultOf(view)
+            }),
           ),
           Match.orElse(() =>
             Effect.sync(() => {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { beforeMove, Decision, due, type Facts, type LastRequest, type Move, MoveDecision, type Policy, thresholdOf } from "./idle.ts"
+import { atResume, beforeMove, COLD_TOKENS, Decision, due, type Facts, type LastRequest, type Move, MoveDecision, type Policy, ResumeDecision, thresholdOf } from "./idle.ts"
 import type { Price } from "./price.ts"
 
 const MINUTE = 60_000
@@ -32,6 +32,31 @@ const facts = (fields: Partial<Facts> = {}, last: Partial<LastRequest> = {}): Fa
 
 const reason = (decision: Decision) => (decision._tag === "Skip" ? decision.reason : undefined)
 const at = (decision: Decision) => (decision._tag === "Due" ? decision.at : undefined)
+
+describe("what a session that receives input builds its next request from", () => {
+  const cold = { child: true }
+  const big = { prompt: COLD_TOKENS + 1 }
+  const sent = (given: Facts, now: number, policy = POLICY) => ResumeDecision.$match(atResume(given, now, policy), { Fold: () => "fold", Send: ({ reason }) => reason })
+
+  test("a subagent past its cache's lifetime, above 100k tokens, folds; at the lifetime or at 100k it sends its transcript", () => {
+    expect(atResume(facts(cold, big), 6 * MINUTE, POLICY)).toEqual(ResumeDecision.Fold({ prompt: COLD_TOKENS + 1, ttl: 5 * MINUTE, agoMs: MINUTE }))
+    expect(sent(facts(cold, big), 5 * MINUTE)).toBe("warm")
+    expect(sent(facts(cold, { prompt: COLD_TOKENS }), HOUR)).toBe("too-small")
+  })
+
+  test("a root never folds, nor a session with no request since its compaction, one on its summary, or no known cache", () => {
+    expect(sent(facts({}, big), HOUR)).toBe("root-session")
+    expect(sent(facts({ ...cold, compacted: true }, big), HOUR)).toBe("compacted")
+    expect(sent(facts({ ...cold, last: Option.none() }), HOUR)).toBe("no-request")
+    expect(sent(facts({ ...cold, onSummary: true }, big), HOUR)).toBe("no-new-work")
+    expect(sent(facts(cold, { ...big, cached: false }), HOUR)).toBe("no-cache")
+    expect(sent(facts(cold, { ...big, ttl: Option.none() }), HOUR)).toBe("ttl-unknown")
+  })
+
+  test("the policy's lifetime stands over the request's", () => {
+    expect(sent(facts(cold, big), 30_000, { ...POLICY, ttl: Option.some(20_000) })).toBe("fold")
+  })
+})
 
 describe("when an idle session compacts", () => {
   test("a five-minute cache: one minute before it expires, counted from the request's start", () => {

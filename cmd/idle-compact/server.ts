@@ -40,6 +40,12 @@
  * at the model's catalog prices (`.../price`), and not again after a
  * compaction until a request beyond the first on top of its summary.
  *
+ * A subagent's session does not compact while idle. One that receives input
+ * after its cache expired, on a prompt above 100k tokens, compacts then, ahead
+ * of the input, to its derived checkpoint (orchestrate's `CHECKPOINT_VIEW`):
+ * no model is asked, and its next request writes the checkpoint and the input
+ * instead of the whole transcript.
+ *
  * OpenCode runs a copy of the plugin for each location (directory and
  * workspace) it serves. Every copy hears every session's events, but a
  * session's hooks reach only its own location's copy, so that copy alone
@@ -73,6 +79,7 @@ import type { Policy } from "@dotfiles/opencode-idle-compact/idle"
 import type { MoveQuestion, Moves, Sessions } from "@dotfiles/opencode-idle-compact/service"
 import { readHeldSend } from "@dotfiles/opencode-pool/refuse"
 import { type MoveAnswer, POOL_STATUS } from "@dotfiles/opencode-pool/status"
+import { resultOf } from "../../mods/orchestrate/checkpoint-way.ts"
 
 /**
  * An option that takes `fallback` when absent. A present value must decode.
@@ -127,7 +134,7 @@ export const heldByPool = (ctx: Pick<Plugin.Context, "rpc">) => (sessionID: stri
 
 /** The outside systems as OpenCode provides them. */
 export const live = (ctx: Plugin.Context): Layer.Layer<Externals> =>
-  Layer.merge(OpenCodeSessions.fromContext(ctx, heldByPool(ctx), OpenCodeSessions.wayThrough(ctx)), OpenCodeMoves.layer(askPool(ctx)))
+  Layer.merge(OpenCodeSessions.fromContext(ctx, heldByPool(ctx), OpenCodeSessions.wayThrough(ctx), OpenCodeSessions.viewThrough(ctx)), OpenCodeMoves.layer(askPool(ctx)))
 
 const WAKES = ["session.inbox.enqueued", "session.execution.started"] as const
 const ENDS = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"] as const
@@ -178,6 +185,11 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       // another login compacts first when that is worth it, ahead of the input (the fork's inbox runs a steered
       // compaction before the prompts that wait).
       yield* ctx.session.hook("experimental.wake", (event) => compactor.waking(event.sessionID))
+      // The compaction a cold resume asked for takes the derived checkpoint read for it, so the host asks no model; any
+      // other compaction is left to the host and orchestrate's own hook.
+      yield* ctx.session.hook("compaction", (event) =>
+        Effect.map(compactor.compacting(event.sessionID), (view) => Option.map(view, (found) => void (event.result = resultOf(found)))),
+      )
       // A request the host would send again after a failure: the summary of a compaction asked for ahead of a move goes
       // again at once (on a login the pool does not hold for the model) or is given up, never left to wait on a hold.
       yield* ctx.session.hook("retry", (event) =>
