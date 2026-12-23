@@ -24,7 +24,7 @@ const store = Effect.gen(function* () {
 })
 
 /** A kernel on `from`'s storage whose cells run on past 200 ms; `slow` answers once released. */
-const kernelOn = (engine: "bun" | "psychoscript", from: Effect.Success<typeof store>, idleMs = 60_000) =>
+const kernelOn = (engine: "bun" | "psychoscript", from: Effect.Success<typeof store>, idleMs = 60_000, slowSave: Effect.Effect<void> = Effect.void) =>
   Effect.gen(function* () {
     const gates = new Map<string, Deferred.Deferred<void>>()
     const gate = (name: string) =>
@@ -50,7 +50,8 @@ const kernelOn = (engine: "bun" | "psychoscript", from: Effect.Success<typeof st
           own = Option.some(made)
           return { ...made, snapshot: (session, waitMs) => Effect.suspend(() => {
             snapshots += 1
-            return made.snapshot(session, waitMs)
+            // The first is the cell's at its bound; the next is the one its end asks for.
+            return Effect.andThen(Effect.when(slowSave, Effect.succeed(snapshots > 1)), made.snapshot(session, waitMs))
           }) }
         },
       },
@@ -81,7 +82,7 @@ const CELL = [
   "console.log('ended', g)",
 ].join("\n")
 const KEPT = "JSON.stringify([inturn, twice, f, g, shout()])"
-const VALUES = JSON.stringify([2, "second", "a answered", "a answered!", "a answered!?"])
+const VALUES = '[2,"second","a answered","a answered!","a answered!?"]'
 const NAMED = /not kept across restarts: live \(/g
 
 describe.each(["bun", "psychoscript"] as const)("what a cell sets after its turn (%s)", (engine) => {
@@ -155,7 +156,25 @@ describe.each(["bun", "psychoscript"] as const)("what a cell sets after its turn
       expect(yield* within(Effect.sync(() => before.snapshots() > saves))).toBe(true)
       yield* Scope.close(first, Exit.void)
       const after = yield* kernelOn(engine, from)
-      expect(yield* after.read("JSON.stringify([f, typeof later])")).toContain(JSON.stringify(["a answered", "undefined"]))
+      expect(yield* after.read("JSON.stringify([f, typeof later])")).toContain('["a answered","undefined"]')
       expect(from.settles).toEqual([])
+    }), 60_000)
+
+  it.scopedLive("is told once by a plugin that ends as it is saved: with the save when it lands in a moment, else saying that it was not saved", () =>
+    Effect.gen(function* () {
+      for (const [save, lands] of [[Effect.sleep(50), true], [Effect.never, false]] as const) {
+        const from = yield* store
+        const first = yield* Scope.make()
+        const before = yield* kernelOn(engine, from, 60_000, save).pipe(Effect.provideService(Scope.Scope, first))
+        yield* before.read("const f = await tools.slow({ name: 'a' })\nconsole.log('ended')")
+        yield* before.release("a")
+        expect(yield* within(Effect.sync(() => before.snapshots() > 1))).toBe(true)
+        expect(from.settles).toEqual([])
+        yield* Scope.close(first, Exit.void)
+        expect(from.settles.map((each) => each.outcome)).toEqual(["succeeded"])
+        expect([lands, saidOf(from.settles).includes("was not saved")]).toEqual([lands, !lands])
+        const after = yield* kernelOn(engine, from)
+        expect([lands, (yield* after.read("f")).includes("a answered")]).toEqual([lands, lands])
+      }
     }), 60_000)
 })

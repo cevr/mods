@@ -145,6 +145,8 @@ export interface ContinuationEnd {
   readonly answered?: string
   /** It was stopped because the line it was to run next could not be stored. */
   readonly unwritten?: boolean
+  /** What the save at its end says of its bindings: those left out, or why none was stored. Absent: nothing to say. */
+  readonly saved?: string
 }
 
 /** One of a cut cell's calls in flight, kept running: a handle by `handle`, and its own answer when it ends. */

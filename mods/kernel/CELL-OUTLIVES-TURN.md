@@ -171,6 +171,34 @@ Handles open at the install are settled and told by the rules they were opened u
 The row gains optional fields only (`line`, `lines`); no stored field changes or goes, and no row but a told cell's is removed. A
 snapshot from before the install restores as now.
 
+### The save at a cell's end
+
+A letter that says a cell succeeded is a promise that what it set is there. So the end of a cell that ran on is a save, like the
+end of a cell in its turn: the worker's bindings are stored, then the letter goes. What that save left out (a live object) is named
+at the head of the letter, in an answer's own words, since no later cell made it.
+
+- *A call is open as the cell ends:* the letter goes at once, for the open call may wait for minutes and a save under it would
+  store half of its cell. That call's own save has the ended cell's bindings, or one taken right after it, and the next answer names
+  what was left out. A server that stops before then loses them with the open call, whose answer is lost too.
+- *The cell failed, or its compute was cut:* the same, since the lines that ran set names the next cell reads.
+- *It was stopped:* no letter, and the same save: it stores the names as they stood, and no longer holds the stopped cell.
+- *It is lost:* its worker is gone, and there is nothing to save.
+- *The plugin stops as the save is taken:* the letter waits 1 s for it, then goes as the cell ended and says that it was not saved.
+
+*Why the save first and the letter after:* the other order has a moment where the session is told of values that a crash takes, unsaid.
+The debt is cleared as the save is asked for and not as it lands: a cell that ends meanwhile is owed the next one.
+
+A call its cell awaited has no handle to read later (`NoCallHandle`). Its whole value is the binding the cell gave it.
+
+The model: `bun scripts/spec.ts mods/kernel/CellEndSaves.tla`.
+
+| Invariant | Mutant that breaks it |
+|---|---|
+| IdleKeeps | noSave, paidLate, runsOn |
+| NothingUnsaid | noSave, tellFirst, paidLate |
+| WakesOnce | tellTwice |
+| StoppedStays | runsOn |
+
 ## The model
 
 `bun scripts/spec.ts mods/kernel/CellOutlivesTurn.tla`: two cells of two lines, one running on at a time, one crash, one server

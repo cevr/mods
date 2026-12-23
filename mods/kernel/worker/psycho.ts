@@ -933,6 +933,8 @@ export const makePsychoEvaluator =
      * every cell, a cut and a restore (the snapshot itself is synchronous); the program side is `__kernelDead`.
      */
     let dead: ReadonlyArray<Omission> = []
+    /** A cell that ran on ended since `dead` was read: the next save reads it again. */
+    let deadStale = false
     const readDead = Effect.gen(function* () {
       const names = [...written().keys(), ...(yield* globalNames)].filter((name) => /^[A-Za-z_$][\w$]*$/.test(name))
       if (names.length === 0) return void (dead = [])
@@ -1054,6 +1056,7 @@ export const makePsychoEvaluator =
         }
         const failure = failureOf(yield* Deferred.await(cell.ended))
         if (cell.outlived) {
+          deadStale = true
           for (const message of Option.toArray(failure)) cell.output.append(message)
           return evaluationOf(cell, Option.isNone(failure), [])
         }
@@ -1076,6 +1079,7 @@ export const makePsychoEvaluator =
         let outcome: ContinuationOutcome = "succeeded"
         if (cell.stopped) outcome = "cut"
         else if (cell.lost) outcome = "lost"
+        deadStale = true
         if (outcome !== "cut" && Option.isSome(failure)) {
           if (outcome === "succeeded") outcome = "failed"
           cell.output.append(failure.value)
@@ -1092,6 +1096,10 @@ export const makePsychoEvaluator =
      */
     const save = (final: boolean): Effect.Effect<Snapshot, never, PsychoServices> =>
       withoutProbes(Effect.gen(function* () {
+        if (deadStale) {
+          deadStale = false
+          yield* readDead
+        }
         const names = [...written().keys()].sort()
         if (programs.size > 0) {
           const suspended = yield* Effect.exit(suspendInPlace(final))

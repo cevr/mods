@@ -83,6 +83,9 @@ export const unkeptNote = (unkept: ReadonlyArray<{ readonly name: string; readon
 export const unsavedNote = (ms: number): string =>
   `[bindings not saved this time: storing them took past the ${ms / 1000} s this cell may wait; they live on in this kernel, and the next cell's save stores them]`
 
+/** A cell that ran on and ended, its kernel gone before what it set was stored. */
+export const endUnsavedNote = "[what this cell set since its answer was not saved: the kernel ended before it was stored]"
+
 /** The bytes of bindings past which every cell's answer names how much the kernel holds, so the session can drop them. */
 export const HELD_NOTE_BYTES = 20 * 1000 * 1000
 

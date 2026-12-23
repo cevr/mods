@@ -117,6 +117,8 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
   output: Schema.String,
   display: Schema.String,
   bindings: Schema.Array(Schema.String),
+  /** Bindings no answer named yet, which a cell that runs on, or that ended beside this one, made. */
+  others: Schema.optional(Schema.Array(Schema.String)),
   attached: Schema.optional(Schema.Array(Schema.String)),
   omitted: Schema.optional(Schema.Array(Omission)),
   cut: Schema.optional(CutNote),
@@ -132,7 +134,7 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
 export interface RecordCell extends Schema.Schema.Type<typeof RecordCell> {}
 
 /**
- * `unkept`: the bindings this cell made that a restart loses. `stored`: the
+ * `unkept`: the bindings this cell made that a restart loses, and those of `others`. `stored`: the
  * worker lived on and its bindings were stored. `attached`: the files the cell
  * attached, set when it attached any.
  */
@@ -225,7 +227,7 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
             ok: command.ok,
             output: command.output,
             display: command.display,
-            unkept: (command.omitted ?? []).filter((item) => command.bindings.includes(item.name)),
+            unkept: (command.omitted ?? []).filter((item) => command.bindings.includes(item.name) || command.others?.includes(item.name) === true),
             stored: command.omitted !== undefined,
             ...(command.attached !== undefined && command.attached.length > 0 ? { attached: command.attached } : {}),
             ...Option.match(Option.fromUndefinedOr(command.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),

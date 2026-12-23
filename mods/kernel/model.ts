@@ -7,12 +7,12 @@
 // these do. The plugin calls these and nothing else.
 import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, FiberMap, Layer, Match, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
-import { cellAnswerOf, read, readOnce, type Answer } from "./answer.ts"
+import { cellAnswerOf, endUnsavedNote, read, readOnce, unkeptNote, unsavedNote, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
 import { lostWords, stoppedWords, unrunWords, type Standing } from "./cell-line.ts"
 import { viewOf } from "./output.ts"
 import { isRoutine } from "./routine.ts"
-import type { Json, Snapshot } from "./frame.ts"
+import type { Json, Omission, Snapshot } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
 import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable, type Stands } from "./service.ts"
@@ -74,8 +74,11 @@ const continuationSettled = (end: ContinuationEnd): readonly [CallOutcome, Json]
   )
 
 /** A running cell's end, or that of work left past a top level, as its row settles. */
-const endSettled = (end: ContinuationEnd, viewChars: number) =>
-  Option.match(Option.fromUndefinedOr(end.at), { onNone: () => continuationSettled(end), onSome: (at) => cellSettled(end, at, viewChars) })
+const endSettled = (end: ContinuationEnd, viewChars: number): readonly [CallOutcome, Json] => {
+  const [outcome, value] = Option.match(Option.fromUndefinedOr(end.at), { onNone: () => continuationSettled(end), onSome: (at) => cellSettled(end, at, viewChars) })
+  // Before its words, as an answer has its notes: a long output never cuts them off.
+  return [outcome, Option.match(Option.fromUndefinedOr(end.saved), { onNone: () => value, onSome: (saved) => `${saved}\n${String(value)}`.trimEnd() })]
+}
 
 /** What a kept call ran, as its handle's letter names it: a shell's command, else the call's description, else its input. */
 const noteOf = (input: Json): string =>
@@ -181,6 +184,9 @@ const recordOf = (cut: Cut): Json => ({
   sleeps: cut.sleeps,
 })
 
+/** How long the plugin's end waits for the saves its ended cells began. */
+const END_SAVE_MS = 1_000
+
 /** What a call interrupted under its cell records: the worker was killed with it. */
 export const ABORTED = "Aborted: the kernel worker was stopped and its state since the last call is lost"
 
@@ -255,6 +261,12 @@ interface Entry {
   readonly untold: Array<Event>
   /** What the session was shown since its last compaction (shown.ts): a subagent's alone, in memory only. */
   shown: Shown
+  /** One at a time: the ends of the session's cells that ran on, each with its save. */
+  readonly ends: Semaphore.Semaphore
+  /** A cell that ran on ended since the last save was asked for: its bindings are owed one. */
+  owed: boolean
+  /** The names the last save left out, each named by then; none before this kernel's first save. */
+  leftOut: Option.Option<ReadonlySet<string>>
 }
 
 export const layer = (config: Config) =>
@@ -311,21 +323,44 @@ export const layer = (config: Config) =>
       /** Each session's idle timer; a new call or a deletion cancels it. */
       const idle = yield* FiberMap.make<KernelSessionId>()
       const entries = new Map<KernelSessionId, Entry>()
+      const plugin = yield* Effect.scope
 
       const entryOf = (session: KernelSessionId) =>
         Effect.gen(function* () {
           const existing = entries.get(session)
           if (existing !== undefined) return existing
-          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none(), untold: [], shown: nothingShown }
+          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none(), untold: [], shown: nothingShown, ends: yield* Semaphore.make(1), owed: false, leftOut: Option.none() }
           entries.set(session, created)
           return created
         })
 
-      /** Have the aggregate decide a command against the session's state, and fold what it records in. */
       /** Stores a snapshot's bindings in the store's entry, unless its worker stored them in its own file. */
       const keep = (session: KernelSessionId, snapshot: Snapshot) =>
         Option.match(Option.fromUndefinedOr(snapshot.kept), { onNone: () => snapshots.save(session, snapshot.bindings), onSome: () => Effect.void })
 
+      /** Takes the worker's bindings and stores them: with them is what every cell that ended by now set. */
+      const save = (session: KernelSessionId, entry: Entry, role: Role) =>
+        Effect.gen(function* () {
+          // Before it is asked for: a cell that ends as it is taken may be past it, and is owed the next.
+          entry.owed = false
+          const taken = yield* workers.snapshot(session, Option.getOrUndefined(waitOf(role)))
+          yield* keep(session, taken)
+          return taken
+        })
+
+      /** What `snapshot` left out that no save before it did, all of it when there was none; from now on it is named. */
+      const newlyLeftOut = (entry: Entry, snapshot: Snapshot) => {
+        const before = Option.getOrElse(entry.leftOut, (): ReadonlySet<string> => new Set())
+        entry.leftOut = Option.some(new Set(snapshot.omitted.map((each) => each.name)))
+        return snapshot.omitted.filter((each) => !before.has(each.name))
+      }
+      /** Those an answer names beside its cell's own: what a cell that runs on, or ended, made. What an earlier kernel's saves left out is no news. */
+      const othersOf = (entry: Entry, snapshot: Snapshot) => {
+        const known = Option.isSome(entry.leftOut)
+        return { others: newlyLeftOut(entry, snapshot).filter(() => known).map((each) => each.name) }
+      }
+
+      /** Have the aggregate decide a command against the session's state, and fold what it records in. */
       const send = (entry: Entry, command: Command) =>
         SynchronizedRef.modifyEffect(entry.state, (state) =>
           Clock.currentTimeMillis.pipe(
@@ -437,7 +472,7 @@ export const layer = (config: Config) =>
       }
 
       /** A cell that runs on as a `call` handle of `session`: opened before the cell answers, settled at its end, which wakes the session. */
-      const continuationOf = (session: KernelSessionId, tools: CellTools, call: Call): NonNullable<Cell["continuation"]> => ({
+      const continuationOf = (session: KernelSessionId, tools: CellTools, call: Call, role: Role): NonNullable<Cell["continuation"]> => ({
         line: handles.line,
         opened: (handle, startedAt, cancel, stands, lost) =>
           Effect.gen(function* () {
@@ -455,10 +490,54 @@ export const layer = (config: Config) =>
           }),
         ended: (end) =>
           Effect.suspend(() => {
-            if (!continuing.delete(end.handle)) return Effect.void
-            return Effect.andThen(settleEnd(end), restIdle(session))
+            // A stopped one has no letter; what it set by then is saved like any other's.
+            const stopped = !continuing.delete(end.handle)
+            const entry = Option.fromUndefinedOr(entries.get(session))
+            for (const each of Option.toArray(entry)) each.owed = true
+            if (stopped) return Effect.forEach(Option.toArray(entry), (each) => Effect.forkIn(saveAfter(session, each, role), plugin), { discard: true })
+            if (Option.isNone(entry)) return settleEnd(end)
+            // Never in this step: the worker's reader runs it, and the save waits on what that reads.
+            ending.set(end.handle, { end, done: Deferred.makeUnsafe() })
+            return Effect.asVoid(Effect.forkDetach(endCell(session, entry.value, role, end)))
           }),
       })
+
+      /** The ends being saved and not told yet, by handle: `done` once each is told. */
+      const ending = new Map<string, { readonly end: ContinuationEnd; readonly done: Deferred.Deferred<void> }>()
+      /** Tells an end, once. */
+      const tellEnd = (end: ContinuationEnd) =>
+        Effect.suspend(() => {
+          const found = Option.fromUndefinedOr(ending.get(end.handle))
+          ending.delete(end.handle)
+          return Effect.forEach(Option.toArray(found), ({ done }) => Effect.ensuring(settleEnd(end), Deferred.succeed(done, void 0)), { discard: true })
+        })
+
+      /** Saves what cells that ran on set by their end, unless a save since has it: what to say of it. None of the session's calls runs meanwhile. */
+      const saveOwed = (session: KernelSessionId, entry: Entry, role: Role, left: (snapshot: Snapshot) => ReadonlyArray<Omission>): Effect.Effect<Option.Option<string>> =>
+        Effect.gen(function* () {
+          if (!entry.owed || entries.get(session) !== entry) return Option.none()
+          return Option.map(Option.liftPredicate(left(yield* save(session, entry, role)), Arr.isReadonlyArrayNonEmpty), unkeptNote)
+        }).pipe(
+          Effect.catchTags({ SnapshotLate: (late) => Effect.succeedSome(unsavedNote(late.withinMs)), WorkerLost: () => Effect.succeedSome(endUnsavedNote) }),
+        )
+      /** The save owed to a cell stopped, or told beside an open call: after that call. What it left out is named by the session's next answer. */
+      const saveAfter = (session: KernelSessionId, entry: Entry, role: Role) =>
+        entry.calls.withPermits(1)(saveOwed(session, entry, role, () => [])).pipe(Effect.andThen(restIdle(session)))
+      /**
+       * A cell that ran on ended: what it set is saved, then its letter goes, naming what the save left out. Beside an open
+       * call it is told at once: that call's save, or the one after it, has it, and an answer names what that left out. A
+       * lost one's worker is gone, and its letter says so.
+       */
+      const endCell = (session: KernelSessionId, entry: Entry, role: Role, end: ContinuationEnd) =>
+        Effect.gen(function* () {
+          if (end.outcome === "lost") return yield* Effect.andThen(tellEnd(end), restIdle(session))
+          const saved = yield* entry.ends.withPermits(1)(
+            Effect.tap(entry.calls.withPermitsIfAvailable(1)(saveOwed(session, entry, role, (snapshot) => newlyLeftOut(entry, snapshot))), (note) =>
+              tellEnd({ ...end, ...Option.match(Option.flatten(note), { onNone: () => ({}), onSome: (words) => ({ saved: words }) }) }),
+            ),
+          )
+          yield* Option.match(saved, { onNone: () => saveAfter(session, entry, role), onSome: () => restIdle(session) })
+        })
 
       // The plugin ends (a reload, a shutdown) with calls kept: each is lost (H4: it may have run, it is never run
       // again), told once by the registry, before the workers' end stops them. Another location's kernel keeps its own.
@@ -467,11 +546,18 @@ export const layer = (config: Config) =>
         Effect.suspend(() => {
           const ids = [...kept.keys()]
           const cells = [...continuing.values()]
+          const ends = [...ending.values()]
           kept.clear()
           continuing.clear()
-          return Effect.andThen(
-            Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none(), false), { discard: true }),
-            Effect.forEach(cells, (each) => Effect.flatMap(each.lost, settleEnd), { discard: true }),
+          return Effect.all(
+            [
+              Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none(), false), { discard: true }),
+              Effect.forEach(cells, (each) => Effect.flatMap(each.lost, settleEnd), { discard: true }),
+              // One that ended is told as it ended: its save, begun already, is given a moment to land first.
+              Effect.forEach(ends, ({ done }) => Deferred.await(done), { discard: true }).pipe(Effect.timeoutOption(END_SAVE_MS)),
+              Effect.forEach(ends, ({ end }) => tellEnd({ ...end, saved: endUnsavedNote }), { discard: true }),
+            ],
+            { discard: true },
           )
         }),
       )
@@ -883,7 +969,7 @@ export const layer = (config: Config) =>
                   ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
                   ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
                   automation: call.automation === true,
-                  continuation: continuationOf(session, tools, call),
+                  continuation: continuationOf(session, tools, call, role),
                   // A root's cell waits at most its own 30 s, inside its cache's margin, so it is never cut for its status (hold.ts).
                   ...Option.match(waitOf(role), { onNone: () => ({ statusAt: statusAtOf(session) }), onSome: (waitMs) => ({ waitMs }) }),
                 })
@@ -917,13 +1003,12 @@ export const layer = (config: Config) =>
               // Taking and storing the bindings is waited on within the cell's wait, never its compute: past it the cell's
               // answer still comes, saying they were not stored this time; the worker holds them and the next save stores them.
               const saving = yield* Clock.currentTimeMillis
-              const saved = yield* workers.snapshot(session, Option.getOrUndefined(waitOf(role))).pipe(
+              const saved = yield* save(session, entry, role).pipe(
                 Effect.map(Option.some),
                 Effect.catchTag("SnapshotLate", (late) => record(RecordCell.make({ ...cell, unsaved: late.withinMs })).pipe(Effect.as(Option.none()))),
               )
               for (const snapshot of Option.toArray(saved)) {
-                yield* keep(session, snapshot)
-                yield* record(RecordCell.make({ ...cell, omitted: snapshot.omitted, ...heldOf(Option.some(snapshot)) }))
+                yield* record(RecordCell.make({ ...cell, ...othersOf(entry, snapshot), omitted: snapshot.omitted, ...heldOf(Option.some(snapshot)) }))
               }
               const savedAt = yield* Clock.currentTimeMillis
               const kept = Option.flatMap(saved, (snapshot) => Option.fromUndefinedOr(snapshot.kept))

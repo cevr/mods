@@ -1734,6 +1734,8 @@ export const layer = (config: Config) =>
         }
         const frame = answered.value
         if (frame.type !== "snapshot") return yield* new WorkerLost({ message: `Expected a snapshot, got ${frame.type}` })
+        // A late one before it answered first: it is no newer than this.
+        handle.saving = Option.none()
         carry(session, frame)
         const crossed = handle.crossed
         handle.crossed = 0
