@@ -31,8 +31,9 @@
 //
 // A subagent's session does not compact while idle; one that receives input
 // after its cache expired starts from its derived checkpoint (`atResume`).
-import { Data, Match, Option } from "effect"
+import { Data, Match, Option, Result } from "effect"
 import { marginOf, type Margins } from "./cache.ts"
+import type { NoCacheReason } from "./cache-end.ts"
 import { type Bill, billOf, type Price } from "./price.ts"
 
 /** The session's last model request, as the cache sees it. */
@@ -225,6 +226,18 @@ export const beforeMove = (facts: Pick<Facts, "last" | "compacted" | "onSummary"
   return MoveDecision.Compact({ on, prompt: last.prompt, threshold, bill })
 }
 
+/** The cache of the session's last request and its lifetime; the reason when it has none that ends. */
+export const lifeOf = (facts: Pick<Facts, "last">, policy: Pick<Policy, "ttl">): Result.Result<{ readonly startedAt: number; readonly ttlMs: number }, NoCacheReason> =>
+  Result.gen(function* () {
+    const last = yield* Result.fromOption(facts.last, (): NoCacheReason => "no-request")
+    if (!last.cached) return yield* Result.fail<NoCacheReason>("no-cache")
+    const ttlMs = yield* Result.fromOption(ttlOf(last, policy), (): NoCacheReason => "ttl-unknown")
+    return { startedAt: last.startedAt, ttlMs }
+  })
+
+/** How long ago, at `now`, a cache expired; zero or less while it lives. */
+export const expiredFor = (life: { readonly startedAt: number; readonly ttlMs: number }, now: number): number => now - (life.startedAt + life.ttlMs)
+
 /** The prompt a subagent's cold resume starts from its checkpoint above, in tokens. */
 export const COLD_TOKENS = 100_000
 
@@ -258,7 +271,7 @@ export const atResume = (facts: Pick<Facts, "child" | "last" | "compacted" | "on
   return Option.match(ttlOf(last, policy), {
     onNone: () => send("ttl-unknown"),
     onSome: (ttl) => {
-      const agoMs = now - (last.startedAt + ttl)
+      const agoMs = expiredFor({ startedAt: last.startedAt, ttlMs: ttl }, now)
       if (agoMs <= 0) return send("warm")
       return ResumeDecision.Fold({ prompt: last.prompt, ttl, agoMs })
     },

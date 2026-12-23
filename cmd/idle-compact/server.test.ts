@@ -9,7 +9,7 @@
 // and checks that a session's idle window gets one decision and one compaction.
 // tests/idle-compact.test.ts runs it in OpenCode, on a scripted model.
 import { describe, expect, test } from "bun:test"
-import { Context, Duration, Effect, Exit, Layer, Logger, Option, PubSub, References, Schema, type Scope, Stream } from "effect"
+import { Context, Deferred, Duration, Effect, Exit, Fiber, Layer, Logger, Option, PubSub, References, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import {
   type CatalogAgent,
@@ -23,6 +23,7 @@ import {
   type ModelView,
   type Reads,
 } from "@dotfiles/opencode-idle-compact/opencode/sessions"
+import type { CACHE_END, CacheEnd } from "@dotfiles/opencode-idle-compact/cache-end"
 import * as OpenCodeMoves from "@dotfiles/opencode-idle-compact/opencode/moves"
 import { Sessions } from "@dotfiles/opencode-idle-compact/service"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -133,6 +134,9 @@ const heldNone = () => Effect.succeed(false)
 /** Let the plugin's fibers take in what was just offered: a real moment, on the test clock too. */
 const settle = TestClock.adjust(0)
 
+/** The plugin's `CACHE_END` method. */
+type Ended = (input: { readonly sessionID: string }) => Effect.Effect<CacheEnd>
+
 /**
  * The plugin started on a stand-in host over `state`, and the host's moves. `at` places it as one copy of several on
  * one host: the copy for `directory` (`/work` by default), hearing the host-wide `bus`, its own when none is given.
@@ -146,6 +150,7 @@ const start = (
   Effect.gen(function* () {
     const hooks: Record<string, Array<Hook>> = {}
     const events = at.bus ?? (yield* PubSub.unbounded<HostEvent>())
+    const ended = yield* Deferred.make<Ended>()
     const host = {
       options,
       location: { directory: at.directory ?? "/work" },
@@ -157,6 +162,7 @@ const start = (
           }),
       },
       event: { subscribe: () => Stream.fromPubSub(events) },
+      rpc: { register: (_contract: typeof CACHE_END, methods: { readonly ended: Ended }) => Deferred.succeed(ended, methods.ended) },
     } as unknown as Host
     yield* make(() => Layer.merge(sessionsLayer({ ...state.host, location: { directory: at.directory ?? "/work" } }), OpenCodeMoves.none)).effect(host)
     yield* settle
@@ -212,7 +218,7 @@ const start = (
       if (at > current) yield* TestClock.adjust(at - current)
       yield* settle
     })
-    return { hook, emit, publish, turn, until, now }
+    return { hook, emit, publish, turn, until, now, cacheEnded: (sessionID: string) => Effect.flatMap(Deferred.await(ended), (method) => method({ sessionID })) }
   })
 
 interface LogLine {
@@ -315,6 +321,25 @@ describe("the idle compaction plugin", () => {
         yield* plugin.hook("experimental.wake", { sessionID: "ses_warm" })
         expect(state.compactions).toEqual([])
         expect(yield* taken(plugin, "ses_none")).toEqual(Option.none())
+      }),
+    ))
+
+  test("the end of a session's cache is answered as it expires, a request made meanwhile waited past; a session with none is answered at once", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        state.session("ses_1", { parentID: "ses_root" })
+        state.session("ses_new", { parentID: "ses_root" })
+        const plugin = yield* start(state)
+        expect(yield* plugin.cacheEnded("ses_new")).toEqual({ state: "none", reason: "no-request" })
+        yield* plugin.turn("ses_1", { read: 150_000 })
+        const waiting = yield* Effect.forkChild(plugin.cacheEnded("ses_1"))
+        yield* plugin.until(4 * MINUTE)
+        yield* plugin.hook("model.request", { sessionID: "ses_1", agent: "build", model: { providerID: "anthropic", id: "claude-x" }, kind: "generate", headers: {} })
+        yield* plugin.until(9 * MINUTE)
+        expect(Option.isNone(Option.fromUndefinedOr(waiting.pollUnsafe()))).toBe(true)
+        yield* plugin.until(9 * MINUTE + 1)
+        expect(yield* Fiber.join(waiting)).toEqual({ state: "expired", startedAt: 4 * MINUTE, ttlMs: 5 * MINUTE, expiredAt: 9 * MINUTE })
       }),
     ))
 

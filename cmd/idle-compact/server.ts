@@ -46,6 +46,9 @@
  * no model is asked, and its next request writes the checkpoint and the input
  * instead of the whole transcript.
  *
+ * The rpc `CACHE_END` (mods/idle-compact/cache-end.ts) answers when a session's
+ * cache has expired. It reads the session only when asked.
+ *
  * OpenCode runs a copy of the plugin for each location (directory and
  * workspace) it serves. Every copy hears every session's events, but a
  * session's hooks reach only its own location's copy, so that copy alone
@@ -75,6 +78,7 @@ import { Context, Duration, Effect, Layer, Option, Queue, Schema, Stream } from 
 import * as Model from "@dotfiles/opencode-idle-compact/model"
 import * as OpenCodeMoves from "@dotfiles/opencode-idle-compact/opencode/moves"
 import * as OpenCodeSessions from "@dotfiles/opencode-idle-compact/opencode/sessions"
+import { CACHE_END, type CacheEndQuery } from "@dotfiles/opencode-idle-compact/cache-end"
 import type { Policy } from "@dotfiles/opencode-idle-compact/idle"
 import type { MoveQuestion, Moves, Sessions } from "@dotfiles/opencode-idle-compact/service"
 import { readHeldSend } from "@dotfiles/opencode-pool/refuse"
@@ -185,6 +189,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
       // another login compacts first when that is worth it, ahead of the input (the fork's inbox runs a steered
       // compaction before the prompts that wait).
       yield* ctx.session.hook("experimental.wake", (event) => compactor.waking(event.sessionID))
+      yield* ctx.rpc.register(CACHE_END, { ended: (input: typeof CacheEndQuery.Type) => compactor.cacheEnded(input.sessionID) }).pipe(Effect.orDie)
       // The compaction a cold resume asked for takes the derived checkpoint read for it, so the host asks no model; any
       // other compaction is left to the host and orchestrate's own hook.
       yield* ctx.session.hook("compaction", (event) =>

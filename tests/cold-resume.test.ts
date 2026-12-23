@@ -1,5 +1,5 @@
 // @reads cmd/anthropic-auth cmd/idle-compact cmd/memory cmd/orchestrate cmd/questions mods
-// accept: deep (it waits out a 10 s cache twice in real time, in a real OpenCode server)
+// accept: deep (its caches live 10 s and expire twice in real time, in a real OpenCode server)
 // A subagent resumed after its prompt cache expired starts from its derived checkpoint, in real OpenCode (the fork's
 // `serve --service`, from source) with the plugins that make and take it, on the fake Anthropic, which reports the
 // prompt size each prompt names. One server, five sessions, each with a long transcript, on a 10 s cache:
@@ -11,10 +11,11 @@
 // - `warm`: the same size, resumed inside its cache's lifetime; `small`: 100k tokens, resumed after it; `root`: a
 //   root past 100k, resumed after it: each sends its transcript, what it sent before unchanged.
 import { describe } from "bun:test"
-import { Array as Arr, Clock, Effect, FileSystem, Option, Schedule, Schema, Stream } from "effect"
+import { Array as Arr, Clock, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { expect, it } from "effect-bun-test"
 import { Base64 } from "effect/encoding"
 import { ChildProcessSpawner } from "effect/process"
+import { CACHE_END, CacheEnd } from "../mods/idle-compact/cache-end.ts"
 import { linesUnder, rowOf, SECTIONS, storedHeading, UNREAD } from "../mods/log-view/checkpoint-grammar.ts"
 import { anthropicAuthPlugin } from "../testbeds/anthropic-auth.ts"
 import { forkLaunch } from "../testbeds/gamut/gamut.ts"
@@ -40,6 +41,9 @@ const NEW_INPUT = "round two: go on from your checkpoint"
 const QUESTION = "Ship the row on Friday?"
 const ENDS = "HELPER-TASK answer once"
 const RUNS = "RUNNER-TASK never answer"
+
+/** The host's answer to an rpc call, holding idle compaction's. */
+const CacheEndAnswer = Schema.Struct({ output: CacheEnd })
 
 const plugins = `${anthropicAuthPlugin}/..`
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
@@ -97,10 +101,6 @@ const resumed = (root: string) =>
     const now = yield* Clock.currentTimeMillis
     const accounts = { only: fakeAccount() }
     const bodies: Array<Body> = []
-    // Every session at rest sent its last request before this began, so past the lifetime from here its cache has expired.
-    const everyCacheExpired = Effect.flatMap(Clock.currentTimeMillis, (from) =>
-      Clock.currentTimeMillis.pipe(Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: (at) => at > from + TTL_SECONDS * 1_000 })),
-    )
     const fake = yield* Effect.acquireRelease(
       Effect.sync(() =>
         startFakeAnthropic({
@@ -171,6 +171,13 @@ const resumed = (root: string) =>
       Effect.promise(() => client.session.prompt({ sessionID: session.id, text: `${mark(session.name)} ${text}` })).pipe(Effect.andThen(rest(session.id)))
     const work_ = (session: { readonly name: string; readonly id: string }, size: number) => Effect.andThen(say(session, "say it early"), say(session, `work to ${size}`))
 
+    /** Returns once the session's cache has expired, as idle compaction, which judges the resume, says it. */
+    const cacheExpired = (session: { readonly id: string }) =>
+      Effect.promise(() => client.rpc.call({ rpcID: CACHE_END.id, method: "ended", location: { directory: work }, input: { sessionID: session.id } })).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(CacheEndAnswer)),
+        Effect.tap(({ output }) => Effect.sync(() => expect(output.state).toBe("expired"))),
+      )
+
     const root_ = yield* create("root", "orchestrator", Option.none())
     // The subagents hand back to a root of their own, so nothing wakes `root` but the test.
     const parent = yield* create("parent", "orchestrator", Option.none())
@@ -185,7 +192,7 @@ const resumed = (root: string) =>
     yield* rest(childOf("helper"))
     yield* rest(cold.id)
     yield* Effect.forEach([[cold, LARGE], [small, AT_LIMIT], [root_, LARGE]] as const, ([session, size]) => work_(session, size), { discard: true })
-    yield* everyCacheExpired
+    yield* Effect.forEach([cold, small, root_], cacheExpired, { discard: true })
     yield* work_(warm, LARGE)
 
     const before = bodies.length
@@ -201,7 +208,7 @@ const resumed = (root: string) =>
     const compaction = yield* checkpoint
     // It works on past the size again, and is resumed after that cache expired too: a checkpoint made on a checkpoint.
     yield* say(cold, `work to ${LARGE}`)
-    yield* everyCacheExpired
+    yield* cacheExpired(cold)
     const beforeSecond = bodies.length
     yield* say(cold, "round three")
     const second = { next: messagesOf(Option.getOrElse(Arr.head(turns(bodies.slice(beforeSecond), "cold")), () => ({}))), compaction: yield* checkpoint }
