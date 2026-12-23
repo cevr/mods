@@ -11,7 +11,7 @@ const WORK = "/scratch/cell-row"
 const SECOND = 1_000
 
 simulationTest(
-  "the line written before it ran is the one the letter names after a restart; a stopped cell's row takes none",
+  "the line written before it ran is the one the letter names after a restart; a stopped cell's row takes none; a routine end starts no turn",
   Effect.gen(function* () {
     const world = World.make({ seed: 1, script: () => World.say("ok") })
     yield* world.load(Plugins.wake(world), { directory: WORK, options: { backstop: "off" } })
@@ -33,5 +33,11 @@ simulationTest(
     expect(letters[0]).toContain("stopped in line 3 (tools.queue), which may have run in part; lines 4 to 5 did not run")
     expect(yield* rpc("list", { sessionID: session })).toEqual({ handles: [] })
     expect(yield* rpc("get", { sessionID: session, id: "cont_a" })).toEqual({ state: "unknown" })
+    const asked = world.asked().length
+    yield* rpc("open", { ...open, id: "cont_c" })
+    yield* rpc("settle", { id: "cont_c", outcome: "succeeded", routine: true })
+    yield* world.advance(5 * SECOND)
+    expect(world.asked()).toHaveLength(asked)
+    expect(yield* rpc("list", { sessionID: session })).toEqual({ handles: [] })
   }),
 )

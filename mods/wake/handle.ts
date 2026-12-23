@@ -9,7 +9,8 @@
 // (H9), and the batch's later letter names those by id only. A handle opened outside a turn keeps the window (H6).
 // H13 (owner's context audit, 2026-12-21): the success of a routine call (a queue update, a message sent) that no cell
 // waited on starts no turn. It is told at once as a notice, which the session's next request reads, whether its batch
-// is whole or not; it joins a letter that wakes for another handle when one is due then. Its failure, its loss and its
+// is whole or not (a running cell is known routine only by its end, `Settle.routine`: until then a cap names it as any
+// other); it joins a letter that wakes for another handle when one is due then. Its failure, its loss and its
 // end once a cell waited on it are told as any other handle's.
 // A running cell (mods/kernel/CELL-OUTLIVES-TURN.md) is a `call` row opened with the line it stands at. `Line` moves it,
 // stored before that line runs, so a server that died left a row that names the lines not run. Its row goes once its
@@ -127,7 +128,7 @@ export const Handle = Schema.Struct({
   owner: Schema.String,
   /** The tool a call ran, as its letter names it. */
   tool: Schema.optionalKey(Schema.String),
-  /** A call of a routine tool (mods/kernel/routine.ts), as its opener said: its success nobody awaited starts no turn (H13). */
+  /** A call of a routine tool (mods/kernel/routine.ts), as its opener said, or a cell its end showed to be quiet: its success nobody awaited starts no turn (H13). */
   routine: Schema.optionalKey(Schema.Boolean),
   /** A cell waited on it before it settled: its end wakes the session whatever its tool (H13). */
   awaited: Schema.optionalKey(Schema.Boolean),
@@ -178,7 +179,7 @@ const Place = { line: Schema.optionalKey(Schema.Number), lines: Schema.optionalK
 export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number), ...Place })
 /** The open cell `id` is about to run line `line`; `call`: what that line waits on. */
 export const Line = Schema.TaggedStruct("Line", { id: Schema.String, line: Schema.Number, call: Schema.optionalKey(Schema.String) })
-export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String), awaited: Schema.optionalKey(Schema.Boolean) })
+export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String), awaited: Schema.optionalKey(Schema.Boolean), routine: Schema.optionalKey(Schema.Boolean) })
 /** The session's turn ended at `at` (its execution's end): the caps of the batches its turns left start (H12). */
 export const End = Schema.TaggedStruct("End", { session: Schema.String, at: Schema.Number })
 /** Take every settled, unclaimed handle of the session into one letter under `delivery`; `busy`: a turn of the session runs now (H9). */
@@ -220,7 +221,7 @@ export type Command =
 
 export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number), ...Place })
 export const Lined = Schema.TaggedStruct("Lined", { id: Schema.String, line: Schema.Number, call: Schema.optionalKey(Schema.String) })
-export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number, awaited: Schema.optionalKey(Schema.Boolean) })
+export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number, awaited: Schema.optionalKey(Schema.Boolean), routine: Schema.optionalKey(Schema.Boolean) })
 export const TurnEnded = Schema.TaggedStruct("TurnEnded", { ids: Schema.Array(Schema.String), at: Schema.Number })
 /** The open calls `ids` were named still running in the cap letter `delivery`. */
 export const CapPassed = Schema.TaggedStruct("CapPassed", { ids: Schema.Array(Schema.String), delivery: Schema.String, mode: Mode, at: Schema.Number })
@@ -399,7 +400,9 @@ const settle = (state: State, command: typeof Settle.Type): ReadonlyArray<Event>
     onSome: (handle): ReadonlyArray<Event> => {
       // Only a call can answer with work still running; a land's end is its own.
       if (command.disposition === "started") return when(handle.kind === "call", Handed.make({ id: command.id, to: command.to ?? "" }))
-      return [Settled.make({ id: command.id, disposition: command.disposition, at: command.at, ...Struct.pick(command, ["awaited"]) })]
+      // Only a success is routine, and an end that is not says nothing of how the row was opened.
+      const quiet = command.routine === true && command.disposition === "succeeded"
+      return [Settled.make({ id: command.id, disposition: command.disposition, at: command.at, ...Struct.pick(command, ["awaited", ...Arr.filter(["routine" as const], () => quiet)]) })]
     },
   })
 
@@ -642,7 +645,7 @@ const changedBy = (state: State, event: Event): State =>
     Settled: (settled) =>
       edited(moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))), settled.id, (handle) => ({
         ...Option.getOrElse(Option.map(Option.liftPredicate(handle, () => settled.disposition !== "lost"), untracked), () => handle),
-        ...Struct.pick(settled, ["awaited"]),
+        ...Struct.pick(settled, ["awaited", "routine"]),
       })),
     TurnEnded: ({ ids, at }) => ids.reduce((next, id) => edited(next, id, (handle) => ({ ...handle, ended: at })), state),
     CapPassed: ({ ids, delivery, mode, at }) =>
@@ -1109,6 +1112,8 @@ export const SettleAsk = Schema.Struct({
   record: Schema.optionalKey(Schema.Json),
   /** A cell waited on the handle (H13). */
   awaited: Schema.optionalKey(Schema.Boolean),
+  /** True: this success is routine (a cell that printed nothing since its turn, has no value and called only routine tools): it starts no turn (H13). */
+  routine: Schema.optionalKey(Schema.Boolean),
 })
 export const HandleAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
 export const SessionAsk = Schema.Struct({ sessionID: Schema.String })

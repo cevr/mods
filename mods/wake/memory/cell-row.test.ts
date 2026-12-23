@@ -186,4 +186,41 @@ describe("a running cell's row", () => {
       expect(w.handles.size).toBe(0)
     }).pipe(Effect.scoped),
   )
+
+  it.effect("H13: a cell whose end is routine is a notice that starts no turn; one that said something, failed or was awaited wakes once", () =>
+    Effect.gen(function* () {
+      const { w, registry } = yield* started
+      const resumed = () => (w.sessions.inboxes.get(SES) ?? []).map((each) => each.resume)
+      const ends = [
+        { ...ended("quiet", "succeeded"), routine: true },
+        ended("said", "succeeded", Option.some("the rest")),
+        { ...ended("failed", "failed"), routine: true },
+        { ...ended("awaited", "succeeded"), routine: true, awaited: true },
+      ]
+      for (const end of ends) {
+        yield* registry.open(cell(end.id))
+        yield* registry.settle(end)
+        yield* told
+      }
+      expect(resumed()).toEqual([false, true, true, true])
+      expect(w.handles.size).toBe(0)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("H13: the cap letter wakes for a running cell and names it; its routine end later starts no turn", () =>
+    Effect.gen(function* () {
+      const { w, registry } = yield* started
+      w.turns.set(SES, 1)
+      yield* registry.open(cell("c1"))
+      w.turns.clear()
+      yield* registry.ended(SES, 2)
+      yield* TestClock.adjust(Handles.CAP_MS + 2)
+      expect(texts(w)).toHaveLength(1)
+      expect(texts(w)[0]).toContain("- c1 call continuation `Start the run`: still running after 10 min")
+      yield* registry.settle({ ...ended("c1", "succeeded"), routine: true })
+      yield* told
+      expect((w.sessions.inboxes.get(SES) ?? []).map((each) => each.resume)).toEqual([true, false])
+      expect(w.handles.size).toBe(0)
+    }).pipe(Effect.scoped),
+  )
 })

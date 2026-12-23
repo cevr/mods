@@ -590,7 +590,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             ),
           settle: (input) =>
             Schema.decodeUnknownEffect(Handles.SettleAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited"]) })),
+              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited", "routine"]) })),
               Effect.as({ settled: true }),
               Effect.orElseSucceed(() => ({ settled: false })),
             ),

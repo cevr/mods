@@ -131,6 +131,8 @@ export interface Ending {
   readonly to: Option.Option<string>
   /** A cell waited on it (handle.ts H13). */
   readonly awaited?: boolean
+  /** True: this success is routine, whatever its row was opened as (handle.ts H13). */
+  readonly routine?: boolean
   /** The call's end as its kernel call's record has it, which its letter carries (handle.ts `Told.record`). */
   readonly record?: Option.Option<Schema.Json>
 }
@@ -477,7 +479,7 @@ export const layer = (config: Config) =>
               for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed" || (ending.outcome === "lost" && Handles.isCell(handle))) keep(handle.id, handle.session, ending.outcome, value)
             for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
               for (const record of Option.toArray(Option.flatten(Option.fromUndefinedOr(ending.record)))) records.set(handle.id, { session: handle.session, record })
-            const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited"]) })
+            const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited", "routine"]) })
             yield* run(Option.match(ending.to, { onNone: () => settle, onSome: (to) => ({ ...settle, to }) }))
           }),
         get: (sessionID, id) =>
