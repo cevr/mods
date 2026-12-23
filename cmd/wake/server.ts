@@ -75,6 +75,7 @@ import { type Latched, LatchAsk } from "@dotfiles/opencode-wake/latch"
 import { type Backstop, Changes, type Checks, Courier, type Opener, Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
 import type { JobRecord } from "@dotfiles/opencode-wake/job"
 import type { Letter } from "@dotfiles/opencode-wake/message"
+import { omittedNotice, viewOf } from "../../mods/kernel/output.ts"
 import { isoOf, makeSequencer } from "../../mods/log-view/envelope.ts"
 import type { JobEndRecord } from "../../mods/log-view/record.ts"
 import {
@@ -130,6 +131,12 @@ export const SCRIPT = fileURLToPath(new URL("./backstop.ts", import.meta.url))
  * `namedBy`), and the job ends on the code it started with.
  */
 export const JOB_SCRIPT = fileURLToPath(new URL("./job.ts", import.meta.url))
+
+/** An answer's own cut, at `chars`. One the kernel cut already has its notice beyond them, and is not cut again. */
+const viewWithin = (chars: number) => {
+  const cutAlready = chars + omittedNotice(Number.MAX_SAFE_INTEGER).length
+  return (text: string) => Option.getOrElse(Option.liftPredicate(text, (whole) => whole.length <= cutAlready), () => viewOf(text, chars))
+}
 
 const bunOf = (options: Options, home: string) => options.bun ?? Bun.which("bun") ?? path.join(home, ".bun", "bin", "bun")
 
@@ -578,13 +585,19 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         .register(Handles.HANDLES, {
           open: (input) =>
             Schema.decodeUnknownEffect(Handles.OpenAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt"]) })),
+              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt", "line", "lines", "call"]) })),
               Effect.map((opened) => ({ opened })),
               Effect.orElseSucceed(() => ({ opened: false })),
             ),
+          line: (input) =>
+            Schema.decodeUnknownEffect(Handles.LineAsk)(input).pipe(
+              Effect.flatMap(registry.line),
+              Effect.map((written) => ({ written })),
+              Effect.orElseSucceed(() => ({ written: false })),
+            ),
           settle: (input) =>
             Schema.decodeUnknownEffect(Handles.SettleAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited"]) })),
+              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited", "routine"]), ...Option.match(Option.fromUndefinedOr(ask.viewChars), { onNone: () => ({}), onSome: (chars) => ({ view: viewWithin(chars) }) }) })),
               Effect.as({ settled: true }),
               Effect.orElseSucceed(() => ({ settled: false })),
             ),

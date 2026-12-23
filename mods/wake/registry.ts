@@ -15,7 +15,7 @@
 //   epoch, or a server that no longer runs. Nothing else retires a call, and no timer does.
 // - A call's value is kept in this instance's memory only (at most VALUE_BYTES each and SESSION_BYTES
 //   per session; past that it reads `Unavailable`), never in the store. Its letter carries it when its JSON is
-//   at most VALUE_CHARS (handle.ts), else says how long it is and how to read it.
+//   at most VALUE_CHARS (handle.ts), else says how long it is and how to read it; a running cell's, whole.
 //
 // - What a call started: each shell the host reports created (`seen`) for a session's open call that runs
 //   that command, started after the call did, is recorded on the call's handle with its pid and the OS's
@@ -25,6 +25,9 @@
 //   gets TERM on its group, then KILL after GRACE_MS; any guard failing leaves it alone. The letter of a lost
 //   call waits for its reap and says what it found. A reap owed by a server that went is done at the next
 //   start. A shell the host still reports itself is never on a lost handle's record, so it is never touched.
+//
+// - A running cell's row (handle.ts `isCell`) goes with the delivery of its letter, or its stop. A value it ended with
+//   stays in this instance's memory like any call's, so `get` still reads it; after a restart its id is unknown.
 //
 // The registry opens only `call` and `land` (H8): no path here sends for an entry, a shell or a subagent.
 import { Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Predicate, Ref, Schema, Semaphore, Struct } from "effect"
@@ -114,6 +117,10 @@ export interface Opening {
   /** What a call ran, and when it started: its letter names both. */
   readonly note?: string
   readonly startedAt?: number
+  /** A running cell's row: the line it stands in, its last line, and the call it waits on (handle.ts `Handle.line`). */
+  readonly line?: number
+  readonly lines?: number
+  readonly call?: string
 }
 
 /** What settling a handle says: how it ended, what it answered, and for a `started` end what it started. */
@@ -124,6 +131,10 @@ export interface Ending {
   readonly to: Option.Option<string>
   /** A cell waited on it (handle.ts H13). */
   readonly awaited?: boolean
+  /** True: this success is routine, whatever its row was opened as (handle.ts H13). */
+  readonly routine?: boolean
+  /** Bounds a running cell's value (its text, or its JSON) as an answer is bounded: its letter carries what this leaves. */
+  readonly view?: (text: string) => string
   /** The call's end as its kernel call's record has it, which its letter carries (handle.ts `Told.record`). */
   readonly record?: Option.Option<Schema.Json>
 }
@@ -133,6 +144,8 @@ export class Registry extends Context.Service<
   {
     /** Record a handle of this instance's; whether it was opened (not for a deleted session, nor an id opened before). Committed when this returns (H11). */
     readonly open: (opening: Opening) => Effect.Effect<boolean>
+    /** The open cell `id` is about to run `line`: whether its row says so, stored when this returns. False: the row is not open, and the line must not run. */
+    readonly line: (at: { readonly id: string; readonly line: number; readonly call?: string }) => Effect.Effect<boolean>
     /** The handle's end, once (H3); its letter follows by the claim's rule. */
     readonly settle: (ending: Ending) => Effect.Effect<void>
     /** The session's turn ended at `at`: the caps of the batches its turns left start (H12). */
@@ -176,8 +189,8 @@ export const layer = (config: Config) =>
       const me = ownerOf(config.server, config.location, epoch)
       /** Sessions deleted while this instance ran. */
       const gone = yield* Ref.make<ReadonlySet<string>>(new Set())
-      /** Each settled call's value, by handle id, with its session and size. */
-      const values = new Map<string, { readonly session: string; readonly value: Schema.Json; readonly bytes: number }>()
+      /** Each settled call's value, by handle id, with its session, its end and size: a told cell's is read here once its row is gone. */
+      const values = new Map<string, { readonly session: string; readonly disposition: Handles.Disposition; readonly value: Schema.Json; readonly bytes: number }>()
       /** The bytes `values` holds of each session. */
       const bytesHeld = new Map<string, number>()
       /** Each settled call's record (`Ending.record`), by handle id, with its session, until its letter carries it. */
@@ -208,7 +221,7 @@ export const layer = (config: Config) =>
               else if (!Option.exists(was, (handle) => handle === is.value)) yield* store.writeHandle(is.value)
             }
             yield* Ref.set(gone, after.gone)
-            return { events, after }
+            return { events, before, after }
           }),
         )
 
@@ -304,7 +317,7 @@ export const layer = (config: Config) =>
         })
 
       /** What the events of a command call for: the claims of what settled, and the work of what was cancelled. */
-      const act = (events: ReadonlyArray<Handles.Event>) =>
+      const act = (events: ReadonlyArray<Handles.Event>, before: Handles.State) =>
         Effect.gen(function* () {
           const settled = new Set<string>()
           const ended: Array<string> = []
@@ -312,8 +325,8 @@ export const layer = (config: Config) =>
           for (const event of events) {
             if (endsHandle(event)) Option.map(Handles.handleIn(state, event.id), (handle) => settled.add(handle.session))
             if (event._tag === "Cancelled") ended.push(event.id)
-            // A stopped call counts as settled for its batch (H12).
-            if (event._tag === "Cancelled") Option.map(Handles.handleIn(state, event.id), (handle) => settled.add(handle.session))
+            // A stopped call counts as settled for its batch (H12); a stopped cell's row is gone already.
+            if (event._tag === "Cancelled") Option.map(Handles.handleIn(before, event.id), (handle) => settled.add(handle.session))
           }
           if (ended.length > 0) yield* cancelled(ended)
           for (const session of settled) yield* schedule(session)
@@ -321,7 +334,7 @@ export const layer = (config: Config) =>
           if (Handles.owedReaps(state).length > 0) yield* FiberSet.run(later, reap)
         })
 
-      const run = (command: Handles.Command) => transact(command).pipe(Effect.tap(({ events }) => act(events)))
+      const run = (command: Handles.Command) => transact(command).pipe(Effect.tap(({ events, before }) => act(events, before)))
 
       /** The recorded process as it is now: alive, its own group's leader and started when recorded; else none. */
       const confirmed = (process: Handles.Process) =>
@@ -395,13 +408,32 @@ export const layer = (config: Config) =>
         return Option.match(Option.fromUndefinedOr(records.get(told.id)), { onNone: () => valued, onSome: (kept) => ({ ...valued, record: kept.record }) })
       }
 
+      /** What a cell's letter carries of its value: `view` bounds it; a value within the bound stays as it is. */
+      const viewed = (ending: Ending, value: Schema.Json): Schema.Json => {
+        const text = Option.getOrElse(Option.orElse(Option.liftPredicate(value, Predicate.isString), () => encodedLength(value)), () => "")
+        const view = Option.getOrElse(Option.fromNullishOr(ending.view), () => (whole: string) => whole)
+        return Option.getOrElse(Option.liftPredicate(view(text), (shown) => shown !== text), () => value)
+      }
+
+      /** Room for `bytes` more of a session's values: those of its told cells go, oldest first, since their letters carried them. */
+      const makeRoom = (state: Handles.State, session: string, bytes: number) => {
+        for (const [id, kept] of values) {
+          const held = bytesHeld.get(session) ?? 0
+          if (held + bytes <= SESSION_BYTES) return
+          if (kept.session !== session || Option.isSome(Handles.handleIn(state, id))) continue
+          values.delete(id)
+          bytesHeld.set(session, held - kept.bytes)
+        }
+      }
+
       /** Keep a call's value for `get`, within the bounds; a value past them reads `Unavailable`. */
-      const keep = (id: string, session: string, value: Schema.Json) => {
+      const keep = (state: Handles.State, id: string, session: string, disposition: Handles.Disposition, value: Schema.Json) => {
         const bytes = Option.getOrElse(Option.map(encodedLength(value), (text) => text.length), () => VALUE_BYTES + 1)
+        makeRoom(state, session, bytes)
         const held = bytesHeld.get(session) ?? 0
         if (bytes > VALUE_BYTES || held + bytes > SESSION_BYTES) return
         const replaced = Option.getOrElse(Option.map(Option.fromUndefinedOr(values.get(id)), (kept) => kept.bytes), () => 0)
-        values.set(id, { session, value, bytes })
+        values.set(id, { session, disposition, value, bytes })
         bytesHeld.set(session, held + bytes - replaced)
       }
 
@@ -427,6 +459,13 @@ export const layer = (config: Config) =>
         }
       }
 
+      /** A told cell whose row is gone: its end and its value, while this instance keeps them. */
+      const toldCell = (session: string, id: string): Handles.Reading =>
+        Option.match(Option.filter(Option.fromUndefinedOr(values.get(id)), (kept) => kept.session === session), {
+          onNone: () => ({ state: "unknown" }),
+          onSome: ({ disposition, value }) => ({ state: "settled", disposition, value }),
+        })
+
       const ofSession = (sessionID: string) => Effect.map(current, (state) => Handles.handlesOf(state, sessionID))
 
       // This instance's end retires its own open calls: they may have run, and are never run again.
@@ -443,28 +482,33 @@ export const layer = (config: Config) =>
             // A call opened while a turn runs is in that turn's batch (H12).
             const turn = yield* Option.match(Option.filter(Option.fromUndefinedOr(config.turn), () => opening.kind === "call"), { onNone: () => Effect.succeedNone, onSome: (read) => read(opening.sessionID) })
             const open = {
-              ...Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["routine", "note", "startedAt"]) }),
+              ...Handles.Open.make({ id: opening.id, session: opening.sessionID, kind: opening.kind, owner: me, ...Struct.pick(opening, ["routine", "note", "startedAt", "line", "lines", "call"]) }),
               ...Option.match(turn, { onNone: () => ({}), onSome: (started) => ({ turn: started }) }),
             }
             const { events } = yield* transact(Option.match(opening.tool, { onNone: () => open, onSome: (tool) => ({ ...open, tool }) }))
             if (events.length > 0) yield* offerSeen(opening.sessionID)
             return events.length > 0
           }),
+        line: (at) =>
+          transact(Handles.Line.make(at)).pipe(
+            Effect.map(({ after }) => Option.exists(Handles.handleIn(after, at.id), (handle) => handle.phase._tag === "Open" && handle.line === at.line)),
+          ),
         settle: (ending) =>
           Effect.gen(function* () {
             const state = yield* current
             for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
-              for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed") keep(handle.id, handle.session, value)
+              for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed" || (ending.outcome === "lost" && Handles.isCell(handle)))
+                keep(state, handle.id, handle.session, ending.outcome, Option.match(Option.liftPredicate(handle, Handles.isCell), { onNone: () => value, onSome: () => viewed(ending, value) }))
             for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
               for (const record of Option.toArray(Option.flatten(Option.fromUndefinedOr(ending.record)))) records.set(handle.id, { session: handle.session, record })
-            const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited"]) })
+            const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited", "routine"]) })
             yield* run(Option.match(ending.to, { onNone: () => settle, onSome: (to) => ({ ...settle, to }) }))
           }),
         get: (sessionID, id) =>
           Effect.gen(function* () {
             yield* retireDead(Option.some(sessionID))
             const found = Option.filter(Handles.handleIn(yield* current, id), (handle) => handle.session === sessionID)
-            return Option.match(found, { onNone: (): Handles.Reading => ({ state: "unknown" }), onSome: readingOf })
+            return Option.match(found, { onNone: () => toldCell(sessionID, id), onSome: readingOf })
           }),
         list: (sessionID) => retireDead(Option.some(sessionID)).pipe(Effect.andThen(ofSession(sessionID))),
         cancel: (sessionID, id) =>

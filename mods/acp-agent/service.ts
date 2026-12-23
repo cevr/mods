@@ -173,9 +173,10 @@ export class Cells extends Context.Service<
  * the words it carries (a reply's are its text parts, which the session keeps through a restart) and, for a reply whose
  * step ended, how it finished (the host's `finish`). A reply a restart cut keeps the words agy had streamed, and the
  * host settles its step as interrupted (finish "error") or leaves it unfinished (none). A host notice names its kind
- * (`notice`, the message's `metadata.notice`): the host's restart notice is RESTART_NOTICE.
+ * (`notice`, the message's `metadata.notice`): the host's restart notice is RESTART_NOTICE. `ended`: the
+ * message's own fields say it tells the end of the session's background work (the handle registry's letter).
  */
-export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String), finish: Schema.optionalKey(Schema.String), notice: Schema.optionalKey(Schema.String) })
+export const SessionMessage = Schema.Struct({ type: Schema.String, text: Schema.optionalKey(Schema.String), finish: Schema.optionalKey(Schema.String), notice: Schema.optionalKey(Schema.String), ended: Schema.optionalKey(Schema.Boolean) })
 export type SessionMessage = typeof SessionMessage.Type
 
 /**

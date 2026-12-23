@@ -63,19 +63,19 @@ export const CUT_OFF = "Your previous attempt at this turn was cut off (agy stop
  */
 const BACKGROUND_RESULT = /<background-result\b[^>]*>[\s\S]*?<\/background-result>/g
 
-/** The handle registry's letter (mods/wake/handle.ts `HANDLES_LETTER`, kept in step by hand: this domain imports no other mod): its first line, with its counts and what still runs at the cap, then each line it names. */
-const HANDLES_LETTER = /^\d+ handles? settled(?:: [^.\n]*)?(?:; \d+ still running after [^.\n]*)?\. Read each with `await tools\.handles\.get\(id\)`\.(?:\n(?:- |… and )[^\n]*)*/gm
-
-/** Whether a turn's prompt carries no task, only the harness's notices of work already done. */
+/**
+ * Whether a turn's prompt carries no task, only background results. The registry's letter is never in one: the host's
+ * prompt is the session's user messages alone (runner/llm.ts `turnInput`), so a letter is known by its message (`SessionMessage.ended`).
+ */
 export const noticesOnly = (prompt: string): boolean =>
-  prompt.replace(BACKGROUND_RESULT, "").replace(HANDLES_LETTER, "").trim() === ""
+  prompt.replace(BACKGROUND_RESULT, "").trim() === ""
 
 /** The words a message carries: a user's task, a notice, or the reply an assistant wrote. */
 const wordsOf = (message: SessionMessage): string => Option.getOrElse(Option.fromUndefinedOr(message.text), () => "")
 
 /** A message that is one of the harness's notices of the worker's own background work ending (never the restart notice). */
 const isNotice = (message: SessionMessage): boolean =>
-  message.type !== "assistant" && message.notice !== RESTART_NOTICE && wordsOf(message).trim() !== "" && noticesOnly(wordsOf(message))
+  message.type !== "assistant" && message.notice !== RESTART_NOTICE && wordsOf(message).trim() !== "" && (message.ended === true || noticesOnly(wordsOf(message)))
 
 /**
  * What a session's own messages say its turn is: the task to run on agy, the results to give it, or the reply a period

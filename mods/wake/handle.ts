@@ -9,8 +9,13 @@
 // (H9), and the batch's later letter names those by id only. A handle opened outside a turn keeps the window (H6).
 // H13 (owner's context audit, 2026-12-21): the success of a routine call (a queue update, a message sent) that no cell
 // waited on starts no turn. It is told at once as a notice, which the session's next request reads, whether its batch
-// is whole or not; it joins a letter that wakes for another handle when one is due then. Its failure, its loss and its
+// is whole or not (a running cell is known routine only by its end, `Settle.routine`: until then a cap names it as any
+// other); it joins a letter that wakes for another handle when one is due then. Its failure, its loss and its
 // end once a cell waited on it are told as any other handle's.
+// A running cell (mods/kernel/CELL-OUTLIVES-TURN.md) is a `call` row opened with the line it stands at. `Line` moves it,
+// stored before that line runs, so a server that died left a row that names the lines not run. Its row goes once its
+// letter is known to have reached the session, or once it is stopped (model: mods/wake/CellRow.tla); a row with no line
+// keeps the rules it was opened under, and stays.
 // Model: mods/wake/TurnBatch.tla. Every change
 // goes through `Handles`: decide is pure and reads time only from its commands, evolve copies what the
 // events carry. The registry delivers only its own two kinds; every other kind an agent lists has its own
@@ -18,7 +23,7 @@
 //
 // Held trace for trace to the reference model of the run (kernel-wake `acceptance/reference.ts`).
 import type { Decider } from "@dotfiles/decider/decider"
-import { Array as Arr, DateTime, Effect, HashMap, HashSet, Match, Option, Order, Schema, Struct, type Types } from "effect"
+import { Array as Arr, DateTime, Effect, HashMap, HashSet, Match, Option, Order, Result, Schema, Struct, type Types } from "effect"
 import type { Letter } from "./message.ts"
 import { dueOf, type Entry } from "./wake.ts"
 
@@ -123,7 +128,7 @@ export const Handle = Schema.Struct({
   owner: Schema.String,
   /** The tool a call ran, as its letter names it. */
   tool: Schema.optionalKey(Schema.String),
-  /** A call of a routine tool (mods/kernel/routine.ts), as its opener said: its success nobody awaited starts no turn (H13). */
+  /** A call of a routine tool (mods/kernel/routine.ts), as its opener said, or a cell its end showed to be quiet: its success nobody awaited starts no turn (H13). */
   routine: Schema.optionalKey(Schema.Boolean),
   /** A cell waited on it before it settled: its end wakes the session whatever its tool (H13). */
   awaited: Schema.optionalKey(Schema.Boolean),
@@ -140,6 +145,12 @@ export const Handle = Schema.Struct({
   processes: Schema.optionalKey(Schema.Array(Process)),
   /** What its reap found, once it was lost or cancelled with processes. */
   reaped: Schema.optionalKey(Reap),
+  /** A running cell's row: the source line of the top-level statement it stands in, stored before that line runs. A row with none is no cell's. */
+  line: Schema.optionalKey(Schema.Number),
+  /** The cell's last source line. */
+  lines: Schema.optionalKey(Schema.Number),
+  /** The call that line waits on, as its letter names it (`tools.slow`). */
+  call: Schema.optionalKey(Schema.String),
   phase: Phase,
 })
 export type Handle = typeof Handle.Type
@@ -162,8 +173,13 @@ export interface State {
 
 // ── Commands ──
 
-export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number) })
-export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String), awaited: Schema.optionalKey(Schema.Boolean) })
+/** Where a running cell stands, as its opener says it. */
+const Place = { line: Schema.optionalKey(Schema.Number), lines: Schema.optionalKey(Schema.Number), call: Schema.optionalKey(Schema.String) }
+
+export const Open = Schema.TaggedStruct("Open", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number), ...Place })
+/** The open cell `id` is about to run line `line`; `call`: what that line waits on. */
+export const Line = Schema.TaggedStruct("Line", { id: Schema.String, line: Schema.Number, call: Schema.optionalKey(Schema.String) })
+export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposition: Outcome, at: Schema.Number, to: Schema.optionalKey(Schema.String), awaited: Schema.optionalKey(Schema.Boolean), routine: Schema.optionalKey(Schema.Boolean) })
 /** The session's turn ended at `at` (its execution's end): the caps of the batches its turns left start (H12). */
 export const End = Schema.TaggedStruct("End", { session: Schema.String, at: Schema.Number })
 /** Take every settled, unclaimed handle of the session into one letter under `delivery`; `busy`: a turn of the session runs now (H9). */
@@ -187,6 +203,7 @@ export const Reaping = Schema.TaggedStruct("Reaping", { id: Schema.String, outco
 
 export type Command =
   | typeof Open.Type
+  | typeof Line.Type
   | typeof Settle.Type
   | typeof End.Type
   | typeof Claim.Type
@@ -202,8 +219,9 @@ export type Command =
 
 // ── Events ──
 
-export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number) })
-export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number, awaited: Schema.optionalKey(Schema.Boolean) })
+export const Opened = Schema.TaggedStruct("Opened", { id: Schema.String, session: Schema.String, kind: Kind, owner: Schema.String, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), turn: Schema.optionalKey(Schema.Number), ...Place })
+export const Lined = Schema.TaggedStruct("Lined", { id: Schema.String, line: Schema.Number, call: Schema.optionalKey(Schema.String) })
+export const Settled = Schema.TaggedStruct("Settled", { id: Schema.String, disposition: Disposition, at: Schema.Number, awaited: Schema.optionalKey(Schema.Boolean), routine: Schema.optionalKey(Schema.Boolean) })
 export const TurnEnded = Schema.TaggedStruct("TurnEnded", { ids: Schema.Array(Schema.String), at: Schema.Number })
 /** The open calls `ids` were named still running in the cap letter `delivery`. */
 export const CapPassed = Schema.TaggedStruct("CapPassed", { ids: Schema.Array(Schema.String), delivery: Schema.String, mode: Mode, at: Schema.Number })
@@ -219,6 +237,7 @@ export const Reaped = Schema.TaggedStruct("Reaped", { id: Schema.String, outcome
 
 export type Event =
   | typeof Opened.Type
+  | typeof Lined.Type
   | typeof Settled.Type
   | typeof TurnEnded.Type
   | typeof CapPassed.Type
@@ -270,6 +289,12 @@ const letterBy = (delivery: string) => `letter ${delivery}`
 /** Whether anything is still owed of the handle: its end, its letter, its reap or its cap's letter. Any other is at rest. */
 const isLive = (handle: Handle) =>
   isOpen(handle) || handle.phase._tag === "Settled" || handle.phase._tag === "Claimed" || owesReap(handle) || Option.exists(Option.fromNullishOr(handle.capped), (capped) => capped.state !== "sent")
+
+/** Whether the row is a running cell's: it was opened with a line. */
+export const isCell = (handle: Handle) => Option.isSome(Option.fromNullishOr(handle.line))
+
+/** Whether the row goes: a cell's, once nothing is owed of it (its letter reached the session, or it was stopped). No other row does. */
+const isOver = (handle: Handle) => isCell(handle) && !isLive(handle)
 
 /** The groups the handle is in: all that is asked of many handles at once is asked of one of these. */
 const groupsOf = (handle: Handle): ReadonlyArray<string> => {
@@ -375,7 +400,9 @@ const settle = (state: State, command: typeof Settle.Type): ReadonlyArray<Event>
     onSome: (handle): ReadonlyArray<Event> => {
       // Only a call can answer with work still running; a land's end is its own.
       if (command.disposition === "started") return when(handle.kind === "call", Handed.make({ id: command.id, to: command.to ?? "" }))
-      return [Settled.make({ id: command.id, disposition: command.disposition, at: command.at, ...Struct.pick(command, ["awaited"]) })]
+      // Only a success is routine, and an end that is not says nothing of how the row was opened.
+      const quiet = command.routine === true && command.disposition === "succeeded"
+      return [Settled.make({ id: command.id, disposition: command.disposition, at: command.at, ...Struct.pick(command, ["awaited", ...Arr.filter(["routine" as const], () => quiet)]) })]
     },
   })
 
@@ -492,6 +519,11 @@ const idsWhere = (state: State, group: string, pick: (handle: Handle) => boolean
 const decide = (state: State, command: Command): ReadonlyArray<Event> =>
   Match.valueTags(command, {
     Open: (open) => when(!state.gone.has(open.session) && !HashMap.has(state.handles, open.id), Opened.make(Struct.omit(open, ["_tag"]))),
+    Line: (at) =>
+      when(
+        Option.exists(find(state, at.id), (handle) => isOpen(handle) && isCell(handle) && !(handle.line === at.line && handle.call === at.call)),
+        Lined.make(Struct.omit(at, ["_tag"])),
+      ),
     Settle: (command) => settle(state, command),
     Claim: (command) => claim(state, command),
     End: ({ session, at }) => {
@@ -570,6 +602,7 @@ const edited = (state: State, id: string, change: (handle: Handle) => Handle): S
 export const touched = (state: State, event: Event): ReadonlyArray<string> =>
   Match.valueTags(event, {
     Opened: ({ id }) => [id],
+    Lined: ({ id }) => [id],
     Settled: ({ id }) => [id],
     TurnEnded: ({ ids }) => ids,
     CapPassed: ({ ids }) => ids,
@@ -594,15 +627,25 @@ const untracked = (handle: Handle): Handle => Struct.omit(handle, ["processes"])
 const capState = (handle: Handle, pick: (capped: Capped) => boolean, next: Capped["state"]): Handle =>
   Option.match(Option.filter(Option.fromNullishOr(handle.capped), pick), { onNone: () => handle, onSome: (capped) => ({ ...handle, capped: { ...capped, state: next } }) })
 
-/** Total. */
-const evolve = (state: State, event: Event): State =>
+/** Total. A cell's row that nothing is owed of any more goes with the event that ended it. */
+const evolve = (state: State, event: Event): State => {
+  const next = changedBy(state, event)
+  return touched(state, event)
+    .filter((id) => Option.exists(find(next, id), isOver))
+    .reduce(dropped, next)
+}
+
+/** The state with what the event says of its handles. */
+const changedBy = (state: State, event: Event): State =>
   Match.valueTags(event, {
     Opened: (opened) => put(state, { version: 1, ...fieldsOf(opened), phase: OPEN }),
+    // The earlier line's call goes with it.
+    Lined: (lined) => edited(state, lined.id, (handle) => ({ ...Struct.omit(handle, ["call"]), ...Struct.pick(lined, ["line", "call"]) })),
     // A call that ended by itself leaves its processes to whoever reports them (its tool, or the fork's job): no record stays.
     Settled: (settled) =>
       edited(moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))), settled.id, (handle) => ({
         ...Option.getOrElse(Option.map(Option.liftPredicate(handle, () => settled.disposition !== "lost"), untracked), () => handle),
-        ...Struct.pick(settled, ["awaited"]),
+        ...Struct.pick(settled, ["awaited", "routine"]),
       })),
     TurnEnded: ({ ids, at }) => ids.reduce((next, id) => edited(next, id, (handle) => ({ ...handle, ended: at })), state),
     CapPassed: ({ ids, delivery, mode, at }) =>
@@ -768,13 +811,19 @@ export const unclaimedSessions = (state: State): ReadonlyArray<string> =>
 
 // ── The letter ──
 
-/** A letter's text is at most this long (about 500 tokens); its metadata at most `METADATA_CHARS`. */
+/** A letter's `metadata.source`: how a reader knows one, never by its text. */
+export const LETTER_SOURCE = "handles"
+
+/** A letter's text is at most this long (about 500 tokens), its cells' values beside it; its metadata at most `METADATA_CHARS`. */
 export const LETTER_CHARS = 2_000
 export const METADATA_CHARS = 4_000
 /** A letter names this many handles, a line each, then how many more. */
 export const LETTER_LINES = 8
 const TOOL_CHARS = 40
-/** A call's value is in its letter when its JSON is at most this long; a longer one is read with `tools.handles.get`. */
+/**
+ * A call's value is in its letter when its JSON is at most this long; a longer one is read with `tools.handles.get`. A
+ * cell's is always whole: its letter is the rest of its answer, and its row goes with it.
+ */
 export const VALUE_CHARS = 200
 
 /** One settled handle, as a letter names it, with its call's value (its JSON) when the registry still holds it. */
@@ -792,6 +841,10 @@ export interface Told {
   readonly reaped?: Reap
   /** Its call's value as JSON, when it is kept. */
   readonly value?: string
+  /** A cell's: where it stood (`Handle.line`), its last line, and what that line waited on. */
+  readonly line?: number
+  readonly lines?: number
+  readonly call?: string
   /**
    * Its call's end as the cut kernel call's record would have had it (mods/kernel/operations.ts `Operation`), when
    * kept: the letter's metadata carries it, and the transcript reads it as that call's completion.
@@ -828,18 +881,104 @@ const REAPS = {
   none: "it may have run",
 } satisfies Record<Reap | "none", string>
 
+/** Where a cell stood when it was lost, and what the call it waited on answered, as text, when it is known. */
+export interface Stood {
+  readonly line: number
+  readonly lines?: number
+  readonly call?: string
+  readonly answered?: string
+}
+
+/** `line 3 (tools.slow)`. */
+const placeOf = (stood: Stood) => `line ${stood.line}${Option.getOrElse(Option.map(Option.fromNullishOr(stood.call), (call) => ` (${call.slice(0, TOOL_CHARS)})`), () => "")}`
+
+/** `; lines 4 to 9 did not run`; nothing when the cell stood in its last line. */
+const unrunOf = (stood: Stood) =>
+  Option.match(Option.fromNullishOr(stood.lines), {
+    onNone: () => "; the lines after it did not run",
+    onSome: (last) => {
+      if (last <= stood.line) return ""
+      if (last === stood.line + 1) return `; line ${last} did not run`
+      return `; lines ${stood.line + 1} to ${last} did not run`
+    },
+  })
+
+/**
+ * What a lost cell's end says: `stopped in line 3 (tools.slow), which may have run in part; lines 4 to 9 did not run;
+ * the call answered: …`. The value a lost cell is settled with; the registry says the same from the row when no one
+ * settled it (its server was killed).
+ */
+export const lostCell = (stood: Stood): string => {
+  const answered = Option.match(Option.fromNullishOr(stood.answered), {
+    onNone: () => Arr.filter(["; what the call answered is not known"], () => Option.isSome(Option.fromNullishOr(stood.call))).join(""),
+    onSome: (answer) => `; the call answered: ${answer}`,
+  })
+  return `stopped in ${placeOf(stood)}, which may have run in part${unrunOf(stood)}${answered}`
+}
+
+const decodeText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.String))
+
+/** Where a told cell stood; none for a handle that is no cell's. */
+const stoodOf = (told: Told): Option.Option<Stood> => Option.map(Option.fromNullishOr(told.line), (line) => ({ line, ...Struct.pick(told, ["lines", "call"]) }))
+
+/** What a cell's value says, whole: a text as it is, anything else as its JSON; none when it says nothing. */
+const saidOf = (told: Told): Option.Option<string> =>
+  Option.filter(Option.map(Option.fromNullishOr(told.value), (json) => Option.getOrElse(decodeText(json), () => json)), (text) => text.trim() !== "")
+
+/** One cell in its letter: its line, which counts to the letter's bound, and the line with what the cell said, which does not. */
+interface CellEntry {
+  readonly bare: string
+  readonly whole: string
+}
+
+/** `line`, then `after`, with what the cell said: beside it when it is one short line, else below it, indented. */
+const withSaid = (line: string, after: string, said: string): CellEntry => {
+  const bare = `${line}${after}`
+  if (said.length <= VALUE_CHARS && !said.includes("\n")) return { bare, whole: `${line}: ${said}${after}` }
+  return { bare, whole: `${bare}:\n${said.trimEnd().replace(/^(?=.)/gm, "  ")}` }
+}
+
+/** A cell as its letter names it. One lost with no words of its own has its row's: its server went. */
+const cellOf = (told: Told, stood: Stood): CellEntry => {
+  const lost = told.disposition === "lost"
+  const after = Arr.filter(["; nothing was rerun"], () => lost).join("")
+  return Option.match(saidOf(told), {
+    onNone: () => {
+      const line = `${endedOf(told)}${Arr.filter([`${WORDS.lost[1]}: ${lostCell(stood)}`], () => lost).join("")}${after}`
+      return { bare: line, whole: line }
+    },
+    onSome: (said) => withSaid(endedOf(told), after, said),
+  })
+}
+
+/** A cell in few words, for a letter with no room for its line: a lost one's lines are always said. */
+const briefOf = (told: Told) =>
+  Option.match(Option.filter(stoodOf(told), () => told.disposition === "lost" && Option.isNone(saidOf(told))), {
+    onNone: () => `${told.id.slice(0, TOOL_CHARS)} ${WORDS[told.disposition][0]}`,
+    onSome: (stood) => `${told.id.slice(0, TOOL_CHARS)} lost in ${placeOf(stood)}${unrunOf(stood)}`,
+  })
+const briefCell = (told: Told): CellEntry =>
+  Option.match(saidOf(told), {
+    onNone: () => ({ bare: `- ${briefOf(told)}`, whole: `- ${briefOf(told)}` }),
+    onSome: (said) => withSaid(`- ${briefOf(told)}`, "", said),
+  })
+
 /** A time as the letter writes it: UTC, to the second. */
 const timeOf = (at: number) => DateTime.formatIso(DateTime.makeUnsafe(Math.floor(at / 1000) * 1000)).replace(".000Z", "Z")
 
-/** `- <id> call <tool> \`<what it ran>\` started <time>: lost at <time>: …`; what the opener did not say, it leaves out. */
-const lineOf = (told: Told) => {
+/** `- <id> call <tool> \`<what it ran>\` started <time>: lost at <time>`; what the opener did not say, it leaves out. */
+const endedOf = (told: Told) => {
   const part = <A>(value: Option.Option<A>, shown: (present: A) => string) => Option.getOrElse(Option.map(value, shown), () => "")
   const tool = part(Option.fromNullishOr(told.tool), (name) => ` ${name.slice(0, TOOL_CHARS)}`)
   const note = part(Option.fromNullishOr(told.note), (text) => ` \`${text.replace(/\s+/g, " ").slice(0, NOTE_CHARS)}\``)
   const started = part(Option.fromNullishOr(told.startedAt), (at) => ` started ${timeOf(at)}`)
-  const [word, rest] = WORDS[told.disposition]
+  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${WORDS[told.disposition][0]} at ${timeOf(told.at)}`
+}
+
+/** A handle that is no cell's as its letter names it: how it ended, then its value when it is short. */
+const lineOf = (told: Told) => {
   const after = Arr.filter([`; ${REAPS[Option.getOrElse(Option.fromNullishOr(told.reaped), (): Reap | "none" => "none")]}; nothing was rerun: check what it did`], () => told.disposition === "lost").join("")
-  return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${word} at ${timeOf(told.at)}${rest}${after}${valueOf(told)}`
+  return `${endedOf(told)}${WORDS[told.disposition][1]}${after}${valueOf(told)}`
 }
 
 const counted = (count: number) => {
@@ -866,7 +1005,7 @@ export interface Beside {
 const NOTHING_BESIDE: Beside = { running: [], before: [], stopped: [] }
 
 /** The letter's first line (H12, owner 2026-12-20): how many settled, how many succeeded and failed, what still runs. */
-const headOf = (dispositions: ReadonlyArray<Disposition>, stopped: number, running: number) => {
+const headOf = (dispositions: ReadonlyArray<Disposition>, stopped: number, running: number, whole: boolean) => {
   const total = dispositions.length + stopped
   const count = (word: Disposition) => dispositions.filter((each) => each === word).length
   const extra = [
@@ -876,11 +1015,10 @@ const headOf = (dispositions: ReadonlyArray<Disposition>, stopped: number, runni
   ]
   const counts = Arr.filter([[`: ${count("succeeded")} succeeded`, `${count("failed")} failed`, ...extra].join(", ")], () => total > 0).join("")
   const still = Arr.filter([`; ${running} still running after ${CAP_WORDS}`], () => running > 0).join("")
-  return `${counted(total)} settled${counts}${still}. Read each with \`await tools.handles.get(id)\`.`
+  // A letter of cells says all there is: nothing is left to read by an id.
+  const read = Arr.filter([" Read each with `await tools.handles.get(id)`."], () => !whole).join("")
+  return `${counted(total)} settled${counts}${still}.${read}`
 }
-
-/** Any letter of the registry's, by its first line and the lines it names (one per handle, `… and`, `- `): what a reader that sets notices apart matches. */
-export const HANDLES_LETTER = /^\d+ handles? settled(?:: [^.\n]*)?(?:; \d+ still running after [^.\n]*)?\. Read each with `await tools\.handles\.get\(id\)`\.(?:\n(?:- |… and )[^\n]*)*/gm
 
 /** `- <id> call <tool> \`<what it ran>\` started <time>: still running after 10 min; read it …, stop it …`. */
 const runningLineOf = (running: Running) => {
@@ -893,28 +1031,45 @@ const runningLineOf = (running: Running) => {
 }
 
 /**
- * The one letter of a claim: eight handles a line each (what settled, with each call's value when it is short, then
- * what still runs at the cap), then every other by id (`… and N more: …`), then those of its batch an earlier letter
- * told and those stopped, by id only.
+ * The one letter of a claim. Its cells first, each with its value whole: the letter is the rest of the cell's answer,
+ * and its row goes with it. Then the others, to eight handles a line each (what settled, with each call's value when it
+ * is short, then what still runs at the cap), then every other by id (`… and N more: …`), then those of its batch an
+ * earlier letter told and those stopped, by id only. `LETTER_CHARS` bounds all but the cells' values, which their
+ * settler bounds (`SettleAsk.viewChars`).
  */
 export const letterOf = (handles: ReadonlyArray<Told>, beside: Beside = NOTHING_BESIDE): Letter => {
-  const lines = [...handles.map(lineOf), ...beside.running.map(runningLineOf)]
-  const shownLines = lines.slice(0, LETTER_LINES)
   const shown = handles.slice(0, LETTER_LINES)
-  const rest = [...handles.map((told) => `${told.id.slice(0, TOOL_CHARS)} ${WORDS[told.disposition][0]}`), ...beside.running.map((running) => `${running.id.slice(0, TOOL_CHARS)} still running`)].slice(LETTER_LINES)
   const more = handles.length - shown.length
+  const [cells, calls] = Arr.partition(handles, (told) => Option.match(stoodOf(told), { onNone: () => Result.fail(told), onSome: (stood) => Result.succeed({ told, stood }) }))
+  // A cell with a value has its line whatever their number; one with none may be named by id.
+  const [linedCells, foldedCells] = Arr.partition(cells, (cell, at) => {
+    if (at < LETTER_LINES || Option.isSome(saidOf(cell.told))) return Result.succeed(cell)
+    return Result.fail(cell)
+  })
+  const others = [...calls.map((told) => ({ line: lineOf(told), brief: briefOf(told) })), ...beside.running.map((running) => ({ line: runningLineOf(running), brief: `${running.id.slice(0, TOOL_CHARS)} still running` }))]
+  const room = Math.max(0, LETTER_LINES - linedCells.length)
+  const rest = [...foldedCells.map((cell) => briefOf(cell.told)), ...others.slice(room).map((other) => other.brief)]
   const dispositions = [...handles.map((told) => told.disposition), ...beside.before.map((told) => told.disposition)]
-  const head = headOf(dispositions, beside.stopped.length, beside.running.length)
+  const head = headOf(dispositions, beside.stopped.length, beside.running.length, cells.length > 0 && others.length + beside.before.length === 0)
   const tail = [
+    ...others.slice(0, room).map((other) => other.line),
     ...Arr.filter([`… and ${rest.length} more: ${rest.join(", ")} · tools.handles.list()`], () => rest.length > 0),
     ...Arr.filter([`- Told before: ${beside.before.map((told) => told.id).join(", ")}.`], () => beside.before.length > 0),
     ...Arr.filter([`- Stopped: ${beside.stopped.join(", ")}.`], () => beside.stopped.length > 0),
   ]
+  const boundedOf = (entries: ReadonlyArray<CellEntry>) => [head, ...entries.map((entry) => entry.bare), ...tail].join("\n").length
+  // A letter past its bound names its cells in few words rather than cut one off.
+  const entries = Option.getOrElse(
+    Option.liftPredicate(linedCells.map((cell) => cellOf(cell.told, cell.stood)), (full) => boundedOf(full) <= LETTER_CHARS),
+    () => linedCells.map((cell) => briefCell(cell.told)),
+  )
+  const kept = [head, ...entries.map((entry) => entry.bare)].join("\n").length
+  const text = [head, ...entries.map((entry) => entry.whole)].join("\n") + tail.map((line) => `\n${line}`).join("").slice(0, Math.max(0, LETTER_CHARS - kept))
   return {
-    text: [head, ...shownLines, ...tail].join("\n").slice(0, LETTER_CHARS),
+    text,
     description: `${counted(dispositions.length + beside.stopped.length)} settled`,
     metadata: {
-      source: "handles",
+      source: LETTER_SOURCE,
       handles: shown.map((told) => ({
         id: told.id.slice(0, TOOL_CHARS),
         kind: told.kind,
@@ -963,7 +1118,7 @@ export const toldOf = (handle: Handle): Option.Option<Told> => {
     for (const note of Option.toArray(Option.fromNullishOr(handle.note))) named.note = note
     for (const startedAt of Option.toArray(Option.fromNullishOr(handle.startedAt))) named.startedAt = startedAt
     for (const reaped of Option.toArray(Option.fromNullishOr(handle.reaped))) named.reaped = reaped
-    return Option.some(named)
+    return Option.some({ ...named, ...Struct.pick(handle, ["line", "lines", "call"]) })
   }
   return Match.valueTags(handle.phase, {
     Claimed: told,
@@ -989,7 +1144,9 @@ export const Reading = Schema.Union([
 ])
 export type Reading = typeof Reading.Type
 
-export const OpenAsk = Schema.Struct({ id: Schema.String, sessionID: Schema.String, kind: Kind, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number) })
+export const OpenAsk = Schema.Struct({ id: Schema.String, sessionID: Schema.String, kind: Kind, tool: Schema.optionalKey(Schema.String), routine: Schema.optionalKey(Schema.Boolean), note: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Number), ...Place })
+/** Awaited before the cell's line runs. */
+export const LineAsk = Schema.Struct({ id: Schema.String, line: Schema.Number, call: Schema.optionalKey(Schema.String) })
 /** `record`: the call's end as its kernel call's record has it (mods/kernel/operations.ts `Operation`), for its letter to carry. */
 export const SettleAsk = Schema.Struct({
   id: Schema.String,
@@ -999,14 +1156,21 @@ export const SettleAsk = Schema.Struct({
   record: Schema.optionalKey(Schema.Json),
   /** A cell waited on the handle (H13). */
   awaited: Schema.optionalKey(Schema.Boolean),
+  /** The most characters a cell's value may have, as its kernel bounds an answer: a longer one is cut in its middle, with the same words. */
+  viewChars: Schema.optionalKey(Schema.Number),
+  /** True: this success is routine (a cell that printed nothing since its turn, has no value and called only routine tools): it starts no turn (H13). */
+  routine: Schema.optionalKey(Schema.Boolean),
 })
 export const HandleAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
 export const SessionAsk = Schema.Struct({ sessionID: Schema.String })
 
 /**
  * The registry's RPC, which the wakes serve and other mods call: `open(OpenAsk)` records a handle of this
- * server's (answers `{ opened }`, false for a deleted session or an id opened before); `settle(SettleAsk)` its
- * end, once (H3); `get(HandleAsk)` answers a `Reading` at once; `list(SessionAsk)` the session's handles;
+ * server's (answers `{ opened }`, false for a deleted session or an id opened before; with `line` it is a running cell's row,
+ * which goes once its end is told, so a cell's id is never opened again after it); `line(LineAsk)` moves a running
+ * cell's row to the line about to run and answers `{ written }` once it is stored: false when the row is not open (the
+ * cell was stopped, settled or never opened), and then the line must not run; `settle(SettleAsk)` its
+ * end, once (H3); a lost cell's `value` is its words (`lostCell`); `get(HandleAsk)` answers a `Reading` at once; `list(SessionAsk)` the session's handles;
  * `cancel(HandleAsk)` an open one (`{ cancelled }`); `stopped(SessionAsk)` the owner's stop of the session
  * (`{ ids }`, each cancelled, no letter). Event `cancelled({ ids })`: the work of each is to be interrupted.
  */
@@ -1014,6 +1178,7 @@ export const HANDLES = {
   id: "dotfiles-opencode.wake.handles",
   methods: {
     open: { input: { type: "object" }, output: { type: "object" } },
+    line: { input: { type: "object" }, output: { type: "object" } },
     settle: { input: { type: "object" }, output: { type: "object" } },
     get: { input: { type: "object" }, output: { type: "object" } },
     list: { input: { type: "object" }, output: { type: "object" } },

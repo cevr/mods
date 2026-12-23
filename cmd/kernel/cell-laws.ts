@@ -18,8 +18,6 @@ export const OWED = new Map<string, Owed>([
   ["CrashIsToldAtOnce (bun)", { unit: "cell-survives-restart", fails: "nothing was told of the crash" }],
   ["ServerStopNamesTheUnrunLines (bun)", { unit: "cell-survives-restart", fails: "the lost cell's lines were not named" }],
   // The wakes' registry, whatever the engine.
-  ["RowEndsWithItsCell", { unit: "cell-row-ends-with-it", fails: "the ended cell is still a row" }],
-  ["LostRowNamesItsLine", { unit: "cell-row-ends-with-it", fails: "the letter does not name the line" }],
   // The other engine.
   ["CodeAfterRuns (psychoscript)", { unit: "psychoscript-follows", fails: "the code after the slow call never ran" }],
   ["WakesOnceWithTheRest (psychoscript)", { unit: "psychoscript-follows", fails: "the answer names no running cell" }],
