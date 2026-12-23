@@ -45,7 +45,7 @@ const cellSettled = (end: ContinuationEnd, at: Standing, viewChars: number): rea
   const words = Match.value(end.outcome).pipe(
     Match.when("cut", () => [end.output, cutWords(end, at)]),
     // Its words first, and the answer held to half the view, so a long output never cuts the lines off.
-    Match.when("lost", () => [lostWords(at, Option.map(Option.fromUndefinedOr(end.answered), (answer) => viewOf(answer, Math.floor(viewChars / 2)))), end.output]),
+    Match.when("lost", () => [lostWords(at, Option.map(Option.fromUndefinedOr(end.answered), (answer) => ({ text: viewOf(answer, Math.floor(viewChars / 2)), state: Option.fromUndefinedOr(end.answeredState) }))), end.output]),
     Match.orElse(() => [end.output]),
   )
   return [SETTLES[end.outcome], viewOf(words.filter((each) => each !== "").join("\n"), viewChars)]

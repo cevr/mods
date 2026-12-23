@@ -173,7 +173,7 @@ describe("how a cell that runs on ends early", () => {
       const at = { line: 3, lines, call: "slow" }
       const stood = { line: 3, lines, call: "tools.slow" }
       expect(lostWords(at, Option.none())).toBe(Handles.lostCell(stood))
-      expect(lostWords(at, Option.some("done"))).toBe(Handles.lostCell({ ...stood, answered: "done" }))
+      expect(lostWords(at, Option.some({ text: "done", state: Option.none() }))).toBe(Handles.lostCell({ ...stood, answered: "done" }))
       expect(lostWords({ line: 3, lines }, Option.none())).toBe(Handles.lostCell({ line: 3, lines }))
     }
   })

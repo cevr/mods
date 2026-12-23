@@ -143,6 +143,8 @@ export interface ContinuationEnd {
   readonly lastCall?: string
   /** A lost one's: what the call it waited on answered, as text (of several, each by its name). None: it waited on none, or that is not known. */
   readonly answered?: string
+  /** The `state` field of that answer, when it waited on one call whose answer has one (a shell's: `running`, or its end). */
+  readonly answeredState?: string
   /** It was stopped because the line it was to run next could not be stored. */
   readonly unwritten?: boolean
   /** What the save at its end says of its bindings: those left out, or why none was stored. Absent: nothing to say. */

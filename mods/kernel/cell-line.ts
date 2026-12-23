@@ -4,7 +4,8 @@
  *
  * @module
  */
-import { Option } from "effect"
+import { Option, Predicate } from "effect"
+import type { Json } from "./frame.ts"
 
 /** The top-level line a cell stands at, its last one, and the tool it waits on (none: a timer, or its own work). */
 export interface Standing {
@@ -24,20 +25,28 @@ export const stoppedWords = (at: Standing): string =>
 /** What is said of a call with no answer; what became of a shell it ran is said beside it, by the letter (handle.ts `fateWords`). */
 const UNANSWERED = "; what the call answered is not known"
 
-/** The answer of a shell call whose shell is over: no notice of that shell follows, as one does of a shell left running. */
-const SHELL_OVER = /^\{"id":"sh_[^"]*","state":"(?!running")/
-
-/** `; the call answered: …`, and that nothing more comes when it is the end of a shell. */
-const answeredWords = (at: Standing, answer: string): string => {
-  if (at.call === "shell" && SHELL_OVER.test(answer)) return `; no further notice of that shell comes; the call answered: ${answer}`
-  return `; the call answered: ${answer}`
+/** What a call answered: its text as the letter shows it, and the `state` field of the answer when it has one. */
+export interface Answered {
+  readonly text: string
+  readonly state: Option.Option<string>
 }
+
+/** The state of an answer that carries one, read from the value itself (never from its text). */
+export const stateOf = (answer: Json): Option.Option<string> =>
+  Option.flatMap(Option.liftPredicate(answer, Predicate.hasProperty("state")), (record) => Option.liftPredicate(record.state, Predicate.isString))
+
+/** `; the call answered: …`, and that nothing more comes when a shell call's answer is its shell's end: a shell left running sends a notice later. */
+const answeredWords = (at: Standing, answer: Answered): string =>
+  Option.match(Option.filter(answer.state, (state) => at.call === "shell" && state !== "running"), {
+    onNone: () => `; the call answered: ${answer.text}`,
+    onSome: () => `; no further notice of that shell comes; the call answered: ${answer.text}`,
+  })
 
 /**
  * What a lost cell says of itself, in the words its row says when no one settled it (@dotfiles/opencode-wake `lostCell`):
  * `answered` is what the call it waited on answered, as text; none when that is not known.
  */
-export const lostWords = (at: Standing, answered: Option.Option<string>): string => {
+export const lostWords = (at: Standing, answered: Option.Option<Answered>): string => {
   const unknown = Option.match(Option.fromUndefinedOr(at.call), { onNone: () => "", onSome: () => UNANSWERED })
   return `${stoppedWords(at)}${Option.match(answered, { onNone: () => unknown, onSome: (answer) => answeredWords(at, answer) })}`
 }

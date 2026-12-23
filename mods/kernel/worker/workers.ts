@@ -31,7 +31,7 @@ import { Array as Arr, Clock, Deferred, Effect, Exit, Fiber, Formatter, Layer, O
 import { ABORTED } from "../model.ts"
 import { CALL_LOST, CutReason, Evaluation, Response, type CallState, type ContinuationOutcome, type Json, type Request, type SnapshotBinding, type Withheld } from "../frame.ts"
 import type { KernelSessionId } from "../session.ts"
-import type { Standing } from "../cell-line.ts"
+import { stateOf, type Standing } from "../cell-line.ts"
 import { SnapshotLate, Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type ContinuationEnd, type Cut, type Reopened } from "../service.ts"
 import { keptFile } from "./kept.ts"
 import { HOME_SIDE, type Placed, programName } from "./place.ts"
@@ -427,6 +427,16 @@ const runsOnOf = (running: Running) =>
 /** The calls a cell waits on. */
 const waitedCalls = (running: Running) => running.calls.filter((record) => record.state === "running")
 
+/** What a lost cell's calls answered: the words of it, and the `state` field of the one answer when it waited on one call that gave one. */
+interface LostAnswer {
+  readonly words: string
+  readonly state: Option.Option<string>
+}
+
+/** The `state` field of a call's answer, when it succeeded with a value that has one. */
+const answerState = (exit: Exit.Exit<Answer, CallFailed>): Option.Option<string> =>
+  Exit.match(exit, { onFailure: () => Option.none<string>(), onSuccess: (answer) => stateOf(valueOf(answer)) })
+
 /** A call's end as a lost cell's letter says it: a text as it is, anything else as JSON, a failure by its message. */
 const answerWords = (exit: Exit.Exit<Answer, CallFailed>): string =>
   Exit.match(exit, {
@@ -435,7 +445,7 @@ const answerWords = (exit: Exit.Exit<Answer, CallFailed>): string =>
   })
 
 /** How a cell that ran on ended, as its session is told: where it stood, or the last call of one that stands at no line. */
-const endOf = (running: Running, outcome: ContinuationOutcome, output: string, answered: Option.Option<string>): ContinuationEnd => ({
+const endOf = (running: Running, outcome: ContinuationOutcome, output: string, answered: Option.Option<LostAnswer>): ContinuationEnd => ({
   handle: continuationIdOf(running),
   outcome,
   output,
@@ -443,7 +453,7 @@ const endOf = (running: Running, outcome: ContinuationOutcome, output: string, a
     onNone: () => Option.match(Option.filter(Arr.last(running.calls), () => outcome === "lost"), { onNone: () => ({}), onSome: (record) => ({ lastCall: record.name }) }),
     onSome: (at) => ({ at, since: sinceOf(running) }),
   }),
-  ...Option.match(answered, { onNone: () => ({}), onSome: (words) => ({ answered: words }) }),
+  ...Option.match(answered, { onNone: () => ({}), onSome: (each) => ({ answered: each.words, ...Option.match(each.state, { onNone: () => ({}), onSome: (state) => ({ answeredState: state }) }) }) }),
   ...Option.match(Option.liftPredicate(running, (each) => each.unwritten), { onNone: () => ({}), onSome: () => ({ unwritten: true }) }),
 })
 
@@ -716,13 +726,16 @@ export const layer = (config: Config) =>
       const answeredLost = (running: Running) =>
         Effect.gen(function* () {
           const calls = waitedCalls(running)
-          const answers = yield* Effect.forEach(calls, (record) => Effect.map(Effect.exit(Deferred.await(record.answer)), (exit) => ({ name: record.name, words: answerWords(exit) })))
+          const answers = yield* Effect.forEach(calls, (record) => Effect.map(Effect.exit(Deferred.await(record.answer)), (exit) => ({ name: record.name, words: answerWords(exit), state: answerState(exit) })))
           yield* tellLost(
             running,
-            Option.map(Option.orElse(Option.map(Option.liftPredicate(answers, (all) => all.length === 1), (all) => all.map((each) => each.words)), () => Option.some(answers.map((each) => `${each.name}: ${each.words}`))), (words) => words.join("\n")),
+            Option.some(Option.match(Option.liftPredicate(answers, (all) => all.length === 1), {
+              onSome: (all): LostAnswer => ({ words: all.map((each) => each.words).join("\n"), state: Option.flatMap(Arr.head(all), (each) => each.state) }),
+              onNone: (): LostAnswer => ({ words: answers.map((each) => `${each.name}: ${each.words}`).join("\n"), state: Option.none() }),
+            })),
           )
         })
-      const tellLost = (running: Running, answered: Option.Option<string>) =>
+      const tellLost = (running: Running, answered: Option.Option<LostAnswer>) =>
         Effect.suspend(() => {
           if (!losing.delete(running)) return Effect.void
           return over(running, "lost", "", answered)
@@ -749,7 +762,7 @@ export const layer = (config: Config) =>
       }
 
       /** Continuation `running` is over: its session is woken once, and its end is kept, so no restore runs it again. */
-      const over = (running: Running, outcome: ContinuationOutcome, output: string, answered: Option.Option<string> = Option.none()) =>
+      const over = (running: Running, outcome: ContinuationOutcome, output: string, answered: Option.Option<LostAnswer> = Option.none()) =>
         Effect.gen(function* () {
           yield* pauseCompute(running)
           endedHere(running)
