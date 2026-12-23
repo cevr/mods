@@ -6,9 +6,9 @@ import { describe } from "bun:test"
 import { Effect, FileSystem, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { HANDLES } from "../mods/wake/handle.ts"
-import { kernel, readable, say, never, until, world } from "./cell-world.ts"
+import { kernel, readable, say, until, world } from "./cell-world.ts"
 import { hangGuard } from "./hang-guard.ts"
-import { Platform } from "./reconnect/host.ts"
+import { Platform, run } from "./reconnect/host.ts"
 import { forkRuns, keptScratch } from "./scratch.ts"
 
 const WAIT_MS = 2_000
@@ -20,6 +20,7 @@ const answer = (body: string) => {
   if (!body.includes("START")) return say("Title")
   if (!body.includes("call_one")) return kernel("call_one", cell("one"))
   if (!body.includes("call_two")) return kernel("call_two", cell("two"))
+  if (body.includes("AGAIN") && !body.includes("call_again")) return kernel("call_again", `await tools.shell({ command: "touch again", description: "Again" })`)
   return say("Both run on.")
 }
 const Listed = Schema.Struct({ handles: Schema.Array(Schema.Struct({ id: Schema.String, tool: Schema.optional(Schema.String) })) })
@@ -33,7 +34,7 @@ describe.skipIf(!forkRuns)("escape on an idle session", () => {
       () =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem
-          const { work, client, taken } = yield* world(kept.dir(engine), { answer, kernel: { engine, waitMs: WAIT_MS } })
+          const { work, client, taken, over } = yield* world(kept.dir(engine), { answer, kernel: { engine, waitMs: WAIT_MS } })
           const at = { location: { directory: work } }
           const session = yield* Effect.promise(() => client.session.create({ ...at, title: "Idle escape" }))
           const cells = Effect.promise(() => client.rpc(HANDLES).list({ sessionID: session.id }, at)).pipe(
@@ -49,8 +50,15 @@ describe.skipIf(!forkRuns)("escape on an idle session", () => {
           const { ids } = yield* Effect.promise(() => client.rpc(HANDLES).stopped({ sessionID: session.id }, at)).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Stopped)), Effect.orDie)
           expect(ids).toEqual(expect.arrayContaining([...running]))
           yield* until(cells, (rows) => rows.length === 0, "a stopped cell kept its row", 5_000)
-          const after = Effect.map(Effect.orDie(fs.readDirectory(work)), (names) => ({ marks: names.filter((name) => /^(shell|line)-/.test(name)), turns: taken.slice(requests).map((each) => readable(each.body)) }))
-          yield* never(after, ({ marks, turns }) => marks.length + turns.length > 0, "a stopped cell went on, or its end started a turn", 12_000)
+          // The shells the cells waited on are gone, so neither leaves its mark, and no letter's turn runs.
+          const slow = run(["/bin/ps", "-axww", "-o", "command="], work, { LC_ALL: "C" }).pipe(Effect.map(({ out }) => out.split("\n").filter((line) => line.includes("touch shell-"))))
+          yield* until(slow, (lines) => lines.length === 0, "a stopped cell's shell ran on", 5_000)
+          yield* over(session.id)
+          expect(taken.slice(requests).map((each) => readable(each.body))).toEqual([])
+          // A later cell of the session ran whole: what a stopped one had left to run would have run before it.
+          yield* Effect.promise(() => client.session.prompt({ sessionID: session.id, text: "AGAIN" }))
+          yield* over(session.id)
+          expect((yield* Effect.orDie(fs.readDirectory(work))).filter((name) => /^(shell-|line-|again)/.test(name))).toEqual(["again"])
         }),
       hangGuard("fork-session"),
     )

@@ -88,7 +88,6 @@
  "tests/scratch-cases.ts": 3,
  "tests/service.ts": 1,
  "tests/settings-follow.test.ts": 4,
- "tests/shell-restart.test.ts": 1,
  "tests/stall.test.ts": 1,
  "tests/store/store.ts": 1,
  "tests/update-badge.test.ts": 1,
