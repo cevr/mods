@@ -53,7 +53,8 @@ const decodeToken = Schema.decodeUnknownOption(Schema.String)
 /** The record a key names; none for a key that is no record's. */
 const recordOf = (key: string): Option.Option<UsageRecord> => {
   const [, provider, account, window, at, used, resetsAt] = key.split("/").map(decodeURIComponent)
-  return decodeRecord({ provider, account, window, at: Number(at), reading: { used: Number(used), ...(resetsAt === "-" ? {} : { resetsAt: Number(resetsAt) }) } })
+  const resets = Option.match(Option.filter(Option.some(resetsAt), (text) => text !== "-"), { onNone: () => ({}), onSome: (text) => ({ resetsAt: Number(text) }) })
+  return decodeRecord({ provider, account, window, at: Number(at), reading: { used: Number(used), ...resets } })
 }
 /** The window a record's key is under. */
 const windowOf = (key: string) => key.split("/", 4).join("/") + "/"

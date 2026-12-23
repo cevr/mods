@@ -196,7 +196,7 @@ describe("the accounts, asked again", () => {
     let state = seed
     const next = (below: number) => (state = (state * 16_807) % 2_147_483_647) % below
     const login = () => ["a", "b", "c"][next(3)]!
-    const mark = () => ({ credentialID: login(), at: T0 - next(120) * MINUTE, ...(next(3) === 0 ? { lifeMs: 5 * MINUTE } : {}) })
+    const mark = () => ({ credentialID: login(), at: T0 - next(120) * MINUTE, ...[{ lifeMs: 5 * MINUTE }, {}, {}][next(3)] })
     const marks = (count: number) => Object.fromEntries(Array.from({ length: count }, () => [`s${next(60)}`, mark()]))
     return {
       ...pool(),

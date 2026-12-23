@@ -89,12 +89,13 @@ const PublicPosition = Schema.Struct({
 /** The events that can give a session another parent or place, or end it. */
 const REPLACES = new Set(["session.created", "session.moved", "session.deleted"])
 /** The little of an event that says whether it can matter here. */
-const readGlance = Schema.decodeUnknownOption(Schema.Struct({
+const Glance = Schema.Struct({
   type: Schema.String,
   durable: Schema.optional(Schema.Unknown),
   location: Schema.optional(Schema.Struct({ directory: Schema.String, workspaceID: Schema.optional(Schema.String) })),
   data: Schema.optional(Schema.Struct({ sessionID: Schema.optional(Schema.String) })),
-}))
+})
+const readGlance = Schema.decodeUnknownOption(Glance)
 const readPosition = Schema.decodeUnknownOption(PublicPosition)
 const shellPayload = Schema.decodeUnknownOption(Schema.Struct({
   metadata: Schema.Struct({ source: Schema.Literal("shell"), shellID: Schema.String }),
@@ -718,17 +719,14 @@ export const make = Effect.fn("ChildLifecycle.make")(function* (ctx: Plugin.Cont
   }).pipe(Effect.ignore))
   // Every location's lifecycle hears every event of the host, each token of every session among them: one that folds to
   // nothing here is let go before it is decoded, and never waits on the lock.
-  const heeded = (raw: unknown) => {
-    const glance = readGlance(raw)
-    if (Option.isNone(glance)) return false
-    const { type, durable, location, data } = glance.value
+  const heeded = ({ type, durable, location, data }: typeof Glance.Type) => {
     if (REPLACES.has(type)) Option.map(Option.fromUndefinedOr(data?.sessionID), (id) => links.delete(id))
     if (type === "session.deleted") return true
     if (location && !sameLocation(location, ctx.location)) return false
-    return Known.has(type) || durable !== undefined
+    return Known.has(type) || Predicate.isNotUndefined(durable)
   }
   const stream = subscribe(ctx).pipe(
-    Stream.filter(heeded),
+    Stream.filter((raw) => Option.exists(readGlance(raw), heeded)),
     Stream.runForEach((raw) => lock.withPermits(1)(Result.match(decodeEvent(raw), {
       onSuccess: fold, onFailure: () => Option.match(readPosition(raw), { onNone: () => Effect.void, onSome: position }),
     }))),

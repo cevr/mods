@@ -252,14 +252,16 @@ interface Standing<A> {
 const standingOver = <K extends object, A>(work: (part: K, now: number, lapses: (at: number) => void) => A) => {
   const kept = new WeakMap<K, Standing<A>>()
   return (part: K, now: number): A => {
-    const held = kept.get(part)
-    if (held !== undefined && held.from <= now && now < held.until) return held.answer
-    let until = Number.POSITIVE_INFINITY
-    const answer = work(part, now, (at) => {
-      until = Math.min(until, at)
-    })
-    kept.set(part, { from: now, until, answer })
-    return answer
+    const held = Option.filter(Option.fromUndefinedOr(kept.get(part)), ({ from, until }) => from <= now && now < until)
+    return Option.getOrElse(held, () => {
+      let until = Number.POSITIVE_INFINITY
+      const answer = work(part, now, (at) => {
+        until = Math.min(until, at)
+      })
+      const made = { from: now, until, answer }
+      kept.set(part, made)
+      return made
+    }).answer
   }
 }
 

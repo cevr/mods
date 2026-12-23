@@ -120,7 +120,7 @@ const host = () => {
       }),
     },
     rpc: {
-      register: (_contract: unknown, handlers: RowsHandlers) => Effect.sync(() => {
+      register: (_contract: { readonly id: string }, handlers: RowsHandlers) => Effect.sync(() => {
         served.push(handlers)
         return { events: { emit: (_name: string, data: { readonly child: string }) => Effect.sync(() => void changed.push(data.child)) } }
       }),

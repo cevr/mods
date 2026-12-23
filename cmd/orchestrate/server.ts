@@ -1562,7 +1562,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         })
         .pipe(Effect.orDie)
       // Which sessions are this location's, for the retention index below: kept until their own events name them.
-      const sessionsHere = SessionsHere.make(ctx.location.directory, (sessionID) => Effect.map(ctx.session.get({ sessionID: sessionID as SessionID }), (session) => session.location.directory))
+      const sessionsHere = SessionsHere.make(ctx.location.directory, (sessionID) =>
+        Effect.map(Effect.flatMap(Effect.fromOption(latchChild(sessionID)), (id) => ctx.session.get({ sessionID: id })), (session) => session.location.directory))
       yield* Effect.forkScoped(
         ctx.event
           .subscribe({
@@ -1581,9 +1582,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             ],
           })
           .pipe(
+          Stream.tap((event) => Effect.sync(() => sessionsHere.heard(event))),
           Stream.runForEach((event) => {
-            if (event.type === "session.created" || event.type === "session.moved" || event.type === "session.deleted") sessionsHere.changed(event.data.sessionID)
-            if (event.type === "session.moved") return Effect.void
             // A child session made is its row on the host's ledger, under its parent; its first run starts it.
             if (event.type === "session.created")
               return Effect.forEach(Option.toArray(Option.fromUndefinedOr(event.data.parentID)), (parent) =>
