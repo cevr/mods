@@ -154,7 +154,7 @@ export const standInRegistry = Effect.gen(function* () {
     list: () => Effect.sync(() => ({ handles: [...readings].map(([id, reading]) => ({ id, state: reading.state })) })),
     cancel: (ask: { readonly id: string }) =>
       Effect.sync(() => void readings.set(ask.id, { state: "cancelled" })).pipe(Effect.andThen(Queue.offer(cancels, { ids: [ask.id] })), Effect.as({ cancelled: true })),
-    events: { subscribe: () => Stream.fromQueue(cancels) },
+    events: { subscribe: (event: string) => Option.match(Option.liftPredicate(event, (each) => each === "cancelled"), { onNone: () => Stream.never, onSome: () => Stream.fromQueue(cancels) }) },
   }
   return { readings, client } satisfies Registry
 })

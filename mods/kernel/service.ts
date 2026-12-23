@@ -113,9 +113,10 @@ export interface Cell {
     /**
      * `cancel` stops it, and no line, call or timer of it starts after. The calls a cell has in flight are interrupted;
      * those of work left past a top level (psychoscript) are answered, each kept running as its own handle. `lost`: its end
-     * were it lost now, with this server, so what its call answers is not known.
+     * were it lost now, with this server, so what its call answers is not known. `leave` stops it once it was told as lost:
+     * of its calls only those that take another work's end on themselves (waiting.ts `takesEnd`) are interrupted.
      */
-    readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>, stands: Option.Option<Stands>, lost: Effect.Effect<ContinuationEnd>) => Effect.Effect<boolean>
+    readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>, stands: Option.Option<Stands>, lost: Effect.Effect<ContinuationEnd>, leave: Effect.Effect<void>) => Effect.Effect<boolean>
     readonly ended: (end: ContinuationEnd) => Effect.Effect<void>
     /** Its worker ended and it did not: the next worker resumes it where it stood. `lost` gives it up, unless one did. */
     readonly parked?: (lost: Effect.Effect<void>) => Effect.Effect<void>
@@ -306,6 +307,8 @@ export class CallHandles extends Context.Service<
     readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>, record: Option.Option<Operation>, awaited: boolean, cell?: { readonly viewChars: number; readonly routine: boolean }) => Effect.Effect<void>
     /** The handles whose work is to be interrupted, as the registry tells them. */
     readonly cancelled: Stream.Stream<ReadonlyArray<string>>
+    /** The handles another instance of the registry told as lost while this kernel runs yet (plugins reloaded under a turn). */
+    readonly lost: Stream.Stream<ReadonlyArray<string>>
     /** `tools.handles.<action>(input)` in a cell of `session`: `get`, `list` or `cancel`, answered at once. */
     readonly read: (session: KernelSessionId, action: HandleAction, input: Json) => Effect.Effect<Json, CallFailed>
   }

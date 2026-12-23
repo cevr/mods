@@ -24,6 +24,7 @@ import { CallFailed } from "./tools.ts"
 import { endLine, readyLine } from "./log-lines.ts"
 import { stoppable, stopWithin } from "./stop.ts"
 import { clampShell, heldAnswer, holdOf, waitOf, type Role } from "./hold.ts"
+import { takesEnd } from "./waiting.ts"
 
 /** What a continuation's handle ran, as its letter names it. */
 const CONTINUATION_NOTE = "the work a cell left running past its top level"
@@ -445,10 +446,22 @@ export const layer = (config: Config) =>
           return Effect.all([FiberMap.remove(observers, id), Option.match(Option.fromUndefinedOr(found), { onNone: () => Effect.void, onSome: (each) => each.call.interrupt })], { discard: true })
         })
 
+      /**
+       * Told as lost by the registry of the plugins' next instance, while a turn keeps this one: its cell runs no line on,
+       * and an end it waited on is the host's to tell. A command it ran goes on, and the letter tells that one's end.
+       */
+      const leave = (id: string) =>
+        Effect.suspend(() => {
+          const going = Option.fromUndefinedOr(continuing.get(id))
+          continuing.delete(id)
+          if (Option.isSome(going)) return Effect.andThen(going.value.leave, restIdle(going.value.session))
+          return Effect.forEach(Option.toArray(Option.filter(Option.fromUndefinedOr(kept.get(id)), ({ call }) => takesEnd(call))), () => cancel(id), { discard: true })
+        })
+
       // ── the cells that run on past their answer ──
 
       /** Each running cell's handle, from its answer until its end is told: its session, since when, where it stands now, and how to stop it. */
-      const continuing = new Map<string, { readonly session: KernelSessionId; readonly startedAt: number; readonly stands: Option.Option<Stands>; readonly lost: Effect.Effect<ContinuationEnd>; readonly cancel: Effect.Effect<ReadonlyArray<Detached>> }>()
+      const continuing = new Map<string, { readonly session: KernelSessionId; readonly startedAt: number; readonly stands: Option.Option<Stands>; readonly lost: Effect.Effect<ContinuationEnd>; readonly cancel: Effect.Effect<ReadonlyArray<Detached>>; readonly leave: Effect.Effect<void> }>()
       const runsIn = (session: KernelSessionId) => [...continuing.values()].some((each) => each.session === session)
 
       /**
@@ -474,13 +487,13 @@ export const layer = (config: Config) =>
       /** A cell that runs on as a `call` handle of `session`: opened before the cell answers, settled at its end, which wakes the session. */
       const continuationOf = (session: KernelSessionId, tools: CellTools, call: Call, role: Role): NonNullable<Cell["continuation"]> => ({
         line: handles.line,
-        opened: (handle, startedAt, cancel, stands, lost) =>
+        opened: (handle, startedAt, cancel, stands, lost, leave) =>
           Effect.gen(function* () {
             const opened = yield* Option.match(stands, {
               onNone: () => handles.open(session, handle, "continuation", { note: CONTINUATION_NOTE, startedAt }),
               onSome: ({ at }) => Effect.flatMap(at, (standing) => handles.open(session, handle, "cell", { note: cellNote(call), startedAt, ...standing })),
             })
-            if (opened) continuing.set(handle, { session, startedAt, stands, lost, cancel: Effect.flatMap(cancel, (calls) => keepEach(session, calls, tools).pipe(Effect.as(calls))) })
+            if (opened) continuing.set(handle, { session, startedAt, stands, lost, leave, cancel: Effect.flatMap(cancel, (calls) => keepEach(session, calls, tools).pipe(Effect.as(calls))) })
             return opened
           }),
         parked: (lost) =>
@@ -563,6 +576,7 @@ export const layer = (config: Config) =>
       )
       // The registry tells which handles' work is to stop.
       yield* Effect.forkScoped(Stream.runForEach(handles.cancelled, (ids) => Effect.forEach(ids, cancel, { discard: true })))
+      yield* Effect.forkScoped(Stream.runForEach(handles.lost, (ids) => Effect.forEach(ids, leave, { discard: true })))
 
       // ── the status of a session's kept calls, before its cache lapses (status.ts) ──
 

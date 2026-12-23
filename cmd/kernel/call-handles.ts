@@ -14,8 +14,8 @@ import { Cause, Effect, Layer, Option, Schema, Stream } from "effect"
 
 const Opened = Schema.Struct({ opened: Schema.Boolean })
 const Written = Schema.Struct({ written: Schema.Boolean })
-/** The registry's `cancelled` event: the handles whose work is to stop. */
-const Cancelled = Schema.Struct({ ids: Schema.Array(Schema.String) })
+/** The registry's events: the handles whose work is to stop (`cancelled`), or that it told as lost (`lost`). */
+const Told = Schema.Struct({ ids: Schema.Array(Schema.String) })
 
 /** What a cell asks of a handle: its id. */
 const ById = Schema.Struct({ id: Schema.String })
@@ -25,7 +25,7 @@ const named = (ran: { readonly call?: string }) => Option.match(Option.fromUndef
 
 /** The registry's answer as the cell reads it: JSON, whatever the RPC's own type. */
 const asJson = Schema.decodeUnknownEffect(Schema.Json)
-const decodeCancelled = Schema.decodeUnknownOption(Cancelled)
+const decodeTold = Schema.decodeUnknownOption(Told)
 
 export const fromContext = (ctx: Plugin.Context) => {
   // Reached at each use: a host that offers no RPC fails the use, never the plugin's start.
@@ -50,6 +50,14 @@ export const fromContext = (ctx: Plugin.Context) => {
       Effect.flatMap(({ id }) => answered(action, Effect.suspend(() => byId(sessionID, action, id)))),
     )
   }
+  /** The ids each of the registry's `event`s names. */
+  const told = (event: "cancelled" | "lost") =>
+    Stream.suspend(() => rpc().events.subscribe(event)).pipe(
+      // Its data, whether the host hands the event that carries it or the data alone.
+      Stream.map((heard) => Option.match(Option.orElse(decodeTold(heard.data), () => decodeTold(heard)), { onNone: () => [], onSome: ({ ids }) => ids })),
+      // With no registry there is nothing to stop. No retry: an idle kernel polls nothing (W5a).
+      Stream.catchCause(() => Stream.empty),
+    )
   return Layer.succeed(
     CallHandles,
     CallHandles.of({
@@ -77,12 +85,8 @@ export const fromContext = (ctx: Plugin.Context) => {
             ...cell,
           }),
         ).pipe(Effect.asVoid, Effect.catchCause((cause) => Effect.logWarning("kernel: could not settle a call's handle", { id, cause }))),
-      cancelled: Stream.suspend(() => rpc().events.subscribe("cancelled")).pipe(
-        // Its data, whether the host hands the event that carries it or the data alone.
-        Stream.map((event) => Option.match(Option.orElse(decodeCancelled(event.data), () => decodeCancelled(event)), { onNone: () => [], onSome: (told) => told.ids })),
-        // With no registry there is nothing to cancel. No retry: an idle kernel polls nothing (W5a).
-        Stream.catchCause(() => Stream.empty),
-      ),
+      cancelled: told("cancelled"),
+      lost: told("lost"),
       read,
     }),
   )

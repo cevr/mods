@@ -52,6 +52,8 @@ export interface Config {
   readonly turn?: (sessionID: string) => Effect.Effect<Option.Option<number>>
   /** The handles a stop or a cancel ended: their work is to be interrupted by whoever runs it. */
   readonly cancelled?: (ids: ReadonlyArray<string>) => Effect.Effect<void>
+  /** Told the open handles this instance retired with their owner: that owner may run yet, and takes no end for them. */
+  readonly lost?: (ids: ReadonlyArray<string>) => Effect.Effect<void>
   /**
    * What became of the ended shell a lost cell of `session` waited on. `starting`: a turn of the session starts now, which
    * may be the one the host's notice of that shell started. None: not to be said yet. Left out: the host's notice starts
@@ -223,6 +225,7 @@ export const layer = (config: Config) =>
       /** Each settled call's record (`Ending.record`), by handle id, with its session, until its letter carries it. */
       const records = new Map<string, { readonly session: string; readonly record: Schema.Json }>()
       const cancelled = config.cancelled ?? (() => Effect.void)
+      const lost = config.lost ?? (() => Effect.void)
       const fateOf =
         config.fate ??
         ((_session: string, _shell: Handles.Process, starting: boolean) => {
@@ -431,7 +434,12 @@ export const layer = (config: Config) =>
       /** Retire every owner of the state's open calls that is proven dead (`within`: only the session's). */
       const retireDead = (within: Option.Option<string>) =>
         Effect.gen(function* () {
-          for (const owner of Handles.openOwners(yield* current, within)) if (yield* dead(owner)) yield* run(Handles.Retired.make({ owner, at: yield* Clock.currentTimeMillis }))
+          for (const owner of Handles.openOwners(yield* current, within)) {
+            if (!(yield* dead(owner))) continue
+            const { events } = yield* run(Handles.Retired.make({ owner, at: yield* Clock.currentTimeMillis }))
+            const ids = settledIds(events)
+            if (ids.length > 0) yield* lost(ids)
+          }
         })
 
       /** The shells a call waits on now, by id. */
@@ -676,6 +684,13 @@ export const layer = (config: Config) =>
 
 /** An event after which the handle's letter may be due: its settle, or the reap its letter waited for. */
 const endsHandle = Predicate.or(Predicate.isTagged("Settled"), Predicate.isTagged("Reaped"))
+
+/** The ids the events settled. */
+const settledIds = (events: ReadonlyArray<Handles.Event>): ReadonlyArray<string> => {
+  const ids: Array<string> = []
+  for (const event of events) if (event._tag === "Settled") ids.push(event.id)
+  return ids
+}
 
 /** The ids the events cancelled. */
 const cancelledIds = (events: ReadonlyArray<Handles.Event>): ReadonlyArray<string> => {

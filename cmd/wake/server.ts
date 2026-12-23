@@ -344,6 +344,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       const changes = Layer.succeed(Changes, { changed: (sessionID) => Effect.flatMap(Ref.get(announce), (emit) => emit(sessionID)) })
       const server = { id: ProcessRunner.serverHere(), live: (id: string) => Effect.sync(() => ProcessRunner.serverRuns(id)) }
       const cancelledTo = yield* Ref.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>(() => Effect.void)
+      const lostTo = yield* Ref.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>(() => Effect.void)
       const sequencer = yield* makeSequencer(ctx)
       const builtExternals = yield* Layer.build(externals(ctx, options))
       const baseCourier = Context.get(builtExternals, Courier)
@@ -376,6 +377,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             busy: held.busy(OpenCodeCourier.busyOf(ctx)),
             turn: held.turn(OpenCodeCourier.turnOf(ctx)),
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
+            lost: (ids) => Effect.flatMap(Ref.get(lostTo), (tell) => tell(ids)),
             processes: HandleProcesses.processes,
             fate: OpenCodeFate.make(ctx, inboxes, tail),
           }),
@@ -647,6 +649,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         })
         .pipe(Effect.orDie)
       yield* Ref.set(cancelledTo, (ids) => handles.events.emit("cancelled", { ids }).pipe(Effect.ignore))
+      yield* Ref.set(lostTo, (ids) => handles.events.emit("lost", { ids }).pipe(Effect.ignore))
 
       // Arm what was set before this start, and fire what came due meanwhile, without holding up the start; the
       // registry retires the dead owners, then sends every owed letter again under its delivery id.

@@ -1275,7 +1275,9 @@ export const SessionAsk = Schema.Struct({ sessionID: Schema.String })
  * cell was stopped, settled or never opened), and then the line must not run; `settle(SettleAsk)` its
  * end, once (H3); a lost cell's `value` is its words (`lostCell`); `get(HandleAsk)` answers a `Reading` at once; `list(SessionAsk)` the session's handles;
  * `cancel(HandleAsk)` an open one (`{ cancelled }`); `stopped(SessionAsk)` the owner's stop of the session
- * (`{ ids }`, each cancelled, no letter). Event `cancelled({ ids })`: the work of each is to be interrupted.
+ * (`{ ids }`, each cancelled, no letter). Event `cancelled({ ids })`: the work of each is to be interrupted. Event
+ * `lost({ ids })`: this registry told each as lost with its owner; an owner that runs yet (plugins reloaded under a turn
+ * keep their old instance until it ends) runs none of them on, and leaves each shell it waited on to the host's notice.
  */
 export const HANDLES = {
   id: "dotfiles-opencode.wake.handles",
@@ -1288,7 +1290,10 @@ export const HANDLES = {
     cancel: { input: { type: "object" }, output: { type: "object" } },
     stopped: { input: { type: "object" }, output: { type: "object" } },
   },
-  events: { cancelled: { schema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] } } },
+  events: {
+    cancelled: { schema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] } },
+    lost: { schema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] } },
+  },
 } as const
 
 // ── The wakes' entries, read as handles ──

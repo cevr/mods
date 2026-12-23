@@ -39,7 +39,7 @@ import { MAX_CONTINUATIONS, MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY
 import { makeBoundedOutput } from "../output.ts"
 import { CallFailed, messageOf } from "../tools.ts"
 import { stoppable, stopWithin } from "../stop.ts"
-import { ASK_MS, AT_BOUND, type AtBound, GRACE_MS, TICK_MS, WAIT_MS } from "../waiting.ts"
+import { ASK_MS, AT_BOUND, type AtBound, GRACE_MS, takesEnd, TICK_MS, WAIT_MS } from "../waiting.ts"
 import { computeLine, cutLine, retiredLine, type RetireWhy } from "../log-lines.ts"
 import { encodeFrame, makeFrameReader, makeOutputScanner, oversized, REQUEST_FD, RESPONSE_FD } from "../wire.ts"
 
@@ -645,24 +645,27 @@ export const layer = (config: Config) =>
        * Its handle was cancelled: the worker stops its program (`stop`, as at its compute bound; it ends `cut`, its
        * timers cleared) and no call of it is served again. A cell's calls in flight are interrupted; those of work left
        * past a top level (psychoscript) are kept running as a cut cell's are, each its own handle. None once it ended.
+       * `left`: another instance told it as lost, so no call of it is kept, and only those that take an end are interrupted.
        */
-      const cancelled = (running: Running): Effect.Effect<ReadonlyArray<Cut["detached"][number]>> =>
+      const cancelled = (running: Running, left = false): Effect.Effect<ReadonlyArray<Cut["detached"][number]>> =>
         Effect.gen(function* () {
+          const interruptCalls = (stopped: Running) => interruptWaited(stopped, (record) => !left || takesEnd(record))
+          const outliving = running.outliving || left
           const serving = Option.filter(Option.fromUndefinedOr(handles.get(running.session)), (handle) => handle.continuations.get(running.id) === running)
           // Lost with its worker and waiting for its call's answer: the cancel is that call's stop.
           if (losing.delete(running)) yield* interruptCalls(running)
           // Parked: no worker runs it, and none resumes it.
           if (unpark(running)) {
             running.cancelled = true
-            const { detached } = tally(running, !running.outliving)
-            if (running.outliving) yield* interruptCalls(running)
+            const { detached } = tally(running, !outliving)
+            if (outliving) yield* interruptCalls(running)
             endedHere(running)
             return detached
           }
           if (Option.isNone(serving) || running.cancelled) return []
           running.cancelled = true
           yield* pauseCompute(running)
-          if (running.outliving) {
+          if (outliving) {
             yield* stopRunning(serving.value, running)
             yield* interruptCalls(running)
             return []
@@ -672,9 +675,9 @@ export const layer = (config: Config) =>
           return detached
         })
 
-      /** Asks each call the cell has in flight to stop, awaiting none: one that does not yield to it holds no one. */
-      const interruptCalls = (running: Running) =>
-        Effect.forEach(waitedCalls(running).flatMap((record) => Option.toArray(record.fiber)), (fiber) => Effect.forkDetach(stopWithin(fiber, graceMs)), { discard: true })
+      /** Asks the calls the cell has in flight (`which`: of them, these) to stop, awaiting none: one that does not yield to it holds no one. */
+      const interruptWaited = (running: Running, which: (record: CallRecord) => boolean = () => true) =>
+        Effect.forEach(waitedCalls(running).filter(which).flatMap((record) => Option.toArray(record.fiber)), (fiber) => Effect.forkDetach(stopWithin(fiber, graceMs)), { discard: true })
 
       /**
        * A worker ended: each cell that ran on in it and stands where the last snapshot has it waits for the restore that
@@ -1350,7 +1353,7 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           if (running.continuing) return
           running.decided = true
-          yield* interruptCalls(running)
+          yield* interruptWaited(running)
           if (!handle.outlives || handle.continuations.size === 0) return yield* kill(handle, ABORTED)
           const asked = yield* Clock.currentTimeMillis
           const id = nextId(handle)
@@ -1428,7 +1431,7 @@ export const layer = (config: Config) =>
                   }))
                   // A cell runs since its first line; work past a top level since that ended.
                   const since = yield* Option.match(stands, { onNone: () => Clock.currentTimeMillis, onSome: () => Effect.succeed(running.startedAt) })
-                  recorded = yield* hook.opened(continuationIdOf(running), since, cancelled(running), stands, Effect.sync(() => endOf(running, "lost", "", Option.none())))
+                  recorded = yield* hook.opened(continuationIdOf(running), since, cancelled(running), stands, Effect.sync(() => endOf(running, "lost", "", Option.none())), Effect.asVoid(cancelled(running, true)))
                 }
                 running.continuing = true
                 // The rest of its one limit, never a fresh one.

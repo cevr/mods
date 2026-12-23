@@ -39,14 +39,15 @@ export const kernel = (id: string, code: string) =>
 /** A request body as the model reads its strings. */
 export const readable = (body: string) => body.replaceAll("\\n", "\n").replaceAll('\\"', '"')
 
-/** The scripted model's server and every request it took. */
-const simModel = (answer: (body: string) => HttpServerResponse.HttpServerResponse) => Effect.gen(function* () {
+/** The scripted model's server and every request it took; each is answered once `waits` of its body is over. */
+const simModel = (answer: (body: string) => HttpServerResponse.HttpServerResponse, waits: (body: string) => Effect.Effect<unknown>) => Effect.gen(function* () {
   const taken: Array<Taken> = []
   const answers = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (request.method !== "POST" || !request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
     const body = yield* request.text.pipe(Effect.orElseSucceed(() => ""))
     taken.push({ at: yield* Clock.currentTimeMillis, body })
+    yield* waits(body)
     return answer(body)
   })
   const server = yield* Effect.acquireRelease(listen(0, answers), (listener) => listener.stop)
@@ -60,6 +61,8 @@ interface Client {
     readonly prompt: (input: { sessionID: string; text: string }) => Promise<object>
   }
   readonly experimental: { readonly session: { readonly wait: (input: { sessionID: string }) => Promise<void> } }
+  /** Reloads every open location's plugins, as a save of the config does. */
+  readonly location: { readonly reload: () => Promise<void> }
   readonly rpc: (rpc: typeof HANDLES) => Readonly<Record<"list" | "stopped", (input: { sessionID: string }, options: { location: { directory: string } }) => Promise<Schema.Json>>>
 }
 interface ClientModule {
@@ -85,7 +88,7 @@ export const never = <A, R>(read: Effect.Effect<A, never, R>, bad: (value: A) =>
   )
 
 /** The world: a scratch HOME configured for the scripted model, the kernel and the wakes; the service started there. */
-export const world = (root: string, input: { readonly answer: (body: string) => HttpServerResponse.HttpServerResponse; readonly kernel: Readonly<Record<string, Schema.Json>>; /** More plugins of this repository. */ readonly beside?: ReadonlyArray<string> }) =>
+export const world = (root: string, input: { readonly answer: (body: string) => HttpServerResponse.HttpServerResponse; /** What the model's answer waits for; none: it answers at once. */ readonly waits?: (body: string) => Effect.Effect<unknown>; readonly kernel: Readonly<Record<string, Schema.Json>>; /** More plugins of this repository. */ readonly beside?: ReadonlyArray<string> }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const { fork } = yield* ENV
@@ -105,7 +108,7 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
     }
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const opencode = (...args: ReadonlyArray<string>) => runForkService(fork, work, args, env).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
-    const sim = yield* simModel(input.answer)
+    const sim = yield* simModel(input.answer, input.waits ?? (() => Effect.void))
     yield* fs.makeDirectory(`${home}/.config/opencode`, { recursive: true })
     yield* fs.writeFileString(
       `${home}/.config/opencode/opencode.json`,
