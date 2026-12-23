@@ -8,9 +8,10 @@
 // answer in time stands UNREAD in its own section, naming why and the read to make, never as an empty section that
 // reads as "nothing open", and never a wait past the budget. Nothing here reads a clock into a row: a time on a row is
 // the row's own (when an alarm is due), never the time now.
-import { Boolean as Bool, Cause, Clock, DateTime, Duration, Effect, Fiber, Option, Result, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Cause, Clock, DateTime, Duration, Effect, Fiber, Option, Result, Schema } from "effect"
 import { flow } from "effect/Function"
 import { checkpointOfLog, previousOf, type SeenTurn, type StoredRow, type StoredSection, type TurnRecord, unvouchedOf, type Vouched } from "../../mods/log-view/checkpoint.ts"
+import { BOUNDS, refOf } from "../../mods/log-view/checkpoint-grammar.ts"
 import { OWNER_KINDS, type Snapshot } from "@dotfiles/opencode-orchestrate/record"
 import { numberAt, QueryAnswer, quoted, textAt } from "@dotfiles/opencode-orchestrate/ledger-store"
 
@@ -123,6 +124,33 @@ export const questionRowsOf =
         .filter((question) => question.sessionID === sessionID)
         .map((question) => ({ id: "question:" + question.id, words: question.question + " (asked " + iso(question.askedAt) + "; assumed meanwhile: " + question.assume + ")" })),
     )
+
+// ── What a subagent was given to do ──
+
+/** How many characters of a subagent's task its section carries: the rest is one read away, within the section's bound. */
+const TASK_SHOWN = 1_500
+
+const FirstTurns = Schema.Struct({ messages: Schema.Array(Schema.Struct({ messageID: Schema.String, type: Schema.String, text: Schema.optionalKey(Schema.String) })) })
+/** A raw read of a session's first turns, read. */
+export const decodeFirstTurns = flow(Schema.decodeUnknownEffect(FirstTurns), Effect.mapError(() => "the read of its first turns answered in another form"))
+
+/** The first message a session was given, cut to `TASK_SHOWN`, cited by its turn; how much is cut is said on its line. */
+export const taskRowsOf =
+  (sessionID: string) =>
+  (first: typeof FirstTurns.Type): Effect.Effect<ReadonlyArray<StoredRow>, string> =>
+    Effect.fromOption(
+      Option.flatMap(Arr.findFirst(first.messages, (turn) => turn.type === "user"), (turn) =>
+        Option.map(Option.fromUndefinedOr(turn.text), (text): ReadonlyArray<StoredRow> => {
+          const cut = Math.max(0, text.length - TASK_SHOWN)
+          const rest = Bool.match(cut > 0, { onTrue: () => " … (" + cut + " more characters: read it whole before going on)", onFalse: () => "" })
+          return [{ id: "[" + refOf(sessionID, turn.messageID) + "]", words: text.slice(0, TASK_SHOWN) + rest }]
+        }),
+      ),
+    ).pipe(Effect.mapError(() => "its first turns hold no message"))
+
+/** Whether the turns section of a checkpoint made of `turns` leaves out the first message: a checkpoint stands before it, or its words pass the bound. */
+export const leavesTask = (turns: ReadonlyArray<SeenTurn>): boolean =>
+  turns.some((turn) => turn.type === "compaction") || Arr.reduce(turns.filter((turn) => turn.type === "user"), 0, (sum, turn) => sum + turn.text.length) > BOUNDS.turns
 
 // ── The commitment record ──
 

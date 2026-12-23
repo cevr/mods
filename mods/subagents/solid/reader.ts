@@ -66,7 +66,7 @@ const sameTranscript = (a: Transcript, b: Transcript) => a.model === b.model && 
 const NONE: ReadonlyArray<Shell> = []
 
 const sameShells = list(fields<Shell>({ id: is(), command: is(), description: is() }))
-const sameLatch = fields<Latch>({ hold: is(), reason: is(), opensAt: is(), recheckAt: is(), at: is(), cancelledAt: is(), failed: is() })
+const sameLatch = fields<Latch>({ hold: is(), reason: is(), reasonCode: is(), opensAt: is(), recheckAt: is(), at: is(), cancelledAt: is(), failed: is() })
 const sameLifecycle = fields<Lifecycle>({ kind: is(), revision: is(), at: is(), sinceReload: is(), waitingOn: is(), diagnostic: is() })
 
 /**

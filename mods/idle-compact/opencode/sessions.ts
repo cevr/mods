@@ -61,10 +61,10 @@ import { posix } from "node:path"
 import { Agent, type Plugin } from "@opencode/plugin/effect"
 import { Array as Arr, Cause, DateTime, Duration, Effect, Layer, Option, Schema } from "effect"
 import { parseTTL, ttlOf } from "../cache.ts"
-import { CHECKPOINT_WAY, type Way, WayAnswer } from "../../orchestrate/checkpoint-way.ts"
+import { CHECKPOINT_VIEW, CHECKPOINT_WAY, CheckpointView, type Way, WayAnswer } from "../../orchestrate/checkpoint-way.ts"
 import type { Checkpoint, Facts, LastRequest } from "../idle.ts"
 import type { Rate } from "../price.ts"
-import { CatalogUnreadable, CompactionRefused, Sessions, SessionUnreadable } from "../service.ts"
+import { CatalogUnreadable, CheckpointUnavailable, CompactionRefused, Sessions, SessionUnreadable } from "../service.ts"
 
 /** Where a session runs, or which sessions a copy of the plugin serves: a directory, within a workspace or not. */
 export interface Place {
@@ -154,6 +154,8 @@ export interface Host {
   readonly compact: (sessionID: string) => Effect.Effect<void, unknown>
   /** How a session of `agent` compacts, as the orchestrate plugin decides it; fails when it cannot be asked. */
   readonly checkpoint: (agent: string) => Effect.Effect<Way, unknown>
+  /** The session's derived checkpoint, as the orchestrate plugin makes it; fails when it cannot be asked. */
+  readonly view: (sessionID: string) => Effect.Effect<CheckpointView, unknown>
   /** Whether the pool holds the session's start (its `heldSend`): the pool wakes it when it opens. */
   readonly held: (sessionID: string) => Effect.Effect<boolean, unknown>
 }
@@ -308,6 +310,8 @@ export const layer = (host: Host) =>
       }),
       compact: (sessionID) =>
         host.compact(sessionID).pipe(Effect.mapError((cause) => new CompactionRefused({ sessionID, message: messageOf(cause) }))),
+      checkpoint: (sessionID) =>
+        host.view(sessionID).pipe(Effect.mapError((cause) => new CheckpointUnavailable({ sessionID, message: messageOf(cause) }))),
       recent: host.roots.pipe(
         Effect.map((sessions) => sessions.filter((session) => samePlace(session, host.location)).map((session) => session.id)),
         Effect.mapError((cause) => new SessionUnreadable({ sessionID: "*", message: messageOf(cause) })),
@@ -477,8 +481,14 @@ export type AskWay = (agent: string) => Effect.Effect<unknown, unknown>
 /** That question asked through the plugin context. */
 export const wayThrough = (ctx: Pick<Plugin.Context, "rpc">): AskWay => (agent) => ctx.rpc(CHECKPOINT_WAY).way({ agent })
 
-/** The host's reads and compaction through the plugin context; the other plugins' answers through `held` and `way`. */
-export const hostOf = (ctx: Reads, held: Host["held"], way: AskWay): Host => {
+/** Asks the orchestrate plugin for a session's derived checkpoint (its `CHECKPOINT_VIEW` rpc), its answer unread. */
+export type AskView = (sessionID: string) => Effect.Effect<unknown, unknown>
+
+/** That question asked through the plugin context. */
+export const viewThrough = (ctx: Pick<Plugin.Context, "rpc">): AskView => (sessionID) => ctx.rpc(CHECKPOINT_VIEW).view({ sessionID })
+
+/** The host's reads and compaction through the plugin context; the other plugins' answers through `held`, `way` and `view`. */
+export const hostOf = (ctx: Reads, held: Host["held"], way: AskWay, view: AskView): Host => {
   const location = { directory: ctx.location.directory }
   return {
     location: { directory: ctx.location.directory, workspaceID: ctx.location.workspaceID },
@@ -529,9 +539,10 @@ export const hostOf = (ctx: Reads, held: Host["held"], way: AskWay): Host => {
         Effect.flatMap(Schema.decodeUnknownEffect(WayAnswer)),
         Effect.map((answer) => answer.way),
       ),
+    view: (sessionID) => Effect.suspend(() => view(sessionID)).pipe(Effect.flatMap(Schema.decodeUnknownEffect(CheckpointView))),
     held,
   }
 }
 
-/** The OpenCode Sessions through the plugin context, the pool's held starts read through `held`, an agent's way to compact through `way`. */
-export const fromContext = (ctx: Reads, held: Host["held"], way: AskWay) => layer(hostOf(ctx, held, way))
+/** The OpenCode Sessions through the plugin context, the pool's held starts read through `held`, an agent's way to compact through `way`, a session's derived checkpoint through `view`. */
+export const fromContext = (ctx: Reads, held: Host["held"], way: AskWay, view: AskView) => layer(hostOf(ctx, held, way, view))

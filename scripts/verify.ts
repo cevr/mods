@@ -106,6 +106,7 @@ const PLUGINS = {
   "auto-title": plain("auto-title"),
   git: plain("git"),
   kernel: plain("kernel"),
+  held: plain("held"),
   stall: plain("stall"),
   leaf: plain("leaf"),
   // okra's cache under the run's HOME (`$HOME/.cache/repo`), never the host's.

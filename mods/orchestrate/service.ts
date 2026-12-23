@@ -240,6 +240,8 @@ export interface LatchRequest {
   readonly model?: string
   readonly hold: Hold
   readonly why: string
+  /** The pool's code of the hold, when it gave one. */
+  readonly reasonCode?: string
   /** Epoch ms on the system's clock, as the wakes keep time, even under a fixed `now`. */
   readonly opensAt: number
   /** Epoch ms on the system's clock, like `opensAt`. */

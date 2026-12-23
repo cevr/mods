@@ -6,6 +6,7 @@
 // serves.
 import { Cause, Effect, Layer, Option, Schema } from "effect"
 import { type LatchAsk, Latched } from "@dotfiles/opencode-wake/latch"
+import { codeOf } from "../pace.ts"
 import { LatchRefused, Latches, type LatchStart, StartFailed } from "../service.ts"
 
 /** The wakes' `latch` method, as the plugin's RPC client calls it. */
@@ -38,6 +39,7 @@ export const layer = (latch: Latch, start: Start) =>
           },
           hold: request.hold,
           reason: request.why,
+          ...codeOf(request),
           opensAt: request.opensAt,
           recheckAt: request.recheckAt,
           context: request.context,

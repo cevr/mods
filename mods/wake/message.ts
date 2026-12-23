@@ -4,8 +4,10 @@
 // draws its description as one notice row. Also the tools' receipts and the
 // listing the agent reads after a handoff, and the letter a latch that could
 // not open leaves its parent.
+import { FLEET_UNAVAILABLE, fleetHeld } from "@dotfiles/decider/hold-reason"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { Array as Arr, Match, Option, type Schema } from "effect"
+import type { HeldStarts } from "./fleet-hold.ts"
 import { type JobSpec, type Launched, LOG_TAIL, type Run } from "./job.ts"
 import { dispositionOfExit, type JobEvent } from "./job-event.ts"
 import type { Latch } from "./latch.ts"
@@ -390,7 +392,44 @@ export const latchRemodelledLetter = (latch: Latch, by: string, now: number): Le
   metadata: { source: "wake", id: latch.id, kind: "latch", mode: "wake", setAt: latch.setAt, tick: now, firedAt: now, lateMs: 0, child: latch.child },
 })
 
-const holdOf = (latch: Latch) => (latch.hold === "sabbath" ? "the Sabbath" : "the pace")
+const holdOf = (latch: Latch) => {
+  if (latch.reasonCode === FLEET_UNAVAILABLE) return "the fleet"
+  return latch.hold === "sabbath" ? "the Sabbath" : "the pace"
+}
+
+const startsOf = (count: number) => {
+  if (count === 1) return "1 subagent start"
+  return `${count} subagent starts`
+}
+const fleetMetadata = (held: HeldStarts, now: number) =>
+  ({ source: "wake", id: held.latch.id, kind: "latch", mode: "wake", setAt: held.since, tick: now, firedAt: now, lateMs: 0, child: held.latch.child })
+
+/** Told a root while its subagents' starts wait on a silent peer: which peer, how many starts, since when, and what opens it. */
+export const fleetHeldLetter = (held: HeldStarts, now: number): Letter => {
+  const why = held.reasons.map((reason) => fleetHeld(FLEET_UNAVAILABLE, reason)).join("; ")
+  return {
+    text: [
+      `⏰ ${startsOf(held.count)} below this session held since ${formatNotificationTime(held.since)} (${durationOf(now - held.since)}), ${why}.`,
+      "No model request of theirs went out, and no time opens this hold. It opens when that peer of the launch agreement answers again, or on the owner's yes to go on without it: tell the owner.",
+      "Each start is asked again by itself and runs once the hold opens; do not start it again. While it lasts you are told at most once an hour, and once when it opens.",
+    ].join("\n"),
+    description: `${startsOf(held.count)} held · ${excerpt(why, LINE_NOTE)}`,
+    metadata: fleetMetadata(held, now),
+  }
+}
+
+/** Told a root that knew of the hold once a start opened. */
+export const fleetOpenLetter = (held: HeldStarts, now: number): Letter => {
+  const why = held.reasons.map((reason) => fleetHeld(FLEET_UNAVAILABLE, reason)).join("; ")
+  return {
+    text: [
+      `⏰ The hold on ${startsOf(held.count)} below this session is over (${why}; since ${formatNotificationTime(held.since)}, ${durationOf(now - held.since)}).`,
+      "The launch agreement is had again: a start opened, and any other is asked again by itself.",
+    ].join("\n"),
+    description: `fleet hold over · ${excerpt(why, LINE_NOTE)}`,
+    metadata: fleetMetadata(held, now),
+  }
+}
 
 // ── Receipts ──
 

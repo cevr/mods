@@ -6,7 +6,7 @@ import { describe, expect, test } from "bun:test"
 import { Boolean as Bool, Deferred, Effect, Fiber, Option, Result, Schema } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
-import { LOG_SECTIONS, linesUnder, NONE, SECTIONS, storedHeading, UNREAD } from "../../mods/log-view/checkpoint-grammar.ts"
+import { BOUNDS, LOG_SECTIONS, linesUnder, NONE, SECTIONS, storedHeading, UNREAD } from "../../mods/log-view/checkpoint-grammar.ts"
 import type { SharedStore } from "../../mods/log-view/cache.ts"
 import type { RawReader } from "../../mods/log-view/scanner.ts"
 import * as SessionLog from "../../mods/log-view/session-log.ts"
@@ -15,13 +15,16 @@ import {
   BUDGET_MS,
   checkpointWay,
   commitmentRowsOf,
+  decodeFirstTurns,
   decodePending,
   decodeQuery,
   gatherStored,
   handBackRowsOf,
+  leavesTask,
   logCheckpoint,
   ruleRowsOf,
   type StoredSource,
+  taskRowsOf,
   wakeRowsOf,
 } from "./checkpoint-rows.ts"
 
@@ -56,6 +59,27 @@ describe("gatherStored", () => {
       ])
     }),
   )
+})
+
+describe("the task a subagent was given", () => {
+  it.effect("its first message is one row that cites its turn; a long one is cut within the section's bound and says by how much", () =>
+    Effect.gen(function* () {
+      const rowsOf = (text: string) =>
+        Effect.flatMap(decodeFirstTurns({ messages: [{ messageID: "msg_0", type: "system", text: "rules" }, { messageID: "msg_1", type: "user", text }, { messageID: "msg_2", type: "user", text: "later" }] }), taskRowsOf("ses_r"))
+      expect(yield* rowsOf("build the row")).toEqual([{ id: "[ses_r/msg_1]", words: "build the row" }])
+      const [long] = yield* rowsOf("x".repeat(BOUNDS.stored * 2))
+      expect(long?.words.length).toBeLessThan(BOUNDS.stored)
+      expect(long?.words).toContain("2500 more characters")
+      expect(yield* Effect.flip(Effect.flatMap(decodeFirstTurns({ messages: [] }), taskRowsOf("ses_r")))).toBe("its first turns hold no message")
+    }),
+  )
+
+  test("the turns section leaves it out once a checkpoint stands before it, or his turns pass their bound", () => {
+    const user = (text: string) => ({ id: "msg_1", type: "user", text })
+    expect(leavesTask([user("build the row")])).toBe(false)
+    expect(leavesTask([user("x".repeat(BOUNDS.turns + 1))])).toBe(true)
+    expect(leavesTask([{ id: "msg_0", type: "compaction", text: "a checkpoint" }, user("go on")])).toBe(true)
+  })
 })
 
 /** The questions' and the queue's stores, for a test whose log vouches for both: a read of either fails the test. */

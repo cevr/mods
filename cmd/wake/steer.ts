@@ -4,7 +4,7 @@
  *   bun ~/Developer/personal/dotfiles/opencode/cmd/wake/steer.ts withdraw <child session id>
  *   bun ~/Developer/personal/dotfiles/opencode/cmd/wake/steer.ts model <child session id> <provider/model[#variant]>
  *
- * The workbox's: the same over `ssh bite-workbox`. It reaches the running service (its file under XDG_STATE_HOME),
+ * Bite's server on hel: the same over `ssh bite-workbox`. It reaches the running service (its file under XDG_STATE_HOME),
  * reads the child's location and asks that location's wakes, again while their plugins load
  * (`@dotfiles/opencode-wake/cron/steer`). It prints one line; it exits 0 only when the start was steered.
  */

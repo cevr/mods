@@ -49,6 +49,7 @@
 // id, which the host's inbox admits once. A check, the owner's stop from the
 // TUI or an ancestor's kill take nothing. A legacy job keeps the old rule: a
 // `wait` or `kill` that saw the end takes the entry.
+import { FLEET_UNAVAILABLE } from "@dotfiles/decider/hold-reason"
 import { Array as Arr, Cause, Clock, Context, Deferred, Duration, Effect, Exit, Fiber, FiberMap, FiberSet, Layer, Match, Option, Order, Predicate, Random, Semaphore, Struct } from "effect"
 import { idOfTitle, minuteOf, type Schedule, scheduleOf, titleOf } from "./backstop.ts"
 import {
@@ -74,6 +75,7 @@ import {
   type Run,
 } from "./job.ts"
 import { type Holder, isJobID, type Slot, terminalOf } from "./job-event.ts"
+import { endedFor, heldAgain, heldOn, heldOnFleet, noticeDue, type Over, stuckOf, toldAs, toldAtOf } from "./fleet-hold.ts"
 import { type Latch, type LatchAsk, type Mark, markOf } from "./latch.ts"
 import { quietReleaseAt } from "./quiet.ts"
 import {
@@ -82,6 +84,8 @@ import {
   batchLetter,
   dripLetter,
   excerpt,
+  fleetHeldLetter,
+  fleetOpenLetter,
   freshPrompt,
   jobLetter,
   jobTick,
@@ -392,6 +396,15 @@ const SUBAGENT =
 /** How far up its ancestors a session's job is reached from: a parent reads its subagent's job, so does the parent's parent. */
 const MAX_ANCESTORS = 8
 
+/**
+ * Writes of latches, one at a time in the process: a root's latches may be armed by several directories' servers, each
+ * with a lock of its own, and one server marks them all when it tells the root of a hold (`tellHeld`).
+ */
+const latching = Semaphore.makeUnsafe(1).withPermits(1)
+
+/** Whether two models are one provider's. */
+const sameProvider = (one = "", other = "") => one.split("/")[0] === other.split("/")[0]
+
 /** How far above a latch's parent a session that steers it is looked for. */
 const MAX_STEER_HOPS = 32
 
@@ -454,6 +467,8 @@ export const layer = (config: Config) =>
       const automations = yield* Automations
       const lock = yield* Semaphore.make(1)
       const locked = lock.withPermits(1)
+      /** A latch read and written back: under the process's latch lock too. */
+      const lockedLatches = <A, E, R>(body: Effect.Effect<A, E, R>) => latching(locked(body))
       const timers = yield* FiberMap.make<string>()
       /** Release timers for sessions whose mode-"wake" fires are kept over the Sabbath's rest. */
       const quiet = yield* FiberMap.make<string>()
@@ -1692,7 +1707,7 @@ export const layer = (config: Config) =>
 
       /** What an answer did to a latch, under the lock: it went (`opened`, `failed`), it waits again (`held`), or it was gone already. */
       type Settled =
-        | { readonly outcome: "opened"; readonly latch: Latch }
+        | { readonly outcome: "opened"; readonly latch: Latch; readonly over: Option.Option<Over> }
         | { readonly outcome: "held"; readonly latch: Latch; readonly before: Latch }
         | { readonly outcome: "failed"; readonly latch: Latch; readonly message: string }
         | { readonly outcome: "gone" }
@@ -1709,7 +1724,7 @@ export const layer = (config: Config) =>
           const count = (due.unasked?.count ?? 0) + 1
           const nextAt = now + Math.min(OPEN_RETRY_MS * 2 ** (count - 1), OPEN_RETRY_MAX_MS)
           if (count === 1) yield* Effect.logWarning("wake: the opener could not be asked; the latch asks again, backing off", { id: due.id, message: why })
-          const kept = yield* locked(
+          const kept = yield* lockedLatches(
             Effect.gen(function* () {
               const current = yield* store.read(due.id)
               if (current?.kind !== "latch" || current.directory !== due.directory || current.recheckAt !== due.recheckAt) return false
@@ -1719,6 +1734,72 @@ export const layer = (config: Config) =>
           )
           if (kept) yield* changes.changed(due.sessionID)
           yield* sleepUntil(nextAt)
+        })
+
+      /** The root session above `sessionID` (itself when it has no parent), which a start `held` on a silent peer is told to; none when it is not. */
+      const rootWhen = (held: boolean, sessionID: string) =>
+        Effect.gen(function* () {
+          if (!held) return Option.none<string>()
+          let root = sessionID
+          let above = yield* parentOf(root)
+          for (let hops = 0; Option.isSome(above) && hops < MAX_STEER_HOPS; hops += 1) {
+            root = above.value
+            above = yield* parentOf(root)
+          }
+          return Option.some(root)
+        })
+
+      /**
+       * Tell `root` of its starts held on a silent peer, when a notice is due (fleet-hold.ts). It is marked told, on every
+       * latch it speaks of, before the letter goes, so no other latch's recheck tells it again; a letter the session
+       * would not take is unmarked, and the next recheck tries again.
+       */
+      const tellHeld = (root: string) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          /** Each of the root's held latches marked with what `mark` says of it, as it stands now. */
+          const marked = (mark: (toldAt: Option.Option<number>) => Option.Option<number>) =>
+            Effect.gen(function* () {
+              for (const latch of stuckOf(yield* store.entries, root))
+                yield* store.write({ ...latch, stuck: toldAs(latch.stuck, mark(Option.fromUndefinedOr(latch.stuck.toldAt))) })
+            })
+          const due = yield* lockedLatches(
+            Effect.gen(function* () {
+              const group = stuckOf(yield* store.entries, root)
+              const held = noticeDue(group, now)
+              if (Option.isSome(held)) yield* marked(() => Option.some(now))
+              return Option.map(held, (held) => ({ held, before: toldAtOf(group) }))
+            }),
+          )
+          if (Option.isNone(due)) return
+          const { held, before } = due.value
+          const unmark = lockedLatches(marked((toldAt) => Option.orElse(Option.filter(toldAt, (at) => at !== now), () => before)))
+          yield* courier.deliver(root, yield* courier.newDelivery, fleetHeldLetter(held, now), true).pipe(
+            Effect.catchTag("DeliveryRefused", (refused) =>
+              Effect.logWarning("wake: a hold on a silent peer did not reach its root", { root, message: refused.message }).pipe(
+                Effect.andThen(Effect.when(unmark, Effect.succeed(!refused.gone))),
+              ),
+            ),
+          )
+        })
+
+      /** Tell the root, which knew of the hold, that it is over. */
+      const tellOver = ({ root, held }: Over) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          yield* courier.deliver(root, yield* courier.newDelivery, fleetOpenLetter(held, now), true).pipe(
+            Effect.catchTag("DeliveryRefused", (refused) => Effect.logWarning("wake: a hold's end did not reach its root", { root, message: refused.message })),
+          )
+        })
+
+      /** Under the latches' lock: `current` opened, which ends the hold on a silent peer for its root's others; what that root is told. */
+      const endHold = (current: Latch) =>
+        Effect.gen(function* () {
+          const was = Option.fromUndefinedOr(current.stuck)
+          if (Option.isNone(was)) return Option.none<Over>()
+          const others = stuckOf(yield* store.entries, was.value.root).filter((latch) => latch.id !== current.id)
+          for (const { stuck: _over, ...latch } of others) yield* store.write(latch)
+          return endedFor({ ...current, stuck: was.value }, others)
         })
 
       /** A latch's timer: wait for its time, ask the opener, and settle by the answer; held goes round again at its new time. */
@@ -1741,26 +1822,22 @@ export const layer = (config: Config) =>
               onNone: () => Effect.void,
               onSome: (was) => Effect.logInfo("wake: the opener answered the latch again", { id, failed: was.count, message: was.why }),
             })
-            const settled = yield* locked(
+            const root = yield* rootWhen(heldOnFleet(opened), due.sessionID)
+            const settled = yield* lockedLatches(
               Effect.gen(function* (): Effect.fn.Return<Settled> {
                 const current = yield* store.read(id)
                 if (current?.kind !== "latch" || current.directory !== due.directory) return { outcome: "gone" }
                 if (opened.outcome === "held") {
                   const now = yield* Clock.currentTimeMillis
-                  const { unasked: _answered, ...asked } = current
-                  const next: Latch = {
-                    ...asked,
-                    hold: opened.hold,
-                    reason: opened.reason,
-                    opensAt: opened.opensAt,
-                    recheckAt: Math.max(Math.min(opened.recheckAt, opened.opensAt), now + MIN_RECHECK_MS),
-                  }
+                  const recheckAt = Math.max(Math.min(opened.recheckAt, opened.opensAt), now + MIN_RECHECK_MS)
+                  const next = heldAgain(current, { ...opened, recheckAt }, root, yield* store.entries, now)
                   yield* store.write(next)
                   return { outcome: "held", latch: next, before: current }
                 }
                 yield* store.remove(id)
                 yield* dropJob(id, opened.outcome === "opened")
-                return opened.outcome === "opened" ? { outcome: "opened", latch: current } : { outcome: "failed", latch: current, message: opened.message }
+                if (opened.outcome === "opened") return { outcome: "opened", latch: current, over: yield* endHold(current) }
+                return { outcome: "failed", latch: current, message: opened.message }
               }),
             )
             if (settled.outcome === "gone") return
@@ -1768,10 +1845,13 @@ export const layer = (config: Config) =>
             if (settled.outcome === "held") {
               yield* courier.mark(settled.latch.child, markOf(settled.latch)).pipe(Effect.ignore)
               if (minuteOf(settled.latch.opensAt) !== minuteOf(settled.before.opensAt)) yield* guard(settled.latch)
+              // Off the latch's own fiber, whose cancel would end it.
+              yield* Option.match(root, { onNone: () => Effect.void, onSome: (root) => FiberSet.run(later, tellHeld(root)) })
               continue
             }
             if (settled.outcome === "opened") {
               yield* courier.mark(settled.latch.child, undefined).pipe(Effect.ignore)
+              yield* Option.match(settled.over, { onNone: () => Effect.void, onSome: (over) => FiberSet.run(later, tellOver(over)) })
               return
             }
             yield* courier.mark(settled.latch.child, { ...markOf(settled.latch), failed: settled.message }).pipe(Effect.ignore)
@@ -1933,9 +2013,11 @@ export const layer = (config: Config) =>
           Effect.gen(function* () {
             const existing = Option.fromUndefinedOr(ask.child)
             const child = yield* Option.match(existing, { onNone: () => courier.newSession, onSome: Effect.succeed })
+            const root = yield* rootWhen(ask.reasonCode === FLEET_UNAVAILABLE, ask.sessionID)
             const latch = yield* locked(
               Effect.gen(function* () {
-                if (Option.isSome(existing) && (yield* store.entries).some((entry) => entry.kind === "latch" && entry.child === child))
+                const entries = yield* store.entries
+                if (Option.isSome(existing) && entries.some((entry) => entry.kind === "latch" && entry.child === child))
                   return yield* new WakeRejected({ reason: `subagent ${child} is already latched` })
                 const now = yield* Clock.currentTimeMillis
                 const made: Latch = {
@@ -1946,8 +2028,11 @@ export const layer = (config: Config) =>
                   setAt: now,
                   child,
                   subagent: ask.subagent,
-                  hold: ask.hold,
-                  reason: ask.reason,
+                  ...Struct.pick(ask, ["hold", "reason", "reasonCode"]),
+                  ...Option.match(root, {
+                    onNone: () => ({}),
+                    onSome: (root) => ({ stuck: heldOn(Option.none(), stuckOf(entries, root), { root, reason: ask.reason }, now) }),
+                  }),
                   opensAt: ask.opensAt,
                   recheckAt: Math.max(Math.min(ask.recheckAt, ask.opensAt), now + MIN_RECHECK_MS),
                   context: ask.context,
@@ -2116,7 +2201,7 @@ export const layer = (config: Config) =>
           }),
         cancel: (sessionID, id) =>
           Effect.gen(function* () {
-            const gone = yield* locked(
+            const gone = yield* lockedLatches(
               Effect.gen(function* () {
                 const wakes = ofSessions(yield* store.entries, [sessionID]).filter((entry) => entry.kind !== "job")
                 const entries = wakes.filter((entry) => id === undefined || entry.id === id)
@@ -2136,7 +2221,7 @@ export const layer = (config: Config) =>
         withdraw: (child, by) =>
           Effect.gen(function* () {
             const who = yield* steererOf(yield* latchOf(child), Option.fromUndefinedOr(by))
-            const gone = yield* locked(
+            const gone = yield* lockedLatches(
               Effect.gen(function* () {
                 // Read under the lock: it may have opened or gone meanwhile.
                 const current = yield* latchOf(child)
@@ -2152,12 +2237,15 @@ export const layer = (config: Config) =>
           Effect.gen(function* () {
             if (!/^[^/\s]+\/\S+$/.test(model)) return yield* new WakeRejected({ reason: `${model} is not a model: name it as provider/id, e.g. anthropic/claude-opus-4-5.` })
             const who = yield* steererOf(yield* latchOf(child), Option.fromUndefinedOr(by))
-            const moved = yield* locked(
+            const moved = yield* lockedLatches(
               Effect.gen(function* () {
                 const current = yield* latchOf(child)
                 // Decided at once, and armed by this server from now on: another directory's server, whose copy this
                 // was, sees it moved and lets it go (`runLatch`).
-                const next: Latch = { ...current, directory: config.directory, subagent: { ...current.subagent, model }, recheckAt: yield* Clock.currentTimeMillis }
+                // Another provider's hold is its own: what it was held on says nothing of the new one.
+                const { stuck, ...rest } = current
+                const kept = Option.filter(Option.fromUndefinedOr(stuck), () => sameProvider(current.subagent.model, model))
+                const next: Latch = { ...rest, ...Option.match(kept, { onNone: () => ({}), onSome: (stuck) => ({ stuck }) }), directory: config.directory, subagent: { ...current.subagent, model }, recheckAt: yield* Clock.currentTimeMillis }
                 yield* store.write(next)
                 return { next, before: current }
               }),

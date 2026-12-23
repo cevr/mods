@@ -482,6 +482,12 @@ describe("what a live row that does not work waits on", () => {
     expect(read(held({ reason: "every pool account needs a new sign-in (a). Sign in to them again" })).map((row) => row.wait)).toEqual([{ on: "held", what: "sign-in" }])
   })
 
+  test("a silent peer of the launch agreement: its code and the peer, with no time, for no time opens it", () => {
+    const silent = { reason: "launch agreement unavailable: workbox", reasonCode: "fleet-unavailable" }
+    expect(read(held(silent)).map((row) => [row.wait, row.update])).toEqual([[{ on: "held", what: "fleet-unavailable: workbox" }, "fleet-unavailable: workbox"]])
+    expect(heldOf(latch(silent), "UTC")).toBe("fleet-unavailable: workbox")
+  })
+
   test("a hold's clock words, for a reader that does not tick: what holds it until its clock time, its weekday on another day", () => {
     const words = (over: Partial<Latch>) => heldOf(latch(over), "UTC")
     expect(words({})).toBe("5h window at 92% until 14:20")

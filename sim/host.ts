@@ -57,7 +57,7 @@ import * as Faults from "./faults.ts"
 import * as Http from "./http.ts"
 import * as Locations from "./locations.ts"
 import * as Subagents from "./subagents.ts"
-import { below, type JsonObject, line, plain, record as recordOf, type Runtime, type SimError } from "./runtime.ts"
+import { below, type JsonObject, line, lineWith, plain, record as recordOf, type Runtime, type SimError } from "./runtime.ts"
 import { framesOf } from "./socket.ts"
 import * as System from "./system.ts"
 
@@ -1108,7 +1108,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
 
   /** Appends one trace line: its virtual time, its kind, its data as JSON. */
   const record = <A>(kind: string, data: A) => {
-    trace.push(line({ t: runtime.now() - start, kind, ...recordOf(data) }))
+    trace.push(lineWith({ t: runtime.now() - start, kind }, data))
   }
 
   /**

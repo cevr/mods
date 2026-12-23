@@ -66,15 +66,16 @@ const encodeBatch = Schema.encodeSync(Schema.toCodecJson(Batch))
 const asText = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown))
 
 const Stamp = Schema.Struct({ rev: Schema.Int, recent: Schema.Array(Schema.Struct({ n: Schema.Int, key: Schema.String })) })
-type Stamp = typeof Stamp.Type
+export type Stamp = typeof Stamp.Type
 const decodeStamp = Schema.decodeUnknownOption(Stamp)
 const NO_STAMP: Stamp = { rev: 0, recent: [] }
 
-/** The stamp after a write of `key` over the stamp stored (none, or one that does not read, counts as rev 0): what a writer of this build stores. */
-export const stamped = (stored: Option.Option<Schema.Json>, key: string): Stamp => {
-  const before = Option.getOrElse(Option.flatMap(stored, decodeStamp), () => NO_STAMP)
-  return { rev: before.rev + 1, recent: [...before.recent, { n: before.rev + 1, key }].slice(-RECENT) }
-}
+/** The stamp stored; none, or one that does not read, counts as rev 0. */
+const stampIn = (stored: Option.Option<unknown>): Stamp => Option.getOrElse(Option.flatMap(stored, decodeStamp), () => NO_STAMP)
+const moved = (before: Stamp, key: string): Stamp => ({ rev: before.rev + 1, recent: [...before.recent, { n: before.rev + 1, key }].slice(-RECENT) })
+
+/** The stamp after a write of `key` over the stamp stored: what a writer of this build stores. */
+export const stamped = (stored: Option.Option<unknown>, key: string): Stamp => moved(stampIn(stored), key)
 
 /** One kind's keys, each with its stored value decoded once (none: it does not read), and the keys in order once asked. */
 const rowsOf = <A>(prefix: string, decode: (stored: Option.Option<unknown>) => Option.Option<A>) => {
@@ -147,7 +148,7 @@ export const layer = (storage: Storage) =>
       /** The kept copy: loaded, the stamp's rev it holds every change through, and when it was last read whole. */
       const copy = { loaded: false, rev: 0, at: 0 }
       const lock = Semaphore.makeUnsafe(1)
-      const stampNow = Effect.map(Effect.suspend(() => valueOf(STAMP)), (stored) => Option.getOrElse(Option.flatMap(stored, decodeStamp), () => NO_STAMP))
+      const stampNow = Effect.map(Effect.suspend(() => valueOf(STAMP)), stampIn)
 
       /** Read every key of the four kinds again; the stamp is read first, so a write during the read is read again next time. */
       const load = (why: string) =>
@@ -191,11 +192,12 @@ export const layer = (storage: Storage) =>
       const touch = (write: NonNullable<Storage["setIf"]>, key: string, written: Option.Option<Schema.Json>) =>
         Effect.gen(function* () {
           for (let tries = 0; tries < STAMP_TRIES; tries++) {
-            const stored = yield* Effect.map(valueOf(STAMP), Option.flatMap(Schema.decodeUnknownOption(Schema.Json)))
-            const before = Option.getOrElse(Option.flatMap(stored, decodeStamp), () => NO_STAMP)
-            const next = stamped(stored, key)
-            const moved = yield* Option.match(stored, { onNone: () => write(STAMP, next), onSome: () => write(STAMP, next, before.rev) })
-            if (!moved) continue
+            // Decoded once: at RECENT changes the stamp is by far the largest value a write reads.
+            const stored = yield* valueOf(STAMP)
+            const before = stampIn(stored)
+            const next = moved(before, key)
+            const wrote = yield* Option.match(stored, { onNone: () => write(STAMP, next), onSome: () => write(STAMP, next, before.rev) })
+            if (!wrote) continue
             return yield* lock.withPermits(1)(
               Effect.sync(() => {
                 take(key, written)

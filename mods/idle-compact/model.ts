@@ -39,10 +39,11 @@
 // session is this copy's (`Sessions.standing`); one of another location is
 // dropped without a word, so a session's idle window gets one decision, one
 // line and at most one compaction, from the copy its hooks reach.
-import { Clock, Context, Effect, Fiber, Layer, Match, Option, Scope } from "effect"
-import { beforeMove, billFor, Decision, due, type Facts, MoveDecision, type Policy, type Reason, ruledOut, thresholdOf, wayOf } from "./idle.ts"
+import { Clock, Context, Effect, Fiber, Layer, Match, Option, Result, Scope } from "effect"
+import { atResume, beforeMove, billFor, Decision, due, expiredFor, type Facts, lifeOf, MoveDecision, type Policy, type Reason, ResumeDecision, ruledOut, thresholdOf, wayOf } from "./idle.ts"
+import type { CacheEnd, NoCacheReason } from "./cache-end.ts"
 import type { Bill } from "./price.ts"
-import { type MoveQuestion, Moves, Sessions } from "./service.ts"
+import { type DerivedCheckpoint, type MoveQuestion, Moves, Sessions } from "./service.ts"
 
 export class IdleCompactor extends Context.Service<
   IdleCompactor,
@@ -62,9 +63,14 @@ export class IdleCompactor extends Context.Service<
     /**
      * An execution of the session starts on input, before its first request is built (`experimental.wake`): when the
      * pool would send that request to another login than the one its cache lives on, and compacting first is worth it
-     * (`beforeMove`), the session compacts now, ahead of the input, so the moved request carries the summary.
+     * (`beforeMove`), the session compacts now, ahead of the input, so the moved request carries the summary. A
+     * subagent's session whose cache has expired starts from its derived checkpoint instead (`atResume`).
      */
     readonly waking: (sessionID: string) => Effect.Effect<void>
+    /** Answers once the session's cache has expired, a request made meanwhile waited past; at once when it has none that ends. */
+    readonly cacheEnded: (sessionID: string) => Effect.Effect<CacheEnd>
+    /** The host compacts the session: the derived checkpoint it takes, when this compaction is a cold resume's. */
+    readonly compacting: (sessionID: string) => Effect.Effect<Option.Option<DerivedCheckpoint>>
     /**
      * A runner Step of the session resolves its model (`experimental.model.resolve`, a primary request with a step):
      * when the pool would send it to another login than the one its cache lives on (inside a turn: its login was
@@ -108,6 +114,11 @@ interface Watch {
    * a refusal of its summary request is decided again (`summaryRefused`), once on the new login at most.
    */
   summary: Option.Option<Summary>
+  /**
+   * The derived checkpoint of a compaction asked for at a cold resume, from the decision until the session's next
+   * model request or settle: the compaction takes it, so no model writes one.
+   */
+  checkpoint: Option.Option<DerivedCheckpoint>
 }
 
 /** A compaction asked for ahead of a move, while its summary request is out. */
@@ -157,7 +168,7 @@ export const layer = (policy: Policy) =>
       const watch = (sessionID: string): Watch => {
         const found = watches.get(sessionID)
         if (found !== undefined) return found
-        const made: Watch = { generation: 0, timer: undefined, startedAt: undefined, jobs: [], route: Option.none(), compactedStep: Option.none(), summary: Option.none() }
+        const made: Watch = { generation: 0, timer: undefined, startedAt: undefined, jobs: [], route: Option.none(), compactedStep: Option.none(), summary: Option.none(), checkpoint: Option.none() }
         watches.set(sessionID, made)
         return made
       }
@@ -356,7 +367,65 @@ export const layer = (policy: Policy) =>
         })
       })
 
+      /**
+       * A subagent's session that receives input after its cache expired: its derived checkpoint is read, then the
+       * host's compaction asked for, ahead of the input, which takes it (`compacting`). True when it was asked for.
+       * The checkpoint comes first, so one that cannot be had leaves the transcript as it is, never a model's summary
+       * of a prompt no cache holds.
+       */
+      const resumingCold = Effect.fn("IdleCompactor.resumingCold")(function* (sessionID: string) {
+        const standing = yield* Effect.option(sessions.standing(sessionID))
+        if (!Option.exists(standing, (session) => session.serves && session.child)) return false
+        const read = yield* Effect.option(sessions.facts(sessionID))
+        if (Option.isNone(read)) return false
+        const facts = merge(sessionID, watch(sessionID), read.value)
+        const decision = atResume(facts, yield* Clock.currentTimeMillis, policy)
+        if (!ResumeDecision.$is("Fold")(decision)) {
+          yield* Effect.logDebug("idle-compact: a subagent resumes on its transcript").pipe(Effect.annotateLogs({ sessionID, reason: decision.reason }))
+          return false
+        }
+        const seen = { sessionID, trigger: "cold resume", tokens: decision.prompt, ttlSeconds: seconds(decision.ttl), expiredSeconds: seconds(decision.agoMs) }
+        const state = watch(sessionID)
+        return yield* sessions.checkpoint(sessionID).pipe(
+          Effect.tap((view) =>
+            Effect.sync(() => {
+              state.checkpoint = Option.some(view)
+              for (const key of Option.toArray(compactedKey(sessionID, facts))) compacted.add(key)
+            }),
+          ),
+          Effect.andThen(Effect.logInfo("idle-compact: a subagent resumes after its cache expired: it starts from its derived checkpoint").pipe(Effect.annotateLogs(seen))),
+          Effect.andThen(sessions.compact(sessionID)),
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.logWarning("idle-compact: a subagent resumes after its cache expired on its transcript: it has no derived checkpoint").pipe(
+              Effect.annotateLogs({ ...seen, error: error.message }),
+              Effect.andThen(Effect.sync(() => void (state.checkpoint = Option.none()))),
+              Effect.as(false),
+            ),
+          ),
+        )
+      })
+
+      const cacheEnded: (sessionID: string) => Effect.Effect<CacheEnd> = Effect.fn("IdleCompactor.cacheEnded")(function* (sessionID) {
+        const none = (reason: NoCacheReason): CacheEnd => ({ state: "none", reason })
+        while (true) {
+          const standing = yield* Effect.option(sessions.standing(sessionID))
+          if (Option.isNone(standing)) return none("unreadable")
+          if (!standing.value.serves) return none("not-served")
+          const read = yield* Effect.option(sessions.facts(sessionID))
+          if (Option.isNone(read)) return none("unreadable")
+          const life = lifeOf(merge(sessionID, watch(sessionID), read.value), policy)
+          if (Result.isFailure(life)) return none(life.failure)
+          const ago = expiredFor(life.success, yield* Clock.currentTimeMillis)
+          if (ago > 0) return { state: "expired", ...life.success, expiredAt: life.success.startedAt + life.success.ttlMs }
+          // Past the end, read again: a request made meanwhile started the lifetime anew.
+          yield* Effect.sleep(1 - ago)
+        }
+      })
+
       const waking = Effect.fn("IdleCompactor.waking")(function* (sessionID: string) {
+        // An expired cache is on no login, so there is no move to compact for.
+        if (yield* resumingCold(sessionID)) return
         // A session this copy saw no request of has no cache it knows of to move.
         const route = Option.flatMap(Option.fromUndefinedOr(watches.get(sessionID)), (state) => state.route)
         if (Option.isNone(route) || !(yield* beforeMoving(sessionID, route.value, "wake"))) return
@@ -471,6 +540,7 @@ export const layer = (policy: Policy) =>
             state.route = Option.some(route)
             // The request after a compaction for a move: its summary is no longer out.
             state.summary = Option.none()
+            state.checkpoint = Option.none()
             yield* wake(sessionID)
           }),
         refreshed: (sessionID) =>
@@ -483,12 +553,16 @@ export const layer = (policy: Policy) =>
           }),
         woke: wake,
         waking,
+        cacheEnded,
+        compacting: (sessionID) => Effect.sync(() => Option.flatMap(Option.fromUndefinedOr(watches.get(sessionID)), (state) => state.checkpoint)),
         resolving,
         summaryRefused,
         background: (sessionID, jobs) => Effect.sync(() => void (watch(sessionID).jobs = jobs)),
         settled: (sessionID) =>
           Effect.suspend(() => {
-            watch(sessionID).summary = Option.none()
+            const state = watch(sessionID)
+            state.summary = Option.none()
+            state.checkpoint = Option.none()
             return decide(sessionID, "settled")
           }),
         forget: drop,

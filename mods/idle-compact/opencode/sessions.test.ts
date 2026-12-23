@@ -81,6 +81,7 @@ const host = (world: World, compacted: Array<string>): Host => {
         onNone: () => Effect.fail(`no way for ${agent}`),
         onSome: Effect.succeed,
       }),
+    view: (id) => Effect.fromOption(Option.fromUndefinedOr(world.views[id])),
     held: (id) => Effect.succeed((world.held ?? []).includes(id)),
   }
 }
