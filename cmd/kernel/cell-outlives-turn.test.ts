@@ -1,19 +1,22 @@
 // @reads all
 // @reads-reason computed read at mods/kernel/worker/workers.ts: the process workers ./server.ts imports run the psychoscript worker
 // The law of a cell that outlives its turn (mods/kernel/CELL-OUTLIVES-TURN.md; its model: mods/kernel/CellOutlivesTurn.tla),
-// through the kernel tool: the plugin's composition root on a real psychoscript worker, the wakes' registry stood in.
+// through the kernel tool: the plugin's composition root on a real worker of each engine, the wakes' registry stood in.
 // Every order is the test's: a slow call answers when the test releases it. A wall-time bound only ends a test that
 // would hang. cell-laws.ts says which laws are owed and what each fails with.
 import { describe } from "bun:test"
-import { Array as Arr, Deferred, Effect, Exit, Formatter, Option, Schedule, Schema, Scope } from "effect"
+import { Array as Arr, Deferred, Effect, Exit, Fiber, Formatter, Option, Schedule, Schema, Scope } from "effect"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { type Extra, keptScratch, type Listed, type Registry, standInRegistry, start, type World } from "./host.fixture.ts"
-import { law, must } from "./cell-laws.ts"
+import { lawOn, must } from "./cell-laws.ts"
 
 /** The waiting bound of these kernels: a call held longer outlasts it. */
 const WAIT_MS = 200
-/** A cell of the engine the laws are about, with that bound. */
-const OPTIONS = { engine: "psychoscript", waitMs: WAIT_MS } as const
+/** The engines the laws hold on: the hosts' (mods/kernel/engine.ts `DEFAULT_ENGINE`) first. */
+const ENGINES = ["bun", "psychoscript"] as const
+type Engine = (typeof ENGINES)[number]
+/** A kernel of `engine` with that bound. */
+const optionsOf = (engine: Engine) => ({ engine, waitMs: WAIT_MS })
 
 interface Opened { readonly id: string; readonly sessionID: string; readonly tool?: string }
 interface Settled { readonly id: string; readonly outcome: string; readonly value?: Json }
@@ -70,7 +73,7 @@ const never = (came: () => boolean) => Effect.map(within(came, 400), (seen) => !
 const read = <E extends { readonly message: string }, R>(cell: Effect.Effect<string, E, R>) => Effect.catch(cell, (error) => Effect.succeed(error.message))
 
 /** One kernel with its tools and registry. */
-const kernelOf = (options: Parameters<typeof start>[0] = OPTIONS, world: World = {}) =>
+const kernelOf = (options: Parameters<typeof start>[0], world: World = {}) =>
   Effect.gen(function* () {
     const host = hostTools()
     const told = yield* recorded
@@ -86,10 +89,10 @@ const saidOf = (settles: ReadonlyArray<Settled>) =>
 const isCell = (each: { readonly id: string }) => each.id.startsWith("cont_")
 
 /** A cell past its bound in `world`: its answer, then one wake of ses_1 with the rest. */
-const wakesOnce = (world: World) => () =>
+const wakesOnce = (engine: Engine, world: World) => () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { call, release, opens, settles } = yield* kernelOf(OPTIONS, world)
+      const { call, release, opens, settles } = yield* kernelOf(optionsOf(engine), world)
       const answer = yield* call("console.log('early')\nconst got = await tools.slow({ name: 'a' })\nconsole.log('late ' + got)\n'the last value'")
       const cell = cellOf(answer)
       yield* must(Option.isSome(cell), `the answer names no running cell: ${answer}`)
@@ -105,11 +108,20 @@ const wakesOnce = (world: World) => () =>
     }),
   )
 
-describe("a cell that outlives its turn", () => {
+const LINES = "await tools.slow({ name: 'a' })\nawait tools.mark({ name: 'one' })\nawait tools.slow({ name: 'b' })\nawait tools.mark({ name: 'two' })"
+/** A cell each engine leaves waiting on `a`, then `b`: psychoscript's as unawaited work, which it runs on today; Bun has only the awaited form. */
+const LEFT = { bun: LINES, psychoscript: `(async () => { ${LINES.replaceAll("\n", "; ")} })(); 'left'` }
+/** A cell that ends its worker once `a` answers, no other cell open. */
+const CRASH = { bun: "await tools.slow({ name: 'a' })\nprocess.exit(3)", psychoscript: "(async () => { await tools.slow({ name: 'a' }); process.exit(3) })(); 'left'" }
+
+describe.each(ENGINES)("a cell that outlives its turn (%s)", (engine) => {
+  const law = lawOn(engine)
+  const OPTIONS = optionsOf(engine)
+
   law("CodeAfterRuns", "the code after a call that outlasts the bound runs, and the next cell sees what it did", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call, release, log } = yield* kernelOf()
+        const { call, release, log } = yield* kernelOf(OPTIONS)
         yield* call("const got = await tools.slow({ name: 'a' })\nafter = 'saw ' + got\nawait tools.mark({ name: 'done' })")
         yield* release("a")
         yield* must(yield* within(() => log.includes("mark done")), "the code after the slow call never ran")
@@ -119,13 +131,13 @@ describe("a cell that outlives its turn", () => {
     ),
   )
 
-  law("WakesOnceWithTheRest", "the answer has the cell so far and names it; its one wake has the output since and the last value", wakesOnce({}))
-  law("SubagentIsWokenItself", "a subagent's cell wakes the subagent's own session, never its orchestrator's", wakesOnce({ parentID: "ses_parent" }))
+  law("WakesOnceWithTheRest", "the answer has the cell so far and names it; its one wake has the output since and the last value", wakesOnce(engine, {}))
+  law("SubagentIsWokenItself", "a subagent's cell wakes the subagent's own session, never its orchestrator's", wakesOnce(engine, { parentID: "ses_parent" }))
 
   law("QuickCallIsNoHandle", "a queue call a slow host answers past the bound opens no handle of its own", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call, release, opens } = yield* kernelOf()
+        const { call, release, opens } = yield* kernelOf(OPTIONS)
         yield* call("await tools.queue({ name: 'a' })")
         const calls = opens.filter((each) => !isCell(each)).map((each) => each.tool ?? each.id)
         yield* must(calls.length === 0, `a call became a handle: ${calls.join(", ")}`)
@@ -137,7 +149,7 @@ describe("a cell that outlives its turn", () => {
   law("ForegroundShellIsAwaited", "an awaited foreground command is awaited to its end: the shell is given no limit but its caller's", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call } = yield* kernelOf()
+        const { call } = yield* kernelOf(OPTIONS)
         const shells: Array<Json> = []
         const runtime = {
           tools: [{ name: "shell", description: "Run a command", input: {} }],
@@ -153,16 +165,35 @@ describe("a cell that outlives its turn", () => {
   law("BindingsConsistent", "a next cell and a running one share the bindings, in the order their lines run", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call, release, log } = yield* kernelOf()
-        yield* call("shared = 1; let renamed = 'old'\nconst got = await tools.slow({ name: 'a' })\nshared = shared + 10\nrenamed = 'older'\nawait tools.mark({ name: 'wrote' })")
-        const next = yield* call("const saw = shared; shared = 5; let renamed = 'mine'; let unset; try { unset = String(got) } catch (error) { unset = error.name }; [saw, unset].join(' ')")
+        const { call, release, log } = yield* kernelOf(OPTIONS)
+        yield* call("shared = 1; let renamed = 'old'\nconst r = await tools.slow({ name: 'a' })\nconst got = r\nshared = shared + 10\nrenamed = 'older'\nawait tools.mark({ name: 'wrote' })")
+        const next = yield* call("const saw = shared; shared = 5; let renamed = 'mine'; const r = 'mine too'; let unset; try { unset = String(got) } catch (error) { unset = error.name }; [saw, unset].join(' ')")
         yield* release("a")
         yield* within(() => log.includes("mark wrote"))
         const shared = yield* call("shared")
         yield* must(shared.includes("15"), `the running cell's later write is missing: shared is ${shared}`)
         yield* must(next.includes("1 ReferenceError"), `the next cell read a name the running cell had not set: ${next}`)
-        const after = yield* call("[got, renamed].join(', ')")
-        yield* must(after.includes("a answered, mine"), `a name declared again is not the newer cell's: ${after}`)
+        const after = yield* call("[got, renamed, r].join(', ')")
+        yield* must(after.includes("a answered, mine, mine too"), `a name declared again is not the newer cell's: ${after}`)
+      }),
+    ),
+  )
+
+  law("OutputIsItsCells", "what a running cell prints is its own: never in the open cell's answer, and all in its wake", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { call, release, log, settles } = yield* kernelOf(OPTIONS)
+        yield* call("await tools.slow({ name: 'a' })\nconsole.log('from one')\nawait tools.mark({ name: 'one' })")
+        const opened = yield* Effect.forkChild(call("await tools.mark({ name: 'open' })\nawait tools.slow({ name: 'b' })\nconsole.log('from two')"))
+        yield* within(() => log.includes("mark open"))
+        yield* release("a")
+        yield* must(yield* within(() => log.includes("mark one")), "the running cell printed nothing")
+        yield* release("b")
+        const answer = yield* Fiber.join(opened)
+        yield* within(() => settles.some((each) => saidOf([each]).includes("from one")))
+        yield* must(!answer.includes("from one"), `the open cell's answer has the running one's words: ${answer}`)
+        const wakes = settles.map((each) => saidOf([each])).filter((said) => said.includes("from one"))
+        yield* must(wakes.length === 1 && wakes[0]?.includes("from two") === false, `the wake is not the running cell's own words: ${Formatter.formatJson(settles)}`)
       }),
     ),
   )
@@ -170,7 +201,7 @@ describe("a cell that outlives its turn", () => {
   law("AwaitsARunningCell", "a second cell awaits a promise the running one holds: both run on, both end, each told once", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call, release, log, settles } = yield* kernelOf()
+        const { call, release, log, settles } = yield* kernelOf(OPTIONS)
         yield* call("const work = tools.slow({ name: 'a' })\nconst first = await work\nawait tools.mark({ name: 'first' })")
         yield* call("const second = await work\nawait tools.mark({ name: second === 'a answered' ? 'second' : 'other' })")
         yield* release("a")
@@ -198,16 +229,15 @@ describe("a cell that outlives its turn", () => {
   )
 })
 
-describe("a running cell when something stops", () => {
-  /** Work a cell left running, which main runs on today: it waits on `a`, marks, waits on `b`, marks. */
-  const LEFT = "(async () => { await tools.slow({ name: 'a' }); await tools.mark({ name: 'one' }); await tools.slow({ name: 'b' }); await tools.mark({ name: 'two' }) })(); 'left'"
-  const LINES = "await tools.slow({ name: 'a' })\nawait tools.mark({ name: 'one' })\nawait tools.slow({ name: 'b' })\nawait tools.mark({ name: 'two' })"
+describe.each(ENGINES)("a running cell when something stops (%s)", (engine) => {
+  const law = lawOn(engine)
+  const OPTIONS = optionsOf(engine)
 
   law("InterruptSparesTheOthers", "an interrupt that is not the owner's stop ends the open cell alone: the running one runs on and is told", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call, release, log, settles } = yield* kernelOf({ ...OPTIONS, waitMs: 5_000 })
-        yield* call(LEFT)
+        const { call, release, log, settles } = yield* kernelOf({ ...OPTIONS, waitMs: 1_000 })
+        yield* call(LEFT[engine])
         yield* Effect.timeoutOption(call("await tools.slow({ name: 'open' })"), 300)
         yield* release("a")
         yield* release("b")
@@ -218,11 +248,26 @@ describe("a running cell when something stops", () => {
     ),
   )
 
+  law("IdleSparesARunningCell", "an idle session's worker is not stopped while a cell runs in it", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { call, release, log, settles } = yield* kernelOf({ ...OPTIONS, idleMs: 100 })
+        yield* call(LEFT[engine])
+        yield* never(() => settles.length > 0)
+        yield* release("a")
+        yield* release("b")
+        yield* must(yield* within(() => log.includes("mark two")), "the idle stop took the running cell")
+        yield* within(() => settles.length > 0)
+        yield* must(settles.length === 1 && settles[0]?.outcome === "succeeded", `not one wake for the cell: ${Formatter.formatJson(settles)}`)
+      }),
+    ),
+  )
+
   law("RestartRunsNothingTwice", "a cell that ran on past its last save runs no line again after a restart", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call, release, log, settles } = yield* kernelOf()
-        yield* call(LEFT)
+        const { call, release, log, settles } = yield* kernelOf(OPTIONS)
+        yield* call(LEFT[engine])
         yield* release("a")
         yield* within(() => log.includes("slow b"))
         // The worker dies under another cell; the next one starts a new worker from the save before line one.
@@ -241,7 +286,7 @@ describe("a running cell when something stops", () => {
   law("RestartNamesTheUnrunLines", "a cell lost with its worker is told once: where it stood, that the rest did not run, and its call's result", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call, release, log, settles } = yield* kernelOf()
+        const { call, release, log, settles } = yield* kernelOf(OPTIONS)
         yield* call(LINES)
         yield* release("a")
         yield* within(() => log.includes("slow b"), 1_000)
@@ -261,8 +306,8 @@ describe("a running cell when something stops", () => {
   law("CrashIsToldAtOnce", "a worker that dies with no cell open is told then, not at the session's next cell", () =>
     Effect.scoped(
       Effect.gen(function* () {
-        const { call, release, settles } = yield* kernelOf()
-        yield* call("(async () => { await tools.slow({ name: 'a' }); process.exit(3) })(); 'left'")
+        const { call, release, settles } = yield* kernelOf(OPTIONS)
+        yield* call(CRASH[engine])
         yield* release("a")
         yield* must(yield* within(() => settles.some((each) => isCell(each) && each.outcome === "lost")), "nothing was told of the crash")
       }),

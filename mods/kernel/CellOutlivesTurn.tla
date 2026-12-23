@@ -20,14 +20,20 @@
  *   Restart     a new worker: each parked cell runs on from where it stands;
  *   ServerDown  the server stops: its calls and saved places go with it, the rows stay;
  *   ServerUp    the next server tells each row it finds lost, once, by the line the row holds;
+ *   Idle        the worker of an idle session stops, when no cell runs in it;
  *   Stop        the owner's stop, or a cancel: the cell runs no further line and nobody is woken.
+ *
+ * Engine: psychoscript parks a cell in a save. Bun cannot: every stop of its worker loses each running cell, and
+ * compute that is spent ends the worker.
  *
  * Mutants, each breaking the invariant its configuration names:
  *   hold (the turn waits for the cell), cutAtBound (main today), callHandle (the call is a handle too), freshClock (the
  *   compute clock starts again at the bound), ownCopy (a running cell writes to a copy of the bindings), silentCrash (a
  *   crash tells nothing), resumeStale (main today: a cell resumes from an older save), reviveEnded (an ended cell the
  *   save still holds runs again), lateLine (the row keeps the line of the bound), keepRow (main today: the row stays
- *   after the end), stopIgnored (a stopped cell starts another line).
+ *   after the end), stopIgnored (a stopped cell starts another line), idleKills (main today: the idle stop takes a
+ *   running cell). On Bun: replayLost (a lost cell runs again from its first line), computeKillSilent (the kill that
+ *   ends a spinning cell loses the others unsaid).
  *
  * Check: bun scripts/spec.ts mods/kernel/CellOutlivesTurn.tla
  *
@@ -35,23 +41,27 @@
  *)
 EXTENDS Integers, FiniteSets
 
-CONSTANTS Mutant, Cells, Lines, MaxLive, ComputeMax, MaxCrash, MaxDown
+CONSTANTS Mutant, Engine, Cells, Lines, MaxLive, ComputeMax, MaxCrash, MaxDown
 
 VARIABLES up, server, st, pc, call, ran, saved, row, rows, handles, told, unrun, clock, used, cutFull, held, shared, last, crashes, downs
 
 vars == <<up, server, st, pc, call, ran, saved, row, rows, handles, told, unrun, clock, used, cutFull, held, shared, last, crashes, downs>>
 
+\* Bun cannot save a running cell, and only the end of its worker stops code that never waits.
+CanPark == Engine = "psychoscript"
 NoSave == <<-1, FALSE>>
 Running == {"live", "parked", "losing"}
 Out == {c \in Cells : st[c] \in Running}
 OpenCells == {c \in Cells : st[c] = "open"}
 After(n) == {l \in 1..Lines : l > n}
 Place(c) == <<pc[c], call[c] # "none">>
+\* One more, counted to two: enough to see a second.
+Twice(n) == IF n < 2 THEN n + 1 ELSE 2
 Current(c) == saved[c] = Place(c)
 
 TypeOK ==
   /\ up \in BOOLEAN /\ server \in BOOLEAN /\ held \in BOOLEAN
-  /\ st \in [Cells -> {"none", "open", "live", "parked", "losing", "answered", "done", "cut", "lost", "stopped"}]
+  /\ st \in [Cells -> {"none", "open", "live", "parked", "losing", "answered", "done", "cut", "lost", "stopped", "idled"}]
   /\ pc \in [Cells -> 0..Lines]
   /\ call \in [Cells -> {"none", "inflight", "settled", "dead"}]
   /\ ran \in [Cells -> [1..Lines -> 0..2]]
@@ -106,11 +116,14 @@ Compute(c) ==
 
 Spent(c) ==
   /\ up /\ st[c] \in {"open", "live"} /\ call[c] = "none" /\ clock[c] = ComputeMax /\ pc[c] < Lines
-  /\ st' = [st EXCEPT ![c] = "cut"]
-  /\ told' = [told EXCEPT ![c] = IF st[c] = "live" THEN told[c] + 1 ELSE told[c]]
+  /\ up' = CanPark
+  /\ LET others == IF CanPark THEN {} ELSE {d \in Cells : d # c /\ st[d] \in {"open", "live"}}
+         after(d) == IF st[d] = "open" THEN "answered" ELSE IF Mutant = "computeKillSilent" THEN "lost" ELSE "losing"
+     IN /\ st' = [d \in Cells |-> IF d = c THEN "cut" ELSE IF d \in others THEN after(d) ELSE st[d]]
+        /\ rows' = IF Mutant = "keepRow" THEN rows ELSE {d \in rows : st'[d] \in Running}
+  /\ told' = [told EXCEPT ![c] = IF st[c] = "live" THEN Twice(told[c]) ELSE told[c]]
   /\ unrun' = [unrun EXCEPT ![c] = After(pc[c])]
-  /\ rows' = IF Mutant = "keepRow" THEN rows ELSE rows \ {c}
-  /\ UNCHANGED <<up, server, pc, call, ran, saved, row, handles, clock, used, cutFull, held, shared, last, crashes, downs>>
+  /\ UNCHANGED <<server, pc, call, ran, saved, row, handles, clock, used, cutFull, held, shared, last, crashes, downs>>
 
 Settle(c) ==
   /\ server /\ call[c] = "inflight"
@@ -145,7 +158,7 @@ Bound(c) ==
 End(c) ==
   /\ up /\ st[c] \in {"open", "live"} /\ pc[c] = Lines /\ call[c] = "none"
   /\ st' = [st EXCEPT ![c] = IF st[c] = "open" THEN "answered" ELSE "done"]
-  /\ told' = [told EXCEPT ![c] = IF st[c] = "live" THEN told[c] + 1 ELSE told[c]]
+  /\ told' = [told EXCEPT ![c] = IF st[c] = "live" THEN Twice(told[c]) ELSE told[c]]
   /\ rows' = IF Mutant = "keepRow" THEN rows ELSE rows \ {c}
   /\ UNCHANGED <<up, server, pc, call, ran, saved, row, handles, unrun, clock, used, cutFull, held, shared, last, crashes, downs>>
 
@@ -158,7 +171,7 @@ Save ==
 Crash ==
   /\ up /\ crashes < MaxCrash
   /\ up' = FALSE /\ crashes' = crashes + 1
-  /\ LET keeps(c) == Current(c) \/ (Mutant = "resumeStale" /\ saved[c] # NoSave)
+  /\ LET keeps(c) == (CanPark /\ (Current(c) \/ (Mutant = "resumeStale" /\ saved[c] # NoSave))) \/ Mutant = "replayLost"
      IN st' = [c \in Cells |->
           CASE st[c] = "open" -> "answered"
             [] st[c] = "live" /\ keeps(c) -> "parked"
@@ -167,10 +180,18 @@ Crash ==
   /\ rows' = IF Mutant = "silentCrash" THEN {c \in rows : st'[c] \in Running} ELSE rows
   /\ UNCHANGED <<server, pc, call, ran, saved, row, handles, told, unrun, clock, used, cutFull, held, shared, last, downs>>
 
+\* The session made no call for its idle time: its worker stops, never while a cell runs in it.
+Idle ==
+  /\ up /\ OpenCells = {} /\ (Out = {} \/ Mutant = "idleKills")
+  /\ up' = FALSE
+  /\ st' = [c \in Cells |-> IF st[c] = "live" THEN "idled" ELSE st[c]]
+  /\ rows' = {c \in rows : st'[c] \in Running}
+  /\ UNCHANGED <<server, pc, call, ran, saved, row, handles, told, unrun, clock, used, cutFull, held, shared, last, crashes, downs>>
+
 TellLost(c) ==
   /\ server /\ st[c] = "losing" /\ call[c] # "inflight"
   /\ st' = [st EXCEPT ![c] = "lost"]
-  /\ told' = [told EXCEPT ![c] = told[c] + 1]
+  /\ told' = [told EXCEPT ![c] = Twice(told[c])]
   /\ unrun' = [unrun EXCEPT ![c] = After(pc[c])]
   /\ rows' = rows \ {c}
   /\ UNCHANGED <<up, server, pc, call, ran, saved, row, handles, clock, used, cutFull, held, shared, last, crashes, downs>>
@@ -178,11 +199,12 @@ TellLost(c) ==
 Restart ==
   /\ server /\ ~up /\ up' = TRUE
   /\ LET again == {c \in Cells : st[c] = "parked" \/ (Mutant = "reviveEnded" /\ st[c] = "done" /\ saved[c] # NoSave)}
+         first == {c \in again : Mutant = "replayLost" /\ st[c] = "parked"}
          stale == {c \in again : st[c] = "parked" /\ ~Current(c)}
      IN /\ st' = [c \in Cells |-> IF c \in again THEN "live" ELSE st[c]]
         /\ rows' = rows \cup again
-        /\ pc' = [c \in Cells |-> IF c \in stale THEN saved[c][1] ELSE pc[c]]
-        /\ call' = [c \in Cells |-> IF c \in stale THEN (IF saved[c][2] THEN "settled" ELSE "none") ELSE call[c]]
+        /\ pc' = [c \in Cells |-> IF c \in first THEN 0 ELSE IF c \in stale THEN saved[c][1] ELSE pc[c]]
+        /\ call' = [c \in Cells |-> IF c \in first THEN "none" ELSE IF c \in stale THEN (IF saved[c][2] THEN "settled" ELSE "none") ELSE call[c]]
   /\ UNCHANGED <<server, ran, saved, row, handles, told, unrun, clock, used, cutFull, held, shared, last, crashes, downs>>
 
 ServerDown ==
@@ -198,7 +220,7 @@ ServerUp ==
   /\ ~server /\ server' = TRUE /\ up' = TRUE
   /\ LET gone == {c \in rows : st[c] \in Running} IN
      /\ st' = [c \in Cells |-> IF c \in gone THEN "lost" ELSE st[c]]
-     /\ told' = [c \in Cells |-> IF c \in gone THEN told[c] + 1 ELSE told[c]]
+     /\ told' = [c \in Cells |-> IF c \in gone THEN Twice(told[c]) ELSE told[c]]
      /\ unrun' = [c \in Cells |-> IF c \in gone THEN After(row[c]) ELSE unrun[c]]
      /\ rows' = rows \ gone
   /\ UNCHANGED <<pc, call, ran, saved, row, handles, clock, used, cutFull, held, shared, last, crashes, downs>>
@@ -211,7 +233,7 @@ Stop(c) ==
   /\ UNCHANGED <<up, server, pc, call, ran, saved, row, handles, told, clock, used, cutFull, held, shared, last, crashes, downs>>
 
 Next ==
-  \/ Save \/ Crash \/ Restart \/ ServerDown \/ ServerUp
+  \/ Save \/ Crash \/ Idle \/ Restart \/ ServerDown \/ ServerUp
   \/ \E c \in Cells : Open(c) \/ StartLine(c) \/ Compute(c) \/ Spent(c) \/ Settle(c) \/ Resume(c) \/ Bound(c) \/ End(c) \/ TellLost(c) \/ Stop(c)
 
 Spec == Init /\ [][Next]_vars
@@ -234,6 +256,8 @@ WakesOnce == \A c \in Cells : told[c] <= 1
 NothingTwice == \A c \in Cells : \A l \in 1..Lines : ran[c][l] <= 1
 \* The lines a letter or an answer says did not run are exactly those that did not.
 UnrunTrue == \A c \in Cells : (st[c] \in {"cut", "stopped"} \/ (st[c] = "lost" /\ told[c] > 0)) => unrun[c] = {l \in 1..Lines : ran[c][l] = 0}
+\* An idle session's worker stops only when no cell runs in it.
+IdleSpares == \A c \in Cells : st[c] # "idled"
 \* One row for each running cell, none after it ends.
 RowsAreLive == rows = Out
 =============================================================================
