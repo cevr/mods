@@ -8,7 +8,7 @@ import { Array as Arr, Deferred, Effect, Formatter, Option, Schedule, Schema } f
 import { lostWords } from "@dotfiles/opencode-kernel/cell-line"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import * as Handles from "@dotfiles/opencode-wake/handle"
-import { type Listed, standInRegistry, start } from "./host.fixture.ts"
+import { type Listed, standInRegistry, start, toolFailure } from "./host.fixture.ts"
 
 interface Settled { readonly id: string; readonly outcome: string; readonly value?: Json }
 interface Lined { readonly id: string; readonly line: number; readonly call?: string }
@@ -20,6 +20,7 @@ const kernelOf = (refused: ReadonlyArray<number> = [], options: { readonly timeo
     const settles: Array<Settled> = []
     const lines: Array<Lined> = []
     const log: Array<string> = []
+    let resting = false
     const gates = new Map<string, Deferred.Deferred<void>>()
     const gate = (name: string) =>
       Option.getOrElse(Option.fromUndefinedOr(gates.get(name)), () => {
@@ -53,10 +54,10 @@ const kernelOf = (refused: ReadonlyArray<number> = [], options: { readonly timeo
           Effect.as({ content: `${asked.name} answered` }),
         ),
     }
-    const mark: Listed = { id: "mark", description: "mark", input, execute: (asked: { readonly name: string }) => Effect.sync(() => void log.push(`mark ${asked.name}`)).pipe(Effect.as({ content: "marked" })) }
+    const mark: Listed = { id: "mark", description: "mark", input, execute: (asked: { readonly name: string }) => Effect.when(Effect.fail(toolFailure("the rest is on")), Effect.sync(() => resting)).pipe(Effect.andThen(Effect.sync(() => void log.push(`mark ${asked.name}`))), Effect.as({ content: "marked" })) }
     const { call, deleteSession } = yield* start({ engine: "bun", waitMs: 200, ...options }, { registry, tools: [slow, mark] })
     const read = (code: string, reset = false) => Effect.catch(call(code, { reset }), (error) => Effect.succeed(error.message))
-    return { read, deleteSession, settles, lines, log, release: (name: string) => Deferred.succeed(gate(name), void 0) }
+    return { readings: inner.readings, read, rest: () => void (resting = true), deleteSession, settles, lines, log, release: (name: string) => Deferred.succeed(gate(name), void 0) }
   })
 
 const within = (done: () => boolean, ms = 4_000) =>
@@ -102,6 +103,30 @@ describe("how a cell that runs on ends early", () => {
       yield* release("a")
       expect(yield* within(() => settles.length > 0, 300)).toBe(false)
       expect(log).not.toContain("mark one")
+    }), 30_000)
+
+  it.scopedLive("a cancel interrupts the cell's call, starts no line after it, and tells the cell that asked which lines did not run", () =>
+    Effect.gen(function* () {
+      const { read, release, log, settles, readings } = yield* kernelOf()
+      const cell = cellOf(yield* read(REST))
+      const answer = yield* read(`JSON.stringify(await tools.handles.cancel("${cell}"))`)
+      expect(answer).toContain("stopped in line 1 (tools.slow), which may have run in part; lines 2 to 4 did not run")
+      expect(yield* within(() => log.includes("stopped a"))).toBe(true)
+      yield* release("a")
+      expect(yield* within(() => settles.length > 0, 300)).toBe(false)
+      expect([...readings.keys()]).toEqual([cell])
+      expect(log).not.toContain("mark one")
+    }), 30_000)
+
+  it.scopedLive("a tool that starts to refuse once the turn is over refuses the running cell's call too, which may catch it", () =>
+    Effect.gen(function* () {
+      const { read, release, rest, settles } = yield* kernelOf()
+      yield* read("await tools.slow({ name: 'a' })\ntry { await tools.mark({ name: 'one' }) } catch (error) { console.log('caught ' + error.message) }")
+      rest()
+      yield* release("a")
+      expect(yield* within(() => settles.length === 1)).toBe(true)
+      expect(settles[0]?.outcome).toBe("succeeded")
+      expect(saidOf(Arr.head(settles))).toContain("caught the rest is on")
     }), 30_000)
 
   it.scopedLive("a deleted session's running cell ends untold, its call interrupted", () =>
