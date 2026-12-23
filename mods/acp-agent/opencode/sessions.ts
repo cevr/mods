@@ -6,6 +6,7 @@ import { Effect, Equal, Layer, Option, Predicate, Schema, Semaphore } from "effe
 import { PLACED_KEY, WORKER_PLACE, WorkspaceAnswer } from "../../kernel/worker/place.ts"
 import { HOLD_ENDED_KEY } from "@dotfiles/decider/child-hold"
 import { NOTE_KEY, noteOf } from "@dotfiles/decider/child-note"
+import { LETTER_SOURCE } from "@dotfiles/opencode-wake/handle"
 import { SessionFailed, SessionMessage, Sessions } from "../service.ts"
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
@@ -20,8 +21,8 @@ type HostMessage = {
   readonly text?: string
   readonly content?: ReadonlyArray<{ readonly type: string; readonly text?: string }>
   readonly finish?: string
-  /** The host's notice metadata: `notice` names a host notice's kind (the restart notice's is RESTART_NOTICE). */
-  readonly metadata?: { readonly notice?: unknown }
+  /** The host's notice metadata: `notice` names a host notice's kind (the restart notice's is RESTART_NOTICE), `source` the mod that wrote it. */
+  readonly metadata?: { readonly notice?: unknown; readonly source?: unknown }
 }
 
 const decodeNotice = Schema.decodeUnknownOption(Schema.String)
@@ -29,7 +30,7 @@ const decodeNotice = Schema.decodeUnknownOption(Schema.String)
 /**
  * One host message as a turn reads it: its kind, and the words it carries. An assistant's are its text parts (its own
  * reply, which the session keeps through a restart) and its finish, when its step ended; any other's are the text the
- * message itself holds, and a host notice's kind.
+ * message itself holds, a host notice's kind, and whether it is the handle registry's letter.
  */
 const saidOf = (message: HostMessage): SessionMessage => {
   if (message.type === "assistant") {
@@ -38,7 +39,8 @@ const saidOf = (message: HostMessage): SessionMessage => {
   }
   const said = Option.match(Option.fromUndefinedOr(message.text), { onNone: () => ({ type: message.type }), onSome: (text) => ({ type: message.type, text }) })
   // A host notice's kind (its metadata's `notice`), which tells the host's restart notice from any other.
-  return Option.match(decodeNotice(message.metadata?.notice), { onNone: () => said, onSome: (notice) => ({ ...said, notice }) })
+  const noticed = Option.match(decodeNotice(message.metadata?.notice), { onNone: () => said, onSome: (notice) => ({ ...said, notice }) })
+  return Option.match(Option.liftPredicate(message.metadata?.source, (source) => source === LETTER_SOURCE), { onNone: () => noticed, onSome: () => ({ ...noticed, ended: true }) })
 }
 
 export const layer = (ctx: Plugin.Context) => {

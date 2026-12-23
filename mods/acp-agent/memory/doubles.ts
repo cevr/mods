@@ -5,7 +5,7 @@
 import { Array as Arr, Duration, Effect, Layer, Option, Order, Ref } from "effect"
 import type { PoolWidth } from "../admission.ts"
 import type { Week } from "../logins.ts"
-import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, ModelsRead, NeedsSignIn, PoolQuota, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
+import { AgyCli, type SharedReading, UsageShare, Agents, Cells, EvenPace, Groups, LoginHomes, ModelsRead, NeedsSignIn, PoolQuota, type SessionMessage, Sessions, SignInEnd, type TurnEnd, UsageLog, UsageRead } from "../service.ts"
 import type { Quota, Turn } from "../usage.ts"
 import { Said } from "../acp.ts"
 import { agyLaw, lawLayer } from "../opencode/law.ts"
@@ -53,7 +53,7 @@ export interface Seen {
   /** Each hold's end marked on a session (decider/child-hold.ts), in order: the session and when. */
   readonly holdEnds: Ref.Ref<ReadonlyArray<readonly [string, number]>>
   /** Each session's own messages as the host would show them, for a turn that must tell a task from a notice (none: the prompt decides). */
-  readonly messages: Ref.Ref<ReadonlyMap<string, ReadonlyArray<{ readonly type: string; readonly text?: string }>>>
+  readonly messages: Ref.Ref<ReadonlyMap<string, ReadonlyArray<SessionMessage>>>
 }
 
 export const makeSeen = Effect.gen(function* () {
@@ -78,7 +78,7 @@ export const makeSeen = Effect.gen(function* () {
     usageTakes: yield* Ref.make<ReadonlyMap<string, Duration.Duration>>(new Map()),
     widths: yield* Ref.make(Option.none<PoolWidth>()),
     forced: yield* Ref.make<ReadonlyMap<string, PoolWidth>>(new Map()),
-    messages: yield* Ref.make<ReadonlyMap<string, ReadonlyArray<{ readonly type: string; readonly text?: string }>>>(new Map()),
+    messages: yield* Ref.make<ReadonlyMap<string, ReadonlyArray<SessionMessage>>>(new Map()),
     holdEnds: yield* Ref.make<ReadonlyArray<readonly [string, number]>>([]),
   }
   return seen

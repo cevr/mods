@@ -156,7 +156,7 @@ describe("agy workers", () => {
   const SHELL_RESULT = `<background-result kind="shell" id="sh_1" state="completed" command="sleep 5">\noutput\n</background-result>`
   const HANDLES_LETTER = "1 handle settled. Read each with `await tools.handles.get(id)`.\n- h_1 call shell: succeeded at 2026-12-02T17:00:00Z"
   effectTest(
-    "a background result or a settled-handles letter is no task: its turn ends at once, running no agy, before or after its worker; a real task still runs",
+    "a background result is no task: its turn ends at once, running no agy, before or after its worker; a real task still runs",
     run([done("Wrote it.", 1200, 300), done("Again.", 10, 20)], (workers, seen, gate) =>
       Effect.gen(function* () {
         yield* Deferred.succeed(gate, true)
@@ -165,7 +165,6 @@ describe("agy workers", () => {
         const turn = at("ses_kid")
         expect(yield* turn("write it")).toMatchObject({ tokens: { input: 1200, output: 300 } })
         expect(yield* turn(SHELL_RESULT)).toMatchObject({ tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thought: 0 } })
-        expect(yield* turn(HANDLES_LETTER)).toMatchObject({ tokens: { input: 0, output: 0 } })
         expect(yield* Ref.get(seen.prompts)).toEqual(["write it"])
         // Its agy is kept, not started again: the next real task runs on it.
         expect(yield* Ref.get(seen.open)).toBe(1)
@@ -175,7 +174,7 @@ describe("agy workers", () => {
         expect(yield* turn("once more")).toMatchObject({ tokens: { input: 10, output: 20 } })
         expect(yield* Ref.get(seen.prompts)).toEqual(["write it", "once more"])
         // Each notice turn answered with the result its worker gave, so the step's report carries it.
-        expect(yield* Ref.get(written)).toEqual(["Wrote it.", "Wrote it.", "Wrote it.", "Again."])
+        expect(yield* Ref.get(written)).toEqual(["Wrote it.", "Wrote it.", "Again."])
       }),
     ),
     hangGuard("in-memory"),
@@ -211,7 +210,7 @@ describe("agy workers", () => {
         }
         yield* Ref.set(seen.widths, widths({ main: 20 }))
         // A user's task beside a notice is a task again.
-        yield* Ref.update(seen.messages, (all) => new Map(all).set("ses_kid", [...(all.get("ses_kid") ?? []), { type: "synthetic", text: HANDLES_LETTER }, { type: "user", text: "once more" }]))
+        yield* Ref.update(seen.messages, (all) => new Map(all).set("ses_kid", [...(all.get("ses_kid") ?? []), { type: "synthetic", text: HANDLES_LETTER, ended: true }, { type: "user", text: "once more" }]))
         expect(yield* turn("once more")).toMatchObject({ tokens: { input: 30, output: 40 } })
         expect(yield* Ref.get(seen.prompts)).toEqual(["write it", SHELL_RESULT, "once more"])
       }),
@@ -446,21 +445,17 @@ describe("agy workers", () => {
 
   test("the harness's notices are no task: a notice beside a task, or words that only look like one, still runs agy", () => {
     expect(Model.noticesOnly(SHELL_RESULT)).toBe(true)
-    expect(Model.noticesOnly(HANDLES_LETTER)).toBe(true)
-    expect(Model.noticesOnly(`${SHELL_RESULT}\n\n${HANDLES_LETTER}`)).toBe(true)
     expect(Model.noticesOnly(`${SHELL_RESULT}\n\nfix the failing test`)).toBe(false)
-    expect(Model.noticesOnly(`${HANDLES_LETTER}\n\nfix the failing test`)).toBe(false)
     expect(Model.noticesOnly("write it")).toBe(false)
-    // A turn's batch letter, as the registry writes it (mods/wake/handle.ts `letterOf`): counts in its head, a call still running, the batch's others by id.
-    const batch = [
-      "3 handles settled: 1 succeeded, 1 failed, 1 stopped; 1 still running after 10 min. Read each with `await tools.handles.get(id)`.",
-      '- h_1 call shell: failed at 1970-01-01T00:00:00Z: "exit 1"',
-      '- h_2 call shell: still running after 10 min; read it with `await tools.handles.get("h_2")`, stop it with `await tools.handles.cancel("h_2")`',
-      "- Told before: h_3.",
-      "- Stopped: h_4.",
-    ].join("\n")
-    expect(Model.noticesOnly(batch)).toBe(true)
-    expect(Model.noticesOnly(`${batch}\n\nfix the failing test`)).toBe(false)
+  })
+
+  test("the handle registry's letter is a result to give, known by its message's field and not by its words", () => {
+    const text = "1 handle settled: 1 succeeded, 0 failed.\n- cont_1 call: succeeded at 1970-01-01T00:00:00Z:\n  the build passed\n  fix the failing test"
+    const letter = { type: "synthetic", text }
+    const history = [{ type: "user", text: "write it" }, { type: "assistant", text: "Waiting for the build.", finish: "stop" }]
+    expect(Model.decideIn([...history, { ...letter, ended: true }])).toEqual(Model.Decision.cases.React.make({ task: "write it", at: 0, reply: "Waiting for the build.", notice: text }))
+    // The same words with no such field are no result.
+    expect(Model.decideIn([...history, letter])).toEqual(Model.Decision.cases.Answer.make({ text: Option.some("Waiting for the build.") }))
   })
 
   effectTest(
