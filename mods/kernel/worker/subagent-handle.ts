@@ -24,7 +24,7 @@
  * @module
  */
 import { Option, Schema } from "effect"
-import { Hold, Observation, Phase } from "../child-lifecycle.ts"
+import { holdOf, Observation, Phase } from "../child-lifecycle.ts"
 import type { Json } from "../frame.ts"
 import { readLaunchStatus } from "../launch-status.ts"
 import { observedState } from "../subagents.ts"
@@ -172,6 +172,8 @@ const Started = Schema.Struct({ note: Schema.optionalKey(Schema.String), model: 
 const decodeStarted = Schema.decodeUnknownOption(Started)
 const Latch = Schema.Struct({
   hold: Schema.optionalKey(Schema.Literals(["pace", "sabbath"])),
+  reason: Schema.optionalKey(Schema.String),
+  reasonCode: Schema.optionalKey(Schema.String),
   opensAt: Schema.optionalKey(Schema.Finite),
   recheckAt: Schema.optionalKey(Schema.Finite),
 })
@@ -188,13 +190,8 @@ const heldOf = (raw: Json, child: string): Observation => {
 
 const latchOf = (raw: Json, child: string): Observation => {
   const latch = Option.getOrElse(decodeLatch(raw), () => Latch.make({}))
-  const fields = (hold: Hold) => ({ ...latch, hold })
-  const hold = (() => {
-    if (latch.hold === "pace") return Hold.cases.Pace.make({})
-    if (latch.hold === "sabbath") return Hold.cases.Sabbath.make({})
-    return Hold.cases.Unknown.make({})
-  })()
-  return { version: 1, child, phase: Phase.cases.Latched.make(fields(hold)) }
+  const { reason: _reason, reasonCode: _code, ...times } = latch
+  return { version: 1, child, phase: Phase.cases.Latched.make({ ...times, hold: holdOf(latch) }) }
 }
 
 /**

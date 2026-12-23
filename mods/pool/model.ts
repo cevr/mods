@@ -8,6 +8,7 @@
 // what these do. The plugin calls these and nothing else.
 import { Array as Arr, Cause, Clock, Context, Data, DateTime, Deferred, Effect, Exit, Layer, Match, Option, Order, Predicate, Ref, Result, Schema, Scope, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
+import { AGREEMENT_UNAVAILABLE } from "@dotfiles/decider/hold-reason"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import {
   AccountPool,
@@ -191,6 +192,17 @@ type RoundOutcome = Data.TaggedEnum<{
   }
 }>
 const RoundOutcome = Data.taggedEnum<RoundOutcome>()
+
+/** Whether a silent peer passes on the provider (its `admission.silentPeer`): its starts go on the peers that answered. */
+const goesOnPastSilence = (providerID: string): boolean =>
+  PROVIDERS.some((provider) => provider.integrations.includes(providerID) && provider.admission.silentPeer === "passes")
+
+/** Why a launch cannot use a peer's report received at `receivedAt`; none when it can. */
+const unusable = (report: Report, receivedAt: number): Option.Option<string> => {
+  if (report.launchProtocol !== 1) return Option.some("has not installed negotiated launch admission")
+  if (Math.abs(report.at - receivedAt) > FleetModel.SKEW_MS) return Option.some("clock is outside the launch agreement's tolerance")
+  return Option.none()
+}
 type AgreedRound = Data.TaggedEnum.Value<RoundOutcome, "Agreed">
 /**
  * One provider's launch round on a host: one lease ask of each peer and one report read, shared by every start that
@@ -213,12 +225,14 @@ interface LaunchRound {
 interface HostLaunches {
   readonly rounds: Map<string, LaunchRound>
   readonly silent: Map<string, { readonly until: number; readonly why: string }>
+  /** How often a peer fell silent or was heard again: `available` reuses no answer built before one. */
+  turns: number
 }
 /** The launch rounds and silent peers of the host whose leases these are: every pool instance on them shares one. */
 const hostLaunchesBy = new WeakMap<Lease.Leases["Service"], HostLaunches>()
 const hostLaunches = (leases: Lease.Leases["Service"]): HostLaunches =>
   Option.getOrElse(Option.fromUndefinedOr(hostLaunchesBy.get(leases)), () => {
-    const made: HostLaunches = { rounds: new Map(), silent: new Map() }
+    const made: HostLaunches = { rounds: new Map(), silent: new Map(), turns: 0 }
     hostLaunchesBy.set(leases, made)
     return made
   })
@@ -2667,6 +2681,27 @@ export const layer = (config: Config) =>
       /** Per-pool time bound inside `available`: one slow or dead pool degrades to unread instead of dropping every other provider. */
       const POOL_AVAILABLE_BOUND = "750 millis"
 
+      /**
+       * Why the fleet's agreement would hold a start of the provider now, on what the last asks and polls of each peer
+       * found (no peer is asked): one that gave no answer, unless its provider goes on past it, or whose last report no
+       * launch can use. The round itself (`seek`) still decides each start.
+       */
+      const agreementLacks = (providerID: string, fleet: FleetModel.FleetState): Option.Option<string> => {
+        const lacks = peers.names.flatMap((peer) => {
+          const known = Option.fromUndefinedOr(fleet.peers[peer])
+          const silence = Option.orElse(
+            Option.map(wasSilent(peer), (silent) => silent.why),
+            () => Option.map(Option.flatMap(known, (each) => Option.fromUndefinedOr(each.missed)), (missed) => missed.message),
+          )
+          if (Option.isSome(silence)) return Option.toArray(Option.filter(silence, () => !goesOnPastSilence(providerID))).map((why) => `${peer}: ${why}`)
+          return Option.toArray(known.pipe(
+            Option.flatMap(({ report, seenAt }) => Option.map(Option.fromUndefinedOr(report), (report) => ({ report, seenAt }))),
+            Option.flatMap(({ report, seenAt = report.at }) => unusable(report, seenAt)),
+          )).map((why) => `${peer}: ${why}`)
+        })
+        return Option.map(Option.liftPredicate(lacks, Arr.isReadonlyArrayNonEmpty), (some) => `${AGREEMENT_UNAVAILABLE}${some.join("; ")}`)
+      }
+
       const launchQuote = Effect.fnUntraced(function* (
         where: Pooled, providerID: string, model: Option.Option<string>, names: ReadonlyArray<string>, sessionID: string,
         liveFleet: Option.Option<FleetModel.FleetState>, shared: PoolSnapshot,
@@ -2675,6 +2710,10 @@ export const layer = (config: Config) =>
         const marks = yield* SynchronizedRef.get(where.pool)
         const region = Option.flatMap(model, (id) => regionOf(marks, id, now))
         if (Option.isSome(region)) return Available.Verdict.cases.Unavailable.make({ learned: region.value.at, until: region.value.until })
+        // A provider this host does not pace asks no peer for agreement (`reserveLaunch`).
+        const agreeing = Option.filter(liveFleet, () => Option.isSome(Option.fromUndefinedOr(measuredBy(config, providerID))))
+        const lacks = Option.flatMap(agreeing, (fleet) => agreementLacks(providerID, fleet))
+        if (Option.isSome(lacks)) return Available.Verdict.cases.NoAgreement.make({ reason: Available.scrub(lacks.value, names) })
         if (!inventoried.has(where.id)) return Available.Verdict.cases.Unknown.make({ why: "its logins are not listed yet: a start lists them first" })
         const asked = Option.getOrUndefined(model)
         const due = yield* dueReads(where, yield* SynchronizedRef.get(where.pool), now, asked, Option.isSome(model))
@@ -2801,7 +2840,6 @@ export const layer = (config: Config) =>
       const reserveLaunch = Effect.fn("Pool.reserveLaunch")(function* (input: LaunchRequest) {
         const id = launchKey(input.launchID)
         // A silent peer this start goes on past, with why (its provider's `admission.silentPeer`): said in the admitted answer and the log.
-        const passesSilence = PROVIDERS.some((provider) => provider.integrations.includes(input.providerID) && provider.admission.silentPeer === "passes")
         const skipped = new Map<string, string>()
         const held = (reason: string, reasonCode: "fleet-busy" | "fleet-unavailable" = "fleet-busy") =>
           Clock.currentTimeMillis.pipe(Effect.map((now): Pace => ({
@@ -2895,7 +2933,7 @@ export const layer = (config: Config) =>
         // ask and one report read of each peer for the lot), so no start waits on another's network calls.
         const agreed = Arr.match(peers.names, {
           onEmpty: () => decided(RoundOutcome.Agreed({ replies: [], skipped: new Map(), expiresAt: Number.POSITIVE_INFINITY })),
-          onNonEmpty: () => Effect.acquireUseRelease(joinRound(provider, id, passesSilence, input.retry === true), (round) => Effect.flatMap(Deferred.await(round.outcome), decided), leaveRound),
+          onNonEmpty: () => Effect.acquireUseRelease(joinRound(provider, id, goesOnPastSilence(input.providerID), input.retry === true), (round) => Effect.flatMap(Deferred.await(round.outcome), decided), leaveRound),
         })
         return yield* agreed.pipe(
           Effect.catchTags({
@@ -2914,9 +2952,10 @@ export const layer = (config: Config) =>
       const silenceOf = (round: { readonly retry: boolean }, peer: string, now: number) =>
         Match.value(round.retry).pipe(Match.when(true, () => wasSilent(peer)), Match.orElse(() => isSilent(peer, now)))
       /** A peer that answered anything (a grant, a refusal, a report) is no longer remembered as silent. */
-      const heard = (peer: string) => Effect.sync(() => { fleetOf.silent.delete(peer) })
+      const heard = (peer: string) => Effect.sync(() => { if (fleetOf.silent.delete(peer)) fleetOf.turns += 1 })
       /** A peer that gave no answer is remembered as silent for SILENT_PEER_MS from when it was found so, with why. */
       const fellSilent = (peer: string, why: string) => Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.sync(() => {
+        if (Option.isNone(wasSilent(peer))) fleetOf.turns += 1
         if (Option.isNone(isSilent(peer, now))) fleetOf.silent.set(peer, { until: now + SILENT_PEER_MS, why })
       }))
 
@@ -2946,7 +2985,7 @@ export const layer = (config: Config) =>
           Effect.flatMap((exit) => Effect.gen(function* () {
             const outcome = Exit.match(exit, {
               onSuccess: (found): RoundOutcome => found,
-              onFailure: (cause): RoundOutcome => RoundOutcome.Held({ reason: `launch agreement unavailable: ${Cause.pretty(cause).split("\n")[0] ?? "it failed"}`, reasonCode: "fleet-unavailable" }),
+              onFailure: (cause): RoundOutcome => RoundOutcome.Held({ reason: `${AGREEMENT_UNAVAILABLE}${Cause.pretty(cause).split("\n")[0] ?? "it failed"}`, reasonCode: "fleet-unavailable" }),
             })
             round.settled = true
             yield* Deferred.succeed(round.outcome, outcome)
@@ -3005,7 +3044,7 @@ export const layer = (config: Config) =>
         const counted = [...answers, ...remembered.map(({ peer, silence }) => ({ peer, answer: Option.none<Lease.LeaseAnswer>(), silence: silence.why, answered: false }))]
         const decision = Lease.verdict(counted.map((item) => ({ peer: item.peer, answer: Option.getOrUndefined(item.answer) })), passes)
         if (decision._tag === "send") for (const item of counted) if (decision.passedOver.includes(item.peer)) skipped.set(item.peer, item.silence)
-        if (decision._tag === "unreachable") return RoundOutcome.Held({ reason: `launch agreement unavailable: ${decision.peers.join(", ")}`, reasonCode: "fleet-unavailable" })
+        if (decision._tag === "unreachable") return RoundOutcome.Held({ reason: `${AGREEMENT_UNAVAILABLE}${decision.peers.join(", ")}`, reasonCode: "fleet-unavailable" })
         if (decision._tag === "refused") return RoundOutcome.Held({ reason: `launch agreement held: ${decision.reasons.join("; ")}`, reasonCode: "fleet-busy" })
         if (!(yield* leases.hold(round.id))) return RoundOutcome.Held({ reason: "another host won the launch agreement; decide again", reasonCode: "fleet-busy" })
         // A peer the lease ask already skipped as silent is not waited on again: its silence spends one wait, not two.
@@ -3023,15 +3062,15 @@ export const layer = (config: Config) =>
           )
           if (Option.isNone(answered)) return Option.none()
           const report = answered.value
-          if (report.launchProtocol !== 1) return yield* new PeerUnreachable({ peer, message: "has not installed negotiated launch admission" })
           const received = yield* Clock.currentTimeMillis
-          if (Math.abs(report.at - received) > FleetModel.SKEW_MS) return yield* new PeerUnreachable({ peer, message: "clock is outside the launch agreement's tolerance" })
+          const why = unusable(report, received)
+          if (Option.isSome(why)) return yield* new PeerUnreachable({ peer, message: why.value })
           yield* sendFleet(FleetModel.TakeReport.make({ peer, report }))
           return Option.some([peer, { report, seenAt: received }] as const)
         }), { concurrency: Math.max(1, peers.names.length) })).flatMap(Option.toArray)
         return RoundOutcome.Agreed({ replies, skipped, expiresAt: round.expiresAt })
       }).pipe(
-        Effect.catchTag("PeerUnreachable", (error) => Effect.succeed(RoundOutcome.Held({ reason: `launch agreement unavailable: ${error.peer}: ${error.message}`, reasonCode: "fleet-unavailable" }))),
+        Effect.catchTag("PeerUnreachable", (error) => Effect.succeed(RoundOutcome.Held({ reason: `${AGREEMENT_UNAVAILABLE}${error.peer}: ${error.message}`, reasonCode: "fleet-unavailable" }))),
       )
 
       const report = Effect.gen(function* () {
@@ -3098,7 +3137,7 @@ export const layer = (config: Config) =>
                 Effect.tap((events) =>
                   events.length === 0
                     ? Effect.void
-                    : Effect.logWarning(`pool fleet: ${peer} cannot be read (${error.message}); the pace goes on without its new starts`),
+                    : Effect.andThen(Effect.sync(() => { fleetOf.turns += 1 }), Effect.logWarning(`pool fleet: ${peer} cannot be read (${error.message}); the pace goes on without its new starts`)),
                 ),
                 Effect.asVoid,
               ),
@@ -3124,7 +3163,10 @@ export const layer = (config: Config) =>
                 yield* sendFleet(FleetModel.TakeReport.make({ peer, report: normalizedReport }))
                 // A peer that answers the poll is no longer remembered as silent: the next launch asks it.
                 yield* heard(peer)
-                if (missed !== undefined) yield* Effect.logInfo(`pool fleet: ${peer} answers again`)
+                if (missed !== undefined) {
+                  fleetOf.turns += 1
+                  yield* Effect.logInfo(`pool fleet: ${peer} answers again`)
+                }
                 yield* Effect.forEach(answer.readings, merge, { discard: true })
                 if (limits !== undefined && answer.limits !== undefined) yield* limits.takePeer(peer, answer.limits)
               }),
@@ -3234,7 +3276,7 @@ export const layer = (config: Config) =>
           return Option.none<string>()
         }),
         available,
-        changes: Ref.get(changeCount),
+        changes: Effect.map(Ref.get(changeCount), (count) => count + fleetOf.turns),
         holds: heldRows,
         lift,
         bindLaunch: Effect.fn("Pool.bindLaunch")(function* (launchID: string, sessionID: string) {

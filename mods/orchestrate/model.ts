@@ -39,7 +39,7 @@ import {
   ReportDraft,
   unitsOf,
 } from "./idle.ts"
-import { bareOf, formatRef, namesModel, neverOpens, PaceHeld, paceOfReply, parseModel, variantOf, type ModelRef, type PaceHold, type PaceReply } from "./pace.ts"
+import { bareOf, codeOf, formatRef, namesModel, neverOpens, PaceHeld, paceOfReply, parseModel, variantOf, type ModelRef, type PaceHold, type PaceReply } from "./pace.ts"
 import { effort, IMPLEMENTOR, isCodexModel, isRole, ORCHESTRATOR, Reason, roleModels, verificationModel, WORKER, WORKER_CEILING } from "./role.ts"
 import { currentPlace, resumesAt, SabbathRest, type Place } from "./sabbath.ts"
 import {
@@ -167,7 +167,7 @@ export interface LatchOpen {
 /** What an open decided, in the wakes' terms (mods/wake latch.ts `Opened`). */
 export type OpenAnswer =
   | { readonly outcome: "opened" }
-  | { readonly outcome: "held"; readonly hold: Hold; readonly reason: string; readonly opensAt: number; readonly recheckAt: number }
+  | { readonly outcome: "held"; readonly hold: Hold; readonly reason: string; readonly reasonCode?: string; readonly opensAt: number; readonly recheckAt: number }
   | { readonly outcome: "failed"; readonly message: string }
 
 export class Orchestrate extends Context.Service<
@@ -262,7 +262,7 @@ export const layer = (config: Config) =>
         const reply = yield* pool.reserveLaunch(ref.value.providerID, ref.value.id, call.sessionID, launchID, force)
         if (reply._tag === "Answered" && !reply.pace.ok) return Option.some({
           model: formatRef(ref.value), reply,
-          hold: Option.some<PaceHold>({ whose: "pool", reason: reply.pace.reason, ...Option.match(Option.fromUndefinedOr(reply.pace.retryAt), { onNone: () => ({}), onSome: (retryAt) => ({ retryAt }) }) }),
+          hold: Option.some<PaceHold>({ whose: "pool", reason: reply.pace.reason, ...codeOf(reply.pace), ...Option.match(Option.fromUndefinedOr(reply.pace.retryAt), { onNone: () => ({}), onSome: (retryAt) => ({ retryAt }) }) }),
         })
         if (reply._tag !== "Answered" || !reply.pace.measured) return Option.none<{ readonly model: string; readonly reply: PaceReply; readonly hold: Option.Option<PaceHold> }>()
         const child = Option.fromUndefinedOr(begun.child)
@@ -549,7 +549,7 @@ export const layer = (config: Config) =>
         // its requests anyway (pool `place`). One that never runs on Codex latches for its own model and opens when the
         // pace does, by the weekly line, a natural reset or a reset the pool claimed.
         const hold: PaceHold = {
-          whose, reason: pace.reason, ...(pace.retryAt === undefined ? {} : { retryAt: pace.retryAt }),
+          whose, reason: pace.reason, ...codeOf(pace), ...(pace.retryAt === undefined ? {} : { retryAt: pace.retryAt }),
           // The model is unavailable from this host's region: the start is refused, not latched (tool-call.ts `decideStart`).
           ...Option.match(Option.liftPredicate(pace, neverOpens), { onNone: () => ({}), onSome: () => ({ never: true as const }) }),
         }
@@ -849,6 +849,7 @@ export const layer = (config: Config) =>
               ...(on === undefined ? {} : { model: on }),
               hold: latched.hold,
               why: latched.why,
+              ...codeOf(latched),
               opensAt: latched.opensAt + ahead,
               recheckAt: latched.recheckAt + ahead,
               context: {
@@ -1058,7 +1059,7 @@ export const layer = (config: Config) =>
         if (latched !== undefined) {
           yield* log.append(CallLine.latched(latched, yield* at, asked))
           const ahead = yield* skew
-          return { outcome: "held", hold: latched.hold, reason: latched.why, opensAt: latched.opensAt + ahead, recheckAt: latched.recheckAt + ahead }
+          return { outcome: "held", hold: latched.hold, reason: latched.why, ...codeOf(latched), opensAt: latched.opensAt + ahead, recheckAt: latched.recheckAt + ahead }
         }
         const started = events.find((event) => event._tag === "SubagentStarted")
         if (started === undefined) return { outcome: "opened" }

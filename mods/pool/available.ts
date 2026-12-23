@@ -28,6 +28,8 @@ export const NOT_ANSWERING = "pool not answering: no answer within 1 s; start as
 export const Verdict = Schema.TaggedUnion({
   Open: { unpaced: Schema.Boolean },
   Held: { reason: Schema.String, until: Schema.Finite },
+  /** The launch agreement cannot be had: a peer of the fleet gives no answer it can use, and no time opens that. */
+  NoAgreement: { reason: Schema.String },
   Unknown: { why: Schema.String },
   /** The provider refuses the model from this host's region: no login or wait opens it; the mark lapses at `until`. */
   Unavailable: { learned: Schema.Finite, until: Schema.Finite },
@@ -126,6 +128,7 @@ const verdictText = (verdict: Verdict): string =>
   Verdict.match(verdict, {
     Open: ({ unpaced }) => `runs${Match.value(unpaced).pipe(Match.when(true, () => " (unpaced)"), Match.orElse(() => ""))}`,
     Held: ({ reason, until }) => `held until ${timeText(until)}: ${reason}`,
+    NoAgreement: ({ reason }) => `HELD: ${reason}; no time opens it, only that peer answering again or the owner's yes to go on without it`,
     Unknown: ({ why }) => `unknown: ${why}`,
     Unavailable: ({ learned }) => `unavailable from this host (region), learned ${timeText(learned)}; no login or wait changes that: use another model or another host`,
   })
@@ -199,7 +202,7 @@ export const endsAt = (built: Built): Option.Option<number> =>
     ...Option.toArray(built.sabbath),
     ...built.moreEnds,
     ...built.pools.flatMap((pool) => pool.models.flatMap((model) =>
-      Verdict.match(model.verdict, { Open: () => [], Held: ({ until }) => [until], Unknown: () => [], Unavailable: ({ until }) => [until] }))),
+      Verdict.match(model.verdict, { Open: () => [], Held: ({ until }) => [until], NoAgreement: () => [], Unknown: () => [], Unavailable: ({ until }) => [until] }))),
   ], { onEmpty: () => Option.none(), onNonEmpty: (ends) => Option.some(Math.min(...ends)) })
 
 /** Whether `cached` still answers `key` at `now`: within the minute, no change since, and no hold in it ended. */

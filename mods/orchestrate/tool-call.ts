@@ -18,7 +18,7 @@
 import { Effect, Option, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { LaunchStatus } from "@dotfiles/opencode-kernel/launch-status"
-import { PaceHold, Whose } from "./pace.ts"
+import { codeOf, PaceHold, Whose } from "./pace.ts"
 import { capEffort, IMPLEMENTOR, Reason, roleModels, route, unspecific, verificationModel } from "./role.ts"
 import { explain, Place, resumesAt, SabbathRest } from "./sabbath.ts"
 import { roleOf, stepField, StepRefused, stepOf, UnitStep } from "./step.ts"
@@ -147,6 +147,8 @@ export const SubagentLatched = Schema.TaggedStruct("SubagentLatched", {
   whose: Schema.optionalKey(Whose),
   /** Why it is held, in the hold's own words. */
   why: Schema.String,
+  /** The pool's code of a pace hold (its `HoldReason`), when it gave one. */
+  reasonCode: Schema.optionalKey(Schema.String),
   /** Epoch ms: when the hold says it opens. */
   opensAt: Schema.Number,
   /** Epoch ms: when it is decided again, at or before `opensAt`. */
@@ -206,7 +208,7 @@ type Routed = Omit<SubagentStarted, "_tag">
 /** The latch a pace hold makes of a routed start: until it opens, asked again every PACE_POLL_MS. */
 const pacedOf = (fields: Routed, hold: PaceHold, now: number) => {
   const opensAt = opensOf(hold, now)
-  return SubagentLatched.make({ ...fields, hold: "pace", whose: hold.whose, why: hold.reason, opensAt, recheckAt: Math.min(opensAt, now + PACE_POLL_MS) })
+  return SubagentLatched.make({ ...fields, hold: "pace", whose: hold.whose, why: hold.reason, ...codeOf(hold), opensAt, recheckAt: Math.min(opensAt, now + PACE_POLL_MS) })
 }
 
 /**

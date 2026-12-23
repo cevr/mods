@@ -158,9 +158,9 @@ const caller = { address: PHONE }
 
 /**
  * Host `name` of `hosts` under `dir`, its store as `store`, its peers the other hosts; tailnetRead member,
- * member-except-hosts. Its listeners close with the case's scope.
+ * member-except-hosts; its page on `page.port`, each peer's as `page.peers` says. Its listeners close with the case's scope.
  */
-const host = (dir: string, name: string, hosts: ReadonlyArray<string>, store: StoreState) =>
+const host = (dir: string, name: string, hosts: ReadonlyArray<string>, store: StoreState, page: { readonly port: number; readonly peers: { readonly port?: number } } = { port: PORT, peers: {} }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -168,13 +168,13 @@ const host = (dir: string, name: string, hosts: ReadonlyArray<string>, store: St
     const options = {
       dir: path.join(dir, name),
       timezone: "UTC",
-      port: PORT,
+      port: page.port,
       tailnetRead: "member" as const,
       tailnetWrite: "member-except-hosts" as const,
       agentHosts: others,
       excludedDevices: ["lenovo-rescue"],
       name,
-      peers: others.map((other) => ({ name: other, host: other })),
+      peers: others.map((other) => ({ name: other, host: other, ...page.peers })),
     }
     const paths = FileDevices.pathsOf(options.dir, path.join(dir, `${name}-config`))
     if (store === "keyed") {
@@ -511,6 +511,28 @@ describe("the page writes to the host that owns an item, under that host's own p
         // B's view gives its own page by address, where a page opened under a name sends him to act on other hosts' items.
         const view = yield* decodePages((yield* exchange("GET", `${workbox}/view.json`, {})).body)
         expect(view.pages).toEqual([`http://${one(V4.get("workbox"))}:${PORT}`, `http://[${one(V6.get("workbox"))}]:${PORT}`])
+      }),
+    hangGuard("process-fixture"),
+  )
+
+  it.scopedLive.layer(Platform)(
+    "a host's further user, its page on 8241, names the macbook's on 8240: he marks and answers its items from the macbook's page, and from no other port of the macbook",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "digest-peers-write-" })
+        const second = yield* host(dir, "workbox", NAMES.slice(0, 2), "keyed", { port: PORT + 1, peers: { port: PORT } })
+        const base = `http://${Listener.HOSTNAME}:${second.tailnet}`
+        const macbook = `http://${one(V4.get("macbook"))}`
+        caller.address = PHONE
+        for (const route of ["mark", "answer"] as const) {
+          const pre = yield* preflight(base, route, `${macbook}:${PORT}`, "content-type,x-digest-page")
+          expect([route, pre.ok, allowOrigin(pre)]).toEqual([route, true, Option.some(`${macbook}:${PORT}`)])
+          const sent = yield* send(base, route, Option.some(`${macbook}:${PORT}`), Option.none())
+          expect([route, sent.ok, allowOrigin(sent)]).toEqual([route, true, Option.some(`${macbook}:${PORT}`)])
+          expect([route, (yield* send(base, route, Option.some(`${macbook}:${PORT + 1}`), Option.none())).status]).toEqual([route, 403])
+        }
+        expect(yield* second.writes).toBe(2)
       }),
     hangGuard("process-fixture"),
   )

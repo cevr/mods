@@ -1,0 +1,71 @@
+// Bun Snapshot v1, https://bun.sh/docs/test/snapshots
+
+exports[`what each start is answered, and what its peers are asked, is as it was before the hold was told of 1`] = `
+[
+  {
+    "plain": [
+      "anthropic one: true - 2 the pool has accounts within their weekly pace",
+      "anthropic two: false even-line 4 the pool's weekly pace is over: its 1 account's week is at 4.4% used of 100%, plus 0.5% of the week counted for 1 agent started in the last 10 min, plus 0.5% of the week reserved for the next agent; the spend-evenly line is 5.0% used of 100% now, and the start holds past it",
+      "anthropic three: false fleet-busy 6 launches reopen one every 1 s after a hold; this one's turn is Nov 25, 2026, 2:00:01 PM EST",
+      "anthropic four: false even-line 8 the pool's weekly pace is over: its 1 account's week is at 4.4% used of 100%, plus 0.5% of the week counted for 1 agent started in the last 10 min, plus 0.5% of the week reserved for the next agent; the spend-evenly line is 5.1% used of 100% now, and the start holds past it",
+      "opencode-go one: true - 10 the pool has accounts within their weekly pace",
+      "opencode-go two: false even-line 12 the pool's weekly pace is over: its 1 account's week is at 4.4% used of 100%, plus 0.5% of the week counted for 1 agent started in the last 10 min, plus 0.5% of the week reserved for the next agent; the spend-evenly line is 5.1% used of 100% now, and the start holds past it",
+      "opencode-go three: false fleet-busy 14 launches reopen one every 1 s after a hold; this one's turn is Nov 25, 2026, 2:05:01 PM EST",
+      "opencode-go four: false even-line 16 the pool's weekly pace is over: its 1 account's week is at 4.4% used of 100%, plus 0.5% of the week counted for 1 agent started in the last 10 min, plus 0.5% of the week reserved for the next agent; the spend-evenly line is 5.1% used of 100% now, and the start holds past it",
+    ],
+    "third": "agrees",
+  },
+  {
+    "plain": [
+      "anthropic one: false fleet-unavailable 1 launch agreement unavailable: third",
+      "anthropic two: false fleet-unavailable 2 launch agreement unavailable: third",
+      "anthropic three: false fleet-unavailable 3 launch agreement unavailable: third",
+      "anthropic four: false fleet-unavailable 4 launch agreement unavailable: third",
+      "opencode-go one: true - 4 the pool has accounts within their weekly pace; launch agreement skipped third: no answer in 15s",
+      "opencode-go two: false even-line 4 the pool's weekly pace is over: its 1 account's week is at 4.4% used of 100%, plus 0.5% of the week counted for 1 agent started in the last 10 min, plus 0.5% of the week reserved for the next agent; the spend-evenly line is 5.1% used of 100% now, and the start holds past it",
+      "opencode-go three: false fleet-busy 4 launches reopen one every 1 s after a hold; this one's turn is Nov 25, 2026, 2:05:01 PM EST",
+      "opencode-go four: false even-line 5 the pool's weekly pace is over: its 1 account's week is at 4.4% used of 100%, plus 0.5% of the week counted for 1 agent started in the last 10 min, plus 0.5% of the week reserved for the next agent; the spend-evenly line is 5.1% used of 100% now, and the start holds past it",
+    ],
+    "third": "silent",
+  },
+  {
+    "plain": [
+      "anthropic one: false fleet-busy 1 launch agreement held: third: it lent the lease to another host",
+      "anthropic two: false fleet-busy 2 launch agreement held: third: it lent the lease to another host",
+      "anthropic three: false fleet-busy 3 launch agreement held: third: it lent the lease to another host",
+      "anthropic four: false fleet-busy 4 launch agreement held: third: it lent the lease to another host",
+      "opencode-go one: false fleet-busy 5 launch agreement held: third: it lent the lease to another host",
+      "opencode-go two: false fleet-busy 6 launch agreement held: third: it lent the lease to another host",
+      "opencode-go three: false fleet-busy 7 launch agreement held: third: it lent the lease to another host",
+      "opencode-go four: false fleet-busy 8 launch agreement held: third: it lent the lease to another host",
+    ],
+    "third": "refuses",
+  },
+  {
+    "plain": [
+      "anthropic one: false fleet-unavailable 2 launch agreement unavailable: third: clock is outside the launch agreement's tolerance",
+      "anthropic two: false fleet-unavailable 4 launch agreement unavailable: third: clock is outside the launch agreement's tolerance",
+      "anthropic three: false fleet-unavailable 6 launch agreement unavailable: third: clock is outside the launch agreement's tolerance",
+      "anthropic four: false fleet-unavailable 8 launch agreement unavailable: third: clock is outside the launch agreement's tolerance",
+      "opencode-go one: false fleet-unavailable 10 launch agreement unavailable: third: clock is outside the launch agreement's tolerance",
+      "opencode-go two: false fleet-unavailable 12 launch agreement unavailable: third: clock is outside the launch agreement's tolerance",
+      "opencode-go three: false fleet-unavailable 14 launch agreement unavailable: third: clock is outside the launch agreement's tolerance",
+      "opencode-go four: false fleet-unavailable 16 launch agreement unavailable: third: clock is outside the launch agreement's tolerance",
+    ],
+    "third": "skewed",
+  },
+  {
+    "plain": [
+      "anthropic one: false fleet-unavailable 2 launch agreement unavailable: third: has not installed negotiated launch admission",
+      "anthropic two: false fleet-unavailable 4 launch agreement unavailable: third: has not installed negotiated launch admission",
+      "anthropic three: false fleet-unavailable 6 launch agreement unavailable: third: has not installed negotiated launch admission",
+      "anthropic four: false fleet-unavailable 8 launch agreement unavailable: third: has not installed negotiated launch admission",
+      "opencode-go one: false fleet-unavailable 10 launch agreement unavailable: third: has not installed negotiated launch admission",
+      "opencode-go two: false fleet-unavailable 12 launch agreement unavailable: third: has not installed negotiated launch admission",
+      "opencode-go three: false fleet-unavailable 14 launch agreement unavailable: third: has not installed negotiated launch admission",
+      "opencode-go four: false fleet-unavailable 16 launch agreement unavailable: third: has not installed negotiated launch admission",
+    ],
+    "third": "legacy",
+  },
+]
+`;

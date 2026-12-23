@@ -250,6 +250,7 @@ test("two readings of a session are the same while every field it carries is, an
     latch: [without(base, "latch")],
     "latch.hold": [withLatch({ hold: "sabbath" })],
     "latch.reason": [withLatch({ reason: "other" })],
+    "latch.reasonCode": [withLatch({ reasonCode: "other" })],
     "latch.opensAt": [withLatch({ opensAt: 9 })],
     "latch.recheckAt": [withLatch({ recheckAt: 9 })],
     "latch.at": [withLatch({ at: 9 })],
