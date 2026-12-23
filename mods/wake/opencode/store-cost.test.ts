@@ -5,7 +5,7 @@ import { describe, expect } from "bun:test"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { it } from "effect-bun-test"
-import { Handle, Phase } from "../handle.ts"
+import { Handle, handleIn, Phase, stateOf, view } from "../handle.ts"
 import { WakeStore } from "../service.ts"
 import * as Store from "./store.ts"
 
@@ -104,6 +104,26 @@ describe("the wake store's lists are bounded", () => {
       expect(large.mine.find((each) => each.id === handle(7).id)?.note).toBe("changed")
       expect(large.theirs.find((each) => each.id === handle(7).id)?.note).toBe("changed")
       expect(large.theirs).toHaveLength(3000)
+    }).pipe(Effect.scoped))
+
+  it.effect("the registry's state is made once, and a change moves it on by the changed row alone: the handles unchanged are the same ones", () =>
+    Effect.gen(function* () {
+      const host = fork()
+      for (let i = 0; i < 3000; i++) keep(host.rows, handle(i))
+      const one = yield* storeOn(host.storage)
+      const other = yield* storeOn(host.storage)
+      const before = yield* other.held
+      expect(yield* other.held).toBe(before)
+      yield* one.writeHandle({ ...handle(7), note: "changed" })
+      yield* one.removeHandle(handle(8).id)
+      host.read.rows = 0
+      const after = yield* other.held
+      // The stamp and the two keys it names.
+      expect(host.read.rows).toBeLessThanOrEqual(3)
+      expect(Option.map(handleIn(after, handle(7).id), (each) => each.note)).toEqual(Option.some("changed"))
+      expect(handleIn(after, handle(8).id)).toEqual(Option.none())
+      expect(Option.getOrThrow(handleIn(after, handle(9).id))).toBe(Option.getOrThrow(handleIn(before, handle(9).id)))
+      expect(view(after)).toEqual(view(stateOf(yield* other.handles)))
     }).pipe(Effect.scoped))
 
   it.effect("a copy that fell behind more than the stamp names reads whole again, and sees every change", () =>

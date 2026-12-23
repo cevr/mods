@@ -21,7 +21,7 @@ const lateStore = (seed: number, armed: { late: boolean }) => {
   })
   return Layer.effect(
     WakeStore,
-    Effect.map(WakeStore, (store) => WakeStore.of({ ...store, handles: Effect.tap(store.handles, () => late) })),
+    Effect.map(WakeStore, (store) => WakeStore.of({ ...store, held: Effect.tap(store.held, () => late) })),
   ).pipe(Layer.provide(MemoryStore.layer(MemoryStore.empty())))
 }
 

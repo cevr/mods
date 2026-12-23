@@ -162,10 +162,6 @@ export class Registry extends Context.Service<
 
 const encodedLength = Schema.encodeUnknownOption(Schema.fromJsonString(Schema.Json))
 
-/** Each id whose handle `after` has and `before` has not as it is. */
-const changedIds = (before: Handles.State, after: Handles.State) =>
-  [...after.handles.values()].filter((handle) => before.handles.get(handle.id) !== handle)
-
 export const layer = (config: Config) =>
   Layer.effect(
     Registry,
@@ -182,6 +178,8 @@ export const layer = (config: Config) =>
       const gone = yield* Ref.make<ReadonlySet<string>>(new Set())
       /** Each settled call's value, by handle id, with its session and size. */
       const values = new Map<string, { readonly session: string; readonly value: Schema.Json; readonly bytes: number }>()
+      /** The bytes `values` holds of each session. */
+      const bytesHeld = new Map<string, number>()
       /** Each settled call's record (`Ending.record`), by handle id, with its session, until its letter carries it. */
       const records = new Map<string, { readonly session: string; readonly record: Schema.Json }>()
       const cancelled = config.cancelled ?? (() => Effect.void)
@@ -192,8 +190,8 @@ export const layer = (config: Config) =>
       const reaping = yield* Semaphore.make(1)
 
       const current = Effect.gen(function* () {
-        const stored = Handles.stateOf(yield* store.handles)
-        return { handles: stored.handles, gone: yield* Ref.get(gone) }
+        const held = yield* store.held
+        return { ...held, gone: yield* Ref.get(gone) }
       })
 
       /** Decide `command` on the stored handles and commit what changed; the events and the state after. */
@@ -203,8 +201,12 @@ export const layer = (config: Config) =>
             const before = yield* current
             const events = yield* Handles.Handles.decide(before, command, yield* Clock.currentTimeMillis)
             const after = events.reduce(Handles.Handles.evolve, before)
-            for (const handle of changedIds(before, after)) yield* store.writeHandle(handle)
-            for (const id of before.handles.keys()) if (!after.handles.has(id)) yield* store.removeHandle(id)
+            for (const id of new Set(events.flatMap((event) => Handles.touched(before, event)))) {
+              const was = Handles.handleIn(before, id)
+              const is = Handles.handleIn(after, id)
+              if (Option.isNone(is)) yield* store.removeHandle(id)
+              else if (!Option.exists(was, (handle) => handle === is.value)) yield* store.writeHandle(is.value)
+            }
             yield* Ref.set(gone, after.gone)
             return { events, after }
           }),
@@ -225,7 +227,7 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           const state = yield* current
           const told = letter.ids.flatMap((id) =>
-            Option.toArray(Option.flatMap(Option.fromNullishOr(state.handles.get(id)), (handle) => Option.map(Handles.toldOf(handle), withValue))),
+            Option.toArray(Option.flatMap(Handles.handleIn(state, id), (handle) => Option.map(Handles.toldOf(handle), withValue))),
           )
           const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice").pipe(
             Effect.as("sent" as const),
@@ -245,7 +247,7 @@ export const layer = (config: Config) =>
       /** Send every letter the session is owed (every session's, with none named). */
       const sendOwed = (session: Option.Option<string>): Effect.Effect<void> =>
         Effect.gen(function* () {
-          const letters = Handles.owed(yield* current).filter((letter) => Option.getOrElse(Option.map(session, (only) => only === letter.session), () => true))
+          const letters = Handles.owed(yield* current, session)
           for (const letter of letters) yield* send(letter)
         })
 
@@ -308,10 +310,10 @@ export const layer = (config: Config) =>
           const ended: Array<string> = []
           const state = yield* current
           for (const event of events) {
-            if (endsHandle(event)) Option.map(Option.fromNullishOr(state.handles.get(event.id)), (handle) => settled.add(handle.session))
+            if (endsHandle(event)) Option.map(Handles.handleIn(state, event.id), (handle) => settled.add(handle.session))
             if (event._tag === "Cancelled") ended.push(event.id)
             // A stopped call counts as settled for its batch (H12).
-            if (event._tag === "Cancelled") Option.map(Option.fromNullishOr(state.handles.get(event.id)), (handle) => settled.add(handle.session))
+            if (event._tag === "Cancelled") Option.map(Handles.handleIn(state, event.id), (handle) => settled.add(handle.session))
           }
           if (ended.length > 0) yield* cancelled(ended)
           for (const session of settled) yield* schedule(session)
@@ -371,17 +373,13 @@ export const layer = (config: Config) =>
       /** Retire every owner of the state's open calls that is proven dead (`within`: only the session's). */
       const retireDead = (within: Option.Option<string>) =>
         Effect.gen(function* () {
-          const state = yield* current
-          const scoped: Handles.State = {
-            handles: new Map([...state.handles].filter(([, handle]) => Option.getOrElse(Option.map(within, (session) => handle.session === session), () => true))),
-            gone: state.gone,
-          }
-          for (const owner of Handles.openOwners(scoped)) if (yield* dead(owner)) yield* run(Handles.Retired.make({ owner, at: yield* Clock.currentTimeMillis }))
+          for (const owner of Handles.openOwners(yield* current, within)) if (yield* dead(owner)) yield* run(Handles.Retired.make({ owner, at: yield* Clock.currentTimeMillis }))
         })
 
       const forget = (session: string) =>
         Effect.gen(function* () {
           for (const [id, kept] of values) if (kept.session === session) values.delete(id)
+          bytesHeld.delete(session)
           for (const [id, kept] of records) if (kept.session === session) records.delete(id)
           yield* transact(Handles.Forget.make({ session }))
           // Last: a send from the session's own timer forgets it, and this ends that timer.
@@ -400,8 +398,11 @@ export const layer = (config: Config) =>
       /** Keep a call's value for `get`, within the bounds; a value past them reads `Unavailable`. */
       const keep = (id: string, session: string, value: Schema.Json) => {
         const bytes = Option.getOrElse(Option.map(encodedLength(value), (text) => text.length), () => VALUE_BYTES + 1)
-        const held = [...values.values()].filter((kept) => kept.session === session).reduce((sum, kept) => sum + kept.bytes, 0)
-        if (bytes <= VALUE_BYTES && held + bytes <= SESSION_BYTES) values.set(id, { session, value, bytes })
+        const held = bytesHeld.get(session) ?? 0
+        if (bytes > VALUE_BYTES || held + bytes > SESSION_BYTES) return
+        const replaced = Option.getOrElse(Option.map(Option.fromUndefinedOr(values.get(id)), (kept) => kept.bytes), () => 0)
+        values.set(id, { session, value, bytes })
+        bytesHeld.set(session, held + bytes - replaced)
       }
 
       const readingOf = (handle: Handles.Handle): Handles.Reading => {
@@ -426,7 +427,7 @@ export const layer = (config: Config) =>
         }
       }
 
-      const ofSession = (sessionID: string) => Effect.map(current, (state) => [...state.handles.values()].filter((handle) => handle.session === sessionID))
+      const ofSession = (sessionID: string) => Effect.map(current, (state) => Handles.handlesOf(state, sessionID))
 
       // This instance's end retires its own open calls: they may have run, and are never run again.
       yield* Effect.addFinalizer(() =>
@@ -452,9 +453,9 @@ export const layer = (config: Config) =>
         settle: (ending) =>
           Effect.gen(function* () {
             const state = yield* current
-            for (const handle of Option.toArray(Option.fromNullishOr(state.handles.get(ending.id))))
+            for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
               for (const value of Option.toArray(ending.value)) if (ending.outcome === "succeeded" || ending.outcome === "failed") keep(handle.id, handle.session, value)
-            for (const handle of Option.toArray(Option.fromNullishOr(state.handles.get(ending.id))))
+            for (const handle of Option.toArray(Handles.handleIn(state, ending.id)))
               for (const record of Option.toArray(Option.flatten(Option.fromUndefinedOr(ending.record)))) records.set(handle.id, { session: handle.session, record })
             const settle = Handles.Settle.make({ id: ending.id, disposition: ending.outcome, at: yield* Clock.currentTimeMillis, ...Struct.pick(ending, ["awaited"]) })
             yield* run(Option.match(ending.to, { onNone: () => settle, onSome: (to) => ({ ...settle, to }) }))
@@ -462,13 +463,13 @@ export const layer = (config: Config) =>
         get: (sessionID, id) =>
           Effect.gen(function* () {
             yield* retireDead(Option.some(sessionID))
-            const found = Option.filter(Option.fromNullishOr((yield* current).handles.get(id)), (handle) => handle.session === sessionID)
+            const found = Option.filter(Handles.handleIn(yield* current, id), (handle) => handle.session === sessionID)
             return Option.match(found, { onNone: (): Handles.Reading => ({ state: "unknown" }), onSome: readingOf })
           }),
         list: (sessionID) => retireDead(Option.some(sessionID)).pipe(Effect.andThen(ofSession(sessionID))),
         cancel: (sessionID, id) =>
           Effect.gen(function* () {
-            const mine = Option.exists(Option.fromNullishOr((yield* current).handles.get(id)), (handle) => handle.session === sessionID)
+            const mine = Option.exists(Handles.handleIn(yield* current, id), (handle) => handle.session === sessionID)
             if (!mine) return false
             const { events } = yield* run(Handles.Cancel.make({ id }))
             return events.length > 0
