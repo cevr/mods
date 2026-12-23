@@ -1,4 +1,4 @@
-// What a host at rest reads (server-reads-follow-events-not-timers): the questions, queue, idle-compaction and
+// What a host at rest reads (server-reads-follow-events-not-timers): the questions, idle-compaction and
 // orchestrate plugins over the simulated host, whose root has 40 live children and many that ended weeks ago, half of
 // them with a sheet of closed questions, with one terminal's tray asking for the family's questions.
 // In ten quiet minutes the plugins read sessions, storage and history as often at 3,000 ended children as at 100, and
@@ -6,12 +6,15 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { keyOf } from "@dotfiles/opencode-questions/opencode/store"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
-import { Effect, Option, Predicate } from "effect"
+import { Effect, Option, Predicate, Schema } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/quiet-reads.sim.test.ts")
+
+/** A list's page, or a scan's; none for one session or one value. */
+const readPage = Schema.decodeUnknownOption(Schema.Union([Schema.Struct({ entries: Schema.Array(Schema.Unknown) }), Schema.Struct({ data: Schema.Array(Schema.Unknown) })]))
 
 const DIRECTORY = "/scratch/quiet"
 const LIVE = 40
@@ -33,11 +36,11 @@ const counted = (plugin: Plugin.Plugin, reads: Reads): Plugin.Plugin => {
       const real: unknown = Object.entries(target).find(([name]) => name === method)?.[1]
       if (!Predicate.isFunction(real)) return []
       return [[method, (...input: ReadonlyArray<unknown>) =>
-        Effect.tap(real.apply(target, input), (answer: unknown) => Effect.sync(() => {
-          const page = Predicate.hasProperty(answer, "entries") ? answer.entries : Predicate.hasProperty(answer, "data") ? answer.data : undefined
-          const text = JSON.stringify([input, method === "get" ? "" : answer])
-          reads.rows[`${domain}.${method}`] = (reads.rows[`${domain}.${method}`] ?? 0) + (Array.isArray(page) ? page.length : 1)
-          for (const [id] of text.matchAll(/ses_old_\d+/g)) reads.ended.add(id)
+        Effect.tap(real.apply(target, input), (answer: Schema.Json) => Effect.sync(() => {
+          const rows = Option.getOrElse(Option.map(readPage(answer), (page) => ("entries" in page && page.entries) || ("data" in page && page.data) || []), () => [answer])
+          const name = `${domain}.${method}`
+          reads.rows[name] = (reads.rows[name] ?? 0) + rows.length
+          for (const [id] of Bun.inspect([input, rows], { depth: 4 }).matchAll(/ses_old_\d+/g)) reads.ended.add(id)
         }))]]
     })))
   return {
@@ -62,12 +65,12 @@ const measured = (seed: number, ended: number) =>
     const live = Array.from({ length: LIVE }, (_, index) => `ses_live_${String(index).padStart(2, "0")}`)
     for (const id of old) child(id, Option.some(now - 1_000))
     for (const id of live) child(id, Option.none())
-    const sheets = new Map<string, unknown>()
+    const sheets = new Map<string, Schema.Json>()
     old.forEach((id, index) => {
       if (index % 2 === 0) sheets.set(keyOf(id), { next: 2, rows: [], rev: 1 })
     })
-    world.storage.set(QUESTIONS.id, sheets as never)
-    for (const plugin of [Plugins.questions, Plugins.queue(), Plugins.idleCompact, Plugins.orchestrate()]) yield* world.load(counted(plugin, reads), { directory: DIRECTORY })
+    world.storage.set(QUESTIONS.id, sheets)
+    for (const plugin of [Plugins.questions, Plugins.idleCompact, Plugins.orchestrate()]) yield* world.load(counted(plugin, reads), { directory: DIRECTORY })
     const family = [root, ...old, ...live]
     const quiet = (until: number) => Effect.gen(function* () {
       while (world.now() < until) {

@@ -3,7 +3,7 @@
 // it over a stand-in; `fromContext` takes the view from the plugin context.
 //
 // Where each fact comes from, in the fork (packages/schema/src, core/src):
-// - roots: `session.list({ parentID: null, directory, archived: false })`, ordered by
+// - roots: `session.list({ directory, archived: false })`, ordered by
 //   `time.updated`, newest first (core session/store.ts `list`); a root has
 //   no `parentID` (schema session.ts:34).
 // - busy: `Session.Info.time.busy` is the start of the latest execution,
@@ -190,7 +190,7 @@ export const layer = (host: Host, callTimeout: Duration.Input = CALL_TIMEOUT) =>
 /** The host through the plugin context, read lazily: nothing of the context is touched until a pass runs. */
 export const fromContext = (ctx: Plugin.Context) =>
   layer({
-    sessions: Effect.suspend(() => ctx.session.list({ parentID: null, directory: ctx.location.directory, archived: false, order: "desc", limit: READ })).pipe(
+    sessions: Effect.suspend(() => ctx.session.list({ directory: ctx.location.directory, archived: false, order: "desc", limit: READ })).pipe(
       Effect.map((page) => page.data),
     ),
     get: (sessionID) => Effect.suspend(() => ctx.session.get({ sessionID: sessionIDOf(sessionID) })),
