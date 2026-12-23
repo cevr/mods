@@ -27,6 +27,11 @@ const named = (ran: { readonly call?: string }) => Option.match(Option.fromUndef
 const asJson = Schema.decodeUnknownEffect(Schema.Json)
 const decodeTold = Schema.decodeUnknownOption(Told)
 
+/** The settles kept for the next registry: the newest this many. */
+const UNSETTLED_KEPT = 200
+/** How long a closing instance waits to be asked for them: the next one asks as soon as its plugins are up. */
+const ASKED_MS = 3_000
+
 export const fromContext = (ctx: Plugin.Context) => {
   // Reached at each use: a host that offers no RPC fails the use, never the plugin's start.
   const rpc = () => ctx.rpc(Handles.HANDLES)
@@ -58,36 +63,74 @@ export const fromContext = (ctx: Plugin.Context) => {
       // With no registry there is nothing to stop. No retry: an idle kernel polls nothing (W5a).
       Stream.catchCause(() => Stream.empty),
     )
-  return Layer.succeed(
+  /** The handles this instance opened and settled with no registry yet: it alone answers for them. */
+  const running = new Set<string>()
+  /**
+   * The settles no registry took, newest last. An instance whose plugins reloaded under a turn reaches none again, and
+   * the next instance's asks it to leave what it ran (`lost`): the answer (`left`) carries them.
+   */
+  const unsettled = new Map<string, { readonly id: string; readonly outcome: string }>()
+  const keep = (ask: { readonly id: string; readonly outcome: string }) => {
+    unsettled.set(ask.id, ask)
+    for (const oldest of [...unsettled.keys()].slice(0, -UNSETTLED_KEPT)) unsettled.delete(oldest)
+  }
+  return Layer.effect(
     CallHandles,
-    CallHandles.of({
-      open: (session, id, tool, ran) =>
-        Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, routine: isRoutine(tool), ...ran, ...named(ran) })).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(Opened)),
-          Effect.map((answer) => answer.opened),
-          Effect.catchCause((cause) => Effect.logWarning("kernel: could not record a cut call's handle", { id, cause }).pipe(Effect.as(false))),
-        ),
-      line: (id, at) =>
-        Effect.suspend(() => rpc().line({ id, line: at.line, ...named(at) })).pipe(
-          Effect.flatMap(Schema.decodeUnknownEffect(Written)),
-          Effect.map((answer) => answer.written),
-          Effect.catchCause((cause) => Effect.logWarning("kernel: could not record the line a cell is to run", { id, cause }).pipe(Effect.as(false))),
-        ),
-      settle: (id, outcome, value, to, record, awaited, cell) =>
-        Effect.suspend(() =>
-          rpc().settle({
-            id,
-            outcome,
-            awaited,
-            ...Option.match(value, { onNone: () => ({}), onSome: (kept) => ({ value: kept }) }),
-            ...Option.match(to, { onNone: () => ({}), onSome: (started) => ({ to: started }) }),
-            ...Option.match(record, { onNone: () => ({}), onSome: (ended) => ({ record: ended }) }),
-            ...cell,
+    Effect.gen(function* () {
+      const leaves = yield* ctx.rpc.register(Handles.LEAVES, {}).pipe(Effect.orDie)
+      const left = (ids: ReadonlyArray<string>) =>
+        Effect.suspend(() => {
+          // Every kernel of the server hears what is asked: an empty answer of another would be taken for the owner's.
+          if (!ids.some((id) => running.has(id))) return Effect.void
+          return Effect.andThen(
+            leaves.events.emit("left", { ids, settles: ids.flatMap((id) => Option.toArray(Option.fromUndefinedOr(unsettled.get(id)))) }),
+            Effect.sync(() => ids.forEach((id) => unsettled.delete(id))),
+          )
+        }).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("kernel: could not say which handles it left", { cause })),
+        )
+      // The turn that kept this instance may end before the next one asks. A lost one's end is that one's to tell anyway.
+      yield* Effect.addFinalizer(() =>
+        Effect.suspend(() => {
+          if (![...unsettled.values()].some(({ outcome }) => outcome !== "lost")) return Effect.void
+          return told("lost").pipe(Stream.filter((ids) => ids.some((id) => unsettled.has(id))), Stream.take(1), Stream.runForEach(left), Effect.timeoutOption(ASKED_MS), Effect.asVoid)
+        }),
+      )
+      return CallHandles.of({
+        open: (session, id, tool, ran) =>
+          Effect.suspend(() => rpc().open({ id, sessionID: session, kind: "call", tool, routine: isRoutine(tool), ...ran, ...named(ran) })).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Opened)),
+            Effect.map((answer) => answer.opened),
+            Effect.tap((opened) => Effect.when(Effect.sync(() => running.add(id)), Effect.succeed(opened))),
+            Effect.catchCause((cause) => Effect.logWarning("kernel: could not record a cut call's handle", { id, cause }).pipe(Effect.as(false))),
+          ),
+        line: (id, at) =>
+          Effect.suspend(() => rpc().line({ id, line: at.line, ...named(at) })).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Written)),
+            Effect.map((answer) => answer.written),
+            Effect.catchCause((cause) => Effect.logWarning("kernel: could not record the line a cell is to run", { id, cause }).pipe(Effect.as(false))),
+          ),
+        settle: (id, outcome, value, to, record, awaited, cell) =>
+          Effect.suspend(() => {
+            const ask = {
+              id,
+              outcome,
+              awaited,
+              ...Option.match(value, { onNone: () => ({}), onSome: (kept) => ({ value: kept }) }),
+              ...Option.match(to, { onNone: () => ({}), onSome: (started) => ({ to: started }) }),
+              ...Option.match(record, { onNone: () => ({}), onSome: (ended) => ({ record: ended }) }),
+              ...cell,
+            }
+            return Effect.suspend(() => rpc().settle(ask)).pipe(
+              Effect.andThen(Effect.sync(() => void running.delete(id))),
+              Effect.catchCause((cause) => Effect.andThen(Effect.sync(() => keep(ask)), Effect.logWarning("kernel: could not settle a call's handle", { id, cause }))),
+            )
           }),
-        ).pipe(Effect.asVoid, Effect.catchCause((cause) => Effect.logWarning("kernel: could not settle a call's handle", { id, cause }))),
-      cancelled: told("cancelled"),
-      lost: told("lost"),
-      read,
+        cancelled: told("cancelled"),
+        lost: told("lost"),
+        left,
+        read,
+      })
     }),
   )
 }

@@ -52,7 +52,7 @@ import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Clock, Context, Effect, type FileSystem, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
+import { Clock, Context, Deferred, Effect, type FileSystem, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
 import { AUTOMATION_IDS } from "@dotfiles/opencode-wake/automations"
 import * as CronBackstop from "@dotfiles/opencode-wake/cron/backstop"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
@@ -324,6 +324,9 @@ interface Placement {
   readonly said?: string
 }
 
+/** How long an earlier instance's kernel has to leave its cells (its own wait for a save, and the way there and back) before they are told as lost. */
+const LEAVE_MS = 3_000
+
 const PendingInput = Schema.Struct({ sessionIDs: Schema.Array(Schema.String) })
 const DueInput = Schema.Struct({ id: Schema.String })
 const CancelAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
@@ -344,7 +347,18 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       const changes = Layer.succeed(Changes, { changed: (sessionID) => Effect.flatMap(Ref.get(announce), (emit) => emit(sessionID)) })
       const server = { id: ProcessRunner.serverHere(), live: (id: string) => Effect.sync(() => ProcessRunner.serverRuns(id)) }
       const cancelledTo = yield* Ref.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>(() => Effect.void)
-      const lostTo = yield* Ref.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>(() => Effect.void)
+      /** Tells the event once the RPC is registered. */
+      const lostTo = yield* Deferred.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>()
+      /** The askings to leave handles (`lost`) under way, by their ids: done once an owner left them (`left`). */
+      const leaving = new Map<string, Deferred.Deferred<void>>()
+      const leave = (ids: ReadonlyArray<string>, answered: boolean) =>
+        Effect.gen(function* () {
+          if (!answered) return yield* (yield* Deferred.await(lostTo))(ids)
+          const left = Option.getOrElse(Option.fromUndefinedOr(leaving.get(ids.join())), () => Deferred.makeUnsafe<void>())
+          leaving.set(ids.join(), left)
+          yield* (yield* Deferred.await(lostTo))(ids)
+          yield* Deferred.await(left)
+        }).pipe(Effect.timeoutOption(LEAVE_MS), Effect.ensuring(Effect.sync(() => leaving.delete(ids.join()))), Effect.asVoid)
       const sequencer = yield* makeSequencer(ctx)
       const builtExternals = yield* Layer.build(externals(ctx, options))
       const baseCourier = Context.get(builtExternals, Courier)
@@ -377,7 +391,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             busy: held.busy(OpenCodeCourier.busyOf(ctx)),
             turn: held.turn(OpenCodeCourier.turnOf(ctx)),
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
-            lost: (ids) => Effect.flatMap(Ref.get(lostTo), (tell) => tell(ids)),
+            lost: leave,
             processes: HandleProcesses.processes,
             fate: OpenCodeFate.make(ctx, inboxes, tail),
           }),
@@ -602,6 +616,8 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         .pipe(Effect.orDie)
       yield* Ref.set(announce, (sessionID) => registration.events.emit("changed", { sessionID }).pipe(Effect.ignore))
 
+      const settle = (ask: typeof Handles.SettleAsk.Type) =>
+        registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited", "routine"]), ...Option.match(Option.fromUndefinedOr(ask.viewChars), { onNone: () => ({}), onSome: (chars) => ({ view: viewWithin(chars) }) }) })
       // The registry's RPC (HANDLES): the kernel opens and settles its handles, a cell reads them, a stop cancels them.
       const handles = yield* ctx.rpc
         .register(Handles.HANDLES, {
@@ -619,7 +635,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             ),
           settle: (input) =>
             Schema.decodeUnknownEffect(Handles.SettleAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited", "routine"]), ...Option.match(Option.fromUndefinedOr(ask.viewChars), { onNone: () => ({}), onSome: (chars) => ({ view: viewWithin(chars) }) }) })),
+              Effect.flatMap(settle),
               Effect.as({ settled: true }),
               Effect.orElseSucceed(() => ({ settled: false })),
             ),
@@ -649,7 +665,23 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         })
         .pipe(Effect.orDie)
       yield* Ref.set(cancelledTo, (ids) => handles.events.emit("cancelled", { ids }).pipe(Effect.ignore))
-      yield* Ref.set(lostTo, (ids) => handles.events.emit("lost", { ids }).pipe(Effect.ignore))
+      // Heard before the first is asked to leave.
+      yield* Stream.suspend(() => ctx.rpc(Handles.LEAVES).events.subscribe("left")).pipe(
+        Stream.runForEach((heard) =>
+          Schema.decodeUnknownEffect(Handles.Left)(heard.data).pipe(
+            Effect.flatMap(({ ids, settles }) =>
+              Effect.andThen(
+                Effect.forEach(settles, settle, { discard: true }),
+                Effect.forEach(Option.toArray(Option.fromUndefinedOr(leaving.get(ids.join()))), (left) => Deferred.succeed(left, void 0), { discard: true }),
+              ),
+            ),
+            Effect.ignoreCause,
+          ),
+        ),
+        Effect.ignoreCause,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Deferred.succeed(lostTo, (ids) => handles.events.emit("lost", { ids }).pipe(Effect.ignore))
 
       // Arm what was set before this start, and fire what came due meanwhile, without holding up the start; the
       // registry retires the dead owners, then sends every owed letter again under its delivery id.

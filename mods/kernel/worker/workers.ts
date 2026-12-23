@@ -196,8 +196,10 @@ interface Running {
   /** What it had written since its answer when a worker that has ended was last saved, and what its worker's last save has of it since. */
   before: string
   said: string
-  /** It was stopped because its next line could not be stored. */
-  unwritten: boolean
+  /** Where the calls of the line it stands at begin in `calls`. */
+  lineFrom: number
+  /** It was stopped because its next line could not be stored: what the calls of the line it stood at answered. */
+  unwritten: Option.Option<LostAnswer>
   /** Its handle was cancelled: its program is stopped, and no call of it is served again. */
   cancelled: boolean
   /** Its end, told before its answer (a timer due at once): woken by once the answer comes. */
@@ -444,6 +446,15 @@ const answerWords = (exit: Exit.Exit<Answer, CallFailed>): string =>
     onSuccess: (answer) => Option.getOrElse(Option.liftPredicate(valueOf(answer), Predicate.isString), () => Formatter.formatJson(valueOf(answer))),
   })
 
+/** What the calls of one line answered, as a lost cell's letter says it: each named when there are more than one. */
+const lostAnswerOf = (calls: ReadonlyArray<{ readonly name: string; readonly exit: Exit.Exit<Answer, CallFailed> }>): LostAnswer => {
+  const answers = calls.map(({ name, exit }) => ({ name, words: answerWords(exit), state: answerState(exit) }))
+  return Option.match(Option.liftPredicate(answers, (all) => all.length === 1), {
+    onSome: (all) => ({ words: all.map((each) => each.words).join("\n"), state: Option.flatMap(Arr.head(all), (each) => each.state) }),
+    onNone: () => ({ words: answers.map((each) => `${each.name}: ${each.words}`).join("\n"), state: Option.none() }),
+  })
+}
+
 /** How a cell that ran on ended, as its session is told: where it stood, or the last call of one that stands at no line. */
 const endOf = (running: Running, outcome: ContinuationOutcome, output: string, answered: Option.Option<LostAnswer>): ContinuationEnd => ({
   handle: continuationIdOf(running),
@@ -453,8 +464,8 @@ const endOf = (running: Running, outcome: ContinuationOutcome, output: string, a
     onNone: () => Option.match(Option.filter(Arr.last(running.calls), () => outcome === "lost"), { onNone: () => ({}), onSome: (record) => ({ lastCall: record.name }) }),
     onSome: (at) => ({ at, since: sinceOf(running) }),
   }),
-  ...Option.match(answered, { onNone: () => ({}), onSome: (each) => ({ answered: each.words, ...Option.match(each.state, { onNone: () => ({}), onSome: (state) => ({ answeredState: state }) }) }) }),
-  ...Option.match(Option.liftPredicate(running, (each) => each.unwritten), { onNone: () => ({}), onSome: () => ({ unwritten: true }) }),
+  ...Option.match(Option.orElse(answered, () => Option.filter(running.unwritten, ({ words }) => words !== "")), { onNone: () => ({}), onSome: (each) => ({ answered: each.words, ...Option.match(each.state, { onNone: () => ({}), onSome: (state) => ({ answeredState: state }) }) }) }),
+  ...Option.match(running.unwritten, { onNone: () => ({}), onSome: () => ({ unwritten: true }) }),
 })
 
 /** The cut journal's `handle`, when the call has one. */
@@ -729,14 +740,8 @@ export const layer = (config: Config) =>
       const answeredLost = (running: Running) =>
         Effect.gen(function* () {
           const calls = waitedCalls(running)
-          const answers = yield* Effect.forEach(calls, (record) => Effect.map(Effect.exit(Deferred.await(record.answer)), (exit) => ({ name: record.name, words: answerWords(exit), state: answerState(exit) })))
-          yield* tellLost(
-            running,
-            Option.some(Option.match(Option.liftPredicate(answers, (all) => all.length === 1), {
-              onSome: (all): LostAnswer => ({ words: all.map((each) => each.words).join("\n"), state: Option.flatMap(Arr.head(all), (each) => each.state) }),
-              onNone: (): LostAnswer => ({ words: answers.map((each) => `${each.name}: ${each.words}`).join("\n"), state: Option.none() }),
-            })),
-          )
+          const answers = yield* Effect.forEach(calls, (record) => Effect.map(Effect.exit(Deferred.await(record.answer)), (exit) => ({ name: record.name, exit })))
+          yield* tellLost(running, Option.some(lostAnswerOf(answers)))
         })
       const tellLost = (running: Running, answered: Option.Option<LostAnswer>) =>
         Effect.suspend(() => {
@@ -868,7 +873,8 @@ export const layer = (config: Config) =>
         revived: false,
         before: "",
         said: "",
-        unwritten: false,
+        lineFrom: 0,
+        unwritten: Option.none(),
         cancelled: false,
         endedEarly: Option.none(),
         waitBudget: Math.min(waitMs, Option.getOrElse(Option.fromUndefinedOr(cell.waitMs), () => waitMs)),
@@ -1388,10 +1394,11 @@ export const layer = (config: Config) =>
           if (running.cancelled || Option.isSome(handle.ended)) return
           if (written) {
             running.stands = Option.some(at)
+            running.lineFrom = running.calls.length
             moves(running)
             return yield* send(handle, { type: "go", id: running.id, line: at.line })
           }
-          running.unwritten = true
+          running.unwritten = Option.some(lostAnswerOf(running.calls.slice(running.lineFrom).flatMap(({ name, exit }) => Option.toArray(Option.map(exit, (known) => ({ name, exit: known }))))))
           yield* cancelled(running)
         })
 
@@ -1437,6 +1444,7 @@ export const layer = (config: Config) =>
                 // The rest of its one limit, never a fresh one.
                 yield* pause(handle)
                 running.computeLeft = Math.max(0, handle.left)
+                running.lineFrom = Option.getOrElse(Arr.findFirstIndex(running.calls, (record) => record.state === "running"), () => running.calls.length)
                 running.since = running.calls.filter((record) => record.state === "running")
                 handle.continuations.set(running.id, running)
                 yield* runCompute(handle, running)

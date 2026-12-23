@@ -26,8 +26,8 @@ const world = (starting: Option.Option<Handles.ShellFate>, later: Handles.ShellF
         live: () => Effect.succeed(true),
         busy: () => Effect.succeed(false),
         turn: () => Effect.succeedNone,
-        fate: (_session, _shell, turn) => {
-          if (turn) return Effect.succeed(starting)
+        fate: (_session, _shell, asked) => {
+          if (asked !== "later") return Effect.succeed(starting)
           return Effect.succeedSome(later)
         },
         processes: { find: (pid) => Effect.sync(() => Option.map(Option.liftPredicate(pid, (each) => alive.has(each)), () => ({ start: "then", group: pid }))), signal: () => Effect.void },

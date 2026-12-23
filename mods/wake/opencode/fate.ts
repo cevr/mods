@@ -5,15 +5,17 @@
 // (held.ts), counts as running with another message newest, so the host drops the shell and tells nothing. So what the
 // letter says rests on what is there, never on the host's rule alone:
 // - The host's notice of that shell is in the session, or came to its inbox: that notice tells the end.
-// - A turn starts in a session that was idle: the notice started it. The host may have admitted it before this plugin
-//   listened, and it is in no message until the turn reads it.
-// - A turn starts otherwise: nothing is said yet. The letter waits out the time the host has (`NOTICE_MS`).
+// - A turn starts after a server's start in a session that was idle, with no input this plugin heard of: the notice
+//   started it. The host admitted it before this plugin listened, and it is in no message until the turn reads it.
+// - A turn starts otherwise (another shell's notice or a prompt started it, or the plugins alone were reloaded, after
+//   which the host tells no shell a call awaited): nothing is said yet. The letter waits out the time the host has (`NOTICE_MS`).
 // - No notice by then: the shell tool's `check`, which takes no end on itself, says the exit and the last output of a
 //   shell the host still keeps. Of one it lost, only the output file is left.
 import { Agent, type Plugin, Tool } from "@opencode/plugin/effect"
 import { Array as Arr, Effect, Option, Schema } from "effect"
 import { SHELL } from "../ends.ts"
 import { type Process, ShellFate } from "../handle.ts"
+import type { Asked } from "../registry.ts"
 import type { Inboxes } from "./inbox.ts"
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
@@ -77,11 +79,11 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, tail: (file: string,
       return endedOf((yield* found.value.execute({ action: "check", id: shell, lines: LINES }, context)).output)
     }).pipe(Effect.catchCause(() => Effect.succeed(Option.none<ShellFate>())))
 
-  return (session: string, shell: Process, starting: boolean): Effect.Effect<Option.Option<ShellFate>> =>
+  return (session: string, shell: Process, asked: Asked): Effect.Effect<Option.Option<ShellFate>> =>
     Effect.gen(function* () {
       const messages: ReadonlyArray<Read> = yield* ctx.session.context({ sessionID: SessionID.make(session) }).pipe(Effect.catchCause(() => Effect.succeed([])))
-      if (inboxes.noticed.has(shell.shell) || isTold(messages, shell.shell) || (starting && wasIdle(messages))) return Option.some(ShellFate.cases.Noticed.make({}))
-      if (starting) return Option.none()
+      if (inboxes.noticed.has(shell.shell) || isTold(messages, shell.shell) || (asked === "restarted" && !inboxes.has(session) && wasIdle(messages))) return Option.some(ShellFate.cases.Noticed.make({}))
+      if (asked !== "later") return Option.none()
       const ended = yield* check(session, shell.shell)
       if (Option.isSome(ended)) return ended
       const output = yield* Option.match(Option.fromUndefinedOr(shell.file), { onNone: () => Effect.succeed(""), onSome: (file) => tail(file, TAIL_BYTES) })

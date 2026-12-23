@@ -9,7 +9,7 @@ import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Fib
 import { fold } from "@dotfiles/decider/decider"
 import { cellAnswerOf, endUnsavedNote, read, readOnce, unkeptNote, unsavedNote, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
-import { lostWords, stoppedWords, unrunWords, type Standing } from "./cell-line.ts"
+import { answeredWords, lostWords, stoppedWords, unrunWords, type Standing } from "./cell-line.ts"
 import { viewOf } from "./output.ts"
 import { isRoutine } from "./routine.ts"
 import type { Json, Omission, Snapshot } from "./frame.ts"
@@ -35,18 +35,22 @@ const cellNote = (call: Call): string =>
 /** A running cell's end as its row's: a compute cut is a failure. */
 const SETTLES = { succeeded: "succeeded", failed: "failed", cut: "failed", lost: "lost" } as const satisfies Record<ContinuationEnd["outcome"], CallOutcome>
 
+/** What the call a cell stood in answered, held to half the view. */
+const lostAnswered = (end: ContinuationEnd, viewChars: number) =>
+  Option.map(Option.fromUndefinedOr(end.answered), (answer) => ({ text: viewOf(answer, Math.floor(viewChars / 2)), state: Option.fromUndefinedOr(end.answeredState) }))
+
 /** Why a cell that ran on was stopped, and the lines it did not run. */
-const cutWords = (end: ContinuationEnd, at: Standing): string => {
-  if (end.unwritten === true) return `The line it was to run next could not be stored, so it was ${stoppedWords(at)}`
+const cutWords = (end: ContinuationEnd, at: Standing, viewChars: number): string => {
+  if (end.unwritten === true) return `The line it was to run next could not be stored, so it was ${stoppedWords(at)}${Option.match(lostAnswered(end, viewChars), { onNone: () => "", onSome: (answer) => answeredWords(at, answer) })}`
   return `It used its compute limit and was stopped at line ${at.line}${Option.match(unrunWords(at), { onNone: () => "", onSome: (unrun) => `; ${unrun}` })}`
 }
 
 /** The end of a cell that ran on, as its row settles: a compute cut fails and names the lines not run; a lost one says where it stopped, the lines not run and what its call answered. */
 const cellSettled = (end: ContinuationEnd, at: Standing, viewChars: number): readonly [CallOutcome, Json] => {
   const words = Match.value(end.outcome).pipe(
-    Match.when("cut", () => [end.output, cutWords(end, at)]),
-    // Its words first, and the answer held to half the view, so a long output never cuts the lines off.
-    Match.when("lost", () => [lostWords(at, Option.map(Option.fromUndefinedOr(end.answered), (answer) => ({ text: viewOf(answer, Math.floor(viewChars / 2)), state: Option.fromUndefinedOr(end.answeredState) }))), end.output]),
+    Match.when("cut", () => [end.output, cutWords(end, at, viewChars)]),
+    // Its words first, so a long output never cuts the lines off.
+    Match.when("lost", () => [lostWords(at, lostAnswered(end, viewChars)), end.output]),
     Match.orElse(() => [end.output]),
   )
   return [SETTLES[end.outcome], viewOf(words.filter((each) => each !== "").join("\n"), viewChars)]
@@ -449,12 +453,15 @@ export const layer = (config: Config) =>
       /**
        * Told as lost by the registry of the plugins' next instance, while a turn keeps this one: its cell runs no line on,
        * and an end it waited on is the host's to tell. A command it ran goes on, and the letter tells that one's end.
+       * One that ended already is told as it ended, once its save lands or has had its moment.
        */
       const leave = (id: string) =>
         Effect.suspend(() => {
           const going = Option.fromUndefinedOr(continuing.get(id))
           continuing.delete(id)
           if (Option.isSome(going)) return Effect.andThen(going.value.leave, restIdle(going.value.session))
+          const over = Option.fromUndefinedOr(ending.get(id))
+          if (Option.isSome(over)) return Deferred.await(over.value.done).pipe(Effect.timeoutOption(END_SAVE_MS), Effect.andThen(tellEnd({ ...over.value.end, saved: endUnsavedNote })))
           return Effect.forEach(Option.toArray(Option.filter(Option.fromUndefinedOr(kept.get(id)), ({ call }) => takesEnd(call))), () => cancel(id), { discard: true })
         })
 
@@ -576,7 +583,7 @@ export const layer = (config: Config) =>
       )
       // The registry tells which handles' work is to stop.
       yield* Effect.forkScoped(Stream.runForEach(handles.cancelled, (ids) => Effect.forEach(ids, cancel, { discard: true })))
-      yield* Effect.forkScoped(Stream.runForEach(handles.lost, (ids) => Effect.forEach(ids, leave, { discard: true })))
+      yield* Effect.forkScoped(Stream.runForEach(handles.lost, (ids) => Effect.andThen(Effect.forEach(ids, leave, { concurrency: 8, discard: true }), handles.left(ids))))
 
       // ── the status of a session's kept calls, before its cache lapses (status.ts) ──
 

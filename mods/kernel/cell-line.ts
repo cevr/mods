@@ -36,7 +36,7 @@ export const stateOf = (answer: Json): Option.Option<string> =>
   Option.flatMap(Option.liftPredicate(answer, Predicate.hasProperty("state")), (record) => Option.liftPredicate(record.state, Predicate.isString))
 
 /** `; the call answered: …`, and that nothing more comes when a shell call's answer is its shell's end: a shell left running sends a notice later. */
-const answeredWords = (at: Standing, answer: Answered): string =>
+export const answeredWords = (at: Standing, answer: Answered): string =>
   Option.match(Option.filter(answer.state, (state) => at.call === "shell" && state !== "running"), {
     onNone: () => `; the call answered: ${answer.text}`,
     onSome: () => `; no further notice of that shell comes; the call answered: ${answer.text}`,
