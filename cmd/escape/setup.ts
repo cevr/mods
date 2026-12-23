@@ -37,7 +37,8 @@ import { decide, DEFAULT_GRACE_MS, hung, STOP_MS, type Taking } from "@dotfiles/
 import { read, waiting, type Editor, type Reads, type Route } from "@dotfiles/opencode-escape/opencode/view"
 import { decideSend, plan, SEND_COMMAND, SEND_FALLBACK, SEND_KEY, type Waiting } from "@dotfiles/opencode-escape/send"
 import { firstRow, left, SEPARATOR } from "@dotfiles/opencode-escape/take"
-import { Schema } from "effect"
+import { HANDLES } from "@dotfiles/opencode-wake/handle"
+import { Option, Schema } from "effect"
 
 /** The plugin's options: `grace`, the milliseconds after a send during which Escape takes the prompt back (0: never). */
 export const Options = Schema.Struct({
@@ -85,10 +86,13 @@ export interface Cursor {
 
 /** The parts of the TUI plugin context the plugin uses; `Plugin.Context` satisfies it. */
 export interface Host {
+  /** Where the TUI stands, as Prime's own asks to the wakes name it. */
+  readonly location?: { readonly directory: string }
   readonly options: Readonly<Record<string, unknown>>
   readonly data: Reads & { on<Type extends keyof Events>(type: Type, handler: (event: Events[Type]) => void): () => void }
   readonly renderer: { readonly currentFocusedEditor: Editor<Cursor> }
   readonly client: {
+    readonly rpc: (rpc: typeof HANDLES) => { stopped(input: { sessionID: string }, options: { location?: Host["location"] }): Promise<StoppedAnswer> }
     readonly session: {
       interrupt(input: { sessionID: string; resume?: boolean }): Promise<unknown>
       readonly inbox: { update(input: { sessionID: string; inboxID: string; delivery: "steer" | "queue" }): Promise<unknown> }
@@ -137,6 +141,18 @@ export const SETTLING = "Still taking the prompt back"
 export const NOT_QUEUED = "Not interrupted: the prompt did not reach the queue"
 /** The toast for a Ctrl+Enter while the one before it is still sending. */
 export const SENDING = "Still sending the queued prompts"
+
+/** The toast when Escape on an idle session stopped what its cells still ran. */
+export const stoppedCells = (count: number) => {
+  if (count === 1) return "Stopped 1 running cell"
+  return `Stopped ${count} running cells`
+}
+const decodeStopped = Schema.decodeUnknownOption(Schema.Struct({ ids: Schema.Array(Schema.String) }))
+/** The answer as the client hands it over: unread. */
+type StoppedAnswer = Parameters<typeof decodeStopped>[0]
+/** A plugin call's refusal, as the client rejects with it. */
+const decodeRefusal = Schema.decodeUnknownOption(Schema.Struct({ type: Schema.String, message: Schema.String }))
+const UNAVAILABLE = "rpc.unavailable"
 
 export const setup = (host: Host, clock: Clock = realClock) => {
   const grace = Schema.decodeUnknownSync(Options)(host.options).grace ?? DEFAULT_GRACE_MS
@@ -210,11 +226,35 @@ export const setup = (host: Host, clock: Clock = realClock) => {
     void takeAll(route.sessionID)
   }
 
+  /**
+   * Stops the kernel cells of an idle session, as an interrupt of its turn stops them: the host has no turn to
+   * interrupt, so the wakes are asked (`HANDLES.stopped`). Says so when any ran; a server without the wakes has none.
+   */
+  const stopCells = (sessionID: string) =>
+    void host.client
+      .rpc(HANDLES)
+      .stopped({ sessionID }, { location: host.location })
+      .then(
+        (answer) => {
+          const stopped = Option.match(decodeStopped(answer), { onNone: () => 0, onSome: ({ ids }) => ids.length })
+          if (stopped > 0) toast(stoppedCells(stopped), "info")
+        },
+        (error) => {
+          // No plugin serves the ask: no cell of this server runs on.
+          const refused = decodeRefusal(error)
+          if (Option.exists(refused, ({ type }) => type === UNAVAILABLE)) return
+          toast(`Could not stop the session's running cells: ${Option.match(refused, { onNone: () => errorText(error), onSome: ({ message }) => message })}`, "error")
+        },
+      )
+
   const escape = () => {
     const at = clock.now()
     const action = decide(read(host.data, host.ui.router.current(), host.renderer.currentFocusedEditor), { now: at, grace, taking })
     switch (action._tag) {
       case "Pass":
+        return false
+      case "StopCells":
+        stopCells(action.sessionID)
         return false
       case "Settling":
         toast(SETTLING, "info")

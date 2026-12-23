@@ -85,6 +85,7 @@
       "dependencies": {
         "@dotfiles/decider": "workspace:*",
         "@dotfiles/opencode-escape": "workspace:*",
+        "@dotfiles/opencode-wake": "workspace:*",
       },
     },
     "cmd/git": {
