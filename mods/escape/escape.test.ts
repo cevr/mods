@@ -53,9 +53,9 @@ describe("decide", () => {
   })
 
   test("an idle session with nothing pending leaves the key to the host", () => {
-    expect(decide(view({ busy: false }), at(1_000))).toEqual({ _tag: "Pass" })
-    expect(decide(view({ busy: false, composer: "draft" }), at(1_000))).toEqual({ _tag: "Pass" })
-    expect(decide(view({ busy: false, composer: "none" }), at(1_000))).toEqual({ _tag: "Pass" })
+    expect(decide(view({ busy: false }), at(1_000))).toEqual({ _tag: "StopCells", sessionID: "ses_root" })
+    expect(decide(view({ busy: false, composer: "draft" }), at(1_000))).toEqual({ _tag: "StopCells", sessionID: "ses_root" })
+    expect(decide(view({ busy: false, composer: "none" }), at(1_000))).toEqual({ _tag: "StopCells", sessionID: "ses_root" })
     expect(decide(undefined, at(1_000))).toEqual({ _tag: "Pass" })
   })
 

@@ -5,7 +5,10 @@
 // Two clocks bound a cell, both on this side of the pipe (spec "How a cell
 // ends"). The compute clock runs while none of the cell's tool calls is in
 // flight, `timeoutMs` in all; the waiting clock runs while one or more are,
-// `waitMs` in all. When either is spent the host decides a cut in one step:
+// `waitMs` in all. When a wait is spent, a cell that can outlive its turn
+// (`outlives`, ../CELL-OUTLIVES-TURN.md) answers so far and runs on, its
+// compute clock carried; its end is told once. Any other bound, and any other
+// cell, is cut. The host decides a cut in one step:
 // the calls not replied at that moment are the cut's, and no reply goes to the
 // worker after it. A call that answered `Unfinished` (work still running past
 // its hold) is replied `running` with its handle, and the cell goes on: it is
@@ -24,18 +27,19 @@
 // result and the end of its output) settles when the worker ends, with the
 // reason it ended and the last words it wrote outside a cell.
 import { join } from "node:path"
-import { Clock, Deferred, Effect, Exit, Fiber, Layer, Option, Predicate, Schema, Scope, Stream } from "effect"
+import { Array as Arr, Clock, Deferred, Effect, Exit, Fiber, Formatter, Layer, Option, Predicate, Schema, Scope, Semaphore, Stream } from "effect"
 import { ABORTED } from "../model.ts"
 import { CALL_LOST, CutReason, Evaluation, Response, type CallState, type ContinuationOutcome, type Json, type Request, type SnapshotBinding, type Withheld } from "../frame.ts"
 import type { KernelSessionId } from "../session.ts"
+import { stateOf, type Standing } from "../cell-line.ts"
 import { SnapshotLate, Unfinished, WorkerLost, Workers, type Answer, type Cell, type CellResult, type ContinuationEnd, type Cut, type Reopened } from "../service.ts"
 import { keptFile } from "./kept.ts"
 import { HOME_SIDE, type Placed, programName } from "./place.ts"
-import { MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
+import { MAX_CONTINUATIONS, MAX_DISPLAY_CHARS, MAX_DISPLAY_HEAD_CHARS, MAX_REPLY_BYTES, READY_MS } from "../limits.ts"
 import { makeBoundedOutput } from "../output.ts"
 import { CallFailed, messageOf } from "../tools.ts"
 import { stoppable, stopWithin } from "../stop.ts"
-import { ASK_MS, AT_BOUND, type AtBound, GRACE_MS, TICK_MS, WAIT_MS } from "../waiting.ts"
+import { ASK_MS, AT_BOUND, type AtBound, GRACE_MS, takesEnd, TICK_MS, WAIT_MS } from "../waiting.ts"
 import { computeLine, cutLine, retiredLine, type RetireWhy } from "../log-lines.ts"
 import { encodeFrame, makeFrameReader, makeOutputScanner, oversized, REQUEST_FD, RESPONSE_FD } from "../wire.ts"
 
@@ -94,6 +98,10 @@ export interface Config {
 export type { ContinuationEnd } from "../service.ts"
 
 const STOPPED = "The kernel was stopped"
+/** The bounds that end a cell's turn and not the cell: it waits, on its calls, a timer, or past its session's status. */
+const WAITS: ReadonlySet<CutReason> = new Set(["waiting", "timer", "status"])
+/** Why a worker was ended when a cell that ran on did not stop. */
+const STOP_UNHEARD = "A cell that ran on was to stop (its compute was spent, or its handle cancelled) and did not yield, so the kernel's worker was ended; its state since the last call is lost"
 const RETIRED = "The kernel worker was retired after its cell was cut"
 /** Why a cell fails when the plugin stops under it: OpenCode reloaded its plugins (new plugin code landed) or shut down. */
 export const UNLOADED =
@@ -169,6 +177,27 @@ interface Running {
   resting: boolean
   /** The handles its calls became past their holds that still run: while one does, a rest is bounded by nothing. */
   live: number
+  /** Its turn's end was asked of the worker (`outlive`): it runs on once the worker answers. */
+  outliving: boolean
+  /** No registry could record it as its turn ended, so it was stopped: where it stood. */
+  unkept: Option.Option<Standing>
+  /** As many cells ran on as may when its turn was over, so it is cut. */
+  full: boolean
+  /** The top-level line it stands at and its last one, as its worker told them; none on an engine that tells none. */
+  stands: Option.Option<{ readonly line: number; readonly lines: number }>
+  /** The calls in flight at its answer, and those it made after. */
+  since: Array<CallRecord>
+  /** Its row's writes, in turn: a line's never lands before the write of the line it left. */
+  readonly rowWrites: Semaphore.Semaphore
+  /** It ran on (a call made, a call answered) since the last snapshot that carries it was asked for. */
+  moved: boolean
+  /** A worker resumed it, and since then it has not moved and its session ran no cell: that worker's death ends it, so none dies on it over and over. */
+  revived: boolean
+  /** What it had written since its answer when a worker that has ended was last saved, and what its worker's last save has of it since. */
+  before: string
+  said: string
+  /** It was stopped because its next line could not be stored. */
+  unwritten: boolean
   /** Its handle was cancelled: its program is stopped, and no call of it is served again. */
   cancelled: boolean
   /** Its end, told before its answer (a timer due at once): woken by once the answer comes. */
@@ -192,8 +221,21 @@ interface Handle {
   /** The last words of a worker that died, for the error. */
   readonly diagnostics: ReturnType<typeof makeBoundedOutput>
   running: Option.Option<Running>
-  /** The cells that answered and run on as continuations, by id. */
+  /** Whether its worker runs an open cell on past its turn (`ready.outlives`). */
+  outlives: boolean
+  /** Whether its snapshots carry the cells that run on (`ready.parks`), and are the worker's own to store (`reopen`): a planned stop saves first. */
+  parks: boolean
+  filed: boolean
+  /** Reads its response frames, to the pipe's end. */
+  reader: Option.Option<Fiber.Fiber<void>>
+  /** Why the host killed it. */
+  killed: Option.Option<string>
+  /** It is stopped after a save its cells stand in: the end was planned. */
+  planned: boolean
+  /** The cells that answered and run on, by id. */
   readonly continuations: Map<string, Running>
+  /** What its end does with the cells that run on in it, whatever ended it. */
+  readonly leave: Effect.Effect<void>
   sequence: number
   ended: Option.Option<WorkerLost>
   // The compute clock: time left, when it last started, and what happens when it is spent.
@@ -222,7 +264,7 @@ const lost = (cause: unknown) => new WorkerLost({ message: messageOf(cause) })
 const end = (handle: Handle, reason: string): Effect.Effect<void> =>
   Effect.suspend(() => {
     if (Option.isSome(handle.ended)) return Effect.void
-    const ended = new WorkerLost({ message: [reason, handle.diagnostics.read().trim()].filter((line) => line !== "").join("\n") })
+    const ended = new WorkerLost({ message: [Option.getOrElse(handle.killed, () => reason), handle.diagnostics.read().trim()].filter((line) => line !== "").join("\n") })
     handle.ended = Option.some(ended)
     handle.timer = Option.none()
     for (const waiting of handle.waiting.values()) Deferred.doneUnsafe(waiting, Effect.fail(ended))
@@ -237,16 +279,26 @@ const end = (handle: Handle, reason: string): Effect.Effect<void> =>
       void Promise.resolve(handle.writer.end()).catch(() => undefined)
     } catch {}
     // From its own fiber: the caller may be one of the fibers the scope interrupts.
-    return Effect.forkDetach(Scope.close(handle.scope, Exit.void)).pipe(Effect.asVoid)
+    return Effect.andThen(handle.leave, Effect.forkDetach(Scope.close(handle.scope, Exit.void))).pipe(Effect.asVoid)
   })
 
 /** Kills the worker's process group, then ends the handle with `reason`. */
 const kill = (handle: Handle, reason: string): Effect.Effect<void> =>
   Effect.suspend(() => {
     if (Option.isSome(handle.ended)) return Effect.void
+    handle.killed = Option.orElse(handle.killed, () => Option.some(reason))
     killGroup(handle.process)
-    return end(handle, reason)
+    return Effect.andThen(heardOut(handle), end(handle, reason))
   })
+
+/** What an ended worker whose snapshots carry its cells still said, read to the pipe's end, within `HEARD_OUT_MS`. */
+const heardOut = (handle: Handle) =>
+  Effect.forEach(
+    Option.toArray(Option.filter(handle.reader, () => handle.parks && !handle.planned && handle.continuations.size > 0 && Option.isNone(handle.ended))),
+    (reader) => Effect.timeoutOption(Fiber.await(reader), HEARD_OUT_MS),
+    { discard: true },
+  )
+const HEARD_OUT_MS = 1_000
 
 const killGroup = (process_: Bun.Subprocess) => {
   try {
@@ -315,6 +367,21 @@ const getOrSet = <K, V>(map: Map<K, V>, key: K, make: () => V): V =>
     return made
   })
 
+/** `running` ran on (a line, a call, an answer, a file): it stands past the last save. */
+const moves = (running: Running) => {
+  running.moved = true
+  running.revived = false
+}
+
+/** What a cell wrote in an ended worker (`before`) and since, as one text within an answer's bounds. */
+const joined = (before: string, since: string) => {
+  if (before === "" || since === "") return `${before}${since}`
+  const both = makeBoundedOutput({ limit: MAX_DISPLAY_CHARS, headLimit: MAX_DISPLAY_HEAD_CHARS, separator: "\n" })
+  both.append(before)
+  both.append(since)
+  return both.read()
+}
+
 /** The most continuation ends a session remembers, so a restore never runs one again. */
 const MAX_TOLD = 256
 
@@ -330,11 +397,65 @@ const handleIdOf = (running: Running, record: CallRecord) => `h_${running.token.
 const keptOf = (running: Running) => {
   const calls = running.calls.filter((record) => record.state === "started" && !record.explicit).map((record) => ({ name: record.name, handle: record.handle }))
   // A cell that runs on: its continuation is a handle too, whose end wakes the session.
-  const own = Option.toArray(Option.liftPredicate({ name: "continuation", handle: continuationIdOf(running) }, () => running.continuing))
+  // One whose turn ended first has its own line (`runsOn`).
+  const own = Option.toArray(Option.liftPredicate({ name: "continuation", handle: continuationIdOf(running) }, () => running.continuing && !running.outliving))
   const kept = [...calls, ...own]
   if (kept.length === 0) return {}
   return { kept }
 }
+
+/** The newest call the cell has in flight. */
+const newestCall = (running: Running) => Arr.findLast(running.calls, (record) => record.state === "running")
+
+/** Where the cell stands: its line, and the newest call it waits on; none on an engine that tells no line. */
+const standingOf = (running: Running): Option.Option<Standing> =>
+  Option.map(running.stands, (at) => ({
+    ...at,
+    ...Option.match(newestCall(running), { onNone: () => ({}), onSome: (record) => ({ call: record.name }) }),
+  }))
+
+/** The tools a cell called since its answer, with those it waited on then. */
+const sinceOf = (running: Running): ReadonlyArray<string> => running.since.map((record) => record.name)
+
+/** A cell that runs on past its turn, as its answer names it. */
+const runsOnOf = (running: Running) =>
+  Option.match(
+    Option.orElse(running.unkept, () => Option.filter(standingOf(running), () => running.continuing && running.outliving)),
+    { onNone: () => ({}), onSome: (at) => ({ runsOn: { handle: continuationIdOf(running), ...at, unkept: Option.isSome(running.unkept) } }) },
+  )
+
+/** The calls a cell waits on. */
+const waitedCalls = (running: Running) => running.calls.filter((record) => record.state === "running")
+
+/** What a lost cell's calls answered: the words of it, and the `state` field of the one answer when it waited on one call that gave one. */
+interface LostAnswer {
+  readonly words: string
+  readonly state: Option.Option<string>
+}
+
+/** The `state` field of a call's answer, when it succeeded with a value that has one. */
+const answerState = (exit: Exit.Exit<Answer, CallFailed>): Option.Option<string> =>
+  Exit.match(exit, { onFailure: () => Option.none<string>(), onSuccess: (answer) => stateOf(valueOf(answer)) })
+
+/** A call's end as a lost cell's letter says it: a text as it is, anything else as JSON, a failure by its message. */
+const answerWords = (exit: Exit.Exit<Answer, CallFailed>): string =>
+  Exit.match(exit, {
+    onFailure: () => `an error: ${Option.match(Exit.findErrorOption(exit), { onNone: () => "it was stopped", onSome: (failed) => failed.message })}`,
+    onSuccess: (answer) => Option.getOrElse(Option.liftPredicate(valueOf(answer), Predicate.isString), () => Formatter.formatJson(valueOf(answer))),
+  })
+
+/** How a cell that ran on ended, as its session is told: where it stood, or the last call of one that stands at no line. */
+const endOf = (running: Running, outcome: ContinuationOutcome, output: string, answered: Option.Option<LostAnswer>): ContinuationEnd => ({
+  handle: continuationIdOf(running),
+  outcome,
+  output,
+  ...Option.match(Option.filter(standingOf(running), () => running.outliving), {
+    onNone: () => Option.match(Option.filter(Arr.last(running.calls), () => outcome === "lost"), { onNone: () => ({}), onSome: (record) => ({ lastCall: record.name }) }),
+    onSome: (at) => ({ at, since: sinceOf(running) }),
+  }),
+  ...Option.match(answered, { onNone: () => ({}), onSome: (each) => ({ answered: each.words, ...Option.match(each.state, { onNone: () => ({}), onSome: (state) => ({ answeredState: state }) }) }) }),
+  ...Option.match(Option.liftPredicate(running, (each) => each.unwritten), { onNone: () => ({}), onSome: () => ({ unwritten: true }) }),
+})
 
 /** The cut journal's `handle`, when the call has one. */
 const handleField = (record: CallRecord) => Option.match(Option.liftPredicate(record.handle, (each) => each !== ""), { onNone: () => ({}), onSome: (handle) => ({ handle }) })
@@ -382,6 +503,10 @@ export const layer = (config: Config) =>
       const parked = new Map<KernelSessionId, Map<string, Running>>()
       /** Per session: the continuations whose end was told (the newest), so a restore never runs one again. */
       const told = new Map<KernelSessionId, ReadonlyArray<string>>()
+      /** The lost cells not told yet: each waits for the answer of the call it stood in. */
+      const losing = new Set<Running>()
+      /** The plugin stops: nothing a lost cell's call answers will be known. */
+      let unloading = false
       const heldOf = (session: KernelSessionId) => getOrSet(held, session, () => new Map<string, { readonly record: CallRecord; readonly cell: string }>())
       /** Cell `cell` is done with its calls: none of them is asked for again. */
       const release = (session: KernelSessionId, cell: string) => {
@@ -399,7 +524,12 @@ export const layer = (config: Config) =>
         Effect.suspend(() => {
           const open = [...handles.values()]
           handles.clear()
-          return Effect.forEach(open, (handle) => kill(handle, UNLOADED), { discard: true })
+          unloading = true
+          // The calls go with this server: each lost cell is told now, what its call answers unknown.
+          return Effect.andThen(
+            Effect.forEach(open, (handle) => kill(handle, UNLOADED), { discard: true }),
+            Effect.suspend(() => Effect.forEach([...losing], (running) => tellLost(running, Option.none()), { discard: true })),
+          )
         }),
       )
 
@@ -472,10 +602,34 @@ export const layer = (config: Config) =>
           running.computeAt = yield* Clock.currentTimeMillis
           const timer = yield* Effect.sleep(Math.max(0, running.computeLeft)).pipe(
             Effect.andThen(Effect.sync(() => (running.computeTimer = Option.none()))),
-            Effect.andThen(send(handle, { type: "stop", id: running.id })),
+            Effect.andThen(stopRunning(handle, running)),
             Effect.forkIn(handle.scope),
           )
           running.computeTimer = Option.some(timer)
+        })
+
+      /**
+       * Asks the worker to stop a cell that runs on. Bun's hears it between lines and calls alone: a cell that does not
+       * yield within the grace is ended with its worker, itself told as cut, the others that ran in it as lost (`leaveOf`).
+       */
+      const stopRunning = (handle: Handle, running: Running) =>
+        Effect.gen(function* () {
+          const asked = yield* Clock.currentTimeMillis
+          yield* send(handle, { type: "stop", id: running.id })
+          if (!handle.outlives) return
+          yield* fork(
+            Effect.sleep(graceMs).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (handle.continuations.get(running.id) !== running || Option.isSome(handle.ended)) return Effect.void
+                  handle.continuations.delete(running.id)
+                  return retire(handle, running.session, "stop-unheard", STOP_UNHEARD, asked).pipe(
+                    Effect.andThen(over(running, "cut", "")),
+                  )
+                }),
+              ),
+            ),
+          )
         })
 
       const pauseCompute = (running: Running) =>
@@ -489,18 +643,105 @@ export const layer = (config: Config) =>
 
       /**
        * Its handle was cancelled: the worker stops its program (`stop`, as at its compute bound; it ends `cut`, its
-       * timers cleared), no call of it is served again, and its calls in flight are kept running as a cut cell's are,
-       * each its own handle. None once it ended, or when its worker is gone.
+       * timers cleared) and no call of it is served again. A cell's calls in flight are interrupted; those of work left
+       * past a top level (psychoscript) are kept running as a cut cell's are, each its own handle. None once it ended.
+       * `left`: another instance told it as lost, so no call of it is kept, and only those that take an end are interrupted.
        */
-      const cancelled = (running: Running): Effect.Effect<ReadonlyArray<Cut["detached"][number]>> =>
+      const cancelled = (running: Running, left = false): Effect.Effect<ReadonlyArray<Cut["detached"][number]>> =>
         Effect.gen(function* () {
+          const interruptCalls = (stopped: Running) => interruptWaited(stopped, (record) => !left || takesEnd(record))
+          const outliving = running.outliving || left
           const serving = Option.filter(Option.fromUndefinedOr(handles.get(running.session)), (handle) => handle.continuations.get(running.id) === running)
+          // Lost with its worker and waiting for its call's answer: the cancel is that call's stop.
+          if (losing.delete(running)) yield* interruptCalls(running)
+          // Parked: no worker runs it, and none resumes it.
+          if (unpark(running)) {
+            running.cancelled = true
+            const { detached } = tally(running, !outliving)
+            if (outliving) yield* interruptCalls(running)
+            endedHere(running)
+            return detached
+          }
           if (Option.isNone(serving) || running.cancelled) return []
           running.cancelled = true
           yield* pauseCompute(running)
+          if (outliving) {
+            yield* stopRunning(serving.value, running)
+            yield* interruptCalls(running)
+            return []
+          }
           const { detached } = tally(running, true)
-          yield* send(serving.value, { type: "stop", id: running.id })
+          yield* stopRunning(serving.value, running)
           return detached
+        })
+
+      /** Asks the calls the cell has in flight (`which`: of them, these) to stop, awaiting none: one that does not yield to it holds no one. */
+      const interruptWaited = (running: Running, which: (record: CallRecord) => boolean = () => true) =>
+        Effect.forEach(waitedCalls(running).filter(which).flatMap((record) => Option.toArray(record.fiber)), (fiber) => Effect.forkDetach(stopWithin(fiber, graceMs)), { discard: true })
+
+      /**
+       * A worker ended: each cell that ran on in it and stands where the last snapshot has it waits for the restore that
+       * resumes it (its `parked` hears it; as the plugin stops, no restore comes, and the kernel tells every cell); one a
+       * worker resumed before and that did not move there is not tried again. Any other is lost, and told once the call it stood in answers, or now when it stood in none.
+       */
+      const leaveOf = (session: KernelSessionId, { continuations, planned }: Handle) =>
+        Effect.suspend(() => {
+          const keeps = Option.getOrElse(Option.fromUndefinedOr(carried.get(session)), (): ReadonlySet<string> => new Set())
+          const running = [...continuations.values()]
+          continuations.clear()
+          const stays = (each: Running) => keeps.has(each.id) && !each.moved && !each.cancelled && (planned || !each.revived)
+          const gone = running.filter((each) => !stays(each))
+          const staying = running.filter(stays)
+          for (const each of staying) {
+            each.before = joined(each.before, each.said)
+            each.said = ""
+            getOrSet(parked, session, () => new Map<string, Running>()).set(each.id, each)
+          }
+          for (const each of gone) losing.add(each)
+          return Effect.forEach(running, pauseCompute, { discard: true }).pipe(
+            Effect.andThen(Effect.forEach(gone, toldLost, { discard: true })),
+            Effect.andThen(Effect.forEach(staying.filter(() => !unloading), toldParked, { discard: true })),
+          )
+        })
+
+      const toldParked = (running: Running) =>
+        Effect.forEach(Option.toArray(Option.fromUndefinedOr(running.cell.continuation?.parked)), (hook) => hook(unparked(running)), { discard: true })
+      /** Cell `running`, still parked, is given up: it is lost. None once a worker resumed it. */
+      const unparked = (running: Running) =>
+        Effect.suspend(() => {
+          if (!unpark(running)) return Effect.void
+          losing.add(running)
+          return toldLost(running)
+        })
+      /** Takes `running` from the parked cells; whether it was one. */
+      const unpark = (running: Running) => {
+        const waiting = Option.filter(Option.fromUndefinedOr(parked.get(running.session)), (cells) => cells.get(running.id) === running)
+        return Option.exists(waiting, (cells) => cells.delete(running.id))
+      }
+
+      /** Tells a lost cell: now when it stood in no call (or is work past a top level, which names its last call), else once that answers; as the plugin stops, its finalizer tells it. */
+      const toldLost = (running: Running) => {
+        if (unloading) return Effect.void
+        if (!running.outliving || waitedCalls(running).length === 0) return tellLost(running, Option.none())
+        return Effect.asVoid(fork(answeredLost(running)))
+      }
+      /** Tells a lost cell once the calls it stood in answered. */
+      const answeredLost = (running: Running) =>
+        Effect.gen(function* () {
+          const calls = waitedCalls(running)
+          const answers = yield* Effect.forEach(calls, (record) => Effect.map(Effect.exit(Deferred.await(record.answer)), (exit) => ({ name: record.name, words: answerWords(exit), state: answerState(exit) })))
+          yield* tellLost(
+            running,
+            Option.some(Option.match(Option.liftPredicate(answers, (all) => all.length === 1), {
+              onSome: (all): LostAnswer => ({ words: all.map((each) => each.words).join("\n"), state: Option.flatMap(Arr.head(all), (each) => each.state) }),
+              onNone: (): LostAnswer => ({ words: answers.map((each) => `${each.name}: ${each.words}`).join("\n"), state: Option.none() }),
+            })),
+          )
+        })
+      const tellLost = (running: Running, answered: Option.Option<LostAnswer>) =>
+        Effect.suspend(() => {
+          if (!losing.delete(running)) return Effect.void
+          return over(running, "lost", "", answered)
         })
 
       /** A continuation ended: its session is woken once, by the handle its cell's answer named; told before the answer, once it comes. */
@@ -514,16 +755,21 @@ export const layer = (config: Config) =>
           if (Option.isNone(found)) return yield* Effect.forEach(Option.toArray(orphan), (session) => over(orphanOf(session, frame.id), "lost", ""), { discard: true })
           const running = found.value
           handle.continuations.delete(frame.id)
-          yield* over(running, frame.outcome, frame.output)
+          yield* over(running, frame.outcome, joined(running.before, frame.output))
         })
 
+      /** `running` ended: none of its calls is asked for again, and no restore runs it again. */
+      const endedHere = (running: Running) => {
+        release(running.session, running.id)
+        told.set(running.session, [...Option.getOrElse(Option.fromUndefinedOr(told.get(running.session)), (): ReadonlyArray<string> => []), running.id].slice(-MAX_TOLD))
+      }
+
       /** Continuation `running` is over: its session is woken once, and its end is kept, so no restore runs it again. */
-      const over = (running: Running, outcome: ContinuationOutcome, output: string) =>
+      const over = (running: Running, outcome: ContinuationOutcome, output: string, answered: Option.Option<LostAnswer> = Option.none()) =>
         Effect.gen(function* () {
           yield* pauseCompute(running)
-          release(running.session, running.id)
-          told.set(running.session, [...Option.getOrElse(Option.fromUndefinedOr(told.get(running.session)), (): ReadonlyArray<string> => []), running.id].slice(-MAX_TOLD))
-          const end = { handle: continuationIdOf(running), outcome, output }
+          endedHere(running)
+          const end = endOf(running, outcome, output, answered)
           for (const hook of Option.toArray(Option.fromUndefinedOr(running.cell.continuation))) yield* hook.ended(end)
           for (const wake of Option.toArray(Option.fromUndefinedOr(config.wake))) yield* wake(running.session, end)
         })
@@ -560,12 +806,14 @@ export const layer = (config: Config) =>
           if (Option.isNone(session)) return
           const waiting = getOrSet(parked, session.value, () => new Map<string, Running>())
           const found = Option.fromUndefinedOr(waiting.get(id))
-          if (Option.isNone(found)) return
+          // Cancelled while the worker restored it.
+          if (Option.isNone(found)) return yield* send(handle, { type: "stop", id })
           const running = found.value
           waiting.delete(id)
           // Its calls in flight are asked for again (`rejoin`), each counted then.
           running.inflight = 0
           running.resting = false
+          running.revived = true
           handle.continuations.set(id, running)
           yield* runCompute(handle, running)
         })
@@ -610,6 +858,17 @@ export const layer = (config: Config) =>
         computeTimer: Option.none(),
         resting: false,
         live: 0,
+        outliving: false,
+        full: false,
+        unkept: Option.none(),
+        stands: Option.none(),
+        since: [],
+        rowWrites: Semaphore.makeUnsafe(1),
+        moved: false,
+        revived: false,
+        before: "",
+        said: "",
+        unwritten: false,
         cancelled: false,
         endedEarly: Option.none(),
         waitBudget: Math.min(waitMs, Option.getOrElse(Option.fromUndefinedOr(cell.waitMs), () => waitMs)),
@@ -673,7 +932,7 @@ export const layer = (config: Config) =>
        * wait while its code runs or waits with a call in flight; else nothing.
        */
       const wanted = (running: Running): Option.Option<Running["waitingOn"]> => {
-        if (running.cell.automation === true || running.decided || running.continuing) return Option.none()
+        if (running.cell.automation === true || running.decided || running.outliving || running.continuing) return Option.none()
         if (running.resting) return Option.liftPredicate("rest" as const, () => running.inflight === 0 && running.live === 0)
         return Option.liftPredicate("calls" as const, () => running.inflight > 0)
       }
@@ -757,13 +1016,43 @@ export const layer = (config: Config) =>
       const undecided = (handle: Handle, running: Running) =>
         !running.decided && Option.isNone(handle.ended) && Option.exists(handle.running, (current) => current === running)
 
+      /** Whether a cell at this bound ends its turn and runs on: a wait's bound, on an engine that can, for a session it can wake. */
+      const mayRunOn = (handle: Handle, running: Running, reason: CutReason) =>
+        handle.outlives && atBound === "detach" && running.cell.automation !== true && Predicate.isNotUndefined(running.cell.continuation) && WAITS.has(reason)
+
+      /**
+       * The cell's turn ends and the cell does not: the worker is asked for the cell so far, and runs it on. One that
+       * does not answer within the grace (it computes) is ended, as one that does not hear its cut is.
+       */
+      const outlive = (handle: Handle, running: Running) =>
+        Effect.gen(function* () {
+          running.outliving = true
+          const asked = yield* Clock.currentTimeMillis
+          yield* stopWaiting(running)
+          yield* send(handle, { type: "outlive", id: running.id })
+          yield* fork(
+            Effect.sleep(graceMs).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (!undecided(handle, running)) return Effect.void
+                  return retire(handle, running.session, "cut-unheard", waitSpent, asked)
+                }),
+              ),
+            ),
+          )
+        })
+
       /**
        * The one decision: the calls not answered now are the cut's, and no reply reaches the worker after it. In
        * `detach` mode, and for an `asking` cut, each is kept running as a handle; else each is interrupted.
        */
       const decide = (handle: Handle, running: Running, reason: CutReason): Effect.Effect<void> =>
         Effect.gen(function* () {
-          if (!undecided(handle, running)) return
+          if (!undecided(handle, running) || running.outliving) return
+          if (mayRunOn(handle, running, reason)) {
+            if (handle.continuations.size < MAX_CONTINUATIONS) return yield* outlive(handle, running)
+            running.full = true
+          }
           running.decided = true
           yield* stopWaiting(running)
           yield* pause(handle)
@@ -821,6 +1110,7 @@ export const layer = (config: Config) =>
             record.value = valueOf(exit.value)
           } else record.state = "failed"
           if (continuing) {
+            moves(running)
             yield* send(handle, replyOf(record.call, record.name, exit, false))
             if (--running.inflight === 0) yield* runCompute(handle, running)
             return
@@ -932,6 +1222,12 @@ export const layer = (config: Config) =>
             runsOn: Option.none(),
           }
           running.calls.push(record)
+          if (running.continuing) {
+            running.since.push(record)
+            moves(running)
+            // Named on its row too, for the server that finds it after a kill; nothing waits on this write.
+            for (const at of Option.toArray(Option.filter(standingOf(running), () => running.outliving))) yield* fork(writeRow(running, at))
+          }
           for (const key of Option.toArray(Option.fromUndefinedOr(frame.key))) heldOf(running.session).set(key, { record, cell: running.id })
           return Option.some(record)
         })
@@ -947,6 +1243,8 @@ export const layer = (config: Config) =>
             follow: (read: Effect.Effect<Option.Option<string>>) => Effect.sync(() => void (record.last = read)),
             bounded: Effect.sync(() => void (record.bounded = true)),
             runsOn: (ended: Effect.Effect<void>) => Effect.sync(() => void (record.runsOn = Option.some(ended))),
+            // The cell's turn ends at the hold, and the call stays the cell's.
+            ...Option.match(Option.liftPredicate(running, () => mayRunOn(handle, running, "waiting")), { onNone: () => ({}), onSome: () => ({ outlasts: Effect.suspend(() => decide(handle, running, "waiting")) }) }),
           }
           const fiber = yield* running.cell.call(record.name, record.input, how).pipe(
             Effect.onExit((exit) =>
@@ -1011,12 +1309,15 @@ export const layer = (config: Config) =>
           // A call that does not yield to its stop holds the cut no longer than the grace: it is the cut's `interrupted`.
           if (!kept) yield* Fiber.interruptAll(running.calls.flatMap((record) => Option.toArray(Option.filter(record.fiber, () => record.state === "running")))).pipe(Effect.timeoutOption(graceMs))
           const { detached, interrupted, finished, started, calls } = tally(running, kept)
+          const waitedOnCall = Option.map(newestCall(running), (record) => record.name)
           // Two answers: 'cutting' within the grace (the worker yields), then the cell as it stood within the compute
           // limit, as a snapshot has (its time grows with the bindings it encodes).
           const id = nextId(handle)
           const stood = Deferred.makeUnsafe<Response, WorkerLost>()
           handle.waiting.set(`${id}/cut`, stood)
-          const heard = yield* request(handle, { type: "cut", id, reason, calls: running.calls.map((record) => ({ call: record.call, state: journalOf(record, kept), ...handleField(record) })) }).pipe(Effect.timeoutOption(graceMs))
+          // Other cells run in the worker: it lives on for them.
+          const spared = handle.outlives && handle.continuations.size > 0
+          const heard = yield* request(handle, { type: "cut", spare: spared, id, reason, calls: running.calls.map((record) => ({ call: record.call, state: journalOf(record, kept), ...handleField(record) })) }).pipe(Effect.timeoutOption(graceMs))
           if (Option.isNone(heard)) {
             yield* retire(handle, running.session, "cut-unheard", unheard(reason), running.decidedAt)
             return yield* Effect.fail(endedOr(handle, waitSpent))
@@ -1029,8 +1330,8 @@ export const layer = (config: Config) =>
           const answer = frame.value
           // The marker came before the cut's frame, on the other pipe: a moment is enough for it.
           yield* Deferred.await(running.outputDone).pipe(Effect.timeoutOption(graceMs), Effect.ignore)
-          yield* retire(handle, running.session, "cut", RETIRED, running.decidedAt)
-          const cut: Cut = { reason, detached, interrupted, finished, started, calls, maps: answer.maps, sleeps: answer.sleeps }
+          if (!spared) yield* retire(handle, running.session, "cut", RETIRED, running.decidedAt)
+          const cut: Cut = { reason, detached, interrupted, finished, started, calls, maps: answer.maps, sleeps: answer.sleeps, ...Option.match(Option.filter(running.stands, () => running.full), { onNone: () => ({}), onSome: (at) => ({ full: { ...at, ...Option.match(waitedOnCall, { onNone: () => ({}), onSome: (call) => ({ call }) }) } }) }), spared }
           return {
             ok: answer.ok,
             display: answer.display,
@@ -1043,9 +1344,74 @@ export const layer = (config: Config) =>
           } satisfies CellResult
         })
 
+      /**
+       * The turn that waits on the open cell was interrupted: that cell ends alone when others run on in its worker, its
+       * calls stopped. On Bun it is heard at the cell's next mark; one that computes past the grace ends the worker, and
+       * the others are told (`leaveOf`). A cell whose turn just ended runs on: its row is open, and its end is told.
+       */
+      const interrupted = (handle: Handle, running: Running) =>
+        Effect.gen(function* () {
+          if (running.continuing) return
+          running.decided = true
+          yield* interruptWaited(running)
+          if (!handle.outlives || handle.continuations.size === 0) return yield* kill(handle, ABORTED)
+          const asked = yield* Clock.currentTimeMillis
+          const id = nextId(handle)
+          const stood = Deferred.makeUnsafe<Response, WorkerLost>()
+          handle.waiting.set(`${id}/cut`, stood)
+          const calls = running.calls.map((record) => ({ call: record.call, state: journalOf(record, false), ...handleField(record) }))
+          const heard = yield* Effect.exit(request(handle, { type: "cut", spare: true, id, reason: "waiting", calls }).pipe(Effect.timeoutOption(graceMs)))
+          if (!Exit.isSuccess(heard) || Option.isNone(heard.value)) return yield* retire(handle, running.session, "cut-unheard", ABORTED, asked)
+          // Its turn's end was asked for just before: the worker may run it on, and no one is to be told of it.
+          if (running.outliving) yield* send(handle, { type: "stop", id: running.id })
+          // The worker stores the bindings after it answered: the next cell waits for that, as for a late snapshot.
+          handle.saving = Option.some(stood)
+        })
+
+      // ── the line written ahead ──
+
+      /** Where the cell stands, on its row; each write in its turn. True when nothing keeps a row for it. */
+      const writeRow = (running: Running, at: Standing) =>
+        Option.match(Option.flatMap(Option.fromUndefinedOr(running.cell.continuation), (hook) => Option.fromUndefinedOr(hook.line)), {
+          onNone: () => Effect.succeed(true),
+          onSome: (write) => running.rowWrites.withPermit(write(continuationIdOf(running), at)),
+        })
+
+      /**
+       * A cell that runs on is to start line `at`: its row says so first, so a killed server leaves no row that calls a line
+       * unrun when it ran. A line that is not stored does not run: the cell was stopped, or it is stopped here and told.
+       */
+      const lineAhead = (handle: Handle, running: Running, at: { readonly line: number; readonly lines: number }) =>
+        Effect.gen(function* () {
+          if (running.cancelled) return
+          const written = yield* writeRow(running, at)
+          if (running.cancelled || Option.isSome(handle.ended)) return
+          if (written) {
+            running.stands = Option.some(at)
+            moves(running)
+            return yield* send(handle, { type: "go", id: running.id, line: at.line })
+          }
+          running.unwritten = true
+          yield* cancelled(running)
+        })
+
       const receive = (handle: Handle, frame: Response): Effect.Effect<void> =>
         Effect.suspend(() => {
-          if (frame.type === "ready") return Effect.sync(() => take(handle, "ready", frame))
+          if (frame.type === "ready")
+            return Effect.sync(() => {
+              handle.outlives = frame.outlives === true
+              handle.parks = frame.parks === true
+              take(handle, "ready", frame)
+            })
+          if (frame.type === "line" && frame.ahead === true)
+            return Effect.forEach(Option.toArray(madeBy(handle, Option.some(frame.id))), (running) => fork(lineAhead(handle, running, { line: frame.line, lines: frame.lines })), { discard: true })
+          if (frame.type === "line")
+            return Effect.sync(() => {
+              for (const running of Option.toArray(madeBy(handle, Option.some(frame.id)))) running.stands = Option.some({ line: frame.line, lines: frame.lines })
+            })
+          if (frame.type === "moved") return Effect.sync(() => {
+              for (const running of Option.toArray(madeBy(handle, Option.some(frame.id)))) moves(running)
+            })
           if (frame.type === "call") return Effect.void
           if (frame.type === "evaluated")
             return Effect.gen(function* () {
@@ -1054,14 +1420,31 @@ export const layer = (config: Config) =>
               const running = found.value
               running.decided = true
               yield* stopWaiting(running)
-              // It answered at its top level and runs on: its calls are served, its compute counted while none runs.
+              // It runs on past this answer: its calls are served, its compute counted while none runs.
               if (frame.continues === true) {
                 // Opened before the cell answers, so the handle its answer names is the registry's when its end is told.
-                for (const hook of Option.toArray(Option.fromUndefinedOr(running.cell.continuation))) yield* hook.opened(continuationIdOf(running), yield* Clock.currentTimeMillis, cancelled(running))
+                let recorded = true
+                for (const hook of Option.toArray(Option.fromUndefinedOr(running.cell.continuation))) {
+                  const stands = Option.map(Option.filter(standingOf(running), () => running.outliving), (stood) => ({
+                    at: Effect.sync(() => Option.getOrElse(standingOf(running), () => stood)),
+                    last: Effect.suspend(() => Option.match(newestCall(running), { onNone: () => Effect.succeed(Option.none<string>()), onSome: (record) => record.last })),
+                  }))
+                  // A cell runs since its first line; work past a top level since that ended.
+                  const since = yield* Option.match(stands, { onNone: () => Clock.currentTimeMillis, onSome: () => Effect.succeed(running.startedAt) })
+                  recorded = yield* hook.opened(continuationIdOf(running), since, cancelled(running), stands, Effect.sync(() => endOf(running, "lost", "", Option.none())), Effect.asVoid(cancelled(running, true)))
+                }
                 running.continuing = true
-                running.computeLeft = config.timeoutMs
+                // The rest of its one limit, never a fresh one.
+                yield* pause(handle)
+                running.computeLeft = Math.max(0, handle.left)
+                running.since = running.calls.filter((record) => record.state === "running")
                 handle.continuations.set(running.id, running)
                 yield* runCompute(handle, running)
+                // Its end could tell no one, so it runs no further, nor do its calls.
+                if (!recorded && running.outliving) {
+                  running.unkept = standingOf(running)
+                  yield* cancelled(running)
+                }
                 for (const early of Option.toArray(running.endedEarly)) yield* ended(handle, early)
               }
               const { ok, display, truncated, bindings, attached } = frame
@@ -1181,6 +1564,7 @@ export const layer = (config: Config) =>
           const writer = yield* Effect.try({ try: () => Bun.file(requests).writer(), catch: lost }).pipe(
             Effect.tapError(() => Effect.sync(() => killGroup(child))),
           )
+          const continuations = new Map<string, Running>()
           const handle: Handle = {
             process: child,
             writer,
@@ -1188,7 +1572,14 @@ export const layer = (config: Config) =>
             waiting: new Map(),
             diagnostics: makeBoundedOutput({ limit: 4096, headLimit: 1024 }),
             running: Option.none(),
-            continuations: new Map(),
+            outlives: false,
+            parks: false,
+            filed: false,
+            reader: Option.none(),
+            killed: Option.none(),
+            planned: false,
+            continuations,
+            leave: Effect.suspend(() => leaveOf(session, handle)),
             sequence: 0,
             ended: Option.none(),
             left: 0,
@@ -1206,9 +1597,11 @@ export const layer = (config: Config) =>
             }))
           const ready = Deferred.makeUnsafe<Response, WorkerLost>()
           handle.waiting.set("ready", ready)
-          yield* readFrames(handle, responses).pipe(Effect.forkIn(handle.scope))
+          handle.reader = Option.some(yield* readFrames(handle, responses).pipe(Effect.forkIn(handle.scope)))
           yield* readOutput(handle).pipe(Effect.forkIn(handle.scope))
           yield* Effect.promise(() => child.exited).pipe(
+            // What the worker said before it died is heard first: a cell that moved is not resumed from where it stood before.
+            Effect.tap(() => heardOut(handle)),
             Effect.flatMap((code) => end(handle, `The kernel worker exited (${child.signalCode ?? `code ${code}`})`)),
             Effect.forkIn(handle.scope),
           )
@@ -1225,19 +1618,29 @@ export const layer = (config: Config) =>
 
       const stop = Effect.fn("Workers.stop")(function* (session: KernelSessionId) {
         const handle = handles.get(session)
-        handles.delete(session)
         if (handle === undefined) return
-        // Each continuation the last snapshot carried waits for the restore that resumes it; any other is lost now.
-        const keeps = Option.getOrElse(Option.fromUndefinedOr(carried.get(session)), (): ReadonlySet<string> => new Set())
-        for (const running of handle.continuations.values()) {
-          if (keeps.has(running.id)) {
-            yield* pauseCompute(running)
-            getOrSet(parked, session, () => new Map<string, Running>()).set(running.id, running)
-          } else yield* over(running, "lost", "")
-        }
-        handle.continuations.clear()
+        yield* savedLast(handle, session)
+        handles.delete(session)
         yield* kill(handle, STOPPED)
       })
+
+      /**
+       * Before a planned stop of a worker whose cells run on: a last save, stored in the session's own file, after which
+       * they run no further there. Each stands where it has it, whatever its calls answered meanwhile, and the next
+       * worker resumes it (`leaveOf`). One that cannot be saved is as after a crash.
+       */
+      const savedLast = (handle: Handle, session: KernelSessionId) =>
+        Effect.gen(function* () {
+          const going = [...handle.continuations.values()].filter((running) => !running.cancelled)
+          if (!handle.parks || !handle.filed || going.length === 0 || Option.isSome(handle.running) || Option.isSome(handle.ended)) return
+          const frame = yield* request(handle, { type: "snapshot", id: nextId(handle), final: true }).pipe(Effect.timeoutOption(waitMs), Effect.orElseSucceed(() => Option.none<Response>()))
+          for (const saved of Option.toArray(frame)) {
+            if (saved.type !== "snapshot" || Predicate.isUndefined(saved.kept)) return
+            carry(session, saved)
+            handle.planned = true
+            for (const running of handle.continuations.values()) running.moved = false
+          }
+        })
 
       const start = Effect.fn("Workers.start")(function* (session: KernelSessionId, directory: string) {
         yield* stop(session)
@@ -1254,6 +1657,7 @@ export const layer = (config: Config) =>
       const evaluate = Effect.fn("Workers.evaluate")(function* (session: KernelSessionId, cell: Cell) {
         const handle = yield* live(session)
         if (Option.isSome(handle.running)) return yield* new WorkerLost({ message: "A cell is already running in this kernel" })
+        for (const running of handle.continuations.values()) running.revived = false
         yield* finishSaving(handle, session, Math.min(waitMs, Option.getOrElse(Option.fromUndefinedOr(cell.waitMs), () => waitMs)))
         // Unique past this worker: a resumed continuation keeps its cell's id under the next one.
         const running = freshRunning((token) => `c${nextId(handle)}-${token.slice(0, 8)}`, session, cell)
@@ -1287,11 +1691,11 @@ export const layer = (config: Config) =>
             if (ending._tag === "cut") return yield* cutCell(handle, running, ending.reason)
             // A cell ends once its result frame and its output marker are both in: they come on separate pipes.
             yield* Deferred.await(running.outputDone)
-            return { ...ending.evaluation, output: running.output.read(), ...keptOf(running) } satisfies CellResult
+            return { ...ending.evaluation, output: running.output.read(), ...keptOf(running), ...runsOnOf(running) } satisfies CellResult
           }),
           spent,
         ).pipe(
-          Effect.onInterrupt(() => kill(handle, ABORTED)),
+          Effect.onInterrupt(() => Effect.flatMap(fork(interrupted(handle, running)), Fiber.await)),
           Effect.ensuring(
             Effect.suspend(() => {
               handle.running = Option.none()
@@ -1304,7 +1708,10 @@ export const layer = (config: Config) =>
 
       /** The continuations a snapshot frame carries, kept for the next stop. */
       const carry = (session: KernelSessionId, frame: Response) => {
-        if (frame.type === "snapshot") carried.set(session, new Set(frame.continuations ?? []))
+        if (frame.type !== "snapshot") return
+        carried.set(session, new Set(frame.continuations ?? []))
+        const said = frame.said ?? {}
+        for (const handle of Option.toArray(Option.fromUndefinedOr(handles.get(session)))) for (const running of handle.continuations.values()) running.said = said[running.id] ?? ""
       }
 
       /**
@@ -1334,6 +1741,7 @@ export const layer = (config: Config) =>
         const id = nextId(handle)
         const reply = Deferred.makeUnsafe<Response, WorkerLost>()
         handle.waiting.set(id, reply)
+        for (const running of handle.continuations.values()) running.moved = false
         yield* send(handle, { type: "snapshot", id })
         const answered = yield* Deferred.await(reply).pipe(Effect.tap(() => config.snapshotDelay ?? Effect.void), Effect.timeoutOption(within))
         if (Option.isNone(answered)) {
@@ -1342,6 +1750,8 @@ export const layer = (config: Config) =>
         }
         const frame = answered.value
         if (frame.type !== "snapshot") return yield* new WorkerLost({ message: `Expected a snapshot, got ${frame.type}` })
+        // A late one before it answered first: it is no newer than this.
+        handle.saving = Option.none()
         carry(session, frame)
         const crossed = handle.crossed
         handle.crossed = 0
@@ -1356,6 +1766,7 @@ export const layer = (config: Config) =>
         const dir = Option.flatMap(Option.fromUndefinedOr(handles.get(session)), (handle) => handle.keptDir)
         if (Option.isNone(dir)) return Option.none<Reopened>()
         const frame = yield* restoring(session, [], Option.some(keptFile(dir.value, session)), cellWaitMs)
+        for (const handle of Option.toArray(Option.fromUndefinedOr(handles.get(session)))) handle.filed = true
         return Option.map(Option.fromUndefinedOr(frame.kept), (kept): Reopened => ({ kept, restored: frame.names }))
       })
 

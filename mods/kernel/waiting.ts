@@ -19,6 +19,10 @@
 // - `TICK_MS`: how often the waiting clock reads whether an ask is open, while
 //   a cell's calls wait and only then.
 
+// - `takesEnd`: a call that waits on other work's end, so the host sends no notice of that end while it is under way.
+//   Stopped, it hands the end back, and the notice comes.
+import { Schema } from "effect"
+
 export const WAIT_MS = 120_000
 export const ASK_MS = 600_000
 export const GRACE_MS = 1_000
@@ -27,3 +31,7 @@ export const TICK_MS = 25
 /** What a cut does with a call still in flight: keep it running as a handle, or stop it and say it may have run. */
 export type AtBound = "detach" | "interrupt"
 export const AT_BOUND: AtBound = "detach"
+
+const isWait = Schema.is(Schema.Struct({ action: Schema.Literal("wait") }))
+/** Whether the call takes another work's end on itself: the shell tool's `wait`, or the host's own `wait` on background work. */
+export const takesEnd = (call: { readonly name: string; readonly input: Schema.Json }): boolean => call.name === "wait" || (call.name === "shell" && isWait(call.input))

@@ -9,7 +9,7 @@
 // The state lives in memory, as the worker does. What a restart keeps is not
 // this history but the worker's bindings, stored as its snapshot (service.ts,
 // `Snapshots`).
-import { Effect, Option, Predicate, Schema } from "effect"
+import { Effect, Option, Predicate, Schema, Struct } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { CutReason, Omission } from "./frame.ts"
 
@@ -17,13 +17,19 @@ import { CutReason, Omission } from "./frame.ts"
 export const KernelSessionId = Schema.String.pipe(Schema.brand("KernelSessionId"))
 export type KernelSessionId = typeof KernelSessionId.Type
 
+/** Where a cell stands (cell-line.ts `Standing`). */
+const Standing = Schema.Struct({ line: Schema.Number, lines: Schema.Number, call: Schema.optional(Schema.String) })
+
 // ── ResetKernel: a call asked for `reset`; the worker and its stored bindings go ──
 
-export const ResetKernel = Schema.TaggedStruct("ResetKernel", { session: KernelSessionId })
+/** The cells a reset stopped as they ran on, each where it stood. */
+const StoppedCells = Schema.Array(Schema.Struct({ handle: Schema.String, ...Standing.fields }))
+
+export const ResetKernel = Schema.TaggedStruct("ResetKernel", { session: KernelSessionId, stopped: Schema.optional(StoppedCells) })
 export interface ResetKernel extends Schema.Schema.Type<typeof ResetKernel> {}
 
 /** Always recorded: the call's answer opens with it. */
-export const KernelReset = Schema.TaggedStruct("KernelReset", { session: KernelSessionId })
+export const KernelReset = Schema.TaggedStruct("KernelReset", { session: KernelSessionId, stopped: Schema.optional(StoppedCells) })
 export interface KernelReset extends Schema.Schema.Type<typeof KernelReset> {}
 
 export declare namespace ResetKernel {
@@ -60,6 +66,9 @@ export declare namespace StartKernel {
   export type Rejections = never
 }
 
+/** A cell that runs on past its turn. */
+const RunsOn = Schema.Struct({ handle: Schema.String, unkept: Schema.optional(Schema.Boolean), line: Schema.Number, lines: Schema.Number, call: Schema.optional(Schema.String) })
+
 // ── A cut: the host ended the cell at a bound, or where a call answered with work still running ──
 
 /** A call the cut names. */
@@ -81,6 +90,10 @@ export const CutNote = Schema.Struct({
   calls: Schema.Number,
   maps: Schema.Array(Schema.Struct({ items: Schema.Number, finished: Schema.Number, running: Schema.Array(Schema.String), notStarted: Schema.Number })),
   sleeps: Schema.Number,
+  /** As many cells ran on as may, so this one could not: where it stood. */
+  full: Schema.optional(Standing),
+  /** Its kernel lives on: other cells run in it. */
+  spared: Schema.optional(Schema.Boolean),
   /** A status cut's calls kept running, each with how long it has run and its newest line of output (status.ts). */
   running: Schema.optional(Schema.Array(Schema.Struct({ name: Schema.String, handle: Schema.String, ranMs: Schema.Number, last: Schema.optional(Schema.String) }))),
 })
@@ -104,11 +117,15 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
   output: Schema.String,
   display: Schema.String,
   bindings: Schema.Array(Schema.String),
+  /** Bindings no answer named yet, which a cell that runs on, or that ended beside this one, made. */
+  others: Schema.optional(Schema.Array(Schema.String)),
   attached: Schema.optional(Schema.Array(Schema.String)),
   omitted: Schema.optional(Schema.Array(Omission)),
   cut: Schema.optional(CutNote),
   /** The calls it left running past their holds, each a handle whose end wakes the session. */
   kept: Schema.optional(Schema.Array(NamedHandle)),
+  /** Its turn ended and it runs on: its handle, and where it stood. */
+  runsOn: Schema.optional(RunsOn),
   /** Its bindings were not stored this time: storing them took past this bound, in ms (the cell's wait). */
   unsaved: Schema.optional(Schema.Number),
   /** What the session's bindings hold now, as its worker's own file stores them: the bytes, and the largest by name. */
@@ -117,7 +134,7 @@ export const RecordCell = Schema.TaggedStruct("RecordCell", {
 export interface RecordCell extends Schema.Schema.Type<typeof RecordCell> {}
 
 /**
- * `unkept`: the bindings this cell made that a restart loses. `stored`: the
+ * `unkept`: the bindings this cell made that a restart loses, and those of `others`. `stored`: the
  * worker lived on and its bindings were stored. `attached`: the files the cell
  * attached, set when it attached any.
  */
@@ -132,6 +149,8 @@ export const CellRan = Schema.TaggedStruct("CellRan", {
   cut: Schema.optional(CutNote),
   /** The calls it left running past their holds, each a handle whose end wakes the session. */
   kept: Schema.optional(Schema.Array(NamedHandle)),
+  /** Its turn ended and it runs on: its handle, and where it stood. */
+  runsOn: Schema.optional(RunsOn),
   /** Its bindings were not stored this time: storing them took past this bound, in ms. */
   unsaved: Schema.optional(Schema.Number),
   /** What the session's bindings hold now: the bytes, and the largest by name. */
@@ -191,7 +210,7 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
   decide: (state, command) => {
     switch (command._tag) {
       case "ResetKernel":
-        return Effect.succeed([KernelReset.make({ session: command.session })])
+        return Effect.succeed([KernelReset.make({ session: command.session, ...Struct.pick(command, ["stopped"]) })])
       case "StartKernel":
         return Effect.succeed([
           KernelStarted.make({
@@ -208,11 +227,12 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
             ok: command.ok,
             output: command.output,
             display: command.display,
-            unkept: (command.omitted ?? []).filter((item) => command.bindings.includes(item.name)),
+            unkept: (command.omitted ?? []).filter((item) => command.bindings.includes(item.name) || command.others?.includes(item.name) === true),
             stored: command.omitted !== undefined,
             ...(command.attached !== undefined && command.attached.length > 0 ? { attached: command.attached } : {}),
             ...Option.match(Option.fromUndefinedOr(command.cut), { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
             ...Option.match(Option.fromUndefinedOr(command.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }),
+            ...Option.match(Option.fromUndefinedOr(command.runsOn), { onNone: () => ({}), onSome: (runsOn) => ({ runsOn }) }),
             ...Option.match(Option.fromUndefinedOr(command.unsaved), { onNone: () => ({}), onSome: (unsaved) => ({ unsaved }) }),
             ...Option.match(Option.fromUndefinedOr(command.held), { onNone: () => ({}), onSome: (held) => ({ held }) }),
           }),
@@ -229,8 +249,8 @@ export const KernelSession: Decider<KernelSessionState, Command, Event> = {
       case "KernelStarted":
         return LiveKernel.make({})
       case "CellRan":
-        // A cut retires the worker: its bindings are stored, and the next call starts a new one.
-        return event.stored && Predicate.isUndefined(event.cut) ? LiveKernel.make({}) : NoKernel.make({})
+        // A cut retires the worker, unless other cells run in it: its bindings are stored, and the next call starts a new one.
+        return event.stored && (Predicate.isUndefined(event.cut) || event.cut.spared === true) ? LiveKernel.make({}) : NoKernel.make({})
       case "KernelReset":
       case "KernelLost":
       case "KernelStopped":

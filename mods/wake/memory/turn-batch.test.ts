@@ -119,8 +119,8 @@ describe("one turn's handles are one batch", () => {
       expect(text.split("\n")[0]).toBe("3 handles settled: 2 succeeded, 1 failed; 1 still running after 10 min. Read each with `await tools.handles.get(id)`.")
       for (const id of ["h1", "h2", "h3"]) expect(text).toContain(`- ${id} call webfetch`)
       expect(text).toContain('- h4 call webfetch: still running after 10 min; read it with `await tools.handles.get("h4")`, stop it with `await tools.handles.cancel("h4")`')
-      // The whole letter is the registry's letter as a reader that sets notices apart matches it.
-      expect(text.replace(Handles.HANDLES_LETTER, "")).toBe("")
+      // A reader that sets notices apart knows it by its source, never by its words.
+      expect(inbox(w)[0]?.letter.metadata["source"]).toBe(Handles.LETTER_SOURCE)
       // Not killed by the cap.
       expect(yield* registry.get("ses_a", "h4")).toEqual({ state: "open", kind: "call" })
       // Still stuck three hours on: no other letter.

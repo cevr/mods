@@ -240,7 +240,7 @@ const PINS = {
         const ended = yield* Deferred.make<ContinuationEnd>()
         const echo: Cell["call"] = (_name, input) => Effect.as(Effect.sleep(100), input)
         const hooks: Cell["continuation"] = {
-          opened: (handle) => Effect.sync(() => void told.push(handle)),
+          opened: (handle) => Effect.sync(() => void told.push(handle)).pipe(Effect.as(true)),
           ended: (end) => Deferred.succeed(ended, end).pipe(Effect.asVoid),
         }
         const left = yield* Workers.use((workers) =>
@@ -411,7 +411,8 @@ describe("a restore's shell handles, from one list call", () => {
         expect(after.display).toBe("running | running")
         // Not lost: b is named only as its refresh changed it.
         expect([...after.bindings].sort()).toEqual(["b", "tried"])
-        expect(inputs).toEqual([{ action: "list" }, { action: "check", id: "sh_b" }, { action: "check", id: "sh_b" }])
+        // Its first use asks the list once more, which is no look, before its own check.
+        expect(inputs).toEqual([{ action: "list" }, { action: "list" }, { action: "check", id: "sh_b" }, { action: "check", id: "sh_b" }])
       }),
     ), 30_000)
 })

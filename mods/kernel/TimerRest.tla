@@ -16,7 +16,7 @@
  * beside a 20 s fetch at hold + (end - hold) + (bound - hold): 40 s where the law gives 50 s.
  *
  * Check: bun scripts/spec.ts mods/kernel/TimerRest.tla
- * Conformance: mods/kernel/worker/workers.test.ts and cmd/kernel/server.test.ts "timer-rest-accounting"
+ * Conformance: mods/kernel/worker/workers.test.ts "timer-rest-accounting"
  *
  * @reads mods/kernel/worker/workers.ts
  *)

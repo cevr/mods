@@ -648,10 +648,23 @@ export const Steered = Schema.Union([
 ])
 export type Steered = typeof Steered.Type
 
+/** A running kernel cell as a dock lists it: its name, the line it stands in and the tool that line called. */
+export const CellShown = Schema.Struct({
+  id: Schema.String,
+  note: Schema.String,
+  line: Schema.Number,
+  lines: Schema.optional(Schema.Number),
+  call: Schema.optional(Schema.String),
+  startedAt: Schema.Number,
+})
+export type CellShown = typeof CellShown.Type
+
 /** What `jobs` answers: the server's clock, and the session's jobs, running first, then ended, newest first within each. */
 export const Board = Schema.Struct({
   now: Schema.Number,
   jobs: Schema.Array(JobShown),
+  /** The session's kernel cells that run on past their turn: a dock lists them, and `kill` stops one by its id. */
+  cells: Schema.optional(Schema.Array(CellShown)),
   /** Set only when the board's reads succeeded (see `Pending`'s). */
   complete: Schema.optional(Schema.Literal(true)),
   /** What the answer covers: "host" (the entries are the plugin's storage and the runner's records, one per host). */

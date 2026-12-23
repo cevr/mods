@@ -17,7 +17,7 @@
  */
 import { types } from "node:util"
 import { parseSync, Visitor, type Expression, type Node, type Program, type Statement } from "oxc-parser"
-import { Option } from "effect"
+import { Option, Predicate } from "effect"
 import type { Json, SnapshotBinding } from "../frame.ts"
 
 /** The key that marks a stored declaration; the codec's clones share it. */
@@ -89,19 +89,19 @@ const helpersOf = (code: string, name: string | undefined, compile: (code: strin
   }
 }
 
+/** The top-level statements of a cell's `source`; none when it does not parse. */
+const statementsOf = (source: string): Option.Option<ReadonlyArray<Statement>> =>
+  Option.map(
+    Option.filter(Option.liftThrowable(() => parseSync("cell.ts", source, { lang: "ts", sourceType: "module" }))(), (parsed) => parsed.errors.length === 0),
+    ({ program }) => program.body as ReadonlyArray<Statement>,
+  )
+
 /**
  * The statements of `source` a new worker runs again; none when it does not
  * parse. `compile` is the cells' own transpile, to name the globals an import adds.
  */
 export const declarationsOf = (source: string, compile: (code: string) => string): ReadonlyArray<Declared> => {
-  let body: ReadonlyArray<Statement>
-  try {
-    const parsed = parseSync("cell.ts", source, { lang: "ts", sourceType: "module" })
-    if (parsed.errors.length > 0) return []
-    body = parsed.program.body as ReadonlyArray<Statement>
-  } catch {
-    return []
-  }
+  const body = Option.getOrElse(statementsOf(source), (): ReadonlyArray<Statement> => [])
   const text = (node: { readonly start: number; readonly end: number }) => source.slice(node.start, node.end)
   const out: Declared[] = []
   for (const node of body) {
@@ -130,6 +130,68 @@ export const declarationsOf = (source: string, compile: (code: string) => string
   }
   return out
 }
+
+/** A cell's top level, as a cell that can outlive its turn is compiled by (program.ts): where each line that runs starts, and what it declares. */
+export interface TopLevel {
+  /** Each statement that runs: its offset in the source, and its line (from 1). */
+  readonly marks: ReadonlyArray<{ readonly at: number; readonly line: number }>
+  /** The names `let`, `const`, `class`, `function` and `import` declare: unset, and no binding, until their line runs. */
+  readonly unset: ReadonlySet<string>
+  readonly functions: ReadonlyArray<string>
+  /** The line its last statement ends on. */
+  readonly lines: number
+}
+
+/** The names a declaration's pattern binds. */
+const namesIn = (pattern: Node): ReadonlyArray<string> => {
+  if (pattern.type === "Identifier") return [pattern.name]
+  if (pattern.type === "ObjectPattern") return pattern.properties.flatMap((each) => namesIn(boundBy(each)))
+  if (pattern.type === "ArrayPattern") return pattern.elements.flatMap((each) => namesOf(Option.fromNullishOr(each)))
+  if (pattern.type === "RestElement") return namesIn(pattern.argument)
+  if (pattern.type === "AssignmentPattern") return namesIn(pattern.left)
+  return []
+}
+
+/** The names of a pattern that may be left out: a hole in an array's, a default export's name. */
+const namesOf = (pattern: Option.Option<Node>): ReadonlyArray<string> => Option.match(pattern, { onNone: () => [], onSome: namesIn })
+
+/** What a part of an object pattern binds: the rest's name, or the property's own pattern. */
+const boundBy = (part: Extract<Node, { type: "ObjectPattern" }>["properties"][number]): Node => {
+  if (part.type === "RestElement") return part.argument
+  return part.value
+}
+
+/** The names statement `node` declares that hold nothing until it runs; a `var`'s and an enum's are set from the start. */
+const unsetBy = (node: Statement): ReadonlyArray<string> => {
+  if (node.type === "ImportDeclaration") return node.specifiers.map((each) => each.local.name)
+  if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") return namesOf(Option.fromNullishOr(node.id))
+  if (node.type === "VariableDeclaration" && node.kind !== "var") return node.declarations.flatMap((each) => namesIn(each.id))
+  return []
+}
+
+/** Statements that run nothing of their own where they stand: no line starts at one (a mark would part a function's overloads). */
+const STILL = new Set(["FunctionDeclaration", "TSDeclareFunction", "TSTypeAliasDeclaration", "TSInterfaceDeclaration", "EmptyStatement"])
+
+/** `source`'s top level; none when it does not parse. */
+export const topLevelOf = (source: string): Option.Option<TopLevel> =>
+  Option.map(statementsOf(source), (body) => {
+    let [line, read] = [1, 0]
+    /** The line at `offset`; asked in order, so the source is read once. */
+    const lineAt = (offset: number) => {
+      for (; read < offset; read++) if (source.charCodeAt(read) === 10) line++
+      return line
+    }
+    const marks: Array<{ readonly at: number; readonly line: number }> = []
+    let lines = 1
+    for (const node of body) {
+      const starts = lineAt(node.start)
+      // A directive stays first: a mark before it would make it a plain string.
+      if (!STILL.has(node.type) && !("directive" in node && Predicate.isString(node.directive))) marks.push({ at: node.start, line: starts })
+      lines = lineAt(node.end)
+    }
+    const functions = body.filter((node) => node.type === "FunctionDeclaration").flatMap(unsetBy)
+    return { marks, unset: new Set(body.flatMap(unsetBy)), functions, lines }
+  })
 
 /** A declaration that ran, with the value it bound. */
 export interface Entry extends Declared {

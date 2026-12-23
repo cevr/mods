@@ -3,6 +3,7 @@
 // call at hand, and the files a cell attaches. Each states its failures;
 // `laws.ts` states what every implementation owes.
 import { Context, type Effect, type Option, Schema, type Stream } from "effect"
+import type { Standing } from "./cell-line.ts"
 import type { FileTooLarge, FileUnreadable } from "./attachment.ts"
 import type { CellTimeState } from "./cell-time.ts"
 import type { CacheTime, RunningChild } from "./status.ts"
@@ -75,6 +76,11 @@ export interface How {
    * on its timers beside it waits for no bound (something still runs that may end the wait).
    */
   readonly runsOn?: (ended: Effect.Effect<void>) => Effect.Effect<void>
+  /**
+   * Tells that the call outlasted its hold, when the cell can outlive its turn: the turn ends, the cell runs on, and the
+   * call stays the cell's own, never a handle. Absent (psychoscript, an automation): the call is a handle past its hold.
+   */
+  readonly outlasts?: Effect.Effect<void>
 }
 
 /** One cell to run: its source, the tools it may call, and how a call runs. */
@@ -100,21 +106,50 @@ export interface Cell {
    */
   readonly statusAt?: Effect.Effect<Option.Option<number>>
   /**
-   * The cell's continuation, when it leaves one (psychoscript): `opened` as its top level ends, before the cell answers
-   * and names it by `handle`; `ended` once, when it ends, so the session wakes.
+   * The cell as it runs on past its answer: `opened` (whether it was recorded) before the cell answers and names it by `handle`, with where it
+   * stands (`stands`; none for work a psychoscript cell left past its top level); `ended` once, when it ends, so the session wakes.
    */
   readonly continuation?: {
-    /** `cancel` stops it: its calls in flight are answered as a cut cell's are, each kept running as its own handle. */
-    readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>) => Effect.Effect<void>
+    /**
+     * `cancel` stops it, and no line, call or timer of it starts after. The calls a cell has in flight are interrupted;
+     * those of work left past a top level (psychoscript) are answered, each kept running as its own handle. `lost`: its end
+     * were it lost now, with this server, so what its call answers is not known. `leave` stops it once it was told as lost:
+     * of its calls only those that take another work's end on themselves (waiting.ts `takesEnd`) are interrupted.
+     */
+    readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>, stands: Option.Option<Stands>, lost: Effect.Effect<ContinuationEnd>, leave: Effect.Effect<void>) => Effect.Effect<boolean>
     readonly ended: (end: ContinuationEnd) => Effect.Effect<void>
+    /** Its worker ended and it did not: the next worker resumes it where it stood. `lost` gives it up, unless one did. */
+    readonly parked?: (lost: Effect.Effect<void>) => Effect.Effect<void>
+    /** Where it is to stand, stored before the line runs: false, and the line does not run. Absent: nothing stores it. */
+    readonly line?: (handle: string, at: Standing) => Effect.Effect<boolean>
   }
 }
 
-/** How a cell's continuation ended: the handle the cell's answer named it by (`kept`), how, and what it wrote after the cell answered. */
+/** A running cell as it stands now: its line, and the newest output of the call it waits on. */
+export interface Stands {
+  readonly at: Effect.Effect<Standing>
+  readonly last: Effect.Effect<Option.Option<string>>
+}
+
+/** How a cell that ran on ended: the handle its answer named it by, how, and what it wrote after that answer. */
 export interface ContinuationEnd {
   readonly handle: string
   readonly outcome: ContinuationOutcome
   readonly output: string
+  /** Where it stood at its end; none for work past a cell's top level (psychoscript). */
+  readonly at?: Standing
+  /** The tools it called since its answer, those in flight then too. */
+  readonly since?: ReadonlyArray<string>
+  /** The last call of work that stands at no line, lost. */
+  readonly lastCall?: string
+  /** A lost one's: what the call it waited on answered, as text (of several, each by its name). None: it waited on none, or that is not known. */
+  readonly answered?: string
+  /** The `state` field of that answer, when it waited on one call whose answer has one (a shell's: `running`, or its end). */
+  readonly answeredState?: string
+  /** It was stopped because the line it was to run next could not be stored. */
+  readonly unwritten?: boolean
+  /** What the save at its end says of its bindings: those left out, or why none was stored. Absent: nothing to say. */
+  readonly saved?: string
 }
 
 /** One of a cut cell's calls in flight, kept running: a handle by `handle`, and its own answer when it ends. */
@@ -148,6 +183,10 @@ export interface Cut {
   readonly maps: ReadonlyArray<MapRecord>
   /** The timers the cell awaited: the sign of a poll. */
   readonly sleeps: number
+  /** As many cells ran on as may: this one could not, and where it stood. */
+  readonly full?: Standing
+  /** Its worker lives on: other cells run in it. */
+  readonly spared?: boolean
 }
 
 /** One cell's outcome: what it wrote outside `console`, and its evaluation; a cut cell's cut, and its bindings as stored, since its worker is retired. */
@@ -157,6 +196,8 @@ export interface CellResult extends Evaluation {
   readonly snapshot?: Snapshot
   /** The calls it left running past their holds, each kept as a handle whose end wakes the session. */
   readonly kept?: ReadonlyArray<{ readonly name: string; readonly handle: string }>
+  /** Its turn ended and it runs on: its handle, and where it stood. `unkept`: no registry could record it, so it was stopped there. */
+  readonly runsOn?: Standing & { readonly handle: string; readonly unkept?: boolean }
 }
 
 /**
@@ -254,15 +295,20 @@ export class CallHandles extends Context.Service<
   CallHandles,
   {
     /** Records a `call` handle of `session`, with what it ran and when it started; false when it was not recorded. A routine tool's (routine.ts) is recorded as one: its success nobody awaited starts no turn. */
-    readonly open: (session: KernelSessionId, id: string, tool: string, ran: { readonly note: string; readonly startedAt: number }) => Effect.Effect<boolean>
+    readonly open: (session: KernelSessionId, id: string, tool: string, ran: { readonly note: string; readonly startedAt: number } & Partial<Standing>) => Effect.Effect<boolean>
+    /** The running cell `id` is about to stand at `at`: whether its row says so, stored when this returns. False: the line must not run. */
+    readonly line: (id: string, at: Standing) => Effect.Effect<boolean>
     /**
      * Its end, once: a value, the reason it failed, or what it started; with `record`, the call's end as its kernel
      * call's record has it, which the handle's letter carries for the transcript to read as that call's completion.
-     * `awaited`: a cell waited on the handle, so its end wakes the session whatever its tool.
+     * `awaited`: a cell waited on the handle, so its end wakes the session whatever its tool. `cell`: the end of a cell
+     * that ran on: the characters its letter may show, and whether it is routine (H13: it starts no turn).
      */
-    readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>, record: Option.Option<Operation>, awaited: boolean) => Effect.Effect<void>
+    readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>, record: Option.Option<Operation>, awaited: boolean, cell?: { readonly viewChars: number; readonly routine: boolean }) => Effect.Effect<void>
     /** The handles whose work is to be interrupted, as the registry tells them. */
     readonly cancelled: Stream.Stream<ReadonlyArray<string>>
+    /** The handles another instance of the registry told as lost while this kernel runs yet (plugins reloaded under a turn). */
+    readonly lost: Stream.Stream<ReadonlyArray<string>>
     /** `tools.handles.<action>(input)` in a cell of `session`: `get`, `list` or `cancel`, answered at once. */
     readonly read: (session: KernelSessionId, action: HandleAction, input: Json) => Effect.Effect<Json, CallFailed>
   }

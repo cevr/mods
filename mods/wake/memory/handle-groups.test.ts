@@ -18,7 +18,8 @@ const session = fc.constantFrom("ses_a", "ses_b")
 const at = fc.integer({ min: 0, max: 4 }).map((n) => n * Handles.CAP_MS)
 const delivery = fc.integer({ min: 0, max: 9 }).map((n) => `d${n}`)
 const command: fc.Arbitrary<Handles.Command> = fc.oneof(
-  { weight: 24, arbitrary: fc.record({ id, session, kind: fc.constantFrom("call" as const, "land" as const), owner: fc.constantFrom("o1", "o2"), turn: fc.integer({ min: 0, max: 2 }) }, { requiredKeys: ["id", "session", "kind", "owner"] }).map((open) => Handles.Open.make(open)) },
+  { weight: 24, arbitrary: fc.record({ id, session, kind: fc.constantFrom("call" as const, "land" as const), owner: fc.constantFrom("o1", "o2"), turn: fc.integer({ min: 0, max: 2 }), line: fc.integer({ min: 1, max: 3 }) }, { requiredKeys: ["id", "session", "kind", "owner"] }).map((open) => Handles.Open.make(open)) },
+  { weight: 4, arbitrary: fc.record({ id, line: fc.integer({ min: 1, max: 9 }) }).map((at) => Handles.Line.make(at)) },
   { weight: 10, arbitrary: fc.record({ id, disposition: fc.constantFrom("succeeded" as const, "failed" as const, "lost" as const, "declined" as const, "started" as const), at }).map((settle) => Handles.Settle.make(settle)) },
   { weight: 10, arbitrary: fc.record({ session, at }).map((end) => Handles.End.make(end)) },
   { weight: 24, arbitrary: fc.record({ session, delivery, now: at, busy: fc.boolean() }).map((claim) => Handles.Claim.make(claim)) },

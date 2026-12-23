@@ -96,11 +96,14 @@ export const settled = (value: HostValue | PromiseLike<HostValue> | Effect.Effec
   return Effect.succeed(value)
 }
 
-/** Calls method `name` of `target` with `args`, and awaits what it answers. */
-export const invoke = (target: HostObject, name: string, args: ReadonlyArray<Schema.Json>): Effect.Effect<HostValue, Thrown> => {
+/** Runs host code as the cell's whose program asks for it, so the calls it makes are that cell's; what it throws is `Thrown`. */
+export type AsCell = <A>(work: () => A) => Effect.Effect<A, Thrown>
+
+/** Calls method `name` of `target` with `args`, as the asking cell's, and awaits what it answers. */
+const invoke = (asCell: AsCell, target: HostObject, name: string, args: ReadonlyArray<Schema.Json>): Effect.Effect<HostValue, Thrown> => {
   const method = target[name]
   if (!Predicate.isFunction(method)) return Effect.fail(new Thrown({ cause: notAMethod(`${name} is not a method of this handle`) }))
-  return Effect.try({ try: () => method.call(target, ...args), catch: (cause) => new Thrown({ cause }) }).pipe(Effect.flatMap(settled))
+  return Effect.flatMap(asCell(() => method.call(target, ...args)), settled)
 }
 
 /** A live handle's data as a snapshot keeps it: its JSON fields, and its method names. */
@@ -121,7 +124,7 @@ export interface Reviving {
   readonly one: (id: string) => Effect.Effect<HostObject, Thrown>
   readonly many: {
     readonly takes: (id: string) => boolean
-    /** Each id it answers for, by id; one it leaves out, and every one when it fails, builds itself by `one` at its first use. */
+    /** Each id it answers for, by id; one it leaves out, and every one when it fails, builds itself at its first use, from a call of this for itself, then by `one`. */
     readonly revive: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, Revived>, Thrown>
   }
 }
@@ -138,8 +141,10 @@ interface Unchecked {
 /**
  * The lifting of one evaluator: `lift` gives the program a host value, and `codec` keeps the handles inside a host
  * call's result across a snapshot (psychoscript's `snapshot` option), building each again by `reviving`, from its id.
+ * Every handle's methods, of whichever kind, run by `asCell`: a call belongs to the cell that makes it, not to the one
+ * that made the handle, nor to the one that is open.
  */
-export const makeLifting = (reviving: Reviving) => {
+export const makeLifting = (reviving: Reviving, asCell: AsCell) => {
   const hostOf = new WeakMap<object, HostObject>()
   /** Each handle a restore brought back and no cell has checked yet. */
   let unchecked: Array<Unchecked> = []
@@ -151,7 +156,7 @@ export const makeLifting = (reviving: Reviving) => {
     const out: { [key: string]: Lifted } = {}
     for (const key of new Set([...Object.keys(dataOf(live.host)), ...LATER_FIELDS])) out[key] = Host.getter(() => liftField(live.host[key]))
     for (const name of live.methods)
-      out[name] = Host.fn((args) => Effect.mapError(Effect.map(invoke(live.host, name, args), liftField), crossing), { type: "async" })
+      out[name] = Host.fn((args) => Effect.mapError(Effect.map(invoke(asCell, live.host, name, args), liftField), crossing), { type: "async" })
     hostOf.set(out, live.host)
     return out
   }
@@ -174,8 +179,23 @@ export const makeLifting = (reviving: Reviving) => {
       lost.add(id)
       gone = Option.some(new Crossing({ name: "Error", message: `The handle ${id} was lost: its server went, and the work it ran with it (${words})` }))
     }
-    // Built again from its id.
-    const liveNow = Option.match(live, { onSome: Effect.succeed, onNone: () => Effect.map(reviving.one(id), found) })
+    // Built again from its id, by the list where its kind has one: a list is no look at the work, so the method that
+    // follows is the first (a check here would make a `refresh` the second look, which ends the turn: ../second-look.ts)
+    // and shows what is new since the cell's own last look. A list that fails leaves the check.
+    const listed = Effect.flatMap(Effect.option(reviving.many.revive([id])), (revived) =>
+      Option.match(Option.flatMap(revived, (each) => Option.fromUndefinedOr(each.get(id))), {
+        onNone: () => reviving.one(id),
+        onSome: (each) => {
+          if ("found" in each) return Effect.succeed(each.found)
+          return Effect.fail(new Thrown({ cause: new Crossing({ name: "Error", message: each.gone }) }))
+        },
+      }),
+    )
+    const rebuilt = Effect.suspend(() => {
+      if (reviving.many.takes(id)) return listed
+      return reviving.one(id)
+    })
+    const liveNow = Effect.map(rebuilt, found)
     // Checked as the next cell starts, when its calls are served: one the registry lost is named by that cell, and its
     // methods say it was lost, with its id.
     unchecked.push({
@@ -191,7 +211,7 @@ export const makeLifting = (reviving: Reviving) => {
         Effect.gen(function* () {
           for (const words of Option.toArray(gone)) return yield* Effect.fail(new Thrown({ cause: words }))
           const host = yield* Option.match(live, { onSome: Effect.succeed, onNone: () => liveNow })
-          const result = yield* invoke(host, name, args)
+          const result = yield* invoke(asCell, host, name, args)
           Object.assign(holder, dataOf(host))
           if (result === host) return holder
           return result

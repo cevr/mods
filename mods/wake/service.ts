@@ -86,7 +86,8 @@ export interface Child {
  * - `newSession`: an id for a session a fire starts, minted before it starts.
  * - `deliver`: the letter into the session under that id as a steer; with
  *   `resume` an idle session wakes to read it, without it the message waits
- *   for the session's next turn. Delivering an id twice puts one message in the
+ *   for the session's next turn; with `joins` the turn starting now reads it.
+ *   Delivering an id twice puts one message in the
  *   session. A session that does not exist refuses with `gone`.
  * - `start`: the session under its minted id with the text as its first
  *   prompt, which starts a turn. Starting the same id and delivery twice makes
@@ -105,7 +106,7 @@ export class Courier extends Context.Service<
   {
     readonly newDelivery: Effect.Effect<string>
     readonly newSession: Effect.Effect<string>
-    readonly deliver: (sessionID: string, delivery: string, letter: Letter, resume: boolean) => Effect.Effect<void, DeliveryRefused>
+    readonly deliver: (sessionID: string, delivery: string, letter: Letter, resume: boolean, joins?: boolean) => Effect.Effect<void, DeliveryRefused>
     readonly start: (start: Start) => Effect.Effect<void, DeliveryRefused>
     readonly parentOf: (sessionID: string) => Effect.Effect<string | undefined>
     readonly child: (child: Child) => Effect.Effect<void, DeliveryRefused>
