@@ -8,6 +8,8 @@
 import { fit } from "@dotfiles/opencode-subagents/line"
 import { Array as Arr, Match, Option } from "effect"
 import { ownerAnswers, type OwnerAnswer } from "./answer.ts"
+import { keepOf, kept, sameItems } from "./keep.ts"
+import { placesOf } from "./places.ts"
 
 /** The fields of a session message the pick reads: a notice's metadata and a step's parts tell an answer letter. */
 export type Message = { readonly id: string; readonly type: string; readonly text?: string; readonly metadata?: unknown; readonly content?: unknown }
@@ -16,6 +18,8 @@ export type Written = Message & { readonly time?: { readonly created: number } }
 /** A mounted message's first row, relative to the viewport's top row (negative: above it). */
 export type MessageRow = { readonly messageID: string; readonly row: number }
 
+const NO_MESSAGES: ReadonlyArray<Message> = []
+
 /**
  * A prompt the reader wrote: a user message with text, or a letter of his
  * answers to background questions (answer.ts `ownerAnswers`, read against
@@ -23,8 +27,21 @@ export type MessageRow = { readonly messageID: string; readonly row: number }
  * sessions, completion and compaction notices, an orchestrator's answers,
  * shell runs and skill loads are no asks.
  */
-export function isAsk(message: Message, messages: ReadonlyArray<Message> = []): boolean {
+export function isAsk(message: Message, messages: ReadonlyArray<Message> = NO_MESSAGES): boolean {
   return (message.type === "user" && (message.text ?? "").trim() !== "") || ownerAnswers(messages, message).length > 0
+}
+
+/** When an ask was written, 0 when nothing says. */
+const writtenAt = (ask: Written): number => Option.match(Option.fromUndefinedOr(ask.time), { onNone: () => 0, onSome: (time) => time.created })
+
+/** The asks of a transcript, oldest first: the same list until one comes, goes or stops being one. */
+const asksIn = kept((messages: ReadonlyArray<Written>): ReadonlyArray<Written> => messages.filter((message) => isAsk(message, messages)), sameItems)
+
+/** The asks of a transcript at or above its message `messageID`; none when it does not hold that message. */
+const asksDownTo = (messages: ReadonlyArray<Written>, messageID: string): ReadonlyArray<Written> => {
+  const place = placesOf(messages)
+  const at = place(messageID)
+  return asksIn(messages, keepOf(messages)).filter((ask) => place(ask.id) <= at)
 }
 
 /** The question an answer ask replies to, as its pin and index keep it. */
@@ -60,8 +77,7 @@ const withReply = <A extends object>(value: A, reply: Option.Option<Reply>): A &
 export function governingAsk(messages: ReadonlyArray<Message>, rows: ReadonlyArray<MessageRow>): Message | undefined {
   const top = rows.filter((row) => row.row <= 0).at(-1)
   if (!top) return undefined
-  const index = messages.findIndex((message) => message.id === top.messageID)
-  const ask = messages.slice(0, index + 1).findLast((message) => isAsk(message, messages))
+  const ask = asksDownTo(messages, top.messageID).at(-1)
   if (!ask) return undefined
   if (rows.find((row) => row.messageID === ask.id)?.row === 0) return undefined
   return ask
@@ -92,7 +108,7 @@ function textOf(message: Message) {
 }
 
 /** An ask as the index keeps it, an answer letter with its reply; none for any other message (a prompt of attachments only is no ask). */
-export function promptOf(message: Written, messages: ReadonlyArray<Message> = []): Option.Option<Prompt> {
+export function promptOf(message: Written, messages: ReadonlyArray<Message> = NO_MESSAGES): Option.Option<Prompt> {
   return Option.map(
     Option.liftPredicate(message, (each) => isAsk(each, messages)),
     (ask): Prompt => {
@@ -100,7 +116,7 @@ export function promptOf(message: Written, messages: ReadonlyArray<Message> = []
       return withReply(
         {
           id: ask.id,
-          time: Option.match(Option.fromUndefinedOr(ask.time), { onNone: () => 0, onSome: (time) => time.created }),
+          time: writtenAt(ask),
           text: words.text.replace(/\s+/g, " ").trim().slice(0, PROMPT_LENGTH),
         },
         words.reply,
@@ -123,10 +139,13 @@ export function withPage(index: AskIndex, page: ReadonlyArray<Prompt>, next: Opt
  */
 export function withLoaded(index: AskIndex, loaded: ReadonlyArray<Written>): AskIndex {
   if (!index.read) return index
-  const newer = (prompt: Prompt) =>
-    Option.match(Arr.head(index.prompts), { onNone: () => true, onSome: (head) => prompt.time > head.time })
+  const newer = (ask: Written) =>
+    Option.match(Arr.head(index.prompts), { onNone: () => true, onSome: (head) => writtenAt(ask) > head.time })
+  // Only the transcript's asks are looked at, by their time, and only one newer than the head is read for its words.
+  const late = asksIn(loaded, keepOf(loaded)).filter(newer)
+  if (late.length === 0) return index
   const known = new Set(index.prompts.map((prompt) => prompt.id))
-  const fresh = loaded.flatMap((message) => Option.toArray(promptOf(message, loaded))).filter((prompt) => !known.has(prompt.id) && newer(prompt))
+  const fresh = late.filter((ask) => !known.has(ask.id)).flatMap((ask) => Option.toArray(promptOf(ask, loaded)))
   if (fresh.length === 0) return index
   return { ...index, prompts: [...fresh.toReversed(), ...index.prompts] }
 }
@@ -150,16 +169,15 @@ export function pinnedAsk(loaded: ReadonlyArray<Message>, rows: ReadonlyArray<Me
   return Option.match(Arr.last(rows.filter((row) => row.row <= 0)), {
     onNone: () => NO_PIN,
     onSome: (top) => {
-      const at = loaded.findIndex((message) => message.id === top.messageID)
-      if (loaded.slice(0, at + 1).some((message) => isAsk(message, loaded))) {
+      if (asksDownTo(loaded, top.messageID).length > 0) {
         const ask = Option.map(Option.fromUndefinedOr(governingAsk(loaded, rows)), (found) => {
           const words = askWords(found, loaded, found.id === top.messageID)
           return withReply({ id: found.id, text: words.text }, words.reply)
         })
         return { ask, wants: false }
       }
-      const held = new Set(loaded.map((message) => message.id))
-      const older = Arr.findFirst(index.prompts, (prompt) => !held.has(prompt.id))
+      const place = placesOf(loaded)
+      const older = Arr.findFirst(index.prompts, (prompt) => place(prompt.id) < 0)
       const wants = Option.isNone(older) && (!index.read || Option.isSome(index.next))
       return { ask: Option.map(older, (prompt) => withReply({ id: prompt.id, text: prompt.text }, Option.fromUndefinedOr(prompt.reply))), wants }
     },

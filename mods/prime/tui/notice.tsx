@@ -22,6 +22,7 @@ import { hostZone, turnEnd } from "../turn-time.ts"
 import { AnswerRows, useOwnerAnswers } from "./answer.tsx"
 import { useNow } from "./clock.ts"
 import type { Host } from "./host.ts"
+import { placeOf } from "../places.ts"
 import { useSessionLink } from "./link.ts"
 import { groupShown } from "./shown.ts"
 import { toneColor } from "./tone.ts"
@@ -82,7 +83,7 @@ function JoinedNotice(props: { host: Host; sessionID: string; messageID: string;
   const theme = () => props.host.theme()
   const lines = createMemo(() => {
     const messages = props.host.messages(props.sessionID)
-    const at = messages.findIndex((message) => message.id === props.messageID)
+    const at = placeOf(messages, props.messageID)
     return joinedLines(messages, props.messageID, !shellAt(messages, at + 1), props.detail())
   })
   return (

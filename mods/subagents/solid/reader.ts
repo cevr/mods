@@ -27,22 +27,28 @@ import { slots } from "./slots.ts"
 const detached = <T>(make: (dispose: () => void) => T): T => createRoot(make, null)
 
 /**
- * `convert` kept per item: each object item gets one memo, which reads it
- * again only when a field it read changes. A memo lives as long as its item:
- * the host's store drops both together.
+ * `compute` kept per item: each item gets one memo, which computes again only when a field it read changes, and gives
+ * its last value back while `same` holds. A memo lives as long as its item: the host's store drops both together. An
+ * item no store holds is computed once, so it must not change in place.
  */
+export function keptPer<K extends object, T>(compute: (item: K) => T, same: (last: T, next: T) => boolean): (item: K) => T {
+  const memos = new WeakMap<K, Accessor<T>>()
+  // An unowned root: the memo outlives the computation that first read it.
+  // Nor does it hold that computation, which ends long before the item does.
+  const make = (item: K) => {
+    const memo = detached(() => keptMemo(() => compute(item), same))
+    memos.set(item, memo)
+    return memo
+  }
+  return (item) => Option.getOrElse(Option.fromUndefinedOr(memos.get(item)), () => make(item))()
+}
+
+/** `convert` kept per object item (`keptPer`); any other item is converted when asked. */
 export function perItem<T>(convert: (item: unknown) => T): (item: unknown) => T {
-  const memos = new WeakMap<object, Accessor<T>>()
+  const kept = keptPer<object, T>(convert, Object.is)
   return (item) => {
     if (item === null || typeof item !== "object") return convert(item)
-    let memo = memos.get(item)
-    if (memo === undefined) {
-      // An unowned root: the memo outlives the computation that first read it.
-      // Nor does it hold that computation, which ends long before a message does.
-      memo = detached(() => createMemo(() => convert(item)))
-      memos.set(item, memo)
-    }
-    return memo()
+    return kept(item)
   }
 }
 

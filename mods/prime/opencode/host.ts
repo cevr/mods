@@ -4,9 +4,11 @@
 // the compiler checks that the host's values fit the look's own types.
 // The part, the context usage and the goal are worked out here from the
 // host's base reads (`partOf`, `contextUsage`, `opencode/goal.ts`).
+import { keptPer } from "@dotfiles/opencode-subagents/solid/reader"
 import { ownerRows } from "@dotfiles/opencode-subagents/solid/owner-rows"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { Goal } from "../goal.ts"
+import { keepBy } from "../keep.ts"
 import { partOf } from "../session.ts"
 import type { Host } from "../tui/host.ts"
 import { Option } from "effect"
@@ -56,7 +58,8 @@ export function host(
     starting: build.starting,
     session: (sessionID) => data.session.get(sessionID),
     sessions: () => data.session.list(),
-    messages: (sessionID) => data.session.message.list(sessionID),
+    // What the look finds in a transcript is kept in the store's own terms: a part is read again only once it changed.
+    messages: (sessionID) => keepBy(data.session.message.list(sessionID), keptPer),
     message: (sessionID, messageID) => data.session.message.get(sessionID, messageID),
     asks: prompts.index,
     readAsks: prompts.read,

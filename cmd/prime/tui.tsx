@@ -21,6 +21,7 @@ import { readUpstream } from "@dotfiles/opencode-prime/filestore/upstream"
 import { builds } from "@dotfiles/opencode-prime/opencode/build"
 import { host } from "@dotfiles/opencode-prime/opencode/host"
 import { activityItem } from "@dotfiles/opencode-prime/notices"
+import { placeOf } from "@dotfiles/opencode-prime/places"
 import { inboxOf, isWaiting, waitingPrompts } from "@dotfiles/opencode-prime/pending"
 import { arrowMoves } from "@dotfiles/opencode-prime/subagent"
 import { Compaction } from "@dotfiles/opencode-prime/tui/compaction"
@@ -66,7 +67,7 @@ export default Plugin.define({
         kind === "notice" &&
           Option.exists(Option.all([Option.fromUndefinedOr(h.route()), messageID]), ([sessionID, message]) => {
             const messages = h.messages(sessionID)
-            const at = messages.findIndex((each) => each.id === message)
+            const at = placeOf(messages, message)
             return Option.exists(Arr.get(messages, at - 1), (above) => joinedNotice(h, sessionID, above.id))
           }),
       )

@@ -14,6 +14,7 @@ import { close, stretch } from "./burst.ts"
 import type { Detail } from "./detail.ts"
 import { entryKey, groupEntries, type LeadTone, type Run, type ShellTally } from "./group.ts"
 import { digestResults, noticeGlyph, noticeTally } from "./notices.ts"
+import { placeOf } from "./places.ts"
 import { words, type AssistantMessage, type Fields, type Message, type SyntheticMessage, type ToolPart } from "./session.ts"
 
 /** Whether a message is a subagent's notice that it finished well. */
@@ -69,7 +70,7 @@ function closingGroup(messages: ReadonlyArray<Message>, at: number): Option.Opti
  * its own row.
  */
 export function noticeHost(messages: ReadonlyArray<Message>, messageID: string) {
-  const at = messages.findIndex((message) => message.id === messageID)
+  const at = placeOf(messages, messageID)
   const host = Option.flatMap(
     Option.liftPredicate(at, (index) => shellAt(messages, index)),
     (index) => {
@@ -87,7 +88,7 @@ export function noticeHost(messages: ReadonlyArray<Message>, messageID: string) 
  * step that ends it (a burst of launch steps: its last), in order.
  */
 export function joinedNotices(messages: ReadonlyArray<Message>, messageID: string, key: string): SyntheticMessage[] {
-  let at = messages.findIndex((message) => message.id === messageID)
+  let at = placeOf(messages, messageID)
   if (at < 0) return []
   const closes = (index: number) => Option.exists(closingGroup(messages, index), (found) => found === key)
   while (Option.exists(Arr.get(messages, at + 1), isStep) && closes(at + 1)) at++
@@ -110,7 +111,7 @@ export function shellTally(notices: ReadonlyArray<SyntheticMessage>): ShellTally
  * within the burst window of the one before. Empty for any other message.
  */
 export function noticeBurst(messages: ReadonlyArray<Message>, messageID: string): Message[] {
-  const at = messages.findIndex((message) => message.id === messageID)
+  const at = placeOf(messages, messageID)
   if (!finished(messages[at])) return []
   return stretch(messages, at, (previous, next) => finished(previous) && finished(next) && close(previous, next))
 }
@@ -154,7 +155,7 @@ const lines = (text: string) => (text ? text.split("\n").map((line) => line.trim
  * message is not in `messages`.
  */
 export function noticeGroup(messages: ReadonlyArray<Message>, messageID: string): NoticeGroup | undefined {
-  const message = messages.find((item) => item.id === messageID)
+  const message = messages[placeOf(messages, messageID)]
   if (!message || message.type !== "synthetic") return undefined
   const folded = noticeBurst(messages, messageID)
   const burst = (folded.length > 0 ? folded : [message]).filter((item) => item.type === "synthetic")
@@ -318,6 +319,6 @@ export function joinedLines(messages: ReadonlyArray<Message>, messageID: string,
 export function noticeApart(messages: ReadonlyArray<Message>, messageID: string): boolean {
   const folded = noticeBurst(messages, messageID)
   const first = folded[0]?.id ?? messageID
-  const at = messages.findIndex((message) => message.id === first)
+  const at = placeOf(messages, first)
   return at > 0 && stopNotice(messages[at - 1])
 }

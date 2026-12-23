@@ -26,6 +26,7 @@ import {
 import { blink } from "./clock.ts"
 import type { Detail } from "./detail.ts"
 import { asPart, cellCalls, expand, operations, toolsInCode } from "./kernel.ts"
+import { placeOf } from "./places.ts"
 import { words, type AssistantMessage, type Fields, type Message, type Part, type ToolPart } from "./session.ts"
 
 /** Whether a part draws a transcript row: a call, or text or reasoning with words in it. */
@@ -51,7 +52,7 @@ function drawOf(part: Part): PartDraw {
 
 /** What part `key` of message `messageID` draws (`PartDraw`); `none` for a part the message does not hold. */
 export function partDraws(messages: ReadonlyArray<Message>, messageID: string, key: string): PartDraw {
-  const message = messages.find((item) => item.id === messageID)
+  const message = messages[placeOf(messages, messageID)]
   if (message?.type !== "assistant") return "none"
   return Option.match(Arr.get(message.content, indexOfKey(message.content, key)), { onNone: () => "none", onSome: drawOf })
 }
@@ -81,7 +82,7 @@ function indexOfKey(content: ReadonlyArray<Part>, key: string) {
  * thought just above introduces the group, which follows it with no blank row.
  */
 export function followsGroup(messages: ReadonlyArray<Message>, messageID: string, firstKey: string): boolean {
-  const at = messages.findIndex((message) => message.id === messageID)
+  const at = placeOf(messages, messageID)
   const message = messages[at]
   if (message?.type !== "assistant") return false
   const start = indexOfKey(message.content, firstKey)
@@ -158,7 +159,7 @@ function launches(message: Message | undefined): boolean {
  * each starting within the burst window of the one before.
  */
 export function groupEntries(messages: ReadonlyArray<Message>, messageID: string, key: string): Entry[] {
-  const at = messages.findIndex((message) => message.id === messageID)
+  const at = placeOf(messages, messageID)
   const message = messages[at]
   if (message?.type !== "assistant") return []
   const own = stepEntries(messages, at, key)

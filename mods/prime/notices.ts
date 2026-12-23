@@ -22,6 +22,8 @@ import { letterAnswers, ownerAnswers } from "./answer.ts"
 import { stretch } from "./burst.ts"
 import { canonical, toolPreview } from "./call.ts"
 import type { LeadTone, Run } from "./group.ts"
+import { keepOf, kept, sameItems, type Keep } from "./keep.ts"
+import { placesAmong } from "./places.ts"
 import type { Fields, Message, SyntheticMessage } from "./session.ts"
 
 /** Where a stop notice comes from: a worker, a background shell, a script (the completion slot draws it). */
@@ -125,14 +127,31 @@ const stopNotice = (message: SyntheticMessage) => STOPS.has(sourceOf(message)) |
 
 /** An idle marker that carries an error: the host draws it as a row. */
 const failedIdle = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) }))
+const idleFailed = kept((idle: Message) => Option.isSome(failedIdle(idle)))
 
 /** Whether a message draws no row at all: an idle marker without an error, a notice without a title. */
-const silent = (message: Message): boolean =>
+const silent = (message: Message, keep: Keep): boolean =>
   Match.value(message).pipe(
-    Match.when({ type: "idle" }, (idle) => Option.isNone(failedIdle(idle))),
+    Match.when({ type: "idle" }, (idle) => !idleFailed(idle, keep)),
     Match.when({ type: "synthetic" }, (notice) => titleOf(notice) === ""),
     Match.orElse(() => false),
   )
+
+/** The messages of a transcript that draw a row, in order, with each one's place among them by its id. */
+type Drawn = { readonly list: ReadonlyArray<Message>; readonly places: ReadonlyMap<string, number> }
+
+/** The same value until one comes, goes or starts or stops drawing. */
+const drawnIn = kept(
+  (messages: ReadonlyArray<Message>, keep): Drawn => {
+    const list = messages.filter((message) => !silent(message, keep))
+    return { list, places: placesAmong(list) }
+  },
+  (last, next) => sameItems(last.list, next.list),
+)
+const drawnOf = (messages: ReadonlyArray<Message>, messageID: string) => {
+  const { list, places } = drawnIn(messages, keepOf(messages))
+  return { drawn: list, at: Option.getOrElse(Option.fromUndefinedOr(places.get(messageID)), () => -1) }
+}
 
 const described = Schema.decodeUnknownOption(Schema.Struct({ description: Schema.String }))
 
@@ -453,8 +472,8 @@ export function activityItem(message: Message) {
 export function noticeRun(messages: ReadonlyArray<Message>, messageID: string, elsewhere: Elsewhere = () => false): ReadonlyArray<SyntheticMessage> {
   const member = (message: Message): message is SyntheticMessage =>
     rowNotice(message) && !elsewhere(message) && ownerAnswers(messages, message).length === 0
-  const drawn = messages.filter((message) => !silent(message))
-  return Arr.findFirstIndex(drawn, (message) => message.id === messageID).pipe(
+  const { drawn, at: place } = drawnOf(messages, messageID)
+  return Option.some(place).pipe(
     Option.filter((at) => Option.exists(Arr.get(drawn, at), member)),
     Option.match({
       onNone: (): ReadonlyArray<SyntheticMessage> => [],
@@ -471,8 +490,7 @@ export function noticeRun(messages: ReadonlyArray<Message>, messageID: string, e
  * back to the nearest row that is no work: a call or a thought makes it work).
  */
 export function underNoticeRow(messages: ReadonlyArray<Message>, messageID: string): boolean {
-  const drawn = messages.filter((message) => !silent(message))
-  const at = drawn.findIndex((message) => message.id === messageID)
+  const { drawn, at } = drawnOf(messages, messageID)
   if (at < 1 || !Option.exists(Arr.get(drawn, at - 1), rowNotice)) return false
   const before = drawn.slice(0, at).toReversed()
   const stretchEnd = Arr.findFirst(before, (message) => Option.isNone(activityWords(message)))
@@ -489,8 +507,7 @@ export function underNoticeRow(messages: ReadonlyArray<Message>, messageID: stri
 
 /** Whether the drawn message just above `messageID` is a letter of the owner's answers, which the host stacks a notice tight under. */
 export function underAnswerRow(messages: ReadonlyArray<Message>, messageID: string): boolean {
-  const drawn = messages.filter((message) => !silent(message))
-  const at = drawn.findIndex((message) => message.id === messageID)
+  const { drawn, at } = drawnOf(messages, messageID)
   return at > 0 && Option.exists(Arr.get(drawn, at - 1), (above) => ownerAnswers(messages, above).length > 0)
 }
 
