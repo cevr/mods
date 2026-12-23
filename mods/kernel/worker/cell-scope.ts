@@ -7,8 +7,11 @@
  * - a `let`, `const`, `class`, `function` or `import` whose line has not run is unset: reading it throws, here and in
  *   any other cell. (The transpiler's hoisted `var` would make it `undefined`, so those lines are dropped.)
  *
+ * A `let` without a value sets `undefined` when its line runs, as in JavaScript: the transpiler leaves no code for it, so
+ * in any cell it is given that value in the source (`valuesOf`).
+ *
  * Before each top-level statement stands a mark (`Marks`). A cell with no top-level await cannot be left waiting by its
- * own code, so it is compiled as it is, with neither.
+ * own code, so it has neither.
  *
  * It runs in the worker.
  *
@@ -56,16 +59,29 @@ const hoistedOf = (compiled: string) => {
   return { names: lines.flatMap((line) => line.slice("var ".length).split(",")).map((name) => name.trim()).filter((name) => name !== ""), rest }
 }
 
-/** `source` with a mark before each statement that runs, on the statement's own line, so no line number moves. */
-const markedOf = (source: string, top: TopLevel): string => {
+/** Text put into a cell's source at offset `at`. */
+interface Insert {
+  readonly at: number
+  readonly text: string
+}
+
+/** `source` with each insert at its offset, on the line already there, so no line number moves. */
+const withInserts = (source: string, inserts: ReadonlyArray<Insert>): string => {
   const parts: Array<string> = []
   let from = 0
-  for (const { at, line } of top.marks) {
-    parts.push(source.slice(from, at), `;${LINE}(${line})&&await ${HEARD}(${line});`)
+  for (const { at, text } of inserts.toSorted((one, other) => one.at - other.at)) {
+    parts.push(source.slice(from, at), text)
     from = at
   }
   return [...parts, source.slice(from)].join("")
 }
+
+/** A value for each name a `let` gives none, and the statement's end: a next line that starts with a bracket would go on from the value. */
+const valuesOf = (top: TopLevel): ReadonlyArray<Insert> =>
+  top.bare.flatMap(({ names, end }) => [...names.map((at) => ({ at, text: " = void 0" })), { at: end, text: ";" }])
+
+/** A mark before each statement that runs. */
+const marksIn = (top: TopLevel): ReadonlyArray<Insert> => top.marks.map(({ at, line }) => ({ at, text: `;${LINE}(${line})&&await ${HEARD}(${line});` }))
 
 /** A name read before its line ran. */
 class Unset extends ReferenceError {
@@ -127,14 +143,16 @@ const throughScope = (body: string, functions: ReadonlyArray<string>) =>
  * indirect eval, taken before any cell.
  */
 export const compileCell = <A>(source: string, transpile: (code: string) => string, evaluate: (code: string) => A, marks: Marks): Compiled<A> => {
-  const plain = transpile(source)
+  const read = topLevelOf(source)
+  const values = Option.match(read, { onNone: () => [], onSome: valuesOf })
+  const plain = transpile(withInserts(source, values))
   const { names, rest } = hoistedOf(plain)
-  const top = Option.filter(topLevelOf(source), () => rest.startsWith("(async () => {"))
+  const top = Option.filter(read, () => rest.startsWith("(async () => {"))
   const asIs: Compiled<A> = { names, lines: source.trimEnd().split("\n").length, scope: Option.none(), run: () => evaluate(plain) }
   return Option.match(top, {
     onNone: () => asIs,
     onSome: (level) => {
-      const marked = hoistedOf(transpile(markedOf(source, level)))
+      const marked = hoistedOf(transpile(withInserts(source, [...values, ...marksIn(level)])))
       if (!marked.rest.startsWith("(async () => {")) return asIs
       const { reach, scope } = makeScope(names, level.unset, marks)
       const kept = names.filter((name) => !level.unset.has(name))

@@ -135,6 +135,8 @@ export const declarationsOf = (source: string, compile: (code: string) => string
 export interface TopLevel {
   /** Each statement that runs: its offset in the source, and its line (from 1). */
   readonly marks: ReadonlyArray<{ readonly at: number; readonly line: number }>
+  /** Each `let` statement with a name it gives no value: the offsets those names' declarations end at, and its own end. */
+  readonly bare: ReadonlyArray<{ readonly names: ReadonlyArray<number>; readonly end: number }>
   /** The names `let`, `const`, `class`, `function` and `import` declare: unset, and no binding, until their line runs. */
   readonly unset: ReadonlySet<string>
   readonly functions: ReadonlyArray<string>
@@ -169,6 +171,13 @@ const unsetBy = (node: Statement): ReadonlyArray<string> => {
   return []
 }
 
+/** Where statement `node` declares names by `let` without a value; nothing when it declares none. */
+const bareIn = (node: Statement): TopLevel["bare"] => {
+  if (node.type !== "VariableDeclaration" || node.kind !== "let" || node.declare) return []
+  const names = node.declarations.filter((each) => Predicate.isNull(each.init)).map((each) => each.end)
+  return [{ names, end: node.end }].filter(() => names.length > 0)
+}
+
 /** Statements that run nothing of their own where they stand: no line starts at one (a mark would part a function's overloads). */
 const STILL = new Set(["FunctionDeclaration", "TSDeclareFunction", "TSTypeAliasDeclaration", "TSInterfaceDeclaration", "EmptyStatement"])
 
@@ -190,7 +199,7 @@ export const topLevelOf = (source: string): Option.Option<TopLevel> =>
       lines = lineAt(node.end)
     }
     const functions = body.filter((node) => node.type === "FunctionDeclaration").flatMap(unsetBy)
-    return { marks, unset: new Set(body.flatMap(unsetBy)), functions, lines }
+    return { marks, bare: body.flatMap(bareIn), unset: new Set(body.flatMap(unsetBy)), functions, lines }
   })
 
 /** A declaration that ran, with the value it bound. */
