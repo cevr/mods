@@ -59,7 +59,8 @@ holds nothing else up. In one realm, with the first cell waiting on a call:
 
 **The scope Bun needs.** A cell with a top-level await runs inside a generator that waits at a direct `eval`. Each name it
 declares is a global, as in any cell, until a newer cell declares the same name; then the `eval` gives the running cell a `var`
-of its own, which its code and its functions find from there. The compiled cell's hoisted `var` lines are dropped for names
+of its own, which its code and its functions find from there. An assignment that waits for its value (`r = await call()`)
+looks its name up once the value is there, not before as JavaScript would, so it too sets the running cell's own. The compiled cell's hoisted `var` lines are dropped for names
 whose line has not run, so reading one is a `ReferenceError` and not `undefined`; a `var`, and a `let` without a value, are
 there from the start, as in any cell. Its last value is the last code's, as in any cell: `5; var a` shows 5.
 Cost, for 2 million of each (CPU, five runs): calls of a function that reads two names, 3 ms, as in a cell with none; reads and

@@ -143,16 +143,17 @@ const saidBy = (engine: (typeof ENGINES)[number], said: Said): string => {
   return said[engine]
 }
 
-const LETS = "let n = 1; const read = () => n\nawait tools.slow({})\nn = n + 1; let late = 'mine'"
+const LETS = "let n = 1; const read = () => n\nconst got = await tools.slow({})\nn = n + 1; let late = 'mine'"
 /** A cell that runs on and the one its session runs meanwhile. A `var` or a function is the session's own on psychoscript, so only Bun's cell keeps those. */
 const SHARED = {
   bun: {
-    first: "var v = 1; const readv = () => v; " + LETS + "\nv = v + 1\nfunction f() { return 'mine' }",
-    next: "let n = 'new'; const late = 'new'; var v = 'new'; function f() { return 'new' }",
-    reads: ["[read(), readv()]", "n", "late", "v", "f()"],
-    keeps: "2,2 2 mine 2 mine",
+    // Its functions wait for the value they set while the next cell takes the name.
+    first: "var v = 1, w; const readv = () => v; const one = tools.slow({}).then(() => 1)\nconst sets = [(async () => { v += await one })(), (async () => { [w = await one] = [] })()]\n" + LETS + "\nawait Promise.all(sets)\nfunction f() { return 'mine' }",
+    next: "let n = 'new'; const late = 'new', got = 'new'; var v = 'new', w = 'new'; function f() { return 'new' }",
+    reads: ["[read(), readv()]", "n", "late", "got", "v", "w", "f()"],
+    keeps: "2,2 2 mine done 2 1 mine",
   },
-  psychoscript: { first: LETS, next: "let n = 'new'; const late = 'new'", reads: ["read()", "n", "late"], keeps: "2 2 mine" },
+  psychoscript: { first: LETS, next: "let n = 'new'; const late = 'new', got = 'new'", reads: ["read()", "n", "late", "got"], keeps: "2 2 mine done" },
 }
 
 describe.each(ENGINES)("what a cell declares after its turn's end (%s)", (engine) => {

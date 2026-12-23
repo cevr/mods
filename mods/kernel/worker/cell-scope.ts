@@ -21,14 +21,14 @@
  * @module
  */
 import { Array as Arr, Option, Predicate } from "effect"
-import { topLevelOf, type TopLevel } from "./declarations.ts"
+import { setAfterWait, topLevelOf, type TopLevel } from "./declarations.ts"
 
 // Taken at load: a cell may replace them later.
 const { get: reflectGet, set: reflectSet } = Reflect
 const { hasOwn, is } = Object
 
 /** The names the compiled cell reads its marks and its scope by. */
-const [LINE, HEARD, GIVE, TAKE] = ["$kernelLine", "$kernelHeard", "$kernelGive", "$kernelTake"]
+const [LINE, HEARD, GIVE, TAKE, HELD] = ["$kernelLine", "$kernelHeard", "$kernelGive", "$kernelTake", "$kernelHeld"]
 
 /** What a mark does: `line` says the cell starts line `line`, and whether it is to wait first; `heard` is that wait. */
 export interface Marks {
@@ -110,7 +110,7 @@ const makeScope = <A>(names: ReadonlyArray<string>, top: TopLevel, marks: Marks)
   let inject = <V>(_name: string, _value: V) => {}
   /** The run of `body`, the cell's compiled code, in the generator `evaluate` makes of it. */
   const enter = (body: string, evaluate: (code: string) => A): A => {
-    const made = evaluate(`(function* (${LINE}, ${HEARD}, ${GIVE}, ${TAKE}) { yield () => { return ${body} }; for (;;) eval(yield) })`)
+    const made = evaluate(`(function* (${LINE}, ${HEARD}, ${GIVE}, ${TAKE}, ${HELD}) { yield () => { return ${body} }; for (;;) eval(yield) })`)
     const line = (at: number, index: number) => {
       settle()
       running = Option.match(Arr.get(top.marks, index), { onNone: () => [], onSome: (mark) => mark.names }).map((name) => ({ name, had: hasOwn(globalThis, name), value: valueOf(name) }))
@@ -171,7 +171,7 @@ export const compileCell = <A>(source: string, transpile: (code: string) => stri
         run: () => {
           // A `var` is set from the start, for every cell: its global stands before the first line runs.
           if (kept.length > 0) evaluate(`var ${kept.join(", ")};`)
-          return enter(throughScope(marked.rest, level.functions), evaluate)
+          return enter(setAfterWait(throughScope(marked.rest, level.functions), names, HELD), evaluate)
         },
       }
     },

@@ -205,6 +205,66 @@ export const topLevelOf = (source: string): Option.Option<TopLevel> =>
     return { marks, strict, unset: new Set(body.flatMap(unsetBy)), functions, lines }
   })
 
+/** One change to a text: what stood from `start` to `end`, and what stands there instead. */
+interface Change {
+  readonly start: number
+  readonly end: number
+  readonly text: string
+}
+
+/** The names a pattern sets whose default waits, each as its target and default. */
+type Default = Extract<Node, { type: "AssignmentPattern" }>
+const defaultsIn = (pattern: Node): ReadonlyArray<{ readonly at: Default; readonly shorthand: boolean }> => {
+  if (pattern.type === "ObjectPattern")
+    return pattern.properties.flatMap((each) => defaultsIn(boundBy(each)).map((found) => ({ at: found.at, shorthand: found.shorthand || (each.type === "Property" && each.shorthand) })))
+  if (pattern.type === "ArrayPattern") return pattern.elements.flatMap((each) => Option.match(Option.fromNullishOr(each), { onNone: () => [], onSome: defaultsIn }))
+  if (pattern.type === "RestElement") return defaultsIn(pattern.argument)
+  if (pattern.type === "AssignmentPattern") return [{ at: pattern, shorthand: false }, ...defaultsIn(pattern.left)]
+  return []
+}
+
+/**
+ * `code`, a transpiled cell, with each of `names` it sets to a value it waits for (`r = await call()`) looked up once that
+ * value is there. JavaScript looks the name up first; a name a newer cell declared during the wait would be set for that
+ * cell. `held` is a variable the code can reach, free for the value: nothing runs between its two uses.
+ */
+export const setAfterWait = (code: string, names: ReadonlyArray<string>, held: string): string => {
+  const parsed = Option.liftThrowable(() => parseSync("cell.js", code, { lang: "js", sourceType: "script" }))()
+  const waits: Array<number> = []
+  const functions: Array<Node> = []
+  const sets: Array<Extract<Node, { type: "AssignmentExpression" }>> = []
+  const wait = (node: Node) => void waits.push(node.start)
+  const inner = (node: Node) => void functions.push(node)
+  for (const { program } of Option.toArray(parsed))
+    new Visitor({ AwaitExpression: wait, YieldExpression: wait, FunctionExpression: inner, ArrowFunctionExpression: inner, FunctionDeclaration: inner, AssignmentExpression: (node) => void sets.push(node) }).visit(program)
+  const within = (at: number, node: Node) => node.start <= at && at < node.end
+  /** Whether the code around `node` waits in it: a function in it that waits is its own. */
+  const waitsIn = (node: Node) => waits.some((at) => within(at, node) && !functions.some((each) => within(each.start, node) && within(at, each)))
+  const changes = sets.flatMap(({ left, operator, right, end }): ReadonlyArray<Change> => {
+    if (left.type !== "Identifier")
+      return defaultsIn(left).flatMap(({ at, shorthand }) => {
+        if (at.left.type !== "Identifier" || !names.includes(at.left.name) || !waitsIn(at.right)) return []
+        const { name, start, end: after } = at.left
+        const key = [`${name}: `].filter(() => shorthand).join("")
+        return [{ start, end: after, text: `${key}({ set it(${held}) { ${name} = ${held} } }).it` }]
+      })
+    if (!names.includes(left.name) || !waitsIn(right)) return []
+    const value = code.indexOf(operator, left.end) + operator.length
+    const sign = operator.slice(0, -1)
+    const [before, after] = [`(${held} = (`, `), ${left.name} = ${held})`]
+    if (["&&", "||", "??"].includes(sign)) return [{ start: left.start, end: value, text: `(${left.name} ${sign} ${before}` }, { start: end, end, text: `${after})` }]
+    return [{ start: left.start, end: value, text: before + [`${left.name} ${sign} (`].filter(() => sign !== "").join("") }, { start: end, end, text: [")"].filter(() => sign !== "").join("") + after }]
+  })
+  const parts: Array<string> = []
+  let from = 0
+  // Where two end together, the inner one's end was found later, and stands first.
+  for (const { start, end, text } of changes.toReversed().toSorted((one, other) => one.start - other.start)) {
+    parts.push(code.slice(from, start), text)
+    from = end
+  }
+  return [...parts, code.slice(from)].join("")
+}
+
 /** A declaration that ran, with the value it bound. */
 export interface Entry extends Declared {
   readonly value: unknown
