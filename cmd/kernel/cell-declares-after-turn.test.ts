@@ -2,9 +2,10 @@
 // @reads-reason computed read at mods/kernel/worker/workers.ts: the process workers ./server.ts imports run the psychoscript worker
 // The law of what a cell declares once its turn has ended (mods/kernel/CELL-OUTLIVES-TURN.md (c)): it reads as it does
 // in a cell whose turn ends after it, and the session's next cell finds it as the cell left it. One table of cells, run
-// on a real worker of each engine through the kernel tool. A slow call ends the turn, and answers when the test says so.
+// on a real worker of each engine through the kernel tool, with what each engine gave before cells could outlive a turn
+// (recorded from a run at 67ab953e): where the two differ, a case has a value for each. A slow call ends the turn, and answers when the test says so.
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Formatter, Option, Schedule, Schema } from "effect"
+import { Deferred, Effect, Formatter, Option, Predicate, Schedule, Schema } from "effect"
 import { it } from "effect-bun-test"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { type Listed, type Registry, standInRegistry, start } from "./host.fixture.ts"
@@ -17,6 +18,10 @@ const ENGINES = ["bun", "psychoscript"] as const
 const shows = (...names: ReadonlyArray<string>) => "console.log('<<' + [" + names.join(", ") + "].map(String).join(' ') + '>>')"
 /** What such lines printed in `text`, in order. */
 const shownIn = (text: string) => [...text.matchAll(/<<([^'">]*)>>/g)].map(([, said]) => said).join(" | ")
+/** An expression whose value is marked the same way: a cell that shows it as its last value. */
+const FIVE = "'<<' + 5 + '>>'"
+/** What a cell that prints and shows nothing gave. */
+const NOTHING = "nothing"
 
 /** A cell in two, its turn ending between `before` and `after`: what `after` prints, and what the session's next cell then does. */
 interface Case {
@@ -24,10 +29,12 @@ interface Case {
   readonly earlier?: string
   readonly before?: string
   readonly after: string
-  readonly prints: string
+  readonly prints: Said
   readonly next: string
-  readonly keeps: string
+  readonly keeps: Said
 }
+/** What both engines give, or each. */
+type Said = string | Readonly<Record<(typeof ENGINES)[number], string>>
 const CASES = {
   "a let without a value": { after: "let h; " + shows("h"), prints: "undefined", next: shows("h"), keeps: "undefined" },
   "a let with a type and no value": { after: "let h: {\n  a: number\n} | undefined\nlet k!: string\n" + shows("h", "k"), prints: "undefined undefined", next: shows("h", "k"), keeps: "undefined undefined" },
@@ -51,7 +58,41 @@ const CASES = {
   },
   "one declared before the turn's end, set after it": { before: "let n = 1; let m", after: "n = n + 1; " + shows("n", "m") + "; m = 'late'", prints: "2 undefined", next: shows("n", "m"), keeps: "2 late" },
   "a let without a value, set by its cell's last line": { after: "let h; " + shows("h") + "; h = 'end'", prints: "undefined", next: shows("h"), keeps: "end" },
-  "a let without a value, of a name an earlier cell set": { earlier: "let h = 'old'", after: "let h; " + shows("h"), prints: "undefined", next: shows("h"), keeps: "undefined" },
+  "a let without a value, of a name an earlier cell set": { earlier: "let h = 'old'", after: "let h; " + shows("h"), prints: { bun: "old", psychoscript: "undefined" }, next: shows("h"), keeps: { bun: "old", psychoscript: "undefined" } },
+  "a var declared twice": { after: "var v = 1; var v; " + shows("v") + "; var v = 2; " + shows("v"), prints: "1 | 2", next: shows("v"), keeps: "2" },
+  "a function, then a var of its name": { after: "function f() { return 1 }\nvar f; " + shows("f()"), prints: "1", next: shows("f()"), keeps: "1" },
+  "a var, then a function of its name": { after: "var f; function f() { return 1 }\n" + shows("f()"), prints: "1", next: shows("f()"), keeps: "1" },
+  "a value, then a var": { after: FIVE + "; var a", prints: { bun: "5", psychoscript: NOTHING }, next: shows("a"), keeps: "undefined" },
+  "a value, then a let": { after: FIVE + "; let b", prints: { bun: "5", psychoscript: NOTHING }, next: shows("b"), keeps: "undefined" },
+  "a value, then a let and types": { after: FIVE + "\nlet b: T\ntype T = 1\ninterface I {}", prints: { bun: "5", psychoscript: NOTHING }, next: shows("b"), keeps: "undefined" },
+  "a value, then a const of another": { after: "'none'; const c = " + FIVE, prints: { bun: "5", psychoscript: NOTHING }, next: shows("c.length"), keeps: "5" },
+  "a class an earlier cell declared": {
+    earlier: "class P { x = 1 }; const old = new P()",
+    after: "class P { x = 2 }\n" + shows("new P().x", "old instanceof P"),
+    prints: "2 false",
+    next: shows("new P().x", "old.x", "old instanceof P"),
+    keeps: "2 1 false",
+  },
+  "a var in a block and in loop heads": {
+    after: "if (true) { var q = 1 }; for (var i = 0; i < 3; i++) { var w = i }; for (var k in { z: 1 }); for (var [e] of [[4]]); " + shows("q", "i", "w", "k", "e"),
+    prints: "1 3 2 z 4",
+    next: shows("q", "i", "w", "k", "e"),
+    keeps: "1 3 2 z 4",
+  },
+  "a function declared in a block": { after: "let r; { function g() { return 7 }; r = g() }; " + shows("r", "typeof g"), prints: "7 undefined", next: shows("r", "typeof g"), keeps: "7 undefined" },
+  "the top level's this": {
+    after: "const at = typeof this === 'undefined' || this === null ? 'none' : 'global'; if (at === 'global') this.a = 1; " + shows("at", "typeof a"),
+    prints: { bun: "global number", psychoscript: "none undefined" },
+    next: shows("at", "typeof a"),
+    keeps: { bun: "global number", psychoscript: "none undefined" },
+  },
+  "writes through globalThis": {
+    after: "globalThis.b = 2; var c = 3; let d = 4; " + shows("b", "globalThis.c", "globalThis.d") + "; globalThis.d = 5; " + shows("d"),
+    prints: { bun: "2 3 4 | 5", psychoscript: "2 undefined undefined | 4" },
+    next: shows("b", "c", "d"),
+    keeps: { bun: "2 3 5", psychoscript: "2 3 4" },
+  },
+  "a strict cell's": { before: "'use strict'", after: "let m = 3; m = m + 1; " + shows("m"), prints: "4", next: shows("m"), keeps: "4" },
 } satisfies Readonly<Record<string, Case>>
 
 /** Each case's three cells, each in its own session: with no await, with one its turn outlasts, and with one that outlasts it. */
@@ -76,25 +117,43 @@ const kernelOf = (engine: (typeof ENGINES)[number]) =>
     // A cell that ends in its turn has the bound a session's has: only the others are to outlast theirs.
     const whole = yield* start({ engine }, { others: SESSIONS })
     const bounded = yield* start({ engine, waitMs: WAIT_MS }, { registry, tools: [slow], others: SESSIONS })
-    const readOf = (kernel: typeof whole) => (code: string, session: string) => Effect.catch(kernel.call(code, { session }), (error) => Effect.succeed(error.message))
+    const readOf = (kernel: typeof whole) => (code: string, session: string) => Effect.catch(kernel.call(code, { session }), (error) => Effect.succeed("failed: " + error.message))
     const [inTurn, inBound] = [readOf(whole), readOf(bounded)]
-    const turnEndsIn = (code: string, session: string) =>
+    /** `beside` is what the session runs between the turn's end and the slow call's answer. */
+    const turnEndsIn = (code: string, session: string, beside: Effect.Effect<unknown> = Effect.void) =>
       Effect.gen(function* () {
         gate.now = yield* Deferred.make<void>()
         const answer = yield* inBound(code, session)
         const cell = Option.map(Option.fromNullishOr(/cont_\w+/.exec(answer)), ([id]) => id)
-        if (Option.isNone(cell)) return "its turn did not end first: " + answer
+        if (Option.isNone(cell)) return "failed: its turn did not end first: " + answer
+        yield* beside
         yield* Deferred.succeed(gate.now, void 0)
         const ended = yield* Effect.sync(() => settles.filter((each) => each.id === cell.value)).pipe(
           Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (found) => found.length > 0, times: 250 }),
         )
-        return Formatter.formatJson(ended)
+        return ended.filter((each) => each.outcome !== "succeeded").map(() => "failed: ").join("") + Formatter.formatJson(ended)
       })
     return { inTurn, inBound, turnEndsIn }
   })
 
-/** What `text` shows: its printed values, or itself when it printed none, so a failure names its cause. */
-const saidIn = (text: string) => Option.getOrElse(Option.liftPredicate(shownIn(text), (said) => said !== ""), () => text)
+/** What `text` shows: its marked values, a failure's own words, or nothing. */
+const saidIn = (text: string) => Option.getOrElse(Option.liftPredicate(shownIn(text), (said) => said !== "" || text.startsWith("failed: ")), () => NOTHING) || text
+const saidBy = (engine: (typeof ENGINES)[number], said: Said): string => {
+  if (Predicate.isString(said)) return said
+  return said[engine]
+}
+
+const LETS = "let n = 1; const read = () => n\nawait tools.slow({})\nn = n + 1; let late = 'mine'"
+/** A cell that runs on and the one its session runs meanwhile. A `var` or a function is the session's own on psychoscript, so only Bun's cell keeps those. */
+const SHARED = {
+  bun: {
+    first: "var v = 1; const readv = () => v; " + LETS + "\nv = v + 1\nfunction f() { return 'mine' }",
+    next: "let n = 'new'; const late = 'new'; var v = 'new'; function f() { return 'new' }",
+    reads: ["[read(), readv()]", "n", "late", "v", "f()"],
+    keeps: "2,2 2 mine 2 mine",
+  },
+  psychoscript: { first: LETS, next: "let n = 'new'; const late = 'new'", reads: ["read()", "n", "late"], keeps: "2 2 mine" },
+}
 
 describe.each(ENGINES)("what a cell declares after its turn's end (%s)", (engine) => {
   it.scopedLive("law: it reads as in a cell whose turn ends after it, and the next cell finds it as it was left", () =>
@@ -119,7 +178,17 @@ describe.each(ENGINES)("what a cell declares after its turn's end (%s)", (engine
           ] as const
         }),
       )
-      const all = Object.entries(CASES).map(([name, { prints, keeps }]) => [name, { noAwait: { prints, keeps }, inTurn: { prints, keeps }, pastTurn: { prints, keeps } }])
+      const all = Object.entries(CASES).map(([name, each]) => [name, { prints: saidBy(engine, each.prints), keeps: saidBy(engine, each.keeps) }] as const).map(([name, { prints, keeps }]) => [name, { noAwait: { prints, keeps }, inTurn: { prints, keeps }, pastTurn: { prints, keeps } }])
       expect(Object.fromEntries(ran)).toEqual(Object.fromEntries(all))
     }), 120_000)
+
+  it.scopedLive("law: a name the next cell declares too is that cell's, and the one that runs on keeps its own, in its functions as well", () =>
+    Effect.gen(function* () {
+      const { inBound, turnEndsIn } = yield* kernelOf(engine)
+      const own = SHARED[engine]
+      const session = sessionOf("pastTurn", 0)
+      const ended = yield* turnEndsIn(own.first + "\n" + shows(...own.reads), session, inBound(own.next, session))
+      expect(saidIn(ended)).toBe(own.keeps)
+      expect(saidIn(yield* inBound(shows(...own.reads.slice(1)), session))).toBe(own.reads.slice(1).map(() => "new").join(" "))
+    }), 60_000)
 })
