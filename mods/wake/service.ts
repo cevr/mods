@@ -10,7 +10,7 @@ import type { JobRecord, JobSpec, Launched } from "./job.ts"
 import type { Delivery } from "./job-event.ts"
 import type { Latch, Mark, Opened } from "./latch.ts"
 import type { Letter } from "./message.ts"
-import type { Handle } from "./handle.ts"
+import type { Handle, State } from "./handle.ts"
 import type { Batch, Check, Entry, Notice } from "./wake.ts"
 
 /** The host would not take the fire into the session; `gone` when the session no longer exists, `archived` when it is archived (nothing was admitted). */
@@ -32,7 +32,8 @@ export class BackstopRefused extends Schema.TaggedError<BackstopRefused>()("Back
  * - Notices go by their delivery id the same way.
  * - The registry's handles (handle.ts) go by their id beside the entries, apart from them: `handles` lists
  *   every handle that reads (each `version: 1`, with its owner), `writeHandle` replaces one whole,
- *   `removeHandle` forgets one, and removing none is no failure.
+ *   `removeHandle` forgets one, and removing none is no failure. `held` is the same handles as the registry's state,
+ *   which it reads several times for each call opened or settled: a read costs what changed since the last one.
  * - `nextEpoch` counts an instance of a server in a location: one more than the last one's there (1 for the
  *   first), kept with the handles, so a reload's instance outranks the one it replaced (registry.ts, H4).
  */
@@ -48,6 +49,7 @@ export class WakeStore extends Context.Service<
     readonly writeNotice: (notice: Notice) => Effect.Effect<void>
     readonly removeNotice: (delivery: string) => Effect.Effect<void>
     readonly handles: Effect.Effect<ReadonlyArray<Handle>>
+    readonly held: Effect.Effect<State>
     readonly writeHandle: (handle: Handle) => Effect.Effect<void>
     readonly removeHandle: (id: string) => Effect.Effect<void>
     readonly nextEpoch: (server: string, location: string) => Effect.Effect<number>

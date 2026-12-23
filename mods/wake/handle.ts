@@ -18,7 +18,7 @@
 //
 // Held trace for trace to the reference model of the run (kernel-wake `acceptance/reference.ts`).
 import type { Decider } from "@dotfiles/decider/decider"
-import { Array as Arr, DateTime, Effect, Match, Option, Order, Schema, Struct, type Types } from "effect"
+import { Array as Arr, DateTime, Effect, HashMap, HashSet, Match, Option, Order, Schema, Struct, type Types } from "effect"
 import type { Letter } from "./message.ts"
 import { dueOf, type Entry } from "./wake.ts"
 
@@ -144,8 +144,18 @@ export const Handle = Schema.Struct({
 })
 export type Handle = typeof Handle.Type
 
+/**
+ * The handles, and which of them each question must look at. A host keeps a handle until its session is deleted, so
+ * nearly all of them are at rest: told, handed on or stopped, with nothing left to change. No command and no read walks
+ * those; each asks for a group (`groupsOf`) and looks at its members. `put` and `dropped` alone change the handles, and
+ * keep the groups and `firstEnded` with them; the maps are persistent, so one change copies a path, not the history.
+ */
 export interface State {
-  readonly handles: ReadonlyMap<string, Handle>
+  readonly handles: HashMap.HashMap<string, Handle>
+  /** The ids in each group `groupsOf` names. */
+  readonly groups: HashMap.HashMap<string, HashSet.HashSet<string>>
+  /** Of each batch (`batchIn`), the first member by id whose turn has ended: the batch's cap runs from that end. */
+  readonly firstEnded: HashMap.HashMap<string, string>
   /** Sessions deleted: nothing of theirs is opened, settled into a letter or delivered again. */
   readonly gone: ReadonlySet<string>
 }
@@ -225,8 +235,8 @@ export type Event =
 // ── Deciding ──
 
 const sorted = (ids: Iterable<string>): ReadonlyArray<string> => Arr.sort(Arr.fromIterable(ids), Order.String)
-const all = (state: State): ReadonlyArray<Handle> => Arr.fromIterable(state.handles.values())
-const find = (state: State, id: string): Option.Option<Handle> => Option.fromNullishOr(state.handles.get(id))
+const all = (state: State): ReadonlyArray<Handle> => HashMap.toValues(state.handles)
+const find = (state: State, id: string): Option.Option<Handle> => HashMap.get(state.handles, id)
 const isOpen = (handle: Handle) => handle.phase._tag === "Open"
 const processesOf = (handle: Handle): ReadonlyArray<Process> => Option.getOrElse(Option.fromNullishOr(handle.processes), () => [])
 
@@ -234,19 +244,123 @@ const processesOf = (handle: Handle): ReadonlyArray<Process> => Option.getOrElse
 const owesReap = (handle: Handle) =>
   processesOf(handle).length > 0 && (handle.phase._tag === "Cancelled" || (handle.phase._tag === "Settled" && handle.phase.disposition === "lost"))
 
+// ── The groups ──
+
+/** The batch a call is in: the turn that left it running, then the cap that named it still running. None: no batch (H6). */
+const batchOf = (handle: Handle): Option.Option<string> =>
+  Option.map(Option.filter(Option.fromNullishOr(handle.turn), () => handle.kind === "call"), (turn) =>
+    Option.match(Option.fromNullishOr(handle.capped), { onNone: () => `${turn}`, onSome: (capped) => `${turn}@${capped.at}` }),
+  )
+
+/** A session's batch by its key (`batchOf`), among every session's. */
+const batchIn = (session: string, key: string) => `batch ${session} ${key}`
+
+/** Every handle something is still owed of, and the handles owed a reap, over every session. */
+const LIVE = "live"
+const REAP = "reap"
+const liveIn = (session: string) => `live ${session}`
+const everyIn = (session: string) => `session ${session}`
+/** The calls of a session whose turn has not ended yet. */
+const unendedIn = (session: string) => `unended ${session}`
+/** The open volatile handles of an owner. */
+const openBy = (owner: string) => `owner ${owner}`
+/** The handles a letter tells and is not known to have reached its session with, and those it named still running. */
+const letterBy = (delivery: string) => `letter ${delivery}`
+
+/** Whether anything is still owed of the handle: its end, its letter, its reap or its cap's letter. Any other is at rest. */
+const isLive = (handle: Handle) =>
+  isOpen(handle) || handle.phase._tag === "Settled" || handle.phase._tag === "Claimed" || owesReap(handle) || Option.exists(Option.fromNullishOr(handle.capped), (capped) => capped.state !== "sent")
+
+/** The groups the handle is in: all that is asked of many handles at once is asked of one of these. */
+const groupsOf = (handle: Handle): ReadonlyArray<string> => {
+  const groups = [everyIn(handle.session)]
+  if (isLive(handle)) groups.push(LIVE, liveIn(handle.session))
+  if (owesReap(handle)) groups.push(REAP)
+  if (isOpen(handle) && VOLATILE.has(handle.kind)) groups.push(openBy(handle.owner))
+  if (handle.phase._tag === "Claimed") groups.push(letterBy(handle.phase.delivery))
+  for (const capped of Option.toArray(Option.fromNullishOr(handle.capped))) groups.push(letterBy(capped.delivery))
+  for (const key of Option.toArray(batchOf(handle))) {
+    groups.push(batchIn(handle.session, key))
+    if (Option.isNone(Option.fromNullishOr(handle.ended))) groups.push(unendedIn(handle.session))
+  }
+  return Arr.dedupe(groups)
+}
+
+const idsIn = (groups: State["groups"], group: string): HashSet.HashSet<string> => Option.getOrElse(HashMap.get(groups, group), () => HashSet.empty<string>())
+
+/** The handles of `group`, by id. */
+const inGroup = (state: State, group: string): ReadonlyArray<Handle> => sorted(idsIn(state.groups, group)).flatMap((id) => Option.toArray(find(state, id)))
+
+const joined = (groups: State["groups"], group: string, id: string) => HashMap.set(groups, group, HashSet.add(idsIn(groups, group), id))
+
+const left = (groups: State["groups"], group: string, id: string) => {
+  const rest = HashSet.remove(idsIn(groups, group), id)
+  if (HashSet.size(rest) === 0) return HashMap.remove(groups, group)
+  return HashMap.set(groups, group, rest)
+}
+
+const hasEnded = (handle: Handle) => Option.isSome(Option.fromNullishOr(handle.ended))
+const batchGroupOf = (handle: Handle) => Option.map(batchOf(handle), (key) => batchIn(handle.session, key))
+
+/** `firstEnded` with `handle` counted in its batch. */
+const endedWith = (firstEnded: State["firstEnded"], handle: Handle): State["firstEnded"] =>
+  Option.match(Option.filter(batchGroupOf(handle), () => hasEnded(handle)), {
+    onNone: () => firstEnded,
+    onSome: (batch) => {
+      if (Option.exists(HashMap.get(firstEnded, batch), (first) => first <= handle.id)) return firstEnded
+      return HashMap.set(firstEnded, batch, handle.id)
+    },
+  })
+
+/** `state`, whose `batch` the handle `id` just left, with the batch's first ended member found again when it was that one. */
+const endedWithout = (state: State, batch: string, id: string): State => {
+  if (!Option.contains(HashMap.get(state.firstEnded, batch), id)) return state
+  return {
+    ...state,
+    firstEnded: Option.match(Arr.findFirst(inGroup(state, batch), hasEnded), {
+      onNone: () => HashMap.remove(state.firstEnded, batch),
+      onSome: (next) => HashMap.set(state.firstEnded, batch, next.id),
+    }),
+  }
+}
+
+/** The state with `handle` in place of the one it has by that id. */
+export const put = (state: State, handle: Handle): State => {
+  const before = find(state, handle.id)
+  if (Option.exists(before, (each) => each === handle)) return state
+  const from = Option.match(before, { onNone: (): ReadonlyArray<string> => [], onSome: groupsOf })
+  const to = groupsOf(handle)
+  let groups = state.groups
+  for (const group of from) if (!to.includes(group)) groups = left(groups, group, handle.id)
+  for (const group of to) if (!from.includes(group)) groups = joined(groups, group, handle.id)
+  const next: State = { handles: HashMap.set(state.handles, handle.id, handle), groups, firstEnded: endedWith(state.firstEnded, handle), gone: state.gone }
+  return Option.match(Option.filter(Option.flatMap(before, batchGroupOf), (batch) => !to.includes(batch)), { onNone: () => next, onSome: (batch) => endedWithout(next, batch, handle.id) })
+}
+
+/** The state without the handle `id`. */
+export const dropped = (state: State, id: string): State =>
+  Option.match(find(state, id), {
+    onNone: () => state,
+    onSome: (handle) => {
+      const groups = groupsOf(handle).reduce((all, group) => left(all, group, id), state.groups)
+      const next: State = { ...state, handles: HashMap.remove(state.handles, id), groups }
+      return Option.match(batchGroupOf(handle), { onNone: () => next, onSome: (batch) => endedWithout(next, batch, id) })
+    },
+  })
+
 /** A session's settled handles, each with its settle; a lost one waits until its processes are reaped. */
 const settledOf = (state: State, session: string) =>
-  Arr.flatMap(all(state), (handle) =>
-    Option.match(Option.filter(settledPhase(handle), () => handle.session === session && !owesReap(handle)), { onNone: () => [], onSome: (phase) => [{ id: handle.id, phase }] }),
+  Arr.flatMap(inGroup(state, liveIn(session)), (handle) =>
+    Option.match(Option.filter(settledPhase(handle), () => !owesReap(handle)), { onNone: () => [], onSome: (phase) => [{ id: handle.id, phase }] }),
   )
 
 /** Whether any handle is claimed under `delivery` and `also` holds of its phase. */
 const anyClaimed = (state: State, delivery: string, also: (phase: typeof Phase.cases.Claimed.Type) => boolean) =>
-  all(state).some((handle) => handle.phase._tag === "Claimed" && handle.phase.delivery === delivery && also(handle.phase))
+  inGroup(state, letterBy(delivery)).some((handle) => handle.phase._tag === "Claimed" && handle.phase.delivery === delivery && also(handle.phase))
 
 /** Whether any handle is named still running under `delivery` and `also` holds of that cap. */
 const anyCapped = (state: State, delivery: string, also: (capped: Capped) => boolean) =>
-  all(state).some((handle) => Option.exists(Option.fromNullishOr(handle.capped), (capped) => capped.delivery === delivery && also(capped)))
+  inGroup(state, letterBy(delivery)).some((handle) => Option.exists(Option.fromNullishOr(handle.capped), (capped) => capped.delivery === delivery && also(capped)))
 
 /** `event` when `holds`, else nothing. */
 const when = (holds: boolean, event: Event): ReadonlyArray<Event> => {
@@ -267,32 +381,40 @@ const settle = (state: State, command: typeof Settle.Type): ReadonlyArray<Event>
 
 // ── Batches (H12) ──
 
-/** The batch a call is in: the turn that left it running, then the cap that named it still running. None: no batch (H6). */
-const batchOf = (handle: Handle): Option.Option<string> =>
-  Option.map(Option.filter(Option.fromNullishOr(handle.turn), () => handle.kind === "call"), (turn) =>
-    Option.match(Option.fromNullishOr(handle.capped), { onNone: () => `${turn}`, onSome: (capped) => `${turn}@${capped.at}` }),
-  )
-
 /** Whether the handle is done for its batch: settled (its reap done), stopped or handed on. */
 const done = (handle: Handle) => !isOpen(handle) && !owesReap(handle)
+
+/** A batch something is owed of: its members at rest are done and told, so what is due is its live ones' alone. */
+interface Batch {
+  /** Its group (`batchIn`). */
+  readonly id: string
+  readonly members: ReadonlyArray<Handle>
+}
 
 /**
  * When a batch's cap passes: its turn's end plus the cap; none while the turn runs. The late ones a cap named still
  * running have no cap: they wake the session once more, when the last of them settles, or never (owner, 2026-12-20:
  * a batch costs at most two wakes, the cap letter and the final one).
  */
-const capOf = (members: ReadonlyArray<Handle>): Option.Option<number> =>
+const capOf = (state: State, batch: Batch): Option.Option<number> =>
   Option.map(
-    Option.filter(Arr.head(members.flatMap((member) => Option.toArray(Option.fromNullishOr(member.ended)))), () => members.every((member) => Option.isNone(Option.fromNullishOr(member.capped)))),
+    Option.filter(
+      Option.flatMap(Option.flatMap(HashMap.get(state.firstEnded, batch.id), (id) => find(state, id)), (first) => Option.fromNullishOr(first.ended)),
+      () => batch.members.every((member) => Option.isNone(Option.fromNullishOr(member.capped))),
+    ),
     (from) => from + CAP_MS,
   )
 
-/** A session's batches, each with its members: every call of one batch key. */
-const batchesOf = (state: State, session: string): ReadonlyArray<ReadonlyArray<Handle>> => {
+/** A session's batches with a live member, each with its live members. */
+const batchesOf = (state: State, session: string): ReadonlyArray<Batch> => {
   const batches = new Map<string, Array<Handle>>()
-  for (const handle of all(state))
-    for (const key of Option.toArray(Option.filter(batchOf(handle), () => handle.session === session))) batches.set(key, [...(batches.get(key) ?? []), handle])
-  return [...batches.values()]
+  for (const handle of inGroup(state, liveIn(session)))
+    for (const id of Option.toArray(batchGroupOf(handle))) {
+      const members = batches.get(id) ?? []
+      members.push(handle)
+      batches.set(id, members)
+    }
+  return [...batches].map(([id, members]) => ({ id, members }))
 }
 
 // ── Routine successes (H13) ──
@@ -319,8 +441,9 @@ const takenAt = (state: State, session: string, now: number, busy: boolean) => {
   const settledIds = new Set(settled.map((each) => each.id))
   const capped: Array<string> = []
   const told = new Set<string>()
-  for (const members of batchesOf(state, session)) {
-    const capPassed = Option.exists(capOf(members), (cap) => now >= cap)
+  for (const batch of batchesOf(state, session)) {
+    const { members } = batch
+    const capPassed = Option.exists(capOf(state, batch), (cap) => now >= cap)
     const whole = members.every(done)
     if (capPassed && !whole) for (const member of members) if (isOpen(member)) capped.push(member.id)
     // A running turn takes what settled so far (H9); an idle session is told only a whole batch, or at its cap.
@@ -361,31 +484,32 @@ const claim = (state: State, command: typeof Claim.Type): ReadonlyArray<Event> =
   ]
 }
 
-/** The ids of the handles `pick` takes, sorted. */
-const idsWhere = (state: State, pick: (handle: Handle) => boolean): ReadonlyArray<string> => sorted(all(state).filter(pick).map((handle) => handle.id))
+/** The ids of the handles of `group` that `pick` takes, sorted. */
+const idsWhere = (state: State, group: string, pick: (handle: Handle) => boolean): ReadonlyArray<string> =>
+  inGroup(state, group).flatMap((handle) => Arr.filter([handle.id], () => pick(handle)))
 
 /** Pure. The events a command records, `[]` when the state already is what it asks for. No command is refused. */
 const decide = (state: State, command: Command): ReadonlyArray<Event> =>
   Match.valueTags(command, {
-    Open: (open) => when(!state.gone.has(open.session) && !state.handles.has(open.id), Opened.make(Struct.omit(open, ["_tag"]))),
+    Open: (open) => when(!state.gone.has(open.session) && !HashMap.has(state.handles, open.id), Opened.make(Struct.omit(open, ["_tag"]))),
     Settle: (command) => settle(state, command),
     Claim: (command) => claim(state, command),
     End: ({ session, at }) => {
-      const ids = idsWhere(state, (handle) => handle.session === session && handle.kind === "call" && Option.isNone(Option.fromNullishOr(handle.ended)) && Option.exists(Option.fromNullishOr(handle.turn), (turn) => turn <= at))
+      const ids = idsWhere(state, unendedIn(session), (handle) => Option.exists(Option.fromNullishOr(handle.turn), (turn) => turn <= at))
       return when(ids.length > 0, TurnEnded.make({ ids, at }))
     },
     Delivered: ({ delivery }) => when(anyClaimed(state, delivery, () => true) || anyCapped(state, delivery, (capped) => capped.state !== "sent"), LetterDelivered.make({ delivery })),
     Park: ({ delivery }) => when(anyClaimed(state, delivery, (phase) => !phase.parked) || anyCapped(state, delivery, (capped) => capped.state === "owed"), LetterParked.make({ delivery })),
     Unpark: ({ session }) =>
       when(
-        all(state).some((handle) => handle.session === session && ((handle.phase._tag === "Claimed" && handle.phase.parked) || handle.capped?.state === "parked")),
+        inGroup(state, liveIn(session)).some((handle) => (handle.phase._tag === "Claimed" && handle.phase.parked) || handle.capped?.state === "parked"),
         LettersUnparked.make({ session }),
       ),
     Cancel: ({ id }) => when(Option.exists(find(state, id), isOpen), Cancelled.make({ id })),
-    Stopped: ({ session }) => idsWhere(state, (handle) => handle.session === session && isOpen(handle)).map((id) => Cancelled.make({ id })),
+    Stopped: ({ session }) => idsWhere(state, liveIn(session), isOpen).map((id) => Cancelled.make({ id })),
     // H4: the volatile work of THIS owner that was open is settled `lost`, once, and told. Every other handle is as it was.
     Retired: ({ owner, at }) =>
-      idsWhere(state, (handle) => isOpen(handle) && VOLATILE.has(handle.kind) && handle.owner === owner).map((id) => Settled.make({ id, disposition: "lost", at })),
+      idsWhere(state, openBy(owner), () => true).map((id) => Settled.make({ id, disposition: "lost", at })),
     Forget: ({ session }) => when(!state.gone.has(session), Forgotten.make({ session })),
     // Only an open call records a process, and a shell once.
     Track: ({ id, process }) =>
@@ -398,18 +522,11 @@ const decide = (state: State, command: Command): ReadonlyArray<Event> =>
 
 // ── Evolving ──
 
-/** The state with every handle `change` maps; one copy of the map for the event. */
-const changed = (state: State, change: (handle: Handle) => Handle): State => {
-  const handles = new Map(state.handles)
-  for (const handle of state.handles.values()) handles.set(handle.id, change(handle))
-  return { handles, gone: state.gone }
-}
-
 /** The state with handle `id` given `phase`, when it has one and `from` takes it. */
 const moved = (state: State, id: string, phase: (handle: Handle) => Option.Option<Phase>): State =>
   Option.match(Option.flatMap(find(state, id), (handle) => Option.map(phase(handle), (next): Handle => ({ ...handle, phase: next }))), {
     onNone: () => state,
-    onSome: (handle) => ({ handles: new Map(state.handles).set(id, handle), gone: state.gone }),
+    onSome: (handle) => put(state, handle),
   })
 
 const settledPhase = (handle: Handle): Option.Option<typeof Phase.cases.Settled.Type> =>
@@ -433,21 +550,42 @@ const whenClaimed = (handle: Handle, pick: (phase: typeof Phase.cases.Claimed.Ty
     Handed: () => handle,
   })
 
-const claimAll = (state: State, event: typeof Claimed.Type): State => {
-  const handles = new Map(state.handles)
-  for (const id of event.ids)
-    Option.map(Option.flatMap(find(state, id), (handle) => Option.map(settledPhase(handle), (phase) => ({ handle, phase }))), ({ handle, phase }) =>
-      handles.set(id, { ...handle, phase: Phase.cases.Claimed.make({ disposition: phase.disposition, at: phase.at, delivery: event.delivery, mode: event.mode, parked: false }) }),
-    )
-  return { handles, gone: state.gone }
-}
+const claimAll = (state: State, event: typeof Claimed.Type): State =>
+  event.ids.reduce(
+    (next, id) =>
+      moved(next, id, (handle) =>
+        Option.map(settledPhase(handle), (phase) => Phase.cases.Claimed.make({ disposition: phase.disposition, at: phase.at, delivery: event.delivery, mode: event.mode, parked: false })),
+      ),
+    state,
+  )
 
 /** What an `Opened` carries, without its tag. */
 const fieldsOf = (opened: typeof Opened.Type) => Struct.omit(opened, ["_tag"])
 
 /** The handle `id` as `change` makes it, when there is one. */
 const edited = (state: State, id: string, change: (handle: Handle) => Handle): State =>
-  Option.match(find(state, id), { onNone: () => state, onSome: (handle) => ({ handles: new Map(state.handles).set(id, change(handle)), gone: state.gone }) })
+  Option.match(find(state, id), { onNone: () => state, onSome: (handle) => put(state, change(handle)) })
+
+/** The handles an event can change, and no other: those it names, those its letter carries, those of its session. */
+export const touched = (state: State, event: Event): ReadonlyArray<string> =>
+  Match.valueTags(event, {
+    Opened: ({ id }) => [id],
+    Settled: ({ id }) => [id],
+    TurnEnded: ({ ids }) => ids,
+    CapPassed: ({ ids }) => ids,
+    Claimed: ({ ids }) => ids,
+    LetterDelivered: ({ delivery }) => sorted(idsIn(state.groups, letterBy(delivery))),
+    LetterParked: ({ delivery }) => sorted(idsIn(state.groups, letterBy(delivery))),
+    LettersUnparked: ({ session }) => sorted(idsIn(state.groups, liveIn(session))),
+    Cancelled: ({ id }) => [id],
+    Handed: ({ id }) => [id],
+    Forgotten: ({ session }) => sorted(idsIn(state.groups, everyIn(session))),
+    Tracked: ({ id }) => [id],
+    Reaped: ({ id }) => [id],
+  })
+
+/** The state with every handle `event` touches given what `change` makes of it. */
+const changed = (state: State, event: Event, change: (handle: Handle) => Handle): State => touched(state, event).reduce((next, id) => edited(next, id, change), state)
 
 /** The handle without its process record: it ended, was handed on, or was reaped. */
 const untracked = (handle: Handle): Handle => Struct.omit(handle, ["processes"])
@@ -459,10 +597,7 @@ const capState = (handle: Handle, pick: (capped: Capped) => boolean, next: Cappe
 /** Total. */
 const evolve = (state: State, event: Event): State =>
   Match.valueTags(event, {
-    Opened: (opened): State => ({
-      handles: new Map(state.handles).set(opened.id, { version: 1, ...fieldsOf(opened), phase: OPEN }),
-      gone: state.gone,
-    }),
+    Opened: (opened) => put(state, { version: 1, ...fieldsOf(opened), phase: OPEN }),
     // A call that ended by itself leaves its processes to whoever reports them (its tool, or the fork's job): no record stays.
     Settled: (settled) =>
       edited(moved(state, settled.id, () => Option.some(Phase.cases.Settled.make({ disposition: settled.disposition, at: settled.at }))), settled.id, (handle) => ({
@@ -477,33 +612,31 @@ const evolve = (state: State, event: Event): State =>
         state,
       ),
     Claimed: (claimed) => claimAll(state, claimed),
-    LetterDelivered: ({ delivery }) =>
-      changed(state, (handle) =>
+    LetterDelivered: (event) =>
+      changed(state, event, (handle) =>
         capState(
-          whenClaimed(handle, (phase) => phase.delivery === delivery, (phase) => Phase.cases.Delivered.make({ disposition: phase.disposition, at: phase.at, delivery, mode: phase.mode })),
-          (capped) => capped.delivery === delivery,
+          whenClaimed(handle, (phase) => phase.delivery === event.delivery, (phase) => Phase.cases.Delivered.make({ disposition: phase.disposition, at: phase.at, delivery: event.delivery, mode: phase.mode })),
+          (capped) => capped.delivery === event.delivery,
           "sent",
         ),
       ),
-    LetterParked: ({ delivery }) =>
-      changed(state, (handle) =>
-        capState(whenClaimed(handle, (phase) => phase.delivery === delivery, (phase) => ({ ...phase, parked: true })), (capped) => capped.delivery === delivery && capped.state === "owed", "parked"),
+    LetterParked: (event) =>
+      changed(state, event, (handle) =>
+        capState(whenClaimed(handle, (phase) => phase.delivery === event.delivery, (phase) => ({ ...phase, parked: true })), (capped) => capped.delivery === event.delivery && capped.state === "owed", "parked"),
       ),
-    LettersUnparked: ({ session }) =>
-      changed(state, (handle) =>
-        capState(whenClaimed(handle, () => handle.session === session, (phase) => ({ ...phase, parked: false })), (capped) => handle.session === session && capped.state === "parked", "owed"),
+    LettersUnparked: (event) =>
+      changed(state, event, (handle) =>
+        capState(whenClaimed(handle, () => handle.session === event.session, (phase) => ({ ...phase, parked: false })), (capped) => handle.session === event.session && capped.state === "parked", "owed"),
       ),
     Cancelled: ({ id }) => moved(state, id, () => Option.some(CANCELLED)),
     Handed: ({ id, to }) => edited(moved(state, id, () => Option.some(Phase.cases.Handed.make({ to }))), id, untracked),
     Tracked: ({ id, process }) => edited(state, id, (handle) => ({ ...handle, processes: [...processesOf(handle), process] })),
     Reaped: ({ id, outcome }) => edited(state, id, (handle) => ({ ...untracked(handle), reaped: outcome })),
-    Forgotten: ({ session }): State => ({
-      handles: new Map(Arr.filter(Arr.fromIterable(state.handles), ([, handle]) => handle.session !== session)),
-      gone: new Set(state.gone).add(session),
-    }),
+    // The last by id first: the member a batch's cap runs from leaves after the others, so it is looked for once.
+    Forgotten: (event) => ({ ...touched(state, event).toReversed().reduce(dropped, state), gone: new Set(state.gone).add(event.session) }),
   })
 
-export const initial: State = { handles: new Map(), gone: new Set() }
+export const initial: State = { handles: HashMap.empty(), groups: HashMap.empty(), firstEnded: HashMap.empty(), gone: new Set() }
 
 export const Handles: Decider<State, Command, Event> = {
   initial,
@@ -511,8 +644,33 @@ export const Handles: Decider<State, Command, Event> = {
   evolve,
 }
 
-/** The state the stored handles make: what an instance reads at its start. Deleted sessions are not kept: a deleted session has no handle left. */
-export const stateOf = (handles: ReadonlyArray<Handle>): State => ({ handles: new Map(handles.map((handle) => [handle.id, handle])), gone: new Set() })
+/** The state the stored handles make, in one walk of them: what a store's first read gives. Deleted sessions are not kept: a deleted session has no handle left. */
+export const stateOf = (handles: ReadonlyArray<Handle>): State => {
+  const byId = new Map(handles.map((handle) => [handle.id, handle]))
+  const groups = new Map<string, Array<string>>()
+  const firstEnded = new Map<string, string>()
+  for (const handle of byId.values()) {
+    for (const group of groupsOf(handle)) {
+      const ids = groups.get(group) ?? []
+      ids.push(handle.id)
+      groups.set(group, ids)
+    }
+    for (const batch of Option.toArray(Option.filter(batchGroupOf(handle), () => hasEnded(handle))))
+      if ((firstEnded.get(batch) ?? handle.id) >= handle.id) firstEnded.set(batch, handle.id)
+  }
+  return {
+    handles: HashMap.fromIterable(byId),
+    groups: HashMap.fromIterable([...groups].map(([group, ids]) => [group, HashSet.fromIterable(ids)] as const)),
+    firstEnded: HashMap.fromIterable(firstEnded),
+    gone: new Set(),
+  }
+}
+
+/** The handle `id`, when it is held. */
+export const handleIn: (state: State, id: string) => Option.Option<Handle> = find
+
+/** Every handle of the session, by id. */
+export const handlesOf = (state: State, session: string): ReadonlyArray<Handle> => inGroup(state, everyIn(session))
 
 // ── Reading ──
 
@@ -538,16 +696,18 @@ export interface Owed {
   readonly ids: ReadonlyArray<string>
 }
 
-export const owed = (state: State): ReadonlyArray<Owed> => {
+/** Every letter owed a send, or those of `session` alone. */
+export const owed = (state: State, session: Option.Option<string> = Option.none()): ReadonlyArray<Owed> => {
+  const live = inGroup(state, Option.match(session, { onNone: () => LIVE, onSome: liveIn }))
   const letters = new Map<string, { readonly session: string; readonly mode: Mode; readonly ids: Array<string> }>()
-  for (const handle of state.handles.values())
+  for (const handle of live)
     if (handle.phase._tag === "Claimed" && !handle.phase.parked) {
       const letter = letters.get(handle.phase.delivery) ?? { session: handle.session, mode: handle.phase.mode, ids: [] }
       letter.ids.push(handle.id)
       letters.set(handle.phase.delivery, letter)
     }
   // A cap letter is owed until it is sent, also when every call it names settled since and none is claimed under it.
-  for (const handle of state.handles.values())
+  for (const handle of live)
     for (const capped of Option.toArray(Option.filter(Option.fromNullishOr(handle.capped), (each) => each.state === "owed")))
       if (!letters.has(capped.delivery)) letters.set(capped.delivery, { session: handle.session, mode: capped.mode, ids: [] })
   return sorted(letters.keys()).flatMap((delivery) =>
@@ -560,21 +720,19 @@ export const owed = (state: State): ReadonlyArray<Owed> => {
 
 /** The handles whose processes are owed a reap (lost or cancelled while they held some), each with them. */
 export const owedReaps = (state: State): ReadonlyArray<{ readonly id: string; readonly processes: ReadonlyArray<Process> }> =>
-  all(state)
-    .filter(owesReap)
-    .map((handle) => ({ id: handle.id, processes: processesOf(handle) }))
+  inGroup(state, REAP).map((handle) => ({ id: handle.id, processes: processesOf(handle) }))
 
 /** The open calls of `session` that ran `command` (their note), with when each started: those a new shell may belong to. */
 export const openRunning = (state: State, session: string, command: string): ReadonlyArray<{ readonly id: string; readonly startedAt: number; readonly shells: ReadonlyArray<string> }> =>
-  all(state)
+  inGroup(state, liveIn(session))
     .values()
-    .filter((handle) => isOpen(handle) && handle.kind === "call" && handle.session === session && handle.note === command)
+    .filter((handle) => isOpen(handle) && handle.kind === "call" && handle.note === command)
     .map((handle) => ({ id: handle.id, startedAt: Option.getOrElse(Option.fromNullishOr(handle.startedAt), () => 0), shells: processesOf(handle).map((each) => each.shell) }))
     .toArray()
 
-/** The owners that hold open volatile work, over EVERY session: what an instance checks at its start, each against the host's liveness (H4). */
-export const openOwners = (state: State): ReadonlyArray<string> =>
-  sorted(new Set(all(state).filter((handle) => isOpen(handle) && VOLATILE.has(handle.kind)).map((handle) => handle.owner)))
+/** The owners that hold open volatile work, over EVERY session, or `session`'s alone: what an instance checks at its start, each against the host's liveness (H4). */
+export const openOwners = (state: State, session: Option.Option<string> = Option.none()): ReadonlyArray<string> =>
+  sorted(new Set(inGroup(state, Option.match(session, { onNone: () => LIVE, onSome: liveIn })).filter((handle) => isOpen(handle) && VOLATILE.has(handle.kind)).map((handle) => handle.owner)))
 
 /**
  * When an idle session's next letter is due: a routine success at once (H13); outside a batch, the first settle plus
@@ -588,8 +746,9 @@ export const dueAt = (state: State, session: string): Option.Option<number> => {
     onEmpty: () => [],
     onNonEmpty: (items) => [Math.min(...items.map((each) => each.phase.at)) + Arr.filter([WINDOW_MS], () => !items.every((each) => each.phase.disposition === "declined")).reduce((a, b) => a + b, 0)],
   })
-  const batchDue = batchesOf(state, session).flatMap((members) => {
-    if (!members.every(done)) return [...Option.toArray(capOf(members)), ...members.filter(rides).flatMap((member) => Option.toArray(Option.fromUndefinedOr(settledAt.get(member.id))))]
+  const batchDue = batchesOf(state, session).flatMap((batch) => {
+    const { members } = batch
+    if (!members.every(done)) return [...Option.toArray(capOf(state, batch)), ...members.filter(rides).flatMap((member) => Option.toArray(Option.fromUndefinedOr(settledAt.get(member.id))))]
     return members.flatMap((member) => Option.toArray(Option.fromUndefinedOr(settledAt.get(member.id))))
   })
   return Arr.match([...looseDue, ...riding.map((each) => each.phase.at), ...batchDue], { onEmpty: () => Option.none(), onNonEmpty: (times) => Option.some(Math.min(...times)) })
@@ -597,15 +756,15 @@ export const dueAt = (state: State, session: string): Option.Option<number> => {
 
 /** The sessions a letter will be due for: an instance's start, and a turn's end, set each one's timer. */
 export const pendingSessions = (state: State): ReadonlyArray<string> =>
-  sorted(new Set(all(state).map((handle) => handle.session))).filter((session) => !state.gone.has(session) && Option.isSome(dueAt(state, session)))
+  sorted(new Set(inGroup(state, LIVE).map((handle) => handle.session))).filter((session) => !state.gone.has(session) && Option.isSome(dueAt(state, session)))
 
 /** The sessions whose letters are parked: an instance's start owes each an `Unpark`. */
 export const parkedSessions = (state: State): ReadonlyArray<string> =>
-  sorted(new Set(all(state).filter((handle) => handle.phase._tag === "Claimed" && handle.phase.parked).map((handle) => handle.session)))
+  sorted(new Set(inGroup(state, LIVE).filter((handle) => handle.phase._tag === "Claimed" && handle.phase.parked).map((handle) => handle.session)))
 
 /** The sessions that hold settled handles no letter took yet: a start claims each. */
 export const unclaimedSessions = (state: State): ReadonlyArray<string> =>
-  sorted(new Set(all(state).filter((handle) => handle.phase._tag === "Settled").map((handle) => handle.session)))
+  sorted(new Set(inGroup(state, LIVE).filter((handle) => handle.phase._tag === "Settled").map((handle) => handle.session)))
 
 // ── The letter ──
 
@@ -774,13 +933,12 @@ export const letterOf = (handles: ReadonlyArray<Told>, beside: Beside = NOTHING_
 
 /** What the letter `letter` names beside the handles it tells (H12): read from the state at its send. */
 export const besideOf = (state: State, letter: Owed): Beside => {
-  const ours = all(state).filter((handle) => handle.session === letter.session)
-  const cappedHere = ours.filter((handle) => handle.capped?.delivery === letter.delivery)
+  const cappedHere = inGroup(state, letterBy(letter.delivery)).filter((handle) => handle.session === letter.session && handle.capped?.delivery === letter.delivery)
   const keys = new Set([
     ...letter.ids.flatMap((id) => Option.toArray(Option.flatMap(find(state, id), batchOf))),
     ...cappedHere.flatMap((handle) => Option.toArray(Option.map(Option.fromNullishOr(handle.capped), (capped) => capped.from))),
   ])
-  const members = ours.filter((handle) => Option.exists(batchOf(handle), (key) => keys.has(key)))
+  const members = [...keys].flatMap((key) => inGroup(state, batchIn(letter.session, key)))
   const toldElsewhere = (handle: Handle) =>
     Match.valueTags(handle.phase, {
       Claimed: (phase) => Option.liftPredicate({ id: handle.id, disposition: phase.disposition }, () => phase.delivery !== letter.delivery),
@@ -791,9 +949,9 @@ export const besideOf = (state: State, letter: Owed): Beside => {
       Handed: () => Option.none(),
     })
   return {
-    running: cappedHere.filter(isOpen).map((handle) => ({ id: handle.id, kind: handle.kind, ...Struct.pick(handle, ["tool", "note", "startedAt"]) })),
+    running: cappedHere.values().filter(isOpen).map((handle) => ({ id: handle.id, kind: handle.kind, ...Struct.pick(handle, ["tool", "note", "startedAt"]) })).toArray(),
     before: Arr.sort(members.flatMap((handle) => Option.toArray(toldElsewhere(handle))), Order.mapInput(Order.String, (told: { readonly id: string }) => told.id)),
-    stopped: sorted(members.filter((handle) => handle.phase._tag === "Cancelled").map((handle) => handle.id)),
+    stopped: sorted(members.values().filter((handle) => handle.phase._tag === "Cancelled").map((handle) => handle.id)),
   }
 }
 

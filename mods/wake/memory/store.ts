@@ -1,7 +1,7 @@
 // Entries, notices, batches and the registry's handles held in memory, and ids whose
 // stored entry no longer reads. The model's tests and the plugin's seam test use it.
-import { Effect, Layer } from "effect"
-import type { Handle } from "../handle.ts"
+import { Effect, HashMap, Layer, Option } from "effect"
+import { dropped, type Handle, handleIn, initial, put, type State } from "../handle.ts"
 import { WakeStore } from "../service.ts"
 import type { Batch, Entry, Notice } from "../wake.ts"
 
@@ -20,10 +20,17 @@ export interface MemoryWakes {
 
 export const empty = (): MemoryWakes => ({ entries: new Map(), notices: new Map(), broken: new Set(), handles: new Map(), epochs: new Map(), batches: new Map() })
 
+/** `state` caught up with `handles`, which a test may also have written to directly: only the handles that differ are looked at. */
+const caughtUp = (state: State, handles: ReadonlyMap<string, Handle>): State => {
+  const kept = [...HashMap.keys(state.handles)].filter((id) => !handles.has(id)).reduce(dropped, state)
+  return [...handles.values()].filter((handle) => !Option.exists(handleIn(kept, handle.id), (each) => each === handle)).reduce(put, kept)
+}
+
 export const layer = (memory: MemoryWakes) => {
   const handles = memory.handles ?? new Map<string, Handle>()
   const epochs = memory.epochs ?? new Map<string, number>()
   const batches = memory.batches ?? new Map<string, Batch>()
+  let state = initial
   return Layer.succeed(WakeStore, {
     entries: Effect.sync(() => [...memory.entries.values()]),
     ids: Effect.sync(() => [...new Set([...memory.entries.keys(), ...memory.broken])]),
@@ -42,6 +49,7 @@ export const layer = (memory: MemoryWakes) => {
     writeNotice: (notice) => Effect.sync(() => void memory.notices.set(notice.delivery, notice)),
     removeNotice: (delivery) => Effect.sync(() => void memory.notices.delete(delivery)),
     handles: Effect.sync(() => [...handles.values()]),
+    held: Effect.sync(() => (state = caughtUp(state, handles))),
     writeHandle: (handle) => Effect.sync(() => void handles.set(handle.id, handle)),
     removeHandle: (id) => Effect.sync(() => void handles.delete(id)),
     nextEpoch: (server, location) =>

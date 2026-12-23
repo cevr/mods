@@ -23,7 +23,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Array as Arr, Clock, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { WakeStore } from "../service.ts"
-import { Handle } from "../handle.ts"
+import { dropped, Handle, put, type State, stateOf } from "../handle.ts"
 import { Batch, Entry, Notice } from "../wake.ts"
 
 /** The plugin's storage, as the plugin context provides it. */
@@ -95,6 +95,8 @@ const rowsOf = <A>(prefix: string, decode: (stored: Option.Option<unknown>) => O
       if (!values.has(key)) order.sorted = Option.none()
       values.set(key, decode(stored))
     },
+    /** What `key` holds, decoded; none when it is not there or does not read. */
+    value: (key: string): Option.Option<A> => Option.flatten(Option.fromUndefinedOr(values.get(key))),
     /** Every key with its decoded value, in key order. */
     rows: (): ReadonlyArray<readonly [string, Option.Option<A>]> => {
       const sorted = Option.getOrElse(order.sorted, () => [...values.keys()].sort())
@@ -131,8 +133,16 @@ export const layer = (storage: Storage) =>
       const handles = rowsOf(HANDLE, (stored) => Option.flatMap(stored, decodeHandle))
       const batches = rowsOf(BATCH, (stored) => Option.flatMap(stored, decodeBatch))
       const kinds = [entries, notices, handles, batches]
+      /** The kept handles as the registry's state: made in one walk after a whole read, then moved on by each key taken. */
+      const kept = { state: Option.none<State>() }
       const take = (key: string, stored: Option.Option<unknown>) => {
         for (const kind of kinds) if (key.startsWith(kind.prefix)) kind.take(key, stored)
+        if (key.startsWith(HANDLE)) kept.state = Option.map(kept.state, (state) => Option.match(handles.value(key), { onNone: () => dropped(state, key.slice(HANDLE.length)), onSome: (handle) => put(state, handle) }))
+      }
+      const stateNow = () => {
+        const state = Option.getOrElse(kept.state, () => stateOf(handles.rows().flatMap(([, value]) => Option.toArray(value))))
+        kept.state = Option.some(state)
+        return state
       }
       /** The kept copy: loaded, the stamp's rev it holds every change through, and when it was last read whole. */
       const copy = { loaded: false, rev: 0, at: 0 }
@@ -155,24 +165,24 @@ export const layer = (storage: Storage) =>
           }
           const at = yield* Clock.currentTimeMillis
           Object.assign(copy, { loaded: true, rev: stamp.rev, at })
+          kept.state = Option.none()
           yield* Effect.logInfo(`wake store: read whole (${why}): ${read.rows} rows, ${read.bytes} bytes, ${at - started} ms`)
         })
 
       /** Bring the kept copy up to the stamp: by the keys changed since, or whole when it cannot follow them. */
-      const sync = lock.withPermits(1)(
-        Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis
-          if (!copy.loaded) return yield* load("first read")
-          if (now - copy.at >= RECONCILE_MS) return yield* load("reconcile")
-          const stamp = yield* stampNow
-          if (stamp.rev === copy.rev) return
-          const since = stamp.recent.filter((change) => change.n > copy.rev)
-          const follows = stamp.rev > copy.rev && since.length === stamp.rev - copy.rev
-          if (!follows) return yield* load(Option.match(Option.liftPredicate(stamp.rev, (rev) => rev < copy.rev), { onNone: () => "too far behind", onSome: () => "stamp went back" }))
-          for (const key of Arr.dedupe(since.map((change) => change.key))) take(key, yield* valueOf(key))
-          copy.rev = stamp.rev
-        }),
-      )
+      const caughtUp = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        if (!copy.loaded) return yield* load("first read")
+        if (now - copy.at >= RECONCILE_MS) return yield* load("reconcile")
+        const stamp = yield* stampNow
+        if (stamp.rev === copy.rev) return
+        const since = stamp.recent.filter((change) => change.n > copy.rev)
+        const follows = stamp.rev > copy.rev && since.length === stamp.rev - copy.rev
+        if (!follows) return yield* load(Option.match(Option.liftPredicate(stamp.rev, (rev) => rev < copy.rev), { onNone: () => "too far behind", onSome: () => "stamp went back" }))
+        for (const key of Arr.dedupe(since.map((change) => change.key))) take(key, yield* valueOf(key))
+        copy.rev = stamp.rev
+      })
+      const sync = lock.withPermits(1)(caughtUp)
 
       /** Forget the kept copy: the next list reads whole. */
       const forget = lock.withPermits(1)(Effect.sync(() => void (copy.loaded = false)))
@@ -230,6 +240,10 @@ export const layer = (storage: Storage) =>
         writeNotice: (notice) => change(`${NOTICE}${notice.delivery}`, Option.some(encodeNotice(notice))),
         removeNotice: (delivery) => change(`${NOTICE}${delivery}`, Option.none()),
         handles: readable(handles, (stored) => Option.flatMap(stored, decodeHandle)),
+        held: Option.match(setIf, {
+          onNone: () => Effect.map(all(HANDLE), (found) => stateOf(found.flatMap(([, stored]) => Option.toArray(Option.flatMap(stored, decodeHandle))))),
+          onSome: () => lock.withPermits(1)(Effect.andThen(caughtUp, Effect.sync(stateNow))),
+        }),
         writeHandle: (handle) => change(`${HANDLE}${handle.id}`, Option.some(encodeHandle(handle))),
         removeHandle: (id) => change(`${HANDLE}${id}`, Option.none()),
         batches: readable(batches, (stored) => Option.flatMap(stored, decodeBatch)),
