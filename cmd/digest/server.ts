@@ -29,8 +29,9 @@
  *   key closes every tailnet source to "paired", reads and writes, until it is keyed.
  *   (members.ts: who his devices are, read again with the tailnet every RECHECK.)
  * - `name` (digest.name): this host as the page labels its projects, default `this host`.
- * - `peers` (digest.peers): the other hosts whose projects the page shows beside its own, `[{ name, host }]`: `host`
- *   is an agent host's name, found only as the device the device store keys for it (peers.ts). Default none. Their
+ * - `peers` (digest.peers): the other hosts whose projects the page shows beside its own, `[{ name, host, port? }]`: `host`
+ *   is an agent host's name, found only as the device the device store keys for it (peers.ts), `port` its page's where
+ *   that is not this page's own (a further user's server on that host). Default none. Their
  *   pages may write here cross-origin, tokenless, under this host's own policy (policy.ts, the tailnet listener only).
  *
  * `GET /health` answers the health line (`@dotfiles/opencode-digest/health`), which the installer logs.
