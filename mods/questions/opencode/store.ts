@@ -33,13 +33,13 @@
 // `sheets` answers from memory. Every write of a sheet also counts itself in the
 // key `changes`, which names the last RECENT sessions written, so a reader of
 // every sheet (the tray, twice a second in each terminal) reads that one key, and
-// then only the sheets written since it last looked: whoever wrote them, another
-// directory's copy or another server. `read` stays a read of the stored sheet: a
+// then only the sheets written since it last looked, whoever wrote them (another
+// directory's copy, another server), and those with a question open. `read` stays a read of the stored sheet: a
 // decision is made on that.
 import type { Plugin } from "@opencode/plugin/effect"
-import { Array as Arr, Effect, Layer, Option, Predicate, Record as Rec, Schema, Semaphore } from "effect"
+import { Array as Arr, Effect, Layer, Match, Option, Predicate, Record as Rec, Schema, Semaphore } from "effect"
 import type { Ancestry } from "../ancestry.ts"
-import { EMPTY, type Kept, type Row, Sheet } from "../question.ts"
+import { EMPTY, type Kept, openOf, type Row, Sheet } from "../question.ts"
 import { QuestionStore, QuestionsUnreadable } from "../service.ts"
 
 /** The plugin's storage, as the plugin context provides it. `set` is optional for older stand-ins. */
@@ -84,6 +84,7 @@ type ReaskSidecar = typeof ReaskSidecar.Type
 const decode = Schema.decodeUnknownEffect(Sheet)
 const decodeReask = Schema.decodeUnknownEffect(ReaskSidecar)
 const decodeChanges = Schema.decodeUnknownOption(Changes)
+const NEVER: typeof Changes.Type = { rev: 0, recent: [] }
 const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number }))
 
 /** An ancestry's JSON, with no `undefined` left in. */
@@ -232,25 +233,28 @@ const jsonOf = (sheet: Sheet, rev: number): Schema.Json => {
 }
 
 export const layer = (storage: Storage) => {
-  const changes = Effect.map(storage.get(CHANGES), (value) => Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(value), decodeChanges), () => ({ rev: 0, recent: [] })))
+  /** The kept count; none before the first write. */
+  const changes = Effect.map(storage.get(CHANGES), (value) =>
+    Option.map(Option.fromUndefinedOr(value), (stored) => Option.getOrElse(decodeChanges(stored), () => NEVER)))
   /** Count a write of `sessionID`'s sheet, after it: a reader that sees the count sees the write. */
   const changed = (sessionID: string) =>
     Effect.gen(function* () {
       while (true) {
-        const { rev, recent } = yield* changes
+        const before = yield* changes
+        const { rev, recent } = Option.getOrElse(before, () => NEVER)
         const next = { rev: rev + 1, recent: [...recent, sessionID].slice(-RECENT) }
-        if (yield* rev === 0 ? storage.setIf(CHANGES, next) : storage.setIf(CHANGES, next, rev)) return
+        if (yield* Option.match(before, { onNone: () => storage.setIf(CHANGES, next), onSome: () => storage.setIf(CHANGES, next, rev) })) return
         yield* Effect.yieldNow
       }
     })
   const sessions = Effect.gen(function* () {
     const found: Array<string> = []
-    let after: string | undefined
+    let after = Option.none<string>()
     do {
-      const page = yield* storage.scan({ prefix: PREFIX, ...(after === undefined ? {} : { after }), limit: PAGE })
+      const page = yield* storage.scan({ prefix: PREFIX, ...Option.match(after, { onNone: () => ({}), onSome: (key) => ({ after: key }) }), limit: PAGE })
       for (const entry of page.entries) found.push(entry.key.slice(PREFIX.length))
-      after = page.next
-    } while (after !== undefined)
+      after = Option.fromUndefinedOr(page.next)
+    } while (Option.isSome(after))
     return found
   })
   const read = (sessionID: string): Effect.Effect<Sheet, QuestionsUnreadable> =>
@@ -268,7 +272,7 @@ export const layer = (storage: Storage) => {
   /** The sheets that read, by session, as of the write counted `rev`; -1: none read yet. */
   const seen = { rev: -1, sheets: new Map<string, Sheet>() }
   const looking = Semaphore.makeUnsafe(1)
-  return Layer.succeed(QuestionStore, {
+  return Layer.succeed(QuestionStore, QuestionStore.of({
     read,
     writeIf: (sessionID, sheet, rev) =>
       Effect.gen(function* () {
@@ -296,17 +300,22 @@ export const layer = (storage: Storage) => {
         yield* writeReask(storage, sessionID, reaskRowsOf(sheet))
         yield* changed(sessionID)
       }).pipe(Effect.uninterruptible),
-    remove: (sessionID) => 
+    remove: (sessionID) =>
       storage.remove(keyOf(sessionID)).pipe(Effect.andThen(storage.remove(reaskKeyOf(sessionID))), Effect.andThen(changed(sessionID)), Effect.uninterruptible),
     sessions,
     sheets: Semaphore.withPermit(
       looking,
       Effect.gen(function* () {
-        const now = yield* changes
+        const now = Option.getOrElse(yield* changes, () => NEVER)
         const since = now.rev - seen.rev
-        if (since === 0) return [...seen.sheets]
         const listed = seen.rev < 0 || since < 0 || since > now.recent.length
-        const written = listed ? yield* sessions : Arr.dedupe(now.recent.slice(-since))
+        // A sheet with a question still open is read each time, and they are few: an older build that shares the storage
+        // answers it, or asks beside it, and counts nothing.
+        const open = [...seen.sheets].flatMap(([sessionID, sheet]) => Arr.filter([sessionID], () => openOf(sheet.rows).length > 0))
+        const written = yield* Match.value(listed).pipe(
+          Match.when(true, () => sessions),
+          Match.orElse(() => Effect.succeed(Arr.dedupe([...open, ...now.recent.slice(now.recent.length - since)]))),
+        )
         const found = yield* Effect.forEach(written, (sessionID) => Effect.map(Effect.option(read(sessionID)), (sheet) => [sessionID, sheet] as const))
         if (listed) seen.sheets.clear()
         for (const [sessionID, sheet] of found)
@@ -318,7 +327,7 @@ export const layer = (storage: Storage) => {
         return [...seen.sheets]
       }),
     ),
-  })
+  }))
 }
 
 /** A fork whose storage has no `setIf` (older than this plugin): the plugin does not start, and says why. */

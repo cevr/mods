@@ -761,7 +761,7 @@
     "mods/questions/opencode/family.ts": {"effect/noAs":1,"effect/noConditionalEmptyObjectSpread":3,"effect/noNullish":4,"effect/noTernary":3,"effect/preferServiceOf":1},
     "mods/questions/opencode/form.ts": {"effect/noTernary":1},
     "mods/questions/opencode/store.test.ts": {"effect/noAsyncFunction":6,"effect/noConditionalEmptyObjectSpread":1,"effect/noEffectRunInTests":3,"effect/noGlobals":1,"effect/noNullish":4,"effect/noTernary":1},
-    "mods/questions/opencode/store.ts": {"effect/noConditionalEmptyObjectSpread":1,"effect/noKnownValueWidening":1,"effect/noNullish":8,"effect/noTernary":2,"effect/preferServiceOf":1},
+    "mods/questions/opencode/store.ts": {"effect/noKnownValueWidening":1,"effect/noNullish":5,"effect/noTernary":1},
     "mods/questions/question.test.ts": {"effect/noEffectRunInTests":18,"effect/noPromiseChainsInTests":18},
     "mods/questions/question.ts": {"effect/noConditionalEmptyObjectSpread":3,"effect/noNullish":15,"effect/noTernary":10,"effect/noUnsafeDictionaryType":1,"effect/preferMatchTagsExhaustive":2},
     "mods/questions/reading.test.ts": {"effect/noNullish":1},

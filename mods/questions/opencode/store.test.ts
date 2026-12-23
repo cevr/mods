@@ -2,11 +2,14 @@
 // its scans one key at a time, as the host's key-value table pages by `next`.
 import { expect, test } from "bun:test"
 import { Context, Effect, Equal, Layer, Option, Schema } from "effect"
+import { it } from "effect-bun-test"
 import { simulationTest } from "../../../sim/seed.ts"
 import { storeLaws } from "../laws.ts"
+import { Row } from "../question.ts"
 import { QuestionStore } from "../service.ts"
 import { keyOf, layer, reaskKeyOf, type Storage } from "./store.ts"
 
+const decodeRow = Schema.decodeUnknownSync(Row)
 const decodeRev = Schema.decodeUnknownOption(Schema.Struct({ rev: Schema.Number }))
 
 const storage = (entries: Map<string, Schema.Json>): Storage => ({
@@ -157,21 +160,22 @@ simulationTest(
 
 // The tray's poll (server-reads-follow-events-not-timers): it asks for every sheet twice a second in each terminal,
 // and a sheet nobody wrote since is not read again, however many there are.
-test("every sheet, asked for again, costs one read; after a write by any copy, that sheet's reads and one more", async () => {
-  const measured = async (asked: number) => {
-    const entries = new Map<string, Schema.Json>()
-    const calls = { get: 0, scan: 0 }
-    const under = storage(entries)
-    const counted: Storage = {
-      ...under,
-      get: (key) => Effect.suspend(() => (calls.get++, under.get(key))),
-      scan: (options) => Effect.suspend(() => (calls.scan++, under.scan(options))),
-    }
-    const open = () => Effect.map(Layer.build(layer(counted)), Context.get(QuestionStore))
-    const sheetOf = (sessionID: string, question: string) => ({ next: 2, rows: [{ id: "q1", sessionID, question, header: undefined, options: [], assume: "a", askedAt: 1 }] })
-    return await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+it.effect("every sheet, asked for again, costs one read, and each one with a question open two; after a write by any copy, that sheet's reads more", () => {
+  const measured = (asked: number) =>
+    Effect.scoped(Effect.gen(function* () {
+      const calls = { get: 0, scan: 0 }
+      const under = storage(new Map<string, Schema.Json>())
+      const counted: Storage = {
+        ...under,
+        get: (key) => Effect.suspend(() => (calls.get++, under.get(key))),
+        scan: (options) => Effect.suspend(() => (calls.scan++, under.scan(options))),
+      }
+      const open = () => Effect.map(Layer.build(layer(counted)), Context.get(QuestionStore))
       const [reader, writer] = [yield* open(), yield* open()]
-      for (let index = 0; index < asked; index++) yield* writer.writeIf(`ses_${index}`, sheetOf(`ses_${index}`, "Port?"), Option.none())
+      const row = (question: string) => decodeRow({ id: "q1", sessionID: "ses_0", question, options: [], assume: "a", askedAt: 1 })
+      // One question is open; every other sheet is an ended child's, closed.
+      yield* writer.writeIf("ses_0", { next: 2, rows: [row("Port?")] }, Option.none())
+      for (let index = 1; index < asked; index++) yield* writer.writeIf(`ses_${index}`, { next: 2, rows: [] }, Option.none())
       const cost = Effect.fn("cost")(function* (sheets: number) {
         Object.assign(calls, { get: 0, scan: 0 })
         const found = new Map(yield* reader.sheets)
@@ -183,17 +187,21 @@ test("every sheet, asked for again, costs one read; after a write by any copy, t
       })
       yield* cost(asked)
       const quiet = yield* cost(asked)
-      yield* writer.writeIf("ses_0", sheetOf("ses_0", "Which port?"), Option.some(1))
+      yield* writer.writeIf("ses_1", { next: 3, rows: [] }, Option.some(1))
       const written = yield* cost(asked)
       yield* writer.remove("ses_1")
       const removed = yield* cost(asked - 1)
+      // An older build counts nothing: its write beside an open question is seen all the same.
+      yield* under.setIf("session:ses_0", { next: 3, rows: [], rev: 2 }, 1)
+      yield* cost(asked - 1)
       // More writes than the count names: every sheet is listed again.
-      for (let index = 0; index < 40; index++) yield* writer.replace(`ses_${2 + (index % 3)}`, sheetOf(`ses_${2 + (index % 3)}`, `Port ${index}?`))
+      for (let index = 0; index < 40; index++) yield* writer.replace(`ses_${2 + (index % 3)}`, { next: index, rows: [] })
       yield* cost(asked - 1)
       return { quiet, written, removed }
-    })))
-  }
-  const few = await measured(10)
-  expect(await measured(300)).toEqual(few)
-  expect(few).toEqual({ quiet: { get: 1, scan: 0 }, written: { get: 3, scan: 0 }, removed: { get: 2, scan: 0 } })
+    }))
+  return Effect.gen(function* () {
+    const few = yield* measured(10)
+    expect(yield* measured(300)).toEqual(few)
+    expect(few).toEqual({ quiet: { get: 3, scan: 0 }, written: { get: 5, scan: 0 }, removed: { get: 4, scan: 0 } })
+  })
 }, 60_000)
