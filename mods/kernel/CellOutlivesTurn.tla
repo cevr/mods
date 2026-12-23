@@ -32,7 +32,8 @@
  *   crash tells nothing), resumeStale (main today: a cell resumes from an older save), reviveEnded (an ended cell the
  *   save still holds runs again), lateLine (the row keeps the line of the bound), keepRow (main today: the row stays
  *   after the end), stopIgnored (a stopped cell starts another line), idleKills (main today: the idle stop takes a
- *   running cell). On Bun: replayLost (a lost cell runs again from its first line), computeKillSilent (the kill that
+ *   running cell), openCallsOnly (a call is served only while a cell is open: psychoscript served a handle's method so
+ *   until 2026-12-23, so a cell past its turn failed at the first one). On Bun: replayLost (a lost cell runs again from its first line), computeKillSilent (the kill that
  *   ends a spinning cell loses the others unsaid).
  *
  * Check: bun scripts/spec.ts mods/kernel/CellOutlivesTurn.tla
@@ -63,7 +64,7 @@ TypeOK ==
   /\ up \in BOOLEAN /\ server \in BOOLEAN /\ held \in BOOLEAN
   /\ st \in [Cells -> {"none", "open", "live", "parked", "losing", "answered", "done", "cut", "lost", "stopped", "idled"}]
   /\ pc \in [Cells -> 0..Lines]
-  /\ call \in [Cells -> {"none", "inflight", "settled", "dead"}]
+  /\ call \in [Cells -> {"none", "inflight", "settled", "dead", "refused"}]
   /\ ran \in [Cells -> [1..Lines -> 0..2]]
   /\ row \in [Cells -> 0..Lines]
   /\ rows \in SUBSET Cells /\ handles \in SUBSET Cells
@@ -104,7 +105,7 @@ StartLine(c) ==
      /\ row' = [row EXCEPT ![c] = IF st[c] = "live" /\ Mutant # "lateLine" THEN l ELSE row[c]]
      /\ last' = <<c, l>>
      /\ shared' = IF Mutant = "ownCopy" /\ st[c] = "live" THEN shared ELSE <<c, l>>
-  /\ call' = [call EXCEPT ![c] = "inflight"]
+  /\ call' = [call EXCEPT ![c] = IF Mutant = "openCallsOnly" /\ OpenCells = {} THEN "refused" ELSE "inflight"]
   /\ UNCHANGED <<up, server, st, saved, rows, handles, told, unrun, clock, used, cutFull, held, crashes, downs>>
 
 Compute(c) ==
@@ -244,6 +245,8 @@ TurnFree == ~held
 CodeAfterRuns == \A c \in Cells : cutFull[c]
 \* A cell that runs on is one thing to track: the call it waits on is no handle of its own.
 NoCallHandle == \A c \in handles : st[c] = "cut"
+\* A call is its cell's, whichever cell made what it is called on: a cell that runs has each of its calls served.
+CallsServed == \A c \in Cells : st[c] \in {"open", "live"} => call[c] # "refused"
 \* A cell has one compute limit, its turn's and its later compute together.
 OneClock == \A c \in Cells : used[c] <= ComputeMax
 \* What a cell writes is what every other cell reads, in the order the lines ran.
