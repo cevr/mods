@@ -19,6 +19,13 @@ describe("the jobs reading", () => {
     expect(Option.map(decodeJobs({ now: 10, jobs: [killed] }), (read) => read.jobs.map((job) => job.state))).toEqual(Option.some(["killed"]))
     expect(Option.isNone(decodeJobs({ now: 10 }))).toBe(true)
   })
+
+  test("a running kernel cell reads as a running job: its name, and the line it stands in", () => {
+    const cells = [{ id: "cont_1", note: "Land the batch", line: 2, lines: 4, call: "tools.orchestrate", startedAt: 5 }]
+    expect(Option.map(decodeJobs({ now: 10, jobs: [], cells }), (read) => read.jobs.map(({ id, note, command, state }) => ({ id, note, command, state })))).toEqual(
+      Option.some([{ id: "cont_1", note: "Land the batch", command: "kernel cell, line 2 of 4: tools.orchestrate", state: "running" }]),
+    )
+  })
 })
 
 describe("the Jobs tab's kill", () => {
