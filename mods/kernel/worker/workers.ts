@@ -196,6 +196,8 @@ interface Running {
   moved: boolean
   /** A worker resumed it, and since then it has not moved and its session ran no cell: that worker's death ends it, so none dies on it over and over. */
   revived: boolean
+  /** How often it was parked. */
+  parks: number
   /** What it had written since its answer when a worker that has ended was last saved, and what its worker's last save has of it since. */
   before: string
   said: string
@@ -235,6 +237,8 @@ interface Handle {
   reader: Option.Option<Fiber.Fiber<void>>
   /** Why the host killed it. */
   killed: Option.Option<string>
+  /** The host stopped it (`stop`): its end is no fault of a cell that ran on in it. */
+  stopped: boolean
   /** It is stopped after a save its cells stand in: the end was planned. */
   planned: boolean
   /** The cells that answered and run on, by id. */
@@ -269,7 +273,7 @@ const lost = (cause: unknown) => new WorkerLost({ message: messageOf(cause) })
 const end = (handle: Handle, reason: string): Effect.Effect<void> =>
   Effect.suspend(() => {
     if (Option.isSome(handle.ended)) return Effect.void
-    const ended = new WorkerLost({ message: [Option.getOrElse(handle.killed, () => reason), handle.diagnostics.read().trim()].filter((line) => line !== "").join("\n") })
+    const ended = new WorkerLost({ message: [Option.getOrElse(handle.killed, () => reason), handle.diagnostics.read().trim()].filter((line) => line !== "").join("\n"), stopped: handle.stopped })
     handle.ended = Option.some(ended)
     handle.timer = Option.none()
     for (const waiting of handle.waiting.values()) Deferred.doneUnsafe(waiting, Effect.fail(ended))
@@ -704,14 +708,14 @@ export const layer = (config: Config) =>
       /**
        * A worker ended: each cell that ran on in it and stands where the last snapshot has it waits for the restore that
        * resumes it (its `parked` hears it; as the plugin stops, no restore comes, and the kernel tells every cell); one a
-       * worker resumed before and that did not move there is not tried again. Any other is lost, and told once the call it stood in answers, or now when it stood in none.
+       * worker resumed before and that did not move there is not tried again, unless the host stopped it. Any other is lost, and told once the call it stood in answers, or now when it stood in none.
        */
-      const leaveOf = (session: KernelSessionId, { continuations, planned }: Handle) =>
+      const leaveOf = (session: KernelSessionId, { continuations, stopped }: Handle) =>
         Effect.suspend(() => {
           const keeps = Option.getOrElse(Option.fromUndefinedOr(carried.get(session)), (): ReadonlySet<string> => new Set())
           const running = [...continuations.values()]
           continuations.clear()
-          const stays = (each: Running) => keeps.has(each.id) && !each.moved && !each.cancelled && (planned || !each.revived)
+          const stays = (each: Running) => keeps.has(each.id) && !each.moved && !each.cancelled && (stopped || !each.revived)
           const gone = running.filter((each) => !stays(each))
           const staying = running.filter(stays)
           for (const each of staying) {
@@ -720,18 +724,23 @@ export const layer = (config: Config) =>
             getOrSet(parked, session, () => new Map<string, Running>()).set(each.id, each)
           }
           for (const each of gone) losing.add(each)
+          // Each made now, for this park alone.
+          const told = staying.map(toldParked)
           return Effect.forEach(running, pauseCompute, { discard: true }).pipe(
             Effect.andThen(Effect.forEach(gone, toldLost, { discard: true })),
-            Effect.andThen(Effect.forEach(staying.filter(() => !unloading), toldParked, { discard: true })),
+            Effect.andThen(Effect.forEach(told.filter(() => !unloading), (each) => each, { discard: true })),
           )
         })
 
-      const toldParked = (running: Running) =>
-        Effect.forEach(Option.toArray(Option.fromUndefinedOr(running.cell.continuation?.parked)), (hook) => hook(unparked(running)), { discard: true })
-      /** Cell `running`, still parked, is given up: it is lost. None once a worker resumed it. */
-      const unparked = (running: Running) =>
+      const toldParked = (running: Running) => {
+        running.parks += 1
+        const lost = unparked(running, running.parks)
+        return Effect.forEach(Option.toArray(Option.fromUndefinedOr(running.cell.continuation?.parked)), (hook) => hook(lost), { discard: true })
+      }
+      /** Cell `running`, still in its park `at`, is given up: it is lost. None once a worker resumed it, parked again since or not. */
+      const unparked = (running: Running, at: number) =>
         Effect.suspend(() => {
-          if (!unpark(running)) return Effect.void
+          if (running.parks !== at || !unpark(running)) return Effect.void
           losing.add(running)
           return toldLost(running)
         })
@@ -884,6 +893,7 @@ export const layer = (config: Config) =>
         rowWrites: Semaphore.makeUnsafe(1),
         moved: false,
         revived: false,
+        parks: 0,
         before: "",
         said: "",
         lineFrom: 0,
@@ -1627,6 +1637,7 @@ export const layer = (config: Config) =>
             filed: false,
             reader: Option.none(),
             killed: Option.none(),
+            stopped: false,
             planned: false,
             continuations,
             leave: Effect.suspend(() => leaveOf(session, handle)),
@@ -1661,7 +1672,7 @@ export const layer = (config: Config) =>
       const live = (session: KernelSessionId) =>
         Effect.suspend(() => {
           const handle = handles.get(session)
-          if (handle === undefined) return Effect.fail(new WorkerLost({ message: STOPPED }))
+          if (handle === undefined) return Effect.fail(new WorkerLost({ message: STOPPED, stopped: true }))
           if (Option.isSome(handle.ended)) return Effect.fail(handle.ended.value)
           return Effect.succeed(handle)
         })
@@ -1669,6 +1680,7 @@ export const layer = (config: Config) =>
       const stop = Effect.fn("Workers.stop")(function* (session: KernelSessionId) {
         const handle = handles.get(session)
         if (handle === undefined) return
+        handle.stopped = Option.isNone(handle.ended)
         yield* savedLast(handle, session)
         handles.delete(session)
         yield* kill(handle, STOPPED)
@@ -1822,10 +1834,10 @@ export const layer = (config: Config) =>
 
       const reopen = Effect.fn("Workers.reopen")(function* (session: KernelSessionId, cellWaitMs?: number) {
         // A placed worker keeps its file where it runs: its place's directory, never this host's.
-        const dir = Option.flatMap(Option.fromUndefinedOr(handles.get(session)), (handle) => handle.keptDir)
-        if (Option.isNone(dir)) return Option.none<Reopened>()
-        const frame = yield* restoring(session, [], Option.some(keptFile(dir.value, session)), cellWaitMs)
-        for (const handle of Option.toArray(Option.fromUndefinedOr(handles.get(session)))) handle.filed = true
+        const handle = yield* live(session)
+        if (Option.isNone(handle.keptDir)) return Option.none<Reopened>()
+        const frame = yield* restoring(session, [], Option.some(keptFile(handle.keptDir.value, session)), cellWaitMs)
+        handle.filed = true
         return Option.map(Option.fromUndefinedOr(frame.kept), (kept): Reopened => ({ kept, restored: frame.names }))
       })
 

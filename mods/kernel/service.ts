@@ -14,8 +14,8 @@ import type { CallFailed, Rule } from "./tools.ts"
 
 // ── Workers ──
 
-/** The session's worker is gone: it exited, used its compute, did not start, broke the protocol or was stopped. */
-export class WorkerLost extends Schema.TaggedError<WorkerLost>()("WorkerLost", { message: Schema.String }) {}
+/** The session's worker is gone: it exited, used its compute, did not start, broke the protocol or was stopped (`stopped`: the host's own `stop`, no failure of the worker). */
+export class WorkerLost extends Schema.TaggedError<WorkerLost>()("WorkerLost", { message: Schema.String, stopped: Schema.optionalKey(Schema.Boolean) }) {}
 
 /**
  * A snapshot as the host took it, for the log: the bytes its frame took, when the worker sent one, and the bytes of
@@ -120,7 +120,7 @@ export interface Cell {
      */
     readonly opened: (handle: string, startedAt: number, cancel: Effect.Effect<ReadonlyArray<Detached>>, stands: Option.Option<Stands>, lost: Effect.Effect<ContinuationEnd>, leave: Effect.Effect<void>) => Effect.Effect<boolean>
     readonly ended: (end: ContinuationEnd) => Effect.Effect<void>
-    /** Its worker ended and it did not: the next worker resumes it where it stood. `lost` gives it up, unless one did. */
+    /** Its worker ended and it did not: the next worker resumes it where it stood. `lost` gives this park of it up, unless one did. */
     readonly parked?: (lost: Effect.Effect<void>) => Effect.Effect<void>
     /** Where it is to stand, stored before the line runs: false, and the line does not run. Absent: nothing stores it. */
     readonly line?: (handle: string, at: Standing) => Effect.Effect<boolean>

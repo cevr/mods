@@ -126,6 +126,9 @@ A copy of the bindings per cell would lose writes.
   the calls too, so each cell is lost, on either engine.) Psychoscript saves first, parks every cell that
   stands where the save has it, and the next worker resumes it there with its call's answer. Bun cannot save a running cell
   (a promise is not data): each is **lost**.
+- *A stop of the next worker too*, as it starts or just after, is no failure to start it: the cell stays parked and the
+  kernel starts another. Each park has its own resume, so none is dropped, and a give-up is of the one park it was made
+  for. Only a worker that cannot be started, or that dies by itself, ends the cell as lost.
 - *Crash of the worker.* On psychoscript a cell that has not moved since the last save is parked likewise; one that moved is
   lost, never resumed from the older save. On Bun every running cell is lost. A lost cell is told at once, or when the call it
   waits on answers, with that result.
@@ -251,6 +254,14 @@ restart, once per engine (`CellOutlivesTurn.cfg` psychoscript, `CellOutlivesTurn
 | IdleSpares | idleKills (today) |
 | UnrunTrue | lateLine, stopIgnored |
 | RowsAreLive | keepRow (today) |
+
+`bun scripts/spec.ts mods/kernel/ParkedResumes.tla`: one cell, three stops and one crash of its worker, at any step of the start
+that is to resume it. Its property: a parked cell runs on or is lost, always.
+
+| Invariant | Mutant that breaks it |
+|---|---|
+| NeverStranded | dropSecond |
+| StopLosesNone | stopIsFailure, staleGiveUp |
 
 ## Units
 

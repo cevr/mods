@@ -6,89 +6,9 @@
 // cell-outlives-turn.test.ts's.
 import { describe, expect } from "bun:test"
 import { it } from "effect-bun-test"
-import { Array as Arr, Deferred, Effect, Formatter, Option, Schedule, Schema } from "effect"
-import type { Json } from "@dotfiles/opencode-kernel/frame"
-import type { Workers } from "@dotfiles/opencode-kernel/service"
-import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
-import { type Listed, standInRegistry, start, toolFailure } from "./host.fixture.ts"
+import { Array as Arr, Effect, Schedule } from "effect"
+import { cellOf, kernelOf, REST, saidOf, SESSION, within } from "./cell-parks.fixture.ts"
 
-interface Settled { readonly id: string; readonly outcome: string; readonly value?: Json }
-const SESSION = KernelSessionId.make("ses_1")
-
-/** A psychoscript kernel whose cells run on past 200 ms, its tools' log, its settles, and its workers' starts. */
-const kernelOf = (options: { readonly idleMs?: number } = {}) =>
-  Effect.gen(function* () {
-    const inner = yield* standInRegistry
-    const settles: Array<Settled> = []
-    const log: Array<string> = []
-    let resting = false
-    let starts = 0
-    let failing = false
-    let own: Option.Option<Workers["Service"]> = Option.none()
-    const gates = new Map<string, Deferred.Deferred<void>>()
-    const gate = (name: string) =>
-      Option.getOrElse(Option.fromUndefinedOr(gates.get(name)), () => {
-        const made = Deferred.makeUnsafe<void>()
-        gates.set(name, made)
-        return made
-      })
-    const settle: (ask: Settled) => Effect.Effect<unknown> = Object.assign({}, inner.client).settle
-    const registry = { readings: inner.readings, client: Object.assign({}, inner.client, { settle: (ask: Settled) => Effect.andThen(Effect.sync(() => void settles.push(ask)), settle(ask)) }) }
-    const input = Schema.Struct({ name: Schema.String })
-    const slow: Listed = {
-      id: "slow",
-      description: "slow",
-      input,
-      execute: (asked: { readonly name: string }) =>
-        Effect.sync(() => void log.push(`slow ${asked.name}`)).pipe(Effect.andThen(Deferred.await(gate(asked.name))), Effect.as({ content: `${asked.name} answered` })),
-    }
-    const mark: Listed = {
-      id: "mark",
-      description: "mark",
-      input,
-      execute: (asked: { readonly name: string }) =>
-        Effect.when(Effect.fail(toolFailure("the rest is on")), Effect.sync(() => resting)).pipe(Effect.andThen(Effect.sync(() => void log.push(`mark ${asked.name}`))), Effect.as({ content: "marked" })),
-    }
-    const { call, deleteSession } = yield* start(
-      { engine: "psychoscript", waitMs: 200, ...options },
-      {
-        tools: [slow, mark],
-        registry,
-        workers: (made) => {
-          own = Option.some(made)
-          return {
-            ...made,
-            start: (session, directory) =>
-              Effect.suspend(() => {
-                starts += 1
-                return made.start(session, Option.getOrElse(Option.liftPredicate("/nonexistent/kernel-parks", () => failing), () => directory))
-              }),
-          }
-        },
-      },
-    )
-    const workers = <A, E>(use: (made: Workers["Service"]) => Effect.Effect<A, E>) => Effect.suspend(() => Effect.flatMap(Effect.fromOption(own), use))
-    return {
-      settles,
-      log,
-      deleteSession,
-      starts: () => starts,
-      rest: () => void (resting = true),
-      failStarts: () => void (failing = true),
-      alive: workers((made) => made.alive(SESSION)),
-      /** A planned stop of the session's worker, the plugin living on. */
-      stop: workers((made) => made.stop(SESSION)),
-      release: (name: string) => Deferred.succeed(gate(name), void 0),
-      read: (code: string) => Effect.catch(call(code), (error) => Effect.succeed(error.message)),
-    }
-  })
-
-const within = (done: () => boolean, ms = 5_000) =>
-  Effect.map(Effect.timeoutOption(Effect.repeat(Effect.sync(done), { schedule: Schedule.spaced(25), until: (ok) => ok }), ms), Option.isSome)
-const cellOf = (answer: string) => Option.getOrElse(Arr.head([...answer.matchAll(/cont_\w+/g)].map(([id]) => id)), () => "")
-const saidOf = (each: Option.Option<Settled>) => Formatter.formatJson(Option.getOrUndefined(Option.map(each, (settled) => settled.value)))
-
-const REST = "console.log('early')\nconst got = await tools.slow({ name: 'a' })\nawait tools.mark({ name: 'two' })\nconst last = await tools.slow({ name: 'b' })\nawait tools.mark({ name: 'three' })\nconsole.log('after ' + got + ' ' + last)"
 /** Work that ends its worker once `c` answers, no other cell open: it moved, so it is lost with it. */
 const CRASH = "(async () => { await tools.slow({ name: 'c' }); process.exit(3) })(); 'left'"
 const count = (log: ReadonlyArray<string>, each: string) => log.filter((one) => one === each).length
