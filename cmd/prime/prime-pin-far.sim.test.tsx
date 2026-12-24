@@ -147,9 +147,10 @@ seeded("opened on its newest page, the session holds none of the third turn's pr
 seeded("scrolled into the third turn's loaded steps, the pin is its prompt, which the transcript has not loaded", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shown = (yield* scenario(seed)).frames["far-pinned"]
-    expect(shown[FIRST]).toBe(` ┃ ${ASK_THREE}`)
+    // Cut for the stamp of when it was written, at the pin's right.
+    expect(shown[FIRST]).toBe(" ┃ Now walk every aisle and count what is on each shelf, one step per ais…  10:00 AM ET · 15:00 UTC")
+    expect(shown.filter((line) => line.includes("Now walk every aisle"))).toHaveLength(1)
     expect(shown[FIRST + 1]).toMatch(/three step 4[2-8]/)
-    expect(shown.filter((line) => line.includes(ASK_THREE))).toHaveLength(1)
   }),
 )
 
@@ -166,7 +167,7 @@ seeded("a click on the pin reads the transcript back to the third prompt and sho
 seeded("scrolled up across into the second turn, the pin changes to its prompt", ({ seed, expect }) =>
   Effect.gen(function* () {
     const shown = (yield* revealedScenario(seed)).frames["far-crossed"]
-    expect(shown[FIRST]).toBe(` ┃ ${ASK_TWO}`)
+    expect(shown[FIRST]).toMatch(new RegExp(`^ ┃ ${ASK_TWO.replace(".", "\\.")} {2,}10:00 AM ET · 15:00 UTC$`))
     expect(shown[FIRST + 1]).toMatch(/two step 0\d/)
   }),
 )

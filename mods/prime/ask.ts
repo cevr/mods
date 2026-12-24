@@ -150,8 +150,8 @@ export function withLoaded(index: AskIndex, loaded: ReadonlyArray<Written>): Ask
   return { ...index, prompts: [...fresh.toReversed(), ...index.prompts] }
 }
 
-/** A pinned prompt: its id, its text, and for an answer the question it replies to (drawn as its header, a line above). */
-export type Pinned = { readonly id: string; readonly text: string; readonly reply?: Reply }
+/** A pinned prompt: its id, when it was written (0 when nothing says), its text, and for an answer the question it replies to (drawn as its header, a line above). */
+export type Pinned = { readonly id: string; readonly time: number; readonly text: string; readonly reply?: Reply }
 /** What the pin shows, and whether the index must read a page more to know it. */
 export type Pin = { readonly ask: Option.Option<Pinned>; readonly wants: boolean }
 
@@ -172,16 +172,30 @@ export function pinnedAsk(loaded: ReadonlyArray<Message>, rows: ReadonlyArray<Me
       if (asksDownTo(loaded, top.messageID).length > 0) {
         const ask = Option.map(Option.fromUndefinedOr(governingAsk(loaded, rows)), (found) => {
           const words = askWords(found, loaded, found.id === top.messageID)
-          return withReply({ id: found.id, text: words.text }, words.reply)
+          return withReply({ id: found.id, time: writtenAt(found), text: words.text }, words.reply)
         })
         return { ask, wants: false }
       }
       const place = placesOf(loaded)
       const older = Arr.findFirst(index.prompts, (prompt) => place(prompt.id) < 0)
       const wants = Option.isNone(older) && (!index.read || Option.isSome(index.next))
-      return { ask: Option.map(older, (prompt) => withReply({ id: prompt.id, text: prompt.text }, Option.fromUndefinedOr(prompt.reply))), wants }
+      return { ask: Option.map(older, (prompt) => withReply({ id: prompt.id, time: prompt.time, text: prompt.text }, Option.fromUndefinedOr(prompt.reply))), wants }
     },
   })
+}
+
+/** Columns the pin's prompt keeps before its stamp is dropped for room. */
+export const PIN_TEXT_MIN = 24
+
+/**
+ * The pin's line in `width` columns: the prompt on one line and, at its right, the stamp of when it was written.
+ * The stamp takes its own columns and a two-column gap; it is dropped when the prompt would keep fewer than
+ * `PIN_TEXT_MIN` columns beside it, and a prompt nothing dates has none.
+ */
+export function pinLine(text: string, stamp: Option.Option<string>, width: number) {
+  const kept = Option.filter(stamp, (shown) => width - shown.length - 2 >= PIN_TEXT_MIN)
+  const room = Option.match(kept, { onNone: () => width, onSome: (shown) => width - shown.length - 2 })
+  return { text: oneLine(text, room), stamp: kept }
 }
 
 /** `text` on one line of at most `width` columns: whitespace runs collapse to a space, an ellipsis stands for the rest. */

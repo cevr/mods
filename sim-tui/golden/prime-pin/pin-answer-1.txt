@@ -1,5 +1,5 @@
                                          two batches  $0.00
- ┃ List the first batch.
+ ┃ List the first batch.                                                    10:00 AM ET · 15:00 UTC
   - one item 28
   - one item 29
   - one item 30

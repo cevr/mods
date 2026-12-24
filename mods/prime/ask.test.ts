@@ -1,7 +1,7 @@
 // The pinned ask: which prompt governs the top of the view, and its one line.
 import { describe, expect, test } from "bun:test"
 import { Option } from "effect"
-import { EMPTY_INDEX, governingAsk, isAsk, NO_PIN, oneLine, pinnedAsk, PROMPT_LENGTH, promptOf, withLoaded, withPage, type Message, type Pin } from "./ask.ts"
+import { EMPTY_INDEX, governingAsk, isAsk, NO_PIN, oneLine, PIN_TEXT_MIN, pinLine, pinnedAsk, PROMPT_LENGTH, promptOf, withLoaded, withPage, type Message, type Pin } from "./ask.ts"
 
 const user = (id: string, text = `ask ${id}`): Message => ({ id, type: "user", text })
 const other = (id: string, type: string): Message => ({ id, type })
@@ -97,7 +97,8 @@ describe("the ask pinned over the transcript", () => {
     const prompt = (id: string, time: number) => ({ id, time, text: `ask ${id}` })
     const page = [prompt("u9", 9), prompt("u8", 8)]
     const more = Option.some("cursor-2")
-    const pinned = (id: string, text = `ask ${id}`): Pin => ({ ask: Option.some({ id, text }), wants: false })
+    // A prompt `uN` is written at N, and the pin carries that time for its stamp.
+    const pinned = (id: string, text = `ask ${id}`): Pin => ({ ask: Option.some({ id, time: Number(id.slice(1)), text }), wants: false })
     /** The pinned prompt's id, or `none`. */
     const named = (pin: Pin) => Option.getOrElse(Option.map(pin.ask, (ask) => ask.id), () => "none")
 
@@ -163,5 +164,25 @@ describe("the ask pinned over the transcript", () => {
     expect(Array.from(oneLine("fix the parser now", 10)).length).toBeLessThanOrEqual(10)
     expect(oneLine("fix the parser now", 18)).toBe("fix the parser now")
     expect(oneLine("fix", Infinity)).toBe("fix")
+  })
+
+  test("the pin's line keeps its stamp at the right, and drops it before the prompt loses its room", () => {
+    const stamp = "Dec 23 8:41 PM ET"
+    const some = Option.some(stamp)
+    const wide = pinLine("can we start\n30 more?", some, 80)
+    expect(wide).toEqual({ text: "can we start 30 more?", stamp: some })
+    // The prompt is cut to leave the stamp its columns and a two-column gap.
+    const long = "x".repeat(200)
+    const cut = pinLine(long, some, 80)
+    expect(cut.stamp).toEqual(some)
+    expect(Array.from(cut.text).length).toBe(80 - stamp.length - 2)
+    // One column short of the prompt's least room: the prompt takes the whole line.
+    const least = PIN_TEXT_MIN + stamp.length + 2
+    expect(pinLine(long, some, least).stamp).toEqual(some)
+    const narrow = pinLine(long, some, least - 1)
+    expect(narrow.stamp).toEqual(Option.none())
+    expect(Array.from(narrow.text).length).toBe(least - 1)
+    // A prompt nothing dates has no stamp.
+    expect(pinLine("fix", Option.none(), 80)).toEqual({ text: "fix", stamp: Option.none() })
   })
 })

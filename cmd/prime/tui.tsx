@@ -100,7 +100,7 @@ export default Plugin.define({
     // fold the reader scrolled into (the fork's overlay slot).
     context.ui.slot({
       append: "session.transcript.overlay",
-      render: (input) => <TranscriptTop host={h} input={input} />,
+      render: (input) => <TranscriptTop host={h} input={input} zone={zone} />,
     })
     // Which messages are on screen, for the open-link list (<leader>o).
     context.ui.slot({

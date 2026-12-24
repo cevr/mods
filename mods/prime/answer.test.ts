@@ -124,14 +124,14 @@ describe("as an ask", () => {
     ]
     expect(governingAsk(messages, below)?.id).toBe(answer.id)
     expect(pinnedAsk(messages, below, EMPTY_INDEX)).toEqual({
-      ask: Option.some({ id: answer.id, text: "3000", reply: { id: "q1", question: PORT.question, matches: false } }),
+      ask: Option.some({ id: answer.id, time: answer.time.created, text: "3000", reply: { id: "q1", question: PORT.question, matches: false } }),
       wants: false,
     })
     const past = [
       { messageID: later.id, row: -3 },
       { messageID: more.id, row: -1 },
     ]
-    expect(pinnedAsk(messages, past, EMPTY_INDEX)).toEqual({ ask: Option.some({ id: later.id, text: "now the docs" }), wants: false })
+    expect(pinnedAsk(messages, past, EMPTY_INDEX)).toEqual({ ask: Option.some({ id: later.id, time: later.time.created, text: "now the docs" }), wants: false })
   })
 
   test("with the top row inside a letter of two answers, the pin is its first answer, scrolled out above; past it, its last", () => {
@@ -143,13 +143,13 @@ describe("as an ask", () => {
       { messageID: reply.id, row: 4 },
     ]
     expect(pinnedAsk(messages, inside, EMPTY_INDEX).ask).toEqual(
-      Option.some({ id: answer.id, text: "3000", reply: { id: "q1", question: PORT.question, matches: false } }),
+      Option.some({ id: answer.id, time: answer.time.created, text: "3000", reply: { id: "q1", question: PORT.question, matches: false } }),
     )
     const past = [
       { messageID: answer.id, row: -8 },
       { messageID: reply.id, row: -1 },
     ]
-    expect(pinnedAsk(messages, past, EMPTY_INDEX).ask).toEqual(Option.some({ id: answer.id, text: "yes", reply: { id: "q2", question: FLAG.question, matches: true } }))
+    expect(pinnedAsk(messages, past, EMPTY_INDEX).ask).toEqual(Option.some({ id: answer.id, time: answer.time.created, text: "yes", reply: { id: "q2", question: FLAG.question, matches: true } }))
   })
 
   test("the side channel keeps it with its reply, so the pin holds it once the window moves on", () => {
@@ -159,7 +159,7 @@ describe("as an ask", () => {
     expect(index.prompts.map((each) => each.id)).toEqual([answer.id])
     const window = [step(shell)]
     expect(pinnedAsk(window, [{ messageID: window[0]!.id, row: -1 }], index).ask).toEqual(
-      Option.some({ id: answer.id, text: "yes", reply: { id: "q2", question: FLAG.question, matches: true } }),
+      Option.some({ id: answer.id, time: answer.time.created, text: "yes", reply: { id: "q2", question: FLAG.question, matches: true } }),
     )
   })
 
