@@ -54,7 +54,8 @@ const Letters = Schema.Struct({
   ),
 })
 
-type Ending = "restart" | "SIGTERM" | "SIGKILL" | "worker SIGKILL" | "reload" | "reload, a turn running"
+const LOADING = "reload, a turn running, its shell ends as the new plugins load"
+type Ending = "restart" | "SIGTERM" | "SIGKILL" | "worker SIGKILL" | "reload" | "reload, a turn running" | typeof LOADING
 /** Each ending, whether it gives the kernel time to save, and what is owed after it. */
 const SAVED = "each value is there, none lost"
 const NAMED = "each value is there, or its letter names it as not saved"
@@ -65,6 +66,7 @@ const ENDINGS: ReadonlyArray<readonly [ending: Ending, saves: boolean, owed: str
   ["worker SIGKILL", false, NAMED],
   ["reload", true, SAVED],
   ["reload, a turn running", true, SAVED],
+  [LOADING, true, SAVED],
 ]
 
 describe.skipIf(!forkRuns)("what a cell set after its turn, when it is lost", () => {
@@ -76,7 +78,7 @@ describe.skipIf(!forkRuns)("what a cell set after its turn, when it is lost", ()
         () =>
           Effect.gen(function* () {
             const fs = yield* FileSystem.FileSystem
-            const { work, opencode, client, service, taken } = yield* world(kept.dir(`${engine}-${ending.replace(/\W+/g, "-")}`), { answer, kernel: { engine, waitMs: WAIT_MS } })
+            const { work, opencode, client, service, taken, ended } = yield* world(kept.dir(`${engine}-${ending.replace(/\W+/g, "-")}`), { answer, kernel: { engine, waitMs: WAIT_MS } })
             const session = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: "Names lost" }))
             yield* Effect.promise(() => client.session.prompt({ sessionID: session.id, text: "run the cell" }))
             yield* until(Effect.orDie(fs.exists(`${work}/at-7`)), Boolean, "the cell never reached line 7", 60_000)
@@ -106,30 +108,35 @@ describe.skipIf(!forkRuns)("what a cell set after its turn, when it is lost", ()
               Match.when("SIGKILL", () => signal("SIGKILL")),
               Match.when("worker SIGKILL", () => killWorker),
               Match.when("reload", () => reload),
-              Match.when("reload, a turn running", () => Effect.andThen(busy, reload)),
+              Match.when("reload, a turn running", () => Effect.andThen(busy, reload).pipe(Effect.andThen(ended(session.id)))),
+              Match.when(LOADING, () => Effect.andThen(busy, reload)),
               Match.exhaustive,
             )
             const told = Effect.sync(() => readable(taken.map(({ body }) => body).filter((body) => body.includes("call_cell") && !body.includes("You name conversations")).at(-1) ?? ""))
+            // Ended as the plugins load, the shell may answer the old ones' cell first: stopped there, it tells its own end.
+            const loading = ending === LOADING
+            const ends = loading ? ["lost at ", "could not be stored"] : ["lost at "]
+            const dispositions = loading ? ["lost", "failed"] : ["lost"]
             yield* run(["/bin/sh", "-c", "echo go 1<>gate"], work, {})
             // The letter waits for the shell its cell awaited, then for the session's next turn.
             yield* until(Effect.map(run(["/bin/ps", "-axww", "-o", "command="], work, { LC_ALL: "C" }), (ran) => ran.out), (all) => !all.includes(HELD), "the awaited shell never ended", 60_000)
             yield* Effect.promise(() => client.session.prompt({ sessionID: session.id, text: NEXT }))
-            yield* until(told, (text) => text.includes("lost at "), "the session was not told its cell is lost", 60_000)
+            yield* until(told, (text) => ends.some((words) => text.includes(words)), "the session was not told its cell is lost", 60_000)
             yield* until(told, (text) => /FOUND \{.*?\} DNUOF/.test(text), "the next cell never answered", 60_000)
             const found = yield* Schema.decodeUnknownEffect(Found)((yield* told).match(/FOUND (\{.*?\}) DNUOF/)?.[1] ?? "")
             const { data } = yield* HttpClient.get(new URL(`/api/session/${session.id}/context`, service.url), { headers: { authorization: `Basic ${Base64.encode(`opencode:${service.password}`)}` } }).pipe(
               Effect.flatMap((response) => response.json),
               Effect.flatMap(Schema.decodeUnknownEffect(Letters)),
             )
-            const lost = data.flatMap(({ metadata }) => metadata?.handles ?? []).filter((each) => each.disposition === "lost")
+            const lost = data.flatMap(({ metadata }) => metadata?.handles ?? []).filter((each) => dispositions.includes(each.disposition))
             expect(lost).toHaveLength(1)
             const unsaved = lost.flatMap((each) => each.unsaved ?? [])
             const stale = NAMES.filter((name) => toJson(found[name]) !== toJson(LATEST[name]))
             // Nothing is gone that the letter does not name, and what was saved in the turn alone is not named.
             expect({ unnamed: stale.filter((name) => !unsaved.includes(name)), early: unsaved.includes("early") }, toJson({ found, unsaved })).toEqual({ unnamed: [], early: false })
             if (saves) expect(stale).toEqual([])
-            if (ending !== "reload, a turn running" && saves) expect(unsaved).toEqual([])
-            const letter = (yield* told).split("lost at ")[1]?.slice(0, 1_200) ?? ""
+            if (!ending.startsWith("reload, a turn running") && saves) expect(unsaved).toEqual([])
+            const letter = (yield* told).split(/lost at |could not be stored/)[1]?.slice(0, 1_200) ?? ""
             for (const name of unsaved) expect(letter).toMatch(new RegExp(`not saved when it stopped[^:]*:[^;]*\\b${name}\\b`))
           }).pipe(Effect.scoped, Effect.orDie),
         hangGuard("fork-session"),
