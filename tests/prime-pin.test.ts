@@ -24,6 +24,9 @@ const frame = (name: (typeof names)[number]): Saved => frames.get(name) ?? { tex
 
 // The transcript's first row, under the one-row top bar.
 const FIRST = 1
+// When a pinned prompt was written, at the pin's right: a turn's end stamp (mods/prime/turn-time.ts), read on the real clock.
+const STAMP = String.raw`(?:[A-Z][a-z]{2} \d{1,2} )?\d{1,2}:\d{2} [AP]M \S+(?: · \d{2}:\d{2} \S+)?`
+const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)
 const ASK_ONE = "List the first batch."
 const ASK_TWO_START = "Now list the second batch"
 
@@ -63,9 +66,8 @@ describe.skipIf(!fork)("the ask pinned over the transcript in the Prime look (OP
 
   test("scrolled into answer 2, the first row is ask 2 on one line, cut with an ellipsis at the width", kept.test(() => {
     const shown = frame("pin-answer-2").text
-    expect(shown[FIRST]).toBe(
-      " ┃ Now list the second batch, and keep going well past the width of this terminal so the pinned li…",
-    )
+    // Cut to leave its stamp the right edge.
+    expect(shown[FIRST]).toMatch(new RegExp(`^ ┃ Now list the second batch, and keep going well past the width.*… {2,}${STAMP}$`))
     expect(Array.from(shown[FIRST] ?? "").length).toBeLessThanOrEqual(100)
     expect(shown[FIRST + 1]).toMatch(/^ {2}- two item \d\d$/)
     // Ask 2's own rows are out of view: only the pin names it.
@@ -74,7 +76,7 @@ describe.skipIf(!fork)("the ask pinned over the transcript in the Prime look (OP
 
   test("scrolled further, into answer 1, the first row is ask 1", kept.test(() => {
     const shown = frame("pin-answer-1").text
-    expect(shown[FIRST]).toBe(` ┃ ${ASK_ONE}`)
+    expect(shown[FIRST]).toMatch(new RegExp(`^ ┃ ${literal(ASK_ONE)} {2,}${STAMP}$`))
     expect(shown[FIRST + 1]).toMatch(/^ {2}- one item \d\d$/)
     // Ask 2 is in view further down, yet the top answers ask 1: the pin follows the top, not the newest ask.
     expect(shown.findIndex((line) => line.includes(ASK_TWO_START))).toBeGreaterThan(FIRST + 1)
@@ -82,8 +84,8 @@ describe.skipIf(!fork)("the ask pinned over the transcript in the Prime look (OP
 
   test("the pin draws as the prompt does: the rail and bold text in the prompt's colour", kept.test(() => {
     const pinned = look(frame("pin-answer-1"), FIRST)
-    expect(pinned.map((span) => span.text)).toEqual(["┃", ASK_ONE])
-    expect(pinned).toEqual(look(frame("pin-revealed"), FIRST))
+    expect(pinned.map((span) => span.text)).toEqual(["┃", ASK_ONE, expect.stringMatching(new RegExp(`^${STAMP}$`))])
+    expect(pinned.slice(0, 2)).toEqual(look(frame("pin-revealed"), FIRST))
     expect(pinned[1]?.bold).toBe(true)
   }))
 
