@@ -669,10 +669,12 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       yield* Stream.suspend(() => ctx.rpc(Handles.LEAVES).events.subscribe("left")).pipe(
         Stream.runForEach((heard) =>
           Schema.decodeUnknownEffect(Handles.Left)(heard.data).pipe(
+            // The instance that asked takes it alone: the one that goes hears it too, and would send the same letter again.
             Effect.flatMap(({ ids, settles }) =>
-              Effect.andThen(
-                Effect.forEach(settles, settle, { discard: true }),
-                Effect.forEach(Option.toArray(Option.fromUndefinedOr(leaving.get(ids.join()))), (left) => Deferred.succeed(left, void 0), { discard: true }),
+              Effect.forEach(
+                Option.toArray(Option.fromUndefinedOr(leaving.get(ids.join()))),
+                (left) => Effect.andThen(Effect.forEach(settles, settle, { discard: true }), Deferred.succeed(left, void 0)),
+                { discard: true },
               ),
             ),
             Effect.ignoreCause,

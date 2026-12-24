@@ -9,7 +9,8 @@
 // tests/wake.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
 import type { Tool } from "@opencode/plugin/effect"
-import { Clock, DateTime, Effect, Exit, Layer, Option, PubSub, Schema, type Scope, Stream } from "effect"
+import { Clock, DateTime, Deferred, Effect, Exit, Layer, Option, PubSub, Queue, Schema, type Scope, Stream } from "effect"
+import * as Handles from "@dotfiles/opencode-wake/handle"
 import { Latched } from "@dotfiles/opencode-wake/latch"
 import { alarm, latch } from "@dotfiles/opencode-wake/laws"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
@@ -63,6 +64,15 @@ interface Doubles {
 
 const defaults = (): Doubles => ({ store: MemoryStore.empty(), sessions: MemoryCourier.empty("ses_root", "ses_child"), jobs: MemoryBackstop.empty(), checks: MemoryChecks.empty(), opener: MemoryOpener.empty(), runner: MemoryRunner.empty() })
 
+/** An answer of a kernel to `lost`: what it says, and done once the plugin has taken it in. */
+interface Answer {
+  readonly data: typeof Handles.Left.Type
+  readonly heard: Deferred.Deferred<void>
+}
+/** Each answer, then its `heard` as the next is asked for: the plugin is through with it. */
+const heardOf = (answers: Queue.Queue<Answer>) =>
+  Stream.fromQueue(answers).pipe(Stream.flatMap(({ data, heard }) => Stream.concat(Stream.succeed({ data }), Stream.fromEffectDrain(Deferred.succeed(heard, void 0)))))
+
 /** The plugin started on a stand-in host over the doubles. */
 const start = (
   doubles: Doubles = defaults(),
@@ -74,6 +84,7 @@ const start = (
     const rpc: Record<string, Record<string, Handler>> = {}
     const emitted: Array<readonly [string, unknown]> = []
     const events = yield* PubSub.unbounded<Event>()
+    const answers = yield* Queue.unbounded<Answer>()
     const added = new Map<string, Added>()
     // The registry's built-in tools before the transform: OpenCode's automation tools, by either fork's ids, beside one that stays.
     const builtin = new Set<string>(["shell", ...AUTOMATION_IDS])
@@ -159,6 +170,7 @@ const start = (
         hook: () => Effect.void,
       },
       session: {
+        get: () => Effect.succeed({ time: {} }),
         context: ({ sessionID }: { readonly sessionID: string }) =>
           Effect.suspend(() => {
             context.reads += 1
@@ -168,8 +180,10 @@ const start = (
         hook: (name: string, callback: (typeof compactions)[number]) => Effect.sync(() => void (name === "compaction" && compactions.push(callback))),
       },
       event: { subscribe: () => Stream.fromPubSub(events) },
-      // No kernel is beside it here, so none is heard to stop.
-      rpc: Object.assign(() => ({ events: { subscribe: () => Stream.never } }), {
+      // No kernel is beside it here: only the answers `answers` holds are heard, each done once taken in.
+      rpc: Object.assign((definition: { readonly id: string }) => ({
+        events: { subscribe: () => Option.match(Option.liftPredicate(definition.id, (id) => id === Handles.LEAVES.id), { onNone: () => Stream.never, onSome: () => heardOf(answers) }) },
+      }), {
         register: (definition: { readonly id: string }, handlers: Record<string, Handler>) =>
           Effect.sync(() => {
             rpc[definition.id] = handlers
@@ -244,8 +258,30 @@ const start = (
         transcripts.set(sessionID, [{ type: "compaction", id: "msg_99999999", status: "completed" }])
         context.readable = true
       })
-    return { rows, automationRuns, runRows: runRows(true), added, builtin, call, fail, pending, due, latched, cancel, set, jobs, kill, inbox, compactWith, context, emitted, emit: (event: Event) => PubSub.publish(events, event).pipe(Effect.andThen(settle())), doubles }
+    const registry = (name: string, input: unknown) =>
+      Option.match(Option.fromUndefinedOr(rpc[Handles.HANDLES.id]?.[name]), { onNone: () => Effect.die(new Error(`no method ${name}`)), onSome: (handler) => handler(input) })
+    /** A kernel answers an asking to leave its handles. */
+    const left = (data: Answer["data"]) =>
+      Effect.gen(function* () {
+        const heard = yield* Deferred.make<void>()
+        yield* Queue.offer(answers, { data, heard })
+        yield* Deferred.await(heard)
+      })
+    return { registry, left, rows, automationRuns, runRows: runRows(true), added, builtin, call, fail, pending, due, latched, cancel, set, jobs, kill, inbox, compactWith, context, emitted, emit: (event: Event) => PubSub.publish(events, event).pipe(Effect.andThen(settle())), doubles }
   })
+
+describe("a kernel's answer to an instance that asked it to leave its cells", () => {
+  test("is not another instance's to take: that one settles nothing and sends no second letter", () =>
+    scenario(
+      Effect.gen(function* () {
+        const plugin = yield* start()
+        yield* plugin.registry("open", { id: "cont_a", sessionID: "ses_root", kind: "call", tool: "cell", note: "the cell", startedAt: 0, line: 1, lines: 2 })
+        yield* plugin.left({ ids: ["cont_a"], settles: [{ id: "cont_a", outcome: "failed", awaited: false, value: "its end" }] })
+        expect(yield* plugin.registry("get", { sessionID: "ses_root", id: "cont_a" })).toMatchObject({ state: "open" })
+        expect(plugin.inbox()).toEqual([])
+      }),
+    ))
+})
 
 describe("the wake tools", () => {
   test("are five direct tools, and the two Code Mode tools a wake's row runs", () =>
