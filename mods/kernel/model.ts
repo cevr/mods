@@ -7,12 +7,15 @@
 // these do. The plugin calls these and nothing else.
 import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, FiberMap, Layer, Match, Option, Predicate, Random, Schema, Semaphore, Stream, SynchronizedRef } from "effect"
 import { fold } from "@dotfiles/decider/decider"
-import { cellAnswerOf, read, readOnce, type Answer } from "./answer.ts"
+import { cellAnswerOf, endUnsavedNote, read, readOnce, unkeptNote, unsavedNote, type Answer } from "./answer.ts"
 import { imageOf, MAX_IMAGE_BYTES, replyOf, type Reply } from "./attachment.ts"
-import type { Json, Snapshot } from "./frame.ts"
+import { answeredWords, lostWords, stoppedWords, unrunWords, type Standing } from "./cell-line.ts"
+import { viewOf } from "./output.ts"
+import { isRoutine } from "./routine.ts"
+import type { Json, Omission, Snapshot } from "./frame.ts"
 import { answerOf, CellTime, CellTimed, CellTimeNoticed, NOTICE_DESCRIPTION, noticeDue, noticeText, type CellTimeState, type TimeAnswer } from "./cell-time.ts"
 import { type CutNote, KernelSession, LoseKernel, RecordCell, ResetKernel, StartKernel, StopKernel, type Command, type Event, KernelSessionId, type KernelSessionState, type StopReason } from "./session.ts"
-import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable } from "./service.ts"
+import { CacheClock, CallHandles, CellTimes, Children, Files, HANDLE_ACTIONS, Notices, Sessions, Snapshots, Toolbox, Wakes, Unfinished, Workers, settleOf, type CallOutcome, type Cell, type CellTools, type ContinuationEnd, type Cut, type Detached, type HandleAction, type How, type SessionUnreadable, type Stands } from "./service.ts"
 import type { Engine } from "./engine.ts"
 import type { CutMark } from "./operations.ts"
 import { type CacheTime, type Running, STATUS_DESCRIPTION, statusDue, statusLines, warm } from "./status.ts"
@@ -21,15 +24,67 @@ import { CallFailed } from "./tools.ts"
 import { endLine, readyLine } from "./log-lines.ts"
 import { stoppable, stopWithin } from "./stop.ts"
 import { clampShell, heldAnswer, holdOf, waitOf, type Role } from "./hold.ts"
+import { takesEnd } from "./waiting.ts"
 
 /** What a continuation's handle ran, as its letter names it. */
 const CONTINUATION_NOTE = "the work a cell left running past its top level"
-/** A continuation's end as its handle settles: a compute cut fails, with what it wrote. */
+/** What a running cell's letter calls it: its description, else its first line. */
+const cellNote = (call: Call): string =>
+  Option.getOrElse(call.description, () => call.code.trim().split("\n")[0] ?? "")
+
+/** A running cell's end as its row's: a compute cut is a failure. */
+const SETTLES = { succeeded: "succeeded", failed: "failed", cut: "failed", lost: "lost" } as const satisfies Record<ContinuationEnd["outcome"], CallOutcome>
+
+/** What the call a cell stood in answered, held to half the view. */
+const lostAnswered = (end: ContinuationEnd, viewChars: number) =>
+  Option.map(Option.fromUndefinedOr(end.answered), (answer) => ({ text: viewOf(answer, Math.floor(viewChars / 2)), state: Option.fromUndefinedOr(end.answeredState) }))
+
+/** Why a cell that ran on was stopped, and the lines it did not run. */
+const cutWords = (end: ContinuationEnd, at: Standing, viewChars: number): string => {
+  if (end.unwritten === true) return `The line it was to run next could not be stored, so it was ${stoppedWords(at)}${Option.match(lostAnswered(end, viewChars), { onNone: () => "", onSome: (answer) => answeredWords(at, answer) })}`
+  return `It used its compute limit and was stopped at line ${at.line}${Option.match(unrunWords(at), { onNone: () => "", onSome: (unrun) => `; ${unrun}` })}`
+}
+
+/** The end of a cell that ran on, as its row settles: a compute cut fails and names the lines not run; a lost one says where it stopped, the lines not run and what its call answered. */
+const cellSettled = (end: ContinuationEnd, at: Standing, viewChars: number): readonly [CallOutcome, Json] => {
+  const words = Match.value(end.outcome).pipe(
+    Match.when("cut", () => [end.output, cutWords(end, at, viewChars)]),
+    // Its words first, so a long output never cuts the lines off.
+    Match.when("lost", () => [lostWords(at, lostAnswered(end, viewChars)), end.output]),
+    Match.orElse(() => [end.output]),
+  )
+  return [SETTLES[end.outcome], viewOf(words.filter((each) => each !== "").join("\n"), viewChars)]
+}
+
+/**
+ * Whether a cell's end is routine (H13): it succeeded, printed nothing since its answer, has no last value, and called
+ * only routine tools since. One that called none waited on a timer or its own work, which is what its end tells.
+ */
+const isQuiet = (end: ContinuationEnd): boolean =>
+  end.outcome === "succeeded" && end.output === "" && Option.exists(Option.fromUndefinedOr(end.since), (since) => since.length > 0 && since.every(isRoutine))
+
+/** What lost work that stands at no line says: its last call, and what that answered when it is known. */
+const lastCallWords = (end: ContinuationEnd): string =>
+  Option.match(Option.fromUndefinedOr(end.lastCall), {
+    onNone: () => "",
+    onSome: (call) => `Its last call was tools.${call}; nothing after it ran${Option.match(Option.fromUndefinedOr(end.answered), { onNone: () => "", onSome: (answer) => `; the call answered: ${answer}` })}`,
+  })
+
+/** A psychoscript continuation's end as its handle settles: a compute cut fails, with what it wrote. */
 const continuationSettled = (end: ContinuationEnd): readonly [CallOutcome, Json] =>
   Match.value(end.outcome).pipe(
     Match.when("cut", (): readonly [CallOutcome, Json] => ["failed", `It used its compute and was stopped. ${end.output}`]),
+    Match.when("lost", (): readonly [CallOutcome, Json] => ["lost", [lastCallWords(end), end.output].filter((each) => each !== "").join("\n")]),
     Match.orElse((outcome): readonly [CallOutcome, Json] => [outcome, end.output]),
   )
+
+/** A running cell's end, or that of work left past a top level, as its row settles. */
+const endSettled = (end: ContinuationEnd, viewChars: number): readonly [CallOutcome, Json] => {
+  const [outcome, value] = Option.match(Option.fromUndefinedOr(end.at), { onNone: () => continuationSettled(end), onSome: (at) => cellSettled(end, at, viewChars) })
+  // Before its words, as an answer has its notes: a long output never cuts them off.
+  return [outcome, Option.match(Option.fromUndefinedOr(end.saved), { onNone: () => value, onSome: (saved) => `${saved}\n${String(value)}`.trimEnd() })]
+}
+
 /** What a kept call ran, as its handle's letter names it: a shell's command, else the call's description, else its input. */
 const noteOf = (input: Json): string =>
   Option.getOrElse(
@@ -56,9 +111,14 @@ export interface Config {
  */
 const HANDLE_WORDS: Record<CellHandleAction, string> = {
   get: "tools.handles.get(id) or tools.handles.get({ id }): a handle of this session at once: { state: \"open\" }, or { state: \"settled\", disposition, value }. Its end wakes this session.",
-  list: "tools.handles.list(): this session's handles of every kind (its calls, shells and subagents), each a live one { id, state, … } with refresh(), stop() and, for a call or a shell, wait(ms); tools.handles.handle(id) builds one again from its id.",
+  list: "tools.handles.list(): this session's handles of every kind (its running cells, calls, shells and subagents), each a live one { id, state, runtimeMs, … } with refresh() and stop(), a running cell's with its line, lines and call; tools.handles.handle(id) builds one again from its id.",
   cancel: "tools.handles.cancel(id) or tools.handles.cancel({ id }): stops an open handle's work; no letter follows.",
-  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own) and never past the hold or this cell's bound, then reads it as get does.",
+  wait: "tools.handles.wait(id) or tools.handles.wait({ id, ms }): waits for a handle's end, at most `ms` (left out: no limit of its own); then reads it as get does.",
+}
+
+/** Adds `value` to `map`'s list at `key`. */
+const getOrPush = <K, V>(map: Map<K, Array<V>>, key: K, value: V) => {
+  map.set(key, [...Option.getOrElse(Option.fromUndefinedOr(map.get(key)), (): Array<V> => []), value])
 }
 
 /** The shell tool's name, whose own limits hold a cell (hold.ts `clampShell`). */
@@ -84,7 +144,7 @@ const heldShell = (id: string, role: Role, input: Json, how: Option.Option<How>,
     },
   )
 
-/** The tools whose answer is already a live handle with its own deliverer: held by their own time inputs, never as a `call` handle (one thing, one wake). */
+/** The tools whose answer is already a live handle with its own deliverer: never a `call` handle (one thing, one wake). */
 const OWN = new Set([SHELL, "subagent"])
 
 /** A call's hold: none when the cell asked for its handle, else its role's. */
@@ -111,6 +171,13 @@ const CELL_HANDLE_ACTIONS: ReadonlyArray<CellHandleAction> = [...HANDLE_ACTIONS,
 const WaitAsk = Schema.Struct({ id: Schema.String, ms: Schema.optionalKey(Schema.Finite) })
 const decodeWait = Schema.decodeUnknownEffect(WaitAsk)
 
+/** A handle action's input as the registry takes it, and its answer to a cancel that ended an open handle. */
+const ById = Schema.Struct({ id: Schema.String })
+const decodeStopped = Schema.decodeUnknownOption(Schema.Struct({ cancelled: Schema.Literal(true) }))
+
+/** The registry's list, its handles as they come. */
+const decodeHandles = Schema.decodeUnknownOption(Schema.StructWithRest(Schema.Struct({ handles: Schema.Array(Schema.Record(Schema.String, Schema.Json)) }), [Schema.Record(Schema.String, Schema.Json)]))
+
 /** How long before the cell's bound a wait gives up, so the wait itself is never what the bound cuts. */
 export const WAIT_MARGIN_MS = 50
 
@@ -121,6 +188,9 @@ const recordOf = (cut: Cut): Json => ({
   maps: cut.maps.map((map) => ({ ...map })),
   sleeps: cut.sleeps,
 })
+
+/** How long the plugin's end waits for the saves its ended cells began. */
+const END_SAVE_MS = 1_000
 
 /** What a call interrupted under its cell records: the worker was killed with it. */
 export const ABORTED = "Aborted: the kernel worker was stopped and its state since the last call is lost"
@@ -192,8 +262,16 @@ interface Entry {
   readonly calls: Semaphore.Semaphore
   /** The last cut's record, which the next cell reads as `kernel.cut`. */
   lastCut: Option.Option<Json>
+  /** What a worker started between its calls recorded: its next answer tells it. */
+  readonly untold: Array<Event>
   /** What the session was shown since its last compaction (shown.ts): a subagent's alone, in memory only. */
   shown: Shown
+  /** One at a time: the ends of the session's cells that ran on, each with its save. */
+  readonly ends: Semaphore.Semaphore
+  /** A cell that ran on ended since the last save was asked for: its bindings are owed one. */
+  owed: boolean
+  /** The names the last save left out, each named by then; none before this kernel's first save. */
+  leftOut: Option.Option<ReadonlySet<string>>
 }
 
 export const layer = (config: Config) =>
@@ -250,21 +328,44 @@ export const layer = (config: Config) =>
       /** Each session's idle timer; a new call or a deletion cancels it. */
       const idle = yield* FiberMap.make<KernelSessionId>()
       const entries = new Map<KernelSessionId, Entry>()
+      const plugin = yield* Effect.scope
 
       const entryOf = (session: KernelSessionId) =>
         Effect.gen(function* () {
           const existing = entries.get(session)
           if (existing !== undefined) return existing
-          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none(), shown: nothingShown }
+          const created: Entry = { state: yield* SynchronizedRef.make(KernelSession.initial), calls: yield* Semaphore.make(1), lastCut: Option.none(), untold: [], shown: nothingShown, ends: yield* Semaphore.make(1), owed: false, leftOut: Option.none() }
           entries.set(session, created)
           return created
         })
 
-      /** Have the aggregate decide a command against the session's state, and fold what it records in. */
       /** Stores a snapshot's bindings in the store's entry, unless its worker stored them in its own file. */
       const keep = (session: KernelSessionId, snapshot: Snapshot) =>
         Option.match(Option.fromUndefinedOr(snapshot.kept), { onNone: () => snapshots.save(session, snapshot.bindings), onSome: () => Effect.void })
 
+      /** Takes the worker's bindings and stores them: with them is what every cell that ended by now set. */
+      const save = (session: KernelSessionId, entry: Entry, role: Role) =>
+        Effect.gen(function* () {
+          // Before it is asked for: a cell that ends as it is taken may be past it, and is owed the next.
+          entry.owed = false
+          const taken = yield* workers.snapshot(session, Option.getOrUndefined(waitOf(role)))
+          yield* keep(session, taken)
+          return taken
+        })
+
+      /** What `snapshot` left out that no save before it did, all of it when there was none; from now on it is named. */
+      const newlyLeftOut = (entry: Entry, snapshot: Snapshot) => {
+        const before = Option.getOrElse(entry.leftOut, (): ReadonlySet<string> => new Set())
+        entry.leftOut = Option.some(new Set(snapshot.omitted.map((each) => each.name)))
+        return snapshot.omitted.filter((each) => !before.has(each.name))
+      }
+      /** Those an answer names beside its cell's own: what a cell that runs on, or ended, made. What an earlier kernel's saves left out is no news. */
+      const othersOf = (entry: Entry, snapshot: Snapshot) => {
+        const known = Option.isSome(entry.leftOut)
+        return { others: newlyLeftOut(entry, snapshot).filter(() => known).map((each) => each.name) }
+      }
+
+      /** Have the aggregate decide a command against the session's state, and fold what it records in. */
       const send = (entry: Entry, command: Command) =>
         SynchronizedRef.modifyEffect(entry.state, (state) =>
           Clock.currentTimeMillis.pipe(
@@ -343,43 +444,146 @@ export const layer = (config: Config) =>
           const going = Option.fromUndefinedOr(continuing.get(id))
           // A continuation's handle is cancelled already (the registry's word): its end settles nothing more.
           continuing.delete(id)
-          if (Option.isSome(going)) return Effect.asVoid(going.value.cancel)
+          if (Option.isSome(going)) return Effect.andThen(going.value.cancel, restIdle(going.value.session))
           const found = kept.get(id)
           kept.delete(id)
           return Effect.all([FiberMap.remove(observers, id), Option.match(Option.fromUndefinedOr(found), { onNone: () => Effect.void, onSome: (each) => each.call.interrupt })], { discard: true })
         })
 
-      // ── the continuations cells left running (psychoscript) ──
+      /**
+       * Told as lost by the registry of the plugins' next instance, while a turn keeps this one: its cell runs no line on,
+       * and an end it waited on is the host's to tell. A command it ran goes on, and the letter tells that one's end.
+       * One that ended already is told as it ended, once its save lands or has had its moment.
+       */
+      const leave = (id: string) =>
+        Effect.suspend(() => {
+          const going = Option.fromUndefinedOr(continuing.get(id))
+          continuing.delete(id)
+          if (Option.isSome(going)) return Effect.andThen(going.value.leave, restIdle(going.value.session))
+          const over = Option.fromUndefinedOr(ending.get(id))
+          if (Option.isSome(over)) return Deferred.await(over.value.done).pipe(Effect.timeoutOption(END_SAVE_MS), Effect.andThen(tellEnd({ ...over.value.end, saved: endUnsavedNote })))
+          return Effect.forEach(Option.toArray(Option.filter(Option.fromUndefinedOr(kept.get(id)), ({ call }) => takesEnd(call))), () => cancel(id), { discard: true })
+        })
 
-      /** Each continuation's handle, from its cell's top-level end until its end is told: its session, and how to stop it. */
-      const continuing = new Map<string, { readonly session: KernelSessionId; readonly cancel: Effect.Effect<ReadonlyArray<Detached>> }>()
-      /** A cell's continuation as a `call` handle of `session`: opened before the cell answers, settled at its end, which wakes the session. */
-      const continuationOf = (session: KernelSessionId, tools: CellTools): NonNullable<Cell["continuation"]> => ({
-        opened: (handle, startedAt, cancel) =>
-          Effect.map(handles.open(session, handle, "continuation", { note: CONTINUATION_NOTE, startedAt }), (opened) => {
-            if (opened) continuing.set(handle, { session, cancel: Effect.flatMap(cancel, (calls) => keepEach(session, calls, tools).pipe(Effect.as(calls))) })
+      // ── the cells that run on past their answer ──
+
+      /** Each running cell's handle, from its answer until its end is told: its session, since when, where it stands now, and how to stop it. */
+      const continuing = new Map<string, { readonly session: KernelSessionId; readonly startedAt: number; readonly stands: Option.Option<Stands>; readonly lost: Effect.Effect<ContinuationEnd>; readonly cancel: Effect.Effect<ReadonlyArray<Detached>>; readonly leave: Effect.Effect<void> }>()
+      const runsIn = (session: KernelSessionId) => [...continuing.values()].some((each) => each.session === session)
+
+      /**
+       * Stops the session's worker once it has been idle: no call, and no cell that runs on. The time counts from the
+       * last call or the last such cell's end, whichever is later.
+       */
+      const restIdle = (session: KernelSessionId) => {
+        if (busy.has(session) || runsIn(session)) return FiberMap.remove(idle, session)
+        const rest = Effect.suspend(() => {
+          if (busy.has(session) || runsIn(session)) return Effect.void
+          return stop(session, "idle")
+        })
+        return Effect.asVoid(FiberMap.run(idle, session, Effect.sleep(config.idleMs).pipe(Effect.andThen(rest))))
+      }
+
+      /** Settles the row of a cell that ran on. */
+      const settleEnd = (end: ContinuationEnd) => {
+        const [outcome, value] = endSettled(end, config.viewChars)
+        const cell = Option.map(Option.fromUndefinedOr(end.at), () => ({ viewChars: config.viewChars, routine: isQuiet(end) }))
+        return handles.settle(end.handle, outcome, Option.some(value), Option.none(), Option.none(), false, Option.getOrUndefined(cell))
+      }
+
+      /** A cell that runs on as a `call` handle of `session`: opened before the cell answers, settled at its end, which wakes the session. */
+      const continuationOf = (session: KernelSessionId, tools: CellTools, call: Call, role: Role): NonNullable<Cell["continuation"]> => ({
+        line: handles.line,
+        opened: (handle, startedAt, cancel, stands, lost, leave) =>
+          Effect.gen(function* () {
+            const opened = yield* Option.match(stands, {
+              onNone: () => handles.open(session, handle, "continuation", { note: CONTINUATION_NOTE, startedAt }),
+              onSome: ({ at }) => Effect.flatMap(at, (standing) => handles.open(session, handle, "cell", { note: cellNote(call), startedAt, ...standing })),
+            })
+            if (opened) continuing.set(handle, { session, startedAt, stands, lost, leave, cancel: Effect.flatMap(cancel, (calls) => keepEach(session, calls, tools).pipe(Effect.as(calls))) })
+            return opened
+          }),
+        parked: (lost) =>
+          Effect.suspend(() => {
+            getOrPush(parked, session, lost)
+            return resumeParked(session, call)
           }),
         ended: (end) =>
           Effect.suspend(() => {
-            if (!continuing.delete(end.handle)) return Effect.void
-            const [outcome, value] = continuationSettled(end)
-            return handles.settle(end.handle, outcome, Option.some(value), Option.none(), Option.none(), false)
+            // A stopped one has no letter; what it set by then is saved like any other's.
+            const stopped = !continuing.delete(end.handle)
+            const entry = Option.fromUndefinedOr(entries.get(session))
+            for (const each of Option.toArray(entry)) each.owed = true
+            if (stopped) return Effect.forEach(Option.toArray(entry), (each) => Effect.forkIn(saveAfter(session, each, role), plugin), { discard: true })
+            if (Option.isNone(entry)) return settleEnd(end)
+            // Never in this step: the worker's reader runs it, and the save waits on what that reads.
+            ending.set(end.handle, { end, done: Deferred.makeUnsafe() })
+            return Effect.asVoid(Effect.forkDetach(endCell(session, entry.value, role, end)))
           }),
       })
 
+      /** The ends being saved and not told yet, by handle: `done` once each is told. */
+      const ending = new Map<string, { readonly end: ContinuationEnd; readonly done: Deferred.Deferred<void> }>()
+      /** Tells an end, once. */
+      const tellEnd = (end: ContinuationEnd) =>
+        Effect.suspend(() => {
+          const found = Option.fromUndefinedOr(ending.get(end.handle))
+          ending.delete(end.handle)
+          return Effect.forEach(Option.toArray(found), ({ done }) => Effect.ensuring(settleEnd(end), Deferred.succeed(done, void 0)), { discard: true })
+        })
+
+      /** Saves what cells that ran on set by their end, unless a save since has it: what to say of it. None of the session's calls runs meanwhile. */
+      const saveOwed = (session: KernelSessionId, entry: Entry, role: Role, left: (snapshot: Snapshot) => ReadonlyArray<Omission>): Effect.Effect<Option.Option<string>> =>
+        Effect.gen(function* () {
+          if (!entry.owed || entries.get(session) !== entry) return Option.none()
+          return Option.map(Option.liftPredicate(left(yield* save(session, entry, role)), Arr.isReadonlyArrayNonEmpty), unkeptNote)
+        }).pipe(
+          Effect.catchTags({ SnapshotLate: (late) => Effect.succeedSome(unsavedNote(late.withinMs)), WorkerLost: () => Effect.succeedSome(endUnsavedNote) }),
+        )
+      /** The save owed to a cell stopped, or told beside an open call: after that call. What it left out is named by the session's next answer. */
+      const saveAfter = (session: KernelSessionId, entry: Entry, role: Role) =>
+        entry.calls.withPermits(1)(saveOwed(session, entry, role, () => [])).pipe(Effect.andThen(restIdle(session)))
+      /**
+       * A cell that ran on ended: what it set is saved, then its letter goes, naming what the save left out. Beside an open
+       * call it is told at once: that call's save, or the one after it, has it, and an answer names what that left out. A
+       * lost one's worker is gone, and its letter says so.
+       */
+      const endCell = (session: KernelSessionId, entry: Entry, role: Role, end: ContinuationEnd) =>
+        Effect.gen(function* () {
+          if (end.outcome === "lost") return yield* Effect.andThen(tellEnd(end), restIdle(session))
+          const saved = yield* entry.ends.withPermits(1)(
+            Effect.tap(entry.calls.withPermitsIfAvailable(1)(saveOwed(session, entry, role, (snapshot) => newlyLeftOut(entry, snapshot))), (note) =>
+              tellEnd({ ...end, ...Option.match(Option.flatten(note), { onNone: () => ({}), onSome: (words) => ({ saved: words }) }) }),
+            ),
+          )
+          yield* Option.match(saved, { onNone: () => saveAfter(session, entry, role), onSome: () => restIdle(session) })
+        })
+
       // The plugin ends (a reload, a shutdown) with calls kept: each is lost (H4: it may have run, it is never run
       // again), told once by the registry, before the workers' end stops them. Another location's kernel keeps its own.
-      // A continuation left running is lost the same way.
+      // A cell that runs on is lost the same way, and says where it stood; what its call answers is not known.
       yield* Effect.addFinalizer(() =>
         Effect.suspend(() => {
-          const ids = [...kept.keys(), ...continuing.keys()]
+          const ids = [...kept.keys()]
+          const cells = [...continuing.values()]
+          const ends = [...ending.values()]
           kept.clear()
           continuing.clear()
-          return Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none(), false), { discard: true })
+          return Effect.all(
+            [
+              Effect.forEach(ids, (id) => handles.settle(id, "lost", Option.none(), Option.none(), Option.none(), false), { discard: true }),
+              Effect.forEach(cells, (each) => Effect.flatMap(each.lost, settleEnd), { discard: true }),
+              // One that ended is told as it ended: its save, begun already, is given a moment to land first.
+              Effect.forEach(ends, ({ done }) => Deferred.await(done), { discard: true }).pipe(Effect.timeoutOption(END_SAVE_MS)),
+              Effect.forEach(ends, ({ end }) => tellEnd({ ...end, saved: endUnsavedNote }), { discard: true }),
+            ],
+            { discard: true },
+          )
         }),
       )
       // The registry tells which handles' work is to stop.
       yield* Effect.forkScoped(Stream.runForEach(handles.cancelled, (ids) => Effect.forEach(ids, cancel, { discard: true })))
+      yield* Effect.forkScoped(Stream.runForEach(handles.lost, (ids) => Effect.andThen(Effect.forEach(ids, leave, { concurrency: 8, discard: true }), handles.left(ids))))
 
       // ── the status of a session's kept calls, before its cache lapses (status.ts) ──
 
@@ -399,6 +603,14 @@ export const layer = (config: Config) =>
         Effect.forEach(
           [...kept].flatMap(([handle, each]) => Option.toArray(Option.liftPredicate({ handle, call: each.call }, () => each.session === session))),
           ({ handle, call }) => runningCall(call, handle, now),
+        ).pipe(
+          Effect.zipWith(
+            Effect.forEach(
+              [...continuing].flatMap(([handle, each]) => Option.toArray(Option.map(Option.filter(each.stands, () => each.session === session), ({ last }) => ({ handle, startedAt: each.startedAt, last })))),
+              ({ handle, startedAt, last }) => Effect.map(last, (line): Running => ({ name: "cell", handle, ranMs: now - startedAt, last: line })),
+            ),
+            (calls, cells) => [...calls, ...cells],
+          ),
         )
 
       /**
@@ -509,6 +721,8 @@ export const layer = (config: Config) =>
               notStarted: map.notStarted.length,
             })),
             sleeps: cut.sleeps,
+            ...Option.match(Option.fromUndefinedOr(cut.full), { onNone: () => ({}), onSome: (full) => ({ full }) }),
+            spared: cut.spared === true,
           }
           return note
         })
@@ -517,7 +731,8 @@ export const layer = (config: Config) =>
        * One call of a cell's tool held to its hold (hold.ts): its answer when it ends within it, else it runs on in the
        * plugin's scope as a `call` handle the registry records, observed to its end (record, then observe: spec rule 3),
        * and the cell is answered `Unfinished`, uncut. A call the cell asked the handle of (`explicit`) is held for no
-       * time at all. With no registry to record it, the call is stopped at the hold and may have run.
+       * time at all. With no registry to record it, the call is stopped at the hold and may have run. A call of a cell that
+       * can outlive its turn (`How.outlasts`) is never a handle: past its hold the turn ends, and the call goes on for its cell.
        */
       const heldCall = (session: KernelSessionId, id: string, input: Json, how: How, hold: number, tools: CellTools) =>
         Effect.gen(function* () {
@@ -535,10 +750,13 @@ export const layer = (config: Config) =>
                 Effect.andThen(Option.match(Option.fromUndefinedOr(how.follow), { onNone: () => Effect.void, onSome: (follow) => follow(read) })),
               ),
           }
-          yield* Option.match(Option.fromUndefinedOr(how.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded })
+          const outlasts = Option.filter(Option.fromUndefinedOr(how.outlasts), () => !how.explicit)
+          // Its answer at the hold is in before the cell's bound is decided; one its cell waits on gives none.
+          if (Option.isNone(outlasts)) yield* Option.match(Option.fromUndefinedOr(how.bounded), { onNone: () => Effect.void, onSome: (bounded) => bounded })
           const fiber = yield* forkCall(tools.call(id, input, told))
           const ended = yield* heldUntil(session, hold, Effect.yieldNow.pipe(Effect.andThen(Fiber.await(fiber)))).pipe(Effect.onInterrupt(() => stopWithin(fiber)))
           if (Option.isSome(ended)) return yield* ended.value
+          if (Option.isSome(outlasts)) return yield* outlasts.value.pipe(Effect.andThen(Fiber.join(fiber)), Effect.onInterrupt(() => stopWithin(fiber)))
           const handle = yield* Option.match(Option.fromUndefinedOr(how.handle), { onNone: () => freshHandle, onSome: Effect.succeed })
           // A cut kept it first, as this handle, and observes this answer: the call's own end is its, with no hold.
           if (claimed.has(handle)) return yield* Fiber.join(fiber)
@@ -560,6 +778,29 @@ export const layer = (config: Config) =>
       const freshHandle = Effect.map(Random.nextIntBetween(0, 0x7fff_ffff), (drawn) => `h_${drawn.toString(16).padStart(8, "0")}${++handlesMade}`)
       let handlesMade = 0
 
+      /** The registry's list with where each running cell stands now (its row has the line it was opened at). */
+      const withStanding = (listed: Json): Effect.Effect<Json> =>
+        Option.match(decodeHandles(listed), {
+          onNone: () => Effect.succeed(listed),
+          onSome: ({ handles: entries, ...rest }) =>
+            Effect.map(
+              Effect.forEach(entries, (entry) =>
+                Option.match(Option.flatMap(Option.fromUndefinedOr(continuing.get(String(entry.id))), (each) => each.stands), { onNone: () => Effect.succeed(entry), onSome: ({ at }) => Effect.map(at, (stands) => ({ ...entry, ...stands })) }),
+              ),
+              (stood): Json => ({ ...rest, handles: stood }),
+            ),
+        })
+
+      /** `tools.handles.cancel`: a running cell's answer says in `stopped` where it stopped and which lines did not run. */
+      const stopNamed = (session: KernelSessionId, input: Json) =>
+        Effect.gen(function* () {
+          const going = Option.flatMap(Schema.decodeUnknownOption(ById)(input), ({ id }) => Option.filter(Option.fromUndefinedOr(continuing.get(id)), (each) => each.session === session))
+          const answer = yield* handles.read(session, "cancel", input)
+          const stands = Option.filter(Option.flatMap(going, (each) => each.stands), () => Option.isSome(decodeStopped(answer)))
+          // Read after the cancel: no line of it starts past it.
+          return yield* Option.match(stands, { onNone: () => Effect.succeed(answer), onSome: ({ at }) => Effect.map(at, (where): Json => ({ cancelled: true, stopped: stoppedWords(where) })) })
+        })
+
       /** A cell's tools, and `tools.handles.get/list/cancel`, which read the session's handles at once. The shell is held to the role's hold. */
       const withHandles = (session: KernelSessionId, role: Role, tools: CellTools): Omit<CellTools, "call"> & { readonly call: Cell["call"] } => {
         const own = new Set(tools.listing.map((tool) => tool.id))
@@ -575,7 +816,8 @@ export const layer = (config: Config) =>
                 onNone: () =>
                   Option.match(
                     Option.flatMap(
-                      Option.filter(Option.fromUndefinedOr(how), () => !OWN.has(id)),
+                      // One of a cell that can outlive its turn is held like any other: its answer is its own, whatever its tool.
+                      Option.filter(Option.fromUndefinedOr(how), (told) => !OWN.has(id) || Option.exists(Option.fromUndefinedOr(told.outlasts), () => !told.explicit)),
                       (told) => Option.map(holdOf(role, told.remainingMs), (hold) => ({ told, hold: holdFor(told, hold) })),
                     ),
                     {
@@ -585,6 +827,8 @@ export const layer = (config: Config) =>
                   ),
                 onSome: (action) => {
                   if (action === "wait") return wait(session, role, askOf(input), Option.fromUndefinedOr(how))
+                  if (action === "cancel") return stopNamed(session, askOf(input))
+                  if (action === "list") return Effect.flatMap(handles.read(session, action, askOf(input)), withStanding)
                   return handles.read(session, action, askOf(input))
                 },
               },
@@ -594,7 +838,8 @@ export const layer = (config: Config) =>
 
       /**
        * `tools.handles.wait`: a call this kernel keeps is awaited to its end and its registry entry settled, for at
-       * most `ms` and never past the cell's bound less `WAIT_MARGIN_MS`; then the handle is read as `get` reads it.
+       * most `ms` and, in a cell that cannot outlive its turn, never past its bound less `WAIT_MARGIN_MS`; then the handle
+       * is read as `get` reads it.
        */
       const wait = (session: KernelSessionId, role: Role, input: Json, how: Option.Option<How>) =>
         decodeWait(input).pipe(
@@ -609,8 +854,15 @@ export const layer = (config: Config) =>
               const ours = Option.filter(Option.fromUndefinedOr(kept.get(id)), (each) => each.session === session)
               if (Option.isSome(ours)) awaited.add(id)
               const observer = yield* Option.match(ours, { onNone: () => Effect.succeedNone, onSome: () => FiberMap.get(observers, id) })
+              const outlasts = Option.flatMap(how, (told) => Option.fromUndefinedOr(told.outlasts))
               for (const fiber of Option.toArray(observer)) {
-                if (Number.isFinite(bound)) yield* heldUntil(session, bound, Fiber.await(fiber))
+                // A cell that can outlive its turn waits as long as it asked: past the hold its turn ends.
+                if (Option.isSome(outlasts)) {
+                  const ended = yield* heldUntil(session, Math.min(asked, hold), Fiber.await(fiber))
+                  if (Option.isSome(ended) || asked <= hold) continue
+                  yield* outlasts.value
+                  yield* Fiber.await(fiber).pipe(Effect.timeoutOption(asked - hold))
+                } else if (Number.isFinite(bound)) yield* heldUntil(session, bound, Fiber.await(fiber))
                 else yield* Fiber.await(fiber)
               }
               return yield* handles.read(session, "get", { id })
@@ -625,6 +877,78 @@ export const layer = (config: Config) =>
           if (entry !== undefined) yield* send(entry, StopKernel.make({ session, reason }))
         })
 
+      /** A reset is the session's own act: its running cells stop with no letter, each named to the cell that asked. */
+      const stopCells = (session: KernelSessionId) =>
+        Effect.forEach(
+          [...continuing].flatMap(([handle, each]) => Option.toArray(Option.map(Option.filter(each.stands, () => each.session === session), ({ at }) => ({ handle, at })))),
+          ({ handle, at }) =>
+            handles.read(session, "cancel", { id: handle }).pipe(
+              Effect.catch((failed) => Effect.logWarning("kernel: could not cancel a reset's running cell", { handle, failed })),
+              Effect.andThen(cancel(handle)),
+              Effect.andThen(Effect.map(at, (where) => ({ handle, ...where }))),
+            ),
+        )
+
+      /** Starts the session's worker and restores its bindings, each cell its last save holds resumed; one the restore left parked is lost. */
+      const startWorker = (session: KernelSessionId, directory: string, role: Role, record: (command: Command) => Effect.Effect<unknown>) =>
+        Effect.gen(function* () {
+          const wait = Option.getOrUndefined(waitOf(role))
+          const spawned = yield* Clock.currentTimeMillis
+          yield* workers.start(session, directory)
+          const ready = yield* Clock.currentTimeMillis
+          const loaded = yield* Clock.currentTimeMillis
+          // The worker's own file first; one that holds no snapshot yet (a session last stored by an earlier
+          // version, in the store's entry) restores the entry, once: the worker's next snapshot goes to its file.
+          const { stored, restored } = yield* Option.match(yield* workers.reopen(session, wait), {
+            onSome: (reopened) => Effect.succeed({ stored: reopened.kept, restored: reopened.restored }),
+            onNone: () =>
+              snapshots.load(session).pipe(
+                Effect.flatMap((entry) =>
+                  (entry.length === 0 ? Effect.succeed([]) : workers.restore(session, entry, wait)).pipe(Effect.map((names) => ({ stored: entry.map((binding) => binding.name), restored: names }))),
+                ),
+              ),
+          })
+          const lost = lostOf(stored, restored)
+          const restoredAt = yield* Clock.currentTimeMillis
+          yield* Effect.logInfo(readyLine({ session, readyMs: ready - spawned, restoreMs: restoredAt - loaded, restored: restored.length, lost: lost.length }))
+          yield* record(StartKernel.make({ session, stored: stored.length, restored, lost }))
+          yield* giveUp(session)
+        })
+
+      /** Per session: how to give up each of its cells that waits for a worker to resume it. */
+      const parked = new Map<KernelSessionId, Array<Effect.Effect<void>>>()
+      const giveUp = (session: KernelSessionId) =>
+        Effect.suspend(() => {
+          const waiting = Option.getOrElse(Option.fromUndefinedOr(parked.get(session)), (): ReadonlyArray<Effect.Effect<void>> => [])
+          parked.delete(session)
+          return Effect.forEach(waiting, (lost) => lost, { discard: true })
+        })
+      /**
+       * A cell that runs on was parked as its worker ended. Once the session has no call open, a worker is started for it,
+       * unless a call's own has resumed it: at most one, stopped once idle as any is. One that cannot be started ends the
+       * cell as lost, so a parked cell always runs on or is told.
+       */
+      const resumeParked = (session: KernelSessionId, call: Call) =>
+        Effect.gen(function* () {
+          const entry = yield* entryOf(session)
+          yield* entry.calls.withPermits(1)(
+            Effect.gen(function* () {
+              if (!parked.has(session) || !runsIn(session)) return
+              if (yield* workers.alive(session)) return yield* giveUp(session)
+              const scope = yield* sessions.scope(session, call.agent)
+              // What it could not bring back is told by the session's next answer.
+              const record = (command: Command) => Effect.tap(send(entry, command), (events) => Effect.sync(() => entry.untold.push(...events)))
+              yield* startWorker(session, scope.directory, roleOf(call.automation === true, scope.root), record)
+              yield* restIdle(session)
+            }),
+          )
+        }).pipe(
+          Effect.catchCause((cause) => Effect.andThen(Effect.logWarning("kernel: could not start a worker for a parked cell", { session, cause }), giveUp(session))),
+          (resume) => FiberMap.run(resuming, session, resume, { onlyIfMissing: true }),
+          Effect.asVoid,
+        )
+      const resuming = yield* FiberMap.make<KernelSessionId>()
+
       const run = Effect.fn("Kernel.run")(function* (call: Call) {
         const { session } = call
         // The cell's time counts from the call's arrival: waiting behind the session's earlier call is in it.
@@ -634,14 +958,15 @@ export const layer = (config: Config) =>
         const entry = yield* entryOf(session)
         return yield* entry.calls.withPermits(1)(
           Effect.gen(function* () {
-            const recorded: Array<Event> = []
+            const recorded: Array<Event> = entry.untold.splice(0)
             const record = (command: Command) =>
               send(entry, command).pipe(Effect.tap((events) => Effect.sync(() => recorded.push(...events))))
 
             if (call.reset) {
+              const stopped = yield* stopCells(session)
               yield* workers.stop(session)
               yield* snapshots.drop(session)
-              yield* record(ResetKernel.make({ session }))
+              yield* record(ResetKernel.make({ session, stopped }))
               entry.lastCut = Option.none()
             }
             const scope = yield* sessions.scope(session, call.agent)
@@ -649,28 +974,7 @@ export const layer = (config: Config) =>
 
             yield* Effect.gen(function* () {
               const role = roleOf(call.automation === true, scope.root)
-              if (!(yield* workers.alive(session))) {
-                const spawned = yield* Clock.currentTimeMillis
-                yield* workers.start(session, scope.directory)
-                const ready = yield* Clock.currentTimeMillis
-                const wait = Option.getOrUndefined(waitOf(role))
-                const loaded = yield* Clock.currentTimeMillis
-                // The worker's own file first; one that holds no snapshot yet (a session last stored by an earlier
-                // version, in the store's entry) restores the entry, once: the worker's next snapshot goes to its file.
-                const { stored, restored } = yield* Option.match(yield* workers.reopen(session, wait), {
-                  onSome: (reopened) => Effect.succeed({ stored: reopened.kept, restored: reopened.restored }),
-                  onNone: () =>
-                    snapshots.load(session).pipe(
-                      Effect.flatMap((entry) =>
-                        (entry.length === 0 ? Effect.succeed([]) : workers.restore(session, entry, wait)).pipe(Effect.map((names) => ({ stored: entry.map((binding) => binding.name), restored: names }))),
-                      ),
-                    ),
-                })
-                const lost = lostOf(stored, restored)
-                const restoredAt = yield* Clock.currentTimeMillis
-                yield* Effect.logInfo(readyLine({ session, readyMs: ready - spawned, restoreMs: restoredAt - loaded, restored: restored.length, lost: lost.length }))
-                yield* record(StartKernel.make({ session, stored: stored.length, restored, lost }))
-              }
+              if (!(yield* workers.alive(session))) yield* startWorker(session, scope.directory, role, record)
               const reached = withHandles(session, role, tools)
               // The last cut's record is the next cell's alone.
               const lastCut = entry.lastCut
@@ -686,12 +990,13 @@ export const layer = (config: Config) =>
                   ...Option.match(Option.fromUndefinedOr(call.asking), { onNone: () => ({}), onSome: (asking) => ({ asking }) }),
                   ...Option.match(lastCut, { onNone: () => ({}), onSome: (cut) => ({ cut }) }),
                   automation: call.automation === true,
-                  continuation: continuationOf(session, tools),
+                  continuation: continuationOf(session, tools, call, role),
                   // A root's cell waits at most its own 30 s, inside its cache's margin, so it is never cut for its status (hold.ts).
                   ...Option.match(waitOf(role), { onNone: () => ({ statusAt: statusAtOf(session) }), onSome: (waitMs) => ({ waitMs }) }),
                 })
                 .pipe(
-                  Effect.onInterrupt(() => record(LoseKernel.make({ session, message: ABORTED }))),
+                  // Ended alone when other cells run in the worker: it lives on.
+                  Effect.onInterrupt(() => Effect.flatMap(workers.alive(session), (alive) => Effect.when(record(LoseKernel.make({ session, message: ABORTED })), Effect.succeed(!alive)))),
                   Effect.ensuring(Effect.sync(() => void busy.delete(session))),
                 )
               const cell = {
@@ -702,8 +1007,9 @@ export const layer = (config: Config) =>
                 bindings: result.bindings,
                 attached: result.attached,
                 ...Option.match(Option.fromUndefinedOr(result.kept), { onNone: () => ({}), onSome: (kept) => ({ kept }) }),
+                ...Option.match(Option.fromUndefinedOr(result.runsOn), { onNone: () => ({}), onSome: (runsOn) => ({ runsOn }) }),
               }
-              // A cut retired the worker: its calls in flight become handles (or were stopped), its bindings are stored.
+              // A cut retired the worker, unless other cells run in it: its calls in flight become handles (or were stopped), its bindings are stored.
               if (Predicate.isNotUndefined(result.cut)) {
                 const note = yield* detach(session, result.cut, tools)
                 entry.lastCut = Option.some(recordOf(result.cut))
@@ -711,19 +1017,19 @@ export const layer = (config: Config) =>
                   onNone: () => Effect.succeed([]),
                   onSome: (snapshot) => keep(session, snapshot).pipe(Effect.as(snapshot.omitted)),
                 })
-                return yield* record(RecordCell.make({ ...cell, omitted, cut: note, ...heldOf(Option.fromUndefinedOr(result.snapshot)) }))
+                yield* record(RecordCell.make({ ...cell, omitted, cut: note, ...heldOf(Option.fromUndefinedOr(result.snapshot)) }))
+                return yield* restIdle(session)
               }
               if (!(yield* workers.alive(session))) return yield* record(RecordCell.make(cell))
               // Taking and storing the bindings is waited on within the cell's wait, never its compute: past it the cell's
               // answer still comes, saying they were not stored this time; the worker holds them and the next save stores them.
               const saving = yield* Clock.currentTimeMillis
-              const saved = yield* workers.snapshot(session, Option.getOrUndefined(waitOf(role))).pipe(
+              const saved = yield* save(session, entry, role).pipe(
                 Effect.map(Option.some),
                 Effect.catchTag("SnapshotLate", (late) => record(RecordCell.make({ ...cell, unsaved: late.withinMs })).pipe(Effect.as(Option.none()))),
               )
               for (const snapshot of Option.toArray(saved)) {
-                yield* keep(session, snapshot)
-                yield* record(RecordCell.make({ ...cell, omitted: snapshot.omitted, ...heldOf(Option.some(snapshot)) }))
+                yield* record(RecordCell.make({ ...cell, ...othersOf(entry, snapshot), omitted: snapshot.omitted, ...heldOf(Option.some(snapshot)) }))
               }
               const savedAt = yield* Clock.currentTimeMillis
               const kept = Option.flatMap(saved, (snapshot) => Option.fromUndefinedOr(snapshot.kept))
@@ -740,7 +1046,7 @@ export const layer = (config: Config) =>
                   crossed: Option.match(saved, { onNone: () => 0, onSome: (snapshot) => Option.getOrElse(Option.fromUndefinedOr(snapshot.crossed), () => 0) }),
                 }),
               )
-              yield* FiberMap.run(idle, session, Effect.sleep(config.idleMs).pipe(Effect.andThen(stop(session, "idle"))))
+              yield* restIdle(session)
             }).pipe(
               // The worker is gone; the next call starts a new one from the stored bindings.
               Effect.catchTag("WorkerLost", (lost) =>
@@ -789,9 +1095,13 @@ export const layer = (config: Config) =>
       })
 
       const deleted = Effect.fn("Kernel.deleted")(function* (session: KernelSessionId) {
+        // Nothing follows a deleted session (H5): its running cells end untold.
+        yield* Effect.forEach([...continuing].flatMap(([id, each]) => Option.toArray(Option.liftPredicate(id, () => each.session === session))), cancel, { discard: true })
+        parked.delete(session)
+        yield* FiberMap.remove(resuming, session)
         yield* FiberMap.remove(idle, session)
         yield* stop(session, "deleted")
-        // Nothing follows a deleted session (H5): the calls its cuts kept stop.
+        // The calls its cuts kept stop.
         const mine: Array<string> = []
         for (const [id, each] of kept) if (each.session === session) mine.push(id)
         yield* Effect.forEach(mine, cancel, { discard: true })

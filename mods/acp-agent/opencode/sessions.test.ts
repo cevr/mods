@@ -1,6 +1,7 @@
 // The host's own session messages, as a turn reads them: a user's task and a notice carry their own text, and a reply
 // carries its text parts, which is the worker's answer a turn resumed after a restart answers with (model.ts
 // decideIn). The host's context is the only part of it a turn reads here.
+import { LETTER_SOURCE } from "@dotfiles/opencode-wake/handle"
 import { describe, expect } from "bun:test"
 import { Context, Effect, FileSystem, Layer, Option } from "effect"
 import type { Plugin } from "@opencode/plugin/effect"
@@ -24,11 +25,11 @@ const read = <E>(context: Effect.Effect<ReadonlyArray<unknown>, E>) =>
 
 /** A host message as the API's context answers it: its kind, and either its own text or a reply's content parts. */
 type Parts = ReadonlyArray<{ readonly type: string; readonly text?: string }>
-const message = (type: string, extra: { readonly text?: string; readonly content?: Parts; readonly finish?: string; readonly metadata?: { readonly notice?: unknown } } = {}) => ({ id: "msg_x", type, ...extra })
+const message = (type: string, extra: { readonly text?: string; readonly content?: Parts; readonly finish?: string; readonly metadata?: { readonly notice?: unknown; readonly source?: unknown } } = {}) => ({ id: "msg_x", type, ...extra })
 
 describe("the host's session messages as a turn reads them", () => {
   effectTest(
-    "a reply carries its text parts (the answer a restart keeps) and its finish when its step ended, a user's task and a notice carry their own text, a host notice its kind, and a kind with none carries none",
+    "a reply carries its text parts (the answer a restart keeps) and its finish when its step ended, a user's task and a notice carry their own text, a host notice its kind, the handle registry's letter that it is one, and a kind with none carries none",
     Effect.gen(function* () {
       const messages = yield* read(
         Effect.succeed([
@@ -39,7 +40,8 @@ describe("the host's session messages as a turn reads them", () => {
           message("assistant", { content: [{ type: "text", text: "cut after these words" }] }),
           message("synthetic", { text: '<background-result kind="shell" id="sh_1" state="completed">ok</background-result>' }),
           message("synthetic", { text: "The server restarted while you were working.", metadata: { notice: "restart" } }),
-          message("synthetic", { text: "odd", metadata: { notice: 7 } }),
+          message("synthetic", { text: "odd", metadata: { notice: 7, source: 7 } }),
+          message("synthetic", { text: "1 handle settled.", metadata: { source: LETTER_SOURCE } }),
           message("idle"),
         ]),
       )
@@ -52,6 +54,7 @@ describe("the host's session messages as a turn reads them", () => {
         { type: "synthetic", text: '<background-result kind="shell" id="sh_1" state="completed">ok</background-result>' },
         { type: "synthetic", text: "The server restarted while you were working.", notice: "restart" },
         { type: "synthetic", text: "odd" },
+        { type: "synthetic", text: "1 handle settled.", ended: true },
         { type: "idle" },
       ])
     }),

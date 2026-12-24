@@ -422,17 +422,17 @@ export const verifyDock: Scenario = {
     checks.push(yield* reopenedCheck(m, "after a verify"))
     yield* release(m, v2.tag)
     yield* until(m.server.get(`/api/session/active`), (text) => !text.includes(v2.child), 30_000)
-    // The land outlasts the hold: its checks wait on a release file the scenario writes only once the cell is given
-    // back with the land's handle, so the land ends later, as a handle, every run.
+    // The land outlasts its cell's hold: its checks wait on a release file the scenario writes only once the cell runs
+    // on, so the land ends later, every run, and the cell's end wakes the root with the land's answer.
     const landHold = releaseFile(m, "land-u")
     yield* holdChecks(m, `curl -s ${landHold} > /dev/null`)
     m.marks.n += 1
     const mark = `OUT${m.marks.n}`
     yield* prompt(m.server, m.root, `${kernelCall(printed(mark, `tools.orchestrate(${quote({ action: "land", units: ["u"] })})`))}\nverify: say ${mark}_SAID`)
-    const cut = yield* until(context(m.server, m.root), (text) => Option.isSome(keptOf(text, mark)), 60_000)
-    const handle = keptOf(cut.value, mark)
-    checks.push([Option.isSome(handle), `the land outlasts its cell's hold: the cell is given back and the land kept running as ${Option.getOrElse(handle, () => "(no handle)")}`])
-    yield* frame("land kept running past its cut cell (all units)", ["u"], "verify", true)
+    const ranOn = yield* until(context(m.server, m.root), (text) => Option.isSome(keptOf(text, mark)), 60_000)
+    const handle = keptOf(ranOn.value, mark)
+    checks.push([Option.isSome(handle), `the land outlasts its cell's hold: the turn ends and the cell runs on as ${Option.getOrElse(handle, () => "(no handle)")}`])
+    yield* frame("land runs on past its cell's turn (all units)", ["u"], "verify", true)
     yield* release(m, "land-u")
     const landed = Option.getOrElse(
       yield* Option.match(handle, { onNone: () => Effect.succeedNone, onSome: (kept) => followed(m.server, m.root, kept, mark, 120_000) }),
@@ -440,8 +440,9 @@ export const verifyDock: Scenario = {
     )
     yield* holdChecks(m, "true")
     const pushed = yield* originMain(m)
+    checks.push([!landed.startsWith("ERR"), `the cell's end wakes the root with the land's answer: ${landed.slice(0, 160)}`])
     checks.push([pushed === b2.head, `land pushes exactly the batch's Head: (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; ${landed.slice(0, 160)})`])
-    yield* frame("after the cut land ends (all units)", ["u"], "landed", true)
+    yield* frame("after the land ends (all units)", ["u"], "landed", true)
     // A landed unit hides from the live dock (only ctrl+o's all-units view shows it).
     const liveAfter = (yield* dockOf(m)).live
     checks.push([rowOf(liveAfter, "u") === "(no row)", `after landing u has no live row (live: ${liveAfter.join(" / ") || "(no rows)"})`])

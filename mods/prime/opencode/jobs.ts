@@ -2,13 +2,14 @@
 // recently ended, over the wake mod's `jobs` RPC, read as reading.ts says (on
 // every `changed` event for the session and every 2 seconds, the last reading
 // kept when a read fails). The answer decodes with Prime's own narrow schema.
+// The session's running kernel cells come with it and read as jobs: named by what they run and the line they stand in.
 // Also the Jobs tab's kill, over the `kill` RPC: the owner's stop, whose end
 // letter still wakes the session.
 import { Killed, WAKES } from "@dotfiles/opencode-wake/wake"
 import type { Plugin } from "@opencode/plugin/tui"
 import { Option, Schema } from "effect"
 import type { Accessor } from "solid-js"
-import type { Jobs } from "../jobs.ts"
+import type { JobEntry, Jobs } from "../jobs.ts"
 import { readSession } from "./reading.ts"
 
 const Answer = Schema.Struct({
@@ -27,10 +28,41 @@ const Answer = Schema.Struct({
       logTail: Schema.String,
     }),
   ),
+  cells: Schema.OptionFromOptionalKey(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        note: Schema.String,
+        line: Schema.Number,
+        lines: Schema.OptionFromOptionalKey(Schema.Number),
+        call: Schema.OptionFromOptionalKey(Schema.String),
+        startedAt: Schema.Number,
+      }),
+    ),
+  ),
+})
+
+type Cell = Option.Option.Value<(typeof Answer.Type)["cells"]>[number]
+/** `line 3 of 4: tools.slow`. */
+const standsIn = (cell: Cell) =>
+  [`line ${cell.line}`, ...Option.toArray(cell.lines).map((lines) => ` of ${lines}`), ...Option.toArray(cell.call).map((call) => `: ${call}`)].join("")
+const cellEntry = (cell: Cell): JobEntry => ({
+  id: cell.id,
+  note: cell.note,
+  command: `kernel cell, ${standsIn(cell)}`,
+  cwd: "the session's kernel",
+  setAt: cell.startedAt,
+  state: "running",
+  exitCode: Option.none(),
+  startedAt: Option.some(cell.startedAt),
+  endedAt: Option.none(),
+  logTail: "",
 })
 
 /** The `jobs` answer as Prime reads it; none when it does not read (an older wake server answers no such method). */
-export const decodeJobs = Schema.decodeUnknownOption(Answer)
+export const decodeJobs = <A>(answer: A): Option.Option<Jobs> =>
+  Option.map(decodeAnswer(answer), ({ now, jobs, cells }) => ({ now, jobs: [...Option.match(cells, { onNone: () => [], onSome: (all) => all.map(cellEntry) }), ...jobs] }))
+const decodeAnswer = Schema.decodeUnknownOption(Answer)
 const decodeKilled = Schema.decodeUnknownOption(Killed)
 
 export function readJobs(context: Plugin.Context, sessionID: Accessor<Option.Option<string>>): Accessor<Option.Option<Jobs>> {

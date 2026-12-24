@@ -1,7 +1,8 @@
 /**
  * A tool call inside a cell as a live handle (kernel-never-stalls). `await tools.x(input)` gives the call's value when
- * it ends inside its hold, as it always did; past the hold the host keeps the call running as a `call` handle and the
- * await throws `StillRunning`, whose `handle` is this live handle. `tools.x(input).handle` is the handle at once,
+ * it ends inside its hold, as it always did. Past the hold a cell that can outlive its turn (Bun) waits on, and its
+ * turn ends (CELL-OUTLIVES-TURN.md); any other's call is kept running as a `call` handle, and the await throws
+ * `StillRunning`, whose `handle` is this live handle. `tools.x(input).handle` is the handle at once,
  * with no hold. The call's end wakes the session; a later cell reads its value with `refresh()` or stops it.
  *
  * A handle's data (`{ id, tool, state, value?, error?, runtimeMs }`) is its own enumerable fields, so it prints,
@@ -14,7 +15,7 @@
  *
  * @module
  */
-import { Clock, Effect, Option, Predicate, Schema } from "effect"
+import { Clock, Effect, Option, Predicate, Schema, Struct } from "effect"
 import type { Json } from "../frame.ts"
 import { isRoutine } from "../routine.ts"
 import { waitMs, type WaitLimit } from "./shell-handle.ts"
@@ -31,6 +32,10 @@ export interface CallHandleData {
   readonly value?: Json
   readonly error?: string
   readonly runtimeMs: number
+  /** A running cell's: the top-level line it stands at, its last one, and the tool it waits on. */
+  readonly line?: number
+  readonly lines?: number
+  readonly call?: string
 }
 
 /** Calls a `tools.handles` action and resolves to its result. */
@@ -174,7 +179,7 @@ export class NoHandle extends Error {
 
 /** The registry's list, as `tools.handles.list` answers it: each handle's id, kind, tool and start. */
 const Listed = Schema.Struct({
-  handles: Schema.Array(Schema.Struct({ id: Schema.String, kind: Schema.optionalKey(Schema.String), tool: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Finite) })),
+  handles: Schema.Array(Schema.Struct({ id: Schema.String, kind: Schema.optionalKey(Schema.String), tool: Schema.optionalKey(Schema.String), startedAt: Schema.optionalKey(Schema.Finite), line: Schema.optionalKey(Schema.Finite), lines: Schema.optionalKey(Schema.Finite), call: Schema.optionalKey(Schema.String) })),
 })
 const decodeListed = Schema.decodeUnknownOption(Listed)
 type ListedCall = (typeof Listed.Type)["handles"][number]
@@ -184,7 +189,7 @@ const readListed = (entry: ListedCall, handles: CallHandles): Promise<CallHandle
   const startedAt = Option.fromUndefinedOr(entry.startedAt)
   const runtimeMs = Option.getOrElse(Option.map(startedAt, (at) => now() - at), () => 0)
   const tool = Option.getOrElse(Option.orElse(Option.fromUndefinedOr(entry.tool), () => Option.fromUndefinedOr(entry.kind)), () => "call")
-  return liveCall({ id: entry.id, tool, state: "running", runtimeMs }, handles).refresh()
+  return liveCall({ id: entry.id, tool, state: "running", runtimeMs, ...Struct.pick(entry, ["line", "lines", "call"]) }, handles).refresh()
 }
 
 /** The handles the registry lists for the session, as it lists them. */

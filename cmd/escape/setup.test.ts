@@ -59,6 +59,9 @@ const start = (options: Record<string, unknown> = {}) => {
     /** Inbox ids the host's take-back leaves (sent meanwhile); the message the whole take-back fails with. */
     left: new Set<string>(),
     takeFailure: Option.none<string>(),
+    /** The cells the wakes stop when asked, or how the ask fails. */
+    cells: Array.of<string>(),
+    stopFailure: Option.none<{ readonly type: string; readonly message: string }>(),
     refuse: undefined as Error | undefined,
     /** Whether the server admits a prompt the host's prompt.queue sends (its enqueued event follows). */
     admits: true,
@@ -103,8 +106,11 @@ const start = (options: Record<string, unknown> = {}) => {
   const begin = (sessionID = "ses_root") => {
     sessions[sessionID]!.status = "running"
   }
+  /** The sessions whose running cells the plugin asked the wakes to stop, and what each answer names. */
+  const stops: Array<string> = []
   const host: Host = {
     options,
+    location: { directory: "/work" },
     data: {
       on: (type: string, handler: (event: Enqueued & Ended) => void) => {
         const list = (listeners[type] ??= [])
@@ -127,6 +133,12 @@ const start = (options: Record<string, unknown> = {}) => {
       },
     },
     client: {
+      rpc: () => ({
+        stopped: ({ sessionID }) => {
+          stops.push(sessionID)
+          return Effect.runPromise(Option.match(state.stopFailure, { onNone: () => Effect.succeed({ ids: state.cells }), onSome: (failure) => Effect.fail(failure) }))
+        },
+      }),
       session: {
         interrupt: async (input) => {
           interrupts.push(input)
@@ -194,7 +206,7 @@ const start = (options: Record<string, unknown> = {}) => {
     await flush()
   }
   const messages = () => toasts.map((toast) => toast.message)
-  return { host, sessions, state, layers, base, dispatched, interrupts, moves, calls, toasts, takes, messages, press, up, send, flush, advance, end, begin }
+  return { host, sessions, state, layers, base, dispatched, interrupts, stops, moves, calls, toasts, takes, messages, press, up, send, flush, advance, end, begin }
 }
 
 /** A prompt waiting in the inbox: `queue` for after the turn, `steer` for its next step. */
@@ -252,12 +264,32 @@ describe("escape plugin", () => {
     expect(run.dispatched).toEqual([])
   })
 
-  test("an idle session leaves the key to the host", () => {
+  test("an idle session leaves the key to the host, and its running cells are stopped, which a toast says only when any ran", async () => {
     const run = start()
     run.sessions.ses_root!.status = "idle"
     run.state.now = SENT + 1_000
     expect(run.press()).toBe(false)
+    await run.flush()
     expect([...run.dispatched, ...run.interrupts]).toEqual([])
+    expect(run.stops).toEqual(["ses_root"])
+    expect(run.toasts).toEqual([])
+    run.state.cells = ["cont_1", "cont_2"]
+    expect(run.press()).toBe(false)
+    await run.flush()
+    expect(run.toasts.map(({ message }) => message)).toEqual(["Stopped 2 running cells"])
+  })
+
+  test("a server without the wakes has no cells to stop; any other failure is said", async () => {
+    const run = start()
+    run.sessions.ses_root!.status = "idle"
+    run.state.stopFailure = Option.some({ type: "rpc.unavailable", message: "no plugin serves it" })
+    run.press()
+    await run.flush()
+    expect(run.toasts).toEqual([])
+    run.state.stopFailure = Option.some({ type: "rpc.internal", message: "the server did not answer" })
+    run.press()
+    await run.flush()
+    expect(run.toasts.map(({ message }) => message)).toEqual(["Could not stop the session's running cells: the server did not answer"])
   })
 
   test("a pending prompt behind a running turn comes back with every other waiting one, oldest first, joined by a newline, and the turn stops, the inbox not resumed", async () => {

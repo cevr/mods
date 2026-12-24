@@ -8,9 +8,11 @@
 // back to the composer whatever the grace, and the run it waited behind stops
 // too; nothing in the inbox is dropped. In a subagent's view, Escape goes
 // back to the parent session and leaves the subagent running (Ctrl+Enter
-// interrupts it there). opencode/view.ts reads the view from the TUI's
+// interrupts it there). On an idle session it stops the kernel cells that run
+// on past its turn, as an interrupt stops them. opencode/view.ts reads the view from the TUI's
 // data; cmd/escape/setup.ts acts on the decision and says when the session
 // did not stop.
+import { Schema } from "effect"
 
 /** The default grace, in milliseconds (the plugin's `grace` option; 0 always interrupts). */
 export const DEFAULT_GRACE_MS = 5_000
@@ -89,17 +91,19 @@ export type Action =
   | { readonly _tag: "Parent"; readonly sessionID: string }
   /** A take-back of this prompt is still settling: nothing new to do, which the TUI says. */
   | { readonly _tag: "Settling"; readonly sessionID: string }
+  /** An idle session: stop the kernel cells that ran on past its turn, if any; the key is the host's too. */
+  | { readonly _tag: "StopCells"; readonly sessionID: string }
   /** Leave the key to the host. */
   | { readonly _tag: "Pass" }
 
-const pass: Action = { _tag: "Pass" }
+const pass: Action = Schema.TaggedStruct("Pass", {}).make({})
 
 /** The decision for one Escape at `now`, given the grace and the take-back still settling, if any. */
 export const decide = (view: View | undefined, input: { readonly now: number; readonly grace: number; readonly taking?: Taking }): Action => {
   if (view === undefined || view.blocked) return pass
   if (view.subagent) return { _tag: "Parent", sessionID: view.sessionID }
   const latest = view.latest
-  if (!view.busy && latest?.pending !== true) return pass
+  if (!view.busy && latest?.pending !== true) return { _tag: "StopCells", sessionID: view.sessionID }
   // A pending prompt is appended to whatever the composer holds; a sent one is taken back only into an empty composer.
   const takeBack = latest !== undefined && (latest.pending || (view.composer === "empty" && input.now - latest.created < input.grace))
   if (latest !== undefined && takeBack) {

@@ -52,7 +52,7 @@ import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Clock, Context, Effect, type FileSystem, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
+import { Clock, Context, Deferred, Effect, type FileSystem, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
 import { AUTOMATION_IDS } from "@dotfiles/opencode-wake/automations"
 import * as CronBackstop from "@dotfiles/opencode-wake/cron/backstop"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
@@ -64,6 +64,10 @@ import * as Registry from "@dotfiles/opencode-wake/registry"
 import * as OpenCodeAutomations from "@dotfiles/opencode-wake/opencode/automations"
 import * as OpenCodeCourier from "@dotfiles/opencode-wake/opencode/courier"
 import * as OpenCodeEnds from "@dotfiles/opencode-wake/opencode/ends"
+import * as OpenCodeFate from "@dotfiles/opencode-wake/opencode/fate"
+import * as OpenCodeHeld from "@dotfiles/opencode-wake/opencode/held"
+import * as OpenCodeInbox from "@dotfiles/opencode-wake/opencode/inbox"
+import * as OpenCodeWaits from "@dotfiles/opencode-wake/opencode/waits"
 import * as OpenCodeOpener from "@dotfiles/opencode-wake/opencode/opener"
 import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
 import * as ProcessChecks from "@dotfiles/opencode-wake/process/checks"
@@ -75,6 +79,8 @@ import { type Latched, LatchAsk } from "@dotfiles/opencode-wake/latch"
 import { type Backstop, Changes, type Checks, Courier, type Opener, Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
 import type { JobRecord } from "@dotfiles/opencode-wake/job"
 import type { Letter } from "@dotfiles/opencode-wake/message"
+import { tail } from "../../mods/kernel/filestore/files.ts"
+import { omittedNotice, viewOf } from "../../mods/kernel/output.ts"
 import { isoOf, makeSequencer } from "../../mods/log-view/envelope.ts"
 import type { JobEndRecord } from "../../mods/log-view/record.ts"
 import {
@@ -130,6 +136,12 @@ export const SCRIPT = fileURLToPath(new URL("./backstop.ts", import.meta.url))
  * `namedBy`), and the job ends on the code it started with.
  */
 export const JOB_SCRIPT = fileURLToPath(new URL("./job.ts", import.meta.url))
+
+/** An answer's own cut, at `chars`. One the kernel cut already has its notice beyond them, and is not cut again. */
+const viewWithin = (chars: number) => {
+  const cutAlready = chars + omittedNotice(Number.MAX_SAFE_INTEGER).length
+  return (text: string) => Option.getOrElse(Option.liftPredicate(text, (whole) => whole.length <= cutAlready), () => viewOf(text, chars))
+}
 
 const bunOf = (options: Options, home: string) => options.bun ?? Bun.which("bun") ?? path.join(home, ".bun", "bin", "bun")
 
@@ -312,6 +324,9 @@ interface Placement {
   readonly said?: string
 }
 
+/** How long an earlier instance's kernel has to leave its cells (its own wait for a save, and the way there and back) before they are told as lost. */
+const LEAVE_MS = 3_000
+
 const PendingInput = Schema.Struct({ sessionIDs: Schema.Array(Schema.String) })
 const DueInput = Schema.Struct({ id: Schema.String })
 const CancelAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
@@ -332,18 +347,33 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       const changes = Layer.succeed(Changes, { changed: (sessionID) => Effect.flatMap(Ref.get(announce), (emit) => emit(sessionID)) })
       const server = { id: ProcessRunner.serverHere(), live: (id: string) => Effect.sync(() => ProcessRunner.serverRuns(id)) }
       const cancelledTo = yield* Ref.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>(() => Effect.void)
+      /** Tells the event once the RPC is registered. */
+      const lostTo = yield* Deferred.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>()
+      /** The askings to leave handles (`lost`) under way, by their ids: done once an owner left them (`left`). */
+      const leaving = new Map<string, Deferred.Deferred<void>>()
+      const leave = (ids: ReadonlyArray<string>, answered: boolean) =>
+        Effect.gen(function* () {
+          if (!answered) return yield* (yield* Deferred.await(lostTo))(ids)
+          const left = Option.getOrElse(Option.fromUndefinedOr(leaving.get(ids.join())), () => Deferred.makeUnsafe<void>())
+          leaving.set(ids.join(), left)
+          yield* (yield* Deferred.await(lostTo))(ids)
+          yield* Deferred.await(left)
+        }).pipe(Effect.timeoutOption(LEAVE_MS), Effect.ensuring(Effect.sync(() => leaving.delete(ids.join()))), Effect.asVoid)
       const sequencer = yield* makeSequencer(ctx)
       const builtExternals = yield* Layer.build(externals(ctx, options))
       const baseCourier = Context.get(builtExternals, Courier)
       const baseRunner = Context.get(builtExternals, Runner)
       const wrappedCourier = Courier.of({
         ...baseCourier,
-        deliver: (sessionID, delivery, letter, resume) =>
+        deliver: (sessionID, delivery, letter, resume, joins) =>
           attachJobEndRecord(sessionID, delivery, letter, baseRunner, sequencer.next).pipe(
-            Effect.flatMap((enriched) => baseCourier.deliver(sessionID, delivery, enriched, resume)),
+            Effect.flatMap((enriched) => baseCourier.deliver(sessionID, delivery, enriched, resume, joins)),
           ),
       })
       const providedExternals = Layer.succeedContext(Context.add(builtExternals, Courier, wrappedCourier))
+      const held = OpenCodeHeld.make()
+      const inboxes = OpenCodeInbox.make()
+      yield* OpenCodeInbox.install(ctx, inboxes)
       const services = yield* Layer.build(
         Layer.merge(
           Model.layer({
@@ -356,15 +386,21 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             server: server.id,
             location: ctx.location.directory,
             live: server.live,
-            busy: OpenCodeCourier.busyOf(ctx),
-            turn: OpenCodeCourier.turnOf(ctx),
+            queued: inboxes.queued,
+            held: (session) => held.holding.has(session),
+            busy: held.busy(OpenCodeCourier.busyOf(ctx)),
+            turn: held.turn(OpenCodeCourier.turnOf(ctx)),
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
+            lost: leave,
             processes: HandleProcesses.processes,
+            fate: OpenCodeFate.make(ctx, inboxes, tail),
           }),
         ).pipe(Layer.provide(Layer.mergeAll(providedExternals, changes, OpenCodeAutomations.fromContext(ctx)))),
       )
       const wakes = Context.get(services, Model.WakesModel)
       const registry = Context.get(services, Registry.Registry)
+      // Which shell a running cell waits on.
+      const waitedOn = yield* OpenCodeWaits.install(ctx, registry)
       const turnEnded = (sessionID: string) => Clock.currentTimeMillis.pipe(Effect.flatMap((at) => registry.ended(sessionID, at)), Effect.ignoreCause)
 
       yield* ctx.tool.transform((editor) => {
@@ -434,6 +470,9 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       // A shell's end a call took in a turn that ended before any request read it is told as the turn ends.
       yield* OpenCodeEnds.install(ctx)
 
+      // A subagent whose cell runs on hands back once that cell is told, not before.
+      yield* OpenCodeHeld.install(ctx, held, inboxes, registry)
+
       // A compaction takes a session's calls out of every later read: each end a call of it holds is settled by the
       // call's part in the view it replaces, before it goes.
       yield* ctx.session.hook("compaction", (event) =>
@@ -464,6 +503,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
               "session.execution.succeeded",
               "session.execution.failed",
               "shell.created",
+              "shell.exited",
             ],
           })
           .pipe(
@@ -490,7 +530,9 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
                 return wakes.answered(event.data.sessionID, { id: event.data.id, message: event.data.assistantMessageID }, "failed").pipe(Effect.ignoreCause)
               // A shell a kept call started is recorded on its handle, so a lost or cancelled call's reap finds it.
               case "shell.created":
-                return Option.match(seenOf(event.data.info), { onNone: () => Effect.void, onSome: (shell) => registry.seen(shell).pipe(Effect.ignoreCause) })
+                return Option.match(seenOf(event.data.info), { onNone: () => Effect.void, onSome: (shell) => registry.seen(shell).pipe(Effect.andThen(waitedOn(shell)), Effect.ignoreCause) })
+              case "shell.exited":
+                return registry.shellOver(event.data.id).pipe(Effect.ignoreCause)
               case "session.revert.committed":
               case "session.moved":
                 return wakes.recheckOwner(event.data.sessionID).pipe(Effect.ignoreCause)
@@ -544,14 +586,15 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             ),
           jobs: (input) =>
             Schema.decodeUnknownEffect(SessionAsk)(input).pipe(
-              Effect.flatMap(({ sessionID }) => wakes.board(sessionID)),
+              Effect.flatMap(({ sessionID }) => Effect.zipWith(wakes.board(sessionID), registry.list(sessionID), (board, handles) => ({ ...board, cells: Handles.runningCells(handles) }))),
               Effect.map((answer): Board => ({ ...answer, complete: true, covers: "host" })),
               Effect.catch(() => Clock.currentTimeMillis.pipe(Effect.map((now): Board => ({ now, jobs: [] })))),
             ),
           kill: (input) =>
             Schema.decodeUnknownEffect(CancelAsk)(input).pipe(
               Effect.mapError((error) => ({ reason: `not a kill: ${error.message}` })),
-              Effect.flatMap(({ sessionID, id }) => wakes.stop(sessionID, id)),
+              // A running cell is stopped as `tools.handles.cancel` stops it; any other id is a job's.
+              Effect.flatMap(({ sessionID, id }) => Effect.flatMap(registry.cancel(sessionID, id), (cancelled) => Effect.asVoid(Effect.when(wakes.stop(sessionID, id), Effect.succeed(!cancelled))))),
               Effect.map((): Killed => ({ outcome: "killed" })),
               Effect.catch((failure) => Effect.succeed<Killed>({ outcome: "refused", reason: failure.reason })),
             ),
@@ -573,18 +616,26 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         .pipe(Effect.orDie)
       yield* Ref.set(announce, (sessionID) => registration.events.emit("changed", { sessionID }).pipe(Effect.ignore))
 
+      const settle = (ask: typeof Handles.SettleAsk.Type) =>
+        registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited", "routine"]), ...Option.match(Option.fromUndefinedOr(ask.viewChars), { onNone: () => ({}), onSome: (chars) => ({ view: viewWithin(chars) }) }) })
       // The registry's RPC (HANDLES): the kernel opens and settles its handles, a cell reads them, a stop cancels them.
       const handles = yield* ctx.rpc
         .register(Handles.HANDLES, {
           open: (input) =>
             Schema.decodeUnknownEffect(Handles.OpenAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt"]) })),
+              Effect.flatMap((ask) => registry.open({ id: ask.id, sessionID: ask.sessionID, kind: ask.kind, tool: Option.fromUndefinedOr(ask.tool), ...Struct.pick(ask, ["routine", "note", "startedAt", "line", "lines", "call"]) })),
               Effect.map((opened) => ({ opened })),
               Effect.orElseSucceed(() => ({ opened: false })),
             ),
+          line: (input) =>
+            Schema.decodeUnknownEffect(Handles.LineAsk)(input).pipe(
+              Effect.flatMap(registry.line),
+              Effect.map((written) => ({ written })),
+              Effect.orElseSucceed(() => ({ written: false })),
+            ),
           settle: (input) =>
             Schema.decodeUnknownEffect(Handles.SettleAsk)(input).pipe(
-              Effect.flatMap((ask) => registry.settle({ id: ask.id, outcome: ask.outcome, value: Option.fromUndefinedOr(ask.value), to: Option.fromUndefinedOr(ask.to), record: Option.fromUndefinedOr(ask.record), ...Struct.pick(ask, ["awaited"]) })),
+              Effect.flatMap(settle),
               Effect.as({ settled: true }),
               Effect.orElseSucceed(() => ({ settled: false })),
             ),
@@ -614,6 +665,23 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
         })
         .pipe(Effect.orDie)
       yield* Ref.set(cancelledTo, (ids) => handles.events.emit("cancelled", { ids }).pipe(Effect.ignore))
+      // Heard before the first is asked to leave.
+      yield* Stream.suspend(() => ctx.rpc(Handles.LEAVES).events.subscribe("left")).pipe(
+        Stream.runForEach((heard) =>
+          Schema.decodeUnknownEffect(Handles.Left)(heard.data).pipe(
+            Effect.flatMap(({ ids, settles }) =>
+              Effect.andThen(
+                Effect.forEach(settles, settle, { discard: true }),
+                Effect.forEach(Option.toArray(Option.fromUndefinedOr(leaving.get(ids.join()))), (left) => Deferred.succeed(left, void 0), { discard: true }),
+              ),
+            ),
+            Effect.ignoreCause,
+          ),
+        ),
+        Effect.ignoreCause,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Deferred.succeed(lostTo, (ids) => handles.events.emit("lost", { ids }).pipe(Effect.ignore))
 
       // Arm what was set before this start, and fire what came due meanwhile, without holding up the start; the
       // registry retires the dead owners, then sends every owed letter again under its delivery id.
@@ -627,6 +695,7 @@ interface Created {
   readonly id: string
   readonly command: string
   readonly pid?: number
+  readonly file: string
   readonly metadata: { readonly sessionID?: unknown }
   readonly time: { readonly started: number }
 }
@@ -639,6 +708,7 @@ const seenOf = (info: Created): Option.Option<Registry.Seen> =>
       command: info.command,
       pid,
       created: info.time.started,
+      file: info.file,
     })),
   )
 
