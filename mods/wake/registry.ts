@@ -52,14 +52,16 @@ export interface Config {
   readonly turn?: (sessionID: string) => Effect.Effect<Option.Option<number>>
   /** The handles a stop or a cancel ended: their work is to be interrupted by whoever runs it. */
   readonly cancelled?: (ids: ReadonlyArray<string>) => Effect.Effect<void>
-  /** Told the open handles this instance retired with their owner: that owner may run yet, and takes no end for them. */
-  readonly lost?: (ids: ReadonlyArray<string>) => Effect.Effect<void>
   /**
-   * What became of the ended shell a lost cell of `session` waited on. `starting`: a turn of the session starts now, which
-   * may be the one the host's notice of that shell started. None: not to be said yet. Left out: the host's notice starts
-   * that turn, and past it nothing is known.
+   * Asks the owner of these open handles, an earlier instance of this server, to leave them before they are told as lost:
+   * it may run yet, and takes no more ends for them. `answered`: over once it left, or had its time; else told alone.
    */
-  readonly fate?: (session: string, shell: Handles.Process, starting: boolean) => Effect.Effect<Option.Option<Handles.ShellFate>>
+  readonly lost?: (ids: ReadonlyArray<string>, answered: boolean) => Effect.Effect<void>
+  /**
+   * What became of the ended shell a lost cell of `session` waited on (`Asked`: when this asks). None: not to be said yet.
+   * Left out: the host's notice starts that turn, and past it nothing is known.
+   */
+  readonly fate?: (session: string, shell: Handles.Process, asked: Asked) => Effect.Effect<Option.Option<Handles.ShellFate>>
   /** The host's processes: how a recorded pid is found again, and how its group is signalled. None: nothing is ever found alive. */
   readonly processes?: Processes
 }
@@ -109,6 +111,13 @@ export const RETRY_MS = 30_000
 
 /** The owner string of an instance. */
 export const ownerOf = (server: string, location: string, epoch: number) => `${server}/${location}/${epoch}`
+
+/**
+ * When a shell's fate is asked. `starting`: a turn of its session starts, the cell lost with its plugins alone, so no
+ * start of a server has the host tell that shell. `restarted`: a turn starts, the cell lost with its server, and the
+ * notice the host sends of it at its start may have started that turn. `later`: the host has had its time (`NOTICE_MS`).
+ */
+export type Asked = "starting" | "restarted" | "later"
 
 interface Owner {
   readonly server: string
@@ -229,8 +238,8 @@ export const layer = (config: Config) =>
       const lost = config.lost ?? (() => Effect.void)
       const fateOf =
         config.fate ??
-        ((_session: string, _shell: Handles.Process, starting: boolean) => {
-          if (starting) return Effect.succeedSome(Handles.ShellFate.cases.Noticed.make({}))
+        ((_session: string, _shell: Handles.Process, asked: Asked) => {
+          if (asked !== "later") return Effect.succeedSome(Handles.ShellFate.cases.Noticed.make({}))
           return Effect.succeedSome(Handles.ShellFate.cases.Unknown.make({ output: "" }))
         })
       const processes: Processes = config.processes ?? { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }
@@ -278,6 +287,8 @@ export const layer = (config: Config) =>
             return Effect.succeed(parts.location === config.location && parts.epoch < epoch)
           },
         })
+
+      const inServer = (owner: string) => Option.exists(ownerParts(owner), ({ server }) => server === config.server)
 
       /** The sessions whose starting turn takes the letters sent now. */
       const joining = new Set<string>()
@@ -437,9 +448,13 @@ export const layer = (config: Config) =>
         Effect.gen(function* () {
           for (const owner of Handles.openOwners(yield* current, within)) {
             if (!(yield* dead(owner))) continue
-            const { events } = yield* run(Handles.Retired.make({ owner, at: yield* Clock.currentTimeMillis }))
-            const ids = settledIds(events)
-            if (ids.length > 0) yield* lost(ids)
+            const state = yield* current
+            const ids = Handles.openOf(state, owner)
+            const cells = Handles.runningCells(ids.flatMap((id) => Option.toArray(Handles.handleIn(state, id))))
+            const retire = Effect.flatMap(Clock.currentTimeMillis, (at) => run(Handles.Retired.make({ owner, at })))
+            // A cell of this server may run yet: its owner leaves it first, and settles what it knows the end of. No other call has more to tell.
+            if (inServer(owner) && cells.length > 0) yield* Effect.andThen(lost(ids, true), retire)
+            else yield* Effect.andThen(retire, lost(ids, false))
           }
         })
 
@@ -457,15 +472,21 @@ export const layer = (config: Config) =>
           }
         })
 
+      const askedOf = (owner: string, within: Option.Option<string>): Asked => {
+        if (Option.isNone(within)) return "later"
+        if (inServer(owner)) return "starting"
+        return "restarted"
+      }
+
       /** Let go the letters of lost cells whose shell runs no more, each with what became of it (`within`: only the session's, whose turn starts); the sessions they are due in. */
       const releaseShells = (within: Option.Option<string>) =>
         Effect.gen(function* () {
           const due = new Set<string>()
-          for (const { id, session, shell } of Handles.shellWaits(yield* current, within)) {
+          for (const { id, session, owner, shell } of Handles.shellWaits(yield* current, within)) {
             const found = yield* processes.find(shell.pid)
             if (Option.exists(found, ({ start }) => start === shell.start)) continue
             // Not to be said yet: `releaseLater` says it.
-            for (const fate of Option.toArray(yield* fateOf(session, shell, Option.isSome(within)))) {
+            for (const fate of Option.toArray(yield* fateOf(session, shell, askedOf(owner, within)))) {
               yield* transact(Handles.Await.make({ id, fate }))
               due.add(session)
             }
@@ -685,13 +706,6 @@ export const layer = (config: Config) =>
 
 /** An event after which the handle's letter may be due: its settle, or the reap its letter waited for. */
 const endsHandle = Predicate.or(Predicate.isTagged("Settled"), Predicate.isTagged("Reaped"))
-
-/** The ids the events settled. */
-const settledIds = (events: ReadonlyArray<Handles.Event>): ReadonlyArray<string> => {
-  const ids: Array<string> = []
-  for (const event of events) if (event._tag === "Settled") ids.push(event.id)
-  return ids
-}
 
 /** The ids the events cancelled. */
 const cancelledIds = (events: ReadonlyArray<Handles.Event>): ReadonlyArray<string> => {

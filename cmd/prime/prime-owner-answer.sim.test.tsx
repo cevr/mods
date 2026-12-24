@@ -157,13 +157,14 @@ seeded("scrolled into the answers they are the pin, header over answer; a later 
       yield* scrollUntil("into the steps", (shown) => /step 0[5-9]/.test(shown[FIRST + 1] ?? ""))
       const intoSteps = tui.text().slice(FIRST, FIRST + 3)
       // Further, into the letter's own rows, its first answer's header scrolled out: the pin is that answer, header over it.
-      yield* scrollUntil("into the answers", (shown) => (shown[FIRST] ?? "").startsWith(" ╭─ q1") && (shown[FIRST + 1] ?? "").endsWith("…") && shown.some((line) => line.startsWith(" ╭─ q2")))
+      yield* scrollUntil("into the answers", (shown) => (shown[FIRST] ?? "").startsWith(" ╭─ q1") && (shown[FIRST + 1] ?? "").includes("…") && shown.some((line) => line.startsWith(" ╭─ q2")))
       const intoAnswers = tui.text().slice(FIRST, FIRST + 6)
-      expect(intoSteps[0]).toBe(` ┃ ${LATER}`)
+      // The pinned prompt, and when it was written at its right.
+      expect(intoSteps[0]).toMatch(new RegExp(`^ ┃ ${LATER.replace(".", "\\.")} {2,}10:00 AM ET · 15:00 UTC$`))
       expect(intoSteps[1]).toMatch(/^ {2}- step 0\d$/)
       expect(intoAnswers.slice(0, 4)).toEqual([
         " ╭─ q1 · differs · Which port should the dev server use for the previe…",
-        " ┃ 3000, since the box already serves something on 8080 and the previe…",
+        " ┃ 3000, since the box already serves somethi…  10:00 AM ET · 15:00 UTC",
         " ╭─ q2 · Keep the --legacy flag?",
         " ┃ yes",
       ])

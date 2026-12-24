@@ -3,8 +3,11 @@
 import { RGBA, type BoxRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, Show, untrack } from "solid-js"
 import { replyHeader } from "../answer.ts"
-import { NO_PIN, oneLine, pinnedAsk } from "../ask.ts"
+import { NO_PIN, pinLine, pinnedAsk } from "../ask.ts"
+import type { Pinned } from "../ask.ts"
 import { foldLine, pinnedFold } from "../fold-pin.ts"
+import { hostZone, turnTime } from "../turn-time.ts"
+import { useNow } from "./clock.ts"
 import { Boolean as Bool, Option } from "effect"
 import { inboxOf, isWaiting } from "../pending.ts"
 import { attachedLine, promptText } from "../prompt.ts"
@@ -156,9 +159,11 @@ function cover(theme: Palette) {
  * window comes from the session's prompts read apart from it (opencode/asks.ts);
  * a click on one reads the window back to it (the fork's reveal). The owner's
  * answer to a background question pins as it draws: its reply header, the
- * question cut to one line, over the answer's line (two lines).
+ * question cut to one line, over the answer's line (two lines). At the prompt's
+ * right, when it was written, as a turn's end reads (turn-time.ts; `zone` is the
+ * owner's); a pane too narrow for both keeps the prompt.
  */
-export function PinnedAsk(props: { host: Host; input: Overlay; rows?: (count: number) => void }) {
+export function PinnedAsk(props: { host: Host; input: Overlay; zone: string; rows?: (count: number) => void }) {
   const sessionID = () => props.input.sessionID
   const pin = createMemo(() => {
     if (!props.input.away) return NO_PIN
@@ -179,6 +184,11 @@ export function PinnedAsk(props: { host: Host; input: Overlay; rows?: (count: nu
   const width = measured.width
   const [hover, setHover] = createSignal(false)
   const theme = () => props.host.theme()
+  // A written prompt's time does not tick: the read is the time now, for the date's "older than today".
+  const now = useNow(() => false)
+  const stamp = (found: Pinned) =>
+    Option.map(Option.liftPredicate(found.time, (time) => time > 0), (time) => turnTime(time, now(), props.zone, hostZone()))
+  const line = (found: Pinned) => pinLine(found.text, stamp(found), width() - 2)
   return (
     <Show when={ask()}>
       {(found) => (
@@ -199,10 +209,17 @@ export function PinnedAsk(props: { host: Host; input: Overlay; rows?: (count: nu
               </text>
             )}
           </Show>
-          <box height={1} flexShrink={0} border={["left"]} borderColor={theme().text.base} customBorderChars={USER_RAIL} paddingLeft={1}>
-            <text wrapMode="none" truncate fg={hover() ? theme().text.muted : theme().text.base}>
-              <span style={{ bold: true }}>{oneLine(found().text, width() - 2)}</span>
+          <box height={1} flexShrink={0} flexDirection="row" border={["left"]} borderColor={theme().text.base} customBorderChars={USER_RAIL} paddingLeft={1}>
+            <text wrapMode="none" truncate flexGrow={1} fg={hover() ? theme().text.muted : theme().text.base}>
+              <span style={{ bold: true }}>{line(found()).text}</span>
             </text>
+            <Show when={Option.getOrUndefined(line(found()).stamp)}>
+              {(stamp) => (
+                <text wrapMode="none" flexShrink={0} fg={theme().text.faint}>
+                  {stamp()}
+                </text>
+              )}
+            </Show>
           </box>
         </box>
       )}
@@ -216,11 +233,11 @@ export function PinnedAsk(props: { host: Host; input: Overlay; rows?: (count: nu
  * (FoldPin). Both cover the rows under them rather than reserving any, so the transcript never shifts as they come
  * and go; the overlay sits over the transcript's top only, never the composer, the dock or "Jump to latest".
  */
-export function TranscriptTop(props: { host: Host; input: Overlay }) {
+export function TranscriptTop(props: { host: Host; input: Overlay; zone: string }) {
   const [covered, setCovered] = createSignal(0)
   return (
     <box width="100%" flexDirection="column" flexShrink={0}>
-      <PinnedAsk host={props.host} input={props.input} rows={setCovered} />
+      <PinnedAsk host={props.host} input={props.input} zone={props.zone} rows={setCovered} />
       <FoldPin host={props.host} input={props.input} covered={covered()} />
     </box>
   )

@@ -1,31 +1,34 @@
 /**
- * How a Bun cell that can outlive its turn is compiled (CELL-OUTLIVES-TURN.md (c), "The scope Bun needs"). A cell with a
- * top-level await runs inside `with (scope)`, an object that answers for the names the cell declares:
+ * How a Bun cell that can outlive its turn is compiled (CELL-OUTLIVES-TURN.md (c), "The scope Bun needs"):
  *
- * - each is the global of that name, as in any cell, until a newer cell declares it; from then the older cell keeps
- *   its own, and the global is the newer cell's;
- * - a `let`, `const`, `class`, `function` or `import` whose line has not run is unset: reading it throws, here and in
- *   any other cell. (The transpiler's hoisted `var` would make it `undefined`, so those lines are dropped.)
+ * - each name it declares is the global of that name, as in any cell, until a newer cell declares it; from then the older
+ *   cell keeps its own, and the global is the newer cell's;
+ * - a `const`, `class`, `function`, `import` or `let` with a value whose line has not run is no global yet: reading it
+ *   throws, here and in any other cell. (The transpiler's hoisted `var` would make it `undefined`, so those are dropped.)
  *
- * A `let` without a value sets `undefined` when its line runs, as in JavaScript: the transpiler leaves no code for it, so
- * in any cell it is given that value in the source (`valuesOf`).
+ * A cell with a top-level await runs inside a generator that waits at a direct `eval`. A newer cell's name is given to the
+ * older one there, as a `var` of the function around its code: every reference in it, and in the functions it made, finds
+ * that one from then. Until one is given, a name is read as any global is: the engine compiles it as such. (A `with` would
+ * do the same, but each read through one is a search: a function that read one name took over 50 times as long.)
  *
- * Before each top-level statement stands a mark (`Marks`). A cell with no top-level await cannot be left waiting by its
- * own code, so it has neither.
+ * A `var`, and a `let` without a value, for which the transpiler leaves no code, are globals from the cell's start.
+ *
+ * Before each top-level statement that leaves code stands a mark (`Marks`). A cell with no top-level await cannot be left
+ * waiting by its own code, so it has neither.
  *
  * It runs in the worker.
  *
  * @module
  */
 import { Array as Arr, Option, Predicate } from "effect"
-import { topLevelOf, type TopLevel } from "./declarations.ts"
+import { setAfterWait, topLevelOf, type TopLevel } from "./declarations.ts"
 
 // Taken at load: a cell may replace them later.
 const { get: reflectGet, set: reflectSet } = Reflect
-const { defineProperty, hasOwn } = Object
+const { hasOwn, is } = Object
 
-/** The names the compiled cell reads its scope and its marks by. */
-const [SCOPE, LINE, HEARD] = ["$kernelScope", "$kernelLine", "$kernelHeard"]
+/** The names the compiled cell reads its marks and its scope by. */
+const [LINE, HEARD, GIVE, TAKE, HELD] = ["$kernelLine", "$kernelHeard", "$kernelGive", "$kernelTake", "$kernelHeld"]
 
 /** What a mark does: `line` says the cell starts line `line`, and whether it is to wait first; `heard` is that wait. */
 export interface Marks {
@@ -39,6 +42,8 @@ export interface CellScope {
   readonly yields: (names: ReadonlyArray<string>) => void
   /** Whether the global `name` is still this cell's, and set by it. */
   readonly holds: (name: string) => boolean
+  /** The cell's code ran to its end: every name it declares is set. */
+  readonly ended: () => void
 }
 
 /** A cell ready to run: the names it declares, the line it ends on, its scope when it has one, and its run. */
@@ -59,84 +64,86 @@ const hoistedOf = (compiled: string) => {
   return { names: lines.flatMap((line) => line.slice("var ".length).split(",")).map((name) => name.trim()).filter((name) => name !== ""), rest }
 }
 
-/** Text put into a cell's source at offset `at`. */
-interface Insert {
-  readonly at: number
-  readonly text: string
-}
-
-/** `source` with each insert at its offset, on the line already there, so no line number moves. */
-const withInserts = (source: string, inserts: ReadonlyArray<Insert>): string => {
+/** `source` with a mark before each statement that runs, on the statement's own line, so no line number moves. */
+const markedOf = (source: string, top: TopLevel): string => {
   const parts: Array<string> = []
   let from = 0
-  for (const { at, text } of inserts.toSorted((one, other) => one.at - other.at)) {
-    parts.push(source.slice(from, at), text)
+  for (const [index, { at, line }] of top.marks.entries()) {
+    parts.push(source.slice(from, at), `;${LINE}(${line},${index})&&await ${HEARD}(${line});`)
     from = at
   }
   return [...parts, source.slice(from)].join("")
 }
 
-/** A value for each name a `let` gives none, and the statement's end: a next line that starts with a bracket would go on from the value. */
-const valuesOf = (top: TopLevel): ReadonlyArray<Insert> =>
-  top.bare.flatMap(({ names, end }) => [...names.map((at) => ({ at, text: " = void 0" })), { at: end, text: ";" }])
-
-/** A mark before each statement that runs. */
-const marksIn = (top: TopLevel): ReadonlyArray<Insert> => top.marks.map(({ at, line }) => ({ at, text: `;${LINE}(${line})&&await ${HEARD}(${line});` }))
-
-/** A name read before its line ran. */
-class Unset extends ReferenceError {
-  constructor(name: string) {
-    super(`Cannot access '${name}' before initialization.`)
-    this.name = "ReferenceError"
-  }
-}
-
-/** One declared name: whether the cell set it, and, once a newer cell declared it too, the cell's own value. */
+/** One declared name: whether the cell set it, and whether a newer cell declared it too, so that this cell keeps its own. */
 interface Name {
   readonly name: string
   set: boolean
   own: boolean
-  value: Option.Option<unknown>
 }
 
-/** The scope of a cell that declares `names`; those of `unset` hold nothing until its code sets them. */
-const makeScope = (names: ReadonlyArray<string>, unset: ReadonlySet<string>, marks: Marks) => {
-  const held = names.map((name): Name => ({ name, set: !unset.has(name), own: false, value: Option.none() }))
+/** What a cell's code runs in: the names it declares, and its own of those a newer cell took. */
+const makeScope = <A>(names: ReadonlyArray<string>, top: TopLevel, marks: Marks) => {
+  const held = names.map((name): Name => ({ name, set: !top.unset.has(name), own: false }))
   const ofName = (name: string) => Arr.findFirst(held, (each) => each.name === name)
-  // No prototype: no name but the cell's own is found in it.
-  const reach: object = Object.create(null)
-  defineProperty(reach, LINE, { value: marks.line })
-  defineProperty(reach, HEARD, { value: marks.heard })
-  for (const each of held)
-    defineProperty(reach, each.name, {
-      get: () => {
-        if (each.own) return Option.getOrThrowWith(each.value, () => new Unset(each.name))
-        // The global of an earlier cell stands until this one's line runs, as it always has.
-        if (hasOwn(globalThis, each.name)) return reflectGet(globalThis, each.name)
-        return Option.getOrThrowWith(Option.none(), () => new Unset(each.name))
-      },
-      set: (value) => {
-        each.set = true
-        if (each.own) each.value = Option.some(value)
-        else reflectSet(globalThis, each.name, value)
-      },
+  const valueOf = (name: string) => reflectGet(globalThis, name)
+  /** The names the statement that runs declares, each as it was when that started. */
+  let running: ReadonlyArray<{ readonly name: string; readonly had: boolean; readonly value: unknown }> = []
+  const isRunning = (name: string) => running.some((each) => each.name === name)
+  /** Whether the cell set `each`: its statement ran, or runs and changed it. */
+  const isSet = (each: Name) =>
+    each.set || running.some(({ name, had, value }) => name === each.name && hasOwn(globalThis, name) && !(had && is(valueOf(name), value)))
+  /** The statement that ran is over (at the next one's start, and at the cell's end), and the names it declares are set. */
+  const settle = () => {
+    for (const each of held) if (isRunning(each.name)) each.set = true
+    running = []
+  }
+  /** Sets `name` for the cell: its own, or the global. */
+  const give = <V>(name: string, value: V) =>
+    Option.map(ofName(name), (each) => {
+      each.set = true
+      if (each.own) inject(name, value)
+      else reflectSet(globalThis, name, value)
     })
+  /** The value the `eval` takes for the name it declares. */
+  let taken = Option.none<unknown>()
+  let inject = <V>(_name: string, _value: V) => {}
+  /** The run of `body`, the cell's compiled code, in the generator `evaluate` makes of it. */
+  const enter = (body: string, evaluate: (code: string) => A): A => {
+    const made = evaluate(`(function* (${LINE}, ${HEARD}, ${GIVE}, ${TAKE}, ${HELD}) { yield () => { return ${body} }; for (;;) eval(yield) })`)
+    const line = (at: number, index: number) => {
+      settle()
+      running = Option.match(Arr.get(top.marks, index), { onNone: () => [], onSome: (mark) => mark.names }).map((name) => ({ name, had: hasOwn(globalThis, name), value: valueOf(name) }))
+      return marks.line(at)
+    }
+    const room: Generator<() => A, void, string> = Option.getOrThrow(Option.liftPredicate(made, Predicate.isFunction)).call(globalThis, line, marks.heard, give, () => Option.getOrUndefined(taken))
+    const start = Option.getOrThrow(Option.liftPredicate(room.next().value, Predicate.isFunction))
+    room.next("")
+    inject = (name, value) => {
+      taken = Option.some(value)
+      room.next(`var ${name} = ${TAKE}()`)
+      taken = Option.none()
+    }
+    return start()
+  }
   const scope: CellScope = {
-    yields: (taken) => {
+    yields: (names) => {
       for (const each of held) {
-        if (each.own || !taken.includes(each.name)) continue
+        if (each.own || !names.includes(each.name)) continue
+        const kept = (isSet(each) || isRunning(each.name)) && hasOwn(globalThis, each.name)
         each.own = true
-        if (each.set && hasOwn(globalThis, each.name)) each.value = Option.some(reflectGet(globalThis, each.name))
+        inject(each.name, Option.getOrUndefined(Option.map(Option.liftPredicate(each.name, () => kept), valueOf)))
       }
     },
-    holds: (name) => Option.exists(ofName(name), (each) => each.set && !each.own),
+    holds: (name) => Option.exists(ofName(name), (each) => !each.own && isSet(each)),
+    ended: settle,
   }
-  return { reach, scope }
+  return { enter, scope }
 }
 
-/** A function's own line in the transpiled cell sets the global through `this`; through the scope it follows the name's owner. */
+/** A function's own line in the transpiled cell sets the global through `this`; given to the scope, it follows the name's owner. */
 const throughScope = (body: string, functions: ReadonlyArray<string>) =>
-  functions.reduce((text, name) => text.replace(`\n  this.${name} = ${name};\n`, () => `\n  ${SCOPE}.${name} = ${name};\n`), body)
+  functions.reduce((text, name) => text.replace(`\n  this.${name} = ${name};\n`, () => `\n  ${GIVE}("${name}", ${name});\n`), body)
 
 /**
  * `source` as a cell runs it. `transpile` is the cells' own, and throws what it cannot read; `evaluate` is the realm's
@@ -144,18 +151,19 @@ const throughScope = (body: string, functions: ReadonlyArray<string>) =>
  */
 export const compileCell = <A>(source: string, transpile: (code: string) => string, evaluate: (code: string) => A, marks: Marks): Compiled<A> => {
   const read = topLevelOf(source)
-  const values = Option.match(read, { onNone: () => [], onSome: valuesOf })
-  const plain = transpile(withInserts(source, values))
-  const { names, rest } = hoistedOf(plain)
+  const plain = transpile(source)
+  const { names: hoisted, rest } = hoistedOf(plain)
+  // A `var` declared twice is hoisted twice.
+  const names = Arr.dedupe(hoisted)
   const top = Option.filter(read, () => rest.startsWith("(async () => {"))
   const asIs: Compiled<A> = { names, lines: source.trimEnd().split("\n").length, scope: Option.none(), run: () => evaluate(plain) }
   return Option.match(top, {
     onNone: () => asIs,
     onSome: (level) => {
-      const marked = hoistedOf(transpile(withInserts(source, [...values, ...marksIn(level)])))
+      const marked = hoistedOf(transpile(markedOf(source, level)))
       if (!marked.rest.startsWith("(async () => {")) return asIs
-      const { reach, scope } = makeScope(names, level.unset, marks)
-      const kept = names.filter((name) => !level.unset.has(name))
+      const { enter, scope } = makeScope<A>(names, level, marks)
+      const kept = names.filter((name) => level.strict || !level.unset.has(name))
       return {
         names,
         lines: level.lines,
@@ -163,8 +171,7 @@ export const compileCell = <A>(source: string, transpile: (code: string) => stri
         run: () => {
           // A `var` is set from the start, for every cell: its global stands before the first line runs.
           if (kept.length > 0) evaluate(`var ${kept.join(", ")};`)
-          const cell = evaluate(`(function (${SCOPE}) { with (${SCOPE}) { return ${throughScope(marked.rest, level.functions)} } })`)
-          return Option.getOrThrow(Option.liftPredicate(cell, Predicate.isFunction)).call(globalThis, reach)
+          return enter(setAfterWait(throughScope(marked.rest, level.functions), names, HELD), evaluate)
         },
       }
     },

@@ -14,8 +14,9 @@
 import { describe } from "bun:test"
 import { Clock, Effect, Match } from "effect"
 import { expect, it } from "effect-bun-test"
-import { kernel, never, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
+import { kernel, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
 import { hangGuard } from "./hang-guard.ts"
+import { matchingInput } from "./read-path.ts"
 import { Platform, run } from "./reconnect/host.ts"
 import { forkRuns, keptScratch } from "./scratch.ts"
 
@@ -65,7 +66,7 @@ describe.skipIf(!forkRuns)("what a session's shells started, when its server goe
         `law (${engine}): after a ${ending} of the server, ${TOLD[ending]}, the awaited one's in the turn that tells its cell is lost, and no handle's letter names the background one`,
         () =>
           Effect.gen(function* () {
-            const { work, opencode, client, service, taken } = yield* world(kept.dir(`${engine}-${ending}`), { answer, kernel: { engine, waitMs: WAIT_MS }, beside: ["cmd/escape"] })
+            const { work, opencode, client, service, taken, over } = yield* world(kept.dir(`${engine}-${ending}`), { answer, kernel: { engine, waitMs: WAIT_MS }, plugins: [matchingInput("cmd/*", "cmd/escape")] })
             const session = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: "Shell restart" }))
             yield* Effect.promise(() => client.session.prompt({ sessionID: session.id, text: "start the sleepers" }))
             yield* Effect.promise(() => client.experimental.session.wait({ sessionID: session.id }))
@@ -80,8 +81,8 @@ describe.skipIf(!forkRuns)("what a session's shells started, when its server goe
             const told = Effect.sync(() => taken.filter((each) => each.at > before).map((each) => readable(each.body)))
             const [awaited, background] = [endOf(FOREGROUND, 5, ending), endOf(BACKGROUND, 7, ending)]
             yield* until(told, (all) => all.some((each) => count(each, background) > 0) && all.some((each) => count(each, LOST) > 0 && count(each, awaited) > 0), `an end (${ending}) never reached the session`, 90_000)
-            // Time for a second telling.
-            yield* never(told, (all) => count(all.at(-1) ?? "", LOST) > 1 || count(all.at(-1) ?? "", awaited) > 1, "an end was told twice", 5_000)
+            // Nothing more is owed the session: no second telling.
+            yield* over(session.id)
             const all = yield* told
             const last = all.at(-1) ?? ""
             expect({ lost: count(last, LOST), awaited: count(last, awaited), background: count(last, background), name: last.match(LOST)?.join("").includes("Background") }).toEqual({ lost: 1, awaited: 1, background: 1, name: false })

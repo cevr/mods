@@ -11,7 +11,7 @@
 import { describe } from "bun:test"
 import { Clock, Effect, Match } from "effect"
 import { expect, it } from "effect-bun-test"
-import { kernel, never, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
+import { kernel, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
 import { hangGuard } from "./hang-guard.ts"
 import { Platform } from "./reconnect/host.ts"
 import { forkRuns, keptScratch } from "./scratch.ts"
@@ -45,14 +45,15 @@ describe.skipIf(!forkRuns)("a subagent whose cell awaited a shell when its serve
         `law (${engine}): after a ${ending}, the letter that tells the child its cell is lost says once what became of the shell`,
         () =>
           Effect.gen(function* () {
-            const { work, opencode, client, service, taken } = yield* world(kept.dir(`${engine}-${ending}`), { answer, kernel: { engine, waitMs: WAIT_MS } })
+            const { work, opencode, client, service, taken, waitingChild, over } = yield* world(kept.dir(`${engine}-${ending}`), { answer, kernel: { engine, waitMs: WAIT_MS } })
             const parent = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: "Child shell" }))
             yield* Effect.promise(() => client.session.prompt({ sessionID: parent.id, text: "PARENT-shell" }))
             const child = Effect.sync(() => taken.map((each) => ({ at: each.at, text: readable(each.body) })).filter((each) => each.text.includes("KID-shell") && !each.text.includes("PARENT-shell") && !each.text.includes("You name conversations")))
             const parents = Effect.sync(() => taken.map((each) => readable(each.body)).filter((each) => each.includes("PARENT-shell")))
             yield* until(child, (all) => all.length >= 2, "the child's cell never ran on", 60_000)
             // The child's turn is over and held: its parent has no report of it.
-            yield* never(parents, (all) => (all.at(-1) ?? "").includes('state="completed"'), "the child was not held", 1_500)
+            const kid = yield* waitingChild(parent.id)
+            expect((yield* parents).at(-1) ?? "").not.toContain('state="completed"')
             const before = yield* Clock.currentTimeMillis
             if (ending === "kill") process.kill(yield* pidOf(service), "SIGKILL")
             if (ending === "term") process.kill(yield* pidOf(service), "SIGTERM")
@@ -60,9 +61,10 @@ describe.skipIf(!forkRuns)("a subagent whose cell awaited a shell when its serve
             expect(yield* opencode("service", Match.value(ending).pipe(Match.when("restart", () => "restart"), Match.orElse(() => "start")))).toMatchObject({ code: 0 })
             const told = Effect.map(child, (all) => all.filter((each) => each.at > before).map((each) => each.text))
             yield* until(told, (all) => all.some((each) => count(each, LOST) > 0), `${ending}: the child was not told its cell is lost`, 90_000)
-            // Time for a second telling, and for a notice of the host's.
-            yield* never(told, (all) => count(all.at(-1) ?? "", LOST) > 1 || count(all.at(-1) ?? "", NOTICE) > 0, `${ending}: the shell was told twice`, 10_000)
+            // Nothing more is owed the child: no second telling, and no notice of the host's.
+            yield* over(kid)
             const last = (yield* told).at(-1) ?? ""
+            expect([count(last, LOST), count(last, NOTICE)]).toEqual([1, 0])
             const letter = last.slice(last.search(LOST)).split('"},{"role"')[0]?.slice(0, 1_500) ?? ""
             expect(letter).not.toContain("own notice")
             expect(letter).toContain("nothing was rerun")

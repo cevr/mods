@@ -1,5 +1,5 @@
                                          two batches  $0.00
- ┃ Now list the second batch, and keep going well past the width of this terminal so the pinned li…
+ ┃ Now list the second batch, and keep going well past the width of this…   10:00 AM ET · 15:00 UTC
   - two item 19
   - two item 20
   - two item 21

@@ -492,7 +492,7 @@ export const owingCells = (state: State, session: string): ReadonlyArray<Handle>
 /** The lost cells of the state (`within`: only the session's) whose letter waits for the end of the shell each waited on. */
 export const shellWaits = (state: State, within: Option.Option<string>) =>
   inGroup(state, Option.match(within, { onNone: () => LIVE, onSome: liveIn })).flatMap((handle) =>
-    Option.toArray(Option.filter(Option.fromNullishOr(handle.shell), () => waitsForShell(handle))).map((shell) => ({ id: handle.id, session: handle.session, shell })),
+    Option.toArray(Option.filter(Option.fromNullishOr(handle.shell), () => waitsForShell(handle))).map((shell) => ({ id: handle.id, session: handle.session, owner: handle.owner, shell })),
   )
 
 /** The session's running cells, each with the shell it is known to wait on. */
@@ -844,6 +844,9 @@ export const openRunning = (state: State, session: string, command: string): Rea
 /** The owners that hold open volatile work, over EVERY session, or `session`'s alone: what an instance checks at its start, each against the host's liveness (H4). */
 export const openOwners = (state: State, session: Option.Option<string> = Option.none()): ReadonlyArray<string> =>
   sorted(new Set(inGroup(state, Option.match(session, { onNone: () => LIVE, onSome: liveIn })).filter((handle) => isOpen(handle) && VOLATILE.has(handle.kind)).map((handle) => handle.owner)))
+
+/** The open handles `owner` runs. */
+export const openOf = (state: State, owner: string): ReadonlyArray<string> => idsWhere(state, openBy(owner), () => true)
 
 /**
  * When an idle session's next letter is due: a routine success at once (H13); outside a batch, the first settle plus
@@ -1279,6 +1282,8 @@ export const SettleAsk = Schema.Struct({
 })
 export const HandleAsk = Schema.Struct({ sessionID: Schema.String, id: Schema.String })
 export const SessionAsk = Schema.Struct({ sessionID: Schema.String })
+/** What an owner says once it left handles: the `ids` it was asked to leave, and the settles of those whose end it knew and no registry took. */
+export const Left = Schema.Struct({ ids: Schema.Array(Schema.String), settles: Schema.Array(SettleAsk) })
 
 /**
  * The registry's RPC, which the wakes serve and other mods call: `open(OpenAsk)` records a handle of this
@@ -1289,8 +1294,9 @@ export const SessionAsk = Schema.Struct({ sessionID: Schema.String })
  * end, once (H3); a lost cell's `value` is its words (`lostCell`); `get(HandleAsk)` answers a `Reading` at once; `list(SessionAsk)` the session's handles;
  * `cancel(HandleAsk)` an open one (`{ cancelled }`); `stopped(SessionAsk)` the owner's stop of the session
  * (`{ ids }`, each cancelled, no letter). Event `cancelled({ ids })`: the work of each is to be interrupted. Event
- * `lost({ ids })`: this registry told each as lost with its owner; an owner that runs yet (plugins reloaded under a turn
- * keep their old instance until it ends) runs none of them on, and leaves each shell it waited on to the host's notice.
+ * `lost({ ids })`: this registry is to tell each as lost with its owner. An owner that runs yet (plugins reloaded under a
+ * turn keep their old instance until it ends) runs none of them on, leaves each shell it waited on to the host's notice,
+ * and says so by `LEAVES`; the registry then tells the rest.
  */
 export const HANDLES = {
   id: "dotfiles-opencode.wake.handles",
@@ -1321,6 +1327,18 @@ export const KERNEL = {
   events: { stopped: { schema: { type: "object", properties: { cells: { type: "array", items: { type: "object" } } }, required: ["cells"] } } },
 } as const
 export const CellsStopped = Schema.Struct({ cells: Schema.Array(LineAsk) })
+
+/**
+ * An owner's answer to `lost`, which the kernel serves: event `left(Left)`. An event, as an instance whose plugins were
+ * reloaded reaches the next one's registry by no call: a call goes only to its own instance's plugins.
+ */
+export const LEAVES = {
+  id: "dotfiles-opencode.kernel.leaves",
+  methods: {},
+  events: {
+    left: { schema: { type: "object", properties: { ids: { type: "array", items: { type: "string" } }, settles: { type: "array", items: { type: "object" } } }, required: ["ids", "settles"] } },
+  },
+} as const
 
 // ── The wakes' entries, read as handles ──
 

@@ -6,7 +6,7 @@
 import { describe } from "bun:test"
 import { Effect } from "effect"
 import { expect, it } from "effect-bun-test"
-import { kernel, never, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
+import { kernel, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
 import { hangGuard } from "./hang-guard.ts"
 import { Platform, run } from "./reconnect/host.ts"
 import { forkRuns, keptScratch } from "./scratch.ts"
@@ -35,7 +35,7 @@ describe.skipIf(!forkRuns)("a cell that awaits a shell when its kernel worker is
       `law (${engine}): its letter has what the shell answered, once, and promises no notice`,
       () =>
         Effect.gen(function* () {
-          const { work, client, service, taken } = yield* world(kept.dir(engine), { answer, kernel: { engine, waitMs: WAIT_MS } })
+          const { work, client, service, taken, over } = yield* world(kept.dir(engine), { answer, kernel: { engine, waitMs: WAIT_MS } })
           const session = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: "Killed worker" }))
           yield* Effect.promise(() => client.session.prompt({ sessionID: session.id, text: "run the cell" }))
           const server = yield* pidOf(service)
@@ -49,12 +49,14 @@ describe.skipIf(!forkRuns)("a cell that awaits a shell when its kernel worker is
           for (const worker of workers) process.kill(worker.pid, "SIGKILL")
           yield* until(second, (all) => all.length === 0, "the shell never ended", 30_000)
           const told = Effect.sync(() => taken.map((each) => readable(each.body)).filter((each) => !each.includes("You name conversations")))
-          // Time for a letter or a notice of its own, then the turn that takes what waited.
-          yield* never(told, (all) => count(all.at(-1) ?? "", NOTICE) > 0, "the host sent a notice of a shell whose call answered", 8_000)
+          // What is owed of the cell is told, then the turn that takes what waited.
+          yield* over(session.id)
+          expect(count((yield* told).at(-1) ?? "", NOTICE)).toBe(0)
           yield* Effect.promise(() => client.session.prompt({ sessionID: session.id, text: NEWS }))
           yield* until(told, (all) => all.some((each) => each.includes(NEWS) && count(each, LOST) > 0), "the session was not told its cell is lost", 20_000)
-          yield* never(told, (all) => count(all.at(-1) ?? "", LOST) > 1 || count(all.at(-1) ?? "", NOTICE) > 0, "the end was told twice", 8_000)
+          yield* over(session.id)
           const last = (yield* told).at(-1) ?? ""
+          expect([count(last, LOST), count(last, NOTICE)]).toEqual([1, 0])
           const letter = last.slice(last.search(LOST)).split('"},{"role"')[0]?.slice(0, 1_500) ?? ""
           expect(letter).not.toContain("own notice")
           expect(letter).toContain("nothing was rerun")

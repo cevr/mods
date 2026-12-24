@@ -30,6 +30,10 @@ const ASK_ONE = "List the first batch."
 // Wider than the 100-column viewport, so its pinned line ends in an ellipsis.
 const ASK_TWO = "Now list the second batch, and keep going well past the width of this terminal so the pinned line has to be cut short."
 const ASK_TWO_START = "Now list the second batch"
+// When the pinned prompt was written, at the pin's right edge: the simulated clock, in the owner's zone and the host's (UTC).
+const STAMP = "10:00 AM ET · 15:00 UTC"
+// The pin's right edge: the transcript's, a column inside the 100-column viewport.
+const WIDTH = 99
 const answer = (name: string) => Array.from({ length: 40 }, (_, index) => `- ${name} item ${String(index + 1).padStart(2, "0")}`).join("\n")
 
 /** Each ask is answered in one step, its 40-line list. */
@@ -115,8 +119,9 @@ seeded("scrolled into answer 2, the first row is ask 2 on one line, cut with an 
     const frames = yield* scenario(seed)
     const shown = frames["pin-answer-2"].text
     expect(yield* golden(frames, "pin-answer-2")).toEqual([])
-    expect(shown[FIRST]).toBe(" ┃ Now list the second batch, and keep going well past the width of this terminal so the pinned li…")
-    expect(Array.from(shown[FIRST] ?? "").length).toBeLessThanOrEqual(100)
+    // The prompt is cut to leave its stamp the right edge.
+    expect(shown[FIRST]).toBe(` ┃ Now list the second batch, and keep going well past the width of this…   ${STAMP}`)
+    expect(Array.from(shown[FIRST] ?? "").length).toBe(WIDTH)
     expect(shown[FIRST + 1]).toMatch(/^ {2}- two item \d\d$/)
     // Ask 2's own rows are out of view: only the pin names it.
     expect(shown.filter((line) => line.includes(ASK_TWO_START))).toHaveLength(1)
@@ -128,7 +133,8 @@ seeded("scrolled further, into answer 1, the first row is ask 1", ({ seed, expec
     const frames = yield* scenario(seed)
     const shown = frames["pin-answer-1"].text
     expect(yield* golden(frames, "pin-answer-1")).toEqual([])
-    expect(shown[FIRST]).toBe(` ┃ ${ASK_ONE}`)
+    // The prompt at the left, when it was written at the right edge.
+    expect(shown[FIRST]).toBe(` ┃ ${ASK_ONE}`.padEnd(WIDTH - STAMP.length) + STAMP)
     expect(shown[FIRST + 1]).toMatch(/^ {2}- one item \d\d$/)
     // Ask 2 is in view further down, yet the top answers ask 1: the pin follows the top, not the newest ask.
     expect(shown.findIndex((line) => line.includes(ASK_TWO_START))).toBeGreaterThan(FIRST + 1)
@@ -139,9 +145,12 @@ seeded("the pin draws as the prompt does: the rail and bold text in the prompt's
   Effect.gen(function* () {
     const frames = yield* scenario(seed)
     const pinned = look(frames["pin-answer-1"], FIRST)
-    expect(pinned.map((span) => span.text)).toEqual(["┃", ASK_ONE])
-    expect(pinned).toEqual(look(frames["pin-revealed"], FIRST))
+    expect(pinned.map((span) => span.text)).toEqual(["┃", ASK_ONE, STAMP])
+    expect(pinned.slice(0, 2)).toEqual(look(frames["pin-revealed"], FIRST))
     expect(pinned[1]?.bold).toBe(true)
+    // Its stamp is not the prompt's: plain, in another colour.
+    expect(pinned[2]?.bold).toBe(false)
+    expect(pinned[2]?.fg).not.toEqual(pinned[1]?.fg)
   }),
 )
 

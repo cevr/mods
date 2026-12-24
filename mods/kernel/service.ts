@@ -314,8 +314,10 @@ export class CallHandles extends Context.Service<
     readonly settle: (id: string, outcome: CallOutcome, value: Option.Option<Json>, to: Option.Option<string>, record: Option.Option<Operation>, awaited: boolean, cell?: { readonly viewChars: number; readonly routine: boolean }) => Effect.Effect<void>
     /** The handles whose work is to be interrupted, as the registry tells them. */
     readonly cancelled: Stream.Stream<ReadonlyArray<string>>
-    /** The handles another instance of the registry told as lost while this kernel runs yet (plugins reloaded under a turn). */
+    /** The handles another instance of the registry is to tell as lost while this kernel runs yet (plugins reloaded under a turn). */
     readonly lost: Stream.Stream<ReadonlyArray<string>>
+    /** This kernel runs none of `ids` (`lost`) any more and settled each whose end it knows: the registry tells the rest as lost. */
+    readonly left: (ids: ReadonlyArray<string>) => Effect.Effect<void>
     /** `tools.handles.<action>(input)` in a cell of `session`: `get`, `list` or `cancel`, answered at once. */
     readonly read: (session: KernelSessionId, action: HandleAction, input: Json) => Effect.Effect<Json, CallFailed>
   }

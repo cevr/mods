@@ -156,7 +156,8 @@ const isShownStatement = (statement: Directive | Statement): statement is Expres
  * `source` with a mark before each top-level statement that runs, as Bun's cells have (cell-scope.ts): the cell says it
  * starts the line, and waits for its word when it runs on. The marks are calls of host functions the worker had before
  * cells ran on: a save with a running cell in it resumes only on the same set of them, and a session keeps the prelude it
- * was saved with, so a mark needs nothing new of either.
+ * was saved with, so a mark needs nothing new of either. It awaits its word only once the types are stripped (`waiting`):
+ * the transpiler reads a top-level await as a module's, where a top-level `this` is something else.
  */
 const markedOf = (source: string): string =>
   Option.match(topLevelOf(source), {
@@ -165,12 +166,15 @@ const markedOf = (source: string): string =>
       const parts: Array<string> = []
       let from = 0
       for (const { at, line } of marks) {
-        parts.push(source.slice(from, at), `;__kernel.running(null, ${line}, ${lines})&&await __kernel.later(${line}, ${lines});`)
+        parts.push(source.slice(from, at), `;__kernel.running(null, ${line}, ${lines}) && __kernel.later(${line}, ${lines});`)
         from = at
       }
       return [...parts, source.slice(from)].join("")
     },
   })
+
+/** `code`, a marked cell stripped of its types, each mark awaiting its word. */
+const waiting = (code: string) => code.replace(/(__kernel\.running\(null, \d+, \d+\) && )(__kernel\.later\()/g, "$1await $2")
 
 /**
  * A cell as the session runs it: its lines marked, types stripped, imports of the reachable modules as declarations, and
@@ -178,7 +182,7 @@ const markedOf = (source: string): string =>
  * engine's own syntax error reaches the model.
  */
 export const compileCell = (source: string): string => {
-  const stripped = importsAsDeclarations(transpiler.transformSync(markedOf(source)))
+  const stripped = importsAsDeclarations(waiting(transpiler.transformSync(markedOf(source))))
   const parsed = parseSync("cell.js", stripped, { lang: "js", sourceType: "module" })
   if (parsed.errors.length > 0) return stripped
   return Option.match(Option.filter(Option.fromUndefinedOr(parsed.program.body.at(-1)), isShownStatement), {

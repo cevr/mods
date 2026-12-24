@@ -1,6 +1,6 @@
 // The world a cell's tests run in: the fork from source in a scratch HOME on a scripted model, with the kernel and the
 // wakes; the service is started through the CLI as the daily install does.
-import { Clock, Effect, FileSystem, Option, Schedule, Schema } from "effect"
+import { Clock, Deferred, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { expect } from "effect-bun-test"
 import { Base64 } from "effect/encoding"
 import { HttpClient, HttpServerRequest, HttpServerResponse } from "effect/http"
@@ -47,6 +47,7 @@ const simModel = (answer: (body: string) => HttpServerResponse.HttpServerRespons
     if (request.method !== "POST" || !request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
     const body = yield* request.text.pipe(Effect.orElseSucceed(() => ""))
     taken.push({ at: yield* Clock.currentTimeMillis, body })
+    yield* changed
     yield* waits(body)
     return answer(body)
   })
@@ -61,6 +62,7 @@ interface Client {
     readonly prompt: (input: { sessionID: string; text: string }) => Promise<object>
   }
   readonly experimental: { readonly session: { readonly wait: (input: { sessionID: string }) => Promise<void> } }
+  readonly event: { readonly subscribe: () => AsyncIterable<unknown> }
   /** Reloads every open location's plugins, as a save of the config does. */
   readonly location: { readonly reload: () => Promise<void> }
   readonly rpc: (rpc: typeof HANDLES) => Readonly<Record<"list" | "stopped", (input: { sessionID: string }, options: { location: { directory: string } }) => Promise<Schema.Json>>>
@@ -70,25 +72,42 @@ interface ClientModule {
 }
 const authorization = (service: Service) => ({ authorization: `Basic ${Base64.encode(`opencode:${service.password}`)}` })
 
-/** Reads `read` every 250 ms until `done` holds, at most `ms`; past it, dies with `label`. */
-export const until = <A, R>(read: Effect.Effect<A, never, R>, done: (value: A) => boolean, label: string, ms: number) =>
-  read.pipe(
-    Effect.flatMap((value) => Effect.when(Effect.fail(label), Effect.sync(() => !done(value)))),
-    Effect.retry({ schedule: Schedule.spaced("250 millis"), times: Math.ceil(ms / 250) }),
-    Effect.orDie,
-  )
+/** The reads that wait for the next change of a world: a request its model took, or an event of its server. */
+const waiting = new Set<Deferred.Deferred<void>>()
+const changed = Effect.suspend(() => {
+  const woken = [...waiting]
+  waiting.clear()
+  return Effect.forEach(woken, (each) => Deferred.succeed(each, void 0), { discard: true })
+})
 
-/** Reads `read` every 250 ms for `ms` and dies with `label` once `bad` holds: that something does not come. */
-export const never = <A, R>(read: Effect.Effect<A, never, R>, bad: (value: A) => boolean, label: string, ms: number) =>
-  read.pipe(
-    Effect.flatMap((value) => Effect.when(Effect.fail(label), Effect.sync(() => bad(value)))),
-    Effect.repeat({ schedule: Schedule.spaced("250 millis"), times: Math.ceil(ms / 250) }),
-    Effect.asVoid,
-    Effect.orDie,
-  )
+/** Reads `read` now and on each change of the world until `done` holds; `ms` only bounds the wait: past it one last read decides, and it dies with `label`. */
+export const until = <A, R>(read: Effect.Effect<A, never, R>, done: (value: A) => boolean, label: string, ms: number): Effect.Effect<A, never, R> => {
+  // Listening before it reads, so a change while it reads wakes the next read.
+  const loop: Effect.Effect<A, never, R> = Effect.gen(function* () {
+    const next = yield* Deferred.make<void>()
+    waiting.add(next)
+    const value = yield* read.pipe(Effect.onInterrupt(() => Effect.sync(() => waiting.delete(next))))
+    if (done(value)) {
+      waiting.delete(next)
+      return value
+    }
+    yield* Deferred.await(next).pipe(Effect.onInterrupt(() => Effect.sync(() => waiting.delete(next))))
+    return yield* loop
+  })
+  const last = read.pipe(Effect.filterOrFail(done, () => label), Effect.orDie)
+  return loop.pipe(Effect.timeoutOrElse({ duration: ms, orElse: () => last }))
+}
+
+/** The host's notice that a child's turn ended while its own work goes on, as an event brings it to its parent's inbox. */
+const Waits = Schema.Struct({
+  type: Schema.Literal("session.inbox.enqueued"),
+  data: Schema.Struct({ sessionID: Schema.String, item: Schema.Struct({ payload: Schema.Struct({ metadata: Schema.Struct({ source: Schema.Literal("subagent-waiting"), childID: Schema.String }) }) }) }),
+})
+const decodeWaits = Schema.decodeUnknownOption(Waits)
+const Listed = Schema.Struct({ handles: Schema.Array(Schema.Struct({ id: Schema.String, state: Schema.String, tool: Schema.optional(Schema.String) })) })
 
 /** The world: a scratch HOME configured for the scripted model, the kernel and the wakes; the service started there. */
-export const world = (root: string, input: { readonly answer: (body: string) => HttpServerResponse.HttpServerResponse; /** What the model's answer waits for; none: it answers at once. */ readonly waits?: (body: string) => Effect.Effect<unknown>; readonly kernel: Readonly<Record<string, Schema.Json>>; /** More plugins of this repository. */ readonly beside?: ReadonlyArray<string> }) =>
+export const world = (root: string, input: { readonly answer: (body: string) => HttpServerResponse.HttpServerResponse; /** What the model's answer waits for; none: it answers at once. */ readonly waits?: (body: string) => Effect.Effect<unknown>; readonly kernel: Readonly<Record<string, Schema.Json>>; /** More plugins, by path. */ readonly plugins?: ReadonlyArray<string> }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const { fork } = yield* ENV
@@ -125,7 +144,7 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
         plugins: [
           { package: matchingInput("cmd/*", "cmd/wake"), options: { backstop: "off" } },
           { package: matchingInput("cmd/*", "cmd/kernel"), options: input.kernel },
-          ...(input.beside ?? []).map((each) => ({ package: matchingInput("cmd/*", each) })),
+          ...(input.plugins ?? []).map((each) => ({ package: each })),
         ],
       }),
     )
@@ -138,7 +157,42 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
     const service = yield* Effect.promise(() => ready(serviceFile, () => `the service (${started.err.slice(-500)})`))
     const module = yield* Effect.promise((): Promise<ClientModule> => import(externalInput(`${fork}/packages/client/src/promise/index.ts`)))
     const client = module.OpenCode.make({ baseUrl: service.url, headers: authorization(service) })
-    return { work, opencode, client, service, taken: sim.taken }
+    const heard: Array<unknown> = []
+    const scope = yield* Effect.scope
+    /** Hears the events of the server that runs now, until it goes. */
+    const hear = Stream.fromAsyncIterable(client.event.subscribe(), (cause) => cause).pipe(
+      Stream.runForEach((event) => Effect.andThen(Effect.sync(() => heard.push(event)), changed)),
+      Effect.ignoreCause,
+      Effect.forkIn(scope),
+    )
+    yield* hear
+    /** The CLI; a server it started is heard too. */
+    const cli = (...args: ReadonlyArray<string>) => Effect.tap(opencode(...args), () => Effect.when(hear, Effect.sync(() => args[1] === "start" || args[1] === "restart")))
+    /** The child whose turn ended with its cell running, once the parent has the host's notice of it. */
+    const waitingChild = (parent: string) =>
+      until(
+        Effect.sync(() => heard.flatMap((event) => Option.toArray(Option.map(Option.filter(decodeWaits(event), ({ data }) => data.sessionID === parent), ({ data }) => data.item.payload.metadata.childID)))),
+        (children) => children.length > 0,
+        "the child was not held",
+        30_000,
+      ).pipe(Effect.map((children) => children.join()))
+    const cellsOf = (sessionID: string) =>
+      Effect.tryPromise(() => client.rpc(HANDLES).list({ sessionID }, { location: { directory: work } })).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(Listed)),
+        Effect.map(({ handles }) => handles.filter(({ tool }) => tool === "cell")),
+      )
+    /**
+     * Until nothing is left to tell the session of its cells: a cell's row goes once its letter reached the session (or
+     * it was stopped), and then the turn that letter starts is over. What would tell an end twice has told it by then.
+     */
+    const over = (sessionID: string, ms = 60_000) =>
+      until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.length === 0), "a cell's letter is still owed", ms).pipe(
+        Effect.andThen(Effect.promise(() => client.experimental.session.wait({ sessionID }))),
+      )
+    /** Until none of the session's cells runs: each row says its end, or went as its letter reached the session. */
+    const ended = (sessionID: string) =>
+      until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.every(({ state }) => state !== "Open")), "a cell still runs", 60_000)
+    return { work, opencode: cli, client, service, taken: sim.taken, waitingChild, over, ended }
   })
 
 const Info = Schema.Struct({ pid: Schema.Number })
