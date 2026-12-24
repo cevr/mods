@@ -131,13 +131,15 @@ export const declarationsOf = (source: string, compile: (code: string) => string
   return out
 }
 
-/** A cell's top level, as a cell that can outlive its turn is compiled by (program.ts): where each line that runs starts, and what it declares. */
+/** A cell's top level, as a cell that can outlive its turn is compiled by (cell-scope.ts, psycho.ts): where each line that runs starts, and what it declares. */
 export interface TopLevel {
-  /** Each statement that runs: its offset in the source, and its line (from 1). */
-  readonly marks: ReadonlyArray<{ readonly at: number; readonly line: number }>
-  /** The names `let`, `const`, `class`, `function` and `import` declare: unset, and no binding, until their line runs. */
+  /** Each statement that runs: its offset in the source, its line (from 1), and the names of `unset` it declares. */
+  readonly marks: ReadonlyArray<{ readonly at: number; readonly line: number; readonly names: ReadonlyArray<string> }>
+  /** The names `const`, `class`, `function`, `import` and a `let` with a value declare: unset, and no binding, until their line runs. */
   readonly unset: ReadonlySet<string>
   readonly functions: ReadonlyArray<string>
+  /** Whether it is strict: such code cannot set a name that nothing declares. */
+  readonly strict: boolean
   /** The line its last statement ends on. */
   readonly lines: number
 }
@@ -161,16 +163,25 @@ const boundBy = (part: Extract<Node, { type: "ObjectPattern" }>["properties"][nu
   return part.value
 }
 
-/** The names statement `node` declares that hold nothing until it runs; a `var`'s and an enum's are set from the start. */
+/** The names statement `node` declares that hold nothing until it runs. A `var`'s, an enum's and those of a `let` without a value, which no code sets, are there from the start. */
 const unsetBy = (node: Statement): ReadonlyArray<string> => {
   if (node.type === "ImportDeclaration") return node.specifiers.map((each) => each.local.name)
   if (node.type === "FunctionDeclaration" || node.type === "ClassDeclaration") return namesOf(Option.fromNullishOr(node.id))
-  if (node.type === "VariableDeclaration" && node.kind !== "var") return node.declarations.flatMap((each) => namesIn(each.id))
+  if (node.type === "VariableDeclaration" && node.kind !== "var") return node.declarations.filter((each) => !Predicate.isNull(each.init)).flatMap((each) => namesIn(each.id))
   return []
 }
 
-/** Statements that run nothing of their own where they stand: no line starts at one (a mark would part a function's overloads). */
-const STILL = new Set(["FunctionDeclaration", "TSDeclareFunction", "TSTypeAliasDeclaration", "TSInterfaceDeclaration", "EmptyStatement"])
+/** Statements no code is left of. */
+const TYPES = new Set(["TSDeclareFunction", "TSTypeAliasDeclaration", "TSInterfaceDeclaration", "EmptyStatement"])
+/** Whether code is left of statement `node`: none is of a type, or of declarations without a value. */
+const leavesCode = (node: Statement): boolean => {
+  if (TYPES.has(node.type) || ("declare" in node && node.declare)) return false
+  if (node.type === "ExportNamedDeclaration") return Option.exists(Option.fromNullishOr(node.declaration), leavesCode)
+  return node.type !== "VariableDeclaration" || node.declarations.some((each) => !Predicate.isNull(each.init))
+}
+
+/** No line starts at a function (a mark would part its overloads), nor where no code is left: a mark after the last code would be the cell's value. */
+const isStill = (node: Statement) => node.type === "FunctionDeclaration" || !leavesCode(node)
 
 /** `source`'s top level; none when it does not parse. */
 export const topLevelOf = (source: string): Option.Option<TopLevel> =>
@@ -181,17 +192,78 @@ export const topLevelOf = (source: string): Option.Option<TopLevel> =>
       for (; read < offset; read++) if (source.charCodeAt(read) === 10) line++
       return line
     }
-    const marks: Array<{ readonly at: number; readonly line: number }> = []
+    const marks: Array<TopLevel["marks"][number]> = []
     let lines = 1
     for (const node of body) {
       const starts = lineAt(node.start)
       // A directive stays first: a mark before it would make it a plain string.
-      if (!STILL.has(node.type) && !("directive" in node && Predicate.isString(node.directive))) marks.push({ at: node.start, line: starts })
+      if (!isStill(node) && !("directive" in node && Predicate.isString(node.directive))) marks.push({ at: node.start, line: starts, names: unsetBy(node) })
       lines = lineAt(node.end)
     }
     const functions = body.filter((node) => node.type === "FunctionDeclaration").flatMap(unsetBy)
-    return { marks, unset: new Set(body.flatMap(unsetBy)), functions, lines }
+    const strict = body.some((node) => "directive" in node && node.directive === "use strict")
+    return { marks, strict, unset: new Set(body.flatMap(unsetBy)), functions, lines }
   })
+
+/** One change to a text: what stood from `start` to `end`, and what stands there instead. */
+interface Change {
+  readonly start: number
+  readonly end: number
+  readonly text: string
+}
+
+/** The names a pattern sets whose default waits, each as its target and default. */
+type Default = Extract<Node, { type: "AssignmentPattern" }>
+const defaultsIn = (pattern: Node): ReadonlyArray<{ readonly at: Default; readonly shorthand: boolean }> => {
+  if (pattern.type === "ObjectPattern")
+    return pattern.properties.flatMap((each) => defaultsIn(boundBy(each)).map((found) => ({ at: found.at, shorthand: found.shorthand || (each.type === "Property" && each.shorthand) })))
+  if (pattern.type === "ArrayPattern") return pattern.elements.flatMap((each) => Option.match(Option.fromNullishOr(each), { onNone: () => [], onSome: defaultsIn }))
+  if (pattern.type === "RestElement") return defaultsIn(pattern.argument)
+  if (pattern.type === "AssignmentPattern") return [{ at: pattern, shorthand: false }, ...defaultsIn(pattern.left)]
+  return []
+}
+
+/**
+ * `code`, a transpiled cell, with each of `names` it sets to a value it waits for (`r = await call()`) looked up once that
+ * value is there. JavaScript looks the name up first; a name a newer cell declared during the wait would be set for that
+ * cell. `held` is a variable the code can reach, free for the value: nothing runs between its two uses.
+ */
+export const setAfterWait = (code: string, names: ReadonlyArray<string>, held: string): string => {
+  const parsed = Option.liftThrowable(() => parseSync("cell.js", code, { lang: "js", sourceType: "script" }))()
+  const waits: Array<number> = []
+  const functions: Array<Node> = []
+  const sets: Array<Extract<Node, { type: "AssignmentExpression" }>> = []
+  const wait = (node: Node) => void waits.push(node.start)
+  const inner = (node: Node) => void functions.push(node)
+  for (const { program } of Option.toArray(parsed))
+    new Visitor({ AwaitExpression: wait, YieldExpression: wait, FunctionExpression: inner, ArrowFunctionExpression: inner, FunctionDeclaration: inner, AssignmentExpression: (node) => void sets.push(node) }).visit(program)
+  const within = (at: number, node: Node) => node.start <= at && at < node.end
+  /** Whether the code around `node` waits in it: a function in it that waits is its own. */
+  const waitsIn = (node: Node) => waits.some((at) => within(at, node) && !functions.some((each) => within(each.start, node) && within(at, each)))
+  const changes = sets.flatMap(({ left, operator, right, end }): ReadonlyArray<Change> => {
+    if (left.type !== "Identifier")
+      return defaultsIn(left).flatMap(({ at, shorthand }) => {
+        if (at.left.type !== "Identifier" || !names.includes(at.left.name) || !waitsIn(at.right)) return []
+        const { name, start, end: after } = at.left
+        const key = [`${name}: `].filter(() => shorthand).join("")
+        return [{ start, end: after, text: `${key}({ set it(${held}) { ${name} = ${held} } }).it` }]
+      })
+    if (!names.includes(left.name) || !waitsIn(right)) return []
+    const value = code.indexOf(operator, left.end) + operator.length
+    const sign = operator.slice(0, -1)
+    const [before, after] = [`(${held} = (`, `), ${left.name} = ${held})`]
+    if (["&&", "||", "??"].includes(sign)) return [{ start: left.start, end: value, text: `(${left.name} ${sign} ${before}` }, { start: end, end, text: `${after})` }]
+    return [{ start: left.start, end: value, text: before + [`${left.name} ${sign} (`].filter(() => sign !== "").join("") }, { start: end, end, text: [")"].filter(() => sign !== "").join("") + after }]
+  })
+  const parts: Array<string> = []
+  let from = 0
+  // Where two end together, the inner one's end was found later, and stands first.
+  for (const { start, end, text } of changes.toReversed().toSorted((one, other) => one.start - other.start)) {
+    parts.push(code.slice(from, start), text)
+    from = end
+  }
+  return [...parts, code.slice(from)].join("")
+}
 
 /** A declaration that ran, with the value it bound. */
 export interface Entry extends Declared {

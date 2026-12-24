@@ -95,6 +95,13 @@
         "@dotfiles/opencode-git": "workspace:*",
       },
     },
+    "cmd/held": {
+      "name": "@dotfiles/opencode-cmd-held",
+      "version": "0.0.0",
+      "dependencies": {
+        "@dotfiles/opencode-kernel": "workspace:*",
+      },
+    },
     "cmd/host-admit": {
       "name": "@dotfiles/opencode-cmd-host-admit",
       "version": "0.0.0",
@@ -639,6 +646,8 @@
     "@dotfiles/opencode-cmd-escape": ["@dotfiles/opencode-cmd-escape@workspace:cmd/escape"],
 
     "@dotfiles/opencode-cmd-git": ["@dotfiles/opencode-cmd-git@workspace:cmd/git"],
+
+    "@dotfiles/opencode-cmd-held": ["@dotfiles/opencode-cmd-held@workspace:cmd/held"],
 
     "@dotfiles/opencode-cmd-host-admit": ["@dotfiles/opencode-cmd-host-admit@workspace:cmd/host-admit"],
 
