@@ -258,7 +258,7 @@ const start = (
         transcripts.set(sessionID, [{ type: "compaction", id: "msg_99999999", status: "completed" }])
         context.readable = true
       })
-    const registry = (name: string, input: unknown) =>
+    const registry = (name: string, input: Schema.Json) =>
       Option.match(Option.fromUndefinedOr(rpc[Handles.HANDLES.id]?.[name]), { onNone: () => Effect.die(new Error(`no method ${name}`)), onSome: (handler) => handler(input) })
     /** A kernel answers an asking to leave its handles. */
     const left = (data: Answer["data"]) =>

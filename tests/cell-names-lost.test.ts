@@ -5,7 +5,7 @@
 // ending gives time (a restart, SIGTERM, a plugins reload) nothing is lost. The fork runs from source on a scripted
 // model (cell-world.ts).
 import { describe } from "bun:test"
-import { Effect, FileSystem, Match, Schema } from "effect"
+import { Effect, FileSystem, Match, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { HttpClient } from "effect/http"
 import { Base64 } from "effect/encoding"
@@ -114,9 +114,10 @@ describe.skipIf(!forkRuns)("what a cell set after its turn, when it is lost", ()
             )
             const told = Effect.sync(() => readable(taken.map(({ body }) => body).filter((body) => body.includes("call_cell") && !body.includes("You name conversations")).at(-1) ?? ""))
             // Ended as the plugins load, the shell may answer the old ones' cell first: stopped there, it tells its own end.
-            const loading = ending === LOADING
-            const ends = loading ? ["lost at ", "could not be stored"] : ["lost at "]
-            const dispositions = loading ? ["lost", "failed"] : ["lost"]
+            const { ends, dispositions } = Option.match(Option.liftPredicate(ending, (each) => each === LOADING), {
+              onNone: () => ({ ends: ["lost at "], dispositions: ["lost"] }),
+              onSome: () => ({ ends: ["lost at ", "could not be stored"], dispositions: ["lost", "failed"] }),
+            })
             yield* run(["/bin/sh", "-c", "echo go 1<>gate"], work, {})
             // The letter waits for the shell its cell awaited, then for the session's next turn.
             yield* until(Effect.map(run(["/bin/ps", "-axww", "-o", "command="], work, { LC_ALL: "C" }), (ran) => ran.out), (all) => !all.includes(HELD), "the awaited shell never ended", 60_000)
