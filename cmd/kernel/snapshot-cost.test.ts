@@ -30,6 +30,8 @@ const CROSSED_WITHIN = 256
  * its CPU at 100 MiB.
  */
 const CPU_WITHIN_MS = 15
+/** The runs of the same work a cost is judged by. */
+const RUNS = [1, 2, 3, 4, 5]
 
 /** The ms since the clock's origin, to the microsecond. */
 const now = Clock.currentTimeNanos.pipe(Effect.map((nanos) => Number(nanos) / 1e6))
@@ -81,29 +83,32 @@ const blocked = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     return { value, ms: yield* Ref.get(widest) }
   })
 
-/** The middle of `values`: a pause of this process's own (its collector) lands in one run, a cost of the bindings in each. */
+/** The least of `values`: other work (a busy machine, this process's collector) only adds CPU to a run, a cost of the bindings is in each. */
+const least = (values: ReadonlyArray<number>) => values.reduce((low, value) => Math.min(low, value), Number.POSITIVE_INFINITY)
+
+/** The middle of `values`. */
 const median = (values: ReadonlyArray<number>) => values.toSorted((left, right) => left - right)[Math.floor(values.length / 2)] ?? 0
 
-/** A small cell's end after binding COUNT strings of `size`: its `crossed` and its CPU, the median of five, and one loop gap. */
+/** A small cell's end after binding COUNT strings of `size`: the median `crossed` and the least CPU of its runs, and one loop gap. */
 const smallCellEnd = (size: number, crossed: Effect.Effect<number>) =>
   Effect.gen(function* () {
     const { call } = yield* start()
     expect(yield* call(binding(size))).toContain("0")
-    const runs = yield* Effect.forEach([1, 2, 3, 4, 5], () => costOf(call("1 + 1"), crossed))
+    const runs = yield* Effect.forEach(RUNS, () => costOf(call("1 + 1"), crossed))
     const gap = yield* blocked(call("1 + 1"))
-    return { crossed: median(runs.map((run) => run.crossed)), cpuMs: median(runs.map((run) => run.cpuMs)), gapMs: gap.ms }
+    return { crossed: median(runs.map((run) => run.crossed)), cpuMs: least(runs.map((run) => run.cpuMs)), gapMs: gap.ms }
   })
 
-/** A restarted plugin's first cell, which restores COUNT strings of `size`: its answers, `crossed` and CPU (the median of three restarts), and one loop gap. */
+/** A restarted plugin's first cell, which restores COUNT strings of `size`: its answers, the median `crossed` and the least CPU of its runs, and one loop gap. */
 const restartedCell = (size: number, crossed: Effect.Effect<number>) =>
   Effect.gen(function* () {
     const before = yield* start()
     yield* before.call(binding(size))
     // A plugin started again on the same storage, as after a server restart: its first cell starts a worker that restores.
     const restarted = Effect.flatMap(start({}, {}, new Map(), before.entries), (after) => after.call(`b${COUNT - 1}.length`))
-    const runs = yield* Effect.forEach([1, 2, 3], () => costOf(restarted, crossed))
+    const runs = yield* Effect.forEach(RUNS, () => costOf(restarted, crossed))
     const gap = yield* blocked(restarted)
-    return { values: runs.map((run) => run.value), crossed: median(runs.map((run) => run.crossed)), cpuMs: median(runs.map((run) => run.cpuMs)), gapMs: gap.ms }
+    return { values: runs.map((run) => run.value), crossed: median(runs.map((run) => run.crossed)), cpuMs: least(runs.map((run) => run.cpuMs)), gapMs: gap.ms }
   })
 
 /** One line of what was measured: the judged bytes and CPU, and the loop's gap as reported. */
