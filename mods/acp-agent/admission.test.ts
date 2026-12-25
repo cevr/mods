@@ -23,11 +23,33 @@ describe("agy admission", () => {
     )
   })
 
-  test("q341: a cold login's width of four runs four at once; the fifth start is held to look again, never failed", () => {
-    expect(start([seat("main", 3)], pool({ main: 4 }))).toEqual(Admission.cases.Admitted.make({ label: "main" }))
-    expect(start([seat("main", 4)], pool({ main: 4 }))).toEqual(
-      Admission.cases.Held.make({ hold: "width", until: WEDNESDAY_NOON + WIDTH_RECHECK_MS, reason: "agy: 4 running here, as many as the logins admit now (main 4); this one starts when one ends or a login widens." }),
+  test("base sixteen: a cold login's width of sixteen runs sixteen at once; the seventeenth start is held to look again, never failed", () => {
+    expect(start([seat("main", 15)], pool({ main: 16 }))).toEqual(Admission.cases.Admitted.make({ label: "main" }))
+    const seventeenth = start([seat("main", 16)], pool({ main: 16 }))
+    expect(seventeenth).toEqual(
+      Admission.cases.Held.make({ hold: "width", until: WEDNESDAY_NOON + WIDTH_RECHECK_MS, reason: "agy: 16 running here, as many as the logins admit now (main 16); this one starts when one ends or a login widens." }),
     )
+  })
+
+  test("two logins: the width is their sum and no login runs past its own", () => {
+    const widths = { a: 10, b: 6 }
+    const running = { a: 0, b: 0 }
+    let admitted = 0
+    while (true) {
+      const decision = start([seat("a", running.a), seat("b", running.b)], pool(widths))
+      if (decision._tag === "Held") {
+        expect(decision.reason).toContain("agy: 16 running here, as many as the logins admit now (a 10; b 6)")
+        break
+      }
+      expect(["a", "b"]).toContain(decision.label)
+      if (decision.label === "a") running.a += 1
+      else running.b += 1
+      admitted += 1
+      expect(running.a).toBeLessThanOrEqual(widths.a)
+      expect(running.b).toBeLessThanOrEqual(widths.b)
+    }
+    expect(admitted).toBe(widths.a + widths.b)
+    expect(running).toEqual({ a: 10, b: 6 })
   })
 
   test("a start goes to the login with the most room under its width; a login the pool gives no width has none", () => {

@@ -530,8 +530,8 @@ export const startOf = (rates: ReadonlyArray<FamilyRate>, tokens: Readonly<Recor
  * as fit under the line above the estimate's upper bound.
  *
  * While a start's worth is not known there is nothing to divide by. The
- * owner's ruling for that whole time (q341: "allows up to 4 before we have
- * the rate") is a count, declared in the provider's data
+ * owner's word for that whole time (Dec 25: "the base is sixteen") is a
+ * count, declared in the provider's data
  * (`Admission.unrated`) and read here and nowhere else: under its line the
  * window admits that many at once, and it goes on admitting them between
  * reads, when the tokens of the first starts have it held for want of a rate

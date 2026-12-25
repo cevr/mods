@@ -482,7 +482,7 @@ describe("agy workers", () => {
     hangGuard("in-memory"),
   )
 
-  // q341 / E2: four run on a login of width four and the fifth is held; one of the four ends (each way) and the fifth
+  // base sixteen / E2: sixteen run on a login of width sixteen and the seventeenth is held; one of the sixteen ends (each way) and the seventeenth
   // starts on that end, woken by it (the clock stands still: no recheck time passes), its hold marked over on its
   // session so its observation reads it running, and the next start is told the true count.
   const failed: TurnEnd = { stopReason: "error", text: "", usage: Option.none(), error: Option.some("agy: the model stream broke") }
@@ -495,25 +495,25 @@ describe("agy workers", () => {
         const releases = yield* Queue.unbounded<boolean>()
         const services = yield* Layer.build(Layer.provide(Model.layer(), doubles(seen, script, Effect.asVoid(Queue.take(releases)))))
         const workers = Context.get(services, Model.Workers)
-        yield* Ref.set(seen.widths, widths({ main: 4 }))
-        const four = yield* Effect.forEach([1, 2, 3, 4], (n) => child(workers, `ses_w${n}`))
-        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 4))
-        const fifth = yield* child(workers, "ses_kid", "fifth")
-        yield* settle(Effect.map(Ref.get(fifth.held), (all) => all.length === 1))
+        yield* Ref.set(seen.widths, widths({ main: 16 }))
+        const sixteen = yield* Effect.forEach(Array.from({ length: 16 }, (_, n) => n + 1), (n) => child(workers, `ses_w${n}`))
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.length === 16))
+        const seventeenth = yield* child(workers, "ses_kid", "seventeenth")
+        yield* settle(Effect.map(Ref.get(seventeenth.held), (all) => all.length === 1))
         const kid = Effect.map(Ref.get(seen.holdEnds), (all) => all.filter(([sessionID]) => sessionID === "ses_kid"))
         // Each wake while it stays held ends one hold and begins the next (the host shows the new one): count from here.
         const before = (yield* kid).length
-        if (way === "is stopped") yield* Fiber.interrupt(four[0]!.fiber)
+        if (way === "is stopped") yield* Fiber.interrupt(sixteen[0]!.fiber)
         else yield* Queue.offer(releases, true)
-        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.includes("fifth")))
+        yield* settle(Effect.map(Ref.get(seen.prompts), (all) => all.includes("seventeenth")))
         expect(yield* Clock.currentTimeMillis).toBe(WEDNESDAY_NOON)
         // Its last hold ended on that end (two wakes: the turn's end, then its worker's), marked at once.
         const after = (yield* kid).slice(before)
         expect(after.length).toBeGreaterThan(0)
         expect(after.every(([, at]) => at === WEDNESDAY_NOON)).toBe(true)
-        expect(yield* Ref.get(fifth.held)).toHaveLength((yield* kid).length)
-        const sixth = Option.getOrThrow(yield* workers.admit("ses_six"))
-        expect(sixth.reason).toStartWith("agy: 4 running here, as many as the logins admit now")
+        expect(yield* Ref.get(seventeenth.held)).toHaveLength((yield* kid).length)
+        const next = Option.getOrThrow(yield* workers.admit("ses_six"))
+        expect(next.reason).toStartWith("agy: 16 running here, as many as the logins admit now")
       }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
       hangGuard("in-memory"),
     )

@@ -4,13 +4,13 @@
 // and `agy` on the scratch PATH is the fake agy, whose usage answer is the recorded sample with its reset times moved
 // into the future (Gemini 5h 8% used, weekly 3% used: a cold login, read and under its line, a start's worth unknown).
 // Asserts:
-// - E1 the pool status says the cold login "admits up to 4", never "held";
-// - E2 one cold login: four HANG starts run (not Held), the fifth is Held (never failed); after one is stopped from
-//      their parent the fifth runs and its handle reads Running (its hold marked over), and a sixth start is held,
-//      told the true count (4 running);
-// - E3 two cold logins: eight run, the ninth is Held;
+// - E1 the pool status says the cold login "admits up to 16", never "held";
+// - E2 one cold login: sixteen HANG starts run (not Held), the seventeenth is Held (never failed); after one is stopped from
+//      their parent the seventeenth runs and its handle reads Running (its hold marked over), and an eighteenth start is held,
+//      told the true count (16 running);
+// - E3 two cold logins: thirty-two run, the thirty-third is Held;
 // - E4 no agy login tracked by the pool: status says "not tracked" in words and a start runs unpaced;
-// - L  with a fifth agy start held on the width and a Go start held by the pool (5h rate-limited), SIGTERM ends the
+// - L  with a seventeenth agy start held on the width and a Go start held by the pool (5h rate-limited), SIGTERM ends the
 //      server within its 10 s shutdown deadline (measured to its exit, 12 s bound);
 // - C  after completed agy turns and a Go turn, the host's spends.db (under the scratch state dir) holds agy spends with
 //      ids agy-turn:<sessionID>:<at> and a go spend; the pool status carries a worth line.
@@ -21,6 +21,10 @@ import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
 import { cell, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, GO_FLASH } from "../runner/server.ts"
+import { PROVIDER } from "../../mods/pool/antigravity/data.ts"
+
+/** The base sixteen: the cold login's count while a start's worth is unknown, read from the provider's data. */
+const BASE = PROVIDER.admission.unrated!
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -100,27 +104,27 @@ export const agyWidth: Scenario = {
       // Status read until the login's row shows (its first read made).
       const s1 = yield* until(status(a, "ST1"), (text) => /width [1-9]/.test(agyRows(text)), 90_000)
       notes.push("note: P1 status agy rows: " + agyRows(s1.value))
-      // the read login's row: "width 4 … main 4: 5h:gemini …" (or "admits up to 4" while a Worth hold still admits), never "held"
+      // the read login's row: "width 16 … main 16: 5h:gemini …" (or "admits up to 16" while a Worth hold still admits), never "held"
       const row1 = (/antigravity · width[^/]*/.exec(agyRows(s1.value)) ?? [""])[0]
-      const e1 = s1.held && /width 4/.test(row1) && /main 4/.test(row1) && !/held/.test(row1)
-      const p1 = Option.getOrElse(yield* cell(server, a, printed("P1", starts(5, "p1", "/nonexistent/loop-probe-x/p1")), "P1", 120_000), () => "")
+      const e1 = s1.held && new RegExp(`width ${BASE}`).test(row1) && new RegExp(`main ${BASE}`).test(row1) && !/held/.test(row1)
+      const p1 = Option.getOrElse(yield* cell(server, a, printed("P1", starts(BASE + 1, "p1", "/nonexistent/loop-probe-x/p1")), "P1", 180_000), () => "")
       const r1 = rowsOf(p1)
       notes.push("note: P1 starts: " + p1.slice(0, 900))
-      const firstFour = r1.slice(0, 4), fifth = r1[4] ?? []
-      const e2a = r1.length === 5 && firstFour.every((row) => row[0]?.startsWith("ses_") && row[1] !== "Held") && fifth[0]?.startsWith("ses_") === true && fifth[1] === "Held"
-      // Go start held by the pool (5h window rate-limited) while the fifth waits on the width.
+      const firstMany = r1.slice(0, BASE), past = r1[BASE] ?? []
+      const e2a = r1.length === BASE + 1 && firstMany.every((row) => row[0]?.startsWith("ses_") && row[1] !== "Held") && past[0]?.startsWith("ses_") === true && past[1] === "Held"
+      // Go start held by the pool (5h window rate-limited) while the seventeenth waits on the width.
       const b = yield* session(server)
       const go = Option.getOrElse(yield* cell(server, b, printed("GO1", `tools.subagent({ agent: "worker", model: "opencode-go/${GO_FLASH}", description: "go held (lane: /nonexistent/loop-probe-x/go)", prompt: "verify: say GO_HELD_RAN" }).then((h) => [h.sessionID, h.observation?.phase?._tag ?? "none"].join(" "))`), "GO1", 120_000), () => "")
       notes.push("note: Go start while rate-limited: " + go.slice(0, 300))
-      // One of the four is stopped: the fifth starts.
-      const stopped = yield* cell(server, a, printed("STOP1", stopAll([firstFour[0]?.[0] ?? ""])), "STOP1", 60_000)
+      // One of the sixteen is stopped: the seventeenth starts.
+      const stopped = yield* cell(server, a, printed("STOP1", stopAll([firstMany[0]?.[0] ?? ""])), "STOP1", 60_000)
       let ph = 0
-      const fifthRuns = yield* until(Effect.suspend(() => Effect.map(cell(server, a, printed("PH5" + (++ph), phaseOf(fifth[0] ?? "")), "PH5" + ph, 60_000), (said) => Option.getOrElse(said, () => ""))), (said) => /Running/.test(said) && !/ERR|Held/.test(said), 90_000)
-      notes.push("note: fifth after a stop: " + fifthRuns.value + " (stop: " + Option.getOrElse(stopped, () => "") + ")")
-      // A sixth start now waits on the width again; then SIGTERM with it and the Go start held.
+      const pastRuns = yield* until(Effect.suspend(() => Effect.map(cell(server, a, printed("PH5" + (++ph), phaseOf(past[0] ?? "")), "PH5" + ph, 60_000), (said) => Option.getOrElse(said, () => ""))), (said) => /Running/.test(said) && !/ERR|Held/.test(said), 90_000)
+      notes.push("note: seventeenth after a stop: " + pastRuns.value + " (stop: " + Option.getOrElse(stopped, () => "") + ")")
+      // An eighteenth start now waits on the width again; then SIGTERM with it and the Go start held.
       const p1b = Option.getOrElse(yield* cell(server, a, printed("P1B", starts(1, "p1b", "/nonexistent/loop-probe-x/p1b")), "P1B", 120_000), () => "")
-      const sixthHeld = rowsOf(p1b)[0]?.[1] === "Held" && /4_running/.test(p1b)
-      notes.push("note: sixth start: " + p1b.slice(0, 300))
+      const nextHeld = rowsOf(p1b)[0]?.[1] === "Held" && new RegExp(`${BASE}_running`).test(p1b)
+      notes.push("note: eighteenth start: " + p1b.slice(0, 300))
       const goPhase = Option.getOrElse(yield* cell(server, b, printed("GOPH", phaseOf(go.split(" ")[0] ?? "")), "GOPH", 60_000), () => "")
       notes.push("note: Go start phase at SIGTERM: " + goPhase)
       const pid = yield* server.pid
@@ -131,27 +135,27 @@ export const agyWidth: Scenario = {
       const termLines = (yield* server.logs).split("\n").filter((line) => /shutdown|deadline|Still pending/i.test(line)).slice(-8)
       notes.push("note: shutdown lines: " + termLines.join(" | ").slice(0, 900))
       const verdicts: Verdicts = [
-        [e1, "E1 the cold login's status says it admits up to 4, not held"],
-        [e2a, "E2 one cold login: four starts run, the fifth is Held (not failed)"],
-        [fifthRuns.held, "E2 the fifth starts once one of the four is stopped, and its handle reads Running"],
-        [sixthHeld, "E2 a further start waits on the width again (Held), told the true count: 4 running"],
+        [e1, "E1 the cold login's status says it admits up to 16, not held"],
+        [e2a, "E2 one cold login: sixteen starts run, the seventeenth is Held (not failed)"],
+        [pastRuns.held, "E2 the seventeenth starts once one of the sixteen is stopped, and its handle reads Running"],
+        [nextHeld, "E2 a further start waits on the width again (Held), told the true count: 16 running"],
         [/Latched|Held|Queued|Waiting/i.test(go) || /Latched|Held/i.test(goPhase), "L a Go start is held by the pool when SIGTERM comes"],
         [tookMs <= 12_000, `L SIGTERM: the server exits within its 10 s deadline (${tookMs} ms)`],
       ]
       return verdicts
     })
 
-    // ===== P2: two cold logins admit eight
+    // ===== P2: two cold logins admit thirty-two
     const phaseTwo = Effect.gen(function* () {
       yield* server.restart({ ...DEFAULT_KNOBS }, wire)
       yield* addLogin("second")
       const c = yield* session(server)
-      const s2 = yield* until(status(c, "ST2"), (text) => /width 8/.test(agyRows(text)) && /main 4/.test(agyRows(text)) && /second 4/.test(agyRows(text)), 90_000)
+      const s2 = yield* until(status(c, "ST2"), (text) => new RegExp(`width ${BASE * 2}`).test(agyRows(text)) && new RegExp(`main ${BASE}`).test(agyRows(text)) && new RegExp(`second ${BASE}`).test(agyRows(text)), 90_000)
       notes.push("note: P2 status agy rows: " + agyRows(s2.value))
-      const p2 = Option.getOrElse(yield* cell(server, c, printed("P2", starts(9, "p2", "/nonexistent/loop-probe-x/p2")), "P2", 180_000), () => "")
+      const p2 = Option.getOrElse(yield* cell(server, c, printed("P2", starts(BASE * 2 + 1, "p2", "/nonexistent/loop-probe-x/p2")), "P2", 300_000), () => "")
       const r2 = rowsOf(p2)
       notes.push("note: P2 starts: " + p2.slice(0, 1200))
-      const e3 = r2.length === 9 && r2.slice(0, 8).every((row) => row[0]?.startsWith("ses_") && row[1] !== "Held") && r2[8]?.[1] === "Held"
+      const e3 = r2.length === BASE * 2 + 1 && r2.slice(0, BASE * 2).every((row) => row[0]?.startsWith("ses_") && row[1] !== "Held") && r2[BASE * 2]?.[1] === "Held"
       const d = yield* session(server)
       yield* cell(server, c, printed("STOP2", stopAll(r2.map((row) => row[0] ?? ""))), "STOP2", 90_000)
       // Completed agy turns: their spends are kept as agy-turn:<sessionID>:<at>.
@@ -163,7 +167,7 @@ export const agyWidth: Scenario = {
       // one more start: the gate's width read pulls the counted turns into the SpendStore
       yield* cell(server, d, printed("PULL", `tools.subagent({ agent: "agy", description: "pull (lane: /nonexistent/loop-probe-x/pull)", prompt: "say hi" }).then((h) => h.sessionID)`), "PULL", 90_000)
       notes.push("note: status after completed turns (agy rows): " + agyRows(s3))
-      const verdicts: Verdicts = [[s2.held && e3, "E3 two cold logins: status admits up to 4 each, eight run, the ninth is Held"]]
+      const verdicts: Verdicts = [[s2.held && e3, "E3 two cold logins: status admits up to 16 each, thirty-two run, the thirty-third is Held"]]
       return verdicts
     })
 

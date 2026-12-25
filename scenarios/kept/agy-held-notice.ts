@@ -1,18 +1,22 @@
-// The held notice on the built pair with the fake agy: a scratch server whose pool tracks one cold agy login (width 4,
-// as agy-width.ts sets it up: the fake agy on the scratch PATH, its usage answer moved to the future). Five HANG starts
-// from one parent: four run, the fifth is held on the width (re-latched each minute, its hold marked over and taken
+// The held notice on the built pair with the fake agy: a scratch server whose pool tracks one cold agy login (width 16,
+// as agy-width.ts sets it up: the fake agy on the scratch PATH, its usage answer moved to the future). Seventeen HANG starts
+// from one parent: sixteen run, the seventeenth is held on the width (re-latched each minute, its hold marked over and taken
 // again). Asserts:
-// - N1 the parent gets one held notice, past the bound (60 s), naming the fifth (its session id), the reason in the
+// - N1 the parent gets one held notice, past the bound (60 s), naming the seventeenth (its session id), the reason in the
 //   holder's words without the login's label, an until-time, and the two choices (pool_available named);
-// - N2 a further minute and a half later it has still one: a hold that re-latches is the same hold; none names the four
+// - N2 a further minute and a half later it has still one: a hold that re-latches is the same hold; none names the sixteen
 //   that run;
-// - N3 the five stop, and no agy process is left.
+// - N3 the seventeen stop, and no agy process is left.
 import { Clock, DateTime, Effect, FileSystem, Option } from "effect"
 import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
 import { cell, context, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
+import { PROVIDER } from "../../mods/pool/antigravity/data.ts"
 import { agyProcs } from "./agy-held.ts"
+
+/** The base sixteen: the cold login's count while a start's worth is unknown, read from the provider's data. */
+const BASE = PROVIDER.admission.unrated!
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
@@ -66,10 +70,10 @@ export const agyHeldNotice: Scenario = {
     })
     const read = yield* until(width, (text) => /antigravity · width [1-9]/.test(text), 90_000)
     notes.push("note: status read: " + (/antigravity · width[^\n]*/.exec(read.value) ?? [""])[0].slice(0, 200))
-    const said = Option.getOrElse(yield* cell(server, parent, printed("N5", starts(5, "/nonexistent/loop-probe-x/notice")), "N5", 120_000), () => "")
+    const said = Option.getOrElse(yield* cell(server, parent, printed("N5", starts(BASE + 1, "/nonexistent/loop-probe-x/notice")), "N5", 240_000), () => "")
     const rows = said.split(" ||| ").map((row) => row.split(" "))
     const ids = rows.map((row) => row[0] ?? "")
-    const fifth = rows[4]?.[0] ?? ""
+    const past = rows[BASE]?.[0] ?? ""
     notes.push("note: starts: " + said.slice(0, 600))
     const heldAt = yield* Clock.currentTimeMillis
     const first = yield* until(context(server, parent), (text) => noticesIn(text).length > 0, 180_000)
@@ -81,13 +85,13 @@ export const agyHeldNotice: Scenario = {
     const stopped = yield* cell(server, parent, printed("STOPS", stopAll(ids)), "STOPS", 90_000)
     const left = (yield* until(mine, (procs) => procs.length === 0, 20_000)).value
     return outcomeOf([
-      [rows.length === 5 && rows.slice(0, 4).every((row) => row[1] !== "Held") && rows[4]?.[1] === "Held", `four run and the fifth is held on the width (${said.slice(0, 300)})`],
+      [rows.length === BASE + 1 && rows.slice(0, BASE).every((row) => row[1] !== "Held") && rows[BASE]?.[1] === "Held", `sixteen run and the seventeenth is held on the width (${said.slice(0, 300)})`],
       [first.held && toldAt - heldAt >= 55_000, `N1 a held notice comes, past the bound (${Math.round((toldAt - heldAt) / 1000)} s)`],
-      [notice.includes(fifth) && /held on antigravity\/\S+/.test(notice) && /Held until /.test(notice) && notice.includes("pool_available") && notice.includes("resumes by itself"), "N1 it names the fifth, its provider and model, until when, and the choices"],
+      [notice.includes(past) && /held on antigravity\/\S+/.test(notice) && /Held until /.test(notice) && notice.includes("pool_available") && notice.includes("resumes by itself"), "N1 it names the seventeenth, its provider and model, until when, and the choices"],
       [!/\bmain\b/.test(notice), "N1 the login's label is not in it"],
       [later.length === 1, `N2 one notice still, a minute and a half on (${later.length})`],
-      [ids.slice(0, 4).every((id) => !notice.includes(id)), "N2 none names the four that run"],
-      [!Option.getOrElse(stopped, () => "ERR").includes("ERR"), `N3 the five stop (${Option.getOrElse(stopped, () => "no answer").slice(0, 200)})`],
+      [ids.slice(0, BASE).every((id) => !notice.includes(id)), "N2 none names the sixteen that run"],
+      [!Option.getOrElse(stopped, () => "ERR").includes("ERR"), `N3 the seventeen stop (${Option.getOrElse(stopped, () => "no answer").slice(0, 200)})`],
       [left.length === 0, `N3 no agy process is left (${left.join("; ") || "none"})`],
     ], notes)
   }),

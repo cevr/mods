@@ -87,7 +87,7 @@ describe("the agy start gate under its orchestrator's force", () => {
 describe("a Gemini hold says why", () => {
   test("a width hold names, for each window, what one start is worth and the room under its line", () => {
     const held = checkStartGate({ merged: roomy, ownBusy: [], peerBusy: [], logins: Option.some(pastLine), now: T0, query: { model: "gemini-4-neon" } })
-    expect(held._tag === "Held" && held.reason).toMatch(/the agy logins admit 0 now \(main 0: 5h:gemini \d+% \(line \d+%; [^)]*points of room\), 7d:gemini \d+% \(line \d+%; [^)]*points of room\)\)/u)
+    expect(held._tag === "Held" && held.reason).toMatch(/the agy logins admit 0 now \(main 0: 5h:gemini \d+% \(line \d+%; [^)]*points of room\), resets [^)]*, 7d:gemini \d+% \(line \d+%; [^)]*points of room\), resets [^)]*\)/u)
   })
 
   test("pool_available never says 0 of 0 starts fit without what a start is worth and the room", () => {

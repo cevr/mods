@@ -5,7 +5,7 @@
 // where its Gemini windows stand (the last reading plus what the tokens since
 // are worth) under the pace line, over what one start is worth. No count is
 // written here: while a start's worth is unknown a login under its line admits
-// the count its provider's data declares (agy: four, the owner's q341), between
+// the count its provider's data declares (agy: sixteen, the owner's word Dec 25), between
 // reads too, and those first starts are what the first rows are learned from.
 //
 // The readings are kept here, in memory, per login: at most one read of a
@@ -13,6 +13,7 @@
 // token. A login whose last read failed keeps its last reading at any age
 // (the owner's rule q339: Worth never holds it).
 import { Array as Arr, Clock, Effect, Match, Option, Order, Ref, Schema } from "effect"
+import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { AccountId, countedBy, keyOf, rolling, type Span, type Spend, type Tokens, USAGE_RETAIN_MS, type UsageRecord, type WindowKey, windowOfKey } from "../provider/domain.ts"
 import { intervalsOf, learn, pointsOf, priorOf, RESET_ROUND_MS, ratesOf, standing, Standing, startOf, widthOf } from "../provider/worth.ts"
 import { SHORT_5H } from "../pace.ts"
@@ -244,14 +245,15 @@ export const loginWidth = (input: {
       onNone: () => "a start's worth is not known yet",
       onSome: (each) => `a start is worth ${points(each)} points by ${rows} ${Option.getOrElse(Option.as(Option.liftPredicate(rows, (count) => count === 1), "row"), () => "rows")}`,
     })
+    const resets = Option.match(Option.flatMap(last, (record) => Option.fromUndefinedOr(record.reading.resetsAt)), { onNone: () => "", onSome: (at) => `, resets ${formatNotificationTime(at)}` })
     const said = Standing.match(kept, {
-      // A hold that still admits is the provider's count while a start's worth is unknown (q341): say that, not "held".
-      Held: ({ way }) =>
+      // A hold that still admits is the provider's count while a start's worth is unknown (the owner's word, base sixteen): say that, not "held".
+      Held: ({ way, low }) =>
         Option.match(Option.liftPredicate(width, (admits) => admits > 0), {
-          onNone: () => `${window} held: ${way}`,
-          onSome: (admits) => `${window} admits up to ${admits} until a usage read gives a rate (${way})`,
+          onNone: () => `${window} held: ${way}${resets}`,
+          onSome: (admits) => `${window} admits up to ${admits} until a usage read gives a rate (${way}; ${pct(Option.getOrElse(Option.fromUndefinedOr(low), () => 0))} used${resets})`,
         }),
-      Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)}; ${worthWords}, ${points(Math.max(line - high, 0))} points of room)`,
+      Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)}; ${worthWords}, ${points(Math.max(line - high, 0))} points of room)${resets}`,
     })
     return { width, forced, said }
   })

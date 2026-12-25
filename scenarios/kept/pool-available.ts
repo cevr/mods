@@ -2,9 +2,9 @@
 // rate-limited, tools.pool_available says the Go model is held, with the same reopening a start of it then gets, and a
 // second call inside the minute is the same answer (built once). The answer is short, names no key, and the tool's entry
 // in the tool list is small. The usage endpoint is the fake beside the scripted model (tests/fake-go.ts).
-// Then agy, on the fake agy with one cold login (width 4, as agy-width has it): four starts run, and pool_available,
-// asked as the fifth would start, says agy is held (the acp-agent plugin's own decision, not the pool's gate alone),
-// with the until the fifth start then gets, and never the login's label. The server is started again as the other
+// Then agy, on the fake agy with one cold login (width 16, as agy-width has it): sixteen starts run, and pool_available,
+// asked as the seventeenth would start, says agy is held (the acp-agent plugin's own decision, not the pool's gate alone),
+// with the until the seventeenth start then gets, and never the login's label. The server is started again as the other
 // scenarios have it after.
 import { Database } from "bun:sqlite"
 import { Clock, Context, DateTime, Effect, FileSystem, Match, Option, Schema } from "effect"
@@ -12,6 +12,7 @@ import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { formatNotificationTime } from "../../decider/notification-time.ts"
 import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
 import { NOT_ANSWERING } from "../../mods/pool/available.ts"
+import { PROVIDER } from "../../mods/pool/antigravity/data.ts"
 import { startFakeChatGPT } from "../../tests/fake-chatgpt.ts"
 import { make as fakeGo, meter, SYNTHETIC_KEY, USAGE_PATH } from "../../tests/fake-go.ts"
 import { cell, plain, printed, quote, session, until } from "../runner/drive.ts"
@@ -103,13 +104,14 @@ export const poolAvailable: Scenario = {
       cell(server, lead, printed(mark, `tools.subagent({ agent: "agy", description: "${mark} (lane: /nonexistent/loop-probe-x/agy)", prompt: "HANG ${mark}" }).then((h) => [h.sessionID, h.observation?.phase?._tag ?? "none", h.observation?.phase?.until ?? h.observation?.phase?.retryAt ?? ""].join(" "), (e) => "ERR " + e.message)`), mark, 120_000),
       (said) => Option.getOrElse(said, () => ""),
     )
-    const four = yield* Effect.forEach(["AGY1", "AGY2", "AGY3", "AGY4"], agyStart)
+    const BASE = PROVIDER.admission.unrated!
+    const running = yield* Effect.forEach(Array.from({ length: BASE }, (_, n) => `AGY${n + 1}`), agyStart)
     const agyAnswer = Option.getOrElse(yield* cell(server, lead, printed("AVAGY", `tools.pool_available({}).then((answer) => typeof answer === "string" ? answer : JSON.stringify(answer))`), "AVAGY"), () => "")
-    const fifth = yield* agyStart("AGY5")
+    const past = yield* agyStart(`AGY${BASE + 1}`)
     const agyLine = agyAnswer.split(/\\n|\n/).find((each) => each.startsWith("agy")) ?? ""
-    const fifthUntil = Number(fifth.split(" ")[2] ?? "NaN")
-    // The answer says its time to the second, built a moment before the fifth start: the same until within 5 s.
-    const near = Array.from({ length: 11 }, (_, n) => formatNotificationTime(fifthUntil + (n - 5) * 1_000))
+    const pastUntil = Number(past.split(" ")[2] ?? "NaN")
+    // The answer says its time to the second, built a moment before the next start: the same until within 5 s.
+    const near = Array.from({ length: 11 }, (_, n) => formatNotificationTime(pastUntil + (n - 5) * 1_000))
     // ===== multi-pool real-host scale: 7 fake OpenAI logins + 2 fake Go keys + agy,
     // with multi-day usage history (5,600 kv rows), 3,500 spends.db rows, and 60 completed subagents (cold + warm).
     const chatgpt = yield* Effect.acquireRelease(Effect.sync(() => startFakeChatGPT()), (fake) => Effect.promise(() => fake.stop()))
@@ -221,10 +223,10 @@ export const poolAvailable: Scenario = {
       [answer.length > 0 && answer.length < 1_500, `the answer is short (${answer.length} characters)`],
       [!answer.includes(SYNTHETIC_KEY) && !logs.includes(SYNTHETIC_KEY), "the key is in no answer or log line"],
       [read.held, `the agy login is read and has a width (${read.value.split("\n").filter((each) => each.includes("antigravity")).join(" / ").slice(0, 300)})`],
-      [four.every((each) => each.startsWith("ses_") && !each.includes("Held") && !each.includes("Latched")), `four agy starts run (${four.join(" | ").slice(0, 400)})`],
+      [running.every((each) => each.startsWith("ses_") && !each.includes("Held") && !each.includes("Latched")), `sixteen agy starts run (${running.join(" | ").slice(0, 400)})`],
       [agyLine.startsWith("agy (gemini): held until "), `pool_available then says agy is held, as the plugin's own start decides it ("${agyLine.slice(0, 400)}")`],
-      [/ses_\S+ (Held|Latched)/.test(fifth), `the fifth agy start is held (${fifth.slice(0, 200)})`],
-      [Number.isFinite(fifthUntil) && near.some((text) => agyLine.includes(`held until ${text}:`)), `with the until the fifth start gets (${Option.getOrElse(Option.map(Option.liftPredicate(fifthUntil, Number.isFinite), formatNotificationTime), () => "none")})`],
+      [/ses_\S+ (Held|Latched)/.test(past), `the seventeenth agy start is held (${past.slice(0, 200)})`],
+      [Number.isFinite(pastUntil) && near.some((text) => agyLine.includes(`held until ${text}:`)), `with the until the seventeenth start gets (${Option.getOrElse(Option.map(Option.liftPredicate(pastUntil, Number.isFinite), formatNotificationTime), () => "none")})`],
       [!agyAnswer.includes(LABEL), "the agy answer never carries the login's label"],
       [multiCold.includes("as of ") && !multiCold.includes(NOT_ANSWERING), `cold call right after restart answers within budget ("${multiCold.slice(0, 300)}")`],
       [multiWarm.includes("as of ") && !multiWarm.includes(NOT_ANSWERING), `warm multi-pool call with 60 completed jobs + multi-day history answers within budget ("${multiWarm.slice(0, 400)}")`],
@@ -233,6 +235,6 @@ export const poolAvailable: Scenario = {
         `warm multi-pool answer covers all 7 OpenAI, 2 Go (1 held from phase 1, 1 usable), and agy ("${multiWarm.slice(0, 500)}")`,
       ],
       [!multiWarm.includes(OPENAI_LABEL) && !multiWarm.includes(LABEL) && !multiWarm.includes(GO_KEY_TWO) && !multiWarm.includes(CHATGPT_ACCESS_PREFIX), "multi-pool answer never carries any login label, key, or token"],
-    ], [`note: multi cold: ${multiCold.slice(0, 800)}`, `note: multi warm: ${multiWarm.slice(0, 1_000)}`, `note: agy answer: ${agyAnswer.slice(0, 1_500)}`, `note: fifth agy start: ${fifth.slice(0, 300)}`, `note: answer: ${answer.slice(0, 1_500)}`, `note: first start: ${first.slice(0, 300)}`, `note: second start's phase: ${second.slice(0, 300)}`, `note: tools.docs size: ${cost}`])
+    ], [`note: multi cold: ${multiCold.slice(0, 800)}`, `note: multi warm: ${multiWarm.slice(0, 1_000)}`, `note: agy answer: ${agyAnswer.slice(0, 1_500)}`, `note: seventeenth agy start: ${past.slice(0, 300)}`, `note: answer: ${answer.slice(0, 1_500)}`, `note: first start: ${first.slice(0, 300)}`, `note: second start's phase: ${second.slice(0, 300)}`, `note: tools.docs size: ${cost}`])
   }),
 }

@@ -406,4 +406,35 @@ describe("agy workers over ACP processes", () => {
     }),
     hangGuard("process-fixture"),
   )
+
+  platformTest(
+    "sixteen agy workers run at once over the real spool and fake agy processes (the base sixteen), and all end",
+    Effect.gen(function* () {
+      const { dir, paths } = yield* scratch
+      const { workers, seen } = yield* instance(paths)
+      yield* Ref.set(seen.lane, dir)
+      yield* Ref.set(seen.widths, Option.some({ allowed: true, text: "gemini: the fleet's words", logins: [{ label: "main", width: 16, text: "main 16" }] }))
+      // Sixteen hanging workers at once: each its own fake agy and tool server; none held (the spool allows 32 cells).
+      const hanging = yield* Effect.forEach(Array.from({ length: 16 }, (_, n) => n + 1), (n) =>
+        Effect.forkChild(workers.turn({ model: Option.none(), sessionID: `ses_kid${n}`, prompt: "HANG", text: () => Effect.void, hold: () => Effect.void })),
+      )
+      yield* until(Effect.map(processesWith(dir), (pids) => pids.length >= 32))
+      yield* Effect.forEach(hanging, Fiber.interrupt, { discard: true })
+      yield* Effect.forEach(Array.from({ length: 16 }, (_, n) => n + 1), (n) => workers.release(`ses_kid${n}`), { discard: true })
+      yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
+      // Sixteen cell turns at once through the spool and bridge: every one answers and ends its process.
+      const written = yield* Effect.forEach(Array.from({ length: 16 }, (_, n) => n + 1), (n) =>
+        Effect.gen(function* () {
+          const said = yield* Ref.make<ReadonlyArray<string>>([])
+          yield* workers.turn({ model: Option.none(), sessionID: `ses_cell${n}`, prompt: "1 + 1", text: (delta) => Ref.update(said, (all) => [...all, delta]), hold: () => Effect.void })
+          return yield* Ref.get(said)
+        }),
+        { concurrency: 16 },
+      )
+      expect(written).toEqual(Array.from({ length: 16 }, (_, n) => [`cell said: ses_cell${n + 1} ran 1 + 1`]))
+      yield* Effect.forEach(Array.from({ length: 16 }, (_, n) => n + 1), (n) => workers.release(`ses_cell${n}`), { discard: true })
+      yield* until(Effect.map(processesWith(dir), (pids) => pids.length === 0))
+    }),
+    hangGuard("process-fixture"),
+  )
 })

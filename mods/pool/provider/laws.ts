@@ -456,8 +456,8 @@ export const signInCarryLaws = (name: string, make: () => Effect.Effect<CarryPro
 export const STORED = {
   /** The fleet report's fields, in their order: what a host tells its other hosts and keeps of each. A new one is optional and added here by the planner; none is renamed or dropped. */
   reportKeys: ["host", "at", "starts", "launchProtocol", "busy", "readings", "plans", "limits", "spends", "antigravity"],
-  /** The providers whose accounts admit more than one start at once while a start's worth is not known, each with its number (`Admission.unrated`): the owner's rulings alone (q341). Every other provider admits one, as it did. */
-  unrated: [["antigravity", 4]],
+  /** The providers whose accounts admit more than one start at once while a start's worth is not known, each with its number (`Admission.unrated`): the owner's word alone (base sixteen). Every other provider admits one, as it did. */
+  unrated: [["antigravity", 16]],
   /** `ResetCredit.kind` in stored readings, `Reset.kind` and `Claim.kind` in the resets state, a push's `kinds`; with what a person reads for each, and the order a person is told them in. */
   kinds: [
     { kind: "session", label: "5-hour reset", notice: "5h reset" },
