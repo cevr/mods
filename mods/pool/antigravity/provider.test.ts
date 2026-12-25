@@ -170,7 +170,7 @@ describe("the Antigravity provider's usage is each agy login's agy usage --json"
     gate: () => Effect.succeed(admitted),
   }
   const layer = Antigravity.layer.pipe(
-    Layer.provide(Layer.succeed(Antigravity.Sources, Antigravity.Sources.of({ signedIn: Effect.succeed([{ account: A, source, usage: Effect.sync(() => answers.shift() ?? LoginRead.cases.NotRead.make({ why: "none" })) }]), carried: Stream.empty }))),
+    Layer.provide(Layer.succeed(Antigravity.Sources, Antigravity.Sources.of({ signedIn: Effect.succeed([{ account: A, source, usage: Effect.sync(() => answers.shift() ?? LoginRead.cases.NotRead.make({ failure: "unknown" })) }]), carried: Stream.empty }))),
   )
   it.effect.layer(layer)("a read is its windows; a home with no sign-in is marked; no reading is unread", () =>
     PoolProvider.use((provider) =>
@@ -181,7 +181,7 @@ describe("the Antigravity provider's usage is each agy login's agy usage --json"
         answers.push(LoginRead.cases.SignedOut.make({}))
         expect((yield* Effect.flip(provider.usage(A))).cause).toBe("signed-out")
         expect((yield* provider.accounts(true)).map((account) => account.signIn === true)).toEqual([true])
-        answers.push(LoginRead.cases.NotRead.make({ why: "fetch failed" }))
+        answers.push(LoginRead.cases.NotRead.make({ failure: "network" }))
         expect((yield* Effect.flip(provider.usage(A))).cause).toBe("unknown")
       })))
 

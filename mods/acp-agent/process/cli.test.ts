@@ -60,7 +60,7 @@ describe("agy's command line in a login's home", () => {
   )
 
   platformTest(
-    "a login's usage is read with `agy usage --json` (an agy whose print mode will not answer /usage); an agy without the subcommand is not read: not set up, with why",
+    "a login's usage is read with `agy usage --json` (an agy whose print mode will not answer /usage); an agy without the subcommand is not read: not set up, as its class",
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem
       const path = yield* Path.Path
@@ -78,9 +78,9 @@ describe("agy's command line in a login's home", () => {
       ])
       const old = Context.get(yield* Layer.build(ProcessCli.layer(["env", "FAKE_AGY_OLD=1", "bun", fake])), AgyCli)
       const unread = yield* old.usage(home)
-      // Not read, with why: an agy that old is not set up for the plugin (its words say so), never a 0% reading.
+      // Not read, as not set up: an agy that old is not set up for the plugin (a closed class, never its own words), never a 0% reading.
       expect(unread._tag).toBe("Unavailable")
-      expect(unread._tag === "Unavailable" && unread.why).toContain("agy usage --json")
+      expect(unread._tag === "Unavailable" && unread.failure).toBe("unavailable")
     }),
     hangGuard("process-fixture"),
   )
@@ -95,7 +95,7 @@ describe("agy's command line in a login's home", () => {
       const read = (env: ReadonlyArray<string>) => Effect.flatMap(Layer.build(ProcessCli.layer(["env", ...env, "bun", fake])), (built) => Context.get(built, AgyCli).usage(home))
       for (const hint of ["after", "before"]) {
         const old = yield* read(["FAKE_AGY_OLD=1", `FAKE_AGY_HINT=${hint}`])
-        expect(old._tag === "Unavailable" && old.why).toContain("update agy (1.5.22 or later has it): Error: unknown flag: --json")
+        expect(old._tag === "Unavailable" && old.failure).toBe("unavailable")
         expect((yield* read(["FAKE_AGY_NO_PRINT_USAGE=1", `FAKE_AGY_HINT=${hint}`]))._tag).toBe("SignedOut")
       }
     }),

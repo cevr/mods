@@ -405,8 +405,8 @@ export const layer = (config: Config = {}) =>
             UsageRead.match(read, {
               Read: ({ windows }) => ({ ...known, signedOut: false, notRead: Option.none(), unavailable: Option.none(), reading: Option.some({ at, windows: windows.filter(pacedGroup) }) }),
               SignedOut: () => ({ ...known, signedOut: true, notRead: Option.some("the login needs a sign-in"), unavailable: Option.none() }),
-              NotRead: ({ why }) => ({ ...known, notRead: Option.some(why), unavailable: Option.none() }),
-              Unavailable: ({ why }) => ({ ...known, unavailable: Option.some(why) }),
+              NotRead: ({ failure }) => ({ ...known, notRead: Option.some(failure), unavailable: Option.none() }),
+              Unavailable: ({ failure }) => ({ ...known, unavailable: Option.some(failure) }),
             }),
           )
           yield* wake

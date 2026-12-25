@@ -75,14 +75,30 @@ export class Agents extends Context.Service<
 >()("@dotfiles/opencode-acp-agent/Agents") {}
 
 /**
- * What agy's `/usage` in a login's home came to: its windows, a sign-in it needs, why nothing read, or that agy is
- * not set up on this host (no agy to run, or one too old to take the flags the plugin gives it).
+ * Why a usage read gave no reading, as a closed class: never agy's own words (no token, id, email or path from its
+ * output is ever kept or said).
+ */
+export const UsageFailure = Schema.Literals([
+  "signed-out",
+  "network",
+  "timeout",
+  "rate-limited",
+  "malformed-answer",
+  "exit-nonzero",
+  "unavailable",
+  "unknown",
+])
+export type UsageFailure = typeof UsageFailure.Type
+
+/**
+ * What agy's `/usage` in a login's home came to: its windows, a sign-in it needs, a closed class for why nothing
+ * read, or that agy is not set up on this host (no agy to run, or one too old to take the flags the plugin gives it).
  */
 export const UsageRead = Schema.TaggedUnion({
   Read: { windows: Schema.Array(Window) },
   SignedOut: {},
-  NotRead: { why: Schema.String },
-  Unavailable: { why: Schema.String },
+  NotRead: { failure: UsageFailure },
+  Unavailable: { failure: UsageFailure },
 })
 export type UsageRead = typeof UsageRead.Type
 

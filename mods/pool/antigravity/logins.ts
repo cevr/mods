@@ -32,11 +32,25 @@ const PROVIDERS = [PROVIDER]
 /** The Gemini group's windows, as the provider's data keys them: they decide a start. */
 export const GEMINI_WINDOWS: ReadonlyArray<WindowKey> = [keyOf(rolling(300), Option.some(GEMINI)), keyOf(rolling(10_080), Option.some(GEMINI))]
 
-/** One read of a login's `agy usage --json`: its windows, a home with no sign-in, or no reading (why). */
+/** Why an agy login's last usage read gave no reading, as a closed class: never agy's own words, and no token, id, email or path from its output. */
+export const ReadFailure = Schema.Literals([
+  "signed-out",
+  "network",
+  "timeout",
+  "rate-limited",
+  "malformed-answer",
+  "window-missing",
+  "exit-nonzero",
+  "unavailable",
+  "unknown",
+])
+export type ReadFailure = typeof ReadFailure.Type
+
+/** One read of a login's `agy usage --json`: its windows, a home with no sign-in, or no reading (a closed failure class). */
 export const LoginRead = Schema.TaggedUnion({
   Read: { windows: Schema.Array(Window) },
   SignedOut: {},
-  NotRead: { why: Schema.String },
+  NotRead: { failure: ReadFailure },
 })
 export type LoginRead = typeof LoginRead.Type
 
@@ -161,14 +175,26 @@ const POOL_WINDOW: ReadonlyArray<readonly [WindowKey, "5h" | "7d"]> = [[keyOf(ro
  * the owner's q339). Never read: no reading.
  */
 export const accountOf = (seen: LoginSeen, now: number): AccountStatus => {
-  const latest = (key: WindowKey) => Arr.last(seen.history.filter((record) => record.window === key).toSorted((a, b) => a.at - b.at))
+  // A successful read answers for exactly the windows it names: a window it left out is unknown, never the old record.
+  const answeredAt = Option.flatMap(seen.last, (last) =>
+    LoginRead.match(last.read, {
+      Read: () => Option.some(last.at),
+      NotRead: () => Option.none<number>(),
+      SignedOut: () => Option.none<number>(),
+    }),
+  )
+  const latest = (key: WindowKey) =>
+    Option.flatMap(
+      Arr.last(seen.history.filter((record) => record.window === key).toSorted((a, b) => a.at - b.at)),
+      (record) => Option.liftPredicate(record, () => Option.match(answeredAt, { onNone: () => true, onSome: (at) => record.at >= at })),
+    )
   const windows = POOL_WINDOW.flatMap(([key, name]) =>
     Option.toArray(Option.map(latest(key), (record): QuotaWindow => ({
       name,
       utilization: record.reading.used,
       ...Option.match(Option.fromUndefinedOr(record.reading.resetsAt), { onNone: () => ({}), onSome: (resetAt) => ({ resetAt }) }),
     }))))
-  const readAt = lastReadAt(seen)
+  const readAt = Option.orElse(answeredAt, () => lastReadAt(seen))
   const reading = Option.map(Option.filter(readAt, () => windows.length > 0), (at) => ({ at, usage: { at, samples: 1 as const }, windows }))
   const signedOut = Option.exists(seen.last, (last) => last.read._tag === "SignedOut")
   const failed = Option.flatMap(seen.failedSince, (failedAt) => Option.map(seen.last, (last) => ({ failedAt, nextTryAt: last.at + READ_EVERY_MS })))
@@ -228,11 +254,27 @@ export const loginWidth = (input: {
     const spends = input.spends.filter((spend) => spend.account === account && counts(spend.family))
     const start = Object.fromEntries(Object.entries(input.start).filter(([family]) => counts(family)))
     const readings = seen.history.filter((record) => record.window === window).toSorted((a, b) => a.at - b.at)
-    const last = Arr.last(readings)
+    // A successful read answers for every window it names, and only those: what it left out is unknown (held for want of
+    // a reading), and a reset time it gave in the past is not a live window. Neither counts as an old reading.
+    const latest = Option.match(seen.last, {
+      onNone: () => Option.none<{ readonly at: number; readonly records: ReadonlyArray<UsageRecord> }>(),
+      onSome: (last) =>
+        LoginRead.match(last.read, {
+          Read: ({ windows: answered }) => Option.some({ at: last.at, records: recordsOf(seen.label, last.at, answered).filter((record) => record.window === window) }),
+          NotRead: () => Option.none<{ readonly at: number; readonly records: ReadonlyArray<UsageRecord> }>(),
+          SignedOut: () => Option.none<{ readonly at: number; readonly records: ReadonlyArray<UsageRecord> }>(),
+        }),
+    })
+    const missingWindow = Option.exists(latest, ({ records }) => records.length === 0)
+    const malformedReset = Option.exists(latest, ({ at, records }) =>
+      records.some((record) => Option.exists(Option.fromUndefinedOr(record.reading.resetsAt), (resetAt) => resetAt <= at)),
+    )
+    const last = Option.match(latest, { onNone: () => Arr.last(readings), onSome: ({ records }) => Arr.last(records) })
     const learned = learn(intervalsOf(anchored(readings), spends), (family) => priorOf(PROVIDERS, family))
     const rates = ratesOf(PROVIDERS, PROVIDER, window, learned, Arr.dedupe([...spends.map((spend) => spend.family), ...Object.keys(start)]))
     const span = Option.getOrElse(Option.map(windowOfKey(window), (found) => found.span), () => rolling(300))
-    const stood = standing({ span, metered: true, last, spends, rates, now })
+    const live = Option.filter(last, () => !missingWindow && !malformedReset)
+    const stood = standing({ span, metered: true, last: live, spends, rates, now })
     // q339: a login whose last read failed keeps sending on its last reading, however old: never held as stale.
     const kept = Option.getOrElse(
       Option.map(
@@ -255,15 +297,25 @@ export const loginWidth = (input: {
       onNone: () => "a start's worth is not known yet",
       onSome: (each) => `a start is worth ${points(each)} points by ${rows} ${Option.getOrElse(Option.as(Option.liftPredicate(rows, (count) => count === 1), "row"), () => "rows")}`,
     })
-    const said = Standing.match(kept, {
-      // A hold that still admits is the provider's count while a start's worth is unknown (q341): say that, not "held".
-      Held: ({ way }) =>
-        Option.match(Option.liftPredicate(width, (admits) => admits > 0), {
-          onNone: () => `${window} held: ${way}`,
-          onSome: (admits) => `${window} admits up to ${admits} until a usage read gives a rate (${way})`,
+    const unknownWords = Match.value({ missingWindow, malformedReset }).pipe(
+      Match.when({ missingWindow: true }, () => `${window} held: window-missing: its last usage answer named no ${window} window`),
+      Match.when({ malformedReset: true }, () => `${window} held: malformed-answer: its last usage answer gave its reset time in the past`),
+      Match.orElse(() => ""),
+    )
+    const said = Match.value(unknownWords).pipe(
+      Match.when((words) => words !== "", (words) => words),
+      Match.orElse(() =>
+        Standing.match(kept, {
+          // A hold that still admits is the provider's count while a start's worth is unknown (q341): say that, not "held".
+          Held: ({ way }) =>
+            Option.match(Option.liftPredicate(width, (admits) => admits > 0), {
+              onNone: () => `${window} held: ${way}`,
+              onSome: (admits) => `${window} admits up to ${admits} until a usage read gives a rate (${way})`,
+            }),
+          Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)}; ${worthWords}, ${points(Math.max(line - high, 0))} points of room)`,
         }),
-      Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)}; ${worthWords}, ${points(Math.max(line - high, 0))} points of room)`,
-    })
+      ),
+    )
     return { width, forced, said }
   })
   const width = Math.min(...windows.map((each) => each.width))
@@ -274,15 +326,15 @@ export const loginWidth = (input: {
       const why = Option.match(seen.last, {
         onNone: () => Option.none<string>(),
         onSome: (last) => LoginRead.match(last.read, {
-          NotRead: ({ why }) => Option.some(why),
+          NotRead: ({ failure }) => Option.some(failure),
           Read: () => Option.none<string>(),
-          SignedOut: () => Option.some("needs a sign-in"),
+          SignedOut: () => Option.some("signed-out"),
         }),
       })
       const details = [...Option.toArray(lastReadAge(seen, now)), ...Option.toArray(why)].join("; ")
       return Match.value(details).pipe(
-        Match.when("", () => "; its last read failed: on its last reading"),
-        Match.orElse((some) => `; its last read failed: on its last reading (${some})`),
+        Match.when("", () => "; its last read failed, on its last reading"),
+        Match.orElse((some) => `; its last read failed, on its last reading (${some})`),
       )
     },
   })

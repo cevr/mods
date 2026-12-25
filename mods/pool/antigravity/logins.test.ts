@@ -106,11 +106,11 @@ describe("what an agy login admits", () => {
   })
 
   test("q339: a login whose last read failed keeps sending on its last reading, however old", () => {
-    const failed = afterRead(readAt(fresh(), T0, 30, 10), T0 + MINUTE, LoginRead.cases.NotRead.make({ why: "fetch failed" }))
+    const failed = afterRead(readAt(fresh(), T0, 30, 10), T0 + MINUTE, LoginRead.cases.NotRead.make({ failure: "network" }))
     for (const age of [40 * MINUTE, 2 * HOUR, 3 * DAY - 4 * HOUR]) {
       const width = loginWidth({ seen: failed, spends: [], start: {}, now: T0 + age })
       expect(width.width).toBe(4)
-      expect(width.text).toContain("its last read failed: on its last reading")
+      expect(width.text).toContain("its last read failed, on its last reading")
     }
   })
 
@@ -167,7 +167,7 @@ describe("what an agy login admits", () => {
     Effect.gen(function* () {
       const reads = yield* Ref.make<ReadonlyArray<string>>([])
       const labels = yield* Ref.make<ReadonlyArray<string>>(["a", "b"])
-      const kept = yield* readings({ labels: Ref.get(labels), read: (label) => Effect.as(Ref.update(reads, (all) => [...all, label]), LoginRead.cases.NotRead.make({ why: "test" })) })
+      const kept = yield* readings({ labels: Ref.get(labels), read: (label) => Effect.as(Ref.update(reads, (all) => [...all, label]), LoginRead.cases.NotRead.make({ failure: "unknown" })) })
       yield* kept.refresh
       yield* kept.refresh
       expect(yield* Ref.get(reads)).toEqual(["a", "b"])

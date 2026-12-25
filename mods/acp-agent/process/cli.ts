@@ -7,7 +7,7 @@
 // code from a terminal only), shows the URL to the owner and hands agy the
 // code they paste. Each agy runs in a process group of its own, ended with its
 // scope, under a time bound.
-import { Array as Arr, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, Path, Queue, Ref, Schema, Stream } from "effect"
+import { Array as Arr, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Match, Option, Path, Queue, Ref, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { readUsage, type Window } from "../logins.ts"
 import { AgyCli, ModelsRead, SignInEnd, UsageRead } from "../service.ts"
@@ -39,6 +39,14 @@ export const SIGNED_IN_MARK = ".agy-signed-in"
 const MODEL_ID = /\b(?:gemini|claude|gpt)-[a-z0-9][a-z0-9.@-]*/g
 /** What a command line says when it does not know a flag or command it was given: an agy older than the plugin. */
 const REJECTED = /unknown (flag|command|option|shorthand)|flag provided but not defined|unrecognized (option|argument|arguments)|invalid (flag|option)/i
+/** What a failed usage read's own words may say, only ever mapped to a closed class (never shown): rate limiting and network trouble. */
+const USAGE_RATE_LIMITED = /\b(?:429|rate[- ]?limit(?:ed)?|too many requests|quota exceeded)\b/i
+const USAGE_NETWORK = /\b(?:fetch failed|network|econn[a-z]*|enotfound|etimedout|eai_again|socket hang up|connection (?:refused|reset))\b/i
+/** The one line that says what went wrong: the first that starts with "Error", else the last non-empty one (ModelsRead's words). */
+const errorLine = (errs: ReadonlyArray<string>) => {
+  const said = errs.filter((line) => line !== "")
+  return Option.orElse(Arr.findFirst(said, (line) => /^error\b/i.test(line)), () => Arr.last(said))
+}
 const URL_LINE = /^\s*(https:\/\/\S+)\s*$/
 
 const Status = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Struct({ status: Schema.String })))
@@ -103,24 +111,33 @@ export const USAGE_ARGS = ["usage", "--json"] as const
 /** How many of stderr's lines a usage read keeps (the first ones), each cut to 200 characters. */
 const KEPT_ERR_LINES = 40
 
-/** The one line that says what went wrong: the first that starts with "Error", else the last non-empty one. */
-const errorLine = (errs: ReadonlyArray<string>) => {
-  const said = errs.filter((line) => line !== "")
-  return Option.orElse(Arr.findFirst(said, (line) => /^error\b/i.test(line)), () => Arr.last(said))
+/**
+ * A usage read that gave no windows, classified from all of stderr the read kept and the exit code into a closed
+ * failure class: an agy that does not know the subcommand is older than the plugin (not set up here); an exit 0 with
+ * no readable windows is a malformed answer; else rate-limited, network, or a plain non-zero exit. Never 0%, and
+ * never a word of agy's own output.
+ */
+const unread = (code: number, out: string, errs: ReadonlyArray<string>): UsageRead => {
+  if (code === 127 && errs.some((line) => MISSING_AGY.test(line))) return UsageRead.cases.Unavailable.make({ failure: "unavailable" })
+  const text = `${out}\n${errs.join("\n")}`
+  if (code !== 0 && REJECTED.test(text)) return UsageRead.cases.Unavailable.make({ failure: "unavailable" })
+  if (code === 0) return UsageRead.cases.NotRead.make({ failure: "malformed-answer" })
+  if (USAGE_RATE_LIMITED.test(text)) return UsageRead.cases.NotRead.make({ failure: "rate-limited" })
+  if (USAGE_NETWORK.test(text)) return UsageRead.cases.NotRead.make({ failure: "network" })
+  return UsageRead.cases.NotRead.make({ failure: "exit-nonzero" })
 }
 
-/**
- * A usage read that gave no windows, classified on all of stderr the read kept (a hint line may come before or after
- * the error): an agy that does not know the subcommand is older than the plugin (the host's agy is then not set up,
- * with its words, as for an agy that refuses the plugin's other flags); else a read that failed. Never 0%.
- */
-const unread = (code: number, said: string, errs: ReadonlyArray<string>): UsageRead => {
-  const err = Option.getOrElse(errorLine(errs), () => "")
-  if (code === 127 && errs.some((line) => MISSING_AGY.test(line))) return UsageRead.cases.Unavailable.make({ why: `agy did not run: ${errs.join(" ")}` })
-  if (code !== 0 && REJECTED.test(`${said}\n${errs.join("\n")}`))
-    return UsageRead.cases.Unavailable.make({ why: `this agy does not take the plugin's flags: it has no \`agy ${USAGE_ARGS.join(" ")}\`; update agy (1.5.22 or later has it): ${Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => said)}` })
-  return UsageRead.cases.NotRead.make({ why: Option.getOrElse(Option.liftPredicate(said, (text) => text !== ""), () => Option.getOrElse(Option.liftPredicate(err, (text) => text !== ""), () => "agy's usage answered nothing readable")) })
-}
+/** What a finished `agy usage --json` run came to: its windows, a sign-in it needs, or a closed failure class. Never agy's own words. */
+export const usageOf = (code: number, out: string, errs: ReadonlyArray<string>): UsageRead =>
+  Match.value(errs.some((line) => USAGE_SIGNED_OUT.test(line))).pipe(
+    Match.when(true, () => UsageRead.cases.SignedOut.make({})),
+    Match.orElse(() =>
+      Option.match(readUsage(out), {
+        onSome: (windows: ReadonlyArray<Window>) => UsageRead.cases.Read.make({ windows }),
+        onNone: () => unread(code, out, errs),
+      }),
+    ),
+  )
 
 /** The lines a stream of agy's output carries. */
 const lines = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.splitLines)
@@ -153,20 +170,16 @@ export const layer = (argv: ReadonlyArray<string>) =>
             const answered = Effect.gen(function* () {
               const out = yield* agy.stdout.pipe(Stream.decodeText(), Stream.mkString)
               const code = Number(yield* agy.exitCode)
-              const said = masked(out).trim().slice(0, 200)
               yield* Fiber.await(errors)
               const err = yield* Ref.get(errs)
-              return Option.match(readUsage(out), {
-                onSome: (windows: ReadonlyArray<Window>) => UsageRead.cases.Read.make({ windows }),
-                onNone: () => unread(code, said, err),
-              })
+              return usageOf(code, out, err)
             })
             return yield* Effect.raceFirst(answered, Deferred.await(signedOut))
           }),
         ).pipe(
-          Effect.timeoutOrElse({ duration: USAGE_TIMEOUT, orElse: () => Effect.succeed(UsageRead.cases.NotRead.make({ why: `agy ${USAGE_ARGS.join(" ")} did not answer in ${Duration.format(USAGE_TIMEOUT)}` })) }),
+          Effect.timeoutOrElse({ duration: USAGE_TIMEOUT, orElse: () => Effect.succeed(UsageRead.cases.NotRead.make({ failure: "timeout" })) }),
           // It did not start: no agy on this host (or none at the path the options give).
-          Effect.catch((error) => Effect.succeed(UsageRead.cases.Unavailable.make({ why: `agy did not run: ${masked(String(error))}` }))),
+          Effect.catch(() => Effect.succeed(UsageRead.cases.Unavailable.make({ failure: "unavailable" }))),
         )
 
 

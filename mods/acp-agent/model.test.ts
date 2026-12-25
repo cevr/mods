@@ -703,7 +703,7 @@ describe("agy workers", () => {
       const first = yield* workers.lines
       expect(first.join("\n")).not.toContain("open")
       expect(first).toEqual(["agy / main · reading…"])
-      yield* Deferred.succeed(gate, UsageRead.cases.Unavailable.make({ why: "no agy" }))
+      yield* Deferred.succeed(gate, UsageRead.cases.Unavailable.make({ failure: "unavailable" }))
       yield* settle(Effect.map(workers.lines, (rows) => rows[0] === "agy: not set up"))
       expect(yield* workers.lines).toEqual(["agy: not set up"])
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),

@@ -50,12 +50,12 @@ export const NO_ANTIGRAVITY: AntigravityRoot = () => Effect.succeed(Option.none(
 export type AntigravityHost = FileSystem.FileSystem | Path.Path
 
 /** One `agy usage --json` answer as the pool's login read. */
-const loginReadOf = (read: UsageRead): AgyLogins.LoginRead =>
+export const loginReadOf = (read: UsageRead): AgyLogins.LoginRead =>
   Match.valueTags(read, {
     Read: ({ windows }) => AgyLogins.LoginRead.cases.Read.make({ windows: AgyLogins.windowsOf(windows) }),
     SignedOut: () => AgyLogins.LoginRead.cases.SignedOut.make({}),
-    NotRead: ({ why }) => AgyLogins.LoginRead.cases.NotRead.make({ why }),
-    Unavailable: ({ why }) => AgyLogins.LoginRead.cases.NotRead.make({ why }),
+    NotRead: ({ failure }) => AgyLogins.LoginRead.cases.NotRead.make({ failure }),
+    Unavailable: ({ failure }) => AgyLogins.LoginRead.cases.NotRead.make({ failure }),
   })
 
 /**

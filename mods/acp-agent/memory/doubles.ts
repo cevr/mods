@@ -204,7 +204,7 @@ export const around = (seen: Seen) => {
           const takes = Option.getOrElse(Option.fromUndefinedOr((yield* Ref.get(seen.usageTakes)).get(label)), () => Duration.zero)
           if (Duration.isGreaterThan(takes, Duration.zero)) yield* Effect.sleep(takes)
           const answers = yield* Ref.get(seen.usage)
-          return Option.getOrElse(Option.fromUndefinedOr(answers.get(label)), () => UsageRead.cases.NotRead.make({ why: "the double has no reading" }))
+          return Option.getOrElse(Option.fromUndefinedOr(answers.get(label)), () => UsageRead.cases.NotRead.make({ failure: "unknown" }))
         }),
       signIn: () => Effect.succeed(SignInEnd.cases.AlreadySignedIn.make({})),
       signOut: () => Effect.succeed(true),

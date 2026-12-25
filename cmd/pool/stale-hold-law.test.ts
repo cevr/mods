@@ -117,7 +117,7 @@ describe("stale hold causes a usage read", () => {
       yield* TestClock.setTime(T0)
       const { kept } = yield* setup([
         (at) => read(at, 1.0),
-        () => LoginRead.cases.NotRead.make({ why: "fetch failed" }),
+        () => LoginRead.cases.NotRead.make({ failure: "network" }),
       ])
       yield* kept.refresh
       const staleAt = T0 + OLD_MS
@@ -127,9 +127,9 @@ describe("stale hold causes a usage read", () => {
       const retryAt = staleAt + WIDTH_RECHECK_MS
       yield* TestClock.setTime(retryAt)
       const words = heldWords(yield* quoteAt(kept, retryAt))
-      expect(words).toContain("its last read failed: on its last reading")
+      expect(words).toContain("its last read failed, on its last reading")
       expect(words).toContain("its last usage reading is 103 min old")
-      expect(words).toContain("fetch failed")
+      expect(words).toContain("network")
       yield* settle
     }))
 
