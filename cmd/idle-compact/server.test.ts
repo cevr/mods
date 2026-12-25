@@ -49,6 +49,8 @@ interface WorldSession {
   directory?: string
   parentID?: string
   title?: string
+  /** The model selected for the session's next request, when one was. */
+  model?: { readonly providerID: string; readonly id: string }
   busy?: number
   idle?: number
   messages: Array<MessageView>
@@ -301,6 +303,31 @@ describe("the idle compaction plugin", () => {
         // Its next request is on its way: a later compaction is the host's own again.
         yield* plugin.hook("model.request", { sessionID: "ses_1", agent: "build", model: { providerID: "anthropic", id: "claude-x" }, kind: "primary", headers: {} })
         expect(yield* taken(plugin, "ses_1")).toEqual(Option.none())
+      }),
+    ))
+
+  test("a subagent resumed on another provider's model starts from its checkpoint above the floor; a same-provider model or a switch below the floor keeps its transcript", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        for (const id of ["ses_moved", "ses_same", "ses_small"]) state.views.set(id, VIEW)
+        state.session("ses_moved", { parentID: "ses_root", model: { providerID: "openai", id: "gpt-5.6" } })
+        state.session("ses_same", { parentID: "ses_root", model: { providerID: "anthropic", id: "claude-sonnet" } })
+        state.session("ses_small", { parentID: "ses_root", model: { providerID: "openai", id: "gpt-5.6" } })
+        const plugin = yield* start(state)
+        yield* plugin.turn("ses_moved", { input: 10, read: 80_000, write: 0 })
+        yield* plugin.turn("ses_same", { input: 10, read: 80_000, write: 0 })
+        yield* plugin.turn("ses_small", { input: 10, read: 60_000, write: 0 })
+        // All three caches are warm: only the move to another provider folds.
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_moved" })
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_same" })
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_small" })
+        expect(state.compactions).toEqual(["ses_moved"])
+        expect(yield* taken(plugin, "ses_moved")).toEqual(Option.some({ summary: VIEW.summary, metadata: { checkpoint: "derived", keepID: VIEW.keepID } }))
+        // Even after its cache expired, the one below the floor keeps its transcript.
+        yield* plugin.until(6 * MINUTE)
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_small" })
+        expect(state.compactions).toEqual(["ses_moved"])
       }),
     ))
 

@@ -34,7 +34,7 @@
 import { Data, Match, Option, Result } from "effect"
 import { marginOf, type Margins } from "./cache.ts"
 import type { NoCacheReason } from "./cache-end.ts"
-import { type Bill, billOf, type Price } from "./price.ts"
+import { type Bill, billOf, type Price, SUMMARY_PROMPT } from "./price.ts"
 
 /** The session's last model request, as the cache sees it. */
 export interface LastRequest {
@@ -99,6 +99,8 @@ export interface Facts {
   readonly compacted: boolean
   /** The last request is the first after a compaction: it loaded the summary, and no work came since. */
   readonly onSummary: boolean
+  /** The model selected for the session's next request (`Session.Info.model`); none when the host picks it. */
+  readonly model: Option.Option<{ readonly providerID: string; readonly id: string }>
   /** Who writes its checkpoint when it compacts. */
   readonly checkpoint: Checkpoint
 }
@@ -238,15 +240,23 @@ export const lifeOf = (facts: Pick<Facts, "last">, policy: Pick<Policy, "ttl">):
 /** How long ago, at `now`, a cache expired; zero or less while it lives. */
 export const expiredFor = (life: { readonly startedAt: number; readonly ttlMs: number }, now: number): number => now - (life.startedAt + life.ttlMs)
 
-/** The prompt a subagent's cold resume starts from its checkpoint above, in tokens. */
-export const COLD_TOKENS = 100_000
+/**
+ * The prompt a subagent's cold resume starts from its checkpoint above, in tokens: the break-even `billOf` prices a
+ * derived checkpoint at (64k written for the next request), so above it the fold writes less than the whole prompt.
+ */
+export const COLD_TOKENS = SUMMARY_PROMPT
 
 /** Why a subagent's session that receives input sends its transcript as it is. */
 export type ResumeReason = "root-session" | "compacted" | "no-request" | "no-new-work" | "too-small" | "no-cache" | "ttl-unknown" | "warm"
 
+/** Why a resume starts from its derived checkpoint: its cache expired, or the model moved to another provider that holds no cache. */
+export type FoldCause =
+  | { readonly kind: "expired"; readonly ttl: number; readonly agoMs: number }
+  | { readonly kind: "provider-switch"; readonly from: string; readonly to: string }
+
 export type ResumeDecision = Data.TaggedEnum<{
-  /** Its cache expired `agoMs` ago: the whole prompt would be written again, so it starts from its derived checkpoint. */
-  Fold: { readonly prompt: number; readonly ttl: number; readonly agoMs: number }
+  /** The whole prompt would be written again, so it starts from its derived checkpoint. */
+  Fold: { readonly prompt: number; readonly cause: FoldCause }
   /** It sends its transcript. */
   Send: { readonly reason: ResumeReason }
 }>
@@ -254,12 +264,17 @@ export const ResumeDecision = Data.taggedEnum<ResumeDecision>()
 
 /**
  * What a session that receives input at `now` (epoch ms) builds its next request from. A subagent whose last request
- * is older than its cache's lifetime, on a prompt above `COLD_TOKENS`, folds: nothing reads the old prefix any more, so
- * the request would write it whole. Its checkpoint is the view of its log, which asks no model, so nothing is priced:
- * only a model's summary, which would write or read that same prompt, could cost more than it saves. A root's session
- * never folds here (idle compaction is its own), nor one whose cache or lifetime is not known.
+ * is older than its cache's lifetime, or whose selected model is on another provider (the cache cannot follow it to
+ * that provider, warm or not), on a prompt above `COLD_TOKENS`, folds: the request would write its whole prompt
+ * again. Its checkpoint is the view of its log, which asks no model, so nothing is priced: only a model's summary,
+ * which would write or read that same prompt, could cost more than it saves. A root's session never folds here (idle
+ * compaction is its own), nor one whose cache or lifetime is not known unless its provider switched.
  */
-export const atResume = (facts: Pick<Facts, "child" | "last" | "compacted" | "onSummary">, now: number, policy: Pick<Policy, "ttl">): ResumeDecision => {
+export const atResume = (
+  facts: Pick<Facts, "child" | "last" | "compacted" | "onSummary" | "model">,
+  now: number,
+  policy: Pick<Policy, "ttl">,
+): ResumeDecision => {
   const send = (reason: ResumeReason) => ResumeDecision.Send({ reason })
   if (!facts.child) return send("root-session")
   if (facts.compacted) return send("compacted")
@@ -267,13 +282,16 @@ export const atResume = (facts: Pick<Facts, "child" | "last" | "compacted" | "on
   if (facts.onSummary) return send("no-new-work")
   const last = facts.last.value
   if (last.prompt <= COLD_TOKENS) return send("too-small")
+  const moved = Option.flatMap(facts.model, (next) => Option.liftPredicate(next.providerID, (providerID) => providerID !== last.model.providerID))
+  if (Option.isSome(moved))
+    return ResumeDecision.Fold({ prompt: last.prompt, cause: { kind: "provider-switch", from: last.model.providerID, to: moved.value } })
   if (!last.cached) return send("no-cache")
   return Option.match(ttlOf(last, policy), {
     onNone: () => send("ttl-unknown"),
     onSome: (ttl) => {
       const agoMs = expiredFor({ startedAt: last.startedAt, ttlMs: ttl }, now)
       if (agoMs <= 0) return send("warm")
-      return ResumeDecision.Fold({ prompt: last.prompt, ttl, agoMs })
+      return ResumeDecision.Fold({ prompt: last.prompt, cause: { kind: "expired", ttl, agoMs } })
     },
   })
 }

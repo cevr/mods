@@ -384,7 +384,27 @@ export const layer = (policy: Policy) =>
           yield* Effect.logDebug("idle-compact: a subagent resumes on its transcript").pipe(Effect.annotateLogs({ sessionID, reason: decision.reason }))
           return false
         }
-        const seen = { sessionID, trigger: "cold resume", tokens: decision.prompt, ttlSeconds: seconds(decision.ttl), expiredSeconds: seconds(decision.agoMs) }
+        const cause = decision.cause
+        const why = Match.value(cause).pipe(
+          Match.when({ kind: "expired" }, () => "after its cache expired"),
+          Match.orElse(() => "on another provider"),
+        )
+        const seen = Match.value(cause).pipe(
+          Match.when({ kind: "expired" }, (expired) => ({
+            sessionID,
+            trigger: "cold resume",
+            tokens: decision.prompt,
+            ttlSeconds: seconds(expired.ttl),
+            expiredSeconds: seconds(expired.agoMs),
+          })),
+          Match.orElse((switched) => ({
+            sessionID,
+            trigger: "provider switch",
+            tokens: decision.prompt,
+            fromProvider: switched.from,
+            toProvider: switched.to,
+          })),
+        )
         const state = watch(sessionID)
         return yield* sessions.checkpoint(sessionID).pipe(
           Effect.tap((view) =>
@@ -393,11 +413,11 @@ export const layer = (policy: Policy) =>
               for (const key of Option.toArray(compactedKey(sessionID, facts))) compacted.add(key)
             }),
           ),
-          Effect.andThen(Effect.logInfo("idle-compact: a subagent resumes after its cache expired: it starts from its derived checkpoint").pipe(Effect.annotateLogs(seen))),
+          Effect.andThen(Effect.logInfo(`idle-compact: a subagent resumes ${why}: it starts from its derived checkpoint`).pipe(Effect.annotateLogs(seen))),
           Effect.andThen(sessions.compact(sessionID)),
           Effect.as(true),
           Effect.catch((error) =>
-            Effect.logWarning("idle-compact: a subagent resumes after its cache expired on its transcript: it has no derived checkpoint").pipe(
+            Effect.logWarning(`idle-compact: a subagent resumes ${why} on its transcript: it has no derived checkpoint`).pipe(
               Effect.annotateLogs({ ...seen, error: error.message }),
               Effect.andThen(Effect.sync(() => void (state.checkpoint = Option.none()))),
               Effect.as(false),

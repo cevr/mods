@@ -4,12 +4,12 @@
 // `serve --service`, from source) with the plugins that make and take it, on the fake Anthropic, which reports the
 // prompt size each prompt names. One server, five sessions, each with a long transcript, on a 10 s cache:
 //
-// - `cold`: a subagent past 100k tokens, with one subagent handed back, one still running and a question open, given
+// - `cold`: a subagent past 64k tokens, with one subagent handed back, one still running and a question open, given
 //   new input after its cache expired: its next request is the checkpoint, the turns kept beside it and the input, and
-//   no summary is asked of the model. The checkpoint names each of those rows once. Past 100k and cold a second time, it
+//   no summary is asked of the model. The checkpoint names each of those rows once. Past 64k and cold a second time, it
 //   starts from a new checkpoint, which still holds the task it was given and names no row twice.
-// - `warm`: the same size, resumed inside its cache's lifetime; `small`: 100k tokens, resumed after it; `root`: a
-//   root past 100k, resumed after it: each sends its transcript, what it sent before unchanged.
+// - `warm`: the same size, resumed inside its cache's lifetime; `small`: at the 64k floor, resumed after it; `root`: a
+//   root past 64k, resumed after it: each sends its transcript, what it sent before unchanged.
 import { describe } from "bun:test"
 import { Array as Arr, Clock, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { expect, it } from "effect-bun-test"
@@ -32,7 +32,7 @@ const HOUR = 3_600_000
 const TTL_SECONDS = 10
 /** A prompt past the size a cold resume folds at, and one at it. */
 const LARGE = 120_000
-const AT_LIMIT = 100_000
+const AT_LIMIT = 64_000
 /** The words an early answer of every session holds: in a request only while it carries the transcript. */
 const EARLY = "EARLY-ANSWER"
 /** An answer of about 100k tokens, so what is early lies outside the turns kept beside a checkpoint. */
@@ -232,7 +232,7 @@ describe.skipIf(!forkRuns)("a subagent resumed after its cache expired (real Ope
   const kept = keptScratch(forkRuns, "cold-resume-")
 
   it.scopedLive.layer(Platform)(
-    "past 100k tokens it starts from its derived checkpoint, with no model asked; warm, at 100k or a root, it sends its transcript",
+    "past 64k tokens it starts from its derived checkpoint, with no model asked; warm, at 64k or a root, it sends its transcript",
     () =>
       Effect.gen(function* () {
         const run = yield* resumed(kept.dir("run-"))
