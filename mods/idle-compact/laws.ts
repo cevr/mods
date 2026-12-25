@@ -29,6 +29,8 @@ export interface WorldSession {
   readonly running?: boolean
   /** The agent chosen for it; unset, the host selects its default, as its last request ran under. */
   readonly agent?: string
+  /** The model selected for its next request; unset, the host selects its default. */
+  readonly model?: { readonly providerID: string; readonly id: string }
   readonly messages?: ReadonlyArray<WorldMessage>
 }
 
@@ -114,6 +116,8 @@ const WORLD: World = {
     workspace: { directory: "/work", workspaceID: "wrk_1", messages: [] },
     // A root moved to the orchestrator after its last request ran under build: it compacts as the orchestrator.
     orchestrating: { agent: "orchestrator", messages: [request(1_000, { input: 10, read: 150_000, write: 0 }, "anthropic", "claude-priced", "build")] },
+    // A worker whose next request was moved to another provider's model.
+    switched: { model: { providerID: "openai", id: "gpt-5.6" }, messages: [request(1_000, { input: 10, read: 90_000, write: 0 })] },
   },
   models: [
     { providerID: "anthropic", modelID: "claude-x", window: 200_000 },
@@ -167,6 +171,14 @@ export const sessionsLaws = (name: string, bench: (world: World) => Effect.Effec
             model: { providerID: "anthropic", id: "claude-x" },
             agent: "build",
           })
+        }),
+      ))
+
+    test("the model selected for the session's next request is read when one was; none when the host selects it", () =>
+      check(bench, () =>
+        Effect.gen(function* () {
+          expect((yield* facts("switched")).model).toEqual(Option.some({ providerID: "openai", id: "gpt-5.6" }))
+          expect((yield* facts("idle")).model).toEqual(Option.none())
         }),
       ))
 

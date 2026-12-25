@@ -89,6 +89,8 @@ export interface SessionView extends Place {
   readonly title?: string | undefined
   /** The agent the session runs under, when one was chosen for it; unset, the host selects its default. */
   readonly agent?: string
+  /** The model selected for the session's next request, when one was; unset, the host selects its default. */
+  readonly model?: { readonly providerID: string; readonly id: string }
   readonly busy?: number | undefined
   readonly idle?: number | undefined
 }
@@ -305,6 +307,7 @@ export const layer = (host: Host) =>
           last,
           compacted: found.compacted,
           onSummary: found.onSummary,
+          model: Option.fromUndefinedOr(session.model),
           checkpoint,
         } satisfies Facts
       }),
@@ -333,6 +336,7 @@ export interface SessionRecord {
   readonly parentID?: string
   readonly title?: string
   readonly agent?: string
+  readonly model?: { readonly providerID: string; readonly id: string }
   readonly location: Place
   readonly time: { readonly busy?: DateTime.Utc; readonly idle?: DateTime.Utc }
 }
@@ -455,6 +459,10 @@ const sessionView = (session: SessionRecord): SessionView => ({
   parentID: session.parentID,
   title: session.title,
   agent: session.agent,
+  ...Option.match(Option.fromUndefinedOr(session.model), {
+    onNone: () => ({}),
+    onSome: ({ providerID, id }) => ({ model: { providerID, id } }),
+  }),
   directory: session.location.directory,
   workspaceID: session.location.workspaceID,
   busy: millis(session.time.busy),

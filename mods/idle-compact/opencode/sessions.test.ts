@@ -15,6 +15,7 @@ const host = (world: World, compacted: Array<string>): Host => {
       parentID: session.parentID,
       title: session.title,
       agent: session.agent,
+      model: session.model,
       directory: session.directory ?? "/work",
       workspaceID: session.workspaceID,
       busy: 2,

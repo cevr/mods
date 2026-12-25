@@ -27,6 +27,7 @@ const facts = (fields: Partial<Facts> = {}, last: Partial<LastRequest> = {}): Fa
   compacted: false,
   onSummary: false,
   checkpoint: { way: "summary" },
+  model: Option.none(),
   ...fields,
 })
 
@@ -38,13 +39,31 @@ describe("what a session that receives input builds its next request from", () =
   const big = { prompt: COLD_TOKENS + 1 }
   const sent = (given: Facts, now: number, policy = POLICY) => ResumeDecision.$match(atResume(given, now, policy), { Fold: () => "fold", Send: ({ reason }) => reason })
 
-  const expired = (prompt: number, ttl: number, agoMs: number) => ResumeDecision.Fold({ prompt, ttl, agoMs })
+  const expired = (prompt: number, ttl: number, agoMs: number) =>
+    ResumeDecision.Fold({ prompt, cause: { kind: "expired", ttl, agoMs } })
 
   test("a cold resume keeps its log at 59k, 60k and the 64k floor, and folds above the floor (64,001, 80k, 100k)", () => {
     // Under 64k a fold writes the checkpoint's 64k estimated prompt where the rewrite writes less: not cheaper (price.ts).
     for (const prompt of [59_000, 60_000, 64_000]) expect(sent(facts(cold, { prompt }), HOUR)).toBe("too-small")
     for (const prompt of [64_001, 80_000, 100_000]) expect(atResume(facts(cold, { prompt }), 6 * MINUTE, POLICY)).toEqual(expired(prompt, 5 * MINUTE, MINUTE))
     expect(sent(facts(cold, big), 5 * MINUTE)).toBe("warm")
+  })
+
+  test("a resume on another provider's model folds above the floor even when its cache is warm; a same-provider model keeps its behaviour", () => {
+    const moved = { model: Option.some({ providerID: "deepseek", id: "deepseek-v4" }) }
+    expect(atResume(facts({ ...cold, ...moved }, { prompt: 80_000 }), MINUTE, POLICY)).toEqual(
+      ResumeDecision.Fold({ prompt: 80_000, cause: { kind: "provider-switch", from: "anthropic", to: "deepseek" } }),
+    )
+    // A request that never cached or whose lifetime is unknown still folds on a provider switch: the new provider holds no cache.
+    expect(sent(facts({ ...cold, ...moved }, { prompt: 80_000, cached: false, ttl: Option.none() }), MINUTE)).toBe("fold")
+    const same = { model: Option.some({ providerID: "anthropic", id: "claude-sonnet" }) }
+    expect(sent(facts({ ...cold, ...same }, { prompt: 80_000 }), MINUTE)).toBe("warm")
+    expect(sent(facts({ ...cold, ...same }, { prompt: 80_000 }), 6 * MINUTE)).toBe("fold")
+  })
+
+  test("a provider switch below the floor leaves the resume as it was", () => {
+    const moved = { model: Option.some({ providerID: "deepseek", id: "deepseek-v4" }) }
+    for (const prompt of [59_000, 60_000, 64_000]) expect(sent(facts({ ...cold, ...moved }, { prompt }), MINUTE)).toBe("too-small")
   })
 
   test("a root never folds, nor a session with no request since its compaction, one on its summary, or no known cache", () => {
