@@ -38,10 +38,13 @@ describe("what a session that receives input builds its next request from", () =
   const big = { prompt: COLD_TOKENS + 1 }
   const sent = (given: Facts, now: number, policy = POLICY) => ResumeDecision.$match(atResume(given, now, policy), { Fold: () => "fold", Send: ({ reason }) => reason })
 
-  test("a subagent past its cache's lifetime, above 100k tokens, folds; at the lifetime or at 100k it sends its transcript", () => {
-    expect(atResume(facts(cold, big), 6 * MINUTE, POLICY)).toEqual(ResumeDecision.Fold({ prompt: COLD_TOKENS + 1, ttl: 5 * MINUTE, agoMs: MINUTE }))
+  const expired = (prompt: number, ttl: number, agoMs: number) => ResumeDecision.Fold({ prompt, ttl, agoMs })
+
+  test("a cold resume keeps its log at 59k, 60k and the 64k floor, and folds above the floor (64,001, 80k, 100k)", () => {
+    // Under 64k a fold writes the checkpoint's 64k estimated prompt where the rewrite writes less: not cheaper (price.ts).
+    for (const prompt of [59_000, 60_000, 64_000]) expect(sent(facts(cold, { prompt }), HOUR)).toBe("too-small")
+    for (const prompt of [64_001, 80_000, 100_000]) expect(atResume(facts(cold, { prompt }), 6 * MINUTE, POLICY)).toEqual(expired(prompt, 5 * MINUTE, MINUTE))
     expect(sent(facts(cold, big), 5 * MINUTE)).toBe("warm")
-    expect(sent(facts(cold, { prompt: COLD_TOKENS }), HOUR)).toBe("too-small")
   })
 
   test("a root never folds, nor a session with no request since its compaction, one on its summary, or no known cache", () => {

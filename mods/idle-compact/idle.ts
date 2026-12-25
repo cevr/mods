@@ -34,7 +34,7 @@
 import { Data, Match, Option, Result } from "effect"
 import { marginOf, type Margins } from "./cache.ts"
 import type { NoCacheReason } from "./cache-end.ts"
-import { type Bill, billOf, type Price } from "./price.ts"
+import { type Bill, billOf, type Price, SUMMARY_PROMPT } from "./price.ts"
 
 /** The session's last model request, as the cache sees it. */
 export interface LastRequest {
@@ -238,8 +238,11 @@ export const lifeOf = (facts: Pick<Facts, "last">, policy: Pick<Policy, "ttl">):
 /** How long ago, at `now`, a cache expired; zero or less while it lives. */
 export const expiredFor = (life: { readonly startedAt: number; readonly ttlMs: number }, now: number): number => now - (life.startedAt + life.ttlMs)
 
-/** The prompt a subagent's cold resume starts from its checkpoint above, in tokens. */
-export const COLD_TOKENS = 100_000
+/**
+ * The prompt a subagent's cold resume starts from its checkpoint above, in tokens: the break-even `billOf` prices a
+ * derived checkpoint at (64k written for the next request), so above it the fold writes less than the whole prompt.
+ */
+export const COLD_TOKENS = SUMMARY_PROMPT
 
 /** Why a subagent's session that receives input sends its transcript as it is. */
 export type ResumeReason = "root-session" | "compacted" | "no-request" | "no-new-work" | "too-small" | "no-cache" | "ttl-unknown" | "warm"
