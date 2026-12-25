@@ -133,7 +133,7 @@ export interface Source {
   readonly untracked?: Effect.Effect<boolean>
   /** Start gate before starting or resuming an agy pane/worker; with `recordStart`, records a Gemini pane busy when admitted. */
   readonly gate: (query: GateQuery & { readonly recordStart?: boolean }) => Effect.Effect<GateDecision>
-  /** The gate's decision for a Gemini start now and the logins' widths it rests on, asked and not taken: no read started, nothing recorded. */
+  /** The gate's decision for a Gemini start now and the logins' widths it rests on, asked and not taken: a login due a read starts one in the background (at most once per READ_EVERY_MS), nothing recorded. */
   readonly quote?: Effect.Effect<{ readonly decision: GateDecision; readonly logins: Option.Option<ReadonlyArray<LoginWidth>> }, unknown>
   /** Refresh a running Gemini pane's live busy entry so long-running panes (> 60m) never drop out of the concurrency count. */
   readonly heartbeat: (paneId: string, agent?: string) => Effect.Effect<void>

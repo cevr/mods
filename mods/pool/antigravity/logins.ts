@@ -168,7 +168,7 @@ export const accountOf = (seen: LoginSeen, now: number): AccountStatus => {
       utilization: record.reading.used,
       ...Option.match(Option.fromUndefinedOr(record.reading.resetsAt), { onNone: () => ({}), onSome: (resetAt) => ({ resetAt }) }),
     }))))
-  const readAt = Arr.match(seen.history, { onEmpty: () => Option.none<number>(), onNonEmpty: (some) => Option.some(Math.max(...some.map((record) => record.at))) })
+  const readAt = lastReadAt(seen)
   const reading = Option.map(Option.filter(readAt, () => windows.length > 0), (at) => ({ at, usage: { at, samples: 1 as const }, windows }))
   const signedOut = Option.exists(seen.last, (last) => last.read._tag === "SignedOut")
   const failed = Option.flatMap(seen.failedSince, (failedAt) => Option.map(seen.last, (last) => ({ failedAt, nextTryAt: last.at + READ_EVERY_MS })))
@@ -192,6 +192,14 @@ const lineAt = (window: WindowKey, last: Option.Option<UsageRecord>, now: number
 const pct = (points: number) => `${Math.round(points)}%`
 /** Points as the hold's words say them: two decimals under one, one under ten, whole above. */
 const points = (value: number) => value.toFixed(Option.getOrElse(Arr.findFirstIndex([10, 1], (floor) => value >= floor), () => 2))
+/** A duration as the hold's words say it: whole minutes. */
+const minutes = (ms: number) => `${Math.round(ms / 60_000)} min`
+/** The newest good reading of a login, if it ever had one. */
+const lastReadAt = (seen: LoginSeen): Option.Option<number> =>
+  Arr.match(seen.history, { onEmpty: () => Option.none<number>(), onNonEmpty: (some) => Option.some(Math.max(...some.map((record) => record.at))) })
+/** The age of a login's last good reading, as the hold's words say it. */
+const lastReadAge = (seen: LoginSeen, now: number): Option.Option<string> =>
+  Option.map(lastReadAt(seen), (at) => `its last usage reading is ${minutes(Math.max(now - at, 0))} old`)
 /** Whether a window key is the week's. */
 const weekly = (window: WindowKey) => Option.exists(windowOfKey(window), (found) => found.span._tag === "Rolling" && found.span.minutes === 10_080)
 
@@ -209,7 +217,10 @@ export const loginWidth = (input: {
 }): LoginWidth => {
   const { seen, now } = input
   const named = (width: number, text: string): LoginWidth => ({ label: seen.label, width, text: `${seen.label} ${text}`, account: accountOf(seen, now) })
-  if (Option.exists(seen.last, (last) => last.read._tag === "SignedOut")) return named(0, `needs a sign-in: bun cmd/pool/signin.ts agy:${seen.label}`)
+  if (Option.exists(seen.last, (last) => last.read._tag === "SignedOut")) {
+    const age = Option.match(lastReadAge(seen, now), { onNone: () => "", onSome: (said) => ` (${said})` })
+    return named(0, `needs a sign-in${age}: bun cmd/pool/signin.ts agy:${seen.label}`)
+  }
   const account = AccountId.make(seen.label)
   const windows = GEMINI_WINDOWS.map((window) => {
     // Which families a window counts is the provider's data (its quota groups: domain.ts `countedBy`), as Worth counts them.
@@ -257,18 +268,34 @@ export const loginWidth = (input: {
   })
   const width = Math.min(...windows.map((each) => each.width))
   const forced = Math.min(...windows.map((each) => each.forced))
-  const failing = Option.match(seen.failedSince, { onNone: () => "", onSome: () => "; its last read failed: on its last reading" })
+  const failing = Option.match(seen.failedSince, {
+    onNone: () => "",
+    onSome: () => {
+      const why = Option.match(seen.last, {
+        onNone: () => Option.none<string>(),
+        onSome: (last) => LoginRead.match(last.read, {
+          NotRead: ({ why }) => Option.some(why),
+          Read: () => Option.none<string>(),
+          SignedOut: () => Option.some("needs a sign-in"),
+        }),
+      })
+      const details = [...Option.toArray(lastReadAge(seen, now)), ...Option.toArray(why)].join("; ")
+      return Match.value(details).pipe(
+        Match.when("", () => "; its last read failed: on its last reading"),
+        Match.orElse((some) => `; its last read failed: on its last reading (${some})`),
+      )
+    },
+  })
   const login = named(width, `${width}: ${windows.map((each) => each.said).join(", ")}${failing}`)
   return Option.getOrElse(Option.map(Option.liftPredicate(forced, (each) => each !== width), (each) => ({ ...login, forced: each })), () => login)
 }
 
-/** What the gate's width is of: the logins as known now, their kept spends since a time, and what one start spends by family (none known: `{}`). */
+/** What the gate's width is of: the logins as known now (asking starts a read of each login due it, at most once per READ_EVERY_MS), their kept spends since a time, and what one start spends by family (none known: `{}`). */
 export interface LoginsView {
   /** The agy logins on this host now (their homes): none means Antigravity is not tracked here. */
   readonly labels: Effect.Effect<ReadonlyArray<string>>
+  /** What is known now; asking starts a read of each login due one (at most once per READ_EVERY_MS), answered with what was known before it. */
   readonly seen: Effect.Effect<ReadonlyArray<LoginSeen>>
-  /** What is known now, starting no read (`seen` starts one of each login due it): a quote's (`widthsOf` "held"). */
-  readonly known?: Effect.Effect<ReadonlyArray<LoginSeen>>
   readonly spends: (since: number) => Effect.Effect<ReadonlyArray<Spend>>
   /** Read-only spends for a quote (`widthsOf` "held"): never writes to the SpendStore. */
   readonly heldSpends?: (since: number) => Effect.Effect<ReadonlyArray<Spend>>
@@ -289,9 +316,9 @@ export const widthsOf = (view: Option.Option<LoginsView>, now: number, evidence:
       Effect.gen(function* () {
         const labels = yield* logins.labels
         if (labels.length === 0) return Option.none()
-        const seenNow = Option.getOrElse(Option.filter(Option.fromUndefinedOr(logins.known), () => evidence === "held"), () => logins.seen)
+        // Every ask, a quote's too, starts a read of each login due one: a start held on an old reading makes the pool read again, at most once per READ_EVERY_MS.
         const readSpends = Option.getOrElse(Option.filter(Option.fromUndefinedOr(logins.heldSpends), () => evidence === "held"), () => logins.spends)
-        const [seen, spends] = yield* Effect.all([seenNow, readSpends(now - USAGE_RETAIN_MS)], { concurrency: 2 })
+        const [seen, spends] = yield* Effect.all([logins.seen, readSpends(now - USAGE_RETAIN_MS)], { concurrency: 2 })
         const start = yield* Option.match(Option.fromUndefinedOr(logins.startFrom), {
           onNone: () => logins.start,
           onSome: (from) => Effect.succeed(from(spends)),
