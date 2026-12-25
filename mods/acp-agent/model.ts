@@ -941,8 +941,8 @@ export const layer = (config: Config = {}) =>
 
       /**
        * What a new start would get now (`admitChild`'s decision, asked and not taken): no worker is recorded, no seat or
-       * slot is taken, no read is begun, and the pool is asked for its widths as a quote (nothing read or recorded there).
-       * With the logins' labels, for the asker to keep them out of what it says.
+       * slot is taken, and the pool is asked for its widths as a quote (a due login read starts in the background,
+       * nothing recorded there). With the logins' labels, for the asker to keep them out of what it says.
        */
       const quote = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis

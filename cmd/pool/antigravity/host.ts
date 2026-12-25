@@ -136,7 +136,7 @@ export const agyHeldSpends = (source: SpendSource) => (since: number): Effect.Ef
   })
 
 /**
- * The logins' readings as the gate's width is of: what is known now (asking starts a read of each login due one), the
+ * The logins' readings as the gate's width is of: what is known now (asking, a quote's too, starts a read of each login due one), the
  * agy spends kept (`agySpends`), and what one start spends by family (the sessions' turns: `startTokens`; none known
  * before a session's first turn is kept, when each login admits one start at a time under its pace line).
  */
@@ -146,7 +146,6 @@ export const loginsView = (kept: AgyLogins.Readings, source: SpendSource = { tur
   return {
     labels: kept.labels,
     seen: Effect.andThen(kept.kick, kept.seen),
-    known: kept.seen,
     spends,
     heldSpends,
     start: Effect.flatMap(Clock.currentTimeMillis, (now) => Effect.map(spends(now - USAGE_RETAIN_MS), AgySpends.startTokens)),
