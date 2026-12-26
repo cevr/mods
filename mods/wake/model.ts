@@ -1239,27 +1239,31 @@ export const layer = (config: Config) =>
           for (const row of before) yield* automations.remove(row.id)
         }).pipe(Effect.catchTag("RowRefused", (refused) => Effect.logWarning("wake: no row for an alarm due again", { id: alarm.id, message: refused.message })))
 
-      /** Of `entries`, those with a row that is live among `rows`; `refused` when the store did not answer. */
-      const runningOf = <A extends Entry>(entries: ReadonlyArray<A>, rows: Option.Option<ReadonlyArray<Row>>, refused: ReadonlyArray<A>): ReadonlyArray<A> => {
-        if (Option.isNone(rows)) return refused
-        const live = new Set(rows.value.filter((row) => row.active).map((row) => row.wake))
-        return entries.filter((entry) => !isRowed(entry) || live.has(entry.id))
-      }
-
-      /** Every session's automation rows in one read; none when the store refuses. */
-      const readRows = (needed: boolean): Effect.Effect<Option.Option<ReadonlyArray<Row>>> =>
+      /** What is pending of `entries`: an alarm or a monitor only while a row of it runs (the store is the one list); the rest as kept. */
+      const running = (entries: ReadonlyArray<Entry>) =>
         Effect.gen(function* () {
-          if (!needed) return Option.some<ReadonlyArray<Row>>([])
-          return yield* automations.list(Option.none()).pipe(Effect.option)
+          const sessions = Arr.dedupe(entries.flatMap((entry) => Option.toArray(Option.map(Option.liftPredicate(entry, isRowed), (rowed) => rowed.sessionID))))
+          const live = new Set<string>()
+          for (const sessionID of sessions) {
+            const rows = yield* automations.list(Option.some(sessionID)).pipe(Effect.option)
+            // A store that does not answer hides nothing.
+            if (Option.isNone(rows)) return entries
+            for (const row of rows.value) if (row.active) live.add(row.wake)
+          }
+          return entries.filter((entry) => !isRowed(entry) || live.has(entry.id))
         })
 
-      /** What is pending of `entries`: an alarm or a monitor only while a row of it runs (the store is the one list); the rest as kept. */
-      const running = <A extends Entry>(entries: ReadonlyArray<A>): Effect.Effect<ReadonlyArray<A>> =>
+      /**
+       * Of other sessions' alarms, those whose row is known to run, by one read of every session's rows however many
+       * sessions there are. A read the store refuses names none: a session's own entries never depend on this read.
+       */
+      const runningElsewhere = (others: ReadonlyArray<Alarm>): Effect.Effect<ReadonlyArray<Alarm>> =>
         Effect.gen(function* () {
-          if (!entries.some(isRowed)) return entries
-          const rows = yield* readRows(true)
-          // A store that does not answer hides nothing.
-          return runningOf(entries, rows, entries)
+          if (others.length === 0) return others
+          const rows = yield* automations.list(Option.none()).pipe(Effect.option)
+          if (Option.isNone(rows)) return []
+          const live = new Set(rows.value.filter((row) => row.active).map((row) => row.wake))
+          return others.filter((entry) => live.has(entry.id))
         })
 
       /**
@@ -2271,14 +2275,12 @@ export const layer = (config: Config) =>
         list: (sessionID) =>
           Effect.gen(function* () {
             const entries = yield* store.entries
-            const own = ofSessions(entries, [sessionID])
             const others = entries.filter((entry): entry is Alarm => entry.kind === "alarm" && entry.sessionID !== sessionID && Predicate.isNotUndefined(entry.newSession))
-            const rows = yield* readRows(own.some(isRowed) || others.length > 0)
             return {
               now: yield* Clock.currentTimeMillis,
-              entries: runningOf(own, rows, own),
+              entries: yield* running(ofSessions(entries, [sessionID])),
               notices: ofSessions(yield* store.notices, [sessionID]),
-              foreign: runningOf(others, rows, []),
+              foreign: yield* runningElsewhere(others),
             }
           }),
         pending: (sessionIDs) =>

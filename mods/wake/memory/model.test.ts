@@ -57,6 +57,7 @@ const automationProbe = (w: World) => {
   const calls: Array<Option.Option<string>> = []
   const refused = new Set<string>()
   let allRefused = false
+  let everySessionRefused = false
   const layer = Layer.effect(
     Automations,
     Effect.gen(function* () {
@@ -66,7 +67,7 @@ const automationProbe = (w: World) => {
         list: (sessionID) =>
           Effect.suspend(() => {
             calls.push(sessionID)
-            if (allRefused || Option.exists(sessionID, (id) => refused.has(id))) return Effect.fail(new RowRefused({ message: "refused by the law" }))
+            if (allRefused || (everySessionRefused && Option.isNone(sessionID)) || Option.exists(sessionID, (id) => refused.has(id))) return Effect.fail(new RowRefused({ message: "refused by the law" }))
             return inner.list(sessionID).pipe(
               Effect.map((rows) => {
                 if (Option.isNone(sessionID)) return rows.filter((row) => !refused.has(row.sessionID))
@@ -79,7 +80,7 @@ const automationProbe = (w: World) => {
       })
     }),
   ).pipe(Layer.provide(MemoryAutomations.layer(w.automations)))
-  return { calls, refused, layer, refuseAll: (on: boolean) => (allRefused = on) }
+  return { calls, refused, layer, refuseAll: (on: boolean) => (allRefused = on), refuseEverySession: (on: boolean) => (everySessionRefused = on) }
 }
 
 /** A server's wakes over `w`: built in its own scope, so closing it is a reload or a stop. */
@@ -901,7 +902,8 @@ describe("the listing's scope", () => {
         probe.calls.length = 0
         const listed = yield* model.list("ses_a")
         expect(listed.foreign).toHaveLength(1000)
-        expect(probe.calls.length).toBe(1)
+        // One read of this session's rows and one of every session's, however many others there are.
+        expect(probe.calls.length).toBe(2)
       }),
     ))
 
@@ -925,6 +927,40 @@ describe("the listing's scope", () => {
         const refused = yield* model.list("ses_a")
         expect(refused.entries.map((entry) => entry.id)).toEqual([own.entry.id])
         expect(refused.foreign).toEqual([])
+      }),
+    ))
+
+  test("a session whose own rows cannot be read still sees its alarms, in wake_list and in pending, though the read of every session leaves them out", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a", "ses_b")
+        const probe = automationProbe(w)
+        const { model } = yield* server(w, DIR, probe.layer)
+        const plain = yield* model.wake("ses_a", { afterSeconds: 600, note: "Own alarm." })
+        const starts = yield* model.wake("ses_a", { afterSeconds: 900, note: "Own start.", newSession: { directory: DIR, prompt: "Go." } })
+        yield* model.wake("ses_b", { afterSeconds: 900, note: "Foreign.", newSession: { directory: "/work/other", prompt: "Go." } })
+        probe.refused.add("ses_a")
+        const ids = [plain.entry.id, starts.entry.id].toSorted()
+        expect((yield* model.list("ses_a")).entries.map((entry) => entry.id).toSorted()).toEqual(ids)
+        expect((yield* model.pending(["ses_a"])).entries.map((entry) => entry.id).toSorted()).toEqual(ids)
+      }),
+    ))
+
+  test("a refused read of every session brings back none of this session's cancelled alarms", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a", "ses_b")
+        const probe = automationProbe(w)
+        const { model } = yield* server(w, DIR, probe.layer)
+        const cancelled = yield* model.wake("ses_a", { afterSeconds: 600, note: "Cancelled in the host's list." })
+        const kept = yield* model.wake("ses_a", { afterSeconds: 700, note: "Kept." })
+        yield* model.wake("ses_b", { afterSeconds: 900, note: "Foreign.", newSession: { directory: "/work/other", prompt: "Go." } })
+        for (const row of w.automations.rows.values()) if (row.spec.wake === cancelled.entry.id) w.automations.rows.delete(row.id)
+        probe.refuseEverySession(true)
+        const listed = yield* model.list("ses_a")
+        expect(listed.entries.map((entry) => entry.id)).toEqual([kept.entry.id])
+        expect(listed.foreign).toEqual([])
+        expect((yield* model.pending(["ses_a"])).entries.map((entry) => entry.id)).toEqual([kept.entry.id])
       }),
     ))
 })
