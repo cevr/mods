@@ -40,12 +40,23 @@ export const CHECKPOINT_WAY = {
 /** The question for a session's derived checkpoint. */
 export const ViewQuery = Schema.Struct({ sessionID: Schema.String })
 
-/** A session's derived checkpoint: its text, and the turn the turns kept beside it start at; without one, the host picks it. */
-export const CheckpointView = Schema.Struct({ summary: Schema.NonEmptyString, keepID: Schema.optionalKey(Schema.String) })
+/** Why a derived checkpoint may not replace a root's transcript at a cold resume: his words or his attachment are not whole. */
+export const OwnerFoldBlock = Schema.Literals(["owner-words-over-bound", "owner-attachment-over-bound"])
+export type OwnerFoldBlock = typeof OwnerFoldBlock.Type
+
+/**
+ * A session's derived checkpoint: its text, the turn the turns kept beside it start at (without one, the host picks
+ * it), and why a root may not fold to it (ownerFoldBlock; a subagent folds as before).
+ */
+export const CheckpointView = Schema.Struct({
+  summary: Schema.NonEmptyString,
+  keepID: Schema.optionalKey(Schema.String),
+  ownerFoldBlock: Schema.optionalKey(OwnerFoldBlock),
+})
 export type CheckpointView = typeof CheckpointView.Type
 
 /**
- * A session's derived checkpoint, whatever way its agent compacts: idle compaction asks it for a subagent that resumes
+ * A session's derived checkpoint, whatever way its agent compacts: idle compaction asks it for a session that resumes
  * after its cache expired, and leaves it as that session's compaction (mods/idle-compact/idle.ts `atResume`).
  */
 export const CHECKPOINT_VIEW = {
@@ -58,7 +69,7 @@ export const CHECKPOINT_VIEW = {
 
 /** A derived checkpoint as the compaction hook's result: no model request, and marked so (the recall note and the log's carry read the mark). */
 export const resultOf = (view: CheckpointView) => {
-  const { summary, ...kept } = view
+  const { summary, ownerFoldBlock: _ownerFoldBlock, ...kept } = view
   return { summary, metadata: { checkpoint: "derived", ...kept } }
 }
 

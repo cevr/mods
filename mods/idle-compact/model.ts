@@ -39,11 +39,11 @@
 // session is this copy's (`Sessions.standing`); one of another location is
 // dropped without a word, so a session's idle window gets one decision, one
 // line and at most one compaction, from the copy its hooks reach.
-import { Clock, Context, Effect, Fiber, Layer, Match, Option, Result, Scope } from "effect"
+import { Clock, Context, Duration, Effect, Fiber, Layer, Match, Option, Result, Scope } from "effect"
 import { atResume, beforeMove, billFor, Decision, due, expiredFor, type Facts, lifeOf, MoveDecision, type Policy, type Reason, ResumeDecision, ruledOut, thresholdOf, wayOf } from "./idle.ts"
 import type { CacheEnd, NoCacheReason } from "./cache-end.ts"
 import type { Bill } from "./price.ts"
-import { type DerivedCheckpoint, type MoveQuestion, Moves, Sessions } from "./service.ts"
+import { CheckpointUnavailable, type DerivedCheckpoint, type MoveQuestion, Moves, Sessions } from "./service.ts"
 
 export class IdleCompactor extends Context.Service<
   IdleCompactor,
@@ -133,6 +133,10 @@ interface Summary {
 export type Route = Omit<MoveQuestion, "sessionID">
 
 const seconds = (ms: number) => Math.round(ms / 1_000)
+/** How long a cold resume waits for its derived checkpoint view before it keeps the transcript (the view's own budget). */
+const VIEW_BUDGET = Duration.seconds(5)
+/** What a cold resume did: asked the host to compact, left the request to resume on its transcript, or kept it past a fold that could not take it. */
+type ResumeOutcome = "asked" | "send" | "keep"
 /** USD to a hundredth of a cent. */
 const usd = (amount: number) => Math.round(amount * 10_000) / 10_000
 
@@ -373,16 +377,20 @@ export const layer = (policy: Policy) =>
        * checkpoint comes first, so one that cannot be had leaves the transcript as it is, never a model's summary of a
        * prompt no cache holds.
        */
-      const resumingCold = Effect.fn("IdleCompactor.resumingCold")(function* (sessionID: string) {
+      const resumingCold = Effect.fn("IdleCompactor.resumingCold")(function* (sessionID: string): Effect.fn.Return<ResumeOutcome> {
         const standing = yield* Effect.option(sessions.standing(sessionID))
-        if (!Option.exists(standing, (session) => session.serves)) return false
+        if (Option.isNone(standing)) return "send"
+        // Another location's session is its own copy's to decide: this copy neither acts nor logs at its resume.
+        if (!standing.value.serves) return "keep"
         const read = yield* Effect.option(sessions.facts(sessionID))
-        if (Option.isNone(read)) return false
+        if (Option.isNone(read)) return "send"
         const facts = merge(sessionID, watch(sessionID), read.value)
         const decision = atResume(facts, yield* Clock.currentTimeMillis, policy)
         if (!ResumeDecision.$is("Fold")(decision)) {
-          yield* Effect.logDebug("idle-compact: a session resumes on its transcript").pipe(Effect.annotateLogs({ sessionID, reason: decision.reason }))
-          return false
+          // A subagent's transcript resume is a decision of its own; a root's routine cold wake is not logged.
+          if (facts.child)
+            yield* Effect.logDebug("idle-compact: a session resumes on its transcript").pipe(Effect.annotateLogs({ sessionID, reason: decision.reason }))
+          return "send"
         }
         const cause = decision.cause
         const why = Match.value(cause).pipe(
@@ -406,21 +414,43 @@ export const layer = (policy: Policy) =>
           })),
         )
         const state = watch(sessionID)
-        return yield* sessions.checkpoint(sessionID).pipe(
-          Effect.tap((view) =>
-            Effect.sync(() => {
-              state.checkpoint = Option.some(view)
-              for (const key of Option.toArray(compactedKey(sessionID, facts))) compacted.add(key)
+        const view = sessions.checkpoint(sessionID).pipe(
+          Effect.timeoutOption(VIEW_BUDGET),
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.fail(new CheckpointUnavailable({ sessionID, message: `no answer in ${Duration.format(VIEW_BUDGET)}` })),
+              onSome: Effect.succeed,
             }),
           ),
-          Effect.andThen(Effect.logInfo(`idle-compact: a session resumes ${why}: it starts from its derived checkpoint`).pipe(Effect.annotateLogs(seen))),
-          Effect.andThen(sessions.compact(sessionID)),
-          Effect.as(true),
+        )
+        return yield* view.pipe(
+          Effect.flatMap((found) =>
+            Option.match(Option.filter(Option.fromUndefinedOr(found.ownerFoldBlock), () => !facts.child), {
+              onSome: (block) =>
+                Effect.sync(() => void (state.checkpoint = Option.none())).pipe(
+                  Effect.andThen(
+                    Effect.logInfo("idle-compact: a session resumes on its transcript").pipe(
+                      Effect.annotateLogs({ sessionID, reason: block }),
+                    ),
+                  ),
+                  Effect.as("keep" as const),
+                ),
+              onNone: () =>
+                Effect.sync(() => {
+                  state.checkpoint = Option.some(found)
+                  for (const key of Option.toArray(compactedKey(sessionID, facts))) compacted.add(key)
+                }).pipe(
+                  Effect.andThen(Effect.logInfo(`idle-compact: a session resumes ${why}: it starts from its derived checkpoint`).pipe(Effect.annotateLogs(seen))),
+                  Effect.andThen(sessions.compact(sessionID)),
+                  Effect.as("asked" as const),
+                ),
+            }),
+          ),
           Effect.catch((error) =>
             Effect.logWarning(`idle-compact: a session resumes ${why} on its transcript: it has no derived checkpoint`).pipe(
               Effect.annotateLogs({ ...seen, error: error.message }),
               Effect.andThen(Effect.sync(() => void (state.checkpoint = Option.none()))),
-              Effect.as(false),
+              Effect.as("keep" as const),
             ),
           ),
         )
@@ -445,7 +475,7 @@ export const layer = (policy: Policy) =>
 
       const waking = Effect.fn("IdleCompactor.waking")(function* (sessionID: string) {
         // An expired cache is on no login, so there is no move to compact for.
-        if (yield* resumingCold(sessionID)) return
+        if ((yield* resumingCold(sessionID)) !== "send") return
         // A session this copy saw no request of has no cache it knows of to move.
         const route = Option.flatMap(Option.fromUndefinedOr(watches.get(sessionID)), (state) => state.route)
         if (Option.isNone(route) || !(yield* beforeMoving(sessionID, route.value, "wake"))) return

@@ -246,8 +246,11 @@ export const expiredFor = (life: { readonly startedAt: number; readonly ttlMs: n
  */
 export const COLD_TOKENS = SUMMARY_PROMPT
 
+/** Why a root's derived checkpoint may not replace its transcript at a cold resume: his words or his attachment are not whole. */
+export type OwnerFoldBlock = "owner-words-over-bound" | "owner-attachment-over-bound"
+
 /** Why a session that receives input sends its transcript as it is. */
-export type ResumeReason = "compacted" | "no-request" | "no-new-work" | "too-small" | "no-cache" | "ttl-unknown" | "warm"
+export type ResumeReason = "compacted" | "no-request" | "no-new-work" | "too-small" | "no-cache" | "ttl-unknown" | "warm" | OwnerFoldBlock
 
 /** Why a resume starts from its derived checkpoint: its cache expired, or the model moved to another provider that holds no cache. */
 export type FoldCause =

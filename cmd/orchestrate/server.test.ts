@@ -46,7 +46,7 @@ import { rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import { type Offered, Remind, RootHolds } from "@dotfiles/opencode-orchestrate/service"
 import Orchestrate, { CODEX_BUDGET, DEFAULT_LEDGER_BINARY, Options, SKILL_DIR, SUBAGENTS, type StepHostSession, stepSessionOf, memoryLedgerOn, withTaskFork } from "./server.ts"
 import { hangGuard, stamp } from "../../tests/hang-guard.ts"
-import { linesUnder, SECTIONS, storedHeading } from "../../mods/log-view/checkpoint-grammar.ts"
+import { CHAIN, linesUnder, SECTIONS, storedHeading } from "../../mods/log-view/checkpoint-grammar.ts"
 
 /** This test file's folder. */
 const HERE = import.meta.dir
@@ -402,6 +402,80 @@ describe("the derived checkpoint view a resumed session asks for", () => {
         const his = linesUnder(root.summary, SECTIONS.turns)
         expect(his).toContain(`- [${ROOT}/msg_owner_one] ${FIRST}`)
         expect(his).toContain(`- [${ROOT}/msg_owner_two] ${LAST}`)
+      }),
+    ), hangGuard("short-fixture"))
+
+  test("a root's view names the owner's words over the bound when a turn is cut outside the kept tail, and names none when the kept tail holds it whole", () =>
+    scenario(
+      Effect.gen(function* () {
+        const ROOT = "ses_root_words"
+        const LONG = "the owner's words ".repeat(400)
+        const View = Schema.Struct({ summary: Schema.String, keepID: Schema.optionalKey(Schema.String), ownerFoldBlock: Schema.optionalKey(Schema.String) })
+        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { [ROOT]: {} } })
+        plugin.contexts.set(ROOT, [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_owner_long", type: "user", text: LONG },
+          { id: "msg_work", type: "assistant", content: [{ type: "text", text: "long work ".repeat(9_000) }] },
+        ])
+        const cut = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        expect(cut.ownerFoldBlock).toBe("owner-words-over-bound")
+        expect(cut.summary).toContain("more characters of the line above are not carried here")
+        // The host's own 15k-token tail still holds the newest owner turn whole beside the cut checkpoint.
+        plugin.contexts.set(ROOT, [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_note", type: "synthetic", text: "the note before" },
+          { id: "msg_owner_long", type: "user", text: LONG },
+        ])
+        const kept = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        expect(kept.ownerFoldBlock).toBeUndefined()
+        expect(kept.keepID).toBeUndefined()
+      }),
+    ), hangGuard("short-fixture"))
+
+  test("a root's view names an attachment over the bound when his turn with it is outside the kept tail, and names none when the turn is kept whole", () =>
+    scenario(
+      Effect.gen(function* () {
+        const ROOT = "ses_root_attachment"
+        const FILE = { data: "", mime: "image/png", name: "shot.png", source: { type: "inline" } }
+        const View = Schema.Struct({ summary: Schema.String, keepID: Schema.optionalKey(Schema.String), ownerFoldBlock: Schema.optionalKey(Schema.String) })
+        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { [ROOT]: {} } })
+        plugin.contexts.set(ROOT, [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_owner_file", type: "user", text: "look at this", files: [FILE] },
+          { id: "msg_work", type: "assistant", content: [{ type: "text", text: "x".repeat(80_000) }] },
+        ])
+        const lost = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        expect(lost.ownerFoldBlock).toBe("owner-attachment-over-bound")
+        plugin.contexts.set(ROOT, [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_note", type: "synthetic", text: "the note before" },
+          { id: "msg_owner_file", type: "user", text: "look at this", files: [FILE] },
+        ])
+        const kept = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        expect(kept.ownerFoldBlock).toBeUndefined()
+      }),
+    ), hangGuard("short-fixture"))
+
+  test("a second derived checkpoint carries the owner's turns before the first by a reference to it, and that reference opens", () =>
+    scenario(
+      Effect.gen(function* () {
+        const ROOT = "ses_root_second"
+        const FIRST = "directive one: keep the first words"
+        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { [ROOT]: {} } })
+        const first = { id: "msg_first_checkpoint", type: "compaction", status: "completed", summary: `the first checkpoint holds: ${FIRST}` }
+        const turns = [
+          first,
+          { id: "msg_owner_after", type: "user", text: "go on from there" },
+          { id: "msg_owner_last", type: "user", text: "and keep this second one" },
+        ]
+        plugin.contexts.set(ROOT, turns)
+        const View = Schema.Struct({ summary: Schema.String, ownerFoldBlock: Schema.optionalKey(Schema.String) })
+        const second = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        const chain = second.summary.split("\n").find((line) => line.startsWith(CHAIN))
+        expect(chain).toBe(`${CHAIN}[${ROOT}/${first.id}]`)
+        expect(second.ownerFoldBlock).toBeUndefined()
+        expect(turns.map((turn) => turn.id)).toContain(first.id)
+        expect(first.summary).toContain(FIRST)
       }),
     ), hangGuard("short-fixture"))
 })

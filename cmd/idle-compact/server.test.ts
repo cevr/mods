@@ -78,7 +78,9 @@ const world = () => {
   /** The sessions whose start the pool holds (its `heldSend` answers `held`). */
   const held = new Set<string>()
   /** The derived checkpoints the orchestrate plugin answers with, by session; any other's cannot be had. */
-  const views = new Map<string, { readonly summary: string; readonly keepID?: string }>()
+  const views = new Map<string, { readonly summary: string; readonly keepID?: string; readonly ownerFoldBlock?: "owner-words-over-bound" | "owner-attachment-over-bound" }>()
+  /** The sessions whose checkpoint view never answers, as a hung orchestrate plugin. */
+  const hanging = new Set<string>()
   /** The host's heavy reads, as the plugin made them: a session's whole context, its children, the recent main sessions. */
   const reads = { messages: new Array<string>(), children: new Array<{ readonly sessionID: string; readonly limit: number }>(), roots: 0 }
   const view = (id: string, session: WorldSession) => ({ id, ...session, directory: session.directory ?? "/work" })
@@ -114,7 +116,10 @@ const world = () => {
     }),
     compact: (id) => Effect.sync(() => void compactions.push(id)),
     held: (id) => Effect.sync(() => held.has(id)),
-    view: (id) => Effect.fromOption(Option.fromUndefinedOr(views.get(id))),
+    view: (id) => {
+      if (hanging.has(id)) return Effect.never
+      return Effect.fromOption(Option.fromUndefinedOr(views.get(id)))
+    },
     checkpoint: (agent) =>
       Option.match(Option.fromUndefinedOr(catalog.checkpoint.get(agent)), {
         onNone: () => Effect.fail(`no way for ${agent}`),
@@ -126,7 +131,7 @@ const world = () => {
     sessions.set(id, made)
     return made
   }
-  return { sessions, compactions, held, views, host, session, catalog, reads }
+  return { sessions, compactions, held, views, hanging, host, session, catalog, reads }
 }
 type World = ReturnType<typeof world>
 
@@ -328,6 +333,64 @@ describe("the idle compaction plugin", () => {
         // Its next request is on its way: a later compaction is the host's own again.
         yield* plugin.hook("model.request", { sessionID: "ses_root_cold", agent: "orchestrator", model: { providerID: "anthropic", id: "claude-x" }, kind: "primary", headers: {} })
         expect(yield* taken(plugin, "ses_root_cold")).toEqual(Option.none())
+      }),
+    ))
+
+  test("a root whose derived checkpoint would cut or leave out the owner's words keeps its transcript at resume; a subagent with the same view folds as before", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        const view = { ...VIEW, ownerFoldBlock: "owner-words-over-bound" as const }
+        state.views.set("ses_root_words", view)
+        state.views.set("ses_child_words", view)
+        state.session("ses_child_words", { parentID: "ses_root_words" })
+        const plugin = yield* start(state, { thresholdRatio: 100, thresholdTokens: 1_000_000_000 })
+        yield* plugin.turn("ses_root_words", { input: 10, read: 80_000, write: 0 })
+        yield* plugin.turn("ses_child_words", { input: 10, read: 80_000, write: 0 })
+        yield* plugin.until(6 * MINUTE)
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_root_words" })
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_child_words" })
+        expect(state.compactions).toEqual(["ses_child_words"])
+        expect(yield* taken(plugin, "ses_root_words")).toEqual(Option.none())
+        expect(yield* taken(plugin, "ses_child_words")).toEqual(Option.some({ summary: VIEW.summary, metadata: { checkpoint: "derived", keepID: VIEW.keepID } }))
+        expect(logs.some((line) => line.annotations["sessionID"] === "ses_root_words" && line.annotations["reason"] === "owner-words-over-bound")).toBe(true)
+      }),
+    ))
+
+  test("a root whose owner turn with an attachment is not whole in the kept tail keeps its transcript at resume", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        state.views.set("ses_root_file", { ...VIEW, ownerFoldBlock: "owner-attachment-over-bound" })
+        const plugin = yield* start(state, { thresholdRatio: 100, thresholdTokens: 1_000_000_000 })
+        yield* plugin.turn("ses_root_file", { input: 10, read: 80_000, write: 0 })
+        yield* plugin.until(5 * MINUTE + 1)
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_root_file" })
+        expect(state.compactions).toEqual([])
+        expect(yield* taken(plugin, "ses_root_file")).toEqual(Option.none())
+        expect(logs.some((line) => line.annotations["sessionID"] === "ses_root_file" && line.annotations["reason"] === "owner-attachment-over-bound")).toBe(true)
+      }),
+    ))
+
+  test("a root whose derived checkpoint read hangs keeps its transcript when the 5 s read budget ends", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        state.session("ses_root_hang")
+        state.hanging.add("ses_root_hang")
+        const plugin = yield* start(state, { thresholdRatio: 100, thresholdTokens: 1_000_000_000 })
+        yield* plugin.turn("ses_root_hang", { input: 10, read: 80_000, write: 0 })
+        yield* plugin.until(5 * MINUTE + 1)
+        const waking = yield* Effect.forkChild(plugin.hook("experimental.wake", { sessionID: "ses_root_hang" }))
+        yield* settle
+        yield* plugin.until((yield* plugin.now) + 4_999)
+        expect(Option.isNone(Option.fromUndefinedOr(waking.pollUnsafe()))).toBe(true)
+        yield* plugin.until((yield* plugin.now) + 1)
+        const done = Option.fromUndefinedOr(waking.pollUnsafe())
+        if (Option.isNone(done)) yield* Fiber.interrupt(waking)
+        expect(Option.isSome(done)).toBe(true)
+        expect(state.compactions).toEqual([])
+        expect(yield* taken(plugin, "ses_root_hang")).toEqual(Option.none())
       }),
     ))
 

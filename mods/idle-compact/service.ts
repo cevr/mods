@@ -2,7 +2,7 @@
 // about its cache, and the host's compaction. Each operation states its
 // failure; `laws.ts` states what every implementation owes.
 import { Context, type Effect, type Option, Schema } from "effect"
-import type { Facts, Move } from "./idle.ts"
+import type { Facts, Move, OwnerFoldBlock } from "./idle.ts"
 
 /** The host could not say what a session holds. */
 export class SessionUnreadable extends Schema.TaggedError<SessionUnreadable>()("SessionUnreadable", {
@@ -21,10 +21,14 @@ export class CatalogUnreadable extends Schema.TaggedError<CatalogUnreadable>()("
   message: Schema.String,
 }) {}
 
-/** A session's derived checkpoint: its text, and the turn the turns kept beside it start at; without one, the host picks it. */
+/**
+ * A session's derived checkpoint: its text, the turn the turns kept beside it start at (without one, the host picks
+ * it), and why a root may not fold to it (absent on subagents, whose bounds apply as before).
+ */
 export interface DerivedCheckpoint {
   readonly summary: string
   readonly keepID?: string
+  readonly ownerFoldBlock?: OwnerFoldBlock
 }
 
 /** The session's derived checkpoint could not be had: no orchestrate plugin answers, or its answer did not read. */

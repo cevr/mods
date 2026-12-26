@@ -233,6 +233,8 @@ import {
 import * as LogViewScan from "../../mods/log-view/scanner.ts"
 import * as SessionLog from "../../mods/log-view/session-log.ts"
 import type { SeenTurn } from "../../mods/log-view/checkpoint.ts"
+import { quote, refOf, SECTIONS } from "../../mods/log-view/checkpoint-grammar.ts"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import * as SharedStore from "../../mods/kernel/opencode/shared.ts"
 import * as ErgoRegister from "@dotfiles/opencode-orchestrate/sqlite/ergo-register"
 import { platform } from "@dotfiles/opencode-orchestrate/node/platform"
@@ -1939,6 +1941,180 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               return yield* calls.call("query", { sql: sql(key), limit: 500 }).pipe(Effect.mapError(ledgerWhy))
             }),
         })
+      /** A message's shown part cut to the fork's tool-output bound, as its kept tail shows it. */
+      const truncateShown = (value: string): string => {
+        if (value.length <= KeptRange.OUTPUT_SHOWN) return value
+        let end = 0
+        let kept = 0
+        for (const char of value) {
+          if (kept === KeptRange.OUTPUT_SHOWN) break
+          end += char.length
+          kept += 1
+        }
+        if (end === value.length) return value
+        return value.slice(0, end) + "\n[truncated]"
+      }
+      const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+      const toolInputShown = (input: Extract<Extract<SessionMessage.Info, { readonly type: "assistant" }>["content"][number], { readonly type: "tool" }>["state"]["input"]): string =>
+        Match.value(input).pipe(
+          Match.when(Predicate.isString, (text) => text),
+          Match.orElse((value) => encodeUnknownJson(value)),
+        )
+      const toolItemShown = (item: SessionMessage.ToolStateCompleted["content"][number]): string =>
+        Match.value(item).pipe(
+          Match.when({ type: "text" }, (text) => text.text),
+          Match.orElse((file) => {
+            const name = Option.match(Option.fromUndefinedOr(file.name), {
+              onNone: () => "",
+              onSome: (name) => `: ${name}`,
+            })
+            return `[Attached ${file.mime}${name}]`
+          }),
+        )
+      const assistantPartShown = (part: Extract<SessionMessage.Info, { readonly type: "assistant" }>["content"][number]): ReadonlyArray<string> => {
+        if (part.type === "text") return [`[Assistant]: ${part.text}`]
+        if (part.type === "reasoning") return []
+        const call = `[Assistant tool call]: ${part.name}(${toolInputShown(part.state.input)})`
+        if (part.state.status === "completed") {
+          const output = part.state.content.map(toolItemShown).join("\n")
+          return [call, `[Tool result]: ${truncateShown(output)}`]
+        }
+        if (part.state.status === "error") return [call, `[Tool error]: ${part.state.error.message}`]
+        return [call]
+      }
+      /** One message as the host's kept tail shows it (the fork's core session/recent-text.ts messageToText). */
+      const shownText = (message: SessionMessage.Info): string => {
+        if (message.type === "user") {
+          const skills = Option.getOrElse(Option.fromUndefinedOr(message.skills), () => []).flatMap((skill) =>
+            Option.match(Option.fromUndefinedOr(skill.text), {
+              onNone: () => [],
+              onSome: (text) => [`[Skill activated: ${skill.name}]\n${text}`],
+            }),
+          )
+          const files = Option.getOrElse(Option.fromUndefinedOr(message.files), () => []).map((file) => {
+            const name = Option.match(Option.fromUndefinedOr(file.name), {
+              onNone: () =>
+                Match.value(file.source).pipe(
+                  Match.when({ type: "uri" }, (source) => source.uri),
+                  Match.orElse(() => "inline attachment"),
+                ),
+              onSome: (name) => name,
+            })
+            return `[Attached ${file.mime}: ${name}]`
+          })
+          return [...skills, `[User]: ${message.text}`, ...files].join("\n")
+        }
+        if (message.type === "location-switched")
+          return `[User]: The working directory has been changed to ${message.location.directory}.`
+        if (message.type === "assistant") return message.content.flatMap(assistantPartShown).join("\n")
+        if (message.type === "synthetic") return `[Synthetic context]: ${message.text}`
+        if (message.type === "skill") return `[Skill activated: ${message.name}]\n${message.text}`
+        if (message.type === "shell") {
+          const background = Option.exists(Option.fromUndefinedOr(message.metadata), (metadata) => metadata.background === true)
+          if (background) return ""
+          const output = Option.match(
+            Option.flatMap(Option.fromUndefinedOr(message.output), (shown) => Option.fromUndefinedOr(shown.output)),
+            { onNone: () => "", onSome: (text) => text },
+          )
+          return `[Shell]: ${message.command}\n${truncateShown(output)}`
+        }
+        return ""
+      }
+      /** The keepID the host picks for a view without one: its newest messages within 15k tokens (core session/compaction.ts splitConversation). */
+      const hostTailFrom = (messages: ReadonlyArray<SessionMessage.Info>): Option.Option<string> => {
+        const entries = messages.flatMap((message) => {
+          const text = shownText(message)
+          if (text.length === 0) return []
+          return [{ message, text }]
+        })
+        if (entries.length === 0) return Option.none()
+        const state = { used: 0, start: entries.length }
+        while (state.start > 0) {
+          const entry = Arr.get(entries, state.start - 1)
+          if (Option.isNone(entry)) break
+          const size = Math.max(0, Math.round(entry.value.text.length / 4)) + 1
+          if (state.used + size > KeptRange.KEEP_TOKENS) break
+          state.used += size
+          state.start -= 1
+        }
+        if (state.start > 0) return Option.map(Arr.get(entries, state.start), (entry) => entry.message.id)
+        const latestInput = entries.findLastIndex(
+          (entry) =>
+            entry.message.type === "user" ||
+            (entry.message.type === "synthetic" &&
+              Option.exists(Option.fromUndefinedOr(entry.message.metadata), (metadata) => metadata.source === "automation")),
+        )
+        if (latestInput > 0) return Option.map(Arr.get(entries, latestInput), (entry) => entry.message.id)
+        const continued = Option.match(Arr.get(messages, 0), {
+          onNone: () => false,
+          onSome: (first) => {
+            if (first.type !== "compaction" || first.status !== "completed") return false
+            return Option.exists(Option.fromUndefinedOr(first.metadata), (metadata) => {
+              const recent = Option.fromUndefinedOr(metadata.recent)
+              return Option.isSome(recent) && Predicate.isString(recent.value) && recent.value.length > 0
+            })
+          },
+        })
+        if (!continued) return Option.none()
+        return Option.map(Arr.get(entries, 0), (entry) => entry.message.id)
+      }
+      /** Where the kept tail starts in the session's messages: the view's keepID or the host's, or past the end when none is kept. */
+      const keptStartOf = (messages: ReadonlyArray<SessionMessage.Info>, keepID: Option.Option<string>): number =>
+        Option.match(Option.orElse(keepID, () => hostTailFrom(messages)), {
+          onNone: () => messages.length,
+          onSome: (id) => {
+            if (id === KeptRange.KEEPS_NONE) return messages.length
+            const at = messages.findIndex((message) => message.id === id)
+            if (at < 0) return messages.length
+            return at
+          },
+        })
+      /** The His turns section of a checkpoint, where his words are carried. */
+      const hisTurnsBlock = (summary: string): string => {
+        const start = summary.indexOf(SECTIONS.turns + "\n")
+        if (start < 0) return ""
+        const end = summary.indexOf(SECTIONS.never, start + SECTIONS.turns.length)
+        if (end < 0) return summary.slice(start)
+        return summary.slice(start, end)
+      }
+      /** How many of his Said items the checkpoint leaves out or cuts (dropped count plus a lone cut turn). */
+      const lostWordsCount = (block: string): number => {
+        const state = { lost: 0 }
+        for (const line of block.split("\n")) {
+          const dropped = Option.flatMap(
+            Option.fromNullishOr(/^- (\d+) older of his turns since the checkpoint before are not carried here/.exec(line)),
+            (match) => Option.fromUndefinedOr(match[1]),
+          )
+          if (Option.isSome(dropped)) state.lost += Number(dropped.value)
+          if (/^- \d+ more characters of the line above are not carried here/.test(line)) state.lost += 1
+        }
+        return state.lost
+      }
+      /**
+       * Why a root's derived checkpoint view would lose his words or his attachment at a cold resume: a turn of his since
+       * the checkpoint before that the checkpoint cuts or leaves out and that is not whole in the kept tail
+       * (owner-words-over-bound), or a turn of his with an attachment outside that tail (owner-attachment-over-bound).
+       */
+      const ownerFoldBlockOf = (
+        sessionID: SessionID,
+        messages: ReadonlyArray<SessionMessage.Info>,
+        summary: string,
+        keepID: Option.Option<string>,
+      ): Option.Option<CheckpointWay.OwnerFoldBlock> => {
+        const cut = messages.findLastIndex((message) => message.type === "compaction" && message.status === "completed")
+        const owners = messages.slice(cut + 1).filter((message): message is SessionMessage.User => message.type === "user")
+        const start = keptStartOf(messages, keepID)
+        const block = hisTurnsBlock(summary)
+        const inTail = (message: SessionMessage.User) => messages.indexOf(message) >= start
+        const carried = (message: SessionMessage.User) =>
+          block.includes("- [" + refOf(sessionID, message.id) + "] " + quote(message.text))
+        const notCarried = owners.filter((message) => !carried(message))
+        if (notCarried.some((message) => !inTail(message))) return Option.some("owner-words-over-bound")
+        if (lostWordsCount(block) > notCarried.length) return Option.some("owner-words-over-bound")
+        if (owners.some((message) => Option.exists(Option.fromUndefinedOr(message.files), (files) => files.length > 0) && !inTail(message)))
+          return Option.some("owner-attachment-over-bound")
+        return Option.none()
+      }
       // The session's turns up to the cut: a compaction not completed (the one the hook answers for) is no checkpoint before.
       const seenTurns = (sessionID: SessionID): Effect.Effect<ReadonlyArray<SeenTurn>, string> =>
         ctx.session.context({ sessionID }).pipe(
@@ -2071,10 +2247,30 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         .pipe(Effect.orDie)
       /** A session's derived checkpoint and the turn kept from; `sent`: the turns the host asked to have summarized. */
       const checkpointView = (sessionID: SessionID, sent: ReadonlySet<string>, own: ReadonlyArray<CheckpointRows.StoredSource> = []) =>
-        Effect.map(
-          Effect.all([derivedCheckpoint(sessionID, own), keptOf(sessionID, sent)], { concurrency: "unbounded" }),
-          ([summary, kept]): CheckpointWay.CheckpointView => ({ summary, ...Option.match(kept, { onNone: () => ({}), onSome: (keepID) => ({ keepID }) }) }),
-        )
+        Effect.gen(function* () {
+          const readMessages = ctx.session.context({ sessionID }).pipe(
+            Effect.mapError(() => "the session store did not answer"),
+            Effect.timeoutOption(Duration.millis(CheckpointRows.BUDGET_MS)),
+          )
+          const [summary, kept, read] = yield* Effect.all(
+            [derivedCheckpoint(sessionID, own), keptOf(sessionID, sent), Effect.result(readMessages)],
+            { concurrency: "unbounded" },
+          )
+          const block = Result.match(read, {
+            onFailure: (): Option.Option<CheckpointWay.OwnerFoldBlock> => Option.some("owner-words-over-bound"),
+            onSuccess: (messages) =>
+              Option.match(messages, {
+                onNone: () => Option.some<CheckpointWay.OwnerFoldBlock>("owner-words-over-bound"),
+                onSome: (answered) => ownerFoldBlockOf(sessionID, answered, summary, kept),
+              }),
+          })
+          const view = Option.match(kept, {
+            onNone: (): CheckpointWay.CheckpointView => ({ summary }),
+            onSome: (keepID): CheckpointWay.CheckpointView => ({ summary, keepID }),
+          })
+          if (Option.isNone(block)) return view
+          return { ...view, ownerFoldBlock: block.value }
+        })
       // The checkpoint of a session that resumes after its cache expired (mods/idle-compact/idle.ts `atResume`): the
       // same view, with a subagent's task where its turns no longer hold it, which no other section says to a subagent.
       yield* ctx.rpc
