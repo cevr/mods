@@ -306,6 +306,31 @@ describe("the idle compaction plugin", () => {
       }),
     ))
 
+  test("a root that receives input after its cache expired compacts to its derived checkpoint once; a warm root or one below the floor keeps its transcript", () =>
+    onTestClock(
+      Effect.gen(function* () {
+        const state = world()
+        for (const id of ["ses_root_cold", "ses_root_warm", "ses_root_small"]) state.views.set(id, VIEW)
+        // No idle timer: only the cold resume can compact these roots here.
+        const plugin = yield* start(state, { thresholdRatio: 100, thresholdTokens: 1_000_000_000 })
+        yield* plugin.turn("ses_root_cold", { input: 10, read: 80_000, write: 0 })
+        yield* plugin.turn("ses_root_small", { input: 10, read: 60_000, write: 0 })
+        yield* plugin.until(4 * MINUTE)
+        yield* plugin.turn("ses_root_warm", { input: 10, read: 80_000, write: 0 })
+        yield* plugin.until(5 * MINUTE + 1)
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_root_cold" })
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_root_warm" })
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_root_small" })
+        expect(state.compactions).toEqual(["ses_root_cold"])
+        expect(yield* taken(plugin, "ses_root_cold")).toEqual(Option.some({ summary: VIEW.summary, metadata: { checkpoint: "derived", keepID: VIEW.keepID } }))
+        yield* plugin.hook("experimental.wake", { sessionID: "ses_root_cold" })
+        expect(state.compactions).toEqual(["ses_root_cold"])
+        // Its next request is on its way: a later compaction is the host's own again.
+        yield* plugin.hook("model.request", { sessionID: "ses_root_cold", agent: "orchestrator", model: { providerID: "anthropic", id: "claude-x" }, kind: "primary", headers: {} })
+        expect(yield* taken(plugin, "ses_root_cold")).toEqual(Option.none())
+      }),
+    ))
+
   test("a subagent resumed on another provider's model starts from its checkpoint above the floor; a same-provider model or a switch below the floor keeps its transcript", () =>
     onTestClock(
       Effect.gen(function* () {

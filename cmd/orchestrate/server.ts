@@ -72,8 +72,8 @@
  *   before, his turns and answers since it verbatim, and the sections no fold exists for (commitments, rules, unrouted
  *   hand-backs, alarms) as their stores answer, labelled so; all read at once under one 5 s budget, and what did not
  *   read in time stands as a named UNREAD line in its own section. Naming `summary` for the orchestrator goes back.
- *   A subagent resumed after its prompt cache expired starts from the same view whatever its agent's way
- *   (idle-compact asks the `CHECKPOINT_VIEW` rpc for it), with the task it was given where its turns leave it out.
+ *   A session resumed after its prompt cache expired starts from the same view whatever its agent's way
+ *   (idle-compact asks the `CHECKPOINT_VIEW` rpc for it); a subagent's task is added where its turns leave it out.
  *
  * - Skill drift: when a root that owns a run goes idle and the installed
  *   skill is newer than the version the run last saw (the run's document
@@ -1545,7 +1545,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             { directory: session.location.directory, workspaceID: session.location.workspaceID },
             { directory: ctx.location.directory, workspaceID: ctx.location.workspaceID },
           )
-          // A subagent whose agent compacts by a model's summary has a derived checkpoint only from a cold resume, so its
+          // A session whose agent compacts by a model's summary has a derived checkpoint only from a cold resume, so its
           // turns are read as a compaction ends, not at each start.
           const derives = wayOf(Option.getOrElse(Option.fromUndefinedOr(session.agent), () => ORCHESTRATOR)) === "derived"
           if (!here || (!derives && at === "start")) return
@@ -2075,24 +2075,25 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           Effect.all([derivedCheckpoint(sessionID, own), keptOf(sessionID, sent)], { concurrency: "unbounded" }),
           ([summary, kept]): CheckpointWay.CheckpointView => ({ summary, ...Option.match(kept, { onNone: () => ({}), onSome: (keepID) => ({ keepID }) }) }),
         )
-      // The checkpoint of a subagent that resumes after its cache expired (mods/idle-compact/idle.ts `atResume`): the same
-      // view, with the task it was given where its turns no longer hold it, which no other section says to a subagent.
+      // The checkpoint of a session that resumes after its cache expired (mods/idle-compact/idle.ts `atResume`): the
+      // same view, with a subagent's task where its turns no longer hold it, which no other section says to a subagent.
       yield* ctx.rpc
         .register(CheckpointWay.CHECKPOINT_VIEW, {
           view: (input: typeof CheckpointWay.ViewQuery.Type) =>
             Effect.gen(function* () {
-              const { id } = yield* hostSession(input.sessionID)
-              const turns = yield* seenTurns(id)
+              const session = yield* hostSession(input.sessionID)
+              const turns = yield* seenTurns(session.id)
               const task: CheckpointRows.StoredSource = {
                 name: "The task this session was given",
                 how: "sessions_read of this session's oldest messages (direction \"after\", no messageID)",
-                read: Effect.suspend(() => rawReader.sessionReadRaw({ sessionID: id, direction: "after", limit: 5 })).pipe(
+                read: Effect.suspend(() => rawReader.sessionReadRaw({ sessionID: session.id, direction: "after", limit: 5 })).pipe(
                   Effect.mapError(() => "the raw read of its first turns failed"),
                   Effect.flatMap(CheckpointRows.decodeFirstTurns),
-                  Effect.flatMap(CheckpointRows.taskRowsOf(id)),
+                  Effect.flatMap(CheckpointRows.taskRowsOf(session.id)),
                 ),
               }
-              return yield* checkpointView(id, new Set(), Arr.filter([task], () => CheckpointRows.leavesTask(turns)))
+              const isChild = Option.isSome(Option.fromUndefinedOr(session.parentID))
+              return yield* checkpointView(session.id, new Set(), Arr.filter([task], () => isChild && CheckpointRows.leavesTask(turns)))
             }).pipe(Effect.orDie),
         })
         .pipe(Effect.orDie)

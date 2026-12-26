@@ -1,6 +1,6 @@
 // @reads cmd/anthropic-auth cmd/idle-compact cmd/memory cmd/orchestrate cmd/questions mods
 // accept: deep (its caches live 10 s and expire twice in real time, in a real OpenCode server)
-// A subagent resumed after its prompt cache expired starts from its derived checkpoint, in real OpenCode (the fork's
+// A session resumed after its prompt cache expired starts from its derived checkpoint, in real OpenCode (the fork's
 // `serve --service`, from source) with the plugins that make and take it, on the fake Anthropic, which reports the
 // prompt size each prompt names. One server, five sessions, each with a long transcript, on a 10 s cache:
 //
@@ -8,8 +8,9 @@
 //   new input after its cache expired: its next request is the checkpoint, the turns kept beside it and the input, and
 //   no summary is asked of the model. The checkpoint names each of those rows once. Past 64k and cold a second time, it
 //   starts from a new checkpoint, which still holds the task it was given and names no row twice.
-// - `warm`: the same size, resumed inside its cache's lifetime; `small`: at the 64k floor, resumed after it; `root`: a
-//   root past 64k, resumed after it: each sends its transcript, what it sent before unchanged.
+// - `warm`: the same size, resumed inside its cache's lifetime; `small`: at the 64k floor, resumed after it: each sends
+//   its transcript, what it sent before unchanged. `root`: a root past 64k, resumed after it, starts from its derived
+//   checkpoint too, with the owner's last messages word for word and no subagent task section.
 import { describe } from "bun:test"
 import { Array as Arr, Clock, Effect, FileSystem, Option, Schema, Stream } from "effect"
 import { expect, it } from "effect-bun-test"
@@ -217,6 +218,7 @@ const resumed = (root: string) =>
       sessions: { cold: around("cold"), warm: around("warm"), small: around("small"), root: around("root") },
       compaction,
       second,
+      rootCompaction: yield* Effect.map(Effect.promise(() => client.session.context({ sessionID: root_.id })), (messages) => Arr.findFirst(messages, (message) => message.type === "compaction")),
       compactions: yield* Effect.forEach([warm, small, root_], ({ id }) =>
         Effect.map(Effect.promise(() => client.session.context({ sessionID: id })), (messages) => messages.filter((message) => message.type === "compaction").length),
       ),
@@ -232,26 +234,35 @@ describe.skipIf(!forkRuns)("a subagent resumed after its cache expired (real Ope
   const kept = keptScratch(forkRuns, "cold-resume-")
 
   it.scopedLive.layer(Platform)(
-    "past 64k tokens it starts from its derived checkpoint, with no model asked; warm, at 64k or a root, it sends its transcript",
+    "past 64k tokens a subagent or a root starts from its derived checkpoint, with no model asked; warm or at 64k it sends its transcript",
     () =>
       Effect.gen(function* () {
         const run = yield* resumed(kept.dir("run-"))
         const { cold, warm, small, root } = run.sessions
         // The transcripts, unchanged: every message of the request before, then more.
-        for (const session of [warm, small, root]) {
+        for (const session of [warm, small]) {
           expect(session.last.length).toBeGreaterThan(2)
           expect(session.next.slice(0, session.last.length).map(words)).toEqual(session.last.map(words))
           expect(toJson(session.next)).toContain(EARLY)
           expect(toJson(session.next.at(-1))).toContain(NEW_INPUT)
         }
-        expect(run.compactions).toEqual([0, 0, 0])
+        expect(run.compactions).toEqual([0, 0, 1])
+        // The root: the same fold, no model asked, the owner's last messages word for word and no subagent task section.
+        const summaryOf = (compaction: Option.Option<Message>) => Option.getOrElse(Option.flatMap(compaction, (message) => Option.fromUndefinedOr(message.summary)), () => "")
+        expect(toJson(root.last)).toContain(EARLY)
+        const rootSent = toJson(root.next)
+        expect(rootSent).not.toContain(EARLY)
+        expect(rootSent).toContain(NEW_INPUT)
+        expect(rootSent).toContain("[[root]] say it early")
+        expect(rootSent).toContain("[[root]] work to 120000")
+        expect(Option.map(run.rootCompaction, (message) => [message.status, message.metadata?.checkpoint])).toEqual(Option.some(["completed", "derived"]))
+        expect(linesUnder(summaryOf(run.rootCompaction), storedHeading("The task this session was given"))).toEqual([])
         // The cold one: the checkpoint and the input, not the transcript, and no model asked for a summary.
         expect(run.summaries).toBe(0)
         expect(toJson(cold.last)).toContain(EARLY)
         const sent = toJson(cold.next)
         expect(sent).not.toContain(EARLY)
         expect(sent).toContain(NEW_INPUT)
-        const summaryOf = (compaction: Option.Option<Message>) => Option.getOrElse(Option.flatMap(compaction, (message) => Option.fromUndefinedOr(message.summary)), () => "")
         const summary = summaryOf(run.compaction)
         expect(sent).toContain(toJson(summary).slice(1, -1).slice(0, 2_000))
         expect(Option.map(run.compaction, (message) => [message.status, message.metadata?.checkpoint])).toEqual(Option.some(["completed", "derived"]))

@@ -46,6 +46,7 @@ import { rest } from "@dotfiles/opencode-orchestrate/sabbath"
 import { type Offered, Remind, RootHolds } from "@dotfiles/opencode-orchestrate/service"
 import Orchestrate, { CODEX_BUDGET, DEFAULT_LEDGER_BINARY, Options, SKILL_DIR, SUBAGENTS, type StepHostSession, stepSessionOf, memoryLedgerOn, withTaskFork } from "./server.ts"
 import { hangGuard, stamp } from "../../tests/hang-guard.ts"
+import { linesUnder, SECTIONS, storedHeading } from "../../mods/log-view/checkpoint-grammar.ts"
 
 /** This test file's folder. */
 const HERE = import.meta.dir
@@ -184,8 +185,11 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
         hook: register,
         get: ({ sessionID }: { readonly sessionID: string }) => Effect.sync(() => {
           const latch = latchOf(sessionID)
-          if (!latch) return { location: { directory: "/work" } }
-          return { location: { directory: "/work" }, metadata: { latch: latchMark(latch) } }
+          const known = Option.fromUndefinedOr(world.sessions).pipe(Option.flatMap((sessions) => Option.fromUndefinedOr(sessions[sessionID])))
+          const parentID = Option.getOrUndefined(Option.flatMap(known, (session) => Option.fromUndefinedOr(session.parentID)))
+          const session = { id: sessionID, parentID, location: { directory: "/work" } }
+          if (!latch) return session
+          return { ...session, metadata: { latch: latchMark(latch) } }
         }),
         context: (input: { readonly sessionID: string }) => Effect.sync(() => [...(contexts.get(input.sessionID) || [])]),
       },
@@ -360,11 +364,47 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
     const modelRequest = Effect.fn("OrchestrateServerTest.modelRequest")(function* (sessionID: string) {
       for (const hook of hooks["model.request"] || []) yield* hook({ sessionID, agent: "build", kind: "primary", headers: {} })
     })
+    /** The derived checkpoint view a session gets over the orchestrate RPC. */
+    const checkpointView = (sessionID: string) => {
+      const handler = Option.fromUndefinedOr(rpc["dotfiles-opencode.orchestrate.checkpoint-view"]).pipe(Option.flatMap((handlers) => Option.fromUndefinedOr(handlers.view)))
+      return Option.match(handler, {
+        onNone: () => Effect.die(new Error("no checkpoint-view RPC")),
+        onSome: (view) => view({ sessionID }),
+      })
+    }
     const complete = FiberSet.awaitEmpty(tasks)
-    return { contexts, modelRequest, call, finish, logged, hooks, transforms, runTool, ran, open, kept, subagent, idle, enqueue, deliver, cancel, draft, nudges, notes, briefs, compacted, complete }
+    return { contexts, modelRequest, call, finish, logged, hooks, transforms, runTool, ran, open, kept, subagent, idle, enqueue, deliver, cancel, draft, checkpointView, nudges, notes, briefs, compacted, complete }
   })
 
 const scenario = <A, E>(body: Effect.Effect<A, E, import("effect").Scope.Scope>) => Effect.runPromise(Effect.scoped(body))
+
+describe("the derived checkpoint view a resumed session asks for", () => {
+  test("a root's view keeps the owner's last turns word for word and has no subagent task section; a subagent's adds its task where its turns leave it out", () =>
+    scenario(
+      Effect.gen(function* () {
+        const ROOT = "ses_root_resumed"
+        const CHILD = "ses_child_resumed"
+        const FIRST = 'ship the dock row today, saying "yes" and keeping every byte'
+        const LAST = "and keep this last message exactly as written"
+        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { [ROOT]: {}, [CHILD]: { parentID: ROOT } } })
+        const turns = [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_owner_one", type: "user", text: FIRST },
+          { id: "msg_owner_two", type: "user", text: LAST },
+        ]
+        plugin.contexts.set(ROOT, turns)
+        plugin.contexts.set(CHILD, turns)
+        const View = Schema.Struct({ summary: Schema.String })
+        const root = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        const child = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(CHILD))
+        expect(root.summary).not.toContain("The task this session was given")
+        expect(child.summary).toContain(storedHeading("The task this session was given"))
+        const his = linesUnder(root.summary, SECTIONS.turns)
+        expect(his).toContain(`- [${ROOT}/msg_owner_one] ${FIRST}`)
+        expect(his).toContain(`- [${ROOT}/msg_owner_two] ${LAST}`)
+      }),
+    ), hangGuard("short-fixture"))
+})
 
 describe("over the Sabbath", () => {
   test("no subagent starts, and a running subagent's tools are refused; the main session's are not", () =>

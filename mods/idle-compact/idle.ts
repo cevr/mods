@@ -29,8 +29,8 @@
 //   again (price.ts), when the catalog prices the model. An unpriced model
 //   compacts on the threshold alone.
 //
-// A subagent's session does not compact while idle; one that receives input
-// after its cache expired starts from its derived checkpoint (`atResume`).
+// A session that receives input after its cache expired starts from its
+// derived checkpoint (`atResume`), whether it is a root's or a subagent's.
 import { Data, Match, Option, Result } from "effect"
 import { marginOf, type Margins } from "./cache.ts"
 import type { NoCacheReason } from "./cache-end.ts"
@@ -241,13 +241,13 @@ export const lifeOf = (facts: Pick<Facts, "last">, policy: Pick<Policy, "ttl">):
 export const expiredFor = (life: { readonly startedAt: number; readonly ttlMs: number }, now: number): number => now - (life.startedAt + life.ttlMs)
 
 /**
- * The prompt a subagent's cold resume starts from its checkpoint above, in tokens: the break-even `billOf` prices a
- * derived checkpoint at (64k written for the next request), so above it the fold writes less than the whole prompt.
+ * The prompt a cold resume starts from its checkpoint above, in tokens: the break-even `billOf` prices a derived
+ * checkpoint at (64k written for the next request), so above it the fold writes less than the whole prompt.
  */
 export const COLD_TOKENS = SUMMARY_PROMPT
 
-/** Why a subagent's session that receives input sends its transcript as it is. */
-export type ResumeReason = "root-session" | "compacted" | "no-request" | "no-new-work" | "too-small" | "no-cache" | "ttl-unknown" | "warm"
+/** Why a session that receives input sends its transcript as it is. */
+export type ResumeReason = "compacted" | "no-request" | "no-new-work" | "too-small" | "no-cache" | "ttl-unknown" | "warm"
 
 /** Why a resume starts from its derived checkpoint: its cache expired, or the model moved to another provider that holds no cache. */
 export type FoldCause =
@@ -263,20 +263,19 @@ export type ResumeDecision = Data.TaggedEnum<{
 export const ResumeDecision = Data.taggedEnum<ResumeDecision>()
 
 /**
- * What a session that receives input at `now` (epoch ms) builds its next request from. A subagent whose last request
- * is older than its cache's lifetime, or whose selected model is on another provider (the cache cannot follow it to
- * that provider, warm or not), on a prompt above `COLD_TOKENS`, folds: the request would write its whole prompt
- * again. Its checkpoint is the view of its log, which asks no model, so nothing is priced: only a model's summary,
- * which would write or read that same prompt, could cost more than it saves. A root's session never folds here (idle
- * compaction is its own), nor one whose cache or lifetime is not known unless its provider switched.
+ * What a session that receives input at `now` (epoch ms) builds its next request from. A root's or a subagent's
+ * session whose last request is older than its cache's lifetime, or whose selected model is on another provider (the
+ * cache cannot follow it to that provider, warm or not), on a prompt above `COLD_TOKENS`, folds: the request would
+ * write its whole prompt again. Its checkpoint is the view of its log, which asks no model, so nothing is priced: only
+ * a model's summary, which would write or read that same prompt, could cost more than it saves. Nor does one whose
+ * cache or lifetime is not known fold, unless its provider switched.
  */
 export const atResume = (
-  facts: Pick<Facts, "child" | "last" | "compacted" | "onSummary" | "model">,
+  facts: Pick<Facts, "last" | "compacted" | "onSummary" | "model">,
   now: number,
   policy: Pick<Policy, "ttl">,
 ): ResumeDecision => {
   const send = (reason: ResumeReason) => ResumeDecision.Send({ reason })
-  if (!facts.child) return send("root-session")
   if (facts.compacted) return send("compacted")
   if (Option.isNone(facts.last)) return send("no-request")
   if (facts.onSummary) return send("no-new-work")

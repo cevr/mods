@@ -64,7 +64,7 @@ export class IdleCompactor extends Context.Service<
      * An execution of the session starts on input, before its first request is built (`experimental.wake`): when the
      * pool would send that request to another login than the one its cache lives on, and compacting first is worth it
      * (`beforeMove`), the session compacts now, ahead of the input, so the moved request carries the summary. A
-     * subagent's session whose cache has expired starts from its derived checkpoint instead (`atResume`).
+     * session whose cache has expired starts from its derived checkpoint instead (`atResume`).
      */
     readonly waking: (sessionID: string) => Effect.Effect<void>
     /** Answers once the session's cache has expired, a request made meanwhile waited past; at once when it has none that ends. */
@@ -368,20 +368,20 @@ export const layer = (policy: Policy) =>
       })
 
       /**
-       * A subagent's session that receives input after its cache expired: its derived checkpoint is read, then the
-       * host's compaction asked for, ahead of the input, which takes it (`compacting`). True when it was asked for.
-       * The checkpoint comes first, so one that cannot be had leaves the transcript as it is, never a model's summary
-       * of a prompt no cache holds.
+       * A session that receives input after its cache expired: its derived checkpoint is read, then the host's
+       * compaction asked for, ahead of the input, which takes it (`compacting`). True when it was asked for. The
+       * checkpoint comes first, so one that cannot be had leaves the transcript as it is, never a model's summary of a
+       * prompt no cache holds.
        */
       const resumingCold = Effect.fn("IdleCompactor.resumingCold")(function* (sessionID: string) {
         const standing = yield* Effect.option(sessions.standing(sessionID))
-        if (!Option.exists(standing, (session) => session.serves && session.child)) return false
+        if (!Option.exists(standing, (session) => session.serves)) return false
         const read = yield* Effect.option(sessions.facts(sessionID))
         if (Option.isNone(read)) return false
         const facts = merge(sessionID, watch(sessionID), read.value)
         const decision = atResume(facts, yield* Clock.currentTimeMillis, policy)
         if (!ResumeDecision.$is("Fold")(decision)) {
-          yield* Effect.logDebug("idle-compact: a subagent resumes on its transcript").pipe(Effect.annotateLogs({ sessionID, reason: decision.reason }))
+          yield* Effect.logDebug("idle-compact: a session resumes on its transcript").pipe(Effect.annotateLogs({ sessionID, reason: decision.reason }))
           return false
         }
         const cause = decision.cause
@@ -413,11 +413,11 @@ export const layer = (policy: Policy) =>
               for (const key of Option.toArray(compactedKey(sessionID, facts))) compacted.add(key)
             }),
           ),
-          Effect.andThen(Effect.logInfo(`idle-compact: a subagent resumes ${why}: it starts from its derived checkpoint`).pipe(Effect.annotateLogs(seen))),
+          Effect.andThen(Effect.logInfo(`idle-compact: a session resumes ${why}: it starts from its derived checkpoint`).pipe(Effect.annotateLogs(seen))),
           Effect.andThen(sessions.compact(sessionID)),
           Effect.as(true),
           Effect.catch((error) =>
-            Effect.logWarning(`idle-compact: a subagent resumes ${why} on its transcript: it has no derived checkpoint`).pipe(
+            Effect.logWarning(`idle-compact: a session resumes ${why} on its transcript: it has no derived checkpoint`).pipe(
               Effect.annotateLogs({ ...seen, error: error.message }),
               Effect.andThen(Effect.sync(() => void (state.checkpoint = Option.none()))),
               Effect.as(false),

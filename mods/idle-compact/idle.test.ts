@@ -66,8 +66,15 @@ describe("what a session that receives input builds its next request from", () =
     for (const prompt of [59_000, 60_000, 64_000]) expect(sent(facts({ ...cold, ...moved }, { prompt }), MINUTE)).toBe("too-small")
   })
 
-  test("a root never folds, nor a session with no request since its compaction, one on its summary, or no known cache", () => {
-    expect(sent(facts({}, big), HOUR)).toBe("root-session")
+  test("a root past the floor folds when its cache expired; a warm root and one at or under the floor stay on their transcript", () => {
+    const root = { child: false }
+    for (const prompt of [59_000, 60_000, 64_000]) expect(sent(facts(root, { prompt }), HOUR)).toBe("too-small")
+    expect(atResume(facts(root, { prompt: 64_001 }), 6 * MINUTE, POLICY)).toEqual(expired(64_001, 5 * MINUTE, MINUTE))
+    expect(atResume(facts(root, { prompt: 80_000 }), 6 * MINUTE, POLICY)).toEqual(expired(80_000, 5 * MINUTE, MINUTE))
+    expect(sent(facts(root, { prompt: 80_000 }), 5 * MINUTE)).toBe("warm")
+  })
+
+  test("a session with no request since its compaction, one on its summary, or no known cache stays on its transcript", () => {
     expect(sent(facts({ ...cold, compacted: true }, big), HOUR)).toBe("compacted")
     expect(sent(facts({ ...cold, last: Option.none() }), HOUR)).toBe("no-request")
     expect(sent(facts({ ...cold, onSummary: true }, big), HOUR)).toBe("no-new-work")
