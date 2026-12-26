@@ -81,6 +81,9 @@ const runAt = <A, E>(start: number, body: Effect.Effect<A, E, Scope.Scope>) =>
 const inbox = (w: World, sessionID = "ses_a") => w.sessions.inboxes.get(sessionID) ?? []
 const texts = (w: World, sessionID = "ses_a") => inbox(w, sessionID).map((message) => message.letter.text)
 
+/** The notes each letter of the session's inbox tells, in the order it tells them. */
+const notes = (w: World) => texts(w).map((text) => [...text.matchAll(/Note: (\S+)/g)].map((match) => match[1]))
+
 /** The job `id` ran and ended at `at`, as its runner records it. */
 const endAt = (w: World, id: string, at: number) => {
   MemoryRunner.running(w.runner, id, at - SECOND)
@@ -282,6 +285,100 @@ describe("the Sabbath's rest (A)", () => {
         }),
       ))
   }
+
+  for (const way of ["its row", "its OS job"]) {
+    it.effect(`a running turn receives a new alarm at once by ${way} beside a kept one, which stays kept to the rest's end`, () =>
+      runAt(
+        SABBATH,
+        Effect.gen(function* () {
+          const w = world("ses_a")
+          const { model } = yield* server(w)
+          yield* model.wake("ses_a", { afterSeconds: 60, note: "KEPT" })
+          const { entry } = yield* model.wake("ses_a", { afterSeconds: 300, note: "NOW" })
+          yield* until(SABBATH + 2 * MINUTE)
+          w.sessions.busy.add("ses_a")
+          if (way === "its OS job") {
+            yield* until(entry.dueAt - 500)
+            expect(yield* model.due(entry.id)).toEqual({ outcome: "fired" })
+          }
+          yield* until(SABBATH + 6 * MINUTE)
+          expect(notes(w)).toEqual([["NOW"]])
+          w.sessions.busy.delete("ses_a")
+          yield* until(RELEASE - SECOND)
+          expect(notes(w)).toEqual([["NOW"]])
+          yield* until(RELEASE + 10 * MINUTE)
+          expect(notes(w)).toEqual([["NOW"], ["KEPT"]])
+          expect(w.store.entries.size).toBe(0)
+          expect(w.store.batches?.size ?? 0).toBe(0)
+        }),
+      ))
+  }
+
+  /** J1, A2, J3 and A4 come due over the rest, a minute apart; the server stops `stopAt` minutes into it and one starts at `startAt`. */
+  const acrossStop = (stopAt: number, startAt: number, first: "start" | "row" | "OS job" = "start") =>
+    Effect.gen(function* () {
+      const w = world("ses_a")
+      const before = yield* server(w)
+      const { job: j1 } = yield* before.model.job("ses_a", { command: "make one", note: "J1" })
+      const { job: j3 } = yield* before.model.job("ses_a", { command: "make three", note: "J3" })
+      MemoryRunner.running(w.runner, j1.id, SABBATH)
+      MemoryRunner.running(w.runner, j3.id, SABBATH)
+      const { entry: a2 } = yield* before.model.wake("ses_a", { afterSeconds: 120, note: "A2" })
+      yield* before.model.wake("ses_a", { afterSeconds: 240, note: "A4" })
+      yield* until(SABBATH + stopAt * MINUTE)
+      yield* before.stop
+      endAt(w, j1.id, SABBATH + MINUTE)
+      endAt(w, j3.id, SABBATH + 3 * MINUTE)
+      yield* until(startAt)
+      const { model } = yield* server(w)
+      if (first === "OS job") yield* model.due(a2.id)
+      if (first === "row") yield* settle
+      yield* model.start
+      yield* until(Math.max(startAt, RELEASE) - SECOND)
+      if (startAt < RELEASE) expect(notes(w)).toEqual([])
+      yield* until(Math.max(startAt, RELEASE) + 20 * MINUTE)
+      expect(notes(w)).toEqual([["J1"], ["A2", "A4"], ["J3"]])
+      expect(w.store.entries.size).toBe(0)
+      expect(w.store.batches?.size ?? 0).toBe(0)
+    })
+  const starts: ReadonlyArray<readonly [string, number]> = [
+    ["in the rest", SABBATH + 30 * MINUTE],
+    ["at the rest's end", SPAN.end],
+    ["half a minute after the rest's end", SPAN.end + 30 * SECOND],
+    ["at the release", RELEASE],
+    ["three hours after the rest", SPAN.end + 180 * MINUTE],
+  ]
+  for (const [when, startAt] of starts) {
+    for (const [stopped, stopAt] of [["before the first", 0.5], ["between the two alarms", 2.5]] as const) {
+      it.effect(`what came due over a rest goes in due order when its server stopped ${stopped} and starts ${when}`, () => runAt(SABBATH, acrossStop(stopAt, startAt)))
+    }
+  }
+  for (const first of ["row", "OS job"] as const) {
+    it.effect(`due order holds when an alarm's ${first} comes before the server's start is done`, () => runAt(SABBATH, acrossStop(0.5, SPAN.end + 180 * MINUTE, first)))
+  }
+
+  it.effect("a kept wake whose send a crash cut short is not joined by another, which would go under an id the inbox has", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const first = yield* server(w)
+        yield* first.model.wake("ses_a", { afterSeconds: 60, note: "SENT" })
+        yield* first.model.wake("ses_a", { afterSeconds: 180, note: "UNSENT" })
+        yield* until(SABBATH + 2 * MINUTE)
+        yield* first.stop
+        // The state a crash leaves between the send and its settling: the letter is in, the batch still owed.
+        for (const [id, batch] of w.store.batches ?? []) {
+          w.store.batches?.set(id, { ...batch, firedAt: RELEASE })
+          w.sessions.inboxes.set("ses_a", [{ id: batch.delivery, resume: true, letter: { text: batch.text, description: batch.description, metadata: batch.metadata } }])
+        }
+        yield* until(RELEASE + 60 * MINUTE)
+        const { model } = yield* server(w)
+        yield* model.start
+        yield* until(RELEASE + 90 * MINUTE)
+        expect(notes(w)).toEqual([["SENT"], ["UNSENT"]])
+      }),
+    ))
 
   it.effect("an alarm cancelled while the rest keeps it is not told", () =>
     runAt(
