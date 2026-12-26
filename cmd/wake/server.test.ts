@@ -342,6 +342,29 @@ describe("the wake tools", () => {
       }),
     ))
 
+  test("wake_list says it lists this session only and names another session's session-starting alarm", () =>
+    scenario(
+      Effect.gen(function* () {
+        const doubles = defaults()
+        doubles.sessions.inboxes.set("ses_other", [])
+        const plugin = yield* start(doubles)
+        const own = yield* plugin.call("wake", { afterSeconds: 600, note: "later" })
+        const ownId = /- (w[0-9a-z]{6}): alarm/.exec(own)?.[1] ?? ""
+        const starts = yield* plugin.call("wake", { afterSeconds: 900, note: "Start the nightly build.", newSession: { directory: DIR, prompt: "Run the nightly build." } }, "ses_other")
+        const startId = /Alarm (w[0-9a-z]{6}) set/.exec(starts)?.[1] ?? ""
+        yield* plugin.call("wake", { afterSeconds: 300, note: "Other plain alarm." }, "ses_other")
+        expect(startId).not.toBe("")
+        const listed = yield* plugin.call("wake_list", {})
+        expect(listed.split("\n")[0]).toContain("This lists this session's alarms, monitors and jobs only.")
+        expect(listed).toContain(ownId)
+        expect(listed).toContain(startId)
+        expect(listed).toContain("session ses_other")
+        expect(listed).toContain("Start the nightly build.")
+        expect(listed).toContain("not cancellable from here")
+        expect(listed).not.toContain("Other plain alarm.")
+      }),
+    ))
+
   test("the tray's cancel RPC cancels one entry as wake_cancel does, and says why it refuses", () =>
     scenario(
       Effect.gen(function* () {

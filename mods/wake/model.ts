@@ -282,6 +282,8 @@ export interface Listed {
   readonly now: number
   readonly entries: ReadonlyArray<Entry>
   readonly notices: ReadonlyArray<Notice>
+  /** Pending alarms of other sessions that start a session: named by `wake_list`, not cancellable from this one. */
+  readonly foreign: ReadonlyArray<Alarm>
 }
 
 /** One job as `check`, `wait` and `kill` read it, and the time they read it. */
@@ -1238,7 +1240,7 @@ export const layer = (config: Config) =>
         }).pipe(Effect.catchTag("RowRefused", (refused) => Effect.logWarning("wake: no row for an alarm due again", { id: alarm.id, message: refused.message })))
 
       /** What is pending of `entries`: an alarm or a monitor only while a row of it runs (the store is the one list); the rest as kept. */
-      const running = (entries: ReadonlyArray<Entry>) =>
+      const running = <A extends Entry>(entries: ReadonlyArray<A>): Effect.Effect<ReadonlyArray<A>> =>
         Effect.gen(function* () {
           const sessions = Arr.dedupe(entries.flatMap((entry) => Option.toArray(Option.map(Option.liftPredicate(entry, isRowed), (rowed) => rowed.sessionID))))
           const live = new Set<string>()
@@ -2259,10 +2261,13 @@ export const layer = (config: Config) =>
           }),
         list: (sessionID) =>
           Effect.gen(function* () {
+            const entries = yield* store.entries
+            const others = entries.filter((entry): entry is Alarm => entry.kind === "alarm" && entry.sessionID !== sessionID && Predicate.isNotUndefined(entry.newSession))
             return {
               now: yield* Clock.currentTimeMillis,
-              entries: yield* running(ofSessions(yield* store.entries, [sessionID])),
+              entries: yield* running(ofSessions(entries, [sessionID])),
               notices: ofSessions(yield* store.notices, [sessionID]),
+              foreign: yield* running(others),
             }
           }),
         pending: (sessionIDs) =>

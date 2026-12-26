@@ -838,6 +838,28 @@ describe("a latch", () => {
     ))
 })
 
+describe("the listing's scope", () => {
+  test("wake_list names only another session's pending alarms that start a session", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a", "ses_b")
+        const { model } = yield* server(w)
+        const own = yield* model.wake("ses_a", { afterSeconds: 600, note: "Own alarm." })
+        const starts = yield* model.wake("ses_b", { afterSeconds: 900, note: "Start tonight's riff on the builds.", newSession: { directory: "/work/other", prompt: "Run tonight's riff." } })
+        const plain = yield* model.wake("ses_b", { afterSeconds: 300, note: "Plain other-session alarm." })
+        const listed = yield* model.list("ses_a")
+        expect(listed.entries.map((entry) => entry.id)).toEqual([own.entry.id])
+        expect(listed.foreign.map((entry) => entry.id)).toEqual([starts.entry.id])
+        const text = listing(listed.entries, listed.notices, listed.now, listed.foreign)
+        expect(text.split("\n")[0]).toContain("This lists this session's alarms, monitors and jobs only.")
+        expect(text).toContain(starts.entry.id)
+        expect(text).toContain("session ses_b")
+        expect(text).not.toContain(plain.entry.id)
+        expect(text).toContain("not cancellable from here")
+      }),
+    ))
+})
+
 describe("a job", () => {
   test("drips its progress at most once a minute without a turn, and its end, its runner's call lost, is found by the recovery sweep within RECOVER_MS (a minute) and steers one letter with the exit, log tail and note", () =>
     run(
