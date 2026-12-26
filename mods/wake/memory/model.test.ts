@@ -3,7 +3,7 @@
 // reload, a stop, and the OS backstop's call; and a latch from the moment it
 // latches to its opening, a recheck still held, a cancel, and a restart.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Context, Effect, Exit, Layer, Logger, Scope } from "effect"
+import { Array as Arr, Context, Effect, Exit, Layer, Logger, Option, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { oneShot, titleOf } from "../backstop.ts"
 import { ENDED_SHOWN_MS } from "../job.ts"
@@ -12,7 +12,7 @@ import { alarm as alarmFixture, latch as latchFixture } from "../laws.ts"
 import * as Model from "../model.ts"
 import { OPEN_RETRY_MAX_MS, OPEN_RETRY_MS, RETRY_MS, WakesModel } from "../model.ts"
 import { listing } from "../message.ts"
-import { Changes } from "../service.ts"
+import { Automations, Changes, RowRefused } from "../service.ts"
 import type { Alarm, Entry } from "../wake.ts"
 import * as MemoryAutomations from "./automations.ts"
 import * as MemoryBackstop from "./backstop.ts"
@@ -52,8 +52,38 @@ const world = (...sessionIDs: ReadonlyArray<string>) => ({
 })
 type World = ReturnType<typeof world>
 
+/** The memory automation store with every list read counted, named sessions unreadable, and optionally every read refused. */
+const automationProbe = (w: World) => {
+  const calls: Array<Option.Option<string>> = []
+  const refused = new Set<string>()
+  let allRefused = false
+  const layer = Layer.effect(
+    Automations,
+    Effect.gen(function* () {
+      const inner = yield* Automations
+      return Automations.of({
+        create: (spec) => inner.create(spec),
+        list: (sessionID) =>
+          Effect.suspend(() => {
+            calls.push(sessionID)
+            if (allRefused || Option.exists(sessionID, (id) => refused.has(id))) return Effect.fail(new RowRefused({ message: "refused by the law" }))
+            return inner.list(sessionID).pipe(
+              Effect.map((rows) => {
+                if (Option.isNone(sessionID)) return rows.filter((row) => !refused.has(row.sessionID))
+                return rows
+              }),
+            )
+          }),
+        remove: (id) => inner.remove(id),
+        attach: (run) => inner.attach(run),
+      })
+    }),
+  ).pipe(Layer.provide(MemoryAutomations.layer(w.automations)))
+  return { calls, refused, layer, refuseAll: (on: boolean) => (allRefused = on) }
+}
+
 /** A server's wakes over `w`: built in its own scope, so closing it is a reload or a stop. */
-const server = (w: World, directory = DIR) =>
+const server = (w: World, directory = DIR, automations: Layer.Layer<Automations> = MemoryAutomations.layer(w.automations)) =>
   Effect.gen(function* () {
     const scope = yield* Scope.make()
     const layer = Model.layer({ directory, settleMs: 5 * SECOND }).pipe(
@@ -63,7 +93,7 @@ const server = (w: World, directory = DIR) =>
       Layer.provide(MemoryBackstop.layer(w.jobs)),
       Layer.provide(MemoryOpener.layer(w.opener)),
       Layer.provide(MemoryRunner.layer(w.runner)),
-      Layer.provide(MemoryAutomations.layer(w.automations)),
+      Layer.provide(automations),
       Layer.provide(Layer.succeed(Changes, { changed: (sessionID) => Effect.sync(() => void w.changed.push(sessionID)) })),
     )
     const model = Context.get(yield* Layer.buildWithScope(layer, scope), WakesModel)
@@ -856,6 +886,45 @@ describe("the listing's scope", () => {
         expect(text).toContain("session ses_b")
         expect(text).not.toContain(plain.entry.id)
         expect(text).toContain("not cancellable from here")
+      }),
+    ))
+
+  test("wake_list reads the automation store once however many other sessions have session-starting alarms", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const probe = automationProbe(w)
+        const { model } = yield* server(w, DIR, probe.layer)
+        yield* model.wake("ses_a", { afterSeconds: 600, note: "Own alarm." })
+        for (let index = 0; index < 1000; index++)
+          yield* model.wake(`ses_other${index}`, { afterSeconds: 900, note: `Foreign ${index}.`, newSession: { directory: "/work/other", prompt: "Go." } })
+        probe.calls.length = 0
+        const listed = yield* model.list("ses_a")
+        expect(listed.foreign).toHaveLength(1000)
+        expect(probe.calls.length).toBe(1)
+      }),
+    ))
+
+  test("wake_list names only foreign alarms with a live row, and an unreadable session or store contributes none while own entries stay", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const probe = automationProbe(w)
+        const { model } = yield* server(w, DIR, probe.layer)
+        const own = yield* model.wake("ses_a", { afterSeconds: 600, note: "Own alarm." })
+        const dead = yield* model.wake("ses_b", { afterSeconds: 900, note: "Dead foreign.", newSession: { directory: "/work/other", prompt: "Go." } })
+        const gone = yield* model.wake("ses_gone", { afterSeconds: 900, note: "Gone foreign.", newSession: { directory: "/work/other", prompt: "Go." } })
+        const ok = yield* model.wake("ses_c", { afterSeconds: 900, note: "Ok foreign.", newSession: { directory: "/work/other", prompt: "Go." } })
+        for (const row of w.automations.rows.values()) if (row.spec.wake === dead.entry.id) w.automations.rows.delete(row.id)
+        probe.refused.add("ses_gone")
+        const listed = yield* model.list("ses_a")
+        expect(listed.entries.map((entry) => entry.id)).toEqual([own.entry.id])
+        expect(listed.foreign.map((entry) => entry.id)).toEqual([ok.entry.id])
+        expect(listed.foreign.map((entry) => entry.id)).not.toContain(gone.entry.id)
+        probe.refuseAll(true)
+        const refused = yield* model.list("ses_a")
+        expect(refused.entries.map((entry) => entry.id)).toEqual([own.entry.id])
+        expect(refused.foreign).toEqual([])
       }),
     ))
 })
