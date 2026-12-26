@@ -1155,6 +1155,8 @@ const crashRun = (history: History, lossAt: number) =>
         const seen: Acted = { ran: before.ran, exited: before.exited, calls: new Map([...before.calls].filter(([, said]) => said === "committed")), answers: [...before.answers] }
         const keptStore: MemoryStore.MemoryWakes = { entries: new Map(store.entries), notices: new Map(store.notices), broken: new Set(store.broken) }
         const keptInbox: MemoryCourier.MemorySessions = { ...inbox, inboxes: new Map([...inbox.inboxes].map(([key, value]) => [key, [...value]])) }
+        // The clock is one for every state: from its start again, so none of them reaches a Sabbath's rest, which holds the letter.
+        yield* TestClock.setTime(0)
         yield* Effect.scoped(
           Effect.gen(function* () {
             const model = yield* crashServer(after, keptStore, keptInbox, seen)

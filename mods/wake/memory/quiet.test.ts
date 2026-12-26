@@ -81,6 +81,12 @@ const runAt = <A, E>(start: number, body: Effect.Effect<A, E, Scope.Scope>) =>
 const inbox = (w: World, sessionID = "ses_a") => w.sessions.inboxes.get(sessionID) ?? []
 const texts = (w: World, sessionID = "ses_a") => inbox(w, sessionID).map((message) => message.letter.text)
 
+/** The job `id` ran and ended at `at`, as its runner records it. */
+const endAt = (w: World, id: string, at: number) => {
+  MemoryRunner.running(w.runner, id, at - SECOND)
+  MemoryRunner.ended(w.runner, id, 0, at)
+}
+
 describe("the Sabbath's rest (A)", () => {
   expect(SPAN.on).toBe(true)
 
@@ -183,6 +189,160 @@ describe("the Sabbath's rest (A)", () => {
         expect(w.store.batches?.size ?? 0).toBe(0)
       }),
     ))
+
+  it.effect("an alarm its OS job fires over the rest (the backstop's call) starts no turn in an idle session, and goes once at rest end + 1 minute", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const { model } = yield* server(w)
+        const { entry } = yield* model.wake("ses_a", { afterSeconds: 60, note: "the OS job's alarm" })
+        yield* until(SABBATH + MINUTE)
+        expect((yield* model.due(entry.id)).outcome).toBe("pending")
+        yield* until(SPAN.end + 30 * SECOND)
+        expect((yield* model.due(entry.id)).outcome).toBe("pending")
+        expect(inbox(w)).toEqual([])
+        yield* until(RELEASE + 10 * MINUTE)
+        expect(inbox(w)).toHaveLength(1)
+        expect(texts(w)[0]).toContain("the OS job's alarm")
+        expect(texts(w)[0]).not.toContain("no OpenCode server was running")
+        expect(yield* model.due(entry.id)).toEqual({ outcome: "gone" })
+      }),
+    ))
+
+  it.effect("a job that ends over the rest starts no turn in an idle session, and its letter goes once at rest end + 1 minute", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const { model } = yield* server(w)
+        const { job } = yield* model.job("ses_a", { command: "make", note: "read the build" })
+        endAt(w, job.id, SABBATH + MINUTE)
+        yield* until(SABBATH + MINUTE)
+        expect(yield* model.due(job.id)).toEqual({ outcome: "pending" })
+        yield* until(RELEASE - SECOND)
+        expect(inbox(w)).toEqual([])
+        yield* until(RELEASE + 10 * MINUTE)
+        expect(inbox(w)).toHaveLength(1)
+        expect(inbox(w)[0]?.resume).toBe(true)
+        expect(texts(w)[0]).toContain("read the build")
+        expect(texts(w)[0]).not.toContain("no OpenCode server was running")
+        expect(w.store.entries.size).toBe(0)
+      }),
+    ))
+
+  it.effect("a job's end over the rest passes at once in a session whose turn runs, and an owner's wait there takes a kept one, with no letter after", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const { model } = yield* server(w)
+        const { job: kept } = yield* model.job("ses_a", { command: "make kept", note: "kept" })
+        const { job: passing } = yield* model.job("ses_a", { command: "make passing", note: "passing" })
+        MemoryRunner.running(w.runner, passing.id, SABBATH)
+        endAt(w, kept.id, SABBATH + MINUTE)
+        yield* until(SABBATH + 3 * MINUTE)
+        // The owner writes: a turn runs. What was kept stays kept; what ends now is that turn's to read.
+        w.sessions.busy.add("ses_a")
+        endAt(w, passing.id, SABBATH + 4 * MINUTE)
+        yield* until(SABBATH + 6 * MINUTE)
+        expect(texts(w).map((text) => [text.includes("Note: kept"), text.includes("Note: passing")])).toEqual([[false, true]])
+        expect(yield* model.wait("ses_a", kept.id, SECOND)).toMatchObject({ ended: true, delivered: true })
+        w.sessions.busy.delete("ses_a")
+        yield* until(RELEASE + 10 * MINUTE)
+        expect(inbox(w)).toHaveLength(1)
+      }),
+    ))
+
+  for (const across of ["with the server up throughout", "across a stop inside the rest", "across a stop past the rest's end"]) {
+    it.effect(`alarms and job ends kept over the rest go once each, in the order they came due, ${across}`, () =>
+      runAt(
+        SABBATH,
+        Effect.gen(function* () {
+          const w = world("ses_a")
+          const first = yield* server(w)
+          const { job: early } = yield* first.model.job("ses_a", { command: "make early", note: "EARLY" })
+          const { job: late } = yield* first.model.job("ses_a", { command: "make late", note: "LATE" })
+          yield* first.model.wake("ses_a", { afterSeconds: 180, note: "ALARM" })
+          endAt(w, late.id, SABBATH + 5 * MINUTE)
+          endAt(w, early.id, SABBATH + 2 * MINUTE)
+          yield* until(SABBATH + 10 * MINUTE)
+          expect(inbox(w)).toEqual([])
+          if (across !== "with the server up throughout") {
+            yield* first.stop
+            if (across.includes("past")) yield* until(RELEASE + 5 * MINUTE)
+            const second = yield* server(w)
+            yield* second.model.start
+            yield* settle
+          }
+          yield* until(RELEASE + 20 * MINUTE)
+          expect(texts(w).map((text) => ["EARLY", "ALARM", "LATE"].filter((note) => text.includes(`Note: ${note}`)))).toEqual([["EARLY"], ["ALARM"], ["LATE"]])
+          expect(w.store.entries.size).toBe(0)
+          expect(w.store.batches?.size ?? 0).toBe(0)
+        }),
+      ))
+  }
+
+  it.effect("an alarm cancelled while the rest keeps it is not told", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const { model } = yield* server(w)
+        const { entry } = yield* model.wake("ses_a", { afterSeconds: 60, note: "no longer wanted" })
+        yield* until(SABBATH + 2 * MINUTE)
+        expect(yield* model.cancel("ses_a", entry.id)).toEqual([entry.id])
+        yield* until(RELEASE + 10 * MINUTE)
+        expect(inbox(w)).toEqual([])
+        expect(w.store.batches?.size ?? 0).toBe(0)
+      }),
+    ))
+
+  it.effect("an alarm that starts a session starts none over the rest: it goes once at rest end + 1 minute", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const { model } = yield* server(w)
+        const { entry } = yield* model.wake("ses_a", { afterSeconds: 60, note: "nightly", newSession: { prompt: "Sum the night up." } })
+        yield* until(SABBATH + 2 * MINUTE)
+        expect((yield* model.due(entry.id)).outcome).toBe("pending")
+        yield* until(RELEASE - SECOND)
+        expect(w.sessions.started.size).toBe(0)
+        yield* until(RELEASE + 10 * MINUTE)
+        const prompts = [...w.sessions.started.values()].flatMap((started) => started.prompts)
+        expect(prompts).toHaveLength(1)
+        expect(prompts[0]?.text).not.toContain("no OpenCode server was running")
+      }),
+    ))
+
+  const repeats: ReadonlyArray<{ readonly what: string; readonly ask: { readonly newSession?: { readonly prompt: string } }; readonly fires: (w: World) => number }> = [
+    { what: "an alarm that repeats", ask: {}, fires: (w) => inbox(w).length },
+    { what: "an alarm that repeats and starts a session each time", ask: { newSession: { prompt: "Look." } }, fires: (w) => w.sessions.started.size },
+  ]
+  for (const { what, ask, fires } of repeats) {
+    it.effect(`${what} fires once at rest end for all it missed, then at its own times`, () =>
+      runAt(
+        SABBATH,
+        Effect.gen(function* () {
+          const w = world("ses_a")
+          const { model } = yield* server(w)
+          const HOUR = 60 * MINUTE
+          const { entry } = yield* model.wake("ses_a", { afterSeconds: 60, everySeconds: 3600, note: "hourly", ...ask })
+          const fired = () => fires(w)
+          yield* until(RELEASE - SECOND)
+          expect(fired()).toBe(0)
+          yield* until(RELEASE)
+          const due = SABBATH + MINUTE
+          const next = due + (Math.floor((RELEASE - due) / HOUR) + 1) * HOUR
+          yield* until(next - SECOND)
+          expect(fired()).toBe(1)
+          expect(w.store.entries.get(entry.id)).toMatchObject({ dueAt: next })
+          yield* until(next)
+          expect(fired()).toBe(2)
+        }),
+      ))
+  }
 
   it.effect("with Vancouver configured, an idle wake inside Vancouver's rest and after Knowlton's is held", () =>
     withVancouver(

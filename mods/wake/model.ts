@@ -21,6 +21,15 @@
 // server arms only the entries of its own directory: plugins run once per
 // directory, the store is shared.
 //
+// While the Sabbath's rest is on (quiet.ts, mods/wake/QuietRest.tla) nothing of
+// these starts a turn in an idle session, by whichever way it comes (a row, the
+// OS job's call, a runner's announcement, the sweep, a start): what is due is
+// kept and goes a minute after the rest ends, in the order it came due. The
+// session's alarms and monitors go as one batch, placed by its first; each
+// job's end goes as its own letter, and its record stays unclaimed till then,
+// so the owner's call can still take it. An alarm that starts a session waits
+// the same way, and one that repeats goes once for all the times it missed.
+//
 // A latch (latch.ts) is armed the same way, but at its time it asks the
 // opener to decide it again, and is settled by the answer: opened goes, held
 // waits for its new time, failed goes and tells the parent. Its child's mark
@@ -93,6 +102,7 @@ import {
   latchFailedLetter,
   latchRemodelledLetter,
   latchWithdrawnLetter,
+  LATE_MS,
   type Letter,
   lastLine,
   LINE_NOTE,
@@ -410,6 +420,29 @@ const MAX_STEER_HOPS = 32
 
 /** A call waiting on a job's end; `takes` when it is the owner's call on a managed job, which takes the end itself. */
 /** Whether a job is managed (this build started it): its record, not its entry, decides its end. */
+/**
+ * When a wake or a job's end that came due at `tick` may start a turn, seen at `now`: none now, else the release of
+ * the rest that is on, or of the one it came due in (a minute after its end), whichever is still ahead.
+ */
+const heldUntil = (tick: number, now: number): Option.Option<number> =>
+  Option.orElse(quietReleaseAt(now), () => Option.filter(quietReleaseAt(tick), (releaseAt) => releaseAt > now))
+
+/**
+ * The time a letter for `tick` reads as sent at: a letter says a late one waited for a server, so one the rest held
+ * is written as of its own time, unless no server ran at the release either.
+ */
+const writtenAt = (tick: number, now: number): number =>
+  Option.match(quietReleaseAt(tick), {
+    onNone: () => now,
+    onSome: (releaseAt) => Match.value(now < releaseAt + LATE_MS).pipe(Match.when(true, () => tick), Match.orElse(() => now)),
+  })
+
+/** The letter `write` makes for `tick` (`writtenAt`), its metadata saying when it truly went. */
+const written = (tick: number, now: number, write: (at: number) => Letter): Letter => {
+  const letter = write(writtenAt(tick, now))
+  return { ...letter, metadata: { ...letter.metadata, firedAt: now, lateMs: Math.max(0, now - tick) } }
+}
+
 const managed = (spec: Pick<JobSpec, "generation">) => Option.isSome(Option.fromNullishOr(spec.generation))
 
 /** Where a managed job's letter went once sent (its session gone: nobody), and what its reconcile says. */
@@ -537,7 +570,7 @@ export const layer = (config: Config) =>
             const firing: Firing = {
               delivery,
               ...(session === undefined ? {} : { session }),
-              text: made.fresh === undefined || entry.kind !== "alarm" ? made.letter.text : freshPrompt(entry, made.fresh, made.tick, now),
+              text: made.fresh === undefined || entry.kind !== "alarm" ? made.letter.text : freshPrompt(entry, made.fresh, made.tick, writtenAt(made.tick, now)),
               description: made.letter.description,
               metadata: { ...made.letter.metadata },
               firedAt: now,
@@ -631,7 +664,7 @@ export const layer = (config: Config) =>
         if (entry.kind !== "alarm") return undefined
         const next = entry.everySeconds === undefined ? undefined : nextDueAt(entry.dueAt, entry.everySeconds, now)
         return {
-          letter: alarmLetter(entry, entry.dueAt, now, next),
+          letter: written(entry.dueAt, now, (at) => alarmLetter(entry, entry.dueAt, at, next)),
           tick: entry.dueAt,
           ...(entry.newSession === undefined ? {} : { fresh: entry.newSession }),
         }
@@ -667,7 +700,7 @@ export const layer = (config: Config) =>
       const jobFire =
         (view: JobView) =>
         (entry: FiredEntry, now: number): Made | undefined =>
-          entry.kind === "job" ? { letter: jobLetter(entry, view, now), tick: jobTick(view.run, now) } : undefined
+          entry.kind === "job" ? { letter: written(jobTick(view.run, now), now, (at) => jobLetter(entry, view, at)), tick: jobTick(view.run, now) } : undefined
 
       /** A fresh id for one write of a job's delivery record (the courier's next message id, never reused). */
       const fresh = courier.newDelivery
@@ -776,6 +809,44 @@ export const layer = (config: Config) =>
           })
           .pipe(Effect.andThen(again(id, 0)))
 
+      // ── The rest's hold of a job's end ──
+
+      /** The job ends kept over the rest, by job: whose, when each came, and its release. The runner's record is what lasts: a start gathers them again. */
+      const keptEnds = new Map<string, { readonly sessionID: string; readonly tick: number; readonly releaseAt: number }>()
+
+      const keepEnd = (job: Job, tick: number, releaseAt: number) =>
+        Effect.suspend(() => {
+          keptEnds.set(job.id, { sessionID: job.sessionID, tick, releaseAt })
+          return armQuiet(job.sessionID, releaseAt)
+        })
+
+      /** Whether the job's letter waits for the rest's end: kept before, or it would start a turn in an idle session now. */
+      const endKept = (job: Job, tick: number): Effect.Effect<boolean> =>
+        Effect.gen(function* () {
+          if (keptEnds.has(job.id)) return true
+          const until = heldUntil(tick, yield* Clock.currentTimeMillis)
+          if (Option.isNone(until) || (yield* busyIn(job.sessionID))) return false
+          yield* keepEnd(job, tick, until.value)
+          return true
+        })
+
+      const busyIn = (sessionID: string) => courier.busy(sessionID).pipe(Effect.orElseSucceed(() => false))
+
+      /** The ends of `jobs` that came in a rest, kept until each one's release (now, when it passed while no server ran). */
+      const gatherEnds = (jobs: ReadonlyArray<Job>) =>
+        Effect.forEach(
+          jobs,
+          (job) =>
+            Effect.gen(function* () {
+              const run = Option.map(Option.fromNullishOr(yield* runner.read(job.id)), (record) => record.run)
+              if (!Option.exists(run, over)) return
+              const now = yield* Clock.currentTimeMillis
+              const tick = Option.match(run, { onNone: () => now, onSome: (each) => jobTick(each, now) })
+              yield* Option.match(quietReleaseAt(tick), { onNone: () => Effect.void, onSome: (releaseAt) => keepEnd(job, tick, releaseAt) })
+            }).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: a job's record could not be read at the start; it is reconciled", { id: job.id, cause: Cause.pretty(cause) }))),
+          { discard: true },
+        )
+
       /** The job's entry goes, its watch closes, and its session's board reads again when an entry went. */
       const tidy = (id: string) =>
         Effect.gen(function* () {
@@ -787,6 +858,7 @@ export const layer = (config: Config) =>
               return Option.some(entry)
             }),
           )
+          keptEnds.delete(id)
           yield* runner.unwatch(id)
           yield* Option.match(gone, { onNone: () => Effect.void, onSome: (entry) => changes.changed(entry.sessionID) })
         })
@@ -803,7 +875,7 @@ export const layer = (config: Config) =>
       const post = (job: Job, view: JobView, version: number, delivery: string) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
-          const sent = yield* courier.deliver(job.sessionID, delivery, jobLetter(job, view, now), true).pipe(
+          const sent = yield* courier.deliver(job.sessionID, delivery, written(jobTick(view.run, now), now, (at) => jobLetter(job, view, at)), true).pipe(
             Effect.as("sent" as const),
             Effect.catchTag("DeliveryRefused", (refused) =>
               Match.value(refused.gone).pipe(
@@ -840,12 +912,14 @@ export const layer = (config: Config) =>
        * A managed job's end, delivered by its record: whoever acts writes the next slot first, and does nothing when it
        * loses. No slot yet: the letter claims it and goes. The letter holds it: it goes again under its id. The owner's
        * call holds it: the host says how that call went: committed, the end was delivered; failed (or the session gone),
-       * the letter takes over under the same delivery id (nobody if deleted). Still running in a live server, missing
+       * the letter takes over under the same delivery id (nobody if deleted). A letter waits for the rest's end (`endKept`). Still running in a live server, missing
        * from a pruned view, or unreadable: keep the obligation and ask again.
        */
       const deliver = (job: Job, view: JobView, slot: Option.Option<Slot>): Effect.Effect<Due["outcome"]> =>
         Effect.gen(function* () {
+          const tick = jobTick(view.run, yield* Clock.currentTimeMillis)
           if (Option.isNone(slot)) {
+            if (yield* endKept(job, tick)) return "pending" as const
             const delivery = yield* courier.newDelivery
             if (!(yield* runner.advance(job.id, 0, { state: "delivering", delivery, attempt: yield* fresh, holder: { kind: "letter" } }))) return "pending" as const
             return yield* post(job, view, 1, delivery)
@@ -858,6 +932,7 @@ export const layer = (config: Config) =>
           }
           const holder = held.holder
           if (holder.kind === "letter") {
+            if (yield* endKept(job, tick)) return "pending" as const
             yield* runner.stabilize(job.id)
             return yield* post(job, view, slot.value.version, held.delivery)
           }
@@ -871,6 +946,7 @@ export const layer = (config: Config) =>
             return "pending" as const
           }
           if (!(yield* toLetter(job.id, slot.value))) return "pending" as const
+          if (yield* endKept(job, tick)) return "pending" as const
           return yield* post(job, view, slot.value.version + 1, held.delivery)
         })
 
@@ -967,6 +1043,12 @@ export const layer = (config: Config) =>
           return Match.value(fired).pipe(Match.when("gone", () => "gone" as const), Match.orElse(() => "fired" as const))
         })
 
+      const legacyEnd = (job: Job, view: JobView) =>
+        Effect.gen(function* () {
+          if (yield* endKept(job, jobTick(view.run, yield* Clock.currentTimeMillis))) return "pending" as const
+          return yield* fireLegacy(job.id, jobFire(view))
+        })
+
       /**
        * A job's end, reconciled from what its runner recorded: a managed job's by its record (`deliver`), unless an
        * owner's call here waits to take it; a legacy job's, or one the runner has no record of, by a fire recorded on its
@@ -979,7 +1061,11 @@ export const layer = (config: Config) =>
             const found = Option.fromNullishOr(yield* store.read(id))
             if (Option.exists(found, (each) => each.kind !== "job")) return "pending" as const
             const entry = Option.filter(found, (each): each is Job => each.kind === "job")
-            if (Option.exists(entry, (job) => job.directory === config.directory && Option.isSome(Option.fromNullishOr(job.firing)))) return yield* fireLegacy(id, () => undefined)
+            const recorded = Option.filter(entry, (job) => job.directory === config.directory && Option.isSome(Option.fromNullishOr(job.firing)))
+            if (Option.isSome(recorded)) {
+              if (yield* endKept(recorded.value, recorded.value.firing?.tick ?? recorded.value.setAt)) return "pending" as const
+              return yield* fireLegacy(id, () => undefined)
+            }
             const read = yield* endOf(id, entry)
             if (Option.isNone(read)) return "gone" as const
             const ended = read.value
@@ -997,7 +1083,7 @@ export const layer = (config: Config) =>
             const delivery = Option.flatMap(Option.filter(ended.record, () => managed(ended.view.spec)), (record) => Option.some(Option.fromNullishOr(record.delivery)))
             const outcome = yield* Option.match(delivery, {
               onSome: (slot) => deliver(ended.job, ended.view, slot),
-              onNone: () => Option.match(entry, { onNone: () => Effect.succeed("gone" as const), onSome: () => fireLegacy(id, jobFire(ended.view)) }),
+              onNone: () => Option.match(entry, { onNone: () => Effect.succeed("gone" as const), onSome: (job) => legacyEnd(job, ended.view) }),
             })
             yield* ring(id)
             return outcome
@@ -1307,13 +1393,13 @@ export const layer = (config: Config) =>
           if (Predicate.isNotUndefined(entry.newSession) || Predicate.isNotUndefined(entry.firing) || entry.dueAt > now) return []
           const next = Option.getOrUndefined(Option.map(Option.fromUndefinedOr(entry.everySeconds), (every) => nextDueAt(entry.dueAt, every, now)))
           const member: BatchMember = { id: entry.id, kind: "alarm", mode: entry.mode, tick: entry.dueAt }
-          return [{ member, setAt: entry.setAt, part: { ...member, letter: alarmLetter({ ...entry, mode: as }, entry.dueAt, now, next) } }]
+          return [{ member, setAt: entry.setAt, part: { ...member, letter: written(entry.dueAt, now, (at) => alarmLetter({ ...entry, mode: as }, entry.dueAt, at, next)) } }]
         }
         if (entry.kind !== "monitor" || Predicate.isNotUndefined(entry.firing)) return []
         return Option.toArray(
           Option.map(Option.fromUndefinedOr(entry.met), (met) => {
             const member: BatchMember = { id: entry.id, kind: "monitor", mode: entry.mode, tick: metTick(entry, met) }
-            return { member, setAt: entry.setAt, part: { ...member, letter: monitorLetter({ ...entry, mode: as }, met.outcome, met.checks, met.check, now) } }
+            return { member, setAt: entry.setAt, part: { ...member, letter: written(member.tick, now, (at) => monitorLetter({ ...entry, mode: as }, met.outcome, met.checks, met.check, at)) } }
           }),
         )
       }
@@ -1377,7 +1463,7 @@ export const layer = (config: Config) =>
           return Option.some({
             member,
             setAt: entry.setAt,
-            part: { ...member, letter: alarmLetter({ ...entry, mode: "wake" }, member.tick, now, next) },
+            part: { ...member, letter: written(member.tick, now, (at) => alarmLetter({ ...entry, mode: "wake" }, member.tick, at, next)) },
           })
         }
         if (entry.kind === "monitor") {
@@ -1388,7 +1474,7 @@ export const layer = (config: Config) =>
           return Option.some({
             member,
             setAt: entry.setAt,
-            part: { ...member, letter: monitorLetter({ ...entry, mode: "wake" }, outcome, checks, check, now) },
+            part: { ...member, letter: written(member.tick, now, (at) => monitorLetter({ ...entry, mode: "wake" }, outcome, checks, check, at)) },
           })
         }
         return Option.none()
@@ -1455,13 +1541,14 @@ export const layer = (config: Config) =>
           return yield* claiming(
             Effect.gen(function* () {
               const now = yield* Clock.currentTimeMillis
-              const busy = yield* courier.busy(sessionID).pipe(Effect.orElseSucceed(() => false))
-              let restUntil: Option.Option<number> = Option.none()
-              if (!busy) restUntil = quietReleaseAt(now)
+              const restUntil = yield* restOf(sessionID)
               const before = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
-              // A wake batch kept over the rest holds until its release (rest end + a minute); anything else goes.
+              // What the rest kept goes first once its release came; a wake batch a stop or a refusal left owed waits for it too.
+              yield* releaseKept(sessionID)
               for (const batch of before) {
-                if (!keptOverRest(batch, now)) yield* deliverBatch(batch)
+                if (Option.isSome(releaseAtOf(batch))) continue
+                if (batch.mode === "wake" && Option.isSome(restUntil)) yield* store.writeBatch({ ...batch, releaseAt: restUntil.value })
+                else yield* deliverBatch(batch)
               }
               const owed = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
               const kept = owed.filter((batch) => keptOverRest(batch, now))
@@ -1582,33 +1669,83 @@ export const layer = (config: Config) =>
           }),
         )
 
-      /** One timer for the session's kept wakes: at rest end + a minute they go as one batch. */
+      /** The release of the rest that is on for the session now: none outside the rest, or while a turn of the session runs. */
+      const restOf = (sessionID: string) =>
+        Effect.gen(function* () {
+          if (yield* busyIn(sessionID)) return Option.none<number>()
+          return quietReleaseAt(yield* Clock.currentTimeMillis)
+        })
+
+      /** One timer for what the rest kept for the session: at its release it all goes, in due order. */
       const armQuiet: (sessionID: string, releaseAt: number) => Effect.Effect<void> = (sessionID, releaseAt) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
-          if (releaseAt <= now) return
-          yield* FiberMap.run(quiet, sessionID, Effect.sleep(Duration.millis(releaseAt - now)).pipe(Effect.andThen(releaseQuiet(sessionID))), { onlyIfMissing: true }).pipe(Effect.asVoid)
+          // The release runs outside its timer, so it can arm the next one.
+          const release = FiberSet.run(claims, releaseQuiet(sessionID))
+          yield* FiberMap.run(quiet, sessionID, Effect.sleep(Duration.millis(Math.max(0, releaseAt - now))).pipe(Effect.andThen(release)), { onlyIfMissing: true })
         })
 
-      /** Send what was kept for the session over the rest, once the rest is over (or hold it again if it is not). */
       const releaseQuiet: (sessionID: string) => Effect.Effect<void> = (sessionID) =>
-        claiming(
-          Effect.gen(function* () {
-            const owed = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
-            if (owed.length === 0) return
-            const now = yield* Clock.currentTimeMillis
-            const releaseAt = latestReleaseOf(owed)
-            const busy = yield* courier.busy(sessionID).pipe(Effect.orElseSucceed(() => false))
-            let restUntil: Option.Option<number> = Option.none()
-            if (!busy) restUntil = quietReleaseAt(now)
-            const holdUntil = Option.orElse(Option.filter(releaseAt, (at) => at > now), () => restUntil)
-            if (Option.isSome(holdUntil)) {
-              yield* armQuiet(sessionID, holdUntil.value)
-              return
-            }
-            for (const batch of owed) yield* deliverBatch(batch)
-          }),
+        FiberMap.remove(quiet, sessionID).pipe(
+          Effect.andThen(claiming(releaseKept(sessionID))),
+          Effect.catchCause((cause) => Effect.logWarning("wake: what the rest kept did not all go; it goes again", { sessionID, cause: Cause.pretty(cause) }).pipe(
+            Effect.andThen(Clock.currentTimeMillis),
+            Effect.flatMap((now) => armQuiet(sessionID, now + RETRY_MS)),
+          )),
         )
+
+      /** A kept batch as it goes now: its members still pending, with their letters written now; none when all were cancelled. */
+      const refreshed = (batch: Batch, now: number) =>
+        Effect.gen(function* () {
+          const claimed = keptClaimedOf([batch], yield* store.entries, now)
+          return Option.map(Option.liftPredicate(claimed, Arr.isReadonlyArrayNonEmpty), (some): Batch => {
+            const letter = batchLetter(Arr.map(some, (each) => each.part), now)
+            return { ...batch, text: letter.text, description: letter.description, metadata: { ...letter.metadata }, firedAt: now, members: some.map((each) => each.member) }
+          })
+        })
+
+      const releaseBatch = (batch: Batch, now: number) =>
+        Effect.gen(function* () {
+          const fresh = yield* refreshed(batch, now)
+          if (Option.isNone(fresh)) return yield* store.removeBatch(batch.delivery)
+          yield* store.writeBatch(fresh.value)
+          yield* deliverBatch(fresh.value)
+        })
+
+      /** Within a claim: send what the rest kept for the session and may go now, in the order it came due; the rest of it keeps its timer. */
+      const releaseKept = (sessionID: string) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const batches = (yield* store.batches).filter((batch) => batch.sessionID === sessionID && Option.isSome(releaseAtOf(batch)))
+          const ends = [...keptEnds].filter(([, end]) => end.sessionID === sessionID)
+          if (batches.length + ends.length === 0) return
+          const restUntil = yield* restOf(sessionID)
+          const releaseOf = (kept: number) => Math.max(kept, Option.getOrElse(restUntil, () => kept))
+          const kept = [
+            ...batches.map((batch) => ({
+              tick: Option.match(Arr.head(batch.members), { onNone: () => batch.firedAt, onSome: (first) => first.tick }),
+              releaseAt: releaseOf(Option.getOrElse(releaseAtOf(batch), () => now)),
+              send: releaseBatch(batch, now),
+              hold: (releaseAt: number) => store.writeBatch({ ...batch, releaseAt }),
+            })),
+            ...ends.map(([id, end]) => ({
+              tick: end.tick,
+              releaseAt: releaseOf(end.releaseAt),
+              send: Effect.suspend(() => {
+                keptEnds.delete(id)
+                return Effect.asVoid(reconcile(id))
+              }),
+              hold: (releaseAt: number) => Effect.sync(() => void keptEnds.set(id, { ...end, releaseAt })),
+            })),
+          ]
+          for (const each of kept) {
+            if (each.releaseAt <= now) continue
+            if (Option.contains(restUntil, each.releaseAt)) yield* each.hold(each.releaseAt)
+            yield* armQuiet(sessionID, each.releaseAt)
+          }
+          const ready = kept.filter((each) => each.releaseAt <= now)
+          for (const each of ready.toSorted((left, right) => left.tick - right.tick)) yield* each.send
+        })
 
       /** A monitor's one check, run outside its row's run: its output kept on the monitor, and its condition, once met, claimed. */
       const checkOnce = (id: string) =>
@@ -1680,9 +1817,31 @@ export const layer = (config: Config) =>
           }).pipe(Effect.catchCause((again) => Effect.logError("wake: an alarm whose fire did not finish could not be owed again", { id: alarm.id, cause: Cause.pretty(again) }))),
         )
 
+      /** Whether the alarm goes alone and would start a turn over the rest: a session of its own, or one that is idle. Its row then runs again at the release. */
+      const aloneKept = (alarm: Alarm) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis
+          const starts = Predicate.isNotUndefined(alarm.newSession)
+          if (!starts && Predicate.isUndefined(alarm.firing)) return false
+          const until = heldUntil(alarm.dueAt, now)
+          if (Option.isNone(until) || alarm.dueAt > now) return false
+          if (!starts && (alarm.mode !== "wake" || (yield* busyIn(alarm.sessionID)))) return false
+          yield* rowAgain(alarm, until.value)
+          return true
+        })
+
+      /** Whether the alarm goes with what the rest keeps for its session: in a batch already, or due now in an idle one. */
+      const batchKept = (alarm: Alarm, now: number) =>
+        Effect.gen(function* () {
+          if (Predicate.isNotUndefined(alarm.newSession) || Predicate.isNotUndefined(alarm.firing)) return false
+          if ((yield* store.batches).some((batch) => batch.members.some((member) => member.id === alarm.id))) return true
+          return alarm.mode === "wake" && Option.isSome(heldUntil(alarm.dueAt, now)) && !(yield* busyIn(alarm.sessionID))
+        })
+
       /** An alarm's row ran: one that starts a session, or whose fire was recorded before, goes alone; any other claims its session's batch. */
       const fireRow = (alarm: Alarm, row: string) =>
         Effect.gen(function* () {
+          if (yield* aloneKept(alarm)) return "held over the Sabbath"
           if (Predicate.isNotUndefined(alarm.newSession) || Predicate.isNotUndefined(alarm.firing)) {
             const alone = Effect.gen(function* () {
               const fired = yield* fire(alarm.id, alarmFire, false)
@@ -2293,6 +2452,12 @@ export const layer = (config: Config) =>
               yield* arm(entry, true)
               return { outcome: "pending" as const }
             }
+            if (yield* aloneKept(entry)) return { outcome: "pending" as const }
+            if (yield* batchKept(entry, now)) {
+              yield* claimDue(entry.sessionID, false)
+              if (yield* batchKept(entry, now)) return { outcome: "pending" as const }
+              return { outcome: "fired" as const }
+            }
             yield* disarm(id)
             const fired = yield* fire(id, alarmFire, true)
             const after = yield* store.read(id)
@@ -2307,6 +2472,8 @@ export const layer = (config: Config) =>
           const ids = yield* store.ids
           const entries = yield* store.entries
           const own = entries.filter((entry) => entry.directory === config.directory)
+          // Before anything reconciles them, so what the rest kept goes in the order it came due.
+          yield* gatherEnds(own.filter((entry) => entry.kind === "job"))
           for (const entry of own) yield* (entry.kind === "job" ? follow(entry.id) : arm(entry))
           yield* resumeOwed(entries, own)
           yield* reconcileRows(own)
