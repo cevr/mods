@@ -21,11 +21,12 @@
  *                 whatever runs later;
  *   SendInTurn    a running turn receives what comes due at once, and only that: what is kept stays kept;
  *   Crash / Start the server stops and starts at any point of the rest, its last minute and after it; what is
- *                 kept survives, and a start keeps what came in the rest while no server ran before it sends anything;
+ *                 kept survives, and a start keeps what came in the rest while no server ran before it sends anything,
+ *                 also where a turn runs by then: only what comes after the start goes to that turn;
  *   EndCame       a job's runner records its exit, whether or not a server runs;
  *   SendEnd       its letter goes: at once outside the rest or while a turn runs, else after ReleaseDue, once
- *                 nothing that came before it in the rest is still open; a kept one never before ReleaseDue. A stop before SettleEnd sends it again under
- *                 the same id, of which the session's inbox keeps one;
+ *                 nothing that came before it in the rest is still open; a kept one never before ReleaseDue.
+ *                 A stop before SettleEnd sends it again under the same id, of which the session's inbox keeps one;
  *   TakeEnd       the owner's turn reads a kept end itself (`job wait`): no letter follows;
  *   TurnEnd       the turn the owner's message started ends;
  *   RepeatTick    a time of the repeating alarm comes;
@@ -48,6 +49,7 @@
  *   "holdInTurn"   a running turn's new wake joins the kept one (round 1's fault)
  *   "takeKept"     a running turn's new wake takes the kept one with it
  *   "startSends"   a server that starts in the minute before the release sends the wakes it finds due (round 1's fault)
+ *   "startInTurn"  a server that starts while a turn runs keeps the ends it finds but sends the wakes (round 2's fault)
  *   "endsFirst"    a server that starts after the release sends the ends it gathered before the wakes it finds due (the same)
  *   "firePerMiss"  the repeating alarm fires once for each time it missed
  *
@@ -71,18 +73,19 @@ VARIABLES phase, up, changed, open, reported, inbox, ownerMsg, ownerSeen,
           endSent,   \* ... whose letter is in the inbox
           copies,    \* how often each end reached the session, by letter or by the owner's turn
           rested,    \* what came in the rest, in the order it came
-          told,      \* what of it was sent after the rest, in the order it went (a wake by its first change)
+          told,      \* what of it was sent after the rest, or though a start had found it, in the order it went (a wake by its first change)
           ticks,     \* the repeating alarm's times that came
           next,      \* the time it is next due
           lastRest,  \* the last of its times before the release
           late,      \* its fires after the rest for a time up to lastRest
           kept,      \* what is kept to the release
-          heldInTurn \* something that came beside a running turn was kept
+          heldInTurn, \* something that came beside a running turn was kept
+          found      \* the changes that came in the rest before the server's last start, and were not sent by then
 
 endVars == <<ended, endOpen, endSent, copies>>
 orderVars == <<rested, told>>
 repeatVars == <<ticks, next, lastRest, late>>
-holdVars == <<kept, heldInTurn>>
+holdVars == <<kept, heldInTurn, found>>
 wakeVars == <<phase, up, changed, open, reported, inbox, ownerMsg, ownerSeen,
               earlyRelease, wakeCount, batches, emptyWakes>>
 vars == <<wakeVars, wokeInRest, turn, endVars, orderVars, repeatVars, holdVars>>
@@ -127,6 +130,7 @@ TypeOK ==
   /\ late \in 0..Ticks
   /\ kept \subseteq Changes \cup Ends
   /\ heldInTurn \in BOOLEAN
+  /\ found \subseteq Changes
 
 Init ==
   /\ phase = 0
@@ -155,11 +159,13 @@ Init ==
   /\ late = 0
   /\ kept = {}
   /\ heldInTurn = FALSE
+  /\ found = {}
 
 Change(c) ==
   /\ c \in Changes
   /\ ~Repeats
   /\ ~(c \in changed)
+  /\ c = "c2" => "c1" \in changed \* the two differ only by name: one order stands for both
   /\ changed' = changed \cup {c}
   /\ open' = open \cup {c}
   /\ UNCHANGED <<phase, up, reported, inbox, ownerMsg, ownerSeen, wokeInRest, earlyRelease, wakeCount, batches, emptyWakes>>
@@ -228,7 +234,7 @@ Release ==
   /\ TellWake
   /\ UNCHANGED <<rested, turn, endVars, repeatVars>>
   /\ kept' = kept \ open
-  /\ UNCHANGED heldInTurn
+  /\ UNCHANGED <<heldInTurn, found>>
 
 ReleaseEarly ==
   /\ up
@@ -239,7 +245,7 @@ ReleaseEarly ==
   /\ UNCHANGED <<phase, up, changed, ownerMsg, ownerSeen, wokeInRest, emptyWakes>>
   /\ UNCHANGED <<orderVars, turn, endVars, repeatVars>>
   /\ kept' = kept \ open
-  /\ UNCHANGED heldInTurn
+  /\ UNCHANGED <<heldInTurn, found>>
 
 TickNormal ==
   /\ up
@@ -249,7 +255,7 @@ TickNormal ==
   /\ IF phase = 3 THEN TellWake ELSE told' = told
   /\ UNCHANGED <<rested, turn, endVars, repeatVars>>
   /\ kept' = kept \ open
-  /\ UNCHANGED heldInTurn
+  /\ UNCHANGED <<heldInTurn, found>>
 
 \* An end is kept by the same rule as a wake; a turn that runs is where nothing new is kept.
 Hold(x) ==
@@ -259,7 +265,14 @@ Hold(x) ==
   /\ ~turn \/ (Mutant = "holdInTurn" /\ x \in open /\ kept # {})
   /\ kept' = kept \cup {x}
   /\ heldInTurn' = (heldInTurn \/ turn)
-  /\ UNCHANGED <<wakeVars, wokeInRest, turn, endVars, orderVars, repeatVars>>
+  /\ UNCHANGED <<found, wakeVars, wokeInRest, turn, endVars, orderVars, repeatVars>>
+
+\* A wake sent before the release is placed too where a start had found what it tells: that was to go in due order.
+TellFirst(mine) ==
+  IF mine = {} THEN told' = told
+  ELSE \E c \in mine :
+         /\ \A d \in mine : At(c) <= At(d)
+         /\ told' = Append(told, c)
 
 SendInTurn ==
   LET fresh == IF Mutant = "takeKept" THEN open ELSE open \ kept IN
@@ -274,7 +287,8 @@ SendInTurn ==
   /\ open' = open \ fresh
   /\ kept' = kept \ fresh
   /\ earlyRelease' = (earlyRelease \/ fresh \cap kept # {})
-  /\ UNCHANGED <<phase, up, changed, ownerMsg, ownerSeen, emptyWakes, heldInTurn, wokeInRest, turn, endVars, orderVars, repeatVars>>
+  /\ UNCHANGED <<phase, up, changed, ownerMsg, ownerSeen, emptyWakes, heldInTurn, found, wokeInRest, turn, endVars, rested, repeatVars>>
+  /\ TellFirst(fresh \cap found)
 
 \* The mutant's start in the minute before the release: what no batch holds goes now.
 StartSends ==
@@ -322,7 +336,7 @@ TickWakeInRest ==
   /\ UNCHANGED <<phase, up, changed, ownerMsg, ownerSeen, earlyRelease, emptyWakes>>
   /\ UNCHANGED <<orderVars, turn, endVars, repeatVars>>
   /\ kept' = kept \ open
-  /\ UNCHANGED heldInTurn
+  /\ UNCHANGED <<heldInTurn, found>>
 
 TickDropInRest ==
   /\ up
@@ -343,14 +357,17 @@ Crash ==
   /\ endOpen' = IF Mutant = "volatile" THEN {} ELSE endOpen
   /\ UNCHANGED <<ended, endSent, copies, orderVars, repeatVars>>
   /\ kept' = IF Mutant = "volatile" THEN {} ELSE kept
-  /\ UNCHANGED heldInTurn
+  /\ UNCHANGED <<heldInTurn, found>>
 
 Start ==
   /\ ~up
   /\ up' = TRUE
   /\ UNCHANGED <<phase, changed, open, reported, inbox, ownerMsg, ownerSeen, wokeInRest, earlyRelease, wakeCount, batches, emptyWakes>>
   /\ UNCHANGED <<turn, endVars, orderVars, repeatVars>>
-  /\ kept' = IF Mutant \in {"startSends", "endsFirst"} THEN kept ELSE kept \cup Waiting
+  /\ kept' = CASE Mutant \in {"startSends", "endsFirst"} -> kept
+               [] Mutant = "startInTurn" /\ turn -> kept \cup (Waiting \cap Ends)
+               [] OTHER -> kept \cup Waiting
+  /\ found' = Waiting \cap Changes
   /\ UNCHANGED heldInTurn
 
 OsJobInRest(c) ==
@@ -403,7 +420,7 @@ SendEnd(j) ==
   /\ wokeInRest' = (wokeInRest \/ (phase = 1 /\ ~turn))
   /\ UNCHANGED <<wakeVars, turn, ended, endOpen, rested, repeatVars>>
   /\ kept' = kept \ {j}
-  /\ UNCHANGED heldInTurn
+  /\ UNCHANGED <<heldInTurn, found>>
 
 SettleEnd(j) ==
   /\ up
@@ -421,7 +438,7 @@ TakeEnd(j) ==
   /\ endOpen' = IF Mutant = "tellTaken" THEN endOpen ELSE endOpen \ {j}
   /\ UNCHANGED <<wakeVars, wokeInRest, turn, ended, endSent, orderVars, repeatVars>>
   /\ kept' = kept \ {j}
-  /\ UNCHANGED heldInTurn
+  /\ UNCHANGED <<heldInTurn, found>>
 
 RepeatTick ==
   /\ Repeats
