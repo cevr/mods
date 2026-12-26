@@ -315,7 +315,7 @@ describe("the Sabbath's rest (A)", () => {
   }
 
   /** J1, A2, J3 and A4 come due over the rest, a minute apart; the server stops `stopAt` minutes into it and one starts at `startAt`. */
-  const acrossStop = (stopAt: number, startAt: number, first: "start" | "row" | "OS job" = "start") =>
+  const acrossStop = (stopAt: number, startAt: number, first: "start" | "row" | "OS job" = "start", busy = false) =>
     Effect.gen(function* () {
       const w = world("ses_a")
       const before = yield* server(w)
@@ -330,6 +330,7 @@ describe("the Sabbath's rest (A)", () => {
       endAt(w, j1.id, SABBATH + MINUTE)
       endAt(w, j3.id, SABBATH + 3 * MINUTE)
       yield* until(startAt)
+      if (busy) w.sessions.busy.add("ses_a")
       const { model } = yield* server(w)
       if (first === "OS job") yield* model.due(a2.id)
       if (first === "row") yield* settle
@@ -356,6 +357,41 @@ describe("the Sabbath's rest (A)", () => {
   for (const first of ["row", "OS job"] as const) {
     it.effect(`due order holds when an alarm's ${first} comes before the server's start is done`, () => runAt(SABBATH, acrossStop(0.5, SPAN.end + 180 * MINUTE, first)))
   }
+  // "between the two alarms" leaves an alarm kept before the stop, beside later ones.
+  for (const [when, startAt] of starts) {
+    for (const [stopped, stopAt] of [["before the first", 0.5], ["between the two alarms", 2.5]] as const) {
+      for (const first of ["start", "row", "OS job"] as const) {
+        it.effect(`a turn running at a start ${when} receives nothing that came before it until the release, then all in due order (stopped ${stopped}, ${first} first)`, () =>
+          runAt(SABBATH, acrossStop(stopAt, startAt, first, true)))
+      }
+    }
+  }
+
+  it.effect("beside a turn running at the start, only what comes due after it goes at once", () =>
+    runAt(
+      SABBATH,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const before = yield* server(w)
+        const { job } = yield* before.model.job("ses_a", { command: "make late", note: "LATEJOB" })
+        MemoryRunner.running(w.runner, job.id, SABBATH)
+        yield* before.model.wake("ses_a", { afterSeconds: 120, note: "MISSED" })
+        yield* before.model.wake("ses_a", { afterSeconds: 45 * 60, note: "LATE" })
+        yield* until(SABBATH + MINUTE)
+        yield* before.stop
+        yield* until(SABBATH + 30 * MINUTE)
+        w.sessions.busy.add("ses_a")
+        const { model } = yield* server(w)
+        yield* model.start
+        yield* until(SABBATH + 40 * MINUTE)
+        expect(notes(w)).toEqual([])
+        endAt(w, job.id, SABBATH + 41 * MINUTE)
+        yield* until(SABBATH + 50 * MINUTE)
+        expect(notes(w)).toEqual([["LATEJOB"], ["LATE"]])
+        yield* until(RELEASE + 10 * MINUTE)
+        expect(notes(w)).toEqual([["LATEJOB"], ["LATE"], ["MISSED"]])
+      }),
+    ))
 
   it.effect("a kept wake whose send a crash cut short is not joined by another, which would go under an id the inbox has", () =>
     runAt(
