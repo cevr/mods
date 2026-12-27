@@ -17,15 +17,16 @@
  *   Release       the kept changes go as one coalesced wake;
  *   Tick          outside the rest (or after ReleaseDue) a pass reports all open changes
  *                 as one wake, and with none open sends nothing;
- *   Hold          a session with no turn running keeps what came in the rest: it stays kept to the release,
- *                 whatever runs later;
- *   SendInTurn    a running turn receives what comes due at once, and only that: what is kept stays kept;
+ *   Hold          a session with no turn running keeps what is still open in the rest, also what came before it: it
+ *                 stays kept to the release, whatever runs later;
+ *   SendInTurn    a running turn receives what comes due: nothing holds it. The one thing that waits there is a wake
+ *                 that joins the kept one (Hold), as before the rest held job ends;
  *   Crash / Start the server stops and starts at any point of the rest, its last minute and after it; what is
- *                 kept survives, and a start keeps what came in the rest while no server ran before it sends anything,
- *                 also where a turn runs by then: only what comes after the start goes to that turn;
+ *                 kept survives. A start in an idle session keeps what came while no server ran before it sends
+ *                 anything; one beside a running turn keeps nothing more;
  *   EndCame       a job's runner records its exit, whether or not a server runs;
- *   SendEnd       its letter goes: at once outside the rest or while a turn runs, else after ReleaseDue, once
- *                 nothing that came before it in the rest is still open; a kept one never before ReleaseDue.
+ *   SendEnd       its letter goes: at once outside the rest or while a turn runs; a kept one after ReleaseDue, once
+ *                 nothing kept that came before it is still open.
  *                 A stop before SettleEnd sends it again under the same id, of which the session's inbox keeps one;
  *   TakeEnd       the owner's turn reads a kept end itself (`job wait`): no letter follows;
  *   TurnEnd       the turn the owner's message started ends;
@@ -46,12 +47,10 @@
  *   "anyOrder"     the kept wake and the kept ends each go on their own timer
  *   "newId"        an end sent again after a stop goes under a new id
  *   "tellTaken"    an end the owner's turn took goes as a letter too
- *   "holdInTurn"   a running turn's new wake joins the kept one (round 1's fault)
  *   "takeKept"     a running turn's new wake takes the kept one with it
  *   "startSends"   a server that starts in the minute before the release sends the wakes it finds due (round 1's fault)
- *   "startInTurn"  a server that starts while a turn runs keeps the ends it finds but sends the wakes (round 2's fault)
- *   "startHoldsOld" a server that starts in the rest while a turn runs keeps an end from before the rest too (round 3's fault)
- *   "endsFirst"    a server that starts after the release sends the ends it gathered before the wakes it finds due (the same)
+ *   "endsFirst"    the kept ends go before the kept wakes (the same)
+ *   "forgetEnds"   a stop forgets which ends were kept, and a start after the release sends them in any place (round 4's fault)
  *   "firePerMiss"  the repeating alarm fires once for each time it missed
  *
  * Check: bun scripts/spec.ts mods/wake/QuietRest.tla
@@ -73,20 +72,19 @@ VARIABLES phase, up, changed, open, reported, inbox, ownerMsg, ownerSeen,
           endOpen,   \* ... whose end is not settled yet
           endSent,   \* ... whose letter is in the inbox
           copies,    \* how often each end reached the session, by letter or by the owner's turn
-          rested,    \* what came in the rest, in the order it came
-          told,      \* what of it was sent after the rest, or though a start had found it, in the order it went (a wake by its first change)
+          rested,    \* what came before the rest ended, in the order it came
+          told,      \* what had been kept and was sent, in the order it went (a wake by its first change)
           ticks,     \* the repeating alarm's times that came
           next,      \* the time it is next due
           lastRest,  \* the last of its times before the release
           late,      \* its fires after the rest for a time up to lastRest
           kept,      \* what is kept to the release
-          heldInTurn, \* something that came beside a running turn was kept
-          found      \* the changes that came in the rest before the server's last start, and were not sent by then
+          held       \* what was ever kept, but for what a start after the release first kept once a later one had gone
 
 endVars == <<ended, endOpen, endSent, copies>>
 orderVars == <<rested, told>>
 repeatVars == <<ticks, next, lastRest, late>>
-holdVars == <<kept, heldInTurn, found>>
+holdVars == <<kept, held>>
 wakeVars == <<phase, up, changed, open, reported, inbox, ownerMsg, ownerSeen,
               earlyRelease, wakeCount, batches, emptyWakes>>
 vars == <<wakeVars, wokeInRest, turn, endVars, orderVars, repeatVars, holdVars>>
@@ -97,12 +95,14 @@ Ends == {"j1"}
 Ticks == 2
 
 Range(s) == {s[i] : i \in 1..Len(s)}
-\* The place of `x` in what came in the rest; 0 for what did not.
+\* The place of `x` in what came before the rest ended; 0 for what did not.
 At(x) == IF x \in Range(rested) THEN CHOOSE i \in 1..Len(rested) : rested[i] = x ELSE 0
-\* What came in the rest and is still to be sent.
+\* What came before the rest ended and is still to be sent.
 Waiting == {x \in Range(rested) : x \in open \/ (x \in endOpen /\ ~(x \in endSent))}
-IsFirst(x) == \A y \in Waiting : At(x) <= At(y)
-Came(x) == rested' = IF phase = 1 THEN Append(rested, x) ELSE rested
+IsFirst(x) == \A y \in Waiting \cap kept : At(x) <= At(y)
+\* An idle session's server keeps what is open at once: nothing is left unkept when the rest moves on.
+AllKept == (up /\ ~turn) => Waiting \subseteq kept
+Came(x) == rested' = IF phase \in {0, 1} THEN Append(rested, x) ELSE rested
 
 TypeOK ==
   /\ phase \in 0..3
@@ -130,8 +130,7 @@ TypeOK ==
   /\ lastRest \in 0..Ticks
   /\ late \in 0..Ticks
   /\ kept \subseteq Changes \cup Ends
-  /\ heldInTurn \in BOOLEAN
-  /\ found \subseteq Changes
+  /\ held \subseteq Changes \cup Ends
 
 Init ==
   /\ phase = 0
@@ -159,8 +158,7 @@ Init ==
   /\ lastRest = 0
   /\ late = 0
   /\ kept = {}
-  /\ heldInTurn = FALSE
-  /\ found = {}
+  /\ held = {}
 
 Change(c) ==
   /\ c \in Changes
@@ -193,6 +191,7 @@ RestStart ==
 
 RestEnd ==
   /\ phase = 1
+  /\ AllKept
   /\ phase' = 2
   /\ UNCHANGED <<up, changed, open, reported, inbox, ownerMsg, ownerSeen, wokeInRest, earlyRelease, wakeCount, batches, emptyWakes>>
   /\ UNCHANGED <<turn, endVars, orderVars, repeatVars>>
@@ -200,6 +199,7 @@ RestEnd ==
 
 ReleaseDue ==
   /\ phase = 2
+  /\ AllKept
   /\ phase' = 3
   /\ UNCHANGED <<up, changed, open, reported, inbox, ownerMsg, ownerSeen, wokeInRest, earlyRelease, wakeCount, batches, emptyWakes>>
   /\ lastRest' = ticks
@@ -218,9 +218,9 @@ Send ==
   /\ reported' = reported \cup open
   /\ open' = {}
 
-\* The wake takes its place by the first of its changes that came in the rest: nothing that came before it still waits.
+\* The kept wake takes its place by the first of its changes: nothing kept that came before it still waits.
 TellWake ==
-  LET mine == open \cap Range(rested) IN
+  LET mine == open \cap kept \cap held IN
   IF mine = {} THEN told' = told
   ELSE \E c \in mine :
          /\ \A d \in mine : At(c) <= At(d)
@@ -235,7 +235,7 @@ Release ==
   /\ TellWake
   /\ UNCHANGED <<rested, turn, endVars, repeatVars>>
   /\ kept' = kept \ open
-  /\ UNCHANGED <<heldInTurn, found>>
+  /\ UNCHANGED held
 
 ReleaseEarly ==
   /\ up
@@ -246,7 +246,7 @@ ReleaseEarly ==
   /\ UNCHANGED <<phase, up, changed, ownerMsg, ownerSeen, wokeInRest, emptyWakes>>
   /\ UNCHANGED <<orderVars, turn, endVars, repeatVars>>
   /\ kept' = kept \ open
-  /\ UNCHANGED <<heldInTurn, found>>
+  /\ UNCHANGED held
 
 TickNormal ==
   /\ up
@@ -256,24 +256,17 @@ TickNormal ==
   /\ IF phase = 3 THEN TellWake ELSE told' = told
   /\ UNCHANGED <<rested, turn, endVars, repeatVars>>
   /\ kept' = kept \ open
-  /\ UNCHANGED <<heldInTurn, found>>
+  /\ UNCHANGED held
 
-\* An end is kept by the same rule as a wake; a turn that runs is where nothing new is kept.
+\* An end is kept by the same rule as a wake: beside a running turn nothing is, but a wake that joins the kept one.
 Hold(x) ==
   /\ up
   /\ phase \in {1, 2}
   /\ x \in Waiting \ kept
-  /\ ~turn \/ (Mutant = "holdInTurn" /\ x \in open /\ kept # {})
+  /\ ~turn \/ (x \in open /\ kept \cap open # {})
   /\ kept' = kept \cup {x}
-  /\ heldInTurn' = (heldInTurn \/ turn)
-  /\ UNCHANGED <<found, wakeVars, wokeInRest, turn, endVars, orderVars, repeatVars>>
-
-\* A wake sent before the release is placed too where a start had found what it tells: that was to go in due order.
-TellFirst(mine) ==
-  IF mine = {} THEN told' = told
-  ELSE \E c \in mine :
-         /\ \A d \in mine : At(c) <= At(d)
-         /\ told' = Append(told, c)
+  /\ held' = held \cup {x}
+  /\ UNCHANGED <<wakeVars, wokeInRest, turn, endVars, orderVars, repeatVars>>
 
 SendInTurn ==
   LET fresh == IF Mutant = "takeKept" THEN open ELSE open \ kept IN
@@ -288,8 +281,7 @@ SendInTurn ==
   /\ open' = open \ fresh
   /\ kept' = kept \ fresh
   /\ earlyRelease' = (earlyRelease \/ fresh \cap kept # {})
-  /\ UNCHANGED <<phase, up, changed, ownerMsg, ownerSeen, emptyWakes, heldInTurn, found, wokeInRest, turn, endVars, rested, repeatVars>>
-  /\ TellFirst(fresh \cap found)
+  /\ UNCHANGED <<phase, up, changed, ownerMsg, ownerSeen, emptyWakes, held, wokeInRest, turn, endVars, orderVars, repeatVars>>
 
 \* The mutant's start in the minute before the release: what no batch holds goes now.
 StartSends ==
@@ -337,7 +329,7 @@ TickWakeInRest ==
   /\ UNCHANGED <<phase, up, changed, ownerMsg, ownerSeen, earlyRelease, emptyWakes>>
   /\ UNCHANGED <<orderVars, turn, endVars, repeatVars>>
   /\ kept' = kept \ open
-  /\ UNCHANGED <<heldInTurn, found>>
+  /\ UNCHANGED held
 
 TickDropInRest ==
   /\ up
@@ -357,24 +349,22 @@ Crash ==
   /\ turn' = FALSE
   /\ endOpen' = IF Mutant = "volatile" THEN {} ELSE endOpen
   /\ UNCHANGED <<ended, endSent, copies, orderVars, repeatVars>>
-  /\ kept' = IF Mutant = "volatile" THEN {} ELSE kept
-  /\ UNCHANGED <<heldInTurn, found>>
-
-\* Ends from before the rest, not sent yet.
-OldEnds == {j \in endOpen : ~(j \in endSent) /\ At(j) = 0}
+  /\ kept' = CASE Mutant = "volatile" -> {}
+               [] Mutant = "forgetEnds" -> kept \ Ends
+               [] OTHER -> kept
+  /\ UNCHANGED held
 
 Start ==
   /\ ~up
   /\ up' = TRUE
   /\ UNCHANGED <<phase, changed, open, reported, inbox, ownerMsg, ownerSeen, wokeInRest, earlyRelease, wakeCount, batches, emptyWakes>>
   /\ UNCHANGED <<turn, endVars, orderVars, repeatVars>>
-  /\ kept' = CASE Mutant \in {"startSends", "endsFirst"} -> kept
-               [] Mutant = "startInTurn" /\ turn -> kept \cup (Waiting \cap Ends)
-               [] Mutant = "startHoldsOld" /\ turn /\ phase \in {1, 2} -> kept \cup Waiting \cup OldEnds
-               [] OTHER -> kept \cup Waiting
-  /\ found' = Waiting \cap Changes
-  \* What came before the rest is not the rest's: a start keeps none of it from a turn that runs.
-  /\ heldInTurn' = (heldInTurn \/ (turn /\ (kept' \ (kept \cup Range(rested))) # {}))
+  /\ LET gathers == CASE turn \/ (Mutant = "forgetEnds" /\ phase = 3) -> {}
+                       [] Mutant = "startSends" -> Waiting \cap Ends
+                       [] OTHER -> Waiting
+         new == IF phase = 0 THEN {} ELSE gathers
+     IN /\ kept' = kept \cup new
+        /\ held' = held \cup {x \in new : \A i \in 1..Len(told) : At(told[i]) < At(x)}
 
 OsJobInRest(c) ==
   /\ up
@@ -411,9 +401,10 @@ MayGo(j) ==
   \/ phase = 2 /\ ~(j \in kept) /\ (turn \/ ~(j \in Range(rested)))
   \/ phase = 3 /\ \/ ~(j \in Range(rested))
                   \/ j \in endSent
+                  \/ ~(j \in kept)
                   \/ IsFirst(j)
                   \/ Mutant = "anyOrder"
-                  \/ Mutant = "endsFirst" /\ \A y \in Waiting \cap (kept \cup Ends) : At(j) <= At(y)
+                  \/ Mutant = "endsFirst" /\ \A y \in Waiting \cap kept \cap Ends : At(j) <= At(y)
 
 SendEnd(j) ==
   /\ up
@@ -422,11 +413,11 @@ SendEnd(j) ==
   /\ copies[j] < 2
   /\ endSent' = endSent \cup {j}
   /\ copies' = [copies EXCEPT ![j] = IF j \in endSent /\ Mutant # "newId" THEN @ ELSE @ + 1]
-  /\ told' = IF phase = 3 /\ j \in Range(rested) /\ ~(j \in endSent) THEN Append(told, j) ELSE told
+  /\ told' = IF phase = 3 /\ j \in held /\ copies[j] = 0 THEN Append(told, j) ELSE told
   /\ wokeInRest' = (wokeInRest \/ (phase = 1 /\ ~turn))
   /\ UNCHANGED <<wakeVars, turn, ended, endOpen, rested, repeatVars>>
   /\ kept' = kept \ {j}
-  /\ UNCHANGED <<heldInTurn, found>>
+  /\ UNCHANGED held
 
 SettleEnd(j) ==
   /\ up
@@ -444,7 +435,7 @@ TakeEnd(j) ==
   /\ endOpen' = IF Mutant = "tellTaken" THEN endOpen ELSE endOpen \ {j}
   /\ UNCHANGED <<wakeVars, wokeInRest, turn, ended, endSent, orderVars, repeatVars>>
   /\ kept' = kept \ {j}
-  /\ UNCHANGED <<heldInTurn, found>>
+  /\ UNCHANGED held
 
 RepeatTick ==
   /\ Repeats
@@ -493,9 +484,6 @@ NoWakeInRest == ~wokeInRest
 
 \* Kept wakes fire at rest end + a minute, never before.
 NotBeforeRelease == ~earlyRelease
-
-\* A running turn receives at once what comes due beside it, whatever is kept.
-TurnReceives == ~heldInTurn
 
 \* One wake per send: changes open together arrive in one message.
 CoalescedOneWake == wakeCount <= batches
