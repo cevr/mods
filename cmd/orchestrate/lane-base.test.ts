@@ -11,6 +11,7 @@ import { Array as Arr, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
+import * as HostKeepTest from "@dotfiles/opencode-orchestrate/memory/host-keep"
 import * as GitMainLine from "@dotfiles/opencode-orchestrate/git/main-line"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import * as ModelsTest from "@dotfiles/opencode-orchestrate/memory/models"
@@ -163,6 +164,7 @@ const bootInBase = (base: string, lanesRoot: string) =>
           OpenCodeSteer.tellLayer(() => Effect.void),
           SkillTest.skill({ history: [] }),
           FleetTest.layer([]),
+          HostKeepTest.layer(),
           GitMainLine.layer,
           WorkGitTest.layer(WorkGitTest.world()),
         ),

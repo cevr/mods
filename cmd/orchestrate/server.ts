@@ -203,6 +203,7 @@ import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
 import * as HeldNotices from "@dotfiles/opencode-orchestrate/opencode/held-notices"
 import * as SessionsHere from "@dotfiles/opencode-orchestrate/opencode/sessions-here"
+import * as HostKeepLive from "@dotfiles/opencode-orchestrate/opencode/host-keep"
 import * as LatchesLive from "@dotfiles/opencode-orchestrate/opencode/latches"
 import * as ModelsLive from "@dotfiles/opencode-orchestrate/opencode/models"
 import * as PoolPaceLive from "@dotfiles/opencode-orchestrate/opencode/pool-pace"
@@ -283,6 +284,7 @@ import {
   RunDocs,
   type LedgerUnavailable,
   type Fleet,
+  HostKeep,
   Runs,
   Sessions,
   type Skill,
@@ -406,6 +408,7 @@ export type Externals =
   | CallLog
   | Sessions
   | Models
+  | HostKeep
   | PoolPace
   | CodexAdmission
   | Latches
@@ -428,6 +431,8 @@ type SessionID = Parameters<Plugin.Context["session"]["get"]>[0]["sessionID"]
 const SESSIONS_IN_LANE = 20
 /** A lane's path as the host's session list takes a directory, branded here: a value import of `@opencode/schema` stops the plugin loading in a copy of the tree (mods/queue/opencode/host.ts). */
 const LaneDirectory = Schema.String.check(Schema.isStartingWith("/")).pipe(Schema.brand("AbsolutePath"))
+/** A session id as the host brands it, for the reads the plugin makes of one session. */
+const HostSessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 type SyntheticInput = Parameters<Plugin.Context["session"]["synthetic"]>[0]
 type HostSession = Effect.Success<ReturnType<Plugin.Context["session"]["get"]>>
 /** What the guard reads of the host's session record. */
@@ -455,7 +460,7 @@ export const stepSessionOf = (session: StepHostSession): SessionsLive.Session =>
 })
 
 /** The outside systems the filesystem and processes provide: the files the plugin keeps, git, the scripts it runs. */
-export type Kept = CallLog | CodexAdmission | StepLog | Skill | Fleet | MainLine | WorkGit
+export type Kept = CallLog | CodexAdmission | StepLog | Skill | Fleet | MainLine | WorkGit | HostKeep
 
 /**
  * Whether a session works: it runs a turn (its newest start is after its last end) or keeps background work of its
@@ -532,6 +537,16 @@ export const live = (ctx: Plugin.Context, options: Options, start: LatchesLive.S
       CallLogLive.layer,
       CodexAdmissionLive.layer(options.codex === false ? CODEX_BUDGET : options.codex.script),
       StepLogLive.layer,
+      HostKeepLive.layer({
+        session: (sessionID) =>
+          ctx.session.get({ sessionID: HostSessionID.make(sessionID) }).pipe(
+            Effect.map((session) => ({ directory: session.location.directory, projectID: session.projectID })),
+          ),
+        channel: ctx.app.channel,
+        consoleActive: ctx.integration.connection.active("opencode").pipe(
+          Effect.map((connection) => Option.isSome(Option.fromUndefinedOr(connection))),
+        ),
+      }),
       SkillLive.layer(options.skill),
       GitFleet.layer(Option.fromNullishOr(options.fleet)),
       GitLanes.layer,
@@ -1015,6 +1030,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       const orchestrate = Context.get(services, Model.Orchestrate)
       const verdicts = Context.get(services, Model.Verdicts)
       const idleRoots = Context.get(services, Model.IdleRoots)
+      const hostKeep = Context.get(services, HostKeep)
       const scope = yield* Effect.scope
       const fork = forkTask(scope)
       const sequencer = yield* makeSequencer(ctx)
@@ -2020,8 +2036,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         }
         return ""
       }
-      /** The keepID the host picks for a view without one: its newest messages within 15k tokens (core session/compaction.ts splitConversation). */
-      const hostTailFrom = (messages: ReadonlyArray<SessionMessage.Info>): Option.Option<string> => {
+      /** The keepID the host picks for a view without one: its newest messages within the host's keep.tokens (core session/compaction.ts splitConversation). */
+      const hostTailFrom = (messages: ReadonlyArray<SessionMessage.Info>, keepTokens: number): Option.Option<string> => {
         const entries = messages.flatMap((message) => {
           const text = shownText(message)
           if (text.length === 0) return []
@@ -2033,7 +2049,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           const entry = Arr.get(entries, state.start - 1)
           if (Option.isNone(entry)) break
           const size = Math.max(0, Math.round(entry.value.text.length / 4)) + 1
-          if (state.used + size > KeptRange.KEEP_TOKENS) break
+          if (state.used + size > keepTokens) break
           state.used += size
           state.start -= 1
         }
@@ -2058,16 +2074,31 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         if (!continued) return Option.none()
         return Option.map(Arr.get(entries, 0), (entry) => entry.message.id)
       }
-      /** Where the kept tail starts in the session's messages: the view's keepID or the host's, or past the end when none is kept. */
-      const keptStartOf = (messages: ReadonlyArray<SessionMessage.Info>, keepID: Option.Option<string>): number =>
-        Option.match(Option.orElse(keepID, () => hostTailFrom(messages)), {
-          onNone: () => messages.length,
-          onSome: (id) => {
-            if (id === KeptRange.KEEPS_NONE) return messages.length
-            const at = messages.findIndex((message) => message.id === id)
-            if (at < 0) return messages.length
-            return at
-          },
+      /** Where a kept pick (a view's keepID, or the host's pick) starts in the session's messages; past the end when none is kept. */
+      const keptAt = (messages: ReadonlyArray<SessionMessage.Info>, id: string): number => {
+        if (id === KeptRange.KEEPS_NONE) return messages.length
+        const at = messages.findIndex((message) => message.id === id)
+        if (at < 0) return messages.length
+        return at
+      }
+      /**
+       * Where the kept tail starts in the session's messages: the view's keepID, or the host's own pick within its
+       * keep.tokens; none when the host's keep is unknown and the host must pick.
+       */
+      const keptStartOf = (
+        messages: ReadonlyArray<SessionMessage.Info>,
+        keepID: Option.Option<string>,
+        hostKeep: Option.Option<number>,
+      ): Option.Option<number> =>
+        Option.match(keepID, {
+          onSome: (id) => Option.some(keptAt(messages, id)),
+          onNone: () =>
+            Option.map(hostKeep, (tokens) =>
+              Option.match(hostTailFrom(messages, tokens), {
+                onNone: () => messages.length,
+                onSome: (id) => keptAt(messages, id),
+              }),
+            ),
         })
       /** The His turns section of a checkpoint, where his words are carried. */
       const hisTurnsBlock = (summary: string): string => {
@@ -2100,10 +2131,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         messages: ReadonlyArray<SessionMessage.Info>,
         summary: string,
         keepID: Option.Option<string>,
+        hostKeep: Option.Option<number>,
       ): Option.Option<CheckpointWay.OwnerFoldBlock> => {
         const cut = messages.findLastIndex((message) => message.type === "compaction" && message.status === "completed")
         const owners = messages.slice(cut + 1).filter((message): message is SessionMessage.User => message.type === "user")
-        const start = keptStartOf(messages, keepID)
+        const startOption = keptStartOf(messages, keepID, hostKeep)
+        if (Option.isNone(startOption)) return Option.some("kept-tail-unknown")
+        const start = startOption.value
         const block = hisTurnsBlock(summary)
         const inTail = (message: SessionMessage.User) => messages.indexOf(message) >= start
         const carried = (message: SessionMessage.User) =>
@@ -2256,12 +2290,25 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             [derivedCheckpoint(sessionID, own), keptOf(sessionID, sent), Effect.result(readMessages)],
             { concurrency: "unbounded" },
           )
-          const block = Result.match(read, {
-            onFailure: (): Option.Option<CheckpointWay.OwnerFoldBlock> => Option.some("owner-words-over-bound"),
+          const block = yield* Result.match(read, {
+            onFailure: () => Effect.succeed(Option.some<CheckpointWay.OwnerFoldBlock>("owner-words-over-bound")),
             onSuccess: (messages) =>
               Option.match(messages, {
-                onNone: () => Option.some<CheckpointWay.OwnerFoldBlock>("owner-words-over-bound"),
-                onSome: (answered) => ownerFoldBlockOf(sessionID, answered, summary, kept),
+                onNone: () => Effect.succeed(Option.some<CheckpointWay.OwnerFoldBlock>("owner-words-over-bound")),
+                onSome: (answered) =>
+                  Option.match(kept, {
+                    onSome: () => Effect.succeed(ownerFoldBlockOf(sessionID, answered, summary, kept, Option.none())),
+                    onNone: () =>
+                      Effect.map(Effect.result(hostKeep.tailTokens(sessionID)), (tail) =>
+                        ownerFoldBlockOf(
+                          sessionID,
+                          answered,
+                          summary,
+                          kept,
+                          Result.match(tail, { onFailure: () => Option.none<number>(), onSuccess: (tokens) => Option.some(tokens) }),
+                        ),
+                      ),
+                  }),
               }),
           })
           const view = Option.match(kept, {

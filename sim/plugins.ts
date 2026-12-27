@@ -30,6 +30,7 @@ import { Checks } from "@dotfiles/opencode-wake/service"
 import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
+import * as HostKeepTest from "@dotfiles/opencode-orchestrate/memory/host-keep"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
@@ -111,6 +112,8 @@ export interface OrchestrateDoubles {
   readonly docs?: RunDocsTest.Store
   /** The lanes' heads against the default branch, their activity and the processes in them (memory/work-git.ts); all on main by default. */
   readonly workGit?: WorkGitTest.World
+  /** The host's compaction keep.tokens for a session (memory/host-keep.ts); the host's 15,000 when not named. */
+  readonly hostKeep?: HostKeepTest.TailTokens
 }
 
 /**
@@ -142,6 +145,7 @@ export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLay
       hosted(ctx, start),
       teedCallLog(lines),
       CodexAdmissionTest.layer((model, role) => Option.getOrUndefined((doubles.codex ?? (() => Option.none()))(model, role))),
+      HostKeepTest.layer(doubles.hostKeep),
       LedgerStepLog.layer,
       SkillTest.skill({ history: [] }),
       FleetTest.layer(doubles.fleet ?? []),

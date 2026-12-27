@@ -246,8 +246,8 @@ export const expiredFor = (life: { readonly startedAt: number; readonly ttlMs: n
  */
 export const COLD_TOKENS = SUMMARY_PROMPT
 
-/** Why a root's derived checkpoint may not replace its transcript at a cold resume: his words or his attachment are not whole. */
-export type OwnerFoldBlock = "owner-words-over-bound" | "owner-attachment-over-bound"
+/** Why a root's derived checkpoint may not replace its transcript at a cold resume: his words or his attachment are not whole, or the host's kept tail could not be known. */
+export type OwnerFoldBlock = "owner-words-over-bound" | "owner-attachment-over-bound" | "kept-tail-unknown"
 
 /** Why a session that receives input sends its transcript as it is. */
 export type ResumeReason = "compacted" | "no-request" | "no-new-work" | "too-small" | "no-cache" | "ttl-unknown" | "warm" | OwnerFoldBlock

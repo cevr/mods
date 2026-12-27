@@ -8,7 +8,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync, realpathSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { Array as Arr, Clock, DateTime, Deferred, Effect, Fiber, FiberSet, Layer, Match, Option, Predicate, Queue, Schema, Stream } from "effect"
+import { Array as Arr, Clock, DateTime, Deferred, Effect, Fiber, FiberSet, Layer, Match, Option, Predicate, Queue, Result, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { RESTART_NOTICE } from "@dotfiles/opencode-orchestrate/restart-hold"
 import { Hold, Phase } from "../../mods/kernel/child-lifecycle.ts"
@@ -20,6 +20,7 @@ import { type CallLine, FAST_AS_ASKED } from "@dotfiles/opencode-orchestrate/cal
 import { KEEP, ROLE_WINDOW, WINDOW } from "@dotfiles/opencode-orchestrate/compaction"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
+import * as HostKeepTest from "@dotfiles/opencode-orchestrate/memory/host-keep"
 import * as ModelsTest from "@dotfiles/opencode-orchestrate/memory/models"
 import * as PoolPaceTest from "@dotfiles/opencode-orchestrate/memory/pool-pace"
 import * as SessionsTest from "@dotfiles/opencode-orchestrate/memory/sessions"
@@ -98,6 +99,8 @@ interface World {
   readonly fleetOutcome?: (asked: FleetTest.Asked) => FleetOutcome
   /** The directories that are checkouts of the fleet's repository; every one when not named. */
   readonly fleetCovers?: (directory: string) => Option.Option<boolean>
+  /** What the host's compaction keep.tokens is for a session; the host's 15,000 when not named. */
+  readonly hostKeep?: HostKeepTest.TailTokens
 }
 
 /** A tool as the host's tool editor hands it out: only what the plugin touches. */
@@ -253,6 +256,7 @@ const start = (options: Record<string, unknown>, world: World = {}) =>
       OpenCodeSteer.tellLayer((input) => (world.refuseNudge === undefined ? Effect.sync(() => void notes.push(input)) : Effect.fail(new Error(world.refuseNudge)))),
       SkillTest.skill(world.skill ?? { history: [] }),
       FleetTest.layer(world.fleet ?? [], world.fleetOutcome, world.fleetCovers),
+      HostKeepTest.layer(world.hostKeep),
       MainLineTest.layer(() => Option.none()),
       WorkGitTest.layer(WorkGitTest.world()),
     )
@@ -453,6 +457,63 @@ describe("the derived checkpoint view a resumed session asks for", () => {
         ])
         const kept = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
         expect(kept.ownerFoldBlock).toBeUndefined()
+      }),
+    ), hangGuard("short-fixture"))
+
+  test("a root's view names the owner's words over the bound against the host's keep.tokens at 4,000, and names none when the kept tail holds them", () =>
+    scenario(
+      Effect.gen(function* () {
+        const ROOT = "ses_root_host_keep_shrink"
+        const LONG = "the owner's words ".repeat(400)
+        const View = Schema.Struct({ summary: Schema.String, keepID: Schema.optionalKey(Schema.String), ownerFoldBlock: Schema.optionalKey(Schema.String) })
+        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { [ROOT]: {} }, hostKeep: () => Result.succeed(4_000) })
+        plugin.contexts.set(ROOT, [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_note", type: "synthetic", text: "the note before" },
+          { id: "msg_owner_long", type: "user", text: LONG },
+          { id: "msg_work", type: "assistant", content: [{ type: "text", text: "long work ".repeat(3_000) }] },
+        ])
+        const cut = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        expect(cut.ownerFoldBlock).toBe("owner-words-over-bound")
+        plugin.contexts.set(ROOT, [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_owner_short", type: "user", text: "keep these few words" },
+        ])
+        const kept = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        expect(kept.ownerFoldBlock).toBeUndefined()
+      }),
+    ), hangGuard("short-fixture"))
+
+  test("a root's view keeps the owner's words with keep.tokens above 15,000 when the host's real tail holds them", () =>
+    scenario(
+      Effect.gen(function* () {
+        const ROOT = "ses_root_host_keep_grow"
+        const LONG = "the owner's words ".repeat(400)
+        const View = Schema.Struct({ summary: Schema.String, keepID: Schema.optionalKey(Schema.String), ownerFoldBlock: Schema.optionalKey(Schema.String) })
+        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { [ROOT]: {} }, hostKeep: () => Result.succeed(20_000) })
+        plugin.contexts.set(ROOT, [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_note", type: "synthetic", text: "the note before" },
+          { id: "msg_owner_long", type: "user", text: LONG },
+          { id: "msg_work", type: "assistant", content: [{ type: "text", text: "long work ".repeat(6_400) }] },
+        ])
+        const kept = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        expect(kept.ownerFoldBlock).toBeUndefined()
+      }),
+    ), hangGuard("short-fixture"))
+
+  test("a root's view names kept-tail-unknown when the host's keep setting cannot be read", () =>
+    scenario(
+      Effect.gen(function* () {
+        const ROOT = "ses_root_host_keep_unknown"
+        const View = Schema.Struct({ summary: Schema.String, keepID: Schema.optionalKey(Schema.String), ownerFoldBlock: Schema.optionalKey(Schema.String) })
+        const plugin = yield* start({ now: WEDNESDAY }, { sessions: { [ROOT]: {} }, hostKeep: () => Result.fail("config unreadable") })
+        plugin.contexts.set(ROOT, [
+          { id: "msg_checkpoint", type: "compaction", status: "completed", summary: "the checkpoint before" },
+          { id: "msg_owner_short", type: "user", text: "keep these few words" },
+        ])
+        const view = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
+        expect(view.ownerFoldBlock).toBe("kept-tail-unknown")
       }),
     ), hangGuard("short-fixture"))
 

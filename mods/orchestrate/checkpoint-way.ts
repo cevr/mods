@@ -40,8 +40,8 @@ export const CHECKPOINT_WAY = {
 /** The question for a session's derived checkpoint. */
 export const ViewQuery = Schema.Struct({ sessionID: Schema.String })
 
-/** Why a derived checkpoint may not replace a root's transcript at a cold resume: his words or his attachment are not whole. */
-export const OwnerFoldBlock = Schema.Literals(["owner-words-over-bound", "owner-attachment-over-bound"])
+/** Why a derived checkpoint may not replace a root's transcript at a cold resume: his words or his attachment are not whole, or the host's kept tail could not be known. */
+export const OwnerFoldBlock = Schema.Literals(["owner-words-over-bound", "owner-attachment-over-bound", "kept-tail-unknown"])
 export type OwnerFoldBlock = typeof OwnerFoldBlock.Type
 
 /**

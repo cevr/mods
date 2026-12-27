@@ -319,6 +319,15 @@
     },
     {
       "files": [
+        "mods/orchestrate/opencode/host-keep.ts"
+      ],
+      "rules": {
+        "effect/noGlobals": "off",
+        "effect/noNodeBuiltinImport": "off"
+      }
+    },
+    {
+      "files": [
         "tests/scratch.ts"
       ],
       "rules": {

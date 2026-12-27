@@ -530,6 +530,14 @@ export class Remind extends Context.Service<
   { readonly remind: (sessionID: string, note: { readonly text: string; readonly description: string }) => Effect.Effect<void, NudgeRefused> }
 >()("dotfiles-opencode/orchestrate/Remind") {}
 
+/** The kept-tail token count the host's compaction will use for a session's fold, or why it cannot be known (host-keep.ts). */
+export class HostKeep extends Context.Service<
+  HostKeep,
+  {
+    readonly tailTokens: (sessionID: string) => Effect.Effect<number, string>
+  }
+>()("dotfiles-opencode/orchestrate/HostKeep") {}
+
 // ── A run's skill drift (skill-drift.ts) ──
 
 /**

@@ -24,6 +24,7 @@ import { NOTHING_HELD } from "@dotfiles/opencode-orchestrate/ledger"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
+import * as HostKeepTest from "@dotfiles/opencode-orchestrate/memory/host-keep"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import * as HeavyHostTest from "@dotfiles/opencode-orchestrate/memory/heavy-host"
@@ -160,6 +161,7 @@ const start = (world: World) =>
         Layer.succeed(Tell, Tell.of({ tell: () => Effect.void })),
         SkillTest.skill({ history: [] }),
         FleetTest.layer([]),
+        HostKeepTest.layer(),
         MainLineTest.layer(() => Option.none()),
         WorkGitTest.layer(WorkGitTest.world()),
       )

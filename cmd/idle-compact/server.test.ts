@@ -78,7 +78,7 @@ const world = () => {
   /** The sessions whose start the pool holds (its `heldSend` answers `held`). */
   const held = new Set<string>()
   /** The derived checkpoints the orchestrate plugin answers with, by session; any other's cannot be had. */
-  const views = new Map<string, { readonly summary: string; readonly keepID?: string; readonly ownerFoldBlock?: "owner-words-over-bound" | "owner-attachment-over-bound" }>()
+  const views = new Map<string, { readonly summary: string; readonly keepID?: string; readonly ownerFoldBlock?: "owner-words-over-bound" | "owner-attachment-over-bound" | "kept-tail-unknown" }>()
   /** The sessions whose checkpoint view never answers, as a hung orchestrate plugin. */
   const hanging = new Set<string>()
   /** The host's heavy reads, as the plugin made them: a session's whole context, its children, the recent main sessions. */
