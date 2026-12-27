@@ -294,6 +294,8 @@ export interface Listed {
   readonly now: number
   readonly entries: ReadonlyArray<Entry>
   readonly notices: ReadonlyArray<Notice>
+  /** Pending alarms of other sessions that start a session: named by `wake_list`, not cancellable from this one. */
+  readonly foreign: ReadonlyArray<Alarm>
 }
 
 /** One job as `check`, `wait` and `kill` read it, and the time they read it. */
@@ -1382,6 +1384,19 @@ export const layer = (config: Config) =>
         })
 
       /**
+       * Of other sessions' alarms, those whose row is known to run, by one read of every session's rows however many
+       * sessions there are. A read the store refuses names none: a session's own entries never depend on this read.
+       */
+      const runningElsewhere = (others: ReadonlyArray<Alarm>): Effect.Effect<ReadonlyArray<Alarm>> =>
+        Effect.gen(function* () {
+          if (others.length === 0) return others
+          const rows = yield* automations.list(Option.none()).pipe(Effect.option)
+          if (Option.isNone(rows)) return []
+          const live = new Set(rows.value.filter((row) => row.active).map((row) => row.wake))
+          return others.filter((entry) => live.has(entry.id))
+        })
+
+      /**
        * At the start, each of this directory's alarms and monitors has one running row: a row that ran its last (its
        * server was down, its tool missing) is written again, an entry kept before the fold gets its first, and a second
        * goes. An entry whose rows were all deleted in OpenCode's list was cancelled there, and goes too.
@@ -2459,10 +2474,13 @@ export const layer = (config: Config) =>
           }),
         list: (sessionID) =>
           Effect.gen(function* () {
+            const entries = yield* store.entries
+            const others = entries.filter((entry): entry is Alarm => entry.kind === "alarm" && entry.sessionID !== sessionID && Predicate.isNotUndefined(entry.newSession))
             return {
               now: yield* Clock.currentTimeMillis,
-              entries: yield* running(ofSessions(yield* store.entries, [sessionID])),
+              entries: yield* running(ofSessions(entries, [sessionID])),
               notices: ofSessions(yield* store.notices, [sessionID]),
+              foreign: yield* runningElsewhere(others),
             }
           }),
         pending: (sessionIDs) =>

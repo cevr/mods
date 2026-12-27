@@ -139,6 +139,7 @@ describe("receipts and the listing", () => {
     expect(listing([starts], [], now).split("\n").slice(2)).toEqual([
       "- w000001: alarm · wake · due Nov 14, 2023, 5:14:20 PM EST (in 1m) · every 1d · starts a session in /work/other · note: Check CI run 42: green means merge.",
       '  prompt: "Read the brief whole.\\nThen do exactly that."',
+      "No other sessions' alarms that start a session are pending.",
     ])
     expect(listing([alarm], [], now)).not.toContain("prompt:")
   })
@@ -148,14 +149,27 @@ describe("receipts and the listing", () => {
     expect(cancelReceipt(["w000001", "w000003"])).toBe("Cancelled w000001, w000003.")
     const text = listing([monitor, alarm], [notice], now)
     expect(text.split("\n")).toEqual([
-      "Now: Nov 14, 2023, 5:13:20 PM EST.",
+      "Now: Nov 14, 2023, 5:13:20 PM EST. This lists this session's alarms, monitors and jobs only.",
       "Pending (2):",
       "- w000001: alarm · wake · due Nov 14, 2023, 5:14:20 PM EST (in 1m) · note: Check CI run 42: green means merge.",
       "- w000003: monitor · notify · `curl -fsS localhost:3000/health` every 30s · until /ok/ · gives up Nov 14, 2023, 5:43:20 PM EST (in 30m) · note: The deploy is live: tell the user.",
+      "No other sessions' alarms that start a session are pending.",
       "Unread notices (1), delivered to your next turn:",
       "- w000003: monitor w000003 matched · The deploy",
     ])
-    expect(listing([], [], now)).toBe("Now: Nov 14, 2023, 5:13:20 PM EST.\nNo alarms, monitors or latches pending.")
+    expect(listing([], [], now)).toBe("Now: Nov 14, 2023, 5:13:20 PM EST. This lists this session's alarms, monitors and jobs only.\nNo alarms, monitors or latches pending.\nNo other sessions' alarms that start a session are pending.")
+  })
+
+  test("the listing names only this session's wakes on its first line and marks other sessions' session-starting alarms", () => {
+    const foreignNote = `${"a".repeat(80)}tail`
+    const foreign = { ...alarm, id: "w000009", sessionID: "ses_b", dueAt: alarm.setAt + 3_600_000, newSession: { directory: "/work/other", prompt: "Go." }, note: foreignNote }
+    const text = listing([alarm], [], now, [foreign])
+    const lines = text.split("\n")
+    expect(lines[0]).toBe("Now: Nov 14, 2023, 5:13:20 PM EST. This lists this session's alarms, monitors and jobs only.")
+    expect(lines).toContain("Other sessions' alarms that start a session (1):")
+    expect(lines).toContain(`- w000009: due Nov 14, 2023, 6:13:20 PM EST (in 1h) · session ses_b · note: ${excerpt(foreignNote, 80)} · not cancellable from here`)
+    expect(text).not.toContain("tail")
+    expect(listing([], [], now, [])).toContain("No other sessions' alarms that start a session are pending.")
   })
 })
 
