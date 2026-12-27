@@ -8,7 +8,6 @@ import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import type { LedgerWrite } from "@dotfiles/opencode-orchestrate/ledger-store"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
-import * as HostKeepTest from "@dotfiles/opencode-orchestrate/memory/host-keep"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
@@ -104,7 +103,6 @@ export const orchestrateOn = (doubles: OrchestrateDoubles & { readonly lines?: A
         LedgerStepLog.layer,
         SkillTest.skill({ history: [] }),
         FleetTest.layer(doubles.fleet ?? []),
-        HostKeepTest.layer(doubles.hostKeep),
         MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs, doubles.mergeCandidate, doubles.advance),
         WorkGitTest.layer(doubles.workGit ?? WorkGitTest.world()),
       ),

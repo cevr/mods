@@ -15,7 +15,6 @@ import { Array as Arr, DateTime, Deferred, Duration, Effect, Layer, Option, Ref,
 import { it } from "effect-bun-test"
 import * as CallLogTest from "@dotfiles/opencode-orchestrate/memory/call-log"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
-import * as HostKeepTest from "@dotfiles/opencode-orchestrate/memory/host-keep"
 import * as MainLineTest from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import * as ModelsTest from "@dotfiles/opencode-orchestrate/memory/models"
@@ -311,7 +310,6 @@ const bootPlugin = (opts: BootOptions) =>
           OpenCodeSteer.tellLayer(() => Effect.void),
           SkillTest.skill({ history: [] }),
           FleetTest.layer([]),
-          HostKeepTest.layer(),
           MainLineTest.layer(() => Option.some({ branch: "main", line: [{ sha: "1234567".padEnd(40, "0"), subject: "root", merged: [] }] })),
           WorkGitTest.layer(WorkGitTest.world()),
         ),
