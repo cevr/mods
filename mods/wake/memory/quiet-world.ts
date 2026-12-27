@@ -1,7 +1,7 @@
 // The world the Sabbath's tests run a wake model in: every store and runner held in memory, on a test clock.
 import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { TestClock } from "effect/testing"
-import { KNOWLTON, rest } from "@dotfiles/decider/sabbath"
+import { defaultPlace, rest } from "@dotfiles/decider/sabbath"
 import * as Model from "../model.ts"
 import { Changes, Runner } from "../service.ts"
 import * as MemoryAutomations from "./automations.ts"
@@ -16,7 +16,7 @@ export const DIR = "/work/app"
 export const SECOND = 1000
 export const MINUTE = 60 * SECOND
 export const SABBATH = Date.parse("2026-10-30T23:00:00Z")
-export const SPAN = rest(SABBATH, KNOWLTON)
+export const SPAN = rest(SABBATH, defaultPlace())
 export const RELEASE = SPAN.end + MINUTE
 
 /** Lets the fibers a clock move woke run to their next wait. */
