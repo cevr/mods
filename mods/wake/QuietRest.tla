@@ -50,6 +50,7 @@
  *   "takeKept"     a running turn's new wake takes the kept one with it
  *   "startSends"   a server that starts in the minute before the release sends the wakes it finds due (round 1's fault)
  *   "startInTurn"  a server that starts while a turn runs keeps the ends it finds but sends the wakes (round 2's fault)
+ *   "startHoldsOld" a server that starts in the rest while a turn runs keeps an end from before the rest too (round 3's fault)
  *   "endsFirst"    a server that starts after the release sends the ends it gathered before the wakes it finds due (the same)
  *   "firePerMiss"  the repeating alarm fires once for each time it missed
  *
@@ -359,6 +360,9 @@ Crash ==
   /\ kept' = IF Mutant = "volatile" THEN {} ELSE kept
   /\ UNCHANGED <<heldInTurn, found>>
 
+\* Ends from before the rest, not sent yet.
+OldEnds == {j \in endOpen : ~(j \in endSent) /\ At(j) = 0}
+
 Start ==
   /\ ~up
   /\ up' = TRUE
@@ -366,9 +370,11 @@ Start ==
   /\ UNCHANGED <<turn, endVars, orderVars, repeatVars>>
   /\ kept' = CASE Mutant \in {"startSends", "endsFirst"} -> kept
                [] Mutant = "startInTurn" /\ turn -> kept \cup (Waiting \cap Ends)
+               [] Mutant = "startHoldsOld" /\ turn /\ phase \in {1, 2} -> kept \cup Waiting \cup OldEnds
                [] OTHER -> kept \cup Waiting
   /\ found' = Waiting \cap Changes
-  /\ UNCHANGED heldInTurn
+  \* What came before the rest is not the rest's: a start keeps none of it from a turn that runs.
+  /\ heldInTurn' = (heldInTurn \/ (turn /\ (kept' \ (kept \cup Range(rested))) # {}))
 
 OsJobInRest(c) ==
   /\ up
