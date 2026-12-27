@@ -184,13 +184,19 @@ const resumed = (root: string) =>
     const parent = yield* create("parent", "orchestrator", Option.none())
     const child = (name: string) => create(name, "general", Option.some(parent.id))
     const [cold, warm, small] = [yield* child("cold"), yield* child("warm"), yield* child("small")]
+    const childOf = (among: ReadonlyArray<{ readonly id: string; readonly title?: string }>, title: string) =>
+      Option.getOrElse(Option.map(Arr.findFirst(among, (each) => (each.title ?? "").includes(title)), (each) => each.id), () => `no ${title}`)
     yield* say(cold, "start the helper")
+    // The helper's report must be in before the next prompt: the host delivers in order of arrival, and a report
+    // that lands after the prompt is the turn's newest message, so the runner would never be started.
+    const first = yield* Effect.promise(() => client.session.list({ parentID: cold.id }))
+    yield* rest(childOf(first.data, "helper"))
+    yield* rest(cold.id)
     yield* say(cold, "start the runner")
     // A plugin asks the owner for it: the one way a subagent's own sheet holds a question to him while it rests.
     yield* Effect.promise(() => client.rpc.call({ rpcID: "dotfiles-opencode.questions", method: "askFor", location: { directory: work }, input: { sessionID: cold.id, plugin: "cold-resume-law", key: "ship", question: QUESTION, assume: "no" } }))
     const children = yield* Effect.promise(() => client.session.list({ parentID: cold.id }))
-    const childOf = (title: string) => Option.getOrElse(Option.map(Arr.findFirst(children.data, (each) => (each.title ?? "").includes(title)), (each) => each.id), () => `no ${title}`)
-    yield* rest(childOf("helper"))
+    yield* rest(childOf(children.data, "helper"))
     yield* rest(cold.id)
     yield* Effect.forEach([[cold, LARGE], [small, AT_LIMIT], [root_, LARGE]] as const, ([session, size]) => work_(session, size), { discard: true })
     yield* Effect.forEach([cold, small, root_], cacheExpired, { discard: true })
@@ -222,8 +228,8 @@ const resumed = (root: string) =>
       compactions: yield* Effect.forEach([warm, small, root_], ({ id }) =>
         Effect.map(Effect.promise(() => client.session.context({ sessionID: id })), (messages) => messages.filter((message) => message.type === "compaction").length),
       ),
-      helper: childOf("helper"),
-      runner: childOf("runner"),
+      helper: childOf(children.data, "helper"),
+      runner: childOf(children.data, "runner"),
     }
   })
 
