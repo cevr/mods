@@ -1,237 +1,189 @@
 // Law (B) of recall: a search pages past what it withholds, and a word found only in withheld output is a word found
-// nowhere. A stand-in fork keeps the fork's contract (memory-lesson/fork-search-paging.md and core's session-search
-// tool): ranked sessions with at most 3 matches each, offset and limit, next while more exist; with a session id,
-// that session's own ranked matches, paged the same way. Stores are generated over sessions x turns x where the
-// withheld hits sit (ranking first, every third, all, at random), with random scopes; some sessions show no text (the
-// fork counts them and leaves them out). Walking the search's own pages, cursor after cursor, with random page sizes:
-// the sessions answered are exactly those in scope with a visible hit, each once and with its best visible hits; no
-// withheld hit ever shows; searching one session reaches each of its visible hits once; and when no visible hit
-// exists the answer is byte for byte the answer for a word found nowhere, also past every bound of a call's work.
+// nowhere. The search runs over a stand-in host (sqlite/fork-double.ts), for both ways a fork matches. Stores are
+// generated over sessions x turns x where the withheld hits sit (newest first, every third, all, at random), with
+// random scopes. Walking a search's own pages, cursor after cursor, with random page sizes: the sessions answered are
+// exactly those in scope with a visible hit, each once and with up to 3 of its visible hits; no withheld hit ever
+// shows; searching one session reaches each of its visible hits once; and when no visible hit exists the answer is byte
+// for byte the answer for a word found nowhere, also past the bound of a call's work.
 import { describe } from "bun:test"
-import { Array as Arr, Effect, Option, Ref, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import * as Recall from "@dotfiles/opencode-memory/recall"
 import * as Pages from "@dotfiles/opencode-memory/recall-pages"
-
-const random = (seed: number) => {
-  const state = { value: seed }
-  const next = () => {
-    state.value = (state.value * 1103515245 + 12345) % 2147483648
-    return state.value / 2147483648
-  }
-  return { next, int: (n: number) => Math.floor(next() * n) }
-}
+import * as Visible from "@dotfiles/opencode-memory/recall-visible"
+import * as Double from "@dotfiles/opencode-memory/sqlite/fork-double"
+import * as Match from "@dotfiles/opencode-memory/sqlite/match"
+import { below, generator } from "../../sim/runtime.ts"
 
 const WORD = "pagedropq"
 const HOST = "mac"
-
-interface Hit {
-  readonly messageID: string
-  readonly withheld: boolean
-}
+const FORKS: ReadonlyArray<Recall.Matching> = ["any", "every"]
 
 interface Stored {
   readonly sessionID: string
   /** In the caller's scope. */
   readonly scoped: boolean
-  /** Its hits, best first. */
-  readonly hits: ReadonlyArray<Hit>
-  /** Every hit's text is gone: the fork counts the session and leaves it out of its results. */
-  readonly blank: boolean
+  /** Its turns, oldest first, each holding the word: whether a read withholds it. */
+  readonly withheld: ReadonlyArray<boolean>
 }
 
-/** A turn as the fork's read gives it: a shell turn whose output holds the word, from a .env file or a plain one. */
-const turnOf = (hit: Hit): Recall.ForkMessage => ({
-  messageID: hit.messageID,
-  type: "shell",
-  time: "t",
-  text: Option.match(Option.liftPredicate(hit, (each) => each.withheld), { onSome: () => `$ cat .env\nAPP_NAME=${WORD}`, onNone: () => `$ cat notes.txt\n${WORD} noted` }),
-})
+const messageOf = (session: Stored, index: number) => `msg_${session.sessionID}_${String(index).padStart(3, "0")}`
 
-const resultOf = (session: Stored, hits: ReadonlyArray<Hit>): Recall.ForkResult => ({
-  sessionID: session.sessionID,
-  title: "t",
-  directory: "/w",
-  created: "c",
-  updated: "u",
-  matches: hits.map((hit) => ({ messageID: hit.messageID, type: "shell", time: "t", snippet: `${WORD} ${hit.withheld}` })),
-})
-
-/** The stand-in fork: ranked sessions with their best 3 matches (or one session's ranked hits), paged by offset and limit, next while more exist. */
-const forkPage = (store: ReadonlyArray<Stored>, alone: Option.Option<string>) => (offset: number, limit: number): Effect.Effect<Recall.ForkSearch> =>
-  Effect.sync(() => {
-    const ranked = Option.match(alone, {
-      onNone: () => ({ results: store.slice(offset, offset + limit).flatMap((session) => Arr.filter([resultOf(session, session.hits.slice(0, Pages.SESSION_SHARE))], () => !session.blank)), total: store.length }),
-      onSome: (sessionID) => {
-        const hits = store.find((each) => each.sessionID === sessionID)?.hits ?? []
-        return { results: store.filter((each) => each.sessionID === sessionID).flatMap((session) => Arr.filter([resultOf(session, hits.slice(offset, offset + limit))], (result) => result.matches.length > 0)), total: hits.length }
-      },
-    })
-    return { results: ranked.results, ...Option.match(Option.liftPredicate(offset + limit, (next) => next < ranked.total), { onNone: () => ({}), onSome: (next) => ({ next }) }) }
-  })
+/** A host whose turns are shell turns that print the word, from a .env file or a plain one. */
+const hostOf = (fork: Recall.Matching, store: ReadonlyArray<Stored>) =>
+  Double.make(
+    fork,
+    store.map((session, at) => ({
+      sessionID: session.sessionID,
+      title: "",
+      at: 0,
+      turns: session.withheld.map((withheld, index): Double.DoubleTurn => ({
+        messageID: messageOf(session, index),
+        type: "shell",
+        at: (at * 200 + index + 1) * 60_000,
+        ...Bool.match(withheld, { onTrue: () => ({ command: "cat .env", output: `APP_NAME=${WORD}` }), onFalse: () => ({ command: "cat notes.txt", output: `${WORD} noted` }) }),
+      })),
+    })),
+  )
+type Host = ReturnType<typeof hostOf>
 
 const PLAN_ALL = Recall.Plan.All()
+const PLAN_ONE = (sessionID: string) => Recall.Plan.Session({ sessionID })
 
 /** An answer's bytes as the tool sends them. */
 const bytes = Schema.encodeSync(Schema.fromJsonString(Recall.SearchOutput))
+const readOf = Schema.decodeUnknownEffect(Recall.ForkRead)
 
 /** One call of sessions_search over the stand-in, as the wiring makes it (cmd/memory/recall.ts searchPages). */
-const call = (store: ReadonlyArray<Stored>, plan: Recall.Plan, alone: Option.Option<string>, limit: number, cursor: Option.Option<string>) =>
+const call = (fork: Host, store: ReadonlyArray<Stored>, plan: Recall.Plan, limit: number, from = 0, query = WORD) =>
   Effect.gen(function* () {
-    const turns = new Map(store.flatMap((session) => session.hits.map((hit) => [`${session.sessionID}/${hit.messageID}`, turnOf(hit)] as const)))
     const scoped = new Set(store.flatMap((session) => Arr.filter([session.sessionID], () => session.scoped)))
-    const keep = (sessionID: string) => scoped.has(sessionID)
-    const view = {
-      host: HOST,
-      keep,
-      query: WORD,
-      turnOf: (sessionID: string, messageID: string) =>
-        Option.map(Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)), (message) => Recall.hitTurn(message, Recall.refOf(HOST, sessionID, Option.some(messageID)))),
+    const host: Pages.Host<unknown> = {
+      search: (input) => Effect.suspend(() => Effect.fromResult(Recall.readSearch(Option.some(query), fork.search({ ...input, query: input.query ?? "" })))),
+      read: (sessionID, messageID) =>
+        Effect.flatMap(Effect.sync(() => fork.read({ sessionID, messageID, full: true })), (read) =>
+          Effect.transposeOption(Option.map(read, (output) => Effect.map(readOf(output), (answer) => Visible.turn(Arr.getUnsafe(answer.messages, 0), true)))),
+        ),
+      keep: () => Effect.succeed((sessionID) => scoped.has(sessionID)),
     }
-    const pageOf = (answer: Recall.ForkSearch, of: Recall.Plan) => ({ units: Recall.unitsOf(of, answer), next: Option.fromNullishOr(answer.next) })
-    const budget = yield* Ref.make(Pages.MAX_SESSION_PAGES)
-    const walked = yield* Pages.walk(
-      Option.getOrElse(Option.flatMap(cursor, Pages.parseCursor), () => Pages.START),
-      Recall.pageSize(plan, Option.some(limit)),
-      (offset, size) => Effect.map(forkPage(store, alone)(offset, size), (answer) => pageOf(answer, plan)),
-      (units) =>
-        Pages.shares(units, {
-          view: (each) => Effect.succeed({ rows: each.map((unit) => Recall.unitView(unit, view)), kept: each.map((unit) => keep(unit.sessionID)) }),
-          sessionPage: (unit, offset) => {
-            const own = Recall.Plan.Session({ sessionID: unit.sessionID })
-            return Effect.map(forkPage(store, Option.some(unit.sessionID))(offset, Pages.FORK_PAGE), (answer) => pageOf(answer, own))
-          },
-          hits: (unit) => unit.matches.length,
-          shown: (row) => row.matches.length,
-          merge: Recall.mergeRows,
-          budget,
-        }),
-    )
-    return Recall.pagedSearch(plan, walked, [])
-  })
+    const matcher = yield* Match.make
+    return yield* Pages.search(host, matcher, { host: HOST, plan, input: Recall.forkSearchInput(plan, { query }), query, from, size: Recall.pageSize(plan, Option.some(limit)) })
+  }).pipe(Effect.scoped, Effect.orDie)
 
 /** Every answer of a walk from the start, cursor after cursor, each page of a random size. */
-const walkAll = (store: ReadonlyArray<Stored>, plan: Recall.Plan, alone: Option.Option<string>, size: () => number) => {
-  const go = (cursor: Option.Option<string>, answers: ReadonlyArray<Recall.SearchOutput>): Effect.Effect<ReadonlyArray<Recall.SearchOutput>> =>
-    Effect.flatMap(call(store, plan, alone, size(), cursor), (answer) =>
-      Option.match(Option.fromUndefinedOr(answer.cursor), {
-        onNone: () => Effect.succeed([...answers, answer]),
-        onSome: (next) => Effect.suspend(() => Bool(answers.length < 500, () => go(Option.some(next), [...answers, answer]))),
-      }),
-    )
-  return go(Option.none(), [])
+const walkAll = Effect.fn("RecallPages.walkAll")(function* (fork: Host, store: ReadonlyArray<Stored>, plan: Recall.Plan, size: () => number) {
+  const answers: Array<Recall.SearchOutput> = []
+  let from = Option.some(0)
+  while (Option.isSome(from)) {
+    const answer = yield* call(fork, store, plan, size(), from.value)
+    answers.push(answer)
+    if (answers.length > 500) return yield* Effect.die("the walk did not end")
+    from = Option.flatMap(Option.fromUndefinedOr(answer.cursor), Pages.parseCursor)
+  }
+  return answers
+})
+
+const PLACES: Arr.NonEmptyReadonlyArray<"newest" | "third" | "all" | "random"> = ["newest", "third", "all", "random"]
+
+const generate = (seed: string) => {
+  const random = generator(seed)
+  const int = (limit: number) => below(random, limit)
+  const place = Arr.getUnsafe(PLACES, int(PLACES.length))
+  const share = int(100)
+  /** Which of a session's turns are withheld: the newest few, every third, all, or each at random. */
+  const placed = (count: number): ReadonlyArray<boolean> => {
+    const first = int(count + 1)
+    return Arr.makeBy(count, (turn) => ({ newest: turn >= count - first, third: turn % 3 === 0, all: true, random: int(100) < share })[place])
+  }
+  const inScope = Arr.getUnsafe([100, 70, 30], int(3))
+  const store = (sessions: number, turns: number): ReadonlyArray<Stored> =>
+    Arr.makeBy(1 + int(sessions), (index) => ({ sessionID: `ses_${String(index).padStart(4, "0")}`, scoped: int(100) < inScope, withheld: placed(1 + int(turns)) }))
+  return { store, int }
 }
 
-/** Guards a walk that would never end. */
-const Bool = <A>(ok: boolean, then: () => Effect.Effect<A>) => Effect.flatMap(Effect.succeed(ok), (held) => Option.match(Option.liftPredicate(held, (each) => each), { onNone: () => Effect.die("the walk did not end"), onSome: then }))
+const rowsIn = (answers: ReadonlyArray<Recall.SearchOutput>) => answers.flatMap((answer) => answer.results ?? [])
+const shown = (answers: ReadonlyArray<Recall.SearchOutput>) => rowsIn(answers).flatMap((row) => row.matches.map((match) => match.messageID ?? ""))
+const visibleHits = (session: Stored) => session.withheld.flatMap((withheld, index) => Arr.filter([messageOf(session, index)], () => !withheld))
 
-const PLACES = ["first", "third", "all", "random"] as const
-
-/** Which of a session's hits (best first) are withheld: the first few, every third, all, or each at random. */
-const placed = (place: (typeof PLACES)[number], r: ReturnType<typeof random>, count: number, share: number): ReadonlyArray<boolean> => {
-  const first = r.int(count + 1)
-  return Arr.makeBy(count, (hit) => ({ first: hit < first, third: hit % 3 === 0, all: true, random: r.next() < share })[place])
-}
-
-/**
- * A store within one call's work bound (at most MAX_SESSION_PAGES sessions, each of at most one fork page of hits):
- * sessions x turns x where the withheld hits sit, and a random scope.
- */
-const generate = (seed: number): ReadonlyArray<Stored> => {
-  const r = random(seed)
-  const place = Arr.getUnsafe(PLACES, r.int(PLACES.length))
-  const share = r.next()
-  const inScope = Arr.getUnsafe([1, 0.7, 0.3], r.int(3))
-  return Arr.makeBy(1 + r.int(Pages.MAX_SESSION_PAGES - 1), (index) => {
-    const withheld = placed(place, r, 1 + r.int(Pages.FORK_PAGE), share)
-    return {
-      sessionID: `ses_${String(index).padStart(4, "0")}`,
-      scoped: r.next() < inScope,
-      hits: withheld.map((each, hit) => ({ messageID: `msg_${index}_${hit}`, withheld: each })),
-      blank: r.next() < 0.1,
-    }
-  })
-}
-
-const shown = (answers: ReadonlyArray<Recall.SearchOutput>) => answers.flatMap((answer) => (answer.results ?? []).flatMap((result) => result.matches.map((match) => ({ sessionID: result.sessionID, messageID: match.messageID ?? "" }))))
-const sessionsShown = (answers: ReadonlyArray<Recall.SearchOutput>) => answers.flatMap((answer) => (answer.results ?? []).map((result) => result.sessionID))
-const visibleHits = (session: Stored) => session.hits.flatMap((hit) => Arr.filter([hit.messageID], () => !hit.withheld))
-
-/** The answer for a word found nowhere: the stand-in fork finds no session. */
-const nowhere = (plan: Recall.Plan, alone: Option.Option<string>, limit: number) => Effect.map(call([], plan, alone, limit, Option.none()), (answer) => bytes(answer))
+/** The answer for a word found nowhere. */
+const nowhere = (fork: Host, store: ReadonlyArray<Stored>, plan: Recall.Plan, limit: number) => Effect.map(call(fork, store, plan, limit, 0, "absentwordq"), (answer) => bytes(answer))
 
 describe("a search's pages", () => {
-  it.effect("answer the sessions in scope with a visible hit, each once with its best visible hits, and no withheld hit", () =>
+  it.effect("answer the sessions in scope with a visible hit, each once with up to 3 visible hits, and no withheld hit", () =>
     Effect.gen(function* () {
-      for (let seed = 1; seed <= 300; seed++) {
-        const store = generate(seed)
-        const r = random(seed * 7)
-        const answers = yield* walkAll(store, PLAN_ALL, Option.none(), () => 1 + r.int(20))
-        const expected = store.filter((session) => session.scoped && !session.blank && visibleHits(session).length > 0)
-        expect(sessionsShown(answers)).toEqual(expected.map((session) => session.sessionID))
-        const rows = answers.flatMap((answer) => answer.results ?? [])
-        expect(rows.map((row) => row.matches.map((match) => match.messageID))).toEqual(expected.map((session) => visibleHits(session).slice(0, Pages.SESSION_SHARE)))
-        expect(answers.slice(0, -1).every((answer) => (answer.results ?? []).length > 0)).toBe(true)
-        const empty = yield* nowhere(PLAN_ALL, Option.none(), 5)
-        if (expected.length === 0) expect(bytes(yield* call(store, PLAN_ALL, Option.none(), 5, Option.none()))).toBe(empty)
-      }
+      for (const fork of FORKS)
+        for (let seed = 1; seed <= 80; seed++) {
+          const made = generate(`pages:${seed}`)
+          const store = made.store(24, 9)
+          const host = hostOf(fork, store)
+          const answers = yield* walkAll(host, store, PLAN_ALL, () => 1 + made.int(20))
+          const rows = rowsIn(answers)
+          const wanted = new Map(store.flatMap((session) => Arr.filter([[session.sessionID, visibleHits(session)] as const], ([, visible]) => session.scoped && visible.length > 0)))
+          expect(rows.map((row) => row.sessionID).toSorted()).toEqual([...wanted.keys()].toSorted())
+          for (const row of rows) {
+            const visible = wanted.get(row.sessionID) ?? []
+            expect(row.matches.length).toBe(Math.min(Pages.SHARE, visible.length))
+            expect(new Set(row.matches.map((match) => match.messageID)).size).toBe(row.matches.length)
+            for (const match of row.matches) expect(visible).toContain(match.messageID ?? "")
+          }
+          expect(answers.slice(0, -1).every((answer) => (answer.results ?? []).length > 0)).toBe(true)
+          if (wanted.size === 0) expect(bytes(yield* call(host, store, PLAN_ALL, 5))).toBe(yield* nowhere(host, store, PLAN_ALL, 5))
+          host.close()
+        }
     }),
   )
 
   it.effect("searching one session alone reaches each of its visible hits once, past every withheld one", () =>
     Effect.gen(function* () {
-      for (let seed = 1; seed <= 120; seed++) {
-        const r = random(seed)
-        const place = Arr.getUnsafe(PLACES, r.int(PLACES.length))
-        const withheld = placed(place, r, 1 + r.int(70), r.next())
-        const session: Stored = { sessionID: "ses_alone", scoped: true, hits: withheld.map((each, hit) => ({ messageID: `msg_${hit}`, withheld: each })), blank: false }
-        const plan = Recall.Plan.Session({ sessionID: "ses_alone" })
-        const answers = yield* walkAll([session], plan, Option.some("ses_alone"), () => 1 + r.int(20))
-        expect(shown(answers).map((hit) => hit.messageID)).toEqual(visibleHits(session))
-        if (visibleHits(session).length === 0) expect(bytes(Arr.getUnsafe(answers, 0))).toBe(yield* nowhere(plan, Option.some("ses_alone"), 3))
+      for (const fork of FORKS)
+        for (let seed = 1; seed <= 40; seed++) {
+          const made = generate(`alone:${seed}`)
+          const store = made.store(1, 90).map((session) => ({ ...session, scoped: true }))
+          const session = Arr.getUnsafe(store, 0)
+          const host = hostOf(fork, store)
+          const plan = PLAN_ONE(session.sessionID)
+          const answers = yield* walkAll(host, store, plan, () => 1 + made.int(20))
+          expect(shown(answers).toSorted()).toEqual(visibleHits(session).toSorted())
+          if (visibleHits(session).length === 0) expect(bytes(Arr.getUnsafe(answers, 0))).toBe(yield* nowhere(host, store, plan, 3))
+          host.close()
+        }
+    }),
+  )
+
+  it.effect("takes the newest matches first, a group at a time, however many there are", () =>
+    Effect.gen(function* () {
+      for (const fork of FORKS) {
+        const store = Arr.makeBy(Pages.GROUP * 2 + 9, (index): Stored => ({ sessionID: `ses_${String(index).padStart(4, "0")}`, scoped: true, withheld: [index % 5 === 0] }))
+        const host = hostOf(fork, store)
+        const seen = rowsIn(yield* walkAll(host, store, PLAN_ALL, () => 7)).map((row) => row.sessionID)
+        const wanted = store.flatMap((session) => Arr.filter([session.sessionID], () => visibleHits(session).length > 0)).toReversed()
+        for (const start of [0, Pages.GROUP]) expect(seen.slice(start, start + Pages.GROUP).toSorted()).toEqual(wanted.slice(start, start + Pages.GROUP).toSorted())
+        expect(seen.length).toBe(wanted.length)
+        host.close()
       }
     }),
   )
 
-  it.effect("the verifier's cases: one session of 30 hits with every third withheld and ranking first, and 99 sessions with 33 withheld first", () =>
+  it.effect("stop at the bound of a call's work, where a word found only in withheld output still answers as one found nowhere", () =>
     Effect.gen(function* () {
-      // The 10 withheld turns (every third) rank first, the 20 visible after them.
-      const turns = Arr.makeBy(30, (turn) => ({ messageID: `msg_${turn}`, withheld: turn % 3 === 0 }))
-      const one: Stored = { sessionID: "ses_one", scoped: true, hits: [...turns.filter((hit) => hit.withheld), ...turns.filter((hit) => !hit.withheld)], blank: false }
-      const found = yield* call([one], PLAN_ALL, Option.none(), 5, Option.none())
-      expect(shown([found]).map((hit) => hit.messageID)).toEqual(visibleHits(one).slice(0, 3))
-      const alone = yield* walkAll([one], Recall.Plan.Session({ sessionID: "ses_one" }), Option.some("ses_one"), () => 3)
-      expect(shown(alone).map((hit) => hit.messageID)).toEqual(visibleHits(one))
-      const many = Arr.makeBy(99, (index): Stored => ({ sessionID: `ses_${String(index).padStart(3, "0")}`, scoped: true, hits: [{ messageID: `msg_${index}`, withheld: index < 33 }], blank: false }))
-      const first = yield* call(many, PLAN_ALL, Option.none(), 5, Option.none())
-      expect(sessionsShown([first])).toEqual(["ses_033", "ses_034", "ses_035", "ses_036", "ses_037"])
-      expect(sessionsShown(yield* walkAll(many, PLAN_ALL, Option.none(), () => 5))).toEqual(many.slice(33).map((session) => session.sessionID))
+      for (const fork of FORKS) {
+        const wide = Arr.makeBy(Pages.MAX_CALLS + 50, (index): Stored => ({ sessionID: `ses_${String(index).padStart(4, "0")}`, scoped: true, withheld: [true] }))
+        const deep = Arr.makeBy(4, (index): Stored => ({ sessionID: `ses_${String(index).padStart(4, "0")}`, scoped: true, withheld: Arr.makeBy(400, () => true) }))
+        for (const [store, plan] of [[wide, PLAN_ALL], [deep, PLAN_ALL], [deep, PLAN_ONE("ses_0000")]] as const) {
+          const host = hostOf(fork, store)
+          const answer = bytes(yield* call(host, store, plan, 5))
+          expect(host.cost.searches + host.cost.reads).toBeLessThanOrEqual(Pages.MAX_CALLS)
+          expect(answer).toBe(yield* nowhere(host, store, plan, 5))
+          host.close()
+        }
+      }
     }),
   )
 
-  it.effect("past every bound of a call's work, a word found only in withheld output answers as a word found nowhere", () =>
-    Effect.gen(function* () {
-      const empty = yield* nowhere(PLAN_ALL, Option.none(), 5)
-      // More ranked sessions than MAX_FORK_PAGES pages, every hit withheld.
-      const ranked = Arr.makeBy(Pages.FORK_PAGE * Pages.MAX_FORK_PAGES + 7, (index): Stored => ({ sessionID: `ses_${String(index).padStart(4, "0")}`, scoped: true, hits: [{ messageID: `msg_${index}`, withheld: true }], blank: false }))
-      expect(bytes(yield* call(ranked, PLAN_ALL, Option.none(), 5, Option.none()))).toBe(empty)
-      // More sessions whose best hits are withheld than the call may read on, each of many hits.
-      const deep = Arr.makeBy(Pages.MAX_SESSION_PAGES + 5, (index): Stored => ({ sessionID: `ses_${String(index).padStart(4, "0")}`, scoped: true, hits: Arr.makeBy(45, (hit) => ({ messageID: `msg_${index}_${hit}`, withheld: true })), blank: false }))
-      expect(bytes(yield* call(deep, PLAN_ALL, Option.none(), 5, Option.none()))).toBe(empty)
-      const alone = Recall.Plan.Session({ sessionID: "ses_0000" })
-      expect(bytes(yield* call(deep.slice(0, 1), alone, Option.some("ses_0000"), 3, Option.none()))).toBe(yield* nowhere(alone, Option.some("ses_0000"), 3))
-    }),
-  )
-
-  it.effect("asks a fork whether it pages only after one page with no cursor that dropped units or was full", () =>
+  it.effect("takes back only a cursor an answer gave", () =>
     Effect.sync(() => {
-      const walked = (taken: number, pages: number, rest: Option.Option<Pages.Cursor>): Pages.Walked<number> => ({ taken: Arr.makeBy(taken, (index) => ({ view: index, at: { offset: 0, taken: index + 1 } })), rest, bounded: false, pages })
-      expect(Pages.mayBeUnpaged(walked(2, 1, Option.none()), 3)).toBe(true)
-      expect(Pages.mayBeUnpaged(walked(Pages.FORK_PAGE, 1, Option.none()), Pages.FORK_PAGE)).toBe(true)
-      expect(Pages.mayBeUnpaged(walked(3, 1, Option.none()), 3)).toBe(false)
-      expect(Pages.mayBeUnpaged(walked(2, 2, Option.none()), 3)).toBe(false)
-      expect(Pages.mayBeUnpaged(walked(2, 1, Option.some(Pages.START)), 3)).toBe(false)
-      expect(Pages.mayBeUnpaged(walked(0, 1, Option.none()), 0)).toBe(false)
+      expect(Pages.parseCursor("12")).toEqual(Option.some(12))
+      for (const text of ["", "0", "-1", "1.5", "0.2", "x", "9999999999"]) expect(Pages.parseCursor(text)).toEqual(Option.none())
     }),
   )
 })

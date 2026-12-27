@@ -174,13 +174,11 @@ const readHolding = (r: Random, text: string, cut: boolean): Recall.ForkRead => 
   return { session: { sessionID: "ses_a", title: "t", directory: "/w", created: "c", updated: "u" }, messages: [message] }
 }
 
-/** A hit's turn holding `text` after the word the search asks for. */
-const turnHolding = (text: string): Recall.TurnOf => (sessionID, messageID) => Option.some(Recall.hitTurn({ messageID, type: "user", time: "t", text: `needle ${text}` }, `${HOST}:${sessionID}/${messageID}`))
-
-const searchHolding = (r: Random, text: string, cut: boolean): Recall.ForkSearch => ({
-  results: [{ sessionID: "ses_a", title: Bool.match(r.next() < 0.3, { onTrue: () => holding(r, text, cut), onFalse: () => "t" }), directory: "/w", created: "c", updated: "u", matches: [{ messageID: "msg_1", type: "user", time: "t", snippet: holding(r, text, cut) }] }],
-  sessions: [{ sessionID: "ses_b", title: holding(r, text, false), directory: "/w", created: "c", updated: "u" }],
-})
+/** A fork's search page and its list, the text in a title and a snippet. */
+const hitsHolding = (r: Random, text: string, cut: boolean): ReadonlyArray<Recall.ForkResult> => [{ sessionID: "ses_a", title: Bool.match(r.next() < 0.3, { onTrue: () => holding(r, text, cut), onFalse: () => "t" }), directory: "/w", created: "c", updated: "u", matches: [{ messageID: "msg_1", type: "user", time: "t", snippet: holding(r, text, cut) }] }]
+const listHolding = (r: Random, text: string): Recall.ForkSearch => ({ sessions: [{ sessionID: "ses_b", title: holding(r, text, false), directory: "/w", created: "c", updated: "u" }] })
+const PAGE = { host: HOST, alone: false, from: 0, more: false, note: {} }
+const LIST = { host: HOST, keep: () => true, offset: 0 }
 
 describe("masking and the cap", () => {
   test("law (b): a text holding any generated known-shape secret never leaves either tool unmasked", () => {
@@ -190,7 +188,7 @@ describe("masking and the cap", () => {
       const { text, secret } = make(r)
       const cut = r.next() < 0.3
       const read = Recall.readJson(Recall.readView(readHolding(r, text, cut), { host: HOST, own: true, direction: "around", note: Option.none() }))
-      const search = Recall.searchJson(Recall.searchView(searchHolding(r, text, cut), { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "needle", turnOf: turnHolding(holding(r, text, cut)) }))
+      const search = Recall.searchJson(Recall.pageView(hitsHolding(r, text, cut), PAGE)) + Recall.searchJson(Recall.listView(listHolding(r, text), LIST))
       for (const piece of pieces(secret)) {
         expect(read.includes(piece), `seed ${seed}: ${text} left a read as ${read}`).toBe(false)
         expect(search.includes(piece), `seed ${seed}: ${text} left a search as ${search}`).toBe(false)
@@ -221,9 +219,12 @@ describe("masking and the cap", () => {
         sessionID: `ses_${i}`, title: words(r, r.int(600)), directory: "/w", created: "c", updated: "u",
         matches: Array.from({ length: 3 }, (_, j) => ({ messageID: `msg_${j}`, type: "user", time: "t", snippet: words(r, r.int(600)) })),
       }))
-      const search = Recall.searchView({ results }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "needle", turnOf: turnHolding(words(r, r.int(600))) })
+      const search = Recall.pageView(results, PAGE)
       expect(Recall.bytesOfSearch(search)).toBeLessThanOrEqual(Recall.CAP_BYTES)
       for (const result of search.results ?? []) for (const hit of result.matches) expect(hit.ref).toBe(`${HOST}:${result.sessionID}/${hit.messageID}`)
+      // What the cap left out is read on from the cursor, which counts the rows shown.
+      const shown = (search.results ?? []).length
+      expect(Option.fromUndefinedOr(search.cursor)).toEqual(Option.liftPredicate(String(shown), () => shown < results.length))
     }
   })
 
@@ -250,10 +251,10 @@ describe("masking and the cap", () => {
     expect(own.messages.map((turn) => turn.type)).toEqual(["system", "assistant", "shell"])
   })
 
-  test("a search while the index is still being built says so, once the fork reports it", () => {
-    const building = Recall.searchView({ index: { status: "building", processed: 10, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "", turnOf: () => Option.none() })
-    expect(building.note).toContain("10 of 40")
-    expect(Recall.searchView({ index: { status: "done", processed: 40, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "", turnOf: () => Option.none() }).note).toBeUndefined()
+  test("a list while the index is still being built says so, once the fork reports it", () => {
+    const listed = (status: string, processed: number) => Recall.listView({ index: { status, processed, total: 40 }, sessions: [] }, LIST)
+    expect(listed("building", 10).note).toContain("10 of 40")
+    expect(listed("done", 40).note).toBeUndefined()
   })
 
   test("a root's search reaches subagent sessions, its own among them, by default; a list leaves them out unless asked", () => {

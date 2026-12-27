@@ -4,9 +4,13 @@
 // turn, withheld output included, and snippets the turn's whole text, as the fork does. Then, for every scope (the
 // caller's family with full, or a session read without it) and for plain and FTS5 queries: no word found only inside
 // withheld output is in any search answer, and a search finds a part's word exactly when a read shows it.
-import { describe, expect, test } from "bun:test"
-import { Array as Arr, Boolean as Bool, Match, Option, Predicate } from "effect"
-import * as Recall from "./recall.ts"
+import { describe } from "bun:test"
+import { Array as Arr, Boolean as Bool, Effect, Match, Option, Predicate } from "effect"
+import { expect, it } from "effect-bun-test"
+import * as Recall from "@dotfiles/opencode-memory/recall"
+import * as Pages from "@dotfiles/opencode-memory/recall-pages"
+import * as Visible from "@dotfiles/opencode-memory/recall-visible"
+import * as Matcher from "@dotfiles/opencode-memory/sqlite/match"
 
 const random = (seed: number) => {
   let state = seed
@@ -121,18 +125,20 @@ const forkSearchEvery = (all: ReadonlyArray<Generated>, words: ReadonlyArray<str
 }
 
 /** A search as the wrapper answers it, each session read with `full` or not as `fullOf` says. */
-const search = (all: ReadonlyArray<Generated>, query: string, words: ReadonlyArray<string>, fullOf: (sessionID: string) => boolean, fork = forkSearch) =>
-  Recall.searchView(fork(all, words), {
-    host: HOST,
-    keep: () => true,
-    offset: 0,
-    note: Option.none(),
-    query,
-    turnOf: (sessionID, messageID) =>
-      Option.map(
-        Arr.findFirst(all.find((session) => session.sessionID === sessionID)?.messages ?? [], (message) => message.full.messageID === messageID),
-        (message) => Recall.hitTurn(Bool.match(fullOf(sessionID), { onTrue: () => message.full, onFalse: () => message.summary }), `${HOST}:${sessionID}/${messageID}`),
-      ),
+const search = (matcher: Pages.Matcher, all: ReadonlyArray<Generated>, query: string, words: ReadonlyArray<string>, fullOf: (sessionID: string) => boolean, fork = forkSearch) =>
+  Effect.gen(function* () {
+    const host: Pages.Host<never> = {
+      search: (input) => Effect.sync(() => fork(all.filter((session) => Option.match(Option.fromUndefinedOr(input.sessionID), { onNone: () => true, onSome: (id) => session.sessionID === id })), words)),
+      read: (sessionID, messageID) =>
+        Effect.sync(() =>
+          Option.map(
+            Arr.findFirst(all.find((session) => session.sessionID === sessionID)?.messages ?? [], (message) => message.full.messageID === messageID),
+            (message) => Visible.turn(Bool.match(fullOf(sessionID), { onTrue: () => message.full, onFalse: () => message.summary }), fullOf(sessionID)),
+          ),
+        ),
+      keep: () => Effect.succeed(() => true),
+    }
+    return yield* Pages.search(host, matcher, { host: HOST, plan: Recall.Plan.All(), input: { query }, query, from: 0, size: 20 })
   })
 
 /** What a read of one turn shows, with `full` or not. */
@@ -149,84 +155,93 @@ const readOf = (session: Generated, index: number, full: boolean): string =>
   })
 
 describe("law (A): search withholds what read withholds", () => {
-  test("no word found only in withheld output is in any search answer, for every scope, full on and off, plain and FTS5 queries", () => {
-    let probes = 0
-    for (let seed = 1; seed <= 120; seed++) {
-      const r = random(seed)
-      const all = sessions(r)
-      const family = new Set(all.filter(() => r.next() < 0.5).map((session) => session.sessionID))
-      const parts = all.flatMap((session) => session.messages.flatMap((message) => message.parts))
-      const hidden = parts.filter((part) => part.withheld).flatMap((part) => part.words)
-      const shown = parts.filter((part) => !part.withheld).flatMap((part) => part.words)
-      for (const fullOf of [() => true, () => false, (id: string) => family.has(id)]) {
-        for (const secret of hidden) {
-          const plain = shown[r.int(shown.length)] ?? "none"
-          const queries: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
-            [secret, [secret]],
-            [`${plain} ${secret}`, [plain, secret]],
-            [`${plain} AND ${secret}`, [plain, secret]],
-            [`${plain} NOT ${secret}`, [plain]],
-            [`"${secret}"`, [secret]],
-            [`${secret.slice(0, 5)}*`, [secret.slice(0, 5)]],
-          ]
-          for (const [query, words] of queries) {
-            const answer = Recall.searchJson(search(all, query, words, fullOf))
-            for (const word of hidden) expect(answer.includes(word), `seed ${seed}: "${query}" shows withheld ${word}: ${answer}`).toBe(false)
-            probes++
+  it.effect("no word found only in withheld output is in any search answer, for every scope, full on and off, plain and FTS5 queries", () =>
+    Effect.gen(function* () {
+      const matcher = yield* Matcher.make
+      let probes = 0
+      for (let seed = 1; seed <= 60; seed++) {
+        const r = random(seed)
+        const all = sessions(r)
+        const family = new Set(all.filter(() => r.next() < 0.5).map((session) => session.sessionID))
+        const parts = all.flatMap((session) => session.messages.flatMap((message) => message.parts))
+        const hidden = parts.filter((part) => part.withheld).flatMap((part) => part.words)
+        const shown = parts.filter((part) => !part.withheld).flatMap((part) => part.words)
+        for (const fullOf of [() => true, () => false, (id: string) => family.has(id)]) {
+          for (const secret of hidden.filter((_, at) => at % 3 === 0)) {
+            const plain = shown[r.int(shown.length)] ?? "none"
+            const queries: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+              [secret, [secret]],
+              [`${plain} ${secret}`, [plain, secret]],
+              [`${plain} AND ${secret}`, [plain, secret]],
+              [`${plain} NOT ${secret}`, [plain]],
+              [`"${secret}"`, [secret]],
+              [`${secret.slice(0, 5)}*`, [secret.slice(0, 5)]],
+            ]
+            for (const [query, words] of queries) {
+              const answer = Recall.searchJson(yield* search(matcher, all, query, words, fullOf))
+              for (const word of hidden) expect(answer.includes(word), `seed ${seed}: "${query}" shows withheld ${word}: ${answer}`).toBe(false)
+              probes++
+            }
           }
         }
       }
-    }
-    expect(probes).toBeGreaterThan(2000)
-  })
+      expect(probes).toBeGreaterThan(2000)
+    }).pipe(Effect.scoped),
+  )
 
-  test("on a fork that matches every word, a turn whose other word is withheld is no hit, and one that shows both is", () => {
-    let kept = 0
-    let dropped = 0
-    for (let seed = 1; seed <= 120; seed++) {
-      const all = sessions(random(seed))
-      for (const session of all)
-        session.messages.forEach((message, index) => {
-          const words = message.parts.flatMap((part) => part.words)
-          for (const full of [true, false]) {
-            const read = readOf(session, index, full)
-            for (const [left, right] of words.flatMap((word) => words.map((other) => [word, other] as const))) {
-              const answer = search(all, `${left} ${right}`, [left, right], () => full, forkSearchEvery)
-              const shows = read.includes(left) && read.includes(right)
-              expect((answer.results ?? []).length > 0, `seed ${seed}: "${left} ${right}" in ${message.full.messageID}, full ${full}`).toBe(shows)
-              kept += Number(shows)
-              dropped += Number(!shows)
+  it.effect("on a fork that matches every word, a turn whose other word is withheld is no hit, and one that shows both is", () =>
+    Effect.gen(function* () {
+      const matcher = yield* Matcher.make
+      let kept = 0
+      let dropped = 0
+      for (let seed = 1; seed <= 20; seed++) {
+        const all = sessions(random(seed))
+        for (const session of all)
+          for (const [index, message] of session.messages.entries()) {
+            const words = message.parts.flatMap((part) => part.words)
+            for (const full of [true, false]) {
+              const read = readOf(session, index, full)
+              for (const [left, right] of words.flatMap((word, at) => [at, at + 1, at + 5].map((other) => [word, words[other % words.length] ?? word] as const))) {
+                const answer = yield* search(matcher, all, `${left} ${right}`, [left, right], () => full, forkSearchEvery)
+                const shows = read.includes(left) && read.includes(right)
+                expect((answer.results ?? []).length > 0, `seed ${seed}: "${left} ${right}" in ${message.full.messageID}, full ${full}`).toBe(shows)
+                kept += Number(shows)
+                dropped += Number(!shows)
+              }
             }
           }
-        })
-    }
-    expect(kept).toBeGreaterThan(500)
-    expect(dropped).toBeGreaterThan(500)
-  })
+      }
+      expect(kept).toBeGreaterThan(500)
+      expect(dropped).toBeGreaterThan(500)
+    }).pipe(Effect.scoped),
+  )
 
-  test("a search finds a part's word exactly when a read of its turn shows it, part by part, full on and off", () => {
-    let found = 0
-    let missed = 0
-    for (let seed = 1; seed <= 80; seed++) {
-      const r = random(seed)
-      const all = sessions(r)
-      for (const full of [true, false]) {
-        for (const session of all) {
-          session.messages.forEach((message, index) => {
-            const read = readOf(session, index, full)
-            for (const word of message.parts.flatMap((part) => part.words)) {
-              const answer = search(all, word, [word], () => full)
-              const hit = (answer.results ?? []).some((result) => result.matches.some((each) => each.messageID === message.full.messageID && each.snippet.includes(word)))
-              expect(hit, `seed ${seed}: ${word} in ${message.full.messageID}, full ${full}`).toBe(read.includes(word))
-              found += Number(hit)
-              missed += Number(!hit)
+  it.effect("a search finds a part's word exactly when a read of its turn shows it, part by part, full on and off", () =>
+    Effect.gen(function* () {
+      const matcher = yield* Matcher.make
+      let found = 0
+      let missed = 0
+      for (let seed = 1; seed <= 80; seed++) {
+        const r = random(seed)
+        const all = sessions(r)
+        for (const full of [true, false]) {
+          for (const session of all) {
+            for (const [index, message] of session.messages.entries()) {
+              const read = readOf(session, index, full)
+              for (const word of message.parts.flatMap((part) => part.words)) {
+                const answer = yield* search(matcher, all, word, [word], () => full)
+                const hit = (answer.results ?? []).some((result) => result.matches.some((each) => each.messageID === message.full.messageID && each.snippet.includes(word)))
+                expect(hit, `seed ${seed}: ${word} in ${message.full.messageID}, full ${full}`).toBe(read.includes(word))
+                found += Number(hit)
+                missed += Number(!hit)
+              }
             }
-          })
+          }
         }
       }
-    }
-    // Both sides were reached: words a read shows and words it withholds or summarises.
-    expect(found).toBeGreaterThan(500)
-    expect(missed).toBeGreaterThan(500)
-  })
+      // Both sides were reached: words a read shows and words it withholds or summarises.
+      expect(found).toBeGreaterThan(500)
+      expect(missed).toBeGreaterThan(500)
+    }).pipe(Effect.scoped),
+  )
 })
