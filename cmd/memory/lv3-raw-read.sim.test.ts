@@ -10,7 +10,7 @@
 //   tools wrote; on a fork without the read patch the same scan answers "cannot rebuild" and the cache stays as it was.
 // - T7: nothing of the cache or the scan reaches the model: every request of a run with scans between its turns is
 //   the request of the same run without them, and the raw read is no tool the model is offered.
-import { Effect, Option, Schema } from "effect"
+import { Boolean as Bool, Effect, Option, Schema } from "effect"
 import * as MemoryFiles from "@dotfiles/opencode-memory/memory/files"
 import { foldBytes, headOf, jobRecord, laneRecord, observed, queueRecord, recordsIn, rowsRecord, scanObserved } from "../../mods/log-view/lv3-laws.ts"
 import { bytesOf } from "../../mods/log-view/lv2b-laws.ts"
@@ -122,6 +122,39 @@ seeded("T6: on a fork without the read patch the scan through RAW answers cannot
     const scan = yield* scanObserved(run.store, rawReader(run.world))
     expect({ ok: scan.ok, reason: Option.getOrElse(Option.fromUndefinedOr(scan.reason), () => "") }).toEqual({ ok: false, reason: expect.stringMatching(/cannot rebuild/i) })
     expect(cacheRows(run)).toBe(before)
+  }).pipe(Effect.scoped),
+)
+
+seeded("T6: on a fork whose search answers under items, the listing and the scan through RAW are the same, and ask for this project's sessions", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const run = yield* open(seed)
+    yield* activity(run, Effect.void)
+    const list = Effect.option(rawReader(run.world).sessionSearchRaw({ subagents: true, limit: 100 }))
+    const split = yield* list
+    expect(Option.isSome(split)).toBe(true)
+    run.fork.answerAs("unified")
+    expect(yield* list).toEqual(split)
+    expect(yield* scanObserved(run.store, rawReader(run.world))).toEqual({ ok: true })
+    expect((yield* observed(run.store)).stores).toEqual(foldBytes(recordsOf(run.world, run.keeper)))
+    expect(run.fork.searched.every(Option.contains("project"))).toBe(true)
+  }).pipe(Effect.scoped),
+)
+
+seeded("sessions_search on a host whose answer it cannot read fails and says so; an empty answer in either known form does not", ({ seed, expect }) =>
+  Effect.gen(function* () {
+    const run = yield* open(seed)
+    const failures: Array<string> = []
+    const ask = Effect.fn("Lv3RawRead.ask")(function* (input: Readonly<Record<string, Schema.Json>>) {
+      yield* run.probe(run.writer, "sessions_search", input)
+      const tool = run.world.context(run.writer).findLast((message) => message.type === "tool")
+      failures.push(Bool.match(tool?.error === true, { onTrue: () => tool?.output ?? "", onFalse: () => "none" }))
+    })
+    for (const form of ["split", "unified", "unknown"] as const) {
+      run.fork.answerAs(form)
+      yield* ask({ query: "walrus" })
+      yield* ask({})
+    }
+    expect(failures).toEqual(["none", "none", "none", "none", expect.stringContaining("in a shape this plugin does not read"), expect.stringContaining("in a shape this plugin does not read")])
   }).pipe(Effect.scoped),
 )
 

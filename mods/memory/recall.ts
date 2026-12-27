@@ -16,7 +16,7 @@
 //
 // The fork owns the index and what it holds (titles, user and assistant text and compaction summaries today; tool
 // calls may join): nothing here assumes which parts are indexed. No SQL reaches the session store from here.
-import { Array as Arr, Boolean as Bool, Data, Match, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Data, Match, Option, Predicate, Result, Schema } from "effect"
 import { REDACTED, redact } from "@dotfiles/decider/redact"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { type MessageView, rangeOf } from "./note.ts"
@@ -395,15 +395,65 @@ export const ForkMatch = Schema.Struct({ messageID: optionalString, type: Schema
 export const ForkSummary = Schema.Struct({ sessionID: Schema.String, title: Schema.String, directory: Schema.String, created: Schema.String, updated: Schema.String, parentID: optionalString })
 export const ForkResult = Schema.Struct({ ...ForkSummary.fields, matches: Schema.Array(ForkMatch) })
 export type ForkResult = typeof ForkResult.Type
-/** The index's state, when the fork's search reports it (a fork ask: it does not yet). */
+/** The index's state, while its build runs or after it failed. */
 export const ForkIndex = Schema.Struct({ status: Schema.String, processed: Schema.Number, total: Schema.Number })
-export const ForkSearch = Schema.Struct({
-  index: Schema.optional(ForkIndex),
-  next: Schema.optional(Schema.NullOr(Schema.Number)),
-  results: Schema.optional(Schema.Array(ForkResult)),
-  sessions: Schema.optional(Schema.Array(ForkSummary)),
-})
-export type ForkSearch = typeof ForkSearch.Type
+
+/**
+ * How the fork matches a query's words. "any": plain words OR'd, or FTS5 syntax (quotes, `*`, AND, OR, NOT).
+ * "every": a turn must hold every word; quotes and `*` as before, AND, OR and NOT ordinary words.
+ */
+export type Matching = "any" | "every"
+
+const searchStatus = { index: Schema.optional(ForkIndex), partial: Schema.optional(Schema.Boolean), next: Schema.optional(Schema.NullOr(Schema.Number)) }
+/** A search's answer: ranked sessions with their matches. */
+const ForkHits = Schema.Struct({ ...searchStatus, results: Schema.Array(ForkResult) })
+/** A list's answer (no query): sessions, newest first. */
+const ForkList = Schema.Struct({ ...searchStatus, sessions: Schema.Array(ForkSummary) })
+/** The fork's search answer as the wrapper reads it, whichever fork gave it (`readSearch`). */
+export interface ForkSearch extends Schema.Struct.Type<typeof searchStatus> {
+  readonly results?: ReadonlyArray<ForkResult>
+  readonly sessions?: ReadonlyArray<typeof ForkSummary.Type>
+  readonly matching?: Matching
+}
+
+/** The host's search answered in a shape this plugin does not read: a failure, never an empty result. */
+export class ForkSearchUnread extends Data.TaggedError("ForkSearchUnread")<{ readonly message: string }> {}
+
+/** Whether `query` searches; without one, or with a blank one, the fork lists sessions. */
+const searches = (query: Option.Option<string>): boolean => Option.exists(query, (text) => text.trim() !== "")
+
+/** Whether an answer has one `items` field, for a search and a list alike. */
+const isUnified = <A>(output: A): output is A & { readonly items: unknown } => Predicate.hasProperty(output, "items")
+
+/**
+ * The fork's answer to `query` with its rows under `results` (a search) or `sessions` (a list), each row as the fork
+ * gave it. A fork that names both `items` is told by that field; any other answer passes as it is.
+ */
+export const splitAnswer = <A>(query: Option.Option<string>, output: A) => {
+  if (!isUnified(output)) return output
+  const { items, ...rest } = output
+  return Bool.match(searches(query), { onTrue: () => ({ ...rest, results: items }), onFalse: () => ({ ...rest, sessions: items }) })
+}
+
+const decodeHits = Schema.decodeUnknownResult(ForkHits)
+const decodeList = Schema.decodeUnknownResult(ForkList)
+
+/**
+ * The fork's answer to `query`, in either fork's shape. An answer in no shape known here, or with a field of the
+ * wrong type, fails; the failure names the answer's fields and never a value, which may be text a read withholds.
+ */
+export const readSearch = <A>(query: Option.Option<string>, output: A): Result.Result<ForkSearch, ForkSearchUnread> => {
+  const answer = splitAnswer(query, output)
+  const read: Result.Result<ForkSearch, unknown> = Bool.match(searches(query), { onTrue: () => decodeHits(answer), onFalse: () => decodeList(answer) })
+  const matching: Matching = Bool.match(isUnified(output), { onTrue: () => "every", onFalse: () => "any" })
+  return read.pipe(
+    Result.map((search) => ({ ...search, matching })),
+    Result.mapError(() => new ForkSearchUnread({ message: `The host's search answered in a shape this plugin does not read (its fields: ${fieldsOf(output)}).` })),
+  )
+}
+
+const fieldsOf = <A>(output: A): string =>
+  Option.getOrElse(Option.liftPredicate(Object.keys(Object(output)).slice(0, 8).join(", "), (names) => Predicate.isObject(output) && names !== ""), () => "none")
 export const ForkCall = Schema.Struct({ name: Schema.String, status: Schema.String, error: optionalString, input: optionalString, output: optionalString })
 export type ForkCall = typeof ForkCall.Type
 export const ForkMessage = Schema.Struct({
@@ -721,8 +771,17 @@ interface Term {
 
 const OPERATORS = new Set(["and", "or", "not", "near"])
 
-/** The terms of a query, as the fork reads it: plain words OR'd, or FTS5 syntax (quotes, `*`, AND, OR, NOT). */
-export const termsOf = (query: string): ReadonlyArray<Term> => {
+/** The terms of a query that must all match: every word, an operator's name too; `*` ends a word or a quoted phrase as a prefix, and parts words elsewhere. */
+const everyTerm = (query: string): ReadonlyArray<Term> =>
+  foldWord(query)
+    .replaceAll('"*', "*")
+    .replace(/\*+(?=[^\s*])/g, " ")
+    .split(/[^\p{L}\p{N}*]+/u)
+    .filter((word) => word.replaceAll("*", "") !== "")
+    .map((word) => ({ word: word.replaceAll("*", ""), prefix: word.endsWith("*"), negated: false }))
+
+/** The terms of a query, as a fork that matches any of its words reads it (`Matching`). */
+const anyTerm = (query: string): ReadonlyArray<Term> => {
   const pieces = query.split(/\s+/).filter((piece) => piece !== "")
   return pieces.flatMap((piece, at) =>
     foldWord(piece)
@@ -768,16 +827,18 @@ const snippetAt = (text: string, origin: number): string => {
  * does not match what shows. A hit whose match lies only in a withheld output, or in what a read without `full`
  * leaves out, is dropped whole: its presence alone would say the hidden text holds the word. A plain query keeps a
  * hit when one of its words shows; an FTS5 query (AND, NOT, quotes, `*`) only when every word it asks for shows and
- * nothing it negates is hidden from the caller.
+ * nothing it negates is hidden from the caller. On a fork that matches every word (`matching`), a turn with a part
+ * hidden or masked keeps its hit only when every word shows: one that does not is in the hidden part.
  */
-export const hitSnippet = (visible: string, query: string, hidden: boolean): Option.Option<string> => {
+export const hitSnippet = (visible: string, query: string, hidden: boolean, matching: Matching): Option.Option<string> => {
+  const every = matching === "every"
   const { folded, offsets } = foldWithOffsets(visible)
   const tokens = tokensOf(folded)
-  const terms = termsOf(query)
+  const terms = Bool.match(every, { onTrue: () => everyTerm(query), onFalse: () => anyTerm(query) })
   const wanted = terms.filter((term) => !term.negated)
   const firstOf = (term: Term) => Arr.findFirst(tokens, (each) => answers(term)(each.token))
   const found = wanted.flatMap((term) => Option.toArray(firstOf(term)))
-  const strictly = strict(query)
+  const strictly = Bool.match(every, { onTrue: () => hidden || visible.includes(REDACTED), onFalse: () => strict(query) })
   const holds = Bool.match(strictly, {
     onTrue: () => found.length === wanted.length && wanted.length > 0 && (!hidden || terms.every((term) => !term.negated)),
     onFalse: () => found.length > 0,
@@ -808,13 +869,13 @@ export const hitTurn = (message: ForkMessage, ref: string): Turn => maskTurn(mes
 /** How a search reaches a hit's turn as a read shows it to the caller; none when it cannot be read. */
 export type TurnOf = (sessionID: string, messageID: string) => Option.Option<Turn>
 
-const hitOf = (host: string, sessionID: string, query: string, turnOf: TurnOf) => (hit: typeof ForkMatch.Type): ReadonlyArray<typeof Hit.Type> =>
+const hitOf = (host: string, sessionID: string, query: string, turnOf: TurnOf, matching: Matching) => (hit: typeof ForkMatch.Type): ReadonlyArray<typeof Hit.Type> =>
   Option.toArray(
     Option.map(
       Option.match(Option.fromUndefinedOr(hit.messageID), {
         // A title hit: the title shows whole in every answer, so its own snippet stands.
         onNone: () => Option.some(mask(hit.snippet)),
-        onSome: (messageID) => Option.flatMap(turnOf(sessionID, messageID), (turn) => hitSnippet(turnText(turn), query, hides(turn))),
+        onSome: (messageID) => Option.flatMap(turnOf(sessionID, messageID), (turn) => hitSnippet(turnText(turn), query, hides(turn), matching)),
       }),
       (snippet) => ({ ref: refOf(host, sessionID, Option.fromUndefinedOr(hit.messageID)), messageID: hit.messageID, type: hit.type, time: hit.time, snippet }),
     ),
@@ -826,6 +887,13 @@ export const buildingNote = (index: typeof ForkIndex.Type): Option.Option<string
     Option.liftPredicate(index, (each) => each.status !== "done"),
     `The search index is still being built (${index.processed} of ${index.total} indexed, newest first): these are the hits so far.`,
   )
+
+/** The note a search answers with while it covers only part of what the host holds: the index's progress, or the host's word for it. */
+export const partialNote = (search: ForkSearch): Option.Option<string> =>
+  Option.match(Option.fromUndefinedOr(search.index), {
+    onSome: buildingNote,
+    onNone: () => Option.as(Option.liftPredicate(search.partial === true, (partial) => partial), "The search index is not complete: these are the hits so far."),
+  })
 
 /**
  * What a search shows: only the sessions `keep` names, each hit with its reference and a snippet made from its turn
@@ -845,12 +913,12 @@ export const searchView = (
 ): SearchOutput =>
   capSearch(
     {
-      note: Option.getOrUndefined(Option.orElse(view.note, () => Option.flatMap(Option.fromUndefinedOr(search.index), buildingNote))),
+      note: Option.getOrUndefined(Option.orElse(view.note, () => partialNote(search))),
       next: search.next,
       results: mapField(search.results, (results) =>
         results.flatMap((result) =>
           Arr.filter([result], (each) => view.keep(each.sessionID)).flatMap((each) => {
-            const matches = each.matches.flatMap(hitOf(view.host, each.sessionID, view.query, view.turnOf))
+            const matches = each.matches.flatMap(hitOf(view.host, each.sessionID, view.query, view.turnOf, Option.getOrElse(Option.fromUndefinedOr(search.matching), (): Matching => "any")))
             return Arr.filter([{ ...maskSummaryRow(view.host, each), matches }], () => matches.length > 0)
           }),
         ),
@@ -874,8 +942,8 @@ export const unitsOf = (plan: Plan, search: ForkSearch): ReadonlyArray<ForkResul
 }
 
 /** A unit as the caller sees it (searchView's rule): none when it is outside the scope or every hit in it is withheld. */
-export const unitView = (unit: ForkResult, view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly query: string; readonly turnOf: TurnOf }): Option.Option<ResultRow> =>
-  Arr.head(listOf(Option.fromUndefinedOr(searchView({ results: [unit] }, { ...view, offset: 0, note: Option.none() }).results)))
+export const unitView = (unit: ForkResult, view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly query: string; readonly turnOf: TurnOf; readonly matching?: Matching }): Option.Option<ResultRow> =>
+  Arr.head(listOf(Option.fromUndefinedOr(searchView({ results: [unit], ...Option.match(Option.fromUndefinedOr(view.matching), { onNone: () => ({}), onSome: (matching) => ({ matching }) }) }, { ...view, offset: 0, note: Option.none() }).results)))
 
 /** One session's row from rows of its own visible matches, best first. */
 export const mergeRows = (rows: Arr.NonEmptyReadonlyArray<ResultRow>): ResultRow => ({ ...Arr.headNonEmpty(rows), matches: rows.flatMap((row) => row.matches) })

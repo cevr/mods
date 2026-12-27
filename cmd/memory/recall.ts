@@ -8,7 +8,7 @@
  * is told, in one line, that its earlier turns are one call away.
  */
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Boolean as Bool, Effect, Option, Ref, Result, Schema, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Predicate, Ref, Result, Schema, Stream } from "effect"
 import * as Recall from "@dotfiles/opencode-memory/recall"
 import * as Pages from "@dotfiles/opencode-memory/recall-pages"
 import * as Retention from "@dotfiles/opencode-memory/retention"
@@ -64,16 +64,20 @@ const callerOf = Effect.fn("Recall.callerOf")(function* (ctx: Plugin.Context, id
   return caller.value
 })
 
-const decodeSearch = Schema.decodeUnknownEffect(Recall.ForkSearch)
 const decodeRead = Schema.decodeUnknownEffect(Recall.ForkRead)
 
 /** The fork's search answer, decoded; an answer this wrapper does not read fails the call rather than pass unmasked. */
 const runSearch = (tool: Info, input: Recall.ForkSearchInput, context: Tool.Context) =>
-  tool.execute(input, context).pipe(Effect.flatMap((result) => decodeSearch(result.output).pipe(Effect.mapError(unread))))
+  tool.execute(input, context).pipe(
+    Effect.flatMap((result) => Effect.fromResult(Recall.readSearch(Option.fromUndefinedOr(input.query), result.output))),
+    Effect.mapError((error) => failure(error.message)),
+  )
 
 /** The fork's read answer, decoded. */
 const runRead = (tool: Info, input: Recall.ForkReadInput, context: Tool.Context) =>
-  tool.execute(input, context).pipe(Effect.flatMap((result) => decodeRead(result.output).pipe(Effect.mapError(unread))))
+  tool.execute(input, context).pipe(Effect.flatMap(readAnswer))
+
+const readAnswer = (result: { readonly output?: unknown }) => decodeRead(result.output).pipe(Effect.mapError(unread))
 
 const unread = (error: Schema.SchemaError) => failure(`The session tools answered in a form recall does not read: ${error.message}`)
 
@@ -96,7 +100,8 @@ const refuse = (grant: Recall.Grant) => Bool.match(Recall.Grant.$is("Refused")(g
 /**
  * Each kept hit's turn as a read shows it to the caller (the fork's read of that one turn, with `full` as the scope
  * rule grants it), keyed `<session>/<message>`: the search makes its snippets from these, so search and read
- * withhold the same parts. A turn that cannot be read is left out, and its hit with it.
+ * withhold the same parts. A turn that cannot be read is left out, and its hit with it; one the fork answers in a form
+ * recall does not read fails the search.
  */
 const hitTurns = (read: Info, host: string, caller: Recall.SessionNode, answer: Recall.ForkSearch, keep: (sessionID: string) => boolean, grants: ReadonlyMap<string, Recall.Grant>, context: Tool.Context) =>
   Effect.map(
@@ -104,9 +109,12 @@ const hitTurns = (read: Info, host: string, caller: Recall.SessionNode, answer: 
       Option.getOrElse(Option.fromUndefinedOr(answer.results), () => []).filter((result) => keep(result.sessionID)).flatMap((result) => result.matches.flatMap((hit) => Option.toArray(Option.map(Option.fromUndefinedOr(hit.messageID), (messageID) => ({ sessionID: result.sessionID, messageID }))))),
       ({ sessionID, messageID }) => {
         const full = Option.exists(Option.fromUndefinedOr(grants.get(sessionID)), (grant) => Recall.fullFor(grant, true)) || sessionID === caller.id
-        return runRead(read, { sessionID, messageID, direction: "around", limit: 1, full }, context).pipe(
-          Effect.map((answer) => Arr.findFirst(answer.messages, (message) => message.messageID === messageID).pipe(Option.map((message) => [`${sessionID}/${messageID}`, Recall.hitTurn(message, Recall.refOf(host, sessionID, Option.some(messageID)))] as const))),
+        return read.execute({ sessionID, messageID, direction: "around", limit: 1, full }, context).pipe(
+          Effect.map((result) => Option.some<{ readonly output?: unknown }>(result)),
           Effect.catchCause(() => Effect.succeedNone),
+          Effect.flatMap((ran) => Effect.transposeOption(Option.map(ran, readAnswer))),
+          Effect.map(Option.flatMap((answer) => Arr.findFirst(answer.messages, (message) => message.messageID === messageID))),
+          Effect.map(Option.map((message) => [`${sessionID}/${messageID}`, Recall.hitTurn(message, Recall.refOf(host, sessionID, Option.some(messageID)))] as const)),
         )
       },
       { concurrency: 8 },
@@ -157,8 +165,9 @@ const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Conte
       const grants = yield* grantsOf(ctx, idOf, caller, units.map((unit) => unit.sessionID), Recall.Plan.$is("All")(plan))
       const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
       const turns = yield* hitTurns(read, host, caller, { results: units }, keep, grants, context)
+      const matching = Option.getOrElse(Option.flatMap(yield* Ref.get(first), (answer) => Option.fromUndefinedOr(answer.matching)), (): Recall.Matching => "any")
       return {
-        rows: units.map((unit) => Recall.unitView(unit, { host, keep, query, turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)) })),
+        rows: units.map((unit) => Recall.unitView(unit, { host, keep, query, matching, turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)) })),
         kept: units.map((unit) => keep(unit.sessionID)),
       }
     })
@@ -179,7 +188,7 @@ const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Conte
     onTrue: () => Effect.map(runSearch(fork, { ...base, offset: PAST_THE_END, limit: 1 }, context), (answer) => Recall.unitsOf(plan, answer).length > 0),
   })
   const notes = [
-    ...Option.toArray(Option.flatMap(Option.flatMap(answered, (answer) => Option.fromUndefinedOr(answer.index)), Recall.buildingNote)),
+    ...Option.toArray(Option.flatMap(answered, Recall.partialNote)),
     // Beside a visible hit only: on an empty answer it would tell that the word occurs in what was dropped.
     ...Arr.filter([Recall.NO_PAGING], () => unpaged && walked.taken.length > 0),
   ]
@@ -302,8 +311,9 @@ const forkTool = (editor: Editor, name: string): Option.Option<Info> =>
 
 /**
  * The plugin-side raw read (row LV-3, mods/log-view/scanner.ts `RAW`): the fork's own read and search, kept behind an
- * RPC between plugins when the catalog loses them, answering the fork's own output, uncut and unmasked, for any
- * session. It is never a tool: no model is offered it, and nothing it answers reaches a model.
+ * RPC between plugins when the catalog loses them, answering the fork's own rows, uncut and unmasked, for any
+ * session: a search's under `results`, a list's under `sessions`, whichever fork answers (Recall.splitAnswer). It is
+ * never a tool: no model is offered it, and nothing it answers reaches a model.
  */
 export const RAW = LogViewScan.RAW
 
@@ -356,8 +366,16 @@ const registerRaw = (ctx: Plugin.Context, held: Held) =>
         Effect.flatMap(rawRun(ctx, held, "read", Option.getOrElse(decodeInput(input), () => ({}))), (ran) =>
           Result.match(ran, { onFailure: (failed) => Effect.fail(context.error(failed.type, failed.message, {})), onSuccess: Effect.succeed }),
         ),
+      // This project's sessions unless the caller says otherwise: with no scope one fork takes this project, another every one.
       sessionSearchRaw: (input, context) =>
-        Effect.flatMap(rawRun(ctx, held, "search", Option.getOrElse(decodeInput(input), () => ({}))), (ran) => Result.match(ran, { onFailure: (failed) => Effect.fail(context.error("read.failed", failed.message, {})), onSuccess: Effect.succeed })),
+        Effect.gen(function* () {
+          const asked = decodeInput(input)
+          const ran = yield* rawRun(ctx, held, "search", { scope: "project", ...Option.getOrElse(asked, () => ({})) })
+          return yield* Result.match(ran, {
+            onFailure: (failed) => Effect.fail(context.error("read.failed", failed.message, {})),
+            onSuccess: (output) => Effect.succeed(Recall.splitAnswer(Option.filter(Option.flatMap(asked, (each) => Option.fromUndefinedOr(each.query)), Predicate.isString), output)),
+          })
+        }),
     })
     .pipe(Effect.orDie)
 

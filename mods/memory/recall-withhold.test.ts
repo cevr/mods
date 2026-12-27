@@ -114,9 +114,15 @@ const forkSearch = (all: ReadonlyArray<Generated>, words: ReadonlyArray<string>)
   }),
 })
 
+/** The stand-in of a fork that matches every word: its hits are the turns whose indexed text holds them all. */
+const forkSearchEvery = (all: ReadonlyArray<Generated>, words: ReadonlyArray<string>): Recall.ForkSearch => {
+  const holding = all.map((session) => ({ ...session, messages: session.messages.filter((message) => words.every((word) => indexed(message.full).includes(word))) }))
+  return { ...forkSearch(holding, words), matching: "every" }
+}
+
 /** A search as the wrapper answers it, each session read with `full` or not as `fullOf` says. */
-const search = (all: ReadonlyArray<Generated>, query: string, words: ReadonlyArray<string>, fullOf: (sessionID: string) => boolean) =>
-  Recall.searchView(forkSearch(all, words), {
+const search = (all: ReadonlyArray<Generated>, query: string, words: ReadonlyArray<string>, fullOf: (sessionID: string) => boolean, fork = forkSearch) =>
+  Recall.searchView(fork(all, words), {
     host: HOST,
     keep: () => true,
     offset: 0,
@@ -172,6 +178,30 @@ describe("law (A): search withholds what read withholds", () => {
       }
     }
     expect(probes).toBeGreaterThan(2000)
+  })
+
+  test("on a fork that matches every word, a turn whose other word is withheld is no hit, and one that shows both is", () => {
+    let kept = 0
+    let dropped = 0
+    for (let seed = 1; seed <= 120; seed++) {
+      const all = sessions(random(seed))
+      for (const session of all)
+        session.messages.forEach((message, index) => {
+          const words = message.parts.flatMap((part) => part.words)
+          for (const full of [true, false]) {
+            const read = readOf(session, index, full)
+            for (const [left, right] of words.flatMap((word) => words.map((other) => [word, other] as const))) {
+              const answer = search(all, `${left} ${right}`, [left, right], () => full, forkSearchEvery)
+              const shows = read.includes(left) && read.includes(right)
+              expect((answer.results ?? []).length > 0, `seed ${seed}: "${left} ${right}" in ${message.full.messageID}, full ${full}`).toBe(shows)
+              kept += Number(shows)
+              dropped += Number(!shows)
+            }
+          }
+        })
+    }
+    expect(kept).toBeGreaterThan(500)
+    expect(dropped).toBeGreaterThan(500)
   })
 
   test("a search finds a part's word exactly when a read of its turn shows it, part by part, full on and off", () => {
