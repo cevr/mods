@@ -74,6 +74,8 @@ export interface Knobs {
    * tree writes them (scripts/daily.ts `kernelEntry`): psychoscript for every agent but `bun`.
    */
   readonly kernel?: "psycho-agent" | "installed"
+  /** The host tool `held_call` (`HELD_CALL`), whose call stays open until the page it is given answers (kit.ts `gate`); absent, no such tool. */
+  readonly heldCall?: true
 }
 
 /** A binary path with nothing at it: the ledger a `missing` start gives its plugins. */
@@ -320,7 +322,10 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     Match.orElse(() => ({})),
   )
 
-/** The tree's server config as a start writes it: without the left-out plugins, with the scratch's options. */
+/** The fixture plugin of `Knobs.heldCall`, in the plugin tree: no installed config names it. */
+const HELD_CALL = "opencode/cmd/kernel/fixtures/held-call"
+
+/** The tree's server config as a start writes it: without the left-out plugins, with the scratch's options and fixture (`entries`: the tree's own alone). */
 export const serverConfig = (text: string, places: Places, knobs: Knobs, tree: string, bun: string) =>
   Effect.map(Schema.decodeUnknownEffect(TreeConfig)(text), (config) => {
     const kept = config.plugins.filter((entry) => !LEFT_OUT.some((name) => entryName(entry) === name))
@@ -329,7 +334,8 @@ export const serverConfig = (text: string, places: Places, knobs: Knobs, tree: s
       if (Object.keys(extra).length === 0) return entry
       return { package: packageOf(entry), options: { ...optionsOf(entry), ...extra } }
     })
-    return { config: { ...config, plugins, ...agentsOf(config, knobs) }, entries: plugins.filter((entry) => !packageOf(entry).startsWith("-")).length }
+    const fixtures = Arr.filter([`${tree}/${HELD_CALL}`], () => knobs.heldCall === true)
+    return { config: { ...config, plugins: [...plugins, ...fixtures], ...agentsOf(config, knobs) }, entries: plugins.filter((entry) => !packageOf(entry).startsWith("-")).length }
   })
 
 /**

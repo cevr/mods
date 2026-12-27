@@ -60,10 +60,7 @@ interface Client {
   readonly session: {
     readonly create: (input: { location: { directory: string }; title: string }) => Promise<{ readonly id: string }>
     readonly prompt: (input: { sessionID: string; text: string }) => Promise<object>
-    readonly form: { readonly reply: (input: { sessionID: string; formID: string; answer: Readonly<Record<string, string>> }) => Promise<void> }
   }
-  /** The forms no one has answered: a `question` call stays open while its own is here. */
-  readonly form: { readonly list: (input: { location: { directory: string } }) => Promise<{ readonly data: ReadonlyArray<{ readonly id: string; readonly sessionID: string; readonly fields: ReadonlyArray<{ readonly title?: string }> }> }> }
   readonly experimental: { readonly session: { readonly wait: (input: { sessionID: string }) => Promise<void> } }
   readonly event: { readonly subscribe: () => AsyncIterable<unknown> }
   /** Reloads every open location's plugins, as a save of the config does. */
