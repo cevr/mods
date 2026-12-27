@@ -428,7 +428,8 @@ describe("the derived checkpoint view a resumed session asks for", () => {
         ])
         const kept = Schema.decodeUnknownSync(View)(yield* plugin.checkpointView(ROOT))
         expect(kept.ownerFoldBlock).toBeUndefined()
-        expect(kept.keepID).toBeUndefined()
+        // The view names the tail it judged by, so a host set to keep fewer tokens keeps the same turns.
+        expect(kept.keepID).toBe("msg_owner_long")
       }),
     ), hangGuard("short-fixture"))
 

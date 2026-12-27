@@ -2246,7 +2246,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         })
         .pipe(Effect.orDie)
       /** A session's derived checkpoint and the turn kept from; `sent`: the turns the host asked to have summarized. */
-      const checkpointView = (sessionID: SessionID, sent: ReadonlySet<string>, own: ReadonlyArray<CheckpointRows.StoredSource> = []) =>
+      const checkpointView = (sessionID: SessionID, sent: ReadonlySet<string>, own: ReadonlyArray<CheckpointRows.StoredSource> = [], pinsTail = false) =>
         Effect.gen(function* () {
           const readMessages = ctx.session.context({ sessionID }).pipe(
             Effect.mapError(() => "the session store did not answer"),
@@ -2264,7 +2264,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                 onSome: (answered) => ownerFoldBlockOf(sessionID, answered, summary, kept),
               }),
           })
-          const view = Option.match(kept, {
+          // A root's fold at a cold resume is judged against the tail `hostTailFrom` predicts, so the view names that
+          // tail itself: the host keeps from the view's keepID whatever its own `compaction.keep.tokens` says.
+          const pinned = Option.orElse(kept, () => {
+            if (!pinsTail) return Option.none<string>()
+            return Option.flatMap(Result.getSuccess(read), Option.flatMap(hostTailFrom))
+          })
+          const view = Option.match(pinned, {
             onNone: (): CheckpointWay.CheckpointView => ({ summary }),
             onSome: (keepID): CheckpointWay.CheckpointView => ({ summary, keepID }),
           })
@@ -2289,7 +2295,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                 ),
               }
               const isChild = Option.isSome(Option.fromUndefinedOr(session.parentID))
-              return yield* checkpointView(session.id, new Set(), Arr.filter([task], () => isChild && CheckpointRows.leavesTask(turns)))
+              return yield* checkpointView(session.id, new Set(), Arr.filter([task], () => isChild && CheckpointRows.leavesTask(turns)), !isChild)
             }).pipe(Effect.orDie),
         })
         .pipe(Effect.orDie)
