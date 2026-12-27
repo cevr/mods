@@ -393,6 +393,120 @@ describe("the Sabbath's rest (A)", () => {
       }),
     ))
 
+  for (const first of ["start", "row", "OS job"] as const) {
+    for (const [to, busy, early] of [
+      ["at once to a turn running at the start", true, [["J1"], ["A2"], ["J3"]]],
+      ["at the release to an idle session", false, []],
+    ] as const) {
+      it.effect(`what came before the rest while no server ran goes in due order ${to} (${first} first)`, () =>
+        runAt(
+          SPAN.start - 60 * MINUTE,
+          Effect.gen(function* () {
+            const w = world("ses_a")
+            const before = yield* server(w)
+            // The job that ends in the rest is set first, so its place in the store is not its place in time.
+            const { job: inRest } = yield* before.model.job("ses_a", { command: "make four", note: "INREST" })
+            const { job: j3 } = yield* before.model.job("ses_a", { command: "make three", note: "J3" })
+            const { job: j1 } = yield* before.model.job("ses_a", { command: "make one", note: "J1" })
+            for (const job of [inRest, j3, j1]) MemoryRunner.running(w.runner, job.id, SPAN.start - 60 * MINUTE)
+            const { entry: a2 } = yield* before.model.wake("ses_a", { afterSeconds: 20 * 60, note: "A2" })
+            yield* until(SPAN.start - 55 * MINUTE)
+            yield* before.stop
+            endAt(w, j1.id, SPAN.start - 50 * MINUTE)
+            endAt(w, j3.id, SPAN.start - 30 * MINUTE)
+            endAt(w, inRest.id, SPAN.start + 30 * MINUTE)
+            yield* until(SPAN.start + 60 * MINUTE)
+            if (busy) w.sessions.busy.add("ses_a")
+            const { model } = yield* server(w)
+            if (first === "OS job") yield* model.due(a2.id)
+            if (first === "row") yield* settle
+            yield* model.start
+            yield* until(SPAN.start + 65 * MINUTE)
+            expect(notes(w)).toEqual(early.map((letter) => [...letter]))
+            yield* until(RELEASE + 10 * MINUTE)
+            expect(notes(w)).toEqual([["J1"], ["A2"], ["J3"], ["INREST"]])
+            expect(w.store.entries.size).toBe(0)
+            expect(w.store.batches?.size ?? 0).toBe(0)
+          }),
+        ))
+    }
+  }
+
+  it.effect("a wake a stop left owed before the rest goes among the job ends at once to a turn running at the start", () =>
+    runAt(
+      SPAN.start - 60 * MINUTE,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const before = yield* server(w)
+        const { job: j3 } = yield* before.model.job("ses_a", { command: "make three", note: "J3" })
+        const { job: j1 } = yield* before.model.job("ses_a", { command: "make one", note: "J1" })
+        const { entry: a2 } = yield* before.model.wake("ses_a", { afterSeconds: 20 * 60, note: "A2" })
+        yield* before.stop
+        endAt(w, j1.id, SPAN.start - 50 * MINUTE)
+        endAt(w, j3.id, SPAN.start - 30 * MINUTE)
+        // The state a stop leaves between the claim and the send.
+        w.store.batches?.set("msg_owed", {
+          delivery: "msg_owed", sessionID: "ses_a", directory: DIR, mode: "wake", text: "Note: A2", description: "A2", metadata: {},
+          firedAt: a2.dueAt, members: [{ id: a2.id, kind: "alarm", mode: "wake", tick: a2.dueAt }],
+        })
+        yield* until(SPAN.start + 60 * MINUTE)
+        w.sessions.busy.add("ses_a")
+        const { model } = yield* server(w)
+        yield* model.start
+        yield* until(SPAN.start + 65 * MINUTE)
+        expect(notes(w)).toEqual([["J1"], ["A2"], ["J3"]])
+        yield* until(RELEASE + 10 * MINUTE)
+        expect(notes(w)).toEqual([["J1"], ["A2"], ["J3"]])
+        expect(w.store.batches?.size).toBe(0)
+      }),
+    ))
+
+  it.effect("job ends alone from before the rest go at once to a turn running at the start, in the order they came", () =>
+    runAt(
+      SPAN.start - 60 * MINUTE,
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const before = yield* server(w)
+        const { job: inRest } = yield* before.model.job("ses_a", { command: "make three", note: "INREST" })
+        const { job: j2 } = yield* before.model.job("ses_a", { command: "make two", note: "J2" })
+        const { job: j1 } = yield* before.model.job("ses_a", { command: "make one", note: "J1" })
+        yield* before.stop
+        endAt(w, j1.id, SPAN.start - 50 * MINUTE)
+        endAt(w, j2.id, SPAN.start - 30 * MINUTE)
+        endAt(w, inRest.id, SPAN.start + 30 * MINUTE)
+        yield* until(SPAN.start + 60 * MINUTE)
+        w.sessions.busy.add("ses_a")
+        const { model } = yield* server(w)
+        yield* model.start
+        yield* until(SPAN.start + 65 * MINUTE)
+        expect(notes(w)).toEqual([["J1"], ["J2"]])
+        yield* until(RELEASE + 10 * MINUTE)
+        expect(notes(w)).toEqual([["J1"], ["J2"], ["INREST"]])
+      }),
+    ))
+
+  for (const [step, back] of [["2 seconds", 2 * SECOND], ["5 seconds", 5 * SECOND], ["an hour", 60 * MINUTE]] as const) {
+    it.effect(`a running turn receives at once what comes due after the start, also when the clock stepped back ${step}`, () =>
+      runAt(
+        SABBATH + 120 * MINUTE,
+        Effect.gen(function* () {
+          const w = world("ses_a")
+          w.sessions.busy.add("ses_a")
+          const { model } = yield* server(w)
+          yield* model.start
+          const { job } = yield* model.job("ses_a", { command: "make now", note: "JOB" })
+          const at = SABBATH + 120 * MINUTE - back
+          yield* TestClock.setTime(at)
+          yield* model.wake("ses_a", { afterSeconds: 1, note: "ALARM" })
+          yield* until(at + 1500)
+          endAt(w, job.id, at + 1500)
+          yield* model.due(job.id)
+          yield* until(at + 30 * SECOND)
+          expect(notes(w).toSorted()).toEqual([["ALARM"], ["JOB"]])
+        }),
+      ))
+  }
+
   it.effect("a kept wake whose send a crash cut short is not joined by another, which would go under an id the inbox has", () =>
     runAt(
       SABBATH,

@@ -811,7 +811,28 @@ export const layer = (config: Config) =>
 
       // ── The rest's hold of a job's end ──
 
-      const bornAt = yield* Clock.currentTimeMillis
+      /**
+       * What was due, ended or owed when this server was made: wakes by the time each came due, jobs and batches by id.
+       * Read once, before the server serves anything, so a clock that steps later moves nothing in or out of it.
+       */
+      const found = { wakes: new Map<string, number>(), ends: new Set<string>(), batches: new Set((yield* store.batches).map((batch) => batch.delivery)) }
+      const madeAt = yield* Clock.currentTimeMillis
+      for (const entry of yield* store.entries) {
+        if (entry.kind === "alarm" && entry.dueAt <= madeAt) found.wakes.set(entry.id, entry.dueAt)
+        if (entry.kind === "monitor" && Predicate.isNotUndefined(entry.met)) found.wakes.set(entry.id, metTick(entry, entry.met))
+        if (entry.kind !== "job" || entry.directory !== config.directory) continue
+        const record = yield* runner.read(entry.id).pipe(
+          Effect.map(Option.fromNullishOr),
+          Effect.catchCause((cause) => Effect.logWarning("wake: a job's record could not be read as the server was made", { id: entry.id, cause: Cause.pretty(cause) }).pipe(Effect.as(Option.none<JobRecord>()))),
+        )
+        if (Option.exists(record, (each) => over(each.run))) found.ends.add(entry.id)
+      }
+
+      /** Whether the wake `id` was already due for `tick` when this server was made. */
+      const foundDue = (id: string, tick: number) => found.wakes.get(id) === tick
+
+      /** Whether a rest not yet released brought `tick`. What this server found of it waits for that release, whether or not a turn runs. */
+      const ofRest = (tick: number, now: number) => Option.exists(quietReleaseAt(tick), (releaseAt) => releaseAt > now)
 
       /** The job ends kept over the rest, by job: whose, when each came, and its release. The runner's record is what lasts: a start gathers them again. */
       const keptEnds = new Map<string, { readonly sessionID: string; readonly tick: number; readonly releaseAt: number }>()
@@ -826,21 +847,33 @@ export const layer = (config: Config) =>
       const endKept = (job: Job, tick: number): Effect.Effect<boolean> =>
         Effect.gen(function* () {
           if (keptEnds.has(job.id)) return true
-          const until = heldUntil(tick, yield* Clock.currentTimeMillis)
-          if (Option.isNone(until) || (!missed(tick) && (yield* busyIn(job.sessionID)))) return false
+          const now = yield* Clock.currentTimeMillis
+          const until = heldUntil(tick, now)
+          if (Option.isNone(until) || (!(found.ends.has(job.id) && ofRest(tick, now)) && (yield* busyIn(job.sessionID)))) return false
           yield* keepEnd(job, tick, until.value)
           return true
         })
-
-      /** Whether `tick` passed before this server: what came in a rest then is kept to its release, whether or not a turn runs by now. */
-      const missed = (tick: number) => tick <= bornAt
 
       const busyIn = (sessionID: string) => courier.busy(sessionID).pipe(Effect.orElseSucceed(() => false))
 
       /** Whether this server's start has gathered the ends of its jobs. */
       let gathered = false
 
-      /** The ends of `jobs` that came in a rest before this server, or in one now over, kept until its release (now, when it passed). */
+      /**
+       * When an end this server's start gathers goes: one a rest brought, at its release (now, when it passed); one from
+       * before the rest that is on, now to a running turn, else at that rest's release. None for the rest: nothing keeps it.
+       */
+      const gatheredUntil = (job: Job, tick: number, now: number) =>
+        Effect.gen(function* () {
+          const isFound = found.ends.has(job.id)
+          const own = quietReleaseAt(tick)
+          if (Option.isSome(own)) return Option.filter(own, (releaseAt) => isFound || releaseAt <= now)
+          const restUntil = Option.filter(quietReleaseAt(now), () => isFound)
+          if (Option.isSome(restUntil) && (yield* busyIn(job.sessionID))) return Option.some(now)
+          return restUntil
+        })
+
+      /** The ends of `jobs` this server found, or that came in a rest now over, kept until each goes in its place. */
       const gatherEnds = (jobs: ReadonlyArray<Job>) =>
         Effect.forEach(
           jobs,
@@ -850,7 +883,7 @@ export const layer = (config: Config) =>
               if (!Option.exists(run, over)) return
               const now = yield* Clock.currentTimeMillis
               const tick = Option.match(run, { onNone: () => now, onSome: (each) => jobTick(each, now) })
-              yield* Option.match(Option.filter(quietReleaseAt(tick), (releaseAt) => missed(tick) || releaseAt <= now), { onNone: () => Effect.void, onSome: (releaseAt) => keepEnd(job, tick, releaseAt) })
+              yield* Option.match(yield* gatheredUntil(job, tick, now), { onNone: () => Effect.void, onSome: (releaseAt) => keepEnd(job, tick, releaseAt) })
             }).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: a job's record could not be read at the start; it is reconciled", { id: job.id, cause: Cause.pretty(cause) }))),
           { discard: true },
         )
@@ -1544,7 +1577,7 @@ export const layer = (config: Config) =>
           })
         })
 
-      /** Send the session's wakes due now in one letter; over the rest, keep what would start a turn and what came before this server. */
+      /** Send the session's wakes due now in one letter; over the rest, keep what would start a turn and what this server found of the rest. */
       const claimDue = (sessionID: string, join: boolean) =>
         Effect.gen(function* () {
           if (join) yield* joinChecks(sessionID)
@@ -1553,10 +1586,21 @@ export const layer = (config: Config) =>
               const now = yield* Clock.currentTimeMillis
               const running = yield* busyIn(sessionID)
               const restUntil = quietReleaseAt(now)
-              const waitsAt = (tick: number) => !running || missed(tick)
+              // An alarm's row or OS job may come before this server's start gathered the ends that came before it.
+              if (!gathered) yield* gatherEnds(ofSessions(yield* store.entries, [sessionID]).filter((entry): entry is Job => entry.kind === "job" && entry.directory === config.directory))
+              /** Until when an owed batch is kept: the rest's end, or now when a turn runs and it is from before the rest. Beside a turn, only one this server found. */
+              const owedUntil = (batch: Batch) => {
+                if (!running) return restUntil
+                const releaseAt = Option.filter(restUntil, () => found.batches.has(batch.delivery))
+                if (ofRest(batch.firedAt, now)) return releaseAt
+                return Option.as(releaseAt, now)
+              }
               // A wake batch a stop or a refusal left owed waits for the rest's end too.
-              for (const batch of yield* store.batches)
-                if (batch.sessionID === sessionID && batch.mode === "wake" && Option.isNone(releaseAtOf(batch)) && Option.isSome(restUntil) && waitsAt(batch.firedAt)) yield* store.writeBatch(keptUntil(batch, restUntil.value))
+              for (const batch of yield* store.batches) {
+                if (batch.sessionID !== sessionID || batch.mode !== "wake" || Option.isSome(releaseAtOf(batch))) continue
+                const until = owedUntil(batch)
+                if (Option.isSome(until)) yield* store.writeBatch(keptUntil(batch, until.value))
+              }
               const before = (yield* store.batches).filter((batch) => batch.sessionID === sessionID)
               const claimedBefore = new Set(before.flatMap((batch) => batch.members.map((member) => member.id)))
               const pending = ofSessions(yield* store.entries, [sessionID]).filter((entry) => !claimedBefore.has(entry.id))
@@ -1574,26 +1618,26 @@ export const layer = (config: Config) =>
                 const as = batchMode(entries.flatMap((entry) => claimOf(entry, now, "wake")))
                 return { mode: as, claimed: Arr.sort(entries.flatMap((entry) => claimOf(entry, now, as)), claimOrder) }
               }
-              // Beside a running turn, what a rest not yet released brought before this server joins what is kept. What came
+              // Beside a running turn, what a rest not yet released brought before this server was made joins what is kept. What came
               // since goes at once, unless its rest is over: then it takes its place among the rest's others.
               const isOverdue = (entry: Entry) =>
-                running && claimOf(entry, now, "wake").some((each) => missed(each.member.tick) && Option.exists(quietReleaseAt(each.member.tick), (releaseAt) => releaseAt > now))
+                running && claimOf(entry, now, "wake").some((each) => foundDue(each.member.id, each.member.tick) && ofRest(each.member.tick, now))
               const overdue = claimsOf(due.filter(isOverdue))
               const holdsOverdue = overdue.mode === "wake"
               const { mode, claimed } = claimsOf(due.filter((entry) => !holdsOverdue || !isOverdue(entry)))
+              // Job ends that go to the running turn now: a letter beside them is kept until now too, so all go in due order.
+              const endsGoing = [...keptEnds.values()].flatMap((end) => Option.toArray(Option.liftPredicate(end.releaseAt, (releaseAt) => running && end.sessionID === sessionID && releaseAt <= now)))
               /** `fresh` joins the kept batches whose release `joins`, until the last release of them all; none when nothing holds it. */
               const holdWith = (fresh: ReadonlyArray<Claimed>, joins: (releaseAt: number) => boolean) =>
                 Effect.gen(function* () {
                   const kept = before.filter((batch) => !maybeSent(batch) && Option.exists(releaseAtOf(batch), joins))
-                  const releases = [...kept.flatMap((batch) => Option.toArray(releaseAtOf(batch))), ...Option.toArray(restUntil), ...fresh.flatMap((each) => Option.toArray(quietReleaseAt(each.member.tick)))]
+                  const releases = [...kept.flatMap((batch) => Option.toArray(releaseAtOf(batch))), ...Option.toArray(restUntil), ...fresh.flatMap((each) => Option.toArray(quietReleaseAt(each.member.tick))), ...endsGoing]
                   const holdUntil = latestOf(releases.filter(joins))
                   if (Option.isNone(holdUntil) || batchMode(fresh) !== "wake") return Option.none<string>()
                   return Option.some(yield* holdWakes(sessionID, kept, fresh, holdUntil.value, now, due, yield* store.entries))
                 })
               const heldOverdue = yield* holdWith(overdue.claimed, (releaseAt) => holdsOverdue && releaseAt > now)
               const held = Option.orElse(yield* holdWith(claimed, (releaseAt) => !running || releaseAt <= now), () => Option.filter(heldOverdue, () => claimed.length === 0))
-              // An alarm's row or OS job may come before this server's start gathered the ends that came before it.
-              if (!gathered) yield* gatherEnds(ofSessions(yield* store.entries, [sessionID]).filter((entry): entry is Job => entry.kind === "job" && entry.directory === config.directory))
               // What the rest kept goes first once its release came, then a batch a stop cut short.
               yield* releaseKept(sessionID)
               for (const batch of before) if (Option.isNone(releaseAtOf(batch))) yield* deliverBatch(batch)
@@ -1833,7 +1877,7 @@ export const layer = (config: Config) =>
           }).pipe(Effect.catchCause((again) => Effect.logError("wake: an alarm whose fire did not finish could not be owed again", { id: alarm.id, cause: Cause.pretty(again) }))),
         )
 
-      /** Whether the alarm goes alone and waits for the rest's end: it starts a session of its own, its session is idle, or it came due before this server. Its row then runs again at the release. */
+      /** Whether the alarm goes alone and waits for the rest's end: it starts a session of its own, its session is idle, or this server found it due from the rest. Its row then runs again at the release. */
       const aloneKept = (alarm: Alarm) =>
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
@@ -1841,21 +1885,21 @@ export const layer = (config: Config) =>
           if (!starts && Predicate.isUndefined(alarm.firing)) return false
           const until = heldUntil(alarm.dueAt, now)
           if (Option.isNone(until) || alarm.dueAt > now) return false
-          if (!starts && (alarm.mode !== "wake" || (!missed(alarm.dueAt) && (yield* busyIn(alarm.sessionID))))) return false
+          if (!starts && (alarm.mode !== "wake" || (!(foundDue(alarm.id, alarm.dueAt) && ofRest(alarm.dueAt, now)) && (yield* busyIn(alarm.sessionID))))) return false
           yield* rowAgain(alarm, until.value)
           return true
         })
 
       const inBatch = (id: string) => Effect.map(store.batches, (batches) => batches.some((batch) => batch.members.some((member) => member.id === id)))
 
-      /** Whether the alarm goes with what a rest keeps for its session: in a batch already, due now in an idle one, or due in a rest before this server or already over. */
+      /** Whether the alarm goes with what a rest keeps for its session: in a batch already, due now in an idle one, found due by this server in a rest, or due in a rest already over. */
       const batchKept = (alarm: Alarm, now: number) =>
         Effect.gen(function* () {
           if (Predicate.isNotUndefined(alarm.newSession) || Predicate.isNotUndefined(alarm.firing)) return false
           if (yield* inBatch(alarm.id)) return true
           if (alarm.mode !== "wake") return false
           if (Option.exists(quietReleaseAt(alarm.dueAt), (releaseAt) => releaseAt <= now)) return true
-          return Option.isSome(heldUntil(alarm.dueAt, now)) && (missed(alarm.dueAt) || !(yield* busyIn(alarm.sessionID)))
+          return Option.isSome(heldUntil(alarm.dueAt, now)) && (foundDue(alarm.id, alarm.dueAt) || !(yield* busyIn(alarm.sessionID)))
         })
 
       /** An alarm's row ran: one that starts a session, or whose fire was recorded before, goes alone; any other claims its session's batch. */
@@ -2504,6 +2548,7 @@ export const layer = (config: Config) =>
           const owing = new Set([
             ...batches.filter((batch) => batch.directory === config.directory).map((batch) => batch.sessionID),
             ...own.filter((entry) => claimOf(entry, now, "wake").length > 0).map((entry) => entry.sessionID),
+            ...[...keptEnds.values()].flatMap((end) => Option.toArray(Option.liftPredicate(end.sessionID, () => end.releaseAt <= now))),
           ])
           // A monitor not checked for an interval is checked now: a condition met while no server ran is told once, now.
           for (const entry of own)
