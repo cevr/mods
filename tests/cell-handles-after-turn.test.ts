@@ -4,7 +4,7 @@
 // fork runs from source on a scripted model (cell-world.ts), and each cell's end tells its session the last line's output.
 import { describe } from "bun:test"
 import { Deferred, Effect, Option } from "effect"
-import { HttpServerRequest, HttpServerResponse } from "effect/http"
+import { HttpServerResponse } from "effect/http"
 import { expect, it } from "effect-bun-test"
 import { kernel, readable, say, toJson, until, world } from "./cell-world.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -19,9 +19,13 @@ const PRINTS = 'await tools.shell({ command: "sleep 3; echo OUT-$((40+2))", desc
 const SLEEPS = 'await tools.shell({ command: "sleep 90", description: "Sleeps", background: true })'
 const USED = "const early = (await h.refresh()).state\nawait h.wait(20000)\nawait h.read({ offset: 0 })\nconsole.log(['end', early, h.state, h.exitCode, h.output.trim()].join(':'))"
 
-/** A case: its cell, the cell its session runs once that one's end is told, and what the last of them prints. */
+/** A call that stays open until its form is answered: the test answers `SLOW`'s once the cell says so, no one answers the other. */
+const SLOW = "Slow"
+const asks = (header: string) => "tools.question(" + toJson({ questions: [{ question: header + "?", header, options: [] }] }) + ")"
+
+/** A case: its cell (given the URL it fetches to have `SLOW` answered), the cell its session runs once that one's end is told, and what the last of them prints. */
 interface Case {
-  readonly cell: (pages: string) => string
+  readonly cell: (opens: string) => string
   readonly later: Option.Option<string>
   readonly prints: string
 }
@@ -50,13 +54,13 @@ const CASES = {
     "end:running:stopped",
   ),
   "a call's, made after the turn: refresh, wait, stop": once(
-    (pages) =>
+    (opens) =>
       [
         PAST,
-        "const h = await tools.webfetch({ url: " + toJson(pages + "/slow") + ", format: 'text' }).handle",
-        "const k = await tools.webfetch({ url: " + toJson(pages + "/never") + ", format: 'text' }).handle",
+        "const h = await " + asks(SLOW) + ".handle",
+        "const k = await " + asks("Never") + ".handle",
         "const early = (await h.refresh()).state",
-        "await fetch(" + toJson(pages + "/open") + ")",
+        "await fetch(" + toJson(opens) + ")",
         "await h.wait(20000)",
         "await k.stop()",
         "console.log(['end', early, h.state, k.state].join(':'))",
@@ -73,11 +77,11 @@ const NAMES = Object.keys(CASES)
 const mark = (name: string) => "CASE-" + NAMES.indexOf(name) + "."
 
 /** The scripted model: each case's session runs its cell, then its later one when asked; the subagent never answers its turn. */
-const answer = (pages: string) => (body: string) => {
+const answer = (opens: string) => (body: string) => {
   if (body.includes("You name conversations")) return say("Title")
   for (const [name, each] of Object.entries(CASES)) {
     if (!body.includes(mark(name))) continue
-    if (!body.includes("call_cell")) return kernel("call_cell", each.cell(pages))
+    if (!body.includes("call_cell")) return kernel("call_cell", each.cell(opens))
     if (body.includes("LATER") && !body.includes("call_later")) return Option.match(each.later, { onNone: () => say("Noted."), onSome: (code) => kernel("call_later", code) })
     return say("Noted.")
   }
@@ -85,17 +89,11 @@ const answer = (pages: string) => (body: string) => {
   return say("Noted.")
 }
 
-/** Pages for a cell's fetch: `/slow` answers once `/open` is asked for, `/never` once the test is over (its server's stop waits for it). */
-const pages = Effect.gen(function* () {
-  const [open, over] = [yield* Deferred.make<void>(), yield* Deferred.make<void>()]
-  const answers = Effect.gen(function* () {
-    const request = yield* HttpServerRequest.HttpServerRequest
-    if (request.url.endsWith("/open")) yield* Deferred.succeed(open, void 0)
-    if (request.url.endsWith("/never")) yield* Deferred.await(over)
-    yield* Deferred.await(open)
-    return HttpServerResponse.text("page")
-  })
-  return yield* Effect.acquireRelease(listen(0, answers), (listener) => Effect.andThen(Effect.andThen(Deferred.succeed(open, void 0), Deferred.succeed(over, void 0)), listener.stop))
+/** The URL a cell fetches to say its `SLOW` form may be answered now, and the wait for that fetch. */
+const opening = Effect.gen(function* () {
+  const open = yield* Deferred.make<void>()
+  const listener = yield* Effect.acquireRelease(listen(0, Effect.as(Deferred.succeed(open, void 0), HttpServerResponse.text("open"))), (each) => each.stop)
+  return { url: "http://127.0.0.1:" + listener.port + "/open", opened: Deferred.await(open) }
 })
 
 describe.skipIf(!forkRuns)("a handle in a cell that runs on past its turn", () => {
@@ -105,8 +103,14 @@ describe.skipIf(!forkRuns)("a handle in a cell that runs on past its turn", () =
       "law (" + engine + "): each method of a handle answers, and the cell's end has its last line's output",
       () =>
         Effect.gen(function* () {
-          const base = "http://127.0.0.1:" + (yield* pages).port
-          const { work, client, taken } = yield* world(kept.dir(engine), { answer: answer(base), kernel: { engine, waitMs: WAIT_MS } })
+          const { url, opened } = yield* opening
+          const { work, client, taken } = yield* world(kept.dir(engine), { answer: answer(url), kernel: { engine, waitMs: WAIT_MS } })
+          const slow = Effect.map(Effect.promise(() => client.form.list({ location: { directory: work } })), ({ data }) => data.filter(({ fields }) => fields.some(({ title }) => title === SLOW)))
+          yield* opened.pipe(
+            Effect.andThen(until(slow, (forms) => forms.length > 0, "the slow call asked nothing", 30_000)),
+            Effect.andThen(Effect.forEach(({ sessionID, id }) => Effect.promise(() => client.session.form.reply({ sessionID, formID: id, answer: { q0: "yes" } })))),
+            Effect.forkScoped,
+          )
           const told = (name: string) =>
             Effect.sync(() => readable(taken.filter((each) => each.body.includes(mark(name)) && !each.body.includes("You name conversations")).at(-1)?.body ?? ""))
           const run = ([name, each]: readonly [string, Case]) =>
