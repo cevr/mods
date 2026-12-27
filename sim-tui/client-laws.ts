@@ -9,7 +9,8 @@
 // the server sent since the law began. Its scripted model answers as the real
 // scenarios' does: a prompt containing `stall` streams `Working on it` and
 // holds; `spawn` starts one background worker; `shell` runs one command to its
-// end; anything else answers `Done.`.
+// end; `in parts` streams a text, a thought, a command, a thought and a text in one
+// message; anything else answers `Done.`.
 import { Array as Arr, Data, Effect, Option, Schema } from "effect"
 import type { EventKind, ModelRef, SERVED } from "./server.ts"
 
@@ -136,6 +137,11 @@ const ToolSuccess = Schema.Struct({
     metadata: Schema.Struct({ id: Schema.optional(Schema.String), exit: Schema.optional(Schema.Number), status: Schema.optional(Schema.String) }),
   }),
 })
+/** A text's or a thought's event: the message it is of, and its ordinal there. */
+const PartEvent = Schema.Struct({
+  type: Schema.Literals(["session.text.started", "session.text.delta", "session.text.ended", "session.reasoning.started", "session.reasoning.delta"]),
+  data: Schema.Struct({ sessionID: Schema.String, assistantMessageID: Schema.String, ordinal: Schema.Number }),
+})
 const JobInfo = Schema.Struct({ kind: Schema.String, id: Schema.String, sessionID: Schema.String, status: Schema.String, childSessionID: Schema.optional(Schema.String) })
 const JobUpdated = Schema.Struct({ type: Schema.Literal("experimental.job.updated"), data: Schema.Struct({ info: JobInfo }) })
 const JobList = Schema.Struct({ data: Schema.Array(JobInfo) })
@@ -181,6 +187,9 @@ const shellAnswerFailures = (sent: ReadonlyArray<Sent>, sessionID: string, shell
     ...[`the answer's metadata: ${toJsonText(metadata)}`].filter(() => metadata.id !== shellID || metadata.exit !== 0 || metadata.status !== "completed"),
   ]
 }
+
+/** The parts of the `in parts` answer as a server numbers them, the command between the thoughts left out. */
+const PARTS = "text 0, reasoning 0, reasoning 1, text 1"
 
 export const LAWS: ReadonlyArray<Law> = [
   {
@@ -233,6 +242,29 @@ export const LAWS: ReadonlyArray<Law> = [
         if (Option.exists(read(Active, active), (found) => sessionID in found.data)) failures.push("active: the idle session is listed")
         failures.push(...expectStatus("wait on an idle session", yield* server.call(post(`/api/experimental/session/${sessionID}/wait`)), 204))
         return failures
+      }),
+  },
+  {
+    name: "a message's texts and thoughts are each numbered from 0 in their own order, calls counted in neither, on every event of the part",
+    routes: [],
+    kinds: ["session.text.started", "session.text.delta", "session.text.ended", "session.reasoning.started", "session.reasoning.delta"],
+    run: (server) =>
+      Effect.gen(function* () {
+        const sessionID = yield* server.session
+        yield* prompt(server, sessionID, "Answer in parts.")
+        yield* server.settle
+        const sent = (yield* server.sent).flatMap((event) => Option.toArray(Schema.decodeUnknownOption(PartEvent)(event))).filter((event) => event.data.sessionID === sessionID)
+        const first = sent[0]?.data.assistantMessageID
+        const own = sent.filter((event) => event.data.assistantMessageID === first)
+        const numbered = (kinds: ReadonlyArray<string>) => Arr.dedupeAdjacent(own.filter((event) => kinds.includes(event.type)).map((event) => `${event.type.split(".")[1]} ${event.data.ordinal}`)).join(", ")
+        const started = numbered(["session.text.started", "session.reasoning.started"])
+        const pieces = numbered(["session.text.delta", "session.reasoning.delta"])
+        const ended = numbered(["session.text.ended"]).split(", ").at(-1)
+        return [
+          ...[`started: ${started}`].filter(() => started !== PARTS),
+          ...[`pieces: ${pieces}`].filter(() => pieces !== PARTS),
+          ...[`the last text's end: ${ended}`].filter(() => ended !== "text 1"),
+        ]
       }),
   },
   {
