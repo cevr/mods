@@ -43,6 +43,9 @@ const RUNS_ON = `A cell whose wait outlasts its turn (a call past ${HOLD_MS / 10
 /** The same in a role's short form, whose waits have another bound. */
 const RUNS_ON_SHORT = "A cell that outwaits its turn answers so far and runs on, its end waking this session with the rest; `tools.<id>(input).handle` is a call's handle at once."
 
+/** How an agent reads a web page: a cell's own `fetch`, whatever tools the host offers. */
+const PAGES = "A web page is read with `fetch(url)` in a cell (raw HTML) or, where offered, the browse tools."
+
 const directTools = `Calling tools: \`await tools.<id>(input)\` runs any other tool this session offers, with the same input it takes as a direct call, and resolves to its result (its output, or its text). Permissions apply as for a direct call. \`tools.list()\` returns the ids and descriptions. ${DOCS} A failed tool call throws; catch it to continue. ${RUNS_ON}
 
 ${PARALLEL}`
@@ -151,7 +154,7 @@ The result is what the code printed, then the value of its last expression; prom
 
 \`attach(...paths: string[])\` shows you image files after this call. An image a tool returns reaches your code as a marker with its path ("${IMAGE_NOTE}").
 
-Every other tool is a function on \`tools\`, listed below: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). Read a tool's docs before its first call: \`tools.docs(name)\`. A refused or failed call throws; catch it to continue. ${RUNS_ON_SHORT} A tool that joins or leaves later is announced in a message.
+Every other tool is a function on \`tools\`, listed below: \`await tools.<name>(input)\` runs it and resolves to its result (its output, or its text). Read a tool's docs before its first call: \`tools.docs(name)\`. A refused or failed call throws; catch it to continue. ${RUNS_ON_SHORT} A tool that joins or leaves later is announced in a message. ${PAGES}
 
 Calls you start without awaiting run at the same time, so start every call that doesn't need another's result, then await them together: \`const [a, b] = await Promise.all([tools.shell({ command: "git status --short" }), tools.read({ path: "a.ts" })])\`. \`tools.all([...])\` and \`tools.map(items, fn, { concurrency? })\` settle each as \`{ ok, value | error }\`.
 
@@ -172,6 +175,8 @@ Describing a call: description is a few words in the present tense saying what t
 ${ATTACH}
 
 ${tools === undefined ? directTools : runtimeTools(direct)}
+
+${PAGES}
 
 Limits: ${limits.timeoutMs / 1000} s of compute per call, paused while tool calls run; ${words.limit} You see at most ${limits.viewChars.toLocaleString("en-US")} characters of output, its head and tail; ${MAX_DISPLAY_CHARS / 1024} KiB at most are kept. Keep large data in variables and print what you need. Kernel calls in one session run one at a time, so put independent work in one cell rather than in several kernel calls.${tools === undefined ? `
 

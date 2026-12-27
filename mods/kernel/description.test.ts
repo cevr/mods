@@ -62,6 +62,12 @@ describe("the description", () => {
     }
   })
 
+  test("in every form, says once how a web page is read, and that fetch answers raw HTML", () => {
+    const limits = { timeoutMs: 30_000, viewChars: 8_000 }
+    const texts = [description(limits), description(limits, []), description({ ...limits, direct: ["read"] }, []), description({ ...limits, audience: "role" }, [])]
+    for (const text of texts) expect(text.split("A web page is read with `fetch(url)` in a cell (raw HTML) or, where offered, the browse tools.")).toHaveLength(2)
+  })
+
   test("in either mode, says to start independent calls together, with an example, and that kernel calls run one at a time", () => {
     const limits = { timeoutMs: 30_000, viewChars: 8_000 }
     for (const text of [description(limits), description(limits, [])]) {
