@@ -26,6 +26,8 @@ export const LATE_MS = 60_000
 export const OUTPUT_TAIL = 2000
 /** How much of the note the transcript's row keeps. */
 export const LINE_NOTE = 60
+/** The most of another session's alarm note `wake_list` names. */
+export const FOREIGN_NOTE = 80
 
 /** A span as a person reads it: `45s`, `14m`, `2h 5m`, `3d 4h`. */
 export const durationOf = (ms: number): string => {
@@ -498,6 +500,20 @@ const promptLine = (starts: Option.Option<{ readonly prompt: string }>): string 
     onSome: ({ prompt }) => `\n  prompt: "${prompt.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"`,
   })
 
+/** Other sessions' pending alarms that start a session, as `wake_list` names them, or one line saying there are none. */
+const foreignListing = (foreign: ReadonlyArray<Alarm>, now: number): ReadonlyArray<string> => {
+  if (foreign.length === 0) return ["No other sessions' alarms that start a session are pending."]
+  return [
+    `Other sessions' alarms that start a session (${foreign.length}):`,
+    ...foreign
+      .toSorted((left, right) => left.dueAt - right.dueAt)
+      .map(
+        (entry) =>
+          `- ${entry.id}: due ${inOf(entry.dueAt, now)} · session ${entry.sessionID} · note: ${excerpt(entry.note, FOREIGN_NOTE)} · not cancellable from here`,
+      ),
+  ]
+}
+
 const listingOf = (entry: Entry, now: number): string => {
   if (entry.kind === "latch")
     return [
@@ -531,11 +547,20 @@ const listingOf = (entry: Entry, now: number): string => {
   ].join(" · ")
 }
 
-/** What `wake_list` answers: now, every pending entry, and the notices the session has not read. */
-export const listing = (entries: ReadonlyArray<Entry>, notices: ReadonlyArray<Notice>, now: number): string =>
+/**
+ * What `wake_list` answers: now, every pending entry of this session, the pending alarms of other sessions that start a
+ * session (named but not cancellable from here), and the notices the session has not read.
+ */
+export const listing = (
+  entries: ReadonlyArray<Entry>,
+  notices: ReadonlyArray<Notice>,
+  now: number,
+  foreign: ReadonlyArray<Alarm> = [],
+): string =>
   [
-    `Now: ${formatNotificationTime(now)}.`,
+    `Now: ${formatNotificationTime(now)}. This lists this session's alarms, monitors and jobs only.`,
     entries.length === 0 ? "No alarms, monitors or latches pending." : `Pending (${entries.length}):`,
     ...entries.toSorted((left, right) => dueOf(left) - dueOf(right)).map((entry) => listingOf(entry, now)),
+    ...foreignListing(foreign, now),
     ...(notices.length === 0 ? [] : [`Unread notices (${notices.length}), delivered to your next turn:`, ...notices.map((notice) => `- ${notice.wakeID}: ${notice.description}`)]),
   ].join("\n")

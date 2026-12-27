@@ -444,7 +444,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
           description: LIST_DESCRIPTION,
           input: ListInput,
           options: { codemode: false },
-          execute: (_input, context) => wakes.list(context.sessionID).pipe(Effect.map((listed) => text(listing(listed.entries, listed.notices, listed.now)))),
+          execute: (_input, context) => wakes.list(context.sessionID).pipe(Effect.map((listed) => text(listing(listed.entries, listed.notices, listed.now, listed.foreign)))),
         })
         editor.add({
           name: NAMES.job,
