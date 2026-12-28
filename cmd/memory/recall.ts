@@ -12,7 +12,7 @@
  * an answer from an index decided so (Recall.isDecided) stand as they are.
  */
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Boolean as Bool, Effect, Option, Predicate, Ref, Result, Schema, type Scope, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Order, Predicate, Ref, Result, Schema, type Scope, Stream } from "effect"
 import * as Recall from "@dotfiles/opencode-memory/recall"
 import * as Pages from "@dotfiles/opencode-memory/recall-pages"
 import * as Retention from "@dotfiles/opencode-memory/retention"
@@ -360,9 +360,33 @@ const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, rem
     }),
 })
 
-/** The fork's own search with the classes its caller reads, whatever classes its input names. */
-export const narrowed = (search: Pick<Info, "execute">): Info["execute"] => (input, context) =>
-  search.execute({ ...Object(input), ...Recall.narrowingOf(context.sessionID) }, context)
+/** The most pages `narrowed` remembers; the oldest goes first, and its later page may then shift. */
+const MAX_REMEMBERED = 500
+
+const Paged = Schema.Struct({ next: Schema.Number, among: Schema.Number })
+const RawInput = Schema.Record(Schema.String, Schema.Unknown)
+const PageName = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.Unknown, Schema.Unknown]))
+
+/**
+ * The fork's own search with the classes its caller reads, whatever classes its input names. A model pages it with
+ * `offset` alone, so the rows a page ran over (`among`) are kept in `remembered` and given back with the next page.
+ */
+export const narrowed = (search: Pick<Info, "execute">, remembered: Map<string, number> = new Map()): Info["execute"] => (input, context) => {
+  const fields = Option.match(Schema.decodeUnknownOption(RawInput)(input), { onNone: () => [], onSome: (named) => Object.entries(named) }).filter(([name]) => name !== "among")
+  const query = Arr.sort(fields.filter(([name]) => name !== "offset" && name !== "limit"), Order.mapInput(Order.String, ([name]: readonly [string, unknown]) => name))
+  /** One page of one session's query, by the offset it is asked with. */
+  const page = (at: Option.Option<unknown>) => Schema.encodeUnknownOption(PageName)([context.sessionID, Option.getOrElse(at, () => 0), query])
+  const asked = page(Option.map(Arr.findFirst(fields, ([name]) => name === "offset"), ([, at]) => at))
+  const among = Option.match(Option.flatMap(asked, (name) => Option.fromUndefinedOr(remembered.get(name))), { onNone: () => ({}), onSome: (rows) => ({ among: rows }) })
+  return search.execute({ ...Object.fromEntries(fields), ...Recall.narrowingOf(context.sessionID), ...among }, context).pipe(
+    Effect.tap((result) =>
+      Effect.sync(() => {
+        for (const { next, among: rows } of Option.toArray(Schema.decodeUnknownOption(Paged)(result.output))) for (const name of Option.toArray(page(Option.some(next)))) remembered.set(name, rows)
+        for (const oldest of [...remembered.keys()].slice(0, Math.max(0, remembered.size - MAX_REMEMBERED))) remembered.delete(oldest)
+      }),
+    ),
+  )
+}
 
 /** The fork's tool named `name` in its namespace, as the catalog holds it. */
 const forkTool = (editor: Editor, name: string): Option.Option<Info> =>
@@ -443,10 +467,11 @@ export const register = (ctx: Plugin.Context, idOf: IdOf, host: string, removed:
   Effect.gen(function* () {
     const held: Held = { search: Option.none(), read: Option.none() }
     yield* decideIndex(ctx)
+    const remembered = new Map<string, number>()
     yield* ctx.tool.transform((editor) => {
       const search = Option.map(forkTool(editor, "search"), (tool): Info => ({ ...tool }))
       // Whatever takes one of the pair away, the fork's own search never answers a model with more than the caller reads.
-      if (Option.isSome(search)) editor.update(search.value.id, (tool) => Object.assign(tool, { execute: narrowed(search.value) }))
+      if (Option.isSome(search)) editor.update(search.value.id, (tool) => Object.assign(tool, { execute: narrowed(search.value, remembered) }))
       const read = forkTool(editor, "read")
       if (Option.isNone(search) || Option.isNone(read)) return
       held.search = search

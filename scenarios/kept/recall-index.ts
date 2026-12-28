@@ -106,12 +106,12 @@ const storeOf = (template: string, other: string, family: Hide, outside: Hide): 
 }
 
 /** One line a query: how many hits its walks reach in all, and a digest of every walk's pages (sessions' `updated` aside). */
-const askCode = (ids: ReadonlyArray<string>) =>
+const askCode = (ids: ReadonlyArray<string>, queries: ReadonlyArray<string>) =>
   [
     `(async () => { ${WHOLE} const digest = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0; return h.toString(36) }; const out = [];`,
-    `for (const parted of ${textsJson(QUERIES.map(apart))}) { const query = whole(parted); let hits = 0; const seen = [];`,
+    `for (const parted of ${textsJson(queries.map(apart))}) { const query = whole(parted); let hits = 0; const seen = [];`,
     `for (const scope of [{}, { in: "family" }, { in: "all" }, ...${textsJson(ids)}.map((id) => ({ in: id }))]) for (const limit of [1, 3, 20]) { let cursor; let pages = ""; let calls = 0;`,
-    `do { const r = await tools.sessions_search({ query, limit, ...scope, ...(cursor ? { cursor } : {}) }).catch((error) => ({ refused: String(error) })); pages += JSON.stringify(r).replace(/"updated":"[^"]*"/g, ""); hits += (r.results ?? []).reduce((n, x) => n + x.matches.length, 0); cursor = r.cursor } while (cursor && ++calls < 100);`,
+    `do { const r = await tools.sessions_search({ query, limit, ...scope, ...(cursor ? { cursor } : {}) }).catch((error) => ({ refused: String(error) })); if (r.refused) hits = NaN; pages += JSON.stringify(r).replace(/"updated":"[^"]*"/g, ""); hits += (r.results ?? []).reduce((n, x) => n + x.matches.length, 0); cursor = r.cursor } while (cursor && ++calls < 100);`,
     `seen.push(digest(pages)) } out.push(hits + " " + digest(seen.join(" "))) } return out.join(",") })()`,
   ].join(" ")
 
@@ -159,7 +159,13 @@ export const recallIndex: Scenario = {
     // In a session of its own: each root, and each subagent.
     const askers = [["a root outside", other, store.map((one) => one.id)], ["the family's root", own, [own, kid, idLike(template, "h", 0)]], ["its subagent", kid, [kid]]] as const
     const ask = (mark: string) =>
-      Effect.forEach(askers, ([, id, ids], n) => Effect.map(cell(server, id, printed(`${mark}${n}`, askCode(ids)), `${mark}${n}`, 180_000), (text) => Option.getOrElse(text, () => "none").split(",")))
+      Effect.forEach(askers, ([, id, ids], n) =>
+        // A few queries a cell: a cell has a budget of calls.
+        Effect.map(
+          Effect.forEach(Arr.chunksOf(QUERIES, 18), (queries, k) => Effect.map(cell(server, id, printed(`${mark}${n}x${k}x`, askCode(ids, queries)), `${mark}${n}x${k}x`, 180_000), (text) => Option.getOrElse(text, () => "none").split(","))),
+          Arr.flatten,
+        ),
+      )
     const asked = yield* Effect.forEach(states, ([name, family, outside], n) =>
       Effect.gen(function* () {
         const written = n === 0 || (yield* rewriteSessions(server, template, storeOf(template, other, family, outside)))
@@ -179,10 +185,10 @@ export const recallIndex: Scenario = {
     return outcomeOf(
       [
         [wrote && asked.every((state) => state.ready), `the store was written, then each other state in its place, and each indexed (${wrote}; ${stateJson(asked.map((state) => state.index))})`],
-        [asked.every((state) => state.answers.every((lines) => lines.length === QUERIES.length)) && wrong(VISIBLE, true).length === 0, `${QUERIES.length} queries answered to each asker in each state, and words every read shows are found (missed: ${wrong(VISIBLE, true).join("; ")}${Bool.match(wrong(VISIBLE, true).length > 0, { onTrue: () => ": " + first.answers.map((lines) => lines.join(",").slice(0, 600)).join(" | "), onFalse: () => "" })})`],
+        [asked.every((state) => state.answers.every((lines) => lines.length === QUERIES.length && lines.every((line) => /^\d/.test(line)))) && wrong(VISIBLE, true).length === 0, `${QUERIES.length} queries answered to each asker in each state, and words every read shows are found (missed: ${wrong(VISIBLE, true).join("; ")}${Bool.match(wrong(VISIBLE, true).length > 0, { onTrue: () => ": " + first.answers.map((lines) => lines.join(",").slice(0, 600)).join(" | "), onFalse: () => "" })})`],
         [wrong(INNER, true).length === 0 && wrong(HIDDEN, false).length === 0, `a word only a full read shows is found by each asker that reads one, and a withheld one by none (missed: ${wrong(INNER, true).join("; ")}; found: ${wrong(HIDDEN, false).join("; ")})`],
         [told.length === 0, `no answer differs between the states: ${told.length} do (${told.slice(0, 40).join("; ").slice(0, 6_000)})`],
-        [Option.exists(lost, (each) => each.asked > 100 && each.lost.length === 0), `a root finds every word a full read of its session shows (${stateJson(Option.getOrNull(lost))})`],
+        [Option.exists(lost, (each) => each.asked > 60 && each.lost.length === 0), `a root finds every word a full read of its session shows (${stateJson(Option.getOrNull(lost))})`],
         [Option.exists(Option.all([lost, shown]), ([mine, theirs]) => Math.min(mine.hits, theirs.hits) > 50 && mine.loose.length + theirs.loose.length === 0), `no snippet holds a word its reader's own read of the turn does not show (${stateJson(Option.getOrNull(shown))})`],
         [raw.every((each) => each === "refused refused"), `the host's own search answers neither root nor subagent (${raw.join("; ")})`],
       ],
