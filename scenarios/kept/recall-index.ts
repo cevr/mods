@@ -187,7 +187,7 @@ const countOf = Schema.decodeUnknownSync(Schema.Struct({ n: Schema.Number }))
 /** Asks for a planted word and a kept one until the answer is whole: how many were partial, and what they gave away. */
 const meanwhileCode = [
   `(async () => { ${WHOLE} let partial = 0; let done = 0; let leaked = 0; let kept = 0;`,
-  `const began = performance.now(); while (done === 0 && performance.now() - began < 120_000) for (const parted of ${textsJson([...PLANTED, "keepz"].map(apart))}) { const r = await tools.sessions_search({ query: whole(parted) }); const some = (r.results ?? []).length; if (r.note) partial++; else done++; if (whole(parted) === "keep" + "z") kept = some; else leaked += some }`,
+  `const began = performance.now(); while (done === 0 && performance.now() - began < 2_000) for (const parted of ${textsJson([...PLANTED, "keepz"].map(apart))}) { const r = await tools.sessions_search({ query: whole(parted) }); const some = (r.results ?? []).length; if (r.note) partial++; else done++; if (whole(parted) === "keep" + "z") kept = some; else leaked += some }`,
   `return JSON.stringify({ partial, whole: done, leaked, kept }) })()`,
 ].join(" ")
 
@@ -234,15 +234,23 @@ export const recallIndexBuilt: Scenario = {
       yield* fs.writeFileString(`${folder}/index-count.ts`, counter(counted))
     })
     yield* server.restart(yield* server.knobs, step("project config", restore))
-    const said = yield* cell(server, asker, printed("MEANWHILE", meanwhileCode), "MEANWHILE", 180_000)
-    const meanwhile = Option.flatMap(said, Schema.decodeUnknownOption(PARTIAL))
+    // Cells of two seconds, each answered in its own turn: a longer one ends in a letter, which other notices can join.
+    const rounds: Array<typeof PARTIAL.Type> = []
+    while (rounds.length < 60 && !rounds.some((each) => each.whole > 0)) {
+      const mark = `MEANWHILE${rounds.length}`
+      const said = yield* cell(server, asker, printed(mark, meanwhileCode), mark)
+      rounds.push(Option.getOrElse(Option.flatMap(said, Schema.decodeUnknownOption(PARTIAL)), () => ({ partial: 0, whole: 0, leaked: 1, kept: 0 })))
+    }
+    const sum = (count: (each: typeof PARTIAL.Type) => number) => rounds.reduce((total, each) => total + count(each), 0)
+    const [partial, leaked] = [sum((each) => each.partial), sum((each) => each.leaked)]
+    const kept = rounds.slice(-1).filter((each) => each.whole > 0 && each.kept > 0).length
     const built = yield* until(indexState(server.home), (state) => state.status === "done" && state.decided && state.erased && state.waiting === 0, 60_000)
     const plantedAfter = yield* plantedIn(server.home)
     const texts = yield* textsIn(server.home)
     const events = (yield* step("count", fs.readFileString(counted))).length
     return outcomeOf([
       [wrote && bare.held && plantedBefore.length === PLANTED.length, `an index no plugin decided holds the planted words (${plantedBefore.join(" ")}; built ${bare.held})`],
-      [Option.exists(meanwhile, (each) => each.partial > 0 && each.whole > 0 && each.leaked === 0 && each.kept > 0), `with the mods, answers say they are partial until the index is built again, none finds a planted word, and a word beside one is found at the end (${Option.getOrElse(said, () => "none")})`],
+      [partial > 0 && leaked === 0 && kept > 0, `with the mods, answers say they are partial until the index is built again, none finds a planted word, and a word beside one is found at the end (${stateJson(rounds)})`],
       [built.held && plantedAfter.length === 0, `built again, the index holds none of them (${plantedAfter.join(" ")}; ${stateJson(built.value)})`],
       [events > 0 && events <= texts * 1.2, `the host asks about each text once: ${events} times for ${texts} texts`],
     ])
