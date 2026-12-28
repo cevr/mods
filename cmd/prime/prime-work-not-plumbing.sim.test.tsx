@@ -9,6 +9,7 @@
 // with the notices on the activity row. No frame says "cell" or "handle", and the row's counts are what opening it
 // draws (mods/prime/group.ts, kernel.ts, notices.ts, pending.ts). Drawing only: what the model reads is unchanged.
 import { Array as Arr, Effect, Schema } from "effect"
+import { type Counts, counts } from "../../sim-tui/activity-rule.ts"
 import * as App from "../../sim-tui/app.ts"
 import { called, held, MODEL_REF, type Model, reasoning, subagent, text } from "../../sim-tui/server.ts"
 
@@ -43,7 +44,23 @@ const BUILD = asJson({
     { tool: "shell", status: "running", input: { command: "bun run build" } },
   ],
 })
+/** The same call once it ended, its shell with it. */
+const BUILT = asJson({
+  operations: [
+    { tool: "read", status: "completed", input: { path: "package.json" }, output: "{}" },
+    { tool: "shell", status: "completed", input: { command: "bun run build" }, output: "", metadata: { exit: 0 } },
+  ],
+})
 const STILL = "→ h_1\n[still running, each a handle whose end wakes this session: h_1]"
+
+/**
+ * The folded turn, by the calls the fork counts. The suite's call runs on past its kernel call: a fork that counts
+ * calls from their start counts it as the command it is, one that counts finished calls counts its kernel call as a tool.
+ */
+const FOLDED: Readonly<Record<Counts, string>> = {
+  started: "+ 3 commands, 1 thought, 2 reads, 3 tools",
+  finished: "+ 2 commands, 1 thought, 2 reads, 4 tools",
+}
 
 /** The session whose turn holds a kernel call now. */
 let holding = ""
@@ -103,14 +120,14 @@ const play = (seed: number) =>
       yield* tui.until("the build runs", has("bun run build"))
       yield* tui.advance(300)
       frames.running = tui.text()
-      tui.server.exit(holding, "built")
+      tui.server.exit(holding, "built", BUILT)
       yield* tui.until("the answer", has(DONE))
       // The same turn in a session the TUI has not opened; the kept call's letter and a job's end come after it, as
       // the wake delivers them, and the TUI reads them all when it opens the session.
       const later = tui.server.session({ title: "later" })
       tui.server.enqueue(later, LATER, "steer")
       yield* tui.advance(1_000)
-      tui.server.exit(holding, "built")
+      tui.server.exit(holding, "built", BUILT)
       yield* tui.advance(1_000)
       tui.server.notice(later, LETTER)
       tui.server.notice(later, JOB)
@@ -148,7 +165,7 @@ seeded("the transcript shows the work a kernel call did and its background ends,
     expect(trimmed("running")).toContain("⋯ Running bun run build · 0s")
 
     // (1) Folded, the turn is one row counting the calls its kernel calls made, beside its thought.
-    expect(run(frame("collapsed 120"))).toEqual(["┃ Survey the repo again and start the suite.", "+ 3 commands, 1 thought, 2 reads, 3 tools", DONE])
+    expect(run(frame("collapsed 120"))).toEqual(["┃ Survey the repo again and start the suite.", FOLDED[yield* counts], DONE])
     // (4) The kept call's end and the job's are the work they were, counted on their line.
     expect(trimmed("collapsed 120")).toContain("◈ 1 shell finished, 1 job")
 

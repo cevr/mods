@@ -1426,16 +1426,22 @@ export const make = (options: Options) => {
       if (rest !== "" && part?.type !== "text") streamText(run, rest, { type: "text", text: "" })
       endStep(run, "stop")
     },
-    /** Ends a held shell call: it exits 0 with `output` (its runtime the virtual time it ran), and the run goes on. */
-    exit: (sessionID: string, output: string) => {
+    /**
+     * Ends a held shell call: it exits 0 with `output` (its runtime the virtual time it ran), and the run goes on. A
+     * held call of another tool (`held`) ends with `metadata`, its record as its end leaves it; without one, with the
+     * progress it published.
+     */
+    exit: (sessionID: string, output: string, metadata?: Readonly<Record<string, Schema.Json>>) => {
       const found = Option.fromUndefinedOr(running.get(sessionID)).pipe(Option.filter((run) => run.hold === "shell"))
       if (Option.isNone(found)) return
       const run = found.value
       Option.map(run.shell, (part) => {
         const named = shellOf(part)
         Option.map(named, exitShell)
-        // A held call of another tool (`held`) ends with `output` and the progress it published as its metadata.
-        if (part.name !== "shell" && part.state.status === "running") return answered(run, part, { content: [textPart(output)], metadata: part.state.metadata })
+        if (part.name !== "shell" && part.state.status === "running") {
+          const progress = part.state.metadata
+          return answered(run, part, { content: [textPart(output)], metadata: metadata ?? progress })
+        }
         answered(run, part, shellAnswer(Option.getOrElse(named, () => id("sh")), output, now() - part.time.ran))
       })
       run.hold = "none"

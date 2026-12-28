@@ -6,7 +6,7 @@
 
  ┃ Fix the money parsing in a worker.
 
-  + 1 tool
+  + Running subagent…
 
   The worker is on it.
                                                                                                9:15 PM ET

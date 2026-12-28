@@ -1,0 +1,40 @@
+                                           money parsing  $0.00
+
+  opencode vlocal
+  model simulation/gpt-sim-model
+  cwd ~/files
+
+ ┃ Fix the money parsing in a worker.
+
+  + 1 tool
+
+  The worker is on it.
+                                                                                               9:15 PM ET
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ┃
+                                                                                            gpt-sim-model
+ ────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ◆ 1 subagent
+ Fix money parsing  ●──◆──○  implement  gpt-sim-model     3s  Cents rounding checked
+
+ ✓ Server  ○ UI  Theme  Tools  Experiments

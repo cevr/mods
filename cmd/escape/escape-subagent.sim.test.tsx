@@ -11,6 +11,7 @@
 // stall 20 s of virtual time after it began, as the real model's pause does).
 import { Effect, Option } from "effect"
 import { litWords } from "../prime/dock-lit.ts"
+import { type Counts, counts } from "../../sim-tui/activity-rule.ts"
 import * as App from "../../sim-tui/app.ts"
 import * as Golden from "../../sim-tui/golden.ts"
 import { MODEL_REF, type Model, stall, subagent, text } from "../../sim-tui/server.ts"
@@ -38,6 +39,15 @@ const SHIPPED = "Shipped the fix."
 const STALL = 20_000
 const NAMES = ["entered", "typed", "steered", "parent", "parent-steered", "back", "drafted", "sent", "answered"] as const
 type Name = (typeof NAMES)[number]
+
+/**
+ * The golden a frame is held to, by the calls the fork's activity row counts: while the worker runs, its call is
+ * `Running subagent…` to a fork that counts finished calls, `1 tool` to one that counts calls from their start.
+ */
+const GOLDEN: Readonly<Record<Counts, Partial<Record<Name, string>>>> = {
+  started: { parent: "parent.started", "parent-steered": "parent-steered.started" },
+  finished: {},
+}
 
 /** The host's composer panel's header row, its Subagents tab first: Prime never opens it. */
 const isPicker = (frame: ReadonlyArray<string>) => frame.some((line) => /^\s*┃\s+Subagents(\s|$)/.test(line))
@@ -138,7 +148,8 @@ const play = (seed: number) => {
         sent: shown("sent"),
         answered: shown("answered"),
       }
-      const golden = yield* Effect.forEach(NAMES, (name) => Effect.map(Golden.check("escape-subagent", name, all[name]), (lines) => lines.map((line) => `${name} ${line}`)))
+      const own = GOLDEN[yield* counts]
+      const golden = yield* Effect.forEach(NAMES, (name) => Effect.map(Golden.check("escape-subagent", own[name] ?? name, all[name]), (lines) => lines.map((line) => `${name} ${line}`)))
       return { frames: all, requests, golden: golden.flat() } satisfies Played
     }),
   )
