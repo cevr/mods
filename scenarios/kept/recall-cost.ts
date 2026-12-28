@@ -1,10 +1,10 @@
-// What a search costs at its bound (mods/memory/recall-pages.ts: MAX_CALLS host pages and turn reads a call). A store
-// of 10,000 shell turns over 500 sessions is cloned from two real turns into the scratch store (a .env read, whose
-// output is withheld, and a plain one), so the fork's index holds them as it holds any: 125 sessions of 20 .env reads
-// (a word found only in withheld output, each session past the fork's 3 matches), 125 of 2 .env reads among plain
-// turns (a word whose sessions all drop, 7 ranked pages of them), 125 whose 3 best hits are .env reads and the rest
-// plain (each read on), and 125 of plain turns. A root searches each word by default and the slowest search is timed;
-// the two withheld-only words answer as a word found nowhere.
+// What a search costs at its bounds (mods/memory/recall-pages.ts: MAX_FORK_PAGES ranked pages and MAX_SESSION_PAGES
+// pages of sessions' own matches a call). A store of 10,000 shell turns over 500 sessions is cloned from two real
+// turns into the scratch store (a .env read, whose output is withheld, and a plain one), so the fork's index holds
+// them as it holds any: 125 sessions of 20 .env reads (a word found only in withheld output, each session past the
+// fork's 3 matches), 125 of 2 .env reads among plain turns (a word whose sessions all drop, 7 ranked pages of them),
+// 125 whose 3 best hits are .env reads and the rest plain (each read on), and 125 of plain turns. A root searches each
+// word by default and the slowest search is timed; the two withheld-only words answer as a word found nowhere.
 import { Database } from "bun:sqlite"
 import { Array as Arr, Boolean as Bool, Clock, Effect, Option, Schema } from "effect"
 import { cell, context, printed, quote, session, until } from "../runner/drive.ts"
@@ -18,15 +18,15 @@ const TEMPLATE = "tplwordz"
 const SLOWEST_MS = 10_000
 
 const Row = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Null]))
-export type Row = typeof Row.Type
-export const rowOf = Schema.decodeUnknownSync(Row)
-export const rowsOf = Schema.decodeUnknownSync(Schema.Array(Row))
+type Row = typeof Row.Type
+const rowOf = Schema.decodeUnknownSync(Row)
+const rowsOf = Schema.decodeUnknownSync(Schema.Array(Row))
 const countOf = Schema.decodeUnknownSync(Schema.Struct({ n: Schema.Number }))
 const isText = Schema.is(Schema.String)
 const Said = Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.Number, Schema.Number, Schema.String, Schema.Number, Schema.String])))
 
 /** Inserts rows that share their columns, in the same order. */
-export const insertAll = (db: Database, table: string, rows: ReadonlyArray<Row>) =>
+const insertAll = (db: Database, table: string, rows: ReadonlyArray<Row>) =>
   Option.map(Arr.head(rows), (first) => {
     const columns = Object.keys(first)
     const insert = db.prepare(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`)
@@ -34,7 +34,7 @@ export const insertAll = (db: Database, table: string, rows: ReadonlyArray<Row>)
   })
 
 /** A clone of `row` with each of `ids` (old to new) replaced in every text column and the template word as `word`. */
-export const cloneRow = (row: Row, ids: ReadonlyArray<readonly [string, string]>, word: string): Row =>
+const cloneRow = (row: Row, ids: ReadonlyArray<readonly [string, string]>, word: string): Row =>
   Object.fromEntries(
     Object.entries(row).map(([column, value]) => [
       column,
@@ -43,7 +43,7 @@ export const cloneRow = (row: Row, ids: ReadonlyArray<readonly [string, string]>
   )
 
 /** An id like `template`, its tail made of `n` (same length, so it sorts with the others). */
-export const idLike = (template: string, tag: string, n: number) => template.slice(0, template.length - 12) + tag + String(n).padStart(11, "0")
+const idLike = (template: string, tag: string, n: number) => template.slice(0, template.length - 12) + tag + String(n).padStart(11, "0")
 
 /** Which template turn each of a group's 20 turns clones, and the word it holds. */
 const GROUPS: ReadonlyArray<{ readonly name: string; readonly turn: (index: number) => readonly ["env" | "plain", string] }> = [

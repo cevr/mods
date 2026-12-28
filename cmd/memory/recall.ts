@@ -8,12 +8,10 @@
  * is told, in one line, that its earlier turns are one call away.
  */
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Boolean as Bool, Effect, Option, Predicate, Result, Schema, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Predicate, Ref, Result, Schema, Stream } from "effect"
 import * as Recall from "@dotfiles/opencode-memory/recall"
 import * as Pages from "@dotfiles/opencode-memory/recall-pages"
-import * as Visible from "@dotfiles/opencode-memory/recall-visible"
 import * as Retention from "@dotfiles/opencode-memory/retention"
-import * as Match from "@dotfiles/opencode-memory/sqlite/match"
 import * as LogViewScan from "../../mods/log-view/scanner.ts"
 
 type Info = Tool.Info & { readonly id: string }
@@ -99,50 +97,103 @@ const grantFor = (ctx: Plugin.Context, idOf: IdOf, caller: Recall.SessionNode, s
 
 const refuse = (grant: Recall.Grant) => Bool.match(Recall.Grant.$is("Refused")(grant), { onTrue: () => Effect.fail(failure(Recall.Grant.$is("Refused")(grant) && grant.reason || "")), onFalse: () => Effect.void })
 
+/**
+ * Each kept hit's turn as a read shows it to the caller (the fork's read of that one turn, with `full` as the scope
+ * rule grants it), keyed `<session>/<message>`: the search makes its snippets from these, so search and read
+ * withhold the same parts. A turn that cannot be read is left out, and its hit with it; one the fork answers in a form
+ * recall does not read fails the search.
+ */
+const hitTurns = (read: Info, host: string, caller: Recall.SessionNode, answer: Recall.ForkSearch, keep: (sessionID: string) => boolean, grants: ReadonlyMap<string, Recall.Grant>, context: Tool.Context) =>
+  Effect.map(
+    Effect.forEach(
+      Option.getOrElse(Option.fromUndefinedOr(answer.results), () => []).filter((result) => keep(result.sessionID)).flatMap((result) => result.matches.flatMap((hit) => Option.toArray(Option.map(Option.fromUndefinedOr(hit.messageID), (messageID) => ({ sessionID: result.sessionID, messageID }))))),
+      ({ sessionID, messageID }) => {
+        const full = Option.exists(Option.fromUndefinedOr(grants.get(sessionID)), (grant) => Recall.fullFor(grant, true)) || sessionID === caller.id
+        return read.execute({ sessionID, messageID, direction: "around", limit: 1, full }, context).pipe(
+          Effect.map((result) => Option.some<{ readonly output?: unknown }>(result)),
+          Effect.catchCause(() => Effect.succeedNone),
+          Effect.flatMap((ran) => Effect.transposeOption(Option.map(ran, readAnswer))),
+          Effect.map(Option.flatMap((answer) => Arr.findFirst(answer.messages, (message) => message.messageID === messageID))),
+          Effect.map(Option.map((message) => [`${sessionID}/${messageID}`, Recall.hitTurn(message, Recall.refOf(host, sessionID, Option.some(messageID)))] as const)),
+        )
+      },
+      { concurrency: 8 },
+    ),
+    (found) => new Map(found.flatMap(Option.toArray)),
+  )
+
 /** A list of sessions (no query): one fork page, narrowed to what the caller may read. */
-const listSessions = Effect.fn("Recall.listSessions")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, context: Tool.Context) {
+const listSessions = Effect.fn("Recall.listSessions")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, context: Tool.Context) {
   const answer = yield* runSearch(fork, Recall.forkSearchInput(plan, input), context)
   const ids = Option.getOrElse(Option.fromUndefinedOr(answer.sessions), (): ReadonlyArray<{ readonly sessionID: string }> => []).map((row) => row.sessionID)
   const grants = yield* grantsOf(ctx, idOf, caller, ids, Recall.Plan.$is("All")(plan))
   const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
-  const viewed = Recall.listView(answer, { host, keep, offset: Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0) })
+  const turns = yield* hitTurns(read, host, caller, answer, keep, grants, context)
+  const viewed = Recall.searchView(answer, {
+    host,
+    keep,
+    offset: Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0),
+    note: Option.none(),
+    query: "",
+    turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)),
+  })
   return { output: Recall.trim(viewed, plan, Option.fromUndefinedOr(input.limit)) }
 })
 
-/**
- * One turn as a search may know it: the fork's read of it, with `full` as the scope rule grants it, less what that read
- * withholds. None when it cannot be read; an answer in a form recall does not read fails the search.
- */
-const readVisible = (read: Info, sessionID: string, messageID: string, full: boolean, context: Tool.Context) =>
-  read.execute({ sessionID, messageID, direction: "around", limit: 1, full }, context).pipe(
-    Effect.map((result) => Option.some<{ readonly output?: unknown }>(result)),
-    Effect.catchCause(() => Effect.succeedNone),
-    Effect.flatMap((ran) => Effect.transposeOption(Option.map(ran, readAnswer))),
-    Effect.map(Option.flatMap((answer) => Arr.findFirst(answer.messages, (message) => message.messageID === messageID))),
-    Effect.map(Option.map((message) => Visible.turn(message, full))),
-  )
+/** An offset no ranking reaches: a fork that pages answers it with nothing, one that ignores offset with its first page. */
+const PAST_THE_END = 1_000_000
 
-/** A search: its page cut from what matches by visible text alone (recall-pages.ts), over the fork's two tools. */
-const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, asked: string, context: Tool.Context) {
+/**
+ * A search: the fork's ranked pages walked (recall-pages.ts) until the caller's page holds `limit` units it may see,
+ * the ranking ends, or the walk's bound; each page's hits read as a read shows them, so what a read withholds is
+ * never shown nor found by. On a fork that does not page its searches, the one page it gives, and the answer says so.
+ */
+const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, query: string, context: Tool.Context) {
   const from = yield* Option.match(Option.fromUndefinedOr(input.cursor), {
-    onNone: () => Effect.succeed(0),
+    onNone: () => Effect.succeed(Pages.START),
     onSome: (text) => Option.match(Pages.parseCursor(text), { onNone: () => failure(`"${text}" is not a cursor sessions_search gave; pass back an answer's cursor as it is.`), onSome: Effect.succeed }),
   })
-  const query = Visible.unmarked(asked)
-  const grants = new Map<string, Recall.Grant>()
-  const pages: Pages.Host<Tool.Error> = {
-    search: (each) => runSearch(fork, each, context),
-    read: (sessionID, messageID) => readVisible(read, sessionID, messageID, sessionID === caller.id || Option.exists(Option.fromUndefinedOr(grants.get(sessionID)), (grant) => Recall.fullFor(grant, true)), context),
-    keep: (ids) =>
-      Effect.map(grantsOf(ctx, idOf, caller, ids.filter((id) => !grants.has(id)), Recall.Plan.$is("All")(plan)), (found) => {
-        for (const [id, grant] of found) grants.set(id, grant)
-        return Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
-      }),
+  const base = Recall.forkSearchInput(plan, input)
+  const first = yield* Ref.make(Option.none<Recall.ForkSearch>())
+  const page = (offset: number, limit: number) =>
+    runSearch(fork, { ...base, offset, limit }, context).pipe(
+      Effect.tap((answer) => Ref.update(first, Option.orElse(() => Option.some(answer)))),
+      Effect.map((answer) => ({ units: Recall.unitsOf(plan, answer), next: Option.fromNullishOr(answer.next) })),
+    )
+  const view = (units: ReadonlyArray<Recall.ForkResult>) =>
+    Effect.gen(function* () {
+      const grants = yield* grantsOf(ctx, idOf, caller, units.map((unit) => unit.sessionID), Recall.Plan.$is("All")(plan))
+      const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
+      const turns = yield* hitTurns(read, host, caller, { results: units }, keep, grants, context)
+      const matching = Option.getOrElse(Option.flatMap(yield* Ref.get(first), (answer) => Option.fromUndefinedOr(answer.matching)), (): Recall.Matching => "any")
+      return {
+        rows: units.map((unit) => Recall.unitView(unit, { host, keep, query, matching, turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)) })),
+        kept: units.map((unit) => keep(unit.sessionID)),
+      }
+    })
+  // A session's own matches, read on when the ranked page's few of it are withheld (the in: form, which pages one
+  // session's matches by its own ranking; a ranked page's cursor moves over sessions, never inside one).
+  const sessionPage = (unit: Recall.ForkResult, offset: number) => {
+    const alone = Recall.Plan.Session({ sessionID: unit.sessionID })
+    return Effect.map(runSearch(fork, { ...Recall.forkSearchInput(alone, input), offset, limit: Pages.FORK_PAGE }, context), (answer) => ({ units: Recall.unitsOf(alone, answer), next: Option.fromNullishOr(answer.next) }))
   }
-  const matcher = yield* Match.make
-  const search = { host, plan, input: { ...Recall.forkSearchInput(plan, input), query }, query, from, size: Recall.pageSize(plan, Option.fromUndefinedOr(input.limit)) }
-  return { output: yield* Pages.search(pages, matcher, search) }
-}, Effect.scoped)
+  const budget = yield* Ref.make(Pages.MAX_SESSION_PAGES)
+  const judge = (units: ReadonlyArray<Recall.ForkResult>) =>
+    Pages.shares(units, { view, sessionPage, hits: (unit) => unit.matches.length, shown: (row) => row.matches.length, merge: Recall.mergeRows, budget })
+  const walked = yield* Pages.walk(from, Recall.pageSize(plan, Option.fromUndefinedOr(input.limit)), page, judge)
+  const answered = yield* Ref.get(first)
+  const units = Option.match(answered, { onNone: () => 0, onSome: (answer) => Recall.unitsOf(plan, answer).length })
+  const unpaged = yield* Bool.match(Pages.mayBeUnpaged(walked, units), {
+    onFalse: () => Effect.succeed(false),
+    onTrue: () => Effect.map(runSearch(fork, { ...base, offset: PAST_THE_END, limit: 1 }, context), (answer) => Recall.unitsOf(plan, answer).length > 0),
+  })
+  const notes = [
+    ...Option.toArray(Option.flatMap(answered, Recall.partialNote)),
+    // Beside a visible hit only: on an empty answer it would tell that the word occurs in what was dropped.
+    ...Arr.filter([Recall.NO_PAGING], () => unpaged && walked.taken.length > 0),
+  ]
+  return { output: Recall.pagedSearch(plan, walked, notes) }
+})
 
 /** The search tool over the fork's `search`. */
 const searchTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info): Tool.Info => ({
@@ -158,7 +209,7 @@ const searchTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, r
       if (Recall.Plan.$is("Refused")(plan)) return yield* failure(plan.reason)
       if (Recall.Plan.$is("Session")(plan)) yield* refuse(yield* grantFor(ctx, idOf, caller, plan.sessionID, false))
       return yield* Option.match(Option.fromUndefinedOr(input.query), {
-        onNone: () => listSessions(ctx, idOf, host, fork, caller, plan, input, context),
+        onNone: () => listSessions(ctx, idOf, host, fork, read, caller, plan, input, context),
         onSome: (query) => searchPages(ctx, idOf, host, fork, read, caller, plan, input, query, context),
       })
     }),
