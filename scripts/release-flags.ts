@@ -18,6 +18,11 @@
 // owner's build has it off and takes the fork's own report path, so a run
 // turns it off too; a fork without the flag ignores the name.
 //
+// Since upstream's `tool_updates` (merged 2026-12-28) a local build also keeps
+// a session's first tool list and sends a later change to it between the
+// messages, on models that take that. The owner's build has it off and sends
+// the current list, so a run turns it off too (tests/release-tools.test.ts).
+//
 // Every place that starts OpenCode from fork source takes its list from here,
 // through two shared seams and the two launchers outside them: a CLI started
 // as `forkLaunch(...).base` with its `env` (testbeds/gamut/gamut.ts: gamut,
@@ -40,7 +45,7 @@
 export const NO_FREE_MODELS = { OPENCODE_DISABLE_FREE_MODELS: "1" } as const
 
 /** The flags a run turns off unless its caller names them: off in the owner's build, and changing what a model is offered. */
-export const RELEASE_OFF: ReadonlyArray<string> = ["full_codemode", "subagent_join"]
+export const RELEASE_OFF: ReadonlyArray<string> = ["full_codemode", "subagent_join", "tool_updates"]
 
 /** The flags an `OPENCODE_FLAGS` list (`all,-media_blob`) names, on or off. */
 const named = (flags: string): ReadonlySet<string> => {
