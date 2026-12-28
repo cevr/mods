@@ -70,7 +70,10 @@ const readable = (text: string, limit: number): string => {
   return Bool.match(head.length >= 200 && !/[ \n]/.test(head.slice(0, 200)), { onTrue: () => "", onFalse: () => head })
 }
 
-const callOr = <A>(part: DoublePart, onText: (text: string) => A, onCall: (call: DoubleCall) => A): A => Match.value(part).pipe(Match.when(Predicate.isString, onText), Match.orElse(onCall))
+const callOr = <A>(part: DoublePart, onText: (text: string) => A, onCall: (call: DoubleCall) => A): A => {
+  if (Predicate.isString(part)) return onText(part)
+  return onCall(part)
+}
 const indexed = (part: DoublePart): string => callOr(part, (text) => text, (call) => [call.name, readable(call.input, 8192), readable(call.output, 4096)].join("\n"))
 
 /** A turn's index row: summary, user text, assistant text. */
