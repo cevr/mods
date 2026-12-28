@@ -7,13 +7,13 @@
 // if the flags left it out; with the held prompt's plugin (cmd/held) the session's tool texts stay as they were, so there
 // is no change to send, and the plugin's own notice tells it.
 import { describe } from "bun:test"
-import { Effect, FileSystem, Schema } from "effect"
+import { Effect, FileSystem, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { Base64 } from "effect/encoding"
 import { ChildProcessSpawner } from "effect/process"
 import { releaseFlags } from "../scripts/release-flags.ts"
 import { forkLaunch } from "../testbeds/gamut/gamut.ts"
-import { fakeAccount, startFakeAnthropic } from "./fake-anthropic.ts"
+import { fakeAccount, type FakeRequestInfo, startFakeAnthropic } from "./fake-anthropic.ts"
 import { hangGuard } from "./hang-guard.ts"
 import { externalInput, matchingInput, scratchInput } from "./read-path.ts"
 import { ENV, Platform } from "./reconnect/host.ts"
@@ -22,6 +22,8 @@ import { forkProcessCommand } from "./scratch-child.ts"
 import { ready } from "./service.ts"
 
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
+
+type Body = FakeRequestInfo["body"]
 
 interface Client {
   readonly session: {
@@ -64,9 +66,9 @@ const twoRequests = (root: string, flags: string, plugins: ReadonlyArray<string>
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const { fork } = yield* ENV
     const { registry } = yield* Effect.promise((): Promise<FlagModule> => import(externalInput(`${fork}/packages/schema/src/config/flag.ts`)))
-    const known = Object.hasOwn(registry, "tool_updates")
+    const known = Option.fromUndefinedOr(registry.tool_updates)
     const account = fakeAccount()
-    const bodies: Array<Record<string, unknown>> = []
+    const bodies: Array<Body> = []
     const fake = yield* Effect.acquireRelease(
       Effect.sync(() =>
         startFakeAnthropic({
@@ -99,7 +101,10 @@ const twoRequests = (root: string, flags: string, plugins: ReadonlyArray<string>
                 name: "Sim",
                 capabilities: { tools: true, input: ["text"], output: ["text"] },
                 limit: { context: 128_000, output: 16_000 },
-                compatibility: { supportsSystemUpdates: true, ...(known ? { supportsToolUpdates: ["add", "remove", "replace"] } : {}) },
+                compatibility: Option.match(known, {
+                  onNone: () => ({ supportsSystemUpdates: true }),
+                  onSome: () => ({ supportsSystemUpdates: true, supportsToolUpdates: ["add", "remove", "replace"] }),
+                }),
               },
             },
           },
@@ -122,28 +127,24 @@ const twoRequests = (root: string, flags: string, plugins: ReadonlyArray<string>
     const serviceFile = `${home}/.local/state/opencode/service-local.json`
     const module = yield* Effect.promise((): Promise<ClientModule> => import(externalInput(`${fork}/packages/client/src/promise/index.ts`)))
     /** One server on `words`, stopped after `use`. */
-    const booted = <A>(words: string, use: (client: Client) => Promise<A>) =>
+    const booted = <A>(words: string, use: (client: Client) => Effect.Effect<A>) =>
       Effect.gen(function* () {
         yield* fs.writeFileString(`${root}/words`, words)
         yield* spawner.spawn(forkProcessCommand([fork, work, ["serve", "--service", "--port", "0"], env], { stdout: "ignore", stderr: "ignore" }))
         const service = yield* Effect.promise(() => ready(serviceFile, () => "the release tools test's server"))
-        return yield* Effect.promise(() => use(module.OpenCode.make({ baseUrl: service.url, headers: { authorization: `Basic ${Base64.encode(`opencode:${service.password}`)}` } })))
+        return yield* use(module.OpenCode.make({ baseUrl: service.url, headers: { authorization: `Basic ${Base64.encode(`opencode:${service.password}`)}` } }))
       }).pipe(Effect.scoped, Effect.tap(() => Effect.ignore(fs.remove(serviceFile))))
-    const turn = async (client: Client, sessionID: string, text: string) => {
-      await client.session.prompt({ sessionID, text })
-      await client.experimental.session.wait({ sessionID })
-    }
-    const sessionID = yield* booted(FIRST, async (client) => {
-      const { id } = await client.session.create({ title: "tools", location: { directory: work } })
-      await turn(client, id, "say hello")
-      return id
-    })
+    const turn = (client: Client, sessionID: string, text: string) =>
+      Effect.promise(() => client.session.prompt({ sessionID, text })).pipe(Effect.andThen(Effect.promise(() => client.experimental.session.wait({ sessionID }))))
+    const sessionID = yield* booted(FIRST, (client) =>
+      Effect.promise(() => client.session.create({ title: "tools", location: { directory: work } })).pipe(Effect.map(({ id }) => id), Effect.tap((id) => turn(client, id, "say hello"))),
+    )
     yield* booted(SECOND, (client) => turn(client, sessionID, "say hello again"))
-    return { known, seen: bodies.map((body) => shapeOf(body)) }
+    return { known, seen: bodies.map((body) => toolsOf(body)) }
   })
 
 /** Which text of the tool a request's list and its messages carry, and whether a tool change sits between them. */
-const shapeOf = (body: Record<string, unknown>) => {
+const toolsOf = (body: Body) => {
   const [list, messages] = [toJson(body.tools), toJson(body.messages)]
   const texts = (json: string) => [FIRST, SECOND].filter((text) => json.includes(`as ${text} says`))
   return { list: texts(list), told: texts(messages), change: messages.includes("tool_addition") }
@@ -169,7 +170,7 @@ describe.skipIf(!forkRuns)("the tools of a session's requests when a tool's text
     () =>
       Effect.gen(function* () {
         const { known, seen } = yield* twoRequests(kept.dir("named-"), releaseFlags("tool_updates"), [])
-        expect(seen).toEqual([BEFORE, known ? { list: [FIRST], told: [SECOND], change: true } : { list: [SECOND], told: [], change: false }])
+        expect(seen).toEqual([BEFORE, Option.match(known, { onNone: () => ({ list: [SECOND], told: [], change: false }), onSome: () => ({ list: [FIRST], told: [SECOND], change: true }) })])
       }),
     hangGuard("fork-turn"),
   )
