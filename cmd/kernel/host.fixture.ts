@@ -69,6 +69,12 @@ export const keptScratch = FileSystem.FileSystem.pipe(
   Effect.orDie,
 )
 
+/** Whether a file is there, as a worker's code writes one to say how far it came. */
+export const fileThere = (path: string) => FileSystem.FileSystem.pipe(Effect.flatMap((fs) => fs.exists(path)), Effect.provide(BunServices.layer), Effect.orDie)
+
+/** Makes an empty file, for a worker's code that waits for it. */
+export const makeFile = (path: string) => FileSystem.FileSystem.pipe(Effect.flatMap((fs) => fs.writeFileString(path, "")), Effect.provide(BunServices.layer), Effect.orDie)
+
 const keptRootOf = (storages: ReadonlyArray<Map<string, Json>>, given: Option.Option<string>) =>
   Option.match(Option.orElse(given, () => Option.flatMap(Arr.findFirst(storages, (storage) => keptRoots.has(storage)), (known) => Option.fromUndefinedOr(keptRoots.get(known)))), {
     onSome: (known) => Effect.succeed(known),

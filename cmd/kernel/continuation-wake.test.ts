@@ -5,10 +5,11 @@
 // continuation as a handle the registry holds open; no cell is held while it runs; its end settles that handle once,
 // with what it wrote, which is what wakes the session (the registry's letter: cut.sim.test.ts).
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Option, Schedule, Schema } from "effect"
+import { Deferred, Effect, Option, Schema } from "effect"
 import { it } from "effect-bun-test"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { type Listed, type Registry, standInRegistry, start } from "./host.fixture.ts"
+import { until } from "./held-clock.fixture.ts"
 
 /** The stand-in registry, each settle counted by its handle. */
 const countingRegistry = Effect.map(standInRegistry, (inner) => {
@@ -58,13 +59,9 @@ const contOf = (answer: string) => Option.getOrElse(Option.fromNullishOr(/cont_\
 const pastTimers = (call: (code: string) => Effect.Effect<string, unknown>, registry: Registry) =>
   Effect.gen(function* () {
     const marker = contOf(yield* call("setTimeout(() => console.log('marker'), 600); 'left'"))
-    yield* within(() => registry.readings.get(marker)?.state === "settled", 5_000)
+    yield* until(() => registry.readings.get(marker)?.state === "settled")
     expect(registry.readings.get(marker)).toEqual({ state: "settled", disposition: "succeeded", value: "marker" })
   })
-
-/** Polls `done` every 25 ms, at most `ms`: a bound that only stops a test that would hang. */
-const within = (done: () => boolean, ms: number) =>
-  Effect.timeoutOption(Effect.repeat(Effect.sync(done), { schedule: Schedule.spaced(25), until: (ok) => ok }), ms)
 
 describe("a cell's continuation on psychoscript, through the plugin", () => {
   it.scopedLive("sleep, then a tool call: the turn ends at once, no cell is held, and the continuation's end settles its handle once with its output", () =>
@@ -72,14 +69,15 @@ describe("a cell's continuation on psychoscript, through the plugin", () => {
         const said: Array<string> = []
         const { registry, settles } = yield* countingRegistry
         const { call } = yield* start({ engine: "psychoscript" }, { registry, tools: [echoOf(said)] })
-        const answer = yield* call("(async () => { await new Promise((r) => setTimeout(r, 400)); const got = await tools.echo({ text: 'hi' }); console.log(got) })(); 'left running'")
+        const answer = yield* call("(async () => { while (!globalThis.awake) await new Promise((r) => setTimeout(r, 10)); const got = await tools.echo({ text: 'hi' }); console.log(got) })(); 'left running'")
         const handle = Option.getOrElse(Option.fromNullishOr(/cont_\w+/.exec(answer)?.[0]), () => "none")
         expect(answer).toContain(`continuation → ${handle}`)
         expect(registry.readings.get(handle)).toEqual({ state: "open" })
         // No cell is held: the next cell runs while the continuation sleeps, and its tool is not yet called.
         expect(yield* call("1 + 1")).toBe("2")
         expect(said).toEqual([])
-        yield* within(() => registry.readings.get(handle)?.state === "settled", 10_000)
+        yield* call("globalThis.awake = true; 0")
+        yield* until(() => registry.readings.get(handle)?.state === "settled")
         expect(registry.readings.get(handle)).toEqual({ state: "settled", disposition: "succeeded", value: "echo hi" })
         expect(said).toEqual(["hi"])
         expect(settles.filter((id) => id === handle)).toEqual([handle])
@@ -96,7 +94,7 @@ describe("a cell's continuation on psychoscript, through the plugin", () => {
       const { call } = yield* start({ engine: "psychoscript" }, { registry, tools: [echoOf(said), slowOf(said, release), gateOf(said, opened)] })
       const answer = yield* call("(async () => { await tools.slow({}); await tools.echo({ text: 'after the call' }) })(); tools.gate({}).then(() => setTimeout(() => tools.echo({ text: 'from the timer' }), 0)); 'left running'")
       const handle = contOf(answer)
-      yield* within(() => said.includes("slow") && said.includes("gate"), 5_000)
+      yield* until(() => said.includes("slow") && said.includes("gate"))
       expect(yield* call(`await tools.handles.cancel('${handle}'); 'cancelled'`)).toBe("cancelled")
       expect(registry.readings.get(handle)).toEqual({ state: "cancelled" })
       // The calls in flight are kept running as a cut cell's are: each its own call handle, whose end is told.
@@ -104,7 +102,7 @@ describe("a cell's continuation on psychoscript, through the plugin", () => {
       expect(flight.map((id) => registry.readings.get(id))).toEqual([{ state: "open" }, { state: "open" }])
       yield* Deferred.succeed(opened, void 0)
       yield* Deferred.succeed(release, void 0)
-      yield* within(() => flight.every((id) => registry.readings.get(id)?.state === "settled"), 5_000)
+      yield* until(() => flight.every((id) => registry.readings.get(id)?.state === "settled"))
       expect(flight.map((id) => registry.readings.get(id)?.state)).toEqual(["settled", "settled"])
       // Past the gate and the timer's due time: no call of the continuation after the cancel, and its handle settled no more.
       yield* pastTimers(call, registry)
@@ -117,10 +115,12 @@ describe("a cell's continuation on psychoscript, through the plugin", () => {
       const said: Array<string> = []
       const { registry } = yield* countingRegistry
       const { call } = yield* start({ engine: "psychoscript" }, { registry, tools: [echoOf(said)] })
-      const first = contOf(yield* call("setTimeout(() => tools.echo({ text: 'one' }), 300); 'left'"))
-      const second = contOf(yield* call("(async () => { await new Promise((r) => setTimeout(r, 300)); await tools.echo({ text: 'two' }) })(); 'left'"))
+      // Each one's timers are armed all the while, and one of them calls once `due` is set: after the cancel, by a later cell.
+      const first = contOf(yield* call("setInterval(() => { if (globalThis.due) tools.echo({ text: 'one' }) }, 10); 'left'"))
+      const second = contOf(yield* call("(async () => { while (!globalThis.due) await new Promise((r) => setTimeout(r, 10)); await tools.echo({ text: 'two' }) })(); 'left'"))
       // The registry's stop of the session cancels each of its open handles: here both, as tools.handles.cancel does.
       yield* call(`await tools.handles.cancel('${first}'); await tools.handles.cancel('${second}'); 'stopped'`)
+      yield* call("globalThis.due = true; 0")
       yield* pastTimers(call, registry)
       expect([first, second].map((id) => registry.readings.get(id))).toEqual([{ state: "cancelled" }, { state: "cancelled" }])
       expect(said).toEqual([])

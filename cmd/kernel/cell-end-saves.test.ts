@@ -5,14 +5,20 @@
 // loses none of it unsaid. Through the kernel tool on a real worker of each engine, the wakes' registry stood in.
 import { describe, expect } from "bun:test"
 import { it } from "effect-bun-test"
-import { Array as Arr, Deferred, Effect, Exit, Fiber, Formatter, Option, Schedule, Schema, Scope } from "effect"
+import { Array as Arr, Clock, Deferred, Effect, Exit, Fiber, Formatter, Option, Schema, Scope } from "effect"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import type { Workers } from "@dotfiles/opencode-kernel/service"
 import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
 import { keptScratch, type Listed, standInRegistry, start } from "./host.fixture.ts"
+import { heldClock, outlasting, until, untilEffect } from "./held-clock.fixture.ts"
 
 interface Settled { readonly id: string; readonly outcome: string; readonly value?: Json }
 const SESSION = KernelSessionId.make("ses_1")
+/** A cell's wait and the idle stop, on each kernel's held clock: passed by the test, never by a slow machine. */
+const WAIT_MS = 200
+const IDLE_MS = 60_000
+/** The time a plugin that ends gives a save (model.ts `END_SAVE_MS`). */
+const END_SAVE_MS = 1_000
 
 /** One server's storage, which outlives its plugin, and what its registry was told. */
 const store = Effect.gen(function* () {
@@ -23,9 +29,12 @@ const store = Effect.gen(function* () {
   return { registry, settles, stored: new Map<string, Json>(), entries: new Map<string, Json>(), kept: yield* keptScratch }
 })
 
-/** A kernel on `from`'s storage whose cells run on past 200 ms; `slow` answers once released. */
-const kernelOn = (engine: "bun" | "psychoscript", from: Effect.Success<typeof store>, idleMs = 60_000, slowSave: Effect.Effect<void> = Effect.void) =>
+/** A kernel on `from`'s storage and a held clock; `slow` answers once released. */
+const kernelOn = (engine: "bun" | "psychoscript", from: Effect.Success<typeof store>, slowSave: Effect.Effect<void> = Effect.void) =>
   Effect.gen(function* () {
+    const held = yield* heldClock
+    const onHeld = Effect.provideService(Clock.Clock, held.clock)
+    let waiting = 0
     const gates = new Map<string, Deferred.Deferred<void>>()
     const gate = (name: string) =>
       Option.getOrElse(Option.fromUndefinedOr(gates.get(name)), () => {
@@ -37,12 +46,12 @@ const kernelOn = (engine: "bun" | "psychoscript", from: Effect.Success<typeof st
       id: "slow",
       description: "slow",
       input: Schema.Struct({ name: Schema.String }),
-      execute: (asked: { readonly name: string }) => Effect.as(Deferred.await(gate(asked.name)), { content: `${asked.name} answered` }),
+      execute: (asked: { readonly name: string }) => Effect.sync(() => void (waiting += 1)).pipe(Effect.andThen(Deferred.await(gate(asked.name))), Effect.as({ content: `${asked.name} answered` })),
     }
     let own: Option.Option<Workers["Service"]> = Option.none()
     let snapshots = 0
     const { call } = yield* start(
-      { engine, waitMs: 200, idleMs },
+      { engine, waitMs: WAIT_MS, idleMs: IDLE_MS },
       {
         tools: [slow],
         registry: from.registry,
@@ -58,20 +67,30 @@ const kernelOn = (engine: "bun" | "psychoscript", from: Effect.Success<typeof st
       from.stored,
       from.entries,
       Option.some(from.kept),
-    )
+    ).pipe(onHeld)
+    const read = (code: string) => Effect.catch(call(code), (error) => Effect.succeed(error.message)).pipe(onHeld)
     return {
-      read: (code: string) => Effect.catch(call(code), (error) => Effect.succeed(error.message)),
+      held,
+      waiting: () => waiting,
+      read,
+      /** Runs a cell that comes to stand in a `slow` call, and spends its wait there: its answer so far, the cell running on. */
+      runsOn: (code: string) =>
+        Effect.suspend(() => {
+          const before = waiting
+          return outlasting(held, WAIT_MS, () => waiting > before, read(code))
+        }),
       release: (name: string) => Deferred.succeed(gate(name), void 0),
       alive: Effect.suspend(() => Option.match(own, { onNone: () => Effect.succeed(false), onSome: (made) => made.alive(SESSION) })),
       snapshots: () => snapshots,
     }
   })
 
-const within = (done: Effect.Effect<boolean>, ms = 5_000) =>
-  Effect.map(Effect.timeoutOption(Effect.repeat(done, { schedule: Schedule.spaced(20), until: (ok) => ok }), ms), Option.isSome)
-const told = (settles: ReadonlyArray<Settled>, count = 1) => within(Effect.sync(() => settles.length >= count))
+const told = (settles: ReadonlyArray<Settled>) => until(() => settles.length > 0)
 const saidOf = (settles: ReadonlyArray<Settled>) => Formatter.formatJson(settles.map((each) => each.value))
 const cellOf = (answer: string) => Option.getOrElse(Arr.head([...answer.matchAll(/cont_\w+/g)].map(([id]) => id)), () => "")
+
+/** How long the slow save that lands takes. */
+const SAVE_MS = 50
 
 /** Sets a name in its turn, then a value, a rebound name, a function and a live object past it. */
 const CELL = [
@@ -91,14 +110,15 @@ describe.each(["bun", "psychoscript"] as const)("what a cell sets after its turn
       for (const stop of ["idle stop", "service restart"] as const) {
         const from = yield* store
         const first = yield* Scope.make()
-        const before = yield* kernelOn(engine, from, { "idle stop": 200, "service restart": 60_000 }[stop]).pipe(Effect.provideService(Scope.Scope, first))
-        expect(cellOf(yield* before.read(CELL))).not.toBe("")
+        const before = yield* kernelOn(engine, from).pipe(Effect.provideService(Scope.Scope, first))
+        expect(cellOf(yield* before.runsOn(CELL))).not.toBe("")
         yield* before.release("a")
-        expect(yield* told(from.settles)).toBe(true)
+        yield* told(from.settles)
         expect(from.settles.map((each) => each.outcome)).toEqual(["succeeded"])
         expect(saidOf(from.settles)).toContain("ended a answered!")
         if (stop === "idle stop") {
-          expect(yield* within(Effect.map(before.alive, (up) => !up))).toBe(true)
+          yield* before.held.spend(IDLE_MS)
+          yield* untilEffect(Effect.map(before.alive, (up) => !up))
           expect([stop, yield* before.read(KEPT)]).toEqual([stop, expect.stringContaining(VALUES)])
         }
         yield* Scope.close(first, Exit.void)
@@ -116,9 +136,9 @@ describe.each(["bun", "psychoscript"] as const)("what a cell sets after its turn
       const from = yield* store
       const first = yield* Scope.make()
       const before = yield* kernelOn(engine, from).pipe(Effect.provideService(Scope.Scope, first))
-      yield* before.read("const f = await tools.slow({ name: 'a' })\nthrow new Error('broke')\nvar unreached = 1")
+      yield* before.runsOn("const f = await tools.slow({ name: 'a' })\nthrow new Error('broke')\nvar unreached = 1")
       yield* before.release("a")
-      expect(yield* told(from.settles)).toBe(true)
+      yield* told(from.settles)
       expect(from.settles.map((each) => each.outcome)).toEqual(["failed"])
       yield* Scope.close(first, Exit.void)
       const after = yield* kernelOn(engine, from)
@@ -130,10 +150,12 @@ describe.each(["bun", "psychoscript"] as const)("what a cell sets after its turn
       const from = yield* store
       const first = yield* Scope.make()
       const before = yield* kernelOn(engine, from).pipe(Effect.provideService(Scope.Scope, first))
-      yield* before.read(CELL)
+      yield* before.runsOn(CELL)
+      const waiting = before.waiting()
       const open = yield* Effect.forkScoped(before.read("await tools.slow({ name: 'b' }); 'other'"))
+      yield* until(() => before.waiting() > waiting)
       yield* before.release("a")
-      expect(yield* told(from.settles)).toBe(true)
+      yield* told(from.settles)
       yield* before.release("b")
       const answer = yield* Fiber.join(open)
       expect((saidOf(from.settles) + answer).match(NAMED)?.length).toBe(1)
@@ -147,13 +169,13 @@ describe.each(["bun", "psychoscript"] as const)("what a cell sets after its turn
       const from = yield* store
       const first = yield* Scope.make()
       const before = yield* kernelOn(engine, from).pipe(Effect.provideService(Scope.Scope, first))
-      const cell = cellOf(yield* before.read("const f = await tools.slow({ name: 'a' })\nawait tools.slow({ name: 'b' })\nglobalThis.later = 1"))
+      const cell = cellOf(yield* before.runsOn("const f = await tools.slow({ name: 'a' })\nawait tools.slow({ name: 'b' })\nglobalThis.later = 1"))
       yield* before.release("a")
-      expect(yield* within(Effect.map(before.read("typeof f"), (seen) => seen.includes("string")))).toBe(true)
+      yield* untilEffect(Effect.map(before.read("typeof f"), (seen) => seen.includes("string")))
       const saves = before.snapshots()
       yield* before.read(`await tools.handles.cancel("${cell}")`)
       yield* before.release("b")
-      expect(yield* within(Effect.sync(() => before.snapshots() > saves))).toBe(true)
+      yield* until(() => before.snapshots() > saves)
       yield* Scope.close(first, Exit.void)
       const after = yield* kernelOn(engine, from)
       expect(yield* after.read("JSON.stringify([f, typeof later])")).toContain('["a answered","undefined"]')
@@ -162,15 +184,18 @@ describe.each(["bun", "psychoscript"] as const)("what a cell sets after its turn
 
   it.scopedLive("is told once by a plugin that ends as it is saved: with the save when it lands in a moment, else saying that it was not saved", () =>
     Effect.gen(function* () {
-      for (const [save, lands] of [[Effect.sleep(50), true], [Effect.never, false]] as const) {
+      for (const [save, lands] of [[Effect.sleep(SAVE_MS), true], [Effect.never, false]] as const) {
         const from = yield* store
         const first = yield* Scope.make()
-        const before = yield* kernelOn(engine, from, 60_000, save).pipe(Effect.provideService(Scope.Scope, first))
-        yield* before.read("const f = await tools.slow({ name: 'a' })\nconsole.log('ended')")
+        const before = yield* kernelOn(engine, from, save).pipe(Effect.provideService(Scope.Scope, first))
+        yield* before.runsOn("const f = await tools.slow({ name: 'a' })\nconsole.log('ended')")
         yield* before.release("a")
-        expect(yield* within(Effect.sync(() => before.snapshots() > 1))).toBe(true)
+        yield* until(() => before.snapshots() > 1)
         expect(from.settles).toEqual([])
-        yield* Scope.close(first, Exit.void)
+        const closing = yield* Effect.forkScoped(Scope.close(first, Exit.void).pipe(Effect.provideService(Clock.Clock, before.held.clock)))
+        // The save lands within the plugin's moment, or that moment ends.
+        yield* before.held.spend({ true: SAVE_MS, false: END_SAVE_MS }[`${lands}`])
+        yield* Fiber.join(closing)
         expect(from.settles.map((each) => each.outcome)).toEqual(["succeeded"])
         expect([lands, saidOf(from.settles).includes("was not saved")]).toEqual([lands, !lands])
         const after = yield* kernelOn(engine, from)
