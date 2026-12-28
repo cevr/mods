@@ -1,8 +1,7 @@
 // A search's pages. The fork's index holds the text a read withholds, so its answer says only where to look: neither
 // whether a turn matches, nor in what order, nor how many do, is taken from it. For every hit it gives, the turn is
 // read, and one place, the Matcher (sqlite/match.ts), decides by what that read shows (recall-visible.ts) whether the
-// query matches; the host's word counts only for a turn the caller sees whole (Visible.whole). What does not match is dropped here and
-// leaves no trace: the pages are cut from the matches alone.
+// query matches; the host's word counts only for a turn the caller sees whole (Visible.whole). What does not match is dropped here and leaves no trace: the pages are cut from the matches alone.
 //
 // - Order: matches are taken newest first in groups of GROUP (sessions by their newest match; one session's turns, when
 //   it is searched alone), and each group is ranked by bm25 over its own visible text.
@@ -170,13 +169,11 @@ const gather = <E>(host: Host<E>, matcher: Matcher, search: Search, want: number
     const readOn = (row: ForkRow, offset: number, seen: ReadonlyArray<ForkHit>): Effect.Effect<ReadonlyArray<ForkHit>, E> =>
       Effect.gen(function* () {
         const { scope: _, directory: __, ...rest } = input
-        // Newest first, the first few settle it unless they are withheld.
-        const limit = Bool.match(newestFirstly && offset === 0, { onTrue: () => SHARE + 1, onFalse: () => FORK_PAGE })
-        const answer = yield* page({ ...rest, limit, sessionID: row.sessionID, offset })
+        const answer = yield* page({ ...rest, sessionID: row.sessionID, offset })
         if (Option.isNone(answer)) return seen
         const hits = rowsOf(answer.value).flatMap(turnsOf)
         yield* judge(hits.map((hit) => [row, hit] as const))
-        const all = Arr.dedupeWith([...seen, ...hits], (one, other) => one.messageID === other.messageID)
+        const all = [...seen, ...hits]
         const next = Option.filter(nextOf(answer.value), () => !(newestFirstly && matchesOf(row, all).length >= SHARE))
         return yield* Option.match(next, { onNone: () => Effect.succeed(all), onSome: (from) => readOn(row, from, all) })
       })
@@ -186,7 +183,7 @@ const gather = <E>(host: Host<E>, matcher: Matcher, search: Search, want: number
       Effect.gen(function* () {
         const given = turnsOf(row)
         const whole = row.matches.length < SHARE || (newestFirstly && matchesOf(row, given).length >= SHARE)
-        const hits = yield* Bool.match(whole, { onTrue: () => Effect.succeed(given), onFalse: () => readOn(row, 0, given) })
+        const hits = Arr.dedupeWith(yield* Bool.match(whole, { onTrue: () => Effect.succeed(given), onFalse: () => readOn(row, 0, given) }), (one, other) => one.messageID === other.messageID)
         const turns = matchesOf(row, hits)
         const kept = [...matchesOf(row, [titleOf(row)]), ...Bool.match(newestFirstly, { onTrue: () => turns.slice(0, SHARE), onFalse: () => turns })]
         return Arr.match(kept, { onEmpty: (): ReadonlyArray<Unit> => [], onNonEmpty: (matches) => [unitOf(row)(matches)] })
