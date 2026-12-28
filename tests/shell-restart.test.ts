@@ -91,7 +91,7 @@ describe.skipIf(!forkRuns)("what a session's shells started, when its server goe
             expect({ lost: count(first, LOST), awaited: count(first, awaited) }).toEqual({ lost: 1, awaited: 1 })
             // The letter leaves that end to the notice beside it.
             expect(first).toContain("the shell's own notice tells its end; nothing was rerun")
-            expect(first).not.toContain("how the shell ended is not known")
+            expect(first).not.toContain("no record of how the shell ended was found")
           }),
         hangGuard("fork-session"),
       )

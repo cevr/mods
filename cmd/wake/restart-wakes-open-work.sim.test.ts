@@ -3,8 +3,9 @@
 // Elsewhere its letter waits in the session's inbox for the next turn, told once. Each row counts the model's requests
 // after the restart. A session cut mid-turn and a host's own notice of the same command are mods/wake/memory's
 // (restart.test.ts), as this host resumes no cut turn and tells of no shell a restart ended.
-import { describe, expect, test } from "bun:test"
+import { describe, expect } from "bun:test"
 import { Effect, Option } from "effect"
+import { it } from "effect-bun-test"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import * as Plugins from "../../sim/plugins.ts"
 import * as World from "../../sim/world.ts"
@@ -51,7 +52,7 @@ type Row = Effect.Success<ReturnType<typeof worldOf>>
 /** A session as a server's stop finds it, with what it is about to lose. */
 interface Case {
   readonly name: string
-  readonly make: (row: Row, kind: "call" | "cell") => Effect.Effect<string, World.SimError>
+  readonly make: (row: Row, kind: "call" | "cell") => Effect.Effect<string, unknown>
 }
 
 const EARLIER: Case = {
@@ -100,86 +101,72 @@ const OPEN: ReadonlyArray<Case> = [
   },
 ]
 
-const run = (body: Effect.Effect<void, World.SimError>) => Effect.runPromise(body)
-
 for (const kind of ["call", "cell"] as const)
   describe(`a restart that lost a ${kind}`, () => {
     for (const { name, make } of IDLE)
-      test(`starts no turn in ${name}: its next turn tells it, once, a second restart later too`, () =>
-        run(
-          Effect.gen(function* () {
-            for (const restarts of [1, 2]) {
-              const row = yield* worldOf(true)
-              const session = yield* make(row, kind)
-              for (let each = 0; each < restarts; each++) expect(yield* row.turnsOver(session)).toBe(0)
-              expect(row.told(session)).toBe(0)
-              yield* row.ask(session, "go on")
-              expect(row.told(session)).toBe(1)
-              expect(row.lastRequest(session)).toContain(LOST)
-              yield* row.ask(session, "and on")
-              expect(row.told(session)).toBe(1)
-            }
-          }),
-        ))
-
-    for (const { name, make } of OPEN)
-      test(`starts one turn in ${name}`, () =>
-        run(
-          Effect.gen(function* () {
+      it.live(`starts no turn in ${name}: its next turn tells it, once, a second restart later too`, () =>
+        Effect.gen(function* () {
+          for (const restarts of [1, 2]) {
             const row = yield* worldOf(true)
             const session = yield* make(row, kind)
-            expect(yield* row.turnsOver(session)).toBe(1)
+            for (let each = 0; each < restarts; each++) expect(yield* row.turnsOver(session)).toBe(0)
+            expect(row.told(session)).toBe(0)
+            yield* row.ask(session, "go on")
             expect(row.told(session)).toBe(1)
-            expect(yield* row.turnsOver(session)).toBe(0)
-          }),
-        ))
+            expect(row.lastRequest(session)).toContain(LOST)
+            yield* row.ask(session, "and on")
+            expect(row.told(session)).toBe(1)
+          }
+        }))
 
-    test("says nothing of one the session cancelled", () =>
-      run(
+    for (const { name, make } of OPEN)
+      it.live(`starts one turn in ${name}`, () =>
         Effect.gen(function* () {
           const row = yield* worldOf(true)
-          const session = yield* NEWEST.make(row, kind)
-          yield* row.world.rpc(Handles.HANDLES, "cancel", { sessionID: session, id: LOST }, WORK)
-          expect(yield* row.turnsOver(session)).toBe(0)
-          yield* row.ask(session, "go on")
-          expect(row.told(session)).toBe(0)
-        }),
-      ))
-
-    test("wakes an idle session for an end the stopped server had not told, with the loss beside it", () =>
-      run(
-        Effect.gen(function* () {
-          const row = yield* worldOf(true)
-          const session = yield* EARLIER.make(row, kind)
-          yield* row.leaves(session, kind, "cont_done")
-          yield* row.world.rpc(Handles.HANDLES, "settle", { id: "cont_done", outcome: "succeeded", value: "the rest" }, WORK)
+          const session = yield* make(row, kind)
           expect(yield* row.turnsOver(session)).toBe(1)
-          expect(row.lastRequest(session)).toContain("cont_done")
           expect(row.told(session)).toBe(1)
-        }),
-      ))
+          expect(yield* row.turnsOver(session)).toBe(0)
+        }))
 
-    test("starts the turn of an alarm that came due meanwhile, and that turn tells the loss", () =>
-      run(
-        Effect.gen(function* () {
-          const row = yield* worldOf(true)
-          const session = yield* EARLIER.make(row, kind)
-          yield* row.world.tool(session, "wake", { afterSeconds: 60, note: "look again" })
-          expect(yield* row.turnsOver(session, 5 * MINUTE)).toBe(1)
-          expect(row.lastRequest(session)).toContain("look again")
-          expect(row.told(session)).toBe(1)
-        }),
-      ))
+    it.live("says nothing of one the session cancelled", () =>
+      Effect.gen(function* () {
+        const row = yield* worldOf(true)
+        const session = yield* NEWEST.make(row, kind)
+        yield* row.world.rpc(Handles.HANDLES, "cancel", { sessionID: session, id: LOST }, WORK)
+        expect(yield* row.turnsOver(session)).toBe(0)
+        yield* row.ask(session, "go on")
+        expect(row.told(session)).toBe(0)
+      }))
+
+    it.live("wakes an idle session for an end the stopped server had not told, with the loss beside it", () =>
+      Effect.gen(function* () {
+        const row = yield* worldOf(true)
+        const session = yield* EARLIER.make(row, kind)
+        yield* row.leaves(session, kind, "cont_done")
+        yield* row.world.rpc(Handles.HANDLES, "settle", { id: "cont_done", outcome: "succeeded", value: "the rest" }, WORK)
+        expect(yield* row.turnsOver(session)).toBe(1)
+        expect(row.lastRequest(session)).toContain("cont_done")
+        expect(row.told(session)).toBe(1)
+      }))
+
+    it.live("starts the turn of an alarm that came due meanwhile, and that turn tells the loss", () =>
+      Effect.gen(function* () {
+        const row = yield* worldOf(true)
+        const session = yield* EARLIER.make(row, kind)
+        yield* row.world.tool(session, "wake", { afterSeconds: 60, note: "look again" })
+        expect(yield* row.turnsOver(session, 5 * MINUTE)).toBe(1)
+        expect(row.lastRequest(session)).toContain("look again")
+        expect(row.told(session)).toBe(1)
+      }))
 
     // The installed fork answers no `session.awaited`: nothing says the work is over, so nothing owed is held back.
     for (const { name, make } of IDLE)
-      test(`on a host that cannot say, wakes ${name} as before`, () =>
-        run(
-          Effect.gen(function* () {
-            const row = yield* worldOf(false)
-            const session = yield* make(row, kind)
-            expect(yield* row.turnsOver(session)).toBe(1)
-            expect(row.told(session)).toBe(1)
-          }),
-        ))
+      it.live(`on a host that cannot say, wakes ${name} as before`, () =>
+        Effect.gen(function* () {
+          const row = yield* worldOf(false)
+          const session = yield* make(row, kind)
+          expect(yield* row.turnsOver(session)).toBe(1)
+          expect(row.told(session)).toBe(1)
+        }))
   })

@@ -138,7 +138,7 @@ const refusal = (sessionID: string) => (cause: unknown): DeliveryRefused =>
     Match.orElse(() => new DeliveryRefused({ sessionID, message: messageOf(cause), gone: false })),
   )
 
-/** How the host is to place a letter: as a background result, or in the turn that starts. */
+/** How the host is to place a letter: as a background result, or at the start of the turn that starts now or next. */
 const placed = (letter: Letter, joins: boolean): Pick<Synthetic, "metadata" | "delivery"> => {
   if (joins) return { metadata: { ...letter.metadata }, delivery: "steer" }
   return { metadata: { ...letter.metadata, background: true } }
@@ -160,7 +160,7 @@ export const layer = (host: Host, mintMessage: Effect.Effect<string> = minted("m
     deliver: (sessionID: string, delivery: string, letter: Letter, resume: boolean, joins = false) =>
       host
         // A background result: the host decides its delivery (it waits for a root's turn to end, steers a subagent's),
-        // but for one that joins the turn starting now, which is no background result there.
+        // but for one that joins the turn starting now or next, which is no background result there.
         .synthetic({ sessionID, id: delivery, text: letter.text, description: letter.description, resume, ...placed(letter, joins) })
         .pipe(Effect.asVoid, Effect.mapError(refusal(sessionID))),
     start: (start: Start) =>

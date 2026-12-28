@@ -5,7 +5,7 @@ import { Context, Effect, Layer, Option } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import * as Handles from "../handle.ts"
-import { endedOf, isTold, wasIdle } from "../opencode/fate.ts"
+import { endedOf, isNoticed, isTold, wasIdle } from "../opencode/fate.ts"
 import { layer, NOTICE_MS, Registry } from "../registry.ts"
 import * as MemoryCourier from "./courier.ts"
 import * as MemoryStore from "./store.ts"
@@ -58,7 +58,7 @@ describe("what a lost cell's letter says of the shell it awaited", () => {
 
   for (const { name, fate, words } of [
     { name: "its exit and last output", fate: Ended.make({ exit: 5, output: "a\nb" }), words: "the shell exited 5; nothing was rerun\n  The shell's last output:\n    a\n    b" },
-    { name: "that its end is not known, and the output it left", fate: Unknown.make({ output: "a" }), words: "how the shell ended is not known; nothing was rerun\n  The shell's last output:\n    a" },
+    { name: "that its end is not known, and the output it left", fate: Unknown.make({ output: "a" }), words: "no record of how the shell ended was found; nothing was rerun\n  The shell's last output:\n    a" },
   ])
     it.effect(`with no notice as the turn starts, says nothing yet, then once ${name}`, () =>
       Effect.gen(function* () {
@@ -86,6 +86,17 @@ describe("a cell whose shell ended, then answered its call", () => {
 })
 
 describe("what the host shows of a shell", () => {
+  it.effect("a notice waiting unread counts as the host lists it; only a host that lists none is judged by the turn that starts", () =>
+    Effect.sync(() => {
+      const idle = { messages: [{ type: "assistant" }, { type: "idle" }], heard: false, started: true }
+      const listing = (listed: Option.Option<ReadonlyArray<string>>, started = true) => isNoticed("sh_1", { ...idle, listed, started })
+      expect([listing(Option.some(["sh_1"])), listing(Option.some(["sh_1"]), false)]).toEqual([true, true])
+      expect([listing(Option.some(["sh_2"])), listing(Option.some([]))]).toEqual([false, false])
+      expect([listing(Option.none()), listing(Option.none(), false)]).toEqual([true, false])
+      expect(isNoticed("sh_1", { ...idle, heard: true, listed: Option.some([]), started: false })).toBe(true)
+    }),
+  )
+
   it.effect("a notice counts for its own shell; an idle mark counts until the session's next answer; a running shell has no end", () =>
     Effect.sync(() => {
       const notice = { type: "synthetic", metadata: { source: "shell", shellID: "sh_1" } }

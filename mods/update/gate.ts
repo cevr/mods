@@ -14,8 +14,8 @@ export const Gate = Data.taggedEnum<Gate>()
  * The restart gate at `now`. The service restarts as soon as a build is staged, whatever its
  * sessions are doing: the restart cuts a running turn or subagent like an interrupt, and the server
  * resumes each and delivers a subagent's report to its parent (the fork's `SessionRestart`). A
- * running shell command dies with it, a background one without a notice (measured 2026-11-18;
- * the owner accepts it). Over the Sabbath rest (orchestrate's `sabbath.ts`) it never opens.
+ * running shell command dies with it (the owner accepts it); the next server tells its session, at
+ * once where work still waits on the command, else at that session's next turn. Over the Sabbath rest (orchestrate's `sabbath.ts`) it never opens.
  */
 export const gate = (now: number): Gate => {
   const rest = Option.fromNullishOr(resumesAt(now))

@@ -1,21 +1,24 @@
 // What became of the shell a lost cell waited on, over the host (registry.ts `Config.fate`).
 //
-// At a start the host tells the end of a shell a call awaited only to a session that was idle when its server went, or
-// whose newest message is that call's. A turn that went on past the cell, or a subagent's turn held for its cell
-// (held.ts), counts as running with another message newest, so the host drops the shell and tells nothing. So what the
-// letter says rests on what is there, never on the host's rule alone:
-// - The host's notice of that shell is in the session, or came to its inbox: that notice tells the end.
-// - A turn starts after a server's start in a session that was idle, with no input this plugin heard of: the notice
-//   started it. The host admitted it before this plugin listened, and it is in no message until the turn reads it.
-// - A turn starts otherwise (another shell's notice or a prompt started it, or the plugins alone were reloaded, after
-//   which the host tells no shell a call awaited): nothing is said yet. The letter waits out the time the host has (`NOTICE_MS`).
+// At a start the host makes a notice for each shell the restart ended that a call awaited, but not for every session, and
+// only some of those notices start a turn: any other waits unread in the session's inbox. So what the letter says rests
+// on what is there, never on the host's rule, nor on the notice having started the turn:
+// - The host's notice of that shell is in the session, came to its inbox, or waits there unread as the host lists them
+//   (`Standing.notices`): that notice tells the end, in the turn this letter is read in.
+// - On a host that lists none, a turn starts after a server's start in a session that was idle, with no input this
+//   plugin heard of: what the host admitted before this plugin listened started it, and that turn reads all of it, this
+//   shell's notice with it.
+// - A turn starts otherwise (a prompt started it, or the plugins alone were reloaded, after which the host tells no
+//   shell a call awaited): nothing is said yet. The letter waits out the time the host has (`NOTICE_MS`).
 // - No notice by then: the shell tool's `check`, which takes no end on itself, says the exit and the last output of a
-//   shell the host still keeps. Of one it lost, only the output file is left.
+//   shell the host still keeps. Of one it lost, only the output file is left, and the letter says no more than that this
+//   found no end: a notice the host does not list may still tell it.
 import { Agent, type Plugin, Tool } from "@opencode/plugin/effect"
 import { Array as Arr, Effect, Option, Schema } from "effect"
 import { SHELL } from "../ends.ts"
 import { type Process, ShellFate } from "../handle.ts"
 import type { Asked } from "../registry.ts"
+import type { ReadStanding } from "./awaited.ts"
 import type { Inboxes } from "./inbox.ts"
 
 const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
@@ -42,6 +45,21 @@ export const isTold = (messages: ReadonlyArray<Read>, shell: string): boolean =>
 export const wasIdle = (messages: ReadonlyArray<Read>): boolean =>
   Option.exists(Arr.findLast(messages, ({ type }) => type === "assistant" || type === "idle"), ({ type }) => type === "idle")
 
+/** What the host shows of a session as a shell's fate is asked. */
+interface Shown {
+  readonly messages: ReadonlyArray<Read>
+  /** The shell's notice came to the inbox while this plugin listened. */
+  readonly heard: boolean
+  /** The shells whose notices wait unread in the inbox; none on a host that lists none. */
+  readonly listed: Option.Option<ReadonlyArray<string>>
+  /** A turn starts after a server's start, with no input this plugin heard of. */
+  readonly started: boolean
+}
+
+/** Whether the host's own notice of `shell` tells its end, in the turn this session reads its letter in. */
+export const isNoticed = (shell: string, { messages, heard, listed, started }: Shown): boolean =>
+  heard || isTold(messages, shell) || Option.match(listed, { onNone: () => started && wasIdle(messages), onSome: (shells) => shells.includes(shell) })
+
 /** The last lines of `text`. */
 export const lastOf = (text: string): string => text.trimEnd().split("\n").slice(-LINES).join("\n").slice(-CHARS)
 
@@ -59,7 +77,7 @@ export const endedOf = <A>(output: A): Option.Option<ShellFate> =>
     }),
   )
 
-export const make = (ctx: Plugin.Context, inboxes: Inboxes, tail: (file: string, bytes: number) => Effect.Effect<string>) => {
+export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStanding, tail: (file: string, bytes: number) => Effect.Effect<string>) => {
   type Context = Parameters<Effect.Success<ReturnType<typeof ctx.tool.list>>[number]["execute"]>[1]
 
   const check = (session: string, shell: string) =>
@@ -82,7 +100,13 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, tail: (file: string,
   return (session: string, shell: Process, asked: Asked): Effect.Effect<Option.Option<ShellFate>> =>
     Effect.gen(function* () {
       const messages: ReadonlyArray<Read> = yield* ctx.session.context({ sessionID: SessionID.make(session) }).pipe(Effect.catchCause(() => Effect.succeed([])))
-      if (inboxes.noticed.has(shell.shell) || isTold(messages, shell.shell) || (asked === "restarted" && !inboxes.has(session) && wasIdle(messages))) return Option.some(ShellFate.cases.Noticed.make({}))
+      const noticed = isNoticed(shell.shell, {
+        messages,
+        heard: inboxes.noticed.has(shell.shell),
+        listed: Option.flatMap(yield* awaited(session), ({ notices }) => Option.fromUndefinedOr(notices)),
+        started: asked === "restarted" && !inboxes.has(session),
+      })
+      if (noticed) return Option.some(ShellFate.cases.Noticed.make({}))
       if (asked !== "later") return Option.none()
       const ended = yield* check(session, shell.shell)
       if (Option.isSome(ended)) return ended

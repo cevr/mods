@@ -74,7 +74,7 @@ describe.skipIf(!forkRuns)("a subagent whose cell awaited a shell when its serve
                 expect(letter).toContain("LAST-42")
               }),
               Match.orElse(() => {
-                expect(letter).toContain("how the shell ended is not known")
+                expect(letter).toContain("no record of how the shell ended was found")
                 expect(letter).toContain("FIRST-41")
                 expect(letter).not.toContain("LAST-42")
               }),

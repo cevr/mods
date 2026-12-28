@@ -86,7 +86,8 @@ export interface Child {
  * - `newSession`: an id for a session a fire starts, minted before it starts.
  * - `deliver`: the letter into the session under that id as a steer; with
  *   `resume` an idle session wakes to read it, without it the message waits
- *   for the session's next turn; with `joins` the turn starting now reads it.
+ *   for the session's next turn; with `joins` the turn starting now, or
+ *   an idle session's next, reads it at its start with the host's steers.
  *   Delivering an id twice puts one message in the
  *   session. A session that does not exist refuses with `gone`.
  * - `start`: the session under its minted id with the text as its first

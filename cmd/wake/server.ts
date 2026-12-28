@@ -62,6 +62,7 @@ import * as Handles from "@dotfiles/opencode-wake/handle"
 import * as Model from "@dotfiles/opencode-wake/model"
 import * as Registry from "@dotfiles/opencode-wake/registry"
 import * as OpenCodeAutomations from "@dotfiles/opencode-wake/opencode/automations"
+import * as OpenCodeAwaited from "@dotfiles/opencode-wake/opencode/awaited"
 import * as OpenCodeCourier from "@dotfiles/opencode-wake/opencode/courier"
 import * as OpenCodeEnds from "@dotfiles/opencode-wake/opencode/ends"
 import * as OpenCodeFate from "@dotfiles/opencode-wake/opencode/fate"
@@ -374,6 +375,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       const held = OpenCodeHeld.make()
       const inboxes = OpenCodeInbox.make()
       yield* OpenCodeInbox.install(ctx, inboxes)
+      const awaited = OpenCodeAwaited.fromContext(ctx)
       const services = yield* Layer.build(
         Layer.merge(
           Model.layer({
@@ -393,7 +395,8 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
             lost: leave,
             processes: HandleProcesses.processes,
-            fate: OpenCodeFate.make(ctx, inboxes, tail),
+            awaited,
+            fate: OpenCodeFate.make(ctx, inboxes, awaited, tail),
           }),
         ).pipe(Layer.provide(Layer.mergeAll(providedExternals, changes, OpenCodeAutomations.fromContext(ctx)))),
       )

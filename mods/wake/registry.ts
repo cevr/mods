@@ -6,7 +6,9 @@
 // - The claim: at once when the session's turn runs (the letter joins it, H9), else one one-shot timer per
 //   session at what is due next: the first settle plus the window (H6), a turn's batch once whole, or its cap after
 //   the turn's end (H12; the host's execution end is `ended`); a schedule wakes a sleeping timer to read it anew.
-//   Never a poll (W5a).
+//   Never a poll (W5a). The one thing looked at again is a process whose end no event tells (`follow`), while a lost cell waits on it.
+// - What a restart lost starts a turn only while its session's work is open, which the host says as the letter is claimed
+//   (`awaited`, H14); else the letter waits in the host's inbox, which outlives a restart, for the session's next turn.
 // - A send the host refuses for an archived session parks the letter; it goes again, under its id,
 //   when the session is back or at the next instance start, never in a loop. A deleted session's go.
 // - Ownership (H4): each handle names the instance that runs its work, `<server id>/<location>/<epoch>`.
@@ -32,6 +34,7 @@
 //
 // The registry opens only `call` and `land` (H8): no path here sends for an entry, a shell or a subagent.
 import { Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Predicate, Ref, Schema, Semaphore, Struct } from "effect"
+import { isAwaited, type Standing } from "./awaited.ts"
 import * as Handles from "./handle.ts"
 import { Courier, WakeStore } from "./service.ts"
 
@@ -57,9 +60,11 @@ export interface Config {
    * it may run yet, and takes no more ends for them. `answered`: over once it left, or had its time; else told alone.
    */
   readonly lost?: (ids: ReadonlyArray<string>, answered: boolean) => Effect.Effect<void>
+  /** What the host says of whether the session's work is open. None, or left out: it cannot say, and a loss wakes its session. */
+  readonly awaited?: (session: string) => Effect.Effect<Option.Option<Standing>>
   /**
    * What became of the ended shell a lost cell of `session` waited on (`Asked`: when this asks). None: not to be said yet.
-   * Left out: the host's notice starts that turn, and past it nothing is known.
+   * Left out: the host's notice of it is in the turn that starts, and past that nothing is known.
    */
   readonly fate?: (session: string, shell: Handles.Process, asked: Asked) => Effect.Effect<Option.Option<Handles.ShellFate>>
   /** The host's processes: how a recorded pid is found again, and how its group is signalled. None: nothing is ever found alive. */
@@ -100,6 +105,8 @@ const SKEW_MS = 1_000
  * starts takes the letter with it (`began`). A host that tells nothing within it leaves the letter a turn of its own.
  */
 export const NOTICE_MS = 5_000
+/** How late, at most, a look for an end no event tells comes after the one before it (`follow`). */
+export const LOOK_MS = 60_000
 /** The shells seen and not yet recorded on a handle: the newest this many. */
 const SEEN_KEPT = 200
 
@@ -115,7 +122,7 @@ export const ownerOf = (server: string, location: string, epoch: number) => `${s
 /**
  * When a shell's fate is asked. `starting`: a turn of its session starts, the cell lost with its plugins alone, so no
  * start of a server has the host tell that shell. `restarted`: a turn starts, the cell lost with its server, and the
- * notice the host sends of it at its start may have started that turn. `later`: the host has had its time (`NOTICE_MS`).
+ * notice the host makes of it at its start may be in that turn. `later`: the host has had its time (`NOTICE_MS`).
  */
 export type Asked = "starting" | "restarted" | "later"
 
@@ -293,6 +300,19 @@ export const layer = (config: Config) =>
       /** The sessions whose starting turn takes the letters sent now. */
       const joining = new Set<string>()
 
+      /**
+       * Whether an idle session's letter tells what a restart lost. The host steers its own notices of a restart, and a
+       * turn takes every steer at its start, then a queue's head in a turn after it: the letter is steered too, so one
+       * turn reads both.
+       */
+      const ofRestart = (letter: Handles.Owed) =>
+        Effect.gen(function* () {
+          if (letter.mode === "join") return false
+          const state = yield* current
+          const losses = letter.ids.flatMap((id) => Option.toArray(Handles.handleIn(state, id))).filter(({ phase }) => phase._tag === "Claimed" && phase.disposition === "lost")
+          return (yield* Effect.filter(losses, ({ owner }) => dead(owner))).length > 0
+        })
+
       /** Send the owed letter: admitted, it is delivered; an archived session parks it; a deleted one is forgotten. */
       const send = (letter: Handles.Owed): Effect.Effect<void> =>
         Effect.gen(function* () {
@@ -300,7 +320,7 @@ export const layer = (config: Config) =>
           const told = letter.ids.flatMap((id) =>
             Option.toArray(Option.flatMap(Handles.handleIn(state, id), (handle) => Option.map(Handles.toldOf(handle), (each) => withValue(each, Option.fromUndefinedOr(handle.value))))),
           )
-          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice", joining.has(letter.session)).pipe(
+          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice", joining.has(letter.session) || (yield* ofRestart(letter))).pipe(
             Effect.as("sent" as const),
             Effect.catchTag("DeliveryRefused", (refused) => {
               if (refused.archived === true) return Effect.succeed("archived" as const)
@@ -322,6 +342,15 @@ export const layer = (config: Config) =>
           for (const letter of letters) yield* send(letter)
         })
 
+      /** What a restart (or a reload) lost of the session that nobody waits on, as the host says; nothing when it cannot say. A loss under an owner that still runs is news. */
+      const unawaited = (session: string) =>
+        Effect.gen(function* () {
+          const losses = yield* Effect.filter(Handles.lossesOf(yield* current, session), (loss) => dead(loss.owner))
+          const read = Option.filter(Option.fromUndefinedOr(config.awaited), () => losses.length > 0)
+          const standing = yield* Option.match(read, { onNone: () => Effect.succeedNone, onSome: (ask) => ask(session) })
+          return Option.match(standing, { onNone: () => [], onSome: (says) => losses.filter((loss) => !isAwaited(says, loss)).map((loss) => loss.id) })
+        })
+
       /** Claim the session's settled handles now; whether a letter was claimed. */
       const claimNow = (session: string, quiet = false, running = config.busy(session)) =>
         Effect.gen(function* () {
@@ -329,8 +358,9 @@ export const layer = (config: Config) =>
           if (config.held?.(session) === true && Handles.onlyRides(yield* current, session)) return false
           const delivery = yield* courier.newDelivery
           const busy = yield* running
+          const ids = yield* unawaited(session)
           const now = yield* Clock.currentTimeMillis
-          const { events } = yield* transact(Handles.Claim.make({ session, delivery, now, busy, quiet }))
+          const { events } = yield* transact(Handles.Claim.make({ session, delivery, now, busy, quiet, unawaited: ids }))
           if (events.length === 0) return false
           yield* sendOwed(Option.some(session))
           return true
@@ -478,13 +508,14 @@ export const layer = (config: Config) =>
         return "restarted"
       }
 
+      const runs = (shell: Handles.Process) => Effect.map(processes.find(shell.pid), Option.exists(({ start }) => start === shell.start))
+
       /** Let go the letters of lost cells whose shell runs no more, each with what became of it (`within`: only the session's, whose turn starts); the sessions they are due in. */
       const releaseShells = (within: Option.Option<string>) =>
         Effect.gen(function* () {
           const due = new Set<string>()
           for (const { id, session, owner, shell } of Handles.shellWaits(yield* current, within)) {
-            const found = yield* processes.find(shell.pid)
-            if (Option.exists(found, ({ start }) => start === shell.start)) continue
+            if (yield* runs(shell)) continue
             // Not to be said yet: `releaseLater` says it.
             for (const fate of Option.toArray(yield* fateOf(session, shell, askedOf(owner, within)))) {
               yield* transact(Handles.Await.make({ id, fate }))
@@ -498,6 +529,33 @@ export const layer = (config: Config) =>
       const releaseLater = Effect.gen(function* () {
         yield* Effect.sleep(Duration.millis(NOTICE_MS))
         for (const session of yield* releaseShells(Option.none())) yield* schedule(session)
+      })
+
+      /** Whether an open call is a server's that is neither this one nor known to be gone. */
+      const overlapped = Effect.map(current, (state) => Handles.openOwners(state, Option.none()).some((owner) => Option.isSome(ownerParts(owner)) && !inServer(owner)))
+
+      /** Whether `follow` looks now. */
+      let following = false
+      /**
+       * Two ends come with no event this instance is sure to hear: that of a shell a lost cell waited on, which its server
+       * left running and this host may not watch, and that of the server before this one, still going as this one started.
+       * A session that waits on either would never be woken, so their processes are looked at again, ever later, until
+       * no lost cell waits on a shell. A server that outlasts the looks up to LOOK_MS is a peer, which tells its own calls.
+       */
+      const follow = Effect.suspend(() => {
+        if (following) return Effect.void
+        following = true
+        return Effect.gen(function* () {
+          yield* releaseLater
+          for (let wait = NOTICE_MS; ; wait = Math.min(wait * 2, LOOK_MS)) {
+            const waits = Handles.shellWaits(yield* current, Option.none()).length > 0
+            if (!waits && (wait === LOOK_MS || !(yield* overlapped))) return
+            yield* Effect.sleep(Duration.millis(wait))
+            if (wait < LOOK_MS) yield* retireDead(Option.none())
+            const over = yield* Effect.filter(Handles.shellWaits(yield* current, Option.none()), ({ shell }) => Effect.map(runs(shell), (still) => !still))
+            if (over.length > 0) yield* releaseLater
+          }
+        }).pipe(Effect.ensuring(Effect.sync(() => (following = false))))
       })
 
       const forget = (session: string) =>
@@ -680,7 +738,7 @@ export const layer = (config: Config) =>
           yield* retireDead(Option.none())
           // What a server that went left owed a reap; its letters wait for it.
           yield* FiberSet.run(later, reap)
-          if (Handles.shellWaits(yield* current, Option.none()).length > 0) yield* FiberSet.run(later, releaseLater)
+          if (Handles.shellWaits(yield* current, Option.none()).length > 0 || (yield* overlapped)) yield* FiberSet.run(later, follow)
           for (const session of Handles.parkedSessions(yield* current)) yield* transact(Handles.Unpark.make({ session }))
           yield* sendOwed(Option.none())
           for (const session of new Set([...Handles.unclaimedSessions(yield* current), ...Handles.pendingSessions(yield* current)])) yield* schedule(session)

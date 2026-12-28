@@ -12,6 +12,9 @@
 // is whole or not (a running cell is known routine only by its end, `Settle.routine`: until then a cap names it as any
 // other); it joins a letter that wakes for another handle when one is due then. Its failure, its loss and its
 // end once a cell waited on it are told as any other handle's.
+// H14 (owner, 2026-12-28: an install starts no turn in an idle session): what a restart lost wakes an idle session only
+// while its work is open (awaited.ts, `Claim.unawaited`). Elsewhere its letter is a notice, which waits in the session's
+// inbox for its next turn. Told with an end that wakes, it joins that letter.
 // A running cell (mods/kernel/CELL-OUTLIVES-TURN.md) is a `call` row opened with the line it stands at. `Line` moves it,
 // stored before that line runs, so a server that died left a row that names the lines not run. Its row goes once its
 // letter is known to have reached the session, or once it is stopped (model: mods/wake/CellRow.tla); a row with no line
@@ -204,7 +207,7 @@ export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposi
 /** The session's turn ended at `at` (its execution's end): the caps of the batches its turns left start (H12). */
 export const End = Schema.TaggedStruct("End", { session: Schema.String, at: Schema.Number })
 /** Take every settled, unclaimed handle of the session into one letter under `delivery`; `busy`: a turn of the session runs now (H9). */
-export const Claim = Schema.TaggedStruct("Claim", { session: Schema.String, delivery: Schema.String, now: Schema.Number, busy: Schema.Boolean, quiet: Schema.optionalKey(Schema.Boolean) })
+export const Claim = Schema.TaggedStruct("Claim", { session: Schema.String, delivery: Schema.String, now: Schema.Number, busy: Schema.Boolean, quiet: Schema.optionalKey(Schema.Boolean), /** What a restart lost that nobody waits on (awaited.ts): told, it starts no turn. */ unawaited: Schema.optionalKey(Schema.Array(Schema.String)) })
 /** The host admitted the letter `delivery`. */
 export const Deliver = Schema.TaggedStruct("Delivered", { delivery: Schema.String })
 /** The host refused the letter `delivery`: its session is archived. */
@@ -409,6 +412,10 @@ const settledOf = (state: State, session: string) =>
     Option.match(Option.filter(settledPhase(handle), () => !owesReap(handle) && !waitsForShell(handle)), { onNone: () => [], onSome: (phase) => [{ id: handle.id, phase }] }),
   )
 
+/** The session's calls lost and not told yet. */
+export const lossesOf = (state: State, session: string): ReadonlyArray<Handle> =>
+  named(state, settledOf(state, session).filter((each) => each.phase.disposition === "lost").map((each) => each.id))
+
 /** Whether any handle is claimed under `delivery` and `also` holds of its phase. */
 const anyClaimed = (state: State, delivery: string, also: (phase: typeof Phase.cases.Claimed.Type) => boolean) =>
   inGroup(state, letterBy(delivery)).some((handle) => handle.phase._tag === "Claimed" && handle.phase.delivery === delivery && also(handle.phase))
@@ -544,16 +551,19 @@ const takenAt = (state: State, session: string, now: number, busy: boolean) => {
 const claim = (state: State, command: typeof Claim.Type): ReadonlyArray<Event> => {
   if (state.gone.has(command.session)) return []
   const { settled, loose, told, capped } = takenAt(state, command.session, command.now, command.busy)
-  // The handles outside a batch, by the burst's rule: a running turn takes them (H9), what the owner declined is a
-  // notice (H10), an idle session's within the window of the first go in one wake (H6).
+  const unawaited = new Set(command.unawaited)
+  // Told as a notice: what the owner declined (H10), and what a restart lost that nobody waits on (H14).
+  const still = (id: string, disposition: Disposition) => disposition === "declined" || unawaited.has(id)
+  // The handles outside a batch, by the burst's rule: a running turn takes them (H9), those told as a notice go at
+  // once, an idle session's within the window of the first go in one wake (H6).
   const looseDue =
     loose.length > 0 &&
-    (command.busy || loose.every((each) => each.phase.disposition === "declined") || command.now - Math.min(...loose.map((each) => each.phase.at)) >= WINDOW_MS)
+    (command.busy || loose.every((each) => still(each.id, each.phase.disposition)) || command.now - Math.min(...loose.map((each) => each.phase.at)) >= WINDOW_MS)
   const ids = sorted([...told, ...Arr.filter(loose.map((each) => each.id), () => looseDue)])
   if (ids.length === 0 && capped.length === 0) return []
-  const declined = new Set(settled.filter((each) => each.phase.disposition === "declined").map((each) => each.id))
-  // Nothing of it wakes an idle session: what the owner declined (H10) and what is routine (H13).
-  const wakesNobody = named(state, ids).every((handle) => declined.has(handle.id) || rides(handle)) && named(state, capped).every(unawaitedRoutine)
+  const quiet = new Set(settled.filter((each) => still(each.id, each.phase.disposition)).map((each) => each.id))
+  // Nothing of it wakes an idle session: what the owner declined (H10), what nobody waits on (H14) and what is routine (H13).
+  const wakesNobody = named(state, ids).every((handle) => quiet.has(handle.id) || rides(handle)) && named(state, capped).every(unawaitedRoutine)
   // Routine successes and routine calls still running at a cap start no turn, a running turn's end included: a letter
   // that joins would start one if the turn ended first (H13).
   const routineOnly = named(state, ids).every(rides) && named(state, capped).every(unawaitedRoutine)
@@ -997,7 +1007,7 @@ const fateWords = (told: Told): string =>
           onSome: (code) => `; the shell exited ${code}`,
           onNone: () => Option.match(Option.fromUndefinedOr(signal), { onSome: (name) => `; the shell was ended by ${name}`, onNone: () => "; the shell was stopped" }),
         }),
-      Unknown: () => "; how the shell ended is not known",
+      Unknown: () => "; no record of how the shell ended was found",
     }),
   })
 

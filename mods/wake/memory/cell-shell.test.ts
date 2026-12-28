@@ -1,6 +1,6 @@
 // A running cell that awaits a shell, when its server goes: the cell's lost letter waits for that shell's end, which the
 // host tells by a notice of its own, and joins the turn the notice starts. A host that tells nothing leaves the letter a
-// turn of its own, NOTICE_MS after the end. tests/shell-restart.test.ts holds it in OpenCode.
+// turn of its own, NOTICE_MS after the end; it is steered all the same (`joins`), as the host steers its notice. tests/shell-restart.test.ts holds it in OpenCode.
 import { describe, expect } from "bun:test"
 import { Context, Effect, Layer, Option } from "effect"
 import { it } from "effect-bun-test"
@@ -76,7 +76,7 @@ describe("a lost cell that awaited a shell", () => {
       yield* TestClock.adjust(NOTICE_MS - 1)
       expect(letters()).toEqual([])
       yield* TestClock.adjust(1 + Handles.WINDOW_MS)
-      expect(letters()).toEqual([{ lost: true, joins: false }])
+      expect(letters()).toEqual([{ lost: true, joins: true }])
     }).pipe(Effect.scoped),
   )
 
@@ -84,7 +84,7 @@ describe("a lost cell that awaited a shell", () => {
     Effect.gen(function* () {
       const { letters } = yield* world({ waits: false })
       yield* TestClock.adjust(Handles.WINDOW_MS)
-      expect(letters()).toEqual([{ lost: true, joins: false }])
+      expect(letters()).toEqual([{ lost: true, joins: true }])
     }).pipe(Effect.scoped),
   )
 })
