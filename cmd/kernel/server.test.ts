@@ -8,10 +8,10 @@
 // runtime's description, the agents' rules and a deleted session's cleanup.
 // tests/kernel.test.ts runs it in OpenCode.
 import { describe, expect, test } from "bun:test"
-import { realpathSync, writeFileSync } from "node:fs"
+import { existsSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schedule, Schema, Scope } from "effect"
+import { Array as Arr, Cause, Clock, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Queue, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { STATUS } from "@dotfiles/opencode-kernel/status"
@@ -27,6 +27,7 @@ import { Options, settled } from "./server.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { localTestProcess, parentEnv } from "../../tests/scratch.ts"
 
+import { onHeldClock, outlasting, spending, until, untilEffect } from "./held-clock.fixture.ts"
 import { keptScratch, type Listed, type Runtime, standInRegistry, start, storedKeys } from "./host.fixture.ts"
 
 /** A stored value's bytes, as the host's storage keeps it: its JSON text. */
@@ -53,10 +54,8 @@ const subagentTool: Listed = {
 const told = (registry: { readonly readings: ReadonlyMap<string, unknown> }, answer: string) => {
   const id = /\[still running: (cont_\w+)/.exec(answer)?.[1] ?? ""
   const settled = Schema.decodeUnknownOption(Schema.Struct({ state: Schema.Literal("settled"), value: Schema.String }))
-  return Effect.suspend(() => Effect.fromOption(settled(registry.readings.get(id)))).pipe(
-    Effect.retry({ schedule: Schedule.spaced(20), times: 500 }),
-    Effect.map((row) => row.value),
-  )
+  const row = Effect.sync(() => settled(registry.readings.get(id)))
+  return Effect.andThen(untilEffect(Effect.map(row, Option.isSome)), Effect.map(row, (read) => Option.getOrThrow(read).value))
 }
 
 describe("the kernel tool", () => {
@@ -192,14 +191,18 @@ describe("the kernel tool", () => {
   for (const engine of ["bun", "psychoscript"] as const)
     test(`on ${engine}, a cell waiting on a timer past the compute limit answers; one idle past the wait ends its turn for the timer, never for compute`, () =>
       scenario(
-        Effect.gen(function* () {
+        onHeldClock((held) => Effect.gen(function* () {
           const { call } = yield* start({ timeoutMs: 1_000, waitMs: 3_000, engine }, { registry: yield* standInRegistry })
           yield* call("let kept = 1")
-          expect(yield* call("await new Promise((r) => setTimeout(() => r(1), 2_000)); 'rang'")).toBe("rang")
-          const cut = yield* call("await new Promise((r) => setTimeout(() => r(1), 60_000)); 'never'")
+          // The kernel's time passes the compute limit, not the wait, while the cell rests on its timer.
+          const waiting = yield* Effect.forkChild(call("await new Promise((r) => setTimeout(() => r(1), 1_000)); 'rang'"))
+          yield* until(() => held.sleeps(3_000) || waiting.pollUnsafe() !== undefined)
+          yield* held.move(2_000)
+          expect(yield* Fiber.join(waiting)).toBe("rang")
+          const cut = yield* outlasting(held, 3_000, () => true, call("await new Promise((r) => setTimeout(() => r(1), 60_000)); 'never'"))
           expect({ timer: /\[still running: cont_\w+, at line 1\. /.test(cut), compute: cut.includes("compute") }).toEqual({ timer: true, compute: false })
           expect(yield* call("kept")).toBe("1")
-        }),
+        })),
       ), hangGuard("process-fixture"))
 
   // timer-with-call-in-flight: a timer beside a call answers at its deadline, the call still in flight or already a
@@ -207,32 +210,48 @@ describe("the kernel tool", () => {
   for (const engine of ["bun", "psychoscript"] as const)
     test(`on ${engine}, a cell awaiting a timer beside a call ends at the timer, the call in flight or past its hold`, () =>
       scenario(
-        Effect.gen(function* () {
-          const slow = (ms: number): Listed => ({ id: "slow", description: "Waits", input: Schema.Struct({}), execute: () => Effect.as(Effect.sleep(ms), { content: "slept" }) })
-          const timer = (ms: number) => `const p = tools.slow({}).then(() => 1, () => 2); await new Promise((r) => setTimeout(() => r(1), ${ms})); 'rang'`
-          // In flight: the call ends inside its hold (the wait's 3 s), after the timer.
-          const inFlight = yield* start({ timeoutMs: 1_000, waitMs: 3_000, engine }, { tools: [slow(2_500)], registry: yield* standInRegistry })
-          const flown = yield* inFlight.call(timer(2_000))
-          // The call outlives its hold (3 s, the whole wait); the timer rings at 4.5 s. The turn ended at the hold,
-          // and the cell's end tells the ring.
+        onHeldClock((held) => Effect.gen(function* () {
+          let slows = 0
+          let rings = 0
+          // A slow call answers once the timer beside it has rung.
+          const slow: Listed = { id: "slow", description: "Waits", input: Schema.Struct({}), execute: () => Effect.suspend(() => {
+            const mine = (slows += 1)
+            return Effect.as(until(() => rings >= mine), { content: "slept" })
+          }) }
+          const rang: Listed = { id: "rang", description: "Rings", input: Schema.Struct({}), execute: () => Effect.sync(() => ({ content: `${(rings += 1)}` })) }
+          // In flight: the timer rings inside the call's hold (the wait's 3 s), past the compute limit.
+          const inFlight = yield* start({ timeoutMs: 1_000, waitMs: 3_000, engine }, { tools: [slow, rang], registry: yield* standInRegistry })
+          const beside = yield* Effect.forkChild(inFlight.call("const p = tools.slow({}).then(() => 1, () => 2); await new Promise((r) => setTimeout(() => r(1), 1_000)); await tools.rang({}); 'rang'"))
+          yield* until(() => slows === 1)
+          yield* held.move(2_000)
+          const flown = yield* Fiber.join(beside)
+          // The call outlives its hold (3 s, the whole wait), and the timers ring after it (once a later cell says so). The
+          // turn ended at the hold, and the cell's end tells the ring.
           const registry = yield* standInRegistry
-          const held = yield* start({ timeoutMs: 1_000, waitMs: 3_000, engine }, { tools: [slow(6_000)], registry })
-          const handed = yield* held.call(timer(4_500)).pipe(Effect.flatMap((answer) => told(registry, answer)))
+          const past = yield* start({ timeoutMs: 1_000, waitMs: 3_000, engine }, { tools: [slow, rang], registry })
+          const answer = yield* outlasting(held, 3_000, () => slows === 2, past.call("const p = tools.slow({}).then(() => 1, () => 2); await new Promise((r) => { const t = setInterval(() => { if (globalThis.ring) { clearInterval(t); r(1) } }, 10) }); await tools.rang({}); 'rang'"))
+          yield* held.move(1_500)
+          yield* past.call("globalThis.ring = true; 0")
+          const handed = yield* told(registry, answer)
           expect([flown, handed].map((answer) => ({ rang: answer.includes("rang"), cut: answer.includes("[cut") }))).toEqual([
             { rang: true, cut: false },
             { rang: true, cut: false },
           ])
-        }),
+        })),
       ), hangGuard("process-fixture"))
 
   test("kills a runaway cell at the time limit; the next call restores", () =>
     scenario(
-      Effect.gen(function* () {
-        const { call, fail } = yield* start({ timeoutMs: 300 })
+      onHeldClock((held) => Effect.gen(function* () {
+        const { call, fail, work } = yield* start({ timeoutMs: 300 })
         yield* call("let before = 1")
-        expect(yield* fail("while (true) {}")).toContain("0.3 s of compute")
+        const runs = join(work, "runs")
+        const runaway = yield* Effect.forkChild(fail(`require("node:fs").writeFileSync(${jsonText(runs)}, ""); while (true) {}`))
+        yield* until(() => existsSync(runs))
+        yield* held.spend(300)
+        expect(yield* spending(held, GRACE_MS, Fiber.join(runaway))).toContain("0.3 s of compute")
         expect(yield* call("before")).toBe("1")
-      }),
+      })),
     ))
 
   test("stops an idle session's worker; the next call restores", () =>
@@ -419,26 +438,28 @@ describe("as the runtime", () => {
 
   test("counterexample 35: an automation's cell is never cut, it has no session to wake; a session's cell is given back at the hold", () =>
     scenario(
-      Effect.gen(function* () {
+      onHeldClock((held) => Effect.gen(function* () {
         const runtime: Runtime = {
           tools: [{ name: "slow", description: "Takes 400 ms", input: {} }],
           call: () => Effect.sleep("400 millis").pipe(Effect.as({ output: "done" })),
         }
         const { call, fail } = yield* start({ waitMs: 100, atBound: "interrupt" })
-        expect(yield* call("await tools.slow({})", { runtime, automation: true })).toBe("done")
+        const automated = yield* Effect.forkChild(call("await tools.slow({})", { runtime, automation: true }))
+        yield* held.spend(400)
+        expect(yield* Fiber.join(automated)).toBe("done")
         // A session's call is given back at its hold, here the cell's whole wait; with no registry to keep it, it is stopped.
-        const stopped = yield* fail("const before = 1; await tools.slow({}); 'never shown'", { runtime })
+        const stopped = yield* outlasting(held, 100, () => held.sleeps(400), fail("const before = 1; await tools.slow({}); 'never shown'", { runtime }))
         expect(stopped).toContain("tools.slow was stopped at its hold (100 ms): no handle registry could keep it, so it may have run, and nothing will wake for it")
         expect(stopped).not.toContain("never shown")
         expect(stopped).not.toContain("[cut:")
         // The kernel was kept: the cell's bindings are there for the next call.
         expect(yield* call("before", { runtime })).toBe("1")
-      }),
+      })),
     ), hangGuard("process-fixture"))
 
   test("law: on psychoscript, a call whose handle its cell asked for runs on and settles with its value, and a later cell waits for one and cancels another", () =>
     scenario(
-      Effect.gen(function* () {
+      onHeldClock(() => Effect.gen(function* () {
         const registry = yield* standInRegistry
         const page = yield* Deferred.make<string>()
         let stopped = 0
@@ -464,18 +485,23 @@ describe("as the runtime", () => {
         expect(yield* call(`JSON.stringify(await tools.handles.cancel({ id: "${hung}" }))`, { runtime })).toBe('{"cancelled":true}')
         expect(yield* call(`JSON.stringify(await tools.handles.get({ id: "${hung}" }))`, { runtime })).toBe('{"state":"cancelled"}')
         expect(stopped).toBe(1)
-      }),
+      })),
     ), hangGuard("process-fixture"))
 
   test("law: a call that never answers holds no cell past the bound, with or without the registry", () =>
     scenario(
-      Effect.gen(function* () {
+      onHeldClock((held) => Effect.gen(function* () {
+        let lands = 0
         const runtime: Runtime = {
           tools: [{ name: "orchestrate", description: "Land a unit", input: {} }],
-          call: () => Effect.never,
+          call: () => Effect.andThen(Effect.sync(() => void (lands += 1)), Effect.never),
         }
         const land = "await tools.orchestrate({ action: 'land' })"
-        const within = (answering: Effect.Effect<string, unknown, Scope.Scope>) => answering.pipe(Effect.timeoutOption("5 seconds"), Effect.map(Option.getOrElse(() => "held")))
+        const within = (answering: Effect.Effect<string, unknown, Scope.Scope>) =>
+          Effect.suspend(() => {
+            const before = lands
+            return outlasting(held, 100, () => lands > before, answering)
+          })
         // The cell runs on, or, with no registry to tell its end, is stopped and says so.
         for (const engine of ["bun", "psychoscript"] as const) {
         const kept = yield* start({ waitMs: 100, engine }, { registry: yield* standInRegistry })
@@ -485,7 +511,7 @@ describe("as the runtime", () => {
         expect(stopped).toBe("[stopped: the cell's turn ended at line 1 (tools.orchestrate) and no handle registry could keep it, so what it waited on may have run, line 2 did not run, and nothing will wake for it]")
         expect(yield* alone.call("'next'")).toBe("next")
         }
-      }),
+      })),
     ), hangGuard("process-fixture"))
 
   test("law: a subagent's cell still waiting at 270 s of a five-minute cache answers, and runs on", () =>
@@ -509,26 +535,32 @@ describe("as the runtime", () => {
 
   test("at most eight cells run on: the ninth is cut and says why, the kernel kept; the list names each one's line, and a cancel stops one", () =>
     scenario(
-      Effect.gen(function* () {
+      onHeldClock((held) => Effect.gen(function* () {
         let done = 0
-        const hang: Listed = { id: "hang", description: "Never answers", input: {}, execute: () => Effect.never }
+        let hangs = 0
+        const hang: Listed = { id: "hang", description: "Never answers", input: {}, execute: () => Effect.andThen(Effect.sync(() => void (hangs += 1)), Effect.never) }
         const count: Listed = { id: "count", description: "Counts", input: {}, execute: () => Effect.sync(() => ({ content: String(++done) })) }
         const { call } = yield* start({ waitMs: 200 }, { tools: [hang, count], registry: yield* standInRegistry })
+        const hung = (code: string) =>
+          Effect.suspend(() => {
+            const before = hangs
+            return outlasting(held, 200, () => hangs > before, call(code))
+          })
         yield* call("const keep = () => 'closure kept'")
         const ids: Array<string> = []
-        for (const _cell of Arr.makeBy(8, (index) => index)) ids.push(/still running: (cont_\w+)/.exec(yield* call("1\nawait tools.hang({})\nawait tools.count({})"))?.[1] ?? "")
+        for (const _cell of Arr.makeBy(8, (index) => index)) ids.push(/still running: (cont_\w+)/.exec(yield* hung("1\nawait tools.hang({})\nawait tools.count({})"))?.[1] ?? "")
         expect(new Set(ids.filter((id) => id !== "")).size).toBe(8)
-        const ninth = yield* call("console.log('so far')\nawait tools.hang({})\nawait tools.count({})")
+        const ninth = yield* hung("console.log('so far')\nawait tools.hang({})\nawait tools.count({})")
         expect(ninth).toContain("so far")
         expect(ninth).toContain("and 8 cells run on already, the most at once; it stopped in line 2 (tools.hang); line 3 did not run. Bindings kept;")
         expect(yield* call("keep()")).toBe("closure kept")
         const listed = `(await tools.handles.list()).filter((each) => each.id === "${ids[0]}").map((each) => [each.state, each.line, each.lines, each.call].join(" ")).join()`
         expect(yield* call(listed)).toBe("running 2 3 hang")
         expect(yield* call(`JSON.stringify(await tools.handles.cancel("${ids[0]}"))`)).toBe('{"cancelled":true,"stopped":"stopped in line 2 (tools.hang), which may have run in part; line 3 did not run"}')
-        // One fewer runs: the next cell may.
-        expect(yield* call("await tools.hang({})").pipe(Effect.delay(300))).toContain("[still running: cont_")
+        // One fewer runs once the worker heard the stop: the next cell may then.
+        yield* untilEffect(Effect.map(hung("await tools.hang({})"), (answer) => answer.includes("[still running: cont_")))
         expect(done).toBe(0)
-      }),
+      })),
     ), hangGuard("process-fixture"))
 
   for (const engine of ["bun", "psychoscript"] as const)
@@ -587,7 +619,7 @@ describe("as the runtime", () => {
 
   test("law (row 5): a kept call that ignores interruption holds neither its stop, the next stop, nor the plugin's close past the grace", () =>
     scenario(
-      Effect.gen(function* () {
+      onHeldClock((held) => Effect.gen(function* () {
         const hangStopped = yield* Deferred.make<void>()
         const runtime: Runtime = {
           tools: [
@@ -599,13 +631,12 @@ describe("as the runtime", () => {
             return Effect.never.pipe(Effect.onInterrupt(() => Deferred.completeWith(hangStopped, Effect.void)))
           },
         }
-        /** How long `effect` took, in ms, run apart so a hang shows as none past 5 s instead of holding the test. */
+        /** How much of the kernel's time `effect` took, in ms: each grace it comes to is spent. */
         const timed = (effect: Effect.Effect<unknown>) =>
           Effect.gen(function* () {
-            const began = yield* Clock.currentTimeMillis
-            const ended = yield* Effect.forkDetach(effect).pipe(Effect.flatMap((running) => Fiber.await(running).pipe(Effect.timeoutOption(5_000))))
-            const now = yield* Clock.currentTimeMillis
-            return Option.map(ended, () => now - began)
+            const began = held.now()
+            yield* spending(held, GRACE_MS, effect)
+            return held.now() - began
           })
         const plugin = yield* Scope.make()
         const { call } = yield* start({ waitMs: 300, engine: "psychoscript" }, { registry: yield* standInRegistry }).pipe(Scope.provide(plugin))
@@ -616,9 +647,9 @@ describe("as the runtime", () => {
         expect(yield* call(`await tools.handles.cancel("${stuck}"); await tools.handles.cancel("${hang}"); "told"`, { runtime })).toBe("told")
         const next = yield* timed(Deferred.await(hangStopped))
         const closed = yield* timed(Scope.close(plugin, Exit.void))
-        const within = (took: Option.Option<number>) => Option.exists(took, (ms) => ms <= GRACE_MS + 1_500)
+        const within = (ms: number) => ms <= GRACE_MS + 1_500
         expect({ handles: [stuck, hang].every((id) => id.startsWith("h_")), next: within(next), closed: within(closed) }).toEqual({ handles: true, next: true, closed: true })
-      }),
+      })),
     ), hangGuard("process-fixture"))
 
   test("F2 law: each tools.handles call form the model reads (the handles' own words, a letter's) runs as written", () =>
@@ -746,8 +777,7 @@ describe("as the runtime", () => {
         const call = yield* Effect.forkChild(fail("await tools.shell({ command: 'git pull' })", { runtime }))
         yield* Deferred.await(reached)
         yield* Scope.close(plugin, Exit.void)
-        const message = yield* Fiber.join(call).pipe(Effect.timeoutOption("5 seconds"))
-        expect(Option.getOrUndefined(message)).toContain("reloaded or shut down its plugins")
+        expect(yield* Fiber.join(call)).toContain("reloaded or shut down its plugins")
       }),
     ))
 })
@@ -932,11 +962,6 @@ describe("a session's frozen description", () => {
 const HOLD_CAP_MS = 10_000
 /** What a root calls from a cell, by name: each is held to the hold whatever it is (an MCP tool included). */
 const ROOT_TOOLS = ["webfetch", "websearch", "read", "grep", "glob", "browse_open", "subagents", "job", "monitor", "message", "ask_user_async", "work", "pr", "image", "orchestrate", "linear_list_issues"]
-/** The answer when the kernel did not give the cell back in real time after the world's clock passed the hold. */
-const HELD = "held past the hold"
-/** `answering`, or `HELD` when it has not answered 4 s of real time from now (the test clock stands still meanwhile). */
-const withinRealTime = (answering: Fiber.Fiber<string, unknown>) =>
-  Fiber.join(answering).pipe(Effect.timeoutOption(4_000), Effect.map(Option.getOrElse(() => HELD)), Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()))
 
 describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
   test("law K1: a root's foreground shell, and a wait on one, asks the shell tool what it was given, for its cell outlives its turn; a background start and an automation's command pass as written", () =>
@@ -997,11 +1022,11 @@ describe("a root's cell and its tool calls (kernel-never-stalls)", () => {
         const answering = yield* Effect.forkChild(call(`await Promise.allSettled([${ROOT_TOOLS.map((name) => `tools.${name}({})`).join(", ")}]); 'never shown'`, { runtime }))
         yield* Deferred.await(reached)
         yield* TestClock.adjust(HOLD_CAP_MS)
-        expect(yield* withinRealTime(answering)).toMatch(/^\[still running: cont_\w+, at line 1 \(tools\.\w+\)\. .*\]$/)
+        expect(yield* Fiber.join(answering)).toMatch(/^\[still running: cont_\w+, at line 1 \(tools\.\w+\)\. .*\]$/)
         expect([...registry.readings.keys()].filter((id) => id.startsWith("h_"))).toEqual([])
         expect(yield* call("keep()", { runtime })).toBe("closure kept")
         // A call's handle is the cell's choice, at once.
-        const chosen = yield* withinRealTime(yield* Effect.forkChild(call("const fetching = await tools.webfetch({}).handle; [fetching.state, typeof fetching.refresh].join(' ')", { runtime })))
+        const chosen = yield* call("const fetching = await tools.webfetch({}).handle; [fetching.state, typeof fetching.refresh].join(' ')", { runtime })
         expect(chosen).toMatch(/^(\[not kept across restarts: fetching \(live\)\]\n)?running function(\n|$)/)
       }).pipe(Effect.provide(TestClock.layer())),
     ), hangGuard("process-fixture"))

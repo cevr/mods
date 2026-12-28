@@ -5,13 +5,14 @@
 // on a real worker of each engine through the kernel tool, with what each engine gave before cells could outlive a turn
 // (recorded from a run at 67ab953e): where the two differ, a case has a value for each. A slow call ends the turn, and answers when the test says so.
 import { describe, expect } from "bun:test"
-import { Deferred, Effect, Formatter, Option, Predicate, Schedule, Schema } from "effect"
+import { Clock, Deferred, Effect, Formatter, Option, Predicate, Schema } from "effect"
 import { it } from "effect-bun-test"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import { type Listed, type Registry, standInRegistry, start } from "./host.fixture.ts"
+import { heldClock, outlasting, until } from "./held-clock.fixture.ts"
 
-/** The waiting bound of the kernel whose cells outlast their turn: the slow call outlasts it, a worker's start (which it counts) does not. */
-const WAIT_MS = 1_000
+/** The wait of a cell whose turn is to end first, on the kernels' held clock: a time no other bound of theirs has. */
+const WAIT_MS = 2_000
 const ENGINES = ["bun", "psychoscript"] as const
 
 /** A line that prints the values of `names`, marked so that no cell's own text reads as its output. */
@@ -113,24 +114,28 @@ const kernelOf = (engine: (typeof ENGINES)[number]) =>
       client: Object.assign({}, inner.client, { settle: (ask: Settled) => Effect.andThen(Effect.sync(() => void settles.push(ask)), own.settle(ask)) }),
     }
     const gate = { now: yield* Deferred.make<void>() }
-    const slow: Listed = { id: "slow", description: "slow", input: Schema.Struct({}), execute: () => Effect.as(Deferred.await(gate.now), { content: "done" }) }
+    let waiting = 0
+    const slow: Listed = { id: "slow", description: "slow", input: Schema.Struct({}), execute: () => Effect.sync(() => void (waiting += 1)).pipe(Effect.andThen(Deferred.await(gate.now)), Effect.as({ content: "done" })) }
+    const held = yield* heldClock
+    const onHeld = Effect.provideService(Clock.Clock, held.clock)
     // A cell that ends in its turn has the bound a session's has: only the others are to outlast theirs.
-    const whole = yield* start({ engine }, { others: SESSIONS })
-    const bounded = yield* start({ engine, waitMs: WAIT_MS }, { registry, tools: [slow], others: SESSIONS })
-    const readOf = (kernel: typeof whole) => (code: string, session: string) => Effect.catch(kernel.call(code, { session }), (error) => Effect.succeed("failed: " + error.message))
+    const whole = yield* start({ engine }, { others: SESSIONS }).pipe(onHeld)
+    const bounded = yield* start({ engine, waitMs: WAIT_MS }, { registry, tools: [slow], others: SESSIONS }).pipe(onHeld)
+    const readOf = (kernel: typeof whole) => (code: string, session: string) => Effect.catch(kernel.call(code, { session }), (error) => Effect.succeed("failed: " + error.message)).pipe(onHeld)
     const [inTurn, inBound] = [readOf(whole), readOf(bounded)]
     /** `beside` is what the session runs between the turn's end and the slow call's answer. */
     const turnEndsIn = (code: string, session: string, beside: Effect.Effect<unknown> = Effect.void) =>
       Effect.gen(function* () {
         gate.now = yield* Deferred.make<void>()
-        const answer = yield* inBound(code, session)
+        const before = waiting
+        const answer = yield* outlasting(held, WAIT_MS, () => waiting > before, inBound(code, session))
         const cell = Option.map(Option.fromNullishOr(/cont_\w+/.exec(answer)), ([id]) => id)
         if (Option.isNone(cell)) return "failed: its turn did not end first: " + answer
         yield* beside
         yield* Deferred.succeed(gate.now, void 0)
-        const ended = yield* Effect.sync(() => settles.filter((each) => each.id === cell.value)).pipe(
-          Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (found) => found.length > 0, times: 250 }),
-        )
+        const ends = () => settles.filter((each) => each.id === cell.value)
+        yield* until(() => ends().length > 0)
+        const ended = ends()
         return ended.filter((each) => each.outcome !== "succeeded").map(() => "failed: ").join("") + Formatter.formatJson(ended)
       })
     return { inTurn, inBound, turnEndsIn }

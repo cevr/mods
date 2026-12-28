@@ -2,20 +2,30 @@
 // @reads-reason computed read at mods/kernel/worker/workers.ts: the process workers ./server.ts imports run the psychoscript worker
 // How a cell that runs on is stopped, cancelled or lost (mods/kernel/CELL-OUTLIVES-TURN.md (d), (e)), beside the laws of
 // cell-outlives-turn.test.ts: through the kernel tool on a real Bun worker, the wakes' registry stood in.
+import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { describe, expect, test } from "bun:test"
 import { it } from "effect-bun-test"
-import { Array as Arr, Deferred, Effect, Formatter, Option, Schedule, Schema } from "effect"
+import { Array as Arr, Clock, Deferred, Effect, Fiber, Formatter, Option, Schema } from "effect"
 import { lostWords } from "@dotfiles/opencode-kernel/cell-line"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import * as Handles from "@dotfiles/opencode-wake/handle"
 import { type Listed, standInRegistry, start, toolFailure } from "./host.fixture.ts"
+import { heldClock, outlasting, stayedAway, until } from "./held-clock.fixture.ts"
 
 interface Settled { readonly id: string; readonly outcome: string; readonly value?: Json }
 interface Lined { readonly id: string; readonly line: number; readonly call?: string }
 
-/** A kernel on Bun whose cells run on past 200 ms; `refused` lines are ones the registry does not store. */
-const kernelOf = (refused: ReadonlyArray<number> = [], options: { readonly timeoutMs?: number } = {}) =>
+/** A cell's wait, its compute limit, and the grace of a worker asked to stop (waiting.ts `GRACE_MS`), on each kernel's held clock. */
+const WAIT_MS = 200
+const COMPUTE_MS = 3_000
+const GRACE_MS = 1_000
+
+/** A kernel on Bun and a held clock, whose cells run on where the test spends their wait; `refused` lines are ones the registry does not store. */
+const kernelOf = (refused: ReadonlyArray<number> = []) =>
   Effect.gen(function* () {
+    const held = yield* heldClock
+    const onHeld = Effect.provideService(Clock.Clock, held.clock)
     const inner = yield* standInRegistry
     const settles: Array<Settled> = []
     const lines: Array<Lined> = []
@@ -55,13 +65,21 @@ const kernelOf = (refused: ReadonlyArray<number> = [], options: { readonly timeo
         ),
     }
     const mark: Listed = { id: "mark", description: "mark", input, execute: (asked: { readonly name: string }) => Effect.when(Effect.fail(toolFailure("the rest is on")), Effect.sync(() => resting)).pipe(Effect.andThen(Effect.sync(() => void log.push(`mark ${asked.name}`))), Effect.as({ content: "marked" })) }
-    const { call, deleteSession } = yield* start({ engine: "bun", waitMs: 200, ...options }, { registry, tools: [slow, mark] })
-    const read = (code: string, reset = false) => Effect.catch(call(code, { reset }), (error) => Effect.succeed(error.message))
-    return { readings: inner.readings, read, rest: () => void (resting = true), deleteSession, settles, lines, log, release: (name: string) => Deferred.succeed(gate(name), void 0) }
+    const { call, deleteSession, work } = yield* start({ engine: "bun", waitMs: WAIT_MS, timeoutMs: COMPUTE_MS }, { registry, tools: [slow, mark] }).pipe(onHeld)
+    const read = (code: string, reset = false) => Effect.catch(call(code, { reset }), (error) => Effect.succeed(error.message)).pipe(onHeld)
+    const slows = () => log.filter((each) => each.startsWith("slow ")).length
+    /** Runs a cell that comes to stand in a `slow` call, and spends its wait there: its answer so far, the cell running on. */
+    const runsOn = (code: string) =>
+      Effect.suspend(() => {
+        const before = slows()
+        return outlasting(held, WAIT_MS, () => slows() > before, read(code))
+      })
+    const mine = join(work, "computes")
+    /** A line that computes for ever, and whether it does. */
+    const busy = { line: `require("node:fs").writeFileSync(${Formatter.formatJson(mine)}, ""); for (;;) {}`, runs: () => existsSync(mine) }
+    return { held, busy, runsOn, readings: inner.readings, read, rest: () => void (resting = true), deleteSession: (session: string) => onHeld(deleteSession(session)), settles, lines, log, release: (name: string) => Deferred.succeed(gate(name), void 0) }
   })
 
-const within = (done: () => boolean, ms = 4_000) =>
-  Effect.map(Effect.timeoutOption(Effect.repeat(Effect.sync(done), { schedule: Schedule.spaced(20), until: (ok) => ok }), ms), Option.isSome)
 const cellOf = (answer: string) => Option.getOrThrow(Arr.head([...answer.matchAll(/cont_\w+/g)].map(([id]) => id)))
 const saidOf = (each: Option.Option<Settled>) => Formatter.formatJson(Option.getOrUndefined(Option.map(each, (settled) => settled.value)))
 const REST = "await tools.slow({ name: 'a' })\nawait tools.mark({ name: 'one' })\nawait tools.slow({ name: 'b' })\nawait tools.mark({ name: 'two' })"
@@ -69,23 +87,23 @@ const REST = "await tools.slow({ name: 'a' })\nawait tools.mark({ name: 'one' })
 describe("how a cell that runs on ends early", () => {
   it.scopedLive("each line is on its row before it runs, and the call it then waits on after; an open cell writes none", () =>
     Effect.gen(function* () {
-      const { read, release, log, lines, settles } = yield* kernelOf()
+      const { runsOn, read, release, log, lines, settles } = yield* kernelOf()
       yield* read("await tools.mark({ name: 'open' })\nawait tools.mark({ name: 'open' })")
       expect(lines).toEqual([])
-      yield* read(REST)
+      yield* runsOn(REST)
       yield* release("a")
-      expect(yield* within(() => lines.some((each) => each.line === 3 && each.call === "tools.slow"))).toBe(true)
+      yield* until(() => lines.some((each) => each.line === 3 && each.call === "tools.slow"))
       yield* release("b")
-      expect(yield* within(() => settles.length === 1)).toBe(true)
+      yield* until(() => settles.length === 1)
       for (const [line, ran] of [[2, "mark one"], [3, "slow b"], [4, "mark two"]] as const) expect(log.indexOf(`row ${line}`)).toBeLessThan(log.indexOf(ran))
     }), 30_000)
 
   it.scopedLive("a line that cannot be stored does not run, and the cell's end says so", () =>
     Effect.gen(function* () {
-      const { read, release, log, settles } = yield* kernelOf([3])
-      yield* read(REST)
+      const { runsOn, read, release, log, settles } = yield* kernelOf([3])
+      yield* runsOn(REST)
       yield* release("a")
-      expect(yield* within(() => settles.length === 1)).toBe(true)
+      yield* until(() => settles.length === 1)
       expect(settles[0]?.outcome).toBe("failed")
       expect(saidOf(Arr.head(settles))).toContain("could not be stored, so it was stopped in line 2")
       expect(saidOf(Arr.head(settles))).toContain("lines 3 to 4 did not run")
@@ -95,56 +113,60 @@ describe("how a cell that runs on ends early", () => {
 
   it.scopedLive("a reset stops the session's running cells with no letter, their calls interrupted, and its answer names the lines not run", () =>
     Effect.gen(function* () {
-      const { read, release, log, settles } = yield* kernelOf()
-      const cell = cellOf(yield* read(REST))
+      const { runsOn, read, release, log, settles } = yield* kernelOf()
+      const cell = cellOf(yield* runsOn(REST))
       const answer = yield* read("'fresh'", true)
       expect(answer).toContain(`[running cell ${cell} stopped in line 1 (tools.slow), which may have run in part; lines 2 to 4 did not run]`)
-      expect(yield* within(() => log.includes("stopped a"))).toBe(true)
+      yield* until(() => log.includes("stopped a"))
       yield* release("a")
-      expect(yield* within(() => settles.length > 0, 300)).toBe(false)
+      expect(yield* stayedAway(() => settles.length > 0)).toBe(true)
       expect(log).not.toContain("mark one")
     }), 30_000)
 
   it.scopedLive("a cancel interrupts the cell's call, starts no line after it, and tells the cell that asked which lines did not run", () =>
     Effect.gen(function* () {
-      const { read, release, log, settles, readings } = yield* kernelOf()
-      const cell = cellOf(yield* read(REST))
+      const { runsOn, read, release, log, settles, readings } = yield* kernelOf()
+      const cell = cellOf(yield* runsOn(REST))
       const answer = yield* read(`JSON.stringify(await tools.handles.cancel("${cell}"))`)
       expect(answer).toContain("stopped in line 1 (tools.slow), which may have run in part; lines 2 to 4 did not run")
-      expect(yield* within(() => log.includes("stopped a"))).toBe(true)
+      yield* until(() => log.includes("stopped a"))
       yield* release("a")
-      expect(yield* within(() => settles.length > 0, 300)).toBe(false)
+      expect(yield* stayedAway(() => settles.length > 0)).toBe(true)
       expect([...readings.keys()]).toEqual([cell])
       expect(log).not.toContain("mark one")
     }), 30_000)
 
   it.scopedLive("a tool that starts to refuse once the turn is over refuses the running cell's call too, which may catch it", () =>
     Effect.gen(function* () {
-      const { read, release, rest, settles } = yield* kernelOf()
-      yield* read("await tools.slow({ name: 'a' })\ntry { await tools.mark({ name: 'one' }) } catch (error) { console.log('caught ' + error.message) }")
+      const { runsOn, release, rest, settles } = yield* kernelOf()
+      yield* runsOn("await tools.slow({ name: 'a' })\ntry { await tools.mark({ name: 'one' }) } catch (error) { console.log('caught ' + error.message) }")
       rest()
       yield* release("a")
-      expect(yield* within(() => settles.length === 1)).toBe(true)
+      yield* until(() => settles.length === 1)
       expect(settles[0]?.outcome).toBe("succeeded")
       expect(saidOf(Arr.head(settles))).toContain("caught the rest is on")
     }), 30_000)
 
   it.scopedLive("a deleted session's running cell ends untold, its call interrupted", () =>
     Effect.gen(function* () {
-      const { read, deleteSession, log, settles } = yield* kernelOf()
-      yield* read(REST)
+      const { runsOn, deleteSession, log, settles } = yield* kernelOf()
+      yield* runsOn(REST)
       yield* deleteSession("ses_1")
-      expect(yield* within(() => log.includes("stopped a"))).toBe(true)
-      expect(yield* within(() => settles.length > 0, 300)).toBe(false)
+      yield* until(() => log.includes("stopped a"))
+      expect(yield* stayedAway(() => settles.length > 0)).toBe(true)
     }), 30_000)
 
   it.scopedLive("an open cell that computes through its interrupt ends the worker, and the running one is told with its lines and its call's answer", () =>
     Effect.gen(function* () {
-      const { read, release, log, settles } = yield* kernelOf()
-      yield* read(REST)
-      yield* Effect.timeoutOption(read("for (;;) {}"), 100)
+      const { runsOn, read, release, log, settles, busy, held } = yield* kernelOf()
+      yield* runsOn(REST)
+      const open = yield* Effect.forkChild(read(busy.line))
+      yield* until(busy.runs)
+      const stopping = yield* Effect.forkChild(Fiber.interrupt(open))
+      yield* held.spend(GRACE_MS)
+      yield* Fiber.join(stopping)
       yield* release("a")
-      expect(yield* within(() => settles.length === 1)).toBe(true)
+      yield* until(() => settles.length === 1)
       expect(settles[0]?.outcome).toBe("lost")
       expect(saidOf(Arr.head(settles))).toContain("stopped in line 1 (tools.slow), which may have run in part; lines 2 to 4 did not run; the call answered: a answered")
       expect(log).not.toContain("mark one")
@@ -153,13 +175,16 @@ describe("how a cell that runs on ends early", () => {
 
   it.scopedLive("a cell that computes past its limit and hears no stop fails with its worker, and the other is told with its lines", () =>
     Effect.gen(function* () {
-      const { read, release, log, settles } = yield* kernelOf([], { timeoutMs: 1_000 })
-      const waiting = cellOf(yield* read(REST))
-      const busy = cellOf(yield* read("await tools.slow({ name: 'c' })\nfor (;;) {}\n'never'"))
+      const { runsOn, release, log, settles, busy: { line, runs }, held } = yield* kernelOf()
+      const waiting = cellOf(yield* runsOn(REST))
+      const busy = cellOf(yield* runsOn(`await tools.slow({ name: 'c' })\n${line}\n'never'`))
       yield* release("c")
-      expect(yield* within(() => settles.length === 1, 8_000)).toBe(true)
+      yield* until(runs)
+      yield* held.spend(COMPUTE_MS)
+      yield* held.spend(GRACE_MS)
+      yield* until(() => settles.length === 1)
       yield* release("a")
-      expect(yield* within(() => settles.length === 2)).toBe(true)
+      yield* until(() => settles.length === 2)
       const of = (id: string) => Option.fromUndefinedOr(settles.find((each) => each.id === id))
       expect(Option.map(of(busy), (each) => each.outcome)).toEqual(Option.some("failed"))
       expect(saidOf(of(busy))).toContain("stopped at line 2; line 3 did not run")

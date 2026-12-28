@@ -1,23 +1,34 @@
 // A psychoscript kernel whose workers are stopped under the cells that run on, for the laws of a parked cell
 // (cell-parks.test.ts, cell-parks-stopped-start.test.ts): the kernel tool on real workers, the wakes' registry stood in.
-import { Array as Arr, Deferred, Effect, Formatter, Option, Schedule, Schema } from "effect"
+import { Array as Arr, Clock, Deferred, Effect, Formatter, Option, Schema } from "effect"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import type { Workers } from "@dotfiles/opencode-kernel/service"
 import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
 import { type Listed, standInRegistry, start, toolFailure } from "./host.fixture.ts"
+import { heldClock, outlasting } from "./held-clock.fixture.ts"
 
 interface Settled { readonly id: string; readonly outcome: string; readonly value?: Json }
 export const SESSION = KernelSessionId.make("ses_1")
 
-/** A psychoscript kernel whose cells run on past 200 ms, its tools' log, its settles, and its workers' starts. */
-export const kernelOf = (options: { readonly idleMs?: number; readonly waitMs?: number } = {}) =>
+/** These kernels' bound of a cell's wait, a restore's and a save's, on their held clock. */
+const WAIT_MS = 200
+
+/**
+ * A psychoscript kernel on a held clock (held-clock.fixture.ts), its tools' log, its settles, and its workers' starts: a
+ * cell runs on where the test spends its wait (`runsOn`), and no restore or save is late because the machine is slow.
+ */
+export const kernelOf = (options: { readonly idleMs?: number } = {}) =>
   Effect.gen(function* () {
+    const held = yield* heldClock
+    const onHeld = Effect.provideService(Clock.Clock, held.clock)
     const inner = yield* standInRegistry
     const settles: Array<Settled> = []
     const log: Array<string> = []
     let resting = false
     let starts = 0
     let failing = false
+    let restores = 0
+    let lateRestore = false
     let stopAt: Option.Option<"asked" | "answered"> = Option.none()
     let own: Option.Option<Workers["Service"]> = Option.none()
     const gates = new Map<string, Deferred.Deferred<void>>()
@@ -45,7 +56,7 @@ export const kernelOf = (options: { readonly idleMs?: number; readonly waitMs?: 
         Effect.when(Effect.fail(toolFailure("the rest is on")), Effect.sync(() => resting)).pipe(Effect.andThen(Effect.sync(() => void log.push(`mark ${asked.name}`))), Effect.as({ content: "marked" })),
     }
     const { call, deleteSession } = yield* start(
-      { engine: "psychoscript", waitMs: 200, ...options },
+      { engine: "psychoscript", waitMs: WAIT_MS, ...options },
       {
         tools: [slow, mark],
         registry,
@@ -61,7 +72,11 @@ export const kernelOf = (options: { readonly idleMs?: number; readonly waitMs?: 
                   stopAt = Option.none()
                   return made.stop(session)
                 })
-              return stopped("asked").pipe(Effect.andThen(made.reopen(session, ms)), Effect.tap(() => stopped("answered")))
+              return stopped("asked").pipe(Effect.andThen(Effect.suspend(() => {
+                if (lateRestore) held.spendNext(WAIT_MS)
+                lateRestore = false
+                return made.reopen(session, ms)
+              })), Effect.tap(() => Effect.sync(() => void (restores += 1))), Effect.tap(() => stopped("answered")))
             },
             start: (session, directory) =>
               Effect.suspend(() => {
@@ -71,12 +86,19 @@ export const kernelOf = (options: { readonly idleMs?: number; readonly waitMs?: 
           }
         },
       },
-    )
-    const workers = <A, E>(use: (made: Workers["Service"]) => Effect.Effect<A, E>) => Effect.suspend(() => Effect.flatMap(Effect.fromOption(own), use))
+    ).pipe(onHeld)
+    const workers = <A, E>(use: (made: Workers["Service"]) => Effect.Effect<A, E>) => Effect.suspend(() => Effect.flatMap(Effect.fromOption(own), use)).pipe(onHeld)
+    const read = (code: string) => Effect.catch(call(code), (error) => Effect.succeed(error.message)).pipe(onHeld)
+    const slows = () => log.filter((each) => each.startsWith("slow ")).length
     return {
       settles,
       log,
-      deleteSession,
+      held,
+      deleteSession: (session: string) => onHeld(deleteSession(session)),
+      /** The workers that answered their restore. */
+      restores: () => restores,
+      /** The next restore takes past its bound. */
+      restoreLate: () => void (lateRestore = true),
       starts: () => starts,
       rest: () => void (resting = true),
       /** The next restore meets a planned stop, there. */
@@ -86,12 +108,24 @@ export const kernelOf = (options: { readonly idleMs?: number; readonly waitMs?: 
       /** A planned stop of the session's worker, the plugin living on. */
       stop: workers((made) => made.stop(SESSION)),
       release: (name: string) => Deferred.succeed(gate(name), void 0),
-      read: (code: string) => Effect.catch(call(code), (error) => Effect.succeed(error.message)),
+      /** A crash of the session's worker, by no cell of it. */
+      crash: Effect.sync(killWorkers),
+      read,
+      /** Runs a cell that comes to stand in a `slow` call, and spends its wait there: its answer so far, the cell running on. */
+      runsOn: (code: string) =>
+        Effect.suspend(() => {
+          const before = slows()
+          return outlasting(held, WAIT_MS, () => slows() > before, read(code))
+        }),
     }
   })
 
-export const within = (done: () => boolean, ms = 5_000) =>
-  Effect.map(Effect.timeoutOption(Effect.repeat(Effect.sync(done), { schedule: Schedule.spaced(25), until: (ok) => ok }), ms), Option.isSome)
+/** Ends the psychoscript workers this process started, as a crash does. */
+const killWorkers = () => {
+  const found = Bun.spawnSync(["pgrep", "-P", String(process.pid), "-f", "psycho-program"]).stdout.toString().split("\n").filter((pid) => pid !== "")
+  for (const pid of found) process.kill(Number(pid), "SIGKILL")
+}
+
 export const cellOf = (answer: string) => Option.getOrElse(Arr.head([...answer.matchAll(/cont_\w+/g)].map(([id]) => id)), () => "")
 export const saidOf = (each: Option.Option<Settled>) => Formatter.formatJson(Option.getOrUndefined(Option.map(each, (settled) => settled.value)))
 
