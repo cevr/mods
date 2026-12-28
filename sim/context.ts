@@ -517,6 +517,15 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
         Effect.flatMap(({ sessionID }) => host.sessionOr(sessionID)),
         Effect.map(host.infoOf),
       ),
+    // Absent on a host without it, where a probe finds nothing (never an unmodelled reach).
+    awaited: Option.getOrUndefined(
+      Option.map(
+        host.awaitedOf,
+        (read) =>
+          <I>(input: I) =>
+            parse(SessionInput, "session.awaited")(input).pipe(Effect.flatMap(({ sessionID }) => host.sessionOr(sessionID)), Effect.map(read)),
+      ),
+    ),
     remove: <I>(input: I) =>
       parse(
         SessionInput,

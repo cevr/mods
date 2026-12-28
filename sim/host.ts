@@ -578,6 +578,8 @@ export interface Options {
   readonly projects?: (directory: string) => string
   /** The config's `default_agent`: it wins over a plugin's choice, as the fork's config agent plugin runs last. */
   readonly defaultAgent?: string
+  /** The host answers `session.awaited`. Absent on the installed host, whose plugin context lacks the operation. */
+  readonly awaited?: boolean
 }
 
 /** The fork's project for a directory outside any repository (packages/schema/src/project-id.ts `global`). */
@@ -2312,6 +2314,23 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       return session
     })
 
+  /**
+   * Whether anyone waits on the session, as `session.awaited` answers it, by the rows the fork's restart goes by
+   * (packages/core/src/session/execution/restart-wake.ts `owesReport`): a subagent owes a report while it runs, until
+   * its first one, and again once a task came after its last.
+   */
+  const awaitedOf = (session: Session) => {
+    const reported = Option.fromUndefinedOr(told.get(session.id))
+    const owing = session.running || !Option.exists(reported, (at) => !session.messages.slice(at).some((message) => message.type === "user"))
+    const owner = Match.value({ root: Option.isNone(session.parentID), owing }).pipe(
+      Match.when({ root: true }, () => "root" as const),
+      Match.when({ owing: true }, () => "owing" as const),
+      Match.orElse(() => "reported" as const),
+    )
+    const asked = Option.fromUndefinedOr(session.messages.findLast((message) => message.type === "user"))
+    return { owner, claimed: session.running, ...Option.match(asked, { onNone: () => ({}), onSome: ({ created }) => ({ askedAt: created }) }) }
+  }
+
   /** The session as `session.get` answers it. */
   const infoOf = (session: Session) => {
     const time: SessionTime = { updated: DateTime.makeUnsafe(session.updated) }
@@ -2867,6 +2886,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     forgetLifetime,
     createSession,
     infoOf,
+    awaitedOf: Option.map(Option.filter(Option.fromUndefinedOr(options.awaited), (answers) => answers), () => awaitedOf),
     viewsOf,
     contextOf,
     toolsOf,

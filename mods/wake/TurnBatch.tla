@@ -12,6 +12,8 @@
  *   - a routine call's success (a queue update, a message sent) that no cell waited on starts no turn: it is a notice,
  *     told at once, before its batch is whole (H13);
  *   - a turn that starts has every result settled before it;
+ *   - calls lost with their server wake the session only while its work is open (`awaited`: the host says so); else their
+ *     letter is a notice, told at the next turn (owner, 2026-12-28: an install starts no turn in an idle session);
  *   - nothing settled is left untold: whenever a letter is due, the session's timer is set (also after a restart).
  *
  * Steps:
@@ -31,6 +33,8 @@
  *   "retell"      - a batch's letter tells again what a turn already took -> NoRepeat
  *   "restartDrop" - a start does not set the timers of what was owed     -> NoStuck
  *   "routineWakes" - a routine success is told as any other is           -> NoRoutineWake
+ *   "lossWakes"   - a restart wakes every idle session that lost a call   -> NoLossWake
+ *   "lossQuiet"   - a restart wakes no session that lost a call, open or not -> OpenLossWakes
  *   "lateStart"   - a turn starts without what settled before it          -> StartKnows
  *   "noCap"       - no cap: a stuck call holds its batch's results forever -> NoStuck
  *
@@ -42,9 +46,9 @@ EXTENDS Integers, FiniteSets
 
 CONSTANT Mutant
 
-VARIABLES st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart
+VARIABLES st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart, awaited, badLoss
 
-vars == <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart>>
+vars == <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart, awaited, badLoss>>
 
 H == {1, 2}
 Kinds == {"ok", "fail", "stop", "routine"}
@@ -83,6 +87,7 @@ TypeOK ==
   /\ busy \in BOOLEAN /\ ended \in BOOLEAN /\ capPassed \in BOOLEAN /\ capSent \in BOOLEAN /\ lateCapSent \in BOOLEAN
   /\ wakes \in 0..MaxWakes
   /\ armed \in BOOLEAN /\ up \in BOOLEAN /\ badCap \in BOOLEAN /\ badWake \in BOOLEAN /\ badStart \in BOOLEAN
+  /\ awaited \in BOOLEAN /\ badLoss \in {"no", "woke", "unwoken"}
 
 Init ==
   /\ st = [h \in H |-> "open"]
@@ -90,11 +95,12 @@ Init ==
   /\ late = [h \in H |-> FALSE]
   /\ busy = TRUE /\ ended = FALSE /\ capPassed = FALSE /\ capSent = FALSE /\ lateCapSent = FALSE
   /\ wakes = 0 /\ armed = FALSE /\ up = TRUE /\ badCap = FALSE /\ badWake = FALSE /\ badStart = FALSE
+  /\ awaited \in BOOLEAN /\ badLoss = "no"
 
 TurnEnd ==
   /\ up /\ busy /\ ~ended
   /\ busy' = FALSE /\ ended' = TRUE /\ armed' = TRUE
-  /\ UNCHANGED <<st, told, late, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart>>
+  /\ UNCHANGED <<st, told, late, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart, awaited, badLoss>>
 
 OtherStart ==
   /\ up /\ ~busy /\ ended
@@ -102,12 +108,14 @@ OtherStart ==
   \* The turn takes what settled before it, before its first request.
   /\ told' = IF Mutant = "lateStart" THEN told ELSE [h \in H |-> IF h \in Untold THEN told[h] + 1 ELSE told[h]]
   /\ badStart' = (badStart \/ \E h \in H : Result(h) /\ told'[h] = 0)
-  /\ UNCHANGED <<st, late, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake>>
+  /\ UNCHANGED <<st, late, ended, capPassed, capSent, lateCapSent, wakes, armed, up, badCap, badWake, awaited, badLoss>>
 
 OtherEnd ==
   /\ up /\ busy /\ ended
   /\ busy' = FALSE /\ armed' = TRUE
-  /\ UNCHANGED <<st, told, late, ended, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart>>
+  \* It may be a new task, or the subagent's report to its parent.
+  /\ awaited' \in BOOLEAN
+  /\ UNCHANGED <<st, told, late, ended, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart, badLoss>>
 
 \* Every untold result, told once more (the retell mutant may name one already told).
 Tell(S) == [h \in H |-> IF h \in S THEN told[h] + 1 ELSE told[h]]
@@ -120,12 +128,12 @@ Settle(h, k) ==
        ELSE IF Mutant = "perHandle" /\ k # "stop" /\ wakes < MaxWakes
          THEN told' = Tell(untold) /\ wakes' = wakes + 1 /\ armed' = TRUE
          ELSE told' = told /\ wakes' = wakes /\ armed' = TRUE
-  /\ UNCHANGED <<late, busy, ended, capPassed, capSent, lateCapSent, up, badCap, badWake, badStart>>
+  /\ UNCHANGED <<late, busy, ended, capPassed, capSent, lateCapSent, up, badCap, badWake, badStart, awaited, badLoss>>
 
 CapPass ==
   /\ ended /\ ~capPassed
   /\ capPassed' = TRUE
-  /\ UNCHANGED <<st, told, late, busy, ended, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart>>
+  /\ UNCHANGED <<st, told, late, busy, ended, capSent, lateCapSent, wakes, armed, up, badCap, badWake, badStart, awaited, badLoss>>
 
 Fire ==
   /\ up /\ armed /\ DueM /\ wakes < MaxWakes
@@ -136,34 +144,42 @@ Fire ==
                        \cup (IF WholeDue(Late, DoneM) THEN Late \cap Untold ELSE {})
                        \cup Riding
          again == IF Mutant = "retell" THEN {h \in H : told[h] = 1 /\ Result(h)} ELSE {}
-         \* A letter of routine successes alone, naming no call still running, is a notice.
-         notice == ~cap /\ ~lateCap /\ Mutant # "routineWakes" /\ \A h \in taken \cup again : st[h] = "routine"
+         quietLoss == Mutant = "lossQuiet" \/ (Mutant # "lossWakes" /\ ~awaited)
+         \* What starts no turn: a routine success, and a loss nobody waits on.
+         quiet(h) == (st[h] = "routine" /\ Mutant # "routineWakes") \/ (st[h] = "lost" /\ quietLoss)
+         \* A letter of those alone, naming no call still running, is a notice.
+         notice == ~cap /\ ~lateCap /\ \A h \in taken \cup again : quiet(h)
+         \* Its only news is a loss.
+         loss == ~busy /\ ~cap /\ ~lateCap /\ taken # {} /\ again = {} /\ \A h \in taken : st[h] = "lost"
      IN /\ told' = Tell(taken \cup again)
         /\ badWake' = (badWake \/ (~busy /\ ~notice /\ ~cap /\ ~lateCap /\ \A h \in taken \cup again : st[h] = "routine"))
+        /\ badLoss' = CASE loss /\ ~awaited /\ ~notice -> "woke"
+                       [] loss /\ awaited /\ notice -> "unwoken"
+                       [] OTHER -> badLoss
         /\ late' = IF cap THEN [h \in H |-> late[h] \/ ~DoneM(h)] ELSE late
         /\ capSent' = (capSent \/ cap)
         /\ lateCapSent' = (lateCapSent \/ lateCap)
         /\ badCap' = (badCap \/ (cap /\ \A h \in First : Done(h)))
         /\ wakes' = IF busy \/ notice THEN wakes ELSE wakes + 1
   /\ armed' = TRUE
-  /\ UNCHANGED <<st, busy, ended, capPassed, up, badStart>>
+  /\ UNCHANGED <<st, busy, ended, capPassed, up, badStart, awaited>>
 
 Disarm ==
   /\ armed /\ ~DueM /\ ~FutureM
   /\ armed' = FALSE
-  /\ UNCHANGED <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart>>
+  /\ UNCHANGED <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, up, badCap, badWake, badStart, awaited, badLoss>>
 
 \* The server goes: its open calls are lost (done), its timers and running turn with it.
 Crash ==
   /\ up
   /\ up' = FALSE /\ armed' = FALSE /\ busy' = FALSE /\ ended' = TRUE
   /\ st' = [h \in H |-> IF st[h] = "open" THEN "lost" ELSE st[h]]
-  /\ UNCHANGED <<told, late, capPassed, capSent, lateCapSent, wakes, badCap, badWake, badStart>>
+  /\ UNCHANGED <<told, late, capPassed, capSent, lateCapSent, wakes, badCap, badWake, badStart, awaited, badLoss>>
 
 Start ==
   /\ ~up
   /\ up' = TRUE /\ armed' = (Mutant # "restartDrop")
-  /\ UNCHANGED <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, badCap, badWake, badStart>>
+  /\ UNCHANGED <<st, told, late, busy, ended, capPassed, capSent, lateCapSent, wakes, badCap, badWake, badStart, awaited, badLoss>>
 
 Next ==
   \/ TurnEnd \/ OtherStart \/ OtherEnd \/ CapPass \/ Fire \/ Disarm \/ Crash \/ Start
@@ -183,4 +199,8 @@ NoNeedlessCap == ~badCap
 NoRoutineWake == ~badWake
 \* A turn that starts has every result settled before it.
 StartKnows == ~badStart
+\* What a restart lost wakes no idle session nobody waits on.
+NoLossWake == badLoss # "woke"
+\* What a restart lost wakes an idle session whose work is open.
+OpenLossWakes == badLoss # "unwoken"
 =============================================================================
