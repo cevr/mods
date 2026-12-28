@@ -64,12 +64,12 @@ const templatesOf = (db: Database, template: string) => {
 }
 type Templates = Option.Option.Value<ReturnType<typeof templatesOf>>
 
-/** Runs `use` on the scratch store in one transaction. */
+/** Runs `use` on the scratch store in one transaction, a writer from its start: one that reads first fails where the server writes in between. */
 export const opened = <A>(server: Server, use: (db: Database) => A) =>
   Effect.sync(() => {
     const db = new Database(`${server.home}/.local/share/opencode/opencode.db`)
     db.exec("PRAGMA busy_timeout = 30000")
-    const made = db.transaction(() => use(db))()
+    const made = db.transaction(() => use(db)).immediate()
     db.close()
     return made
   })
