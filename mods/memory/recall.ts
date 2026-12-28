@@ -860,14 +860,25 @@ const callStrings = (call: string | ForkCall): ReadonlyArray<string> =>
 export const turnText = (turn: Turn): string =>
   [...Option.toArray(Option.fromUndefinedOr(turn.text)), ...listOf(Option.fromUndefinedOr(turn.calls)).flatMap(callStrings)].join("\n")
 
-/** Whether a read leaves part of the fork's turn out for this caller: a withheld output, or a call shown as a summary. */
-const hides = (turn: Turn): boolean => turnText(turn).includes("[withheld: ") || listOf(Option.fromUndefinedOr(turn.calls)).some(Predicate.isString)
+/** A search hit's turn as a read shows it to the caller, and whether that read leaves part of the turn out. */
+export interface HitTurn {
+  readonly turn: Turn
+  readonly hidden: boolean
+}
 
-/** A turn as a read shows it, for a search hit: the same masking, the same withholding, the same `full`. */
-export const hitTurn = (message: ForkMessage, ref: string): Turn => maskTurn(message, ref)
+/**
+ * A search hit's turn from the fork's read of it, with `full` or not: the same masking and withholding as a read. Part
+ * of it is hidden when an output is withheld, when a call shows as its summary, and when a shell turn is read without
+ * `full`: the fork then gives its command alone, with no sign that it has an output.
+ */
+export const hitTurn = (message: ForkMessage, ref: string, full: boolean): HitTurn => {
+  const turn = maskTurn(message, ref)
+  const summarised = listOf(Option.fromUndefinedOr(turn.calls)).some(Predicate.isString) || (turn.type === "shell" && !full)
+  return { turn, hidden: summarised || turnText(turn).includes("[withheld: ") }
+}
 
 /** How a search reaches a hit's turn as a read shows it to the caller; none when it cannot be read. */
-export type TurnOf = (sessionID: string, messageID: string) => Option.Option<Turn>
+export type TurnOf = (sessionID: string, messageID: string) => Option.Option<HitTurn>
 
 const hitOf = (host: string, sessionID: string, query: string, turnOf: TurnOf, matching: Matching) => (hit: typeof ForkMatch.Type): ReadonlyArray<typeof Hit.Type> =>
   Option.toArray(
@@ -875,7 +886,7 @@ const hitOf = (host: string, sessionID: string, query: string, turnOf: TurnOf, m
       Option.match(Option.fromUndefinedOr(hit.messageID), {
         // A title hit: the title shows whole in every answer, so its own snippet stands.
         onNone: () => Option.some(mask(hit.snippet)),
-        onSome: (messageID) => Option.flatMap(turnOf(sessionID, messageID), (turn) => hitSnippet(turnText(turn), query, hides(turn), matching)),
+        onSome: (messageID) => Option.flatMap(turnOf(sessionID, messageID), ({ turn, hidden }) => hitSnippet(turnText(turn), query, hidden, matching)),
       }),
       (snippet) => ({ ref: refOf(host, sessionID, Option.fromUndefinedOr(hit.messageID)), messageID: hit.messageID, type: hit.type, time: hit.time, snippet }),
     ),

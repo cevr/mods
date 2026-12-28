@@ -114,7 +114,7 @@ const hitTurns = (read: Info, host: string, caller: Recall.SessionNode, answer: 
           Effect.catchCause(() => Effect.succeedNone),
           Effect.flatMap((ran) => Effect.transposeOption(Option.map(ran, readAnswer))),
           Effect.map(Option.flatMap((answer) => Arr.findFirst(answer.messages, (message) => message.messageID === messageID))),
-          Effect.map(Option.map((message) => [`${sessionID}/${messageID}`, Recall.hitTurn(message, Recall.refOf(host, sessionID, Option.some(messageID)))] as const)),
+          Effect.map(Option.map((message) => [`${sessionID}/${messageID}`, Recall.hitTurn(message, Recall.refOf(host, sessionID, Option.some(messageID)), full)] as const)),
         )
       },
       { concurrency: 8 },

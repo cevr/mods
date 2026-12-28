@@ -86,7 +86,7 @@ const call = (store: ReadonlyArray<Stored>, plan: Recall.Plan, alone: Option.Opt
       keep,
       query: WORD,
       turnOf: (sessionID: string, messageID: string) =>
-        Option.map(Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)), (message) => Recall.hitTurn(message, Recall.refOf(HOST, sessionID, Option.some(messageID)))),
+        Option.map(Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)), (message) => Recall.hitTurn(message, Recall.refOf(HOST, sessionID, Option.some(messageID)), true)),
     }
     const pageOf = (answer: Recall.ForkSearch, of: Recall.Plan) => ({ units: Recall.unitsOf(of, answer), next: Option.fromNullishOr(answer.next) })
     const budget = yield* Ref.make(Pages.MAX_SESSION_PAGES)

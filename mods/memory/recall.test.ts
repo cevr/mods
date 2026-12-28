@@ -175,7 +175,7 @@ const readHolding = (r: Random, text: string, cut: boolean): Recall.ForkRead => 
 }
 
 /** A hit's turn holding `text` after the word the search asks for. */
-const turnHolding = (text: string): Recall.TurnOf => (sessionID, messageID) => Option.some(Recall.hitTurn({ messageID, type: "user", time: "t", text: `needle ${text}` }, `${HOST}:${sessionID}/${messageID}`))
+const turnHolding = (text: string): Recall.TurnOf => (sessionID, messageID) => Option.some(Recall.hitTurn({ messageID, type: "user", time: "t", text: `needle ${text}` }, `${HOST}:${sessionID}/${messageID}`, true))
 
 const searchHolding = (r: Random, text: string, cut: boolean): Recall.ForkSearch => ({
   results: [{ sessionID: "ses_a", title: Bool.match(r.next() < 0.3, { onTrue: () => holding(r, text, cut), onFalse: () => "t" }), directory: "/w", created: "c", updated: "u", matches: [{ messageID: "msg_1", type: "user", time: "t", snippet: holding(r, text, cut) }] }],

@@ -69,10 +69,11 @@ const call = (r: Random, used: Set<string>, withheld: boolean) => {
 const turn = (r: Random, used: Set<string>, messageID: string) => {
   if (r.next() < 0.3) {
     const withheld = r.next() < 0.5
-    const output = some(r, used)
-    const text = `$ ${Bool.match(withheld, { onTrue: () => "cat .env", onFalse: () => "ls -la" })}\n${output.join(" ")}`
-    const message: Recall.ForkMessage = { messageID, type: "shell", time: "t", text }
-    return { full: message, summary: message, parts: [{ words: output, withheld }] }
+    const [noted, output] = [[fresh(r, used)], some(r, used)]
+    const command = `$ ${Bool.match(withheld, { onTrue: () => "cat .env", onFalse: () => "ls -la" })} # ${noted.join(" ")}`
+    const read = (text: string): Recall.ForkMessage => ({ messageID, type: "shell", time: "t", text })
+    // Without full the fork gives a shell turn's command alone, as if it had no output.
+    return { full: read(`${command}\n${output.join(" ")}`), summary: read(command), parts: [{ words: noted, withheld: false }, { words: output, withheld }] }
   }
   const said = some(r, used)
   const calls = Array.from({ length: 1 + r.int(3) }, () => call(r, used, r.next() < 0.5))
@@ -131,7 +132,7 @@ const search = (all: ReadonlyArray<Generated>, query: string, words: ReadonlyArr
     turnOf: (sessionID, messageID) =>
       Option.map(
         Arr.findFirst(all.find((session) => session.sessionID === sessionID)?.messages ?? [], (message) => message.full.messageID === messageID),
-        (message) => Recall.hitTurn(Bool.match(fullOf(sessionID), { onTrue: () => message.full, onFalse: () => message.summary }), `${HOST}:${sessionID}/${messageID}`),
+        (message) => Recall.hitTurn(Bool.match(fullOf(sessionID), { onTrue: () => message.full, onFalse: () => message.summary }), `${HOST}:${sessionID}/${messageID}`, fullOf(sessionID)),
       ),
   })
 
@@ -191,7 +192,8 @@ describe("law (A): search withholds what read withholds", () => {
           for (const full of [true, false]) {
             const read = readOf(session, index, full)
             for (const [left, right] of words.flatMap((word) => words.map((other) => [word, other] as const))) {
-              const answer = search(all, `${left} ${right}`, [left, right], () => full, forkSearchEvery)
+              // Its words are in no other session, so only this one is searched.
+              const answer = search([session], `${left} ${right}`, [left, right], () => full, forkSearchEvery)
               const shows = read.includes(left) && read.includes(right)
               expect((answer.results ?? []).length > 0, `seed ${seed}: "${left} ${right}" in ${message.full.messageID}, full ${full}`).toBe(shows)
               kept += Number(shows)
