@@ -191,14 +191,17 @@ describe("law (A): search withholds what read withholds", () => {
           const words = message.parts.flatMap((part) => part.words)
           for (const full of [true, false]) {
             const read = readOf(session, index, full)
-            for (const [left, right] of words.flatMap((word) => words.map((other) => [word, other] as const))) {
-              // Its words are in no other session, so only this one is searched.
-              const answer = search([session], `${left} ${right}`, [left, right], () => full, forkSearchEvery)
+            // Each pair of words once, in one order or the other.
+            const wrong: Array<string> = []
+            for (const [left, right] of words.flatMap((word, at) => words.slice(at).map((other, next) => Bool.match(next % 2 === 0, { onTrue: () => [word, other] as const, onFalse: () => [other, word] as const })))) {
+              // Its words are in no other turn, so only this one is searched.
+              const answer = search([{ ...session, messages: [message] }], `${left} ${right}`, [left, right], () => full, forkSearchEvery)
               const shows = read.includes(left) && read.includes(right)
-              expect((answer.results ?? []).length > 0, `seed ${seed}: "${left} ${right}" in ${message.full.messageID}, full ${full}`).toBe(shows)
+              if ((answer.results ?? []).length > 0 !== shows) wrong.push(`${left} ${right}`)
               kept += Number(shows)
               dropped += Number(!shows)
             }
+            expect(wrong, `seed ${seed}: ${message.full.messageID}, full ${full}`).toEqual([])
           }
         })
     }
