@@ -126,7 +126,7 @@ const refused = (failure: Rejection | MemoryStoreFailed | SessionUnreadable) => 
 /** The plugin on `externals`: the host's file and sessions in OpenCode, a scratch store and stand-in sessions in the seam test. */
 export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer.Layer<Externals, MemoryStoreFailed>) =>
   Plugin.define({
-    id: "dotfiles-opencode.memory",
+    id: Recall.PLUGIN_ID,
     effect: Effect.fn("Memory.plugin")(function* (ctx) {
       const options = yield* Schema.decodeUnknownEffect(Options)(ctx.options ?? {}).pipe(
         Effect.mapError((error) => new Error(`dotfiles-opencode.memory: invalid options: ${error.message}`)),

@@ -156,7 +156,7 @@ const NO_INDEX = { version: 0, status: "none", decided: false, outputs: false, e
 
 /**
  * The scratch store's session search index: its version (2 holds tool calls and shell turns), whether it is built, and
- * whether the host's plugins decide its texts (`decided`: then it holds what a read shows to every caller, no output),
+ * whether the host's plugins decide its texts (`decided`: then it holds what a read shows, and no withheld text),
  * with how many turns wait to be, and whether what it held before they did is overwritten. `outputs`: whether a word that
  * only a call or a shell turn printed can be found at all.
  */
@@ -169,7 +169,7 @@ export const indexState = (home: string) =>
     db.close()
     return { row, waiting }
   }).pipe(
-    Effect.flatMap(({ row, waiting }) => Effect.map(Schema.decodeUnknownEffect(Schema.Struct({ value: IndexState }))(row), ({ value }) => ({ version: value.version, status: value.status, decided: "gate" in value, outputs: value.version >= 2 && !("gate" in value), erased: value.gate?.erased === true, waiting }))),
+    Effect.flatMap(({ row, waiting }) => Effect.map(Schema.decodeUnknownEffect(Schema.Struct({ value: IndexState }))(row), ({ value }) => ({ version: value.version, status: value.status, decided: "gate" in value, outputs: value.version >= 2, erased: value.gate?.erased === true, waiting }))),
     Effect.orElseSucceed(() => NO_INDEX),
   )
 

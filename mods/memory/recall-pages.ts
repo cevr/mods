@@ -29,14 +29,25 @@ export interface Cursor {
 export const START: Cursor = { offset: 0, taken: 0 }
 
 const CursorText = Schema.TemplateLiteralParser([Schema.Int, ".", Schema.Int])
+const AmongText = Schema.TemplateLiteralParser([Schema.Int, ".", Schema.Int, ".", Schema.Int])
 
-/** A cursor as the answer gives it: `<offset>.<taken>`. */
-export const cursorText = (cursor: Cursor): string => `${cursor.offset}.${cursor.taken}`
+/**
+ * A cursor as the answer gives it: `<offset>.<taken>`, and `.<among>` after a first page that said how many rows it ran
+ * over (the fork's `among`): given back, a later page runs over the same ones.
+ */
+export const cursorText = (cursor: Cursor, among: Option.Option<number> = Option.none()): string => [cursor.offset, cursor.taken, ...Option.toArray(among)].join(".")
+
+/** The rows a cursor says its first page ran over; none when it does not say. */
+export const amongOf = (text: string): Option.Option<number> =>
+  Option.filter(Option.map(Schema.decodeUnknownOption(AmongText)(text), ([, , , , among]) => among), (among) => among >= 0)
 
 /** A cursor the caller passed back; none when it is not one this walk wrote. */
 export const parseCursor = (text: string): Option.Option<Cursor> =>
   Option.filter(
-    Option.map(Schema.decodeUnknownOption(CursorText)(text), ([offset, , taken]) => ({ offset, taken })),
+    Option.map(
+      Option.orElse(Schema.decodeUnknownOption(CursorText)(text), () => Schema.decodeUnknownOption(AmongText)(text)),
+      ([offset, , taken]) => ({ offset, taken }),
+    ),
     (cursor) => cursor.offset >= 0 && cursor.taken >= 0 && cursor.taken <= FORK_PAGE,
   )
 

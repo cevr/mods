@@ -259,10 +259,10 @@ describe("masking and the cap", () => {
   test("a root's search reaches subagent sessions, its own among them, by default; a list leaves them out unless asked", () => {
     const root: Recall.SessionNode = { id: "ses_root", parentID: Option.none(), projectID: "p" }
     const plan = Recall.searchPlan(root, Option.none())
-    expect(Recall.forkSearchInput(plan, { query: "word" }).subagents).toBe(true)
-    expect(Recall.forkSearchInput(plan, { query: "word", subagents: false }).subagents).toBe(false)
-    expect(Recall.forkSearchInput(plan, {}).subagents).toBe(false)
-    expect(Recall.forkSearchInput(plan, { subagents: true }).subagents).toBe(true)
+    expect(Recall.forkSearchInput(plan, { query: "word" }, "ses_root").subagents).toBe(true)
+    expect(Recall.forkSearchInput(plan, { query: "word", subagents: false }, "ses_root").subagents).toBe(false)
+    expect(Recall.forkSearchInput(plan, {}, "ses_root").subagents).toBe(false)
+    expect(Recall.forkSearchInput(plan, { subagents: true }, "ses_root").subagents).toBe(true)
   })
 
   test("a reference names its host, session and turn, and parses back", () => {

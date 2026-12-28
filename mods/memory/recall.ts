@@ -11,9 +11,9 @@
 //   (@dotfiles/decider/redact), and a run of a cut secret beside an ellipsis goes too. A search hit is that same
 //   read of its turn (`hitSnippet`): its snippet is made from what the read shows, and a hit that matches only
 //   withheld or summarised text is dropped, so a search never shows, nor finds by, what a read withholds.
-// - What the fork's search index holds (`searchable`), on a fork that asks its plugins: only text a read shows to every
-//   caller, by the same functions a read masks with. No search can then match, rank or page by anything else, and a
-//   hit needs no second look.
+// - What the fork's search index holds (`searchable`), on a fork that asks its plugins: each text in the
+//   class of the reads that show it, by the same functions a read masks with. A search names the classes its caller
+//   reads (`narrowingOf`), so it can match, rank or page by nothing else, and a hit needs no second look.
 // - How much: an answer is at most CAP_BYTES of JSON; a read over it drops the turns farthest from its anchor and
 //   says where to read on (`older`, `newer`), a search drops its last results, and a string still too long is cut.
 //
@@ -126,8 +126,9 @@ export const SCENT =
   "Your own earlier turns, those before a compaction included, are one call away: sessions_read() with no arguments reads the turns just before your last checkpoint, verbatim."
 
 export const SEARCH_DESCRIPTION = [
-  "Search past sessions' turns, verbatim: titles, what the user and the assistant said, compaction summaries (and whatever else the host indexes). With query: the best-matching sessions, each with up to 3 snippets, each naming its turn as <host>:ses_…/msg_…; without: a list of sessions, newest first.",
+  "Search past sessions' turns, verbatim. With query: the best-matching sessions, each with up to 3 snippets, each naming its turn as <host>:ses_…/msg_…; without: a list of sessions, newest first.",
   'A subagent searches its own session and its subagents\'; a root also its project\'s, and every project\'s with in: "all". Read a hit with sessions_read({ ref }).',
+  "Found in every session you may read: titles, what the user and the assistant said, compaction summaries, each tool call's one-line summary, the command of a shell turn. Found only in your own session and its subagents': the start (some thousand characters) of each call's whole input and of what calls and shell turns printed. Never found: what a read withholds (keys and tokens, the output of a command that reads .env, the environment or an auth store).",
 ].join("\n\n")
 
 export const READ_DESCRIPTION = [
@@ -171,8 +172,12 @@ export const searchPlan = (caller: SessionNode, within: Option.Option<string>): 
     ),
   )
 
-/** The fork's search input (core tool/plugin/session-search.ts SearchInput). */
-export interface ForkSearchInput {
+/** The fork's search input (core tool/plugin/session-search.ts SearchInput), and what a plugin adds to it. */
+export interface ForkSearchInput extends Partial<Narrowing> {
+  /** Only this session and those below it; a fork without it searches the scope, and `keeps` narrows its answer. */
+  readonly under?: string
+  /** The first page's `among`, given back. */
+  readonly among?: number
   readonly query?: string
   readonly scope?: "project" | "all"
   readonly sessionID?: string
@@ -182,6 +187,17 @@ export interface ForkSearchInput {
   readonly offset?: number
 }
 
+/**
+ * The classes of text a caller's search finds, as the fork's search takes them: `classes` in every session it covers,
+ * those of `extra` in the session `under` names and all below it. The scope rule's grant in one value: a read shows `full` text of a session in the caller's own
+ * family (`access`, `fullFor`), and one-line text of any other.
+ */
+export interface Narrowing {
+  readonly classes: ReadonlyArray<string>
+  readonly extra: ReadonlyArray<{ readonly classes: ReadonlyArray<string>; readonly under: ReadonlyArray<string> }>
+}
+export const narrowingOf = (caller: string): Narrowing => ({ classes: [SAID], extra: [{ classes: [FULL], under: [caller] }] })
+
 /** Whether a plan keeps only the caller's own family of what the fork answers. */
 export const familyOnly = (plan: Plan): boolean => Plan.$is("Project")(plan) && plan.familyOnly
 
@@ -189,10 +205,11 @@ export const familyOnly = (plan: Plan): boolean => Plan.$is("Project")(plan) && 
  * The fork's search input for `plan`. A family search asks the fork for the most it gives (20 hits, 100 sessions
  * listed), since what lies outside the family is dropped after; `trim` then keeps the caller's limit.
  */
-export const forkSearchInput = (plan: Plan, input: SearchInput): ForkSearchInput => {
+export const forkSearchInput = (plan: Plan, input: SearchInput, caller: string): ForkSearchInput => {
   const searching = Option.isSome(Option.fromUndefinedOr(input.query))
   const family = familyOnly(plan)
   const common = {
+    ...narrowingOf(caller),
     query: input.query,
     directory: input.directory,
     offset: input.offset,
@@ -203,7 +220,7 @@ export const forkSearchInput = (plan: Plan, input: SearchInput): ForkSearchInput
   }
   return Plan.$match(plan, {
     Session: ({ sessionID }): ForkSearchInput => ({ ...common, sessionID }),
-    Project: (): ForkSearchInput => ({ ...common, scope: "project" }),
+    Project: (): ForkSearchInput => ({ ...common, scope: "project", ...Bool.match(family, { onTrue: () => ({ under: caller }), onFalse: () => ({}) }) }),
     All: (): ForkSearchInput => ({ ...common, scope: "all" }),
     Refused: (): ForkSearchInput => common,
   })
@@ -407,7 +424,12 @@ export const ForkIndex = Schema.Struct({ status: Schema.String, processed: Schem
  */
 export type Matching = "any" | "every"
 
-const searchStatus = { index: Schema.optional(ForkIndex), partial: Schema.optional(Schema.Boolean), next: Schema.optional(Schema.NullOr(Schema.Number)) }
+/** Which plugins' rules decided what the index behind an answer holds, and whether that is still being done (packages/plugin search-index.ts); absent where the host asks no plugin. */
+const Decided = Schema.Struct({ rules: Schema.Record(Schema.String, Schema.String), pending: Schema.Boolean })
+
+const searchStatus = {
+  decided: Schema.optional(Decided),
+  among: Schema.optional(Schema.Number), index: Schema.optional(ForkIndex), partial: Schema.optional(Schema.Boolean), next: Schema.optional(Schema.NullOr(Schema.Number)) }
 /** A search's answer: ranked sessions with their matches. */
 const ForkHits = Schema.Struct({ ...searchStatus, results: Schema.Array(ForkResult) })
 /** A list's answer (no query): sessions, newest first. */
@@ -500,7 +522,7 @@ const SECRET_TOOL = /(?:^|[._-])(?:pool|auth|oauth|login|logout|credentials?|key
 
 /** Text that reads or prints a secrets file or an auth store: its call or shell turn shows no output. */
 export const SECRET_SOURCE =
-  /(?:^|[^\w.])\.env(?:rc)?(?:\.[\w-]+)*(?![\w])|auth\.json|pool-auth|\.netrc|\.npmrc|\.pypirc|\.aws\/credentials|\.docker\/config\.json|\.ssh\/id_|\bopencode2?\s+auth\b|\bgh\s+auth\s+token\b|find-generic-password|\bprintenv\b|^\s*env\s*$/im
+  /(?:^|[^\w.])\.env(?:rc)?(?:\.[\w-]+)*(?![\w])|auth\.json|pool-auth|\.netrc|\.npmrc|\.pypirc|\.aws\/credentials|\.docker\/config\.json|\.ssh\/id_|\bopencode2?\s+auth\b|\bgh\s+auth\s+token\b|find-generic-password|\bprintenv\b|^\s*env\s*(?:$|\\*["'`])|\b(?:command|cmd)\\*["']?\s*:\s*\\*["'`]\s*env\s*(?:$|\\*["'`])/im
 
 /** Whether text names a secrets file or an auth store; a line break or tab in it may be as JSON escapes it (`\n`). */
 const readsSecret = (text: string): boolean => SECRET_SOURCE.test(text) || SECRET_SOURCE.test(text.replace(/\\[nrt]/g, "\n"))
@@ -513,6 +535,8 @@ export const withheldBy = (name: string, input: string): Option.Option<string> =
   )
 
 const withheld = (why: string) => `[withheld: ${why}]`
+/** Whether a read shows `text` as the note that stands for a withheld one. */
+const isWithheld = (text: string) => /^\[withheld: [^\]]*\]$/.test(text)
 
 /** A run of token characters beside an ellipsis, where the fork cut a text: the head or tail of a secret it split. */
 const CUT_RUN = /[A-Za-z0-9_+=-]{6,}(?=…)|(?<=…)[A-Za-z0-9_+=-]{6,}/g
@@ -912,11 +936,30 @@ export const hitTurn = (message: ForkMessage, ref: string, full: boolean): HitTu
 // ---------------------------------------------------------------------------------------------------------------
 // What the fork's search index holds
 
+/** What every caller who may read a session reads of it: the class of text a search finds in each session it covers. */
+export const SAID = "said"
+/** What only a read with `full` shows beside that: found in the caller's own family alone (`narrowingOf`). */
+export const FULL = "full"
+export const INDEX_CLASSES: ReadonlyArray<string> = [SAID, FULL]
+
 /** A text on its way into the fork's index, as its `INDEX_HOOK` session hook gives it (packages/plugin search-index.ts). */
 export type SearchPart =
-  | { readonly type: "title" | "user" | "text" | "summary"; text: string }
-  | { readonly type: "tool"; readonly name: string; input: string; output: string }
-  | { readonly type: "shell"; input: string; output: string }
+  | { readonly type: "title" | "user" | "text" | "summary"; readonly text: string }
+  | { readonly type: "tool"; readonly name: string; readonly input: string; readonly output: string }
+  | { readonly type: "shell"; readonly input: string; readonly output: string }
+
+/** Text for the index, in one class. */
+export interface Piece {
+  readonly class: string
+  readonly text: string
+}
+/** What the index takes of a part, field by field; what no piece holds stays out of it. */
+export interface Indexed {
+  readonly name?: ReadonlyArray<Piece>
+  readonly text?: ReadonlyArray<Piece>
+  readonly input?: ReadonlyArray<Piece>
+  readonly output?: ReadonlyArray<Piece>
+}
 
 /** The fork's session hook that asks its plugins what the search index holds; a fork without it never calls it. */
 export const INDEX_HOOK = "experimental.search.index"
@@ -939,36 +982,52 @@ const sharedStart = (left: string, right: string): string => {
   return left.slice(0, Bool.match(differs === left.length, { onTrue: () => differs, onFalse: () => tokenBounds(left, 0, differs).end }))
 }
 
-/** Of a call's input, what its summary and its full read both show; nothing when its summary shows none of it. */
-const searchableInput = (name: string, input: string): string => {
+/** `said` in the first class and what `shown`, a full read of the same text, adds after the start they share in the second. */
+const pieces = (said: string, shown: string) => {
+  const start = sharedStart(said, shown)
+  return { said: pieceOf(SAID, start), rest: shown.slice(start.length) }
+}
+const pieceOf = (name: string, text: string): ReadonlyArray<Piece> => Arr.filter([{ class: name, text }], (piece) => piece.text.trim() !== "")
+
+/** Of a call: its name, its input as its summary shows it, and what its full read shows beside that. */
+const searchableCall = (name: string, input: string, output: string): Indexed => {
+  const full = maskDetail({ name, status: "", input, output })
   const summary = callSummary(name, input)
   const parts = summaryParts(summary)
-  if (Option.isSome(withheldBy(parts.name, parts.input))) return ""
-  return sharedStart(maskSummary(summary).slice(name.length + 1).replace(SUMMARY_END, ""), mask(input))
+  // A summary that shows no input at all, and a full read that shows a note in place of a text, add nothing.
+  const said = Bool.match(Option.isSome(withheldBy(parts.name, parts.input)), { onTrue: () => "", onFalse: () => maskSummary(summary).slice(name.length + 1).replace(SUMMARY_END, "") })
+  const shows = (field: "input" | "output") => Option.getOrElse(Option.filter(Option.fromUndefinedOr(full[field]), (each) => !isWithheld(each)), () => "")
+  const { said: start, rest } = pieces(said, shows("input"))
+  return { name: pieceOf(SAID, name), input: [...start, ...pieceOf(FULL, rest)], output: pieceOf(FULL, shows("output")) }
 }
 
-/** Of a shell turn, what a read shows whether full or not: its command, or its first line when the command reads a secret. */
-const searchableCommand = (command: string): string => {
+/** Of a shell turn: its command as a read without full shows it, and what its full read shows after that. */
+const searchableShell = (command: string, output: string): Indexed => {
   const text = `${PROMPT}${command}`
-  return shellShown(text, shellWithheld(text)).slice(PROMPT.length)
+  const why = shellWithheld(text)
+  const { said, rest } = pieces(shellShown(text, why), shellShown(`${text}\n${output}`, why))
+  return { input: said.map((piece) => ({ ...piece, text: piece.text.slice(PROMPT.length) })), output: pieceOf(FULL, rest.replace(/^\n/, "")) }
 }
 
 /**
- * What the index may hold of a part of a session: the text a read shows to every caller who may read the session at
- * all. Outside the caller's own family that is no call's or shell turn's output, and of a call its summary.
+ * What the index takes of a part of a session, each text in the class of the reads that show it: by the same functions
+ * a read masks with, so a search finds what a read shows its caller. What no read shows is in no class, and stays out.
  */
-export const searchable = (part: SearchPart): SearchPart =>
+export const searchable = (part: SearchPart): Indexed =>
   Match.value(part).pipe(
-    Match.when({ type: "tool" }, (call): SearchPart => ({ type: call.type, name: call.name, input: searchableInput(call.name, call.input), output: "" })),
-    Match.when({ type: "shell" }, (turn): SearchPart => ({ type: turn.type, input: searchableCommand(turn.input), output: "" })),
-    Match.orElse((said): SearchPart => ({ type: said.type, text: mask(said.text) })),
+    Match.when({ type: "tool" }, (call) => searchableCall(call.name, call.input, call.output)),
+    Match.when({ type: "shell" }, (turn) => searchableShell(turn.input, turn.output)),
+    Match.orElse((said) => ({ text: pieceOf(SAID, mask(said.text)) })),
   )
 
 /** Goes up with any change of the code above that decides a text otherwise (recall-index.test.ts holds what it decides). */
-const INDEX_REVISION = 1
+const INDEX_REVISION = 2
 
 /** The rule's name, as the fork remembers which one its index was built by: another name, and it builds the index again. */
 export const INDEX_RULE = `${INDEX_REVISION}-${Hash.string([SECRET_TOOL, SECRET_SOURCE, CUT_RUN, ...KNOWN, ...CONFIG, TOKEN_RUN, RUN_MIN].map(String).join("\n")) >>> 0}`
+
+/** Whether an answer came from an index that this rule, registered by the plugin `plugin`, decided whole: its hits then stand as they are. */
+export const isDecided = (search: ForkSearch, plugin: string): boolean => Option.exists(Option.fromUndefinedOr(search.decided), ({ rules, pending }) => !pending && rules[plugin] === INDEX_RULE)
 
 /** How a search reaches a hit's turn as a read shows it to the caller; none when it cannot be read. */
 export type TurnOf = (sessionID: string, messageID: string) => Option.Option<HitTurn>
@@ -977,7 +1036,7 @@ const hitOf = (host: string, sessionID: string, query: string, turnOf: Option.Op
   Option.toArray(
     Option.map(
       Option.match(Option.all([turnOf, Option.fromUndefinedOr(hit.messageID)]), {
-        // The fork cut the snippet from text that shows to every caller: a title, or a turn as `searchable` left it.
+        // The fork cut the snippet from text that a read shows this caller: a title, or a turn's classes as `searchable` gave them.
         onNone: () => Option.some(mask(hit.snippet)),
         onSome: ([turns, messageID]) => Option.flatMap(turns(sessionID, messageID), ({ turn, hidden }) => hitSnippet(turnText(turn), query, hidden, matching)),
       }),
@@ -996,14 +1055,14 @@ export const buildingNote = (index: typeof ForkIndex.Type): Option.Option<string
 export const partialNote = (search: ForkSearch): Option.Option<string> =>
   Option.match(Option.fromUndefinedOr(search.index), {
     onSome: buildingNote,
-    onNone: () => Option.as(Option.liftPredicate(search.partial === true, (partial) => partial), "The search index is not complete: these are the hits so far."),
+    onNone: () => Option.as(Option.liftPredicate(search.partial === true || search.decided?.pending === true, (partial) => partial), "The search index is not complete: these are the hits so far."),
   })
 
 /**
  * What a search shows: only the sessions `keep` names, each hit with its reference and a snippet made from its turn
  * as a read shows it (`turnOf`, `hitSnippet`), never the fork's own snippet of text a read withholds; a result
- * left with no hit goes. With no `turnOf` the fork's index holds only what `searchable` leaves: each hit and its own
- * snippet stand. Capped.
+ * left with no hit goes. With no `turnOf` the fork searched only what `searchable` lets this caller find: each hit and
+ * its own snippet stand. Capped.
  */
 export const searchView = (
   search: ForkSearch,
@@ -1064,7 +1123,7 @@ export const NO_PAGING = "This host's session search does not page: only its bes
  * result) and the cursor to go on from. Over the cap, units drop from the end and the cursor goes back to just after
  * the last one kept, so none is lost to the walk.
  */
-export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: ReadonlyArray<string>): SearchOutput => {
+export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: ReadonlyArray<string>, among: Option.Option<number> = Option.none()): SearchOutput => {
   const build = (count: number): SearchOutput => {
     const rows = walked.taken.slice(0, count).map((taken) => taken.view)
     const results = Bool.match(Plan.$is("Session")(plan), {
@@ -1080,7 +1139,7 @@ export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: 
     return {
       results,
       ...Option.match(Option.liftPredicate(note, (text) => text.length > 0), { onNone: () => ({}), onSome: (text) => ({ note: text }) }),
-      ...Option.match(rest, { onNone: () => ({}), onSome: (cursor) => ({ cursor: Pages.cursorText(cursor) }) }),
+      ...Option.match(rest, { onNone: () => ({}), onSome: (cursor) => ({ cursor: Pages.cursorText(cursor, among) }) }),
     }
   }
   const fits = Arr.findFirst(Arr.makeBy(walked.taken.length, (index) => walked.taken.length - index), (count) => count === 1 || searchBytes(build(count)) <= CAP_BYTES)
