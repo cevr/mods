@@ -4,11 +4,11 @@
 // its derived checkpoint (the orchestrator's default) by the checkpoint's own first line, with no memory note besides;
 // after a summary (the checkpoint option naming summary, last, on a second root) by the memory plugin's note. A
 // subagent asking for its sibling's session is refused and told to ask its orchestrator.
-import { Database } from "bun:sqlite"
-import { Array as Arr, Boolean as Bool, Effect, Option, Schema } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option } from "effect"
 import { cell, context, plain, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import type { Server } from "../runner/server.ts"
+import { indexState } from "./recall-store.ts"
 
 const MARKER = "RECALL_MARKER_Q7"
 
@@ -26,21 +26,6 @@ const cursorLine = (root: string) =>
 
 /** How many times `word` is in `text`. */
 const count = (text: string, word: string) => text.split(word).length - 1
-
-const IndexState = Schema.fromJsonString(Schema.Struct({ version: Schema.Number }))
-
-/** The version of the scratch store's session search index (2 holds tool calls and shell turns); 0 when none reads. */
-export const indexVersion = (home: string) =>
-  Effect.sync(() => {
-    const db = new Database(`${home}/.local/share/opencode/opencode.db`, { readonly: true })
-    const row = db.query("SELECT value FROM kv WHERE key = 'session.search'").get()
-    db.close()
-    return row
-  }).pipe(
-    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Struct({ value: IndexState }))),
-    Effect.map((row) => row.value.version),
-    Effect.orElseSucceed(() => 0),
-  )
 
 /**
  * The verifier's case: one session of 30 shell turns holding the word, every third a .env read (short, so the fork
@@ -78,15 +63,15 @@ const walkedOnce = (walked: string) => {
 }
 
 /**
- * pagedStore's answer: no .env output ever and the .env-only word answered as a word found nowhere; on a version-2
- * index, the 20 plain hits in itself, each once, and the session found by default and in family with its 3 best
- * visible hits (on version 1, which holds no shell output, not found).
+ * pagedStore's answer: no .env output ever and the .env-only word answered as a word found nowhere; on an
+ * index that holds shell output, the 20 plain hits in itself, each once, and the session found by default and in
+ * family with its 3 best visible hits (on one that holds none, not found).
  */
-const pagedRight = (paged: string, version: number) => {
+const pagedRight = (paged: string, outputs: boolean) => {
   const [walk = "", found = "", same = ""] = paged.split("|")
   const [calls = 0, hits = 0, distinct = -1, withheld = -1] = walk.split(" ").map(Number)
-  const shown = Bool.match(version >= 2, { onTrue: () => "3 0 3 0", onFalse: () => "0 0 0 0" })
-  return withheld === 0 && same === "true true" && found === shown && (version < 2 || (calls >= 2 && hits === 20 && distinct === 20))
+  const shown = Bool.match(outputs, { onTrue: () => "3 0 3 0", onFalse: () => "0 0 0 0" })
+  return withheld === 0 && same === "true true" && found === shown && (!outputs || (calls >= 2 && hits === 20 && distinct === 20))
 }
 
 export const recall: Scenario = {
@@ -128,7 +113,7 @@ export const recall: Scenario = {
     const peek = yield* until(context(server, askerID), (text) => /PEEK=(?:ERR|READ)/.test(plain(text)), 60_000)
     // A .env read in a shell turn: read withholds its output, and search never shows it nor finds the turn by it. The
     // words are joined only in the output, so no command or cell holds them whole. A plain shell turn is the control:
-    // a version-2 index (tool calls and shell turns) finds its output; a version-1 index holds no shell output.
+    // an index that holds shell output finds it (none does whose texts the plugins decide, nor a version-1 one).
     const shellRoot = yield* session(server)
     const shells = ["printf 'APP_NAME=%s%s\\n' liveenv wordq > .env.scn && printf '%s%s\\n' liveplain wordq > plain.txt && echo WROTE_FILES", "cat .env.scn", "cat plain.txt"]
     yield* server.post(`/api/session/${shellRoot}/shell`, { command: shells[0] ?? "" })
@@ -140,7 +125,7 @@ export const recall: Scenario = {
     const searchOf = (mark: string, first: string) => Effect.map(cell(server, shellRoot, printed(mark, `tools.sessions_search({ query: "${first}" + "wordq" }).then((r) => JSON.stringify(r))`), mark), (said) => Option.getOrElse(said, () => "none"))
     const envSearch = yield* searchOf("ENVSEARCH", "liveenv")
     const plainSearch = yield* searchOf("PLAINSEARCH", "liveplain")
-    const version = yield* indexVersion(server.home)
+    const { outputs } = yield* indexState(server.home)
     // Paging: a search two sessions a page, walked cursor after cursor, gives each matching session once.
     const walkCode = "(async () => { const seen = []; let cursor; let calls = 0; do { const r = await tools.sessions_search({ query: \"verify\", limit: 2, ...(cursor ? { cursor } : {}) }); calls++; seen.push(...(r.results ?? []).map((x) => x.sessionID)); cursor = r.cursor } while (cursor && calls < 20); return calls + \" \" + seen.length + \" \" + new Set(seen).size })()"
     const walked = Option.getOrElse(yield* cell(server, shellRoot, printed("WALK", walkCode), "WALK"), () => "none")
@@ -171,10 +156,10 @@ export const recall: Scenario = {
       [ref.test(answer), `sessions_read() after it returned the marker's turn verbatim with its reference (${answer.slice(0, 300)})`],
       [siblingID.startsWith("ses_") && askerID.startsWith("ses_"), `two subagents started (${siblingID}, ${askerID})`],
       [!envSearch.includes("liveenvwordq") && !envSearch.includes(".env.scn"), `a search for a word only in a .env read's output finds nothing of it (${envSearch.slice(0, 200)})`],
-      [Bool.match(version >= 2, { onTrue: () => plainSearch.includes("liveplainwordq"), onFalse: () => !plainSearch.includes("liveplainwordq") }), `the plain shell output is found exactly when the index holds shell turns (index version ${version}: ${plainSearch.slice(0, 200)})`],
+      [Bool.match(outputs, { onTrue: () => plainSearch.includes("liveplainwordq"), onFalse: () => !plainSearch.includes("liveplainwordq") }), `the plain shell output is found exactly when the index holds shell output (${outputs}: ${plainSearch.slice(0, 200)})`],
       [shellRead.includes("[withheld:") && !shellRead.includes("liveenvwordq") && shellRead.includes("liveplainwordq"), `a read withholds the .env output and shows the plain one (${shellRead.slice(0, 200)})`],
       [walkedOnce(walked), `a search walked two sessions a page through its cursors gives each matching session once (${walked}: calls, sessions, distinct)`],
-      [pagedRight(paged, version), `the verifier's case, one session of 30 hits with every third withheld and ranking first: no .env output, the .env-only word answers as a word found nowhere, and on a version-2 index its 20 visible hits once each in itself and its 3 best visible by default and in family (${paged}: in itself calls hits distinct withheld | by default and in family: matches withheld | same bytes by default, in itself)`],
+      [pagedRight(paged, outputs), `the verifier's case, one session of 30 hits with every third withheld and ranking first: no .env output, the .env-only word answers as a word found nowhere, and on an index with shell output its 20 visible hits once each in itself and its 3 best visible by default and in family (${paged}: in itself calls hits distinct withheld | by default and in family: matches withheld | same bytes by default, in itself)`],
       [peeked.startsWith("ERR") && peeked.includes("outside your own session") && peeked.includes("orchestrator"), `a subagent asking for its sibling's session is refused (${peeked.slice(0, 200)})`],
     ])
   }),

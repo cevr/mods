@@ -22,6 +22,8 @@ const model: Server.Model = ({ text: prompt, step }) => {
   if (prompt.includes(BRIEF)) return [Server.reasoning("Looking."), Server.stall].filter(() => step === 0)
   if (step > 0) return []
   if (prompt.includes("stall")) return [Server.text("Working on it"), Server.stall]
+  if (prompt.includes("in parts"))
+    return [Server.text("Looking."), Server.reasoning("A first thought."), Server.ranShell({ id: "call_parts", command: SHELL, output: "ok\n" }), Server.reasoning("A second thought."), Server.text("Both done.")]
   if (prompt.includes("shell")) return [Server.ranShell({ id: "call_shell", command: SHELL, output: "ok\n" })]
   if (prompt.includes("spawn"))
     return [

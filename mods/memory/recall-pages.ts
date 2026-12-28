@@ -6,7 +6,7 @@
 // so walking its cursors gives every visible unit once and none twice. An answer gives a cursor only beside a visible
 // unit: one that found none is the answer for a word found nowhere, so no answer tells that a word occurs only in
 // what is withheld; and it never counts what it dropped.
-import { Array as Arr, Effect, Option, Ref, Schema } from "effect"
+import { Array as Arr, Effect, Option, Ref } from "effect"
 
 /** The fork's page size this walk asks for; constant, so a cursor's offset and count name the same units again. */
 export const FORK_PAGE = 20
@@ -28,17 +28,22 @@ export interface Cursor {
 
 export const START: Cursor = { offset: 0, taken: 0 }
 
-const CursorText = Schema.TemplateLiteralParser([Schema.Int, ".", Schema.Int])
+/** `<offset>.<taken>`, or `<offset>.<taken>.<among>`. */
+const CURSOR = /^(\d{1,15})\.(\d{1,15})(?:\.(\d{1,15}))?$/
+const fieldOf = (text: string, at: number): Option.Option<number> => Option.map(Option.flatMap(Option.fromNullOr(CURSOR.exec(text)), (found) => Option.fromUndefinedOr(found[at])), Number)
 
-/** A cursor as the answer gives it: `<offset>.<taken>`. */
-export const cursorText = (cursor: Cursor): string => `${cursor.offset}.${cursor.taken}`
+/**
+ * A cursor as the answer gives it: `<offset>.<taken>`, and `.<among>` after a first page that said how many rows it ran
+ * over (the fork's `among`): given back, a later page runs over the same ones.
+ */
+export const cursorText = (cursor: Cursor, among: Option.Option<number> = Option.none()): string => [cursor.offset, cursor.taken, ...Option.toArray(among)].join(".")
+
+/** The rows a cursor says its first page ran over; none when it does not say. */
+export const amongOf = (text: string): Option.Option<number> => fieldOf(text, 3)
 
 /** A cursor the caller passed back; none when it is not one this walk wrote. */
 export const parseCursor = (text: string): Option.Option<Cursor> =>
-  Option.filter(
-    Option.map(Schema.decodeUnknownOption(CursorText)(text), ([offset, , taken]) => ({ offset, taken })),
-    (cursor) => cursor.offset >= 0 && cursor.taken >= 0 && cursor.taken <= FORK_PAGE,
-  )
+  Option.filter(Option.all({ offset: fieldOf(text, 1), taken: fieldOf(text, 2) }), (cursor) => cursor.taken <= FORK_PAGE)
 
 /** One fork page: its units in rank order, and the offset of the next page while more exist. */
 export interface ForkPage<U> {

@@ -110,6 +110,17 @@ const SearchArgs = Schema.Struct({
   offset: Schema.optionalKey(Schema.Number),
 })
 
+export type SearchForm = "split" | "unified" | "unknown"
+/** The field a search's rows and a list's stand under, in each form. */
+const ROWS = {
+  split: { hits: "results", list: "sessions" },
+  unified: { hits: "items", list: "items" },
+  unknown: { hits: "found", list: "found" },
+} as const
+
+/** The stand-in's state: with the read patch, its search answering in `form`. */
+const answering = (form: SearchForm) => ({ patched: true, form })
+
 /** What the stand-in's reads cost: read calls and the turns they answered. */
 export interface WorldCost {
   reads: number
@@ -118,10 +129,12 @@ export interface WorldCost {
 
 /**
  * The fork's opencode.session tools over world, a stand-in for the installed read path. patch(false): a fork without
- * the read patch from now on (no metadata on any call or message).
+ * the read patch from now on (no metadata on any call or message). answerAs: the form its search answers in from now
+ * on, "split" (results or sessions), "unified" (items) or one no fork has. searched: the scope of each search asked.
  */
 export const makeForkSession = (world: World.World, keeper: Keeper) => {
-  const state = { patched: true }
+  const state = answering("split")
+  const searched: Array<Option.Option<string>> = []
   const cost: WorldCost = { reads: 0, rows: 0 }
   const summaryOf = (sessionID: string): Schema.Json => {
     const session = Option.fromUndefinedOr(world.sessions.get(sessionID))
@@ -162,13 +175,14 @@ export const makeForkSession = (world: World.World, keeper: Keeper) => {
     options: { namespace: Recall.FORK_NAMESPACE },
     execute: (input) =>
       Effect.sync(() => {
+        searched.push(Option.fromUndefinedOr(input.scope))
         const listed = [...world.sessions.values()].flatMap((session) => Option.toArray(Option.liftPredicate(session.id, () => input.subagents === true || Option.isNone(session.parentID))))
         const limit = Math.min(100, Math.max(1, Option.getOrElse(Option.fromUndefinedOr(input.limit), () => 20)))
         const offset = Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0)
         const out: Schema.Json = Option.match(Option.fromUndefinedOr(input.query), {
           // No law searches by a query: the scanner lists sessions.
-          onSome: (): Schema.Json => ({ results: [] }),
-          onNone: (): Schema.Json => ({ sessions: listed.slice(offset, offset + limit).map(summaryOf), next: Option.getOrNull(Option.liftPredicate(offset + limit, (next) => next < listed.length)) }),
+          onSome: (): Schema.Json => ({ [ROWS[state.form].hits]: [] }),
+          onNone: (): Schema.Json => ({ [ROWS[state.form].list]: listed.slice(offset, offset + limit).map(summaryOf), next: Option.getOrNull(Option.liftPredicate(offset + limit, (next) => next < listed.length)) }),
         })
         return { output: out, content: encodeJson(out) }
       }),
@@ -188,7 +202,7 @@ export const makeForkSession = (world: World.World, keeper: Keeper) => {
         yield* plugin.effect(ctx)
       }),
     })
-  return { beside, cost, patch: (patched: boolean) => void (state.patched = patched) }
+  return { beside, cost, searched, patch: (patched: boolean) => void (state.patched = patched), answerAs: (form: SearchForm) => void (state.form = form) }
 }
 
 const RecordArgs = Schema.Struct({ records: Schema.Array(Schema.Json) })

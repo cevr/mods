@@ -788,12 +788,18 @@ export const make = (options: Options) => {
     return play(run, steps)
   }
 
+  /**
+   * The ordinal of a message's newest part of `type`: its place among the parts of that type alone, text and thoughts
+   * counted apart and calls not at all, as the fork numbers them (core session/runner/publish-stream-event.ts); -1
+   * when it has none.
+   */
+  const ordinalOf = (run: Running, type: TextPart["type"] | ReasoningPart["type"]) => run.message.content.filter((part) => part.type === type).length - 1
+
   /** Streams `value` as a new part of `kind`, in pieces the seed cuts. */
   const streamText = (run: Running, value: string, part: TextPart | ReasoningPart) => {
     const kinds = STREAMS[part.type]
     run.message.content.push(part)
-    const ordinal = run.message.content.length - 1
-    const ref = { sessionID: run.sessionID, assistantMessageID: run.message.id, ordinal }
+    const ref = { sessionID: run.sessionID, assistantMessageID: run.message.id, ordinal: ordinalOf(run, part.type) }
     emit(kinds.started, ref)
     for (let rest = value; rest.length > 0; ) {
       const size = 1 + draw(rest.length)
@@ -806,7 +812,7 @@ export const make = (options: Options) => {
   }
 
   const endText = (run: Running) => {
-    const ordinal = run.message.content.findLastIndex((part) => part.type === "text")
+    const ordinal = ordinalOf(run, "text")
     if (ordinal >= 0 && run.text !== "") emit("session.text.ended", { sessionID: run.sessionID, assistantMessageID: run.message.id, ordinal, text: run.text })
   }
 
@@ -1411,12 +1417,11 @@ export const make = (options: Options) => {
       if (Option.isNone(found)) return
       const run = found.value
       run.hold = "none"
-      const ordinal = run.message.content.findLastIndex((part) => part.type === "text")
-      const part = run.message.content[ordinal]
+      const part = run.message.content.findLast((each) => each.type === "text")
       if (rest !== "" && part?.type === "text") {
         part.text = `${part.text}${rest}`
         run.text = part.text
-        emit("session.text.delta", { sessionID, assistantMessageID: run.message.id, ordinal, delta: rest })
+        emit("session.text.delta", { sessionID, assistantMessageID: run.message.id, ordinal: ordinalOf(run, "text"), delta: rest })
       }
       if (rest !== "" && part?.type !== "text") streamText(run, rest, { type: "text", text: "" })
       endStep(run, "stop")

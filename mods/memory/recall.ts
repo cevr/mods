@@ -11,13 +11,16 @@
 //   (@dotfiles/decider/redact), and a run of a cut secret beside an ellipsis goes too. A search hit is that same
 //   read of its turn (`hitSnippet`): its snippet is made from what the read shows, and a hit that matches only
 //   withheld or summarised text is dropped, so a search never shows, nor finds by, what a read withholds.
+// - What the fork's search index holds (`searchable`), on a fork that asks its plugins: each text in the
+//   class of the reads that show it, by the same functions a read masks with. A search names the classes its caller
+//   reads (`narrowingOf`), so it can match, rank or page by nothing else, and a hit needs no second look.
 // - How much: an answer is at most CAP_BYTES of JSON; a read over it drops the turns farthest from its anchor and
 //   says where to read on (`older`, `newer`), a search drops its last results, and a string still too long is cut.
 //
 // The fork owns the index and what it holds (titles, user and assistant text and compaction summaries today; tool
-// calls may join): nothing here assumes which parts are indexed. No SQL reaches the session store from here.
-import { Array as Arr, Boolean as Bool, Data, Match, Option, Predicate, Schema } from "effect"
-import { REDACTED, redact } from "@dotfiles/decider/redact"
+// calls may join): a fork that asks no plugin may index any part. No SQL reaches the session store from here.
+import { Array as Arr, Boolean as Bool, Data, Hash, Match, Option, Predicate, Result, Schema, String as Str } from "effect"
+import { CONFIG, KNOWN, REDACTED, redact, RUN_MIN, TOKEN_RUN } from "@dotfiles/decider/redact"
 import { toolInput } from "@dotfiles/decider/tool-input"
 import { type MessageView, rangeOf } from "./note.ts"
 import * as Pages from "./recall-pages.ts"
@@ -123,8 +126,9 @@ export const SCENT =
   "Your own earlier turns, those before a compaction included, are one call away: sessions_read() with no arguments reads the turns just before your last checkpoint, verbatim."
 
 export const SEARCH_DESCRIPTION = [
-  "Search past sessions' turns, verbatim: titles, what the user and the assistant said, compaction summaries (and whatever else the host indexes). With query: the best-matching sessions, each with up to 3 snippets, each naming its turn as <host>:ses_…/msg_…; without: a list of sessions, newest first.",
+  "Search past sessions' turns, verbatim. With query: the best-matching sessions, each with up to 3 snippets, each naming its turn as <host>:ses_…/msg_…; without: a list of sessions, newest first.",
   'A subagent searches its own session and its subagents\'; a root also its project\'s, and every project\'s with in: "all". Read a hit with sessions_read({ ref }).',
+  "Found in every session you may read: titles, what the user and the assistant said, compaction summaries, each tool call's one-line summary, the command of a shell turn. Found only in your own session and its subagents': the start (some thousand characters) of each call's whole input and of what calls and shell turns printed. Never found: what a read withholds (keys and tokens, the output of a command that reads .env, the environment or an auth store).",
 ].join("\n\n")
 
 export const READ_DESCRIPTION = [
@@ -168,8 +172,12 @@ export const searchPlan = (caller: SessionNode, within: Option.Option<string>): 
     ),
   )
 
-/** The fork's search input (core tool/plugin/session-search.ts SearchInput). */
-export interface ForkSearchInput {
+/** The fork's search input (core tool/plugin/session-search.ts SearchInput), and what a plugin adds to it. */
+export interface ForkSearchInput extends Partial<Narrowing> {
+  /** Only this session and those below it; a fork without it searches the scope, and `keeps` narrows its answer. */
+  readonly under?: string
+  /** The first page's `among`, given back. */
+  readonly among?: number
   readonly query?: string
   readonly scope?: "project" | "all"
   readonly sessionID?: string
@@ -179,6 +187,17 @@ export interface ForkSearchInput {
   readonly offset?: number
 }
 
+/**
+ * The classes of text a caller's search finds, as the fork's search takes them: `classes` in every session it covers,
+ * those of `extra` in the session `under` names and all below it. The scope rule's grant in one value: a read shows `full` text of a session in the caller's own
+ * family (`access`, `fullFor`), and one-line text of any other.
+ */
+export interface Narrowing {
+  readonly classes: ReadonlyArray<string>
+  readonly extra: ReadonlyArray<{ readonly classes: ReadonlyArray<string>; readonly under: ReadonlyArray<string> }>
+}
+export const narrowingOf = (caller: string): Narrowing => ({ classes: [SAID], extra: [{ classes: [FULL], under: [caller] }] })
+
 /** Whether a plan keeps only the caller's own family of what the fork answers. */
 export const familyOnly = (plan: Plan): boolean => Plan.$is("Project")(plan) && plan.familyOnly
 
@@ -186,10 +205,11 @@ export const familyOnly = (plan: Plan): boolean => Plan.$is("Project")(plan) && 
  * The fork's search input for `plan`. A family search asks the fork for the most it gives (20 hits, 100 sessions
  * listed), since what lies outside the family is dropped after; `trim` then keeps the caller's limit.
  */
-export const forkSearchInput = (plan: Plan, input: SearchInput): ForkSearchInput => {
+export const forkSearchInput = (plan: Plan, input: SearchInput, caller: string): ForkSearchInput => {
   const searching = Option.isSome(Option.fromUndefinedOr(input.query))
   const family = familyOnly(plan)
   const common = {
+    ...narrowingOf(caller),
     query: input.query,
     directory: input.directory,
     offset: input.offset,
@@ -200,7 +220,7 @@ export const forkSearchInput = (plan: Plan, input: SearchInput): ForkSearchInput
   }
   return Plan.$match(plan, {
     Session: ({ sessionID }): ForkSearchInput => ({ ...common, sessionID }),
-    Project: (): ForkSearchInput => ({ ...common, scope: "project" }),
+    Project: (): ForkSearchInput => ({ ...common, scope: "project", ...Bool.match(family, { onTrue: () => ({ under: caller }), onFalse: () => ({}) }) }),
     All: (): ForkSearchInput => ({ ...common, scope: "all" }),
     Refused: (): ForkSearchInput => common,
   })
@@ -395,15 +415,70 @@ export const ForkMatch = Schema.Struct({ messageID: optionalString, type: Schema
 export const ForkSummary = Schema.Struct({ sessionID: Schema.String, title: Schema.String, directory: Schema.String, created: Schema.String, updated: Schema.String, parentID: optionalString })
 export const ForkResult = Schema.Struct({ ...ForkSummary.fields, matches: Schema.Array(ForkMatch) })
 export type ForkResult = typeof ForkResult.Type
-/** The index's state, when the fork's search reports it (a fork ask: it does not yet). */
+/** The index's state, while its build runs or after it failed. */
 export const ForkIndex = Schema.Struct({ status: Schema.String, processed: Schema.Number, total: Schema.Number })
-export const ForkSearch = Schema.Struct({
-  index: Schema.optional(ForkIndex),
-  next: Schema.optional(Schema.NullOr(Schema.Number)),
-  results: Schema.optional(Schema.Array(ForkResult)),
-  sessions: Schema.optional(Schema.Array(ForkSummary)),
-})
-export type ForkSearch = typeof ForkSearch.Type
+
+/**
+ * How the fork matches a query's words. "any": plain words OR'd, or FTS5 syntax (quotes, `*`, AND, OR, NOT).
+ * "every": a turn must hold every word; quotes and `*` as before, AND, OR and NOT ordinary words.
+ */
+export type Matching = "any" | "every"
+
+/** Which plugins' rules decided what the index behind an answer holds, and whether that is still being done (packages/plugin search-index.ts); absent where the host asks no plugin. */
+const Decided = Schema.Struct({ rules: Schema.Record(Schema.String, Schema.String), pending: Schema.Boolean })
+
+const searchStatus = {
+  decided: Schema.optional(Decided),
+  among: Schema.optional(Schema.Number), index: Schema.optional(ForkIndex), partial: Schema.optional(Schema.Boolean), next: Schema.optional(Schema.NullOr(Schema.Number)) }
+/** A search's answer: ranked sessions with their matches. */
+const ForkHits = Schema.Struct({ ...searchStatus, results: Schema.Array(ForkResult) })
+/** A list's answer (no query): sessions, newest first. */
+const ForkList = Schema.Struct({ ...searchStatus, sessions: Schema.Array(ForkSummary) })
+/** The fork's search answer as the wrapper reads it, whichever fork gave it (`readSearch`). */
+export interface ForkSearch extends Schema.Struct.Type<typeof searchStatus> {
+  readonly results?: ReadonlyArray<ForkResult>
+  readonly sessions?: ReadonlyArray<typeof ForkSummary.Type>
+  readonly matching?: Matching
+}
+
+/** The host's search answered in a shape this plugin does not read: a failure, never an empty result. */
+export class ForkSearchUnread extends Data.TaggedError("ForkSearchUnread")<{ readonly message: string }> {}
+
+/** Whether `query` searches; without one, or with a blank one, the fork lists sessions. */
+const searches = (query: Option.Option<string>): boolean => Option.exists(query, (text) => text.trim() !== "")
+
+/** Whether an answer has one `items` field, for a search and a list alike. */
+const isUnified = <A>(output: A): output is A & { readonly items: unknown } => Predicate.hasProperty(output, "items")
+
+/**
+ * The fork's answer to `query` with its rows under `results` (a search) or `sessions` (a list), each row as the fork
+ * gave it. A fork that names both `items` is told by that field; any other answer passes as it is.
+ */
+export const splitAnswer = <A>(query: Option.Option<string>, output: A) => {
+  if (!isUnified(output)) return output
+  const { items, ...rest } = output
+  return Bool.match(searches(query), { onTrue: () => ({ ...rest, results: items }), onFalse: () => ({ ...rest, sessions: items }) })
+}
+
+const decodeHits = Schema.decodeUnknownResult(ForkHits)
+const decodeList = Schema.decodeUnknownResult(ForkList)
+
+/**
+ * The fork's answer to `query`, in either fork's shape. An answer in no shape known here, or with a field of the
+ * wrong type, fails; the failure names the answer's fields and never a value, which may be text a read withholds.
+ */
+export const readSearch = <A>(query: Option.Option<string>, output: A): Result.Result<ForkSearch, ForkSearchUnread> => {
+  const answer = splitAnswer(query, output)
+  const read: Result.Result<ForkSearch, unknown> = Bool.match(searches(query), { onTrue: () => decodeHits(answer), onFalse: () => decodeList(answer) })
+  const matching: Matching = Bool.match(isUnified(output), { onTrue: () => "every", onFalse: () => "any" })
+  return read.pipe(
+    Result.map((search) => ({ ...search, matching })),
+    Result.mapError(() => new ForkSearchUnread({ message: `The host's search answered in a shape this plugin does not read (its fields: ${fieldsOf(output)}).` })),
+  )
+}
+
+const fieldsOf = <A>(output: A): string =>
+  Option.getOrElse(Option.liftPredicate(Object.keys(Object(output)).slice(0, 8).join(", "), (names) => Predicate.isObject(output) && names !== ""), () => "none")
 export const ForkCall = Schema.Struct({ name: Schema.String, status: Schema.String, error: optionalString, input: optionalString, output: optionalString })
 export type ForkCall = typeof ForkCall.Type
 export const ForkMessage = Schema.Struct({
@@ -413,9 +488,10 @@ export const ForkMessage = Schema.Struct({
   text: optionalString,
   calls: Schema.optional(Schema.Array(Schema.Union([Schema.String, ForkCall]))),
 })
-export type ForkMessage = typeof ForkMessage.Type
+/** A turn as the fork read it; `command` is a shell turn's own command, where its text alone does not tell it (`withCommands`). */
+export type ForkMessage = typeof ForkMessage.Type & { readonly command?: string }
 export const ForkRead = Schema.Struct({ session: ForkSummary, older: optionalString, newer: optionalString, messages: Schema.Array(ForkMessage) })
-export type ForkRead = typeof ForkRead.Type
+export type ForkRead = Omit<typeof ForkRead.Type, "messages"> & { readonly messages: ReadonlyArray<ForkMessage> }
 
 // ---------------------------------------------------------------------------------------------------------------
 // What the tools answer
@@ -446,16 +522,21 @@ const SECRET_TOOL = /(?:^|[._-])(?:pool|auth|oauth|login|logout|credentials?|key
 
 /** Text that reads or prints a secrets file or an auth store: its call or shell turn shows no output. */
 export const SECRET_SOURCE =
-  /(?:^|[^\w.])\.env(?:rc)?(?:\.[\w-]+)*(?![\w])|auth\.json|pool-auth|\.netrc|\.npmrc|\.pypirc|\.aws\/credentials|\.docker\/config\.json|\.ssh\/id_|\bopencode2?\s+auth\b|\bgh\s+auth\s+token\b|find-generic-password|\bprintenv\b|^\s*env\s*$/im
+  /(?:^|[^\w.])\.env(?:rc)?(?:\.[\w-]+)*(?![\w])|auth\.json|pool-auth|\.netrc|\.npmrc|\.pypirc|\.aws\/credentials|\.docker\/config\.json|\.ssh\/id_|\bopencode2?\s+auth\b|\bgh\s+auth\s+token\b|find-generic-password|\bprintenv\b|^\s*env\s*(?:$|\\*["'`])|\b(?:command|cmd)\\*["']?\s*:\s*\\*["'`]\s*env\s*(?:$|\\*["'`])/im
 
-/** Whether a call's output is withheld, and why. */
+/** Whether text names a secrets file or an auth store; a line break or tab in it may be as JSON escapes it (`\n`). */
+const readsSecret = (text: string): boolean => SECRET_SOURCE.test(text) || SECRET_SOURCE.test(text.replace(/\\[nrt]/g, "\n"))
+
+/** Whether a call's output is withheld, and why. A user's own shell turn is the tool `shell`, its input the whole command. */
 export const withheldBy = (name: string, input: string): Option.Option<string> =>
   Option.orElse(
     Option.as(Option.liftPredicate(name, (each) => SECRET_TOOL.test(each)), "an auth or pool tool's call"),
-    () => Option.as(Option.liftPredicate(input, (each) => SECRET_SOURCE.test(each)), "it reads a secrets file or an auth store"),
+    () => Option.as(Option.liftPredicate(input, readsSecret), "it reads a secrets file or an auth store"),
   )
 
 const withheld = (why: string) => `[withheld: ${why}]`
+/** Whether a read shows `text` as the note that stands for a withheld one. */
+const isWithheld = (text: string) => /^\[withheld: [^\]]*\]$/.test(text)
 
 /** A run of token characters beside an ellipsis, where the fork cut a text: the head or tail of a secret it split. */
 const CUT_RUN = /[A-Za-z0-9_+=-]{6,}(?=…)|(?<=…)[A-Za-z0-9_+=-]{6,}/g
@@ -502,14 +583,39 @@ const maskDetail = (call: ForkCall): ForkCall =>
 
 const maskCall = (call: string | ForkCall): string | ForkCall => Match.value(call).pipe(Match.when(Predicate.isString, maskSummary), Match.orElse(maskDetail))
 
-/** A shell turn's text, `$ command` then its output: the output goes when the command reads a secret. */
-const maskShell = (text: string): string => {
-  const lines = text.split("\n")
-  const command = Option.getOrElse(Arr.head(lines), () => "")
-  return Option.match(withheldBy("shell", command), {
-    onNone: () => mask(text),
-    onSome: (why) => Bool.match(lines.length > 1, { onFalse: () => mask(command), onTrue: () => `${mask(command)}\n${withheld(why)}` }),
-  })
+/** What the fork writes before a shell turn's command. */
+const PROMPT = "$ "
+
+const isShell = (message: { readonly type: string }): boolean => message.type === "shell"
+
+/** Why a shell turn whose command is `command` (as a read gives it, `$ …`) shows its first line alone; none when it shows whole. */
+const shellWithheld = (command: string): Option.Option<string> => withheldBy("shell", command.slice(PROMPT.length))
+
+/** What shows of a shell turn's text: all of it, or its first line when part of it is withheld (`why`). */
+const shellShown = (text: string, why: Option.Option<string>): string => mask(Bool.match(Option.isSome(why), { onFalse: () => text, onTrue: () => Arr.headNonEmpty(Str.split(text, "\n")) }))
+
+/**
+ * A shell turn's text, `$ command` then its output: its first line alone when the command reads a secret. A full read
+ * does not say where the command ends, so `command` gives it; without it the whole text is judged as the command.
+ */
+const maskShell = (text: string, command: Option.Option<string>): string => {
+  const why = shellWithheld(Option.getOrElse(command, () => text))
+  const shown = shellShown(text, why)
+  return Option.match(Option.filter(why, () => text.includes("\n")), { onNone: () => shown, onSome: (each) => `${shown}\n${withheld(each)}` })
+}
+
+/**
+ * The shell turns of a full read whose text names a secret, in the command or only in what it printed: their command
+ * alone, the read of each turn without full, tells which (`withCommands`).
+ */
+export const unjudged = (read: ForkRead): ReadonlyArray<string> =>
+  read.messages.filter((message) => isShell(message) && Option.exists(Option.fromUndefinedOr(message.text), (text) => Option.isSome(shellWithheld(text)))).map((message) => message.messageID)
+
+/** A full read with the command of each turn in `commands` (their reads without full) beside its text. */
+export const withCommands = (read: ForkRead, commands: ReadonlyArray<ForkRead>): ForkRead => {
+  const byID = new Map(commands.flatMap((each) => each.messages).map((message) => [message.messageID, message.text]))
+  const commandOf = (message: ForkMessage) => Option.match(Option.fromUndefinedOr(byID.get(message.messageID)), { onNone: () => ({}), onSome: (command) => ({ command }) })
+  return { ...read, messages: read.messages.map((message) => ({ ...message, ...commandOf(message) })) }
 }
 
 const maskTurn = (message: ForkMessage, ref: string): Turn => ({
@@ -517,7 +623,7 @@ const maskTurn = (message: ForkMessage, ref: string): Turn => ({
   messageID: message.messageID,
   type: message.type,
   time: message.time,
-  text: mapField(message.text, (text) => Bool.match(message.type === "shell", { onFalse: () => mask(text), onTrue: () => maskShell(text) })),
+  text: mapField(message.text, (text) => Bool.match(isShell(message), { onFalse: () => mask(text), onTrue: () => maskShell(text, Option.fromUndefinedOr(message.command)) })),
   calls: mapField(message.calls, Arr.map(maskCall)),
 })
 
@@ -721,8 +827,17 @@ interface Term {
 
 const OPERATORS = new Set(["and", "or", "not", "near"])
 
-/** The terms of a query, as the fork reads it: plain words OR'd, or FTS5 syntax (quotes, `*`, AND, OR, NOT). */
-export const termsOf = (query: string): ReadonlyArray<Term> => {
+/** The terms of a query that must all match: every word, an operator's name too; `*` ends a word or a quoted phrase as a prefix, and parts words elsewhere. */
+const everyTerm = (query: string): ReadonlyArray<Term> =>
+  foldWord(query)
+    .replaceAll('"*', "*")
+    .replace(/\*+(?=[^\s*])/g, " ")
+    .split(/[^\p{L}\p{N}*]+/u)
+    .filter((word) => word.replaceAll("*", "") !== "")
+    .map((word) => ({ word: word.replaceAll("*", ""), prefix: word.endsWith("*"), negated: false }))
+
+/** The terms of a query, as a fork that matches any of its words reads it (`Matching`). */
+const anyTerm = (query: string): ReadonlyArray<Term> => {
   const pieces = query.split(/\s+/).filter((piece) => piece !== "")
   return pieces.flatMap((piece, at) =>
     foldWord(piece)
@@ -768,16 +883,18 @@ const snippetAt = (text: string, origin: number): string => {
  * does not match what shows. A hit whose match lies only in a withheld output, or in what a read without `full`
  * leaves out, is dropped whole: its presence alone would say the hidden text holds the word. A plain query keeps a
  * hit when one of its words shows; an FTS5 query (AND, NOT, quotes, `*`) only when every word it asks for shows and
- * nothing it negates is hidden from the caller.
+ * nothing it negates is hidden from the caller. On a fork that matches every word (`matching`), a turn with a part
+ * hidden or masked keeps its hit only when every word shows: one that does not is in the hidden part.
  */
-export const hitSnippet = (visible: string, query: string, hidden: boolean): Option.Option<string> => {
+export const hitSnippet = (visible: string, query: string, hidden: boolean, matching: Matching): Option.Option<string> => {
+  const every = matching === "every"
   const { folded, offsets } = foldWithOffsets(visible)
   const tokens = tokensOf(folded)
-  const terms = termsOf(query)
+  const terms = Bool.match(every, { onTrue: () => everyTerm(query), onFalse: () => anyTerm(query) })
   const wanted = terms.filter((term) => !term.negated)
   const firstOf = (term: Term) => Arr.findFirst(tokens, (each) => answers(term)(each.token))
   const found = wanted.flatMap((term) => Option.toArray(firstOf(term)))
-  const strictly = strict(query)
+  const strictly = Bool.match(every, { onTrue: () => hidden || visible.includes(REDACTED), onFalse: () => strict(query) })
   const holds = Bool.match(strictly, {
     onTrue: () => found.length === wanted.length && wanted.length > 0 && (!hidden || terms.every((term) => !term.negated)),
     onFalse: () => found.length > 0,
@@ -799,22 +916,129 @@ const callStrings = (call: string | ForkCall): ReadonlyArray<string> =>
 export const turnText = (turn: Turn): string =>
   [...Option.toArray(Option.fromUndefinedOr(turn.text)), ...listOf(Option.fromUndefinedOr(turn.calls)).flatMap(callStrings)].join("\n")
 
-/** Whether a read leaves part of the fork's turn out for this caller: a withheld output, or a call shown as a summary. */
-const hides = (turn: Turn): boolean => turnText(turn).includes("[withheld: ") || listOf(Option.fromUndefinedOr(turn.calls)).some(Predicate.isString)
+/** A search hit's turn as a read shows it to the caller, and whether that read leaves part of the turn out. */
+export interface HitTurn {
+  readonly turn: Turn
+  readonly hidden: boolean
+}
 
-/** A turn as a read shows it, for a search hit: the same masking, the same withholding, the same `full`. */
-export const hitTurn = (message: ForkMessage, ref: string): Turn => maskTurn(message, ref)
+/**
+ * A search hit's turn from the fork's read of it, with `full` or not: the same masking and withholding as a read. Part
+ * of it is hidden when an output is withheld, when a call shows as its summary, and when a shell turn is read without
+ * `full`: the fork then gives its command alone, with no sign that it has an output.
+ */
+export const hitTurn = (message: ForkMessage, ref: string, full: boolean): HitTurn => {
+  const turn = maskTurn(message, ref)
+  const summarised = listOf(Option.fromUndefinedOr(turn.calls)).some(Predicate.isString) || (isShell(turn) && !full)
+  return { turn, hidden: summarised || turnText(turn).includes("[withheld: ") }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// What the fork's search index holds
+
+/** What every caller who may read a session reads of it: the class of text a search finds in each session it covers. */
+export const SAID = "said"
+/** What only a read with `full` shows beside that: found in the caller's own family alone (`narrowingOf`). */
+export const FULL = "full"
+export const INDEX_CLASSES: ReadonlyArray<string> = [SAID, FULL]
+
+/** A text on its way into the fork's index, as its `INDEX_HOOK` session hook gives it (packages/plugin search-index.ts). */
+export type SearchPart =
+  | { readonly type: "title" | "user" | "text" | "summary"; readonly text: string }
+  | { readonly type: "tool"; readonly name: string; readonly input: string; readonly output: string }
+  | { readonly type: "shell"; readonly input: string; readonly output: string }
+
+/** Text for the index, in one class. */
+export interface Piece {
+  readonly class: string
+  readonly text: string
+}
+/** What the index takes of a part, field by field; what no piece holds stays out of it. */
+export interface Indexed {
+  readonly name?: ReadonlyArray<Piece>
+  readonly text?: ReadonlyArray<Piece>
+  readonly input?: ReadonlyArray<Piece>
+  readonly output?: ReadonlyArray<Piece>
+}
+
+/** The fork's session hook that asks its plugins what the search index holds; a fork without it never calls it. */
+export const INDEX_HOOK = "experimental.search.index"
+
+/** Characters of a call's input in the fork's one-line summary of it (its TOOL_SUMMARY_INPUT). */
+const SUMMARY_INPUT = 120
+
+/** How a summary ends: after a cut input, how much of it is left. */
+const SUMMARY_END = /(?:… \[\d+ more chars\])?\)$/
+
+/** A call's one-line summary as the fork's read gives it. */
+export const callSummary = (name: string, input: string): string => {
+  const end = Bool.match(input.length <= SUMMARY_INPUT, { onTrue: () => input.length, onFalse: () => tokenBounds(input, 0, SUMMARY_INPUT).end })
+  return `${name}(${Bool.match(end === input.length, { onTrue: () => input, onFalse: () => `${input.slice(0, end).trimEnd()}… [${input.length - end} more chars]` })})`
+}
+
+/** The start two texts share, whole words only. */
+const sharedStart = (left: string, right: string): string => {
+  const differs = Option.getOrElse(Arr.findFirstIndex(left.split(""), (char, at) => char !== right.charAt(at)), () => left.length)
+  return left.slice(0, Bool.match(differs === left.length, { onTrue: () => differs, onFalse: () => tokenBounds(left, 0, differs).end }))
+}
+
+/** `said` in the first class and what `shown`, a full read of the same text, adds after the start they share in the second. */
+const pieces = (said: string, shown: string) => {
+  const start = sharedStart(said, shown)
+  return { said: pieceOf(SAID, start), rest: shown.slice(start.length) }
+}
+const pieceOf = (name: string, text: string): ReadonlyArray<Piece> => Arr.filter([{ class: name, text }], (piece) => piece.text.trim() !== "")
+
+/** Of a call: its name, its input as its summary shows it, and what its full read shows beside that. */
+const searchableCall = (name: string, input: string, output: string): Indexed => {
+  const full = maskDetail({ name, status: "", input, output })
+  const summary = callSummary(name, input)
+  const parts = summaryParts(summary)
+  // A summary that shows no input at all, and a full read that shows a note in place of a text, add nothing.
+  const said = Bool.match(Option.isSome(withheldBy(parts.name, parts.input)), { onTrue: () => "", onFalse: () => maskSummary(summary).slice(name.length + 1).replace(SUMMARY_END, "") })
+  const shows = (field: "input" | "output") => Option.getOrElse(Option.filter(Option.fromUndefinedOr(full[field]), (each) => !isWithheld(each)), () => "")
+  const { said: start, rest } = pieces(said, shows("input"))
+  return { name: pieceOf(SAID, name), input: [...start, ...pieceOf(FULL, rest)], output: pieceOf(FULL, shows("output")) }
+}
+
+/** Of a shell turn: its command as a read without full shows it, and what its full read shows after that. */
+const searchableShell = (command: string, output: string): Indexed => {
+  const text = `${PROMPT}${command}`
+  const why = shellWithheld(text)
+  const { said, rest } = pieces(shellShown(text, why), shellShown(`${text}\n${output}`, why))
+  return { input: said.map((piece) => ({ ...piece, text: piece.text.slice(PROMPT.length) })), output: pieceOf(FULL, rest.replace(/^\n/, "")) }
+}
+
+/**
+ * What the index takes of a part of a session, each text in the class of the reads that show it: by the same functions
+ * a read masks with, so a search finds what a read shows its caller. What no read shows is in no class, and stays out.
+ */
+export const searchable = (part: SearchPart): Indexed =>
+  Match.value(part).pipe(
+    Match.when({ type: "tool" }, (call) => searchableCall(call.name, call.input, call.output)),
+    Match.when({ type: "shell" }, (turn) => searchableShell(turn.input, turn.output)),
+    Match.orElse((said) => ({ text: pieceOf(SAID, mask(said.text)) })),
+  )
+
+/** Goes up with any change of the code above that decides a text otherwise (recall-index.test.ts holds what it decides). */
+const INDEX_REVISION = 2
+
+/** The rule's name, as the fork remembers which one its index was built by: another name, and it builds the index again. */
+export const INDEX_RULE = `${INDEX_REVISION}-${Hash.string([SECRET_TOOL, SECRET_SOURCE, CUT_RUN, ...KNOWN, ...CONFIG, TOKEN_RUN, RUN_MIN].map(String).join("\n")) >>> 0}`
+
+/** Whether an answer came from an index that this rule, registered by the plugin `plugin`, decided whole: its hits then stand as they are. */
+export const isDecided = (search: ForkSearch, plugin: string): boolean => Option.exists(Option.fromUndefinedOr(search.decided), ({ rules, pending }) => !pending && rules[plugin] === INDEX_RULE)
 
 /** How a search reaches a hit's turn as a read shows it to the caller; none when it cannot be read. */
-export type TurnOf = (sessionID: string, messageID: string) => Option.Option<Turn>
+export type TurnOf = (sessionID: string, messageID: string) => Option.Option<HitTurn>
 
-const hitOf = (host: string, sessionID: string, query: string, turnOf: TurnOf) => (hit: typeof ForkMatch.Type): ReadonlyArray<typeof Hit.Type> =>
+const hitOf = (host: string, sessionID: string, query: string, turnOf: Option.Option<TurnOf>, matching: Matching) => (hit: typeof ForkMatch.Type): ReadonlyArray<typeof Hit.Type> =>
   Option.toArray(
     Option.map(
-      Option.match(Option.fromUndefinedOr(hit.messageID), {
-        // A title hit: the title shows whole in every answer, so its own snippet stands.
+      Option.match(Option.all([turnOf, Option.fromUndefinedOr(hit.messageID)]), {
+        // The fork cut the snippet from text that a read shows this caller: a title, or a turn's classes as `searchable` gave them.
         onNone: () => Option.some(mask(hit.snippet)),
-        onSome: (messageID) => Option.flatMap(turnOf(sessionID, messageID), (turn) => hitSnippet(turnText(turn), query, hides(turn))),
+        onSome: ([turns, messageID]) => Option.flatMap(turns(sessionID, messageID), ({ turn, hidden }) => hitSnippet(turnText(turn), query, hidden, matching)),
       }),
       (snippet) => ({ ref: refOf(host, sessionID, Option.fromUndefinedOr(hit.messageID)), messageID: hit.messageID, type: hit.type, time: hit.time, snippet }),
     ),
@@ -827,10 +1051,18 @@ export const buildingNote = (index: typeof ForkIndex.Type): Option.Option<string
     `The search index is still being built (${index.processed} of ${index.total} indexed, newest first): these are the hits so far.`,
   )
 
+/** The note a search answers with while it covers only part of what the host holds: the index's progress, or the host's word for it. */
+export const partialNote = (search: ForkSearch): Option.Option<string> =>
+  Option.match(Option.fromUndefinedOr(search.index), {
+    onSome: buildingNote,
+    onNone: () => Option.as(Option.liftPredicate(search.partial === true || search.decided?.pending === true, (partial) => partial), "The search index is not complete: these are the hits so far."),
+  })
+
 /**
  * What a search shows: only the sessions `keep` names, each hit with its reference and a snippet made from its turn
  * as a read shows it (`turnOf`, `hitSnippet`), never the fork's own snippet of text a read withholds; a result
- * left with no hit goes. Capped.
+ * left with no hit goes. With no `turnOf` the fork searched only what `searchable` lets this caller find: each hit and
+ * its own snippet stand. Capped.
  */
 export const searchView = (
   search: ForkSearch,
@@ -840,17 +1072,17 @@ export const searchView = (
     readonly offset: number
     readonly note: Option.Option<string>
     readonly query: string
-    readonly turnOf: TurnOf
+    readonly turnOf: Option.Option<TurnOf>
   },
 ): SearchOutput =>
   capSearch(
     {
-      note: Option.getOrUndefined(Option.orElse(view.note, () => Option.flatMap(Option.fromUndefinedOr(search.index), buildingNote))),
+      note: Option.getOrUndefined(Option.orElse(view.note, () => partialNote(search))),
       next: search.next,
       results: mapField(search.results, (results) =>
         results.flatMap((result) =>
           Arr.filter([result], (each) => view.keep(each.sessionID)).flatMap((each) => {
-            const matches = each.matches.flatMap(hitOf(view.host, each.sessionID, view.query, view.turnOf))
+            const matches = each.matches.flatMap(hitOf(view.host, each.sessionID, view.query, view.turnOf, Option.getOrElse(Option.fromUndefinedOr(search.matching), (): Matching => "any")))
             return Arr.filter([{ ...maskSummaryRow(view.host, each), matches }], () => matches.length > 0)
           }),
         ),
@@ -874,8 +1106,8 @@ export const unitsOf = (plan: Plan, search: ForkSearch): ReadonlyArray<ForkResul
 }
 
 /** A unit as the caller sees it (searchView's rule): none when it is outside the scope or every hit in it is withheld. */
-export const unitView = (unit: ForkResult, view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly query: string; readonly turnOf: TurnOf }): Option.Option<ResultRow> =>
-  Arr.head(listOf(Option.fromUndefinedOr(searchView({ results: [unit] }, { ...view, offset: 0, note: Option.none() }).results)))
+export const unitView = (unit: ForkResult, view: { readonly host: string; readonly keep: (sessionID: string) => boolean; readonly query: string; readonly turnOf: Option.Option<TurnOf>; readonly matching?: Matching }): Option.Option<ResultRow> =>
+  Arr.head(listOf(Option.fromUndefinedOr(searchView({ results: [unit], ...Option.match(Option.fromUndefinedOr(view.matching), { onNone: () => ({}), onSome: (matching) => ({ matching }) }) }, { ...view, offset: 0, note: Option.none() }).results)))
 
 /** One session's row from rows of its own visible matches, best first. */
 export const mergeRows = (rows: Arr.NonEmptyReadonlyArray<ResultRow>): ResultRow => ({ ...Arr.headNonEmpty(rows), matches: rows.flatMap((row) => row.matches) })
@@ -891,7 +1123,7 @@ export const NO_PAGING = "This host's session search does not page: only its bes
  * result) and the cursor to go on from. Over the cap, units drop from the end and the cursor goes back to just after
  * the last one kept, so none is lost to the walk.
  */
-export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: ReadonlyArray<string>): SearchOutput => {
+export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: ReadonlyArray<string>, among: Option.Option<number> = Option.none()): SearchOutput => {
   const build = (count: number): SearchOutput => {
     const rows = walked.taken.slice(0, count).map((taken) => taken.view)
     const results = Bool.match(Plan.$is("Session")(plan), {
@@ -907,7 +1139,7 @@ export const pagedSearch = (plan: Plan, walked: Pages.Walked<ResultRow>, notes: 
     return {
       results,
       ...Option.match(Option.liftPredicate(note, (text) => text.length > 0), { onNone: () => ({}), onSome: (text) => ({ note: text }) }),
-      ...Option.match(rest, { onNone: () => ({}), onSome: (cursor) => ({ cursor: Pages.cursorText(cursor) }) }),
+      ...Option.match(rest, { onNone: () => ({}), onSome: (cursor) => ({ cursor: Pages.cursorText(cursor, among) }) }),
     }
   }
   const fits = Arr.findFirst(Arr.makeBy(walked.taken.length, (index) => walked.taken.length - index), (count) => count === 1 || searchBytes(build(count)) <= CAP_BYTES)

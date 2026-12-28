@@ -32,8 +32,11 @@ import { quietChild } from "./quiet-child.ts"
 import { checkpoint } from "./checkpoint.ts"
 import { checkpointLog } from "./checkpoint-log.ts"
 import { recall } from "./recall.ts"
+import { recallComplete } from "./recall-complete.ts"
 import { recallCost } from "./recall-cost.ts"
+import { recallIndex, recallIndexBuilt } from "./recall-index.ts"
 import { recallSwitch } from "./recall-switch.ts"
+import { recallTwin } from "./recall-twin.ts"
 import { retentionCold } from "./retention-cold.ts"
 import { retentionProjects } from "./retention-projects.ts"
 import { retentionRestarts } from "./retention-restarts.ts"
@@ -48,4 +51,4 @@ import { orchestrateLatency } from "./orchestrate-latency.ts"
 import { askHeldReport } from "./ask-held-report.ts"
 import { shellJobsCut, shellJobsDetached, shellJobsFailed, shellJobsPlain, shellJobsStop } from "./subagent-shell-jobs.ts"
 
-export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, subagentChain, subagentChainProjectBlock, cutCell, psychoHandles, psychoShellWait, kernelPsychoscriptForAll, agyQuiet, agySignedOut, agyHeld, agyHeldNotice, agyRelease, agyBackground, agyWaits, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, agyWidth, poolGoHeld, poolGoKeys, poolAvailable, worthHold, ...GO_VERIFY, quietChild, shellRestartIdleHandoff, shellRestartMidturnHandoff, shellRestartIdleStop, shellRestartMidturnStop, shellRestartMidcallHandoff, shellRestartMidcallStop, nativeRowStuck, lostShell, shellWalk, secondLook, dockFrame, verifyDock, verifyOrigin, orchestrateLatency, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, checkpoint, checkpointLog, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing, reportAfterCancelA3, reportAfterCancelA4, reportAfterCancelB, askHeldReport, shellJobsDetached, shellJobsPlain, shellJobsFailed, shellJobsStop, shellJobsCut]
+export const KEPT: ReadonlyArray<Scenario> = [pluginsLoad, handbackOnce, subagentChain, subagentChainProjectBlock, cutCell, psychoHandles, psychoShellWait, kernelPsychoscriptForAll, agyQuiet, agySignedOut, agyHeld, agyHeldNotice, agyRelease, agyBackground, agyWaits, agyTranscript, agyUnread, agyEndsStop, agyEndsSignal, agyWidth, poolGoHeld, poolGoKeys, poolAvailable, worthHold, ...GO_VERIFY, quietChild, shellRestartIdleHandoff, shellRestartMidturnHandoff, shellRestartIdleStop, shellRestartMidturnStop, shellRestartMidcallHandoff, shellRestartMidcallStop, nativeRowStuck, lostShell, shellWalk, secondLook, dockFrame, verifyDock, verifyOrigin, orchestrateLatency, ledgerMissing, ledgerJournalUnwritable, ledgerJournalCap11005, ledgerJournalCap12000, ledgerRetention, ledgerLostOnce, ledgerChildren, leafReview, recall, recallSwitch, recallCost, recallTwin, recallComplete, recallIndex, recallIndexBuilt, checkpoint, checkpointLog, noticeLeft, noticeJoined, sessionRetention, retentionRestarts, retentionCold, retentionProjects, retentionStepKill, retentionFaultMissing, retentionFaultOld, retentionFaultUnreadable, retentionNoOrigin, retentionKillMissing, journalCapSteps, retentionOffNothing, reportAfterCancelA3, reportAfterCancelA4, reportAfterCancelB, askHeldReport, shellJobsDetached, shellJobsPlain, shellJobsFailed, shellJobsStop, shellJobsCut]

@@ -69,10 +69,11 @@ const call = (r: Random, used: Set<string>, withheld: boolean) => {
 const turn = (r: Random, used: Set<string>, messageID: string) => {
   if (r.next() < 0.3) {
     const withheld = r.next() < 0.5
-    const output = some(r, used)
-    const text = `$ ${Bool.match(withheld, { onTrue: () => "cat .env", onFalse: () => "ls -la" })}\n${output.join(" ")}`
-    const message: Recall.ForkMessage = { messageID, type: "shell", time: "t", text }
-    return { full: message, summary: message, parts: [{ words: output, withheld }] }
+    const [noted, output] = [[fresh(r, used)], some(r, used)]
+    const command = `$ ${Bool.match(withheld, { onTrue: () => "cat .env", onFalse: () => "ls -la" })} # ${noted.join(" ")}`
+    const read = (text: string): Recall.ForkMessage => ({ messageID, type: "shell", time: "t", text })
+    // Without full the fork gives a shell turn's command alone, as if it had no output.
+    return { full: read(`${command}\n${output.join(" ")}`), summary: read(command), parts: [{ words: noted, withheld: false }, { words: output, withheld }] }
   }
   const said = some(r, used)
   const calls = Array.from({ length: 1 + r.int(3) }, () => call(r, used, r.next() < 0.5))
@@ -114,19 +115,26 @@ const forkSearch = (all: ReadonlyArray<Generated>, words: ReadonlyArray<string>)
   }),
 })
 
+/** The stand-in of a fork that matches every word: its hits are the turns whose indexed text holds them all. */
+const forkSearchEvery = (all: ReadonlyArray<Generated>, words: ReadonlyArray<string>): Recall.ForkSearch => {
+  const holding = all.map((session) => ({ ...session, messages: session.messages.filter((message) => words.every((word) => indexed(message.full).includes(word))) }))
+  return { ...forkSearch(holding, words), matching: "every" }
+}
+
 /** A search as the wrapper answers it, each session read with `full` or not as `fullOf` says. */
-const search = (all: ReadonlyArray<Generated>, query: string, words: ReadonlyArray<string>, fullOf: (sessionID: string) => boolean) =>
-  Recall.searchView(forkSearch(all, words), {
+const search = (all: ReadonlyArray<Generated>, query: string, words: ReadonlyArray<string>, fullOf: (sessionID: string) => boolean, fork = forkSearch) =>
+  Recall.searchView(fork(all, words), {
     host: HOST,
     keep: () => true,
     offset: 0,
     note: Option.none(),
     query,
-    turnOf: (sessionID, messageID) =>
+    turnOf: Option.some((sessionID, messageID) =>
       Option.map(
         Arr.findFirst(all.find((session) => session.sessionID === sessionID)?.messages ?? [], (message) => message.full.messageID === messageID),
-        (message) => Recall.hitTurn(Bool.match(fullOf(sessionID), { onTrue: () => message.full, onFalse: () => message.summary }), `${HOST}:${sessionID}/${messageID}`),
+        (message) => Recall.hitTurn(Bool.match(fullOf(sessionID), { onTrue: () => message.full, onFalse: () => message.summary }), `${HOST}:${sessionID}/${messageID}`, fullOf(sessionID)),
       ),
+    ),
   })
 
 /** What a read of one turn shows, with `full` or not. */
@@ -172,6 +180,34 @@ describe("law (A): search withholds what read withholds", () => {
       }
     }
     expect(probes).toBeGreaterThan(2000)
+  })
+
+  test("on a fork that matches every word, a turn whose other word is withheld is no hit, and one that shows both is", () => {
+    let kept = 0
+    let dropped = 0
+    for (let seed = 1; seed <= 120; seed++) {
+      const all = sessions(random(seed))
+      for (const session of all)
+        session.messages.forEach((message, index) => {
+          const words = message.parts.flatMap((part) => part.words)
+          for (const full of [true, false]) {
+            const read = readOf(session, index, full)
+            // Each pair of words once, in one order or the other.
+            const wrong: Array<string> = []
+            for (const [left, right] of words.flatMap((word, at) => words.slice(at).map((other, next) => Bool.match(next % 2 === 0, { onTrue: () => [word, other] as const, onFalse: () => [other, word] as const })))) {
+              // Its words are in no other turn, so only this one is searched.
+              const answer = search([{ ...session, messages: [message] }], `${left} ${right}`, [left, right], () => full, forkSearchEvery)
+              const shows = read.includes(left) && read.includes(right)
+              if ((answer.results ?? []).length > 0 !== shows) wrong.push(`${left} ${right}`)
+              kept += Number(shows)
+              dropped += Number(!shows)
+            }
+            expect(wrong, `seed ${seed}: ${message.full.messageID}, full ${full}`).toEqual([])
+          }
+        })
+    }
+    expect(kept).toBeGreaterThan(500)
+    expect(dropped).toBeGreaterThan(500)
   })
 
   test("a search finds a part's word exactly when a read of its turn shows it, part by part, full on and off", () => {

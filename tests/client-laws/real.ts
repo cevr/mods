@@ -10,10 +10,13 @@
 // cut; `spawn` calls the subagent tool once (a background worker on the
 // `general` agent, whose brief thinks and holds) and then answers `Started.`;
 // `shell` calls the shell tool once, on `printf 'ok\n'`, and then answers `Started.`;
-// a title request answers a title; anything else answers `Done.`.
+// `in parts` streams a text, a thought, the shell call, a thought and a text, and then
+// answers `Started.`; a title request answers a title; anything else answers `Done.`.
+// It speaks Anthropic Messages, whose stream names each block, so a message holds
+// more than one text and one thought.
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
-import { Array as Arr, Config, Effect, FileSystem, Option, Path, Predicate, Schema, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Config, Effect, FileSystem, Match, Option, Path, Predicate, Schema, Stream } from "effect"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { real } from "../../sim-tui/law-server.ts"
 
@@ -22,79 +25,86 @@ const BRIEF = "Worker brief."
 const SHELL = "printf 'ok\\n'"
 const MODEL = { providerID: "sim", id: "sim-model" }
 
-const Content = Schema.Union([Schema.String, Schema.Array(Schema.Struct({ text: Schema.optional(Schema.String) }))])
-// An assistant message that only called a tool has no content.
-const Said = Schema.Union([Content, Schema.Null])
-type Said = typeof Said.Type
-const ChatRequest = Schema.Struct({
+const Content = Schema.Union([Schema.String, Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.optional(Schema.String) }))])
+type Content = typeof Content.Type
+const MessagesRequest = Schema.Struct({
   model: Schema.optional(Schema.String),
-  messages: Schema.optional(Schema.Array(Schema.Struct({ role: Schema.String, content: Schema.optional(Said) }))),
+  system: Schema.optional(Content),
+  messages: Schema.optional(Schema.Array(Schema.Struct({ role: Schema.String, content: Content }))),
 })
-type ChatRequest = typeof ChatRequest.Type
+type MessagesRequest = typeof MessagesRequest.Type
 const Json = Schema.fromJsonString(Schema.Unknown)
 const toJson = Schema.encodeSync(Json)
 const Outcomes = Schema.fromJsonString(Schema.Struct({ outcomes: Schema.Array(Schema.Struct({ name: Schema.String, failures: Schema.Array(Schema.String) })) }))
 const toOutcomes = Schema.encodeSync(Outcomes)
 
-/** A message's text: its string, or its parts' texts. */
-const textOf = (content: Said = ""): string => {
+/** A message's text: its string, or its blocks' texts. */
+const textOf = (content: Content = ""): string => {
   if (Predicate.isString(content)) return content
-  if (!Arr.isArray(content)) return ""
-  return content.map((part) => part.text ?? "").join("")
+  return content.map((block) => block.text ?? "").join("")
 }
 
-/** What the model does for a request: a title, a held stream, the subagent call, or a short answer. */
-const answerOf = (request: ChatRequest) => {
+/** A block of an answer: a text, a thought, or a call. */
+type Block =
+  | { readonly type: "text"; readonly text: string }
+  | { readonly type: "thinking"; readonly thinking: string }
+  | { readonly type: "tool_use"; readonly id: string; readonly name: string; readonly input: { readonly [key: string]: string } }
+const say = (text: string): Block => ({ type: "text", text })
+const think = (thinking: string): Block => ({ type: "thinking", thinking })
+const shell = (id: string): Block => ({ type: "tool_use", id, name: "shell", input: { command: SHELL } })
+
+/** An answer: its blocks, in order, and whether it then holds, never ending. */
+interface Answer {
+  readonly blocks: ReadonlyArray<Block>
+  readonly holds: boolean
+}
+const whole = (...blocks: ReadonlyArray<Block>): Answer => ({ blocks, holds: false })
+
+/** What the model does for a request: a title, a held stream, a call, a message of many parts, or a short answer. */
+const answerOf = (request: MessagesRequest): Answer => {
   const messages = request.messages ?? []
-  const system = messages.filter((message) => message.role === "system").map((message) => textOf(message.content))
-  if (system.join("\n").includes("You name conversations")) return { kind: "say" as const, text: "Law session" }
-  const last = messages.at(-1)
-  if (last?.role === "tool") return { kind: "say" as const, text: "Started." }
+  if (textOf(request.system).includes("You name conversations")) return whole(say("Law session"))
+  const last = messages.at(-1)?.content ?? ""
+  if (!Predicate.isString(last) && last.some((block) => block.type === "tool_result")) return whole(say("Started."))
   const user = textOf(messages.filter((message) => message.role === "user").at(-1)?.content)
-  if (user.includes(BRIEF)) return { kind: "hold" as const, text: "Looking." }
-  if (user.includes("stall")) return { kind: "hold" as const, text: "Working on it" }
-  if (user.includes("spawn")) return { kind: "spawn" as const, text: "" }
-  if (user.includes("shell")) return { kind: "shell" as const, text: "" }
-  return { kind: "say" as const, text: "Done." }
+  if (user.includes(BRIEF)) return { blocks: [say("Looking.")], holds: true }
+  if (user.includes("stall")) return { blocks: [say("Working on it")], holds: true }
+  if (user.includes("spawn")) return whole({ type: "tool_use", id: "call_worker", name: "subagent", input: { agent: "general", description: "Check the parser", prompt: BRIEF } })
+  if (user.includes("in parts")) return whole(say("Looking."), think("A first thought."), shell("call_parts"), think("A second thought."), say("Both done."))
+  if (user.includes("shell")) return whole(shell("call_shell"))
+  return whole(say("Done."))
 }
 
-interface Delta {
-  readonly role?: string
-  readonly content?: string
-  readonly tool_calls?: ReadonlyArray<{ readonly index: number; readonly id: string; readonly type: "function"; readonly function: { readonly name: string; readonly arguments: string } }>
-}
+/** A block as the stream opens it, and the piece that fills it. */
+const openingOf = (block: Block) =>
+  Match.value(block).pipe(
+    Match.discriminatorsExhaustive("type")({
+      text: ({ text }) => ({ start: { type: "text", text: "" }, delta: { type: "text_delta", text } }),
+      thinking: ({ thinking }) => ({ start: { type: "thinking", thinking: "", signature: "law" }, delta: { type: "thinking_delta", thinking } }),
+      tool_use: ({ id, name, input }) => ({ start: { type: "tool_use", id, name, input: {} }, delta: { type: "input_json_delta", partial_json: toJson(input) } }),
+    }),
+  )
 
-/** The answer as OpenAI-compatible stream events. */
-const eventsOf = (answer: ReturnType<typeof answerOf>, model: string, id: string) => {
-  const chunk = (delta: Delta, finish: Option.Option<string>) => ({
-    id,
-    object: "chat.completion.chunk",
-    created: 0,
-    model,
-    choices: [{ index: 0, delta, finish_reason: Option.getOrUndefined(finish) }],
+/** The answer as Anthropic Messages stream events; a held one's last block stays open. */
+const eventsOf = (answer: Answer, model: string, id: string) => {
+  const line = <E extends { readonly type: string }>(event: E) => `event: ${event.type}\ndata: ${toJson(event)}\n\n`
+  const start = line({ type: "message_start", message: { id, type: "message", role: "assistant", model, content: [], usage: { input_tokens: 1_000, output_tokens: 0 } } })
+  const blocks = answer.blocks.flatMap((block, index) => {
+    const { start, delta } = openingOf(block)
+    const stop = Arr.filter([line({ type: "content_block_stop", index })], () => !answer.holds)
+    return [line({ type: "content_block_start", index, content_block: start }), line({ type: "content_block_delta", index, delta }), ...stop]
   })
-  const usage = { id, object: "chat.completion.chunk", created: 0, model, choices: [], usage: { prompt_tokens: 1_000, completion_tokens: 10, total_tokens: 1_010 } }
-  const line = (event: ReturnType<typeof chunk> | typeof usage) => `data: ${toJson(event)}\n\n`
-  const start = line(chunk({ role: "assistant", content: "" }, Option.none()))
-  if (answer.kind === "hold") return { head: [start, line(chunk({ content: answer.text }, Option.none()))], tail: Option.none<ReadonlyArray<string>>() }
-  if (answer.kind === "shell") {
-    const call = { index: 0, id: "call_shell", type: "function" as const, function: { name: "shell", arguments: toJson({ command: SHELL }) } }
-    return { head: [start, line(chunk({ tool_calls: [call] }, Option.none()))], tail: Option.some([line(chunk({}, Option.some("tool_calls"))), line(usage), "data: [DONE]\n\n"]) }
-  }
-  if (answer.kind === "spawn") {
-    const input = { agent: "general", description: "Check the parser", prompt: BRIEF }
-    const call = { index: 0, id: "call_worker", type: "function" as const, function: { name: "subagent", arguments: toJson(input) } }
-    return { head: [start, line(chunk({ tool_calls: [call] }, Option.none()))], tail: Option.some([line(chunk({}, Option.some("tool_calls"))), line(usage), "data: [DONE]\n\n"]) }
-  }
-  return { head: [start, line(chunk({ content: answer.text }, Option.none()))], tail: Option.some([line(chunk({}, Option.some("stop"))), line(usage), "data: [DONE]\n\n"]) }
+  const reason = Bool.match(answer.blocks.some((block) => block.type === "tool_use"), { onTrue: () => "tool_use", onFalse: () => "end_turn" })
+  const end = [line({ type: "message_delta", delta: { stop_reason: reason }, usage: { output_tokens: 10 } }), line({ type: "message_stop" })]
+  return { head: [start, ...blocks], tail: Option.liftPredicate(end, () => !answer.holds) }
 }
 
-/** The scripted model: each chat completion answered as the header says; a held one never ends. */
+/** The scripted model: each request answered as the header says; a held one never ends. */
 const model = (served: { count: number }) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
-    if (request.method !== "POST" || !request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
-    const body = yield* HttpServerRequest.schemaBodyJson(ChatRequest)
+    if (request.method !== "POST" || !request.url.split("?")[0]?.endsWith("/messages")) return HttpServerResponse.text("not found", { status: 404 })
+    const body = yield* HttpServerRequest.schemaBodyJson(MessagesRequest)
     served.count += 1
     const { head, tail } = eventsOf(answerOf(body), body.model ?? "sim", `law${served.count}`)
     const rest = Option.match(tail, { onNone: () => Stream.never, onSome: (lines) => Stream.fromIterable(lines) })
@@ -122,7 +132,7 @@ const run = Effect.gen(function* () {
     providers: {
       sim: {
         name: "Sim",
-        package: "@opencode/ai/providers/openai-compatible",
+        package: "@opencode/ai/providers/anthropic",
         settings: { baseURL: `${origin}/v1`, apiKey: "sim-key" },
         models: { "sim-model": { name: "Sim", capabilities: { tools: true, input: ["text"], output: ["text"] }, limit: { context: 128_000, output: 16_000 } } },
       },

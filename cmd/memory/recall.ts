@@ -6,9 +6,13 @@
  * returns its answer narrowed, masked and capped; a read of a session retention removed says so, and when. With the
  * flag off the fork offers neither tool, and neither does this. After a compaction a session that has sessions_read
  * is told, in one line, that its earlier turns are one call away.
+ *
+ * On a fork that asks its plugins what the session search index holds, this sorts each text into the class of the reads
+ * that show it (Recall.searchable), each search names the classes its caller reads (Recall.narrowingOf), and the hits of
+ * an answer from an index decided so (Recall.isDecided) stand as they are.
  */
 import { Agent, Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Boolean as Bool, Effect, Option, Ref, Result, Schema, Stream } from "effect"
+import { Array as Arr, Boolean as Bool, Effect, Option, Order, Predicate, Ref, Result, Schema, type Scope, Stream } from "effect"
 import * as Recall from "@dotfiles/opencode-memory/recall"
 import * as Pages from "@dotfiles/opencode-memory/recall-pages"
 import * as Retention from "@dotfiles/opencode-memory/retention"
@@ -16,6 +20,9 @@ import * as LogViewScan from "../../mods/log-view/scanner.ts"
 
 type Info = Tool.Info & { readonly id: string }
 type Editor = Parameters<Parameters<Plugin.Context["tool"]["transform"]>[0]>[0]
+
+/** This plugin's id, which the fork names its index rule by. */
+export const PLUGIN_ID = "dotfiles-opencode.memory"
 
 /** The namespace and names of the fork's tools (core tool/plugin/session-search.ts). */
 export const FORK_NAMESPACE = "opencode.session"
@@ -64,16 +71,31 @@ const callerOf = Effect.fn("Recall.callerOf")(function* (ctx: Plugin.Context, id
   return caller.value
 })
 
-const decodeSearch = Schema.decodeUnknownEffect(Recall.ForkSearch)
 const decodeRead = Schema.decodeUnknownEffect(Recall.ForkRead)
 
 /** The fork's search answer, decoded; an answer this wrapper does not read fails the call rather than pass unmasked. */
 const runSearch = (tool: Info, input: Recall.ForkSearchInput, context: Tool.Context) =>
-  tool.execute(input, context).pipe(Effect.flatMap((result) => decodeSearch(result.output).pipe(Effect.mapError(unread))))
+  tool.execute(input, context).pipe(
+    Effect.flatMap((result) => Effect.fromResult(Recall.readSearch(Option.fromUndefinedOr(input.query), result.output))),
+    Effect.mapError((error) => failure(error.message)),
+  )
 
-/** The fork's read answer, decoded. */
+/** The fork's read answer, decoded; a full one with the command of each shell turn that needs it to be judged. */
 const runRead = (tool: Info, input: Recall.ForkReadInput, context: Tool.Context) =>
-  tool.execute(input, context).pipe(Effect.flatMap((result) => decodeRead(result.output).pipe(Effect.mapError(unread))))
+  tool.execute(input, context).pipe(Effect.flatMap(readAnswer), Effect.flatMap(judged(tool, input, context)))
+
+const readAnswer = (result: { readonly output?: unknown }) => decodeRead(result.output).pipe(Effect.mapError(unread))
+
+/** A read with the command of each shell turn that needs it to be judged; one whose command does not read stays withheld. */
+const judged = (tool: Info, input: Recall.ForkReadInput, context: Tool.Context) => (read: Recall.ForkRead) => {
+  const alone = (messageID: string) =>
+    tool.execute({ sessionID: input.sessionID, messageID, direction: "around", limit: 1 }, context).pipe(
+      Effect.flatMap(readAnswer),
+      Effect.map((answer) => [answer]),
+      Effect.catchCause(() => Effect.succeed([])),
+    )
+  return Effect.map(Effect.forEach(Recall.unjudged(read).filter(() => input.full === true), alone, { concurrency: 8 }), (commands) => Recall.withCommands(read, commands.flat()))
+}
 
 const unread = (error: Schema.SchemaError) => failure(`The session tools answered in a form recall does not read: ${error.message}`)
 
@@ -96,7 +118,8 @@ const refuse = (grant: Recall.Grant) => Bool.match(Recall.Grant.$is("Refused")(g
 /**
  * Each kept hit's turn as a read shows it to the caller (the fork's read of that one turn, with `full` as the scope
  * rule grants it), keyed `<session>/<message>`: the search makes its snippets from these, so search and read
- * withhold the same parts. A turn that cannot be read is left out, and its hit with it.
+ * withhold the same parts. A turn that cannot be read is left out, and its hit with it; one the fork answers in a form
+ * recall does not read fails the search.
  */
 const hitTurns = (read: Info, host: string, caller: Recall.SessionNode, answer: Recall.ForkSearch, keep: (sessionID: string) => boolean, grants: ReadonlyMap<string, Recall.Grant>, context: Tool.Context) =>
   Effect.map(
@@ -104,9 +127,13 @@ const hitTurns = (read: Info, host: string, caller: Recall.SessionNode, answer: 
       Option.getOrElse(Option.fromUndefinedOr(answer.results), () => []).filter((result) => keep(result.sessionID)).flatMap((result) => result.matches.flatMap((hit) => Option.toArray(Option.map(Option.fromUndefinedOr(hit.messageID), (messageID) => ({ sessionID: result.sessionID, messageID }))))),
       ({ sessionID, messageID }) => {
         const full = Option.exists(Option.fromUndefinedOr(grants.get(sessionID)), (grant) => Recall.fullFor(grant, true)) || sessionID === caller.id
-        return runRead(read, { sessionID, messageID, direction: "around", limit: 1, full }, context).pipe(
-          Effect.map((answer) => Arr.findFirst(answer.messages, (message) => message.messageID === messageID).pipe(Option.map((message) => [`${sessionID}/${messageID}`, Recall.hitTurn(message, Recall.refOf(host, sessionID, Option.some(messageID)))] as const))),
+        const input: Recall.ForkReadInput = { sessionID, messageID, direction: "around", limit: 1, full }
+        return read.execute(input, context).pipe(
+          Effect.map((result) => Option.some<{ readonly output?: unknown }>(result)),
           Effect.catchCause(() => Effect.succeedNone),
+          Effect.flatMap((ran) => Effect.transposeOption(Option.map(ran, (result) => Effect.flatMap(readAnswer(result), judged(read, input, context))))),
+          Effect.map(Option.flatMap((answer) => Arr.findFirst(answer.messages, (message) => message.messageID === messageID))),
+          Effect.map(Option.map((message) => [`${sessionID}/${messageID}`, Recall.hitTurn(message, Recall.refOf(host, sessionID, Option.some(messageID)), full)] as const)),
         )
       },
       { concurrency: 8 },
@@ -114,20 +141,43 @@ const hitTurns = (read: Info, host: string, caller: Recall.SessionNode, answer: 
     (found) => new Map(found.flatMap(Option.toArray)),
   )
 
+/** A text the fork asks about, and what its index takes of it. */
+type IndexPart = Recall.SearchPart & { readonly index: object }
+
+/** The fork's session hook that asks what the index holds, which not every fork's types name. */
+type IndexHook = (
+  name: string,
+  decide: (event: { readonly parts: ReadonlyArray<IndexPart> }) => Effect.Effect<void>,
+  options: { readonly version: string; readonly classes: ReadonlyArray<string> },
+) => Effect.Effect<unknown, never, Scope.Scope>
+const isIndexHook = (hook: unknown): hook is IndexHook => Predicate.isFunction(hook)
+
+/**
+ * Answers for the fork's search index with `Recall.searchable`. The fork remembers the rule its index was built by, and
+ * until that is this one a search finds nothing and says it is partial. A fork without the hook takes the registration
+ * and never calls it.
+ */
+const decideIndex = (ctx: Plugin.Context) => {
+  const decide = (event: { readonly parts: ReadonlyArray<IndexPart> }) =>
+    Effect.sync(() => {
+      for (const part of event.parts) Object.assign(part.index, Recall.searchable(part))
+    })
+  return Effect.transposeOption(Option.map(Option.liftPredicate<unknown, IndexHook>(ctx.session.hook, isIndexHook), (hook) => hook(Recall.INDEX_HOOK, decide, { version: Recall.INDEX_RULE, classes: Recall.INDEX_CLASSES })))
+}
+
 /** A list of sessions (no query): one fork page, narrowed to what the caller may read. */
-const listSessions = Effect.fn("Recall.listSessions")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, context: Tool.Context) {
-  const answer = yield* runSearch(fork, Recall.forkSearchInput(plan, input), context)
+const listSessions = Effect.fn("Recall.listSessions")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, context: Tool.Context) {
+  const answer = yield* runSearch(fork, Recall.forkSearchInput(plan, input, caller.id), context)
   const ids = Option.getOrElse(Option.fromUndefinedOr(answer.sessions), (): ReadonlyArray<{ readonly sessionID: string }> => []).map((row) => row.sessionID)
   const grants = yield* grantsOf(ctx, idOf, caller, ids, Recall.Plan.$is("All")(plan))
   const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
-  const turns = yield* hitTurns(read, host, caller, answer, keep, grants, context)
   const viewed = Recall.searchView(answer, {
     host,
     keep,
     offset: Option.getOrElse(Option.fromUndefinedOr(input.offset), () => 0),
     note: Option.none(),
     query: "",
-    turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)),
+    turnOf: Option.none(),
   })
   return { output: Recall.trim(viewed, plan, Option.fromUndefinedOr(input.limit)) }
 })
@@ -138,17 +188,27 @@ const PAST_THE_END = 1_000_000
 /**
  * A search: the fork's ranked pages walked (recall-pages.ts) until the caller's page holds `limit` units it may see,
  * the ranking ends, or the walk's bound; each page's hits read as a read shows them, so what a read withholds is
- * never shown nor found by. On a fork that does not page its searches, the one page it gives, and the answer says so.
+ * never shown nor found by. The hits of an answer from a decided index (`Recall.isDecided`) stand: it holds none of that. On a fork that does not page its searches, the one page it gives, and the answer says so.
  */
 const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, read: Info, caller: Recall.SessionNode, plan: Recall.Plan, input: Recall.SearchInput, query: string, context: Tool.Context) {
   const from = yield* Option.match(Option.fromUndefinedOr(input.cursor), {
     onNone: () => Effect.succeed(Pages.START),
     onSome: (text) => Option.match(Pages.parseCursor(text), { onNone: () => failure(`"${text}" is not a cursor sessions_search gave; pass back an answer's cursor as it is.`), onSome: Effect.succeed }),
   })
-  const base = Recall.forkSearchInput(plan, input)
+  const base = Recall.forkSearchInput(plan, input, caller.id)
   const first = yield* Ref.make(Option.none<Recall.ForkSearch>())
+  // Of the fork's last answer, whose hits are judged next: whether its index was decided by this plugin's rule.
+  const decided = yield* Ref.make(false)
+  const partial = yield* Ref.make(Option.none<string>())
+  const ask = (asked: Recall.ForkSearchInput) =>
+    runSearch(fork, asked, context).pipe(
+      Effect.tap((answer) => Ref.set(decided, Recall.isDecided(answer, PLUGIN_ID))),
+      Effect.tap((answer) => Ref.update(partial, Option.orElse(() => Recall.partialNote(answer)))),
+    )
+  const among = yield* Ref.make(Option.flatMap(Option.fromUndefinedOr(input.cursor), Pages.amongOf))
   const page = (offset: number, limit: number) =>
-    runSearch(fork, { ...base, offset, limit }, context).pipe(
+    Effect.flatMap(Ref.get(among), (rows) => ask({ ...base, ...Option.match(rows, { onNone: () => ({}), onSome: (count) => ({ among: count }) }), offset, limit })).pipe(
+      Effect.tap((answer) => Ref.update(among, Option.orElse(() => Option.fromUndefinedOr(answer.among)))),
       Effect.tap((answer) => Ref.update(first, Option.orElse(() => Option.some(answer)))),
       Effect.map((answer) => ({ units: Recall.unitsOf(plan, answer), next: Option.fromNullishOr(answer.next) })),
     )
@@ -156,9 +216,13 @@ const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Conte
     Effect.gen(function* () {
       const grants = yield* grantsOf(ctx, idOf, caller, units.map((unit) => unit.sessionID), Recall.Plan.$is("All")(plan))
       const keep = Recall.keeps(plan, (id) => Option.fromUndefinedOr(grants.get(id)))
-      const turns = yield* hitTurns(read, host, caller, { results: units }, keep, grants, context)
+      const turnOf = yield* Bool.match(yield* Ref.get(decided), {
+        onTrue: () => Effect.succeedNone,
+        onFalse: () => Effect.map(hitTurns(read, host, caller, { results: units }, keep, grants, context), (turns): Option.Option<Recall.TurnOf> => Option.some((sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)))),
+      })
+      const matching = Option.getOrElse(Option.flatMap(yield* Ref.get(first), (answer) => Option.fromUndefinedOr(answer.matching)), (): Recall.Matching => "any")
       return {
-        rows: units.map((unit) => Recall.unitView(unit, { host, keep, query, turnOf: (sessionID, messageID) => Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)) })),
+        rows: units.map((unit) => Recall.unitView(unit, { host, keep, query, matching, turnOf })),
         kept: units.map((unit) => keep(unit.sessionID)),
       }
     })
@@ -166,7 +230,7 @@ const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Conte
   // session's matches by its own ranking; a ranked page's cursor moves over sessions, never inside one).
   const sessionPage = (unit: Recall.ForkResult, offset: number) => {
     const alone = Recall.Plan.Session({ sessionID: unit.sessionID })
-    return Effect.map(runSearch(fork, { ...Recall.forkSearchInput(alone, input), offset, limit: Pages.FORK_PAGE }, context), (answer) => ({ units: Recall.unitsOf(alone, answer), next: Option.fromNullishOr(answer.next) }))
+    return Effect.map(ask({ ...Recall.forkSearchInput(alone, input, caller.id), offset, limit: Pages.FORK_PAGE }), (answer) => ({ units: Recall.unitsOf(alone, answer), next: Option.fromNullishOr(answer.next) }))
   }
   const budget = yield* Ref.make(Pages.MAX_SESSION_PAGES)
   const judge = (units: ReadonlyArray<Recall.ForkResult>) =>
@@ -174,16 +238,16 @@ const searchPages = Effect.fn("Recall.searchPages")(function* (ctx: Plugin.Conte
   const walked = yield* Pages.walk(from, Recall.pageSize(plan, Option.fromUndefinedOr(input.limit)), page, judge)
   const answered = yield* Ref.get(first)
   const units = Option.match(answered, { onNone: () => 0, onSome: (answer) => Recall.unitsOf(plan, answer).length })
-  const unpaged = yield* Bool.match(Pages.mayBeUnpaged(walked, units), {
+  const unpaged = yield* Bool.match(!(yield* Ref.get(decided)) && Pages.mayBeUnpaged(walked, units), {
     onFalse: () => Effect.succeed(false),
     onTrue: () => Effect.map(runSearch(fork, { ...base, offset: PAST_THE_END, limit: 1 }, context), (answer) => Recall.unitsOf(plan, answer).length > 0),
   })
   const notes = [
-    ...Option.toArray(Option.flatMap(Option.flatMap(answered, (answer) => Option.fromUndefinedOr(answer.index)), Recall.buildingNote)),
+    ...Option.toArray(yield* Ref.get(partial)),
     // Beside a visible hit only: on an empty answer it would tell that the word occurs in what was dropped.
     ...Arr.filter([Recall.NO_PAGING], () => unpaged && walked.taken.length > 0),
   ]
-  return { output: Recall.pagedSearch(plan, walked, notes) }
+  return { output: Recall.pagedSearch(plan, walked, notes, yield* Ref.get(among)) }
 })
 
 /** The search tool over the fork's `search`. */
@@ -200,7 +264,7 @@ const searchTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, r
       if (Recall.Plan.$is("Refused")(plan)) return yield* failure(plan.reason)
       if (Recall.Plan.$is("Session")(plan)) yield* refuse(yield* grantFor(ctx, idOf, caller, plan.sessionID, false))
       return yield* Option.match(Option.fromUndefinedOr(input.query), {
-        onNone: () => listSessions(ctx, idOf, host, fork, read, caller, plan, input, context),
+        onNone: () => listSessions(ctx, idOf, host, fork, caller, plan, input, context),
         onSome: (query) => searchPages(ctx, idOf, host, fork, read, caller, plan, input, query, context),
       })
     }),
@@ -296,14 +360,43 @@ const readTool = (ctx: Plugin.Context, idOf: IdOf, host: string, fork: Info, rem
     }),
 })
 
+/** The most pages `narrowed` remembers; the oldest goes first, and its later page may then shift. */
+const MAX_REMEMBERED = 500
+
+const Paged = Schema.Struct({ next: Schema.Number, among: Schema.Number })
+const RawInput = Schema.Record(Schema.String, Schema.Unknown)
+const PageName = Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.Unknown, Schema.Unknown]))
+
+/**
+ * The fork's own search with the classes its caller reads, whatever classes its input names. A model pages it with
+ * `offset` alone, so the rows a page ran over (`among`) are kept in `remembered` and given back with the next page.
+ */
+export const narrowed = (search: Pick<Info, "execute">, remembered: Map<string, number> = new Map()): Info["execute"] => (input, context) => {
+  const fields = Option.match(Schema.decodeUnknownOption(RawInput)(input), { onNone: () => [], onSome: (named) => Object.entries(named) }).filter(([name]) => name !== "among")
+  const query = Arr.sort(fields.filter(([name]) => name !== "offset" && name !== "limit"), Order.mapInput(Order.String, ([name]: readonly [string, unknown]) => name))
+  /** One page of one session's query, by the offset it is asked with. */
+  const page = (at: Option.Option<unknown>) => Schema.encodeUnknownOption(PageName)([context.sessionID, Option.getOrElse(at, () => 0), query])
+  const asked = page(Option.map(Arr.findFirst(fields, ([name]) => name === "offset"), ([, at]) => at))
+  const among = Option.match(Option.flatMap(asked, (name) => Option.fromUndefinedOr(remembered.get(name))), { onNone: () => ({}), onSome: (rows) => ({ among: rows }) })
+  return search.execute({ ...Object.fromEntries(fields), ...Recall.narrowingOf(context.sessionID), ...among }, context).pipe(
+    Effect.tap((result) =>
+      Effect.sync(() => {
+        for (const { next, among: rows } of Option.toArray(Schema.decodeUnknownOption(Paged)(result.output))) for (const name of Option.toArray(page(Option.some(next)))) remembered.set(name, rows)
+        for (const oldest of [...remembered.keys()].slice(0, Math.max(0, remembered.size - MAX_REMEMBERED))) remembered.delete(oldest)
+      }),
+    ),
+  )
+}
+
 /** The fork's tool named `name` in its namespace, as the catalog holds it. */
 const forkTool = (editor: Editor, name: string): Option.Option<Info> =>
   Arr.findFirst(editor.list(), (tool) => tool.name === name && tool.options?.namespace === FORK_NAMESPACE)
 
 /**
  * The plugin-side raw read (row LV-3, mods/log-view/scanner.ts `RAW`): the fork's own read and search, kept behind an
- * RPC between plugins when the catalog loses them, answering the fork's own output, uncut and unmasked, for any
- * session. It is never a tool: no model is offered it, and nothing it answers reaches a model.
+ * RPC between plugins when the catalog loses them, answering the fork's own rows, uncut and unmasked, for any
+ * session: a search's under `results`, a list's under `sessions`, whichever fork answers (Recall.splitAnswer). It is
+ * never a tool: no model is offered it, and nothing it answers reaches a model.
  */
 export const RAW = LogViewScan.RAW
 
@@ -356,8 +449,16 @@ const registerRaw = (ctx: Plugin.Context, held: Held) =>
         Effect.flatMap(rawRun(ctx, held, "read", Option.getOrElse(decodeInput(input), () => ({}))), (ran) =>
           Result.match(ran, { onFailure: (failed) => Effect.fail(context.error(failed.type, failed.message, {})), onSuccess: Effect.succeed }),
         ),
+      // This project's sessions unless the caller says otherwise: with no scope one fork takes this project, another every one.
       sessionSearchRaw: (input, context) =>
-        Effect.flatMap(rawRun(ctx, held, "search", Option.getOrElse(decodeInput(input), () => ({}))), (ran) => Result.match(ran, { onFailure: (failed) => Effect.fail(context.error("read.failed", failed.message, {})), onSuccess: Effect.succeed })),
+        Effect.gen(function* () {
+          const asked = decodeInput(input)
+          const ran = yield* rawRun(ctx, held, "search", { scope: "project", ...Option.getOrElse(asked, () => ({})) })
+          return yield* Result.match(ran, {
+            onFailure: (failed) => Effect.fail(context.error("read.failed", failed.message, {})),
+            onSuccess: (output) => Effect.succeed(Recall.splitAnswer(Option.filter(Option.flatMap(asked, (each) => Option.fromUndefinedOr(each.query)), Predicate.isString), output)),
+          })
+        }),
     })
     .pipe(Effect.orDie)
 
@@ -365,8 +466,12 @@ const registerRaw = (ctx: Plugin.Context, held: Held) =>
 export const register = (ctx: Plugin.Context, idOf: IdOf, host: string, removed: RemovedAt) =>
   Effect.gen(function* () {
     const held: Held = { search: Option.none(), read: Option.none() }
+    yield* decideIndex(ctx)
+    const remembered = new Map<string, number>()
     yield* ctx.tool.transform((editor) => {
-      const search = forkTool(editor, "search")
+      const search = Option.map(forkTool(editor, "search"), (tool): Info => ({ ...tool }))
+      // Whatever takes one of the pair away, the fork's own search never answers a model with more than the caller reads.
+      if (Option.isSome(search)) editor.update(search.value.id, (tool) => Object.assign(tool, { execute: narrowed(search.value, remembered) }))
       const read = forkTool(editor, "read")
       if (Option.isNone(search) || Option.isNone(read)) return
       held.search = search

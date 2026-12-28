@@ -85,8 +85,9 @@ const call = (store: ReadonlyArray<Stored>, plan: Recall.Plan, alone: Option.Opt
       host: HOST,
       keep,
       query: WORD,
-      turnOf: (sessionID: string, messageID: string) =>
-        Option.map(Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)), (message) => Recall.hitTurn(message, Recall.refOf(HOST, sessionID, Option.some(messageID)))),
+      turnOf: Option.some((sessionID: string, messageID: string) =>
+        Option.map(Option.fromUndefinedOr(turns.get(`${sessionID}/${messageID}`)), (message) => Recall.hitTurn(message, Recall.refOf(HOST, sessionID, Option.some(messageID)), true)),
+      ),
     }
     const pageOf = (answer: Recall.ForkSearch, of: Recall.Plan) => ({ units: Recall.unitsOf(of, answer), next: Option.fromNullishOr(answer.next) })
     const budget = yield* Ref.make(Pages.MAX_SESSION_PAGES)
@@ -161,6 +162,20 @@ const visibleHits = (session: Stored) => session.hits.flatMap((hit) => Arr.filte
 const nowhere = (plan: Recall.Plan, alone: Option.Option<string>, limit: number) => Effect.map(call([], plan, alone, limit, Option.none()), (answer) => bytes(answer))
 
 describe("a search's pages", () => {
+  it.effect("a cursor reads back as it was written, with and without the rows of its first page", () =>
+    Effect.sync(() => {
+      const { int } = random(11)
+      for (let n = 0; n < 2_000; n++) {
+        const cursor = { offset: int(3) * Pages.FORK_PAGE + int(2) * int(100_000), taken: int(Pages.FORK_PAGE + 1) }
+        for (const among of [Option.none<number>(), Option.some(int(20_000))]) {
+          const text = Pages.cursorText(cursor, among)
+          expect({ text, cursor: Pages.parseCursor(text), among: Pages.amongOf(text) }).toEqual({ text, cursor: Option.some(cursor), among })
+        }
+      }
+      for (const text of ["", "1", "1.", "1.2.", "1.2.3.4", "-1.2", "1.21", "1.2.x", " 1.2"]) expect(Pages.parseCursor(text)).toEqual(Option.none())
+    }),
+  )
+
   it.effect("answer the sessions in scope with a visible hit, each once with its best visible hits, and no withheld hit", () =>
     Effect.gen(function* () {
       for (let seed = 1; seed <= 300; seed++) {

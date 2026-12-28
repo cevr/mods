@@ -6,10 +6,10 @@
 // 125 whose 3 best hits are .env reads and the rest plain (each read on), and 125 of plain turns. A root searches each
 // word by default and the slowest search is timed; the two withheld-only words answer as a word found nowhere.
 import { Database } from "bun:sqlite"
-import { Array as Arr, Boolean as Bool, Clock, Effect, Option, Schema } from "effect"
+import { Boolean as Bool, Clock, Effect, Option, Schema } from "effect"
 import { cell, context, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
-import { indexVersion } from "./recall.ts"
+import { cloneRow, idLike, indexState, insertAll, type Row, rowOf, rowsOf } from "./recall-store.ts"
 
 /** The word the template turns hold, replaced in each clone. */
 const TEMPLATE = "tplwordz"
@@ -17,33 +17,8 @@ const TEMPLATE = "tplwordz"
 /** The slowest search the bound allows, in ms. */
 const SLOWEST_MS = 10_000
 
-const Row = Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Number, Schema.Null]))
-type Row = typeof Row.Type
-const rowOf = Schema.decodeUnknownSync(Row)
-const rowsOf = Schema.decodeUnknownSync(Schema.Array(Row))
 const countOf = Schema.decodeUnknownSync(Schema.Struct({ n: Schema.Number }))
-const isText = Schema.is(Schema.String)
 const Said = Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.Number, Schema.Number, Schema.String, Schema.Number, Schema.String])))
-
-/** Inserts rows that share their columns, in the same order. */
-const insertAll = (db: Database, table: string, rows: ReadonlyArray<Row>) =>
-  Option.map(Arr.head(rows), (first) => {
-    const columns = Object.keys(first)
-    const insert = db.prepare(`INSERT INTO ${table} (${columns.join(",")}) VALUES (${columns.map(() => "?").join(",")})`)
-    for (const row of rows) insert.run(...Object.values(row))
-  })
-
-/** A clone of `row` with each of `ids` (old to new) replaced in every text column and the template word as `word`. */
-const cloneRow = (row: Row, ids: ReadonlyArray<readonly [string, string]>, word: string): Row =>
-  Object.fromEntries(
-    Object.entries(row).map(([column, value]) => [
-      column,
-      Option.match(Option.liftPredicate(value, isText), { onSome: (text) => ids.reduce((each, [from, to]) => each.replaceAll(from, to), text).replaceAll(TEMPLATE, word), onNone: () => value }),
-    ]),
-  )
-
-/** An id like `template`, its tail made of `n` (same length, so it sorts with the others). */
-const idLike = (template: string, tag: string, n: number) => template.slice(0, template.length - 12) + tag + String(n).padStart(11, "0")
 
 /** Which template turn each of a group's 20 turns clones, and the word it holds. */
 const GROUPS: ReadonlyArray<{ readonly name: string; readonly turn: (index: number) => readonly ["env" | "plain", string] }> = [
@@ -77,14 +52,14 @@ const fillSync = (home: string, template: string) => {
       GROUPS.forEach((group, g) => {
         for (let s = 0; s < 125; s++) {
           const sessionID = idLike(template, group.name, s)
-          insertAll(db, "session_v2", [{ ...cloneRow({ ...sessionRow, slug: `${String(sessionRow.slug)}-${group.name}${s}` }, [[template, sessionID]], ""), parent_id: template }])
+          insertAll(db, "session_v2", [{ ...cloneRow({ ...sessionRow, slug: `${String(sessionRow.slug)}-${group.name}${s}` }, [[template, sessionID]]), parent_id: template }])
           for (let t = 0; t < 20; t++) {
             const [kind, word] = group.turn(t)
             const message = turnOf.get(kind)!
             const messageID = idLike(String(message.id), group.name, (g * 125 + s) * 20 + t)
-            const ids = [[template, sessionID], [String(message.id), messageID]] as const
-            insertAll(db, "session_message", [cloneRow({ ...message, seq: Number(message.seq) + (g * 125 + s) * 20 + t + 1 }, ids, word)])
-            insertAll(db, "session_part", parts.filter((part) => part.message_id === message.id).map((part) => cloneRow(part, ids, word)))
+            const swaps = [[template, sessionID], [String(message.id), messageID], [TEMPLATE, word]] as const
+            insertAll(db, "session_message", [cloneRow({ ...message, seq: Number(message.seq) + (g * 125 + s) * 20 + t + 1 }, swaps)])
+            insertAll(db, "session_part", parts.filter((part) => part.message_id === message.id).map((part) => cloneRow(part, swaps)))
           }
         }
       })
@@ -112,7 +87,7 @@ export const recallCost: Scenario = {
       yield* until(context(server, root), (text) => text.split('"type":"shell"').length - 1 > index && !text.includes('"status":"running"'), 30_000)
     }
     const filled = yield* fill(server.home, root)
-    const version = yield* indexVersion(server.home)
+    const { outputs } = yield* indexState(server.home)
     const code = `(async () => { const out = []; const answers = {}; for (const word of ${quote(WORDS.map((word) => [word.slice(0, -1), word.slice(-1)]))}.map((halves) => halves.join(""))) { const t0 = performance.now(); const r = await tools.sessions_search({ query: word }); answers[word] = JSON.stringify(r); out.push([word, Math.round(performance.now() - t0), (r.results ?? []).length, (r.results ?? []).map((x) => x.matches.length).join(","), answers[word].length, ""]) } return JSON.stringify(out.map((row) => [...row.slice(0, 5), answers[row[0]] === answers["absentword" + "z"] ? "same" : "differs"])) })()`
     const said = Option.getOrElse(yield* cell(server, root, printed("COST", code), "COST", 180_000), () => "[]")
     const rows = Option.getOrElse(Schema.decodeUnknownOption(Said)(said), () => [])
@@ -125,7 +100,7 @@ export const recallCost: Scenario = {
         [filled.turns >= 10_000 && filled.kinds === "env plain", `the store holds ${filled.turns} turns, cloned in ${filled.ms} ms from a .env read and a plain turn (${filled.kinds})`],
         [rows.length === WORDS.length, `each word was searched (${rows.length})`],
         [same("costonlyz") === "same" && same("costtwoz") === "same", `the two words found only in withheld output answer byte for byte as a word found nowhere (${same("costonlyz")}, ${same("costtwoz")})`],
-        [top === Bool.match(version >= 2, { onTrue: () => "5 3,3,3,3,3", onFalse: () => "0 " }), `on a version-2 index (version ${version}; 1 holds no shell output), sessions whose 3 best hits are withheld are found with 3 visible hits each (${top}: sessions, matches)`],
+        [top === Bool.match(outputs, { onTrue: () => "5 3,3,3,3,3", onFalse: () => "0 " }), `on an index that holds shell output (${outputs}; another finds none), sessions whose 3 best hits are withheld are found with 3 visible hits each (${top}: sessions, matches)`],
         [slowest < SLOWEST_MS, `the slowest search took ${slowest} ms (under ${SLOWEST_MS})`],
       ],
       rows.map((row) => `note ${row[0]}: ${row[1]} ms, ${row[2]} sessions, ${row[4]} bytes`),
