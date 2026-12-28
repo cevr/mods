@@ -106,11 +106,11 @@ const storeOf = (template: string, other: string, family: Hide, outside: Hide): 
 }
 
 /** One line a query: how many hits its walks reach in all, and a digest of every walk's pages (sessions' `updated` aside). */
-const askCode = (ids: ReadonlyArray<string>, queries: ReadonlyArray<string>) =>
+const askCode = (ids: ReadonlyArray<string>, scopes: ReadonlyArray<string>, queries: ReadonlyArray<string>) =>
   [
     `(async () => { ${WHOLE} const digest = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619) >>> 0; return h.toString(36) }; const out = [];`,
     `for (const parted of ${textsJson(queries.map(apart))}) { const query = whole(parted); let hits = 0; const seen = [];`,
-    `for (const scope of [{}, { in: "family" }, { in: "all" }, ...${textsJson(ids)}.map((id) => ({ in: id }))]) for (const limit of [1, 3, 20]) { let cursor; let pages = ""; let calls = 0;`,
+    `for (const scope of [{}, ...${textsJson([...scopes, ...ids])}.map((id) => ({ in: id }))]) for (const limit of [1, 3, 20]) { let cursor; let pages = ""; let calls = 0;`,
     `do { const r = await tools.sessions_search({ query, limit, ...scope, ...(cursor ? { cursor } : {}) }).catch((error) => ({ refused: String(error) })); if (r.refused) hits = NaN; pages += JSON.stringify(r).replace(/"updated":"[^"]*"/g, ""); hits += (r.results ?? []).reduce((n, x) => n + x.matches.length, 0); cursor = r.cursor } while (cursor && ++calls < 100);`,
     `seen.push(digest(pages)) } out.push(hits + " " + digest(seen.join(" "))) } return out.join(",") })()`,
   ].join(" ")
@@ -157,12 +157,12 @@ export const recallIndex: Scenario = {
     const wrote = yield* writeSessions(server, template, store)
     const [own, kid] = [idLike(template, "own", 0), idLike(template, "kid", 0)]
     // In a session of its own: each root, and each subagent.
-    const askers = [["a root outside", other, store.map((one) => one.id)], ["the family's root", own, [own, kid, idLike(template, "h", 0)]], ["its subagent", kid, [kid]]] as const
+    const askers = [["a root outside", other, store.map((one) => one.id), ["family", "all"]], ["the family's root", own, [own, kid, idLike(template, "h", 0)], ["family", "all"]], ["its subagent", kid, [kid], ["family"]]] as const
     const ask = (mark: string) =>
-      Effect.forEach(askers, ([, id, ids], n) =>
+      Effect.forEach(askers, ([, id, ids, scopes], n) =>
         // A few queries a cell: a cell has a budget of calls.
         Effect.map(
-          Effect.forEach(Arr.chunksOf(QUERIES, 18), (queries, k) => Effect.map(cell(server, id, printed(`${mark}${n}x${k}x`, askCode(ids, queries)), `${mark}${n}x${k}x`, 180_000), (text) => Option.getOrElse(text, () => "none").split(","))),
+          Effect.forEach(Arr.chunksOf(QUERIES, 18), (queries, k) => Effect.map(cell(server, id, printed(`${mark}${n}x${k}x`, askCode(ids, scopes, queries)), `${mark}${n}x${k}x`, 180_000), (text) => Option.getOrElse(text, () => "none").split(","))),
           Arr.flatten,
         ),
       )
