@@ -82,9 +82,15 @@ const runRead = (tool: Info, input: Recall.ForkReadInput, context: Tool.Context)
 
 const readAnswer = (result: { readonly output?: unknown }) => decodeRead(result.output).pipe(Effect.mapError(unread))
 
+/** A read with the command of each shell turn that needs it to be judged; one whose command does not read stays withheld. */
 const judged = (tool: Info, input: Recall.ForkReadInput, context: Tool.Context) => (read: Recall.ForkRead) => {
-  const alone = (messageID: string) => tool.execute({ sessionID: input.sessionID, messageID, direction: "around", limit: 1 }, context).pipe(Effect.flatMap(readAnswer))
-  return Effect.map(Effect.forEach(Recall.unjudged(read).filter(() => input.full === true), alone, { concurrency: 8 }), (commands) => Recall.withCommands(read, commands))
+  const alone = (messageID: string) =>
+    tool.execute({ sessionID: input.sessionID, messageID, direction: "around", limit: 1 }, context).pipe(
+      Effect.flatMap(readAnswer),
+      Effect.map((answer) => [answer]),
+      Effect.catchCause(() => Effect.succeed([])),
+    )
+  return Effect.map(Effect.forEach(Recall.unjudged(read).filter(() => input.full === true), alone, { concurrency: 8 }), (commands) => Recall.withCommands(read, commands.flat()))
 }
 
 const unread = (error: Schema.SchemaError) => failure(`The session tools answered in a form recall does not read: ${error.message}`)
