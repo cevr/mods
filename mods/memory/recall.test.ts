@@ -190,7 +190,7 @@ describe("masking and the cap", () => {
       const { text, secret } = make(r)
       const cut = r.next() < 0.3
       const read = Recall.readJson(Recall.readView(readHolding(r, text, cut), { host: HOST, own: true, direction: "around", note: Option.none() }))
-      const search = Recall.searchJson(Recall.searchView(searchHolding(r, text, cut), { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "needle", turnOf: turnHolding(holding(r, text, cut)) }))
+      const search = Recall.searchJson(Recall.searchView(searchHolding(r, text, cut), { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "needle", turnOf: Option.some(turnHolding(holding(r, text, cut))) }))
       for (const piece of pieces(secret)) {
         expect(read.includes(piece), `seed ${seed}: ${text} left a read as ${read}`).toBe(false)
         expect(search.includes(piece), `seed ${seed}: ${text} left a search as ${search}`).toBe(false)
@@ -221,7 +221,7 @@ describe("masking and the cap", () => {
         sessionID: `ses_${i}`, title: words(r, r.int(600)), directory: "/w", created: "c", updated: "u",
         matches: Array.from({ length: 3 }, (_, j) => ({ messageID: `msg_${j}`, type: "user", time: "t", snippet: words(r, r.int(600)) })),
       }))
-      const search = Recall.searchView({ results }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "needle", turnOf: turnHolding(words(r, r.int(600))) })
+      const search = Recall.searchView({ results }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "needle", turnOf: Option.some(turnHolding(words(r, r.int(600)))) })
       expect(Recall.bytesOfSearch(search)).toBeLessThanOrEqual(Recall.CAP_BYTES)
       for (const result of search.results ?? []) for (const hit of result.matches) expect(hit.ref).toBe(`${HOST}:${result.sessionID}/${hit.messageID}`)
     }
@@ -251,9 +251,9 @@ describe("masking and the cap", () => {
   })
 
   test("a search while the index is still being built says so, once the fork reports it", () => {
-    const building = Recall.searchView({ index: { status: "building", processed: 10, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "", turnOf: () => Option.none() })
+    const building = Recall.searchView({ index: { status: "building", processed: 10, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "", turnOf: Option.none() })
     expect(building.note).toContain("10 of 40")
-    expect(Recall.searchView({ index: { status: "done", processed: 40, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "", turnOf: () => Option.none() }).note).toBeUndefined()
+    expect(Recall.searchView({ index: { status: "done", processed: 40, total: 40 }, results: [] }, { host: HOST, keep: () => true, offset: 0, note: Option.none(), query: "", turnOf: Option.none() }).note).toBeUndefined()
   })
 
   test("a root's search reaches subagent sessions, its own among them, by default; a list leaves them out unless asked", () => {

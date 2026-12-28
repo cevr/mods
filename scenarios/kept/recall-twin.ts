@@ -10,8 +10,7 @@ import { RAW } from "../../mods/log-view/scanner.ts"
 import { cell, context, printed, prompt, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import type { Server } from "../runner/server.ts"
-import { apart, fillShellOutputs, idLike, opened, templateSession, WHOLE, writeSessions } from "./recall-store.ts"
-import { indexVersion } from "./recall.ts"
+import { apart, fillShellOutputs, idLike, indexState, opened, templateSession, WHOLE, writeSessions } from "./recall-store.ts"
 
 /** A shell turn, and the queries that ask for it. */
 interface Case {
@@ -65,7 +64,7 @@ export const recallTwin: Scenario = {
     yield* until(context(server, asker), (text) => text.split("READY_SAID").length > 2, 30_000)
     const ids = ALL.map((_, index) => idLike(template, "h", index))
     const wrote = yield* writeSessions(server, template, ALL.map(({ command, output }, index) => ({ id: idLike(template, "h", index), agoMs: (index + 1) * 3_600_000, turns: [{ kind: "shell", command, output }] })))
-    const version = yield* indexVersion(server.home)
+    const { version, outputs } = yield* indexState(server.home)
     const asks = asksOf(ids)
     const ask = (mark: string) => Effect.map(cell(server, asker, printed(mark, askCode(asks)), mark, 120_000), (said) => Option.getOrElse(said, () => "none").split(","))
     const first = Option.getOrElse(Arr.head(ids), () => "none")
@@ -79,7 +78,7 @@ export const recallTwin: Scenario = {
     return outcomeOf(
       [
         [wrote && filled === ALL.length, `each shell turn was written, and its output replaced by a filler (${filled})`],
-        [version >= 2 && foundBefore && !foundAfter, `the host's own search tells the two stores apart (index version ${version}; ${foundBefore}, ${foundAfter})`],
+        [version >= 2 && foundBefore === outputs && !foundAfter, `the host's own search tells the two stores apart exactly when its index holds shell output (index version ${version}, ${outputs}; ${foundBefore}, ${foundAfter})`],
         [held.length === asks.length && shown.length > 0 && shown.every((line) => line.startsWith("1 ")), `${held.length} searches of ${asks.length} answered, and a turn that shows both words is found (${shown.join(", ")})`],
         [told.length === 0, `no answer differs between a store and its twin: ${told.length} do (${told.slice(0, 40).join("; ")})`],
       ],

@@ -129,11 +129,12 @@ const search = (all: ReadonlyArray<Generated>, query: string, words: ReadonlyArr
     offset: 0,
     note: Option.none(),
     query,
-    turnOf: (sessionID, messageID) =>
+    turnOf: Option.some((sessionID, messageID) =>
       Option.map(
         Arr.findFirst(all.find((session) => session.sessionID === sessionID)?.messages ?? [], (message) => message.full.messageID === messageID),
         (message) => Recall.hitTurn(Bool.match(fullOf(sessionID), { onTrue: () => message.full, onFalse: () => message.summary }), `${HOST}:${sessionID}/${messageID}`, fullOf(sessionID)),
       ),
+    ),
   })
 
 /** What a read of one turn shows, with `full` or not. */
