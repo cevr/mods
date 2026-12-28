@@ -1,7 +1,7 @@
 // How the recall scenarios write turns into a scratch store: rows cloned from real ones a session of the start wrote (a
 // user's message, a shell turn, an assistant's text and call), so the fork's own triggers index them as any other.
 import { Database } from "bun:sqlite"
-import { Array as Arr, Boolean as Bool, Effect, Option, Schema } from "effect"
+import { Array as Arr, Effect, Option, Schema } from "effect"
 import { cell, context, printed, session, until } from "../runner/drive.ts"
 import type { Server } from "../runner/server.ts"
 
