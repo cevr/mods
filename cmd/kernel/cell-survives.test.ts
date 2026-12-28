@@ -2,16 +2,14 @@
 // @reads-reason computed read at mods/kernel/worker/workers.ts: the process workers ./server.ts imports run the psychoscript worker
 // How a cell that runs on is stopped, cancelled or lost (mods/kernel/CELL-OUTLIVES-TURN.md (d), (e)), beside the laws of
 // cell-outlives-turn.test.ts: through the kernel tool on a real Bun worker, the wakes' registry stood in.
-import { existsSync } from "node:fs"
-import { join } from "node:path"
 import { describe, expect, test } from "bun:test"
 import { it } from "effect-bun-test"
 import { Array as Arr, Clock, Deferred, Effect, Fiber, Formatter, Option, Schema } from "effect"
 import { lostWords } from "@dotfiles/opencode-kernel/cell-line"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import * as Handles from "@dotfiles/opencode-wake/handle"
-import { type Listed, standInRegistry, start, toolFailure } from "./host.fixture.ts"
-import { heldClock, outlasting, stayedAway, until } from "./held-clock.fixture.ts"
+import { fileThere, type Listed, standInRegistry, start, toolFailure } from "./host.fixture.ts"
+import { heldClock, outlasting, stayedAway, until, untilEffect } from "./held-clock.fixture.ts"
 
 interface Settled { readonly id: string; readonly outcome: string; readonly value?: Json }
 interface Lined { readonly id: string; readonly line: number; readonly call?: string }
@@ -74,9 +72,9 @@ const kernelOf = (refused: ReadonlyArray<number> = []) =>
         const before = slows()
         return outlasting(held, WAIT_MS, () => slows() > before, read(code))
       })
-    const mine = join(work, "computes")
+    const mine = `${work}/computes`
     /** A line that computes for ever, and whether it does. */
-    const busy = { line: `require("node:fs").writeFileSync(${Formatter.formatJson(mine)}, ""); for (;;) {}`, runs: () => existsSync(mine) }
+    const busy = { line: `require("node:fs").writeFileSync(${Formatter.formatJson(mine)}, ""); for (;;) {}`, runs: fileThere(mine) }
     return { held, busy, runsOn, readings: inner.readings, read, rest: () => void (resting = true), deleteSession: (session: string) => onHeld(deleteSession(session)), settles, lines, log, release: (name: string) => Deferred.succeed(gate(name), void 0) }
   })
 
@@ -161,7 +159,7 @@ describe("how a cell that runs on ends early", () => {
       const { runsOn, read, release, log, settles, busy, held } = yield* kernelOf()
       yield* runsOn(REST)
       const open = yield* Effect.forkChild(read(busy.line))
-      yield* until(busy.runs)
+      yield* untilEffect(busy.runs)
       const stopping = yield* Effect.forkChild(Fiber.interrupt(open))
       yield* held.spend(GRACE_MS)
       yield* Fiber.join(stopping)
@@ -179,7 +177,7 @@ describe("how a cell that runs on ends early", () => {
       const waiting = cellOf(yield* runsOn(REST))
       const busy = cellOf(yield* runsOn(`await tools.slow({ name: 'c' })\n${line}\n'never'`))
       yield* release("c")
-      yield* until(runs)
+      yield* untilEffect(runs)
       yield* held.spend(COMPUTE_MS)
       yield* held.spend(GRACE_MS)
       yield* until(() => settles.length === 1)

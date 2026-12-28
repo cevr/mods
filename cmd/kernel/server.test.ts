@@ -27,7 +27,7 @@ import { Options, settled } from "./server.ts"
 import { hangGuard } from "../../tests/hang-guard.ts"
 import { localTestProcess, parentEnv } from "../../tests/scratch.ts"
 
-import { onHeldClock, outlasting, spending, until, untilEffect } from "./held-clock.fixture.ts"
+import { ended, onHeldClock, outlasting, spending, until, untilEffect } from "./held-clock.fixture.ts"
 import { keptScratch, type Listed, type Runtime, standInRegistry, start, storedKeys } from "./host.fixture.ts"
 
 /** A stored value's bytes, as the host's storage keeps it: its JSON text. */
@@ -196,7 +196,7 @@ describe("the kernel tool", () => {
           yield* call("let kept = 1")
           // The kernel's time passes the compute limit, not the wait, while the cell rests on its timer.
           const waiting = yield* Effect.forkChild(call("await new Promise((r) => setTimeout(() => r(1), 1_000)); 'rang'"))
-          yield* until(() => held.sleeps(3_000) || waiting.pollUnsafe() !== undefined)
+          yield* until(() => held.sleeps(3_000) || ended(waiting))
           yield* held.move(2_000)
           expect(yield* Fiber.join(waiting)).toBe("rang")
           const cut = yield* outlasting(held, 3_000, () => true, call("await new Promise((r) => setTimeout(() => r(1), 60_000)); 'never'"))

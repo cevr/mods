@@ -1,6 +1,8 @@
 // A psychoscript kernel whose workers are stopped under the cells that run on, for the laws of a parked cell
 // (cell-parks.test.ts, cell-parks-stopped-start.test.ts): the kernel tool on real workers, the wakes' registry stood in.
 import { Array as Arr, Clock, Deferred, Effect, Formatter, Option, Schema } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { BunServices } from "@effect/platform-bun"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
 import type { Workers } from "@dotfiles/opencode-kernel/service"
 import { KernelSessionId } from "@dotfiles/opencode-kernel/session"
@@ -109,7 +111,7 @@ export const kernelOf = (options: { readonly idleMs?: number } = {}) =>
       stop: workers((made) => made.stop(SESSION)),
       release: (name: string) => Deferred.succeed(gate(name), void 0),
       /** A crash of the session's worker, by no cell of it. */
-      crash: Effect.sync(killWorkers),
+      crash: killWorkers,
       read,
       /** Runs a cell that comes to stand in a `slow` call, and spends its wait there: its answer so far, the cell running on. */
       runsOn: (code: string) =>
@@ -121,10 +123,14 @@ export const kernelOf = (options: { readonly idleMs?: number } = {}) =>
   })
 
 /** Ends the psychoscript workers this process started, as a crash does. */
-const killWorkers = () => {
-  const found = Bun.spawnSync(["pgrep", "-P", String(process.pid), "-f", "psycho-program"]).stdout.toString().split("\n").filter((pid) => pid !== "")
-  for (const pid of found) process.kill(Number(pid), "SIGKILL")
-}
+const killWorkers = ChildProcessSpawner.ChildProcessSpawner.pipe(
+  Effect.flatMap((spawner) => spawner.string(ChildProcess.make("pgrep", ["-P", String(process.pid), "-f", "psycho-program"], { forceKillAfter: "5 seconds" }))),
+  Effect.provide(BunServices.layer),
+  Effect.orDie,
+  Effect.map((found) => {
+    for (const pid of found.split("\n").filter((line) => line !== "")) process.kill(Number(pid), "SIGKILL")
+  }),
+)
 
 export const cellOf = (answer: string) => Option.getOrElse(Arr.head([...answer.matchAll(/cont_\w+/g)].map(([id]) => id)), () => "")
 export const saidOf = (each: Option.Option<Settled>) => Formatter.formatJson(Option.getOrUndefined(Option.map(each, (settled) => settled.value)))

@@ -4,13 +4,11 @@
 // through the kernel tool: the plugin's composition root on a real worker of each engine, the wakes' registry stood in.
 // Every order is the test's: a slow call answers when the test releases it, and each bound of the kernel ends when the
 // test spends it (held-clock.fixture.ts). cell-laws.ts says which laws are owed and what each fails with.
-import { existsSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
 import { describe } from "bun:test"
 import { Array as Arr, Clock, Deferred, Effect, Exit, Fiber, Formatter, Option, Schema, Scope } from "effect"
 import type { Json } from "@dotfiles/opencode-kernel/frame"
-import { type Extra, keptScratch, type Listed, type Registry, standInRegistry, start, type World } from "./host.fixture.ts"
-import { type HeldClock, heldClock, outlasting, stayedAway, until } from "./held-clock.fixture.ts"
+import { type Extra, fileThere, keptScratch, type Listed, makeFile, type Registry, standInRegistry, start, type World } from "./host.fixture.ts"
+import { type HeldClock, heldClock, outlasting, stayedAway, until, untilEffect } from "./held-clock.fixture.ts"
 import { lawOn, must } from "./cell-laws.ts"
 
 /** The waiting bound of these kernels: a call held longer outlasts it. */
@@ -238,15 +236,15 @@ describe.each(ENGINES)("a cell that outlives its turn (%s)", (engine) => {
       Effect.gen(function* () {
         const { call, runsOn, held, work, release, log, settles } = yield* kernelOf({ ...OPTIONS, timeoutMs: COMPUTE_MS })
         // Each spin computes until the test ends it, and says that it does: its compute is the time the test passes meanwhile.
-        const at = (file: string) => join(work, file)
+        const at = (file: string) => `${work}/${file}`
         yield* call(`import * as files from "node:fs"\nfunction spin(name) { files.writeFileSync(${Formatter.formatJson(`${work}/`)} + name, ""); while (!files.existsSync(${Formatter.formatJson(`${work}/`)} + name + ".end")) {} }`)
         const answering = yield* Effect.forkChild(runsOn("spin('one')\nawait tools.slow({ name: 'a' })\nspin('two')\nawait tools.mark({ name: 'past' })"))
-        yield* until(() => existsSync(at("one")))
+        yield* untilEffect(fileThere(at("one")))
         yield* held.move(SPIN_MS)
-        writeFileSync(at("one.end"), "")
+        yield* makeFile(at("one.end"))
         yield* Fiber.join(answering)
         yield* release("a")
-        yield* until(() => existsSync(at("two")))
+        yield* untilEffect(fileThere(at("two")))
         yield* held.move(SPIN_MS)
         // Bun's worker cannot hear its stop while it computes: it is ended once its grace is over.
         if (engine === "bun") yield* held.spend(GRACE_MS)

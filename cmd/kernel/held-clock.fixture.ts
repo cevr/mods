@@ -71,11 +71,13 @@ export const heldClock: Effect.Effect<HeldClock> = Effect.sync(() => {
   const moveTo = (time: number) =>
     Effect.gen(function* () {
       for (;;) {
-        const due = sleeps.filter((sleep) => sleep.due <= time).toSorted((left, right) => left.due - right.due)[0]
-        if (due === undefined) break
-        now = Math.max(now, due.due)
-        drop(due)
-        due.wake()
+        const due = sleeps.filter((sleep) => sleep.due <= time).toSorted((left, right) => left.due - right.due).slice(0, 1)
+        if (due.length === 0) break
+        for (const sleep of due) {
+          now = Math.max(now, sleep.due)
+          drop(sleep)
+          sleep.wake()
+        }
         yield* settled
       }
       now = Math.max(now, time)
@@ -96,12 +98,15 @@ export const heldClock: Effect.Effect<HeldClock> = Effect.sync(() => {
   }
 })
 
+/** Whether a forked effect has ended. */
+export const ended = <A, E>(running: Fiber.Fiber<A, E>) => Option.isSome(Option.fromUndefinedOr(running.pollUnsafe()))
+
 /** Runs `work` to its end, spending each bound of exactly `ms` it comes to meanwhile. */
 export const spending = <A, E, R>(held: HeldClock, ms: number, work: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const running = yield* Effect.forkChild(work)
-    const over = () => running.pollUnsafe() !== undefined
-    yield* Effect.whileLoop({ while: () => !over(), body: () => held.spend(ms, over), step: () => undefined })
+    const over = () => ended(running)
+    yield* Effect.whileLoop({ while: () => !over(), body: () => held.spend(ms, over), step: () => {} })
     return yield* Fiber.join(running)
   })
 
@@ -116,7 +121,7 @@ export const onHeldClock = <A, E, R>(body: (held: HeldClock) => Effect.Effect<A,
 export const outlasting = <A, E, R>(held: HeldClock, ms: number, waits: () => boolean, answering: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const running = yield* Effect.forkChild(answering)
-    const answered = () => running.pollUnsafe() !== undefined
+    const answered = () => ended(running)
     yield* until(() => waits() || answered())
     yield* held.spend(ms, answered)
     return yield* Fiber.join(running)
