@@ -11,10 +11,13 @@
 // change none: they add no test to `affected` but the `@reads all` tests and those that load them. Changed code anywhere (scenarios/ and tests/ included) still runs the
 // `--changed` run, which finds the tests importing it, and typechecks the root project, which checks it or imports it.
 // A package.json change is its package's. effect-debt.json runs the debt ratchet.
-// The acceptance tests a change owes are named in the tests leg's note (`owedAccepts`): each changed one, and each whose
-// relative imports reach a changed file (scripts/reach.ts `importReach`), as tests/cli-tree.test.ts reaches
-// mods/update/trees.ts, the registry of plain-Bun commands.
-// The run after the land (`gate.ts --deep`) runs every test and every repo law, and a red is reported, not a block.
+// The acceptance tests a change owes (`owedAccepts`) run as a leg: each changed one, and each whose relative imports
+// reach a changed file (scripts/reach.ts `importReach`), as tests/cli-tree.test.ts reaches mods/update/trees.ts, the
+// registry of plain-Bun commands.
+// A change to what a host installs (`installed`) also runs on the pair a host would get (scenarios/runner/pair.ts): the
+// install rehearsal makes it as the update does, the release build and its plugin tree, and the kept scenarios the
+// change reaches boot it. The gate adds the lines no change selects: every other test, the repo laws and the owed
+// acceptance files. Nothing verifies after the land.
 import { Array as Arr, Option, Schema } from "effect"
 import { ALL_READS, readMatcher } from "./read-declarations.ts"
 
@@ -37,7 +40,18 @@ export interface Repo {
   readonly loads: (test: string) => Pick<ReadonlySet<string>, "has">
   readonly accepts: ReadonlyArray<string>
   readonly reaches: (accept: string) => ReadonlySet<string>
+  /** Whether an acceptance test reads a file any way it can: by import, by path, as a plugin or as a command. */
+  readonly drives?: (accept: string, file: string) => boolean
+  /** The files the install itself runs outside the packages: scripts/daily.ts and what it imports. */
+  readonly stages?: Pick<ReadonlySet<string>, "has">
 }
+
+/** A package's files no host loads: its tests, benches and fixtures, its specs, and its prose but a skill it ships. */
+const UNLOADED = /(?:\.(?:test|bench|fixture)\.tsx?|\.tla|\.cfg|(?<!(?:^|\/)SKILL)\.md)$/
+
+/** Whether a host's install holds `file` and runs it: a package's own code, what the install runs, or what it resolves with. */
+export const installed = (repo: Repo, file: string): boolean =>
+  (/^(?:mods|cmd|decider)\//.test(file) && !UNLOADED.test(file)) || file === "package.json" || file === "bun.lock" || file.startsWith("patches/") || (repo.stages?.has(file) ?? false)
 
 /**
  * The acceptance tests a change owes (`bun run accept` runs them, the merge check names them): each changed one, and
@@ -109,13 +123,32 @@ export const affected = (repo: Repo, changed: ReadonlyArray<string>): ReadonlyAr
   return repo.tests.filter((test) => old.has(test) || reads(test)).toSorted()
 }
 
-/** The test files a Bun junit report (`bun test --reporter=junit`) says failed, from the repository's root, sorted. */
-export const failedFiles = (xml: string): ReadonlyArray<string> =>
+/** The changed paths a test reads, as the selection reads it: those whose change alone selects it, and itself; when there are none, those of its own package. */
+export const readBy = (repo: Repo, changed: ReadonlyArray<string>, test: string): ReadonlyArray<string> => {
+  const alone = { ...repo, tests: [test] }
+  const home = packageOf(repo.packages, test)
+  return Arr.match(changed.filter((file) => file === test || affected(alone, [file]).length > 0), {
+    onEmpty: () => changed.filter((file) => Option.exists(packageOf(repo.packages, file), (dir) => Option.contains(home, dir))),
+    onNonEmpty: (some) => some,
+  })
+}
+
+/** The changed paths an acceptance test reads. */
+export const drivenBy = (repo: Repo, changed: ReadonlyArray<string>, accept: string): ReadonlyArray<string> =>
+  changed.filter((file) => file === accept || repo.reaches(accept).has(file) || (repo.drives?.(accept, file) ?? false))
+
+/** The test files a Bun junit report (`bun test --reporter=junit`) names, from the repository's root, sorted. */
+export const reportedFiles = (xml: string): ReadonlyArray<string> => suiteFiles(xml, () => true)
+
+/** The test files a Bun junit report says failed, from the repository's root, sorted. */
+export const failedFiles = (xml: string): ReadonlyArray<string> => suiteFiles(xml, (failures) => failures > 0)
+
+const suiteFiles = (xml: string, keep: (failures: number) => boolean): ReadonlyArray<string> =>
   [...new Set([...xml.matchAll(/<testsuite\b([^>]*)>/g)].flatMap((match) => {
     const attrs = String(match[1])
     const count = (name: string) => Number(Option.getOrElse(Option.fromNullishOr(new RegExp(`\\b${name}="(\\d+)"`).exec(attrs)), () => ["", "0"])[1])
     const file = Option.map(Option.fromNullishOr(/\bfile="([^"]+)"/.exec(attrs)), (found) => String(found[1]).replace(/^\.\//, ""))
-    return Option.toArray(Option.filter(file, () => count("failures") + count("errors") > 0))
+    return Option.toArray(Option.filter(file, () => keep(count("failures") + count("errors"))))
   }))].toSorted()
 
 /** A deep run's outcome at a commit: `gate.ts --deep` writes one after each land, the merge check reads its base's. */
@@ -156,6 +189,12 @@ export interface LegSpec {
   readonly name: string
   readonly argv: ReadonlyArray<string>
   readonly note: string
+  /** The changed paths the leg reads, what a red one is laid to when it names nothing finer. */
+  readonly reads?: ReadonlyArray<string>
+  /** The leg this one runs on the outcome of: when that one is red, this one is not run. */
+  readonly needs?: string
+  /** The units whose law the leg is. */
+  readonly units?: ReadonlyArray<string>
 }
 
 /** What the legs need from the host. */
@@ -167,7 +206,21 @@ export interface Tools {
   /** The projects with a tsconfig.json, by folder (the root's is "."). */
   readonly projects: ReadonlyArray<string>
   readonly exists: (file: string) => boolean
+  /** The fork checkout the pair is built from (OPENCODE_DEV). */
+  readonly fork?: string
+  /** The folder the legs write their typed reports to, which a red leg's paths are read from. */
+  readonly reports?: string
 }
+
+/** The legs that run one after another, in this order; the others run at once before them. */
+export const INSTALL = "install"
+export const SERIAL: ReadonlyArray<string> = ["tests", "accept", INSTALL, "scenarios"]
+
+/** The reports each leg writes in the folder `Tools.reports`. */
+export const REPORTS = { tests: ["tests-0.xml", "tests-1.xml"], deep: ["deep-tests.xml", "deep-laws.xml"], accept: "accept.json", owed: "owed.json", scenarios: "scenarios" } as const
+
+/** A file that says what a project is compiled with. */
+export const MANIFEST = /(?:^|\/)(?:package\.json|tsconfig\.json|bun\.lock)$/
 
 const skipped = (name: string, note: string): LegSpec => ({ name, argv: ["true"], note })
 
@@ -185,22 +238,35 @@ export const mergeLegs = (base: string, changed: ReadonlyArray<string>, repo: Re
   const tests = affected(repo, changed).filter(tools.exists)
   const lint = Arr.match(sources, {
     onEmpty: () => skipped("lint", "no changed source"),
-    onNonEmpty: (files) => ({ name: "lint", argv: [tools.oxlint, "--quiet", ...files.map((file) => `./${file}`)], note: `${files.length} changed files` }),
+    onNonEmpty: (files) => ({ name: "lint", argv: [tools.oxlint, "--quiet", ...files.map((file) => `./${file}`)], note: `${files.length} changed files`, reads: files }),
   })
   const debt = Arr.match([...sources, ...changed.filter((file) => file === "effect-debt.json")], {
     onEmpty: () => skipped("debt", "no changed source"),
-    onNonEmpty: () => ({ name: "debt", argv: [tools.bun, "scripts/effect-debt.ts", "--check", "--since", base], note: "changed files" }),
+    onNonEmpty: () => ({ name: "debt", argv: [tools.bun, "scripts/effect-debt.ts", "--check", "--since", base], note: "changed files", reads: changed.filter((file) => code.includes(file) || file === "effect-debt.json") }),
   })
-  // The acceptance tests (tests/) are `bun run accept`'s: the land names those the change owes, so it is seen that accept owes them.
-  const owed = Arr.match(owedAccepts(repo, changed), { onEmpty: () => "", onNonEmpty: (some) => `; accept owes ${some.join(" ")}` })
+  const inInstall = changed.filter((file) => installed(repo, file))
+  const reported = (flag: string, name: string) => Option.toArray(Option.fromUndefinedOr(tools.reports)).flatMap((dir) => [flag, `${dir}/${name}`.replace(/\/$/, "")])
   const types = Arr.match(projects, {
     onEmpty: () => skipped("types", "no changed code"),
-    onNonEmpty: (some) => ({ name: "types", argv: [...tools.typecheck(some), "--no-pretty"], note: `${some.length} projects` }),
+    onNonEmpty: (some) => ({ name: "types", argv: [...tools.typecheck(some), "--no-pretty"], note: `${some.length} projects`, reads: changed.filter((file) => code.includes(file) || MANIFEST.test(file)) }),
   })
   // Code outside the packages (scenarios/, tests/) is still what tests import: `--changed` finds them.
   const run = Arr.match([...own, ...code, ...tests], {
-    onEmpty: () => skipped("tests", `no changed package or code${owed}`),
-    onNonEmpty: () => ({ name: "tests", argv: [tools.bun, "scripts/gate.ts", "--tests", base, ...tests], note: `--changed=${base} + ${tests.length} affected${owed}` }),
+    onEmpty: () => skipped("tests", "no changed package or code"),
+    onNonEmpty: () => ({ name: "tests", argv: [tools.bun, "scripts/gate.ts", ...reported("--reports", ""), "--tests", base, ...tests], note: `--changed=${base} + ${tests.length} affected` }),
   })
-  return [lint, debt, types, run]
+  const accepts = owedAccepts(repo, changed)
+  const accept = Arr.match([...accepts, ...inInstall], {
+    onEmpty: () => [],
+    onNonEmpty: () => [{ name: "accept", argv: [tools.bun, "scripts/accept.ts", "--land", base, ...reported("--json", REPORTS.accept)], note: `the change reaches ${[accepts.join(" "), "no acceptance test by import"].find(Boolean)}` }],
+  })
+  const scenarios = [tools.bun, "scenarios/run.ts", "--fork", tools.fork ?? "OPENCODE_DEV-is-not-set"]
+  const pair = Arr.match(inInstall, {
+    onEmpty: () => [],
+    onNonEmpty: (reads) => [
+      { name: INSTALL, argv: [...scenarios, "--prewarm"], note: "the release build and its plugin tree, made as the update makes them", reads },
+      { name: "scenarios", argv: [...scenarios, "--changed", `${base}..HEAD`, ...reported("--run", REPORTS.scenarios)], note: "the kept scenarios the change reaches, on that pair", reads, needs: INSTALL },
+    ],
+  })
+  return [lint, debt, types, run, ...accept, ...pair]
 }

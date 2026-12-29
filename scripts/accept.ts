@@ -19,7 +19,8 @@
 //   files that bound a time (`// accept: one at a time`) stay owed, `waits for a
 //   settled host`, unless `--settled` is given. A file that fails (not by a
 //   leak) runs once more, alone, at the end: a pass then is `passed on its
-//   second run`, named.
+//   second run`, named. With `--strict` (the line of a merge check, after which nothing verifies) a due file it could
+//   not prove (skipped, stopped, held from its second run) fails the run too; one that is off until enabled does not.
 // - `bun run accept`: every file, the ledger ignored; passes still recorded.
 // - A file that says `// accept: off until <VAR> is set (<why>)` is no run's while <VAR> is empty: owed
 //   `off until enabled`, a known state, never run to skip everything and be owed as skipped.
@@ -33,7 +34,7 @@
 // (ACCEPT_LOGS, default ~/.cache/opencode-accept/logs/<head, 12 hex>/, the newest
 // 5 heads kept); `--json <file>` writes the outcome for the post-land step.
 //
-// Usage: bun scripts/accept.ts [--land [base] | --owed [--settled]] [--list] [--parallel=N] [--json <file>] [tests/<name>.test.ts ...] [-- <bun test flags>]
+// Usage: bun scripts/accept.ts [--land [base] | --owed [--settled] [--strict]] [--list] [--parallel=N] [--json <file>] [tests/<name>.test.ts ...] [-- <bun test flags>]
 // --list prints the run's due files and its closing line, without the lock;
 // named acceptance files narrow the run to them (the others are owed).
 //
@@ -73,6 +74,7 @@ const own = (dash < 0 && ARGS) || ARGS.slice(0, dash)
 const mode: Accept.Mode = ((own.includes("--land") || own.includes("--affected")) && "land") || (own.includes("--owed") && "owed") || "all"
 const listOnly = own.includes("--list")
 const settledHost = own.includes("--settled")
+const strict = own.includes("--strict")
 const jsonOut = Option.filter(Option.fromUndefinedOr(own[own.indexOf("--json") + 1]), () => own.includes("--json"))
 const window = (mode === "land" && Accept.windowOf(Number(ENV.ACCEPT_BUDGET_MS ?? Accept.BUDGET_MS))) || Accept.OPEN
 const LEDGER = ENV.ACCEPT_LEDGER ?? path.join(os.homedir(), ".cache/opencode-accept/passed.json")
@@ -611,7 +613,9 @@ const finish = Effect.fn("Accept.finish")(function* (run: Run, ran: ReadonlyArra
   rmSync(REPORTS, { recursive: true, force: true })
   yield* Effect.forEach(Option.toArray(jsonOut), (file) => Effect.sync(() => writeJson(run, outcomes, file)))
   if (Deferred.isDoneUnsafe(run.signalled)) return 130
-  return Accept.exitOf(outcomes, judged.broken)
+  const unproven = outcomes.filter((outcome) => strict && outcome.status === "owed" && outcome.why !== "off" && run.files.includes(outcome.file))
+  if (unproven.length > 0) yield* Console.error(`accept: --strict: ${unproven.length} due files not proven: ${unproven.map((outcome) => outcome.file).join(", ")}`)
+  return Accept.exitOf(outcomes, [...judged.broken, ...unproven.map((outcome) => outcome.file)])
 })
 
 /** The run's outcome for the post-land step. */

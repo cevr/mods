@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { it } from "effect-bun-test"
-import { mergeLegs, owedAccepts, packageAffected, type Repo } from "./merge-check.ts"
+import { drivenBy, installed, mergeLegs, owedAccepts, packageAffected, readBy, type Repo } from "./merge-check.ts"
 import * as Reach from "./reach.ts"
 
 const repo: Repo = {
@@ -66,7 +66,7 @@ test("a docs-only change selects no package's test and runs no leg but the @read
   expect(mergeLegs("base", ["README.md", "AGENTS.md"], repo, tools).find((leg) => leg.name === "tests")?.argv).toEqual(["bun", "scripts/gate.ts", "--tests", "base", "mods/orchestrate/sqlite/boundary.test.ts", "mods/prime/emphasis.test.ts", "scripts/daily.test.ts"])
 })
 
-test("a root file, tests/ and scenarios/ select no test; the run after the land has them", () => {
+test("a root file, tests/ and scenarios/ select no test; the deep leg of the same check has them", () => {
   expect(packageAffected(repo, ["bun.lock", "package.json", "tsconfig.json", "effect-debt.json", "tests/primaries.test.ts", "scenarios/pool.ts"])).toEqual([])
 })
 
@@ -127,7 +127,9 @@ test("the pool panel land (4690871f..dd97f197) selects mods/status, its direct d
   const legs = mergeLegs("base", changed, status, { ...tools, projects: [".", "mods/pool", "mods/status", "cmd/status", "cmd/pool", "cmd/orchestrate", "sim", "mods/prime"] })
   // scenarios/pool.ts is the root project's, and the root project checks the package files it imports.
   expect(legs.find((leg) => leg.name === "types")?.argv).toEqual(["check", ".", "mods/status", "cmd/status", "cmd/pool", "cmd/orchestrate", "sim", "--no-pretty"])
-  expect(legs.find((leg) => leg.name === "tests")?.note).toEndWith("; accept owes tests/pool-fleet.test.ts")
+  // The acceptance test it changed runs as a leg of this check, and what it changed in the install runs on the built pair.
+  expect(legs.find((leg) => leg.name === "accept")?.note).toEndWith(" tests/pool-fleet.test.ts")
+  expect(legs.map((leg) => leg.name)).toEqual(["lint", "debt", "types", "tests", "accept", "install", "scenarios"])
 })
 
 test("a new plain-Bun command (the leaf land, cmd/leaf/open.ts in mods/update/trees.ts COMMANDS) owes the acceptance test whose imports reach it", () => {
@@ -146,9 +148,46 @@ test("a new plain-Bun command (the leaf land, cmd/leaf/open.ts in mods/update/tr
       ),
   }
   const legs = mergeLegs("base", ["cmd/leaf/open.ts", "cmd/leaf/server.ts", "mods/update/trees.ts", "tests/leaf-review.test.ts"], commands, tools)
-  expect(legs.find((leg) => leg.name === "tests")?.note).toEndWith("; accept owes tests/cli-tree.test.ts tests/leaf-review.test.ts")
+  expect(legs.find((leg) => leg.name === "accept")?.note).toEndWith(" tests/cli-tree.test.ts tests/leaf-review.test.ts")
   // An acceptance test whose imports reach no changed file is not owed.
-  expect(legs.find((leg) => leg.name === "tests")?.note).not.toContain("tests/primaries.test.ts")
+  expect(legs.find((leg) => leg.name === "accept")?.note).not.toContain("tests/primaries.test.ts")
+})
+
+test("a change to what a host installs runs the acceptance, the install rehearsal and the kept scenarios on the pair the fork builds", () => {
+  const legs = mergeLegs("base", ["mods/prime/tui/table.ts", "README.md"], repo, { ...tools, fork: "/fork", reports: "/reports" })
+  expect(legs.slice(4).map((leg) => ({ name: leg.name, argv: leg.argv, reads: leg.reads ?? [], needs: leg.needs ?? "" }))).toEqual([
+    { name: "accept", argv: ["bun", "scripts/accept.ts", "--land", "base", "--json", "/reports/accept.json"], reads: [], needs: "" },
+    { name: "install", argv: ["bun", "scenarios/run.ts", "--fork", "/fork", "--prewarm"], reads: ["mods/prime/tui/table.ts"], needs: "" },
+    { name: "scenarios", argv: ["bun", "scenarios/run.ts", "--fork", "/fork", "--changed", "base..HEAD", "--run", "/reports/scenarios"], reads: ["mods/prime/tui/table.ts"], needs: "install" },
+  ])
+})
+
+test("with no fork checkout named, the pair's legs still stand, on a path that holds none: they end red, not skipped", () => {
+  const install = mergeLegs("base", ["mods/prime/tui/table.ts"], repo, tools).find((leg) => leg.name === "install")
+  expect(install?.argv).toEqual(["bun", "scenarios/run.ts", "--fork", "OPENCODE_DEV-is-not-set", "--prewarm"])
+})
+
+test("an acceptance test changed alone runs the acceptance, and builds no pair", () => {
+  const accepts: Repo = { ...repo, accepts: ["tests/leaf.test.ts"], reaches: () => new Set() }
+  expect(mergeLegs("base", ["tests/leaf.test.ts"], accepts, tools).map((leg) => leg.name)).toEqual(["lint", "debt", "types", "tests", "accept"])
+})
+
+test("installed: a package's code, the skill it ships, what the install runs and resolves with; not its tests, specs or prose", () => {
+  const staged: Repo = { ...repo, stages: new Set(["scripts/daily.ts"]) }
+  const of = (files: ReadonlyArray<string>) => files.filter((file) => installed(staged, file))
+  const held = ["mods/prime/tui/table.ts", "cmd/leaf/package.json", "decider/rule.ts", "mods/image/SKILL.md", "scripts/daily.ts", "bun.lock", "package.json", "patches/effect.patch"]
+  expect(of(held)).toEqual(held)
+  expect(of(["mods/prime/tui/table.test.ts", "mods/prime/table.sim.test.tsx", "mods/prime/a.bench.ts", "mods/orchestrate/MergeQueue.tla", "mods/orchestrate/MergeQueue.cfg", "mods/pool/SPEC.md", "README.md", "scripts/gate.ts", "scenarios/pool.ts", "tests/leaf.test.ts"])).toEqual([])
+})
+
+test("a red test is laid to the changed paths that select it, and an acceptance test to those it imports or drives", () => {
+  const changed = ["mods/orchestrate/primary.ts", "mods/prime/tui/table.ts", "README.md"]
+  expect(readBy(repo, changed, "cmd/orchestrate/server.test.ts")).toEqual(["mods/orchestrate/primary.ts"])
+  expect(readBy(repo, changed, "scripts/daily.test.ts")).toEqual(changed)
+  // No import says what this one reads: its own package's change is the nearest thing.
+  expect(readBy(repo, changed, "mods/orchestrate/primary.test.ts")).toEqual(["mods/orchestrate/primary.ts"])
+  const driven: Repo = { ...repo, reaches: () => new Set(["mods/orchestrate/primary.ts"]), drives: (_accept, file) => file === "README.md" }
+  expect(drivenBy(driven, changed, "tests/leaf.test.ts")).toEqual(["mods/orchestrate/primary.ts", "README.md"])
 })
 
 it.effect("on this repository, a new COMMANDS entry owes tests/cli-tree.test.ts, and a change it does not import does not", () =>

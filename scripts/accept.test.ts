@@ -702,6 +702,27 @@ describe("a deep run's second runs", () => {
   )
 
   test(
+    "with --strict a due file that is not proven fails the run, named; one that is off until enabled does not; without it both stay owed",
+    async () => {
+      using dir = scratch("accept-strict-")
+      const [skips, off] = [join(dir.path, "skips.test.ts"), join(dir.path, "off.test.ts")]
+      writeFileSync(skips, 'import { test } from "bun:test"\ntest.skip("skipped", () => {})\n')
+      writeFileSync(off, '// accept: off until STRICT_STAND_IN is set (a stand-in)\nimport { test } from "bun:test"\ntest("off", () => {})\n')
+      const run = (files: string, flags: ReadonlyArray<string>) => accept(["--owed", "--settled", ...flags], scratchEnv(dir.path, { ACCEPT_FILES: files }))
+      const loose = await run(skips, [])
+      const strict = await run(skips, ["--strict"])
+      const waits = await run(off, ["--strict"])
+      expect({ loose: loose.code, strict: strict.code, waits: waits.code, owed: closingOf(waits.lines) }).toEqual({
+        loose: 0,
+        strict: 1,
+        waits: 0,
+        owed: Option.some({ mode: "owed", passed: 0, failed: 0, owed: 1, deep: 0, budget: 0 }),
+      })
+    },
+    hangGuard("installer"),
+  )
+
+  test(
     "with no land run, the failed file runs once more at the end of the run and passes",
     async () => {
       using dir = scratch("accept-second-alone-")

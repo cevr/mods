@@ -4,7 +4,7 @@
 import { lawsOf, must } from "../sim/owed-law.ts"
 import { mergeLegs, type Repo, type Tools } from "./merge-check.ts"
 
-const law = lawsOf(new Map([["ThePairsLinesAreTheRuns", { unit: "merge-queue-lines", fails: "the legs leave the built pair unverified" }]]))
+const law = lawsOf(new Map())
 
 const repo: Repo = {
   packages: [{ dir: "cmd/leaf", name: "@dotfiles/opencode-cmd-leaf", deps: [] }],
