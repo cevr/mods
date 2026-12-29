@@ -24,6 +24,8 @@ interface World {
   readonly running: Set<string>
   readonly table: Map<number, Running>
   readonly signals: Array<string>
+  /** The sessions that have the job tool. */
+  readonly jobs: Set<string>
 }
 
 const world = (): World => ({
@@ -32,6 +34,7 @@ const world = (): World => ({
   running: new Set(["srv_1"]),
   table: new Map(),
   signals: [],
+  jobs: new Set(),
 })
 
 const processesOf = (w: World): Processes => ({
@@ -59,6 +62,7 @@ const instance = (w: World, server = "srv_1") =>
       live: (id) => Effect.sync(() => w.running.has(id)),
       busy: () => Effect.succeed(false),
       processes: processesOf(w),
+      job: (session) => Effect.sync(() => w.jobs.has(session)),
     }).pipe(Layer.provide(Layer.merge(MemoryStore.layer(w.store), MemoryCourier.layer(w.sessions))))
     const service = Context.get(yield* Layer.buildWithScope(registry, scope), Registry)
     return { registry: service, stop: Scope.close(scope, Exit.void) }
@@ -110,6 +114,16 @@ describe("what a kept call started", () => {
       expect(w.signals).toEqual(["SIGTERM 4242", "SIGKILL 4242"])
       expect(letters(w)).toEqual([`${LOST}; it was still running and was stopped; nothing was rerun: check what it did`])
       expect(stored(w).map((handle) => "processes" in handle)).toEqual([false])
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("the letter of a lost call whose shell was stopped ends with how to run it again, in a session with the job tool", () =>
+    Effect.gen(function* () {
+      const w = world()
+      w.jobs.add("ses_a")
+      run(w, 4242)
+      yield* lostThenStarted(w, (registry) => Effect.andThen(registry.open(shellCall("h1")), registry.seen(seen("sh_1", 4242))))
+      expect(letters(w)).toEqual([`${LOST}; it was still running and was stopped; nothing was rerun: check what it did\nTo run it again so that it survives a restart, start it with the job tool.`])
     }).pipe(Effect.scoped),
   )
 

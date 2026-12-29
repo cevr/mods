@@ -22,6 +22,7 @@ const INTERIM = "Waiting on my cell."
 const COMMAND = "echo FIRST-$((40+1)); sleep 30; echo LAST-$((40+2)); exit 5"
 const NOTICE = /<background-result kind="shell"/g
 const LOST = /lost at /g
+const RUN_AGAIN = /To run it again so that it survives a restart, start it with the job tool\./g
 const count = (text: string, what: RegExp) => [...text.matchAll(what)].length
 
 const answer = (body: string) => {
@@ -70,11 +71,13 @@ describe.skipIf(!forkRuns)("a subagent whose cell awaited a shell when its serve
             expect(letter).toContain("nothing was rerun")
             Match.value(ending).pipe(
               Match.when("restart", () => {
+                expect(count(letter, RUN_AGAIN)).toBe(0)
                 expect(letter).toContain("the shell exited 5")
                 expect(letter).toContain("LAST-42")
               }),
               Match.orElse(() => {
                 expect(letter).toContain("no record of how the shell ended was found")
+                expect(count(letter, RUN_AGAIN)).toBe(1)
                 expect(letter).toContain("FIRST-41")
                 expect(letter).not.toContain("LAST-42")
               }),

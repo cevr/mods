@@ -69,6 +69,7 @@ import * as OpenCodeEnds from "@dotfiles/opencode-wake/opencode/ends"
 import * as OpenCodeFate from "@dotfiles/opencode-wake/opencode/fate"
 import * as OpenCodeHeld from "@dotfiles/opencode-wake/opencode/held"
 import * as OpenCodeInbox from "@dotfiles/opencode-wake/opencode/inbox"
+import * as OpenCodeJobTool from "@dotfiles/opencode-wake/opencode/job-tool"
 import * as OpenCodeWaits from "@dotfiles/opencode-wake/opencode/waits"
 import * as OpenCodeOpener from "@dotfiles/opencode-wake/opencode/opener"
 import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
@@ -83,6 +84,7 @@ import type { JobRecord } from "@dotfiles/opencode-wake/job"
 import type { Letter } from "@dotfiles/opencode-wake/message"
 import { tail } from "../../mods/kernel/filestore/files.ts"
 import { omittedNotice, viewOf } from "../../mods/kernel/output.ts"
+import { actionDenied } from "../../mods/kernel/tools.ts"
 import { isoOf, makeSequencer } from "../../mods/log-view/envelope.ts"
 import type { JobEndRecord } from "../../mods/log-view/record.ts"
 import {
@@ -400,6 +402,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             processes: HandleProcesses.processes,
             awaited,
             fate: OpenCodeFate.make(ctx, inboxes, awaited, tail),
+            job: OpenCodeJobTool.make(OpenCodeJobTool.fromContext(ctx), actionDenied),
           }),
         ).pipe(Layer.provide(Layer.mergeAll(providedExternals, changes, OpenCodeAutomations.fromContext(ctx)))),
       )

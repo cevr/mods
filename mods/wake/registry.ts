@@ -71,6 +71,8 @@ export interface Config {
    * one is in the turn that starts, and past that nothing is known.
    */
   readonly fate?: (session: string, shell: Handles.Process, asked: Asked, runs: boolean) => Effect.Effect<Option.Option<Handles.ShellFate>>
+  /** Whether the session has the job tool: its letter of a cut command then names it. None, or left out: it has not. */
+  readonly job?: (session: string) => Effect.Effect<boolean>
   /** The host's processes: how a recorded pid is found again, and how its group is signalled. None: nothing is ever found alive. */
   readonly processes?: Processes
 }
@@ -335,7 +337,8 @@ export const layer = (config: Config) =>
           const told = letter.ids.flatMap((id) =>
             Option.toArray(Option.flatMap(Handles.handleIn(state, id), (handle) => Option.map(Handles.toldOf(handle), (each) => withValue(each, Option.fromUndefinedOr(handle.value))))),
           )
-          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice", yield* steered(letter)).pipe(
+          const job = yield* Option.match(Option.filter(Option.fromUndefinedOr(config.job), () => told.some(Handles.isCut)), { onNone: () => Effect.succeed(false), onSome: (has) => has(letter.session) })
+          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter), job), letter.mode !== "notice", yield* steered(letter)).pipe(
             Effect.as("sent" as const),
             Effect.catchTag("DeliveryRefused", (refused) => {
               if (refused.archived === true) return Effect.succeed("archived" as const)

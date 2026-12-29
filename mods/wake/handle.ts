@@ -1109,6 +1109,19 @@ const lossOf = (told: Told): string => {
   return `; ${REAPS[Option.getOrElse(Option.fromNullishOr(told.reaped), (): Reap | "none" => "none")]}; nothing was rerun: check what it did`
 }
 
+/** The last line of a letter that says a restart cut a command, in a session with the job tool; the host's notice of a cut shell has the same words. */
+const RUN_AGAIN = "To run it again so that it survives a restart, start it with the job tool."
+
+/**
+ * Whether the letter itself says a restart cut the command: a call's was stopped, or no end was found of the shell a cell
+ * waited on. The host's notice says it of a shell it tells of.
+ */
+export const isCut = (told: Told): boolean => {
+  if (told.disposition !== "lost") return false
+  if (Option.isSome(stoodOf(told))) return Option.exists(Option.fromUndefinedOr(told.fate), ShellFate.guards.Unknown)
+  return told.tool !== LEFT_BY_CELL && told.reaped === "stopped"
+}
+
 /** A handle that is no cell's as its letter names it: how it ended, then its value when it is short. */
 const lineOf = (told: Told) => {
   const after = Arr.filter([lossOf(told)], () => told.disposition === "lost").join("")
@@ -1175,9 +1188,9 @@ const runningLineOf = (running: Running) => {
  * and its row goes with it. Then the others, to eight handles a line each (what settled, with each call's value when it
  * is short, then what still runs at the cap), then every other by id (`… and N more: …`), then those of its batch an
  * earlier letter told and those stopped, by id only. `LETTER_CHARS` bounds all but the cells' values, which their
- * settler bounds (`SettleAsk.viewChars`).
+ * settler bounds (`SettleAsk.viewChars`). `job`: the session has the job tool, so a letter of a cut command ends with it.
  */
-export const letterOf = (handles: ReadonlyArray<Told>, beside: Beside = NOTHING_BESIDE): Letter => {
+export const letterOf = (handles: ReadonlyArray<Told>, beside: Beside = NOTHING_BESIDE, job = false): Letter => {
   const shown = handles.slice(0, LETTER_LINES)
   const more = handles.length - shown.length
   const [cells, calls] = Arr.partition(handles, (told) => Option.match(stoodOf(told), { onNone: () => Result.fail(told), onSome: (stood) => Result.succeed({ told, stood }) }))
@@ -1197,14 +1210,16 @@ export const letterOf = (handles: ReadonlyArray<Told>, beside: Beside = NOTHING_
     ...Arr.filter([`- Told before: ${beside.before.map((told) => told.id).join(", ")}.`], () => beside.before.length > 0),
     ...Arr.filter([`- Stopped: ${beside.stopped.join(", ")}.`], () => beside.stopped.length > 0),
   ]
+  const again = Arr.filter([`\n${RUN_AGAIN}`], () => job && handles.some(isCut)).join("")
+  const bound = LETTER_CHARS - again.length
   const boundedOf = (entries: ReadonlyArray<CellEntry>) => [head, ...entries.map((entry) => entry.bare), ...tail].join("\n").length
   // A letter past its bound names its cells in few words rather than cut one off.
   const entries = Option.getOrElse(
-    Option.liftPredicate(linedCells.map((cell) => cellOf(cell.told, cell.stood)), (full) => boundedOf(full) <= LETTER_CHARS),
+    Option.liftPredicate(linedCells.map((cell) => cellOf(cell.told, cell.stood)), (full) => boundedOf(full) <= bound),
     () => linedCells.map((cell) => briefCell(cell.told)),
   )
   const kept = [head, ...entries.map((entry) => entry.bare)].join("\n").length
-  const text = [head, ...entries.map((entry) => entry.whole)].join("\n") + tail.map((line) => `\n${line}`).join("").slice(0, Math.max(0, LETTER_CHARS - kept))
+  const text = [head, ...entries.map((entry) => entry.whole)].join("\n") + tail.map((line) => `\n${line}`).join("").slice(0, Math.max(0, bound - kept)) + again
   return {
     text,
     description: `${counted(dispositions.length + beside.stopped.length)} settled`,

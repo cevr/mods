@@ -31,7 +31,7 @@ import type { Asked } from "../registry.ts"
 import type { ReadStanding } from "./awaited.ts"
 import type { Inboxes } from "./inbox.ts"
 
-const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
+export const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 const MessageID = Schema.String.check(Schema.isStartingWith("msg_")).pipe(Schema.brand("Session.Message.ID"))
 
 /** The last output a letter carries: this many lines, at most this many characters. */
