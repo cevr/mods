@@ -1,5 +1,5 @@
-// The law of telling a root that its subagents' starts wait on a silent peer of the fleet's launch agreement (the
-// pool's code `fleet-unavailable`), over the memory doubles on the test clock, with two directories' servers on one
+// The law of telling a root that its subagents' starts wait on an unavailable peer of the fleet's launch agreement (an
+// incompatible, legacy or clock-skewed peer; the pool's code `fleet-unavailable`), over the memory doubles on the test clock, with two directories' servers on one
 // store: one notice once a start has been held ten minutes, at most one more each hour, one when it ends, whatever the
 // number of starts, parents and servers; a shorter hold and any other hold tell nothing.
 import { describe, expect } from "bun:test"
@@ -25,7 +25,7 @@ const PARENT = "ses_parent"
 const OTHER_ROOT = "ses_other_root"
 const DIR = "/work/app"
 const ELSEWHERE = "/work/other"
-const SILENT = { hold: "pace", reason: "launch agreement unavailable: workbox", reasonCode: "fleet-unavailable" } as const
+const UNAVAILABLE = { hold: "pace", reason: "launch agreement unavailable: workbox: has not installed negotiated launch admission", reasonCode: "fleet-unavailable" } as const
 const PACE = { hold: "pace", reason: "the pool's weekly pace is over", reasonCode: "even-line" } as const
 
 const world = () => {
@@ -33,7 +33,7 @@ const world = () => {
   sessions.parents.set(PARENT, ROOT)
   const w = {
     store: MemoryStore.empty(), sessions, jobs: MemoryBackstop.empty(), opener: MemoryOpener.empty(),
-    held: Option.some<Pick<LatchAsk, "hold" | "reason" | "reasonCode">>(SILENT),
+    held: Option.some<Pick<LatchAsk, "hold" | "reason" | "reasonCode">>(UNAVAILABLE),
   }
   w.opener.answer = (latch): Opened =>
     Option.match(w.held, {
@@ -62,14 +62,14 @@ const server = (w: World, directory: string) =>
     return { model, stop: Scope.close(scope, Exit.void) }
   })
 
-const ask = (sessionID: string, now: number, held: Pick<LatchAsk, "hold" | "reason" | "reasonCode"> = SILENT): LatchAsk => ({
+const ask = (sessionID: string, now: number, held: Pick<LatchAsk, "hold" | "reason" | "reasonCode"> = UNAVAILABLE): LatchAsk => ({
   sessionID, subagent: latchFixture.subagent, ...held, opensAt: now + MINUTE, recheckAt: now + MINUTE, context: {},
 })
 const told = (w: World, sessionID = ROOT) => (w.sessions.inboxes.get(sessionID) ?? []).map(({ letter }) => letter.text)
 /** Minute by minute, as the rechecks go. */
 const minutes = (count: number) => Effect.forEach(Array.from({ length: count }), () => TestClock.adjust(MINUTE), { discard: true })
 
-describe("starts held on a silent peer", () => {
+describe("starts held on an unavailable peer of the launch agreement", () => {
   it.effect("the root hears once after ten minutes, once an hour while it lasts, and once when it opens, for every start below it", () =>
     Effect.gen(function* () {
       const w = world()
@@ -79,7 +79,7 @@ describe("starts held on a silent peer", () => {
       yield* here.model.latch(ask(PARENT, 0))
       const third = yield* there.model.latch(ask(PARENT, 0))
       // The child's mark carries the hold's code and words, which its phase and its row read.
-      expect(w.sessions.children.get(third.child)?.mark).toMatchObject(SILENT)
+      expect(w.sessions.children.get(third.child)?.mark).toMatchObject(UNAVAILABLE)
       yield* minutes(9)
       expect(told(w)).toEqual([])
       yield* minutes(3)
@@ -90,7 +90,7 @@ describe("starts held on a silent peer", () => {
       expect(first?.letter.text).toContain("fleet-unavailable: workbox")
       expect(first?.letter.text).toContain("held since ")
       expect(first?.letter.text).toContain("answers again, or on the owner's yes")
-      expect(w.sessions.children.get(third.child)?.mark).toMatchObject(SILENT)
+      expect(w.sessions.children.get(third.child)?.mark).toMatchObject(UNAVAILABLE)
 
       // A restart, and a start that joins, tell nothing sooner.
       yield* there.stop

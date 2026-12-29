@@ -113,8 +113,8 @@ export class PeerUnreachable extends Schema.TaggedError<PeerUnreachable>()("Peer
   message: Schema.String,
   /**
    * The peer did answer: its server refused the ask, or it printed something that is not the report or lease
-   * answer asked for (another version's). Not silence: a provider whose silent peer passes (launch-admission.md)
-   * is still held by it. Absent: the peer did not answer (no connection, no answer in time, its server silent).
+   * answer asked for (another version's). Not silence: a start is still held by it (launch-admission.md).
+   * Absent: the peer did not answer (no connection, no answer in time, its server silent).
    */
   answered: Schema.optionalKey(Schema.Literal(true)),
 }) {}

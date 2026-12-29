@@ -1,9 +1,9 @@
 // @reads all
 // @reads-reason subprocess reads at mods/pool/antigravity/live.ts: spawn(["/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
-// Subagent starts held because a peer of the launch agreement is silent, through the orchestrate, wakes and kernel
-// plugins on the simulated host: the pool's answers are what its launch world gives with a silent third peer and with
-// one that answers (mods/pool/memory/launch-world.fixture.ts). The starts read held by their code and peer, and their
-// root is woken once after ten minutes, once more in the next hour, and once when the peer answers.
+// Subagent starts held because a peer of the launch agreement is unusable (legacy), through the orchestrate, wakes and
+// kernel plugins on the simulated host: the pool's answers are what its launch world gives with a legacy third peer and
+// with one that agrees (mods/pool/memory/launch-world.fixture.ts). The starts read held by their code and peer, and
+// their root is woken once after ten minutes, once more in the next hour, and once when the peer agrees again.
 import { availableText } from "@dotfiles/opencode-pool/available"
 import { NOW, silentPeerWorld } from "@dotfiles/opencode-pool/memory/launch-world.fixture"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
@@ -26,7 +26,7 @@ const API = { ...POOL_STATUS, methods: {
 } }
 
 /** What the launch world answers a start, and what `pool_available` says there after it. */
-const answerOf = (third: "silent" | "agrees") =>
+const answerOf = (third: "legacy" | "agrees") =>
   Effect.gen(function* () {
     yield* TestClock.setTime(NOW)
     const launch = yield* silentPeerWorld(third)
@@ -36,16 +36,16 @@ const answerOf = (third: "silent" | "agrees") =>
     return { answer, said: availableText({ builtAt: NOW, sabbath: Option.none(), pools, unpaced: [], more: [], moreEnds: [] }, NOW) }
   }).pipe(Effect.scoped, Effect.provide(TestClock.layer()))
 
-seeded("starts held on a silent peer read so, and their root is told once, then hourly, then of the end", ({ seed, expect }) =>
+seeded("starts held on an unusable (legacy) peer read so, and their root is told once, then hourly, then of the end", ({ seed, expect }) =>
   Effect.gen(function* () {
-    const silent = yield* answerOf("silent")
+    const legacy = yield* answerOf("legacy")
     const agrees = yield* answerOf("agrees")
-    expect(silent.answer).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
-    expect(silent.said).toContain("anthropic/claude-opus-5-5: HELD: launch agreement unavailable: third: no answer in 15s")
+    expect(legacy.answer).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
+    expect(legacy.said).toContain("anthropic/claude-opus-5-5: HELD: launch agreement unavailable: third: has not installed negotiated launch admission")
     expect(agrees.answer).toMatchObject({ ok: true })
 
     // Its own retry time is the launch world's clock, not this one's: the caller asks a minute on.
-    const { retryAt: _worlds, ...held } = { retryAt: 0, ...silent.answer }
+    const { retryAt: _worlds, ...held } = { retryAt: 0, ...legacy.answer }
     let answers: typeof agrees.answer | typeof held = held
     const world = World.make({ seed, start: Date.parse(PIN), script: (request) => {
       if (request.kind === "title") return World.say("Held start")
@@ -75,7 +75,7 @@ seeded("starts held on a silent peer read so, and their root is told once, then 
     yield* world.until(() => world.messages(root).some((message) => message.type === "assistant" && message.text === "Noted."), MINUTE)
     // What tools.subagents reads of each: the hold's code and peer, never the pace's name.
     const listed = (yield* world.tool(root, "subagents", { action: "list" })).output
-    expect(listed.match(/latched \(fleet-unavailable: third; recheck /g)).toHaveLength(2)
+    expect(listed.match(/latched \(fleet-unavailable: third: has not installed negotiated launch admission; recheck /g)).toHaveLength(2)
     expect(listed).not.toContain("latched (pace")
 
     yield* world.advance(8 * MINUTE)

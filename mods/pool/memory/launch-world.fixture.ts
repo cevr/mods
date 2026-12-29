@@ -21,6 +21,7 @@ export const NOW = Date.parse("2026-11-25T19:00:00Z")
 const HOUR = 3_600_000
 const WEEK = 7 * 24 * 3_600_000
 const ANTHROPIC = PoolId.make("anthropic")
+export const OPENAI = PoolId.make("openai")
 export const GO = PoolId.make("opencode-go")
 export type Third = "agrees" | "silent" | "hangs" | "refuses" | "skewed" | "legacy"
 /** The times the launching host asked "third" (a lease ask or a report), whatever came back. */
@@ -62,12 +63,17 @@ export const silentPeerWorld = (third: Third, now = NOW, via = Option.none<Peers
       network, Layer.succeed(Lease.Leases, Lease.make({ quietMs: 0 })),
       Logins.layer({ connections: new Map([
         [ANTHROPIC, [{ type: "credential", method: "oauth", id: "a", label: "Claude" }]],
+        [OPENAI, [{ type: "credential", method: "oauth", id: "o", label: "Codex" }]],
         [GO, [{ type: "credential", method: "key", id: "g", label: "Go" }]],
       ]), marks: [] }, () => [], (pool) => Match.value(pool).pipe(Match.when(GO, () => "key" as const), Match.orElse(() => "oauth" as const))),
-      Quota.layer(new Map([[ANTHROPIC, new Map([["a", reading]])], [GO, new Map([["g", reading]])]]), new Map()),
+      Quota.layer(new Map([
+        [ANTHROPIC, new Map([["a", reading]])],
+        [OPENAI, new Map([["o", reading]])],
+        [GO, new Map([["g", reading]])],
+      ]), new Map()),
       Ledger.layer(), Fleet.layer(new Map()), Resets.layer(), Owner.layer(Owner.empty()),
     )
-    const services = yield* Layer.build(Model.layer({ cacheLifeMs: HOUR, providers: { anthropic: ANTHROPIC, "opencode-go": GO }, fleet: { ...Model.DEFAULT_FLEET, host } }).pipe(Layer.provide(externals)))
+    const services = yield* Layer.build(Model.layer({ cacheLifeMs: HOUR, providers: { anthropic: ANTHROPIC, "opencode-go": GO }, paced: { openai: OPENAI }, fleet: { ...Model.DEFAULT_FLEET, host } }).pipe(Layer.provide(externals)))
     const pool = Context.get(services, Model.Pool)
     pools.set(host, pool)
     return pool

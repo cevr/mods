@@ -73,13 +73,20 @@ it.effect("Mac and Workbox negotiate one remaining launch slot, including restar
     const originalID = Option.getOrThrow(Option.fromUndefinedOr(start.id)).slice(`${report.host}:`.length)
     expect((yield* launch(pool, originalID)).ok).toBe(true)
   }
+  const macWon = reports.some((report) => report.host === "mac" && report.starts.length > 0)
   down.add("workbox")
-  expect(yield* launch(restarted, "offline")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
-  // Existing owner messages do not require this worker agreement.
-  expect(yield* restarted.place({ providerID: "anthropic", sessionID: "parent", kind: "primary", model: "claude-opus-5-5", priority: true })).toMatchObject({ credentialID: "a" })
+  const offline = yield* launch(restarted, "offline")
+  // A silent peer never holds the launch with fleet-unavailable: this host decides on its own reservation.
+  if (!offline.ok) expect(offline.reasonCode).not.toBe("fleet-unavailable")
+  if (macWon) expect(offline).toMatchObject({ ok: false, reasonCode: "even-line" })
+  else expect(offline).toMatchObject({ ok: true, reason: expect.stringContaining("launch agreement skipped workbox: offline") })
   down.clear()
   legacy.add("workbox")
+  // Past SILENT_PEER_MS the peer is asked again; its legacy report holds the launch with fleet-unavailable.
+  yield* TestClock.adjust(`${Model.SILENT_PEER_MS} millis`)
   expect(yield* launch(restarted, "old-peer")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
+  // Existing owner messages do not require this worker agreement.
+  expect(yield* restarted.place({ providerID: "anthropic", sessionID: "parent", kind: "primary", model: "claude-opus-5-5", priority: true })).toMatchObject({ credentialID: "a" })
 }).pipe(Effect.scoped))
 
 // A host that does not pace a provider still reports the workers it launches on it: a peer that paces that provider on
@@ -184,8 +191,56 @@ it.effect("an unpaced launch counts once on the peer across retries, restarts an
 }).pipe(Effect.scoped))
 
 
-// A peer's silence on a Go start (a provider whose `admission.silentPeer` passes): the start goes on the agreement of the peers that
-// answered and says whom it skipped; a refusal, an old or clock-skewed peer, and any other provider's start still hold.
+// Law: a silent peer never holds an Anthropic or OpenAI start past 30 s of simulated time; each names the skipped
+// peer and a burst pays one wait (SILENT_PEER_MS). Refusing, legacy and clock-skewed peers still hold as before.
+it.effect("Anthropic and OpenAI starts pass a silent peer within 30 s, pay one wait per burst, and still hold on refuses, legacy and skewed", () => Effect.gen(function* () {
+  for (const [providerID, model] of [["anthropic", "claude-opus-5-5"], ["openai", "gpt-6.1-sol"]] as const) {
+    yield* TestClock.setTime(NOW)
+    const launch = yield* silentPeerWorld("hangs")
+    const timed = (id: string) => Effect.gen(function* () {
+      const began = yield* Clock.currentTimeMillis
+      const answer = yield* launch(providerID, model, id)
+      return { id, answer, ms: (yield* Clock.currentTimeMillis) - began }
+    })
+    const burst = yield* Effect.forkChild(Effect.forEach(["w1", "w2", "w3", "w4"], timed, { concurrency: "unbounded" }))
+    yield* TestClock.adjust("30 seconds")
+    const answers = yield* Fiber.join(burst)
+    const first = Option.getOrThrow(Option.fromUndefinedOr(answers[0]))
+    expect(first.answer).toMatchObject({ ok: true })
+    expect(first.answer.reason).toContain("launch agreement skipped third: no answer in 10s")
+    expect(first.ms).toBe(10_000)
+    expect(Math.max(...answers.map((each) => each.ms))).toBeLessThanOrEqual(30_000)
+    expect(answers.filter((each) => !each.answer.ok && each.answer.reasonCode === "fleet-unavailable")).toEqual([])
+    expect(asked.third).toBe(1)
+
+    // Within SILENT_PEER_MS a follow-up start pays no wait and asks the silent peer no more.
+    const soon = yield* Effect.forkChild(timed("w5"))
+    yield* TestClock.adjust("1 second")
+    const fifth = yield* Fiber.join(soon)
+    expect(fifth.ms).toBe(0)
+    expect(asked.third).toBe(1)
+
+    // Past SILENT_PEER_MS the peer is asked again.
+    yield* TestClock.adjust(`${Model.SILENT_PEER_MS} millis`)
+    const later = yield* Effect.forkChild(timed("w6"))
+    yield* TestClock.adjust("30 seconds")
+    const sixth = yield* Fiber.join(later)
+    expect(sixth.ms).toBe(10_000)
+    expect(asked.third).toBe(2)
+
+    // Refusing, legacy and clock-skewed peers still hold as today.
+    yield* TestClock.setTime(NOW)
+    const agreed = yield* (yield* silentPeerWorld("agrees"))(providerID, model)
+    expect(agreed).toMatchObject({ ok: true })
+    expect(agreed.reason).not.toContain("skipped")
+    expect(yield* (yield* silentPeerWorld("refuses"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-busy", reason: expect.stringContaining("launch agreement held: third") })
+    expect(yield* (yield* silentPeerWorld("legacy"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
+    expect(yield* (yield* silentPeerWorld("skewed"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
+  }
+}).pipe(Effect.scoped))
+
+// A peer's silence on any paced provider's start: the start goes on the agreement of the peers that answered and says
+// whom it skipped; a refusal, an old peer and a clock-skewed peer still hold.
 it.effect("a Go start goes on past a peer that does not answer, and says which peer it skipped", () => Effect.gen(function* () {
   yield* TestClock.setTime(NOW)
   const launch = yield* silentPeerWorld("silent")
@@ -194,22 +249,26 @@ it.effect("a Go start goes on past a peer that does not answer, and says which p
   expect(answer.reason).toContain("launch agreement skipped third: no answer in 15s")
 }).pipe(Effect.scoped))
 
-it.effect("any other provider's start is held by a peer that does not answer, as before", () => Effect.gen(function* () {
-  yield* TestClock.setTime(NOW)
-  const launch = yield* silentPeerWorld("silent")
-  const answer = yield* launch("anthropic", "claude-opus-5-5")
-  expect(answer).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
-  expect(answer.reason).toContain("launch agreement unavailable: third")
+it.effect("Anthropic and OpenAI starts go on past a peer that does not answer, and say which peer they skipped", () => Effect.gen(function* () {
+  for (const [providerID, model] of [["anthropic", "claude-opus-5-5"], ["openai", "gpt-6.1-sol"]] as const) {
+    yield* TestClock.setTime(NOW)
+    const launch = yield* silentPeerWorld("silent")
+    const answer = yield* launch(providerID, model)
+    expect(answer).toMatchObject({ ok: true })
+    expect(answer.reason).toContain("launch agreement skipped third: no answer in 15s")
+  }
 }).pipe(Effect.scoped))
 
-it.effect("a Go start is held by a peer that answers and refuses, an old peer and a clock-skewed peer", () => Effect.gen(function* () {
-  yield* TestClock.setTime(NOW)
-  const agreed = yield* (yield* silentPeerWorld("agrees"))("opencode-go", "deepseek-v4-pro")
-  expect(agreed).toMatchObject({ ok: true })
-  expect(agreed.reason).not.toContain("skipped")
-  expect(yield* (yield* silentPeerWorld("refuses"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-busy", reason: expect.stringContaining("launch agreement held: third") })
-  expect(yield* (yield* silentPeerWorld("legacy"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
-  expect(yield* (yield* silentPeerWorld("skewed"))("opencode-go", "deepseek-v4-pro")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
+it.effect("a paced start is held by a peer that answers and refuses, an old peer and a clock-skewed peer", () => Effect.gen(function* () {
+  for (const [providerID, model] of [["opencode-go", "deepseek-v4-pro"], ["anthropic", "claude-opus-5-5"], ["openai", "gpt-6.1-sol"]] as const) {
+    yield* TestClock.setTime(NOW)
+    const agreed = yield* (yield* silentPeerWorld("agrees"))(providerID, model)
+    expect(agreed).toMatchObject({ ok: true })
+    expect(agreed.reason).not.toContain("skipped")
+    expect(yield* (yield* silentPeerWorld("refuses"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-busy", reason: expect.stringContaining("launch agreement held: third") })
+    expect(yield* (yield* silentPeerWorld("legacy"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
+    expect(yield* (yield* silentPeerWorld("skewed"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
+  }
 }).pipe(Effect.scoped))
 
 // Parallel Go starts while a peer's ssh connects and never answers (one host's root fanned out 17 workers so: each
@@ -301,22 +360,27 @@ it.effect("another host's claude lease holds a claude start and never a Go start
 // through the SSH peers layer and runs, connected, and never writes a byte (as an ssh session whose host's pool hangs;
 // `sleep` past every timeout, killed by the layer's own). The silence costs the lease wait once; the report read does
 // not wait on that peer again.
-it.live("through the orchestrator's PoolPace, a Go start passes a peer that connects and never answers, well inside its deadline", () => Effect.gen(function* () {
+it.live("through the orchestrator's PoolPace, starts on every paced provider pass a peer that connects and never answers, well inside the deadline", () => Effect.gen(function* () {
   const third = yield* sshThird(["sleep", "60"])
-  const go = yield* throughPoolPace(third, "opencode-go", "deepseek-v4-pro")
-  expect(go.reply).toMatchObject({ pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 10s") } })
-  // The lease wait (10 s) alone: 15 s of the caller's 25 s are left.
-  expect(go.ms).toBeLessThan(15_000)
-  const claude = yield* throughPoolPace(third, "anthropic", "claude-opus-5-5")
-  expect(claude.reply).toMatchObject({ pace: { ok: false, reason: expect.stringContaining("launch agreement") } })
-  expect(claude.reply).not.toMatchObject({ pace: { reason: expect.stringContaining("skipped") } })
+  const results = yield* Effect.all([
+    throughPoolPace(third, "opencode-go", "deepseek-v4-pro"),
+    throughPoolPace(third, "anthropic", "claude-opus-5-5"),
+    throughPoolPace(third, "openai", "gpt-6.1-sol"),
+  ], { concurrency: 3 })
+  for (const result of results) {
+    expect(result.reply).toMatchObject({ pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 10s") } })
+    // The lease wait (10 s) alone: 15 s of the caller's 25 s are left.
+    expect(result.ms).toBeLessThan(15_000)
+  }
 }).pipe(Effect.scoped), 90_000)
 
 // A peer that answers, with something that is no lease answer and no report (another version's program, a broken
-// one): it answered, so it is not silence; it holds a Go start as an incompatible peer does (launch-admission.md).
-it.live("a peer that answers with no report or lease answer holds a Go start, quickly", () => Effect.gen(function* () {
+// one): it answered, so it is not silence; it holds any paced start as an incompatible peer does (launch-admission.md).
+it.live("a peer that answers with no report or lease answer holds any paced start, quickly", () => Effect.gen(function* () {
   const third = yield* sshThird(["sh", "-c", "cat > /dev/null; echo nonsense"])
-  const go = yield* throughPoolPace(third, "opencode-go", "deepseek-v4-pro")
-  expect(go.reply).toMatchObject({ pace: { ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("launch agreement unavailable: third") } })
-  expect(go.ms).toBeLessThan(5_000)
+  for (const [providerID, model] of [["opencode-go", "deepseek-v4-pro"], ["anthropic", "claude-opus-5-5"], ["openai", "gpt-6.1-sol"]] as const) {
+    const result = yield* throughPoolPace(third, providerID, model)
+    expect(result.reply).toMatchObject({ pace: { ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("launch agreement unavailable: third") } })
+    expect(result.ms).toBeLessThan(5_000)
+  }
 }).pipe(Effect.scoped), 30_000)

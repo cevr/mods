@@ -50,9 +50,9 @@ test("the launch decoder reads a structured latch without extending the old stat
   })),
 )
 
-test("a latch held on a silent peer reads its code and words, not the pace's name", () =>
+test("a latch held on an unavailable peer reads its code and words, not the pace's name", () =>
   Effect.runPromise(Effect.gen(function* () {
-    const held = { reasonCode: "fleet-unavailable", reason: "launch agreement unavailable: workbox" }
+    const held = { reasonCode: "fleet-unavailable", reason: "launch agreement unavailable: workbox: has not installed negotiated launch admission" }
     const handle = yield* Effect.promise(() => runSubagent(ask, () =>
       Effect.runPromise(Effect.succeed({ sessionID: "ses_c", status: "latched", latch: { id: "w_fixture", hold: "pace", ...held, opensAt: 200, recheckAt: 100 } })),
     ))

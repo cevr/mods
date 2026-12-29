@@ -23,7 +23,7 @@ export const KEEP_MS = 8 * 24 * 60 * 60_000
 /** A peer's report may be stamped this far ahead of this host's clock and still count. */
 export const SKEW_MS = 60_000
 
-export const Missed = Schema.Struct({ since: Schema.Number, message: Schema.String })
+export const Missed = Schema.Struct({ since: Schema.Number, message: Schema.String, answered: Schema.optionalKey(Schema.Literal(true)) })
 export type Missed = typeof Missed.Type
 
 /** One peer: its newest report and when it came, or since when it cannot be read, and when it was last asked. */
@@ -112,10 +112,10 @@ export declare namespace TakeReport {
 // A peer could not be read. Only the first miss of a run is recorded, so the
 // host logs the change once; its last report still counts until it settles.
 
-export const MissPeer = Schema.TaggedStruct("MissPeer", { peer: Schema.String, message: Schema.String })
+export const MissPeer = Schema.TaggedStruct("MissPeer", { peer: Schema.String, message: Schema.String, answered: Schema.optionalKey(Schema.Literal(true)) })
 export interface MissPeer extends Schema.Schema.Type<typeof MissPeer> {}
 
-export const PeerMissed = Schema.TaggedStruct("PeerMissed", { peer: Schema.String, at: Schema.Number, message: Schema.String })
+export const PeerMissed = Schema.TaggedStruct("PeerMissed", { peer: Schema.String, at: Schema.Number, message: Schema.String, answered: Schema.optionalKey(Schema.Literal(true)) })
 export interface PeerMissed extends Schema.Schema.Type<typeof PeerMissed> {}
 
 export declare namespace MissPeer {
@@ -223,12 +223,16 @@ export const Fleet: Decider<FleetState, Command, Event> = {
         const stale = held?.report !== undefined && held.missed === undefined && command.report.at <= held.report.at
         return Effect.succeed(stale ? [] : [PeerReported.make({ peer: command.peer, report: command.report, at: now })])
       }
-      case "MissPeer":
+      case "MissPeer": {
+        const held = state.peers[command.peer]?.missed
+        const at = Option.getOrElse(Option.map(Option.fromUndefinedOr(held), (each) => each.since), () => now)
+        const answered = Option.match(Option.fromUndefinedOr(command.answered), { onNone: () => ({}), onSome: (value) => ({ answered: value }) })
         return Effect.succeed(
-          state.peers[command.peer]?.missed === undefined
-            ? [PeerMissed.make({ peer: command.peer, at: now, message: command.message })]
+          held === undefined || held.answered !== command.answered
+            ? [PeerMissed.make({ peer: command.peer, at, message: command.message, ...answered })]
             : [],
         )
+      }
       case "ClaimPoll": {
         const polledAt = state.peers[command.peer]?.polledAt
         return Effect.succeed(polledAt === undefined || polledAt <= now - command.everyMs ? [PollClaimed.make({ peer: command.peer, at: now })] : [])
@@ -268,7 +272,8 @@ export const Fleet: Decider<FleetState, Command, Event> = {
         return withTally(state, event.day, event.pool, event.tally)
       case "PeerMissed": {
         const { missed: _missed, ...peer } = state.peers[event.peer] ?? {}
-        return { ...state, peers: { ...state.peers, [event.peer]: { ...peer, missed: { since: event.at, message: event.message } } } }
+        const answered = Option.match(Option.fromUndefinedOr(event.answered), { onNone: () => ({}), onSome: (value) => ({ answered: value }) })
+        return { ...state, peers: { ...state.peers, [event.peer]: { ...peer, missed: { since: event.at, message: event.message, ...answered } } } }
       }
     }
   },

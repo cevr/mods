@@ -56,6 +56,28 @@ describe("pool_available", () => {
     expect(endsAt(input)).toEqual(Option.some(NOW + 3_600_000))
   })
 
+  test("a silent peer says starts run and names the skipped peer (never no time opens it); NoAgreement still prints HELD", () => {
+    const skippedText = availableText({
+      ...input,
+      pools: [{
+        ...pools[0]!,
+        models: [{ name: "anthropic/claude-opus-5-5", verdict: Verdict.cases.Open.make({ unpaced: false, skipped: "third: no answer in 10s" }) }],
+      }],
+    }, NOW)
+    expect(skippedText).toContain("anthropic/claude-opus-5-5: runs; launch agreement skipped third: no answer in 10s")
+    expect(skippedText).not.toContain("HELD")
+    expect(skippedText).not.toContain("no time opens it")
+
+    const heldText = availableText({
+      ...input,
+      pools: [{
+        ...pools[0]!,
+        models: [{ name: "anthropic/claude-opus-5-5", verdict: Verdict.cases.NoAgreement.make({ reason: "launch agreement unavailable: third: has not installed negotiated launch admission" }) }],
+      }],
+    }, NOW)
+    expect(heldText).toContain("anthropic/claude-opus-5-5: HELD: launch agreement unavailable: third: has not installed negotiated launch admission; no time opens it")
+  })
+
   test("its description is two sentences and small: every session's tool list carries it", () => {
     expect(AVAILABLE_TOOL).toBe("pool_available")
     expect(AVAILABLE_DESCRIPTION.split(/\. /u)).toHaveLength(2)

@@ -1,6 +1,6 @@
-// A start held because a peer of the launch agreement gives no answer (memory/launch-world.fixture.ts, a third host
-// that is silent): what the launches decide is the table below, taken before `pool_available` told of the hold; and
-// `pool_available` says such a start would be held, by which peer and why, until the peer answers.
+// Launch decisions and `pool_available` across peer states (memory/launch-world.fixture.ts): a silent peer is
+// skipped on every paced provider and `pool_available` says starts run naming the skipped peer (never "no time opens
+// it"); an unusable peer (legacy or clock-skewed) holds starts and `pool_available` says HELD until it answers again.
 import { Array as Arr, Effect, Option, Ref } from "effect"
 import { expect, it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
@@ -50,7 +50,7 @@ const lineOf = (world: Effect.Success<ReturnType<typeof silentPeerWorld>>, model
   return Option.getOrElse(Arr.findFirst(text.split("\n"), (line) => line.trim().startsWith(`${model}:`)), () => text)
 })
 
-it.effect("pool_available says a start would be held by the silent peer, and runs again once it answers", () => Effect.gen(function* () {
+it.effect("pool_available says a silent peer is skipped and starts run, never prints no time opens it, and clears once it answers", () => Effect.gen(function* () {
   yield* TestClock.setTime(NOW)
   const down = yield* Ref.make(true)
   const pools = new Map<string, Effect.Success<ReturnType<typeof silentPeerWorld>>["pools"]>()
@@ -68,23 +68,73 @@ it.effect("pool_available says a start would be held by the silent peer, and run
   const world = yield* silentPeerWorld("agrees", NOW, Option.some(via))
   pools.set("world", world.pools)
   const mac = yield* Effect.fromNullishOr(world.pools.get("mac"))
+  // List logins and read quota as a live host has before the poll finds the peer silent.
+  for (const providerID of ["anthropic", "openai", "opencode-go"]) yield* mac.pace(providerID)
 
-  // No start was tried yet: the host's own poll found the peer silent.
   const before = yield* mac.changes
   yield* mac.poll
   expect(yield* mac.changes).toBeGreaterThan(before)
-  const polled = yield* lineOf(world)
-  expect(polled).toContain("HELD")
-  expect(polled).toContain("third: no answer in 15s")
-  expect(polled).not.toContain("runs")
+  for (const model of ["anthropic/claude-opus-5-5", "openai/gpt-6.1-sol", "opencode-go/deepseek-v4-pro"]) {
+    const polled = yield* lineOf(world, model)
+    expect(polled).toContain("runs")
+    expect(polled).toContain("launch agreement skipped third: no answer in 15s")
+    expect(polled).not.toContain("HELD")
+    expect(polled).not.toContain("no time opens it")
+  }
+
+  // Starts run on every paced provider, naming the skipped peer.
+  expect(yield* world("anthropic", "claude-opus-5-5")).toMatchObject({ ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 15s") })
+  expect(yield* world("openai", "gpt-6.1-sol")).toMatchObject({ ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 15s") })
+
+  yield* Ref.set(down, false)
+  yield* TestClock.adjust(MINUTE)
+  const skipped = yield* mac.changes
+  yield* mac.poll
+  expect(yield* mac.changes).toBeGreaterThan(skipped)
+  const recovered = yield* lineOf(world, "opencode-go/deepseek-v4-pro")
+  expect(recovered).toContain("runs")
+  expect(recovered).not.toContain("skipped")
+  expect(recovered).not.toContain("HELD")
+}).pipe(Effect.scoped))
+
+it.effect("pool_available says a start would be held by a legacy peer, and runs again once it upgrades", () => Effect.gen(function* () {
+  yield* TestClock.setTime(NOW)
+  const old = yield* Ref.make(true)
+  const pools = new Map<string, Effect.Success<ReturnType<typeof silentPeerWorld>>["pools"]>()
+  const missing = new PeerUnreachable({ peer: "third", message: "not a peer" })
+  const third = Effect.suspend(() => Effect.fromNullishOr(pools.get("world")?.get("third")).pipe(Effect.mapError(() => missing)))
+  const via = Peers.of({
+    names: ["third"],
+    report: () => Effect.gen(function* () {
+      const report = yield* Effect.flatMap(third, (pool) => pool.report)
+      if (!(yield* Ref.get(old))) return report
+      const { launchProtocol: _version, ...legacy } = report
+      return legacy
+    }),
+    lease: (_name, message) => Effect.flatMap(third, (pool) => pool.lease(message)),
+    push: () => Effect.fail(missing),
+  })
+  const world = yield* silentPeerWorld("agrees", NOW, Option.some(via))
+  pools.set("world", world.pools)
+  const mac = yield* Effect.fromNullishOr(world.pools.get("mac"))
+
+  // No start was tried yet: the host's own poll found the peer legacy.
+  const before = yield* mac.changes
+  yield* mac.poll
+  expect(yield* mac.changes).toBeGreaterThan(before)
+  for (const model of ["anthropic/claude-opus-5-5", "openai/gpt-6.1-sol", "opencode-go/deepseek-v4-pro"]) {
+    const polled = yield* lineOf(world, model)
+    expect(polled).toContain("HELD")
+    expect(polled).toContain("third: has not installed negotiated launch admission")
+    expect(polled).toContain("no time opens it")
+    expect(polled).not.toContain("runs")
+  }
 
   // And after a start was held on it, as the start was.
   expect(yield* world("anthropic", "claude-opus-5-5")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
-  expect(yield* lineOf(world)).toContain("launch agreement unavailable: third: no answer in 15s")
-  // A provider whose silent peer is passed over is not held by it.
-  expect(yield* lineOf(world, "opencode-go/deepseek-v4-pro")).not.toContain("HELD")
+  expect(yield* lineOf(world)).toContain("launch agreement unavailable: third: has not installed negotiated launch admission")
 
-  yield* Ref.set(down, false)
+  yield* Ref.set(old, false)
   yield* TestClock.adjust(MINUTE)
   const held = yield* mac.changes
   yield* mac.poll

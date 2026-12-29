@@ -27,7 +27,7 @@ export const NOT_ANSWERING = "pool not answering: no answer within 1 s; start as
 
 /** What a start of one model would get now: it runs (unpaced: no pool counts it), it is held, or it waits on a read. */
 export const Verdict = Schema.TaggedUnion({
-  Open: { unpaced: Schema.Boolean },
+  Open: { unpaced: Schema.Boolean, skipped: Schema.optionalKey(Schema.String) },
   Held: { reason: Schema.String, until: Schema.Finite },
   /** The launch agreement cannot be had: a peer of the fleet gives no answer it can use, and no time opens that. */
   NoAgreement: { reason: Schema.String },
@@ -127,7 +127,8 @@ const ago = (ms: number) => {
 
 const verdictText = (verdict: Verdict): string =>
   Verdict.match(verdict, {
-    Open: ({ unpaced }) => `runs${Match.value(unpaced).pipe(Match.when(true, () => " (unpaced)"), Match.orElse(() => ""))}`,
+    Open: ({ unpaced, skipped }) =>
+      `runs${Match.value(unpaced).pipe(Match.when(true, () => " (unpaced)"), Match.orElse(() => ""))}${Option.match(Option.fromUndefinedOr(skipped), { onNone: () => "", onSome: (peers) => `; launch agreement skipped ${peers}` })}`,
     Held: ({ reason, until }) => `held until ${timeText(until)}: ${reason}`,
     NoAgreement: ({ reason }) => `HELD: ${reason}; no time opens it, only that peer answering again or the owner's yes to go on without it`,
     Unknown: ({ why }) => `unknown: ${why}`,
