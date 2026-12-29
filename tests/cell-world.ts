@@ -63,6 +63,7 @@ interface Client {
     readonly prompt: (input: { sessionID: string; text: string }) => Promise<object>
     /** A message no user wrote, as a fired watch sends it. */
     readonly synthetic: (input: { sessionID: string; text: string }) => Promise<object>
+    readonly context: (input: { sessionID: string }) => Promise<ReadonlyArray<object>>
   }
   readonly experimental: {
     readonly session: { readonly wait: (input: { sessionID: string }) => Promise<void> }

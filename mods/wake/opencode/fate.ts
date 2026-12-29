@@ -17,6 +17,9 @@
 // - No notice by then: the shell tool's `check`, which takes no end on itself, says the exit and the last output of a
 //   shell the host still keeps. Of one it lost, only the output file is left, and the letter says no more than that this
 //   found no end: a notice the host does not list may still tell it.
+// - The words follow the types the host gives, never its notice's text: a notice after which none comes
+//   (`endFollows: false`) is not said to tell the end of a command it calls running, and a shell no notice names is said
+//   to have ended only once nothing of its process group is left. A host that types neither is told of as before.
 // - The shell still runs as a turn starts. A notice that is there already is named as above. Else, with the plugins alone
 //   reloaded, the letter goes in that turn, names the shell and says that it runs: the host tells its end to nobody.
 //   Under a next server that keeps the shell (a planned restart hands its daemon over) nothing is said yet: its end is an
@@ -24,12 +27,12 @@
 //   the turn that starts, whether the host lists its notices or not: the shell still ran, and no record of its end
 //   exists yet.
 import { Agent, type Plugin, Tool } from "@opencode/plugin/effect"
-import { Array as Arr, Effect, Option, Schema } from "effect"
+import { Array as Arr, Effect, Option, Schema, Struct } from "effect"
 import { SHELL } from "../ends.ts"
 import { type Process, ShellFate } from "../handle.ts"
-import type { Asked } from "../registry.ts"
+import type { Asked, Left } from "../registry.ts"
 import type { ReadStanding } from "./awaited.ts"
-import type { Inboxes } from "./inbox.ts"
+import { type Inboxes, noticeOf } from "./inbox.ts"
 
 export const SessionID = Schema.String.check(Schema.isStartingWith("ses")).pipe(Schema.brand("SessionID"))
 const MessageID = Schema.String.check(Schema.isStartingWith("msg_")).pipe(Schema.brand("Session.Message.ID"))
@@ -45,11 +48,12 @@ interface Read {
   readonly metadata?: unknown
 }
 
-const decodeNotice = Schema.is(Schema.Struct({ source: Schema.Literal(SHELL), shellID: Schema.String }))
+/** What the host's notice of `shell` among the messages says of it; none without one. */
+const toldIn = (messages: ReadonlyArray<Read>, shell: string): Option.Option<ShellFate> =>
+  Option.map(Arr.findLast(messages, ({ metadata }) => Option.filter(noticeOf(metadata), (notice) => notice.shell === shell)), ({ fate }) => fate)
 
 /** Whether the host's notice of `shell` is among the messages. */
-export const isTold = (messages: ReadonlyArray<Read>, shell: string): boolean =>
-  messages.some(({ metadata }) => decodeNotice(metadata) && metadata.shellID === shell)
+export const isTold = (messages: ReadonlyArray<Read>, shell: string): boolean => Option.isSome(toldIn(messages, shell))
 
 /** Whether the session's last turn ended: its idle mark is newer than every assistant message. A turn a restart cut left none. */
 export const wasIdle = (messages: ReadonlyArray<Read>): boolean =>
@@ -91,7 +95,15 @@ export const endedOf = <A>(output: A): Option.Option<ShellFate> =>
 export const runningOf = <A>(output: A, shell: string): Option.Option<ShellFate> =>
   Option.map(Option.filter(decodeChecked(output), ({ state }) => state === "running"), (seen) => ShellFate.cases.Running.make({ shell, output: lastOf(seen.output) }))
 
-export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStanding, tail: (file: string, bytes: number) => Effect.Effect<string>) => {
+const STATES = { gone: "cancelled", unknown: "unknown" } as const
+
+/** The host, as much as this reads of it. */
+export interface Host {
+  readonly session: Pick<Plugin.Context["session"], "context">
+  readonly tool: Pick<Plugin.Context["tool"], "list">
+}
+
+export const make = (ctx: Host, inboxes: Inboxes, awaited: ReadStanding, tail: (file: string, bytes: number) => Effect.Effect<string>) => {
   type Context = Parameters<Effect.Success<ReturnType<typeof ctx.tool.list>>[number]["execute"]>[1]
 
   const check = (session: string, shell: string) =>
@@ -112,17 +124,24 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStandin
       return Option.orElse(endedOf(output), () => runningOf(output, shell))
     }).pipe(Effect.catchCause(() => Effect.succeed(Option.none<ShellFate>())))
 
-  return (session: string, shell: Process, asked: Asked, runs: boolean): Effect.Effect<Option.Option<ShellFate>> =>
+  return (session: string, shell: Process, asked: Asked, runs: boolean, left: Effect.Effect<Left>): Effect.Effect<Option.Option<ShellFate>> =>
     Effect.gen(function* () {
       const messages: ReadonlyArray<Read> = yield* ctx.session.context({ sessionID: SessionID.make(session) }).pipe(Effect.catchCause(() => Effect.succeed([])))
-      const listed = Option.flatMap(yield* awaited(session), ({ notices }) => Option.fromUndefinedOr(notices))
+      const standing = yield* awaited(session)
+      const listed = Option.flatMap(standing, ({ notices }) => Option.fromUndefinedOr(notices))
+      const commands = Option.flatMap(standing, (says) => Option.fromUndefinedOr(says.commands))
       const noticed = isNoticed(shell.shell, {
         messages,
         heard: inboxes.noticed.has(shell.shell),
         listed,
         started: asked === "restarted" && !inboxes.has(session),
       })
-      if (noticed) return Option.some(ShellFate.cases.Noticed.make({}))
+      if (noticed) {
+        // The notice itself first: in the inbox's list one that says nothing of a later end reads as one that rules it out.
+        const said = Option.orElse(toldIn(messages, shell.shell), () => Option.fromUndefinedOr(inboxes.noticed.get(shell.shell)))
+        const waits = Option.flatMap(commands, Arr.findFirst(({ shellID }) => shellID === shell.shell))
+        return Option.orElse(said, () => Option.some(ShellFate.cases.Noticed.make(Option.match(waits, { onNone: () => ({}), onSome: Struct.pick(["state", "endFollows"]) }))))
+      }
       const checked = yield* check(session, shell.shell)
       const output = Effect.map(Option.match(Option.fromUndefinedOr(shell.file), { onNone: () => Effect.succeed(""), onSome: (file) => tail(file, TAIL_BYTES) }), lastOf)
       if (runs && Option.exists(checked, ShellFate.guards.Running)) return Option.filter(checked, () => asked === "starting")
@@ -130,6 +149,10 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStandin
       if (asked !== "later" && Option.isNone(listed)) return Option.none()
       const ended = Option.filter(checked, ShellFate.guards.Ended)
       if (Option.isSome(ended)) return ended
-      return Option.some(ShellFate.cases.Unknown.make({ output: yield* output }))
+      // A host that types what it says of a command has a letter that says no more than is known of one it tells nothing of.
+      if (Option.isNone(commands)) return Option.some(ShellFate.cases.Unknown.make({ output: yield* output }))
+      const found = yield* left
+      if (found === "running") return Option.some(ShellFate.cases.Running.make({ output: yield* output }))
+      return Option.some(ShellFate.cases.Unknown.make({ state: STATES[found], output: yield* output }))
     })
 }

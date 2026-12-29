@@ -45,6 +45,10 @@ const endOf = (command: string, code: number, ending: Ending) =>
 const LOST = /- (?:h|cont)_\w+ call \w+ `[^`]*`[^\n]*: lost at /g
 const count = (text: string, what: RegExp) => [...text.matchAll(what)].length
 
+/** What the letter says of the awaited shell beside the notice of its exit, and beside the one that says it was cancelled. */
+const TELLS = "the shell's own notice tells its end"
+const CANCELLED = "the shell was cancelled by the restart, as its own notice says"
+
 /** The processes running `command` now (each `zsh -c <command>` the fork runs it as), by `ps`. */
 const running = (command: string, cwd: string) =>
   run(["/bin/ps", "-axww", "-o", "pid=,command="], cwd, { LC_ALL: "C" }).pipe(
@@ -89,8 +93,13 @@ describe.skipIf(!forkRuns)("what a session's shells started, when its server goe
             // The first turn that tells either tells both.
             const first = all.find((each) => count(each, LOST) > 0 || count(each, awaited) > 0) ?? ""
             expect({ lost: count(first, LOST), awaited: count(first, awaited) }).toEqual({ lost: 1, awaited: 1 })
-            // The letter leaves that end to the notice beside it.
-            expect(first).toContain("the shell's own notice tells its end; nothing was rerun")
+            // The letter leaves that end to the notice beside it, which has the exit, or says that no later one will.
+            const [says, not] = Match.value(ending).pipe(
+              Match.when("restart", () => [TELLS, CANCELLED] as const),
+              Match.orElse(() => [CANCELLED, TELLS] as const),
+            )
+            expect(first).toContain(`${says}; nothing was rerun`)
+            expect(first).not.toContain(not)
             expect(first).not.toContain("no record of how the shell ended was found")
           }),
         hangGuard("fork-session"),

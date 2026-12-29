@@ -65,10 +65,10 @@ export interface Config {
   readonly awaited?: (session: string) => Effect.Effect<Option.Option<Standing>>
   /**
    * What became of the shell a lost cell of `session` waited on (`Asked`: when this asks; `runs`: its process is still
-   * there, which is asked of as a turn starts only). None: not to be said yet. Left out: the host's notice of an ended
+   * there, which is asked of as a turn starts only; `left`: whether anything it started is). None: not to be said yet. Left out: the host's notice of an ended
    * one is in the turn that starts, and past that nothing is known.
    */
-  readonly fate?: (session: string, shell: Handles.Process, asked: Asked, runs: boolean) => Effect.Effect<Option.Option<Handles.ShellFate>>
+  readonly fate?: (session: string, shell: Handles.Process, asked: Asked, runs: boolean, left: Effect.Effect<Left>) => Effect.Effect<Option.Option<Handles.ShellFate>>
   /** Whether the session has the job tool: its letter of a cut command then names it. None, or left out: it has not. */
   readonly job?: (session: string) => Effect.Effect<boolean>
   /** The host's processes: how a recorded pid is found again, and how its group is signalled. None: nothing is ever found alive. */
@@ -81,10 +81,15 @@ export interface Found {
   readonly group: number
 }
 
+/** Whether any process of a command is left; `unknown`: the OS did not say. */
+export type Left = "gone" | "running" | "unknown"
+
 /** The host's processes, as the reap reads and signals them. */
 export interface Processes {
   /** The live process `pid`, if there is one. */
   readonly find: (pid: number) => Effect.Effect<Option.Option<Found>>
+  /** Whether a process of the group `group` is left, its leader or not. Left out: that is not known. */
+  readonly left?: (group: number) => Effect.Effect<Left>
   /** Signal the process group `group` (a recorded, confirmed leader's pid; never 0, 1 or below). */
   readonly signal: (group: number, signal: "SIGTERM" | "SIGKILL") => Effect.Effect<void>
 }
@@ -258,7 +263,7 @@ export const layer = (config: Config) =>
           if (asked !== "later") return Effect.succeedSome(Handles.ShellFate.cases.Noticed.make({}))
           return Effect.succeedSome(Handles.ShellFate.cases.Unknown.make({ output: "" }))
         })
-      const processes: Processes = config.processes ?? { find: () => Effect.succeed(Option.none()), signal: () => Effect.void }
+      const processes: Processes = config.processes ?? { find: () => Effect.succeedNone, signal: () => Effect.void }
       /** Shells seen that no open call took yet, newest last. */
       const unclaimed: Array<Seen> = []
       /** One reap at a time: a group is signalled by one reap only. */
@@ -526,6 +531,16 @@ export const layer = (config: Config) =>
 
       const runs = (shell: Handles.Process) => Effect.map(processes.find(shell.pid), Option.exists(({ start }) => start === shell.start))
 
+      /** Whether anything of the shell's process group is left. A pid is given out again only once no group has its number. */
+      const leftOf = (shell: Handles.Process) =>
+        Effect.flatMap(processes.find(shell.pid), Option.match({
+          onNone: () => Option.match(Option.fromUndefinedOr(processes.left), { onNone: () => Effect.succeed<Left>("unknown"), onSome: (ask) => ask(shell.pid) }),
+          onSome: ({ start }): Effect.Effect<Left> => {
+            if (start === shell.start) return Effect.succeed("running")
+            return Effect.succeed("gone")
+          },
+        }))
+
       /**
        * Let go the letters of lost cells whose shell runs no more, each with what became of it; the sessions they are due
        * in. `within`: only the session's, whose turn starts, and there a shell that still runs holds the letter back only
@@ -539,7 +554,7 @@ export const layer = (config: Config) =>
             const running = yield* runs(shell)
             if (running && Option.isNone(within)) continue
             // Not to be said yet: `releaseLater` says it.
-            for (const fate of Option.toArray(yield* fateOf(session, shell, askedOf(owner, within), running))) {
+            for (const fate of Option.toArray(yield* fateOf(session, shell, askedOf(owner, within), running, leftOf(shell)))) {
               yield* transact(Handles.Await.make({ id, fate }))
               due.add(session)
             }
