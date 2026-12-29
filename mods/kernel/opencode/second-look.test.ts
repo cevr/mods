@@ -1,13 +1,16 @@
 // Law (wait-without-polling r2): a second look marks its result `turnEnds: true`, the one value the host ends a turn on
 // (the fork's session/runner/step.ts `TURN_ENDS`), and puts its answer where the model reads it, the result's text.
+import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe, expect, test } from "bun:test"
 import { Agent } from "@opencode/schema/agent"
 import { SessionID } from "@opencode/schema/session-id"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import type { ToolHooks } from "@opencode/plugin/effect/tool"
-import { Option, Schema } from "effect"
-import { LOOK_POLL_REFUSED, LOOP_REFUSED, makeLooks, POLL_ENDS, POLL_REFUSED, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
+import { Effect, FileSystem, Option, Schema } from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { it } from "effect-bun-test"
+import { FILE_WAIT_MARK, fileWaitOf, LOOK_POLL_REFUSED, LOOP_REFUSED, makeLooks, POLL_ENDS, POLL_REFUSED, TURN_ENDS, TURN_ENDS_KEY } from "../second-look.ts"
 import { judge, screen } from "./second-look.ts"
 
 /** A finished check of sh_1 that shows nothing new while it runs, as the shell tool answers it. */
@@ -97,4 +100,36 @@ describe("the second look before a shell call runs (law: waits without sleep pol
     const sleepTail = { command: "bash -c 'sleep 240; tail -5 gate.log'" }
     expect(Option.getOrUndefined(screen(makeLooks(), before(sleepTail), 0))).toStartWith(LOOK_POLL_REFUSED)
   })
+})
+
+describe("a file wait's monitor command, run by /bin/sh", () => {
+  const loops = [
+    "until [ -f run.done ]; do sleep 7; done",
+    "until [[ -f run.done && -s run.done ]]; do sleep 7; done",
+    "until [ -f run.done ] && [ -s run.done ]; do sleep 7; done; cat run.done",
+    "while [ ! -f run.done ]; do sleep 7; done",
+    "while ! ls run.done 2>/dev/null; do sleep 7; done",
+    "while [ ! -f run.done ] || ! test -s run.done; do sleep 7; done",
+    'until [ -n "$(ls run.done 2>/dev/null)" ]; do sleep 7; done',
+    "while true; do stat run.done >/dev/null 2>&1 && break; sleep 7; done",
+    "while true; do [ ! -f run.done ] || break; sleep 7; done",
+    "while :; do if [ -e run.done ]; then echo there; exit 0; fi; sleep 7; done",
+    "until [ -f never.done ]; do [ -f run.done ] && break; sleep 7; done",
+    "F=run.done; (until test -s $F; do sleep 7; done)",
+    "timeout 600 env F=run.done bash -c 'until test -s $F; do sleep 7; done'",
+  ]
+  it.effect("prints its mark once the file is there, and not before", () =>
+    Effect.gen(function* () {
+      const files = yield* FileSystem.FileSystem
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+      const dir = yield* files.makeTempDirectoryScoped({ prefix: "file wait's-" })
+      const commands = loops.map((loop) => Option.getOrThrow(fileWaitOf({ command: loop, workdir: dir })).command)
+      const marks = Effect.forEach(commands, (command) =>
+        Effect.map(spawner.string(ChildProcess.make("/bin/sh", ["-c", command], { stdin: "ignore", stderr: "ignore", forceKillAfter: "5 seconds" })), (out) => out.split("\n").includes(FILE_WAIT_MARK)),
+      )
+      expect(yield* marks).toEqual(loops.map(() => false))
+      yield* files.writeFileString(`${dir}/run.done`, "x")
+      expect(yield* marks).toEqual(loops.map(() => true))
+    }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+  )
 })
