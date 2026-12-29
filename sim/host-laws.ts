@@ -620,6 +620,39 @@ export const LAWS: ReadonlyArray<Law> = [
       }),
   },
   {
+    name: LAW.held,
+    operations: ["session.hook", "session.synthetic", "session.prompt", "session.context"],
+    // As the orchestrate plugin leaves a progress line from its idle hook, where input that is not held goes on with the turn.
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const leave = (sessionID: SessionID, name: string, metadata: Record<string, string>) =>
+          ctx.session.synthetic({ sessionID, text: `law: ${name}`, description: "law", metadata, delivery: "steer", resume: false })
+        const heldBy = (name: string) => ({ source: "subagent-waiting", childID: `law:${name}` })
+        /** The requests of a new session whose first turn's end leaves it one message. */
+        const ended = (name: string, metadata: Record<string, string>) =>
+          Effect.gen(function* () {
+            const session = yield* fresh(ctx)
+            const once = yield* Deferred.make<void>()
+            yield* ctx.session.hook("experimental.idle", (input) =>
+              Effect.gen(function* () {
+                if (input.sessionID === session.id && (yield* Deferred.succeed(once, void 0))) yield* leave(session.id, name, metadata).pipe(Effect.orDie)
+              }))
+            yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: "law: ends" }))
+            yield* settle
+            return { session, asked: (yield* probe.requests).filter((request) => request.sessionID === session.id && request.kind === "primary").length }
+          })
+        const steered = yield* ended("steered at the end", { law: "steer" })
+        yield* ensure(steered.asked === 2, `a turn and a message not held, left as it ended, made ${steered.asked} requests`)
+        const { session, asked } = yield* ended("held at the end", heldBy("end"))
+        yield* leave(session.id, "held while idle", heldBy("idle"))
+        yield* settle
+        const after = (yield* probe.requests).filter((request) => request.sessionID === session.id && request.kind === "primary").length
+        yield* ensure(asked === 1 && after === 1, `the turn and the held notices made ${asked} then ${after} requests`)
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: "law: now" }))
+        yield* ensure(count(yield* contextText(ctx, session.id), "held at the end|held while idle|now") === 1, "the next turn did not read each held notice once, before its prompt")
+      }),
+  },
+  {
     name: LAW.takenBack,
     operations: ["session.synthetic", "event.subscribe", "session.prompt", "session.context"],
     // As the orchestrate plugin hears an item leave the inbox: delivered, or cancelled when the owner takes it back.

@@ -91,6 +91,8 @@ export const LAW = {
     "a synthetic message with resume, steered, wakes an idle session into an execution that reads it, the message keeping its metadata, and a second admission of its id is not taken again",
   notice: "a synthetic message without resume starts no execution, and the next prompt's execution reads it",
   settled: "session.wait, asked as a turn ends, is over once the host is done with that turn: a synthetic message without resume given then starts no execution, and the next prompt's execution reads it",
+  held:
+    "a held notice (its source subagent-waiting, a childID of its own) starts no execution and, left as a turn ends, does not go on with it as any other message does; the next prompt's execution reads each one once, before the prompt",
   takenBack:
     "an inbox item a client takes back publishes session.inbox.cancelled for it, never session.inbox.delivered, and the next prompt's execution does not read it",
   compact:

@@ -9,11 +9,15 @@
 //   session.ts). Every admission publishes `session.inbox.enqueued`, and the
 //   first admission of an id wins. A prompt, a synthetic message with
 //   `resume`, or a compaction wakes an idle session. A synthetic message
-//   without `resume` waits for the next execution. A running execution takes
-//   the pending messages at its next step and publishes
-//   `session.inbox.delivered` for each one.
+//   without `resume` waits for the next execution, but what waits as a turn
+//   ends goes on with it, `resume` or not. A held notice (`HELD_SOURCE`)
+//   starts nothing and goes on with nothing: a turn other input starts
+//   takes it first. A running execution takes the other pending messages at
+//   its next step (a root's background results at its next turn) and
+//   publishes `session.inbox.delivered` for each one.
 // - An execution publishes `session.execution.started`, makes one model
-//   request per step (the `model.request` hook, of the session's location's
+//   request per step (`experimental.step` before what waits is delivered, a
+//   part it adds left out; then the `model.request` hook, of the session's location's
 //   copies only, in the order they registered), runs a step's tool call and
 //   steps again, runs `experimental.idle` with the background shells still
 //   running, then publishes `session.execution.succeeded`. `time.busy` is
@@ -493,8 +497,16 @@ export interface WakeInput {
   readonly sessionID: string
 }
 
+/** A step about to be recorded, as `experimental.step` sees it; the sim passes no messages. */
+export interface StepInput {
+  readonly sessionID: string
+  readonly first: boolean
+  readonly messages: ReadonlyArray<never>
+}
+
 export type HookInput =
   | ModelRequestInput
+  | StepInput
   | IdleInput
   | CompactionEndedInput
   | WakeInput
@@ -824,6 +836,39 @@ const itemText = (item: Item): ReadonlyArray<string> => {
 const callOf = (reply: Reply): Option.Option<ToolCall> => {
   for (const item of reply.items) if (item.type === "toolCall") return Option.some({ id: item.id, name: item.name, input: plain(item.input) })
   return Option.none()
+}
+
+/** The host's one class of input that starts nothing (the fork's inbox.ts `HELD_SOURCE`): it names a child, and rides with a turn other input starts. */
+const HELD_SOURCE = "subagent-waiting"
+
+/** The child a synthetic item is news of, by its metadata. */
+const childOf = (item: InboxItem): Option.Option<string> => {
+  if (item.type !== "synthetic") return Option.none()
+  return Option.liftPredicate(item.metadata["childID"], Predicate.isString)
+}
+
+/** The child a held item names; none for any other input. */
+const heldOf = (item: InboxItem): Option.Option<string> => Option.filter(childOf(item), () => item.type === "synthetic" && item.metadata["source"] === HELD_SOURCE)
+
+/** Whether input that is not held waits: a turn's end goes on with it, `resume` or not (the fork's inbox.ts `has`). */
+const waits = (session: { readonly inbox: ReadonlyArray<InboxItem> }) => session.inbox.some((item) => Option.isNone(heldOf(item)))
+
+/**
+ * What a boundary takes of `inbox`, and the held items it drops (the fork's inbox.ts `plan` and `held`). A root's
+ * background results wait in the queue: only a turn's start takes them, all at once, as the escape mod's digest has
+ * them. Simplified here: that start takes the steers that wait too, where the fork takes the steers alone and leaves
+ * the queue to the next turn. The held items ride with a turn's start, before what starts it: the
+ * newest of each child, none of a child that input is news of.
+ */
+const boundaryOf = (inbox: ReadonlyArray<InboxItem>, root: boolean, starts: boolean) => {
+  const input = inbox.filter((item) => Option.isNone(heldOf(item)))
+  const queued = (item: InboxItem) => root && item.type === "synthetic" && item.metadata["background"] === true
+  const taken = input.filter((item) => starts || !queued(item))
+  if (taken.length === 0) return { taken, dropped: [] }
+  const news = new Set(taken.flatMap((item) => Option.toArray(childOf(item))))
+  const held = inbox.filter((item) => Option.isSome(heldOf(item)))
+  const live = (item: InboxItem) => Option.exists(heldOf(item), (child) => !news.has(child) && held.findLast((each) => Option.contains(heldOf(each), child)) === item)
+  return { taken: [...held.filter((item) => starts && live(item)), ...taken], dropped: held.filter((item) => !live(item)) }
 }
 
 /** What an inbox item carries as text: a compaction none. */
@@ -1927,12 +1972,15 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     })
 
   /** Takes the inbox up to its first compaction into the conversation, each one delivered. */
-  const deliver = (session: Session) =>
+  const deliver = (session: Session, starts: boolean) =>
     Effect.gen(function* () {
       const compaction = session.inbox.findIndex((item) => item.type === "compaction")
       let count = session.inbox.length
       if (compaction !== -1) count = compaction
-      const taken = session.inbox.splice(0, count)
+      const { taken, dropped } = boundaryOf(session.inbox.slice(0, count), Option.isNone(session.parentID), starts)
+      const gone = new Set([...taken, ...dropped])
+      session.inbox.splice(0, count, ...session.inbox.slice(0, count).filter((item) => !gone.has(item)))
+      for (const item of dropped) yield* publish({ type: "session.inbox.cancelled", data: { sessionID: session.id, inboxID: item.id } })
       for (const item of taken) {
         if (item.type === "prompt") session.messages.push({ type: "user", id: item.id, created: runtime.now(), text: item.text })
         if (item.type === "synthetic")
@@ -2084,7 +2132,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
         // Before a step, a prompt past the ceiling of the agent's window compacts first (automatic compaction).
         if ((stepped === "model" || session.inbox.length > 0) && overWindow(session))
           yield* compaction(session, { id: mint("msg_"), type: "compaction", reason: Option.some("auto"), resume: true })
-        const taken = yield* deliver(session)
+        // As the fork's runner/llm.ts `recordStep`: before each step's delivery, so what a hook admits is this step's.
+        if (stepped === "model" || waits(session)) yield* runHooks("experimental.step", session, { sessionID: session.id, first: stepped === "control", messages: [] })
+        const taken = yield* deliver(session, stepped === "control")
         if (taken === 0 && stepped === "control") return stepped
         stepped = "model"
         const outcome = yield* step(session)
@@ -2111,7 +2161,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       let ended: "control" | "model" | "failed" = yield* turn(session)
       while (ended === "model") {
         yield* runHooks("experimental.idle", session, { sessionID: session.id, background: backgroundOf(session) })
-        if (!session.inbox.some((item) => item.resume)) break
+        if (!waits(session)) break
         ended = yield* turn(session)
       }
       session.idle = Option.some(runtime.now())
@@ -2121,7 +2171,9 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       else yield* publish({ type: "session.execution.succeeded", data: { sessionID: session.id } })
       yield* report(session, Subagents.endedOf(session.messages.slice(told.get(session.id) ?? 0), session.messages.slice(from), ended === "failed"))
       precompute(session)
-      wake(session)
+      // What came as a root's turn ended starts the next one, `resume` or not (the fork's run-coordinator.ts `ask`).
+      if (ended === "model" && Option.isNone(session.parentID) && waits(session)) begin(session)
+      else wake(session)
     })
 
   /** A subagent's period ended: its report goes to its parent, which it wakes (sim/subagents.ts). */
@@ -2184,6 +2236,12 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
   const wake = (session: Session) => {
     if (!state.up || session.running || !sessions.has(session.id)) return
     if (!session.inbox.some((item) => item.resume)) return
+    begin(session)
+  }
+
+  /** Starts an execution of a session that runs none, while the host is up. */
+  const begin = (session: Session) => {
+    if (!state.up || session.running || !sessions.has(session.id)) return
     session.running = true
     const fiber = spawn(execute(session))
     executions.set(session.id, fiber)
