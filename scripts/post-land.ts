@@ -1,35 +1,31 @@
-// The post-land step (`rift.postLand`): after every pushed land, run every test and repo law (`gate.ts --deep`: what a
-// land's merge check leaves out; a red is reported, never a block) and the owed acceptance
-// files (the deep run, `accept.ts --owed`), then merge upstream OpenCode into the fork and report the
-// fork-update work that calls for.
+// The post-land step (`rift.postLand`): after every pushed land, merge upstream OpenCode into the fork and report the
+// fork-update work that calls for. It checks nothing of the land: every test, repo law and owed acceptance file runs as
+// a line of the merge check, before the push (scripts/merge-check.ts).
 //
-// First it makes what it tests ready (`Steps.ready`): the fork checkout moves to prime-look's commit, the one the hosts
-// run (`syncFork`), and this workspace gets every package link bun.lock names (scripts/workspace-links.ts). When either
-// cannot be, it runs nothing and says why: a run on an old fork or without a package says nothing about the land.
+// First it makes what the merge's checks read ready (`Steps.ready`): the fork checkout moves to prime-look's commit, the
+// one the hosts run (`syncFork`), and this workspace gets every package link bun.lock names (scripts/workspace-links.ts).
+// When either cannot be, it runs nothing and says why.
 //
-// The rift plugin says how loaded the host is in RIFT_POST_LAND_LOAD (`loadOf`, `deepOf`): `loaded`
-// runs the deep run two wide, niced by the launcher, without the files that bound a time, and no
-// merge; `settled` (also when absent: a run by hand does everything) and `forced` run it with them,
-// then the merge, unless the deep run is red: a red deep run holds the merge (the fix comes first, and
-// a new fork head would make every file due again). A merge that moved prime-look runs the deep run
-// again on the new head. The report opens with the deep block (`deepBlock`).
+// The rift plugin says how loaded the host is in RIFT_POST_LAND_LOAD (`loadOf`): `loaded` merges nothing; `settled`
+// (also when absent: a run by hand does everything) and `forced` merge. A merge that moves prime-look ran the fork's own
+// checks first (`forkChecks`), and makes every acceptance file due, so the next land's owed line runs them on the new head.
 //
 // On the Mac that owns the fork (`FORK_OWNER`) it fast-forwards prime-look to origin (`syncFork`),
 // merges upstream/dev into it with `mergeUpstream` (the same merge, checks and report as
 // `bun run daily`'s step 0, under the same lock), refreshes `upstream.json` for the TUI's corner,
 // and writes one outcome line with the fork work (scripts/fork-work.ts) to stdout (the step's log), and
 // to `RIFT_POST_LAND_REPORT` only when it needs action (`Report`): the report the land's session is woken
-// with. A green report leaves that file empty, and the session is not woken. On any other host (the
-// workbox) it runs the deep run, merges nothing and says so. Under a land it holds the land's locks (mods/work/process/flock.ts): the checks lock for each change to prime-look, which the land's gate and accept read, and the accept lock for the fork's tests, so they never run beside an accept check.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, hostname, tmpdir } from "node:os"
+// with. A report that asks for nothing leaves that file empty, and the session is not woken. On any other host (the
+// workbox) it merges nothing and says so. Under a land it holds the land's locks (mods/work/process/flock.ts): the checks
+// lock for each change to prime-look, which the land's gate and accept read, and the accept lock for the fork's tests, so
+// they never run beside an accept check.
+import { mkdirSync, rmSync, writeFileSync } from "node:fs"
+import { homedir, hostname } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Array as Arr, Effect, Layer, Option } from "effect"
-import { decodeDeepReport, type DeepReport } from "./accept-ledger.ts"
+import { Array as Arr, Effect, Option } from "effect"
 import { upstreamFile } from "../mods/prime/update.ts"
 import { exclusively, exclusivelySync } from "../mods/work/process/flock.ts"
-import { ledgerLayer, scriptReceipt } from "../mods/work/process/landing.ts"
 import { type Fork, readyFork } from "./fork.ts"
 import { type ForkWork, droppable, forkWork, forkLinks, forkWorkText, ghLookup } from "./fork-work.ts"
 import { BRANCH, bunInstall, forkChecks, mergeUpstream, type Outcome, ownsFork, PREFER_UPSTREAM_RULE, staleCheckout, syncFork, UPSTREAM_BRANCH, UPSTREAM_REMOTE, upstreamReading, withUpstreamLock } from "./upstream.ts"
@@ -52,25 +48,8 @@ export interface Steps {
   readonly work: (before: string, full: boolean) => Promise<ForkWork>
   /** The merge's report (conflict, red check). */
   readonly report: string
-  /** The deep run (`bun run accept:owed`): its outcome, none when it wrote none, and its log. Never under the land's accept lock. */
-  readonly deep: (ask: DeepAsk) => Promise<DeepRun>
   /** The commit of the checkout the step runs in (the post-land workspace at main). */
   readonly checkout: () => string
-  /** Every test outside tests/ and every repo law (`bun scripts/gate.ts --deep`): whether they passed. Their output goes to the step's log. */
-  readonly laws: () => boolean
-}
-
-/** What the step asks of a deep run: the files that bound a time too (`--settled`), and how wide. */
-export interface DeepAsk {
-  readonly settled: boolean
-  /** None: as wide as the load leaves room for. */
-  readonly width: Option.Option<number>
-}
-
-/** A deep run's outcome (`accept.ts --json`), none when it wrote none, and where its output went. */
-export interface DeepRun {
-  readonly report: Option.Option<DeepReport>
-  readonly log: string
 }
 
 /** The outcome's one line. */
@@ -100,38 +79,32 @@ const outcomeWork = (outcome: Outcome, report: string): ReadonlyArray<string> =>
   switch (outcome.kind) {
     case "conflict":
       return [
-        `- resolve the conflicts as a fork unit: a lane of the fork on a branch off ${BRANCH}, \`git merge ${UPSTREAM_REMOTE}/${UPSTREAM_BRANCH}\`, resolve ${outcome.files.join(", ")} preferring upstream (${PREFER_UPSTREAM_RULE}), the fork's checks green; the merge joins the next batch and its verifier. Report: ${report}`,
+        `- resolve the conflicts as a fork unit: a lane of the fork on a branch off ${BRANCH}, \`git merge ${UPSTREAM_REMOTE}/${UPSTREAM_BRANCH}\`, resolve ${outcome.files.join(", ")} preferring upstream (${PREFER_UPSTREAM_RULE}), the fork's checks green; the merge joins the next batch, whose one run checks and lands it. Report: ${report}`,
       ]
     case "red":
     case "stuck":
-      return [`- make the merge land as a fork unit: start a fork lane from daily/upstream-merge (${outcome.merge.slice(0, 10)}), fix it, the merge joins the next batch and its verifier. Report: ${report}`]
+      return [`- make the merge land as a fork unit: start a fork lane from daily/upstream-merge (${outcome.merge.slice(0, 10)}), fix it, the merge joins the next batch, whose one run checks and lands it. Report: ${report}`]
     default:
       return []
   }
 }
 
-/** The upstream merge and its report, as before this step ran acceptance files. */
+/** The upstream merge and its report. */
 const upstream = Effect.fn("PostLand.upstream")(function* (steps: Steps) {
   yield* Effect.promise(async () => steps.sync())
   const before = steps.head()
   const merged = Option.fromUndefinedOr(yield* Effect.promise(steps.merge))
-  if (Option.isNone(merged)) return { text: "upstream: skipped; bun run daily is merging upstream now, and the next land runs this again.", moved: false, todo: false }
+  if (Option.isNone(merged)) return { text: "upstream: skipped; bun run daily is merging upstream now, and the next land runs this again.", action: false }
   const outcome = merged.value
   const refreshed = steps.refresh()
   const tried = outcome.kind === "merged" || outcome.kind === "conflict" || outcome.kind === "red" || outcome.kind === "stuck"
   const work = yield* Effect.promise(() => steps.work(before, tried))
   const todo = [...outcomeWork(outcome, steps.report), ...forkWorkText(work)]
   const workLines = Arr.match(todo, { onEmpty: () => ["fork work: none."], onNonEmpty: (items) => ["fork work (report only; nothing dropped or asked yet):", ...items] })
-  return { text: [outcomeLine(outcome, steps.report), refreshed, ...workLines].join("\n"), moved: steps.head() !== before, todo: todo.length > 0 }
+  return { text: [outcomeLine(outcome, steps.report), refreshed, ...workLines].join("\n"), action: todo.length > 0 }
 })
 
-/**
- * What `RIFT_POST_LAND_LOAD` allows (absent reads as `settled`, so the step run by hand does everything):
- * `loaded` runs the deep run two wide without the files that bound a time, and no merge; `settled` runs it
- * as wide as the load leaves room for with them, `forced` two wide with them; then, unless the deep run is
- * red, the upstream merge, and a second deep run when the merge moved the fork (every file is due on a new
- * fork head).
- */
+/** What `RIFT_POST_LAND_LOAD` allows (absent reads as `settled`, so the step run by hand does everything): `loaded` merges nothing, `settled` and `forced` merge. */
 export type Load = "loaded" | "settled" | "forced"
 
 /** Reads `RIFT_POST_LAND_LOAD`: absent, or anything but `loaded` and `forced`, is `settled`. */
@@ -140,50 +113,13 @@ export const loadOf = (word: string | undefined): Load => {
   return "settled"
 }
 
-/** The deep run a load word asks for: with or without `--settled`, and how wide (none: as the load leaves room). */
-export const deepOf = (load: Load): DeepAsk => ({ settled: load !== "loaded", width: Option.liftPredicate(2, () => load !== "settled") })
-
-/** Whether a deep run ran any file. */
-const ranAny = (report: DeepReport) => report.files.some((file) => file.status === "passed" || file.status === "failed")
-
-const failedOf = (report: DeepReport) => report.files.filter((file) => file.status === "failed")
-
-/** The commit a deep report names: 12 hex. */
+/** A commit as the report names it: 12 hex. */
 const short = (head: string) => head.slice(0, 12)
 
 /**
- * The deep block, the report's first lines: red (every failed file with its log) or green, then each file
- * that passed only on its second run and each file still owed, with why. The passed files are a count.
- */
-export const deepBlock = (report: DeepReport): ReadonlyArray<string> => {
-  const failed = failedOf(report)
-  const passed = report.files.filter((file) => file.status === "passed")
-  const owed = report.files.filter((file) => file.status === "owed")
-  const load = report.load.start.toFixed(1)
-  const head = Arr.match(failed, {
-    onEmpty: () => [`accept deep: green at ${short(report.head)} on ${report.host}: ${passed.length} passed, 0 failed, ${owed.length} still owed, load ${load}.`],
-    onNonEmpty: (red) => [
-      `accept deep: RED at ${short(report.head)} (${red.length} failed) on ${report.host}, load ${load}. Hosts may already have installed this head: the install target does not wait for the deep run. Start a fix unit before other work.`,
-      ...red.map((file) => `  failed: ${file.file} (${file.log})`),
-    ],
-  })
-  return [
-    ...head,
-    ...passed.filter((file) => file.second).map((file) => `  ${file.why}: ${file.file}`),
-    ...owed.map((file) => `  still owed: ${file.file} (${file.why})`),
-  ]
-}
-
-/** The block of a deep run that wrote no outcome: red, since nothing says it passed. */
-const missingBlock = (head: string, host: string, log: string) => [
-  `accept deep: RED at ${short(head)} (the deep run wrote no outcome) on ${host}. Hosts may already have installed this head: the install target does not wait for the deep run. Start a fix unit before other work.`,
-  `  log: ${log}`,
-]
-
-/**
- * The step's report, and whether it needs action: a red deep run (before or after the merge), or work for the
+ * The step's report, and whether it needs action: the step could not be made ready, or there is work for the
  * orchestrator (a conflict, a red or stuck merge, fork work). Only a report that needs action goes to the land,
- * which wakes the session on it; a green one goes to the step's log alone.
+ * which wakes the session on it; any other goes to the step's log alone.
  */
 export interface Report {
   readonly text: string
@@ -193,43 +129,19 @@ export interface Report {
 /** What the step writes to RIFT_POST_LAND_REPORT, which the land wakes its session on: a report that needs action, else nothing. */
 export const landReport = ({ text, action }: Report): string => Arr.filter([`${text}\n`], () => action).join("")
 
-/** Runs the step at `load`; answers the report (empty for a `loaded` run that ran no file). */
+/** Runs the step at `load`; answers the report. */
 export const postLand = (steps: Steps, load: Load = "settled"): Promise<string> => reportOf(steps, load).then((report) => report.text)
 
 /** Runs the step at `load`; answers the report and whether it needs action. */
 export const reportOf = (steps: Steps, load: Load = "settled"): Promise<Report> => Effect.runPromise(step(steps, load))
 
-/** Whether a deep run is red: it failed a file, or wrote no outcome. */
-const redOf = (report: Option.Option<DeepReport>) => Option.match(report, { onNone: () => true, onSome: (read) => failedOf(read).length > 0 })
-
 const step = Effect.fn("PostLand.step")(function* (steps: Steps, load: Load) {
+  // Made ready on every host, whatever the load: the next batch's checks read this fork checkout.
   const unready = yield* steps.ready
-  if (Option.isSome(unready))
-    return { text: `accept deep: NOT RUN at ${short(steps.checkout())} on ${steps.host}: ${unready.value}\nThe step ran no test and no merge; fix this first.`, action: true }
-  const lawsGreen = steps.laws()
-  const laws = Arr.filter([`tests and laws: RED at ${short(steps.checkout())}: \`bun scripts/gate.ts --deep\` failed (its output is in this step's log). Reported, not a block.`], () => !lawsGreen)
-  const deep = yield* Effect.promise(() => steps.deep(deepOf(load)))
-  const block = Option.match(deep.report, { onNone: () => missingBlock(steps.checkout(), steps.host, deep.log), onSome: deepBlock })
-  const red = redOf(deep.report)
-  const report = (lines: ReadonlyArray<string>, action: boolean): Report => ({ text: [...laws, ...lines].join("\n"), action: action || !lawsGreen })
-  if (load === "loaded") {
-    if (!red && !Option.exists(deep.report, ranAny)) return report([], false)
-    return report([...block, "upstream: waits for a settled host"], red)
-  }
-  if (!ownsFork(steps.host)) return report([...block, `post-land: nothing to do on ${steps.host}; the fork's owner merges upstream.`], red)
-  if (red)
-    return report(
-      [
-        ...block,
-        `upstream: held; the deep run is red at ${short(Option.match(deep.report, { onNone: steps.checkout, onSome: (read) => read.head }))}, and a merge would make every file due again. The next land tries again.`,
-      ],
-      true,
-    )
-  const merged = yield* upstream(steps)
-  if (!merged.moved) return report([...block, merged.text], merged.todo)
-  const again = yield* Effect.promise(() => steps.deep(deepOf(load)))
-  const after = Option.match(again.report, { onNone: () => missingBlock(steps.checkout(), steps.host, again.log), onSome: deepBlock })
-  return report([...block, merged.text, `accept deep after the merge, on the fork's new head ${short(steps.head())}:`, ...after], merged.todo || redOf(again.report))
+  if (Option.isSome(unready)) return { text: `post-land: NOT RUN at ${short(steps.checkout())} on ${steps.host}: ${unready.value}\nThe step merged nothing; fix this first.`, action: true }
+  if (!ownsFork(steps.host)) return { text: `post-land: nothing to do on ${steps.host}; the fork's owner merges upstream.`, action: false }
+  if (load === "loaded") return { text: "upstream: waits for a settled host", action: false }
+  return yield* upstream(steps)
 })
 
 /** The fork post-land works on: `OPENCODE_DEV`, checked (`readyFork`); unset, it throws `NO_FORK`, with no guessed default. */
@@ -263,7 +175,6 @@ if (import.meta.main) {
     const ran = run([process.execPath, "scripts/link-fork.ts"])
     return { ok: ran.exitCode === 0, err: ran.stderr.toString().trim() }
   })
-  // Each deep run's receipt, for the next batch's verifier: in the host's ledger.
   const done = await reportOf({
     ready: Effect.sync(() =>
       checksLock(() => {
@@ -279,35 +190,7 @@ if (import.meta.main) {
       ),
       Effect.provide(BunServices.layer),
     ),
-    // The deep run takes the machine's accept lock itself and yields it to a land's run; it never holds the
-    // land's accept flock (RIFT_LAND_ACCEPT_LOCK), which a land's check takes before its own run starts.
-    deep: (ask) => {
-      const out = join(tmpdir(), `post-land-deep-${process.pid}.json`)
-      rmSync(out, { force: true })
-      const settled = Arr.filter(["--settled"], () => ask.settled)
-      const width = Option.toArray(Option.map(ask.width, (each) => `--parallel=${each}`))
-      const argv = ["scripts/accept.ts", "--owed", ...settled, ...width, "--json", out]
-      // Its output goes into the step's own log.
-      const deepRun = () =>
-        Bun.spawn([process.execPath, ...argv], { cwd: opencode, stdout: "inherit", stderr: "inherit" }).exited.then(() => {
-          const read = Option.flatMap(Option.liftPredicate(out, existsSync), (file) => decodeDeepReport(readFileSync(file, "utf8")))
-          rmSync(out, { force: true })
-          return read
-        })
-      // Red when it wrote no outcome, as the deep block reads it.
-      const code = Option.match({ onNone: () => 1, onSome: (report: DeepReport) => Math.min(1, report.files.filter((file) => file.status === "failed").length) })
-      const callsLayer = ledgerLayer(env).pipe(Layer.provide(BunServices.layer))
-      return scriptReceipt(opencode, "deep", `bun ${argv.join(" ")}`, deepRun, code, { callsLayer }).then((read) => ({
-        report: read,
-        log: join(env.ACCEPT_LOGS || join(home, ".cache/opencode-accept/logs"), checkout().slice(0, 12)),
-      }))
-    },
     checkout,
-    laws: () => {
-      const ran = run([process.execPath, "scripts/gate.ts", "--deep"])
-      log(`${ran.stdout.toString()}${ran.stderr.toString()}`)
-      return ran.exitCode === 0
-    },
     host: hostname(),
     head: () => git("rev-parse", `refs/heads/${BRANCH}`),
     sync: () => checksLock(sync),
