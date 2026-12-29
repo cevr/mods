@@ -4,7 +4,7 @@
 // `refusing` makes deliveries to a session fail, as a host that would not take
 // them, and `archived` refuses an archived session's as the host does. The
 // model's tests and the plugin's seam test use it.
-import { Effect, Layer } from "effect"
+import { Deferred, Effect, Layer, Option } from "effect"
 import type { Mark } from "../latch.ts"
 import type { Letter } from "../message.ts"
 import { type Child, Courier, DeliveryRefused } from "../service.ts"
@@ -37,6 +37,8 @@ export interface MemorySessions {
   readonly archived?: Set<string>
   /** Sessions whose turn runs now: a mode "wake" fire waits for the rest only in an idle one. */
   readonly busy: Set<string>
+  /** Sessions whose turn is over by its times while the host still ends it: until then, what is left in the inbox starts a turn. */
+  readonly settling?: Map<string, Deferred.Deferred<void>>
   minted: number
 }
 
@@ -48,6 +50,7 @@ export const empty = (...sessionIDs: ReadonlyArray<string>): MemorySessions => (
   children: new Map(),
   archived: new Set(),
   busy: new Set(),
+  settling: new Map(),
   minted: 0,
 })
 
@@ -89,6 +92,8 @@ export const layer = (memory: MemorySessions) =>
         return Effect.void
       }),
     busy: (sessionID) => Effect.sync(() => memory.busy.has(sessionID)),
+    settled: (sessionID) =>
+      Effect.suspend(() => Option.match(Option.fromUndefinedOr(memory.settling?.get(sessionID)), { onNone: () => Effect.void, onSome: Deferred.await })),
     mark: (sessionID, mark) =>
       Effect.suspend(() => {
         if (!memory.inboxes.has(sessionID)) return Effect.fail(new DeliveryRefused({ sessionID, message: `no session ${sessionID}`, gone: true }))

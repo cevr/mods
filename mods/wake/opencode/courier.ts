@@ -54,6 +54,8 @@ export interface Host {
     readonly metadata?: Readonly<Record<string, unknown>> | undefined
     readonly time?: { readonly busy?: DateTime.Utc; readonly idle?: DateTime.Utc }
   }, unknown>
+  /** Over once nothing of the session runs, the end of its turn included. */
+  readonly wait: (sessionID: string) => Effect.Effect<unknown, unknown>
   readonly update: (input: { readonly sessionID: string; readonly metadata: Record<string, unknown> }) => Effect.Effect<unknown, unknown>
 }
 
@@ -156,6 +158,7 @@ export const layer = (host: Host, mintMessage: Effect.Effect<string> = minted("m
         ),
         Effect.orElseSucceed(() => false),
       ),
+    settled: (sessionID: string) => host.wait(sessionID).pipe(Effect.ignoreCause),
     newSession: mintSession,
     deliver: (sessionID: string, delivery: string, letter: Letter, resume: boolean, joins = false) =>
       host
@@ -283,6 +286,7 @@ export const fromContext = (ctx: Plugin.Context) =>
       )),
     prompt: (input) => ctx.session.prompt({ sessionID: input.sessionID as Ids["sessionID"], id: input.id as Ids["id"], text: input.text }),
     get: (sessionID) => ctx.session.get({ sessionID: sessionOf(sessionID) }),
+    wait: (sessionID) => ctx.session.wait({ sessionID: sessionOf(sessionID) }),
     update: (input) => ctx.session.update({ sessionID: sessionOf(input.sessionID), metadata: input.metadata as Metadata }),
   })
 

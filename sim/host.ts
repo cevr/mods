@@ -2494,6 +2494,15 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       return publish({ type: "session.inbox.cancelled", data: { sessionID: session.id, inboxID } })
     })
 
+  /** Over once no execution of the session runs, one that starts as another ends included (`session.wait`). */
+  const settled = (session: Session): Effect.Effect<void> =>
+    Effect.suspend(() =>
+      Option.match(Option.fromUndefinedOr(executions.get(session.id)), {
+        onNone: () => Effect.void,
+        onSome: (execution) => Effect.andThen(Fiber.await(execution), settled(session)),
+      }),
+    )
+
   /** Interrupts the live execution as the user's; whether one was live. */
   const interrupt = (session: Session) =>
     Effect.gen(function* () {
@@ -2901,6 +2910,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     takeBack,
     cancel,
     stopSession,
+    settled,
     interrupt,
     generate,
     connect,

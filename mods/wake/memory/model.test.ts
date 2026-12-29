@@ -3,7 +3,7 @@
 // reload, a stop, and the OS backstop's call; and a latch from the moment it
 // latches to its opening, a recheck still held, a cancel, and a restart.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Context, Effect, Exit, Layer, Logger, Option, Scope } from "effect"
+import { Array as Arr, Context, Deferred, Effect, Exit, Fiber, Layer, Logger, Option, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { oneShot, titleOf } from "../backstop.ts"
 import { ENDED_SHOWN_MS } from "../job.ts"
@@ -671,6 +671,58 @@ describe("the OS backstop's due call", () => {
         expect(yield* model.due(entry.id)).toEqual({ outcome: "fired" })
         yield* model.start
         yield* model.rides("ses_a", true)
+        yield* until(10 * MINUTE)
+        expect(told(w)).toEqual([[false, true]])
+        expect(w.store.entries.size).toBe(0)
+      }),
+    ))
+
+  /** The turn of `ses_a` is over by its times, and the host has yet to look at what it left in the inbox: the notice comes now. */
+  const comesAsTheTurnEnds = Effect.gen(function* () {
+    const w = world("ses_a")
+    const { entry, model } = yield* dueNotice(w)
+    const ended = yield* Deferred.make<void>()
+    w.sessions.settling?.set("ses_a", ended)
+    const due = yield* Effect.forkScoped(model.due(entry.id))
+    yield* settle
+    // What the inbox has by then starts a turn, for the notice alone.
+    expect(told(w)).toEqual([])
+    return { w, entry, model, ended, due }
+  })
+
+  test("law: a notice that comes as a turn ends is not in the inbox until the host is done with the turn: it starts none, and goes once", () =>
+    run(
+      Effect.gen(function* () {
+        const { w, entry, ended, due } = yield* comesAsTheTurnEnds
+        w.sessions.settling?.delete("ses_a")
+        yield* Deferred.succeed(ended, void 0)
+        // The alarm's row, due too, may be the claim that sent it.
+        expect(["fired", "gone"]).toContain((yield* Fiber.join(due)).outcome)
+        expect(told(w)).toEqual([[false, true]])
+        expect(w.store.entries.has(entry.id)).toBe(false)
+      }),
+    ))
+
+  test("law: a turn that still ends holds up no other session: its first step goes on while a notice waits for that end", () =>
+    run(
+      Effect.gen(function* () {
+        const { w, model } = yield* comesAsTheTurnEnds
+        const other = yield* Effect.forkScoped(model.rides("ses_b", true))
+        yield* settle
+        expect(other.pollUnsafe()).toEqual(Exit.void)
+        expect(told(w)).toEqual([])
+      }),
+    ))
+
+  test("law: a notice that comes as a turn ends rides the next turn, when that one starts before the host is done", () =>
+    run(
+      Effect.gen(function* () {
+        const { w, model, due } = yield* comesAsTheTurnEnds
+        w.sessions.busy.add("ses_a")
+        yield* model.rides("ses_a", true)
+        expect(told(w)).toEqual([[false, true]])
+        expect(yield* Fiber.join(due)).toEqual({ outcome: "pending" })
+        yield* model.rides("ses_a", false)
         yield* until(10 * MINUTE)
         expect(told(w)).toEqual([[false, true]])
         expect(w.store.entries.size).toBe(0)

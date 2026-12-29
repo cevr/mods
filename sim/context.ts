@@ -62,6 +62,7 @@ export const OPERATIONS = [
   "session.context",
   "session.compact",
   "session.synthetic",
+  "session.wait",
   "session.create",
   "session.prompt",
   "session.stop",
@@ -517,6 +518,7 @@ export const contextFor = (host: Host, loaded: Loaded, instance: number, plugin:
         Effect.flatMap(({ sessionID }) => host.sessionOr(sessionID)),
         Effect.map(host.infoOf),
       ),
+    wait: <I>(input: I) => parse(SessionInput, "session.wait")(input).pipe(Effect.flatMap(({ sessionID }) => host.sessionOr(sessionID)), Effect.flatMap(host.settled)),
     // No member at all on a host without it, where a probe finds nothing.
     ...Option.match(host.awaitedOf, {
       onNone: () => ({}),

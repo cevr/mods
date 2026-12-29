@@ -1611,7 +1611,7 @@ export const layer = (config: Config) =>
       const claimDue = (sessionID: string, join: boolean) =>
         Effect.gen(function* () {
           if (join) yield* joinChecks(sessionID)
-          return yield* claiming(
+          const went = yield* claiming(
             Effect.gen(function* () {
               const now = yield* Clock.currentTimeMillis
               const running = yield* busyIn(sessionID)
@@ -1676,20 +1676,25 @@ export const layer = (config: Config) =>
               return yield* deliverBatch(batch)
             }),
           )
+          // A notice the claim kept goes now if the session is idle, and its answer is then what that send did.
+          return Option.getOrElse(Option.filter(yield* sendIdle(sessionID), () => went.outcome === "pending"), () => went)
         })
 
       /** The notices kept for a step to read, by delivery, with their session. */
       const unread = new Map<string, string>()
+      /** The sessions whose turn's end a claim waits for (`sendIdle`), each with the latch its next turn's start opens. */
+      const starts = new Map<string, Deferred.Deferred<void>>()
 
       /**
        * Send a batch kept, under its id; once it is in, settle each of its wakes and forget it. A notice starts no turn,
        * but the host starts one for whatever a turn leaves in its inbox: one that comes while a turn runs is kept until a
-       * request is about to read it (`rides`, whose `reading` this is), in that turn or the next.
+       * request is about to read it (`rides`, whose `reading` this is), in that turn or the next,
+       * or until the session is idle (`sendIdle`).
        */
       const deliverBatch = (batch: Batch, reading = false): Effect.Effect<Went> =>
         Effect.gen(function* () {
           const ids = batch.members.map((member) => member.id).join(", ")
-          if (batch.mode === "notify" && !reading && (yield* busyIn(batch.sessionID))) {
+          if (batch.mode === "notify" && !reading) {
             unread.set(batch.delivery, batch.sessionID)
             return { outcome: "pending", line: `kept for the session's next step: ${ids}` }
           }
@@ -1728,20 +1733,50 @@ export const layer = (config: Config) =>
           return { outcome: SENT_OUTCOME[sent], line: `${sent}: ${ids}` }
         })
 
+      /** Within a claim: send the notices kept for the session; what the last send did. */
+      const sendUnread = (sessionID: string) =>
+        Effect.gen(function* () {
+          let went = Option.none<Went>()
+          for (const batch of (yield* store.batches).filter(({ delivery }) => unread.get(delivery) === sessionID)) {
+            const members = yield* Effect.forEach(batch.members, ({ id }) => store.read(id))
+            // Every wake of it was cancelled meanwhile.
+            if (members.every(Predicate.isUndefined)) {
+              unread.delete(batch.delivery)
+              yield* store.removeBatch(batch.delivery)
+            } else went = Option.some(yield* deliverBatch(batch, true))
+          }
+          return went
+        })
+
       const rides = (sessionID: string, first: boolean) =>
         Effect.gen(function* () {
+          for (const start of Option.toArray(Option.fromUndefinedOr(starts.get(sessionID)))) {
+            starts.delete(sessionID)
+            yield* Deferred.succeed(start, void 0)
+          }
           // A claim that found the session idle may be sending as its turn starts: the first step waits for it.
           if (!first && ![...unread.values()].includes(sessionID)) return
-          yield* claiming(
+          yield* claiming(sendUnread(sessionID))
+        })
+
+      /**
+       * Send the notices kept for the session once it is idle, the host done with its last turn: a turn over by the
+       * session's times may still be ending, and the host then starts one for what comes into the inbox. None goes when a
+       * turn runs or starts meanwhile: that one's step takes them (`rides`). Outside the claims, which every session's
+       * steps wait for.
+       */
+      const sendIdle = (sessionID: string) =>
+        Effect.gen(function* () {
+          if (![...unread.values()].includes(sessionID)) return Option.none<Went>()
+          // Listening before it looks, so a turn that starts as it looks is heard.
+          const start = starts.get(sessionID) ?? Deferred.makeUnsafe<void>()
+          starts.set(sessionID, start)
+          if (yield* busyIn(sessionID)) return Option.none<Went>()
+          yield* Effect.raceFirst(courier.settled(sessionID), Deferred.await(start))
+          return yield* claiming(
             Effect.gen(function* () {
-              for (const batch of (yield* store.batches).filter(({ delivery }) => unread.get(delivery) === sessionID)) {
-                const members = yield* Effect.forEach(batch.members, ({ id }) => store.read(id))
-                // Every wake of it was cancelled meanwhile.
-                if (members.every(Predicate.isUndefined)) {
-                  unread.delete(batch.delivery)
-                  yield* store.removeBatch(batch.delivery)
-                } else yield* deliverBatch(batch, true)
-              }
+              if (Deferred.isDoneUnsafe(start) || (yield* busyIn(sessionID))) return Option.none<Went>()
+              return yield* sendUnread(sessionID)
             }),
           )
         })
@@ -2637,7 +2672,12 @@ export const layer = (config: Config) =>
             if (entry.kind === "monitor" && Predicate.isUndefined(entry.met) && (entry.last?.at ?? 0) + entry.intervalSeconds * 1000 <= now)
               yield* FiberMap.run(checking, entry.id, checkOnce(entry.id), { onlyIfMissing: true })
           // Each claim waits for its session's checks just started: a condition met while no server ran shares the letter.
-          for (const sessionID of owing) yield* claimDue(sessionID, true).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: a claim at the start did not finish", { sessionID, cause: Cause.pretty(cause) })))
+          // Side by side: a session whose turn still ends does not hold up the others.
+          yield* Effect.forEach(
+            owing,
+            (sessionID) => claimDue(sessionID, true).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: a claim at the start did not finish", { sessionID, cause: Cause.pretty(cause) }))),
+            { concurrency: 16, discard: true },
+          )
           if (titles === undefined) return
           for (const title of titles) {
             const id = idOfTitle(title)

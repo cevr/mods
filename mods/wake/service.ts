@@ -119,6 +119,10 @@ export interface Child {
  *   parent, carrying its mark, and not prompted: no turn starts. Making the
  *   same id twice makes one session. A parent that does not exist refuses
  *   with `gone`.
+ * - `settled`: over once the host runs nothing of the session, a turn that
+ *   ends included. A turn over by the session's times may not be: until the
+ *   host is done with it, what comes into the inbox starts a turn, `resume`
+ *   or not. A session that cannot be asked of is settled.
  * - `mark`: the session's latch mark replaced, or with none cleared; the
  *   session keeps the rest of its metadata. A missing session refuses with `gone`.
  */
@@ -134,6 +138,7 @@ export class Courier extends Context.Service<
     readonly mark: (sessionID: string, mark: Mark | undefined) => Effect.Effect<void, DeliveryRefused>
     /** Whether a turn of the session runs now; a host that cannot say is not busy. */
     readonly busy: (sessionID: string) => Effect.Effect<boolean>
+    readonly settled: (sessionID: string) => Effect.Effect<void>
   }
 >()("dotfiles-opencode/wake/Courier") {}
 

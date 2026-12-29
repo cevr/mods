@@ -597,6 +597,29 @@ export const LAWS: ReadonlyArray<Law> = [
       }),
   },
   {
+    name: LAW.settled,
+    operations: ["session.wait", "session.synthetic", "session.hook", "session.prompt"],
+    // As the wakes leave a notice that comes while a turn ends: what the host finds in the inbox before then starts a turn.
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const session = yield* fresh(ctx)
+        const ending = yield* Deferred.make<void>()
+        yield* ctx.session.hook("experimental.idle", (input) => Effect.asVoid(Effect.when(Deferred.succeed(ending, void 0), Effect.succeed(input.sessionID === session.id))))
+        const left = yield* Deferred.await(ending).pipe(
+          Effect.andThen(ctx.session.wait({ sessionID: session.id })),
+          Effect.andThen(ctx.session.synthetic({ sessionID: session.id, text: "law: left at the end", description: "law", delivery: "steer", resume: false })),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: "law: ends" }))
+        yield* Fiber.join(left)
+        yield* settle
+        const asked = (yield* probe.requests).filter((request) => request.sessionID === session.id && request.kind === "primary")
+        yield* ensure(asked.length === 1, `the turn and the message left as it ended made ${asked.length} requests`)
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: "law: now" }))
+        yield* ensure(count(yield* contextText(ctx, session.id), "heard ends|left at the end|now") === 1, "the next turn did not read the message left")
+      }),
+  },
+  {
     name: LAW.takenBack,
     operations: ["session.synthetic", "event.subscribe", "session.prompt", "session.context"],
     // As the orchestrate plugin hears an item leave the inbox: delivered, or cancelled when the owner takes it back.

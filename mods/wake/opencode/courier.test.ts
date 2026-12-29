@@ -57,6 +57,7 @@ const host = (sessions: Map<string, Session>, calls: Array<Synthetic>): Host => 
       const session = sessions.get(sessionID)
       return session === undefined ? Effect.fail(missing(sessionID)) : Effect.succeed(session)
     }),
+  wait: () => Effect.void,
   update: ({ sessionID, metadata }) =>
     Effect.suspend(() => {
       const session = sessions.get(sessionID)
