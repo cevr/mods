@@ -23,9 +23,9 @@ The run dir `tmp/orchestrate/<run>/` in the main checkout holds a folder per uni
 3. Start the implementor in the background: a `subagent` call with `agent: "implementor"` and no `model`, its `step: { run, unit, round }` as the lane's answer writes it, and a `description` for people: the purpose, `(lane: <path>)`. The brief: the goal, the Done line, the writable paths, the workspace, then `Finish the whole list; be economical.` as its last line. You write the goal and Done line yourself, and `spec.md` when the law needs more than a line. Round 2 passes the same implementor's `sessionID`, and `round: 2` in its `step`.
 4. **Done** = the law red before and green after, the checks the change affects green (the receipt: `bun ~/Developer/personal/mods/scripts/receipt.ts -- '<commands>'`), and `request.ts <unit dir> <N>` exit 0.
 5. `orchestrate({ action: "land", units: [<unit>] })`: the merge check runs, then the push. A red merge check never pushes; it becomes a fix unit.
-6. Before an install, one fresh verifier **runs** the built pair (`orchestrate({ action: "verify" })` answers its call). Verdict `pass`, `issues` (each failure a run proved) or `blocked`, which never passes. Nothing else is a verdict; there is no review step.
+6. Before an install, one fresh verifier **runs** the built pair (`orchestrate({ action: "verify" })` answers its call). Verdict `pass`, `issues` (each failure a run reproduced) or `blocked`, which never passes. Nothing else is a verdict; there is no review step.
 
-A round with `issues` goes back to the unit as its next round, with the findings path. After two failed rounds, split or drop the unit. A new head needs no new verifier unless it changes what was run.
+A round with `issues` is the unit's next round, with its findings. Only a bug a run reproduced blocks; an inferred one is a follow-up. At most two verifier rounds: round 2 reruns round 1's reproductions and their fixes; then a regression on the installed build drops its unit, a bug that build shares is a follow-up, and the rest installs. After two failed rounds, split or drop it. A new head needs no new verifier unless it changes what was run.
 
 ## Supervise
 
