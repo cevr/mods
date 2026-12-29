@@ -12,6 +12,10 @@
 // check only keeps its output on the monitor. A latch and a job keep a timer
 // of this server's.
 //
+// A notice (an alarm in notify mode) is claimed by the OS job's call the same
+// way, so by either way one fired while its session's turn runs is kept, and
+// sent as that turn's next request or the next turn's first is made (`rides`).
+//
 // An alarm that starts a session, and a fire recorded on its entry (by the OS
 // job's call, or before the fold), go alone, as before: A fire is recorded on the entry, with its message's id,
 // before it is sent, and settled (the entry removed, or a repeat moved to its
@@ -255,10 +259,16 @@ const batchMode = (claimed: ReadonlyArray<{ readonly member: BatchMember }>): Mo
   return "notify"
 }
 
+/** What a claim, or one batch's delivery, did: as `due` answers it, and in a line. A notice kept for a request to read is `pending`. */
+interface Went {
+  readonly outcome: Due["outcome"]
+  readonly line: string
+}
+
 /** What a claim that found nothing new did. */
-const owedLine = (owed: number) => {
-  if (owed === 0) return "nothing due"
-  return `sent ${owed} owed`
+const owedOnly = (owed: number): Went => {
+  if (owed === 0) return { outcome: "gone", line: "nothing due" }
+  return { outcome: "fired", line: `sent ${owed} owed` }
 }
 
 /** A refused delivery: nobody is left to take it, or the session did not take it now. */
@@ -1565,11 +1575,11 @@ export const layer = (config: Config) =>
         now: number,
         due: ReadonlyArray<Entry>,
         entries: ReadonlyArray<Entry>,
-      ): Effect.Effect<string> =>
+      ): Effect.Effect<Went> =>
         Effect.gen(function* () {
           const combined = Arr.sort([...keptClaimedOf(kept, entries, now), ...fresh], claimOrder)
           return yield* Arr.match(combined, {
-            onEmpty: () => Effect.succeed(owedLine(kept.length)),
+            onEmpty: () => Effect.succeed(owedOnly(kept.length)),
             onNonEmpty: (all) =>
               Effect.gen(function* () {
                 const [first, ...rest] = all
@@ -1592,7 +1602,7 @@ export const layer = (config: Config) =>
                   releaseAt,
                 }
                 yield* store.writeBatch(batch)
-                return `held over the Sabbath: ${all.map((each) => each.member.id).join(", ")}`
+                return { outcome: "pending" as const, line: `held over the Sabbath: ${all.map((each) => each.member.id).join(", ")}` }
               }),
           })
         })
@@ -1641,12 +1651,12 @@ export const layer = (config: Config) =>
               const placed = claimed.flatMap((each) => Option.toArray(Option.filter(releaseSince(each.member.tick, now), () => !running)))
               const holdUntil = Option.filter(latestOf([...kept.flatMap((batch) => Option.toArray(releaseAtOf(batch))), ...placed]), () => claimed.length > 0 && mode === "wake")
               const held = yield* Option.match(holdUntil, {
-                onNone: () => Effect.succeed(Option.none<string>()),
+                onNone: () => Effect.succeed(Option.none<Went>()),
                 onSome: (releaseAt) => Effect.flatMap(store.entries, (entries) => Effect.asSome(holdWakes(sessionID, kept, claimed, releaseAt, now, due, entries))),
               })
               if (!running) yield* sendOwed
               if (Option.isSome(held)) return held.value
-              if (!Arr.isReadonlyArrayNonEmpty(claimed)) return owedLine(before.length)
+              if (!Arr.isReadonlyArrayNonEmpty(claimed)) return owedOnly(before.length)
               const letter = batchLetter(Arr.map(claimed, (each) => each.part), now)
               const first = claimed[0].part
               const directory = Option.getOrElse(Option.fromUndefinedOr(due.find((entry) => entry.id === first.id)?.directory), () => config.directory)
@@ -1676,12 +1686,12 @@ export const layer = (config: Config) =>
        * but the host starts one for whatever a turn leaves in its inbox: one that comes while a turn runs is kept until a
        * request is about to read it (`rides`, whose `reading` this is), in that turn or the next.
        */
-      const deliverBatch = (batch: Batch, reading = false) =>
+      const deliverBatch = (batch: Batch, reading = false): Effect.Effect<Went> =>
         Effect.gen(function* () {
           const ids = batch.members.map((member) => member.id).join(", ")
           if (batch.mode === "notify" && !reading && (yield* busyIn(batch.sessionID))) {
             unread.set(batch.delivery, batch.sessionID)
-            return `kept for the session's next step: ${ids}`
+            return { outcome: "pending", line: `kept for the session's next step: ${ids}` }
           }
           unread.delete(batch.delivery)
           // A notice is left before the batch is sent: a running turn may read the message before the send returns.
@@ -1709,13 +1719,13 @@ export const layer = (config: Config) =>
             }
             yield* store.removeNotice(batch.delivery)
             yield* Effect.logWarning("wake: the session did not take a batch; it goes again", { sessionID: batch.sessionID, ids })
-            return `refused, again in ${RETRY_MS / 1000}s: ${ids}`
+            return { outcome: "refused", line: `refused, again in ${RETRY_MS / 1000}s: ${ids}` }
           }
           for (const member of batch.members) yield* settleMember(member, batch, sent === "gone")
           if (sent === "gone") yield* store.removeNotice(batch.delivery)
           yield* store.removeBatch(batch.delivery)
           yield* changes.changed(batch.sessionID)
-          return `${sent}: ${ids}`
+          return { outcome: SENT_OUTCOME[sent], line: `${sent}: ${ids}` }
         })
 
       const rides = (sessionID: string, first: boolean) =>
@@ -1875,7 +1885,7 @@ export const layer = (config: Config) =>
           if (entry.kind === "alarm") return yield* fireRow(entry, row)
           if (entry.kind !== "monitor") return `${wake} is no longer pending`
           if (Predicate.isNotUndefined(entry.firing)) return yield* fire(wake, () => undefined, false)
-          if (Predicate.isNotUndefined(entry.met)) return yield* claimDue(entry.sessionID, false)
+          if (Predicate.isNotUndefined(entry.met)) return (yield* claimDue(entry.sessionID, false)).line
           // The check runs on in this server, the row's run ends at once (M2): its result tells the session itself.
           yield* FiberMap.run(checking, wake, checkOnce(wake), { onlyIfMissing: true })
           return lastLine(Option.fromUndefinedOr(entry.last))
@@ -1920,6 +1930,41 @@ export const layer = (config: Config) =>
       const inKeptBatch = (id: string) =>
         Effect.map(store.batches, (batches) => batches.some((batch) => Option.isSome(releaseAtOf(batch)) && batch.members.some((member) => member.id === id)))
 
+      /** What `due` answers for a notice after a claim that did `outcome`: one in a batch still waits for the rest's end or a request, or was refused; one no claim took is a moment early, and its row fires it. */
+      const dueAs = (alarm: Alarm, outcome: Due["outcome"]) =>
+        Effect.gen(function* () {
+          const batch = (yield* store.batches).find(({ members }) => members.some(({ id }) => id === alarm.id))
+          if (Predicate.isNotUndefined(batch)) {
+            if (Option.isSome(releaseAtOf(batch)) || unread.has(batch.delivery)) return "pending" as const
+            return "refused" as const
+          }
+          const entry = yield* store.read(alarm.id)
+          if (entry?.kind === "alarm" && entry.dueAt === alarm.dueAt) return "pending" as const
+          return outcome
+        })
+
+      /** A notice an earlier build recorded on its alarm and did not settle: owed as a batch under the id it has, so it waits out a running turn as any other. */
+      const unrecorded = (alarm: Alarm) =>
+        claiming(
+          locked(
+            Effect.gen(function* () {
+              const entry = yield* store.read(alarm.id)
+              if (entry?.kind !== "alarm" || !isNotice(entry) || Predicate.isUndefined(entry.firing)) return
+              const { firing, ...rest } = entry
+              // Kept before the alarm loses it: a stop between the two keeps it again under the same id.
+              yield* store.writeBatch({
+                ...Struct.pick(firing, ["delivery", "text", "description", "metadata", "firedAt"]),
+                ...Struct.pick(entry, ["sessionID", "directory", "mode"]),
+                members: [{ id: entry.id, kind: "alarm", mode: entry.mode, tick: firing.tick }],
+              })
+              yield* store.write(rest)
+            }),
+          ),
+        )
+
+      /** Whether the alarm is a notice for its session: it never goes alone, by its row or the OS job's call. */
+      const isNotice = (alarm: Alarm) => alarm.mode === "notify" && Predicate.isUndefined(alarm.newSession)
+
       /** Whether the alarm goes with what a rest keeps for its session: in a batch already, or placed by a rest in an idle one. */
       const batchKept = (alarm: Alarm, now: number) =>
         Effect.gen(function* () {
@@ -1929,11 +1974,14 @@ export const layer = (config: Config) =>
           return !(yield* busyIn(alarm.sessionID))
         })
 
+      /** Fire an alarm due now with whatever else its session is owed, as one batch. */
+      const fireClaimed = (alarm: Alarm) => Effect.andThen(unrecorded(alarm), claimDue(alarm.sessionID, true))
+
       /** An alarm's row ran: one that starts a session, or whose fire was recorded before, goes alone; any other claims its session's batch. */
       const fireRow = (alarm: Alarm, row: string) =>
         Effect.gen(function* () {
           if (yield* aloneKept(alarm)) return "held over the Sabbath"
-          if (Predicate.isNotUndefined(alarm.newSession) || Predicate.isNotUndefined(alarm.firing)) {
+          if (!isNotice(alarm) && (Predicate.isNotUndefined(alarm.newSession) || Predicate.isNotUndefined(alarm.firing))) {
             const alone = Effect.gen(function* () {
               const fired = yield* fire(alarm.id, alarmFire, false)
               if (fired === "refused") yield* rowAgain(alarm, (yield* Clock.currentTimeMillis) + RETRY_MS)
@@ -1943,13 +1991,13 @@ export const layer = (config: Config) =>
           }
           const now = yield* Clock.currentTimeMillis
           // Run before its time (a row written by hand): it waits for a row at its time.
-          if (alarm.dueAt > now + ROW_LEAD_MS) {
+          if (Predicate.isUndefined(alarm.firing) && alarm.dueAt > now + ROW_LEAD_MS) {
             yield* rowAgain(alarm, alarm.dueAt)
             yield* automations.remove(row)
             return "not due yet"
           }
           // The claim runs on in this server, the row's run ends at once: its letter is kept before it is sent.
-          yield* FiberSet.run(claims, claimDue(alarm.sessionID, true).pipe(Effect.asVoid, Effect.catchCause(fireAgain(alarm))))
+          yield* FiberSet.run(claims, fireClaimed(alarm).pipe(Effect.asVoid, Effect.catchCause(fireAgain(alarm))))
           return "due: its letter goes now"
         })
 
@@ -2548,6 +2596,10 @@ export const layer = (config: Config) =>
               return { outcome: "pending" as const }
             }
             if (yield* aloneKept(entry)) return { outcome: "pending" as const }
+            if (isNotice(entry)) {
+              const { outcome } = yield* fireClaimed(entry)
+              return { outcome: yield* dueAs(entry, outcome) }
+            }
             if (yield* batchKept(entry, now)) {
               yield* claimDue(entry.sessionID, false)
               if (yield* inKeptBatch(id)) return { outcome: "pending" as const }
