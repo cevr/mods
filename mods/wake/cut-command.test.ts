@@ -13,6 +13,7 @@ const cell: Handles.Told = { id: "c1", kind: "call", tool: "continuation", note:
 const CUT: ReadonlyArray<readonly [string, Handles.Told]> = [
   ["a call whose command was still running and was stopped", { ...call, reaped: "stopped" }],
   ["a cell whose shell left no record of its end", { ...cell, fate: Unknown.make({ output: "a" }) }],
+  ["a cell whose shell is known gone, with no record of its end", { ...cell, fate: Unknown.make({ state: "cancelled", output: "a" }) }],
   ["a cell with its own words, whose shell left no record of its end", { ...cell, value: '"stopped in line 1"', fate: Unknown.make({ output: "" }) }],
 ]
 
@@ -22,6 +23,10 @@ const OTHER: ReadonlyArray<readonly [string, Handles.Told]> = [
   ["a call with no process recorded", call],
   ["what a cell left running, whose command is another call's", { ...call, tool: "continuation", reaped: "stopped" }],
   ["a cell whose shell the host's notice tells of", { ...cell, fate: Noticed.make({}) }],
+  ["a cell whose shell the host's notice calls cancelled, which has the line itself", { ...cell, fate: Noticed.make({ state: "cancelled", endFollows: false }) }],
+  ["a cell whose shell the host's notice calls running", { ...cell, fate: Noticed.make({ state: "running", endFollows: false }) }],
+  ["a cell whose shell may still run, with no notice", { ...cell, fate: Unknown.make({ state: "unknown", output: "" }) }],
+  ["a cell whose shell still runs, with no id", { ...cell, fate: Running.make({ output: "" }) }],
   ["a cell whose shell exited", { ...cell, fate: Ended.make({ exit: 5, output: "" }) }],
   ["a cell whose shell still runs", { ...cell, fate: Running.make({ shell: "sh_1", output: "" }) }],
   ["a cell that waited on no shell", cell],
@@ -29,6 +34,27 @@ const OTHER: ReadonlyArray<readonly [string, Handles.Told]> = [
 ]
 
 const text = (told: ReadonlyArray<Handles.Told>, job: boolean, beside?: Handles.Beside) => Handles.letterOf(told, beside, job).text
+
+const PROMISE = "the shell's own notice tells its end"
+describe("what the letter says beside the host's notice of the shell", () => {
+  for (const [name, notice, words] of [
+    ["points to it, on a host that types nothing", {}, PROMISE],
+    ["points to it, when a later one tells the end", { state: "running", endFollows: true }, PROMISE],
+    ["points to it, when it tells the end itself", { state: "completed", endFollows: false }, PROMISE],
+    ["says no end will be told, of a command it calls running", { state: "running", endFollows: false }, "the shell still ran when its own notice was written, and no record of its end will come"],
+    ["says no end will be told, of a command it knows nothing of", { state: "unknown", endFollows: false }, "whether the shell still runs is not known, and no record of its end will come"],
+    ["says what it says, of a command it calls cancelled", { state: "cancelled", endFollows: false }, "the shell was cancelled by the restart, as its own notice says"],
+  ] as const)
+    test(name, () => {
+      const letter = text([{ ...cell, fate: Noticed.make(notice) }], true)
+      expect(letter).toContain(`; ${words}; nothing was rerun`)
+      expect(letter.includes(PROMISE)).toBe(words === PROMISE)
+    })
+
+  test("with no notice, a shell that may still run is not said to have ended", () => {
+    expect(text([{ ...cell, fate: Unknown.make({ state: "unknown", output: "" }) }], true)).toContain("; no record of the shell's end was found, and whether it still runs is not known; nothing was rerun")
+  })
+})
 
 describe("the letter of a command a restart cut", () => {
   for (const [name, told] of CUT) {

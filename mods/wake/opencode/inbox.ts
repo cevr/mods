@@ -3,14 +3,24 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Effect, Option, Schema, Stream } from "effect"
 import { SHELL } from "../ends.ts"
+import { CommandState, ShellFate } from "../handle.ts"
 
 /** The host's source of the notice that a child waits (its `SessionInbox.HELD_SOURCE`; mods/subagents/child-wake.ts). */
 export const WAITING = "subagent-waiting"
 /** An input, as much as this reads: the host's held notice is no input a turn starts on. */
 const isNotice = Schema.is(Schema.Struct({ payload: Schema.Struct({ metadata: Schema.Struct({ source: Schema.Literal(WAITING) }) }) }))
 
-/** The host's notice of a shell's end. */
-const isShellNotice = Schema.is(Schema.Struct({ payload: Schema.Struct({ metadata: Schema.Struct({ source: Schema.Literal(SHELL), shellID: Schema.String }) }) }))
+/** The metadata of the host's notice of a shell, as much as this reads; an older host types no `endFollows`. */
+const isShellNotice = Schema.is(Schema.Struct({ source: Schema.Literal(SHELL), shellID: Schema.String }))
+const isTyped = Schema.is(Schema.Struct({ state: CommandState, endFollows: Schema.Boolean }))
+
+/** What the host's notice of a shell says of it, by that notice's metadata: which shell, and the fate a letter beside it tells. */
+export const noticeOf = <A>(metadata: A): Option.Option<{ readonly shell: string; readonly fate: ShellFate }> =>
+  Option.map(Option.liftPredicate(metadata, isShellNotice), (notice) => ({
+    shell: notice.shellID,
+    fate: ShellFate.cases.Noticed.make(Option.match(Option.liftPredicate(notice, isTyped), { onNone: () => ({}), onSome: ({ state, endFollows }) => ({ state, endFollows }) })),
+  }))
+const hasMetadata = Schema.is(Schema.Struct({ payload: Schema.Struct({ metadata: Schema.Unknown }) }))
 /** The shells kept as noticed: the newest this many. */
 const NOTICED_KEPT = 200
 
@@ -21,8 +31,8 @@ export const make = () => {
   const unread = new Map<string, Map<string, Delivery>>()
   const listeners: Array<(session: string) => Effect.Effect<void>> = []
   return {
-    /** The shells whose end the host's notice brought to an inbox, oldest first. */
-    noticed: new Set<string>(),
+    /** The shells whose notice the host brought to an inbox, each with what it says, oldest first. */
+    noticed: new Map<string, ShellFate>(),
     listeners,
     unread,
     /** Whether the session has input it has not read. */
@@ -55,9 +65,9 @@ export const install = (ctx: Plugin.Context, inboxes: Inboxes) =>
             if (inbox.size === 0) inboxes.unread.delete(session)
             return Effect.void
           }
-          if (isShellNotice(event.data.item)) {
-            inboxes.noticed.add(event.data.item.payload.metadata.shellID)
-            for (const oldest of [...inboxes.noticed].slice(0, -NOTICED_KEPT)) inboxes.noticed.delete(oldest)
+          for (const { shell, fate } of Option.toArray(Option.flatMap(Option.liftPredicate(event.data.item, hasMetadata), ({ payload }) => noticeOf(payload.metadata)))) {
+            inboxes.noticed.set(shell, fate)
+            for (const oldest of [...inboxes.noticed.keys()].slice(0, -NOTICED_KEPT)) inboxes.noticed.delete(oldest)
           }
           if (isNotice(event.data.item)) return Effect.void
           inboxes.unread.set(session, inbox.set(event.data.inboxID, event.data.item.delivery))

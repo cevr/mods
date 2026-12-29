@@ -9,7 +9,7 @@
 // tests/one-lost-cause.test.ts holds the law where the server and its commands are gone; the model of it is
 // mods/wake/ShellEndTold.tla.
 import { describe } from "bun:test"
-import { Clock, Deferred, Effect, FileSystem, Option } from "effect"
+import { Clock, Deferred, Effect, FileSystem, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
 import { ranOf } from "../mods/wake/process/supervise.ts"
 import { kernel, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
@@ -41,9 +41,15 @@ const answering = (ignores: boolean) => (body: string) => {
   if (body.includes("call_kept")) return say("Noted.")
   return kernel("call_kept", cell(command(`${kind}-${way}`, ignores), way === "WAITS"))
 }
-/** A handle's letter that tells a lost call, and the host's notice of a shell the server's end cancelled. */
+/** A handle's letter that tells a lost call. */
 const LOST = /- cont_\w+ call \w+ `[^`]*`[^\n]*: lost at /g
-const NOTICE = /state="cancelled" command="(?:trap|mkfifo) /g
+/** The host's notice of a shell, by its metadata: what it says of the command, and whether a later one tells its end. */
+const Noticed = Schema.Struct({ source: Schema.Literal("shell"), shellID: Schema.String, state: Schema.String, endFollows: Schema.optionalKey(Schema.Boolean) })
+const decodeMessage = Schema.decodeUnknownOption(Schema.Struct({ metadata: Noticed }))
+/** What only a session whose command is gone, or whose end a later notice tells, may read. */
+const UNTRUE = /To run it again so that it survives a restart|own notice tells its end/g
+/** What a letter says beside the host's notice of a command that still runs, whose end no one will tell. */
+const LAST = "the shell still ran when its own notice was written, and no record of its end will come"
 const count = (text: string, what: RegExp) => [...text.matchAll(what)].length
 
 /** The world with its model held by mark, and what each session's requests since `from` told. */
@@ -77,11 +83,19 @@ const holding = (root: string, ignores: boolean) =>
     const since = (mark: string, from: number) =>
       Effect.sync(() => here.taken.filter(({ at }) => at > from).map(({ body }) => readable(body)).filter((body) => body.includes(mark) && !body.includes("PARENT ") && !body.includes("You name conversations")))
     const asked = (mark: string, from: number, holds = "") => until(since(mark, from), (all) => all.some((body) => body.includes(holds)), `${mark} had no turn`, 60_000)
-    const told = (mark: string, from: number) => Effect.map(since(mark, from), (all) => all.map((text) => [count(text, LOST), count(text, NOTICE)]))
+    /** The host's notices of shells the session has read. */
+    const notices = (client: typeof here.client, sessionID: string) =>
+      Effect.map(Effect.promise(() => client.session.context({ sessionID })), (messages) => messages.flatMap((message) => Option.toArray(Option.map(decodeMessage(message), ({ metadata }) => metadata))))
+    /** In each request: the letters, and the notices whose metadata says `state`. */
+    const told = (client: typeof here.client, { id, mark }: { readonly id: string; readonly mark: string }, from: number, state: string) =>
+      Effect.gen(function* () {
+        const shells = (yield* notices(client, id)).filter((notice) => notice.state === state).map(({ shellID }) => shellID)
+        return (yield* since(mark, from)).map((text) => [count(text, LOST), shells.reduce((sum, shell) => sum + count(text, new RegExp(`<background-result kind="shell" id="${shell}"`, "g")), 0)])
+      })
     /** Let the command of session `name` end. */
     const open = (name: string) => Effect.orDie(fs.writeFileString(`${here.work}/gate-${name}`, ""))
     const running = (name: string) => until(Effect.orDie(fs.exists(`${here.work}/pid-${name}`)), Boolean, `${name}'s command never ran`, 60_000)
-    return { ...here, hold, release, start, since, asked, told, open, running }
+    return { ...here, hold, release, start, since, asked, told, notices, open, running }
   })
 
 describe.skipIf(!forkRuns)("the first turn after a cell was lost", () => {
@@ -91,7 +105,7 @@ describe.skipIf(!forkRuns)("the first turn after a cell was lost", () => {
     "law: a server that still runs as the next one starts leaves each session one turn, whose first request has the notice and the letter",
     () =>
       Effect.gen(function* () {
-        const { client: first, overlapped, waitingChild, hold, release, start, asked, told, lettered, over, ended } = yield* holding(kept.dir("overlap"), false)
+        const { client: first, overlapped, waitingChild, hold, release, start, since, asked, told, lettered, over, ended } = yield* holding(kept.dir("overlap"), false)
         const parents = yield* Effect.all([start("PARENT AWAITS:"), start("PARENT WAITS:")])
         const roots = yield* Effect.all([start("OPEN AWAITS:"), start("OPEN WAITS:")])
         yield* Effect.forEach(roots, ({ id }) => Effect.promise(() => first.experimental.session.wait({ sessionID: id })))
@@ -110,9 +124,12 @@ describe.skipIf(!forkRuns)("the first turn after a cell was lost", () => {
         yield* Effect.forEach(all, ({ mark }) => release(mark))
         yield* Effect.forEach([...roots, ...cut], ({ id }) => over(id))
         yield* Effect.forEach(parents, ({ id }) => ended(id).pipe(Effect.andThen(Effect.promise(() => client.experimental.session.wait({ sessionID: id })))))
-        const turns = Object.fromEntries(yield* Effect.forEach(all, ({ mark }) => Effect.map(told(mark, before), (requests) => [mark, requests] as const)))
+        const turns = Object.fromEntries(yield* Effect.forEach(all, (session) => Effect.map(told(client, session, before, "running"), (requests) => [session.mark, requests] as const)))
         // The host tells a subagent no shell its own call awaited: the letter alone tells both.
         expect(turns).toEqual({ "OPEN AWAITS:": [[1, 1]], "OPEN WAITS:": [[1, 1]], "CUT AWAITS:": [[1, 1]], "CUT WAITS:": [[1, 1]], "KID AWAITS:": [[1, 0]], "KID WAITS:": [[1, 1]] })
+        // The command ran on as each was told: none is offered a second run of it, or promised its end.
+        for (const { mark } of all) expect(count((yield* since(mark, before)).join(), UNTRUE)).toBe(0)
+        for (const mark of ["OPEN AWAITS:", "CUT AWAITS:"]) expect((yield* since(mark, before)).join()).toContain(LAST)
       }),
     hangGuard("fork-session"),
   )
@@ -151,8 +168,10 @@ describe.skipIf(!forkRuns)("the first turn after a cell was lost", () => {
         yield* Effect.forEach([cut, kid], ({ mark }) => release(mark))
         yield* Effect.forEach([root, cut], ({ id }) => over(id))
         yield* ended(parent.id).pipe(Effect.andThen(wait(parent.id)))
-        const turns = Object.fromEntries(yield* Effect.forEach([root, cut, kid], ({ mark }) => Effect.map(told(mark, before), (requests) => [mark, requests] as const)))
+        const turns = Object.fromEntries(yield* Effect.forEach([root, cut, kid], (session) => Effect.map(told(client, session, before, "running"), (requests) => [session.mark, requests] as const)))
         expect(turns).toEqual({ "OPEN AWAITS:": [[1, 1]], "CUT AWAITS:": [[1, 1]], "KID AWAITS:": [[1, 0]] })
+        for (const { mark } of [root, cut, kid]) expect(count((yield* since(mark, before)).join(), UNTRUE)).toBe(0)
+        for (const { mark } of [root, cut]) expect((yield* since(mark, before)).join()).toContain(LAST)
         expect((yield* since(kid.mark, before)).join()).toContain("the shell still ran when this was written, and no record of its end exists yet")
       }),
     hangGuard("fork-session"),
@@ -162,7 +181,7 @@ describe.skipIf(!forkRuns)("the first turn after a cell was lost", () => {
     "law: a reload of the plugins under another session's turn is told in the next turn of a session whose awaited command runs on, once, with no turn of its own",
     () =>
       Effect.gen(function* () {
-        const { client, heard, hold, release, start, since, asked, told, over, ended, open, running } = yield* holding(kept.dir("reload"), false)
+        const { client, heard, hold, release, start, since, asked, told, notices, over, ended, open, running } = yield* holding(kept.dir("reload"), false)
         const wait = (sessionID: string) => Effect.promise(() => client.experimental.session.wait({ sessionID }))
         const root = yield* start("OPEN AWAITS:")
         yield* wait(root.id)
@@ -181,7 +200,8 @@ describe.skipIf(!forkRuns)("the first turn after a cell was lost", () => {
         yield* release(BUSY)
         yield* wait(busy.id)
         yield* over(root.id)
-        expect(yield* told(root.mark, before)).toEqual([[1, 0]])
+        expect(yield* told(client, root, before, "cancelled")).toEqual([[1, 0]])
+        expect(yield* notices(client, root.id)).toEqual([])
         expect((yield* since(root.mark, before)).join()).toMatch(/the shell still runs as sh_\w+: its `check` or `wait` tells its end/)
       }),
     hangGuard("fork-session"),

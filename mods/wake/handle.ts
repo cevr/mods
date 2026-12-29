@@ -90,16 +90,22 @@ export type Mode = typeof Mode.Type
 export const Process = Schema.Struct({ shell: Schema.String, pid: Schema.Number, start: Schema.String, /** The file its output goes to, which outlives it. */ file: Schema.optionalKey(Schema.String) })
 export type Process = typeof Process.Type
 
+/** What a command a restart cut is known to be; `completed` and `error`: it ended by itself, or was ended by a caller. */
+export const CommandState = Schema.Literals(["completed", "error", "cancelled", "running", "unknown"])
+export type CommandState = typeof CommandState.Type
+
 /**
  * What became of the shell a lost cell waited on, as its letter says it. `Noticed`: the host's own notice of that shell
- * tells it. `Ended`: the host knows its end and tells it nobody, so the letter does. `Unknown`: no one saw it end.
+ * tells it; `state`, `endFollows`: what that notice says of the command, and whether a later one will tell its end, both
+ * absent on a host that types neither. `Ended`: the host knows its end and tells it nobody, so the letter does.
+ * `Unknown`: no one saw it end; `state`: `cancelled` once its processes are known gone, absent on such a host.
  * `Running`: it had not ended as the letter went, in a turn that started; `shell`: its id, while the host still keeps it.
  * `output`: the last lines it wrote.
  */
 export const ShellFate = Schema.TaggedUnion({
-  Noticed: {},
+  Noticed: { state: Schema.optionalKey(CommandState), endFollows: Schema.optionalKey(Schema.Boolean) },
   Ended: { exit: Schema.optionalKey(Schema.Number), signal: Schema.optionalKey(Schema.String), output: Schema.String },
-  Unknown: { output: Schema.String },
+  Unknown: { state: Schema.optionalKey(CommandState), output: Schema.String },
   Running: { shell: Schema.optionalKey(Schema.String), output: Schema.String },
 })
 export type ShellFate = typeof ShellFate.Type
@@ -1003,18 +1009,37 @@ const UNANSWERED = "; what the call answered is not known"
 const unsavedOf = (stood: Stood) =>
   Option.match(Option.filter(Option.fromNullishOr(stood.unsaved), (names) => names.length > 0), { onNone: () => "", onSome: (names) => `; not saved when it stopped, so each holds what the last save has: ${names.join(", ")}` })
 
+/** Whether a shell no one saw end is over; a host that types no state is taken at its word that it is. */
+const isGone = ({ state }: { readonly state?: CommandState }) => Option.getOrElse(Option.fromUndefinedOr(state), () => "cancelled") === "cancelled"
+
+const NOTICE_TELLS = "; the shell's own notice tells its end"
+/** What the letter says beside a notice after which no other comes, by what that notice says of the command. */
+const LAST_NOTICE: Readonly<Record<CommandState, string>> = {
+  completed: NOTICE_TELLS,
+  error: NOTICE_TELLS,
+  cancelled: "; the shell was cancelled by the restart, as its own notice says",
+  running: "; the shell still ran when its own notice was written, and no record of its end will come",
+  unknown: "; whether the shell still runs is not known, and no record of its end will come",
+}
+
 /** What a lost cell's line says of the shell it waited on; nothing when it waited on none. */
 const fateWords = (told: Told): string =>
   Option.match(Option.fromUndefinedOr(told.fate), {
     onNone: () => "",
     onSome: ShellFate.match({
-      Noticed: () => "; the shell's own notice tells its end",
+      Noticed: ({ state, endFollows }) => {
+        if (endFollows !== false) return NOTICE_TELLS
+        return LAST_NOTICE[Option.getOrElse(Option.fromUndefinedOr(state), () => "unknown" as const)]
+      },
       Ended: ({ exit, signal }) =>
         Option.match(Option.fromUndefinedOr(exit), {
           onSome: (code) => `; the shell exited ${code}`,
           onNone: () => Option.match(Option.fromUndefinedOr(signal), { onSome: (name) => `; the shell was ended by ${name}`, onNone: () => "; the shell was stopped" }),
         }),
-      Unknown: () => "; no record of how the shell ended was found",
+      Unknown: (fate) => {
+        if (isGone(fate)) return "; no record of how the shell ended was found"
+        return "; no record of the shell's end was found, and whether it still runs is not known"
+      },
       Running: ({ shell }) =>
         Option.match(Option.fromUndefinedOr(shell), {
           onNone: () => "; the shell still ran when this was written, and no record of its end exists yet",
@@ -1119,11 +1144,11 @@ const RUN_AGAIN = "To run it again so that it survives a restart, start it with 
 
 /**
  * Whether the letter itself says a restart cut the command: a call's was stopped, or no end was found of the shell a cell
- * waited on. The host's notice says it of a shell it tells of.
+ * waited on, which is gone. The host's notice says it of a shell it tells of.
  */
 export const isCut = (told: Told): boolean => {
   if (told.disposition !== "lost") return false
-  if (Option.isSome(stoodOf(told))) return Option.exists(Option.fromUndefinedOr(told.fate), ShellFate.guards.Unknown)
+  if (Option.isSome(stoodOf(told))) return Option.exists(Option.filter(Option.fromUndefinedOr(told.fate), ShellFate.guards.Unknown), isGone)
   return told.tool !== LEFT_BY_CELL && told.reaped === "stopped"
 }
 

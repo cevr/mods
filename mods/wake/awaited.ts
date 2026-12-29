@@ -6,6 +6,7 @@
 // all ran on past its turn, as the rule's background commands do. A shell such a cell waited on is a foreground call to
 // the host, which wakes no root for it: the cell's letter does, and the host's notice goes with it.
 import { Option, Schema } from "effect"
+import { CommandState } from "./handle.ts"
 
 /** What the host says of a session. */
 export const Standing = Schema.Struct({
@@ -17,6 +18,8 @@ export const Standing = Schema.Struct({
   claimed: Schema.Boolean,
   /** The shells whose end the host tells in a notice the session has not read, each from when the host sent it. */
   notices: Schema.optional(Schema.Array(Schema.String)),
+  /** What each of those notices says of its command, and whether a later one will tell its end; absent on a host that types neither. */
+  commands: Schema.optional(Schema.Array(Schema.Struct({ shellID: Schema.String, state: CommandState, endFollows: Schema.Boolean }))),
 })
 export type Standing = typeof Standing.Type
 
