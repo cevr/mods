@@ -518,8 +518,9 @@ export const layer = (config: Config) =>
 
       /**
        * Let go the letters of lost cells whose shell runs no more, each with what became of it; the sessions they are due
-       * in. `within`: only the session's, whose turn starts, and there a shell that still runs holds no letter back: told
-       * once it ends, the loss would be a turn more for the cause that started this one, or a prompt late.
+       * in. `within`: only the session's, whose turn starts, and there a shell that still runs holds the letter back only
+       * while `fate` has nothing to say of it: told once it ends, the loss would be a turn more for the cause that started
+       * this one, or a prompt late.
        */
       const releaseShells = (within: Option.Option<string>) =>
         Effect.gen(function* () {

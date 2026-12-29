@@ -17,9 +17,11 @@
 // - No notice by then: the shell tool's `check`, which takes no end on itself, says the exit and the last output of a
 //   shell the host still keeps. Of one it lost, only the output file is left, and the letter says no more than that this
 //   found no end: a notice the host does not list may still tell it.
-// - The shell still runs as a turn starts: the letter goes in that turn all the same, and says so. A notice that is there
-//   already is named as above; else the letter names the shell while the host keeps it (`check` says it runs), or says
-//   that no record of its end exists yet, once the server and the daemon that ran it are gone.
+// - The shell still runs as a turn starts. A notice that is there already is named as above. Else, with the plugins alone
+//   reloaded, the letter goes in that turn, names the shell and says that it runs: the host tells its end to nobody.
+//   Under a next server that keeps the shell (a planned restart hands its daemon over) nothing is said yet: its end is an
+//   event of its own, whose turn takes the letter. One that has no such shell tells no end, and the letter goes in the
+//   turn that starts: the shell still ran, and no record of its end exists yet.
 import { Agent, type Plugin, Tool } from "@opencode/plugin/effect"
 import { Array as Arr, Effect, Option, Schema } from "effect"
 import { SHELL } from "../ends.ts"
@@ -120,9 +122,8 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStandin
         started: asked === "restarted" && !inboxes.has(session),
       })
       if (noticed) return Option.some(ShellFate.cases.Noticed.make({}))
-      // The host makes no notice of a shell it still runs: what it lists is not asked then.
       const checked = yield* check(session, shell.shell)
-      if (runs && Option.exists(checked, ShellFate.guards.Running)) return checked
+      if (runs && Option.exists(checked, ShellFate.guards.Running)) return Option.filter(checked, () => asked === "starting")
       if (asked !== "later" && Option.isNone(listed)) return Option.none()
       const ended = Option.filter(checked, ShellFate.guards.Ended)
       if (Option.isSome(ended)) return ended
