@@ -619,8 +619,9 @@ export const Pending = Schema.Struct({
 export type Pending = typeof Pending.Type
 
 /**
- * What `due` answers: `fired` (the fire went now), `pending` (not due yet, or a
- * monitor still polling), `gone` (fired before, or cancelled), `refused` (the
+ * What `due` answers: `fired` (the fire went now), `pending` (not due yet, a
+ * monitor still polling, or a fire kept for the rest's end or for the running
+ * turn's next request), `gone` (fired before, or cancelled), `refused` (the
  * session would not take it; it goes again).
  */
 export const Due = Schema.Struct({ outcome: Schema.Literals(["fired", "pending", "gone", "refused"]) })
