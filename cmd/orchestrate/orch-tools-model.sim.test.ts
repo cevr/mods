@@ -22,6 +22,7 @@ import {
   ORCHESTRATE,
   promptOf,
   putFindings,
+  candidateHeadOf,
   RUN,
   startsOf,
   stateOf,
@@ -194,7 +195,7 @@ seeded("A1: implement → verify → land model-based simulation (land refuses u
       const findings = batchFindingsName(chosen.name)
       const rows = chosen.units.map((u) => `| ${u.unit} | r${u.round} | ${verdict} |`).join("\n")
       putFindings(run, chosen.batch, `verifier ${chosen.name} r1: ${verdict} ${findings}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`)
-      const prompt = promptOf(verdict, "Verify it.", `verifier ${chosen.name} r1: ${verdict} ${findings}`)
+      const prompt = promptOf(verdict, "Verify it.", `verifier ${chosen.name} r1: ${verdict} ${findings}\nHead: ${candidateHeadOf(run, chosen.batch)}`)
       const answer = yield* run.probe(root(), "subagent", { agent: "verifier", step: { run: chosen.batch.run, unit: chosen.name, round: 1 }, description: chosen.name, prompt, background: true })
       checked(answer, false, `verifier ${chosen.name}`)
       yield* run.world.until(run.settled, 60_000)

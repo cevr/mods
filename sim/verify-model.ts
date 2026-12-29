@@ -7,7 +7,7 @@
 // A prompt says what the model does, one directive a line:
 //
 //   verify: call <tool> <json object>   call that tool with that input, in the order written
-//   verify: say <text>                  after the calls, answer with that text (else a summary)
+//   verify: say <text>                  after the calls, answer with that text (else a summary); each more is its next line
 //
 // Each request after the prompt makes the next call; once every call has its answer the model ends the
 // turn with its `say`, or `verify: <n> call(s) done; the last answered: <its last line>`. A title request is
@@ -91,7 +91,7 @@ const closing = (reading: Reading, said: Option.Option<string>, calls: number): 
 export const answer = (reading: Reading): Answer => {
   const all = directives(reading.prompt)
   const calls = Arr.filter(all, Directive.$is("Call"))
-  const said = Option.map(Arr.findFirst(all, Directive.$is("Say")), (say) => say.text)
+  const said = Option.map(Option.liftPredicate(Arr.filter(all, Directive.$is("Say")), Arr.isReadonlyArrayNonEmpty), (says) => says.map((say) => say.text).join("\n"))
   return Option.match(Arr.get(calls, reading.answered), {
     onSome: (next) => Answer.Call({ id: `verify_${reading.calls + 1}`, tool: next.tool, input: next.input }),
     onNone: () => closing(reading, said, calls.length),

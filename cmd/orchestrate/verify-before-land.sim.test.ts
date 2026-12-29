@@ -14,7 +14,7 @@ import { laneNote } from "@dotfiles/opencode-orchestrate/tools"
 import * as MemoryRifts from "@dotfiles/opencode-work/memory/rifts"
 import { Effect, Match, Option } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
-import { batchOpenedIn, boot, briefOf, HAND_BACK, mergedSince, ORCHESTRATE, putDoc, putFindings, requestHeadFor, shaFor, stampOf, suffixOf, WORK } from "./orch-tools-world.ts"
+import { batchOpenedIn, boot, briefOf, candidateHeadOf, HAND_BACK, mergedSince, ORCHESTRATE, putDoc, putFindings, requestHeadFor, shaFor, stampOf, suffixOf, WORK } from "./orch-tools-world.ts"
 import { batchFindingsName, requestName } from "@dotfiles/opencode-orchestrate/run-docs"
 
 const { seeded } = simulationRunner("cmd/orchestrate/verify-before-land.sim.test.ts")
@@ -67,7 +67,7 @@ seeded("acceptance law: implement → verify → land (candidate verify, changes
     yield* run.probe(root, "subagent", {
       agent: "verifier",
       step: { run: "repository", unit: batch1.id, round: 1 }, description: batch1.id,
-      prompt: `${HAND_BACK} verifier ${batch1.id} r1: changes ${batchFindingsName(batch1.id)}`,
+      prompt: `${HAND_BACK} verifier ${batch1.id} r1: changes ${batchFindingsName(batch1.id)}\nHead: ${candidateHeadOf(run, batch1)}`,
       background: true,
     })
     yield* run.world.until(run.settled, 60_000)
@@ -101,7 +101,7 @@ seeded("acceptance law: implement → verify → land (candidate verify, changes
     yield* run.probe(root, "subagent", {
       agent: "verifier",
       step: { run: "repository", unit: batch2.id, round: 1 }, description: batch2.id,
-      prompt: `${HAND_BACK} verifier ${batch2.id} r1: accepted ${batchFindingsName(batch2.id)}`,
+      prompt: `${HAND_BACK} verifier ${batch2.id} r1: accepted ${batchFindingsName(batch2.id)}\nHead: ${candidateHeadOf(run, batch2)}`,
       background: true,
     })
     yield* run.world.until(run.settled, 60_000)
