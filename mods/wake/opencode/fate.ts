@@ -20,8 +20,9 @@
 // - The shell still runs as a turn starts. A notice that is there already is named as above. Else, with the plugins alone
 //   reloaded, the letter goes in that turn, names the shell and says that it runs: the host tells its end to nobody.
 //   Under a next server that keeps the shell (a planned restart hands its daemon over) nothing is said yet: its end is an
-//   event of its own, whose turn takes the letter. One that has no such shell tells no end, and the letter goes in the
-//   turn that starts: the shell still ran, and no record of its end exists yet.
+//   event of its own, whose turn takes the letter. One that has no such shell will tell no end, and the letter goes in
+//   the turn that starts, whether the host lists its notices or not: the shell still ran, and no record of its end
+//   exists yet.
 import { Agent, type Plugin, Tool } from "@opencode/plugin/effect"
 import { Array as Arr, Effect, Option, Schema } from "effect"
 import { SHELL } from "../ends.ts"
@@ -123,12 +124,12 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStandin
       })
       if (noticed) return Option.some(ShellFate.cases.Noticed.make({}))
       const checked = yield* check(session, shell.shell)
+      const output = Effect.map(Option.match(Option.fromUndefinedOr(shell.file), { onNone: () => Effect.succeed(""), onSome: (file) => tail(file, TAIL_BYTES) }), lastOf)
       if (runs && Option.exists(checked, ShellFate.guards.Running)) return Option.filter(checked, () => asked === "starting")
+      if (runs && Option.isNone(checked)) return Option.some(ShellFate.cases.Running.make({ output: yield* output }))
       if (asked !== "later" && Option.isNone(listed)) return Option.none()
       const ended = Option.filter(checked, ShellFate.guards.Ended)
       if (Option.isSome(ended)) return ended
-      const output = yield* Option.match(Option.fromUndefinedOr(shell.file), { onNone: () => Effect.succeed(""), onSome: (file) => tail(file, TAIL_BYTES) })
-      if (runs) return Option.some(ShellFate.cases.Running.make({ output: lastOf(output) }))
-      return Option.some(ShellFate.cases.Unknown.make({ output: lastOf(output) }))
+      return Option.some(ShellFate.cases.Unknown.make({ output: yield* output }))
     })
 }
