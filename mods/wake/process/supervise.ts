@@ -1,7 +1,7 @@
 // A job's runner: the process `bun cmd/wake/job.ts <dir>` that the process
 // runner launches outside the OpenCode server (a systemd user unit, or its own
 // session). It reads the job from <dir>, runs the command under /bin/sh in a
-// process group of its own, as written (a heavy job too: no nice, no scope), its stdout and stderr to
+// process group of its own, as written (no nice, no scope), its stdout and stderr to
 // <dir>/log, `$JOB_DRIP` naming <dir>/drip and `$JOB_ID` the job; stops it at
 // its timeout or on SIGTERM (TERM to the group, KILL after a grace to what is
 // left of the group, even once its leader is gone; the exit then names the
@@ -413,7 +413,7 @@ export const writeExit = (dir: string, exit: JobExit, write: (file: string, valu
     Effect.orElseSucceed(() => false),
   )
 
-/** The argv a job's command runs as: the command as written, under /bin/sh, a heavy one too. */
+/** The argv a job's command runs as: the command as written, under /bin/sh. */
 export const argvOf = (spec: Pick<JobSpec, "command">): ReadonlyArray<string> => ["/bin/sh", "-c", spec.command]
 
 /** Signal the process group `pid` leads; false when the group is already gone. */

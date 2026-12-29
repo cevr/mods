@@ -2406,7 +2406,7 @@ export const layer = (config: Config) =>
               sessionID,
               "j",
               (count) => `this session has ${count} jobs kept, the most it takes; wait for one, or stop one with job({ action: "kill", id })`,
-              (place) => jobOf({ ...ask, heavy: ask.heavy === true }, place),
+              (place) => jobOf(ask, place),
             )
             // The entry is kept before the launch: a runner that calls `due` at once finds it.
             const launched = yield* runner.launch(specOf(job)).pipe(

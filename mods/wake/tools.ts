@@ -120,7 +120,6 @@ export const JobInput = toolInput(Schema.Struct({
   note: Schema.optional(Schema.String).annotate({
     description: "For run: what to do when the job ends, and what result means success. Arrives verbatim in the letter that wakes you.",
   }),
-  heavy: Schema.optional(Schema.Boolean).annotate({ description: "For run: a CPU-heavy command (a build, a full test suite), recorded on the job; it runs as written, as every job does." }),
   timeoutSeconds: Schema.optional(Schema.Finite).annotate({
     description: `For run: stop the command past this long. Default ${DEFAULT_JOB_TIMEOUT_SECONDS}, at most ${MAX_JOB_TIMEOUT_SECONDS}.`,
   }),
@@ -135,5 +134,5 @@ export const JOB_DESCRIPTION = [
   "- After run, end your turn unless other work remains. A subagent, whose turn's end hands back to its parent, uses action wait.",
   "- The note is all the letter carries besides the log tail: say what to check and what result means done.",
   "- The command can append progress lines to the file named by $JOB_DRIP; they reach you at most once a minute without starting a turn.",
-  "- Set heavy for CPU-heavy commands. Stop one you no longer need with action kill; list shows this session's jobs after a handoff.",
+  "- Stop one you no longer need with action kill; list shows this session's jobs after a handoff.",
 ].join("\n")

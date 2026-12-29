@@ -213,7 +213,7 @@ const jobTool = (wakes: Context.Service.Shape<typeof Model.WakesModel>, input: J
   if (action === "run") {
     if (input.command === undefined || input.note === undefined) return Effect.fail(asked('job({ action: "run" }) needs a command and a note'))
     return wakes
-      .job(sessionID, { command: input.command, cwd: input.cwd, note: input.note, heavy: input.heavy, timeoutSeconds: input.timeoutSeconds })
+      .job(sessionID, { command: input.command, cwd: input.cwd, note: input.note, timeoutSeconds: input.timeoutSeconds })
       .pipe(Effect.map(({ job, launched }) => text(jobReceipt(job, launched))), Effect.mapError(refused))
   }
   const id = input.id

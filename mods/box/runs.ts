@@ -89,7 +89,6 @@ export interface JobInput {
   readonly command?: string
   readonly cwd?: string
   readonly note?: string
-  readonly heavy?: boolean
   readonly timeoutSeconds?: number
   readonly id?: string
   readonly ms?: number

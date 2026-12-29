@@ -4,7 +4,7 @@ import { Formatter, Schema } from "effect"
 import { lawsOf, must } from "../../sim/owed-law.ts"
 import { JobInput } from "@dotfiles/opencode-wake/tools"
 
-const law = lawsOf(new Map([["AJobHasNoClass", { unit: "merge-queue-words", fails: "the job's input asks for a class" }]]))
+const law = lawsOf(new Map())
 
 law("AJobHasNoClass", "the job tool's input names no heavy or light", () => {
   const asked = Formatter.formatJson(Schema.toJsonSchemaDocument(JobInput).schema).match(/\b(?:CPU-)?(?:heavy|light)\b/gi) ?? []

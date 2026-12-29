@@ -107,6 +107,15 @@ describe("withFooter", () => {
     expect(withFooter("", footers[0]!)).toBe(footers[0]!)
   })
 
+  test("replaces an older build's footer, which began with the retired words", () => {
+    const older = footers[1]!.replace(FOOTER_MARK, "Heavy share (orchestrate):")
+    expect(withFooter(`go on\n\n${older}`, footers[0]!)).toBe(`go on\n\n${footers[0]}`)
+  })
+
+  test("the footer asks for no class of a check", () => {
+    for (const footer of footers) expect(footer).not.toMatch(/\b(?:heavy|light)\b/i)
+  })
+
   test("is idempotent: applied to its own output with any footer, the prompt holds exactly one, the newest", () => {
     const { prompt, pick } = generator(1113)
     for (let index = 0; index < 2_000; index++) {

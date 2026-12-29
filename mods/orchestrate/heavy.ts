@@ -1,7 +1,7 @@
-// The heavy-check footer: what every implementor and verifier prompt ends
-// with. A heavy check (a build, test, vet, lint or benchmark run) takes the
+// The thread-share footer: what every implementor and verifier prompt ends
+// with. A check (a build, test, vet, lint or benchmark run) takes the
 // agent's thread share of the host, worked out when the prompt is sent from
-// the host's cores and the heavy agents working on it then; a round runs only
+// the host's cores and the implementors and verifiers working on it then; a round runs only
 // the checks its change affects, since the land runs the rest. The footer ends
 // with `CLOSING`, the line every brief ends with. The share is advice in the
 // prompt, never a cap on agents (the owner, 2026-11-13).
@@ -16,13 +16,13 @@ export interface HostLoad {
   readonly cores: number
 }
 
-/** What the host answers when a footer is worked out: its load, and the heavy agents working on it now, this one not counted. */
+/** What the host answers when a footer is worked out: its load, and the implementors and verifiers working on it now, this one not counted. */
 export interface HeavyReading {
   readonly host: HostLoad
   readonly working: number
 }
 
-/** The roles whose prompts end with the footer: the agents that run heavy checks. */
+/** The roles whose prompts end with the footer: the agents that run builds and tests. */
 export const HEAVY_ROLES = ["implementor", "verifier"] as const
 export type HeavyRole = (typeof HEAVY_ROLES)[number]
 
@@ -32,7 +32,7 @@ export const isHeavy = (agent: string): agent is HeavyRole => agent === "impleme
 export const FLOOR = 4
 
 /**
- * An agent's thread share: the host's cores split between the heavy agents working now, this agent and the batch
+ * An agent's thread share: the host's cores split between the implementors and verifiers working now, this agent and the batch
  * lane (the `+ 2`), never under `FLOOR` and never above the host's cores.
  */
 export const shareOf = (cores: number, working: number): number => {
@@ -42,14 +42,17 @@ export const shareOf = (cores: number, working: number): number => {
 }
 
 /** The footer's first words: how a prompt's footer is found again, so a prompt never holds two. */
-export const FOOTER_MARK = "Heavy share (orchestrate):"
+export const FOOTER_MARK = "Thread share (orchestrate):"
+
+/** A footer's first words, today's or an older build's: a prompt written before the rename still ends with the old ones. */
+const ANY_MARK = /(?:Thread|Heavy) share \(orchestrate\):/
 
 /** The line every brief the plugin or skill writes ends with. */
 export const CLOSING = "Finish the whole list; be economical."
 
-/** The footer of a heavy role's prompt, for a share of the host's `cores`; it ends with `CLOSING`. */
+/** The footer of such a role's prompt, for a share of the host's `cores`; it ends with `CLOSING`. */
 export const footerOf = (role: HeavyRole, share: number, cores: number): string => {
-  const flags = `Run one heavy check (a build, test, vet, lint or benchmark run) at a time, on at most ${share} threads: \`bun test --parallel=${share}\`, Go's \`-p ${share}\` with \`GOMAXPROCS=${share}\`, Cargo's \`-j ${share}\`.`
+  const flags = `Run one check (a build, test, vet, lint or benchmark run) at a time, on at most ${share} threads: \`bun test --parallel=${share}\`, Go's \`-p ${share}\` with \`GOMAXPROCS=${share}\`, Cargo's \`-j ${share}\`.`
   if (role === "verifier")
     return [
       `${FOOTER_MARK} ${share} of this host's ${cores} cores, the batch lane's share, read when this prompt was sent.`,
@@ -65,7 +68,7 @@ export const footerOf = (role: HeavyRole, share: number, cores: number): string 
   ].join("\n")
 }
 
-/** The footer for `agent` on a host of `cores` with `working` heavy agents working; none for a role that runs no heavy check. */
+/** The footer for `agent` on a host of `cores` with `working` implementors and verifiers working; none for any other role. */
 export const footerFor = (agent: string, cores: number, working: number): Option.Option<string> => {
   if (!isHeavy(agent)) return Option.none()
   return Option.some(footerOf(agent, shareOf(cores, working), cores))
@@ -73,7 +76,7 @@ export const footerFor = (agent: string, cores: number, working: number): Option
 
 /** `prompt` ending with `footer`, and with no other: an older footer, and all that follows it, goes. */
 export const withFooter = (prompt: string, footer: string): string => {
-  const [body = ""] = prompt.split(FOOTER_MARK, 1)
+  const [body = ""] = prompt.split(ANY_MARK, 1)
   const kept = body.trimEnd()
   if (kept === "") return footer
   return `${kept}\n\n${footer}`
