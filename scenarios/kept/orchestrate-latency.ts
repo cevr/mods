@@ -98,7 +98,8 @@ const docPut = (m: Machine, run: string, unit: Option.Option<string>, name: stri
   })
 
 /** The run the scratch ledger holds `unit` in. */
-const runOf = (m: Machine, unit: string) => Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run)))
+const runOf = (m: Machine, unit: string) =>
+  until(Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run))), Option.isSome, 10_000).pipe(Effect.map(({ value }) => value))
 
 /** A unit's document, put in the run its lane opened it in. */
 const unitDocPut = (m: Machine, unit: string, name: string, body: string) =>
@@ -211,12 +212,12 @@ const foldedUnits = (m: Machine) =>
  * The root caught up with the ledger before the next call is typed: no session runs and its records fold to every
  * unit row the ledger holds, every field. A rows note that lands just after a prompt would be the turn's last
  * message, and the sim model answers the last message; waiting here keeps each call's prompt the one it answers. At
- * most 30 s, not a law (the fold's law is checked at the end).
+ * most 3 s (a held note, as a land's is, folds only with the root's next turn), not a law (the fold's law is checked at the end).
  */
 const caughtUp = (m: Machine) =>
   Effect.gen(function* () {
     const stored = () => jsonOf(ledgerUnits(m.server.ledgerDir, REPO))
-    const caught = yield* until(foldedUnits(m), (units) => bytesOf(units) === bytesOf(stored()), 30_000)
+    const caught = yield* until(foldedUnits(m), (units) => bytesOf(units) === bytesOf(stored()), 3_000)
     // A fold that never caught up is kept as evidence, both sides.
     const fs = yield* FileSystem.FileSystem
     if (!caught.held) yield* fs.writeFileString(`${m.evidence}/orchestrate-latency-behind.jsonl`, `${encodeJson({ folded: caught.value, stored: stored() })}\n`, { flag: "a" }).pipe(Effect.orDie)

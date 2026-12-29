@@ -2,7 +2,8 @@
 // with the dock read from what the server holds (the same family read, rows and units the dock draws:
 // mods/subagents/opencode/view.ts `read`, subagent-row.ts `subagents`, mods/prime/units.ts `unitsOf` and `unitLine`).
 // - verify-dock: u goes implement → verify (its batch's gate is red) → implement → verify (green) → landed on its own
-//   row, its marker on its stage at each point and no row named for its batch: a run is no agent. Its land answers at
+//   row: the dock reads its last agent's stage (implement) until it landed, and no row is named for its batch, since a
+//   run is no agent; the ledger's phase is checked beside it. Its land answers at
 //   once and its run goes on after the turn. Two units land as one batch: one push, each on its own row while it runs.
 // - verify-origin: against a real bare origin, a commit pushed to origin's main before the land is under the batch's
 //   Head: and the land pushes exactly that head; one pushed while its lines run refuses that push, and the same batch
@@ -120,9 +121,12 @@ const logOf = (m: Machine, unit: string) =>
       .join("\n"),
   )
 
-/** The run the host's ledger holds `unit` in (the one its lane opened it in); none when the ledger holds no such unit, as with no binary. */
+/**
+ * The run the host's ledger holds `unit` in (the one its lane opened it in): a lane answers before its write is on the
+ * ledger, so it is waited for, at most 10 s. None when the ledger holds no such unit, as with no binary.
+ */
 const runOf = (m: Machine, unit: string) =>
-  Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run)))
+  until(Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run))), Option.isSome, 10_000).pipe(Effect.map(({ value }) => value))
 
 /** A unit's document put in the run the ledger holds it in, as its role puts it; nothing when the ledger holds no run of it. */
 const unitDocPut = (m: Machine, unit: string, name: string, body: string) =>
@@ -391,13 +395,15 @@ export const verifyDock: Scenario = {
     yield* frame("implementor r2 working", ["u"], "implement")
     yield* release(m, i2.tag)
     checks.push([(yield* waitLog(m, "u", /→ verify r2\b/, i2.child)).held, "the implementor's r2 hand-back moves u to verify r2"])
+    // The dock's stage is an agent's, and no agent works a queued unit: its row stays on implement until it landed.
     // The run outlasts the call: its gate waits on a release the scenario opens only after the turn ended.
     yield* gateIs(m, `curl -s ${releaseFile(m, "land-u")} > /dev/null`)
     const answered = yield* orch(m, { action: "land", units: ["u"] })
     const named = yield* batchOf(answered)
-    yield* frame(`${named.name} runs on past the land's turn (all units)`, ["u"], "verify", true)
+    yield* frame(`${named.name} runs on past the land's turn (all units)`, ["u"], "implement", true)
     checks.push(yield* reopenedCheck(m, "while a batch runs"))
     checks.push([(yield* originMain(m)) === first, "nothing is on main while the batch's lines run"])
+    checks.push([/→ verify r2\b/.test(lastLine(yield* logOf(m, "u"))), "the ledger holds u in verify r2 while its batch runs"])
     yield* release(m, "land-u")
     const b2 = yield* recordedBatch(m, named)
     yield* gateIs(m, "true")
@@ -419,7 +425,7 @@ export const verifyDock: Scenario = {
     }
     yield* gateIs(m, `curl -s ${releaseFile(m, "land-pair")} > /dev/null`)
     const pairNamed = yield* batchOf(yield* orch(m, { action: "land" }))
-    yield* frame(`${pairNamed.name} (two units) runs (all units)`, ["v", "w"], "verify", true)
+    yield* frame(`${pairNamed.name} (two units) runs (all units)`, ["v", "w"], "implement", true)
     yield* release(m, "land-pair")
     const pair = yield* recordedBatch(m, pairNamed)
     yield* gateIs(m, "true")
