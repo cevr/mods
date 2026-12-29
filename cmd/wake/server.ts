@@ -51,7 +51,6 @@
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import * as BunStdio from "@effect/platform-bun/BunStdio"
 import { Plugin, Tool } from "@opencode/plugin/effect"
 import { Clock, Context, Deferred, Effect, type FileSystem, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
 import { AUTOMATION_IDS } from "@dotfiles/opencode-wake/automations"
@@ -198,7 +197,7 @@ export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Externa
     OpenCodeOpener.fromContext(ctx),
     backstopOf(options),
     runnerOf(options),
-    ProcessRunner.serverLayer.pipe(Layer.provide(BunStdio.layer)),
+    ProcessRunner.serverLayer,
   )
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] })

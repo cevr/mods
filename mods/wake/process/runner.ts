@@ -16,9 +16,9 @@
 // so of two writers in any location or process one wins; `.owed/<id>` lists
 // the managed jobs whose record is not yet `delivered`. Every record write is
 // durable (supervise.ts `writeDurable`).
-import { type FSWatcher, readFileSync, watch, writeFileSync } from "node:fs"
+import { type FSWatcher, readFileSync, statSync, watch, writeFileSync } from "node:fs"
 import path from "node:path"
-import { Clock, Effect, Layer, Match, Option, Schema, Stdio } from "effect"
+import { Clock, Effect, Layer, Match, Option, Schema } from "effect"
 import type { Descriptor } from "../backstop.ts"
 import { carried } from "../backstop.ts"
 import { JobExit, type JobRecord, JobSpec, type Launched, NEVER_STARTED, type Run, unitOf } from "../job.ts"
@@ -97,13 +97,8 @@ export const serverSelf = (args: ReadonlyArray<string>): ServerRecord => ({
   started: performance.timeOrigin,
 })
 
-/** The process this runs in, as the server it is. */
-export const serverLayer = Layer.effect(
-  ServerProcess,
-  Effect.gen(function* () {
-    return ServerProcess.of({ self: serverSelf(yield* (yield* Stdio.Stdio).args) })
-  }),
-)
+/** The process this runs in, as the server it is, read from the process itself: the host provides a plugin no `Stdio`. */
+export const serverLayer = Layer.sync(ServerProcess, () => ServerProcess.of({ self: serverSelf(process.argv.slice(2)) }))
 
 /** The run the files of `dir` record. */
 export const runOf = (dir: string, disk: Disk = NODE_DISK): Run => {
@@ -343,7 +338,7 @@ export const layer = (config: Config) => {
       Effect.sync(() => {
         const file = path.join(dirOf(id), FILES.log)
         try {
-          const size = Bun.file(file).size
+          const size = statSync(file).size
           return new TextDecoder().decode(bytesFrom(file, Math.max(0, size - chars * 4))).slice(-chars)
         } catch {
           return ""
