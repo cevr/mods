@@ -6,6 +6,10 @@
 // nothing to say (H13) starts no turn: the hold lets go, and the report is what the child last said. A stop of the
 // child interrupts the hold as it does a step.
 //
+// A child whose parent has its report owes no words to keep back (the host says who: awaited.ts `Standing`), so its turn
+// ends though a cell runs on. A held turn is a running one to the host, which a restart resumes: held for nothing, it
+// would start a turn in a subagent nobody waits on. The cell's letter comes as an idle session's does.
+//
 // The parent is told as the host tells it of a background shell: the held notice (`subagent-waiting`), which starts no
 // turn, rides with the parent's next one, and goes when any other news of the child comes.
 //
@@ -14,6 +18,7 @@
 import type { Plugin } from "@opencode/plugin/effect"
 import { Clock, DateTime, Deferred, Effect, Exit, Option } from "effect"
 import type { Handle } from "../handle.ts"
+import type { ReadStanding } from "./awaited.ts"
 import { type Inboxes, WAITING } from "./inbox.ts"
 
 /** The sessions whose turn's end is held now, and when each one's last hold ended with input. */
@@ -52,7 +57,7 @@ export interface Cells {
   readonly ended: (session: string, at: number) => Effect.Effect<void>
 }
 
-export const install = Effect.fnUntraced(function* (ctx: Plugin.Context, held: Held, inboxes: Inboxes, cells: Cells) {
+export const install = Effect.fnUntraced(function* (ctx: Plugin.Context, held: Held, inboxes: Inboxes, cells: Cells, awaited: ReadStanding) {
   /** The hold of each held session, let go by input. */
   const holds = new Map<string, Deferred.Deferred<void>>()
 
@@ -67,6 +72,7 @@ export const install = Effect.fnUntraced(function* (ctx: Plugin.Context, held: H
       const session = yield* ctx.session.get({ sessionID })
       const [parent] = Option.toArray(Option.fromUndefinedOr(session.parentID))
       if (!parent) return
+      if (Option.exists(yield* awaited(sessionID), ({ owner }) => owner === "reported")) return
       const input = yield* Deferred.make<void>()
       yield* Effect.acquireUseRelease(
         Effect.sync(() => {

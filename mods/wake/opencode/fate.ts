@@ -8,6 +8,8 @@
 // - On a host that lists none, a turn starts after a server's start in a session that was idle, with no input this
 //   plugin heard of: what the host admitted before this plugin listened started it, and that turn reads all of it, this
 //   shell's notice with it.
+// - A host that lists them lists no notice of this shell after a restart: it admits them all before it resumes a turn, so
+//   none comes, and the next rule but one is taken at once: the letter goes with the turn the host resumed.
 // - A turn starts otherwise (a prompt started it, or the plugins alone were reloaded, after which the host tells no
 //   shell a call awaited): nothing is said yet. The letter waits out the time the host has (`NOTICE_MS`).
 // - No notice by then: the shell tool's `check`, which takes no end on itself, says the exit and the last output of a
@@ -100,14 +102,15 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStandin
   return (session: string, shell: Process, asked: Asked): Effect.Effect<Option.Option<ShellFate>> =>
     Effect.gen(function* () {
       const messages: ReadonlyArray<Read> = yield* ctx.session.context({ sessionID: SessionID.make(session) }).pipe(Effect.catchCause(() => Effect.succeed([])))
+      const listed = Option.flatMap(yield* awaited(session), ({ notices }) => Option.fromUndefinedOr(notices))
       const noticed = isNoticed(shell.shell, {
         messages,
         heard: inboxes.noticed.has(shell.shell),
-        listed: Option.flatMap(yield* awaited(session), ({ notices }) => Option.fromUndefinedOr(notices)),
+        listed,
         started: asked === "restarted" && !inboxes.has(session),
       })
       if (noticed) return Option.some(ShellFate.cases.Noticed.make({}))
-      if (asked !== "later") return Option.none()
+      if (asked !== "later" && !(asked === "restarted" && Option.isSome(listed))) return Option.none()
       const ended = yield* check(session, shell.shell)
       if (Option.isSome(ended)) return ended
       const output = yield* Option.match(Option.fromUndefinedOr(shell.file), { onNone: () => Effect.succeed(""), onSome: (file) => tail(file, TAIL_BYTES) })

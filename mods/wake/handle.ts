@@ -1093,9 +1093,18 @@ const endedOf = (told: Told) => {
   return `- ${told.id.slice(0, TOOL_CHARS)} ${told.kind}${tool}${note}${started}: ${WORDS[told.disposition][0]} at ${timeOf(told.at)}`
 }
 
+/** The tool of the calls a cell left running past its top level, as the kernel opens their one handle (mods/kernel/model.ts `continuationOf`). */
+const LEFT_BY_CELL = "continuation"
+
+/** What a lost call's letter says after its loss. What a cell left running is calls of its own, an unanswered `kill()` among them, never the command one of them was about. */
+const lossOf = (told: Told): string => {
+  if (told.tool === LEFT_BY_CELL) return "; a call the cell made had no answer yet and may have acted (a kill() may have ended its command); nothing was rerun: check what it did"
+  return `; ${REAPS[Option.getOrElse(Option.fromNullishOr(told.reaped), (): Reap | "none" => "none")]}; nothing was rerun: check what it did`
+}
+
 /** A handle that is no cell's as its letter names it: how it ended, then its value when it is short. */
 const lineOf = (told: Told) => {
-  const after = Arr.filter([`; ${REAPS[Option.getOrElse(Option.fromNullishOr(told.reaped), (): Reap | "none" => "none")]}; nothing was rerun: check what it did`], () => told.disposition === "lost").join("")
+  const after = Arr.filter([lossOf(told)], () => told.disposition === "lost").join("")
   return `${endedOf(told)}${WORDS[told.disposition][1]}${after}${valueOf(told)}`
 }
 

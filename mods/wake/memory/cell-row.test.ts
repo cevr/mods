@@ -54,7 +54,7 @@ const Rows = Schema.fromJsonString(Schema.Array(Handles.Handle))
 const asStored = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json))
 
 describe("a running cell's row", () => {
-  it.effect("a row an earlier build stored reads as it was; its open one is told by the old words, and both stay", () =>
+  it.effect("a row an earlier build stored reads as it was; its open one is told as a call of the cell with no answer, and both stay", () =>
     Effect.gen(function* () {
       const rows = Schema.decodeUnknownSync(Rows)(OLD)
       expect(asStored(Schema.encodeSync(Rows)(rows))).toEqual(asStored(OLD))
@@ -63,7 +63,7 @@ describe("a running cell's row", () => {
       const registry = yield* next
       yield* told
       expect(texts(w)).toHaveLength(1)
-      expect(texts(w)[0]).toContain("its server went (a stop, a kill or a restart); it may have run; nothing was rerun")
+      expect(texts(w)[0]).toContain("its server went (a stop, a kill or a restart); a call the cell made had no answer yet and may have acted (a kill() may have ended its command); nothing was rerun")
       expect(yield* registry.line({ id: "cont_open", line: 2 })).toBe(false)
       expect([...w.handles.values()].map((row) => [row.id, row.phase._tag])).toEqual([["cont_open", "Delivered"], ["cont_told", "Delivered"]])
       expect(yield* registry.get(SES, "cont_told")).toMatchObject({ state: "settled", disposition: "succeeded" })

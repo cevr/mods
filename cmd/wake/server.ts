@@ -405,6 +405,13 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       // Which shell a running cell waits on.
       const waitedOn = yield* OpenCodeWaits.install(ctx, registry)
       const turnEnded = (sessionID: string) => Clock.currentTimeMillis.pipe(Effect.flatMap((at) => registry.ended(sessionID, at)), Effect.ignoreCause)
+      /** The sessions a turn of which this copy has met. */
+      const met = new Set<string>()
+      const turnStarts = (sessionID: string) =>
+        Effect.suspend(() => {
+          met.add(sessionID)
+          return Effect.andThen(Effect.ignoreCause(registry.began(sessionID)), Effect.ignoreCause(wakes.rides(sessionID, true)))
+        })
 
       yield* ctx.tool.transform((editor) => {
         // The wake tools replace OpenCode's automation tools: an automation fires by prompting its session with its
@@ -474,7 +481,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       yield* OpenCodeEnds.install(ctx)
 
       // A subagent whose cell runs on hands back once that cell is told, not before.
-      yield* OpenCodeHeld.install(ctx, held, inboxes, registry)
+      yield* OpenCodeHeld.install(ctx, held, inboxes, registry, awaited)
 
       // A compaction takes a session's calls out of every later read: each end a call of it holds is settled by the
       // call's part in the view it replaces, before it goes.
@@ -486,7 +493,14 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       )
 
       // What settled since the last turn and is not told yet is in the inbox before the turn's first request reads it.
-      yield* ctx.session.hook("experimental.wake", (event) => registry.began(event.sessionID).pipe(Effect.ignoreCause))
+      yield* ctx.session.hook("experimental.wake", (event) => turnStarts(event.sessionID))
+      // A turn a restart cut goes on with no such start: its first step here is one. Any other step takes the notices kept for it.
+      yield* ctx.session.hook("experimental.step", (event) =>
+        Effect.suspend(() => {
+          if (!met.has(event.sessionID)) return turnStarts(event.sessionID)
+          return Effect.ignoreCause(wakes.rides(event.sessionID, false))
+        }),
+      )
 
       // A deleted session's wakes go; a notice goes once the session's turn took its message; a `job` call's answer
       // committed to its session (or failed there) settles the end it took; a revert gives the ends its calls held
@@ -513,6 +527,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
           Stream.runForEach((event) => {
             switch (event.type) {
               case "session.deleted":
+                met.delete(event.data.sessionID)
                 return wakes.forget(event.data.sessionID).pipe(Effect.andThen(registry.forget(event.data.sessionID)), Effect.ignoreCause)
               // An archived session's parked letters go, under their ids, once it is back.
               case "session.unarchived":

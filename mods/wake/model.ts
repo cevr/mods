@@ -374,6 +374,11 @@ export class WakesModel extends Context.Service<
      */
     readonly remodel: (child: string, model: string, by?: string) => Effect.Effect<{ readonly id: string; readonly parent: string }, WakeRejected>
     readonly list: (sessionID: string) => Effect.Effect<Listed>
+    /**
+     * A step of the session is about to read its inbox (`first`: its turn's first): the notices kept since a turn of it
+     * ran go now.
+     */
+    readonly rides: (sessionID: string, first: boolean) => Effect.Effect<void>
     /** What the trays of `sessionIDs` show. */
     readonly pending: (sessionIDs: ReadonlyArray<string>) => Effect.Effect<Pending>
     /** An OS job's call, or a job runner's when its command exited: fire the entry when it is due here and not yet fired. */
@@ -623,7 +628,7 @@ export const layer = (config: Config) =>
       const send = (entry: FiredEntry, firing: Firing): Effect.Effect<void, DeliveryRefused> =>
         entry.kind === "alarm" && entry.newSession !== undefined && firing.session !== undefined
           ? courier.start({ sessionID: firing.session, directory: entry.newSession.directory, delivery: firing.delivery, text: firing.text })
-          : courier.deliver(entry.sessionID, firing.delivery, { text: firing.text, description: firing.description, metadata: firing.metadata }, entry.mode === "wake")
+          : courier.deliver(entry.sessionID, firing.delivery, { text: firing.text, description: firing.description, metadata: firing.metadata }, entry.mode === "wake", entry.mode === "notify")
 
       /** The fire reached its session: move a repeat on or drop the entry. Only the fire still recorded settles. */
       const settle = (id: string, firing: Firing, defer: boolean) =>
@@ -1663,10 +1668,22 @@ export const layer = (config: Config) =>
           )
         })
 
-      /** Send a batch kept, under its id; once it is in, settle each of its wakes and forget it. */
-      const deliverBatch = (batch: Batch) =>
+      /** The notices kept for a step to read, by delivery, with their session. */
+      const unread = new Map<string, string>()
+
+      /**
+       * Send a batch kept, under its id; once it is in, settle each of its wakes and forget it. A notice starts no turn,
+       * but the host starts one for whatever a turn leaves in its inbox: one that comes while a turn runs is kept until a
+       * request is about to read it (`rides`, whose `reading` this is), in that turn or the next.
+       */
+      const deliverBatch = (batch: Batch, reading = false) =>
         Effect.gen(function* () {
           const ids = batch.members.map((member) => member.id).join(", ")
+          if (batch.mode === "notify" && !reading && (yield* busyIn(batch.sessionID))) {
+            unread.set(batch.delivery, batch.sessionID)
+            return `kept for the session's next step: ${ids}`
+          }
+          unread.delete(batch.delivery)
           // A notice is left before the batch is sent: a running turn may read the message before the send returns.
           if (batch.mode === "notify")
             yield* store.writeNotice({
@@ -1678,7 +1695,7 @@ export const layer = (config: Config) =>
               firedAt: batch.firedAt,
             })
           const sent = yield* courier
-            .deliver(batch.sessionID, batch.delivery, { text: batch.text, description: batch.description, metadata: batch.metadata }, batch.mode === "wake")
+            .deliver(batch.sessionID, batch.delivery, { text: batch.text, description: batch.description, metadata: batch.metadata }, batch.mode === "wake", batch.mode === "notify")
             .pipe(
               Effect.as("sent" as const),
               Effect.catchTag("DeliveryRefused", (refused) => Effect.succeed(refusedAs(refused.gone))),
@@ -1699,6 +1716,24 @@ export const layer = (config: Config) =>
           yield* store.removeBatch(batch.delivery)
           yield* changes.changed(batch.sessionID)
           return `${sent}: ${ids}`
+        })
+
+      const rides = (sessionID: string, first: boolean) =>
+        Effect.gen(function* () {
+          // A claim that found the session idle may be sending as its turn starts: the first step waits for it.
+          if (!first && ![...unread.values()].includes(sessionID)) return
+          yield* claiming(
+            Effect.gen(function* () {
+              for (const batch of (yield* store.batches).filter(({ delivery }) => unread.get(delivery) === sessionID)) {
+                const members = yield* Effect.forEach(batch.members, ({ id }) => store.read(id))
+                // Every wake of it was cancelled meanwhile.
+                if (members.every(Predicate.isUndefined)) {
+                  unread.delete(batch.delivery)
+                  yield* store.removeBatch(batch.delivery)
+                } else yield* deliverBatch(batch, true)
+              }
+            }),
+          )
         })
 
       /** A batch's wake once its letter is in (or nobody is left to take it): a repeat goes on, anything else goes with its rows. */
@@ -2385,6 +2420,7 @@ export const layer = (config: Config) =>
             return { now, jobs: listed.flatMap(Option.toArray).toSorted((left, right) => left.job.setAt - right.job.setAt) }
           }),
         check: viewed,
+        rides,
         compacting: (sessionID, answer) => settleHeld(sessionID, (holder, call) => answer(call, holder.message).pipe(Effect.flatMap((said) => fateOf(holder, call, said)))),
         recheckOwner: (sessionID) => settleHeld(sessionID, (holder, call) => ask(holder, call).pipe(Effect.flatMap((said) => fateOf(holder, call, said)))),
         park: (sessionID, id, call) => watch(sessionID, id, 0, Option.fromNullishOr(call)),

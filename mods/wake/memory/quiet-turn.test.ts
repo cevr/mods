@@ -1,12 +1,13 @@
 // @reads-indirect mods/wake/*.ts
 // The Sabbath's hold is not for a session whose turn runs: it is served as before the rest held alarms and job ends,
-// the same letters at the same step in the same order. The model of the commit before (`git show`) runs the same
+// the same letters at the same step in the same order. Its notices are kept for the running turn's next request, where the
+// model before sent them at once, so there the same notes are told as many times. The model of the commit before (`git show`) runs the same
 // worlds beside this one's, over this checkout's other files. Once those have moved on so far that the old model no
 // longer runs over them, this file has done its work.
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { resolveSync } from "bun"
 import { describe, expect } from "bun:test"
-import { Array as Arr, Effect, FileSystem, Logger, Match, Option, Schema } from "effect"
+import { Array as Arr, Effect, FileSystem, Logger, Match, Option, Schedule, Schema } from "effect"
 import { it } from "effect-bun-test"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
@@ -122,6 +123,9 @@ const served = (from: typeof Model, at: number, steps: ReadonlyArray<Step>) =>
       w.sessions.busy.add("ses_a")
       const life: Life = { from, w, wakes: [], jobs: [], up: Option.none() }
       yield* begin(life, 0, false)
+      // The turn that runs makes a request every few seconds; the model before had nothing to do then.
+      const request = Effect.suspend(() => onModel(life, (model) => Effect.when(Effect.suspend(() => model.rides("ses_a", false)), Effect.sync(() => "rides" in model))))
+      yield* Effect.forkScoped(Effect.repeat(request, Schedule.spaced(10 * SECOND)))
       const seen: Array<string> = []
       const see = (step: string) => {
         for (const letter of inbox(w).slice(seen.length)) seen.push(`${step}: ${whole([letter.resume, letter.letter])}`)
@@ -156,14 +160,19 @@ const drawer = (seed: number) => {
   }
 }
 
-const MODES: ReadonlyArray<"wake" | "notify"> = ["wake", "wake", "wake", "notify"]
+/** Each note told and how many times, over all letters. */
+const notesIn = (letters: ReadonlyArray<string>) => letters.flatMap((letter) => [...letter.matchAll(/Note: (N\d+)/g)].map(([, note]) => note)).toSorted()
 
-const randomSteps = (seed: number): ReadonlyArray<Step> => {
+type Mode = "wake" | "notify"
+const WAKES: ReadonlyArray<Mode> = ["wake", "wake", "wake", "wake"]
+const MIXED: ReadonlyArray<Mode> = ["wake", "wake", "wake", "notify"]
+
+const randomSteps = (seed: number, modes: ReadonlyArray<Mode>): ReadonlyArray<Step> => {
   const draw = drawer(seed)
   const waits = [0, SECOND, 30 * SECOND, MINUTE, 7 * MINUTE, 60 * MINUTE, 5 * 60 * MINUTE]
   const pick = (): Op => {
     const which = draw(20)
-    if (which < 5) return { op: "wake", after: 1 + draw(4 * 3600), mode: MODES[draw(4)] ?? "wake", every: Option.liftPredicate(3600, () => draw(3) === 0) }
+    if (which < 5) return { op: "wake", after: 1 + draw(4 * 3600), mode: modes[draw(4)] ?? "wake", every: Option.liftPredicate(3600, () => draw(3) === 0) }
     if (which < 6) return { op: "monitor", every: 15 + draw(600), checks: draw(20) }
     if (which < 9) return { op: "job" }
     if (which < 13) return { op: "end", job: draw(5), ago: draw(3) * draw(20 * MINUTE), told: draw(2) === 0 }
@@ -227,8 +236,22 @@ describe("a session whose turn runs is served as before the hold (D)", () => {
     () =>
       Effect.gen(function* () {
         const base = yield* baseModel
-        const counts = yield* Effect.forEach(Arr.range(1, 30), (seed) => sameAsBase(base, SPAN.start - 4 * HOUR + (seed % 8) * 5 * HOUR, randomSteps(seed), `seed ${seed}`))
+        const counts = yield* Effect.forEach(Arr.range(1, 30), (seed) => sameAsBase(base, SPAN.start - 4 * HOUR + (seed % 8) * 5 * HOUR, randomSteps(seed, WAKES), `seed ${seed}`))
         expect(Arr.reduce(counts, 0, (sum, count) => sum + count)).toBeGreaterThan(900)
+      }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
+    60_000,
+  )
+
+  it.effect(
+    "the same worlds with notices among the alarms: every note as many times",
+    () =>
+      Effect.gen(function* () {
+        const base = yield* baseModel
+        for (const seed of Arr.range(1, 30)) {
+          const [at, steps] = [SPAN.start - 4 * HOUR + (seed % 8) * 5 * HOUR, randomSteps(seed, MIXED)]
+          const before = notesIn(yield* served(base, at, steps))
+          expect({ seed, notes: notesIn(yield* served(Model, at, steps)) }).toEqual({ seed, notes: before })
+        }
       }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
     60_000,
   )

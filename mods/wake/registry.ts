@@ -297,21 +297,24 @@ export const layer = (config: Config) =>
 
       const inServer = (owner: string) => Option.exists(ownerParts(owner), ({ server }) => server === config.server)
 
-      /** The sessions whose starting turn takes the letters sent now. */
-      const joining = new Set<string>()
+      /** The sessions whose turn is at its start now: whether its first request takes the letters sent meanwhile. */
+      const starting = new Map<string, boolean>()
 
       /**
-       * Whether an idle session's letter tells what a restart lost. The host steers its own notices of a restart, and a
-       * turn takes every steer at its start, then a queue's head in a turn after it: the letter is steered too, so one
-       * turn reads both.
+       * Whether a letter tells what a restart lost. The host steers its own notices of a restart, and a turn takes every
+       * steer at its start, then a queue's head in a turn after it: the letter is steered too, so the one turn the host
+       * starts or resumes for that loss reads both.
        */
       const ofRestart = (letter: Handles.Owed) =>
         Effect.gen(function* () {
-          if (letter.mode === "join") return false
           const state = yield* current
           const losses = letter.ids.flatMap((id) => Option.toArray(Handles.handleIn(state, id))).filter(({ phase }) => phase._tag === "Claimed" && phase.disposition === "lost")
           return (yield* Effect.filter(losses, ({ owner }) => dead(owner))).length > 0
         })
+
+      /** Whether the letter goes at the start of the turn that starts now or next, ahead of what is queued. */
+      const steered = (letter: Handles.Owed) =>
+        Option.match(Option.fromUndefinedOr(starting.get(letter.session)), { onNone: () => ofRestart(letter), onSome: Effect.succeed })
 
       /** Send the owed letter: admitted, it is delivered; an archived session parks it; a deleted one is forgotten. */
       const send = (letter: Handles.Owed): Effect.Effect<void> =>
@@ -320,7 +323,7 @@ export const layer = (config: Config) =>
           const told = letter.ids.flatMap((id) =>
             Option.toArray(Option.flatMap(Handles.handleIn(state, id), (handle) => Option.map(Handles.toldOf(handle), (each) => withValue(each, Option.fromUndefinedOr(handle.value))))),
           )
-          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice", joining.has(letter.session) || (yield* ofRestart(letter))).pipe(
+          const sent = yield* courier.deliver(letter.session, letter.delivery, Handles.letterOf(told, Handles.besideOf(state, letter)), letter.mode !== "notice", yield* steered(letter)).pipe(
             Effect.as("sent" as const),
             Effect.catchTag("DeliveryRefused", (refused) => {
               if (refused.archived === true) return Effect.succeed("archived" as const)
@@ -748,10 +751,10 @@ export const layer = (config: Config) =>
         began: (sessionID) =>
           Effect.gen(function* () {
             yield* retireDead(Option.some(sessionID))
-            const released = (yield* releaseShells(Option.some(sessionID))).size > 0
+            yield* releaseShells(Option.some(sessionID))
             // A queue's head starts its turn alone: a letter behind it goes with it, as every queued result does.
-            if (released && config.queued?.(sessionID) !== true) joining.add(sessionID)
-            yield* claimNow(sessionID, false, Effect.succeed(true)).pipe(Effect.ensuring(Effect.sync(() => joining.delete(sessionID))))
+            starting.set(sessionID, config.queued?.(sessionID) !== true)
+            yield* claimNow(sessionID, false, Effect.succeed(true)).pipe(Effect.ensuring(Effect.sync(() => starting.delete(sessionID))))
           }),
         ended: (sessionID, at) =>
           Effect.gen(function* () {

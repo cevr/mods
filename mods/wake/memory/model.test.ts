@@ -152,6 +152,28 @@ describe("an alarm", () => {
       }),
     ))
 
+  test("in notify mode waits out a running turn, and goes once as a request of that turn or the next is made, a restart between or not", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const first = yield* server(w)
+        yield* first.model.wake("ses_a", { afterSeconds: 60, mode: "notify", note: "Sign in." })
+        w.sessions.busy.add("ses_a")
+        yield* until(MINUTE)
+        expect(inbox(w)).toEqual([])
+        yield* first.stop
+        const { model } = yield* server(w)
+        yield* model.start
+        yield* until(2 * MINUTE)
+        expect(inbox(w)).toEqual([])
+        yield* model.rides("ses_a", false)
+        yield* model.rides("ses_a", true)
+        yield* until(10 * MINUTE)
+        expect(inbox(w).map(({ resume, letter }) => [resume, letter.text.includes("Sign in.")])).toEqual([[false, true]])
+        expect(w.store.batches?.size).toBe(0)
+      }),
+    ))
+
   test("a repeat fires every period, keeping its recurring job; one the cron fields cannot say gets a fresh one-shot each time", () =>
     run(
       Effect.gen(function* () {
