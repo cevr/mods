@@ -94,6 +94,5 @@
  "tests/wait.test.ts": 1,
  "tests/wait.ts": 1,
  "tests/wake-steer.test.ts": 1,
- "tests/work-process.test.ts": 10,
- "tests/work/run.ts": 1
+ "tests/work-process.test.ts": 10
 }

@@ -37,16 +37,16 @@ const unit = (name: string, head: string, onMain: OnMain, ago: number, more: Par
 })
 
 describe("the four ways unlanded work was lost", () => {
-  test("1. awaiting verify past threshold: awaiting verify, 7 d; accepted past threshold: accepted, not landed", () => {
+  test("1. handed back past threshold: handed back, 7 d; accepted past threshold: accepted, not landed", () => {
     const alpha = unit("unit-alpha", "a1a1a1a1a1a1", absent(["a1a1a1a1a1a1", "a2", "a3"], "alpha three"), 7 * DAY)
-    expect(unlandedUnits([alpha], [], [], NOW)).toEqual(["orchestrate: not landed (1, oldest first):", "- awaiting verify 7 d: unit-alpha a1a1a1a1a /code/.work/app/unit-alpha"])
+    expect(unlandedUnits([alpha], [], [], NOW)).toEqual(["orchestrate: not landed (1, oldest first):", "- handed back 7 d: unit-alpha a1a1a1a1a /code/.work/app/unit-alpha"])
     const accepted = { ...alpha, verifier: Verifier.cases.Answered.make({ verdict: "accepted", at: NOW - 7 * DAY }) }
     expect(unlandedUnits([accepted], [], [], NOW)).toEqual(["orchestrate: not landed (1, oldest first):", "- accepted, not landed 7 d: unit-alpha a1a1a1a1a /code/.work/app/unit-alpha"])
   })
 
   test("2. superseded by later work while the unit still says verify: flagged until its log ends it", () => {
     const beta = unit("unit-beta", "b1b1b1b1b", absent(["b1b1b1b1b", "b2"], "beta readouts"), 3 * DAY)
-    expect(unlandedUnits([beta], [], [], NOW)).toEqual([expect.stringContaining(""), "- awaiting verify 3 d: unit-beta b1b1b1b1b /code/.work/app/unit-beta"])
+    expect(unlandedUnits([beta], [], [], NOW)).toEqual([expect.stringContaining(""), "- handed back 3 d: unit-beta b1b1b1b1b /code/.work/app/unit-beta"])
     expect(unlandedUnits([], [], [], NOW)).toEqual([])
   })
 
@@ -60,13 +60,13 @@ describe("the four ways unlanded work was lost", () => {
     const carrier = lane("/code/.work/app/other-lane", "d5d5d5d5d", absent(["d5d5d5d5d", "d4", "d3", "d2", "d1"], "other five", ["c1c1c1c1c"]), 1 * HOUR, {
       sessions: [{ id: "ses_other", busy: true, idleSince: Option.none() }],
     })
-    expect(unlandedUnits([gamma], [carrier], [], NOW)[1]).toBe("- awaiting verify 5 d: unit-gamma c1c1c1c1c /code/.work/app/unit-gamma · carried by /code/.work/app/other-lane")
+    expect(unlandedUnits([gamma], [carrier], [], NOW)[1]).toBe("- handed back 5 d: unit-gamma c1c1c1c1c /code/.work/app/unit-gamma · carried by /code/.work/app/other-lane")
   })
 
   test("4. dropped when a checked group was rebuilt after main moved: two lands since, though only an hour old", () => {
     const member = unit("unit-delta", "e1e1e1e1e", absent(["e1e1e1e1e"], "delta"), HOUR)
     expect(unlandedUnits([member], [], [NOW - 30 * 60_000], NOW)).toEqual([])
-    expect(unlandedUnits([member], [], [NOW - 20 * 60_000, NOW - 30 * 60_000], NOW)[1]).toBe("- awaiting verify 60 min: unit-delta e1e1e1e1e /code/.work/app/unit-delta")
+    expect(unlandedUnits([member], [], [NOW - 20 * 60_000, NOW - 30 * 60_000], NOW)[1]).toBe("- handed back 60 min: unit-delta e1e1e1e1e /code/.work/app/unit-delta")
   })
 })
 
@@ -88,7 +88,7 @@ describe("the unit-first rule", () => {
 
   test("its lane removed: lane gone, and a head no checkout holds is said so rather than guessed", () => {
     const gone = unit("gone", "0badc0de0", OnMain.cases.Unknown.make({}), 2 * DAY, { lane: Option.none() })
-    expect(unlandedUnits([gone], [], [], NOW)[1]).toBe("- awaiting verify 2 d: gone 0badc0de0 lane gone · head not in this repository")
+    expect(unlandedUnits([gone], [], [], NOW)[1]).toBe("- handed back 2 d: gone 0badc0de0 lane gone · head not in this repository")
   })
 })
 
@@ -129,7 +129,7 @@ describe("the lane-first rule", () => {
   test("a lane the unit-first list names is not named again, and the fix follows any loss", () => {
     const alpha = unit("unit-alpha", "a1", absent(["a1"], "alpha"), 7 * DAY)
     const text = lostText([alpha], [lane("/code/.work/app/unit-alpha", "a1", absent(["a1"], "alpha"), 7 * DAY)], [], NOW)
-    expect(text).toEqual(["orchestrate: not landed (1, oldest first):", "- awaiting verify 7 d: unit-alpha a1 /code/.work/app/unit-alpha", LOST_FIX])
+    expect(text).toEqual(["orchestrate: not landed (1, oldest first):", "- handed back 7 d: unit-alpha a1 /code/.work/app/unit-alpha", LOST_FIX])
   })
 })
 

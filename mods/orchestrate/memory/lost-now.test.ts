@@ -85,9 +85,9 @@ const alphaIn = (state: string, findings: Option.Option<readonly [string, number
 
 describe("a unit's verifier, read from its documents", () => {
   effectTest(
-    "in verify with no verdict past threshold: flagged as awaiting verify",
+    "in verify with no verdict past threshold: flagged as handed back",
     Effect.map(lostFor(alphaIn("verify", Option.none())), (lines) =>
-      expect(lines).toEqual(["orchestrate: not landed (1, oldest first):", "- awaiting verify 8 h: alpha a1a1a1a1a lane gone", expect.stringContaining("orchestrate land")]),
+      expect(lines).toEqual(["orchestrate: not landed (1, oldest first):", "- handed back 8 h: alpha a1a1a1a1a lane gone", expect.stringContaining("orchestrate land")]),
     ),
     hangGuard("in-memory"),
   )
@@ -106,7 +106,7 @@ describe("a unit's verifier, read from its documents", () => {
           return setup
         })(),
       ),
-      (lines) => expect(lines[1]).toBe("- awaiting verify 8 h: alpha a1a1a1a1a lane gone"),
+      (lines) => expect(lines[1]).toBe("- handed back 8 h: alpha a1a1a1a1a lane gone"),
     ),
     hangGuard("in-memory"),
   )

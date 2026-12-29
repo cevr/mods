@@ -103,7 +103,7 @@ export const orchestrateOn = (doubles: OrchestrateDoubles & { readonly lines?: A
         LedgerStepLog.layer,
         SkillTest.skill({ history: [] }),
         FleetTest.layer(doubles.fleet ?? []),
-        MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs, doubles.mergeCandidate, doubles.advance),
+        MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs),
         WorkGitTest.layer(doubles.workGit ?? WorkGitTest.world()),
       ),
     void 0,

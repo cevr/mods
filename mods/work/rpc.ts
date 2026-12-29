@@ -11,8 +11,9 @@ const object = { type: "object" } as const
 
 /**
  * `create(CreateAsk)` → `Created`, `list(ListAsk)` → `Listed`, `inspect(InspectAsk)` → `Inspected`,
- * `describe(DescribeAsk)` → `Inspected` (the Rift with its new purpose), `land(LandAsk)` → `LandAnswered`; any of them `Failed`. `sessionID` is the session the call is for: its directory
- * finds the warm source, and a land's background checks wake it.
+ * `describe(DescribeAsk)` → `Inspected` (the Rift with its new purpose), `attempt(AttemptAsk)` → `Attempted` (one
+ * attempt of a merge queue's run, run.ts); any of them `Failed`. `sessionID` is the session the call is for: its
+ * directory finds the warm source, and a run's post-land step wakes it.
  */
 export const RIFT_RPC = {
   id: "dotfiles-opencode.rift",
@@ -21,14 +22,10 @@ export const RIFT_RPC = {
     list: { input: object, output: object },
     inspect: { input: object, output: object },
     describe: { input: object, output: object },
-    land: { input: object, output: object },
+    attempt: { input: object, output: object },
   },
   events: {},
 } as const
-
-/** A Rift to land: by path, name or branch, or `{ path, unit }` (the `rift` tool's `rifts` entry). */
-export const LandRift = Schema.Union([Schema.String, Schema.Struct({ path: Schema.String, unit: Schema.String })])
-export type LandRift = typeof LandRift.Type
 
 /**
  * The `rift` tool's create, and what its input lacks: `at`, a commit (or `origin/HEAD`) to detach the new Rift at, and
@@ -55,9 +52,6 @@ export type ListAsk = typeof ListAsk.Type
 
 export const InspectAsk = Schema.Struct({ sessionID: Schema.String, path: Schema.String })
 export type InspectAsk = typeof InspectAsk.Type
-
-export const LandAsk = Schema.Struct({ sessionID: Schema.String, rifts: Schema.Array(LandRift), departs: Schema.optionalKey(Schema.String) })
-export type LandAsk = typeof LandAsk.Type
 
 /**
  * A Rift as an answer carries it: its directory, its branch (none when detached), its head, its unsaved work in words
@@ -92,16 +86,53 @@ export type Listed = typeof Listed.Type
 export const Inspected = Schema.Union([Schema.Struct({ outcome: Schema.Literal("answered"), text: Schema.String, rift: Lane }), Failed])
 export type Inspected = typeof Inspected.Type
 
-/** A workspace a pushed land landed, and the head the batch merged of it. */
-export const LandedWorkspace = Schema.Struct({ path: Schema.String, head: Schema.String })
-export type LandedWorkspace = typeof LandedWorkspace.Type
+/** A unit of a run: its lane, the head it was handed back at, and its own law's command (its request's `Law:` line). */
+export const RunUnit = Schema.Struct({ unit: Schema.String, path: Schema.String, head: Schema.String, law: Schema.String })
+export type RunUnit = typeof RunUnit.Type
 
-/** A land's answer: its text, and for a pushed land what it pushed and each workspace's merged head (the tool's metadata). */
-export const LandAnswered = Schema.Union([
-  Schema.Struct({ outcome: Schema.Literal("answered"), text: Schema.String, pushed: Schema.optionalKey(Schema.String), landed: Schema.optionalKey(Schema.Array(LandedWorkspace)) }),
+/** Why a unit left the batch: the line's name, what it said (the conflict's files, the paths the line reads), and its log. */
+export const Fallen = Schema.Struct({ unit: Schema.String, line: Schema.String, detail: Schema.String, log: Schema.optionalKey(Schema.String) })
+export type Fallen = typeof Fallen.Type
+
+/**
+ * How one attempt ended. `landed`: the units main holds now, at `pushed` (absent when the repository's land pushes
+ * nothing: they are green, their branches wait for their pull requests). `fallen`: the units that left the batch, the
+ * same unit once for each line that blames it. `moved`: main moved under the attempt, so nothing was pushed. Whatever
+ * is in none of them runs again. `lines`: every line that ran, on `head`: its name and the words of its record.
+ */
+export const Attempt = Schema.Struct({
+  base: Schema.String,
+  head: Schema.String,
+  pushed: Schema.optionalKey(Schema.String),
+  text: Schema.String,
+  landed: Schema.Array(Schema.Struct({ unit: Schema.String, path: Schema.String, head: Schema.String })),
+  fallen: Schema.Array(Fallen),
+  moved: Schema.Boolean,
+  lines: Schema.Array(Schema.Struct({ name: Schema.String, said: Schema.String })),
+})
+export type Attempt = typeof Attempt.Type
+
+/**
+ * One attempt of the batch `batch` in the repository of the base `source`: `units` merged and checked as run.ts says.
+ * `sessionID` is a root of the batch, told of the repository's own step after a push. `apart`: the attempt has an
+ * integration workspace of its own and takes no turn on the host, for a host that runs each batch in its own box.
+ */
+export const AttemptAsk = Schema.Struct({
+  sessionID: Schema.String,
+  source: Schema.String,
+  batch: Schema.String,
+  units: Schema.Array(RunUnit),
+  apart: Schema.optionalKey(Schema.Boolean),
+})
+export type AttemptAsk = typeof AttemptAsk.Type
+
+/** How the attempt ended; `busy`: another land has the integration workspace, so ask again. */
+export const Attempted = Schema.Union([
+  Schema.Struct({ outcome: Schema.Literal("ran"), attempt: Attempt }),
+  Schema.Struct({ outcome: Schema.Literal("busy"), message: Schema.String }),
   Failed,
 ])
-export type LandAnswered = typeof LandAnswered.Type
+export type Attempted = typeof Attempted.Type
 
 /** The directory name `workrift create <branch>` gives the branch's Rift on the workbox. */
 export const workriftName = (branch: string): string => workspaceName(branch)

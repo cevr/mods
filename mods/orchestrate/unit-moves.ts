@@ -1,14 +1,14 @@
 // A unit's moves: read from a role's start and hand-back, and written as the host's ledger keeps them (ledger-store.ts):
-// what the plugin writes for each move and each verifier's verdict. A move opens its unit once (in its run, as the ledger
-// holds it) and plans it at the move's phase and round, the law its spec states with it; a verifier's verdict on a
-// batch is a verify receipt per unit at the head the batch's brief lists, and an accepted one accepts the unit there. A
+// what the plugin writes for each move and each batch's verdict. A move opens its unit once (in its run, as the ledger
+// holds it) and plans it at the move's phase and round, the law its spec states with it; a batch's
+// verdict is a verify receipt per unit at the head the batch's brief lists, and an accepted one accepts the unit there. A
 // land is the lane seen landed (`landedWrites`).
 import type { DockStep } from "@dotfiles/decider/dock-record"
-import { Array as Arr, Data, Option, Order } from "effect"
+import { Array as Arr, Option, Order } from "effect"
 import { type LedgerWrite, type Phase, type PlanStep, type SessionRow, type UnitRow, unitAccept, unitLanded, unitOpen, unitPlan, verifyReceipt } from "./ledger-store.ts"
 import { REPOSITORY_RUN } from "./record.ts"
 import type { Where } from "./session-reports.ts"
-import { batchUnitsOf, candidateOf } from "./tools.ts"
+import { batchUnitsOf } from "./tools.ts"
 import { AGY, isStep, type Step } from "./described.ts"
 import type { UnitStep } from "./step.ts"
 import { findingsName, SPEC } from "./run-docs.ts"
@@ -16,10 +16,10 @@ import { findingsName, SPEC } from "./run-docs.ts"
 // ── The moves a role's start and hand-back make ──
 //
 //   implementor starts                 → implement  r<N>   its spec, or the last round's findings
-//   implementor ready / done / verify  → verify     r<N>   (awaits candidate verify)
+//   implementor ready / done / verify  → verify     r<N>   (awaits its landing)
 //   implementor blocked                → blocked    r<N>
-//   verifier changes (per unit)        → implement  r<N+1> (moved by model.ts from the batch's findings)
-//   verifier accepted                  → stays in verify   (its batch on the ledger records the accepted head)
+//   a run's red line (per unit)        → implement  r<N+1> (merge-queue.ts, by the line that blames it)
+//   a run's green lines                → landed            (its batch on the ledger records the head it ran on)
 //
 // A start moves its unit in the run its step names, a hand-back in the run the ledger holds it in (model.ts); a unit
 // the ledger does not hold there moves nowhere.
@@ -50,9 +50,6 @@ const HAND_BACK = /^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(rea
 
 /** What may stand after a verifier's verdict: its findings' path, and a remark in brackets. Anything else is a sentence, not the field. */
 const AFTER_VERDICT = /^(?:\s+[^\s()]*[/.-][^\s()]*)?(?:\s+\([^()]*\))?$/
-
-/** A stat block's head field, plain: `Head: ` and one full commit, nothing after. */
-const HEAD_FIELD = /^Head: ([0-9a-f]{40})$/
 
 /** The skill's verifier words as the record's verdicts: `pass` is `accepted`, `issues` is `changes`. */
 const VERDICT_OF: Readonly<Record<string, string>> = Object.freeze({ pass: "accepted", issues: "changes" })
@@ -111,37 +108,6 @@ export const handBackOf = (agent: string, text: string | undefined): HandBack | 
   )
 }
 
-/** A batch's verdict as its verifier's hand-back gives it, or what the hand-back lacks for one: never guessed from its other words. */
-export type BatchVerdict = Data.TaggedEnum<{
-  Given: { readonly round: number; readonly verdict: string }
-  Missing: { readonly what: string }
-}>
-export const BatchVerdict = Data.taggedEnum<BatchVerdict>()
-
-/**
- * The verdict `words`, a verifier's last answer, give the batch `id` whose brief is `brief`: the stat block's verdict
- * line, naming that batch, with its `Head:` line at the batch's candidate commit. `blocked` is no verdict: another run
- * of the verifier may still give one.
- */
-export const batchVerdictOf = (id: string, brief: string, words: string): BatchVerdict => {
-  const missing = (what: string) => BatchVerdict.Missing({ what })
-  const said = Option.fromUndefinedOr(handBackOf("verifier", words))
-  if (Option.isNone(said)) return missing(`no line reads \`verifier ${id} r<N>: <pass or issues> <findings>\``)
-  if (said.value.unit !== id) return missing(`its verdict line names ${said.value.unit}, not ${id}`)
-  if (said.value.verdict === "blocked") return missing("it handed back blocked, which is no verdict")
-  const candidate = candidateOf(brief)
-  if (Option.isNone(candidate)) return missing("the batch's brief names no candidate commit")
-  const wanted = candidate.value.head
-  const lines = words.split("\n")
-  const from = lines.findLastIndex((line) => Option.isSome(lineOf(line)))
-  const field = Arr.findFirst(lines.slice(from + 1).map(plainLine), (line) => /^Head:/i.test(line))
-  if (Option.isNone(field)) return missing(`no \`Head: ${wanted}\` line follows its verdict line`)
-  const head = Option.fromNullishOr(HEAD_FIELD.exec(field.value)?.[1])
-  if (Option.isNone(head)) return missing(`its \`Head:\` line is not one full commit (a pair of commits names no batch's candidate): it must read \`Head: ${wanted}\``)
-  if (head.value !== wanted) return missing(`its \`Head:\` line names ${head.value}, not the candidate ${wanted}`)
-  return BatchVerdict.Given({ round: said.value.round, verdict: said.value.verdict })
-}
-
 // ── The writes ──
 
 /** The phase a move is in the ledger: `blocked` is `stuck`. */
@@ -179,8 +145,8 @@ export const moveWrites = (where: Where, run: string, transition: Transition, la
 }
 
 /**
- * The writes of a verifier's verdict on batch `batch` of `run`: for each unit its brief lists at a head, the
- * hand-back's verdict as a verify receipt at that head, in the unit's own run, and an accepted one accepted there. No
+ * The writes of a verdict on batch `batch` of `run`, its run's own: for each unit its brief lists at a head, that
+ * verdict as a verify receipt at that head, in the unit's own run, and an accepted one accepted there. No
  * word of the findings changes it. A verdict that is neither accepted nor changes (stuck) is a failing receipt too.
  */
 export const verdictWrites = (where: Where, run: string, batch: string, batchText: string, verdict: string): ReadonlyArray<LedgerWrite> =>

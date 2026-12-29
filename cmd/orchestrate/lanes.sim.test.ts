@@ -4,14 +4,14 @@
 // host (orch-tools-world.ts: the real orchestrate, rift and status plugins on their memory layers). A lane the tool made
 // (marked) then switched to another unit's branch is refused by lane and land and flagged by status; one it did not
 // make (Ergo's lanes, in flight before the rule: facts of the lane-names unit) is answered and landed with a warning;
-// a land's and a verify's own checkouts are never flagged; a second round of the same unit gets its lane back; a purpose is its branch's description, read back
+// a run's own checkouts are never flagged; a second round of the same unit gets its lane back; a purpose is its branch's description, read back
 // through the rift RPC; the naming rule warns and never refuses.
 import { workriftFolderOf } from "@dotfiles/opencode-orchestrate/tools"
 import * as MemoryRifts from "@dotfiles/opencode-work/memory/rifts"
 import { workspaceName } from "@dotfiles/opencode-work/rift"
 import { Array as Arr, Effect, Option } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
-import { boot, HAND_BACK, putDoc, type Run, requestHeadFor, verifyAndAccept, WORK } from "./orch-tools-world.ts"
+import { boot, HAND_BACK, landed, lawFor, putDoc, type Run, requestHeadFor, WORK } from "./orch-tools-world.ts"
 import { requestName } from "@dotfiles/opencode-orchestrate/run-docs"
 
 const { seeded } = simulationRunner("cmd/orchestrate/lanes.sim.test.ts")
@@ -24,12 +24,12 @@ const pathOf = (unit: string) => `/scratch/.work/work/${unit}`
 /** The Rift a lane's answer ends with: its `(lane: <path>)`. */
 const suffixOf = (answer: string): string => Option.getOrElse(Option.flatMap(Option.fromNullishOr(/\(lane: ([^)]+)\)\s*$/.exec(answer)), (match) => Arr.get(match, 1)), () => "")
 
-/** A clean Rift detached at `head`, as a verify's or a land's own checkout is. */
+/** A clean Rift detached at `head`, as a run's own checkout is. */
 const detachedAt = (path: string, head: string) => ({ ...MemoryRifts.clean(path, void 0), head })
 
 /** An implementor's start in `root` that hands back ready, waited out until its log reads ready in its round. */
 const implement = Effect.fn("Lanes.implement")(function* (run: Run, root: string, unit: string, round: number, description: string) {
-  putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n`)
+  putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\nLaw: ${lawFor(unit)}\n`)
   const answer = yield* run.probe(root, "subagent", { agent: "implementor", step: { run: "repository", unit, round }, description, prompt: `${HAND_BACK} implementor ${unit} r${round}: ready ${requestName(round)}`, background: true })
   yield* run.world.until(run.settled, 60_000)
   yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get(unit)), (log) => log.state === "verify" && log.round === round), 30_000)
@@ -99,7 +99,7 @@ seeded("L2: a purpose round-trips through the lane's branch description into the
   }),
 )
 
-seeded("L3: a lane orchestrate lane did not make (Ergo's, in flight before the rule) that holds another branch is answered and landed with the warning; a land's and a verify's own detached checkouts are never flagged", ({ expect, seed }) =>
+seeded("L3: a lane orchestrate lane did not make (Ergo's, in flight before the rule) that holds another branch is answered and landed with the warning; a run's own detached checkouts are never flagged", ({ expect, seed }) =>
   Effect.gen(function* () {
     const run = yield* boot(seed, true)
     const root = yield* run.world.session(WORK)
@@ -114,15 +114,14 @@ seeded("L3: a lane orchestrate lane did not make (Ergo's, in flight before the r
     ])
     expect(run.memory.rifts.marked.has(pathOf("ui-input"))).toBe(false)
     yield* implement(run, root, "ui-input", 1, `(lane: ${pathOf("ui-input")})`)
-    yield* verifyAndAccept(run, root, ["ui-input"])
     const status = yield* run.probe(root, ORCHESTRATE, { action: "status" })
-    expect(status.text).toContain(`- ui-input: verify (accepted) · lane ${pathOf("ui-input")} (branch wf10/ui-hover-areas) · warning: it holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it, so it lands as asked.`)
+    expect(status.text).toContain(`- ui-input: verify · lane ${pathOf("ui-input")} (branch wf10/ui-hover-areas) · warning: it holds branch wf10/ui-hover-areas, not ui-input's; orchestrate lane did not make it, so it lands as asked.`)
     expect([status.text.includes("REUSED"), status.text.includes("DETACHED")]).toEqual([false, false])
     expect(status.text).toContain('next: orchestrate({ action: "land" })')
     const from = run.memory.landing.steps.length
-    const landed = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["ui-input"] })
-    expect([landed.error, landed.text.split("\n")[0]]).toEqual([false, expect.stringContaining("orchestrate: warning: ui-input's lane")])
-    expect(run.memory.landing.steps.length).toBeGreaterThan(from)
+    const done = yield* landed(run, root, ["ui-input"])
+    expect([done.error, done.text.split("\n")[0]]).toEqual([false, expect.stringContaining("orchestrate: warning: ui-input's lane")])
+    expect(run.memory.landing.steps.slice(from)).toContain("merge wf10/ui-hover-areas")
   }),
 )
 

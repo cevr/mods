@@ -1,12 +1,12 @@
 // An idle root with work to do: the IdleRoot aggregate, one per root
 // session that owns an orchestrate run. When such a root ends its turn with
 // nothing of its own still going (no subagent or shell running under it, no
-// wake, monitor or latch set), while its runs hold units in implement
-// or verify, or units in `ready`, it is steered once with one line
-// (`lineOf`): `idle with units in implement or verify: <units>; start
-// them or name what you wait on.`, and for the ready units `… ready to land:
-// <units>; land them with orchestrate({ action: "land" }).` No cadence: a
-// ready unit is ready to land.
+// wake, monitor or latch set), while its runs hold units in implement, or units
+// handed back that no batch holds, it is steered once with one line
+// (`lineOf`): `idle with units in implement: <units>; start them or name what
+// you wait on.`, and for the handed-back ones `… handed back: <units>; queue
+// them with orchestrate({ action: "land" }).` A queued unit holds no root: its
+// batch's run tells the root what falls out.
 //
 // Once per idle period: after a nudge, the root is not nudged again until new
 // input reaches it (the owner's prompt, a wake, a worker's notice; never the
@@ -22,7 +22,7 @@
 // orchestrate skill's status script's, as the status mod reads them.
 import { Effect, Option, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
-import { landCallOf, VERIFY_CALL } from "./tools.ts"
+import { landCallOf } from "./tools.ts"
 
 /** A run table's state as a move reads it: a legacy `ready` (an old run's word) is `verify`. */
 export const normalizeState = (state: string): string => {
@@ -32,16 +32,9 @@ export const normalizeState = (state: string): string => {
 
 // ── The facts ──
 
-/** The unit states a root moves on its own: a unit in one of them that nothing works on waits for the root. */
-export const MOVING_STATES = ["implement", "verify"] as const
-
-/** One unit of a run the root owns, in a state the root moves (`implement` or unaccepted `verify`). */
-export const MovingUnit = Schema.Struct({ run: Schema.String, unit: Schema.String, state: Schema.String })
-export interface MovingUnit extends Schema.Schema.Type<typeof MovingUnit> {}
-
-/** One unit of a run the root owns that has an accepted verdict and awaits `land`. */
-export const AcceptedUnit = Schema.Struct({ run: Schema.String, unit: Schema.String })
-export interface AcceptedUnit extends Schema.Schema.Type<typeof AcceptedUnit> {}
+/** One unit of a run the root owns, which the root moves: in `implement`, or handed back. */
+export const RootUnit = Schema.Struct({ run: Schema.String, unit: Schema.String })
+export interface RootUnit extends Schema.Schema.Type<typeof RootUnit> {}
 
 /**
  * One unit of an orchestrate run, as the run tables hold it: `since` is the time it entered
@@ -62,39 +55,25 @@ export interface Run {
   readonly units: ReadonlyArray<RunUnit>
 }
 
-/** Whether a run table's unit row shows an accepted verdict (`accepted` or `pass`). */
-const isAcceptedUnit = (unit: RunUnit, accepted: ReadonlySet<string>): boolean =>
-  accepted.has(unit.unit) || Option.exists(Option.fromUndefinedOr(unit.verdict), (v) => /^(?:accepted|pass)\b/i.test(v.trim()))
+/** Whether a run table's unit row shows an accepted verdict (`accepted` or `pass`): it is green, and waits for its pull request. */
+const isAccepted = (unit: RunUnit): boolean => Option.exists(Option.fromUndefinedOr(unit.verdict), (verdict) => /^(?:accepted|pass)\b/i.test(verdict.trim()))
 
-/** What the root's runs hold for it: unstarted `implement`/`verify` units, and accepted units awaiting `land`. */
+/** What the root's runs hold for it: units in `implement`, and handed-back units that no batch holds. */
 export interface RootUnits {
-  readonly moving: ReadonlyArray<MovingUnit>
-  readonly accepted: ReadonlyArray<AcceptedUnit>
+  readonly moving: ReadonlyArray<RootUnit>
+  readonly handedBack: ReadonlyArray<RootUnit>
 }
 
 /**
- * The units of the runs `started` (the units whose steps the root started)
- * makes the root's, in the runs' order: those in `implement` or awaiting `verify`
- * (legacy `ready` normalized to `verify`), and those accepted awaiting `land`.
+ * The units of the runs `started` (the units whose steps the root started) makes the root's, in the runs' order: those
+ * in `implement`, and those in `verify` (legacy `ready` too) that are neither accepted nor in a batch (`queued`).
  */
-export const unitsOf = (runs: ReadonlyArray<Run>, started: ReadonlyArray<string>, accepted: ReadonlySet<string> = new Set()): RootUnits => {
+export const unitsOf = (runs: ReadonlyArray<Run>, started: ReadonlyArray<string>, queued: ReadonlySet<string> = new Set()): RootUnits => {
   const owned = runs.filter((run) => run.units.some((unit) => started.includes(unit.unit)))
+  const those = (holds: (unit: RunUnit) => boolean): ReadonlyArray<RootUnit> => owned.flatMap((run) => run.units.filter(holds).map((unit) => ({ run: run.name, unit: unit.unit })))
   return {
-    moving: owned.flatMap((run) =>
-      run.units.flatMap((unit) => {
-        const state = normalizeState(unit.state)
-        if (!(MOVING_STATES as ReadonlyArray<string>).includes(state)) return []
-        if (state === "verify" && isAcceptedUnit(unit, accepted)) return []
-        return [{ run: run.name, unit: unit.unit, state }]
-      }),
-    ),
-    accepted: owned.flatMap((run) =>
-      run.units.flatMap((unit) => {
-        const state = normalizeState(unit.state)
-        if (state !== "verify" || !isAcceptedUnit(unit, accepted)) return []
-        return [{ run: run.name, unit: unit.unit }]
-      }),
-    ),
+    moving: those((unit) => normalizeState(unit.state) === "implement"),
+    handedBack: those((unit) => normalizeState(unit.state) === "verify" && !isAccepted(unit) && !queued.has(unit.unit)),
   }
 }
 
@@ -127,26 +106,13 @@ export const unitList = (units: ReadonlyArray<{ readonly run: string; readonly u
   return names.length > LISTED ? `${listed} and ${names.length - LISTED} more` : listed
 }
 
-/** What the root is steered to do: move unstarted `implement`/`verify` units, and land accepted ones. */
-export interface Due {
-  readonly moving: ReadonlyArray<MovingUnit>
-  readonly accepted: ReadonlyArray<AcceptedUnit>
-}
-
 /** The one line the root is steered with, pointing each group at its real next call. */
-const moveClause = (moving: ReadonlyArray<MovingUnit>): string => {
-  if (moving.length > 0 && moving.every((unit) => unit.state === "verify")) {
-    return `units awaiting verify: ${unitList(moving)}; verify them with ${VERIFY_CALL}.`
-  }
-  return `units in implement or verify: ${unitList(moving)}; start them or name what you wait on.`
-}
-
-export const lineOf = ({ moving, accepted }: Due): string => {
-  const move = moveClause(moving)
-  const land = `accepted to land: ${unitList(accepted)}; land them with ${landCallOf([])}.`
-  if (moving.length === 0) return `idle with units ${land}`
-  if (accepted.length === 0) return `idle with ${move}`
-  return `idle with ${move} Units ${land}`
+export const lineOf = ({ moving, handedBack }: RootUnits): string => {
+  const move = `units in implement: ${unitList(moving)}; start them or name what you wait on.`
+  const land = `units handed back: ${unitList(handedBack)}; queue them with ${landCallOf([])}.`
+  if (moving.length === 0) return `idle with ${land}`
+  if (handedBack.length === 0) return `idle with ${move}`
+  return `idle with ${move} And ${land}`
 }
 
 /** The nudge's metadata key: a nudge carries it, so its arrival is not new input. */
@@ -183,8 +149,8 @@ export interface ReportDraft extends Schema.Schema.Type<typeof ReportDraft> {}
 
 /** Steer the idle root, with what was gathered about it. */
 export const Nudge = Schema.TaggedStruct("Nudge", {
-  moving: Schema.Array(MovingUnit),
-  accepted: Schema.Array(AcceptedUnit),
+  moving: Schema.Array(RootUnit),
+  handedBack: Schema.Array(RootUnit),
   holds: Holds,
   /** The Sabbath holds every agent start. */
   resting: Schema.Boolean,
@@ -205,8 +171,8 @@ export interface DraftSeen extends Schema.Schema.Type<typeof DraftSeen> {}
 export const DraftCleared = Schema.TaggedStruct("DraftCleared", { client: Schema.String })
 export interface DraftCleared extends Schema.Schema.Type<typeof DraftCleared> {}
 
-/** The root was steered with `line`, naming the units it moves and the batch it lands (none when not due). */
-export const Nudged = Schema.TaggedStruct("Nudged", { moving: Schema.Array(MovingUnit), landing: Schema.Array(AcceptedUnit), line: Schema.String })
+/** The root was steered with `line`, naming the units it moves and those it queues (none when not due). */
+export const Nudged = Schema.TaggedStruct("Nudged", { moving: Schema.Array(RootUnit), landing: Schema.Array(RootUnit), line: Schema.String })
 export interface Nudged extends Schema.Schema.Type<typeof Nudged> {}
 
 export type Event = WentIdle | Heard | DraftSeen | DraftCleared | Nudged
@@ -235,14 +201,14 @@ export const heldBack = (state: IdleRootState, now: number): NotNudged | undefin
 }
 
 /** What the root is steered to do now, from what was gathered: nothing when no unit waits on it. */
-export const dueOf = (nudge: Pick<Nudge, "moving" | "accepted">): Due | undefined =>
-  nudge.moving.length === 0 && nudge.accepted.length === 0 ? undefined : { moving: nudge.moving, accepted: nudge.accepted }
+export const dueOf = (nudge: Pick<Nudge, "moving" | "handedBack">): RootUnits | undefined =>
+  nudge.moving.length === 0 && nudge.handedBack.length === 0 ? undefined : { moving: nudge.moving, handedBack: nudge.handedBack }
 
 /** Why nothing is due: no unit to move or land. */
-const NOTHING_DUE = new NotNudged({ why: "nothing-due", detail: "no run of its holds a unit in implement or verify" })
+const NOTHING_DUE = new NotNudged({ why: "nothing-due", detail: "no run of its holds a unit in implement, or one handed back outside a batch" })
 
 /** What holds the nudge back in what was gathered. */
-const heldBy = (nudge: Nudge, due: Due | undefined): NotNudged | undefined => {
+const heldBy = (nudge: Nudge, due: RootUnits | undefined): NotNudged | undefined => {
   if (nudge.resting) return new NotNudged({ why: "sabbath", detail: "no agent starts over the Sabbath" })
   if (due === undefined) return NOTHING_DUE
   const { holds } = nudge
@@ -272,7 +238,7 @@ export const IdleRoot: Decider<IdleRootState, Command, Event, NotNudged> = {
           const held = heldBy(command, due)
           if (held !== undefined) return yield* held
           if (due === undefined) return yield* NOTHING_DUE
-          return [Nudged.make({ moving: due.moving, landing: due.accepted, line: lineOf(due) })]
+          return [Nudged.make({ moving: due.moving, landing: due.handedBack, line: lineOf(due) })]
         }
       }
     }),

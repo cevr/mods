@@ -24,7 +24,6 @@ import { getegid, geteuid, pid } from "node:process"
 import { Clock, Console, Context, DateTime, Effect, FileSystem, Layer, Match, Option, Path, Predicate, Random, Result, Schema, Scope } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { type HostLoad, type LandConfig, type Merged, type PostLanded, type Ran, type Started, type Unit } from "../land.ts"
-import { receiptCommand } from "../owed.ts"
 import {
   type LandRecord,
   LandRecordJson,
@@ -41,7 +40,9 @@ import {
   type Snapshot,
   standing as standingOf,
 } from "../receipt.ts"
-import { Landing, RiftFailed } from "../service.ts"
+import { answered, type LineRun } from "../run.ts"
+import { decodeRunResult, encodeRunLines, LINES_ENV, RESULT_ENV } from "../../../scripts/merge-run-lines.ts"
+import { Landing, MAIN_MOVED, RiftFailed } from "../service.ts"
 import { commands, lines } from "./command.ts"
 import { exclusively, exclusivelySync, holding, type LockMode, oneGate } from "./flock.ts"
 
@@ -861,7 +862,8 @@ export const layer = (options: Options): Layer.Layer<Landing> =>
 
   const merge = Effect.fn("Landing.merge")(function* (integration: string, from: Unit, settings: LandConfig) {
     yield* git(integration, "fetch", "-q", from.path, from.branch)
-    const merged = yield* spawn(["git", "-C", integration, "merge", "--no-edit", "-m", `Merge ${from.branch}`, "FETCH_HEAD"], integration)
+    const head = Option.getOrElse(Option.fromUndefinedOr(from.head), () => "FETCH_HEAD")
+    const merged = yield* spawn(["git", "-C", integration, "merge", "--no-edit", "-m", `Merge ${from.branch}`, head], integration)
     if (merged.code === 0) return { _tag: "Merged" as const, regenerated: [] } satisfies Merged
     const files = lines(yield* git(integration, "diff", "--name-only", "--diff-filter=U"))
     if (files.length === 0) {
@@ -912,9 +914,9 @@ export const layer = (options: Options): Layer.Layer<Landing> =>
   })
 
   const locks = lockFiles(options.logs)
-  const check = Effect.fn("Landing.check")(function* (path: string, label: keyof typeof CHECK_LOCKS, command: string, env: Readonly<Record<string, string>>) {
+  const check = Effect.fn("Landing.check")(function* (path: string, label: keyof typeof CHECK_LOCKS, command: string, env: Readonly<Record<string, string>>, name: string = label) {
     mkdirSync(options.logs, { recursive: true })
-    const log = join(options.logs, `${basename(path)}.${label}.log`)
+    const log = join(options.logs, `${basename(path)}.${name}.log`)
     const started = Date.now()
     const argv = checkArgv(command, log)
     // RIFT_LAND_CHECK tells the command which check it runs: a full gate run as the land's gate check runs under these locks, not in a turn of its own.
@@ -951,10 +953,47 @@ export const layer = (options: Options): Layer.Layer<Landing> =>
     const from = yield* Clock.currentTimeMillis
     const ran = yield* check(path, LABEL[kind], command, env)
     const to = yield* Clock.currentTimeMillis
-    const receipt = yield* kept.made(path, at, kind, [{ command: receiptCommand(command, env), code: ran.code, seconds: ran.seconds, durationMs: Math.max(0, to - from) }])
+    const receipt = yield* kept.made(path, at, kind, [{ command: command, code: ran.code, seconds: ran.seconds, durationMs: Math.max(0, to - from) }])
     yield* kept.record(receipt)
     return { ran, receipt }
   })
+
+  const headOf = (path: string) => trimmed(path, "rev-parse", "HEAD")
+
+  const runLines = Effect.fn("Landing.lines")(function* (path: string, asked: LineRun) {
+    mkdirSync(options.logs, { recursive: true })
+    const fileOf = (name: string) => join(options.logs, `${basename(path)}.${name}.json`)
+    const [laws, answer] = [fileOf("laws"), fileOf("result")]
+    writeFileSync(laws, encodeRunLines({ laws: asked.laws.flatMap((law) => law.units.map((unit) => ({ unit, command: law.command }))) }))
+    // An earlier run's answer never stands for this one's.
+    rmSync(answer, { force: true })
+    const env = { RIFT_LAND_BASE: asked.base, [LINES_ENV]: laws, [RESULT_ENV]: answer }
+    const head = yield* headOf(path)
+    const done = yield* Match.value(asked.kind).pipe(
+      Match.when("merge", () => Effect.map(receipted(path, "merge", asked.command, env), ({ ran, receipt }) => ({ ran, merge: Option.some(receipt) }))),
+      Match.orElse(() => Effect.map(check(path, "gate", asked.command, env), (ran) => ({ ran, merge: Option.none<Receipt>() }))),
+    )
+    const found = Option.liftPredicate(answer, existsSync).pipe(
+      Option.flatMap((file) => decodeRunResult(readFileSync(file, "utf8"))),
+      Option.filter((result) => result.head === head),
+      Option.map((result) => result.lines),
+    )
+    const { lines: ran, owed } = answered(asked, done.ran, found)
+    const beside = yield* Effect.forEach(owed, (law, index) =>
+      Effect.map(check(path, "gate", law.command, { RIFT_LAND_BASE: asked.base }, `law-${index + 1}`), (each) => ({
+        name: law.command,
+        exit: each.code,
+        seconds: each.seconds,
+        units: law.units,
+        paths: [],
+        log: each.log,
+      })),
+    )
+    return { lines: [...ran, ...beside], merge: done.merge }
+  })
+
+  const holds = (path: string, head: string) =>
+    Effect.map(spawn(["git", "-C", path, "merge-base", "--is-ancestor", head, "HEAD"], path), (ran) => ran.code === 0)
 
   const standing = (path: string) => kept.standing(path)
 
@@ -962,8 +1001,6 @@ export const layer = (options: Options): Layer.Layer<Landing> =>
     const from = yield* trimmed(path, "merge-base", "HEAD", `origin/${main}`)
     return lines(yield* git(path, "diff", "--name-only", "--no-renames", "--diff-filter=d", from, "HEAD")).map((file) => join(path, file))
   })
-
-  const headOf = (path: string) => trimmed(path, "rev-parse", "HEAD")
 
   const record = Effect.fn("Landing.record")(function* (landed: LandRecord) {
     const text = yield* Schema.encodeEffect(LandRecordJson)(landed).pipe(Effect.mapError((error) => new RiftFailed({ operation: "land record", message: error.message })))
@@ -985,12 +1022,17 @@ export const layer = (options: Options): Layer.Layer<Landing> =>
     yield* git(path, "update-ref", `refs/remotes/origin/${branch}`, "HEAD")
   })
 
-  const push = Effect.fn("Landing.push")(function* (path: string, main: string) {
+  /** Fails when origin's `<main>`, read now, is not in HEAD. */
+  const onMain = Effect.fn("Landing.onMain")(function* (path: string, main: string) {
     yield* git(path, "fetch", "-q", "origin")
-    const holds = yield* spawn(["git", "-C", path, "merge-base", "--is-ancestor", `origin/${main}`, "HEAD"], path)
-    if (holds.code !== 0)
-      return yield* new RiftFailed({ operation: "git push", message: `origin/${main} moved while the gate ran; land the batch again to merge it first.` })
-    yield* pushToOrigin(path, main)
+    if (!(yield* holds(path, `origin/${main}`)))
+      return yield* new RiftFailed({ operation: MAIN_MOVED, message: `origin/${main} moved while the gate ran; land the batch again to merge it first.` })
+  })
+
+  const push = Effect.fn("Landing.push")(function* (path: string, main: string) {
+    yield* onMain(path, main)
+    // Main can move between that read and the push: origin refuses it, and a second read says which refusal it was.
+    yield* pushToOrigin(path, main).pipe(Effect.catch((refused) => Effect.andThen(onMain(path, main), Effect.fail(refused))))
     return yield* trimmed(path, "log", "-1", "--format=%h %s")
   })
 
@@ -1003,6 +1045,6 @@ export const layer = (options: Options): Layer.Layer<Landing> =>
     yield* git(path, "fetch", "-q", "origin")
   })
 
-      return Landing.of({ config, ownChanges, start, merge, install, regenerate, check, postLand, hostLoad, push, pushBranch, sync, standing, changed, headOf, receipted, record })
+      return Landing.of({ config, ownChanges, start, merge, install, regenerate, check, postLand, hostLoad, push, pushBranch, sync, standing, changed, headOf, receipted, record, lines: runLines, holds })
     }),
   )

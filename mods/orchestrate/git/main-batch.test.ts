@@ -1,29 +1,19 @@
-// Candidate verify batches publish the fleet target at land: the brief verify keeps on the ledger is the one git/fleet.ts
-// reads, its `Heads:` line is the one fleet reads, and its unit lines record each unit's verified lane head.
+// A landed batch publishes the fleet target: the brief its run keeps on the ledger is the one git/fleet.ts reads, its
+// `Heads:` line is the one fleet reads, and its unit lines record each unit's queued lane head.
 import { expect, test } from "bun:test"
 import { Option, Result } from "effect"
 import { headsOf } from "../fleet.ts"
-import {
-  batchHeadOf,
-  batchUnitsOf,
-  candidateBatchName,
-  candidateBatchText,
-  UNIT_NAME,
-} from "../tools.ts"
+import { batchHeadOf, batchUnitsOf, candidateBatchText } from "../tools.ts"
 
 const shaOf = (n: number) => n.toString(16).padStart(40, "0")
 
-test("a candidate verify batch's brief is one the fleet reads, and records each unit's head", () => {
+test("a batch's brief is one the fleet reads, and records each unit's head", () => {
   const base = shaOf(7)
   const laneHead = "abc1234".padEnd(40, "0")
   const candHead = "def5678".padEnd(40, "0")
-  const name = candidateBatchName([{ unit: "auth", lane: { path: "/w/auth", head: laneHead, state: "clean" } }], base)
-  expect(name).toBe("batch-auth-abc1234")
-  expect(UNIT_NAME.test(name)).toBe(true)
   const text = candidateBatchText({
-    name,
-    base,
-    head: candHead,
+    name: "batch-auth-abc1234",
+    candidate: Option.some({ base, head: candHead }),
     units: [{ unit: "auth", round: 1, head: laneHead, run: Option.some("run-1"), request: Option.some("request-1") }],
     heads: Option.some({ dotfiles: candHead, fork: shaOf(77) }),
   })

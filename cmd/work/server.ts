@@ -3,13 +3,14 @@
  * the model (`@dotfiles/opencode-work/model`) on Ergo's `work` binary (`@dotfiles/opencode-work/process/work`),
  * Git, the workbox's scripts and OpenCode's sessions, registers the `work` tool, and takes OpenCode's
  * worktree tools (`opencode_worktree_create`, `_list`, `_remove`) out of the registry: they make and remove
- * Git worktrees, which a workspace is not. A land's accept check runs in the plugin's scope and wakes the
- * calling session through `session.synthetic`; its logs go to `${XDG_CACHE_HOME:-~/.cache}/rift-land`, and an
- * owed accept check or post-land step (`@dotfiles/opencode-work/owed`) to `post-land-owed.json` there, which
- * the plugin's check reads every minute, so one a restart cut off runs again.
+ * Git worktrees, which a workspace is not. A land's checks all run before its push; their logs go to
+ * `${XDG_CACHE_HOME:-~/.cache}/rift-land`. Its post-land step runs in the plugin's scope and wakes the calling
+ * session through `session.synthetic`; an owed one (`@dotfiles/opencode-work/owed`) is kept in
+ * `post-land-owed.json` there, which the plugin's check reads every minute, so one a restart cut off runs again.
  *
  * It serves the rift RPC (`@dotfiles/opencode-work/rpc`: create, with `at` to detach a new workspace at a
- * commit, list, inspect, land) under `RIFT_RPC` on the same model, for the orchestrate plugin's `orchestrate` tool.
+ * commit, list, inspect, and one attempt of a merge queue's run) under `RIFT_RPC` on the same model, for the
+ * orchestrate plugin's `orchestrate` tool.
  *
  * Options (all optional; an absent one takes its default, a malformed one stops the plugin):
  * - `workrift`: make and remove workspaces with `workrift` (the workbox), and offer its own commands;
@@ -29,14 +30,14 @@ import * as ProcessWork from "@dotfiles/opencode-work/process/work"
 import * as ProcessWorkbox from "@dotfiles/opencode-work/process/workbox"
 import { RiftInput, listed, stateOf } from "@dotfiles/opencode-work/rift"
 import {
+  AttemptAsk,
+  type Attempted,
   CreateAsk,
   type Created,
   type Failed,
   DescribeAsk,
   InspectAsk,
   type Inspected,
-  type LandAnswered,
-  LandAsk,
   type Lane,
   ListAsk,
   type Listed,
@@ -121,7 +122,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
         Effect.mapError((error) => new OptionsInvalid({ message: `dotfiles-opencode.work: invalid options: ${error.message}` })),
         Effect.orDie,
       )
-      // Built in the plugin's scope: a land's background accept check lives as long as the plugin.
+      // Built in the plugin's scope: a land's background post-land step lives as long as the plugin.
       const services = yield* Layer.build(Model.layer.pipe(Layer.provideMerge(externals(ctx, options))))
       const tool = Context.get(services, Model.RiftTool)
       const execute = (input: RiftInput, context: { readonly sessionID: string }) =>
@@ -143,7 +144,7 @@ export const make = (externals: (ctx: Plugin.Context, options: Options) => Layer
           list: (input) => answering("list", Schema.decodeUnknownEffect(ListAsk)(input), answers.list),
           inspect: (input) => answering("inspect", Schema.decodeUnknownEffect(InspectAsk)(input), answers.inspect),
           describe: (input) => answering("describe", Schema.decodeUnknownEffect(DescribeAsk)(input), answers.describe),
-          land: (input) => answering("land", Schema.decodeUnknownEffect(LandAsk)(input), answers.land),
+          attempt: (input) => answering("attempt", Schema.decodeUnknownEffect(AttemptAsk)(input), answers.attempt),
         })
         .pipe(Effect.orDie)
     }),
@@ -204,18 +205,13 @@ const rpcHandlers = (tool: typeof Model.RiftTool.Service, rifts: typeof Rifts.Se
       const line = listed(directory, [workspace]).split("\n").at(-1) ?? ""
       return { outcome: "answered", text: line, rift: laneOf(workspace) } satisfies Inspected
     }).pipe(Effect.catch((failure) => Effect.succeed<Inspected>(failedOf(failure))))
-  const landed = ({ sessionID, ...asked }: LandAsk) =>
-    tool.run(sessionID, { action: "land", ...asked }).pipe(
-      // A pushed land's structured result rides with its text, as the tool's metadata carries it.
-      Effect.map((answer): LandAnswered => ({
-        outcome: "answered",
-        text: answer.text,
-        ...Option.match(Option.fromUndefinedOr(answer.metadata.pushed), { onNone: () => ({}), onSome: (pushed) => ({ pushed }) }),
-        ...Option.match(Option.fromUndefinedOr(answer.metadata.landed), { onNone: () => ({}), onSome: (landed) => ({ landed }) }),
-      })),
-      Effect.catch((failure) => Effect.succeed<LandAnswered>(failedOf(failure))),
+  const attempted = (ask: AttemptAsk) =>
+    tool.attempt(ask).pipe(
+      Effect.map((attempt): Attempted => ({ outcome: "ran", attempt })),
+      Effect.catchTag("LandRefused", (failure) => Effect.succeed<Attempted>({ outcome: "busy", message: Model.explain(failure) })),
+      Effect.catch((failure) => Effect.succeed<Attempted>(failedOf(failure))),
     )
-  return { create: created, list: listedOf, inspect: inspected, describe: described, land: landed }
+  return { create: created, list: listedOf, inspect: inspected, describe: described, attempt: attempted }
 }
 
 /** An ask decoded, then answered; one that does not decode is refused in words. */

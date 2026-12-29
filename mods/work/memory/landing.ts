@@ -1,11 +1,11 @@
 // Landing held in memory, for the model's tests: each repository's config,
 // each Rift's own changes, the merge of each branch, the checks, the push,
 // and the steps taken, in order, for the test to read.
-import { Clock, Effect, Layer, Match, Option } from "effect"
+import { Array as Arr, Clock, Effect, Layer, Match, Option } from "effect"
 import type { HostLoad, LandConfig, Merged, PostLanded, Ran, Unit } from "../land.ts"
-import { RESUMED, receiptCommand } from "../owed.ts"
 import { type LandRecord, type Receipt, Standing, standing } from "../receipt.ts"
-import { Landing, RiftFailed } from "../service.ts"
+import { answered, type LineRun, type RunLine } from "../run.ts"
+import { Landing, MAIN_MOVED, RiftFailed } from "../service.ts"
 
 export interface World {
   /** Each warm source's config; a source not here has `{ main: "main" }` and no checks. */
@@ -38,8 +38,6 @@ export interface World {
   readonly records: Array<LandRecord>
   /** The command each receipted run's receipt names, in order. */
   readonly receiptCommands: Array<string>
-  /** Each receipted accept check as it ran: its command, and whether RIFT_ACCEPT_RESUMED=1 is in its environment. */
-  readonly acceptRuns: Array<{ readonly command: string; readonly resumed: boolean }>
   /** The host's load the post-land step reads first; absent: idle on 8 cores. */
   load: HostLoad | undefined
   /** Every load reading taken, with its time on the Effect clock. */
@@ -48,6 +46,11 @@ export interface World {
   ledgerDown: Option.Option<string>
   /** What Git says when the push fails. */
   pushFails: string | undefined
+  /** How many pushes from now find that another host moved main first. */
+  mainMoves: number
+  /** The handed-back heads merged since the last `start`, and those a push put on main. */
+  readonly candidate: Set<string>
+  readonly held: Set<string>
   /** The pushed commit's hash for each push, counted from 1; at first, `abc1234` for every one. */
   headOf: (push: number) => string
   /** The pushes so far. */
@@ -115,11 +118,13 @@ export const world = (configs: Readonly<Record<string, LandConfig>> = {}): World
   heads: new Map(),
   records: [],
   receiptCommands: [],
-  acceptRuns: [],
   load: undefined,
   readings: [],
   ledgerDown: Option.none(),
   pushFails: undefined,
+  mainMoves: 0,
+  candidate: new Set(),
+  held: new Set(),
   headOf: () => "abc1234",
   pushes: 0,
   branchFails: new Map(),
@@ -135,12 +140,15 @@ export const layer = (state: World) =>
       start: (integration, main) =>
         Effect.sync(() => {
           state.steps.push(`start ${integration} ${main}`)
+          state.candidate.clear()
           return { base: "base0", previous: "prev0" }
         }),
       merge: (_integration, from) =>
         Effect.sync(() => {
           state.steps.push(`merge ${from.branch}`)
-          return state.merges.get(from.branch) ?? { _tag: "Merged" as const, regenerated: [] }
+          const merged = state.merges.get(from.branch) ?? { _tag: "Merged" as const, regenerated: [] }
+          for (const head of Arr.filter(Option.toArray(Option.fromUndefinedOr(from.head)), () => merged._tag === "Merged")) state.candidate.add(head)
+          return merged
         }),
       install: () =>
         Effect.sync(() => {
@@ -176,6 +184,11 @@ export const layer = (state: World) =>
       push: Effect.fn("Landing.push")(function* (path: string, main: string) {
         state.steps.push(`push ${path}`)
         if (state.pushFails !== undefined) return yield* new RiftFailed({ operation: "git push", message: state.pushFails })
+        if (state.mainMoves > 0) {
+          state.mainMoves -= 1
+          return yield* new RiftFailed({ operation: MAIN_MOVED, message: `origin/${main} moved while the gate ran; land the batch again to merge it first.` })
+        }
+        for (const head of state.candidate) state.held.add(head)
         state.pushes += 1
         return `${state.headOf(state.pushes)} Merge into ${main}`
       }),
@@ -198,19 +211,26 @@ export const layer = (state: World) =>
       receipted: (path, kind, command, env) =>
         Effect.sync(() => {
           const label = RECEIPTED[kind]
-          state.receiptCommands.push(receiptCommand(command, env))
-          if (kind === "accept") state.acceptRuns.push({ command, resumed: env[RESUMED] === "1" })
+          state.receiptCommands.push(command)
           state.steps.push(Match.value(kind).pipe(
             Match.when("round", () => `focus ${path} ${command}`),
             Match.when("merge", () => `merge-check ${path} ${env["RIFT_LAND_BASE"]}`),
             Match.orElse(() => `accept ${path} ${env["RIFT_LAND_BASE"]}`),
           ))
           const scripted = Option.getOrElse(Option.fromUndefinedOr(state.checks.get(`${path} ${label}`)), () => ({ code: 0, output: "1 pass\n" }))
-          const receipt = { ...receiptOf(path, headIn(state, path), kind), checks: [{ command: receiptCommand(command, env), code: scripted.code, seconds: 3 }] }
+          const receipt = { ...receiptOf(path, headIn(state, path), kind), checks: [{ command: command, code: scripted.code, seconds: 3 }] }
           // A ledger that cannot answer records nothing: the check ran, its exit stands, no receipt is kept.
           if (kind === "round" && Option.isNone(state.ledgerDown)) state.standings.set(path, standing(Option.some(receipt), { head: receipt.head, tree: receipt.tree }))
           return { ran: { ...scripted, seconds: 3, log: `/logs/${label}.log` }, receipt }
         }).pipe(Effect.tap(() => state.checkHold[HOLD[kind]])),
+      holds: (_path, head) => Effect.sync(() => state.held.has(head)),
+      lines: (path, asked) =>
+        Effect.sync(() => {
+          state.steps.push(Match.value(asked.kind).pipe(Match.when("merge", () => `merge-check ${path} ${asked.base}`), Match.orElse(() => `gate ${path}`)))
+          const scripted = Option.getOrElse(Option.fromUndefinedOr(state.checks.get(`${path} ${asked.kind}`)), () => ({ code: 0, output: "1 pass\n" }))
+          const receipt = { ...receiptOf(path, headIn(state, path), "merge"), checks: [{ command: asked.command, code: scripted.code, seconds: 3 }] }
+          return { lines: scriptedLines(asked, scripted), merge: Option.liftPredicate(receipt, () => asked.kind === "merge") }
+        }).pipe(Effect.tap(() => state.checkHold.gate)),
       record: (landed) =>
         Effect.sync(() => {
           state.steps.push(`record ${landed.head}`)
@@ -219,6 +239,29 @@ export const layer = (state: World) =>
         }),
     }),
   )
+
+/**
+ * What a run's check answers, from its scripted output: each line `red <line>: <path>, <path>` one red line (a law's
+ * when it is named so), every law not named green. A red exit whose output names no line is a check that did not finish.
+ */
+const CHECK_LINE = { merge: "types", gate: "gate" } as const
+const scriptedLines = (asked: LineRun, ran: { readonly code: number; readonly output: string }): ReadonlyArray<RunLine> => {
+  const line = (name: string, exit: number, paths: ReadonlyArray<string> = []): RunLine => ({
+    name,
+    exit,
+    seconds: 3,
+    units: asked.laws.filter((law) => law.command === name).flatMap((law) => law.units),
+    paths,
+    log: `/logs/${asked.kind}.log`,
+  })
+  const red = ran.output.split("\n").flatMap((said) => {
+    const [, name = "", paths = ""] = /^red (.+?)(?:: (.*))?$/.exec(said) ?? []
+    return Arr.filter([line(name, ran.code, paths.split(", ").filter((path) => path !== ""))], () => name !== "")
+  })
+  const own = Arr.filter([line(CHECK_LINE[asked.kind], 0)], () => ran.code === 0)
+  const laws = asked.laws.filter((law) => !red.some((each) => each.name === law.command)).map((law) => line(law.command, 0))
+  return answered(asked, { code: ran.code, seconds: 3, log: `/logs/${asked.kind}.log` }, Option.liftPredicate([...own, ...red, ...laws], () => ran.code === 0 || red.length > 0)).lines
+}
 
 /** The check label a receipted run of each kind is scripted by in `checks`. */
 const RECEIPTED = { round: "focus", merge: "merge", accept: "accept" } as const

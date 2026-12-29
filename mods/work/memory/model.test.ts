@@ -156,11 +156,10 @@ describe("land", () => {
   const INTEGRATE = "/code/.work/app/integrate"
   const POST_LAND = "/code/.work/app/post-land"
   const THIRD = "/code/.work/app/feat-z"
-  const ACCEPT = "/code/.work/app/land-accept"
   const configured = { [SOURCE]: MemoryLanding.config("main", "bun run gate", "bun run accept") }
   const two = () => bench(MemoryRifts.world([SOURCE], [MemoryRifts.clean(FEAT, "feat/x"), MemoryRifts.clean(OTHER, "feat/y")]), MemoryLanding.world(configured))
 
-  test("lands the Rifts as one batch in the integration Rift: merge each in order, one gate, one push, trash them, then one accept check in the background, in its own Rift, that wakes no one when it passes", async () => {
+  test("lands the Rifts as one batch in the integration Rift: merge each in order, one gate, the accept check, one push, trash them; nothing runs after it", async () => {
     const made = two()
     made.landing.merges.set("feat/y", { _tag: "Merged", regenerated: ["opencode/bun.lock", "opencode/mods/orchestrate/agents.json"] })
     made.landing.installs.push("opencode/bun.lock")
@@ -170,26 +169,23 @@ describe("land", () => {
         "Landed 2 workspace(s) as one push: abc1234 Merge into main to main (merged feat/x, feat/y; the gate passed in 3s).",
         "Installed or regenerated and committed: opencode/bun.lock, opencode/mods/orchestrate/agents.json.",
         `To the trash: ${FEAT}, ${OTHER}.`,
-        `The accept check runs in the background in its own workspace (land-accept) on the batch since base0; it wakes this session only if it fails (a server restart runs it again): no notice means it passed. The next land need not wait for it.`,
+        "The accept check (rift.accept) passed on the batch before the push, and no check runs after it.",
       ].join("\n"),
     )
-    // The integration and accept Rifts are made on first use and kept; the landed Rifts fetch origin before the removal check.
+    // The integration Rift is made on first use and kept; the landed Rifts fetch origin before the removal check.
     expect(made.landing.steps).toEqual([
       `start ${INTEGRATE} main`,
       "merge feat/x",
       "merge feat/y",
       "install",
       `gate ${INTEGRATE}`,
+      `accept ${INTEGRATE} base0`,
       `push ${INTEGRATE}`,
       `sync ${FEAT}`,
       `sync ${OTHER}`,
-      `start ${ACCEPT} main`,
-      "install",
-      `accept ${ACCEPT} base0`,
     ])
-    // A green accept check sends no notice: its log stays, and silence means it passed.
     expect(made.woken).toEqual([])
-    expect([...made.rifts.rifts.keys()]).toEqual([INTEGRATE, ACCEPT])
+    expect([...made.rifts.rifts.keys()]).toEqual([INTEGRATE])
   })
 
   test("a workspace of another base, given by path, lands in that base's integration workspace, never the session's; one batch never mixes bases", () => {
@@ -223,15 +219,15 @@ describe("land", () => {
         MemoryLanding.world({ [SOURCE]: MemoryLanding.config("main", "bun run gate", accept, { postLand: "bun scripts/post-land.ts" }) }),
       )
 
-    test("each pushed batch runs the post-land step once, after the accept check, in its own Rift put at origin's main, with the batch's base and head, and wakes the session with a report that has something to say, never with an empty one", async () => {
+    test("each pushed batch runs the post-land step once, after the push, in its own Rift put at origin's main, with the batch's base and head, and wakes the session with a report that has something to say, never with an empty one", async () => {
       const made = withPostLand("bun run accept")
       made.landing.postLandRun = { code: 0, output: "lots of output\n", report: "upstream: merged 3 commits and pushed prime-look\nfork work: none\n" }
       const [answer] = await calls(made, [{ action: "land", rifts: ["feat-x"] }])
       expect(answer).toEndWith(
-        `Then the repository's post-land step (rift.postLand) runs in the background after the accept check, in its own workspace (post-land), one at a time; it wakes this session only when it fails or its report needs action. The next land need not wait for it.`,
+        `Then the repository's post-land step (rift.postLand) runs in the background, in its own workspace (post-land), one at a time; it wakes this session only when it fails or its report needs action. The next land need not wait for it.`,
       )
       expect(made.landing.steps.slice(-6)).toEqual([
-        `accept ${ACCEPT} base0`,
+        `sync ${FEAT}`,
         "load",
         `start ${POST_LAND} main`,
         "install",
@@ -239,7 +235,7 @@ describe("land", () => {
         `ended post-land ${POST_LAND}`,
       ])
       expect(made.landing.steps.filter((step) => step.startsWith("post-land"))).toHaveLength(1)
-      expect([...made.rifts.rifts.keys()].sort()).toEqual([INTEGRATE, ACCEPT, OTHER, THIRD, POST_LAND].sort())
+      expect([...made.rifts.rifts.keys()].sort()).toEqual([INTEGRATE, OTHER, THIRD, POST_LAND].sort())
       expect(await call(made.rifts, { action: "land", rifts: ["post-land"] })).toBe(
         `refused: Did not land anything: ${POST_LAND} is the workspace the post-land step runs in; it holds no work to land.`,
       )
@@ -279,7 +275,7 @@ describe("land", () => {
           const ended = `ended post-land ${POST_LAND}`
           expect(yield* answerOf(tool, { action: "land", rifts: ["feat-x"] })).toStartWith("Landed 1 workspace(s) as one push")
           yield* Queue.take(started)
-          // While the first post-land step runs, each next land goes on with its accept check, and its own step waits for the lock.
+          // While the first post-land step runs, each next land goes on, its accept check too, and its own step waits for the lock.
           expect(yield* answerOf(tool, { action: "land", rifts: ["feat-y"] })).toStartWith("Landed 1 workspace(s) as one push")
           yield* settle
           expect(yield* answerOf(tool, { action: "land", rifts: ["feat-z"] })).toStartWith("Landed 1 workspace(s) as one push")
@@ -327,21 +323,21 @@ describe("land", () => {
       )
     })
 
-    test("remove refuses the accept Rift while a land's accept check runs there, never the integration Rift; once it ends, it may go", () => {
+    test("while a land's accept check runs in the integration Rift, that Rift is neither removed nor landed in; once the land ends, it may go", () => {
       const made = withPostLand("bun run accept")
       return within(made, (tool) =>
         Effect.gen(function* () {
           const release = yield* Deferred.make<string>()
           made.landing.checkHold.accept = Effect.asVoid(Deferred.await(release))
-          expect(yield* answerOf(tool, { action: "land", rifts: ["feat-x"] })).toStartWith("Landed 1 workspace(s) as one push")
+          const landing = yield* Effect.forkChild(answerOf(tool, { action: "land", rifts: ["feat-x"] }))
           yield* settle
-          expect(yield* answerOf(tool, { action: "remove", name: "land-accept", force: true })).toBe(
-            `refused: ${ACCEPT} is busy: the accept check of feat/x runs there. Remove it after its wake.`,
-          )
-          expect(yield* answerOf(tool, { action: "remove", name: "integrate" })).toStartWith(`Moved the workspace ${INTEGRATE}`)
+          expect(made.landing.steps).toContain(`accept ${INTEGRATE} base0`)
+          expect(yield* answerOf(tool, { action: "remove", name: "integrate", force: true })).toStartWith(`refused: ${INTEGRATE} is busy`)
+          expect(yield* answerOf(tool, { action: "land", rifts: ["feat-y"] })).toStartWith(`refused: Did not land anything: ${INTEGRATE} is busy`)
           yield* Deferred.succeed(release, "released")
+          expect(yield* Fiber.join(landing)).toStartWith("Landed 1 workspace(s) as one push")
           yield* settle
-          expect(yield* answerOf(tool, { action: "remove", name: "land-accept", force: true })).toStartWith(`Moved the workspace ${ACCEPT}`)
+          expect(yield* answerOf(tool, { action: "remove", name: "integrate" })).toStartWith(`Moved the workspace ${INTEGRATE}`)
         }),
       )
     })
@@ -424,7 +420,7 @@ describe("land", () => {
     const [answer] = await calls(made, [{ action: "land", rifts: ["feat-x", "feat-y"] }])
     expect(answer).toContain(`To the trash: ${FEAT}.`)
     expect(answer).toContain(`${OTHER} holds work found nowhere else:\n1 stash entry`)
-    expect([...made.rifts.rifts.keys()].sort()).toEqual([OTHER, INTEGRATE, ACCEPT].sort())
+    expect([...made.rifts.rifts.keys()].sort()).toEqual([OTHER, INTEGRATE].sort())
   })
 
   test("a conflict outside the written files stops the batch before the gate, names the Rift and the files, and keeps every Rift", async () => {
@@ -438,7 +434,7 @@ describe("land", () => {
     expect(made.rifts.rifts.has(FEAT) && made.rifts.rifts.has(OTHER)).toBe(true)
   })
 
-  test("a red gate stops before the push with its counts and failures; a red accept wakes the session to fix forward", async () => {
+  test("a red gate stops before the push with its counts and failures; so does a red accept, in the answer, waking no one", async () => {
     const red = two()
     red.landing.checks.set(`${INTEGRATE} gate`, { code: 1, output: "noise\n 41 pass\n 1 fail\n(fail) rift > lands\nmore noise\n" })
     expect(await call(red, { action: "land", rifts: ["feat-x", "feat-y"] })).toBe(
@@ -448,17 +444,11 @@ describe("land", () => {
     expect(red.rifts.rifts.size).toBe(3)
 
     const late = two()
-    late.landing.checks.set(`${ACCEPT} accept`, { code: 1, output: "(fail) rift > e2e\n" })
-    await calls(late, [{ action: "land", rifts: ["feat-x"] }])
-    expect(late.woken).toEqual([
-      {
-        sessionID: "ses_1",
-        notice: {
-          text: "lane land: the accept check for feat/x FAILED (exit 1) in 3s. The batch is already pushed: fix forward. Log: /logs/accept.log\n  (fail) rift > e2e",
-          description: "lane land · accept FAILED",
-        },
-      },
+    late.landing.checks.set(`${INTEGRATE} accept`, { code: 1, output: "(fail) rift > e2e\n" })
+    expect(await calls(late, [{ action: "land", rifts: ["feat-x"] }])).toEqual([
+      `refused: The accept check failed on the batch in ${INTEGRATE}; nothing was pushed.\nexit 1 in 3s; log: /logs/accept.log\n  (fail) rift > e2e`,
     ])
+    expect([late.landing.pushes, late.woken, late.rifts.rifts.has(FEAT)]).toEqual([0, [], true])
   })
 
   test("a refused push stops the batch and frees the integration Rift for the next land", async () => {
@@ -486,7 +476,7 @@ describe("land", () => {
           "Landed 2 workspace(s) as one push: abc1234 Merge into main to main (merged feat/x, feat/y; the gate passed in 3s).",
           `Installed or regenerated and committed: ${AGENTS}.`,
           `To the trash: ${FEAT}, ${OTHER}.`,
-          "No rift.accept is configured, so no check runs after the push.",
+          "No rift.accept is configured, and no check runs after the push.",
         ].join("\n"),
       )
       expect(made.landing.steps.slice(0, 7)).toEqual([`start ${INTEGRATE} main`, "merge feat/x", "merge feat/y", "install", "regenerate", `commit ${AGENTS}`, `gate ${INTEGRATE}`])
@@ -517,7 +507,7 @@ describe("land", () => {
         "Landed 2 workspace(s) as one push: abc1234 Merge into trunk to trunk (merged feat/x, feat/y; the gate passed in 3s).",
         `To the trash: ${OTHER}.`,
         `Kept ${FEAT}: This session runs in ${FEAT}/src, inside ${FEAT}. Move the session out first (opencode_session_move to the source), then remove it.`,
-        "No rift.accept is configured, so no check runs after the push.",
+        "No rift.accept is configured, and no check runs after the push.",
       ].join("\n"),
     )
     expect(made.woken).toEqual([])

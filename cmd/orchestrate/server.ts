@@ -62,9 +62,12 @@
  * - `skill`: the orchestrate skill's dir, whose git history versions it,
  *   default `~/.claude/skills/orchestrate`.
  * - `fleet`: `{ dotfiles, fork }`, the checkouts `bun run daily` installs from.
- *   An accepted verdict whose verifier ran in a checkout of either records
- *   the verified target every host's update plugin installs
- *   (`refs/fleet/verified`, git/fleet.ts). Without it nothing is recorded.
+ *   A batch that landed there records its pushed commit as the target every
+ *   host's update plugin installs (`refs/fleet/verified`, git/fleet.ts).
+ *   Without it nothing is recorded.
+ * - `queue`: `{ count, windowMs }`, when the merge queue's open batch closes
+ *   (mods/orchestrate/merge-queue.ts), 8 units or 10 min by default; `false`
+ *   on a host with a box for every run: each land is a batch of its own.
  * - `checkpoint`: `{ <agent>: "summary" | "derived" }`, how each agent's compaction makes its checkpoint. Absent for an
  *   agent: `derived` for the orchestrator, `summary` for every other (the model's summary, with the keep-list).
  *   `derived` makes it with no model call as the view of the session's log (mods/log-view/checkpoint.ts, read by
@@ -86,7 +89,7 @@
  *   `step`, in the run it names; one with no step is refused) and its hand-back (the first line of its
  *   last answer when its session goes idle) move its unit on the host's ledger,
  *   in the run the ledger holds it in; a unit it holds in no run moves nowhere.
- *   A run's plan, a unit's spec, requests and findings, and a verify batch's
+ *   A run's plan, a unit's spec, requests and findings, and a batch's
  *   brief and findings are the ledger's documents (mods/orchestrate/ledger/run-docs.ts).
  *
  * - Latch: a new subagent the Sabbath or the pace holds latches instead of
@@ -103,15 +106,16 @@
  * - No role falls back to another model: a held start latches on its own.
  *   A verifier runs on Claude Opus only and latches if held, even when continued.
  *
- * - The `orchestrate` tool (mods/orchestrate/tools.ts): lane, land, verify
- *   and status for a root that runs units. The plugin keeps no state of a run:
- *   every answer is computed at the call from the run tables (the status
+ * - The `orchestrate` tool (mods/orchestrate/tools.ts): lane, land and
+ *   status for a root that runs units. A land puts its units in the host's open
+ *   batch; the batch's one run merges them, checks every line and pushes, and
+ *   a unit that falls out goes back to its worker with a letter to its root.
+ *   The queue is a document of the ledger; every other answer is computed at the call from the run tables (the status
  *   plugin's RPC over the skill's status.ts) and the base's workspace list
  *   (the rift RPC), so a restart or another root session gets the
- *   same answer. No batch rule refuses a call; a land of a unit the run tables
- *   show in another state than `ready` lands with a warning. What still
- *   refuses: a subagent's lane, land or verify (merge and push are the
- *   root's), a malformed input, and what the work plugin refuses. After a
+ *   same answer. What refuses a call: a subagent's lane or land (merge and push are
+ *   the root's), a land naming a unit not handed back or whose request names
+ *   no law, a malformed input, and what the work plugin refuses. After a
  *   root's compaction it gets one message (no new turn): its status (or, when
  *   the run tables cannot be read, why and the units it started), its ledger
  *   (mods/orchestrate/ledger.ts: its queue not done, its subagents now with any
@@ -123,10 +127,9 @@
  *   get over the owner's principle skills, `principle-*\/SKILL.md` in the
  *   directory that holds the orchestrate skill (`skill`), read at each call.
  *   Roots and subagents alike.
- * - Fleet: a verifier's `accepted` hand-back records the verified target its
- *   batch file names (`fleet`), once per verdict, however often its session
- *   goes idle after. After a restart the same verdict may be read again: the
- *   ref already names its heads, so nothing is pushed (`Unchanged`).
+ * - Fleet: a batch's push records the target its brief names (`fleet`), once
+ *   per pushed commit. A run taken up after its push records it again: the ref
+ *   already names its heads, so nothing is pushed (`Unchanged`).
  *
  * - Heavy footer: every implementor and verifier prompt the plugin starts (a
  *   new start, a follow-up, a latched start as it opens) ends with one footer
@@ -151,6 +154,7 @@ import * as Relay from "@dotfiles/opencode-digest/relay"
 import { POOL_STATUS } from "@dotfiles/opencode-pool/status"
 import { PROVIDERS } from "@dotfiles/opencode-pool/provider/catalog"
 import * as Digest from "./digest.ts"
+import * as QueueLockLive from "./queue-lock.ts"
 import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import { QUEUE } from "@dotfiles/opencode-queue/queue"
 import { STATUS } from "@dotfiles/opencode-status/status"
@@ -199,7 +203,7 @@ import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
 import * as LedgerStoreData from "@dotfiles/opencode-orchestrate/ledger-store"
 import * as LedgerNotice from "@dotfiles/opencode-orchestrate/ledger-notice"
 import * as LedgerSettle from "@dotfiles/opencode-orchestrate/ledger-settle"
-import { unverifiedRefusal } from "@dotfiles/opencode-orchestrate/missing-record"
+import * as MergeQueue from "@dotfiles/opencode-orchestrate/merge-queue"
 import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
 import * as HeldNotices from "@dotfiles/opencode-orchestrate/opencode/held-notices"
@@ -227,7 +231,6 @@ import {
   buildUnitLandRecord,
   buildUnitLaneRecord,
   buildUnitRowsRecord,
-  buildUnitVerifyRecord,
   makeUnitRowsLog,
   unitRowsLine,
   withUnitRows,
@@ -250,7 +253,7 @@ import { answeredInput, decodeAnswered, decodeKept, keptSeenOf, questionSeenOf, 
 import * as Asking from "@dotfiles/opencode-orchestrate/opencode/asking"
 import * as DocumentsLive from "@dotfiles/opencode-orchestrate/node/documents"
 import type { Look } from "@dotfiles/opencode-orchestrate/documents"
-import { Created, Inspected, LandAnswered, Listed, RIFT_RPC, workriftName } from "@dotfiles/opencode-work/rpc"
+import { Attempted, Created, Inspected, Listed, RIFT_RPC, workriftName } from "@dotfiles/opencode-work/rpc"
 import { samePlace } from "@dotfiles/opencode-orchestrate/opencode/sessions"
 import { NOT_VERIFYING, verifyWaitOf } from "@dotfiles/opencode-orchestrate/verify-wait"
 import { UNIT_WAIT, type UnitWaitQuery } from "../../mods/cache/service.ts"
@@ -361,6 +364,8 @@ export const Options = Schema.Struct({
   record: Schema.optional(Schema.String),
   /** How each agent's compaction makes its checkpoint: `summary` (the model's) or `derived` (the view of its log); absent, the orchestrator's is derived and every other agent's summary (checkpoint-rows.ts checkpointWay). */
   checkpoint: Schema.optional(Schema.Record(Schema.String, Schema.Literals(["summary", "derived"]))),
+  /** The merge queue (mods/orchestrate/merge-queue.ts): when a batch closes; `false` on a host that has a box for every run. */
+  queue: MergeQueue.QueueOption.pipe(withDefault<MergeQueue.QueueOption>(MergeQueue.QUEUE_DEFAULT)),
 })
 export type Options = typeof Options.Type
 
@@ -511,7 +516,9 @@ export const liveLedger: LedgerLayer<ChildProcessSpawner.ChildProcessSpawner | F
   // LedgerCalls, beside the services every ledger gives: a ledger without it reads those sections UNREAD).
   const calls = ProcessLedgerStore.callsLayer({ binary: options.ledgerBinary, store, directory: ctx.location.directory, journal, retryMs })
   const docs = LedgerRunDocs.layer.pipe(Layer.provide(Layer.merge(calls, place)))
-  return Layer.mergeAll(ProcessLedgerStore.fromOptions(store, options.ledgerBinary, ctx.location.directory, journal, retryMs), place, docs, calls)
+  // One host has one run at a time, whichever repository's plugin runs it; a named (scratch) store has its own locks beside it.
+  const locks = QueueLockLive.layer(Option.match(store, { onNone: () => join(TuiDirs.dirs().state, "opencode-orchestrate", "merge-queue"), onSome: (path) => `${path}.merge-queue` }))
+  return Layer.mergeAll(ProcessLedgerStore.fromOptions(store, options.ledgerBinary, ctx.location.directory, journal, retryMs), place, docs, calls, locks)
 }
 
 /** A ledger in memory, one per plugin start, as this location's folder: what a host with no binary (a test's) keeps. */
@@ -1051,8 +1058,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
         drifts.idle(event.sessionID).pipe(Effect.flatMap(driftLogged(event.sessionID)), Effect.ignoreCause, fork, Effect.asVoid),
       )
       // The `orchestrate` tool's reads (mods/orchestrate/tools.ts), at each call: the run tables (the status plugin's
-      // RPC, through `Runs`) and the base's workspaces (the rift RPC). Its lanes, its verify checkout and
-      // its land go to this location's work plugin over the rift RPC (`@dotfiles/opencode-work/rpc`). Nothing of a
+      // RPC, through `Runs`) and the base's workspaces (the rift RPC). Its lanes and each
+      // attempt of a batch's run go to this location's work plugin over the rift RPC (`@dotfiles/opencode-work/rpc`). Nothing of a
       // run is kept between calls.
       const riftRpc = () => ctx.rpc(RIFT_RPC)
       const sessions = Context.get(services, Sessions)
@@ -1160,7 +1167,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // What the host's files say of a reason's referent: a receipt, a declared invariant's document (reasons.ts).
       const evidence = Context.get(recordServices, Evidence)
       const warnRecord = (title: Printable, detail: Printable) => Effect.logWarning(title, detail)
-      // The session's dock record (decider/dock-record.ts), one change at a time: the dock reads a unit's verify and
+      // The session's dock record (decider/dock-record.ts), one change at a time: the dock reads a unit's batch and
       // landed stages from it, whenever its TUI opened. A record that could not be written fails nothing.
       const dockLock = yield* Semaphore.make(1)
       const dockRecorded = (sessionID: string, change: DockRecord.DockChange) =>
@@ -1357,18 +1364,18 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           )
           const listed = across.listing
           const homeListing = homeListingOf(across)
-          const [lost, accepted, section] = yield* Effect.all(
+          const [lost, standing, section] = yield* Effect.all(
             [
               lostOf(sessionID, tables, homeListing, now),
               // A ledger that does not answer reads no verdict here; the status's ledger line says it is down.
-              acceptedOf(tables, listed.rifts, listed.workrift).pipe(Effect.orElseSucceed(() => new Map<string, Tools.AcceptedVerdict>())),
+              standingOf(tables, listed.rifts, listed.workrift, now),
               recordSection(sessionID, true, across, Option.getOrUndefined(activeSnap)),
             ],
             { concurrency: "unbounded" },
           )
           const answer = Match.value(tables.some((run) => run.units.length > 0)).pipe(
-            Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, accepted)),
-            Match.orElse(() => Tools.statusAnswer([], [], false, accepted)),
+            Match.when(true, () => Tools.statusAnswer(tables, listed.rifts, listed.workrift, standing)),
+            Match.orElse(() => Tools.statusAnswer([], [], false)),
           )
           return [...notice, ...lost, answer, ...cells, ...section.lines, ...quota].join("\n")
         })
@@ -2233,7 +2240,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       // The one decision, asked by the hook below and answered over the rpc (idle compaction prices a move's compaction
       // by it: a derived checkpoint makes no model request).
       yield* ctx.rpc.register(CheckpointWay.CHECKPOINT_WAY, CheckpointWay.handlers(checkpointOption)).pipe(Effect.orDie)
-      // Keep-warm asks whether a session is an implementor handed back whose unit is in verify awaiting a verdict: read
+      // Keep-warm asks whether a session is an implementor handed back whose unit waits in verify for its batch's run: read
       // from the ledger's session and unit rows, never invented; an unreadable ledger is unknown (not waiting).
       yield* ctx.rpc
         .register(UNIT_WAIT, {
@@ -2470,7 +2477,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       /** A Rift's purpose set, by the rift plugin's describe: its branch's description. */
       const describeRift = (ask: { readonly sessionID: string; readonly path: string; readonly purpose: string }) =>
         riftRpc().describe(ask).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Inspected)), Effect.mapError(unanswered), Effect.flatMap(answeredOr))
-      /** Whether a session is a subagent's: the root lanes, lands and verifies. */
+      /** Whether a session is a subagent's: the root lanes and lands. */
       const isChild = (sessionID: string) => Effect.map(sessions.parentOf(sessionID), Predicate.isNotUndefined)
       /** Why a call does not run: the input rule, then its names. */
       const refusedInput = (input: Tools.OrchestrateInput) => Option.orElse(Tools.inputRefusal(input), () => Tools.nameRefusal(input))
@@ -2593,33 +2600,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           }
         })
 
-      /** A verify's clean checkout: the workspace `verify-<batch>` detached at `at`, answered when it exists, else made. */
-      const verifyLane = (sessionID: string, batch: string, at: string, source: Option.Option<string> = Option.none()) =>
-        Effect.gen(function* () {
-          const name = Tools.verifyLaneOf(batch)
-          const listed = yield* listLanes(sessionID, source, { includeState: false })
-          const found = Tools.laneNamed(name, listed.rifts)
-          if (Option.isSome(found)) return { lane: found.value, made: false }
-          const ask = { sessionID, branch: name, name, at }
-          const created = yield* createRift(Option.match(source, { onNone: () => ask, onSome: (directory) => ({ ...ask, source: directory }) }))
-          return { lane: created.rift, made: true }
-        })
-
-      /** A verify of a batch the root names: the verifier's clean checkout at the head, and the subagent call that starts it. */
-      const verifyBatch = (batch: string, input: Tools.OrchestrateInput, sessionID: string) =>
-        Effect.gen(function* () {
-          const chosen = Option.match(Option.fromUndefinedOr(input.head), { onNone: () => "origin" as const, onSome: () => "given" as const })
-          const { lane, made } = yield* verifyLane(sessionID, batch, input.head ?? "origin/HEAD")
-          return Tools.verifyAnswer(Option.getOrElse(Option.fromUndefinedOr(input.run), () => REPOSITORY_RUN), batch, lane, made, chosen)
-        })
-
-
-
-      /** Accepted verdicts for open units and any explicitly asked units, matching each lane's exact current head (repositories.ts). */
-      const acceptedOf = (tables: ReadonlyArray<RunTable>, lanes: ReadonlyArray<Tools.Lane>, workrift: boolean, asked: ReadonlyArray<Tools.LandUnit> = []) =>
-        Repos.acceptedOf(tables, lanes, workrift, asked).pipe(Effect.provideService(RunDocs, runDocs))
-
-      /** The fleet's heads for a candidate verify at `candidateHead`: the candidate's dotfiles commit and the fork's HEAD; none unless both resolve. */
+      /** The fleet's heads for a candidate at `candidateHead`: that dotfiles commit and the fork's HEAD; none unless both resolve. */
       const fleetHeads = (candidateHead: string) =>
         Option.match(Option.fromNullishOr(options.fleet), {
           onNone: () => Effect.succeedNone,
@@ -2634,213 +2615,159 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
             ),
         })
 
-      /** A unit as a candidate batch's brief records it at its lane head: its run, round and newest request. */
-      const candidateUnitOf = (unit: string, lane: Tools.Lane, tables: ReadonlyArray<RunTable>) =>
+      /** The records of what a run landed that a root's next call carries, where the ledger is in this process. */
+      const landsOwed = new Map<string, ReadonlyArray<Schema.Json>>()
+      /** What a run writes to a root's log while no call of the root is open: carried by its next call when the ledger is in this process (`ledgerWork`), else noted now. */
+      const offCall = <E>(carried: Effect.Effect<void>, noted: Effect.Effect<void, E>): Effect.Effect<void, E> => Option.match(Option.fromUndefinedOr(ledgerStore.unitsNow), { onSome: () => carried, onNone: () => noted })
+
+      /** What a run says of each root's units goes to that root, in the units' order. */
+      const byRoot = (units: ReadonlyArray<MergeQueue.QueuedUnit>) =>
+        Arr.dedupe(units.map((unit) => unit.root)).map((root) => ({ root, units: units.filter((unit) => unit.root === root) }))
+
+      /**
+       * A run's push, for each root whose units it holds: the digest's line, the units seen landed on the ledger at the
+       * heads it merged (`landRecorded`), and the land's record on a line that wakes nothing. The fleet target publishes at
+       * the pushed commit, for this location's own repository. A repository whose land pushes nothing tells the root instead.
+       */
+      const batchLanded: MergeQueue.QueuePorts["landed"] = (batch, candidate, units) =>
         Effect.gen(function* () {
-          const run = yield* runOf(unit, tables)
-          const docs = yield* Option.match(run, { onNone: () => Effect.succeedNone, onSome: (name) => Effect.map(runDocs.unit(name, unit), Option.some) })
-          const request = Option.flatMap(docs, (each) => each.request)
-          const round = Option.getOrElse(
-            Option.orElse(Option.map(request, (each) => each.round), () => Tools.roundIn(unit, tables)),
-            () => 1,
+          const pushed = Option.fromUndefinedOr(candidate.pushed)
+          yield* Effect.forEach(
+            byRoot(units),
+            ({ root, units: own }) => {
+              const names = own.map((unit) => unit.unit)
+              const text = MergeQueue.landedText(batch.name, names, pushed)
+              const id = `landed:${batch.name}:${names.join(",")}`
+              if (Option.isNone(pushed)) return synthetic(ctx)({ sessionID: root, text, description: `orchestrate: ${batch.name} is green`, metadata: { state: "landing" }, delivery: "steer", resume: true })
+              return Effect.gen(function* () {
+                yield* digest.landed(root, names, pushed.value)
+                const events = yield* landRecorded(root, ORCHESTRATE_LAND, own.map((unit) => ({ path: unit.path, head: unit.head })), pushed)
+                const landRecord = yield* buildUnitLandRecord({ sessionID: root, callID: batch.name, run: batch.run, units: names, head: candidate.head, pushed: pushed.value }, sequencer.next)
+                const commitRecord = yield* buildCommitmentEventsRecord({ sessionID: root, callID: batch.name, repo: checkout, events }, sequencer.next)
+                const records = [landRecord, ...Option.toArray(commitRecord)]
+                yield* offCall(
+                  Effect.sync(() => void landsOwed.set(root, [...Option.getOrElse(Option.fromUndefinedOr(landsOwed.get(root)), () => []), ...records])),
+                  Effect.asVoid(synthetic(ctx)(progressLine({ sessionID: root, text, id, metadata: withRecords({}, records) }))),
+                )
+              })
+            },
+            { discard: true },
           )
+          const root = Arr.head(units.map((unit) => unit.root))
+          if (Option.isNone(pushed) || Option.isNone(root)) return
+          const home = yield* listLanes(root.value, Option.none(), { includeState: false })
+          if (home.source !== candidate.source) return
+          yield* verdicts.publish({ root, batch: batch.name, run: Option.some(batch.run), report: Option.none(), checkout, dotfiles: pushed.value })
+        }).pipe(Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+          return Effect.logError("orchestrate: a batch landed, and its record did not complete", { batch: batch.name, cause })
+        }))
+
+      /** The merge queue (mods/orchestrate/merge-queue.ts): its runs ask this location's work plugin for each attempt. */
+      const queue = yield* MergeQueue.make(options.queue, {
+        attempt: (batch, source, units, apart) =>
+          Effect.suspend(() =>
+            riftRpc().attempt({
+              sessionID: Option.getOrElse(Option.map(Arr.head(units), (unit) => unit.root), () => ""),
+              source,
+              batch: batch.name,
+              units: units.map(({ unit, path, head, law }) => ({ unit, path, head, law })),
+              ...Bool.match(apart, { onTrue: () => ({ apart }), onFalse: () => ({}) }),
+            }),
+          ).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(Attempted)),
+            Effect.mapError((cause) => new MergeQueue.Unanswered({ message: Tools.riftUnanswered(cause) })),
+          ),
+        sendBack: (batch, unit, line) => orchestrate.sendBack({ unit: unit.unit, to: "implement", round: unit.round + 1, note: `${batch} changes: ${line}` }, unit.run),
+        tell: (batch, root, units, fallen) =>
+          synthetic(ctx)({
+            sessionID: root,
+            text: MergeQueue.letterOf(batch, units, fallen, (unit) => Tools.implementorAgainOf(unit.run, unit.unit, unit.round + 1, unit.path)),
+            description: `orchestrate: ${batch} sent back ${units.map((unit) => unit.unit).join(", ")}`,
+            metadata: { state: "landing" },
+            delivery: "steer",
+            resume: true,
+          }).pipe(
+            Effect.asVoid,
+            Effect.catchCause((cause) => Effect.logError("orchestrate: a root was not told what fell out of its batch", { batch, root, cause })),
+          ),
+        noted: (batch, units) => Effect.forEach(byRoot(units), ({ root }) => offCall(Effect.void, noteRows(root, batch)), { discard: true }),
+        heads: fleetHeads,
+        landed: batchLanded,
+        fork,
+      }).pipe(Effect.provideContext(services))
+
+      /** What stands beside the run tables: accepted verdicts and the queue. What does not read is said, or by the status's ledger line. */
+      const standingOf = (tables: ReadonlyArray<RunTable>, lanes: ReadonlyArray<Tools.Lane>, workrift: boolean, now: number): Effect.Effect<Tools.Standing> =>
+        Effect.gen(function* () {
+          const accepted = yield* Repos.acceptedOf(tables, lanes, workrift).pipe(Effect.provideService(RunDocs, runDocs), Effect.orElseSucceed(() => new Map<string, Tools.AcceptedVerdict>()))
+          return yield* queue.read.pipe(
+            Effect.map((held): Tools.Standing => ({ accepted, queued: MergeQueue.queuedIn(held), batches: MergeQueue.queueLines(held, options.queue, now, (ms) => timeOf(ms, place)) })),
+            Effect.catchTag("LedgerUnavailable", (down) => Effect.succeed<Tools.Standing>({ accepted, queued: new Map(), batches: [`orchestrate: the merge queue did not read: ${down.reason}`] })),
+          )
+        })
+
+      /** A unit to queue, as its lane, the run tables and its newest request say it: its law none when that request names none. */
+      const queuedUnitOf = (sessionID: string, { unit, lane }: Tools.LandLane, repos: Repos.Repositories, tables: ReadonlyArray<RunTable>) =>
+        Effect.gen(function* () {
+          const run = Option.getOrElse(yield* runOf(unit, tables), () => REPOSITORY_RUN)
+          const request = (yield* runDocs.unit(run, unit)).request
+          const body = yield* Option.match(request, { onNone: () => Effect.succeedNone, onSome: ({ name }) => runDocs.get({ run, unit: Option.some(unit), name }) })
+          const round = Option.getOrElse(Option.orElse(Tools.roundIn(unit, tables), () => Option.map(request, (each) => each.round)), () => 1)
+          const source = Option.match(Repos.repositoryOf(repos, lane.path), { onNone: () => repos.home.source, onSome: (listing) => listing.source })
+          const moved = Option.filter(Option.flatMap(request, (each) => each.head), (head) => !Tools.headMatches(head, lane.head))
           return {
             unit,
-            round,
-            head: lane.head,
-            run,
-            request: Option.map(request, (each) => each.name),
-          } satisfies Tools.CandidateBatchUnit
-        })
-
-      /**
-       * A candidate verify: for each repository the named (default: all awaiting-verify) units' lanes are in, merges
-       * its default branch (`origin/HEAD`, or `head`) with those units' lane heads in its `verify-<batch>`, writes the batch
-       * file recording each unit's verified lane head, and returns the verifier subagent call (repositories.ts `verifyIn`).
-       */
-      const verify = (input: Tools.OrchestrateInput, sessionID: string, callID: string) =>
-        Effect.gen(function* () {
-          const asked = Option.fromUndefinedOr(input.head)
-          const tables = yield* runs.list
-          const repos = yield* reposOf(sessionID)
-          const lanes = Repos.lanesIn(repos)
-          const accepted = yield* acceptedOf(tables, lanes, repos.home.workrift).pipe(
-            Effect.catchTag("LedgerUnavailable", (down) => failWith(`orchestrate: verify: the ledger does not answer, so no verdict reads and no candidate was built: ${down.reason}`)),
-          )
-          const resolved = Tools.resolveVerify(input, tables, lanes, repos.home.workrift, accepted)
-          if ("refused" in resolved) return yield* failWith(resolved.refused)
-          const noRecords: ReadonlyArray<Schema.Json> = []
-          if ("nothing" in resolved) return { text: resolved.nothing, pushed: {}, records: noRecords }
-          if ("rawBatch" in resolved) return { text: yield* verifyBatch(resolved.rawBatch, input, sessionID), pushed: {}, records: noRecords }
-          // One candidate for each repository the units' lanes are in, built on that repository's default branch.
-          const groups = Repos.byRepository(repos, resolved.units, (each) => each.lane.path)
-          if (groups.length > 1 && Predicate.isNotUndefined(input.batch))
-            return yield* failWith(
-              `orchestrate: verify: the units are in ${groups.length} repositories (${groups.map((group) => group.source).join(", ")}), and a batch name names one candidate: name one repository's units, or leave batch out.`,
-            )
-          const chosen = Option.match(asked, { onNone: () => "origin" as const, onSome: () => "given" as const })
-          const ports: Repos.VerifyPorts<Tool.Error, never> = {
-            verifyLane: (source, name, at) => verifyLane(sessionID, name, at, source),
-            batchUnit: (unit, lane) => candidateUnitOf(unit, lane, tables),
-            fleetHeads,
-          }
-          const built = yield* Effect.forEach(groups, (group) =>
-            Effect.gen(function* () {
-              const done = yield* Repos.verifyIn(ports, group, Repos.checkoutOf(group, checkout), asked, Option.fromUndefinedOr(input.batch)).pipe(
-                Effect.provideService(MainLine, mainLine),
-                Effect.provideService(RunDocs, runDocs),
-                Effect.catchTag("Refused", (refused) => failWith(refused.message)),
-              )
-              const name = done.batch.name
-              const batchUnits = done.batch.units
-              // The record and its metadata name the batch and the units it covers: the dock shows the batch's verifier on those units' rows.
-              yield* dockRecorded(sessionID, DockRecord.DockChange.cases.Verified.make({ batch: { batch: name, units: batchUnits.map((each) => each.unit) } }))
-              const verifyRecord = yield* buildUnitVerifyRecord(
-                {
-                  sessionID,
-                  callID,
-                  run: Option.getOrElse(done.run, () => REPOSITORY_RUN),
-                  batch: name,
-                  base: done.batch.base,
-                  heads: batchUnits.map((u) => ({ unit: u.unit, head: u.head })),
-                },
-                sequencer.next,
-              )
-              const ingested = yield* ingestStagedReceipts(group.items.map(({ unit, lane: unitLane }) => ({ unit, path: unitLane.path })))
-              const receiptRecords = yield* buildGateReceiptRecords(sessionID, callID, ingested, sequencer.next)
-              return {
-                text: Tools.candidateVerifyAnswer(done.batch, done.run, done.lane, done.made, chosen),
-                batch: name,
-                units: batchUnits.map((each) => each.unit),
-                records: [verifyRecord, ...receiptRecords],
-              }
-            }),
-          )
-          return {
-            text: built.map((each) => each.text).join("\n\n"),
-            pushed: { batch: built.map((each) => each.batch).join(", "), units: built.flatMap((each) => each.units) },
-            records: built.flatMap((each) => each.records),
+            warnings: Option.toArray(Option.map(moved, (head) => `orchestrate: warning: ${unit}'s request names head ${head.slice(0, 7)}, and its lane is at ${lane.head.slice(0, 7)}: the lane's head is queued.`)),
+            queued: Option.map(Option.flatMap(body, Tools.lawCommandOf), (law): MergeQueue.QueuedUnit => ({
+              unit,
+              run,
+              round,
+              head: lane.head,
+              path: lane.path,
+              source,
+              law,
+              root: sessionID,
+              ...Option.match(request, { onNone: () => ({}), onSome: ({ name }) => ({ request: name }) }),
+            })),
           }
         })
 
-      /**
-       * A land: the units resolved to their Rifts from the run tables and the Rift list, landed by the rift plugin's
-       * land. Its answer's metadata names what it pushed and each workspace's merged head, as the work tool's land does
-       * (`{ pushed, landed }`): the plugin writes its lands to the host's ledger (`landRecorded`), where the dock reads a unit landed.
-       */
+      /** A land: the units resolved to their lanes and their laws, and put in the open batch (merge-queue.ts), whose run lands them. */
       const land = (input: Tools.OrchestrateInput, sessionID: string, callID: string) =>
         Effect.gen(function* () {
+          const down = (failed: LedgerUnavailable) => failWith(`orchestrate: land: the ledger does not answer, so nothing was queued: ${failed.reason}`)
+          const now = yield* Clock.currentTimeMillis
           const tables = yield* runs.list
           const repos = yield* reposOf(sessionID)
           const lanes = Repos.lanesIn(repos)
-          const accepted = yield* acceptedOf(tables, lanes, repos.home.workrift, Option.getOrElse(Option.fromUndefinedOr(input.units), () => [])).pipe(
-            Effect.catchTag("LedgerUnavailable", (down) => failWith(`orchestrate: land: the ledger does not answer, so no verdict reads and nothing was landed: ${down.reason}`)),
-          )
-          const resolved = Tools.resolveLand(input, tables, lanes, repos.home.workrift, accepted)
+          const resolved = Tools.resolveLand(input, tables, lanes, repos.home.workrift, yield* standingOf(tables, lanes, repos.home.workrift, now))
           if ("refused" in resolved) return yield* failWith(resolved.refused)
-          if ("unverified" in resolved)
-            return yield* ledgerStore.units(ledgerPlace.repo).pipe(
-              Effect.flatMap((rows) => unverifiedRefusal(resolved.unverified, rows)),
-              Effect.provideService(RunDocs, runDocs),
-              Effect.catchTag("LedgerUnavailable", (down) => failWith(`orchestrate: land: the ledger does not answer, so the missing verdict is not named and nothing was landed: ${down.reason}`)),
-              Effect.flatMap(failWith),
-            )
           const noRecords: ReadonlyArray<Schema.Json> = []
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {}, records: noRecords }
-          const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))
-          // Each repository's units land in one land of their own, its base the one their lanes are workspaces of.
-          const lands = yield* Repos.landAcross(repos, checkout, rifts, accepted, (group) =>
-            riftRpc()
-              .land({ sessionID, rifts: group.items.map((rift) => ({ path: rift.path, unit: rift.unit })) })
-              .pipe(Effect.flatMap(Schema.decodeUnknownEffect(LandAnswered)), Effect.mapError(unanswered), Effect.flatMap(answeredOr)),
-          ).pipe(
-            Effect.provideService(MainLine, mainLine),
-            Effect.catchTag("Refused", (refused) => failWith(refused.message)),
+          const read = yield* Effect.forEach(resolved.units, (each) => queuedUnitOf(sessionID, each, repos, tables)).pipe(Effect.catchTag("LedgerUnavailable", down))
+          const lawless = read.filter((each) => Option.isNone(each.queued)).map((each) => each.unit)
+          const units = Arr.getSomes(read.map((each) => each.queued))
+          // A unit the call names is refused with the whole call; a default call queues the rest and names it.
+          if (lawless.length > 0 && (units.length === 0 || Option.exists(Option.fromUndefinedOr(input.units), Arr.isReadonlyArrayNonEmpty))) return yield* failWith(Tools.lawlessLine(lawless))
+          const held = yield* queue.join(units).pipe(Effect.catchTag("LedgerUnavailable", down))
+          const names = units.map((unit) => unit.unit)
+          const batches = MergeQueue.queuedIn(held)
+          yield* Effect.forEach(
+            Arr.dedupe(names.flatMap((name) => Option.toArray(Option.fromUndefinedOr(batches.get(name))))),
+            (batch) => dockRecorded(sessionID, DockRecord.DockChange.cases.Verified.make({ batch: { batch, units: names.filter((name) => batches.get(name) === batch) } })),
+            { discard: true },
           )
-          // Each lane the land moved to its candidate is said first, as done.
-          const each = yield* Effect.forEach(lands, ({ group, answer, moved }) =>
-            Effect.map(landedIn(group, answer, accepted, sessionID, callID), (done) => ({ ...done, text: [...moved.map(Tools.laneMovedLine), done.text].join("\n") })),
-          )
+          const ingested = yield* ingestStagedReceipts(units.map(({ unit, path }) => ({ unit, path })))
+          const records = yield* buildGateReceiptRecords(sessionID, callID, ingested, sequencer.next)
+          const lines = MergeQueue.queueLines(held, options.queue, now, (ms) => timeOf(ms, place), Option.some(names))
+          const warnings = [...resolved.warnings, ...read.flatMap((each) => each.warnings), ...Arr.filter([Tools.lawlessLine(lawless)], () => lawless.length > 0)]
           const section = yield* recordSection(sessionID, false)
-          const quota = yield* poolQuotaRows
-          const one = Arr.match(each, { onEmpty: () => Option.none<(typeof each)[number]>(), onNonEmpty: (all) => Option.liftPredicate(all[0], () => all.length === 1) })
           return {
-            text: [Tools.landAnswer(resolved.warnings, each.map((done) => done.text).join("\n")), ...section.lines, ...quota].join("\n"),
-            // One repository's land names what it pushed as before; several name each one's.
-            pushed: Option.match(one, { onSome: (done) => done.pushed, onNone: () => ({ pushes: each.map((done) => ({ source: done.source, ...done.pushed })) }) }),
-            records: each.flatMap((done) => done.records),
+            text: [MergeQueue.queuedAnswer(warnings, units, lines), ...section.lines, ...(yield* poolQuotaRows)].join("\n"),
+            pushed: { queued: units.map((unit) => ({ unit: unit.unit, batch: batches.get(unit.unit) ?? "" })) },
+            records,
           }
-        })
-
-      /** One repository's land answered: its digest line, fleet publish (the session's own), ledger rows, and records. */
-      const landedIn = (
-        group: Repos.Group<{ readonly path: string; readonly unit: string }>,
-        landed: Extract<typeof LandAnswered.Type, { readonly outcome: "answered" }>,
-        accepted: ReadonlyMap<string, Tools.AcceptedVerdict>,
-        sessionID: string,
-        callID: string,
-      ) =>
-        Effect.gen(function* () {
-          const rifts = group.items
-          // The land is the ledger's (`landRecorded` below sees each unit landed); the fleet target publishes from the
-          // accepted batch at the pushed commit, for the session's own repository.
-          const newestAccepted = Arr.reduce(
-            rifts.flatMap((rift) => Option.toArray(Option.fromUndefinedOr(accepted.get(rift.unit)))),
-            Option.none<Tools.AcceptedVerdict>(),
-            (best, each) => Option.orElse(Option.filter(best, (found) => found.at >= each.at), () => Option.some(each)),
-          )
-          yield* Effect.forEach(Option.toArray(Tools.pushedOf(landed.text)), (pushed) =>
-            digest.landed(sessionID, rifts.map((rift) => rift.unit), pushed).pipe(
-              Effect.andThen(
-                Option.match(Option.filter(newestAccepted, () => group.home), {
-                  onNone: () => Effect.void,
-                  onSome: (verdict) =>
-                    verdicts.publish({
-                      root: Option.some(sessionID),
-                      batch: verdict.batch,
-                      run: Option.some(verdict.run),
-                      report: Option.none(),
-                      checkout,
-                      dotfiles: pushed,
-                    }),
-                }),
-              ),
-            ),
-          { discard: true })
-          // The land event: each workspace the work land pushed, with the head it merged (its structured answer, the one
-          // source of what landed); a land that did not push names none.
-          const landEvents = yield* landRecorded(sessionID, ORCHESTRATE_LAND, landed.landed ?? [], Option.fromUndefinedOr(landed.pushed))
-          const pushed = Option.match(Option.all({ pushed: Option.fromUndefinedOr(landed.pushed), landed: Option.fromUndefinedOr(landed.landed) }), {
-            onNone: () => ({}),
-            onSome: (both) => both,
-          })
-          const pushedSha = Option.getOrElse(Option.fromUndefinedOr(landed.pushed), () => "")
-          const mergedHead = Option.match(Arr.head(Option.getOrElse(Option.fromUndefinedOr(landed.landed), () => [])), {
-            onNone: () => pushedSha,
-            onSome: (first) => first.head,
-          })
-          const landRun = Option.match(newestAccepted, {
-            onNone: () => REPOSITORY_RUN,
-            onSome: (verdict) => verdict.run,
-          })
-          const landRecord = yield* buildUnitLandRecord(
-            {
-              sessionID,
-              callID,
-              run: landRun,
-              units: rifts.map((rift) => rift.unit),
-              head: mergedHead,
-              pushed: pushedSha,
-            },
-            sequencer.next,
-          )
-          const commitRecord = yield* buildCommitmentEventsRecord(
-            { sessionID, callID, repo: checkout, events: landEvents },
-            sequencer.next,
-          )
-          const ingested = yield* ingestStagedReceipts(rifts)
-          const receiptRecords = yield* buildGateReceiptRecords(sessionID, callID, ingested, sequencer.next)
-          return { source: group.source, text: landed.text, pushed, records: [landRecord, ...Option.toArray(commitRecord), ...receiptRecords] }
         })
 
       /** Who calls the record: the root, or a subagent's session as a worker. */
@@ -2990,7 +2917,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
       })
 
       // The `commitments` tool (mods/orchestrate/commitments-tool.ts): the root's reads and writes of the record. A
-      // subagent's call is refused, as its lane, land or verify is.
+      // subagent's call is refused, as its lane or land is.
       yield* ctx.tool.transform((editor) =>
         editor.add({
           name: Commitments.COMMITMENTS,
@@ -3064,14 +2991,15 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                     return { text: recorded.text, pushed: {}, records: [laneRec, ...Option.toArray(commitRec)] }
                   }),
                 ),
-                Match.when("verify", () => verify(input, context.sessionID, context.id)),
                 Match.when("land", () => land(input, context.sessionID, context.id)),
                 Match.exhaustive,
               )
               let emitted: ReadonlyArray<Schema.Json> = noRecords
-              if (answered.records.length > 0) {
+              const records = [...Option.getOrElse(Option.fromUndefinedOr(landsOwed.get(context.sessionID)), () => noRecords), ...answered.records]
+              landsOwed.delete(context.sessionID)
+              if (records.length > 0) {
                 const fresh = yield* logCalls.claim(logCallKey(context.sessionID, context.messageID, context.id, Tools.ORCHESTRATE))
-                if (fresh) emitted = withUnitRows(answered.records, yield* unitRows.now)
+                if (fresh) emitted = withUnitRows(records, yield* unitRows.now)
                 yield* rowsLater(context.sessionID, `${input.action}:${context.id}`)
               }
               return {
@@ -3199,8 +3127,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           })
         }).pipe(Effect.ignoreCause)
 
-      // A role's subagent that goes idle may have handed back: its unit moves in the run's log, and a verifier's
-      // `accepted` records the fleet target (once per verdict, off the idle path: the record reads git).
+      // A role's subagent that goes idle may have handed back: its unit moves in the run's log.
       yield* ctx.session.hook("experimental.idle", (event) =>
         Effect.gen(function* () {
           // What still runs of its own: a step idle with its shell or subagent running has not ended.
@@ -3209,7 +3136,6 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           // Its rows once the ledger wrote them, before the step's end reaches its root: the note is in the root's turn
           // that the step's end starts, never behind the root's next prompt.
           yield* noteMoved(event.sessionID)
-          yield* verdicts.handBack(event.sessionID).pipe(Effect.ignoreCause, fork)
           yield* noteHandBack(event.sessionID).pipe(fork)
           // The rows its calls' writes moved, owed since a call answered without them: noted off the turn's end.
           yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(rowsOwed.get(event.sessionID))), (from) =>
@@ -3243,6 +3169,8 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           }),
         )
       })
+      // The hooks are up: what the queue held when this host last stopped goes on.
+      yield* queue.serve
     }),
   })
 

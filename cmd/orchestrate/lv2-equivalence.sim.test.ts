@@ -31,14 +31,16 @@ import * as Plugins from "../../sim/plugins.ts"
 import { below, generator } from "../../sim/runtime.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import {
+  batchIn,
   boot,
   HAND_BACK,
   ORCHESTRATE,
   putDoc,
+  recorded,
   requestHeadFor,
   stampOf,
   suffixOf,
-  verifyAndAccept,
+  lawFor,
   WORK,
 } from "./orch-tools-world.ts"
 import type { RecordLayer } from "./server.ts"
@@ -269,7 +271,7 @@ seeded(
       expect(qDone.error).toBe(false)
       yield* captureCheckpoint("4b_after_commitments_decide_and_queue_done")
 
-      // Step 5: orchestrate lane -> subagent start & hand-back -> refused premature land -> verify & accept -> land.
+      // Step 5: orchestrate lane -> subagent start & hand-back -> refused land (its request names no law) -> queued -> landed by the batch's run.
       const unitName = Match.value(below(random, 2)).pipe(
         Match.when(0, () => "unit-eq-a"),
         Match.orElse(() => "unit-eq-b"),
@@ -296,13 +298,17 @@ seeded(
       )
       expect(refusedLand.error).toBe(true)
 
-      const verified = yield* verifyAndAccept(run, root, [unitName])
-      expect(verified.error).toBe(false)
-      yield* captureCheckpoint("5c_after_verify_and_accept")
+      putDoc(run, unitName, requestName(1), `Head: ${h1}\nLaw: ${lawFor(unitName)}\n`, stampOf(run))
+      const queued = yield* run.probe(root, ORCHESTRATE, { action: "land", units: [unitName] })
+      expect(queued.error).toBe(false)
+      expect(run.logs.get(unitName)?.state).toBe("verify")
+      yield* captureCheckpoint("5c_after_queued")
 
-      const landed = yield* run.probe(root, ORCHESTRATE, { action: "land", units: [unitName] })
-      expect(landed.error).toBe(false)
-      yield* captureCheckpoint("5d_after_land")
+      yield* recorded(run, batchIn(queued.text))
+      expect(run.logs.get(unitName)?.state).toBe("merged")
+      // The run's records ride on the root's next call.
+      expect((yield* run.probe(root, ORCHESTRATE, { action: "status" })).error).toBe(false)
+      yield* captureCheckpoint("5d_after_landed")
 
       // Step 6: background job end via cmd/wake.
       const jobCmd = "echo ok; exit 0"

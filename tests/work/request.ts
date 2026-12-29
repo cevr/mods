@@ -6,5 +6,4 @@ export const Request = Schema.fromJsonString(Schema.Struct({
   bin: Schema.String,
   bare: Schema.Boolean,
   task: Schema.String,
-  wake: Schema.optionalKey(Schema.String),
 }))

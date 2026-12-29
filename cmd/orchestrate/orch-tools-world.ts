@@ -3,7 +3,7 @@
 // plugin (sim/plugins.ts `status`, in the units' location), one copy of the others per location, over one memory world of warm sources, Rifts and
 // units on the host's ledger. The units' moves are the world's memory ledger: the orchestrate plugin writes a unit's moves
 // there, and the status script prints them as its table (`logs`, the ledger's units read as status.ts read the old logs).
-// The runs' documents (requests, findings, verify batches) are the world's memory RunDocs store. Each root turn is one `probe:` call; a
+// The runs' documents (requests, findings, batches) are the world's memory RunDocs store. Each root turn is one `probe:` call; a
 // subagent's task that ends `handback: <line>` answers that line. orch-tools.sim.test.ts and orch-tools-model.sim.test.ts drive it.
 import { Array as Arr, Effect, Layer, Match, Option, Order, Schema } from "effect"
 import type { Asked } from "@dotfiles/opencode-orchestrate/memory/fleet"
@@ -13,7 +13,6 @@ import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import { batchFindingsName, requestName, roundOf } from "@dotfiles/opencode-orchestrate/run-docs"
 import { type UnitRow, unitOpen } from "@dotfiles/opencode-orchestrate/ledger-store"
 import { LedgerStore, RunDocs } from "@dotfiles/opencode-orchestrate/service"
-import { candidateOf } from "@dotfiles/opencode-orchestrate/tools"
 import * as UnitMoves from "@dotfiles/opencode-orchestrate/unit-moves"
 import { REPOSITORY_RUN } from "@dotfiles/opencode-orchestrate/record"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
@@ -120,34 +119,35 @@ const requestHeadOf = (docs: RunDocsTest.Store, unit: string): Option.Option<str
  */
 export const laneHeadOf = (docs: RunDocsTest.Store, unit: string): string => Option.getOrElse(requestHeadOf(docs, unit), () => shaFor(`lane ${unit}`))
 
-const mainLineOf = (landing: MemoryLanding.World, docs: RunDocsTest.Store, earlier: number, fastForward: ReadonlyArray<string>, advanced: ReadonlyMap<string, string>) => {
+const mainLineOf = (landing: MemoryLanding.World, docs: RunDocsTest.Store, earlier: number, fastForward: ReadonlyArray<string>) => {
   const line: Array<MemoryMainLine.Entry> = [{ sha: shaFor("root"), subject: "root", merged: [] }]
   // The merges main held before the run: no unit of the run is in them.
   for (let n = 1; n <= earlier; n += 1) line.push({ sha: shaFor(`earlier ${n}`), subject: `Merge branch 'feat/earlier-${n}'`, merged: [shaFor(`earlier tip ${n}`)] })
   const pushes: Array<string> = []
   const unitOf = (branch: string) => branch.split("/").at(-1) ?? branch
-  /** What a land of `branch` puts on the line: its own commits (fast-forward), its batch's candidate, else a merge. */
-  const entriesOf = (branch: string): ReadonlyArray<MemoryMainLine.Entry> => {
+  /** What a land of `branch` puts on the line: its own commits (fast-forward), else a merge. */
+  const entriesOf = (branch: string, at: number): ReadonlyArray<MemoryMainLine.Entry> => {
     const heads = headOf(branch)
     if (fastForward.includes(unitOf(branch)) && heads.length > 0)
-      return [{ sha: shaFor(`commit ${line.length} ${branch}`), subject: `feat: ${branch}`, merged: [] }, ...heads.map((sha) => ({ sha, subject: `test: ${branch}`, merged: [] }))]
-    // A merge takes in the lane's head, as git's does the branch it merges; a lane a land moved to its batch's
-    // candidate fast-forwards main to that very commit instead (once for a batch's lanes).
-    const merge = (): ReadonlyArray<MemoryMainLine.Entry> => [{ sha: shaFor(`merge ${line.length} ${branch}`), subject: `Merge branch '${branch}'`, merged: [laneHeadOf(docs, unitOf(branch))] }]
-    return Option.match(Option.fromUndefinedOr(advanced.get(unitOf(branch))), {
-      onNone: merge,
-      onSome: (candidate) => Arr.filter([{ sha: candidate, subject: `Merge candidate for '${branch}'`, merged: [laneHeadOf(docs, unitOf(branch))] }], (entry) => line.at(-1)?.sha !== entry.sha),
-    })
+      return [{ sha: shaFor(`commit ${at} ${branch}`), subject: `feat: ${branch}`, merged: [] }, ...heads.map((sha) => ({ sha, subject: `test: ${branch}`, merged: [] }))]
+    // A merge takes in the lane's head, as git's does the branch it merges.
+    return [{ sha: shaFor(`merge ${at} ${branch}`), subject: `Merge branch '${branch}'`, merged: [laneHeadOf(docs, unitOf(branch))] }]
   }
   const read = { steps: 0, pending: Arr.empty<string>() }
   /** The newest request head of the unit a branch is named for (its last segment). */
   const headOf = (branch: string): ReadonlyArray<string> => Option.toArray(requestHeadOf(docs, branch.split("/").at(-1) ?? branch))
+  /** The merges of the last `start`, put after the line: what a push of them makes main. */
+  const ahead = (): ReadonlyArray<MemoryMainLine.Entry> => {
+    const entries: Array<MemoryMainLine.Entry> = []
+    for (const branch of read.pending) entries.push(...entriesOf(branch, line.length + entries.length))
+    return entries
+  }
   const sync = () => {
     for (const step of landing.steps.slice(read.steps)) {
       if (step.startsWith("start ")) read.pending = []
       if (step.startsWith("merge ")) read.pending.push(step.slice("merge ".length))
       if (step.startsWith("push ") && read.pending.length > 0) {
-        for (const branch of read.pending) line.push(...entriesOf(branch))
+        line.push(...ahead())
         pushes.push(line.at(-1)?.sha ?? "")
         read.pending = []
       }
@@ -155,7 +155,12 @@ const mainLineOf = (landing: MemoryLanding.World, docs: RunDocsTest.Store, earli
     read.steps = landing.steps.length
     return line
   }
-  return { line: sync, pushed: (push: number) => Option.getOrElse(Arr.get(pushes, push - 1), () => shaFor(`push ${push}`)) }
+  /** The head of the integration workspace: the commit its merges end at, which the push then puts on main. */
+  const candidate = (): Option.Option<string> => {
+    sync()
+    return Option.map(Arr.last(ahead()), (entry) => entry.sha)
+  }
+  return { line: sync, candidate, pushed: (push: number) => Option.getOrElse(Arr.get(pushes, push - 1), () => shaFor(`push ${push}`)) }
 }
 
 /**
@@ -175,18 +180,18 @@ const headed = (lanes: Map<string, Workspace>, docs: RunDocsTest.Store): Map<str
 
 /** The memory world under every work plugin copy: the two warm sources, their Rifts, the landing, the debts. */
 const riftWorldOf = (docs: RunDocsTest.Store, earlier: number, fastForward: ReadonlyArray<string>) => {
-  // Each unit a land moved to its batch's candidate (MainLine.advance), by unit: the commit its push fast-forwards to.
-  const advanced = new Map<string, string>()
   const landing = MemoryLanding.world({
     [WORK]: MemoryLanding.config("main", "bun run gate", "bun run accept"),
     [PLAIN]: MemoryLanding.config("main", "bun run gate", "bun run accept"),
   })
-  const main = mainLineOf(landing, docs, earlier, fastForward, advanced)
+  const main = mainLineOf(landing, docs, earlier, fastForward)
   // A push answers its last merge's commit, as the line holds it.
   landing.headOf = (push) => {
     main.line()
     return main.pushed(push)
   }
+  const headAt = landing.heads.get.bind(landing.heads)
+  Object.assign(landing.heads, { get: (path: string) => headAt(path) ?? Option.getOrUndefined(main.candidate()) })
   const base = MemoryRifts.world([WORK, PLAIN])
   // `origin/HEAD` reads as the default branch's head, as `git rev-parse` reads it after a land; any other commit is itself.
   const rifts: MemoryRifts.World = {
@@ -200,7 +205,7 @@ const riftWorldOf = (docs: RunDocsTest.Store, earlier: number, fastForward: Read
         ),
       ),
   }
-  return { rifts, landing, debts: MemoryDebts.world(), main, advanced }
+  return { rifts, landing, debts: MemoryDebts.world(), main }
 }
 
 /** A tool's answer: its text, and whether it failed (a refusal, or the tool's own failure). */
@@ -304,7 +309,7 @@ export interface BootOptions {
   /** The commitment record's file (`options.record`): a scratch file a restart keeps; memory, one per start, by default. */
   readonly record?: string
   /** The plugin's merge queue (`options.queue`): the units and the time that close a batch; the plugin's defaults by default. */
-  readonly queue?: { readonly count: number; readonly windowMs: number }
+  readonly queue?: false | { readonly count: number; readonly windowMs: number }
   /** The orchestrate plugin's ledger over the world's (held-ledger.ts `held`); the world's memory ledger by default. */
   readonly ledger?: (memory: MemoryLedgerStore.Memory) => Layer.Layer<LedgerStore>
 }
@@ -318,8 +323,9 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
   const closed = new Set<string>()
   const logs = logsOf(ledger, closed)
   const fleet: Array<Asked> = []
-  const candidateMerges: Array<{ readonly checkout: string; readonly base: string; readonly units: ReadonlyArray<{ readonly unit: string; readonly head: string }>; readonly head: string }> = []
-  // The runs' documents (requests, findings, verify batches), outside every plugin copy: a restart keeps them, as the ledger does.
+  // No checkout is merged outside a batch's run: a law reads that this stays empty.
+  const candidateMerges: ReadonlyArray<{ readonly checkout: string; readonly base: string; readonly units: ReadonlyArray<{ readonly unit: string; readonly head: string }>; readonly head: string }> = []
+  // The runs' documents (requests, findings, batches), outside every plugin copy: a restart keeps them, as the ledger does.
   const docs = RunDocsTest.empty()
   const memory = riftWorldOf(docs, options.merges ?? 0, options.fastForward ?? [])
   // The lanes' heads against main, their activity and the processes in them: every head on main until a test places it.
@@ -385,19 +391,6 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
       Option.orElse(Option.liftPredicate(FORK_HEAD, () => checkout === FLEET.fork && rev === "HEAD"), () =>
         Option.liftPredicate(rev, (sha) => checkout === FLEET.dotfiles && /^[0-9a-f]{40}$/.test(sha)),
       ),
-    mergeCandidate: (verifyCheckout, base, units) =>
-      Effect.sync(() => {
-        const candidateHead = shaFor(`candidate ${base} ${units.map((u) => `${u.unit}:${u.head}`).join(" ")}`)
-        MemoryRifts.change(memory.rifts, verifyCheckout, (workspace) => ({ ...workspace, head: candidateHead }))
-        candidateMerges.push({ checkout: verifyCheckout, base, units: units.map((u) => ({ unit: u.unit, head: u.head })), head: candidateHead })
-        return candidateHead
-      }),
-    advance: (lane, _from, head) =>
-      Effect.sync(() => {
-        MemoryRifts.change(memory.rifts, lane, (workspace) => ({ ...workspace, head }))
-        memory.advanced.set(lane.split("/").at(-1) ?? lane, head)
-        return true
-      }),
   }, recordLayer)
   for (const directory of Match.value(options.unitsAnswer === true).pipe(Match.when(true, () => [PLAIN, WORK]), Match.orElse(() => [WORK, PLAIN]))) {
     if (orchestrate) yield* world.load(plugin, { directory, options: { now: options.now ?? PIN, fleet: FLEET, ...Option.match(Option.fromUndefinedOr(options.record), { onNone: () => ({}), onSome: (record) => ({ record }) }), ...Option.match(Option.fromUndefinedOr(options.queue), { onNone: () => ({}), onSome: (queue) => ({ queue }) }) } })
@@ -445,7 +438,7 @@ export const runHoldingIn = (run: Run, unit: string): string =>
 export const putDoc = (run: Run, unit: string, name: string, body: string, at: number = run.world.now()): void =>
   RunDocsTest.seed(run.docs, { run: runHoldingIn(run, unit), unit: Option.some(unit), name }, body, at)
 
-/** A batch's findings put as the run's document `findings-<batch>`, as its verifier puts them before it hands back. */
+/** A document put as the run's `findings-<batch>`, as a verifier that reproduced a bug puts its findings. */
 export const putFindings = (run: Run, batch: { readonly run: string; readonly id: string }, body: string): void =>
   RunDocsTest.seed(run.docs, { run: batch.run, unit: Option.none(), name: batchFindingsName(batch.id) }, body, stampOf(run))
 
@@ -458,9 +451,8 @@ export const opened = (run: Run, unit: string) =>
     yield* store.write([unitOpen({ repo: "world", run: RUN, unit }, Option.none(), Option.none())])
   }).pipe(Effect.provide(MemoryLedgerStore.layerOn(run.ledger)), Effect.orDie)
 
-/** The batch a verify answer opened on the ledger: `Batch opened on the ledger: run <run>, batch <id>.` */
-export const batchOpenedIn = (text: string): Option.Option<{ readonly run: string; readonly id: string }> =>
-  Option.map(Option.fromNullishOr(/Batch opened on the ledger: run (\S+), batch (\S+)\./.exec(text)), (found) => ({ run: found[1] ?? "", id: found[2] ?? "" }))
+/** The batch a land's answer names (`batch-<k>`), in the run its first unit is in; its id is empty when the answer names none. */
+export const batchIn = (text: string) => ({ run: REPOSITORY_RUN, id: /\bbatch-\d+\b/.exec(text)?.[0] ?? "" })
 
 /** A batch's brief as the ledger holds it, its newest revision; empty when there is none. */
 export const briefOf = (run: Run, batch: { readonly run: string; readonly id: string }): string =>
@@ -473,19 +465,6 @@ export const decide = (run: Run, batch: { readonly run: string; readonly id: str
     yield* docs.put({ run: batch.run, unit: Option.none(), name: batchFindingsName(batch.id) }, findings)
     yield* docs.decide({ run: batch.run, id: batch.id, verdict, findings })
   }).pipe(Effect.provide(RunDocsTest.layer(run.docs, Effect.sync(() => run.world.now()))), Effect.orDie)
-
-/** Runs candidate verify for `units` and decides its batch accepted at their verified heads. */
-export const verifyAndAccept = Effect.fn("OrchTools.verifyAndAccept")(function* (run: Run, root: string, units: ReadonlyArray<string>) {
-  const verified = yield* run.probe(root, ORCHESTRATE, { action: "verify", units: [...units] })
-  const batch = batchOpenedIn(verified.text)
-  if (Option.isNone(batch)) return verified
-  const rows = units.map((unit) => `| ${unit} | r${run.logs.get(unit)?.round ?? 1} | accepted |`).join("\n")
-  yield* decide(run, batch.value, "accepted", `verifier ${batch.value.id} r1: accepted ${batchFindingsName(batch.value.id)}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`)
-  return verified
-})
-
-/** The candidate commit `batch` verifies, its brief's `Head:`: what its verifier's stat block names. */
-export const candidateHeadOf = (run: Run, batch: { readonly run: string; readonly id: string }): string => Option.getOrElse(Option.map(candidateOf(briefOf(run, batch)), (candidate) => candidate.head), () => "")
 
 /** The branches the land steps since `from` merged, in order. */
 export const mergedSince = (run: Run, from: number) =>
@@ -505,6 +484,9 @@ export const stateOf = (verdict: "ready" | "blocked" | "none"): string =>
 export const promptOf = (verdict: string, plain: string, line: string): string => Match.value(verdict).pipe(Match.when("none", () => plain), Match.orElse(() => `${HAND_BACK} ${line}`))
 
 
+/** The law a unit's request names. */
+export const lawFor = (unit: string): string => `bun test ./${unit}.test.ts`
+
 /**
  * An implementor's start in `root`, with its hand-back line (none for `none`), waited out until the unit's log reads
  * `expected` (default: the state its hand-back moves it to, in `round`).
@@ -517,11 +499,12 @@ export const implement = Effect.fn("OrchTools.implement")(function* (
   description: string,
   verdict: "ready" | "blocked" | "none",
   expected: UnitLog = { state: stateOf(verdict), round },
+  law = "",
 ) {
   // The unit is on the ledger (its lane opened it), and a ready implementor has put its round's request, naming its
-  // Rift's head, before it hands back.
+  // Rift's head (and `law`, the line naming its law), before it hands back.
   yield* opened(run, unit)
-  if (verdict === "ready") putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n`)
+  if (verdict === "ready") putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n${law}`)
   const prompt = promptOf(verdict, "Work on it.", `implementor ${unit} r${round}: ${verdict} ${requestName(round)}`)
   const answer = yield* run.probe(root, "subagent", { agent: "implementor", step: { run: RUN, unit, round }, description, prompt, background: true })
   yield* run.world.until(run.settled, 60_000)
@@ -531,3 +514,48 @@ export const implement = Effect.fn("OrchTools.implement")(function* (
 
 /** When the next document is put: after every one before it, on the world's clock, to the next whole second (the ledger's grain). */
 export const stampOf = (run: Run): number => Math.max(run.world.now(), ...[...run.docs.docs.values()].flatMap((revisions) => revisions.map((each) => each.at + 1000)))
+
+/** `unit` implemented and handed back in `round`: what a land queues. */
+export const handBack = (run: Run, root: string, unit: string, round = 1, description = unit) =>
+  implement(run, root, unit, round, description, "ready", { state: "verify", round }, `Law: ${lawFor(unit)}\n`)
+
+/** A batch's record on the ledger once its run ended; empty before. */
+export const recordOf = (run: Run, batch: { readonly id: string }): string =>
+  Option.getOrElse(Option.flatMap(Option.fromUndefinedOr(run.docs.batches.get(batch.id)), (held) => held.findings), () => "")
+
+/** Runs on until `batch`'s run ended and its record is on the ledger. */
+export const recorded = (run: Run, batch: { readonly id: string }) =>
+  run.world.until(() => recordOf(run, batch) !== "", 15 * 60_000, 1_000).pipe(Effect.andThen(run.world.until(run.settled, 60_000)))
+
+/** `units` queued by a land (none named: every handed-back one), and waited out until their batch's run is recorded: the answer, and the branches the run merged. */
+export const landed = Effect.fn("OrchTools.landed")(function* (run: Run, root: string, units: ReadonlyArray<Schema.Json> = []) {
+  const from = run.memory.landing.steps.length
+  const answer = yield* run.probe(root, ORCHESTRATE, { action: "land", ...Arr.match(units, { onEmpty: () => ({}), onNonEmpty: (named) => ({ units: [...named] }) }) })
+  const batch = batchIn(answer.text)
+  if (!answer.error && batch.id !== "") yield* recorded(run, batch)
+  return { ...answer, merged: mergedSince(run, from) }
+})
+
+/** Every check of a candidate that holds `unit` is red on `line`, a file of the unit's lane at `path` its only one, until the answer is called. */
+export const redHolding = (run: Run, unit: string, path: string, line: string): (() => void) => {
+  const checks = run.memory.landing.checks
+  const own = checks.get
+  Object.assign(checks, {
+    get: (key: string) => {
+      const from = Math.max(0, run.memory.landing.steps.findLastIndex((step) => step.startsWith("start ")))
+      return Match.value(/ (?:gate|merge)$/.test(key) && mergedSince(run, from).some((branch) => branch.split("/").at(-1) === unit)).pipe(
+        Match.when(true, () => ({ code: 1, output: `red ${line}: ${path}/changed.ts\n` })),
+        Match.orElse(() => own.call(checks, key)),
+      )
+    },
+  })
+  return () => void Object.assign(checks, { get: own })
+}
+
+/** Every line of a run is red with `output` until the effect it answers runs. */
+export const redLines = (run: Run, output: string): (() => void) => {
+  const checks = run.memory.landing.checks
+  const own = checks.get
+  Object.assign(checks, { get: () => ({ code: 1, output }) })
+  return () => void Object.assign(checks, { get: own })
+}

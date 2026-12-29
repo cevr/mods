@@ -8,8 +8,7 @@
 // the step has been owed MAX_WAIT, whatever the load (heavy, so nice'd), and says so. Where the rule says
 // defer, the step still runs, `loaded` (`phase`): a land's at once, the minute check's once LOADED_EVERY has
 // passed since its last run; it does what a loaded host allows (RIFT_POST_LAND_LOAD=loaded) and stays owed.
-// A pushed land's accept check is owed beside them (`OwedAccept`), and the minute check runs an owed one
-// first, whatever the load. This file holds the rules and the words; model.ts runs them.
+// It checks nothing a push rests on: every check of a land runs before its push. This file holds the rules and the words; model.ts runs them.
 import { Array as Arr, Duration, Effect, Option, Schema } from "effect"
 import { type HostLoad, LAND, type Unit } from "./land.ts"
 
@@ -49,11 +48,7 @@ export const OwedPostLand = Schema.Struct({
 })
 export type OwedPostLand = typeof OwedPostLand.Type
 
-/**
- * A pushed land's accept check, owed from before it starts until its result is written (its wake when red,
- * then the debt cleared): a server restart mid-check leaves it owed, and the next minute check on the host
- * runs it again, in the accept Rift. A second run of it is harmless: the same Rift, a receipt of the same kind.
- */
+/** A pushed land's accept check, as a land owed it when checks still ran after a push. */
 export const OwedAccept = Schema.Struct({
   /** Names this debt alone: two lands may push the same head in a test, never the same id. */
   id: Schema.String,
@@ -75,20 +70,7 @@ export const OwedAccept = Schema.Struct({
 export type OwedAccept = typeof OwedAccept.Type
 
 /**
- * The variable a resumed accept check (a minute check's, after a restart) runs with, set to 1 in its
- * environment: `rift.accept` itself runs as it is, so a command that opens with `(`, `if` or `{` stays one.
- */
-export const RESUMED = "RIFT_ACCEPT_RESUMED"
-
-/**
- * The command a receipt names for a run of `command` with `env`: a resumed run's says so on a comment line of
- * its own after it, which leaves the text a command sh runs the same.
- */
-export const receiptCommand = (command: string, env: Readonly<Record<string, string>>): string =>
-  [command, ...Arr.filter([`# ${RESUMED}=1: a resumed run`], () => env[RESUMED] === "1")].join("\n")
-
-/**
- * What the store keeps: the owed steps, the owed accept checks (none in a file written before them), and the
+ * What the store keeps: the owed steps, the accept checks lands owed when those ran after the push (kept so an older file decodes; none is written or run now), and the
  * newest load reading at or past the cores (`Readings.loadedAt`).
  */
 export const Debts = Schema.Struct({

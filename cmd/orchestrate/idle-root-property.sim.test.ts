@@ -27,7 +27,7 @@ const { seeded } = simulationRunner("cmd/orchestrate/idle-root-property.sim.test
 const WORK = "/scratch/project"
 /** Wednesday 4 November 2026, 10:00 in Knowlton: 14 commands at most a minute apart stay clear of the Sabbath. */
 const PIN = "2026-11-04T15:00:00Z"
-const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
+const LINE = "idle with units in implement: alpha, beta; start them or name what you wait on."
 
 /** The project's run `p1` on the world's ledger. */
 const runs = () => Plugins.runLedger(WORK, { p1: [["alpha", "implement", 1], ["beta", "implement", 1]] }, PIN)

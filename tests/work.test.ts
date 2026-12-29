@@ -4,8 +4,8 @@
 // with `work` (under `.work/<base>/`), commits in it, lists it, is refused removing it while the commit is found
 // nowhere else, and removes it with force; calls `shll` and is told by cmd/tool-names, loaded beside it, to call
 // `shell`; no request offers or names OpenCode's worktree tools. In a second run it
-// commits in a workspace and lands it: one push to the bare origin's main from an integration workspace work
-// made, the workspace trashed, and a failed accept check's wake after the turn (a green one wakes no one). A third run lists through `work`
+// commits in a workspace and lands it: a red accept check refuses the land before its push; the land after it is mended is one push to the
+// bare origin's main from an integration workspace work made, the workspace trashed. A third run lists through `work`
 // and calls the retired `rift` name (pointed at `work` by cmd/tool-names), with cmd/work listed bare (no options) as daily lists it, so it finds `work` on PATH (the binary's
 // folder first). The plugin on its own is tested beside its code in cmd/work. Without a work binary (WORK_BIN, or
 // `work` on PATH as the install puts it) and OPENCODE_DEV these do not run.
@@ -30,8 +30,8 @@ const LIMIT = "2 minutes"
 
 const text = (stream: Stream.Stream<Uint8Array, unknown>) => stream.pipe(Stream.decodeText(), Stream.mkString)
 
-/** One run of real OpenCode in a scratch home on `task`, waiting for `wake` after the turn; a failed run fails with its output. */
-const boot = (task: string, wake: Option.Option<string>, bare = false) =>
+/** One run of real OpenCode in a scratch home on `task`; a failed run fails with its output. */
+const boot = (task: string, bare = false) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
@@ -47,7 +47,6 @@ const boot = (task: string, wake: Option.Option<string>, bare = false) =>
     const spec = path.join(base, "request.json")
     yield* fs.writeFileString(spec, Schema.encodeSync(Request)({
       base, fork: path.resolve(FORK), bin, bare, task,
-      ...Option.match(wake, { onNone: () => ({}), onSome: (said) => ({ wake: said }) }),
     }))
     const command = checkoutBunCommand("tests/work/run.ts", {
       scratchArgs: [spec],
@@ -80,7 +79,7 @@ if (runnable)
       "an agent makes, lists and removes a workspace under .work/<base>/ through the work tool, is told the right name for shll, and has no worktree tools",
       () =>
         Effect.gen(function* () {
-          const result = yield* boot(FLOW, Option.none())
+          const result = yield* boot(FLOW)
           expect(result.workspace).toContain("/.work/work/")
           const offered = result.seen.filter((item) => item.task.endsWith(FLOW))
           expect(offered.length).toBeGreaterThan(0)
@@ -113,22 +112,24 @@ if (runnable)
     )
 
     it.live.layer(BunServices.layer)(
-      "an agent lands a workspace: one push to main from the integration workspace work made, the workspace trashed, then a failed accept check's wake",
+      "an agent lands a workspace: a red accept check refuses it with nothing pushed; the land after the check is mended is one push to main from the integration workspace work made, the workspace trashed",
       () =>
         Effect.gen(function* () {
-          const result = yield* boot(LAND, Option.some("lane land: the accept check for"))
-          const [create, commit, land, ...rest] = result.calls
+          const result = yield* boot(LAND)
+          const [create, commit, refused, mended, land, ...rest] = result.calls
           expect(rest).toEqual([])
-          expect([create?.status, commit?.status, land?.status]).toEqual(["completed", "completed", "completed"])
+          expect([create?.status, commit?.status, refused?.status, mended?.status, land?.status]).toEqual(["completed", "completed", "error", "completed", "completed"])
+          expect(refused?.said).toContain("The accept check failed on the batch in ")
+          expect(refused?.said).toContain("nothing was pushed")
+          expect(refused?.said).toContain("1 fail since ")
           expect(result.integration).toContain("/.work/work/")
           expect(land?.said).toContain("Landed 1 workspace(s) as one push: ")
           expect(land?.said).toContain(`${LAND_SUBJECT} to main (merged ${BRANCH}; the gate passed in `)
           expect(land?.said).toContain(`To the trash: ${result.workspace}.`)
-          expect(land?.said).toContain("The accept check runs in the background in its own workspace (land-accept) on the batch since ")
+          expect(land?.said).toContain("The accept check (rift.accept) passed on the batch before the push, and no check runs after it.")
           // The branch's commit is origin's main; the workspace went, the integration workspace stays for the next batch.
           expect(result.originMain).toBe(LAND_SUBJECT)
           expect([result.workspaceThere, result.integrationThere]).toEqual([false, true])
-          expect(result.transcript).toMatch(/lane land: the accept check for feat\/x FAILED \(exit 1\) in \d+s\. The batch is already pushed: fix forward\./)
           expect(result.transcript).toContain(DONE)
         }),
       hangGuard("fork-turn"),
@@ -138,7 +139,7 @@ if (runnable)
       "an agent lists through work and is pointed at work when calling rift, from cmd/work listed bare as daily lists it, finding work on PATH",
       () =>
         Effect.gen(function* () {
-          const result = yield* boot(BARE, Option.none(), true)
+          const result = yield* boot(BARE, true)
           const [list, retired, ...rest] = result.calls
           expect(rest).toEqual([])
           expect([list?.name, list?.status]).toEqual(["work", "completed"])

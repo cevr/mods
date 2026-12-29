@@ -4,11 +4,11 @@
 // on their memory layers, at 20 seeds. The plugin keeps no state of a run: every answer is read from the units on the
 // ledger (the status script's tables) and the Rift list at the call.
 //
-// - A1, model-based, is in orch-tools-model.sim.test.ts, and the verify-before-land law in
+// - A1, model-based, is in orch-tools-model.sim.test.ts, and the order lane, implement, land in
 //   verify-before-land.sim.test.ts: files of their own for their own CPU budgets.
-// - B3's changes-verdict half, and A2 to A6: a restart and a new root lose nothing, a land of a unit without an
-//   accepted verdict refuses, the harm rules still refuse, no ledger is kept and old options load, and the fleet
-//   target is published at land, never at a verdict.
+// - B3, and A2 to A6: a restart and a new root lose nothing, a land of a unit nobody handed back refuses, the harm
+//   rules still refuse, no ledger is kept and old options load, and the fleet target is published once per push, never
+//   at an agent's verdict.
 // - The rift tool's description, and the tool's name against the registry's.
 // Split with orch-tools.sim.test.ts so each file keeps its CPU budget.
 import { WORK_DESCRIPTION } from "@dotfiles/opencode-work/tool"
@@ -17,12 +17,12 @@ import { nearest } from "../../mods/tool-names/near-miss.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import { simulationRunner } from "../../sim/seed.ts"
 import * as World from "../../sim/world.ts"
-import { boot, FINDINGS, HAND_BACK, implement, ORCHESTRATE, PLAIN, startsOf, verifyAndAccept, WORK } from "./orch-tools-world.ts"
+import { boot, FINDINGS, HAND_BACK, handBack, landed, ORCHESTRATE, PLAIN, startsOf, WORK } from "./orch-tools-world.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/orch-tools-surface.sim.test.ts")
 
 /** What a subagent's land is answered (tools.ts `parentRefusal`): merge and push are the root's. */
-const PARENT_LAND = "orchestrate: land is the root's: a subagent never lanes, lands or verifies."
+const PARENT_LAND = "orchestrate: land is the root's: a subagent never lanes or lands."
 
 /** Friday 30 October 2026, 19:00 in Knowlton (EDT): after sunset, in the Sabbath. */
 const FRIDAY_EVENING = "2026-10-30T23:00:00Z"
@@ -78,15 +78,14 @@ seeded("A5: no ledger is kept and old options load: no shell hook writes a drops
   }),
 )
 
-seeded("A6: publishing the fleet target happens at land, not at the verifier verdict; changes and non-verifiers publish nothing", ({ seed, expect }) =>
+seeded("A6: the fleet target is published once, by the run that pushed; no agent's verdict publishes one", ({ seed, expect }) =>
   Effect.gen(function* () {
     const run = yield* boot(seed, true)
     const root = yield* run.world.session(WORK)
     const start = (agent: string, unit: string, line: string) =>
       run.probe(root, "subagent", { agent, step: { run: "repository", unit, round: 1 }, description: unit, prompt: `${HAND_BACK} ${line}`, background: true }).pipe(Effect.andThen(run.world.until(run.settled, 60_000)))
     yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "a" })
-    yield* implement(run, root, "a", 1, "a", "ready")
-    yield* verifyAndAccept(run, root, ["a"])
+    yield* handBack(run, root, "a")
     yield* start("verifier", "batch-1", `verifier batch-1 r1: accepted ${FINDINGS}`)
     // Verdict alone never publishes the fleet target.
     expect(run.fleet).toEqual([])
@@ -97,8 +96,8 @@ seeded("A6: publishing the fleet target happens at land, not at the verifier ver
     }
     expect(run.fleet).toEqual([])
     // Landing publishes the fleet target once, at the pushed commit.
-    const landed = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["a"] })
-    expect(landed.error).toBe(false)
+    const done = yield* landed(run, root, ["a"])
+    expect(done.error).toBe(false)
     expect(run.fleet.length).toBe(1)
     expect(run.fleet[0]?.dotfiles).toMatch(/^[0-9a-f]{40}$/)
     yield* start("verifier", "batch-2", `verifier batch-2 r1: changes ${FINDINGS}`)

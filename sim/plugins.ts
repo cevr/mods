@@ -107,8 +107,6 @@ export interface OrchestrateDoubles {
   /** Each checkout's default branch (memory/main-line.ts), and the other refs it reads; none by default. */
   readonly mainLine?: MainLineTest.World
   readonly refs?: MainLineTest.Refs
-  readonly mergeCandidate?: MainLineTest.CandidateMerger
-  readonly advance?: MainLineTest.Advancer
   /** The runs' documents and verify batches on the ledger (memory/run-docs.ts); none by default. */
   readonly docs?: RunDocsTest.Store
   /** The lanes' heads against the default branch, their activity and the processes in them (memory/work-git.ts); all on main by default. */
@@ -147,7 +145,7 @@ export const orchestrate = (doubles: OrchestrateDoubles = {}, record?: RecordLay
       LedgerStepLog.layer,
       SkillTest.skill({ history: [] }),
       FleetTest.layer(doubles.fleet ?? []),
-      MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs, doubles.mergeCandidate, doubles.advance),
+      MainLineTest.layer(doubles.mainLine ?? (() => Option.none()), doubles.refs),
       WorkGitTest.layer(doubles.workGit ?? WorkGitTest.world()),
     ),
     void 0,

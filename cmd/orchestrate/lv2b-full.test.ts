@@ -1,7 +1,7 @@
 // LV-2b T3 (mods/log-view/SPEC.md, section LV-2b): the commitment record and the orchestrate unit rows, whole.
 //
 // A run of the orchestrator's tools (commitments add, assign, decide, release, a refused release; orchestrate lane, a
-// worker's start and hand-back, a refused land, verify and accept, land) is played in the simulated host, on the
+// worker's start and hand-back, a refused land, a queued one, its run) is played in the simulated host, on the
 // commitment record production keeps (SQLite, in a scratch file) and on the memory record. After every step the fold
 // of the records must equal what each store's own read returns, with NO projection:
 //
@@ -26,7 +26,7 @@ import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import { makeLogCollector } from "../../mods/log-view/lv2-laws.ts"
 import { entryOf, jsonOf, liveRecordsIn, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
 import * as Plugins from "../../sim/plugins.ts"
-import { boot, HAND_BACK, ORCHESTRATE, putDoc, requestHeadFor, type Run, stampOf, suffixOf, verifyAndAccept, WORK } from "./orch-tools-world.ts"
+import { batchIn, boot, HAND_BACK, lawFor, ORCHESTRATE, putDoc, recorded, requestHeadFor, type Run, stampOf, suffixOf, WORK } from "./orch-tools-world.ts"
 import { namedRecord, type RecordLayer } from "./server.ts"
 
 const REPO = "world"
@@ -123,10 +123,15 @@ const play = Effect.fn("Lv2bOrchestrate.play")(function* (kind: Kind) {
   yield* checkpoint("hand-back")
   expect((yield* run.probe(root, ORCHESTRATE, { action: "land", units: [UNIT] })).error).toBe(true)
   yield* checkpoint("refused land")
-  expect((yield* verifyAndAccept(run, root, [UNIT])).error).toBe(false)
-  yield* checkpoint("verify and accept")
-  expect((yield* run.probe(root, ORCHESTRATE, { action: "land", units: [UNIT] })).error).toBe(false)
-  yield* checkpoint("land")
+  putDoc(run, UNIT, requestName(1), `Head: ${requestHeadFor(UNIT, 1)}\nLaw: ${lawFor(UNIT)}\n`, stampOf(run))
+  const queued = yield* run.probe(root, ORCHESTRATE, { action: "land", units: [UNIT] })
+  expect(queued.error).toBe(false)
+  yield* checkpoint("queued")
+  yield* recorded(run, batchIn(queued.text))
+  expect(run.logs.get(UNIT)?.state).toBe("merged")
+  // The run's records ride on the root's next call.
+  expect((yield* run.probe(root, ORCHESTRATE, { action: "status" })).error).toBe(false)
+  yield* checkpoint("landed")
   return checkpoints
 })
 

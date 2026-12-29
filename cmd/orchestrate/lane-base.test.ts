@@ -139,7 +139,7 @@ const bootInBase = (base: string, lanesRoot: string) =>
               lanes.set(input.path, lane)
               return { outcome: "answered", text: "", rift: lane }
             }),
-          land: () => Effect.succeed({ outcome: "failed", message: "unused" }),
+          attempt: () => Effect.succeed({ outcome: "failed", message: "unused" }),
           })
           .pipe(Effect.asVoid, Effect.orDie),
     })

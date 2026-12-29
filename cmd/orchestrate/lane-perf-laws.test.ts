@@ -231,7 +231,7 @@ const bootPlugin = (opts: BootOptions) =>
                 },
               })
             }),
-          land: () => Effect.succeed({ outcome: "failed", message: "unused" }),
+          attempt: () => Effect.succeed({ outcome: "failed", message: "unused" }),
           })
           .pipe(Effect.asVoid, Effect.orDie),
     })

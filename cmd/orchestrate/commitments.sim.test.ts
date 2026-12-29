@@ -6,7 +6,7 @@
 // Split with commitments-callers.sim.test.ts so each file keeps its CPU budget (their shared setup: commitments.fixture.ts).
 import { Effect } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
-import { implement, ORCHESTRATE, verifyAndAccept, WORK } from "./orch-tools-world.ts"
+import { handBack, landed, ORCHESTRATE, WORK } from "./orch-tools-world.ts"
 import { COMMITMENTS, onRecord, sectionIn, three } from "./commitments.fixture.ts"
 
 const { seeded } = simulationRunner("cmd/orchestrate/commitments.sim.test.ts")
@@ -54,9 +54,8 @@ seeded("a land through the work tool and one through orchestrate land each claim
       expect(read.text.split("\n").map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual(["commitments: 2", "land-by-orchestrate [held]", "land-by-work [held]"])
       const worked = yield* run.probe(root, "work", { action: "land", workspaces: [byWork] })
       expect(worked.text).toStartWith("Landed 1 workspace(s) as one push")
-      yield* implement(run, root, "land-by-orchestrate", 1, "land-by-orchestrate", "ready")
-      yield* verifyAndAccept(run, root, ["land-by-orchestrate"])
-      const orchestrated = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["land-by-orchestrate"] })
+      yield* handBack(run, root, "land-by-orchestrate")
+      const orchestrated = yield* landed(run, root, ["land-by-orchestrate"])
       expect(orchestrated.error).toBe(false)
       const listed = yield* run.probe(root, COMMITMENTS, { action: "list", all: true })
       expect(listed.text.split("\n").map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual(["commitments: 2", "land-by-orchestrate [landed]", "land-by-work [landed]"])

@@ -63,10 +63,10 @@ import {
   Tell,
 } from "./service.ts"
 import { departuresOf, descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
-import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
 import { FLEET_DESCRIPTION, type FleetOutcome, fleetLineOf } from "./fleet.ts"
-import { batchFindingsName, findingsName, SKILL_SEEN, SPEC, PLAN, unrecordedName } from "./run-docs.ts"
-import { BatchVerdict, batchVerdictOf, handBackOf, lawOf, moveWrites, holds, openElsewhere, runHolding, startOf, type Transition, verdictWrites } from "./unit-moves.ts"
+import { queuedIn, readQueue } from "./merge-queue.ts"
+import { findingsName, SKILL_SEEN, SPEC, PLAN } from "./run-docs.ts"
+import { handBackOf, lawOf, moveWrites, holds, openElsewhere, runHolding, startOf, type Transition } from "./unit-moves.ts"
 import { handedBack } from "./session-reports.ts"
 import { sessionsWhere } from "./ledger-store.ts"
 import { AGY, isStep } from "./described.ts"
@@ -206,6 +206,8 @@ export class Orchestrate extends Context.Service<
      * with its hand-back line, its unit moves as the machine says (unit-moves.ts).
      */
     readonly handBack: (input: { readonly sessionID: string }) => Effect.Effect<void>
+    /** A unit of `run` its batch's run sends back (merge-queue.ts): the same move a role's start or hand-back makes. */
+    readonly sendBack: (transition: Transition, run: string) => Effect.Effect<void>
   }
 >()("dotfiles-opencode/orchestrate/Orchestrate") {}
 
@@ -335,50 +337,19 @@ export const layer = (config: Config) =>
       })
 
       /**
-       * A verifier's hand-back on `subject`, what its start's step names. On a batch: the verdict its stat block gives at
-       * the batch's candidate commit (unit-moves.ts `batchVerdictOf`) recorded on the batch with its findings (the run's
-       * document `findings-<batch>`, else its own words), and as each unit's verify receipt at the head the batch's brief
-       * lists: what a land reads. A hand-back that gives none is kept as it was said (`unrecordedName`), for the refused
-       * land to say what it lacks. On `changes`, each unit the findings' table sends back (with none, every unit) moves to
-       * `implement` at the next round. On one unit: that unit moved back on `changes`.
+       * A verifier's hand-back on `subject`, the unit its start's step names: `changes` moves that unit back to
+       * `implement` at the next round. It decides no batch: a batch's own run does (merge-queue.ts).
        */
       const verifierHandBack = Effect.fnUntraced(function* (sessionID: string, subject: string, words: string) {
         const key = `${sessionID}\n${words}`
         if (seenVerifiers.has(key)) return
         seenVerifiers.add(key)
-        // A ledger that does not answer leaves the hand-back unapplied, so the next idle event tries it again.
-        const again = Effect.sync(() => seenVerifiers.delete(key))
-        const batch = yield* docs.batch(subject).pipe(Effect.tapError(() => again))
-        if (Option.isNone(batch)) {
-          const said = Option.filter(Option.fromUndefinedOr(handBackOf("verifier", words)), (each) => each.unit === subject && each.verdict === "changes")
-          if (Option.isNone(said)) return
-          return yield* move({ unit: subject, to: "implement", round: said.value.round + 1, note: `${findingsName(said.value.round)} changes` })
-        }
-        const { run, id, text: brief } = batch.value
-        const given = batchVerdictOf(id, brief, words)
-        if (BatchVerdict.$is("Missing")(given)) {
-          yield* Effect.logWarning("orchestrate: a verifier's hand-back gives its batch no verdict").pipe(Effect.annotateLogs({ sessionID, batch: id, missing: given.what }))
-          if (Option.isSome(batch.value.verdict)) return
-          return yield* docs.put({ run, unit: Option.none(), name: unrecordedName(id) }, words).pipe(Effect.tapError(() => again))
-        }
-        // A batch keeps its first verdict: another one after it writes no receipt either.
-        const accepts = given.verdict === "accepted"
-        if (Option.exists(batch.value.verdict, (first) => (first === "accepted") !== accepts))
-          return yield* Effect.logWarning("orchestrate: a verifier's verdict is not recorded: its batch has another one").pipe(Effect.annotateLogs({ sessionID, batch: id }))
-        const written = yield* docs.get({ run, unit: Option.none(), name: batchFindingsName(id) }).pipe(
-          Effect.tap((findings) => docs.decide({ run, id, verdict: given.verdict, findings: Option.getOrElse(findings, () => words) })),
-          Effect.tapError(() => again),
-        )
-        yield* ledger.write(verdictWrites(where, run, id, brief, given.verdict))
-        if (given.verdict !== "changes") return
-        // The findings' table names the units it sends back; with none, every unit of the batch.
-        const units = batchUnitsOf(brief)
-        const targets = Arr.match(findingsRowsOf(Option.getOrElse(written, () => "")), {
-          onNonEmpty: (named) => units.filter((each) => named.some((row) => row.unit === each.unit && row.verdict === "changes")),
-          onEmpty: () => units,
-        })
-        yield* Effect.forEach(targets, (each) => move({ unit: each.unit, to: "implement", round: each.round + 1, note: `${batchFindingsName(id)} changes` }, Option.orElseSome(each.run, () => run)), { discard: true })
+        const said = Option.filter(Option.fromUndefinedOr(handBackOf("verifier", words)), (each) => each.unit === subject && each.verdict === "changes")
+        if (Option.isNone(said)) return
+        yield* move({ unit: subject, to: "implement", round: said.value.round + 1, note: `${findingsName(said.value.round)} changes` })
       })
+
+      const sendBack = (transition: Transition, run: string) => move(transition, Option.some(run))
 
       /** The step a session was started with, as the ledger's row of it holds it: its role and what it works on; none when no row names one, or it does not answer. */
       const stepHeld = (sessionID: string) =>
@@ -409,9 +380,7 @@ export const layer = (config: Config) =>
             }),
           ])
         if (verifying && Option.isSome(subject))
-          return yield* verifierHandBack(sessionID, subject.value, Option.getOrElse(Option.fromUndefinedOr(words), () => "")).pipe(
-            Effect.catchTag("LedgerUnavailable", (down) => Effect.logWarning("orchestrate: a verifier's verdict is not recorded: the ledger does not answer").pipe(Effect.annotateLogs({ sessionID, reason: down.reason }))),
-          )
+          return yield* verifierHandBack(sessionID, subject.value, Option.getOrElse(Option.fromUndefinedOr(words), () => ""))
         const transition = Option.flatMap(said, (each) => Option.fromUndefinedOr(each.transition))
         if (Option.isNone(transition)) return
         yield* move(transition.value)
@@ -1174,7 +1143,7 @@ export const layer = (config: Config) =>
         yield* pool.forceRun(providerID.value, input.child)
       })
 
-      return { startSubagent, openLatch, useTool, finishSubagent: finish, handBack, forceChild }
+      return { startSubagent, openLatch, useTool, finishSubagent: finish, handBack, forceChild, sendBack }
     }),
   )
 
@@ -1241,6 +1210,9 @@ export const idleLayer = (config: Pick<Config, "place" | "now">) =>
       const runs = yield* Runs
       const holds = yield* RootHolds
       const steer = yield* Steer
+      const docs = yield* RunDocs
+      // A queue that does not read leaves the units to the nudge: one queued twice is answered the same.
+      const queued = readQueue(docs).pipe(Effect.map((queue): ReadonlySet<string> => new Set(queuedIn(queue).keys())), Effect.orElseSucceed((): ReadonlySet<string> => new Set()))
       const place = config.place ?? currentPlace()
       const roots = new Map<string, IdleRootState>()
       // One decision at a time: an idle hook and a draft's end may race for one root.
@@ -1268,8 +1240,8 @@ export const idleLayer = (config: Pick<Config, "place" | "now">) =>
           // ledger says nothing of that; the outcome names it.
           const started = yield* Effect.result(steps.units(sessionID))
           if (Result.isFailure(started)) return notNudged({ why: "ledger unread", detail: started.failure.reason })
-          const units = resting ? { moving: [], accepted: [] } : unitsOf(yield* runs.list, started.success)
-          const gathered = units.moving.length === 0 && units.accepted.length === 0 ? NO_HOLDS : yield* holds.of(sessionID)
+          const units = resting ? { moving: [], handedBack: [] } : unitsOf(yield* runs.list, started.success, yield* queued)
+          const gathered = units.moving.length === 0 && units.handedBack.length === 0 ? NO_HOLDS : yield* holds.of(sessionID)
           const decided = yield* apply(sessionID, Nudge.make({ ...units, holds: gathered, resting })).pipe(Effect.result)
           if (decided._tag === "Failure") return notNudged(decided.failure)
           const nudged = decided.success.events.find((event) => event._tag === "Nudged")
@@ -1327,18 +1299,13 @@ export const idleLayer = (config: Pick<Config, "place" | "now">) =>
     }),
   )
 
-// ── A verifier's verdict (fleet.ts) ──
+// ── The fleet target of a landed batch (fleet.ts) ──
 
 export class Verdicts extends Context.Service<
   Verdicts,
   {
     /**
-     * Kept on session idle for hook wiring: under verify-before-land, a verifier's verdict does NOT publish the fleet
-     * target (the candidate commit is not on origin yet). Publishing happens at `land` via `publish`.
-     */
-    readonly handBack: (sessionID: string) => Effect.Effect<void>
-    /**
-     * Records the fleet target after `orchestrate land` pushes a verified commit to origin, once per (batch, pushed
+     * Records the fleet target once a batch's run pushed its commit to origin, once per (batch, pushed
      * commit), from the batch's brief on the ledger (its `run`'s document named for it), else the batch file beside
      * `report` (a batch an orchestrator wrote as a file). What that did is logged, and a refusal goes to the run's event
      * log and to the root's context.
@@ -1396,7 +1363,7 @@ export const verdictLayer = Layer.effect(
       yield* told(input.root, input.batch, input.run, outcome)
     }, one.withPermits(1))
 
-    return { handBack: () => Effect.void, publish }
+    return { publish }
   }),
 )
 
