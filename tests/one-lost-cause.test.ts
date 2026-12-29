@@ -90,7 +90,7 @@ describe.skipIf(!forkRuns)("sessions whose cells a server's end lost, on a model
         const turns = Object.fromEntries(yield* Effect.forEach([...roots, ...cut, later, ...kids], ({ mark }) => Effect.map(told(mark), (requests) => [mark, requests] as const)))
         // The host tells a cut session no shell of a call before its newest answer: there the letter alone tells both.
         // A host that lists no notices leaves the letter to wait whether one comes: a cut call's then has a turn more, as before.
-        const waited = (turn: readonly [number, number]) => Array.from({ length: Number(!says) }, () => turn)
+        const waited = (turn: [number, number]) => Array.from({ length: Number(!says) }, () => turn)
         expect(turns).toEqual({ "OPEN AWAITS:": [[1, 1]], "OPEN WAITS:": [[1, 1]], "CUT AWAITS:": [...waited([0, 1]), [1, 1]], "CUT WAITS:": [[1, 1]], "LATER AWAITS:": [[1, 0]], "KID AWAITS:": [...waited([0, 0]), [1, 0]], "KID WAITS:": [[1, 1]] })
         expect((yield* since(idle.mark)).length).toBe(Number(!says))
         for (const { id, mark } of [woken, resumed]) {
