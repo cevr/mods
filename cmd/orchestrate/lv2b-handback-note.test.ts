@@ -6,6 +6,7 @@ import { Context, Effect, Layer, Option, Predicate } from "effect"
 import { expect, it } from "effect-bun-test"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import { platform as ownPlatform } from "@dotfiles/opencode-orchestrate/node/platform"
+import { PROGRESS } from "@dotfiles/opencode-orchestrate/opencode/progress-line"
 import { requestName } from "@dotfiles/opencode-orchestrate/run-docs"
 import { LedgerStore } from "@dotfiles/opencode-orchestrate/service"
 import { laneNote } from "@dotfiles/opencode-orchestrate/tools"
@@ -20,7 +21,7 @@ const UNIT = "unit-note"
 /** The orchestrate notes a session holds, delivered or waiting, and whether each still waits. */
 const notesIn = (session: { readonly inbox: ReadonlyArray<{ readonly type: string; readonly text?: string; readonly metadata?: unknown }>; readonly messages: ReadonlyArray<{ readonly type: string; readonly text?: string; readonly metadata?: unknown }> }) =>
   [...session.inbox.map((item) => ({ item, waiting: true })), ...session.messages.map((item) => ({ item, waiting: false }))].filter(
-    ({ item }) => item.type === "synthetic" && Predicate.isObject(item.metadata) && "source" in item.metadata && item.metadata.source === "orchestrate",
+    ({ item }) => item.type === "synthetic" && Predicate.isObject(item.metadata) && "state" in item.metadata && item.metadata.state === PROGRESS,
   )
 
 describe("LV-2b hand-back note", () => {

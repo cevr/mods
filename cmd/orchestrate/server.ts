@@ -208,6 +208,7 @@ import * as ModelsLive from "@dotfiles/opencode-orchestrate/opencode/models"
 import * as PoolPaceLive from "@dotfiles/opencode-orchestrate/opencode/pool-pace"
 import * as RunsLive from "@dotfiles/opencode-orchestrate/opencode/runs"
 import * as SessionsLive from "@dotfiles/opencode-orchestrate/opencode/sessions"
+import { progressLine } from "@dotfiles/opencode-orchestrate/opencode/progress-line"
 import * as SteerLive from "@dotfiles/opencode-orchestrate/opencode/steer"
 import * as Tools from "@dotfiles/opencode-orchestrate/tools"
 import { KERNEL_TIME, TimeAnswer, UNWELL_SHARE } from "@dotfiles/opencode-kernel/cell-time"
@@ -2483,8 +2484,9 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           const rows = yield* unitRows.take
           if (rows.length === 0) return
           const line = unitRowsLine(rows)
-          const record = yield* buildUnitRowsRecord(target, `unit.rows:${from}:${rows.map((row) => `${row.run}/${row.id}@${row.updatedAt}`).join(",")}`, rows, sequencer.next)
-          yield* synthetic(ctx)({ sessionID: target, text: line, description: `orchestrate · ${line}`, metadata: withRecords({ source: "orchestrate" }, [record]), delivery: "steer", resume: false })
+          const id = `unit.rows:${from}:${rows.map((row) => `${row.run}/${row.id}@${row.updatedAt}`).join(",")}`
+          const record = yield* buildUnitRowsRecord(target, id, rows, sequencer.next)
+          yield* synthetic(ctx)(progressLine({ sessionID: target, text: line, id, metadata: withRecords({}, [record]) }))
         }).pipe(Effect.catchCause((cause) => Effect.logWarning("orchestrate: the unit rows the ledger wrote were not noted", { target, from, cause })))
 
       /**
