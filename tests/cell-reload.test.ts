@@ -1,7 +1,7 @@
 // @reads cmd/*
 // The law of a plugins reload under a cell that runs on past its turn and waits on a shell: the session is told the end
 // of that shell and of every other it runs beside it once, its exit and its output, by the lost cell's letter or by the
-// host's own notice, and the letter says which. The reload comes while another session's turn runs, which keeps the old
+// host's own notice, and the letter says which. (A turn that starts before that end: tests/lost-cell-next-turn.test.ts.) The reload comes while another session's turn runs, which keeps the old
 // plugins until it ends, or with no turn running. Each shell ends when the test opens its gate, a named pipe it reads.
 // One table of cells, each engine a column, one reload for them all. The fork runs from source on a scripted model
 // (cell-world.ts); the model of it is mods/wake/ShellEndTold.tla. (A server that goes is tests/shell-restart.test.ts, a

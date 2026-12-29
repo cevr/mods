@@ -105,8 +105,8 @@ const lingering = Effect.gen(function* () {
   const first = yield* instance("srv_1")
   yield* first.open({ id: "c1", sessionID: SES, kind: "call", tool: Option.some("continuation"), startedAt: ASKED, line: 1, lines: 2, call: "tools.shell" })
   yield* first.waitsOn({ shell: SHELL, sessionID: SES, command: "make", pid: 7, created: ASKED })
-  const start = Effect.flatMap(instance("srv_2"), (next) => next.start)
-  return { start, shellGoes: Effect.sync(() => alive.delete(7)), serverGoes: Effect.sync(() => running.delete("srv_1")), wakes: () => (sessions.inboxes.get(SES) ?? []).filter(({ resume }) => resume).length }
+  const start = Effect.tap(instance("srv_2"), (next) => next.start)
+  return { start, shellGoes: Effect.sync(() => alive.delete(7)), serverGoes: Effect.sync(() => running.delete("srv_1")), letters: () => (sessions.inboxes.get(SES) ?? []).map(({ letter }) => letter.text), wakes: () => (sessions.inboxes.get(SES) ?? []).filter(({ resume }) => resume).length }
 })
 
 describe("a waiting session whose awaited work ends with no event to tell it", () => {
@@ -122,6 +122,20 @@ describe("a waiting session whose awaited work ends with no event to tell it", (
       expect(wakes()).toBe(1)
       yield* TestClock.adjust("1 hour")
       expect(wakes()).toBe(1)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("hears of the loss in a turn that starts while the shell still runs, and no more once it ends", () =>
+    Effect.gen(function* () {
+      const { start, shellGoes, serverGoes, letters } = yield* lingering
+      yield* serverGoes
+      const next = yield* start
+      yield* next.began(SES)
+      expect(letters()).toHaveLength(1)
+      expect(letters()[0]).toContain("the shell still ran when this was written, and no record of its end exists yet")
+      yield* shellGoes
+      yield* TestClock.adjust("1 hour")
+      expect(letters()).toHaveLength(1)
     }).pipe(Effect.scoped),
   )
 

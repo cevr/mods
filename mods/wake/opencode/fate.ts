@@ -17,6 +17,9 @@
 // - No notice by then: the shell tool's `check`, which takes no end on itself, says the exit and the last output of a
 //   shell the host still keeps. Of one it lost, only the output file is left, and the letter says no more than that this
 //   found no end: a notice the host does not list may still tell it.
+// - The shell still runs as a turn starts: the letter goes in that turn all the same, and says so. A notice that is there
+//   already is named as above; else the letter names the shell while the host keeps it (`check` says it runs), or says
+//   that no record of its end exists yet, once the server and the daemon that ran it are gone.
 import { Agent, type Plugin, Tool } from "@opencode/plugin/effect"
 import { Array as Arr, Effect, Option, Schema } from "effect"
 import { SHELL } from "../ends.ts"
@@ -81,6 +84,10 @@ export const endedOf = <A>(output: A): Option.Option<ShellFate> =>
     }),
   )
 
+/** What `check` shows of a shell the host still runs; none once it ended, or for an answer that is no handle. */
+export const runningOf = <A>(output: A, shell: string): Option.Option<ShellFate> =>
+  Option.map(Option.filter(decodeChecked(output), ({ state }) => state === "running"), (seen) => ShellFate.cases.Running.make({ shell, output: lastOf(seen.output) }))
+
 export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStanding, tail: (file: string, bytes: number) => Effect.Effect<string>) => {
   type Context = Parameters<Effect.Success<ReturnType<typeof ctx.tool.list>>[number]["execute"]>[1]
 
@@ -98,10 +105,11 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStandin
         progress: () => Effect.void,
         tool: { call: (name) => Effect.fail(new Tool.Error({ message: `wake: a shell's check cannot call ${name}` })) },
       }
-      return endedOf((yield* found.value.execute({ action: "check", id: shell, lines: LINES }, context)).output)
+      const { output } = yield* found.value.execute({ action: "check", id: shell, lines: LINES }, context)
+      return Option.orElse(endedOf(output), () => runningOf(output, shell))
     }).pipe(Effect.catchCause(() => Effect.succeed(Option.none<ShellFate>())))
 
-  return (session: string, shell: Process, asked: Asked): Effect.Effect<Option.Option<ShellFate>> =>
+  return (session: string, shell: Process, asked: Asked, runs: boolean): Effect.Effect<Option.Option<ShellFate>> =>
     Effect.gen(function* () {
       const messages: ReadonlyArray<Read> = yield* ctx.session.context({ sessionID: SessionID.make(session) }).pipe(Effect.catchCause(() => Effect.succeed([])))
       const listed = Option.flatMap(yield* awaited(session), ({ notices }) => Option.fromUndefinedOr(notices))
@@ -112,10 +120,14 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStandin
         started: asked === "restarted" && !inboxes.has(session),
       })
       if (noticed) return Option.some(ShellFate.cases.Noticed.make({}))
+      // The host makes no notice of a shell it still runs: what it lists is not asked then.
+      const checked = yield* check(session, shell.shell)
+      if (runs && Option.exists(checked, ShellFate.guards.Running)) return checked
       if (asked !== "later" && Option.isNone(listed)) return Option.none()
-      const ended = yield* check(session, shell.shell)
+      const ended = Option.filter(checked, ShellFate.guards.Ended)
       if (Option.isSome(ended)) return ended
       const output = yield* Option.match(Option.fromUndefinedOr(shell.file), { onNone: () => Effect.succeed(""), onSome: (file) => tail(file, TAIL_BYTES) })
+      if (runs) return Option.some(ShellFate.cases.Running.make({ output: lastOf(output) }))
       return Option.some(ShellFate.cases.Unknown.make({ output: lastOf(output) }))
     })
 }

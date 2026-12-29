@@ -92,12 +92,14 @@ export type Process = typeof Process.Type
 /**
  * What became of the shell a lost cell waited on, as its letter says it. `Noticed`: the host's own notice of that shell
  * tells it. `Ended`: the host knows its end and tells it nobody, so the letter does. `Unknown`: no one saw it end.
+ * `Running`: it had not ended as the letter went, in a turn that started; `shell`: its id, while the host still keeps it.
  * `output`: the last lines it wrote.
  */
 export const ShellFate = Schema.TaggedUnion({
   Noticed: {},
   Ended: { exit: Schema.optionalKey(Schema.Number), signal: Schema.optionalKey(Schema.String), output: Schema.String },
   Unknown: { output: Schema.String },
+  Running: { shell: Schema.optionalKey(Schema.String), output: Schema.String },
 })
 export type ShellFate = typeof ShellFate.Type
 
@@ -1008,13 +1010,18 @@ const fateWords = (told: Told): string =>
           onNone: () => Option.match(Option.fromUndefinedOr(signal), { onSome: (name) => `; the shell was ended by ${name}`, onNone: () => "; the shell was stopped" }),
         }),
       Unknown: () => "; no record of how the shell ended was found",
+      Running: ({ shell }) =>
+        Option.match(Option.fromUndefinedOr(shell), {
+          onNone: () => "; the shell still ran when this was written, and no record of its end exists yet",
+          onSome: (id) => `; the shell still runs as ${id}: its \`check\` or \`wait\` tells its end`,
+        }),
     }),
   })
 
 /** The last lines that shell wrote, below its cell's entry; nothing when there are none, or the host's notice has them. */
 const fateOutput = (told: Told): string =>
   Option.match(
-    Option.filter(Option.flatMap(Option.fromUndefinedOr(told.fate), ShellFate.match({ Noticed: () => Option.none<string>(), Ended: ({ output }) => Option.some(output), Unknown: ({ output }) => Option.some(output) })), (output) => output.trim() !== ""),
+    Option.filter(Option.flatMap(Option.fromUndefinedOr(told.fate), ShellFate.match({ Noticed: () => Option.none<string>(), Ended: ({ output }) => Option.some(output), Unknown: ({ output }) => Option.some(output), Running: ({ output }) => Option.some(output) })), (output) => output.trim() !== ""),
     { onNone: () => "", onSome: (output) => `\n  The shell's last output:\n${output.trimEnd().replace(/^(?=.)/gm, "    ")}` },
   )
 

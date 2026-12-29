@@ -25,7 +25,7 @@ import { JobExit, type JobRecord, JobSpec, type Launched, NEVER_STARTED, type Ru
 import { type Exec } from "../cron/backstop.ts"
 import { JobRefused, Runner } from "../service.ts"
 import { Delivery, isJobID, LaunchClaim, type Retired, RunnerClaim, type Slot } from "../job-event.ts"
-import { type Barrier, type Disk, FILES, type JobFile, NODE_DISK, openDir, processStart, removeDurable, RootHandoff, sealDirectory, SELF, writeAtomic, writeDurable } from "./supervise.ts"
+import { type Barrier, type Disk, FILES, type JobFile, NODE_DISK, openDir, processStart, ranOf, removeDurable, RootHandoff, sealDirectory, SELF, writeAtomic, writeDurable } from "./supervise.ts"
 
 export interface Config {
   /** Where each job's directory is kept. */
@@ -86,6 +86,32 @@ export const serverRuns = (id: string, start: (pid: number) => Option.Option<str
   if (at < 1 || !Number.isSafeInteger(pid) || pid < 2) return true
   const started = id.slice(at + 1)
   return claimed({ pid, startedAt: 0, ...Option.match(Option.liftPredicate(started, (each) => each !== ""), { onNone: () => ({}), onSome: (each) => ({ start: each }) }) }, start)
+}
+
+/** The pid and the start a `serverHere` names; a start not recorded, or not a time, is never before another. */
+const identityOf = (id: string) => {
+  const at = id.indexOf("@")
+  return { pid: Number(id.slice(0, at)), started: Date.parse(id.slice(at + 1)) }
+}
+
+/** The host's managed server, by its command line: it alone registers itself, and resumes every session as it starts. */
+const MANAGED = / serve (?:.* )?--service(?: |$)/
+
+/** The command line of `pid`; none when `ps` could not say. */
+const commandOf = (pid: number): Option.Option<string> =>
+  ranOf(["/bin/ps", "-ww", "-o", "command=", "-p", String(pid)], { LC_ALL: "C" }).pipe(
+    Option.filter((ran) => ran.exitCode === 0),
+    Option.map((ran) => ran.stdout.toString().trim()),
+  )
+
+/**
+ * Whether the server `here` took over from the server `id`, though that one may still run: both are the host's managed
+ * server, of which there is one at a time, and `here` started later. The host resumes the sessions of the one before on
+ * that ground alone. A server started any other way is a peer, which nothing replaces.
+ */
+export const serverReplaced = (id: string, here: string, command: (pid: number) => Option.Option<string> = commandOf): boolean => {
+  const [before, now] = [identityOf(id), identityOf(here)]
+  return before.started < now.started && [before, now].every(({ pid }) => Option.exists(command(pid), (line) => MANAGED.test(line)))
 }
 
 /** The run the files of `dir` record. */

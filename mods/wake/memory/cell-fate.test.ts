@@ -5,13 +5,13 @@ import { Context, Effect, Layer, Option } from "effect"
 import { it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import * as Handles from "../handle.ts"
-import { endedOf, isNoticed, isTold, wasIdle } from "../opencode/fate.ts"
+import { endedOf, isNoticed, isTold, runningOf, wasIdle } from "../opencode/fate.ts"
 import { layer, NOTICE_MS, Registry } from "../registry.ts"
 import * as MemoryCourier from "./courier.ts"
 import * as MemoryStore from "./store.ts"
 
 const SES = "ses_a"
-const { Ended, Noticed, Unknown } = Handles.ShellFate.cases
+const { Ended, Noticed, Running, Unknown } = Handles.ShellFate.cases
 
 /** The next instance after a server was killed under a cell that awaited a shell, which is over. `starting`, `later`: what the host shows as a turn starts, and once its time is up. `answers`: the shell ended and its call answered before the server went. */
 const world = (starting: Option.Option<Handles.ShellFate>, later: Handles.ShellFate, answers = false) =>
@@ -104,6 +104,8 @@ describe("what the host shows of a shell", () => {
       const [said, idle, restart] = [{ type: "assistant" }, { type: "idle" }, { type: "synthetic", metadata: { notice: "restart" } }]
       expect([wasIdle([said, idle]), wasIdle([idle, said, restart]), wasIdle([])]).toEqual([true, false, false])
       expect(endedOf({ state: "running", output: "a" })).toEqual(Option.none())
+      expect(runningOf({ state: "running", output: "a\n" }, "sh_1")).toEqual(Option.some(Running.make({ shell: "sh_1", output: "a" })))
+      expect(runningOf({ state: "exited", exitCode: 5, output: "a" }, "sh_1")).toEqual(Option.none())
       expect(endedOf({ state: "exited", exitCode: 5, output: "a\n" })).toEqual(Option.some(Ended.make({ exit: 5, output: "a" })))
     }),
   )

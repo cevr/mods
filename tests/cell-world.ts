@@ -166,11 +166,12 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
     expect(started).toMatchObject({ code: 0 })
     const service = yield* Effect.promise(() => ready(serviceFile, () => `the service (${started.err.slice(-500)})`))
     const module = yield* Effect.promise((): Promise<ClientModule> => import(externalInput(`${fork}/packages/client/src/promise/index.ts`)))
-    const client = module.OpenCode.make({ baseUrl: service.url, headers: authorization(service) })
+    const clientOf = (at: Service) => module.OpenCode.make({ baseUrl: at.url, headers: authorization(at) })
+    let client = clientOf(service)
     const heard: Array<unknown> = []
     const scope = yield* Effect.scope
     /** Hears the events of the server that runs now, until it goes. */
-    const hear = Stream.fromAsyncIterable(client.event.subscribe(), (cause) => cause).pipe(
+    const hear = Stream.suspend(() => Stream.fromAsyncIterable(client.event.subscribe(), (cause) => cause)).pipe(
       Stream.runForEach((event) => Effect.andThen(Effect.sync(() => heard.push(event)), changed)),
       Effect.ignoreCause,
       Effect.forkIn(scope),
@@ -178,6 +179,21 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
     yield* hear
     /** The CLI; a server it started is heard too. */
     const cli = (...args: ReadonlyArray<string>) => Effect.tap(opencode(...args), () => Effect.when(hear, Effect.sync(() => args[1] === "start" || args[1] === "restart")))
+    /**
+     * The next server, on a port of its own, starts while the first still runs: frozen, so it outlasts every turn the next
+     * one starts, until `gone` ends it. The helpers here ask the next one from then on, as its `client` does.
+     */
+    const overlapped = Effect.gen(function* () {
+      const old = yield* pidOf(service)
+      const gone = Effect.ignore(Effect.try(() => process.kill(old, "SIGKILL")))
+      yield* Effect.acquireRelease(Effect.sync(() => process.kill(old, "SIGSTOP")), () => gone)
+      yield* Effect.orDie(fs.remove(scratchInput(serviceFile)))
+      expect(yield* opencode("service", "set", "port", String(freePort()))).toMatchObject({ code: 0 })
+      expect(yield* opencode("service", "start")).toMatchObject({ code: 0 })
+      client = clientOf(yield* Effect.promise(() => ready(serviceFile, () => "the next service")))
+      yield* hear
+      return { client, gone }
+    })
     /** The child whose turn ended with its cell running, once the parent has the host's notice of it. */
     const waitingChild = (parent: string) =>
       until(
@@ -204,7 +220,7 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
     /** Until none of the session's cells runs: each row says its end, or went as its letter reached the session. */
     const ended = (sessionID: string) =>
       until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.every(({ state }) => state !== "Open")), "a cell still runs", 60_000)
-    return { work, opencode: cli, client, service, taken: sim.taken, heard, waitingChild, lettered, over, ended, notify }
+    return { work, opencode: cli, client, overlapped, service, taken: sim.taken, heard, waitingChild, lettered, over, ended, notify }
   })
 
 const Info = Schema.Struct({ pid: Schema.Number })

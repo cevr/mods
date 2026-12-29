@@ -14,7 +14,8 @@
 // - Ownership (H4): each handle names the instance that runs its work, `<server id>/<location>/<epoch>`.
 //   This instance's own end retires its open calls (`lost`); at its start, and when a session's handles
 //   are read, it retires every other owner proven dead: the same server and location at an earlier
-//   epoch, or a server that no longer runs. Nothing else retires a call, and no timer does.
+//   epoch, or a server that no longer runs, or that this one took over from (`Config.live`). Nothing else retires a call,
+//   and no timer does.
 // - A call's value is kept in this instance's memory only (at most VALUE_BYTES each and SESSION_BYTES
 //   per session; past that it reads `Unavailable`), never in the store (a running cell's is, below). Its letter carries it when its JSON is
 //   at most VALUE_CHARS (handle.ts), else says how long it is and how to read it; a running cell's, whole.
@@ -63,10 +64,11 @@ export interface Config {
   /** What the host says of whether the session's work is open. None, or left out: it cannot say, and a loss wakes its session. */
   readonly awaited?: (session: string) => Effect.Effect<Option.Option<Standing>>
   /**
-   * What became of the ended shell a lost cell of `session` waited on (`Asked`: when this asks). None: not to be said yet.
-   * Left out: the host's notice of it is in the turn that starts, and past that nothing is known.
+   * What became of the shell a lost cell of `session` waited on (`Asked`: when this asks; `runs`: its process is still
+   * there, which is asked of as a turn starts only). None: not to be said yet. Left out: the host's notice of an ended
+   * one is in the turn that starts, and past that nothing is known.
    */
-  readonly fate?: (session: string, shell: Handles.Process, asked: Asked) => Effect.Effect<Option.Option<Handles.ShellFate>>
+  readonly fate?: (session: string, shell: Handles.Process, asked: Asked, runs: boolean) => Effect.Effect<Option.Option<Handles.ShellFate>>
   /** The host's processes: how a recorded pid is found again, and how its group is signalled. None: nothing is ever found alive. */
   readonly processes?: Processes
 }
@@ -245,7 +247,8 @@ export const layer = (config: Config) =>
       const lost = config.lost ?? (() => Effect.void)
       const fateOf =
         config.fate ??
-        ((_session: string, _shell: Handles.Process, asked: Asked) => {
+        ((_session: string, _shell: Handles.Process, asked: Asked, runs: boolean) => {
+          if (runs) return Effect.succeedSome(Handles.ShellFate.cases.Running.make({ output: "" }))
           if (asked !== "later") return Effect.succeedSome(Handles.ShellFate.cases.Noticed.make({}))
           return Effect.succeedSome(Handles.ShellFate.cases.Unknown.make({ output: "" }))
         })
@@ -513,14 +516,19 @@ export const layer = (config: Config) =>
 
       const runs = (shell: Handles.Process) => Effect.map(processes.find(shell.pid), Option.exists(({ start }) => start === shell.start))
 
-      /** Let go the letters of lost cells whose shell runs no more, each with what became of it (`within`: only the session's, whose turn starts); the sessions they are due in. */
+      /**
+       * Let go the letters of lost cells whose shell runs no more, each with what became of it; the sessions they are due
+       * in. `within`: only the session's, whose turn starts, and there a shell that still runs holds no letter back: told
+       * once it ends, the loss would be a turn more for the cause that started this one, or a prompt late.
+       */
       const releaseShells = (within: Option.Option<string>) =>
         Effect.gen(function* () {
           const due = new Set<string>()
           for (const { id, session, owner, shell } of Handles.shellWaits(yield* current, within)) {
-            if (yield* runs(shell)) continue
+            const running = yield* runs(shell)
+            if (running && Option.isNone(within)) continue
             // Not to be said yet: `releaseLater` says it.
-            for (const fate of Option.toArray(yield* fateOf(session, shell, askedOf(owner, within)))) {
+            for (const fate of Option.toArray(yield* fateOf(session, shell, askedOf(owner, within), running))) {
               yield* transact(Handles.Await.make({ id, fate }))
               due.add(session)
             }
@@ -541,7 +549,7 @@ export const layer = (config: Config) =>
       let following = false
       /**
        * Two ends come with no event this instance is sure to hear: that of a shell a lost cell waited on, which its server
-       * left running and this host may not watch, and that of the server before this one, still going as this one started.
+       * left running and this host may not watch, and that of a server still going as this one started, which may be ending.
        * A session that waits on either would never be woken, so their processes are looked at again, ever later, until
        * no lost cell waits on a shell. A server that outlasts the looks up to LOOK_MS is a peer, which tells its own calls.
        */

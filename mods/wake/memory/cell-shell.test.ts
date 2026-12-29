@@ -46,11 +46,23 @@ const world = (input: { readonly waits: boolean; readonly queued?: boolean }) =>
   })
 
 describe("a lost cell that awaited a shell", () => {
-  it.effect("says nothing while the shell runs, then joins the turn the host's notice of its end starts, once", () =>
+  it.effect("goes with a turn that starts while the shell runs, and says nothing of its end after", () =>
     Effect.gen(function* () {
       const { next, letters, exit } = yield* world({ waits: true })
       yield* TestClock.adjust(NOTICE_MS * 4)
       yield* next.began(SES)
+      expect(letters()).toEqual([{ lost: true, joins: true }])
+      yield* exit
+      yield* next.began(SES)
+      yield* TestClock.adjust(NOTICE_MS * 4)
+      expect(letters()).toHaveLength(1)
+    }).pipe(Effect.scoped),
+  )
+
+  it.effect("says nothing while the shell runs and no turn starts, then joins the turn the host's notice of its end starts, once", () =>
+    Effect.gen(function* () {
+      const { next, letters, exit } = yield* world({ waits: true })
+      yield* TestClock.adjust(NOTICE_MS * 4)
       expect(letters()).toEqual([])
       yield* exit
       yield* next.began(SES)

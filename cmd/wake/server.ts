@@ -387,7 +387,8 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
           Registry.layer({
             server: server.id,
             location: ctx.location.directory,
-            live: server.live,
+            // The server this one took over from has no session left, however long it still runs.
+            live: (id) => Effect.sync(() => ProcessRunner.serverRuns(id) && !ProcessRunner.serverReplaced(id, server.id)),
             queued: inboxes.queued,
             held: (session) => held.holding.has(session),
             busy: held.busy(OpenCodeCourier.busyOf(ctx)),
