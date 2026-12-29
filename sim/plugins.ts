@@ -26,7 +26,7 @@ import * as MemoryRunner from "@dotfiles/opencode-wake/memory/runner"
 import * as OpenCodeCourier from "@dotfiles/opencode-wake/opencode/courier"
 import * as OpenCodeOpener from "@dotfiles/opencode-wake/opencode/opener"
 import * as OpenCodeStore from "@dotfiles/opencode-wake/opencode/store"
-import { Checks } from "@dotfiles/opencode-wake/service"
+import { Checks, ServerProcess } from "@dotfiles/opencode-wake/service"
 import type { CallLine } from "@dotfiles/opencode-orchestrate/call-line"
 import * as CodexAdmissionTest from "@dotfiles/opencode-orchestrate/memory/codex-admission"
 import * as FleetTest from "@dotfiles/opencode-orchestrate/memory/fleet"
@@ -88,6 +88,8 @@ export const wake = (world: World, runner: MemoryRunner.MemoryRunner = MemoryRun
       // No OS jobs from a simulation, whatever the options say.
       backstopOf({ ...options, backstop: "off" }),
       MemoryRunner.layer(runner),
+      // The host's service, started as the world was: every copy, over a restart too, has this one process's id.
+      Layer.succeed(ServerProcess, ServerProcess.of({ self: { managed: true, started: world.start } })),
     ),
   )
 }

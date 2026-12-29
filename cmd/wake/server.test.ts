@@ -19,6 +19,7 @@ import * as MemoryCourier from "@dotfiles/opencode-wake/memory/courier"
 import * as MemoryOpener from "@dotfiles/opencode-wake/memory/opener"
 import * as MemoryRunner from "@dotfiles/opencode-wake/memory/runner"
 import * as MemoryStore from "@dotfiles/opencode-wake/memory/store"
+import { ServerProcess } from "@dotfiles/opencode-wake/service"
 import { Armed, Board, Cancelled, Due, Killed, Pending, WAKES } from "@dotfiles/opencode-wake/wake"
 import { waitUntil } from "../../tests/wait.ts"
 import { AUTOMATION_IDS } from "@dotfiles/opencode-wake/automations"
@@ -199,6 +200,7 @@ const start = (
         MemoryBackstop.layer(doubles.jobs),
         MemoryOpener.layer(doubles.opener),
         MemoryRunner.layer(doubles.runner),
+        Layer.succeed(ServerProcess, ServerProcess.of({ self: { managed: true, started: 1 } })),
       ),
     ).effect(host)
     yield* settle()

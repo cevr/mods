@@ -53,7 +53,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import * as BunStdio from "@effect/platform-bun/BunStdio"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Clock, Context, Deferred, Effect, type FileSystem, Layer, Option, Ref, Schema, Stdio, Stream, Struct } from "effect"
+import { Clock, Context, Deferred, Effect, type FileSystem, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
 import { AUTOMATION_IDS } from "@dotfiles/opencode-wake/automations"
 import * as CronBackstop from "@dotfiles/opencode-wake/cron/backstop"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
@@ -78,7 +78,7 @@ import * as ProcessRunner from "@dotfiles/opencode-wake/process/runner"
 import { sessionHost } from "@dotfiles/opencode-wake/process/session-host"
 import { type Env, type SessionHost, withSession } from "@dotfiles/opencode-wake/session-env"
 import { type Latched, LatchAsk } from "@dotfiles/opencode-wake/latch"
-import { type Backstop, Changes, type Checks, Courier, type Opener, Runner, type WakeStore } from "@dotfiles/opencode-wake/service"
+import { type Backstop, Changes, type Checks, Courier, type Opener, Runner, ServerProcess, type WakeStore } from "@dotfiles/opencode-wake/service"
 import type { JobRecord } from "@dotfiles/opencode-wake/job"
 import type { Letter } from "@dotfiles/opencode-wake/message"
 import { tail } from "../../mods/kernel/filestore/files.ts"
@@ -128,7 +128,7 @@ export const Options = Schema.Struct({
 export type Options = typeof Options.Type
 
 /** What the wakes run on. */
-export type Externals = WakeStore | Courier | Checks | Backstop | Opener | Runner
+export type Externals = WakeStore | Courier | Checks | Backstop | Opener | Runner | ServerProcess
 
 /** The OS job's script, beside this file; a job's entry file names it through the share's `current.plugins` when it is in a build's tree (`CronBackstop.stableScript`). */
 export const SCRIPT = fileURLToPath(new URL("./backstop.ts", import.meta.url))
@@ -187,7 +187,7 @@ export const backstopOf = (options: Options, env: Readonly<Record<string, string
   })
 }
 
-/** The live externals: the plugin's storage, the session inbox, owned checks, orchestrate's opener, the backstop the options pick, and job processes. */
+/** The live externals: the plugin's storage, the session inbox, owned checks, orchestrate's opener, the backstop the options pick, job processes, and the process this runs in. */
 export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Externals, never, FileSystem.FileSystem> =>
   Layer.mergeAll(
     OpenCodeStore.fromContext(ctx),
@@ -196,6 +196,7 @@ export const live = (ctx: Plugin.Context, options: Options): Layer.Layer<Externa
     OpenCodeOpener.fromContext(ctx),
     backstopOf(options),
     runnerOf(options),
+    ProcessRunner.serverLayer.pipe(Layer.provide(BunStdio.layer)),
   )
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }] })
@@ -348,7 +349,6 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       const announce = yield* Ref.make<(sessionID: string) => Effect.Effect<void>>(() => Effect.void)
       const changes = Layer.succeed(Changes, { changed: (sessionID) => Effect.flatMap(Ref.get(announce), (emit) => emit(sessionID)) })
       const server = { id: ProcessRunner.serverHere(), live: (id: string) => Effect.sync(() => ProcessRunner.serverRuns(id)) }
-      const self = ProcessRunner.serverSelf(yield* Context.get(yield* Layer.build(BunStdio.layer), Stdio.Stdio).args)
       const cancelledTo = yield* Ref.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>(() => Effect.void)
       /** Tells the event once the RPC is registered. */
       const lostTo = yield* Deferred.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>()
@@ -390,7 +390,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             server: server.id,
             location: ctx.location.directory,
             live: server.live,
-            self,
+            self: Context.get(builtExternals, ServerProcess).self,
             queued: inboxes.queued,
             held: (session) => held.holding.has(session),
             busy: held.busy(OpenCodeCourier.busyOf(ctx)),

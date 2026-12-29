@@ -33,6 +33,9 @@ export class BackstopRefused extends Schema.TaggedError<BackstopRefused>()("Back
 export const ServerRecord = Schema.Struct({ managed: Schema.Boolean, started: Schema.Finite })
 export type ServerRecord = typeof ServerRecord.Type
 
+/** The process this server is: `self` is what it says of itself, the same for as long as it runs. */
+export class ServerProcess extends Context.Service<ServerProcess, { readonly self: ServerRecord }>()("dotfiles-opencode/wake/ServerProcess") {}
+
 /** Whether the server `here` took over from the one `before`, which may still run. One that said nothing of itself is a peer: nothing replaces it, and it replaces none. */
 export const replaced = (before: Option.Option<ServerRecord>, here: Option.Option<ServerRecord>): boolean =>
   Option.exists(Option.all([before, here]), ([then, now]) => then.managed && now.managed && then.started < now.started)
