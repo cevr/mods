@@ -7,6 +7,7 @@ import { HttpClient, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcessSpawner } from "effect/process"
 import { forkLaunch } from "../testbeds/gamut/gamut.ts"
 import { HANDLES } from "../mods/wake/handle.ts"
+import { WAKES } from "../mods/wake/wake.ts"
 import { externalInput, matchingInput, scratchInput } from "./read-path.ts"
 import { ENV, listen, runForkService } from "./reconnect/host.ts"
 import { freePort, ready, type Service } from "./service.ts"
@@ -65,7 +66,10 @@ interface Client {
   readonly event: { readonly subscribe: () => AsyncIterable<unknown> }
   /** Reloads every open location's plugins, as a save of the config does. */
   readonly location: { readonly reload: () => Promise<void> }
-  readonly rpc: (rpc: typeof HANDLES) => Readonly<Record<"list" | "stopped", (input: { sessionID: string }, options: { location: { directory: string } }) => Promise<Schema.Json>>>
+  readonly rpc: {
+    (rpc: typeof HANDLES): Readonly<Record<"list" | "stopped", (input: { sessionID: string }, options: { location: { directory: string } }) => Promise<Schema.Json>>>
+    (rpc: typeof WAKES): { readonly set: (input: Schema.JsonObject, options: { location: { directory: string } }) => Promise<Schema.Json> }
+  }
 }
 interface ClientModule {
   readonly OpenCode: { readonly make: (options: { baseUrl: string; headers: { readonly authorization: string } }) => Client }
@@ -189,10 +193,13 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
       until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.length === 0), "a cell's letter is still owed", ms).pipe(
         Effect.andThen(Effect.promise(() => client.experimental.session.wait({ sessionID }))),
       )
+    /** Leave the session a notice, as the pool leaves its sign-in alarm at a server's start (mods/pool/sign-in-page.ts `wakeNotifyAsk`). */
+    const notify = (sessionID: string, note: string) =>
+      Effect.promise(() => client.rpc(WAKES).set({ sessionID, wake: { mode: "notify", afterSeconds: 0, note } }, { location: { directory: work } }))
     /** Until none of the session's cells runs: each row says its end, or went as its letter reached the session. */
     const ended = (sessionID: string) =>
       until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.every(({ state }) => state !== "Open")), "a cell still runs", 60_000)
-    return { work, opencode: cli, client, service, taken: sim.taken, waitingChild, over, ended }
+    return { work, opencode: cli, client, service, taken: sim.taken, waitingChild, over, ended, notify }
   })
 
 const Info = Schema.Struct({ pid: Schema.Number })

@@ -23,10 +23,12 @@ interface Host {
   readonly wakes: boolean
   /** The restart cut the session's turn, which it resumes. */
   readonly cut?: boolean
+  /** The cell waited on the handle of a shell it left in the background: no record names that shell. */
+  readonly handle?: boolean
 }
 
 /** The turns the session has once the host starts again over a killed server, and the letters it was sent. */
-const restarted = ({ says, wakes, cut = false }: Host) =>
+const restarted = ({ says, wakes, cut = false, handle = false }: Host) =>
   Effect.gen(function* () {
     const alive = new Set([7])
     const sessions = MemoryCourier.empty(SES)
@@ -45,7 +47,7 @@ const restarted = ({ says, wakes, cut = false }: Host) =>
     })
     const first = yield* instance
     yield* first.open({ id: "c1", sessionID: SES, kind: "call", tool: Option.some("continuation"), note: "Await the shell", startedAt: ASKED + 1, line: 1, lines: 2, call: "tools.shell" })
-    yield* first.waitsOn({ shell: SHELL, sessionID: SES, command: "make", pid: 7, created: ASKED + 2 })
+    if (!handle) yield* first.waitsOn({ shell: SHELL, sessionID: SES, command: "make", pid: 7, created: ASKED + 2 })
     alive.clear()
     const next = yield* instance
     yield* next.start
@@ -66,6 +68,8 @@ describe("a restart that killed a cell and the shell it awaited", () => {
     { name: "one turn, the notice's, in a subagent that owes its report", host: { says: standing("owing"), wakes: true }, turns: 1 },
     { name: "one turn, the letter's, in a root on that task, whose notice waits", host: { says: standing("root"), wakes: false }, turns: 1 },
     { name: "one turn, the resumed one, in a session cut mid-turn", host: { says: Option.some<Standing>({ owner: "root", askedAt: ASKED, claimed: true }), wakes: false, cut: true }, turns: 1 },
+    { name: "one turn, the notice's, in a root whose cell waited on a background shell", host: { says: standing("root"), wakes: true, handle: true }, turns: 1 },
+    { name: "one turn, the resumed one, in a session cut mid-turn whose cell waited on a background shell", host: { says: Option.some<Standing>({ owner: "root", askedAt: ASKED, claimed: true }), wakes: false, cut: true, handle: true }, turns: 1 },
     { name: "no turn in a root since asked another thing", host: { says: standing("root", ASKED + 3), wakes: false }, turns: 0 },
     { name: "no turn in a subagent whose parent has its report", host: { says: standing("reported"), wakes: false }, turns: 0 },
   ])
@@ -74,7 +78,7 @@ describe("a restart that killed a cell and the shell it awaited", () => {
         const seen = yield* restarted(host)
         expect(seen.turns).toBe(turns)
         expect(seen.letters).toHaveLength(1)
-        expect(seen.letters[0]?.letter.text).toContain("the shell's own notice tells its end")
+        expect(seen.letters[0]?.letter.text).toContain(host.handle === true ? "lost" : "the shell's own notice tells its end")
         expect(seen.queued).toBe(0)
       }),
     )
