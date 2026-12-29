@@ -8,10 +8,12 @@
 // - On a host that lists none, a turn starts after a server's start in a session that was idle, with no input this
 //   plugin heard of: what the host admitted before this plugin listened started it, and that turn reads all of it, this
 //   shell's notice with it.
-// - A host that lists them lists no notice of this shell after a restart: it admits them all before it resumes a turn, so
-//   none comes, and the next rule but one is taken at once: the letter goes with the turn the host resumed.
-// - A turn starts otherwise (a prompt started it, or the plugins alone were reloaded, after which the host tells no
-//   shell a call awaited): nothing is said yet. The letter waits out the time the host has (`NOTICE_MS`).
+// - A host that lists them lists no notice of this shell: none comes. After a restart it admits them all before it
+//   resumes a turn, and after a reload of the plugins alone it tells no shell a call awaited. The last rule is then
+//   taken at once, and the letter goes with the turn that starts. Said later, it would find this turn's prompt newer
+//   than the loss, so it would start no turn (awaited.ts `isAwaited`) and the session would hear of its cell a prompt late.
+// - On a host that lists none, a turn starts otherwise (a prompt started it, or the plugins alone were reloaded):
+//   nothing is said yet. The letter waits out the time the host has (`NOTICE_MS`).
 // - No notice by then: the shell tool's `check`, which takes no end on itself, says the exit and the last output of a
 //   shell the host still keeps. Of one it lost, only the output file is left, and the letter says no more than that this
 //   found no end: a notice the host does not list may still tell it.
@@ -110,7 +112,7 @@ export const make = (ctx: Plugin.Context, inboxes: Inboxes, awaited: ReadStandin
         started: asked === "restarted" && !inboxes.has(session),
       })
       if (noticed) return Option.some(ShellFate.cases.Noticed.make({}))
-      if (asked !== "later" && !(asked === "restarted" && Option.isSome(listed))) return Option.none()
+      if (asked !== "later" && Option.isNone(listed)) return Option.none()
       const ended = yield* check(session, shell.shell)
       if (Option.isSome(ended)) return ended
       const output = yield* Option.match(Option.fromUndefinedOr(shell.file), { onNone: () => Effect.succeed(""), onSome: (file) => tail(file, TAIL_BYTES) })

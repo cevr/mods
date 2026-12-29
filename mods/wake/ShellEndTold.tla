@@ -16,7 +16,8 @@
  *              its end, which no registry takes, is kept (`kept`); or the host's notice tells the session, or the lost
  *              cell's letter is owed (a call's);
  *   OtherEnds  the second shell ends: its notice starts a turn, which asks what the owed letter is to say;
- *   LetterGoes the host has had its time (`NOTICE_MS`): the letter tells the end the host still knows.
+ *   LetterGoes the host has had its time (`NOTICE_MS`), or lists its unread notices as a turn starts, with none of the
+ *              shell: the letter tells the end the host still knows.
  *
  * Mutants: unheard (the old instance is not told, so the lost cell's wait goes on and takes the end), anyNotice (the
  * turn the second shell's notice starts is taken for one the awaited shell's notice started, and the letter promises it),
