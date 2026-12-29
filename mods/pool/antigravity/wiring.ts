@@ -61,7 +61,7 @@ export const RpcInput = Schema.Struct({
   paneId: Schema.optionalKey(Schema.String),
   resume: Schema.optionalKey(Schema.Boolean),
   recordStart: Schema.optionalKey(Schema.Boolean),
-  /** A `gate` asked as a quote (`Source.quote`): no login read begun, nothing recorded; `recordStart` is not read. */
+  /** A `gate` asked as a quote (`Source.quote`): nothing recorded, a login read begun only when held on an old reading; `recordStart` is not read. */
   quote: Schema.optionalKey(Schema.Boolean),
 })
 export type RpcRequest = typeof RpcInput.Type
@@ -129,8 +129,8 @@ export interface Wiring {
   readonly report: Effect.Effect<Option.Option<AntigravityReport>>
   /**
    * The `pool_available` line of the external agent "agy": the acp-agent plugin's own decision for a new start (its
-   * `admission`, asked and not taken), with the room the gate counts (`Source.quote`: no read begun, nothing recorded);
-   * counts only. Never fails.
+   * `admission`, asked and not taken), with the room the gate counts (`Source.quote`: nothing recorded, a
+   * login read begun only when held on an old reading, which the line says); counts only. Never fails.
    */
   readonly available: Effect.Effect<AvailableLines>
   /** A pool_push answer's text, with Antigravity's rows after it for a `status`. Never fails. */
@@ -258,7 +258,7 @@ export const wire = (
       Off: () => Effect.succeed({ groups: Arr.empty<RpcGroupOpen>(), lines: Arr.empty<string>() }),
       Failed: ({ reason }) => Effect.succeed({ groups: Arr.empty<RpcGroupOpen>(), lines: [failedLine(reason)] }),
     }).pipe(Effect.catchCause((cause) => Effect.succeed({ groups: Arr.empty<RpcGroupOpen>(), lines: [containedLine(reasonOf(cause))] })))
-  // A gate asked as a quote: the decision and widths `Source.quote` gives (no read begun, nothing recorded), no rows.
+  // A gate asked as a quote: the decision and widths `Source.quote` gives (nothing recorded; a read begun only when held on an old reading), no rows.
   const quoteRpc = (source: Source) =>
     Option.match(Option.fromUndefinedOr(source.quote), {
       onNone: () => Effect.succeed(Option.none<{ readonly gate: RpcGateAnswer; readonly lines: ReadonlyArray<string> }>()),

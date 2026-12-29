@@ -1,7 +1,8 @@
 // What a start would get now, per provider and model, for an orchestrator to read before it starts a subagent or when
 // a held notice reaches it: the `pool_available` tool. The verdicts are the pool's own launch decision asked and not
 // taken (model.ts `available`: the pace and the launch queue on the evidence the pool holds, nothing read or
-// recorded); this file only says them, compactly, with counts and shares and never a login's name, email, id or path.
+// recorded; an external agent's line held on an old reading begins the usage read that is due, and says so); this file
+// only says them, compactly, with counts and shares and never a login's name, email, id or path.
 // Pure: no clock, no I/O.
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import { rest } from "@dotfiles/decider/sabbath"
@@ -12,7 +13,7 @@ export const AVAILABLE_TOOL = "pool_available"
 
 /** Its description, two sentences: every session's tool list carries it (with its input schema). */
 export const AVAILABLE_DESCRIPTION =
-  "What a subagent start on each pooled provider and model would get now: runs, or held (why, until when), and the room left. Call it before starting a subagent on a paced provider, and when a held notice reaches you."
+  "What a subagent start on each pooled provider and model would get now: runs, or held (why, until when; a read begun: ask again), and the room left. Call it before starting a subagent on a paced provider, and when a held notice reaches you."
 
 /** Its input: the models to ask of, as the caller names them (`<provider>/<model>`); none: those stepped on lately. */
 export const AvailableToolInput = Schema.Struct({ models: Schema.optionalKey(Schema.Array(Schema.String)) })
