@@ -4,6 +4,8 @@ import { Array as Arr, Option, type Schema } from "effect"
 import {
   after,
   decide,
+  FILE_WAIT_REFUSED,
+  fileWaitOf,
   LOOK_WINDOW_MS,
   lookOf,
   LOOKS_IN_A_ROW,
@@ -562,7 +564,7 @@ describe("a padded sleep, a wrapped watch and a background PID watcher (law: sec
     "while true; do kill -0 $pid || break; sleep 10; done",
   ]
 
-  test("table: a background while/until PID watcher with a sleep is refused, naming h.wait(), monitor and job; a background file or URL poll stays allowed", () => {
+  test("table: a background while/until PID watcher with a sleep is refused, naming h.wait(), monitor and job; a background log or URL poll stays allowed", () => {
     for (const command of pidWatchers) {
       const text = refusal({ command, background: true })
       expect(text, command).toStartWith(PID_WATCH_REFUSED)
@@ -576,8 +578,6 @@ describe("a padded sleep, a wrapped watch and a background PID watcher (law: sec
     for (const input of [
       { command: "while ! grep -q '^DONE' run.log; do sleep 15; done", background: true },
       { command: "until curl -sf localhost:3000; do sleep 5; done", background: true },
-      { command: "while [ ! -f out/ready ]; do sleep 10; done", background: true },
-      { command: "until test -s done.flag; do sleep 10; done", background: true },
     ])
       expect(refusal(input), input.command).toBeUndefined()
   })
@@ -662,7 +662,6 @@ describe("a loop on a PID the same command started, and watch (law: second look 
       { command: "sleep 5; curl -sf localhost:3000" },
       { command: "curl -sf localhost:3000 || (sleep 3; curl -sf localhost:3000)" },
       { command: "timeout 30 bun test x.test.ts" },
-      { command: "while [ ! -f out/ready ]; do sleep 10; done", background: true },
       { command: "bun run build & wait" },
       { command: "bun run build & P=$!; wait $P; echo done" },
       { command: "./server & P=$!; sleep 2; kill -0 $P && echo up" },
@@ -676,5 +675,91 @@ describe("a loop on a PID the same command started, and watch (law: second look 
       { command: "bun run watch" },
     ]
     for (const input of allowed) expect(refusal(input), input.command).toBeUndefined()
+  })
+})
+
+describe("a background loop that only waits for a file (law: a file wait is a monitor)", () => {
+  const refusal = (command: string, more: { readonly background?: boolean; readonly workdir?: string } = { background: true }) =>
+    Option.getOrUndefined(makeLooks().refuse("ses_a", { command, ...more }, 0))
+  const single = (script: string) => `'${script.replaceAll("'", "'\\''")}'`
+  const double = (script: string) => `"${script.replaceAll(/[\\"$`]/g, (char) => `\\${char}`)}"`
+  const wraps: ReadonlyArray<readonly [string, (script: string) => string]> = [
+    ["bare", (script) => script],
+    ["bash -lc", (script) => `bash -lc ${single(script)}`],
+    ["sh -c double", (script) => `sh -c ${double(script)}`],
+    ["nested", (script) => `bash -c ${double(`sh -c ${single(script)}`)}`],
+    ["timeout and env", (script) => `timeout 600 env CI=1 bash -c ${single(script)}`],
+    ["cd before", (script) => `cd /nonexistent/loop-probe-x && ${script}`],
+  ]
+  /** A test that passes once FILE is there, and one that passes while it is not. */
+  const there = ["[ -f FILE ]", "[ -e FILE ]", "[ -s FILE ]", "test -f FILE", "test -e FILE", "test -s FILE", "[[ -f FILE ]]", '[ -f "FILE" ]', "ls FILE >/dev/null 2>&1", "stat FILE &>/dev/null", '[ -n "$(ls FILE 2>/dev/null)" ]', "[ -f FILE ] && [ -s FILE ]", "[[ -f FILE && -s FILE ]]"]
+  const missing = ["[ ! -f FILE ]", "! test -s FILE", "! ls FILE 2>/dev/null", "[[ ! -e FILE ]]"]
+  /** Bodies that sleep, the padded ones too. */
+  const bodies = ["sleep 7", "sleep 7; true", "echo waiting; sleep 7", "\n  sleep 7\n", "date && sleep 7"]
+  const loops: ReadonlyArray<string> = [
+    ...there.flatMap((ready) => bodies.map((body) => `until ${ready}; do ${body}; done`.replace("\n; done", "\ndone"))),
+    ...missing.flatMap((absent) => bodies.map((body) => `while ${absent}; do ${body}; done`.replace("\n; done", "\ndone"))),
+    ...there.flatMap((ready) => [
+      `while true; do ${ready} && break; sleep 7; done`,
+      `while :; do if ${ready}; then echo there; exit 0; fi; sleep 7; done`,
+      `while true; do ${ready} && { echo there; break; }; sleep 7; done`,
+      `while sleep 7; do ${ready} && break; done`,
+      `until ${ready}; do sleep 7; done; echo there; tail -5 FILE`,
+      `(until ${ready}; do sleep 7; done) && cat FILE`,
+    ]),
+    ...missing.map((absent) => `while true; do ${absent} || break; sleep 7; done`),
+  ]
+
+  test("table: every waiting shape, wrapped or not, is refused with a monitor call on the same file", () => {
+    for (const loop of loops)
+      for (const [name, wrap] of wraps) {
+        const command = wrap(loop.replaceAll("FILE", "out/run-3.done"))
+        const text = refusal(command)
+        expect(text, `${name}: ${command}`).toStartWith(FILE_WAIT_REFUSED)
+        expect(text, command).toMatch(/monitor\(\{ command: ".*out\/run-3\.done.*", until: "\^file-wait-over\$", intervalSeconds: 7, (?:timeoutSeconds: 600, )?note: ".*" \}\)/)
+        expect(text, command).not.toContain("background: true")
+      }
+  })
+
+  test("the call keeps what the loop had: its directory, set-up, timeout and what follows it", () => {
+    expect(Option.getOrThrow(fileWaitOf({ command: "timeout 90 bash -c 'F=a.log; until [ -s $F ]; do sleep 2m; done; tail -3 $F'", workdir: "/nonexistent/x" }))).toEqual({
+      command: "cd '/nonexistent/x' && F=a.log && [ -s $F ] && echo file-wait-over",
+      seconds: 120,
+      bound: Option.some(90),
+      note: "The file wait is over: go on with tail -3 $F",
+    })
+  })
+
+  test("in the foreground the same loop's refusal gives the monitor call, not a background run that is refused too", () => {
+    const text = refusal("until [ -f out/ready ]; do sleep 10; done", {})
+    expect(text).toStartWith(LOOP_REFUSED)
+    expect(text).toContain("monitor({ command: \"[ -f out/ready ] &&")
+    expect(text).not.toContain("background: true")
+  })
+
+  test("table: a loop or a line that does any work passes, wrapped or not", () => {
+    const works = ["bun run build", "curl -sf localhost:3000", "git fetch -q", "echo tick >> beat.log", "touch beat", "echo $(curl -s localhost:3000)", "echo `make`", "rm -f lock", "ls out > listing.txt", "sleep 1 & make"]
+    const working = [
+      ...works.flatMap((work) => [
+        `until [ -f out/ready ]; do ${work}; sleep 7; done`,
+        `while [ ! -f out/ready ]; do sleep 7; ${work}; done`,
+        `while true; do [ -f out/ready ] && break; ${work}; sleep 7; done`,
+        `while true; do if test -f out/ready; then ${work}; break; fi; sleep 7; done`,
+        `until [ -f out/ready ] && ${work}; do sleep 7; done`,
+        `until [ -f out/ready ]; do sleep 7; done; ${work}`,
+        `${work}; until [ -f out/ready ]; do sleep 7; done`,
+      ]),
+      "until [ $n -ge 3 ]; do sleep 7; done",
+      "until grep -q DONE run.log; do sleep 7; done",
+      "until [ -f out/ready ]; do bun step.ts; done",
+      "while true; do ls out; sleep 7; done",
+      "for f in a b; do bun run $f; sleep 7; done",
+      "echo 'until [ -f out/ready ]; do sleep 7; done' && make",
+      "cat <<EOF > wait.sh\nuntil [ -f out/ready ]; do sleep 7; done\nEOF",
+      "[ -f out/ready ] && bun test",
+    ]
+    // Substitutions nested deep are read once each.
+    working.push(`until [ -f ${"$(cat ".repeat(60)}x${")".repeat(60)} ]; do sleep 7; done`)
+    for (const command of working) for (const [name, wrap] of wraps) expect(refusal(wrap(command)), `${name}: ${command}`).toBeUndefined()
   })
 })

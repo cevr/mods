@@ -249,7 +249,7 @@ export class PoolQuota extends Context.Service<
   {
     /** What the pool's gate answers the start of `sessionID`: a start its orchestrator forced is answered as one. */
     readonly widths: (sessionID: string) => Effect.Effect<Option.Option<PoolWidth>>
-    /** `widths` asked as a quote: what the pool's gate would answer now, with no login read begun and nothing recorded. */
+    /** `widths` asked as a quote: what the pool's gate would answer now, with nothing recorded; a login read is begun only when it holds on an old reading. */
     readonly quoted: Effect.Effect<Option.Option<PoolWidth>>
     readonly record: (text: string) => Effect.Effect<void>
     readonly started: (sessionID: string) => Effect.Effect<void>

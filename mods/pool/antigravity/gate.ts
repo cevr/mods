@@ -184,6 +184,17 @@ export const checkStartGate = (input: {
   })
 }
 
+/** Whether a decision holds a start for want of room while a login's reading is too old to count its room: a new reading may open it. */
+export const heldOnOldReading = (decision: GateDecision, logins: Option.Option<ReadonlyArray<LoginWidth>>): boolean =>
+  decision._tag === "Held" && decision.why === "width" && Option.exists(logins, (some) => some.some((login) => login.stale === true))
+
+/** A held decision whose asker began the read that renews its logins' readings: its reason says so, and when to ask again. */
+export const renewing = (decision: GateDecision): GateDecision =>
+  GateDecision.match(decision, {
+    Admitted: (admitted): GateDecision => admitted,
+    Held: (held): GateDecision => ({ ...held, reason: `${held.reason}; a usage read has begun: ask again at ${formatNotificationTime(held.retryAt)}` }),
+  })
+
 /** Concise human-readable gate decision for the tool and RPC. */
 export const gateText = (decision: GateDecision): string =>
   GateDecision.match(decision, {

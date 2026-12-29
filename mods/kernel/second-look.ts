@@ -167,6 +167,36 @@ export const PID_WATCH_REFUSED = "a background PID-watcher loop; refused before 
 export const pidWatchRefusedText = () =>
   `${PID_WATCH_REFUSED} (it loops over a process ID with a sleep, holding a background shell while the work can be waited on). Wait for the shell or job instead: use h.wait() in a cell ({ action: "wait", id, ms } outside one), or the job's wait, or start a monitor that wakes you when the work ends; then end your turn.`
 
+/** The first words of a background file-wait loop's refusal. */
+export const FILE_WAIT_REFUSED = "a background loop that only waits for a file; refused before it ran"
+
+/** A text as a JSON string. */
+const jsonOf = Schema.encodeSync(Schema.fromJsonString(Schema.String))
+
+/** The monitor call that does a file-wait loop's wait. */
+export const monitorCallOf = (wait: FileWait) => {
+  const fields = [
+    `command: ${jsonOf(wait.command)}`,
+    `until: "^${FILE_WAIT_MARK}$"`,
+    ...Arr.map(Arr.filter([wait.seconds], (seconds) => seconds >= 1), (seconds) => `intervalSeconds: ${seconds}`),
+    ...Arr.map(Option.toArray(wait.bound), (seconds) => `timeoutSeconds: ${seconds}`),
+    `note: ${jsonOf(wait.note)}`,
+  ]
+  return `monitor({ ${fields.join(", ")} })`
+}
+
+/** What a file-wait loop's refusal says to do instead: the ready monitor call. */
+const fileWaitWay = (wait: FileWait) =>
+  `Start this monitor, which does the same wait, and end your turn: it wakes you. ${monitorCallOf(wait)} (it gives up after timeoutSeconds, 1800 when not given).`
+
+/** The refusal of a background loop of a sleep and a file test alone. */
+export const fileWaitRefusedText = (wait: FileWait) =>
+  `${FILE_WAIT_REFUSED} (it only sleeps and tests a file, and a restart of the host loses it). ${fileWaitWay(wait)}`
+
+/** The refusal of the same loop in the foreground: in the background it is refused too, so only the monitor is named. */
+export const fileLoopRefusedText = (seconds: number, wait: FileWait) =>
+  `${LOOP_REFUSED} (it sleeps ${seconds} s a round until a file test passes, holding your turn while nothing can wake you early). ${fileWaitWay(wait)}`
+
 /** The least sleep, in seconds, after which a look in the same command is refused at its first use. */
 export const LOOK_POLL_SECONDS = 10
 
@@ -297,7 +327,7 @@ const sleepSeconds = (arg: string): number => {
   return Number.parseFloat(arg) * Option.match(unit, { onNone: () => 1, onSome: ([, scale]) => scale })
 }
 
-const RunInput = Schema.Struct({ command: Schema.String, background: Schema.optionalKey(Schema.Boolean) })
+const RunInput = Schema.Struct({ command: Schema.String, background: Schema.optionalKey(Schema.Boolean), workdir: Schema.optionalKey(Schema.String) })
 const decodeRun = Schema.decodeUnknownOption(RunInput)
 
 /**
@@ -305,7 +335,8 @@ const decodeRun = Schema.decodeUnknownOption(RunInput)
  * POLL_MIN_SECONDS or more a round: `while ! grep -q DONE log; do sleep 15; done`); a sleep-then-look `poll`; a
  * `sleep` of POLL_MIN_SECONDS or more, alone or beside only idle commands (`sleep 90; echo waited`); a `look` that
  * sleeps not at all; or `other` (a real command, a backoff). A background run is `pid-watch` when it is a
- * while/until loop over kill -0, ps -p or pgrep with a sleep in its body, and `other` otherwise. `seconds` is a
+ * while/until loop over kill -0, ps -p or pgrep with a sleep in its body, `file-wait` when it is a while/until loop of
+ * nothing but a sleep and a file test (`fileWaitOf`), and `other` otherwise. `seconds` is a
  * loop's sleep a round and a sleep's length.
  */
 export type RunKind =
@@ -313,6 +344,7 @@ export type RunKind =
   | { readonly is: "sleep"; readonly seconds: number }
   | { readonly is: "loop"; readonly seconds: number; readonly form?: LoopForm }
   | { readonly is: "pid-watch" }
+  | { readonly is: "file-wait"; readonly wait: FileWait }
   | { readonly is: "look" | "other" }
 
 /**
@@ -331,7 +363,7 @@ export const kindOf = (input: Schema.Json): RunKind =>
       onSome: (run) => {
         if (run.background === true) {
           if (isPidWatcher(run.command)) return { is: "pid-watch" }
-          return OTHER
+          return Option.match(fileWaitOf(run), { onNone: () => OTHER, onSome: (wait): RunKind => ({ is: "file-wait", wait }) })
         }
         return kindOfCommand(run.command)
       },
@@ -733,6 +765,319 @@ const isPidWatcher = (command: string): boolean => {
   return opened && pid && slept
 }
 
+/** A loop of nothing but a sleep and a file test, as the monitor that does the same wait. */
+export interface FileWait {
+  /** The monitor's command: it prints FILE_WAIT_MARK once the loop would have ended. */
+  readonly command: string
+  /** What the loop sleeps a round. */
+  readonly seconds: number
+  /** The timeout the loop ran under, in seconds. */
+  readonly bound: Option.Option<number>
+  /** What to do then: the commands after the loop. */
+  readonly note: string
+}
+
+/** What a file wait's monitor command prints when the wait is over. */
+export const FILE_WAIT_MARK = "file-wait-over"
+
+/** The commands that wait or print and do nothing else. */
+const PADDING = new Set(["true", "false", ":", "echo", "printf", "date"])
+/** The commands that leave a loop. */
+const LEAVES = new Set(["break", "exit", "return"])
+/** The commands that only set up the shell they run in. */
+const SETS = new Set(["cd", "export", "set"])
+/** The commands that only print a file, let stand after a wait. */
+const PRINTS = new Set(["cat", "tail", "head", "wc", "grep"])
+/** The commands a substitution in a file wait may run. */
+const SUBSTITUTED = new Set(["ls", "stat", "wc", "tr", ...PADDING])
+/** test's operators on one file, and on two. */
+const FILE_FLAG = /^-[efsdrwxLhSpbcugkOGN]$/
+const FILE_PAIR = /^-(?:nt|ot|ef)$/
+/** The words that join a test's terms. */
+const TEST_JOINS = new Set(["!", "-a", "-o", "(", ")"])
+/** A redirect that writes no file: to /dev/null or to another descriptor. */
+const QUIET_REDIRECT = /(?:&|\d*)>{1,2}\s*(?:\/dev\/null|&(?:\d+|-))/g
+
+/** The insides of a text's command substitutions. */
+const substitutionsOf = (text: string): ReadonlyArray<string> => {
+  const found: Array<string> = []
+  for (let at = text.indexOf("$("); at >= 0; at = text.indexOf("$(", at)) {
+    const end = substitutionEnd(text, at)
+    found.push(text.slice(at + 2, end - 1))
+    at = end
+  }
+  return found
+}
+
+/** Whether a command's raw text writes no file and substitutes only file looks and padding. */
+const isQuiet = (raw: string): boolean => {
+  const bare = raw.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "Q").replace(QUIET_REDIRECT, " ")
+  if (/>|<<|<\(/.test(bare) || raw.includes("`")) return false
+  return substitutionsOf(raw).every((inner) => {
+    const tokens = tokensOf(inner)
+    const allowed = tokens.every((token, index) => {
+      if (token.op) return OPS.has(token.text)
+      return (index > 0 && !tokens[index - 1]!.op) || SUBSTITUTED.has(token.text)
+    })
+    return allowed && isQuiet(inner)
+  })
+}
+
+/** Whether a command (its redirects off) is a file test: ls, stat, or test/[/[[ over file operators alone or over an ls or stat. */
+const isFileTest = (all: ReadonlyArray<string>): boolean => {
+  const words = Arr.dropWhile(all, (word) => word === "!")
+  const name = words[0] ?? ""
+  if (name === "ls" || name === "stat") return words.slice(1).some((word) => !word.startsWith("-"))
+  const opened = name === "test" || name === "[" || name === "[["
+  // [[ -f a && -f b ]] splits at its &&: the second half starts with its operator.
+  if (!opened && !FILE_FLAG.test(name)) return false
+  const terms = words.slice(Number(opened)).filter((word) => word !== "]" && word !== "]]")
+  if (terms.some((word) => /\$\(\s*(?:ls|stat)\s/.test(word))) return true
+  let index = 0
+  let tests = 0
+  while (index < terms.length) {
+    if (TEST_JOINS.has(terms[index]!)) {
+      index += 1
+      continue
+    }
+    if (FILE_FLAG.test(terms[index]!) && index + 1 < terms.length) index += 2
+    else if (FILE_PAIR.test(terms[index + 1] ?? "") && index + 2 < terms.length) index += 3
+    else return false
+    tests += 1
+  }
+  return tests > 0
+}
+
+/**
+ * One piece of a command line, its code one letter, so that a line's shape is a string a pattern reads: a keyword or an
+ * operator (KEYWORDS, OPS), or a command: T a file test, S a sleep, I padding, B a leave, H a set-up, P a print of a
+ * file, R runners before a loop, Q redirects alone, X anything else.
+ */
+interface Piece {
+  readonly code: string
+  readonly words: ReadonlyArray<string>
+  readonly raw: string
+  readonly start: number
+  readonly end: number
+}
+
+const KEYWORDS = new Map([
+  ["if", "i"],
+  ["then", "t"],
+  ["else", "e"],
+  ["fi", "f"],
+  ["{", "{"],
+  ["}", "}"],
+  ["while", "w"],
+  ["until", "u"],
+  ["do", "d"],
+  ["done", "D"],
+])
+const OPS = new Map([
+  [";", ";"],
+  ["\n", ";"],
+  ["&&", "&"],
+  ["||", "|"],
+  ["|", "p"],
+  ["(", "("],
+  [")", ")"],
+])
+
+/** Whether runners change the directory or split a string into a command (env -C, env -S): what they run is not read. */
+const movesEnv = (words: ReadonlyArray<string>) => words.includes("env") && words.some((word) => /^(?:-[CS]|--chdir|--split-string)/.test(word))
+/** The code of runners alone, before a loop or a subshell. */
+const runnersCode = (words: ReadonlyArray<string>) => {
+  if (movesEnv(words)) return "X"
+  return "R"
+}
+
+/** The code of one command. */
+const codeOf = (words: ReadonlyArray<string>, raw: string): string => {
+  if (!isQuiet(raw)) return "X"
+  if (raw.replace(QUIET_REDIRECT, "").trim() === "") return "Q"
+  if (isFileTest(Arr.takeWhile(words, (word) => !/^(?:&|\d*)>/.test(word)))) return "T"
+  const name = commandRest(words)[0] ?? ""
+  if (name === "" && !movesEnv(words) && words.some((word) => ASSIGNMENT.test(word))) return "H"
+  if (name === "sleep") return "S"
+  if (PADDING.has(name)) return "I"
+  if (LEAVES.has(name)) return "B"
+  if (SETS.has(name)) return "H"
+  if (PRINTS.has(name)) return "P"
+  return "X"
+}
+
+/** A command line's pieces; a line break after a keyword or an operator is dropped, as the shell reads it. */
+const piecesOf = (line: string): ReadonlyArray<Piece> => {
+  const pieces: Array<Piece> = []
+  let open: Array<Token> = []
+  const push = (code: (words: ReadonlyArray<string>, raw: string) => string) => {
+    if (!Arr.isArrayNonEmpty(open)) return
+    const words = open.map((token) => token.text)
+    const { start } = Arr.headNonEmpty(open)
+    const { end } = Arr.lastNonEmpty(open)
+    const raw = line.slice(start, end)
+    pieces.push({ code: code(words, raw), words, raw, start, end })
+    open = []
+  }
+  for (const token of tokensOf(line)) {
+    const { text, start, end } = token
+    const alone = (text === "(" || text === "while" || text === "until") && open.length > 0 && commandRest(open.map((each) => each.text)).length === 0
+    if (token.op) {
+      if (alone) push(runnersCode)
+      else push(codeOf)
+      const code = OPS.get(text) ?? "X"
+      if (code === ";" && /[;&|p({itedwu]/.test(pieces.at(-1)?.code ?? ";")) continue
+      pieces.push({ code, words: [], raw: text, start, end })
+      continue
+    }
+    // A line continuation.
+    if (line.slice(start, end) === "\\\n") continue
+    if (alone) push(runnersCode)
+    const keyword = Option.filter(Option.fromUndefinedOr(KEYWORDS.get(text)), () => open.length === 0)
+    if (Option.isSome(keyword)) {
+      pieces.push({ code: keyword.value, words: [], raw: text, start, end })
+      continue
+    }
+    open.push(token)
+  }
+  push(codeOf)
+  return pieces
+}
+
+const TESTS = "T(?:[&|]T)*"
+const PADS = "(?:[SI][;&])*"
+/** One statement of a waiting loop's body: a sleep or padding, a test, or a test that leaves the loop. */
+const STEP = ["[SI]", `${TESTS}(?=;)`, `${TESTS}(?:&[SI])*&B`, `${TESTS}\\|B`, `${TESTS}[&|]\\{${PADS}B;?\\}`, `i${TESTS};t${PADS}B;(?:e${PADS})?f`].join("|")
+const BODY = new RegExp(`^(?:(?:${STEP})[;&])*$`)
+/** Where a body leaves its loop: the tests, and what joins them to the leave. */
+const LEAVING = new RegExp(`(${TESTS})(;t|[&|]\\{?)${PADS}B`, "g")
+/** A line that is one loop: its set-up, runners, keyword, condition and body, and what follows. */
+const ONE_LOOP = /^((?:\(|H(?:\|B)?[;&]|[SI][;&])*)(R?\(*)([wu])([^d]*)d([^D]*)D(Q?\)*(?:[;&|][^XRwudD]*)?)$/
+
+/** A condition as shell text, and whether an operator joins it. */
+interface Condition {
+  readonly text: string
+  readonly joined: boolean
+}
+
+const conditionOf = (pieces: ReadonlyArray<Piece>): Condition => ({ text: pieces.map((piece) => piece.raw).join(" "), joined: pieces.length > 1 })
+const grouped = (condition: Condition) => {
+  if (condition.joined) return `{ ${condition.text}; }`
+  return condition.text
+}
+const negated = (condition: Condition): Condition => {
+  if (!condition.joined && condition.text.startsWith("! ")) return { text: condition.text.slice(2), joined: false }
+  return { text: `! ${grouped(condition)}`, joined: false }
+}
+/** A word quoted for a shell. */
+const quoted = (word: string) => `'${word.replaceAll("'", "'\\''")}'`
+
+/** A set-up command's steps without its runners: each assignment, then the command. */
+const setupOf = (piece: Piece): ReadonlyArray<string> => {
+  const tokens = tokensOf(piece.raw)
+  const runners = piece.words.length - commandRest(piece.words).length
+  const assigned = tokens.slice(0, runners).filter((token) => ASSIGNMENT.test(token.text)).map((token) => piece.raw.slice(token.start, token.end))
+  return [...assigned, ...Arr.map(Option.toArray(Arr.get(tokens, runners)), (command) => piece.raw.slice(command.start))]
+}
+
+/** A line's one loop, in pieces: what stands before it, its keyword, condition and body, and what follows. */
+interface OneLoop {
+  readonly before: ReadonlyArray<Piece>
+  readonly until: boolean
+  readonly condition: ReadonlyArray<Piece>
+  readonly body: ReadonlyArray<Piece>
+  readonly rest: ReadonlyArray<Piece>
+}
+
+const codesOf = (pieces: ReadonlyArray<Piece>) => pieces.map((piece) => piece.code).join("")
+
+/** The one loop a line is, if it is one. */
+const oneLoopOf = (pieces: ReadonlyArray<Piece>): Option.Option<OneLoop> =>
+  Option.map(Option.fromNullishOr(ONE_LOOP.exec(codesOf(pieces))), ([, setup = "", runner = "", keyword = "", condition = "", body = ""]) => {
+    const conditionAt = setup.length + runner.length + 1
+    const bodyAt = conditionAt + condition.length + 1
+    const restAt = bodyAt + body.length + 1
+    return {
+      before: pieces.slice(0, conditionAt - 1),
+      until: keyword === "u",
+      condition: pieces.slice(conditionAt, bodyAt - 1),
+      body: pieces.slice(bodyAt, restAt - 1),
+      rest: pieces.slice(restAt),
+    }
+  })
+
+const TEST_CONDITION = new RegExp(`^${TESTS};$`)
+
+/** Whether a loop's condition never ends it: true, :, until false, or a sleep. */
+const isEndless = (loop: OneLoop) => {
+  const codes = codesOf(loop.condition)
+  const name = Option.getOrElse(Option.flatMap(Arr.head(loop.condition), (piece) => Arr.head(piece.words)), () => "")
+  if (loop.until) return codes === "I;" && name === "false"
+  return codes === "S;" || (codes === "I;" && (name === "true" || name === ":"))
+}
+
+/** The conditions that end a waiting loop, its own and its body's; none when the loop does more than wait. */
+const endsOf = (loop: OneLoop): ReadonlyArray<Condition> => {
+  const body = codesOf(loop.body)
+  const tested = TEST_CONDITION.test(codesOf(loop.condition))
+  if (!BODY.test(body) || !(tested || isEndless(loop))) return []
+  const tests = conditionOf(loop.condition.slice(0, -1))
+  const leaves = Arr.map([...body.matchAll(LEAVING)], (leave) => {
+    const [, run = "", join = ""] = leave
+    const found = conditionOf(loop.body.slice(leave.index, leave.index + run.length))
+    if (join.startsWith("|")) return negated(found)
+    return found
+  })
+  if (!tested) return leaves
+  if (loop.until) return [tests, ...leaves]
+  return [negated(tests), ...leaves]
+}
+
+/** Any of these conditions, as one. */
+const anyOf = (ends: Arr.NonEmptyReadonlyArray<Condition>): Condition => {
+  if (ends.length === 1) return Arr.headNonEmpty(ends)
+  return { text: ends.map(grouped).join(" || "), joined: true }
+}
+
+/** What to do once the wait is over: go on with the commands after the loop. */
+const noteOf = (line: string, rest: ReadonlyArray<Piece>) => {
+  const after = Arr.dropWhile(rest, (piece) => /[Q);&|]/.test(piece.code))
+  const span = Option.all([Arr.head(after), Arr.findLast(after, (piece) => !/[);]/.test(piece.code))])
+  return Option.match(span, { onNone: () => "The file wait is over: go on.", onSome: ([first, last]) => `The file wait is over: go on with ${line.slice(first.start, last.end)}` })
+}
+
+/** A monitor's script as its /bin/sh runs it, which need not know [[. */
+const shellOf = (script: string) => {
+  if (script.includes("[[")) return `bash -c ${quoted(script)}`
+  return script
+}
+
+/**
+ * The file wait a command is: one while/until loop whose condition and body hold only sleeps, padding and file tests,
+ * with nothing around it but set-up, padding and prints of files. A loop or a line that does any other work is none.
+ */
+export const fileWaitOf = (run: { readonly command: string; readonly workdir?: string }): Option.Option<FileWait> => {
+  const line = unwrapped(run.command)
+  return Option.flatMap(oneLoopOf(piecesOf(line)), (loop) => {
+    const ends = endsOf(loop)
+    const sleeps = [...loop.condition, ...loop.body].filter((piece) => piece.code === "S")
+    // A script's own arguments ($1) are gone once it is unwrapped.
+    if (!Arr.isReadonlyArrayNonEmpty(ends) || sleeps.length === 0 || ends.some((end) => /\$\{?[\d@*#]/.test(end.text))) return Option.none()
+    const steps = [
+      ...Arr.map(Option.toArray(Option.fromUndefinedOr(run.workdir)), (dir) => `cd ${quoted(dir)}`),
+      ...loop.before.filter((piece) => piece.code === "H" || piece.code === "R").flatMap(setupOf),
+      grouped(anyOf(ends)),
+      `echo ${FILE_WAIT_MARK}`,
+    ]
+    return Option.some({
+      command: shellOf(steps.join(" && ")),
+      seconds: sleeps.reduce((total, piece) => total + sleepSeconds(commandRest(piece.words)[1] ?? ""), 0),
+      bound: Arr.head(Arr.getSomes(loop.before.map((piece) => boundOf(piece.words)))),
+      note: noteOf(line, loop.rest),
+    })
+  })
+}
+
 /** What a command runs: a poll when it sleeps POLL_MIN_SECONDS or more and looks after (or loops). */
 const kindOfCommand = (command: string): RunKind => {
   const plain = plainOf(command)
@@ -880,14 +1225,18 @@ export const makeLooks = () => {
     /**
      * A foreground shell call about to run, judged before it sleeps: a wait-until loop is refused at once, and so is a
      * foreground sleep of LOOK_POLL_SECONDS or more (alone, or beside only idle commands) and a sleep of
-     * LOOK_POLL_SECONDS or more and then a look outside a loop; a background PID-watcher loop is refused at once; a
-     * sleep or a sleep-then-look that repeats the session's last poll or bare sleep (the same turn, or starting within
+     * LOOK_POLL_SECONDS or more and then a look outside a loop; a background PID-watcher loop and a background
+     * loop that only waits for a file are refused at once; a sleep or a sleep-then-look that repeats the session's last poll or bare sleep (the same turn, or starting within
      * `repeatWindow` of its end) is refused before it sleeps. The refusal's words, or none.
      */
     refuse: (sessionID: string, input: Schema.Json, at: number): Option.Option<string> => {
       const kind = kindOf(input)
       if (kind.is === "pid-watch") return Option.some(pidWatchRefusedText())
-      if (kind.is === "loop") return Option.some(loopRefusal(kind))
+      if (kind.is === "file-wait") return Option.some(fileWaitRefusedText(kind.wait))
+      if (kind.is === "loop") {
+        const wait = Option.flatMap(decodeRun(input), fileWaitOf)
+        return Option.some(Option.match(wait, { onNone: () => loopRefusal(kind), onSome: (found) => fileLoopRefusedText(kind.seconds, found) }))
+      }
       if (kind.is !== "poll" && kind.is !== "sleep") return Option.none()
       const turn = turnOf(sessionID)
       const lasts = Arr.getSomes([Option.fromUndefinedOr(polls.get(sessionID)), Option.fromUndefinedOr(slept.get(sessionID))])

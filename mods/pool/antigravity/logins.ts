@@ -127,6 +127,8 @@ export interface LoginWidth {
   readonly forced?: number
   readonly text: string
   readonly account?: AccountStatus
+  /** A window of it is held because its reading is too old (never after a failed read: q339): the read due renews it. */
+  readonly stale?: true
 }
 
 /**
@@ -255,12 +257,15 @@ export const loginWidth = (input: {
         }),
       Paced: ({ high }) => `${window} ${pct(high)} (line ${pct(line)}; ${worthWords}, ${points(Math.max(line - high, 0))} points of room)${resets}`,
     })
-    return { width, forced, said }
+    return { width, forced, said, stale: kept._tag === "Held" && kept.why === "stale" }
   })
   const width = Math.min(...windows.map((each) => each.width))
   const forced = Math.min(...windows.map((each) => each.forced))
   const failing = Option.match(seen.failedSince, { onNone: () => "", onSome: () => "; its last read failed: on its last reading" })
-  const login = named(width, `${width}: ${windows.map((each) => each.said).join(", ")}${failing}`)
+  const login: LoginWidth = {
+    ...named(width, `${width}: ${windows.map((each) => each.said).join(", ")}${failing}`),
+    ...Option.match(Option.liftPredicate(true as const, () => windows.some((each) => each.stale)), { onNone: () => ({}), onSome: (stale) => ({ stale }) }),
+  }
   return Option.getOrElse(Option.map(Option.liftPredicate(forced, (each) => each !== width), (each) => ({ ...login, forced: each })), () => login)
 }
 
@@ -269,7 +274,10 @@ export interface LoginsView {
   /** The agy logins on this host now (their homes): none means Antigravity is not tracked here. */
   readonly labels: Effect.Effect<ReadonlyArray<string>>
   readonly seen: Effect.Effect<ReadonlyArray<LoginSeen>>
-  /** What is known now, starting no read (`seen` starts one of each login due it): a quote's (`widthsOf` "held"). */
+  /**
+   * What is known now, starting no read (`seen` starts one of each login due it): what a quote is judged on
+   * (`widthsOf` "held"). A quote that is held on an old reading then asks `seen` too (source.ts `quote`).
+   */
   readonly known?: Effect.Effect<ReadonlyArray<LoginSeen>>
   readonly spends: (since: number) => Effect.Effect<ReadonlyArray<Spend>>
   /** Read-only spends for a quote (`widthsOf` "held"): never writes to the SpendStore. */

@@ -34,7 +34,7 @@ import {
   resolveGroup,
   WireWhy,
 } from "./fleet.ts"
-import { checkStartGate, forcedSession, GateDecision, type GateQuery, geminiStartProvider, type PeerBusy } from "./gate.ts"
+import { checkStartGate, forcedSession, GateDecision, type GateQuery, geminiStartProvider, heldOnOldReading, type PeerBusy, renewing } from "./gate.ts"
 import { type LoginsView, type LoginWidth, UNTRACKED_ROW, widthsOf } from "./logins.ts"
 import { type PaneLimit, parsePaneLimits, validateRecordAt } from "./limit.ts"
 import { type Access, type AuthMethod, accessOf, EXPIRY_MARGIN_MS, endpointOrder, type Endpoints, ReadFailed, readQuota } from "./reader.ts"
@@ -133,7 +133,11 @@ export interface Source {
   readonly untracked?: Effect.Effect<boolean>
   /** Start gate before starting or resuming an agy pane/worker; with `recordStart`, records a Gemini pane busy when admitted. */
   readonly gate: (query: GateQuery & { readonly recordStart?: boolean }) => Effect.Effect<GateDecision>
-  /** The gate's decision for a Gemini start now and the logins' widths it rests on, asked and not taken: no read started, nothing recorded. */
+  /**
+   * The gate's decision for a Gemini start now and the logins' widths it rests on, asked and not taken: nothing
+   * recorded. Held on an old login reading, it begins the read that is due (at most one per login each READ_EVERY_MS),
+   * and its reason says so and when to ask again; any other quote begins no read.
+   */
   readonly quote?: Effect.Effect<{ readonly decision: GateDecision; readonly logins: Option.Option<ReadonlyArray<LoginWidth>> }, unknown>
   /** Refresh a running Gemini pane's live busy entry so long-running panes (> 60m) never drop out of the concurrency count. */
   readonly heartbeat: (paneId: string, agent?: string) => Effect.Effect<void>
@@ -415,6 +419,12 @@ export const make = Effect.fn("Antigravity.make")(function* (options: Options) {
         decision: checkStartGate({ merged, ownBusy: view.ownBusy, peerBusy: view.peerBusy, logins, now: at, query: {} }),
         logins,
       }))),
+    Effect.flatMap((asked) =>
+      Option.match(Option.filter(Option.fromUndefinedOr(options.logins), () => heldOnOldReading(asked.decision, asked.logins)), {
+        onNone: () => Effect.succeed(asked),
+        // `seen` begins the logins' due reads in the background and answers at once: the verdict stays the old reading's.
+        onSome: (view) => Effect.as(view.seen, { ...asked, decision: renewing(asked.decision) }),
+      })),
   )
 
   const gate = (query: GateQuery & { readonly recordStart?: boolean }): Effect.Effect<GateDecision> =>
