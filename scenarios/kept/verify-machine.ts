@@ -227,14 +227,14 @@ const batchOf = (m: Machine, said: string) =>
   })
 
 /** The verifier of `batch`, started held with its findings put on the ledger: the scenario takes its frame, then releases it. */
-const verifyHeld = (m: Machine, batch: { readonly run: string; readonly name: string }, units: ReadonlyArray<{ readonly unit: string; readonly round: number }>, verdict: string) =>
+const verifyHeld = (m: Machine, batch: { readonly run: string; readonly name: string; readonly head: string }, units: ReadonlyArray<{ readonly unit: string; readonly round: number }>, verdict: string) =>
   Effect.gen(function* () {
     const findings = batchFindingsName(batch.name)
     const line = `verifier ${batch.name} r1: ${verdict} ${findings}`
     const table = units.map((each) => `| ${each.unit} | r${each.round} | ${verdict} |`).join("\n")
     yield* docPut(m, batch.run, Option.none(), findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`)
     const tag = `${batch.name}-v`
-    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, { run: batch.run, unit: batch.name, round: 1 }, `verify ${batch.name}`, releaseFile(m, tag), line)
+    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, { run: batch.run, unit: batch.name, round: 1 }, `verify ${batch.name}`, releaseFile(m, tag), `${line}\nverify: say Head: ${batch.head}`)
     return { tag, child }
   })
 

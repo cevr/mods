@@ -62,12 +62,12 @@ import {
   STEP_ORDER,
   statusAnswer,
   strayOf,
-  unverifiedRefusal,
   verdictsInBatch,
   verifyAnswer,
   verifyUnitsCallOf,
   workriftFolderOf,
 } from "./tools.ts"
+import { missingRecordOf } from "./missing-record.ts"
 
 // ── The generator: a seeded stream, so a failure names its seed ──
 
@@ -287,7 +287,7 @@ const textsOf = (random: () => number): ReadonlyArray<string> => {
     ...ACTIONS.map(parentRefusal),
     laneAnswer("pc", unit, lane, random() < 0.5),
     landAnswer([], "Landed 1 workspace(s) as one push."),
-    unverifiedRefusal([unit]),
+    missingRecordOf({ unit, head: Option.some(lane.head) }, { run: Option.none(), batches: [], findings: Option.none(), unrecorded: new Map() }),
     verifyAnswer("pc", `batch-${Math.floor(random() * 9)}`, lane, random() < 0.5, pick(["given", "origin"] as const, "origin")),
     NO_UNITS,
     statusAnswer(runs, lanes, workrift),
@@ -308,6 +308,8 @@ const textsOf = (random: () => number): ReadonlyArray<string> => {
 /** What a land's resolution says: its refusal, its nothing-to-land answer or its warnings. */
 const resolvedTexts = (resolved: Resolved): ReadonlyArray<string> => {
   if ("refused" in resolved) return [resolved.refused]
+  if ("unverified" in resolved)
+    return resolved.unverified.map((each) => missingRecordOf(each, { run: Option.none(), batches: [], findings: Option.none(), unrecorded: new Map() }))
   if ("nothing" in resolved) return [resolved.nothing]
   return resolved.warnings
 }
@@ -683,9 +685,9 @@ describe("a land", () => {
   test("with no units lands every unit accepted at its current lane head; refuses awaiting-verify units without an accepted verdict", () => {
     const acc = acceptedMapOf([["alpha", alpha]])
     expect(resolveLand({ action: "land" }, runs, [alpha, beta], false, acc)).toEqual({ rifts: [{ unit: "alpha", path: alpha.path }], warnings: [] })
-    // Unverified unit with a lane: refused and pointed at verify.
+    // Unverified unit with a lane: named, with the head that has no verdict.
     const refused = resolveLand({ action: "land" }, runs, [alpha, beta], false)
-    expect(refused).toEqual({ refused: expect.stringContaining('orchestrate({ action: "verify", units: ["alpha"] })') })
+    expect(refused).toEqual({ unverified: [{ unit: "alpha", head: Option.some(alpha.head) }] })
     // No awaiting-verify or accepted unit with a lane: nothing landed.
     const nothing = resolveLand({ action: "land" }, runs, [beta], false)
     expect(nothing).toEqual({ nothing: expect.stringContaining("no unit has an accepted verdict at its current lane head, so nothing landed") })
@@ -695,13 +697,13 @@ describe("a land", () => {
   test("refuses any named unit without an accepted verdict at its current lane head (unverified or head mismatch)", () => {
     const acc = acceptedMapOf([["alpha", alpha]])
     expect(resolveLand({ action: "land", units: ["alpha", "beta"] }, runs, [alpha, beta], false, acc)).toEqual({
-      refused: unverifiedRefusal(["beta"]),
+      unverified: [{ unit: "beta", head: Option.some(beta.head) }],
     })
     const stale: ReadonlyMap<string, AcceptedVerdict> = new Map([
       ["alpha", { batch: "batch-alpha", run: "run-1", unit: "alpha", head: "deadbee", at: NOW, candidate: Option.none() }],
     ])
     expect(resolveLand({ action: "land", units: ["alpha"] }, runs, [alpha], false, stale)).toEqual({
-      refused: unverifiedRefusal(["alpha"]),
+      unverified: [{ unit: "alpha", head: Option.some(alpha.head) }],
     })
     // landAnswer carries no post-land verify prompt.
     expect(landAnswer([], "Landed.")).toBe("Landed.")
@@ -860,7 +862,7 @@ describe("candidate verify and per-unit verdicts", () => {
     expect(lines).toContain(`Base: ${shaOf(42)}`)
     expect(lines).toContain(`Head: ${shaOf(1000)}`)
     expect(lines.filter((line) => /^Heads: dotfiles=[0-9a-f]{40} fork=[0-9a-f]{40}$/.test(line))).toEqual([`Heads: dotfiles=${shaOf(1000)} fork=${shaOf(77)}`])
-    expect(batchUnitsOf(text)).toEqual([{ unit: "u1", round: 2, head: h1 }])
+    expect(batchUnitsOf(text)).toEqual([{ unit: "u1", round: 2, head: h1, run: Option.some("run-1") }])
     expect(batchHeadOf(text)).toEqual(Option.some(shaOf(1000)))
     expect(candidateBatchText({ ...batch, heads: Option.none() })).not.toMatch(/^heads:/im)
   })
@@ -875,16 +877,14 @@ describe("candidate verify and per-unit verdicts", () => {
     const h1 = shaOf(11)
     const h2 = shaOf(12)
     const b1 = `# batch-u\nBase: ${shaOf(1)}\nHead: ${shaOf(9)}\n\n## Units (1)\n\n- u r1: head ${h1}\n`
-    const f1 = "verifier batch-u r1: accepted findings-batch-u\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | accepted |\n"
-    const decided = (id: string, findings: string, at: number) => ({ run: "run-1", id, heads: [{ unit: "u", head: h1 }], text: b1, verdict: Option.some("accepted"), findings: Option.some(findings), at })
-    const v1 = verdictsInBatch(decided("batch-u", f1, 100))
+    const decided = (id: string, verdict: string, at: number) => ({ run: "run-1", id, heads: [{ unit: "u", head: h1 }], text: b1, verdict: Option.some(verdict), at })
+    const v1 = verdictsInBatch(decided("batch-u", "accepted", 100))
     expect(Option.isSome(acceptedVerdictAt(v1, "u", h1))).toBe(true)
     expect(Option.isSome(acceptedVerdictAt(v1, "u", h1.slice(0, 7)))).toBe(true)
     expect(acceptedVerdictAt(v1, "u", h2)).toEqual(Option.none())
     expect(headMatches(h1, h1.slice(0, 7))).toBe(true)
     expect(headMatches(h1, h2)).toBe(false)
-    const f2 = "verifier batch-u2 r1: changes findings-batch-u2\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n| u | r1 | changes |\n"
-    const v2 = [...v1, ...verdictsInBatch(decided("batch-u2", f2, 200))]
+    const v2 = [...v1, ...verdictsInBatch(decided("batch-u2", "changes", 200))]
     expect(acceptedVerdictAt(v2, "u", h1)).toEqual(Option.none())
   })
 

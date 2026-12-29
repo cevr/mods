@@ -101,6 +101,10 @@ export const layer = Layer.effect(
         }),
       )
 
+    /** The verification rows that name `unit`, decided or not: the filter in SQL, never every batch of the repository. */
+    const rowsNaming = (unit: string) =>
+      Effect.map(batchRows(`(units_json LIKE ${likeContains(`"${unit}"`)} ESCAPE '\\' OR heads_json LIKE ${likeContains(`"${unit}=`)} ESCAPE '\\')`), (rows) => rows.filter((batch) => batch.heads.some((each) => each.unit === unit)))
+
     /** Hydrates a verification row with its brief and (when decided) findings documents in parallel. */
     const hydrateBatch = (row: BatchRow): Effect.Effect<BatchSeen, LedgerUnavailable> =>
       Effect.gen(function* () {
@@ -196,9 +200,7 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           // Push the unit filter into SQL and verify parsed heads before fetching any document bodies:
           // O(unit's own batches) rather than O(every historical verification in the repository).
-          const candidateRows = (yield* batchRows(`verdict IS NOT NULL AND (units_json LIKE ${likeContains(`"${unit}"`)} ESCAPE '\\' OR heads_json LIKE ${likeContains(`"${unit}=`)} ESCAPE '\\')`)).filter((batch) =>
-            batch.heads.some((each) => each.unit === unit),
-          )
+          const candidateRows = (yield* rowsNaming(unit)).filter((batch) => Option.isSome(batch.verdict))
           if (candidateRows.length === 0) return Option.none()
           const [decided, listed] = yield* Effect.all([Effect.forEach(candidateRows, hydrateBatch, { concurrency: 8 }), unitDocs(unit, Option.none(), ["findings"])], { concurrency: 2 })
           const own = yield* Effect.forEach(
@@ -212,6 +214,7 @@ export const layer = Layer.effect(
           )
           return acceptedVerdictAt([...decided.flatMap(verdictsInBatch), ...Arr.getSomes(own).flat()], unit, head)
         }),
+      batchesOf: (unit) => Effect.flatMap(rowsNaming(unit), (rows) => Effect.forEach(rows, hydrateBatch, { concurrency: 8 })),
       note: (run, line) => Effect.flatMap(commandOf("note"), (commandID) => call("event-record", { repo, run, kind: "note", summary: line, actor: ACTOR, commandID })).pipe(Effect.asVoid),
     })
   }),

@@ -1182,17 +1182,21 @@ export const runDocsLaws = (name: string, make: Effect.Effect<RunDocsProbe, neve
           const candidate = docSha(10)
           yield* docs.open(batchOf("r1", "batch-1", base, candidate, [["a", docSha(1)], ["b", docSha(2)]]))
           expect(yield* docs.verdictAt("a", docSha(1))).toEqual(Option.none())
-          // The findings' table gives each unit its own verdict.
-          yield* docs.decide({ run: "r1", id: "batch-1", verdict: "changes", findings: "| unit | round | verdict |\n|---|---|---|\n| a | r1 | accepted |\n| b | r1 | changes |\n" })
+          // A batch opened and not decided is read by its units, and gives them no verdict.
+          expect((yield* docs.batchesOf("a")).map(({ id, verdict }) => ({ id, verdict }))).toEqual([{ id: "batch-1", verdict: Option.none() }])
+          expect(yield* docs.batchesOf("ab")).toEqual([])
+          // The batch's verdict is each unit's, whatever words its findings hold.
+          yield* docs.decide({ run: "r1", id: "batch-1", verdict: "accepted", findings: "No issues, no changes left.\n\n| load | 5 | stuck |\n" })
+          expect((yield* docs.batchesOf("b")).map(({ id, verdict }) => ({ id, verdict }))).toEqual([{ id: "batch-1", verdict: Option.some("accepted") }])
           const accepted = yield* docs.verdictAt("a", docSha(1))
           expect(Option.map(accepted, ({ batch, run, unit, head, candidate: at }) => ({ batch, run, unit, head, at }))).toEqual(
             Option.some({ batch: "batch-1", run: "r1", unit: "a", head: docSha(1), at: Option.some({ base, head: candidate, units: ["a", "b"] }) }),
           )
-          // A prefix of the head is the head; another head is none; the candidate's head holds too; b was sent back.
+          // A prefix of the head is the head; another head is none; the candidate's head holds too.
           expect(Option.isSome(yield* docs.verdictAt("a", docSha(1).slice(0, 7)))).toBe(true)
           expect(yield* docs.verdictAt("a", docSha(3))).toEqual(Option.none())
           expect(Option.map(yield* docs.verdictAt("a", candidate), (found) => found.head)).toEqual(Option.some(candidate))
-          expect(yield* docs.verdictAt("b", docSha(2))).toEqual(Option.none())
+          expect(Option.map(yield* docs.verdictAt("b", docSha(2)), (found) => found.head)).toEqual(Option.some(docSha(2)))
           // A newer batch at the same head that says changes supersedes the accepted one.
           yield* probe.later
           yield* docs.open(batchOf("r1", "batch-2", base, docSha(11), [["a", docSha(1)]]))

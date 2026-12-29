@@ -157,16 +157,16 @@ const batchOf = (said: Timed) =>
   Effect.gen(function* () {
     const found = Option.fromNullishOr(/Batch opened on the ledger: run (\S+), batch (\S+)\./.exec(said.text))
     if (Option.isNone(found)) return yield* new ScenarioFailed({ step: "verify", reason: `no batch opened in the verify answer (${said.ms} ms): ${said.text.slice(0, 600)}` })
-    return { run: found.value[1] ?? "", name: found.value[2] ?? "" }
+    return { run: found.value[1] ?? "", name: found.value[2] ?? "", head: /Head: ([0-9a-f]{40})/.exec(said.text)?.[1] ?? "" }
   })
 
 /** The batch's verifier run to an accepted hand-back, its findings put first. */
-const accept = (m: Machine, batch: { readonly run: string; readonly name: string }, units: ReadonlyArray<string>) =>
+const accept = (m: Machine, batch: { readonly run: string; readonly name: string; readonly head: string }, units: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const findings = batchFindingsName(batch.name)
     const line = `verifier ${batch.name} r1: accepted ${findings}`
     yield* docPut(m, batch.run, Option.none(), findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${units.map((unit) => `| ${unit} | r1 | accepted |`).join("\n")}\n`)
-    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, { run: batch.run, unit: batch.name, round: 1 }, `verify ${batch.name}`, `${batch.name}-v`, line)
+    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, { run: batch.run, unit: batch.name, round: 1 }, `verify ${batch.name}`, `${batch.name}-v`, `${line}\nverify: say Head: ${batch.head}`)
     yield* m.gate.open(`${batch.name}-v`)
     yield* ended(m, child)
   })

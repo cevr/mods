@@ -84,6 +84,7 @@ export const layer = (store: Store = empty(), now: Effect.Effect<number> = Clock
             return acceptedVerdictAt([...batches, ...own], unit, head)
           }),
         ),
+      batchesOf: (unit) => Effect.andThen(up, Effect.sync(() => [...store.batches.values()].filter((batch) => batch.heads.some((each) => each.unit === unit)))),
       note: (run, line) => Effect.andThen(up, Effect.sync(() => void store.notes.push({ run, line }))),
     }),
   )

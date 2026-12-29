@@ -28,7 +28,7 @@ test("a candidate verify batch's brief is one the fleet reads, and records each 
     heads: Option.some({ dotfiles: candHead, fork: shaOf(77) }),
   })
   expect(headsOf(text)).toEqual(Result.succeed({ dotfiles: candHead, fork: shaOf(77) }))
-  expect(batchUnitsOf(text)).toEqual([{ unit: "auth", round: 1, head: laneHead }])
+  expect(batchUnitsOf(text)).toEqual([{ unit: "auth", round: 1, head: laneHead, run: Option.some("run-1") }])
 })
 
 test("a batch file's head is its Head: line, else the dotfiles commit of a heads line the fleet would publish; a heads line it refuses names none", () => {

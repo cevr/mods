@@ -13,6 +13,7 @@ import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import { batchFindingsName, requestName, roundOf } from "@dotfiles/opencode-orchestrate/run-docs"
 import { type UnitRow, unitOpen } from "@dotfiles/opencode-orchestrate/ledger-store"
 import { LedgerStore, RunDocs } from "@dotfiles/opencode-orchestrate/service"
+import { candidateOf } from "@dotfiles/opencode-orchestrate/tools"
 import * as UnitMoves from "@dotfiles/opencode-orchestrate/unit-moves"
 import { REPOSITORY_RUN } from "@dotfiles/opencode-orchestrate/record"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
@@ -338,12 +339,12 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
       calls.count += 1
       return World.call(`call_${calls.count}`, asked.value.name, asked.value.input)
     }
-    // A subagent: the hand-back line of its task.
+    // A subagent: the hand-back line of its task, and every line after it.
     const task = Option.getOrElse(Option.map(Arr.findFirst(world.messages(request.sessionID), (message) => message.type === "user"), said), () => "")
-    const handBack = Arr.findFirst(task.split("\n"), (line) => Option.liftPredicate(line.trim(), (trimmed) => trimmed.startsWith(HAND_BACK)))
+    const handBack = Option.map(Option.liftPredicate(task.indexOf(HAND_BACK), (at) => at >= 0), (at) => task.slice(at))
     return Option.match(handBack, {
       onNone: () => World.say("sim: nothing to do"),
-      onSome: (line) => World.say(`${line.slice(HAND_BACK.length).trim()}\nThe gate is green.`),
+      onSome: (said) => World.say(`${said.slice(HAND_BACK.length).trim()}\nThe gate is green.`),
     })
   }
   const models = Option.getOrElse(Option.fromUndefinedOr(options.models), () => [World.SIM_MODEL, SIM_OPUS])
@@ -480,6 +481,9 @@ export const verifyAndAccept = Effect.fn("OrchTools.verifyAndAccept")(function* 
   yield* decide(run, batch.value, "accepted", `verifier ${batch.value.id} r1: accepted ${batchFindingsName(batch.value.id)}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`)
   return verified
 })
+
+/** The candidate commit `batch` verifies, its brief's `Head:`: what its verifier's stat block names. */
+export const candidateHeadOf = (run: Run, batch: { readonly run: string; readonly id: string }): string => Option.getOrElse(Option.map(candidateOf(briefOf(run, batch)), (candidate) => candidate.head), () => "")
 
 /** The branches the land steps since `from` merged, in order. */
 export const mergedSince = (run: Run, from: number) =>

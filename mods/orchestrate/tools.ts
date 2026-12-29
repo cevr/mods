@@ -437,11 +437,17 @@ export const acceptedWithLane = (
 // ── The land ──
 
 /** A land's Rifts, each with its unit, and the warnings its answer starts with; or why it does not run. */
-export type Resolved = { readonly rifts: ReadonlyArray<UnitRift>; readonly warnings: ReadonlyArray<string> } | { readonly refused: string } | { readonly nothing: string }
+export type Resolved =
+  | { readonly rifts: ReadonlyArray<UnitRift>; readonly warnings: ReadonlyArray<string> }
+  | { readonly refused: string }
+  | { readonly unverified: ReadonlyArray<Unverified> }
+  | { readonly nothing: string }
 
-/** Refusal when one or more units lack an accepted verdict at their current lane head. */
-export const unverifiedRefusal = (units: ReadonlyArray<string>): string =>
-  `orchestrate: cannot land ${units.join(", ")}: no accepted verdict at the current lane head. Verify first: ${verifyUnitsCallOf(units)}.`
+/** A unit a land refuses for want of an accepted verdict at its lane's head (none: the lane did not read). */
+export interface Unverified {
+  readonly unit: LandUnit
+  readonly head: Option.Option<string>
+}
 
 /** A land refused because main moved since the unit's batch built its candidate: the candidate no longer fast-forwards. */
 export const movedMainRefusal = (unit: string, batch: string, base: string, tip: Option.Option<string>): string =>
@@ -527,14 +533,14 @@ export const resolveLand = (
     const ready = acceptedWithLane(runs, lanes, workrift, accepted)
     if (ready.length === 0) {
       const awaiting = awaitingVerifyWithLane(runs, lanes, workrift, accepted)
-      if (awaiting.length > 0) return { refused: unverifiedRefusal(awaiting) }
+      if (awaiting.length > 0) return { unverified: awaiting.map((unit) => ({ unit, head: Option.map(Arr.head(kept(lanesOf(unit, lanes, workrift))), (lane) => lane.head) })) }
       return { nothing: nothingToLand(runs) }
     }
     const rifts = ready.flatMap((unit) => kept(lanesOf(unit, lanes, workrift)).map((lane) => ({ unit, path: lane.path })))
     return { rifts, warnings: strays(rifts) }
   }
   const resolvedEach = resolveNamedLand(asked, lanes, workrift, accepted)
-  if ("refused" in resolvedEach) return resolvedEach
+  if (!("rifts" in resolvedEach)) return resolvedEach
   return { rifts: resolvedEach.rifts, warnings: strays(resolvedEach.rifts) }
 }
 
@@ -543,13 +549,13 @@ const resolveOneLand = (
   lanes: ReadonlyArray<Lane>,
   workrift: boolean,
   accepted: ReadonlyMap<string, AcceptedVerdict>,
-): { readonly rift: UnitRift; readonly verified: boolean } | { readonly refused: string } => {
+): { readonly rift: UnitRift; readonly verified: boolean; readonly head: Option.Option<string> } | { readonly refused: string } => {
   if (!Predicate.isString(each)) {
     const matched = Arr.findFirst(lanes, (lane) => samePath(lane.path, each.path))
     if (Option.exists(matched, (lane) => Option.isSome(reusedOf(lane)))) {
       return { refused: reusedRefusal(each.unit, Option.getOrThrow(matched)) }
     }
-    return { rift: each, verified: isAcceptedAtLane(each.unit, matched, accepted) }
+    return { rift: each, verified: isAcceptedAtLane(each.unit, matched, accepted), head: Option.map(matched, (lane) => lane.head) }
   }
   const found = lanesOf(each, lanes, workrift)
   const first = Arr.head(found)
@@ -558,7 +564,7 @@ const resolveOneLand = (
   const only = Arr.head(own)
   if (Option.isNone(only)) return { refused: reusedRefusal(each, first.value) }
   if (own.length > 1) return { refused: lanesRefusal(each, own) }
-  return { rift: { unit: each, path: only.value.path }, verified: isAcceptedAtLane(each, only, accepted) }
+  return { rift: { unit: each, path: only.value.path }, verified: isAcceptedAtLane(each, only, accepted), head: Option.some(only.value.head) }
 }
 
 const resolveNamedLand = (
@@ -566,16 +572,16 @@ const resolveNamedLand = (
   lanes: ReadonlyArray<Lane>,
   workrift: boolean,
   accepted: ReadonlyMap<string, AcceptedVerdict>,
-): { readonly rifts: ReadonlyArray<UnitRift> } | { readonly refused: string } => {
+): { readonly rifts: ReadonlyArray<UnitRift> } | { readonly refused: string } | { readonly unverified: ReadonlyArray<Unverified> } => {
   const rifts: Array<UnitRift> = []
-  const unverified: Array<string> = []
+  const unverified: Array<Unverified> = []
   for (const each of asked) {
     const one = resolveOneLand(each, lanes, workrift, accepted)
     if ("refused" in one) return one
-    if (!one.verified) unverified.push(one.rift.unit)
+    if (!one.verified) unverified.push({ unit: each, head: one.head })
     rifts.push(one.rift)
   }
-  if (unverified.length > 0) return { refused: unverifiedRefusal(Arr.dedupe(unverified)) }
+  if (unverified.length > 0) return { unverified }
   return { rifts }
 }
 
@@ -887,16 +893,19 @@ export interface BatchUnit {
   readonly unit: string
   readonly round: number
   readonly head: string
+  /** The run the brief says holds it; none when it names none. */
+  readonly run: Option.Option<string>
 }
 
-/** The units and heads a candidate batch's brief records (`- <unit> r<N>: head <sha>...`). */
+/** The units and heads a candidate batch's brief records (`- <unit> r<N>: head <sha>, run <run>...`). */
 export const batchUnitsOf = (text: string): ReadonlyArray<BatchUnit> =>
   text.split("\n").flatMap((line) =>
     Option.toArray(
-      Option.map(Option.fromNullishOr(/^-\s+([a-z0-9][a-z0-9._-]*)\s+r(\d+):\s+head\s+([0-9a-f]{7,40})\b/i.exec(line.trim())), ([, unit = "", round = "1", head = ""]) => ({
+      Option.map(Option.fromNullishOr(/^-\s+([a-z0-9][a-z0-9._-]*)\s+r(\d+):\s+head\s+([0-9a-f]{7,40})\b(?:,\s+run\s+([^\s,]+))?/i.exec(line.trim())), ([, unit = "", round = "1", head = "", run]) => ({
         unit,
         round: Number(round),
         head: head.toLowerCase(),
+        run: Option.fromUndefinedOr(run),
       })),
     ),
   )
@@ -949,21 +958,15 @@ export const candidateOf = (batchText: string): Option.Option<Omit<Candidate, "u
   })
 
 /**
- * Each unit's verdict in a decided batch: its findings table's row for the unit, else the findings' own verdict line,
- * else the batch's verdict; at the head the batch verified the unit at. An undecided batch gives none.
+ * Each unit's verdict in a decided batch: the batch's own, as its verifier's hand-back gave it, at the head the batch
+ * verified the unit at. The findings' words never change it. An undecided batch gives none.
  */
-export const verdictsInBatch = (batch: { readonly run: string; readonly id: string; readonly heads: ReadonlyArray<{ readonly unit: string; readonly head: string }>; readonly text: string; readonly verdict: Option.Option<string>; readonly findings: Option.Option<string>; readonly at: number }): ReadonlyArray<UnitVerdictSeen> => {
+export const verdictsInBatch = (batch: { readonly run: string; readonly id: string; readonly heads: ReadonlyArray<{ readonly unit: string; readonly head: string }>; readonly text: string; readonly verdict: Option.Option<string>; readonly at: number }): ReadonlyArray<UnitVerdictSeen> => {
   if (Option.isNone(batch.verdict)) return []
-  const findings = Option.getOrElse(batch.findings, () => "")
-  const rows = findingsRowsOf(findings)
-  const overall = Option.getOrElse(findingsVerdictOf(findings), () => batch.verdict.pipe(Option.getOrElse(() => "")))
+  const verdict = batch.verdict.value
   const units = batch.heads.map((entry) => entry.unit)
   const candidate = Option.match(candidateOf(batch.text), { onNone: () => ({}), onSome: (found) => ({ candidate: { ...found, units } }) })
-  return batch.heads.flatMap((entry) => {
-    const verdict = Option.getOrElse(Option.map(Arr.findFirst(rows, (row) => row.unit === entry.unit), (row) => row.verdict), () => Arr.match(rows, { onEmpty: () => overall, onNonEmpty: () => "" }))
-    if (verdict === "") return []
-    return [{ batch: batch.id, run: batch.run, unit: entry.unit, head: Option.some(entry.head), verdict, at: batch.at, ...candidate } satisfies UnitVerdictSeen]
-  })
+  return batch.heads.map((entry) => ({ batch: batch.id, run: batch.run, unit: entry.unit, head: Option.some(entry.head), verdict, at: batch.at, ...candidate }) satisfies UnitVerdictSeen)
 }
 
 /** A unit's document as a read gives it: its name, newest body, and when that was put (epoch ms). */
@@ -1108,7 +1111,7 @@ export const candidateVerifyAnswer = (batch: CandidateBatch, run: Option.Option<
     `Start its verifier, in that checkout: subagent({ agent: "verifier", ${stepLiteral(Option.getOrElse(run, () => REPOSITORY_RUN), batch.name, 1)}, description: "verify ${batch.name}", prompt: ${quote(
       Option.match(run, {
         onSome: (name) =>
-          `Verify ${batch.name}: its brief is the ledger's document \`orchestrate doc-get -run ${name} -name ${batch.name}\`. Put your findings as the document ${batchFindingsName(batch.name)} of run ${name} (\`orchestrate doc-put -run ${name} -name ${batchFindingsName(batch.name)}\`, the body on stdin). ${CLOSING}`,
+          `Verify ${batch.name}: its brief is the ledger's document \`orchestrate doc-get -run ${name} -name ${batch.name}\`. Put your findings as the document ${batchFindingsName(batch.name)} of run ${name} (\`orchestrate doc-put -run ${name} -name ${batchFindingsName(batch.name)}\`, the body on stdin). Only your answer's own lines record the verdict: \`verifier ${batch.name} r1: <pass, issues or blocked> <findings>\`, then \`Head: ${batch.head}\`. ${CLOSING}`,
         onNone: () => `Verify ${batch.name}: candidate ${batch.head} (${batch.units.map((u) => `${u.unit} ${u.head.slice(0, 7)}`).join(", ")}). ${CLOSING}`,
       }),
     )}, background: true }).`,

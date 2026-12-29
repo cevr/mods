@@ -4,11 +4,11 @@
 // batch is a verify receipt per unit at the head the batch's brief lists, and an accepted one accepts the unit there. A
 // land is the lane seen landed (`landedWrites`).
 import type { DockStep } from "@dotfiles/decider/dock-record"
-import { Array as Arr, Option, Order } from "effect"
+import { Array as Arr, Data, Option, Order } from "effect"
 import { type LedgerWrite, type Phase, type PlanStep, type SessionRow, type UnitRow, unitAccept, unitLanded, unitOpen, unitPlan, verifyReceipt } from "./ledger-store.ts"
 import { REPOSITORY_RUN } from "./record.ts"
 import type { Where } from "./session-reports.ts"
-import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
+import { batchUnitsOf, candidateOf } from "./tools.ts"
 import { AGY, isStep, type Step } from "./described.ts"
 import type { UnitStep } from "./step.ts"
 import { findingsName, SPEC } from "./run-docs.ts"
@@ -42,8 +42,17 @@ const startCause = (round: number) => (round > 1 ? findingsName(round - 1) : SPE
 export const startOf = ({ role, unit, round }: UnitStep): Option.Option<Transition> =>
   Option.map(Option.fromUndefinedOr(STARTS[role]), (to) => ({ unit, to, round, note: startCause(round) }))
 
-/** The hand-back line: `<role> <unit> r<N>: <verdict> <document>`, maybe in backticks or bold. */
-const HAND_BACK = /^[`*\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\b[`*]*\s*([^\s`*]*)/i
+/** A stat block's line without its markdown emphasis: `**Head: <sha>**` and `Head: ` with the sha in backticks are one field. */
+const plainLine = (line: string): string => line.replace(/[`*]/g, "").trim()
+
+/** The hand-back line, plain: `<role> <unit> r<N>: <verdict> <document>`, and what stands after. */
+const HAND_BACK = /^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\b(.*)$/i
+
+/** What may stand after a verifier's verdict: its findings' path, and a remark in brackets. Anything else is a sentence, not the field. */
+const AFTER_VERDICT = /^(?:\s+[^\s()]*[/.-][^\s()]*)?(?:\s+\([^()]*\))?$/
+
+/** A stat block's head field, plain: `Head: ` and one full commit, nothing after. */
+const HEAD_FIELD = /^Head: ([0-9a-f]{40})$/
 
 /** The skill's verifier words as the record's verdicts: `pass` is `accepted`, `issues` is `changes`. */
 const VERDICT_OF: Readonly<Record<string, string>> = Object.freeze({ pass: "accepted", issues: "changes" })
@@ -63,6 +72,10 @@ export interface HandBack {
   readonly file: string | undefined
 }
 
+/** The hand-back line `line` is, when it is one; a verifier's only when nothing but its findings follow the verdict. */
+const lineOf = (line: string): Option.Option<RegExpExecArray> =>
+  Option.filter(Option.fromNullishOr(HAND_BACK.exec(plainLine(line))), ([, role = "", , , , after = ""]) => role.toLowerCase() !== "verifier" || AFTER_VERDICT.test(after))
+
 /**
  * The hand-back a role's last answer holds: the last of its lines that is a
  * hand-back line (progress lines, a code fence or a digest may stand around
@@ -70,10 +83,11 @@ export interface HandBack {
  * other answer. A verifier's hand-back moves nothing.
  */
 export const handBackOf = (agent: string, text: string | undefined): HandBack | undefined => {
-  const match = Arr.last(Arr.getSomes((text ?? "").split("\n").map((line) => Option.fromNullishOr(HAND_BACK.exec(line)))))
+  const match = Arr.last(Arr.getSomes((text ?? "").split("\n").map(lineOf)))
   if (Option.isNone(match)) return undefined
-  const [, role, unit, n, said, path] = match.value
+  const [, role, unit, n, said, after = ""] = match.value
   if (role === undefined || unit === undefined || n === undefined || said === undefined) return undefined
+  const path = /^[^\s(]*/.exec(after.trim())?.[0]
   // An agy worker runs as the step its line names; any other agent only as its own.
   const named = Option.filter(Option.liftPredicate(role.toLowerCase(), isStep), (step) => agent === AGY || agent === step)
   return Option.getOrUndefined(
@@ -95,6 +109,37 @@ export const handBackOf = (agent: string, text: string | undefined): HandBack | 
       return { role: step, unit, round, verdict, transition, file }
     }),
   )
+}
+
+/** A batch's verdict as its verifier's hand-back gives it, or what the hand-back lacks for one: never guessed from its other words. */
+export type BatchVerdict = Data.TaggedEnum<{
+  Given: { readonly round: number; readonly verdict: string }
+  Missing: { readonly what: string }
+}>
+export const BatchVerdict = Data.taggedEnum<BatchVerdict>()
+
+/**
+ * The verdict `words`, a verifier's last answer, give the batch `id` whose brief is `brief`: the stat block's verdict
+ * line, naming that batch, with its `Head:` line at the batch's candidate commit. `blocked` is no verdict: another run
+ * of the verifier may still give one.
+ */
+export const batchVerdictOf = (id: string, brief: string, words: string): BatchVerdict => {
+  const missing = (what: string) => BatchVerdict.Missing({ what })
+  const said = Option.fromUndefinedOr(handBackOf("verifier", words))
+  if (Option.isNone(said)) return missing(`no line reads \`verifier ${id} r<N>: <pass or issues> <findings>\``)
+  if (said.value.unit !== id) return missing(`its verdict line names ${said.value.unit}, not ${id}`)
+  if (said.value.verdict === "blocked") return missing("it handed back blocked, which is no verdict")
+  const candidate = candidateOf(brief)
+  if (Option.isNone(candidate)) return missing("the batch's brief names no candidate commit")
+  const wanted = candidate.value.head
+  const lines = words.split("\n")
+  const from = lines.findLastIndex((line) => Option.isSome(lineOf(line)))
+  const field = Arr.findFirst(lines.slice(from + 1).map(plainLine), (line) => /^Head:/i.test(line))
+  if (Option.isNone(field)) return missing(`no \`Head: ${wanted}\` line follows its verdict line`)
+  const head = Option.fromNullishOr(HEAD_FIELD.exec(field.value)?.[1])
+  if (Option.isNone(head)) return missing(`its \`Head:\` line is not one full commit (a pair of commits names no batch's candidate): it must read \`Head: ${wanted}\``)
+  if (head.value !== wanted) return missing(`its \`Head:\` line names ${head.value}, not the candidate ${wanted}`)
+  return BatchVerdict.Given({ round: said.value.round, verdict: said.value.verdict })
 }
 
 // ── The writes ──
@@ -134,20 +179,17 @@ export const moveWrites = (where: Where, run: string, transition: Transition, la
 }
 
 /**
- * The writes of a verifier's verdict on batch `batch` of `run`: for each unit its brief lists at a head, the verdict its
- * findings row gives it (else `said`, the hand-back's own) as a verify receipt at that head, and an accepted one
- * accepted there. A verdict that is neither accepted nor changes (stuck) is a failing receipt too.
+ * The writes of a verifier's verdict on batch `batch` of `run`: for each unit its brief lists at a head, the
+ * hand-back's verdict as a verify receipt at that head, in the unit's own run, and an accepted one accepted there. No
+ * word of the findings changes it. A verdict that is neither accepted nor changes (stuck) is a failing receipt too.
  */
-export const verdictWrites = (where: Where, run: string, batch: string, batchText: string, findingsText: string, said: string): ReadonlyArray<LedgerWrite> => {
-  const rows = findingsRowsOf(findingsText)
-  return batchUnitsOf(batchText).flatMap((entry) => {
-    const key = { repo: where.repo, run, unit: entry.unit }
-    const verdict = Option.getOrElse(Option.map(Option.fromUndefinedOr(rows.find((row) => row.unit === entry.unit)), (row) => row.verdict), () => said)
+export const verdictWrites = (where: Where, run: string, batch: string, batchText: string, verdict: string): ReadonlyArray<LedgerWrite> =>
+  batchUnitsOf(batchText).flatMap((entry) => {
+    const key = { repo: where.repo, run: Option.getOrElse(entry.run, () => run), unit: entry.unit }
     const receipt = verifyReceipt(key, { batch, round: entry.round, head: entry.head, verdict })
     if (verdict !== "accepted") return [unitOpen(key, Option.none(), Option.none()), receipt]
     return [unitOpen(key, Option.none(), Option.none()), receipt, unitAccept(key, entry.head)]
   })
-}
 
 /** Whether the ledger holds `unit` in `run`. */
 export const holds = (rows: ReadonlyArray<UnitRow>, run: string, unit: string): boolean => rows.some((row) => row.id === unit && row.run === run)

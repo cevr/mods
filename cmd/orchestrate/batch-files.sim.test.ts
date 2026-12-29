@@ -34,8 +34,8 @@ seeded("candidate verify merges main + awaiting-verify units, opens a batch whos
     const h1 = requestHeadFor("u1", 1)
     const h2 = requestHeadFor("u2", 1)
     expect(batchUnitsOf(text)).toEqual([
-      { unit: "u1", round: 1, head: h1 },
-      { unit: "u2", round: 1, head: h2 },
+      { unit: "u1", round: 1, head: h1, run: Option.some("repository") },
+      { unit: "u2", round: 1, head: h2, run: Option.some("repository") },
     ])
     const candHead = run.candidateMerges[0]?.head ?? ""
     expect(headsOf(text)).toEqual(Result.succeed({ dotfiles: candHead, fork: FORK_HEAD }))
