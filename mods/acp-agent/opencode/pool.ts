@@ -53,7 +53,7 @@ export const widthsOf = ({ gate }: typeof GateWidths.Type): Option.Option<PoolWi
 export const layer = (ctx: Plugin.Context) => {
   // Bounded: a pool that is not loaded or not answering never holds a worker.
   const ask = (input: RpcRequest) => Effect.suspend(() => ctx.rpc(POOL_STATUS).antigravity(input)).pipe(Effect.timeoutOption("2 seconds"), Effect.ignoreCause)
-  // The gate's widths (no slot taken); as a quote, with no login read begun either (the pool's `Source.quote`).
+  // The gate's widths (no slot taken); as a quote, a login read begun only when held on an old reading (the pool's `Source.quote`).
   const widths = (input: RpcRequest) =>
     Effect.suspend(() => ctx.rpc(POOL_STATUS).antigravity(input)).pipe(
       Effect.timeoutOption("2 seconds"),

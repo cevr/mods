@@ -81,7 +81,7 @@ export interface Started {
   readonly report?: PeerReport
   /** A push answer's text with its own rows after it. */
   readonly pushText?: (action: string, text: string) => Effect.Effect<string>
-  /** Its lines of the `pool_available` answer (available.ts): what a start on it would get now, counts only, nothing read. */
+  /** Its lines of the `pool_available` answer (available.ts): what a start on it would get now, counts only; nothing read but a login reading it holds on as old. */
   readonly available?: Effect.Effect<AvailableLines>
   /** How this side is named if its `available` source is slow or unread; default its provider id. */
   readonly availableName?: string

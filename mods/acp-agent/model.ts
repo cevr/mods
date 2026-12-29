@@ -271,7 +271,7 @@ export class Workers extends Context.Service<
     readonly admit: (sessionID: string) => Effect.Effect<Option.Option<{ readonly reason: string; readonly until: number }>>
     /**
      * What a start would get now, asked and not taken: `admit`'s decision for a new child, with nothing recorded, no seat
-     * taken and no read begun; and the logins' labels, which the asker keeps out of what it says.
+     * taken and no read begun (but the one a hold on an old login reading has due); and the logins' labels, which the asker keeps out of what it says.
      */
     readonly quote: Effect.Effect<{ readonly quote: Quote; readonly labels: ReadonlyArray<string> }>
     /** A model a caller named, checked against the models agy offers; an unknown one is refused with the list. */
@@ -941,7 +941,8 @@ export const layer = (config: Config = {}) =>
 
       /**
        * What a new start would get now (`admitChild`'s decision, asked and not taken): no worker is recorded, no seat or
-       * slot is taken, no read is begun, and the pool is asked for its widths as a quote (nothing read or recorded there).
+       * slot is taken, and the pool is asked for its widths as a quote: nothing recorded there, and a login read begun only
+       * when it holds on an old reading.
        * With the logins' labels, for the asker to keep them out of what it says.
        */
       const quote = Effect.gen(function* () {
