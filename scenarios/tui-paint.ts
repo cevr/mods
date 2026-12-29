@@ -30,7 +30,7 @@ const out = process.env.SCENARIO_OUT || "out"
 const TRACE = process.env.PAINT_TRACE === "1"
 const SUBAGENTS = 3
 const WINDOW_MS = 10_000
-/** The owner's TUI plugins (his cli.json), less rex (it needs a Rex pane) and btw (he turns it off). */
+/** The owner's TUI plugins (his cli.json), less rex (it needs a Rex pane). */
 const PLUGINS = ["prime", "status", "git", "cache", "questions", "skills", "recover", "orchestrate", "escape"]
 
 type Frame = { lines: ReadonlyArray<{ spans: ReadonlyArray<{ text: string }> }> }

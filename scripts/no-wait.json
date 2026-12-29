@@ -3,7 +3,6 @@
  "scenarios/agy-subagent.ts": 5,
  "scenarios/agy-transcript.ts": 2,
  "scenarios/answer-latency.ts": 8,
- "scenarios/btw.ts": 1,
  "scenarios/cache-compaction.ts": 1,
  "scenarios/cache.ts": 2,
  "scenarios/escape-send.ts": 4,

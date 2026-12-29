@@ -1,4 +1,8 @@
 // @reads cmd/*/package.json
+// @reads cmd/**/*.ts
+// @reads cmd/**/*.tsx
+// @reads mods/**/*.ts
+// @reads mods/**/*.tsx
 // What a build's tree gives the TUI (`config/cli.json`, daily's `tuiEntries`): every plugin with a TUI
 // part, in the old scheme's order. A tree's server entries carry no TUI part, so this list is the only
 // way a TUI gets one.
@@ -22,7 +26,21 @@ const tuiText = () => {
   return Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))(tuiEntriesFrom(packages, (name) => `${ROOT}/cmd/${name}`))
 }
 
+/** The code of the plugins, tests left out, whose text matches `pattern`: the read declaration and each file under it. */
+const sourcesWith = (pattern: RegExp) =>
+  (["cmd/**/*.ts", "cmd/**/*.tsx", "mods/**/*.ts", "mods/**/*.tsx"] as const).flatMap((declared) =>
+    [...new Glob(declared).scanSync()].filter((path) => !/node_modules|\.test\.tsx?$/.test(path) && pattern.test(readInputText(declared, path))),
+  )
+
 describe("the TUI's plugin list in a build's tree", () => {
+  test("leaves /btw and /side to OpenCode's own side threads: it turns off no built-in, and no plugin registers either name", () => {
+    const listed = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)))(tuiText())
+    expect(listed.filter((entry) => !entry.startsWith(`${ROOT}/cmd/`))).toEqual([])
+    expect(sourcesWith(/["']\/?btw["']|slash:\s*\{[^}]*["']side["']/)).toEqual([])
+    // The same reading finds a command that is there, so an empty list is no blind one.
+    expect(sourcesWith(/slash:\s*\{[^}]*["']model-next["']/)).toEqual(["cmd/model-next/setup.ts"])
+  })
+
   test("lists every plugin with a TUI part: a tree's server entries carry none, so a TUI gets a TUI part only from it", () => {
     // Read straight off the tree of plugins, not through the derivation: each `cmd/<name>` with a TUI entry file.
     const withTui = [...new Glob("cmd/*/tui.{ts,tsx}").scanSync()].map((path) => `${ROOT}/${path.slice(0, path.lastIndexOf("/"))}`)
@@ -39,7 +57,7 @@ describe("the TUI's plugin list in a build's tree", () => {
     expect(tuiPluginsOf(packages.toReversed())).toEqual(tuiPluginsOf(packages))
     // This checkout's plugins: the list the TUI had before trees, and Queue, which reached it through the server, after it.
     const text = tuiText()
-    const order = ["prime", "status", "rex", "pane-agent", "git", "cache", "questions", "model-next", "btw", "skills", "recover", "orchestrate", "escape", "queue"]
+    const order = ["prime", "status", "rex", "pane-agent", "git", "cache", "questions", "model-next", "skills", "recover", "orchestrate", "escape", "queue"]
     const places = order.map((name) => text.indexOf(`"${ROOT}/cmd/${name}"`))
     expect(places.every((place) => place >= 0)).toBe(true)
     expect(places).toEqual(places.toSorted((left, right) => left - right))

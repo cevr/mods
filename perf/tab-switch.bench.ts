@@ -20,7 +20,7 @@ import * as Strobe from "./strobe.ts"
 
 const TABS = ["ses_e57343009ffebQR5YMhIizQp4p", "ses_e56d092fbffecuJAf4VA7aKc8I", "ses_e56d092fcffez3oEv21QWdVO8W", "ses_e56d56026ffeausgl0ycmBCr56"]
 // The TUI plugins the workbox's cli.json loads, in its order.
-const PLUGINS = ["prime", "status", "git", "cache", "questions", "btw", "skills", "recover", "orchestrate", "escape"]
+const PLUGINS = ["prime", "status", "git", "cache", "questions", "skills", "recover", "orchestrate", "escape"]
 const SERVER = `${homedir()}/Developer/personal/.rifts/opencode/prime-look`
 // The scratch server's own password: a loopback server on a scrubbed copy, never a real one.
 const PASSWORD = "tab-perf-scratch"

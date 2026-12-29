@@ -29,7 +29,7 @@ const STREAM = env.CPU_STREAM !== "0"
 const WINDOW_MS = Number(env.CPU_WINDOW_MS ?? 15_000)
 /** The other TUI plugins loaded beside Prime (CPU_TUI_PLUGINS=all: every cmd/<mod> with a tui.tsx). */
 const OTHERS =
-  env.CPU_TUI_PLUGINS === "all" ? ["btw", "cache", "git", "questions", "queue", "skills", "status"] : (env.CPU_TUI_PLUGINS ?? "").split(",").filter(Boolean)
+  env.CPU_TUI_PLUGINS === "all" ? ["cache", "git", "questions", "queue", "skills", "status"] : (env.CPU_TUI_PLUGINS ?? "").split(",").filter(Boolean)
 /** Tool groups per model step of the first turn (answer text splits them). */
 const PER_STEP = 5
 
