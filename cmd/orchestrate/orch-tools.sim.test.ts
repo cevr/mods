@@ -4,11 +4,11 @@
 // on their memory layers, at 20 seeds. The plugin keeps no state of a run: every answer is read from the units on the
 // ledger (the status script's tables) and the Rift list at the call.
 //
-// - A1, model-based, is in orch-tools-model.sim.test.ts, and the verify-before-land law in
+// - A1, model-based, is in orch-tools-model.sim.test.ts, and the order of a unit in
 //   verify-before-land.sim.test.ts: files of their own for their own CPU budgets.
-// - B3's changes-verdict half, and A2 to A6: a restart and a new root lose nothing, a land of a unit without an
-//   accepted verdict refuses, the harm rules still refuse, no ledger is kept and old options load, and the fleet
-//   target is published at land, never at a verdict.
+// - B3's changes-verdict half, and A2 to A6: a restart and a new root lose nothing, a land of a unit nobody
+//   handed back refuses, the harm rules still refuse, no ledger is kept and old options load, and the fleet
+//   target is published once per push, never at an agent's verdict.
 // - The rift tool's description, and the tool's name against the registry's.
 // Split with orch-tools-surface.sim.test.ts so each file keeps its CPU budget.
 import { laneNote } from "@dotfiles/opencode-orchestrate/tools"
