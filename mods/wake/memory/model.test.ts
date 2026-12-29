@@ -627,6 +627,101 @@ describe("the OS backstop's due call", () => {
       }),
     ))
 
+  /** An alarm in notify mode, due while no server ran; then the server its OS job started. */
+  const dueNotice = (w: World) =>
+    Effect.gen(function* () {
+      const first = yield* server(w)
+      const { entry } = yield* first.model.wake("ses_a", { afterSeconds: 60, mode: "notify", note: "Sign in." })
+      yield* first.stop
+      yield* until(MINUTE)
+      return { entry, ...(yield* server(w)) }
+    })
+  const told = (w: World) => inbox(w).map(({ resume, letter }) => [resume, letter.text.includes("Sign in.")])
+
+  test("law: a notice it fires into a running turn waits for a request of that turn or the next, and goes once", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        w.sessions.busy.add("ses_a")
+        const { entry, model } = yield* dueNotice(w)
+        expect(yield* model.due(entry.id)).toEqual({ outcome: "pending" })
+        expect(told(w)).toEqual([])
+        // The job's call again, and the alarm's row at the server's start: still the one notice.
+        expect(yield* model.due(entry.id)).toEqual({ outcome: "pending" })
+        yield* model.start
+        yield* until(2 * MINUTE)
+        expect(told(w)).toEqual([])
+        yield* model.rides("ses_a", false)
+        expect(told(w)).toEqual([[false, true]])
+        yield* model.rides("ses_a", true)
+        expect(yield* model.due(entry.id)).toEqual({ outcome: "gone" })
+        yield* until(10 * MINUTE)
+        expect(told(w)).toEqual([[false, true]])
+        expect(w.store.entries.size).toBe(0)
+        expect(w.store.batches?.size).toBe(0)
+        expect(w.jobs.jobs.size).toBe(0)
+      }),
+    ))
+
+  test("a notice it fires into an idle session goes at once, starts no turn, and is told once", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const { entry, model } = yield* dueNotice(w)
+        expect(yield* model.due(entry.id)).toEqual({ outcome: "fired" })
+        yield* model.start
+        yield* model.rides("ses_a", true)
+        yield* until(10 * MINUTE)
+        expect(told(w)).toEqual([[false, true]])
+        expect(w.store.entries.size).toBe(0)
+      }),
+    ))
+
+  test("a notice an earlier build recorded on its alarm and did not settle waits for a request too, under its id", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        w.sessions.busy.add("ses_a")
+        const { entry, model } = yield* dueNotice(w)
+        const firing = { delivery: "msg_recorded", text: "Sign in.", description: "Alarm", metadata: {}, firedAt: MINUTE, tick: MINUTE }
+        const kept = w.store.entries.get(entry.id)
+        if (kept?.kind === "alarm") w.store.entries.set(entry.id, { ...kept, firing })
+        expect(yield* model.due(entry.id)).toEqual({ outcome: "pending" })
+        yield* model.start
+        yield* until(2 * MINUTE)
+        expect(told(w)).toEqual([])
+        yield* model.rides("ses_a", false)
+        yield* until(10 * MINUTE)
+        expect(inbox(w).map(({ id, resume }) => [id, resume])).toEqual([["msg_recorded", false]])
+        expect(w.store.entries.size).toBe(0)
+      }),
+    ))
+
+  test("answers refused when the session does not take the fire, which goes again under its id", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const { entry, model } = yield* dueNotice(w)
+        w.sessions.refusing.set("ses_a", "reloading")
+        expect(yield* model.due(entry.id)).toEqual({ outcome: "refused" })
+        const delivery = batchOf(w, entry.id)?.delivery ?? ""
+        w.sessions.refusing.delete("ses_a")
+        yield* until(10 * MINUTE)
+        expect(inbox(w).map(({ id }) => id)).toEqual([delivery])
+      }),
+    ))
+
+  test("answers gone for a notice whose session went, and drops it", () =>
+    run(
+      Effect.gen(function* () {
+        const w = world("ses_a")
+        const { entry, model } = yield* dueNotice(w)
+        w.sessions.inboxes.delete("ses_a")
+        expect(yield* model.due(entry.id)).toEqual({ outcome: "gone" })
+        expect(w.store.entries.size).toBe(0)
+      }),
+    ))
+
   test("a racing timer and due call deliver one message", () =>
     run(
       Effect.gen(function* () {
