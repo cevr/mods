@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (a fork service from source, started again beside the one before it, or killed under commands that outlive it)
+// accept: deep (39.5 s alone on a quiet host: 1-minute load 4.5–5.2 on 12 cores; a fork service from source, started again beside the one before it, or killed under commands that outlive it)
 // accept: one at a time (each run's shells must outlast the server's end)
 // A lost cell is told in the first turn its session has after the loss, and that turn is the only one the loss gives
 // (owner, 2026-12-28). Three worlds where the loss, or the end of the shell the cell awaited, is not plain as that turn

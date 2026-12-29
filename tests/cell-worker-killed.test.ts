@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (two runs of a fork service from source, a kernel worker killed under a cell that awaits a shell)
+// accept: deep (33.4 s alone on a quiet host: 1-minute load 4.7–5.2 on 12 cores; two runs of a fork service from source, a kernel worker killed under a cell that awaits a shell)
 // A cell awaits a shell and its kernel worker is killed while the server lives: the shell runs to its end, its call
 // answers, and the host sends no notice of it, for none is owed. The lost cell's letter has that answer, once, and
 // names no notice to come. (A server that goes is tests/shell-restart.test.ts and tests/child-shell-restart.test.ts.)

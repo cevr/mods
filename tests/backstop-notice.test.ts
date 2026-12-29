@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (a fork service from source, three sessions' turns)
+// accept: deep (3.4 s alone on a quiet host: 1-minute load 8–8.3 on 12 cores; a fork service from source, three sessions' turns)
 // accept: one at a time (the model holds two turns open while their alarms fire)
 // An alarm in notify mode starts no turn, though the OS backstop fires it (the wakes' `due` call over HTTP, as
 // mods/wake/cron/fire.ts makes it) while the session's turn runs: the host starts a turn for whatever a turn leaves in its

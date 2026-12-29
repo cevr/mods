@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (eight runs of a fork service from source, each started, then restarted, stopped or killed and started again while a child's shell runs)
+// accept: deep (144.2 s alone on a quiet host: 1-minute load 4.4–12.7 on 12 cores; eight runs of a fork service from source, each started, then restarted, stopped or killed and started again while a child's shell runs)
 // accept: one at a time (each run's shell must outlast the next server's start)
 // A subagent whose cell awaited a shell when its server went is told, once, what became of that shell.
 //

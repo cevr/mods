@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (a fork service from source, killed and started again under ten sessions' cells and turns)
+// accept: deep (19.5 s alone on a quiet host: 1-minute load 5–5.4 on 12 cores; a fork service from source, killed and started again under ten sessions' cells and turns)
 // accept: one at a time (each run's shells must outlast the server's end)
 // One lost cause is one turn (owner, 2026-12-28). A server is killed under cells that wait on shells: the host tells each
 // session the end of its shell, the mods the loss of its cell, and the one turn the session has for it reads both, in its

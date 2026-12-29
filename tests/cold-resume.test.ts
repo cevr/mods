@@ -1,5 +1,5 @@
 // @reads cmd/anthropic-auth cmd/idle-compact cmd/memory cmd/orchestrate cmd/questions mods
-// accept: deep (its caches live 10 s and expire twice in real time, in a real OpenCode server)
+// accept: deep (24.6 s alone on a quiet host: 1-minute load 4.8–5.2 on 12 cores; its caches live 10 s and expire twice in real time, in a real OpenCode server)
 // A session resumed after its prompt cache expired starts from its derived checkpoint, in real OpenCode (the fork's
 // `serve --service`, from source) with the plugins that make and take it, on the fake Anthropic, which reports the
 // prompt size each prompt names. One server, five sessions, each with a long transcript, on a 10 s cache:

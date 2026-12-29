@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (six runs of a fork service from source, each started, then restarted, stopped or killed and started again while two shells run)
+// accept: deep (128.0 s alone on a quiet host: 1-minute load 4.5–5.4 on 12 cores; six runs of a fork service from source, each started, then restarted, stopped or killed and started again while two shells run)
 // accept: one at a time (each run's shells must outlast the next server's start)
 // Nothing a session's cell started outlives the server unreported, and nothing is told twice.
 //

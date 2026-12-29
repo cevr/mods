@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (a fork service from source, killed and started again under a subagent's cell)
+// accept: deep (27.2 s alone on a quiet host: 1-minute load 4.8–5.4 on 12 cores; a fork service from source, killed and started again under a subagent's cell)
 // accept: one at a time (each run's shells must outlast the server's end)
 // A subagent whose parent has its report owes nothing (owner, 2026-12-28): a watch wakes it and it leaves a cell running
 // past that turn. The turn is over, though the cell runs: a server's end cuts none, so the next start gives the subagent

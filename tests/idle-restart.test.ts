@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (a fork service from source, started, killed and started again while two sessions' cells run)
+// accept: deep (19.4 s alone on a quiet host: 1-minute load 4.8–5 on 12 cores; a fork service from source, started, killed and started again while two sessions' cells run)
 // accept: one at a time (each run's shells must outlast the server's end)
 // A server's end starts no turn in an idle session (owner, 2026-12-28): each of two sessions has a cell running on, which
 // awaits a shell, as the server is killed. The cell of one is its newest task's: that session has one turn, which tells

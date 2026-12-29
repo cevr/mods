@@ -3,7 +3,7 @@
 // the cell's end starts, once, and never the words the child said meanwhile. The fork runs from source on a scripted
 // model (cell-world.ts), its children held at 4 s of waiting, so each cell runs on after its turn's last word.
 import { describe } from "bun:test"
-import { Clock, Deferred, Effect, Match, Option } from "effect"
+import { Deferred, Effect, Match, Option } from "effect"
 import { expect, it } from "effect-bun-test"
 import { HttpServerResponse } from "effect/http"
 import { kernel, readable, say, toJson, until, world } from "./cell-world.ts"
@@ -74,10 +74,10 @@ describe.skipIf(!forkRuns)("a subagent whose cell runs on past its turn", () => 
               expect(waiting).toContain("is still waiting on its own background work")
               expect(reports(waiting)).toEqual([])
               if (which === "talk") {
-                const asked = yield* Clock.currentTimeMillis
                 yield* prompt(child, "HELLO KID")
-                yield* until(last(which, "KID"), (each) => each.text.includes("HELLO KID"), "the waiting child took no message", 10_000)
-                expect((yield* last(which, "KID")).at - asked).toBeLessThan(3_000)
+                // The request that carries the message comes before the one that tells the cell's end: it reached a child still waiting.
+                const told = yield* until(bodies(which, "KID"), (all) => all.some((each) => each.text.includes("HELLO KID")), "the waiting child took no message", 10_000)
+                expect(told.find((each) => each.text.includes("HELLO KID"))?.text).not.toContain("the cell went on")
               }
               if (which === "quiet") yield* Deferred.succeed(gate, void 0)
               if (which === "lost") expect(yield* opencode("service", "restart")).toMatchObject({ code: 0 })

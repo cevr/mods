@@ -1,5 +1,5 @@
 // @reads cmd/*
-// accept: deep (twelve runs of a fork service from source, each ended under a cell that runs on, most started again)
+// accept: deep (360.4 s alone on a quiet host: 1-minute load 6.5–10.9 on 12 cores; twelve runs of a fork service from source, each ended under a cell that runs on, most started again)
 // What a cell set after its turn's end is there in the next cell with its latest value, or its lost letter names it as
 // not saved, in a field and in its words; a value the letter does not name is never gone. One row per ending. Where the
 // ending gives time (a restart, SIGTERM, a plugins reload) nothing is lost. The fork runs from source on a scripted
