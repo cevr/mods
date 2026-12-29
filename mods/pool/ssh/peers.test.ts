@@ -11,7 +11,8 @@ import { peersLaws } from "../laws.ts"
 import { Peers } from "../service.ts"
 import type { Report } from "../status.ts"
 import * as SshPeers from "./peers.ts"
-import { GO, sshThird, throughPoolPace } from "../memory/launch-world.fixture.ts"
+import { AGREEMENT_SKIPPED, AGREEMENT_UNAVAILABLE, FLEET_UNAVAILABLE } from "../provider/domain.ts"
+import { PACED_TARGETS, sshThird, throughPoolPace } from "../memory/launch-world.fixture.ts"
 
 // The laws, with each peer a local command standing in for `ssh <peer> bun run -`:
 // one that prints its server's answer (the report under `output`, as report.ts
@@ -182,26 +183,22 @@ describe("report.ts, the program a peer runs", () => {
 describe("a launch past the third peer's server", () => {
   const launches = (command: ReadonlyArray<string>) => Effect.gen(function* () {
     const third = yield* sshThird(command)
-    return {
-      go: yield* throughPoolPace(third, GO, "deepseek-v4-pro"),
-      claude: yield* throughPoolPace(third, "anthropic", "claude-opus-5-5"),
-      openai: yield* throughPoolPace(third, "openai", "gpt-6.1-sol"),
-    }
+    return yield* Effect.forEach(PACED_TARGETS, ({ providerID, model }) => throughPoolPace(third, providerID, model))
   })
-  const held = { pace: { ok: false, reasonCode: "fleet-unavailable", reason: "launch agreement unavailable: third" } }
+  const held = { pace: { ok: false, reasonCode: FLEET_UNAVAILABLE, reason: expect.stringContaining(`${AGREEMENT_UNAVAILABLE}third:`) } }
 
   for (const [password, status] of [["forbid", 403], ["broken", 500]] as const) {
-    it.live(`a lease ask its server refuses with ${status} holds Go, Anthropic and OpenAI starts`, () =>
+    it.live(`a lease ask its server refuses with ${status} holds every paced provider's start`, () =>
       Effect.gen(function* () {
-        const { go, claude, openai } = yield* launches(local("third", serviceFile(password, password)).command ?? [])
-        expect(go.reply).toMatchObject(held)
-        expect(claude.reply).toMatchObject(held)
-        expect(openai.reply).toMatchObject(held)
-        expect(go.ms).toBeLessThan(5_000)
+        const results = yield* launches(local("third", serviceFile(password, password)).command ?? [])
+        for (const result of results) {
+          expect(result.reply).toMatchObject(held)
+          expect(result.ms).toBeLessThan(5_000)
+        }
       }).pipe(Effect.scoped), 30_000)
   }
 
-  it.live("a peer ssh cannot connect to, or whose host has no server answering, is silence: Go, Anthropic and OpenAI starts pass it", () =>
+  it.live("a peer ssh cannot connect to, or whose host has no server answering, is silence: every paced provider's start passes it", () =>
     Effect.gen(function* () {
       // A service file whose server is gone: nothing listens on its port.
       const closed = serviceFile("closed", "closed", "http://127.0.0.1:9")
@@ -209,9 +206,9 @@ describe("a launch past the third peer's server", () => {
         ["sh", "-c", "echo 'ssh: connect to host third port 22: Connection refused' >&2; exit 255"],
         local("third", closed).command ?? [],
       ]) {
-        const { go, claude, openai } = yield* launches(command)
-        for (const result of [go, claude, openai]) {
-          expect(result.reply).toMatchObject({ pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third") } })
+        const results = yield* launches(command)
+        for (const result of results) {
+          expect(result.reply).toMatchObject({ pace: { ok: true, reason: expect.stringContaining(`${AGREEMENT_SKIPPED}third`) } })
         }
       }
     }).pipe(Effect.scoped), 30_000)

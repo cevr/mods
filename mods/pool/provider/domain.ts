@@ -4,6 +4,7 @@
 // (service.ts) that answers in these shapes; pacing, holds, status, alerts, push
 // and the usage record read these and never a provider's own answer. Nothing
 // here names a provider (core-law.ts holds that for the whole pool).
+import { AGREEMENT_UNAVAILABLE, FLEET_UNAVAILABLE } from "@dotfiles/decider/hold-reason"
 import { Array as Arr, Data, Match, Option, Order, Result, Schema } from "effect"
 import { ClaimAnswer, QuotaResets, QuotaStatus, RefusalKind, RefusalScope, SCOPE_REPORT_SAMPLES, UnreadCause } from "../quota.ts"
 
@@ -692,6 +693,165 @@ export const UsageRecord = Schema.Struct({
   at: Schema.Finite,
 })
 export type UsageRecord = typeof UsageRecord.Type
+
+// ── Launch agreement across peers ──
+
+/** The negotiated launch admission protocol version every peer's report must advertise. */
+export const LAUNCH_PROTOCOL = 1 as const
+
+/** How far a peer's clock may differ from this host's before launch agreement holds on skew (ms). */
+export const PEER_SKEW_MS = 60_000
+
+/**
+ * How long a peer a launch found silent (no answer to its lease ask or report) is remembered without being asked
+ * again: a burst of starts pays that silence's wait once, and a start soon after none. Any answer forgets it at once.
+ */
+export const SILENT_PEER_MS = 30_000
+
+/** The reason code of a start held by a peer that answered and refused the launch lease. */
+export const FLEET_BUSY = "fleet-busy" as const
+
+export { AGREEMENT_UNAVAILABLE, FLEET_UNAVAILABLE }
+
+/** What a refusing peer's hold reason starts with; each refusing peer and its reason follow. */
+export const AGREEMENT_HELD = "launch agreement held: "
+
+/** What a skipped silent peer's note starts with, shared by the launch answer, the log, and `pool_available`. */
+export const AGREEMENT_SKIPPED = "launch agreement skipped "
+
+/**
+ * Whether a provider's starts go through the pool's fleet launch agreement (`reserveLaunch` lease round):
+ * every provider not gated by its own start gate (`!provider.admission.gated`) gets the launch agreement
+ * unconditionally by being a `Provider`. A gated provider (`admission.gated: true`) decides starts through its own
+ * `PoolProvider.gate` instead of the launch lease round.
+ */
+export const agreesOnLaunch = (provider: Provider): boolean => !provider.admission.gated
+
+/** One provider's primary integration and a representative model, for launch-agreement worlds and laws. */
+export interface LaunchTarget {
+  readonly provider: Provider
+  readonly providerID: string
+  readonly model: string
+}
+
+/** A representative model id declared by `provider`, or `"law-model"` when it declares none. */
+export const sampleModelOf = (provider: Provider): string =>
+  Option.getOrElse(
+    Option.flatMap(Option.fromUndefinedOr(provider.models), (models) => Arr.head(Object.keys(models.prices))),
+    () => "law-model",
+  )
+
+/** Every provider in `providers` whose starts go through the pool's launch agreement, as its primary integration and a model. */
+export const launchTargetsOf = (providers: ReadonlyArray<Provider>): ReadonlyArray<LaunchTarget> =>
+  providers.flatMap((provider) =>
+    Option.toArray(Option.map(Option.liftPredicate(provider, agreesOnLaunch), (paced) => ({
+      provider: paced,
+      providerID: paced.integrations[0],
+      model: sampleModelOf(paced),
+    }))),
+  )
+
+/** Why an answering peer's reply cannot be used for launch agreement. */
+export const UnusableCause = Schema.Literals(["legacy", "skewed", "incompatible"])
+export type UnusableCause = typeof UnusableCause.Type
+
+/**
+ * How one peer stands for a launch:
+ * - `Agrees`: answered and agrees (protocol `LAUNCH_PROTOCOL`, clock within `PEER_SKEW_MS`, granted the lease).
+ * - `Refuses`: answered and refused the lease (`fleet-busy`).
+ * - `Unusable`: answered, so not silent, but cannot be used — legacy, clock-skewed, or incompatible (`fleet-unavailable`).
+ * - `Silent`: gave no answer (ssh cannot connect, no server listens, or no answer in time) — passed after one wait,
+ *   remembered for `SILENT_PEER_MS`, and named as skipped.
+ */
+export const PeerStanding = Schema.TaggedUnion({
+  Agrees: {},
+  Refuses: { reason: Schema.String },
+  Unusable: { cause: UnusableCause, why: Schema.String },
+  Silent: { why: Schema.String },
+})
+export type PeerStanding = typeof PeerStanding.Type
+
+/** One skipped silent peer, named by host and why it gave no answer. */
+export const SkippedPeer = Schema.Struct({ peer: Schema.String, why: Schema.String })
+export type SkippedPeer = typeof SkippedPeer.Type
+
+/**
+ * What the peers' standings do to a start:
+ * - `Proceed`: runs on the answering peers and this host's own reservation, naming each skipped silent peer.
+ * - `Held`: holds with `fleet-busy` (a refusing peer) or `fleet-unavailable` (an unusable peer).
+ * A silent peer never holds a start; an answering peer that refuses or cannot be used always does.
+ */
+export const LaunchAgreement = Schema.TaggedUnion({
+  Proceed: { skipped: Schema.Array(SkippedPeer) },
+  Held: { reasonCode: Schema.Literals([FLEET_BUSY, FLEET_UNAVAILABLE]), reason: Schema.String },
+})
+export type LaunchAgreement = typeof LaunchAgreement.Type
+
+/** How a peer's received report stands for launch agreement: agrees, legacy, or clock-skewed. */
+export const reportStanding = (
+  report: { readonly launchProtocol?: number; readonly at: number },
+  receivedAt: number,
+): PeerStanding => {
+  if (report.launchProtocol !== LAUNCH_PROTOCOL)
+    return PeerStanding.cases.Unusable.make({ cause: "legacy", why: "has not installed negotiated launch admission" })
+  if (Math.abs(report.at - receivedAt) > PEER_SKEW_MS)
+    return PeerStanding.cases.Unusable.make({ cause: "skewed", why: "clock is outside the launch agreement's tolerance" })
+  return PeerStanding.cases.Agrees.make({})
+}
+
+/** How an unreachable peer stands: `answered: true` is incompatible (holds); absent is silent (passes). */
+export const unreachableStanding = (error: { readonly message: string; readonly answered?: true }): PeerStanding =>
+  Match.value(error.answered === true).pipe(
+    Match.when(true, () => PeerStanding.cases.Unusable.make({ cause: "incompatible", why: error.message })),
+    Match.orElse(() => PeerStanding.cases.Silent.make({ why: error.message })),
+  )
+
+/** How skipped silent peers are named in the admitted launch answer, the log, and `pool_available`. */
+export const skippedPeersText = (skipped: ReadonlyArray<SkippedPeer>): Option.Option<string> =>
+  Option.map(
+    Option.liftPredicate(skipped, Arr.isReadonlyArrayNonEmpty),
+    (some) => `${AGREEMENT_SKIPPED}${some.map(({ peer, why }) => `${peer}: ${why}`).join("; ")}`,
+  )
+
+/**
+ * The launch-agreement rule over the peers' standings:
+ * 1. Any peer that answered and refused holds (`fleet-busy`).
+ * 2. Any peer that answered with an unusable reply (legacy, clock-skewed, incompatible) holds (`fleet-unavailable`).
+ * 3. Otherwise the start proceeds, naming every silent peer as skipped.
+ */
+export const agreeOn = (
+  peers: ReadonlyArray<{ readonly peer: string; readonly standing: PeerStanding }>,
+): LaunchAgreement => {
+  const refused = peers.flatMap(({ peer, standing }) =>
+    PeerStanding.match(standing, {
+      Agrees: () => [],
+      Refuses: ({ reason }) => [`${peer}: ${reason}`],
+      Unusable: () => [],
+      Silent: () => [],
+    }),
+  )
+  if (Arr.isReadonlyArrayNonEmpty(refused))
+    return LaunchAgreement.cases.Held.make({ reasonCode: FLEET_BUSY, reason: `${AGREEMENT_HELD}${refused.join("; ")}` })
+  const unusable = peers.flatMap(({ peer, standing }) =>
+    PeerStanding.match(standing, {
+      Agrees: () => [],
+      Refuses: () => [],
+      Unusable: ({ why }) => [Option.match(Option.liftPredicate(why, (text) => text.length > 0), { onNone: () => peer, onSome: (text) => `${peer}: ${text}` })],
+      Silent: () => [],
+    }),
+  )
+  if (Arr.isReadonlyArrayNonEmpty(unusable))
+    return LaunchAgreement.cases.Held.make({ reasonCode: FLEET_UNAVAILABLE, reason: `${AGREEMENT_UNAVAILABLE}${unusable.join("; ")}` })
+  const skipped = peers.flatMap(({ peer, standing }) =>
+    PeerStanding.match(standing, {
+      Agrees: () => [],
+      Refuses: () => [],
+      Unusable: () => [],
+      Silent: ({ why }) => [{ peer, why }],
+    }),
+  )
+  return LaunchAgreement.cases.Proceed.make({ skipped })
+}
 
 /**
  * How far back a window's kept usage reaches from its newest record: the longest

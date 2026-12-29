@@ -3,10 +3,21 @@
 // Layer runs `providerLaws` over a probe of its own fake backend; adding a
 // provider is that folder, that Layer and these laws green on it.
 import { expect } from "bun:test"
-import { Array as Arr, Effect, Exit, Fiber, Layer, Option, Order, Predicate, Result, Schema, type Scope, Stream } from "effect"
+
+import { Array as Arr, Clock, Context, Effect, Exit, Fiber, Layer, Match, Option, Order, Predicate, Ref, Result, Schema, type Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { describe, it } from "effect-bun-test"
-import { type TokenKind, type Tokens, MONTH, TOKEN_KINDS, AccountId, ADMITTED, type Answer, type Bindings, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, type Limit, NO_RESETS, policyOf, priceOf, pricesOf, Provider, ProviderId, type ProvidersClash, recordsOf, reportKeys, ResetKey, ResetKind, resetHolds, resetKinds, rolling, signInFor, spillsFrom, USAGE_RETAIN_MS, UsageRecord, type UsageRecord as Record, UsageUnread, WindowKey, windowKey, windowOfKey } from "./domain.ts"
+import { PoolId } from "../account-pool.ts"
+import * as Lease from "../lease.ts"
+import * as Fleet from "../memory/fleet.ts"
+import * as Ledger from "../memory/ledger.ts"
+import * as Logins from "../memory/logins.ts"
+import * as Owner from "../memory/owner.ts"
+import * as Quota from "../memory/quota.ts"
+import * as Resets from "../memory/resets.ts"
+import * as Model from "../model.ts"
+import { Peers, PeerUnreachable } from "../service.ts"
+import { type TokenKind, type Tokens, AGREEMENT_HELD, AGREEMENT_SKIPPED, AGREEMENT_UNAVAILABLE, agreesOnLaunch, FLEET_BUSY, FLEET_UNAVAILABLE, MONTH, sampleModelOf, SILENT_PEER_MS, skippedPeersText, TOKEN_KINDS, AccountId, ADMITTED, type Answer, type Bindings, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, type Limit, NO_RESETS, policyOf, priceOf, pricesOf, Provider, ProviderId, type ProvidersClash, recordsOf, reportKeys, ResetKey, ResetKind, resetHolds, resetKinds, rolling, signInFor, spillsFrom, USAGE_RETAIN_MS, UsageRecord, type UsageRecord as Record, UsageUnread, WindowKey, windowKey, windowOfKey } from "./domain.ts"
 import { Report } from "../status.ts"
 import { type Folder, type PeerReport, PoolProvider, Providers, SpendStore, UsageStore, type UsageStoreUnavailable, Worth } from "./service.ts"
 import { type FamilyRate, type Learned, type Spend, type Standing, type StoredMessage, spendOf } from "./worth.ts"
@@ -14,6 +25,99 @@ import { type FamilyRate, type Learned, type Spend, type Standing, type StoredMe
 /** When the laws' clock starts. */
 export const T0 = Date.parse("2026-12-03T12:00:00Z")
 const HOUR = 3_600_000
+const WEEK_MS = 7 * 24 * HOUR
+
+/** How the third host behaves in a simulated launch-agreement world. */
+export type PeerBehavior = "agrees" | "silent" | "hangs" | "refuses" | "skewed" | "legacy" | "incompatible"
+
+/** A three-host simulated launch world (mac, workbox, third) configured solely from providers' domain data. */
+export const peerLaunchWorld = (
+  providers: ReadonlyArray<Provider>,
+  third: PeerBehavior,
+  now = T0,
+  via = Option.none<Peers["Service"]>(),
+  onThirdAsk: Effect.Effect<void> = Effect.void,
+) =>
+  Effect.gen(function* () {
+    const askedThird = yield* Ref.make(0)
+    const countAsk = Effect.andThen(Ref.update(askedThird, (count) => count + 1), onThirdAsk)
+    const pools = new Map<string, Model.Pool["Service"]>()
+    const pacedProviders = providers.filter(agreesOnLaunch)
+    const reading = { at: now, windows: [{ name: "5h", utilization: 0.1, resetAt: now + HOUR }, { name: "7d", utilization: 0.044, resetAt: now + WEEK_MS }] }
+    const boot = (host: string, names: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const unreachable = (name: string, message: string, answered?: true) =>
+          new PeerUnreachable({ peer: name, message, ...Option.match(Option.fromUndefinedOr(answered), { onNone: () => ({}), onSome: (value) => ({ answered: value }) }) })
+        const other = (name: string) =>
+          Option.match(Option.fromNullishOr(pools.get(name)), { onNone: () => Effect.fail(unreachable(name, "not a peer")), onSome: Effect.succeed })
+        const altered = (name: string) => host === "mac" && name === "third"
+        const network = Layer.succeed(Peers, Peers.of({
+          names,
+          report: (name) =>
+            Effect.gen(function* () {
+              if (altered(name)) yield* countAsk
+              if (altered(name) && third === "hangs") return yield* Effect.flatMap(Effect.sleep("15 seconds"), () => unreachable(name, "no answer in 15s"))
+              if (altered(name) && Option.isSome(via)) return yield* via.value.report(name)
+              if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
+              if (altered(name) && third === "incompatible") return yield* unreachable(name, "HTTP 500", true)
+              const report = yield* Effect.flatMap(other(name), (pool) => pool.report)
+              if (!altered(name)) return report
+              if (third === "skewed") return { ...report, at: report.at - 10 * 60_000 }
+              if (third === "legacy") { const { launchProtocol: _version, ...old } = report; return old }
+              return report
+            }),
+          lease: (name, message) =>
+            Effect.gen(function* () {
+              if (altered(name) && message._tag === "Ask") yield* countAsk
+              if (altered(name) && third === "hangs") return yield* Effect.never
+              if (altered(name) && Option.isSome(via)) return yield* via.value.lease(name, message)
+              if (altered(name) && third === "silent") return yield* unreachable(name, "no answer in 15s")
+              if (altered(name) && third === "incompatible") return yield* unreachable(name, "HTTP 500", true)
+              if (altered(name) && third === "refuses" && message._tag === "Ask") return { granted: false, reason: "it lent the lease to another host" }
+              return yield* Effect.flatMap(other(name), (pool) => pool.lease(message))
+            }),
+          push: (name) => Effect.fail(unreachable(name, "takes no pushes")),
+        }))
+        const connections = new Map(pacedProviders.map((provider) => {
+          const poolID = PoolId.make(provider.integrations[0])
+          const method = Match.value(provider.login).pipe(Match.when("key", () => "key" as const), Match.orElse(() => "oauth" as const))
+          return [poolID, [{ type: "credential" as const, method, id: `cred-${provider.id}`, label: provider.name }]] as const
+        }))
+        const methodOf = (pool: PoolId) =>
+          Option.match(
+            Arr.findFirst(pacedProviders, (provider) => PoolId.make(provider.integrations[0]) === pool && provider.login === "key"),
+            { onNone: () => "oauth" as const, onSome: () => "key" as const },
+          )
+        const readings = new Map(pacedProviders.map((provider) => [PoolId.make(provider.integrations[0]), new Map([[`cred-${provider.id}`, reading]])] as const))
+        const entryOf = (placement: "pool" | "client") =>
+          pacedProviders.flatMap((provider) =>
+            Option.toArray(Option.map(Option.liftPredicate(provider, (each) => each.admission.placement === placement), (matched) => [matched.integrations[0], PoolId.make(matched.integrations[0])] as const)),
+          )
+        const placedMap = Object.fromEntries(entryOf("pool"))
+        const pacedMap = Object.fromEntries(entryOf("client"))
+        const externals = Layer.mergeAll(
+          network, Layer.succeed(Lease.Leases, Lease.make({ quietMs: 0 })),
+          Logins.layer({ connections, marks: [] }, () => [], methodOf),
+          Quota.layer(readings, new Map()),
+          Ledger.layer(), Fleet.layer(new Map()), Resets.layer(), Owner.layer(Owner.empty()),
+        )
+        const services = yield* Layer.build(Model.layer({
+          cacheLifeMs: HOUR,
+          providers: placedMap,
+          paced: pacedMap,
+          fleet: { ...Model.DEFAULT_FLEET, host },
+        }).pipe(Layer.provide(externals)))
+        const pool = Context.get(services, Model.Pool)
+        pools.set(host, pool)
+        return pool
+      })
+    yield* boot("workbox", ["mac", "third"])
+    yield* boot("third", ["mac", "workbox"])
+    const mac = yield* boot("mac", ["workbox", "third"])
+    const launch = (providerID: string, model: string, launchID = "one", retry = false) =>
+      mac.reserveLaunch({ providerID, model, sessionID: "parent", launchID: `${providerID}-${launchID}`, retry })
+    return { launch, pools, asked: Ref.get(askedThird) }
+  })
 
 /** A window as a law scripts it on a provider's backend. */
 export interface ProbeWindow {
@@ -216,6 +320,65 @@ export const providerLaws = (name: string, make: () => ProviderProbe) => {
         expect(probe.secret.length).toBeGreaterThan(7)
         expect(printed(answers)).not.toContain(probe.secret)
       }))
+
+    law("its launch agreement passes a silent peer within 30 s, pays one wait per burst, and holds on refuses, legacy, skewed and incompatible (unless gated)", (_, provider) =>
+      Effect.gen(function* () {
+        const data = provider.provider
+        const providerID = data.integrations[0]
+        const model = sampleModelOf(data)
+        if (!agreesOnLaunch(data)) {
+          // A gated provider (`admission.gated: true`) decides launches through its own start gate, not the pool's launch agreement.
+          expect(data.admission.gated).toBe(true)
+          for (const behavior of ["hangs", "refuses", "legacy", "skewed", "incompatible"] as const) {
+            yield* TestClock.setTime(T0)
+            const world = yield* peerLaunchWorld([data], behavior, T0)
+            const began = yield* Clock.currentTimeMillis
+            const answer = yield* world.launch(providerID, model)
+            expect(answer).toMatchObject({ ok: true, measured: false })
+            expect((yield* Clock.currentTimeMillis) - began).toBe(0)
+            expect(yield* world.asked).toBe(0)
+          }
+          return
+        }
+        yield* TestClock.setTime(T0)
+        const hanging = yield* peerLaunchWorld([data], "hangs", T0)
+        const timed = (id: string) =>
+          Effect.gen(function* () {
+            const began = yield* Clock.currentTimeMillis
+            const answer = yield* hanging.launch(providerID, model, id)
+            return { id, answer, ms: (yield* Clock.currentTimeMillis) - began }
+          })
+        const burst = yield* Effect.forkChild(Effect.forEach(["w1", "w2", "w3", "w4"], timed, { concurrency: 4 }))
+        yield* TestClock.adjust("30 seconds")
+        const answers = yield* Fiber.join(burst)
+        const first = Option.getOrThrow(Arr.head(answers))
+        expect(first.answer).toMatchObject({ ok: true })
+        expect(first.answer.reason).toContain(Option.getOrThrow(skippedPeersText([{ peer: "third", why: "no answer in 10s" }])))
+        expect(first.ms).toBe(10_000)
+        expect(Math.max(...answers.map((each) => each.ms))).toBeLessThanOrEqual(SILENT_PEER_MS)
+        expect(answers.filter((each) => !each.answer.ok && each.answer.reasonCode === FLEET_UNAVAILABLE)).toEqual([])
+        expect(yield* hanging.asked).toBe(1)
+
+        const soon = yield* Effect.forkChild(timed("w5"))
+        yield* TestClock.adjust("1 second")
+        expect((yield* Fiber.join(soon)).ms).toBe(0)
+        expect(yield* hanging.asked).toBe(1)
+
+        yield* TestClock.adjust(`${SILENT_PEER_MS} millis`)
+        const later = yield* Effect.forkChild(timed("w6"))
+        yield* TestClock.adjust("30 seconds")
+        expect((yield* Fiber.join(later)).ms).toBe(10_000)
+        expect(yield* hanging.asked).toBe(2)
+
+        yield* TestClock.setTime(T0)
+        const agreed = yield* (yield* peerLaunchWorld([data], "agrees", T0)).launch(providerID, model)
+        expect(agreed).toMatchObject({ ok: true })
+        expect(agreed.reason).not.toContain(AGREEMENT_SKIPPED)
+        expect(yield* (yield* peerLaunchWorld([data], "refuses", T0)).launch(providerID, model)).toMatchObject({ ok: false, reasonCode: FLEET_BUSY, reason: expect.stringContaining(`${AGREEMENT_HELD}third`) })
+        expect(yield* (yield* peerLaunchWorld([data], "legacy", T0)).launch(providerID, model)).toMatchObject({ ok: false, reasonCode: FLEET_UNAVAILABLE, reason: expect.stringContaining("third: has not installed negotiated launch admission") })
+        expect(yield* (yield* peerLaunchWorld([data], "skewed", T0)).launch(providerID, model)).toMatchObject({ ok: false, reasonCode: FLEET_UNAVAILABLE, reason: expect.stringContaining("third: clock is outside") })
+        expect(yield* (yield* peerLaunchWorld([data], "incompatible", T0)).launch(providerID, model)).toMatchObject({ ok: false, reasonCode: FLEET_UNAVAILABLE, reason: expect.stringContaining(`${AGREEMENT_UNAVAILABLE}third: HTTP 500`) })
+      }).pipe(Effect.scoped))
   })
 }
 

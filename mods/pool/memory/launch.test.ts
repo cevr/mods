@@ -6,7 +6,8 @@ import * as Model from "../model.ts"
 import * as Lease from "../lease.ts"
 import { lineOf } from "../weekly-pace.ts"
 import { Peers, PeerUnreachable } from "../service.ts"
-import { asked, silentPeerWorld, sshThird, throughPoolPace } from "./launch-world.fixture.ts"
+import { AGREEMENT_HELD, AGREEMENT_SKIPPED, AGREEMENT_UNAVAILABLE, FLEET_BUSY, FLEET_UNAVAILABLE, SILENT_PEER_MS } from "../provider/domain.ts"
+import { asked, PACED_TARGETS, silentPeerWorld, sshThird, throughPoolPace } from "./launch-world.fixture.ts"
 import * as PoolPaceLive from "../../orchestrate/opencode/pool-pace.ts"
 import { PoolPace } from "../../orchestrate/service.ts"
 import * as Fleet from "./fleet.ts"
@@ -191,10 +192,10 @@ it.effect("an unpaced launch counts once on the peer across retries, restarts an
 }).pipe(Effect.scoped))
 
 
-// Law: a silent peer never holds an Anthropic or OpenAI start past 30 s of simulated time; each names the skipped
-// peer and a burst pays one wait (SILENT_PEER_MS). Refusing, legacy and clock-skewed peers still hold as before.
-it.effect("Anthropic and OpenAI starts pass a silent peer within 30 s, pay one wait per burst, and still hold on refuses, legacy and skewed", () => Effect.gen(function* () {
-  for (const [providerID, model] of [["anthropic", "claude-opus-5-5"], ["openai", "gpt-6.1-sol"]] as const) {
+// Law: a silent peer never holds any paced provider's start past 30 s of simulated time; each names the skipped peer
+// and a burst pays one wait (SILENT_PEER_MS). Refusing, legacy, skewed and incompatible peers still hold.
+it.effect("every paced provider passes a silent peer within 30 s, pays one wait per burst, and still holds on refuses, legacy, skewed and incompatible", () => Effect.gen(function* () {
+  for (const { providerID, model } of PACED_TARGETS) {
     yield* TestClock.setTime(NOW)
     const launch = yield* silentPeerWorld("hangs")
     const timed = (id: string) => Effect.gen(function* () {
@@ -207,10 +208,10 @@ it.effect("Anthropic and OpenAI starts pass a silent peer within 30 s, pay one w
     const answers = yield* Fiber.join(burst)
     const first = Option.getOrThrow(Option.fromUndefinedOr(answers[0]))
     expect(first.answer).toMatchObject({ ok: true })
-    expect(first.answer.reason).toContain("launch agreement skipped third: no answer in 10s")
+    expect(first.answer.reason).toContain(`${AGREEMENT_SKIPPED}third: no answer in 10s`)
     expect(first.ms).toBe(10_000)
-    expect(Math.max(...answers.map((each) => each.ms))).toBeLessThanOrEqual(30_000)
-    expect(answers.filter((each) => !each.answer.ok && each.answer.reasonCode === "fleet-unavailable")).toEqual([])
+    expect(Math.max(...answers.map((each) => each.ms))).toBeLessThanOrEqual(SILENT_PEER_MS)
+    expect(answers.filter((each) => !each.answer.ok && each.answer.reasonCode === FLEET_UNAVAILABLE)).toEqual([])
     expect(asked.third).toBe(1)
 
     // Within SILENT_PEER_MS a follow-up start pays no wait and asks the silent peer no more.
@@ -221,123 +222,104 @@ it.effect("Anthropic and OpenAI starts pass a silent peer within 30 s, pay one w
     expect(asked.third).toBe(1)
 
     // Past SILENT_PEER_MS the peer is asked again.
-    yield* TestClock.adjust(`${Model.SILENT_PEER_MS} millis`)
+    yield* TestClock.adjust(`${SILENT_PEER_MS} millis`)
     const later = yield* Effect.forkChild(timed("w6"))
     yield* TestClock.adjust("30 seconds")
     const sixth = yield* Fiber.join(later)
     expect(sixth.ms).toBe(10_000)
     expect(asked.third).toBe(2)
 
-    // Refusing, legacy and clock-skewed peers still hold as today.
+    // Refusing, legacy, clock-skewed and incompatible peers still hold.
     yield* TestClock.setTime(NOW)
     const agreed = yield* (yield* silentPeerWorld("agrees"))(providerID, model)
     expect(agreed).toMatchObject({ ok: true })
-    expect(agreed.reason).not.toContain("skipped")
-    expect(yield* (yield* silentPeerWorld("refuses"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-busy", reason: expect.stringContaining("launch agreement held: third") })
-    expect(yield* (yield* silentPeerWorld("legacy"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
-    expect(yield* (yield* silentPeerWorld("skewed"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
+    expect(agreed.reason).not.toContain(AGREEMENT_SKIPPED)
+    expect(yield* (yield* silentPeerWorld("refuses"))(providerID, model)).toMatchObject({ ok: false, reasonCode: FLEET_BUSY, reason: expect.stringContaining(`${AGREEMENT_HELD}third`) })
+    expect(yield* (yield* silentPeerWorld("legacy"))(providerID, model)).toMatchObject({ ok: false, reasonCode: FLEET_UNAVAILABLE, reason: expect.stringContaining("third: has not installed negotiated launch admission") })
+    expect(yield* (yield* silentPeerWorld("skewed"))(providerID, model)).toMatchObject({ ok: false, reasonCode: FLEET_UNAVAILABLE, reason: expect.stringContaining("third: clock is outside") })
+    expect(yield* (yield* silentPeerWorld("incompatible"))(providerID, model)).toMatchObject({ ok: false, reasonCode: FLEET_UNAVAILABLE, reason: expect.stringContaining(`${AGREEMENT_UNAVAILABLE}third: HTTP 500`) })
   }
 }).pipe(Effect.scoped))
 
-// A peer's silence on any paced provider's start: the start goes on the agreement of the peers that answered and says
+// A peer's silence on every paced provider's start: the start goes on the agreement of the peers that answered and says
 // whom it skipped; a refusal, an old peer and a clock-skewed peer still hold.
-it.effect("a Go start goes on past a peer that does not answer, and says which peer it skipped", () => Effect.gen(function* () {
-  yield* TestClock.setTime(NOW)
-  const launch = yield* silentPeerWorld("silent")
-  const answer = yield* launch("opencode-go", "deepseek-v4-pro")
-  expect(answer).toMatchObject({ ok: true })
-  expect(answer.reason).toContain("launch agreement skipped third: no answer in 15s")
-}).pipe(Effect.scoped))
-
-it.effect("Anthropic and OpenAI starts go on past a peer that does not answer, and say which peer they skipped", () => Effect.gen(function* () {
-  for (const [providerID, model] of [["anthropic", "claude-opus-5-5"], ["openai", "gpt-6.1-sol"]] as const) {
+it.effect("every paced provider goes on past a peer that does not answer, and says which peer it skipped", () => Effect.gen(function* () {
+  for (const { providerID, model } of PACED_TARGETS) {
     yield* TestClock.setTime(NOW)
     const launch = yield* silentPeerWorld("silent")
     const answer = yield* launch(providerID, model)
     expect(answer).toMatchObject({ ok: true })
-    expect(answer.reason).toContain("launch agreement skipped third: no answer in 15s")
+    expect(answer.reason).toContain(`${AGREEMENT_SKIPPED}third: no answer in 15s`)
   }
 }).pipe(Effect.scoped))
 
-it.effect("a paced start is held by a peer that answers and refuses, an old peer and a clock-skewed peer", () => Effect.gen(function* () {
-  for (const [providerID, model] of [["opencode-go", "deepseek-v4-pro"], ["anthropic", "claude-opus-5-5"], ["openai", "gpt-6.1-sol"]] as const) {
+// Parallel starts while a peer's ssh connects and never answers: the burst costs that silence one wait, every start
+// answers inside the orchestrator's 25 s deadline, and the peer's silence is remembered for SILENT_PEER_MS: a start in
+// that time does not ask it again; one after it does.
+it.effect("parallel starts on every paced provider past a peer that never answers all answer inside the orchestrator's deadline, and its silence is asked once", () => Effect.gen(function* () {
+  for (const { providerID, model } of PACED_TARGETS) {
     yield* TestClock.setTime(NOW)
-    const agreed = yield* (yield* silentPeerWorld("agrees"))(providerID, model)
-    expect(agreed).toMatchObject({ ok: true })
-    expect(agreed.reason).not.toContain("skipped")
-    expect(yield* (yield* silentPeerWorld("refuses"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-busy", reason: expect.stringContaining("launch agreement held: third") })
-    expect(yield* (yield* silentPeerWorld("legacy"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: has not installed negotiated launch admission") })
-    expect(yield* (yield* silentPeerWorld("skewed"))(providerID, model)).toMatchObject({ ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("third: clock is outside") })
+    const launch = yield* silentPeerWorld("hangs")
+    const reserve: PoolPaceLive.Reserve = (input) => launch(input.providerID, input.model, input.launchID)
+    const pace = Context.get(yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
+    const start = (id: string) => Effect.gen(function* () {
+      const began = yield* Clock.currentTimeMillis
+      const reply = yield* pace.reserveLaunch(providerID, `${providerID}/${model}`, `parent-${id}`, id)
+      return { id, reply, ms: (yield* Clock.currentTimeMillis) - began }
+    })
+    const burst = yield* Effect.forkChild(Effect.forEach(["w1", "w2", "w3", "w4", "w5", "w6"], start, { concurrency: "unbounded" }))
+    yield* TestClock.adjust("25 seconds")
+    const answers = yield* Fiber.join(burst)
+    const held = answers.filter((answer) => answer.reply._tag !== "Answered" || answer.reply.pace.reason.includes("launch agreement is unavailable"))
+    expect(held.map((answer) => `${answer.id} held after ${answer.ms / 1000}s`)).toEqual([])
+    // One wait for the silent peer, shared by the burst.
+    expect(Math.max(...answers.map((answer) => answer.ms))).toBeLessThanOrEqual(10_000)
+    expect(asked.third).toBe(1)
+    // Fifteen seconds after it was found silent the peer is still remembered so: a start does not ask it, and answers at once.
+    const again = yield* Effect.forkChild(start("w7"))
+    yield* TestClock.adjust("1 second")
+    const seventh = yield* Fiber.join(again)
+    expect(seventh.ms).toBe(0)
+    expect(seventh.reply).not.toMatchObject({ pace: { reason: expect.stringContaining("launch agreement is unavailable") } })
+    expect(asked.third).toBe(1)
+    // Past the memory's bound it is asked again.
+    yield* TestClock.adjust(`${SILENT_PEER_MS} millis`)
+    const later = yield* Effect.forkChild(start("w8"))
+    yield* TestClock.adjust("60 seconds")
+    yield* Fiber.join(later)
+    expect(asked.third).toBe(2)
   }
 }).pipe(Effect.scoped))
 
-// Parallel Go starts while a peer's ssh connects and never answers (one host's root fanned out 17 workers so: each
-// start waited 10 s for that peer's lease answer, one after another behind the provider's lock, so the third and every
-// later one passed the orchestrator's 25 s deadline and was held). The burst costs that silence one wait, every start
-// answers inside the deadline, and the peer's silence is remembered for a bounded time: a start in that time does not
-// ask it again; one after it does.
-it.effect("parallel Go starts past a peer that never answers all answer inside the orchestrator's deadline, and its silence is asked once", () => Effect.gen(function* () {
-  yield* TestClock.setTime(NOW)
-  const launch = yield* silentPeerWorld("hangs")
-  const reserve: PoolPaceLive.Reserve = (input) => launch(input.providerID, input.model, input.launchID)
-  const pace = Context.get(yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
-  const start = (id: string) => Effect.gen(function* () {
-    const began = yield* Clock.currentTimeMillis
-    const reply = yield* pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4-pro", `parent-${id}`, id)
-    return { id, reply, ms: (yield* Clock.currentTimeMillis) - began }
-  })
-  const burst = yield* Effect.forkChild(Effect.forEach(["w1", "w2", "w3", "w4", "w5", "w6"], start, { concurrency: "unbounded" }))
-  yield* TestClock.adjust("25 seconds")
-  const answers = yield* Fiber.join(burst)
-  const held = answers.filter((answer) => answer.reply._tag !== "Answered" || answer.reply.pace.reason.includes("launch agreement is unavailable"))
-  expect(held.map((answer) => `${answer.id} held after ${answer.ms / 1000}s`)).toEqual([])
-  // One wait for the silent peer, shared by the burst.
-  expect(Math.max(...answers.map((answer) => answer.ms))).toBeLessThanOrEqual(10_000)
-  expect(asked.third).toBe(1)
-  // Fifteen seconds after it was found silent the peer is still remembered so: a start does not ask it, and answers at once.
-  const again = yield* Effect.forkChild(start("w7"))
-  yield* TestClock.adjust("1 second")
-  const seventh = yield* Fiber.join(again)
-  expect(seventh.ms).toBe(0)
-  expect(seventh.reply).not.toMatchObject({ pace: { reason: expect.stringContaining("launch agreement is unavailable") } })
-  expect(asked.third).toBe(1)
-  // Past the memory's bound it is asked again.
-  yield* TestClock.adjust(`${Model.SILENT_PEER_MS} millis`)
-  const later = yield* Effect.forkChild(start("w8"))
-  yield* TestClock.adjust("60 seconds")
-  yield* Fiber.join(later)
-  expect(asked.third).toBe(2)
-}).pipe(Effect.scoped))
-
-// A stalled loop makes a Go start's reservation pass the orchestrator's 25 s deadline (its first 20 s lost to stalls,
+// A stalled loop makes a start's reservation pass the orchestrator's 25 s deadline (its first 20 s lost to stalls,
 // then the silent peer's 10 s lease wait): the start is held with that cause, and its next try is a retry, on which the
 // pool passes the peer it found silent at once however late the try comes (here a 60 s stall past its memory of the
 // peer, SILENT_PEER_MS). A peer that cannot be reached holds the start for one try more, never more; it is asked once.
-// (The orchestrator used to try again only after 60 s, past that memory, so every try waited on the peer again and,
-// stalled, timed out again.)
-it.effect("a Go start whose reservation passes the deadline on a stalled loop is held with that cause, and its next try passes the silent peer", () => Effect.gen(function* () {
-  yield* TestClock.setTime(NOW)
-  const launch = yield* silentPeerWorld("hangs")
-  let tries = 0
-  const reserve: PoolPaceLive.Reserve = (input) => Effect.suspend(() => {
-    tries += 1
-    const reservation = launch(input.providerID, input.model, input.launchID, input.retry)
-    // The first try's first 20 s go to a stalled loop.
-    return Match.value(tries).pipe(Match.when(1, () => Effect.delay(reservation, "20 seconds")), Match.orElse(() => reservation))
-  })
-  const pace = Context.get(yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
-  const first = yield* Effect.forkChild(pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4-pro", "parent", "parent/call_go/1"))
-  yield* TestClock.adjust("25 seconds")
-  const held = yield* Fiber.join(first)
-  expect(held).toMatchObject({ pace: { ok: false, reason: "launch agreement is unavailable: the pool did not answer in 25 seconds; no worker was started", retryAt: NOW + 25_000 + PoolPaceLive.UNANSWERED_RETRY_MS } })
-  // The pool's round goes on and finds the peer silent; the next try, a stall past the pool's memory of it late, passes it at once.
-  yield* TestClock.adjust(PoolPaceLive.UNANSWERED_RETRY_MS + 60_000)
-  expect(PoolPaceLive.UNANSWERED_RETRY_MS + 60_000 + 25_000 - 30_000).toBeGreaterThan(Model.SILENT_PEER_MS)
-  const second = yield* Effect.forkChild(pace.reserveLaunch("opencode-go", "opencode-go/deepseek-v4-pro", "parent", "parent/call_go/2"))
-  yield* TestClock.adjust("1 second")
-  expect(yield* Fiber.join(second)).toMatchObject({ pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third") } })
-  expect(asked.third).toBe(1)
-  expect(tries).toBe(2)
+it.effect("every paced provider's start whose reservation passes the deadline on a stalled loop is held with that cause, and its next try passes the silent peer", () => Effect.gen(function* () {
+  for (const { providerID, model } of PACED_TARGETS) {
+    yield* TestClock.setTime(NOW)
+    const launch = yield* silentPeerWorld("hangs")
+    let tries = 0
+    const reserve: PoolPaceLive.Reserve = (input) => Effect.suspend(() => {
+      tries += 1
+      const reservation = launch(input.providerID, input.model, input.launchID, input.retry)
+      // The first try's first 20 s go to a stalled loop.
+      return Match.value(tries).pipe(Match.when(1, () => Effect.delay(reservation, "20 seconds")), Match.orElse(() => reservation))
+    })
+    const pace = Context.get(yield* Layer.build(PoolPaceLive.layer(() => Effect.void, () => Effect.void, Option.some(reserve))), PoolPace)
+    const first = yield* Effect.forkChild(pace.reserveLaunch(providerID, `${providerID}/${model}`, "parent", `parent/call_${providerID}/1`))
+    yield* TestClock.adjust("25 seconds")
+    const held = yield* Fiber.join(first)
+    expect(held).toMatchObject({ pace: { ok: false, reason: "launch agreement is unavailable: the pool did not answer in 25 seconds; no worker was started", retryAt: NOW + 25_000 + PoolPaceLive.UNANSWERED_RETRY_MS } })
+    // The pool's round goes on and finds the peer silent; the next try, a stall past the pool's memory of it late, passes it at once.
+    yield* TestClock.adjust(PoolPaceLive.UNANSWERED_RETRY_MS + 60_000)
+    expect(PoolPaceLive.UNANSWERED_RETRY_MS + 60_000 + 25_000 - 30_000).toBeGreaterThan(SILENT_PEER_MS)
+    const second = yield* Effect.forkChild(pace.reserveLaunch(providerID, `${providerID}/${model}`, "parent", `parent/call_${providerID}/2`))
+    yield* TestClock.adjust("1 second")
+    expect(yield* Fiber.join(second)).toMatchObject({ pace: { ok: true, reason: expect.stringContaining(`${AGREEMENT_SKIPPED}third`) } })
+    expect(asked.third).toBe(1)
+    expect(tries).toBe(2)
+  }
 }).pipe(Effect.scoped))
 
 // A lease holds only its own provider's launches: another host's Claude lease (a reset claim, a Claude launch round)
@@ -362,13 +344,13 @@ it.effect("another host's claude lease holds a claude start and never a Go start
 // not wait on that peer again.
 it.live("through the orchestrator's PoolPace, starts on every paced provider pass a peer that connects and never answers, well inside the deadline", () => Effect.gen(function* () {
   const third = yield* sshThird(["sleep", "60"])
-  const results = yield* Effect.all([
-    throughPoolPace(third, "opencode-go", "deepseek-v4-pro"),
-    throughPoolPace(third, "anthropic", "claude-opus-5-5"),
-    throughPoolPace(third, "openai", "gpt-6.1-sol"),
-  ], { concurrency: 3 })
+  const results = yield* Effect.forEach(
+    PACED_TARGETS,
+    ({ providerID, model }) => throughPoolPace(third, providerID, model),
+    { concurrency: PACED_TARGETS.length },
+  )
   for (const result of results) {
-    expect(result.reply).toMatchObject({ pace: { ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 10s") } })
+    expect(result.reply).toMatchObject({ pace: { ok: true, reason: expect.stringContaining(`${AGREEMENT_SKIPPED}third: no answer in 10s`) } })
     // The lease wait (10 s) alone: 15 s of the caller's 25 s are left.
     expect(result.ms).toBeLessThan(15_000)
   }
@@ -378,9 +360,9 @@ it.live("through the orchestrator's PoolPace, starts on every paced provider pas
 // one): it answered, so it is not silence; it holds any paced start as an incompatible peer does (launch-admission.md).
 it.live("a peer that answers with no report or lease answer holds any paced start, quickly", () => Effect.gen(function* () {
   const third = yield* sshThird(["sh", "-c", "cat > /dev/null; echo nonsense"])
-  for (const [providerID, model] of [["opencode-go", "deepseek-v4-pro"], ["anthropic", "claude-opus-5-5"], ["openai", "gpt-6.1-sol"]] as const) {
+  for (const { providerID, model } of PACED_TARGETS) {
     const result = yield* throughPoolPace(third, providerID, model)
-    expect(result.reply).toMatchObject({ pace: { ok: false, reasonCode: "fleet-unavailable", reason: expect.stringContaining("launch agreement unavailable: third") } })
+    expect(result.reply).toMatchObject({ pace: { ok: false, reasonCode: FLEET_UNAVAILABLE, reason: expect.stringContaining(`${AGREEMENT_UNAVAILABLE}third:`) } })
     expect(result.ms).toBeLessThan(5_000)
   }
 }).pipe(Effect.scoped), 30_000)

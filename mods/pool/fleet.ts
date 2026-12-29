@@ -14,14 +14,14 @@
 import { Array as Arr, DateTime, Effect, Match, Option, Order, Schema } from "effect"
 import type { Decider } from "@dotfiles/decider/decider"
 import { REPORT_FIELDS } from "./provider/catalog.ts"
-import { AccountId, Spend, type Tokens } from "./provider/domain.ts"
+import { AccountId, PEER_SKEW_MS, Spend, type Tokens } from "./provider/domain.ts"
 import { type PeerStatus, Report, type SharedReading, Start } from "./status.ts"
 
 /** How long a start is kept at all; it counts on the pace only for the settle time. */
 export const KEEP_MS = 8 * 24 * 60 * 60_000
 
-/** A peer's report may be stamped this far ahead of this host's clock and still count. */
-export const SKEW_MS = 60_000
+/** A peer's report may be stamped this far ahead of this host's clock and still count (provider/domain.ts `PEER_SKEW_MS`). */
+export const SKEW_MS = PEER_SKEW_MS
 
 export const Missed = Schema.Struct({ since: Schema.Number, message: Schema.String, answered: Schema.optionalKey(Schema.Literal(true)) })
 export type Missed = typeof Missed.Type

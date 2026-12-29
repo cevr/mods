@@ -61,7 +61,7 @@ describe("pool_available", () => {
       ...input,
       pools: [{
         ...pools[0]!,
-        models: [{ name: "anthropic/claude-opus-5-5", verdict: Verdict.cases.Open.make({ unpaced: false, skipped: "third: no answer in 10s" }) }],
+        models: [{ name: "anthropic/claude-opus-5-5", verdict: Verdict.cases.Open.make({ unpaced: false, skipped: [{ peer: "third", why: "no answer in 10s" }] }) }],
       }],
     }, NOW)
     expect(skippedText).toContain("anthropic/claude-opus-5-5: runs; launch agreement skipped third: no answer in 10s")

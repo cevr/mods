@@ -3,7 +3,7 @@
 // back without loss.
 import { describe, expect, test } from "bun:test"
 import { Option, Result, Schema } from "effect"
-import { countedBy, saidOf, saidOfUnread, signInStep, UNMARKED } from "./domain.ts"
+import { agreeOn, agreesOnLaunch, countedBy, FLEET_BUSY, FLEET_UNAVAILABLE, LAUNCH_PROTOCOL, LaunchAgreement, launchTargetsOf, PEER_SKEW_MS, PeerStanding, reportStanding, saidOf, saidOfUnread, signInStep, SILENT_PEER_MS, skippedPeersText, UNMARKED, unreachableStanding } from "./domain.ts"
 import { absences, AccountId, bind, clearedBy, declaredModelWindows, type Defaults, defaultsFlaws, familyOf, flaws, keyOf, kindLabel, kindOf, KindRule, modelWindows, MONTH, policyOf, priceOf, pricesOf, type Provider, ProviderId, recordsOf, reportKeys, resetHolds, signInFor, resetKinds, type ResetPolicy, RESET_SLACK_MS, rolling, spent, spillsFrom, UNSTATED, Usage, WindowKey, windowOfKey } from "./domain.ts"
 
 describe("a window's key", () => {
@@ -229,5 +229,43 @@ describe("which spends a window counts", () => {
     const first: Provider = { ...data([FIVE_HOURS], { family: { pattern: "^([a-z]+)-", capital: false }, prices: { "any-1": [1, 1, 1, 1] } }), id: ProviderId.make("law-first"), integrations: ["law-first"] }
     expect(flaws([first, grouped])).toEqual(["law-grouped: its price row grp-4-a is named by another provider's pattern"])
     expect(flaws([grouped, first])).toEqual([])
+  })
+})
+
+describe("launch agreement across peers", () => {
+  test("a silent peer passes and is named; refusing, legacy, skewed and incompatible peers hold", () => {
+    expect(SILENT_PEER_MS).toBe(30_000)
+    expect(PEER_SKEW_MS).toBe(60_000)
+    expect(reportStanding({ launchProtocol: LAUNCH_PROTOCOL, at: 100_000 }, 100_000)).toEqual(PeerStanding.cases.Agrees.make({}))
+    expect(reportStanding({ at: 100_000 }, 100_000)).toEqual(PeerStanding.cases.Unusable.make({ cause: "legacy", why: "has not installed negotiated launch admission" }))
+    expect(reportStanding({ launchProtocol: LAUNCH_PROTOCOL, at: 100_000 - PEER_SKEW_MS - 1 }, 100_000)).toEqual(PeerStanding.cases.Unusable.make({ cause: "skewed", why: "clock is outside the launch agreement's tolerance" }))
+    expect(unreachableStanding({ message: "HTTP 500", answered: true })).toEqual(PeerStanding.cases.Unusable.make({ cause: "incompatible", why: "HTTP 500" }))
+    expect(unreachableStanding({ message: "no answer in 10s" })).toEqual(PeerStanding.cases.Silent.make({ why: "no answer in 10s" }))
+
+    const passed = agreeOn([
+      { peer: "workbox", standing: PeerStanding.cases.Agrees.make({}) },
+      { peer: "third", standing: PeerStanding.cases.Silent.make({ why: "no answer in 10s" }) },
+    ])
+    expect(passed).toEqual(LaunchAgreement.cases.Proceed.make({ skipped: [{ peer: "third", why: "no answer in 10s" }] }))
+    expect(LaunchAgreement.match(passed, { Proceed: ({ skipped }) => skippedPeersText(skipped), Held: () => Option.none() })).toEqual(Option.some("launch agreement skipped third: no answer in 10s"))
+    expect(skippedPeersText([])).toEqual(Option.none())
+
+    expect(agreeOn([
+      { peer: "third", standing: PeerStanding.cases.Refuses.make({ reason: "lent to another" }) },
+      { peer: "fourth", standing: PeerStanding.cases.Silent.make({ why: "no answer in 10s" }) },
+    ])).toEqual(LaunchAgreement.cases.Held.make({ reasonCode: FLEET_BUSY, reason: "launch agreement held: third: lent to another" }))
+
+    expect(agreeOn([
+      { peer: "third", standing: PeerStanding.cases.Unusable.make({ cause: "incompatible", why: "HTTP 500" }) },
+      { peer: "fourth", standing: PeerStanding.cases.Silent.make({ why: "no answer in 10s" }) },
+    ])).toEqual(LaunchAgreement.cases.Held.make({ reasonCode: FLEET_UNAVAILABLE, reason: "launch agreement unavailable: third: HTTP 500" }))
+  })
+
+  test("agreesOnLaunch selects non-gated providers by admission.gated alone", () => {
+    const paced: Provider = { id: ProviderId.make("law-paced"), name: "Paced", integrations: ["law-paced"], login: "key", windows: [keyOf(rolling(300))], resets: false, admission: { placement: "client", gated: false } }
+    const gated: Provider = { id: ProviderId.make("law-gated"), name: "Gated", integrations: ["law-gated"], login: "app", windows: [keyOf(rolling(300))], resets: false, admission: { placement: "client", gated: true } }
+    expect(agreesOnLaunch(paced)).toBe(true)
+    expect(agreesOnLaunch(gated)).toBe(false)
+    expect(launchTargetsOf([paced, gated])).toEqual([{ provider: paced, providerID: "law-paced", model: "law-model" }])
   })
 })

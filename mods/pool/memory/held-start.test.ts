@@ -1,22 +1,24 @@
-// Launch decisions and `pool_available` across peer states (memory/launch-world.fixture.ts): a silent peer is
-// skipped on every paced provider and `pool_available` says starts run naming the skipped peer (never "no time opens
-// it"); an unusable peer (legacy or clock-skewed) holds starts and `pool_available` says HELD until it answers again.
+// Launch decisions and `pool_available` across peer states (memory/launch-world.fixture.ts): iterates every paced
+// provider in the catalog (`PACED_TARGETS`). A silent peer is skipped on every paced provider and `pool_available` says
+// starts run naming the skipped peer (never "no time opens it"); an unusable peer (legacy or clock-skewed) holds starts
+// and `pool_available` says HELD until it answers again.
 import { Array as Arr, Effect, Option, Ref } from "effect"
 import { expect, it } from "effect-bun-test"
 import { TestClock } from "effect/testing"
 import { availableText } from "../available.ts"
+import { AGREEMENT_SKIPPED, AGREEMENT_UNAVAILABLE, FLEET_UNAVAILABLE, type LaunchTarget } from "../provider/domain.ts"
 import { Peers, PeerUnreachable } from "../service.ts"
-import { asked, NOW, silentPeerWorld, type Third } from "./launch-world.fixture.ts"
+import { asked, NOW, PACED_TARGETS, silentPeerWorld, type Third } from "./launch-world.fixture.ts"
 
 const MINUTE = 60_000
 const THIRDS: ReadonlyArray<Third> = ["agrees", "silent", "refuses", "skewed", "legacy"]
-const STARTS = [["anthropic", "claude-opus-5-5"], ["opencode-go", "deepseek-v4-pro"]] as const
+const FIRST = Option.getOrThrow(Arr.head(PACED_TARGETS))
 
 /** Every start's answer in a world, in order: two at once in time, a retry, and one five minutes on; with the asks the third host got. */
 const decisions = (third: Third, look: boolean) => Effect.gen(function* () {
   const launch = yield* silentPeerWorld(third)
   const said = new Array<string>()
-  for (const [providerID, model] of STARTS) {
+  for (const { providerID, model } of PACED_TARGETS) {
     for (const [id, retry, wait] of [["one", false, 0], ["two", false, 0], ["three", true, 0], ["four", false, 5 * MINUTE]] as const) {
       yield* TestClock.adjust(wait)
       const mac = Option.fromNullishOr(launch.pools.get("mac"))
@@ -41,11 +43,11 @@ it.effect("what each start is answered, and what its peers are asked, is as it w
   expect(all).toMatchSnapshot()
 }))
 
-/** The anthropic line of `pool_available` on the launching host. */
-const lineOf = (world: Effect.Success<ReturnType<typeof silentPeerWorld>>, model = "anthropic/claude-opus-5-5") => Effect.gen(function* () {
+/** One provider's model line in `pool_available` on the launching host. */
+const lineOf = (world: Effect.Success<ReturnType<typeof silentPeerWorld>>, target: LaunchTarget = FIRST) => Effect.gen(function* () {
   const mac = yield* Effect.fromNullishOr(world.pools.get("mac"))
-  const at = model.indexOf("/")
-  const pools = yield* mac.available([{ providerID: model.slice(0, at), model: model.slice(at + 1) }], new Set(), "parent")
+  const model = `${target.providerID}/${target.model}`
+  const pools = yield* mac.available([{ providerID: target.providerID, model: target.model }], new Set(), "parent")
   const text = availableText({ builtAt: NOW, sabbath: Option.none(), pools, unpaced: [], more: [], moreEnds: [] }, NOW)
   return Option.getOrElse(Arr.findFirst(text.split("\n"), (line) => line.trim().startsWith(`${model}:`)), () => text)
 })
@@ -69,29 +71,31 @@ it.effect("pool_available says a silent peer is skipped and starts run, never pr
   pools.set("world", world.pools)
   const mac = yield* Effect.fromNullishOr(world.pools.get("mac"))
   // List logins and read quota as a live host has before the poll finds the peer silent.
-  for (const providerID of ["anthropic", "openai", "opencode-go"]) yield* mac.pace(providerID)
+  for (const { providerID } of PACED_TARGETS) yield* mac.pace(providerID)
 
   const before = yield* mac.changes
   yield* mac.poll
   expect(yield* mac.changes).toBeGreaterThan(before)
-  for (const model of ["anthropic/claude-opus-5-5", "openai/gpt-6.1-sol", "opencode-go/deepseek-v4-pro"]) {
-    const polled = yield* lineOf(world, model)
+  for (const target of PACED_TARGETS) {
+    const polled = yield* lineOf(world, target)
     expect(polled).toContain("runs")
-    expect(polled).toContain("launch agreement skipped third: no answer in 15s")
+    expect(polled).toContain(`${AGREEMENT_SKIPPED}third: no answer in 15s`)
     expect(polled).not.toContain("HELD")
     expect(polled).not.toContain("no time opens it")
   }
 
   // Starts run on every paced provider, naming the skipped peer.
-  expect(yield* world("anthropic", "claude-opus-5-5")).toMatchObject({ ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 15s") })
-  expect(yield* world("openai", "gpt-6.1-sol")).toMatchObject({ ok: true, reason: expect.stringContaining("launch agreement skipped third: no answer in 15s") })
+  const remaining = Option.getOrThrow(Arr.last(PACED_TARGETS))
+  for (const target of PACED_TARGETS.slice(0, -1)) {
+    expect(yield* world(target.providerID, target.model)).toMatchObject({ ok: true, reason: expect.stringContaining(`${AGREEMENT_SKIPPED}third: no answer in 15s`) })
+  }
 
   yield* Ref.set(down, false)
   yield* TestClock.adjust(MINUTE)
   const skipped = yield* mac.changes
   yield* mac.poll
   expect(yield* mac.changes).toBeGreaterThan(skipped)
-  const recovered = yield* lineOf(world, "opencode-go/deepseek-v4-pro")
+  const recovered = yield* lineOf(world, remaining)
   expect(recovered).toContain("runs")
   expect(recovered).not.toContain("skipped")
   expect(recovered).not.toContain("HELD")
@@ -122,8 +126,8 @@ it.effect("pool_available says a start would be held by a legacy peer, and runs 
   const before = yield* mac.changes
   yield* mac.poll
   expect(yield* mac.changes).toBeGreaterThan(before)
-  for (const model of ["anthropic/claude-opus-5-5", "openai/gpt-6.1-sol", "opencode-go/deepseek-v4-pro"]) {
-    const polled = yield* lineOf(world, model)
+  for (const target of PACED_TARGETS) {
+    const polled = yield* lineOf(world, target)
     expect(polled).toContain("HELD")
     expect(polled).toContain("third: has not installed negotiated launch admission")
     expect(polled).toContain("no time opens it")
@@ -131,8 +135,8 @@ it.effect("pool_available says a start would be held by a legacy peer, and runs 
   }
 
   // And after a start was held on it, as the start was.
-  expect(yield* world("anthropic", "claude-opus-5-5")).toMatchObject({ ok: false, reasonCode: "fleet-unavailable" })
-  expect(yield* lineOf(world)).toContain("launch agreement unavailable: third: has not installed negotiated launch admission")
+  expect(yield* world(FIRST.providerID, FIRST.model)).toMatchObject({ ok: false, reasonCode: FLEET_UNAVAILABLE })
+  expect(yield* lineOf(world)).toContain(`${AGREEMENT_UNAVAILABLE}third: has not installed negotiated launch admission`)
 
   yield* Ref.set(old, false)
   yield* TestClock.adjust(MINUTE)
@@ -140,5 +144,5 @@ it.effect("pool_available says a start would be held by a legacy peer, and runs 
   yield* mac.poll
   expect(yield* mac.changes).toBeGreaterThan(held)
   expect(yield* lineOf(world)).not.toContain("HELD")
-  expect(yield* world("anthropic", "claude-opus-5-5", "two")).toMatchObject({ ok: true })
+  expect(yield* world(FIRST.providerID, FIRST.model, "two")).toMatchObject({ ok: true })
 }).pipe(Effect.scoped))
