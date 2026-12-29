@@ -95,6 +95,8 @@ export const LAW = {
     "a held notice (its source subagent-waiting, a childID of its own) starts no execution and, left as a turn ends, does not go on with it as any other message does; the next prompt's execution reads each one once, before the prompt",
   takenBack:
     "an inbox item a client takes back publishes session.inbox.cancelled for it, never session.inbox.delivered, and the next prompt's execution does not read it",
+  deliveryChanged:
+    "an inbox item a client's update moves to queue publishes session.inbox.delivery.changed with its id and new delivery, starts nothing, and is read by the turn after the steered one; one moved back to steer starts a turn that reads it",
   compact:
     "a compaction asked with a reason runs on the model and starts the context completed with that reason; experimental.idle runs after a turn and not after the compaction alone",
   request: "model.request runs before each request of the plugin's sessions, with the request's kind",
@@ -158,6 +160,7 @@ export const LAW = {
   switchAgent:
     "a session's agent selected publishes session.agent.selected once, get answers it, and the next request runs as it on the same model; selecting the same agent again publishes nothing",
   wake: "experimental.wake runs once as each execution starts on input, a prompt or a synthetic message, before its first request; a model switched there serves that request",
+  step: "experimental.step runs before each model step's request, its first said to be first, and a message a hook admits there is read by that same step's request",
   move: "an idle session moved to another directory moves with no turn, is there, and is decided by that location's hooks until it moves back; each move publishes session.moved",
   window: "a session on an agent whose compactionWindow its prompt passed is compacted automatically; one on an agent without the window is not",
   options: "a plugin's options are the ones it was configured with, and its location the directory it serves",

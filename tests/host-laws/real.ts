@@ -234,7 +234,10 @@ interface Embedded {
       }) => Promise<{ readonly id: string }>
       readonly reply: (input: { readonly sessionID: string; readonly formID: string; readonly answer: { readonly [key: string]: string } }) => Promise<void>
     }
-    readonly inbox: { readonly cancel: (input: { readonly sessionID: string; readonly inboxID: string }) => Promise<void> }
+    readonly inbox: {
+      readonly cancel: (input: { readonly sessionID: string; readonly inboxID: string }) => Promise<void>
+      readonly update: (input: { readonly sessionID: string; readonly inboxID: string; readonly delivery: "steer" | "queue" }) => Promise<void>
+    }
     readonly revert: {
       readonly stage: (input: { readonly sessionID: string; readonly messageID: string; readonly files: boolean }) => Promise<object>
       readonly commit: (input: { readonly sessionID: string }) => Promise<void>
@@ -250,6 +253,7 @@ const ClientAsk = Schema.fromJsonString(
     Schema.Struct({ action: Schema.Literal("unarchive"), sessionID: Schema.String }),
     Schema.Struct({ action: Schema.Literal("form"), sessionID: Schema.String, key: Schema.String, value: Schema.String }),
     Schema.Struct({ action: Schema.Literal("cancel"), sessionID: Schema.String, inboxID: Schema.String }),
+    Schema.Struct({ action: Schema.Literal("deliver"), sessionID: Schema.String, inboxID: Schema.String, delivery: Schema.Literals(["steer", "queue"]) }),
     Schema.Struct({ action: Schema.Literal("revert"), sessionID: Schema.String, messageID: Schema.String }),
     Schema.Struct({ action: Schema.Literal("credential") }),
     Schema.Struct({ action: Schema.Literal("forget"), shellID: Schema.String }),
@@ -263,6 +267,7 @@ const act = (opencode: Embedded, directory: string, ask: ClientAsk) => {
   if (ask.action === "archive") return client(() => opencode.session.update({ sessionID: ask.sessionID, archived: true }))
   if (ask.action === "unarchive") return client(() => opencode.session.update({ sessionID: ask.sessionID, archived: false }))
   if (ask.action === "cancel") return client(() => opencode.session.inbox.cancel({ sessionID: ask.sessionID, inboxID: ask.inboxID }))
+  if (ask.action === "deliver") return client(() => opencode.session.inbox.update({ sessionID: ask.sessionID, inboxID: ask.inboxID, delivery: ask.delivery }))
   if (ask.action === "forget") return client(() => opencode.shell.remove({ id: ask.shellID, location: { directory } }))
   if (ask.action === "credential") {
     const { key, ...login } = LAW_KEY

@@ -90,6 +90,7 @@ export const ClientAsk = Schema.Union([
   Schema.Struct({ action: Schema.Literal("unarchive"), sessionID: Schema.String }),
   Schema.Struct({ action: Schema.Literal("form"), sessionID: Schema.String, key: Schema.String, value: Schema.String }),
   Schema.Struct({ action: Schema.Literal("cancel"), sessionID: Schema.String, inboxID: Schema.String }),
+  Schema.Struct({ action: Schema.Literal("deliver"), sessionID: Schema.String, inboxID: Schema.String, delivery: Schema.Literals(["steer", "queue"]) }),
   Schema.Struct({ action: Schema.Literal("revert"), sessionID: Schema.String, messageID: Schema.String }),
   Schema.Struct({ action: Schema.Literal("credential") }),
   Schema.Struct({ action: Schema.Literal("forget"), shellID: Schema.String }),
@@ -683,6 +684,60 @@ export const LAWS: ReadonlyArray<Law> = [
         const events = (yield* Ref.get(seen)).join(",")
         yield* ensure(events === "session.inbox.cancelled", `the item's inbox events were ${events}`)
         yield* ensure(count(yield* contextText(ctx, session.id), "law: taken back") === 0, "the next turn read the item taken back")
+      }),
+  },
+  {
+    name: LAW.deliveryChanged,
+    operations: ["session.synthetic", "event.subscribe", "session.hook", "session.prompt", "session.context"],
+    // As the wakes know whether all a session's unread input is queued (mods/wake/opencode/inbox.ts): by each item's
+    // delivery as it is enqueued, and as a client changes it.
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const session = yield* fresh(ctx)
+        const id = SessionMessage.ID.make("msg_lawdelivery00001")
+        const later = SessionMessage.ID.make("msg_lawdelivery00002")
+        const seen = yield* Ref.make<ReadonlyArray<string>>([])
+        const hear = (sessionID: string, line: string) => Effect.when(Ref.update(seen, (all) => [...all, line]), Effect.succeed(sessionID === session.id))
+        yield* Effect.forkScoped(
+          ctx.event.subscribe({ types: ["session.inbox.enqueued", "session.inbox.delivery.changed"] }).pipe(
+            Stream.runForEach((event) => {
+              if (event.type === "session.inbox.enqueued") return hear(event.data.sessionID, `${event.data.inboxID} enqueued ${event.data.item.delivery}`)
+              return hear(event.data.sessionID, `${event.data.inboxID} changed ${event.data.delivery}`)
+            }),
+          ),
+          { startImmediately: true },
+        )
+        /** How often each primary request's conversation held the queued message. */
+        const read = yield* Ref.make<ReadonlyArray<number>>([])
+        yield* ctx.session.hook("model.request", (input) =>
+          Effect.gen(function* () {
+            if (input.sessionID !== session.id || input.kind !== "primary") return
+            const texts = yield* contextText(ctx, session.id)
+            yield* Ref.update(read, (all) => [...all, count(texts, "law: queued by a client")])
+          }).pipe(Effect.orDie),
+        )
+        const change = (inboxID: string, delivery: "steer" | "queue") => probe.client({ action: "deliver", sessionID: session.id, inboxID, delivery })
+        const heard = (line: string) => waitFor(Ref.get(seen).pipe(Effect.map((all) => all.includes(line))), `the client's change published no "${line}"`)
+
+        yield* ctx.session.synthetic({ sessionID: session.id, id, text: "law: queued by a client", description: "law", resume: false })
+        yield* change(id, "queue")
+        yield* heard(`${id} changed queue`)
+        yield* settle
+        yield* ensure((yield* Ref.get(read)).length === 0, "an item changed to queue started a turn")
+        // Steered input goes first; the queued item starts the turn after it.
+        const prompt = SessionMessage.ID.make("msg_lawdelivery00003")
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, id: prompt, text: "law: goes ahead of the queue" }))
+        const counts = (yield* Ref.get(read)).join(",")
+        yield* ensure(counts === "0,1", `the requests held the queued message ${counts || "(no request)"} times`)
+
+        yield* ctx.session.synthetic({ sessionID: session.id, id: later, text: "law: steered by a client", description: "law", resume: false })
+        yield* change(later, "queue")
+        yield* heard(`${later} changed queue`)
+        yield* probe.turn(session.id, change(later, "steer"))
+        yield* ensure(count(yield* contextText(ctx, session.id), "law: steered by a client") === 1, "the turn an item changed to steer started did not read it once")
+        const events = (yield* Ref.get(seen)).join(", ")
+        const expected = [`${id} enqueued steer`, `${id} changed queue`, `${prompt} enqueued steer`, `${later} enqueued steer`, `${later} changed queue`, `${later} changed steer`].join(", ")
+        yield* ensure(events === expected, `the inbox events were ${events}`)
       }),
   },
   {
@@ -1917,6 +1972,33 @@ export const LAWS: ReadonlyArray<Law> = [
         )
         const order = (yield* Ref.get(seen)).join(",")
         yield* ensure(order === `wake,primary sim-model,wake,primary ${LAW_SOL.id}`, `the wakes and requests came as ${order}`)
+      }),
+  },
+  {
+    name: LAW.step,
+    operations: ["session.hook", "session.prompt", "session.synthetic", "session.context"],
+    // Where the wakes tell a running turn what it has not read yet (cmd/wake/server.ts): in the request the step makes.
+    check: (ctx, probe) =>
+      Effect.gen(function* () {
+        const session = yield* fresh(ctx)
+        const seen = yield* Ref.make<ReadonlyArray<string>>([])
+        const note = (line: string) => Ref.update(seen, (all) => [...all, line])
+        yield* ctx.session.hook("experimental.step", (event) =>
+          Effect.gen(function* () {
+            if (event.sessionID !== session.id) return
+            yield* note(`step, first ${String(event.first)}`)
+            if (!event.first) yield* ctx.session.synthetic({ sessionID: session.id, text: "law: told at the step", description: "law", delivery: "steer", resume: false })
+          }).pipe(Effect.orDie),
+        )
+        yield* ctx.session.hook("model.request", (event) =>
+          Effect.gen(function* () {
+            if (event.sessionID !== session.id || event.kind !== "primary") return
+            yield* note(`request ${count(yield* contextText(ctx, session.id), "law: told at the step")}`)
+          }).pipe(Effect.orDie),
+        )
+        yield* probe.turn(session.id, ctx.session.prompt({ sessionID: session.id, text: callFor("shell", { command: "echo law" }) }))
+        const order = (yield* Ref.get(seen)).join(", ")
+        yield* ensure(order === "step, first true, request 0, step, first false, request 1", `the steps and requests came as ${order || "(none)"}`)
       }),
   },
   {
