@@ -61,6 +61,8 @@ interface Client {
   readonly session: {
     readonly create: (input: { location: { directory: string }; title: string }) => Promise<{ readonly id: string }>
     readonly prompt: (input: { sessionID: string; text: string }) => Promise<object>
+    /** A message no user wrote, as a fired watch sends it. */
+    readonly synthetic: (input: { sessionID: string; text: string }) => Promise<object>
   }
   readonly experimental: { readonly session: { readonly wait: (input: { sessionID: string }) => Promise<void> } }
   readonly event: { readonly subscribe: () => AsyncIterable<unknown> }
@@ -199,7 +201,7 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
     /** Until none of the session's cells runs: each row says its end, or went as its letter reached the session. */
     const ended = (sessionID: string) =>
       until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.every(({ state }) => state !== "Open")), "a cell still runs", 60_000)
-    return { work, opencode: cli, client, service, taken: sim.taken, waitingChild, over, ended, notify }
+    return { work, opencode: cli, client, service, taken: sim.taken, heard, waitingChild, over, ended, notify }
   })
 
 const Info = Schema.Struct({ pid: Schema.Number })
