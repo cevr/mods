@@ -1,20 +1,16 @@
 /**
- * The four small rules at their two seams. At the lint CLI: `.oxlintrc.json` refuses, as errors
+ * The four small rules at the lint CLI: `.oxlintrc.json` refuses, as errors
  * of the exact rule, every generated form of `effect/requireNamedEffectFn`, `effect/preferEffectFn`,
  * `effect/preferPredicateIsTagged` and `effect/noReduceAccumulatorCopy` under each supported
  * import alias, in every path class the config names, while it accepts named and untraced
  * operations, unspanned generators, locally shadowed names and nonmatching local functions, as
- * oxlint-plugin-effect 0.32.3 decides them. At run time: `forkTurns`, whose reducer was the one
- * accumulator copy, folds generated fork histories as an independent model of a turn does, and
- * leaves its input as it was.
- *
+ * oxlint-plugin-effect 0.32.3 decides them.
  */
 import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Array as Arr, Effect, Option, Schema, type Scope } from "effect"
-import { forkTurns, type Turn } from "../mods/btw/turns.ts"
 import { lintFixture } from "../tests/lint-fixture.ts"
 import { HARD_CONFIG } from "./effect-debt.ts"
 import { hangGuard } from "../tests/hang-guard.ts"
@@ -288,160 +284,4 @@ describe(`${HARD_CONFIG}: the four small rules over generated fixtures`, () => {
       ),
     hangGuard("generated-schedule"),
   )
-})
-
-/** What the model of a turn makes of one message: a question opens a turn, a readable step adds to the open one, anything else is passed over. */
-type Action =
-  | { readonly kind: "open"; readonly question: string }
-  | { readonly kind: "step"; readonly id: string; readonly text: string; readonly error: ReadonlyArray<string> }
-  | { readonly kind: "pass" }
-
-/** One generated message: the JSON the host stores, and what the model makes of it. */
-interface Message {
-  readonly json: string
-  readonly action: Action
-}
-
-const SINCE = 1_000
-const PASS: Action = { kind: "pass" }
-
-/** Parts of a step that are not its text: other kinds, and text parts the host's shape refuses. */
-const NON_TEXT_PARTS = ['{"type":"reasoning","text":"thinking"}', '{"type":"tool","name":"read"}', '{"type":"text"}', '{"type":"text","text":3}', "null"]
-
-/** Errors the host's shape refuses: the whole step is unreadable. */
-const MALFORMED_ERRORS = ['"overloaded"', "{}", '{"message":5}', "null"]
-
-/** Messages the fold cannot read, each made after the fork: never a turn. */
-const unreadable = (created: number) => [
-  "null",
-  "7",
-  '"user"',
-  "{}",
-  `{"type":"user","time":{"created":${created}}}`,
-  `{"type":"user","text":4,"time":{"created":${created}}}`,
-  `{"type":"synthetic","text":"the note","time":{"created":${created}}}`,
-  `{"type":"assistant","time":{"created":${created}}}`,
-  `{"type":"assistant","id":"msg_x","content":"text","time":{"created":${created}}}`,
-  '{"type":"user","text":"no time"}',
-  '{"type":"user","text":"bad time","time":{"created":"late"}}',
-]
-
-/** A step's part: its JSON and the text it adds. */
-const partOf = (random: ReturnType<typeof generator>, at: number) =>
-  random.pick([
-    { json: `{"type":"text","id":"p","text":"text ${at}"}`, text: `text ${at}` },
-    { json: '{"type":"text","id":"p","text":""}', text: "" },
-    { json: random.pick(NON_TEXT_PARTS), text: "" },
-  ])
-
-/** A step's error: its JSON fields, the turn's error, and whether the host can read it. */
-const faultOf = (random: ReturnType<typeof generator>, at: number) =>
-  random.pick([
-    { json: "", error: [], readable: true },
-    { json: "", error: [], readable: true },
-    { json: `,"error":{"type":"provider","message":"failed ${at}"}`, error: [`failed ${at}`], readable: true },
-    { json: `,"error":${random.pick(MALFORMED_ERRORS)}`, error: [], readable: false },
-  ])
-
-/** One generated message at index `at`, made before, at or after the fork. */
-const messageOf = (random: ReturnType<typeof generator>, at: number): Message => {
-  const kind = random.pick(["user", "user", "step", "step", "step", "unreadable"] as const)
-  const created = random.pick([SINCE - 1 - random.int(50), SINCE, SINCE + 1 + random.int(50)])
-  const own = created >= SINCE
-  if (kind === "unreadable") return { json: random.pick(unreadable(created)), action: PASS }
-  if (kind === "user") {
-    const json = `{"type":"user","id":"msg_q${at}","text":"question ${at}","time":{"created":${created}}}`
-    if (!own) return { json, action: PASS }
-    return { json, action: { kind: "open", question: `question ${at}` } }
-  }
-  const parts = Arr.map(Arr.range(1, random.int(4)), () => partOf(random, at))
-  const fault = faultOf(random, at)
-  const json = `{"type":"assistant","id":"msg_${at}","content":[${Arr.map(parts, (part) => part.json).join(",")}]${fault.json},"time":{"created":${created},"completed":${created + 1}}}`
-  if (!own || !fault.readable) return { json, action: PASS }
-  return { json, action: { kind: "step", id: `msg_${at}`, text: Arr.map(parts, (part) => part.text).join(""), error: fault.error } }
-}
-
-/** A turn with its optional fields as Options, and the keys it carries. */
-interface Seen {
-  readonly question: string
-  readonly answer: string
-  readonly replyID: Option.Option<string>
-  readonly error: Option.Option<string>
-  readonly keys: ReadonlyArray<string>
-}
-
-const seen = (turn: Turn): Seen => ({
-  question: turn.question,
-  answer: turn.answer,
-  replyID: Option.fromUndefinedOr(turn.replyID),
-  error: Option.fromUndefinedOr(turn.error),
-  keys: Object.keys(turn).toSorted(),
-})
-
-/** The model of a fork's turns, folded on the actions alone: each question opens a turn, each step joins its text to the open turn's and names it. */
-const modelTurns = (actions: ReadonlyArray<Action>): ReadonlyArray<Seen> => {
-  const turns: Array<Seen> = []
-  for (const action of actions) {
-    if (action.kind === "open") turns.push({ question: action.question, answer: "", replyID: Option.none(), error: Option.none(), keys: ["answer", "question"] })
-    if (action.kind === "step" && turns.length > 0) {
-      const open = turns[turns.length - 1]!
-      turns[turns.length - 1] = {
-        question: open.question,
-        answer: Arr.filter([open.answer, action.text], (text) => text !== "").join("\n\n"),
-        replyID: Option.some(action.id),
-        error: Arr.head(action.error),
-        keys: ["answer", ...Arr.map(action.error, () => "error"), "question", "replyID"],
-      }
-    }
-  }
-  return turns
-}
-
-const Messages = Schema.fromJsonString(Schema.Array(Schema.Json))
-
-/** A generated fork history of up to 24 messages. */
-const historyOf = (seed: number) => {
-  const random = generator(seed)
-  return Arr.map(Arr.range(0, random.int(24)), (at) => messageOf(random, at))
-}
-
-describe("forkTurns over generated fork histories", () => {
-  test("folds each history as the model of a turn does, alike on every call, leaving the messages as they were", () => {
-    const failures = Arr.flatMap(Arr.range(1, 400), (seed) => {
-      const history = historyOf(seed)
-      const text = `[${Arr.map(history, (message) => message.json).join(",")}]`
-      const messages = Object.freeze(Schema.decodeUnknownSync(Messages)(text))
-      const first = forkTurns(messages, SINCE)
-      const kept = Arr.map(first, seen)
-      const second = forkTurns(messages, SINCE)
-      const want = modelTurns(Arr.map(history, (message) => message.action))
-      const outcome = {
-        first: Arr.map(first, seen),
-        second: Arr.map(second, seen),
-        kept: Bun.deepEquals(Arr.map(first, seen), kept, true),
-        fresh: first !== second,
-        unchanged: Bun.deepEquals(messages, Schema.decodeUnknownSync(Messages)(text), true),
-      }
-      return Arr.filter([{ seed, text, outcome }], () => !Bun.deepEquals(outcome, { first: want, second: want, kept: true, fresh: true, unchanged: true }, true))
-    })
-    expect(failures).toEqual([])
-  })
-
-  test("worked examples: a later step without an error clears the earlier one, and only the last turn grows", () => {
-    const messages = Schema.decodeUnknownSync(Messages)(
-      `[${[
-        `{"type":"user","text":"one?","time":{"created":${SINCE}}}`,
-        `{"type":"assistant","id":"msg_1","content":[{"type":"text","text":"first"}],"error":{"message":"rate limited"},"time":{"created":${SINCE + 1}}}`,
-        `{"type":"assistant","id":"msg_2","content":[],"time":{"created":${SINCE + 2}}}`,
-        `{"type":"user","text":"two?","time":{"created":${SINCE + 3}}}`,
-        `{"type":"assistant","id":"msg_3","content":[{"type":"text","text":"second"}],"error":{"message":"cut off"},"time":{"created":${SINCE + 4}}}`,
-      ].join(",")}]`,
-    )
-    expect(forkTurns(messages, SINCE)).toEqual([
-      { question: "one?", answer: "first", replyID: "msg_2" },
-      { question: "two?", answer: "second", replyID: "msg_3", error: "cut off" },
-    ])
-    expect(forkTurns(messages.slice(0, 2), SINCE)).toEqual([{ question: "one?", answer: "first", replyID: "msg_1", error: "rate limited" }])
-    expect(forkTurns([], SINCE)).toEqual([])
-  })
 })

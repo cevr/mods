@@ -1,8 +1,7 @@
 // What the TUI shares between the dock, /answer and the hotkey: each
 // session's last reading of its open questions. Plain Solid signals, with no
-// JSX (a .tsx file only for the package's ./tui/* export, like
-// mods/btw/tui/controller.tsx), so cmd/questions/setup.ts and its seam test
-// use it.
+// JSX (a .tsx file only for the package's ./tui/* export), so
+// cmd/questions/setup.ts and its seam test use it.
 import { createSignal } from "solid-js"
 import type { Question } from "../question.ts"
 import { sameQuestions } from "../reading.ts"

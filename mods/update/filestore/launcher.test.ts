@@ -64,6 +64,21 @@ describe("the opencode launcher", () => {
     expect([failed.exitCode, failed.stdout.toString().trim()]).toEqual([3, "ran service start"])
   })
 
+  test("turns on OpenCode's side threads for what it starts, whatever session search is, unless the caller's own flags turn them off", () => {
+    using held = scratchDir("launcher-side-")
+    const binary = `${held.path}/opencode-fake`
+    put(binary, '#!/bin/sh\necho "${OPENCODE_FLAGS:-unset}"\n')
+    const link = `${held.path}/opencode`
+    // OpenCode takes a flag's last mention in the list (packages/core/src/flag/resolve.ts).
+    const last = (search: boolean, caller: Record<string, string>) => {
+      put(link, launcher(binary, "/home/x/resident", search))
+      const printed = spawnSync([link, "service", "restart"], { env: { PATH: env.PATH ?? "/usr/bin:/bin", HOME: "/home/x", ...caller } }).stdout.toString().trim()
+      return printed.split(",").filter((flag) => flag.endsWith("side_threads")).at(-1)
+    }
+    expect([last(true, {}), last(false, {}), last(true, { OPENCODE_FLAGS: "artifacts" })]).toEqual(["side_threads", "side_threads", "side_threads"])
+    expect(last(true, { OPENCODE_FLAGS: "-side_threads" })).toBe("-side_threads")
+  })
+
   test("turns on the session search flag for what it starts only when SESSION_SEARCH is on, the caller's own flags after", () => {
     using held = scratchDir("launcher-search-")
     const binary = `${held.path}/opencode-fake`
@@ -73,12 +88,12 @@ describe("the opencode launcher", () => {
       put(link, launcher(binary, "/home/x/resident", on))
       return spawnSync([link, "run"], { env: { PATH: env.PATH ?? "/usr/bin:/bin", HOME: "/home/x", ...caller } }).stdout.toString().trim()
     }
-    expect(flags(false, {})).toBe("flags=unset")
-    expect(flags(true, {})).toBe("flags=sqlite_fts")
-    expect(flags(true, { OPENCODE_FLAGS: "-sqlite_fts" })).toBe("flags=sqlite_fts,-sqlite_fts")
+    expect(flags(false, {})).toBe("flags=side_threads")
+    expect(flags(true, {})).toBe("flags=sqlite_fts,side_threads")
+    expect(flags(true, { OPENCODE_FLAGS: "-sqlite_fts" })).toBe("flags=sqlite_fts,side_threads,-sqlite_fts")
     expect(launcher(binary, "/home/x/resident")).toBe(launcher(binary, "/home/x/resident", SESSION_SEARCH))
     // On by default: every host's launcher gains the line.
     expect(SESSION_SEARCH).toBe(true)
-    expect(launcher(binary, "/home/x/resident").split("\n")).toContain('OPENCODE_FLAGS="sqlite_fts${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS')
+    expect(launcher(binary, "/home/x/resident").split("\n")).toContain('OPENCODE_FLAGS="sqlite_fts,side_threads${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS')
   })
 })

@@ -38,7 +38,7 @@ const fork = process.env.OPENCODE_DEV
 if (!fork) console.warn("tests/dock-reconnect.test.ts: skipped. Set OPENCODE_DEV to the fork.")
 
 const ROOT = join(import.meta.dir, "..")
-const TUI_PLUGINS = ["prime", "status", "git", "cache", "questions", "btw", "skills", "recover", "orchestrate", "escape"]
+const TUI_PLUGINS = ["prime", "status", "git", "cache", "questions", "skills", "recover", "orchestrate", "escape"]
 const SERVER_PLUGINS = ["orchestrate", "status", "queue", "git", "idle-compact", "questions", "skills", "rift", "tool-names", "cache", "memory"]
 /** How long the dock has, once the TUI can read what runs on the new service, to drop the rows whose turns ended. */
 const SETTLE_MS = 20_000
@@ -297,7 +297,7 @@ describe.skipIf(!fork)("the dock after a service restart ends a subagent's turn"
       // The owner's TUI plugins, as daily writes them.
       writeFileSync(
         join(home, ".config/opencode/cli.json"),
-        JSON.stringify({ plugins: [...TUI_PLUGINS.map((name) => matchingInput("cmd/*", join(ROOT, "cmd", name))), "-opencode.btw"], session: { sidebar: "hide" }, theme: { name: "prime" } }),
+        JSON.stringify({ plugins: TUI_PLUGINS.map((name) => matchingInput("cmd/*", join(ROOT, "cmd", name))), session: { sidebar: "hide" }, theme: { name: "prime" } }),
       )
       // A port of its own: the other test files' scratch services would share the channel's fixed one (tests/service.ts).
       expect(await opencode("service", "set", "port", String(freePort()))).toMatchObject({ code: 0 })

@@ -315,7 +315,7 @@ export const TUI_FIRST = "prime"
  * in the sidebar's layout, with the Queue section after them all. Order only: which plugins load is
  * derived (`tuiPluginsOf`).
  */
-export const TUI_ORDER: ReadonlyArray<string> = [TUI_FIRST, "status", "rex", "pane-agent", "git", "cache", "questions", "model-next", "btw", "skills", "recover", "orchestrate", "escape"]
+export const TUI_ORDER: ReadonlyArray<string> = [TUI_FIRST, "status", "rex", "pane-agent", "git", "cache", "questions", "model-next", "skills", "recover", "orchestrate", "escape"]
 
 /** A plugin's place: its index in `TUI_ORDER`, and after every listed one for a plugin it does not list. */
 const placeOf = (name: string): number => Option.getOrElse(Arr.findFirstIndex(TUI_ORDER, (listed) => listed === name), () => TUI_ORDER.length)
@@ -330,12 +330,6 @@ export const tuiPluginsOf = (packages: ReadonlyArray<{ readonly name: string; re
   packages
     .flatMap((each) => [each.name].filter(() => hasTuiPart(each.manifest)))
     .toSorted((left, right) => placeOf(left) - placeOf(right) || Number(left > right) - Number(left < right))
-
-/** Turns off the fork's built-in /btw (`opencode.btw`), so /btw is the btw mod's (cmd/btw). */
-export const BUILTIN_BTW_OFF = "-opencode.btw"
-
-/** The TUI's built-ins turned off, after its plugins. */
-export const TUI_OFF: ReadonlyArray<string> = [BUILTIN_BTW_OFF]
 
 /** A tree's server entry package for the plugin `name`, under `entries/server/`. */
 export const serverEntryDir = (tree: string, name: string): string => `${tree}/entries/server/${name}`

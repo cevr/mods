@@ -54,7 +54,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { homedir, hostname, userInfo } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { type Catalog, loadCatalog, loginStoreDir, newestRelease } from "../testbeds/gamut/gamut.ts"
-import { BUILTIN_AUTOMATION_OFF, BUILTIN_BTW_OFF, SERVER_OFF, SERVER_PLUGINS, serverEntry, serverEntryDir } from "../mods/update/trees.ts"
+import { BUILTIN_AUTOMATION_OFF, SERVER_OFF, SERVER_PLUGINS, serverEntry, serverEntryDir } from "../mods/update/trees.ts"
 import type { Settings } from "../mods/update/settings.ts"
 import type { TailnetRead, TailnetWrite } from "../mods/digest/policy.ts"
 import { readyFork } from "./fork.ts"
@@ -99,7 +99,7 @@ const refuse = (problems: ReadonlyArray<string>): void => Effect.runSync(Effect.
 export type PluginEntry = string | { readonly package: string; readonly options?: Record<string, unknown> }
 type Json = Record<string, unknown>
 
-export { BUILTIN_AUTOMATION_OFF, BUILTIN_BTW_OFF }
+export { BUILTIN_AUTOMATION_OFF }
 
 /**
  * The resident location: a directory of its own whose config keeps it loaded

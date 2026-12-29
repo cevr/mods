@@ -23,6 +23,11 @@
 // messages, on models that take that. The owner's build has it off and sends
 // the current list, so a run turns it off too (tests/release-tools.test.ts).
 //
+// `side_threads` is off by default in a `latest` build too, but the installed
+// launcher turns it on (`launcherFlags`, mods/update/filestore/launcher.ts), as
+// it does `sqlite_fts`: the owner's /btw and /side are OpenCode's own side
+// threads. So it is not in `RELEASE_OFF`, and a run keeps it on.
+//
 // Every place that starts OpenCode from fork source takes its list from here,
 // through two shared seams and the two launchers outside them: a CLI started
 // as `forkLaunch(...).base` with its `env` (testbeds/gamut/gamut.ts: gamut,

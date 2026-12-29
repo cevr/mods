@@ -55,13 +55,6 @@
         "@dotfiles/opencode-wake": "workspace:*",
       },
     },
-    "cmd/btw": {
-      "name": "@dotfiles/opencode-cmd-btw",
-      "version": "0.0.0",
-      "dependencies": {
-        "@dotfiles/opencode-btw": "workspace:*",
-      },
-    },
     "cmd/cache": {
       "name": "@dotfiles/opencode-cmd-cache",
       "version": "0.0.0",
@@ -338,13 +331,6 @@
     "mods/box": {
       "name": "@dotfiles/opencode-box",
       "version": "0.0.0",
-    },
-    "mods/btw": {
-      "name": "@dotfiles/opencode-btw",
-      "version": "0.0.0",
-      "dependencies": {
-        "@dotfiles/decider": "workspace:*",
-      },
     },
     "mods/cache": {
       "name": "@dotfiles/opencode-cache",
@@ -624,8 +610,6 @@
 
     "@dotfiles/opencode-box": ["@dotfiles/opencode-box@workspace:mods/box"],
 
-    "@dotfiles/opencode-btw": ["@dotfiles/opencode-btw@workspace:mods/btw"],
-
     "@dotfiles/opencode-cache": ["@dotfiles/opencode-cache@workspace:mods/cache"],
 
     "@dotfiles/opencode-cmd-acp-agent": ["@dotfiles/opencode-cmd-acp-agent@workspace:cmd/acp-agent"],
@@ -635,8 +619,6 @@
     "@dotfiles/opencode-cmd-auto-title": ["@dotfiles/opencode-cmd-auto-title@workspace:cmd/auto-title"],
 
     "@dotfiles/opencode-cmd-box": ["@dotfiles/opencode-cmd-box@workspace:cmd/box"],
-
-    "@dotfiles/opencode-cmd-btw": ["@dotfiles/opencode-cmd-btw@workspace:cmd/btw"],
 
     "@dotfiles/opencode-cmd-cache": ["@dotfiles/opencode-cmd-cache@workspace:cmd/cache"],
 

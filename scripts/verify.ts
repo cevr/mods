@@ -203,7 +203,7 @@ const writeProject = Effect.fn("verify.writeProject")(function* (root: string) {
   yield* fs.writeFileString(join(paths.work, "notes.txt"), "one\ntwo\nthree\n")
   yield* fs.copyFile(THEME, join(paths.work, ".opencode/themes/prime.json"))
   yield* fs.writeFileString(join(paths.home, ".gitconfig"), "[user]\n\tname = verify\n\temail = verify@local\n")
-  yield* fs.writeFileString(join(paths.config, "cli.json"), line(cliConfig([...pluginPaths(CMD), "-opencode.btw"])))
+  yield* fs.writeFileString(join(paths.config, "cli.json"), line(cliConfig(pluginPaths(CMD))))
   yield* output("seed", "git", ["init", "-q"], paths.work)
   yield* output("seed", "git", ["add", "-A"], paths.work)
   yield* output("seed", "git", ["-c", "user.name=verify", "-c", "user.email=verify@local", "commit", "-q", "-m", "verify: scratch project"], paths.work)

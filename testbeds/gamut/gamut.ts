@@ -965,9 +965,9 @@ const prepareAndLaunch = async (
     ...(usesPool(preset) ? serverPlugins(preset, anthropicAuthPlugin, loginStore) : [poolPlugin]),
   ]
   writeProjectConfig(paths.work, preset, simPort, plugins)
-  // Load the cmd/ TUI plugins, Prime first, and the testbed's readiness probe. cmd/btw replaces the fork's /btw.
+  // Load the cmd/ TUI plugins, Prime first, and the testbed's readiness probe.
   const marker = join(root, "composer-ready")
-  const cli = cliConfig([...pluginPaths(CMD), "-opencode.btw"])
+  const cli = cliConfig(pluginPaths(CMD))
   const startup = { package: join(HERE, "startup"), options: { marker, agent: ORCHESTRATOR, description: orchestrator.description } }
   await Bun.write(join(paths.config, "cli.json"), `${JSON.stringify({ ...cli, plugins: [...cli.plugins, startup] }, null, 2)}\n`)
   cpSync(THEME, join(paths.work, ".opencode/themes/prime.json"))

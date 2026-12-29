@@ -14,7 +14,7 @@ import { StoreSource } from "../mods/pool/anthropic/store/store.ts"
 import { hostLocks } from "../mods/work/process/landing.ts"
 import { SERVER_PLUGINS } from "../mods/update/trees.ts"
 import { settingsFor } from "../mods/update/process/install.ts"
-import { BUILTIN_BTW_OFF, BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, pluginDir, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, BUN_AGENT, treeOverlay } from "./daily.ts"
+import { BUILTIN_AUTOMATION_OFF, digestEntry, DOTFILES, fleetOthersOf, forkOf, forkSteps, hostCli, hostServer, installDotfiles, installedFile, lacksCliDefault, mailEntry, moveFork, orchestrateEntry, pluginDir, residentConfig, residentDir, roleLines, roleModels, serverEntries, treeSettings, writeSettings, BUN_AGENT, treeOverlay } from "./daily.ts"
 import { SUBAGENT_DEPTH, FLEET, hostLabel, memberOf, UNKNOWN_HOST, peersOf, poolEntry } from "./host-settings.ts"
 import type { PluginEntry } from "./daily.ts"
 import { NO_FORK } from "./fork.ts"
@@ -200,7 +200,6 @@ describe("the server config", () => {
       "/elsewhere/plugin",
       { package: "/elsewhere/configured", options: { keep: true } },
       BUILTIN_AUTOMATION_OFF,
-      BUILTIN_BTW_OFF,
       "-opencode.tool.schedule",
       "/home/x/.local/share/opencode-prime/opencode-2.3.0-prime.aaaaaaaa.bbbbbbbb.tree.plugins/entries/server/pool",
     ]
