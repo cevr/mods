@@ -303,6 +303,8 @@ export interface BootOptions {
   readonly unitsAnswer?: boolean
   /** The commitment record's file (`options.record`): a scratch file a restart keeps; memory, one per start, by default. */
   readonly record?: string
+  /** The plugin's merge queue (`options.queue`): the units and the time that close a batch; the plugin's defaults by default. */
+  readonly queue?: { readonly count: number; readonly windowMs: number }
   /** The orchestrate plugin's ledger over the world's (held-ledger.ts `held`); the world's memory ledger by default. */
   readonly ledger?: (memory: MemoryLedgerStore.Memory) => Layer.Layer<LedgerStore>
 }
@@ -398,7 +400,7 @@ export const boot = Effect.fn("OrchTools.boot")(function* (seed: number, orchest
       }),
   }, recordLayer)
   for (const directory of Match.value(options.unitsAnswer === true).pipe(Match.when(true, () => [PLAIN, WORK]), Match.orElse(() => [WORK, PLAIN]))) {
-    if (orchestrate) yield* world.load(plugin, { directory, options: { now: options.now ?? PIN, fleet: FLEET, ...Option.match(Option.fromUndefinedOr(options.record), { onNone: () => ({}), onSome: (record) => ({ record }) }) } })
+    if (orchestrate) yield* world.load(plugin, { directory, options: { now: options.now ?? PIN, fleet: FLEET, ...Option.match(Option.fromUndefinedOr(options.record), { onNone: () => ({}), onSome: (record) => ({ record }) }), ...Option.match(Option.fromUndefinedOr(options.queue), { onNone: () => ({}), onSome: (queue) => ({ queue }) }) } })
     yield* world.load(work, { directory, options: { workrift: false } })
   }
   // The status plugin in the units' location only: the simulated host keeps one RPC per id, the last copy registered,
