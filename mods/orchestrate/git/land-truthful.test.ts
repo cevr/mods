@@ -101,6 +101,7 @@ const landOnce = (world: World, input: OrchestrateInput) =>
     const accepted = yield* Repos.acceptedOf(world.runs, lanes, false, input.units ?? [])
     const resolved = resolveLand(input, world.runs, lanes, false, accepted)
     if ("refused" in resolved) return { refused: resolved.refused }
+    if ("unverified" in resolved) return { refused: "no accepted verdict" }
     if ("nothing" in resolved) return { refused: resolved.nothing }
     return yield* Repos.landAcross(repos, world.source, resolved.rifts, accepted, (group) =>
       Effect.sync(() => {

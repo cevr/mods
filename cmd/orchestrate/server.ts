@@ -199,6 +199,7 @@ import * as SessionEnds from "@dotfiles/opencode-orchestrate/session-ends"
 import * as LedgerStoreData from "@dotfiles/opencode-orchestrate/ledger-store"
 import * as LedgerNotice from "@dotfiles/opencode-orchestrate/ledger-notice"
 import * as LedgerSettle from "@dotfiles/opencode-orchestrate/ledger-settle"
+import { unverifiedRefusal } from "@dotfiles/opencode-orchestrate/missing-record"
 import { handBackOf } from "@dotfiles/opencode-orchestrate/unit-moves"
 import * as HoldsLive from "@dotfiles/opencode-orchestrate/opencode/holds"
 import * as HeldNotices from "@dotfiles/opencode-orchestrate/opencode/held-notices"
@@ -2737,6 +2738,13 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           )
           const resolved = Tools.resolveLand(input, tables, lanes, repos.home.workrift, accepted)
           if ("refused" in resolved) return yield* failWith(resolved.refused)
+          if ("unverified" in resolved)
+            return yield* ledgerStore.units(ledgerPlace.repo).pipe(
+              Effect.flatMap((rows) => unverifiedRefusal(resolved.unverified, rows)),
+              Effect.provideService(RunDocs, runDocs),
+              Effect.catchTag("LedgerUnavailable", (down) => failWith(`orchestrate: land: the ledger does not answer, so the missing verdict is not named and nothing was landed: ${down.reason}`)),
+              Effect.flatMap(failWith),
+            )
           const noRecords: ReadonlyArray<Schema.Json> = []
           if ("nothing" in resolved) return { text: resolved.nothing, pushed: {}, records: noRecords }
           const rifts = resolved.rifts.map((rift) => ({ path: rift.path, unit: rift.unit }))

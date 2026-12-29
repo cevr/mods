@@ -65,9 +65,10 @@ import {
 import { departuresOf, descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
 import { batchUnitsOf, findingsRowsOf } from "./tools.ts"
 import { FLEET_DESCRIPTION, type FleetOutcome, fleetLineOf } from "./fleet.ts"
-import { batchFindingsName, findingsName, SKILL_SEEN, SPEC, PLAN } from "./run-docs.ts"
-import { handBackOf, lawOf, moveWrites, holds, openElsewhere, runHolding, startOf, type Transition, verdictWrites } from "./unit-moves.ts"
+import { batchFindingsName, findingsName, SKILL_SEEN, SPEC, PLAN, unrecordedName } from "./run-docs.ts"
+import { BatchVerdict, batchVerdictOf, handBackOf, lawOf, moveWrites, holds, openElsewhere, runHolding, startOf, type Transition, verdictWrites } from "./unit-moves.ts"
 import { handedBack } from "./session-reports.ts"
+import { sessionsWhere } from "./ledger-store.ts"
 import { AGY, isStep } from "./described.ts"
 import { stepField, StepRefused, stepOf as startedStep, UnitStep } from "./step.ts"
 import {
@@ -334,37 +335,57 @@ export const layer = (config: Config) =>
       })
 
       /**
-       * A verifier's hand-back. On a batch (`said.unit` its id): its verdict and findings (the run's document
-       * `findings-<batch>`) recorded on the batch, each unit's verdict a verify receipt at the head the batch's brief
-       * lists, and each unit the findings send back (`changes`; on a batch with no findings table, every unit when the
-       * verdict is changes) moved to `implement` at the next round. On one unit: that unit moved back on `changes`.
+       * A verifier's hand-back on `subject`, what its start's step names. On a batch: the verdict its stat block gives at
+       * the batch's candidate commit (unit-moves.ts `batchVerdictOf`) recorded on the batch with its findings (the run's
+       * document `findings-<batch>`, else its own words), and as each unit's verify receipt at the head the batch's brief
+       * lists: what a land reads. A hand-back that gives none is kept as it was said (`unrecordedName`), for the refused
+       * land to say what it lacks. On `changes`, each unit the findings' table sends back (with none, every unit) moves to
+       * `implement` at the next round. On one unit: that unit moved back on `changes`.
        */
-      const verifierHandBack = Effect.fnUntraced(function* (sessionID: string, said: { readonly unit: string; readonly round: number; readonly verdict: string }, words: string) {
+      const verifierHandBack = Effect.fnUntraced(function* (sessionID: string, subject: string, words: string) {
         const key = `${sessionID}\n${words}`
         if (seenVerifiers.has(key)) return
         seenVerifiers.add(key)
         // A ledger that does not answer leaves the hand-back unapplied, so the next idle event tries it again.
-        const batch = yield* docs.batch(said.unit).pipe(Effect.tapError(() => Effect.sync(() => seenVerifiers.delete(key))))
+        const again = Effect.sync(() => seenVerifiers.delete(key))
+        const batch = yield* docs.batch(subject).pipe(Effect.tapError(() => again))
         if (Option.isNone(batch)) {
-          if (said.verdict !== "changes") return
-          return yield* move({ unit: said.unit, to: "implement", round: said.round + 1, note: `${findingsName(said.round)} changes` })
+          const said = Option.filter(Option.fromUndefinedOr(handBackOf("verifier", words)), (each) => each.unit === subject && each.verdict === "changes")
+          if (Option.isNone(said)) return
+          return yield* move({ unit: subject, to: "implement", round: said.value.round + 1, note: `${findingsName(said.value.round)} changes` })
         }
-        const { run, id } = batch.value
-        const read = yield* Effect.all({ brief: docs.get({ run, unit: Option.none(), name: id }), findings: docs.get({ run, unit: Option.none(), name: batchFindingsName(id) }) }).pipe(
-          Effect.tap(({ findings }) => docs.decide({ run, id, verdict: said.verdict, findings: Option.getOrElse(findings, () => "") })),
-          Effect.tapError(() => Effect.sync(() => seenVerifiers.delete(key))),
+        const { run, id, text: brief } = batch.value
+        const given = batchVerdictOf(id, brief, words)
+        if (BatchVerdict.$is("Missing")(given)) {
+          yield* Effect.logWarning("orchestrate: a verifier's hand-back gives its batch no verdict").pipe(Effect.annotateLogs({ sessionID, batch: id, missing: given.what }))
+          if (Option.isSome(batch.value.verdict)) return
+          return yield* docs.put({ run, unit: Option.none(), name: unrecordedName(id) }, words).pipe(Effect.tapError(() => again))
+        }
+        // A batch keeps its first verdict: another one after it writes no receipt either.
+        const accepts = given.verdict === "accepted"
+        if (Option.exists(batch.value.verdict, (first) => (first === "accepted") !== accepts))
+          return yield* Effect.logWarning("orchestrate: a verifier's verdict is not recorded: its batch has another one").pipe(Effect.annotateLogs({ sessionID, batch: id }))
+        const written = yield* docs.get({ run, unit: Option.none(), name: batchFindingsName(id) }).pipe(
+          Effect.tap((findings) => docs.decide({ run, id, verdict: given.verdict, findings: Option.getOrElse(findings, () => words) })),
+          Effect.tapError(() => again),
         )
-        const brief = Option.getOrElse(read.brief, () => batch.value.text)
-        const findings = Option.getOrElse(read.findings, () => "")
-        yield* ledger.write(verdictWrites(where, run, id, brief, findings, said.verdict))
-        const rows = findingsRowsOf(findings)
-        // The findings' table names each unit's verdict; with none, a changes verdict sends back every unit of the batch.
-        const targets = Arr.match(rows, {
-          onNonEmpty: (named) => named.filter((row) => row.verdict === "changes"),
-          onEmpty: () => batchUnitsOf(brief).filter(() => said.verdict === "changes"),
+        yield* ledger.write(verdictWrites(where, run, id, brief, given.verdict))
+        if (given.verdict !== "changes") return
+        // The findings' table names the units it sends back; with none, every unit of the batch.
+        const units = batchUnitsOf(brief)
+        const targets = Arr.match(findingsRowsOf(Option.getOrElse(written, () => "")), {
+          onNonEmpty: (named) => units.filter((each) => named.some((row) => row.unit === each.unit && row.verdict === "changes")),
+          onEmpty: () => units,
         })
-        yield* Effect.forEach(targets, (each) => move({ unit: each.unit, to: "implement", round: each.round + 1, note: `${batchFindingsName(id)} changes` }, Option.some(run)), { discard: true })
+        yield* Effect.forEach(targets, (each) => move({ unit: each.unit, to: "implement", round: each.round + 1, note: `${batchFindingsName(id)} changes` }, Option.orElseSome(each.run, () => run)), { discard: true })
       })
+
+      /** The step a session was started with, as the ledger's row of it holds it: its role and what it works on; none when no row names one, or it does not answer. */
+      const stepHeld = (sessionID: string) =>
+        ledger.sessions(sessionsWhere({ id: sessionID })).pipe(
+          Effect.map((rows) => Option.flatMap(Arr.head(rows), (row) => Option.all({ role: row.role, unit: row.unit }))),
+          Effect.orElseSucceed(() => Option.none<{ readonly role: string; readonly unit: string }>()),
+        )
 
       const handBack = Effect.fn("Orchestrate.handBack")(function* ({ sessionID }: { readonly sessionID: string }) {
         const agent = Option.fromUndefinedOr(yield* sessions.agentOf(sessionID))
@@ -374,14 +395,24 @@ export const layer = (config: Config) =>
         if (Option.isNone(parent)) return
         const words = yield* sessions.lastWordsOf(sessionID)
         const said = Option.fromUndefinedOr(handBackOf(agent.value, words))
-        if (Option.isNone(said)) return
+        // A verifier's subject is its step's: a line that names another batch, or none that reads, is no other batch's verdict.
+        const verifying = Option.exists(said, (each) => each.role === "verifier") || (Option.isNone(said) && agent.value !== "implementor")
+        const step = Option.filter(Option.flatten(yield* Effect.when(stepHeld(sessionID), Effect.succeed(verifying))), (held) => held.role === "verifier")
+        const subject = Option.orElse(Option.map(step, (held) => held.unit), () => Option.map(said, (each) => each.unit))
         // The child's session row ends with its verdict.
-        yield* ledger.write([handedBack(where, sessionID, yield* Clock.currentTimeMillis, { ...said.value, file: Option.fromUndefinedOr(said.value.file) })])
-        if (said.value.role === "verifier")
-          return yield* verifierHandBack(sessionID, said.value, Option.getOrElse(Option.fromUndefinedOr(words), () => "")).pipe(
+        if (Option.isSome(said))
+          yield* ledger.write([
+            handedBack(where, sessionID, yield* Clock.currentTimeMillis, {
+              ...said.value,
+              unit: Option.getOrElse(Option.filter(subject, () => verifying), () => said.value.unit),
+              file: Option.fromUndefinedOr(said.value.file),
+            }),
+          ])
+        if (verifying && Option.isSome(subject))
+          return yield* verifierHandBack(sessionID, subject.value, Option.getOrElse(Option.fromUndefinedOr(words), () => "")).pipe(
             Effect.catchTag("LedgerUnavailable", (down) => Effect.logWarning("orchestrate: a verifier's verdict is not recorded: the ledger does not answer").pipe(Effect.annotateLogs({ sessionID, reason: down.reason }))),
           )
-        const transition = Option.fromUndefinedOr(said.value.transition)
+        const transition = Option.flatMap(said, (each) => Option.fromUndefinedOr(each.transition))
         if (Option.isNone(transition)) return
         yield* move(transition.value)
       })

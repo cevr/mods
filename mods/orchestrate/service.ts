@@ -454,6 +454,7 @@ export interface BatchSeen extends BatchOpen {
  * - `verified`: the newest batch with a verdict, by when that verdict was recorded.
  * - `verdictAt`: the newest accepted verdict on `unit` at exactly `head` (or at its batch's candidate), unless a
  *   newer verdict on the unit says changes or stuck.
+ * - `batchesOf`: every batch that names `unit`, decided or not.
  * - `note`: one line on the run's event log.
  */
 export class RunDocs extends Context.Service<
@@ -467,6 +468,7 @@ export class RunDocs extends Context.Service<
     readonly decide: (batch: { readonly run: string; readonly id: string; readonly verdict: string; readonly findings: string }) => Effect.Effect<void, LedgerUnavailable>
     readonly verified: Effect.Effect<Option.Option<Verified>, LedgerUnavailable>
     readonly verdictAt: (unit: string, head: string) => Effect.Effect<Option.Option<AcceptedVerdict>, LedgerUnavailable>
+    readonly batchesOf: (unit: string) => Effect.Effect<ReadonlyArray<BatchSeen>, LedgerUnavailable>
     readonly note: (run: string, line: string) => Effect.Effect<void, LedgerUnavailable>
   }
 >()("dotfiles-opencode/orchestrate/RunDocs") {}
