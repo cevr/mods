@@ -13,7 +13,6 @@ import { hangGuard } from "./hang-guard.ts"
 import { ENV, Platform } from "./reconnect/host.ts"
 import { forkRuns, keptScratch } from "./scratch.ts"
 
-const ANSWER_MS = 2_500
 const answer = (body: string) => {
   if (body.includes("You name conversations")) return say("Title")
   if (body.includes("call_kid") || body.includes("call_kept")) return say("Noted.")
@@ -42,7 +41,7 @@ describe.skipIf(!forkRuns)("a subagent that has reported, its cell running as a 
         Effect.gen(function* () {
           const { fork } = yield* ENV
           const says = (yield* (yield* FileSystem.FileSystem).readFileString(`${fork}/packages/plugin/src/effect/session.ts`)).includes("awaited")
-          const { work, opencode, client, service, taken, heard, over } = yield* world(kept.dir(String(resumed)), { answer, waits: () => Effect.sleep(ANSWER_MS), kernel: { engine: "bun", waitMs } })
+          const { work, opencode, client, service, taken, heard, over } = yield* world(kept.dir(String(resumed)), { answer, kernel: { engine: "bun", waitMs } })
           const { id: parent } = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: "Parent" }))
           yield* Effect.promise(() => client.session.prompt({ sessionID: parent, text: "PARENT: go" }))
           const reports = Effect.sync(() => heard.flatMap((event) => Option.toArray(decodeReport(event))).map(({ data }) => data.item.payload.metadata.childID))

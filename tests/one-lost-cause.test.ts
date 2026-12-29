@@ -7,7 +7,7 @@
 // owes its report. The model takes its time, as a real one does: a letter that comes while it answers is a turn more.
 // A notice left while that turn runs (the pool's sign-in alarm at a server's start) starts none: the next turn reads it.
 import { describe } from "bun:test"
-import { Clock, Effect, FileSystem } from "effect"
+import { Clock, Deferred, Effect, FileSystem, Option } from "effect"
 import { expect, it } from "effect-bun-test"
 import { kernel, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
 import { hangGuard } from "./hang-guard.ts"
@@ -15,7 +15,6 @@ import { ENV, Platform } from "./reconnect/host.ts"
 import { forkRuns, keptScratch } from "./scratch.ts"
 
 const COMMAND = "sleep 47; exit 5"
-const ANSWER_MS = 2_500
 /** The cell of a session: it awaits its shell's call, or the handle of a shell it left in the background. */
 const AWAITS = `await tools.shell({ command: ${toJson(COMMAND)}, description: "Awaited sleeper" })\nconsole.log("after")`
 const WAITS = `const shell = await tools.shell({ command: ${toJson(COMMAND)}, description: "Awaited sleeper", background: true })\nawait shell.wait(60_000)\nconsole.log("after")`
@@ -47,7 +46,11 @@ describe.skipIf(!forkRuns)("sessions whose cells a server's end lost, on a model
       Effect.gen(function* () {
         const { fork } = yield* ENV
         const says = (yield* (yield* FileSystem.FileSystem).readFileString(`${fork}/packages/plugin/src/effect/session.ts`)).includes("awaited")
-        const { work, opencode, client, service, taken, over, ended, waitingChild, notify } = yield* world(kept.dir("kill"), { answer, waits: () => Effect.sleep(ANSWER_MS), kernel: { engine: "bun", waitMs: 2_000 } })
+        /** The sessions, by mark, the model holds its answer from since their cell's call, until each one's latch opens. */
+        const holds = new Map<string, Deferred.Deferred<void>>()
+        const waits = (body: string) => Effect.forEach([...holds].filter(([mark]) => body.includes("call_kept") && body.includes(mark)), ([, latch]) => Deferred.await(latch), { discard: true })
+        const hold = (mark: string) => Effect.map(Deferred.make<void>(), (latch) => holds.set(mark, latch))
+        const { work, opencode, client, service, taken, lettered, over, ended, waitingChild, notify } = yield* world(kept.dir("kill"), { answer, waits, kernel: { engine: "bun", waitMs: 2_000 } })
         const start = (mark: string) =>
           Effect.gen(function* () {
             const { id } = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: mark }))
@@ -61,16 +64,18 @@ describe.skipIf(!forkRuns)("sessions whose cells a server's end lost, on a model
         const later = yield* start("LATER AWAITS")
         const idle = yield* start("IDLE WAITS")
         yield* Effect.forEach([...roots, later, idle], wait)
-        yield* Effect.forEach(parents, ({ id }) => waitingChild(id))
+        const kids = yield* Effect.forEach(parents, ({ id, mark }) => Effect.map(waitingChild(id), (child) => ({ id: child, mark: mark.replace("PARENT", "KID") })))
         // Asked another thing since: one is idle after it, the other's turn is cut in it.
         yield* prompt(idle.id, "Now something else")
         yield* wait(idle)
+        yield* Effect.forEach(["CUT AWAITS:", "CUT WAITS:", later.mark], hold)
         const cut = yield* Effect.all([start("CUT AWAITS"), start("CUT WAITS")])
         const asked = (mark: string, holds: string) => Effect.sync(() => taken.filter(({ body }) => body.includes(mark) && body.includes(holds) && !body.includes("You name conversations")))
         for (const { mark } of cut) yield* until(asked(mark, "call_kept"), (all) => all.length > 0, "the cut turn did not go on", 60_000)
         yield* prompt(later.id, "Now something else")
         yield* until(asked(later.mark, "something else"), (all) => all.length > 0, "the later turn did not start", 30_000)
 
+        yield* Effect.forEach([...roots, ...kids], ({ mark }) => hold(mark))
         const before = yield* Clock.currentTimeMillis
         const since = (mark: string) => Effect.sync(() => taken.filter((each) => each.at > before).map((each) => readable(each.body)).filter((each) => each.includes(mark) && !each.includes("PARENT ") && !each.includes("You name conversations")))
         const told = (mark: string) => Effect.map(since(mark), (all) => all.map((text) => [count(text, LOST), count(text, NOTICE)]))
@@ -78,11 +83,19 @@ describe.skipIf(!forkRuns)("sessions whose cells a server's end lost, on a model
         expect(yield* opencode("service", "start")).toMatchObject({ code: 0 })
         const [, woken] = roots
         const [, resumed] = cut
-        // The model still answers the turn's one request as the notice comes: that turn has no other to read it in.
-        yield* Effect.forEach([woken, resumed], ({ id, mark }) => until(since(mark), (all) => all.length > 0, `${mark} had no turn`, 60_000).pipe(Effect.andThen(notify(id, `${mark} the sign-in expired`))), { concurrency: 2 })
+        // The model still answers a turn's first request as all that is owed comes: that turn has no other to read it in.
+        yield* Effect.forEach(
+          [...roots, ...cut, later, ...kids],
+          ({ id, mark }) =>
+            Effect.gen(function* () {
+              yield* until(since(mark), (all) => all.length > 0, `${mark} had no turn`, 60_000)
+              yield* lettered(id)
+              if (id === woken.id || id === resumed.id) yield* notify(id, `${mark} the sign-in expired`)
+              yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(holds.get(mark))), (latch) => Deferred.succeed(latch, void 0))
+            }),
+          { concurrency: "unbounded" },
+        )
         yield* Effect.forEach([...roots, ...cut, later, idle], ({ id }) => over(id))
-        const kids = [{ mark: "KID AWAITS:" }, { mark: "KID WAITS:" }]
-        for (const { mark } of kids) yield* until(since(mark), (all) => all.length > 0, "a subagent had no turn", 60_000)
         yield* Effect.forEach(parents, ({ id }) => ended(id).pipe(Effect.andThen(wait({ id }))))
         // No letter is owed by then, and what one left unread would give comes as the turn ends: the wait is for that turn too.
         yield* Effect.forEach([...roots, ...cut, later, idle], wait)

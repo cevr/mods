@@ -64,7 +64,11 @@ interface Client {
     /** A message no user wrote, as a fired watch sends it. */
     readonly synthetic: (input: { sessionID: string; text: string }) => Promise<object>
   }
-  readonly experimental: { readonly session: { readonly wait: (input: { sessionID: string }) => Promise<void> } }
+  readonly experimental: {
+    readonly session: { readonly wait: (input: { sessionID: string }) => Promise<void> }
+    /** The host's timed rows, a wake's among them; `run` runs one now, to its end. */
+    readonly automation: { readonly list: (input: { sessionID: string }) => Promise<ReadonlyArray<{ readonly id: string }>>; readonly run: (input: { automationID: string }) => Promise<object> }
+  }
   readonly event: { readonly subscribe: () => AsyncIterable<unknown> }
   /** Reloads every open location's plugins, as a save of the config does. */
   readonly location: { readonly reload: () => Promise<void> }
@@ -187,21 +191,20 @@ export const world = (root: string, input: { readonly answer: (body: string) => 
         Effect.flatMap(Schema.decodeUnknownEffect(Listed)),
         Effect.map(({ handles }) => handles.filter(({ tool }) => tool === "cell")),
       )
-    /**
-     * Until nothing is left to tell the session of its cells: a cell's row goes once its letter reached the session (or
-     * it was stopped), and then the turn that letter starts is over. What would tell an end twice has told it by then.
-     */
-    const over = (sessionID: string, ms = 60_000) =>
-      until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.length === 0), "a cell's letter is still owed", ms).pipe(
-        Effect.andThen(Effect.promise(() => client.experimental.session.wait({ sessionID }))),
-      )
-    /** Leave the session a notice, as the pool leaves its sign-in alarm at a server's start (mods/pool/sign-in-page.ts `wakeNotifyAsk`). */
+    /** Until nothing is left to tell the session of its cells: a cell's row goes once its letter reached the session (or it was stopped). */
+    const lettered = (sessionID: string, ms = 60_000) => until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.length === 0), "a cell's letter is still owed", ms)
+    /** `lettered`, and then the turn that letter starts is over. What would tell an end twice has told it by then. */
+    const over = (sessionID: string, ms = 60_000) => lettered(sessionID, ms).pipe(Effect.andThen(Effect.promise(() => client.experimental.session.wait({ sessionID }))))
+    /** Leave the session a notice, as the pool leaves its sign-in alarm at a server's start (mods/pool/sign-in-page.ts `wakeNotifyAsk`), and run its row: by the end it is sent, or kept for the session. A row the host ran meanwhile is gone. */
     const notify = (sessionID: string, note: string) =>
-      Effect.promise(() => client.rpc(WAKES).set({ sessionID, wake: { mode: "notify", afterSeconds: 0, note } }, { location: { directory: work } }))
+      Effect.promise(() => client.rpc(WAKES).set({ sessionID, wake: { mode: "notify", afterSeconds: 0, note } }, { location: { directory: work } })).pipe(
+        Effect.andThen(Effect.promise(() => client.experimental.automation.list({ sessionID }))),
+        Effect.flatMap(Effect.forEach(({ id }) => Effect.ignore(Effect.tryPromise(() => client.experimental.automation.run({ automationID: id }))), { discard: true })),
+      )
     /** Until none of the session's cells runs: each row says its end, or went as its letter reached the session. */
     const ended = (sessionID: string) =>
       until(Effect.option(cellsOf(sessionID)), Option.exists((rows) => rows.every(({ state }) => state !== "Open")), "a cell still runs", 60_000)
-    return { work, opencode: cli, client, service, taken: sim.taken, heard, waitingChild, over, ended, notify }
+    return { work, opencode: cli, client, service, taken: sim.taken, heard, waitingChild, lettered, over, ended, notify }
   })
 
 const Info = Schema.Struct({ pid: Schema.Number })
