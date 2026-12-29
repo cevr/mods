@@ -14,7 +14,7 @@ The maintained source for verifying what our mods do for a user and an agent. Re
 - A real journey records `pilotty snapshot -s verify-$PORT --format text > $EVIDENCE/<feature>/<step>.txt` after each step, and `server.log` at the end.
 - A write is proved by a second view: the plugin's RPC, a reload (`world.restart`), or a reopened session.
 - An unreachable entry point is reported with the command tried and the unmet precondition. It never counts as verified through another path.
-- A sub-feature marked `(real only)` has no world journey and no source launch that proves it: its proof is the compiled build its line names, run by the verifier that owns the scratch build. A drive reports it unverified with that check named, never as verified by a suite.
+- A sub-feature marked `(real only)` has no world journey and no source launch that proves it: its proof is the compiled build its line names, run by the merge queue's run on the built pair. A drive reports it unverified with that check named, never as verified by a suite.
 
 ## Entry contract
 
@@ -46,7 +46,7 @@ Name user paths, tool calls, keys, commands and observable words. Keep source se
 
 ## Features
 
-- [Orchestrate's machine and the land](orchestrate.md): role starts, the batch machine's refusals, the land of a batch.
+- [Orchestrate's machine and the land](orchestrate.md): role starts, the merge queue's one run that lands and verifies, its fallout.
 - [Commitment reasons](commitment-reasons.md): a follow-up's, a deferral's and a decision's reason as checked data: invariants, dependencies, receipts.
 - [Nothing is hard, in the role prompts](nothing-is-hard-rule.md): the owner's standing rule in each role's and the worker's prompt, the unchanged refusal rule.
 - [Account pool](pool.md): the login each request goes out on, failover on a refused login, resets.
