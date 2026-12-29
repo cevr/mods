@@ -2,7 +2,7 @@
 // test suites. Each implementation's test beside it runs the suite over its
 // Layer.
 import { describe, expect, test } from "bun:test"
-import { Array as Arr, Effect, type Layer, Order, type Scope } from "effect"
+import { Array as Arr, Effect, type Layer, Option, Order, type Scope } from "effect"
 import { type Handle, Phase } from "./handle.ts"
 import type { Latch, Mark, Opened } from "./latch.ts"
 import type { Letter } from "./message.ts"
@@ -228,6 +228,10 @@ export const storeLaws = (name: string, make: Effect.Effect<StoreProbe, never, S
           expect(yield* run((store) => store.nextEpoch("srv_1", "/work/other"))).toBe(1)
           expect(yield* run((store) => store.nextEpoch("srv_2", "/work/app"))).toBe(1)
           expect(yield* run((store) => store.nextEpoch("srv_1", "/work/app"))).toBe(3)
+          const record = { managed: true, started: SET + 0.5 }
+          yield* run((store) => store.writeServer("srv_1", record))
+          expect(yield* run((store) => store.server("srv_1"))).toEqual(Option.some(record))
+          expect(yield* run((store) => store.server("srv_2"))).toEqual(Option.none())
           expect(yield* run((store) => store.handles)).toEqual([])
         }),
       ))

@@ -22,7 +22,7 @@
 // line with its rows, bytes and time. A storage with no `setIf` (a stand-in) is read whole each time.
 import type { Plugin } from "@opencode/plugin/effect"
 import { Array as Arr, Clock, Effect, Layer, Option, Schema, Semaphore } from "effect"
-import { WakeStore } from "../service.ts"
+import { ServerRecord, WakeStore } from "../service.ts"
 import { dropped, Handle, put, type State, stateOf } from "../handle.ts"
 import { Batch, Entry, Notice } from "../wake.ts"
 
@@ -260,6 +260,10 @@ export const layer = (storage: Storage) =>
             yield* storage.set(key, last + 1).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: the instance's epoch was not kept", { key, cause: String(cause) })))
             return last + 1
           }),
+        server: (id) => Effect.map(valueOf(`${SERVER}${id}`), Option.flatMap(decodeServer)),
+        // Not kept, this server reads as a peer: nothing of it is called lost while it runs.
+        writeServer: (id, record) =>
+          storage.set(`${SERVER}${id}`, encodeServer(record)).pipe(Effect.catchCause((cause) => Effect.logWarning("wake: the server's record was not kept", { id, cause: String(cause) }))),
       })
     }),
   )
@@ -267,6 +271,11 @@ export const layer = (storage: Storage) =>
 /** An instance's epoch in its server and location, under `epoch:<server>/<location>`. */
 export const EPOCH = "epoch:"
 const decodeEpoch = Schema.decodeUnknownOption(Schema.Int)
+
+/** What a server says of itself, under `server:<server>`. */
+export const SERVER = "server:"
+const decodeServer = Schema.decodeUnknownOption(ServerRecord)
+const encodeServer = Schema.encodeSync(ServerRecord)
 
 /** The entries in the plugin context's storage. */
 export const fromContext = (ctx: Plugin.Context) => layer(ctx.storage)

@@ -2,7 +2,7 @@
 // stored entry no longer reads. The model's tests and the plugin's seam test use it.
 import { Effect, HashMap, Layer, Option } from "effect"
 import { dropped, type Handle, handleIn, initial, put, type State } from "../handle.ts"
-import { WakeStore } from "../service.ts"
+import { type ServerRecord, WakeStore } from "../service.ts"
 import type { Batch, Entry, Notice } from "../wake.ts"
 
 export interface MemoryWakes {
@@ -14,11 +14,13 @@ export interface MemoryWakes {
   readonly handles?: Map<string, Handle>
   /** The last epoch of each `<server>/<location>`; a world kept before the registry has none, as `handles`. */
   readonly epochs?: Map<string, number>
+  /** What each server said of itself, by its id; a world kept before that has none, as `handles`. */
+  readonly servers?: Map<string, ServerRecord>
   /** The batches kept until settled, by delivery; a world kept before batches has none, as `handles`. */
   readonly batches?: Map<string, Batch>
 }
 
-export const empty = (): MemoryWakes => ({ entries: new Map(), notices: new Map(), broken: new Set(), handles: new Map(), epochs: new Map(), batches: new Map() })
+export const empty = (): MemoryWakes => ({ entries: new Map(), notices: new Map(), broken: new Set(), handles: new Map(), epochs: new Map(), servers: new Map(), batches: new Map() })
 
 /** `state` caught up with `handles`, which a test may also have written to directly: only the handles that differ are looked at. */
 const caughtUp = (state: State, handles: ReadonlyMap<string, Handle>): State => {
@@ -29,6 +31,7 @@ const caughtUp = (state: State, handles: ReadonlyMap<string, Handle>): State => 
 export const layer = (memory: MemoryWakes) => {
   const handles = memory.handles ?? new Map<string, Handle>()
   const epochs = memory.epochs ?? new Map<string, number>()
+  const servers = memory.servers ?? new Map<string, ServerRecord>()
   const batches = memory.batches ?? new Map<string, Batch>()
   let state = initial
   return Layer.succeed(WakeStore, {
@@ -59,6 +62,8 @@ export const layer = (memory: MemoryWakes) => {
         epochs.set(key, next)
         return next
       }),
+    server: (id) => Effect.sync(() => Option.fromUndefinedOr(servers.get(id))),
+    writeServer: (id, record) => Effect.sync(() => void servers.set(id, record)),
     batches: Effect.sync(() => [...batches.values()]),
     writeBatch: (batch) => Effect.sync(() => void batches.set(batch.delivery, batch)),
     removeBatch: (delivery) => Effect.sync(() => void batches.delete(delivery)),

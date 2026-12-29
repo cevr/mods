@@ -9,6 +9,7 @@ import { TestClock } from "effect/testing"
 import type { Standing } from "../awaited.ts"
 import * as Handles from "../handle.ts"
 import { layer, NOTICE_MS, Registry } from "../registry.ts"
+import type { ServerRecord } from "../service.ts"
 import * as MemoryCourier from "./courier.ts"
 import * as MemoryStore from "./store.ts"
 
@@ -85,29 +86,32 @@ describe("a restart that killed a cell and the shell it awaited", () => {
     )
 })
 
-/** The next server over one killed as a cell awaited a shell, both still there for the test to end; no event tells it either end. */
-const lingering = Effect.gen(function* () {
-  const alive = new Set([7])
-  const running = new Set(["srv_1", "srv_2"])
-  const sessions = MemoryCourier.empty(SES)
-  const stores = MemoryStore.empty()
-  const instance = (server: string) =>
-    Effect.gen(function* () {
-      const registry = layer({
-        server,
-        location: "/work/app",
-        live: (id) => Effect.sync(() => running.has(id)),
-        busy: () => Effect.succeed(false),
-        processes: { find: (pid) => Effect.sync(() => Option.map(Option.liftPredicate(pid, (each) => alive.has(each)), () => ({ start: "then", group: pid }))), signal: () => Effect.void },
-      }).pipe(Layer.provide(Layer.merge(MemoryStore.layer(stores), MemoryCourier.layer(sessions))))
-      return Context.get(yield* Layer.build(registry), Registry)
-    })
-  const first = yield* instance("srv_1")
-  yield* first.open({ id: "c1", sessionID: SES, kind: "call", tool: Option.some("continuation"), startedAt: ASKED, line: 1, lines: 2, call: "tools.shell" })
-  yield* first.waitsOn({ shell: SHELL, sessionID: SES, command: "make", pid: 7, created: ASKED })
-  const start = Effect.tap(instance("srv_2"), (next) => next.start)
-  return { start, shellGoes: Effect.sync(() => alive.delete(7)), serverGoes: Effect.sync(() => running.delete("srv_1")), letters: () => (sessions.inboxes.get(SES) ?? []).map(({ letter }) => letter.text), wakes: () => (sessions.inboxes.get(SES) ?? []).filter(({ resume }) => resume).length }
-})
+/** The next server over one killed as a cell awaited a shell, both still there for the test to end; no event tells it either end. `before`, `here`: what each says of itself. */
+const lingeringAs = (before: Option.Option<ServerRecord>, here: Option.Option<ServerRecord>) =>
+  Effect.gen(function* () {
+    const alive = new Set([7])
+    const running = new Set(["srv_1", "srv_2"])
+    const sessions = MemoryCourier.empty(SES)
+    const stores = MemoryStore.empty()
+    const instance = (server: string, self: Option.Option<ServerRecord>) =>
+      Effect.gen(function* () {
+        const registry = layer({
+          server,
+          ...Option.match(self, { onNone: () => ({}), onSome: (each) => ({ self: each }) }),
+          location: "/work/app",
+          live: (id) => Effect.sync(() => running.has(id)),
+          busy: () => Effect.succeed(false),
+          processes: { find: (pid) => Effect.sync(() => Option.map(Option.liftPredicate(pid, (each) => alive.has(each)), () => ({ start: "then", group: pid }))), signal: () => Effect.void },
+        }).pipe(Layer.provide(Layer.merge(MemoryStore.layer(stores), MemoryCourier.layer(sessions))))
+        return Context.get(yield* Layer.build(registry), Registry)
+      })
+    const first = yield* instance("srv_1", before)
+    yield* first.open({ id: "c1", sessionID: SES, kind: "call", tool: Option.some("continuation"), startedAt: ASKED, line: 1, lines: 2, call: "tools.shell" })
+    yield* first.waitsOn({ shell: SHELL, sessionID: SES, command: "make", pid: 7, created: ASKED })
+    const start = Effect.tap(instance("srv_2", here), (next) => next.start)
+    return { start, shellGoes: Effect.sync(() => alive.delete(7)), serverGoes: Effect.sync(() => running.delete("srv_1")), letters: () => (sessions.inboxes.get(SES) ?? []).map(({ letter }) => letter.text), wakes: () => (sessions.inboxes.get(SES) ?? []).filter(({ resume }) => resume).length }
+  })
+const lingering = lingeringAs(Option.none(), Option.none())
 
 describe("a waiting session whose awaited work ends with no event to tell it", () => {
   it.effect("is woken once the shell its lost cell awaited is over, though the host tells no end of it", () =>
@@ -137,6 +141,28 @@ describe("a waiting session whose awaited work ends with no event to tell it", (
       yield* TestClock.adjust("1 hour")
       expect(letters()).toHaveLength(1)
     }).pipe(Effect.scoped),
+  )
+
+  it.effect("hears in the next turn of a cell whose server still runs only when both are the host's service and this one started later", () =>
+    Effect.gen(function* () {
+      const service = (started: number) => Option.some({ managed: true, started })
+      const peer = (started: number) => Option.some({ managed: false, started })
+      const heard = (before: Option.Option<ServerRecord>, here: Option.Option<ServerRecord>) =>
+        Effect.gen(function* () {
+          const { start, letters } = yield* lingeringAs(before, here)
+          const next = yield* start
+          yield* next.began(SES)
+          return letters().length
+        }).pipe(Effect.scoped)
+      expect(yield* heard(service(1), service(2))).toBe(1)
+      // A server of an earlier build said nothing of itself.
+      expect(yield* heard(Option.none(), service(2))).toBe(0)
+      expect(yield* heard(service(1), Option.none())).toBe(0)
+      expect(yield* heard(peer(1), service(2))).toBe(0)
+      expect(yield* heard(service(1), peer(2))).toBe(0)
+      expect(yield* heard(service(2), service(1))).toBe(0)
+      expect(yield* heard(service(1), service(1))).toBe(0)
+    }),
   )
 
   it.effect("is woken once the server that ran its cell is gone, though it still ran as the next one started", () =>

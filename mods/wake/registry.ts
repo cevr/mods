@@ -14,7 +14,7 @@
 // - Ownership (H4): each handle names the instance that runs its work, `<server id>/<location>/<epoch>`.
 //   This instance's own end retires its open calls (`lost`); at its start, and when a session's handles
 //   are read, it retires every other owner proven dead: the same server and location at an earlier
-//   epoch, or a server that no longer runs, or that this one took over from (`Config.live`). Nothing else retires a call,
+//   epoch, or a server that no longer runs, or that this one took over from (`replaced`). Nothing else retires a call,
 //   and no timer does.
 // - A call's value is kept in this instance's memory only (at most VALUE_BYTES each and SESSION_BYTES
 //   per session; past that it reads `Unavailable`), never in the store (a running cell's is, below). Its letter carries it when its JSON is
@@ -37,7 +37,7 @@
 import { Clock, Context, Deferred, Duration, Effect, Exit, FiberMap, FiberSet, Layer, Option, Predicate, Ref, Schema, Semaphore, Struct } from "effect"
 import { isAwaited, type Standing } from "./awaited.ts"
 import * as Handles from "./handle.ts"
-import { Courier, WakeStore } from "./service.ts"
+import { Courier, replaced, type ServerRecord, WakeStore } from "./service.ts"
 
 /** Where this instance runs, and the host's facts the registry reads at the moment it decides. */
 export interface Config {
@@ -50,6 +50,8 @@ export interface Config {
   readonly location: string
   /** Whether the server by `id` still runs: a fact of its process, not a timer. */
   readonly live: (id: string) => Effect.Effect<boolean>
+  /** What this server says of itself: kept as the instance starts, for the next server to read (`replaced`). None: a peer. */
+  readonly self?: ServerRecord
   /** Whether a turn of the session runs now (or a compaction, or the owner's prompt waits). */
   readonly busy: (sessionID: string) => Effect.Effect<boolean>
   /** When the session's running turn started; none when no turn runs. The calls a turn leaves running are one batch (H12); without it each call keeps the burst window (H6). */
@@ -235,6 +237,8 @@ export const layer = (config: Config) =>
       const later = yield* FiberSet.make()
       const epoch = yield* store.nextEpoch(config.server, config.location)
       const me = ownerOf(config.server, config.location, epoch)
+      const self = Option.fromUndefinedOr(config.self)
+      yield* Effect.forEach(Option.toArray(self), (record) => store.writeServer(config.server, record), { discard: true })
       /** Sessions deleted while this instance ran. */
       const gone = yield* Ref.make<ReadonlySet<string>>(new Set())
       /** Each settled call's value, by handle id, with its session, its end and size: a told cell's is read here once its row is gone. */
@@ -288,12 +292,17 @@ export const layer = (config: Config) =>
           }),
         )
 
-      /** Whether `owner` is proven dead: this server and location at an earlier epoch, or a server that no longer runs. */
+      /** Whether `owner` is proven dead: this server and location at an earlier epoch, or a server that no longer runs or that this one took over from. */
       const dead = (owner: string) =>
         Option.match(Option.filter(ownerParts(owner), () => owner !== me), {
           onNone: () => Effect.succeed(false),
           onSome: (parts) => {
-            if (parts.server !== config.server) return config.live(parts.server).pipe(Effect.map((runs) => !runs))
+            if (parts.server !== config.server) {
+              return Effect.flatMap(config.live(parts.server), (runs) => {
+                if (!runs) return Effect.succeed(true)
+                return Effect.map(store.server(parts.server), (before) => replaced(before, self))
+              })
+            }
             return Effect.succeed(parts.location === config.location && parts.epoch < epoch)
           },
         })

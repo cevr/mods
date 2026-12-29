@@ -51,8 +51,9 @@
 import * as TuiDirs from "@dotfiles/decider/tui-dirs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import * as BunStdio from "@effect/platform-bun/BunStdio"
 import { Plugin, Tool } from "@opencode/plugin/effect"
-import { Clock, Context, Deferred, Effect, type FileSystem, Layer, Option, Ref, Schema, Stream, Struct } from "effect"
+import { Clock, Context, Deferred, Effect, type FileSystem, Layer, Option, Ref, Schema, Stdio, Stream, Struct } from "effect"
 import { AUTOMATION_IDS } from "@dotfiles/opencode-wake/automations"
 import * as CronBackstop from "@dotfiles/opencode-wake/cron/backstop"
 import * as MemoryBackstop from "@dotfiles/opencode-wake/memory/backstop"
@@ -347,6 +348,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       const announce = yield* Ref.make<(sessionID: string) => Effect.Effect<void>>(() => Effect.void)
       const changes = Layer.succeed(Changes, { changed: (sessionID) => Effect.flatMap(Ref.get(announce), (emit) => emit(sessionID)) })
       const server = { id: ProcessRunner.serverHere(), live: (id: string) => Effect.sync(() => ProcessRunner.serverRuns(id)) }
+      const self = ProcessRunner.serverSelf(yield* Context.get(yield* Layer.build(BunStdio.layer), Stdio.Stdio).args)
       const cancelledTo = yield* Ref.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>(() => Effect.void)
       /** Tells the event once the RPC is registered. */
       const lostTo = yield* Deferred.make<(ids: ReadonlyArray<string>) => Effect.Effect<void>>()
@@ -387,8 +389,8 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
           Registry.layer({
             server: server.id,
             location: ctx.location.directory,
-            // The server this one took over from has no session left, however long it still runs.
-            live: (id) => Effect.sync(() => ProcessRunner.serverRuns(id) && !ProcessRunner.serverReplaced(id, server.id)),
+            live: server.live,
+            self,
             queued: inboxes.queued,
             held: (session) => held.holding.has(session),
             busy: held.busy(OpenCodeCourier.busyOf(ctx)),

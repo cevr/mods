@@ -33,7 +33,7 @@
  *
  * Check: bun scripts/spec.ts mods/wake/ShellEndTold.tla
  *
- * @reads mods/wake/registry.ts mods/wake/opencode/fate.ts mods/kernel/model.ts mods/kernel/worker/workers.ts mods/kernel/waiting.ts cmd/kernel/call-handles.ts cmd/wake/server.ts
+ * @reads mods/wake/registry.ts mods/wake/service.ts mods/wake/opencode/fate.ts mods/kernel/model.ts mods/kernel/worker/workers.ts mods/kernel/waiting.ts cmd/kernel/call-handles.ts cmd/wake/server.ts
  *)
 EXTENDS Integers
 

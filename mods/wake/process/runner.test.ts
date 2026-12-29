@@ -152,20 +152,9 @@ test("a held call's server identity distinguishes this process from another inca
   expect(ProcessRunner.serverRuns(identity, () => Option.none())).toBe(true)
 })
 
-test("a managed server replaces the managed one that started before it; a peer replaces none and nothing replaces it", () => {
-  const [older, newer] = ["41@Tue Dec 29 05:05:57 2026", "42@Tue Dec 29 05:06:02 2026"]
-  const managed = "/opt/opencode serve --service"
-  const running = (lines: Readonly<Record<number, string>>) => (pid: number) => Option.fromUndefinedOr(lines[pid])
-  const both = running({ 41: managed, 42: managed })
-  expect(ProcessRunner.serverReplaced(older, newer, both)).toBe(true)
-  expect(ProcessRunner.serverReplaced(newer, older, both)).toBe(false)
-  expect(ProcessRunner.serverReplaced(newer, newer, both)).toBe(false)
-  expect(ProcessRunner.serverReplaced("41@", newer, both)).toBe(false)
-  for (const peer of ["/opt/opencode", "/opt/opencode serve", "/opt/opencode serve --port 1"]) {
-    expect(ProcessRunner.serverReplaced(older, newer, running({ 41: peer, 42: managed }))).toBe(false)
-    expect(ProcessRunner.serverReplaced(older, newer, running({ 41: managed, 42: peer }))).toBe(false)
-  }
-  expect(ProcessRunner.serverReplaced(older, newer, running({ 42: managed }))).toBe(false)
+test("a server says it is the host's service only when it was started as one, and when its process started", () => {
+  expect(ProcessRunner.serverSelf(["serve", "--service"])).toEqual({ managed: true, started: performance.timeOrigin })
+  for (const peer of [[], ["serve"], ["serve", "--port", "1"], ["run", "serve --service"]]) expect(ProcessRunner.serverSelf(peer).managed).toBe(false)
 })
 
 /** The one Bun test of this file that runs an Effect: bounded below its Bun limit, so its scope closes and its release runs first. */

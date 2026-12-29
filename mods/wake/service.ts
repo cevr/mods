@@ -4,7 +4,7 @@
 // latch again, the runner that runs a job outside the server, and word of a
 // change. What every implementation owes is in
 // laws.ts.
-import { Context, type Effect, type Option, Schema, type Scope } from "effect"
+import { Context, type Effect, Option, Schema, type Scope } from "effect"
 import type { Job, Schedule } from "./backstop.ts"
 import type { JobRecord, JobSpec, Launched } from "./job.ts"
 import type { Delivery } from "./job-event.ts"
@@ -25,6 +25,19 @@ export class DeliveryRefused extends Schema.TaggedError<DeliveryRefused>()("Deli
 export class BackstopRefused extends Schema.TaggedError<BackstopRefused>()("BackstopRefused", { message: Schema.String }) {}
 
 /**
+ * What a server says of itself as it starts.
+ * - `managed`: the host started it as its service, of which there is one at a time: the next one resumes every session
+ *   of the one before, whether that one still runs or not. Any other server is a peer.
+ * - `started`: when its process started, in epoch ms.
+ */
+export const ServerRecord = Schema.Struct({ managed: Schema.Boolean, started: Schema.Finite })
+export type ServerRecord = typeof ServerRecord.Type
+
+/** Whether the server `here` took over from the one `before`, which may still run. One that said nothing of itself is a peer: nothing replaces it, and it replaces none. */
+export const replaced = (before: Option.Option<ServerRecord>, here: Option.Option<ServerRecord>): boolean =>
+  Option.exists(Option.all([before, here]), ([then, now]) => then.managed && now.managed && then.started < now.started)
+
+/**
  * The entries and notices, across every directory's server.
  * - `entries` lists every entry that reads; `ids` every entry's id, readable or not.
  * - `read` gives one entry, or undefined when none (or none that reads).
@@ -36,6 +49,8 @@ export class BackstopRefused extends Schema.TaggedError<BackstopRefused>()("Back
  *   which it reads several times for each call opened or settled: a read costs what changed since the last one.
  * - `nextEpoch` counts an instance of a server in a location: one more than the last one's there (1 for the
  *   first), kept with the handles, so a reload's instance outranks the one it replaced (registry.ts, H4).
+ * - `writeServer` keeps what a server says of itself as it starts, and `server` reads what another one said: none for a
+ *   server of a build that said nothing.
  */
 export class WakeStore extends Context.Service<
   WakeStore,
@@ -53,6 +68,8 @@ export class WakeStore extends Context.Service<
     readonly writeHandle: (handle: Handle) => Effect.Effect<void>
     readonly removeHandle: (id: string) => Effect.Effect<void>
     readonly nextEpoch: (server: string, location: string) => Effect.Effect<number>
+    readonly server: (id: string) => Effect.Effect<Option.Option<ServerRecord>>
+    readonly writeServer: (id: string, record: ServerRecord) => Effect.Effect<void>
     readonly batches: Effect.Effect<ReadonlyArray<Batch>>
     readonly writeBatch: (batch: Batch) => Effect.Effect<void>
     readonly removeBatch: (delivery: string) => Effect.Effect<void>
