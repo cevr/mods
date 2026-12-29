@@ -37,8 +37,8 @@ export interface MemorySessions {
   readonly archived?: Set<string>
   /** Sessions whose turn runs now: a mode "wake" fire waits for the rest only in an idle one. */
   readonly busy: Set<string>
-  /** Sessions whose turn is over by its times while the host still ends it: until then, what is left in the inbox starts a turn. */
-  readonly settling?: Map<string, Deferred.Deferred<void>>
+  /** Sessions whose turn is over by its times while the host still ends it: until then, what is left in the inbox starts a turn. `asked` opens as one waits for that end, `over` is the end. */
+  readonly settling?: Map<string, { readonly asked: Deferred.Deferred<void>; readonly over: Deferred.Deferred<void> }>
   minted: number
 }
 
@@ -93,7 +93,7 @@ export const layer = (memory: MemorySessions) =>
       }),
     busy: (sessionID) => Effect.sync(() => memory.busy.has(sessionID)),
     settled: (sessionID) =>
-      Effect.suspend(() => Option.match(Option.fromUndefinedOr(memory.settling?.get(sessionID)), { onNone: () => Effect.void, onSome: Deferred.await })),
+      Effect.suspend(() => Option.match(Option.fromUndefinedOr(memory.settling?.get(sessionID)), { onNone: () => Effect.void, onSome: ({ asked, over }) => Effect.andThen(Deferred.succeed(asked, void 0), Deferred.await(over)) })),
     mark: (sessionID, mark) =>
       Effect.suspend(() => {
         if (!memory.inboxes.has(sessionID)) return Effect.fail(new DeliveryRefused({ sessionID, message: `no session ${sessionID}`, gone: true }))

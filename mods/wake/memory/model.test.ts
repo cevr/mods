@@ -682,9 +682,11 @@ describe("the OS backstop's due call", () => {
     const w = world("ses_a")
     const { entry, model } = yield* dueNotice(w)
     const ended = yield* Deferred.make<void>()
-    w.sessions.settling?.set("ses_a", ended)
+    const asked = yield* Deferred.make<void>()
+    w.sessions.settling?.set("ses_a", { asked, over: ended })
     const due = yield* Effect.forkScoped(model.due(entry.id))
-    yield* settle
+    // The notice waits for the turn's end now, or its claim is over and has sent it.
+    yield* Effect.raceFirst(Deferred.await(asked), Fiber.await(due))
     // What the inbox has by then starts a turn, for the notice alone.
     expect(told(w)).toEqual([])
     return { w, entry, model, ended, due }
@@ -707,9 +709,7 @@ describe("the OS backstop's due call", () => {
     run(
       Effect.gen(function* () {
         const { w, model } = yield* comesAsTheTurnEnds
-        const other = yield* Effect.forkScoped(model.rides("ses_b", true))
-        yield* settle
-        expect(other.pollUnsafe()).toEqual(Exit.void)
+        yield* model.rides("ses_b", true)
         expect(told(w)).toEqual([])
       }),
     ))
@@ -721,7 +721,8 @@ describe("the OS backstop's due call", () => {
         w.sessions.busy.add("ses_a")
         yield* model.rides("ses_a", true)
         expect(told(w)).toEqual([[false, true]])
-        expect(yield* Fiber.join(due)).toEqual({ outcome: "pending" })
+        // The alarm's row, due too, may be the claim that waited.
+        expect(["pending", "gone"]).toContain((yield* Fiber.join(due)).outcome)
         yield* model.rides("ses_a", false)
         yield* until(10 * MINUTE)
         expect(told(w)).toEqual([[false, true]])
