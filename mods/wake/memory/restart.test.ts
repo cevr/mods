@@ -63,22 +63,23 @@ const restarted = ({ says, wakes, cut = false, handle = false }: Host) =>
 const standing = (owner: Standing["owner"], askedAt = ASKED): Option.Option<Standing> => Option.some({ owner, askedAt, claimed: false, notices: [SHELL] })
 
 describe("a restart that killed a cell and the shell it awaited", () => {
-  for (const { name, host, turns } of [
+  for (const { name, host, turns, letter = "the shell's own notice tells its end" } of [
     { name: "one turn, the notice's, where the host cannot say and its notice wakes", host: { says: Option.none<Standing>(), wakes: true }, turns: 1 },
     { name: "one turn, the notice's, in a subagent that owes its report", host: { says: standing("owing"), wakes: true }, turns: 1 },
     { name: "one turn, the letter's, in a root on that task, whose notice waits", host: { says: standing("root"), wakes: false }, turns: 1 },
     { name: "one turn, the resumed one, in a session cut mid-turn", host: { says: Option.some<Standing>({ owner: "root", askedAt: ASKED, claimed: true }), wakes: false, cut: true }, turns: 1 },
-    { name: "one turn, the notice's, in a root whose cell waited on a background shell", host: { says: standing("root"), wakes: true, handle: true }, turns: 1 },
-    { name: "one turn, the resumed one, in a session cut mid-turn whose cell waited on a background shell", host: { says: Option.some<Standing>({ owner: "root", askedAt: ASKED, claimed: true }), wakes: false, cut: true, handle: true }, turns: 1 },
+    { name: "one turn, the notice's, in a root whose cell waited on a background shell", host: { says: standing("root"), wakes: true, handle: true }, turns: 1, letter: "lost" },
+    { name: "one turn, the resumed one, in a session cut mid-turn whose cell waited on a background shell", host: { says: Option.some<Standing>({ owner: "root", askedAt: ASKED, claimed: true }), wakes: false, cut: true, handle: true }, turns: 1, letter: "lost" },
     { name: "no turn in a root since asked another thing", host: { says: standing("root", ASKED + 3), wakes: false }, turns: 0 },
     { name: "no turn in a subagent whose parent has its report", host: { says: standing("reported"), wakes: false }, turns: 0 },
   ])
+    // Of a shell it waited on the letter points to the host's notice; of another handle it tells the loss.
     it.effect(`gives ${name}, and tells the loss once`, () =>
       Effect.gen(function* () {
         const seen = yield* restarted(host)
         expect(seen.turns).toBe(turns)
         expect(seen.letters).toHaveLength(1)
-        expect(seen.letters[0]?.letter.text).toContain(host.handle === true ? "lost" : "the shell's own notice tells its end")
+        expect(seen.letters[0]?.letter.text).toContain(letter)
         expect(seen.queued).toBe(0)
       }),
     )

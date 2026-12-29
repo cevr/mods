@@ -6,9 +6,9 @@
 // no turn, and its next turn is told the lost cell, once. A cell the turn still waits on is that turn's work, which the
 // restart cut: it goes on, once. A host without `session.awaited` does not say who has reported: the turn's end is held.
 import { describe } from "bun:test"
-import { Clock, Effect, FileSystem, Option, Schema } from "effect"
+import { Array as Arr, Clock, Effect, FileSystem, Option, Schema } from "effect"
 import { expect, it } from "effect-bun-test"
-import { kernel, pidOf, readable, say, toJson, until, world } from "./cell-world.ts"
+import { kernel, pidOf, readable, say, until, world } from "./cell-world.ts"
 import { hangGuard } from "./hang-guard.ts"
 import { ENV, Platform } from "./reconnect/host.ts"
 import { forkRuns, keptScratch } from "./scratch.ts"
@@ -16,21 +16,25 @@ import { forkRuns, keptScratch } from "./scratch.ts"
 const ANSWER_MS = 2_500
 const answer = (body: string) => {
   if (body.includes("You name conversations")) return say("Title")
-  if (body.includes("PARENT:")) return body.includes("call_kid") ? say("Noted.") : kernel("call_kid", `await tools.subagent({ agent: "general", description: "Kid", prompt: "KID: say hi", background: true })`)
+  if (body.includes("call_kid") || body.includes("call_kept")) return say("Noted.")
+  if (body.includes("PARENT:")) return kernel("call_kid", `await tools.subagent({ agent: "general", description: "Kid", prompt: "KID: say hi", background: true })`)
   if (!body.includes("WATCH:")) return say("KID-REPORT")
-  return body.includes("call_kept") ? say("Noted.") : kernel("call_kept", `await tools.shell({ command: "sleep 47; exit 5", description: "Awaited sleeper" })\nconsole.log("after")`)
+  return kernel("call_kept", `await tools.shell({ command: "sleep 47; exit 5", description: "Awaited sleeper" })\nconsole.log("after")`)
 }
 const LOST = /- cont_\w+ call \w+ `[^`]*`[^\n]*: lost at /g
 const lostIn = (text: string) => [...text.matchAll(LOST)].length
 /** The child a parent's report is of, as the host's notice names it. */
 const Report = Schema.Struct({ data: Schema.Struct({ item: Schema.Struct({ payload: Schema.Struct({ metadata: Schema.Struct({ source: Schema.Literal("subagent"), childID: Schema.String }) }) }) }) })
-const childIn = (event: unknown) => Option.toArray(Option.map(Schema.decodeUnknownOption(Report)(event), ({ data }) => data.item.payload.metadata.childID))
+const decodeReport = Schema.decodeUnknownOption(Report)
+/** What a session's turn got to: the end of a text of the model, or a call it made. */
+const Reached = Schema.Struct({ type: Schema.Literals(["session.text.ended", "session.tool.called"]), data: Schema.Struct({ sessionID: Schema.String }) })
+const decodeReached = Schema.decodeUnknownOption(Reached)
 
 describe.skipIf(!forkRuns)("a subagent that has reported, its cell running as a server ends", () => {
   const kept = keptScratch(forkRuns, "reported-cell-")
-  for (const { name, waitMs, resumed } of [
-    { name: "past its turn has no turn at the restart, and is told the loss at its next", waitMs: 2_000, resumed: 0 },
-    { name: "inside its turn goes on with that turn, once", waitMs: 600_000, resumed: 1 },
+  for (const { name, waitMs, resumed, reaches, times } of [
+    { name: "past its turn has no turn at the restart, and is told the loss at its next", waitMs: 2_000, resumed: 0, reaches: "session.text.ended", times: 2 },
+    { name: "inside its turn goes on with that turn, once", waitMs: 600_000, resumed: 1, reaches: "session.tool.called", times: 1 },
   ])
     it.scopedLive.layer(Platform)(
       `law: one whose cell runs ${name}`,
@@ -41,21 +45,21 @@ describe.skipIf(!forkRuns)("a subagent that has reported, its cell running as a 
           const { work, opencode, client, service, taken, heard, over } = yield* world(kept.dir(String(resumed)), { answer, waits: () => Effect.sleep(ANSWER_MS), kernel: { engine: "bun", waitMs } })
           const { id: parent } = yield* Effect.promise(() => client.session.create({ location: { directory: work }, title: "Parent" }))
           yield* Effect.promise(() => client.session.prompt({ sessionID: parent, text: "PARENT: go" }))
-          const [kid] = yield* until(Effect.sync(() => heard.flatMap(childIn)), (all) => all.length > 0, "the parent had no report", 60_000)
-          if (kid === undefined) return yield* Effect.die("no child")
+          const reports = Effect.sync(() => heard.flatMap((event) => Option.toArray(decodeReport(event))).map(({ data }) => data.item.payload.metadata.childID))
+          const kid = yield* until(reports, (all) => all.length > 0, "the parent had no report", 60_000).pipe(Effect.flatMap((all) => Effect.fromOption(Arr.head(all))), Effect.orDie)
           yield* Effect.promise(() => client.experimental.session.wait({ sessionID: kid }))
           const requests = (from: number) => Effect.sync(() => taken.filter(({ at }) => at > from).map(({ body }) => readable(body)).filter((text) => text.includes("KID:") && !text.includes("PARENT:") && !text.includes("You name conversations")))
           yield* Effect.promise(() => client.session.synthetic({ sessionID: kid, text: "WATCH: run the cell" }))
-          // Past its turn the model has had its answer (the third request), and given its last words.
-          yield* until(requests(0), (all) => all.length > 2 - resumed, "the watch started no turn", 60_000)
-          yield* Effect.sleep(ANSWER_MS * 2)
+          // Past its turn the model has given its last words, the second after its report; inside it, it has only made the call.
+          const reached = Effect.sync(() => heard.flatMap((event) => Option.toArray(decodeReached(event))).filter(({ type, data }) => type === reaches && data.sessionID === kid))
+          yield* until(reached, (all) => all.length >= times, "the watch's turn did not get there", 60_000)
 
           const before = yield* Clock.currentTimeMillis
           process.kill(yield* pidOf(service), "SIGKILL")
           expect(yield* opencode("service", "start")).toMatchObject({ code: 0 })
           yield* over(kid)
           if (resumed === 1) yield* until(requests(before), (all) => all.length > 0, "the cut turn did not go on", 60_000)
-          yield* Effect.sleep(ANSWER_MS * 2)
+          // No letter is owed and no turn runs by then.
           yield* over(kid)
           const woken = yield* requests(before)
           if (says || resumed === 1) expect(woken.length).toBe(resumed)

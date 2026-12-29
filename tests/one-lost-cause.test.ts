@@ -19,11 +19,19 @@ const ANSWER_MS = 2_500
 /** The cell of a session: it awaits its shell's call, or the handle of a shell it left in the background. */
 const AWAITS = `await tools.shell({ command: ${toJson(COMMAND)}, description: "Awaited sleeper" })\nconsole.log("after")`
 const WAITS = `const shell = await tools.shell({ command: ${toJson(COMMAND)}, description: "Awaited sleeper", background: true })\nawait shell.wait(60_000)\nconsole.log("after")`
+const kindOf = (body: string) => {
+  if (body.includes(" WAITS:")) return { name: "WAITS", code: WAITS }
+  return { name: "AWAITS", code: AWAITS }
+}
 const answer = (body: string) => {
   if (body.includes("You name conversations")) return say("Idle")
-  if (body.includes("PARENT ")) return body.includes("call_kid") ? say("Noted.") : kernel("call_kid", `await tools.subagent({ agent: "general", description: "Kid", prompt: "KID ${body.includes(" WAITS:") ? "WAITS" : "AWAITS"}: run the cell", background: true })`)
+  const kind = kindOf(body)
+  if (body.includes("PARENT ")) {
+    if (body.includes("call_kid")) return say("Noted.")
+    return kernel("call_kid", `await tools.subagent({ agent: "general", description: "Kid", prompt: "KID ${kind.name}: run the cell", background: true })`)
+  }
   if (body.includes("call_kept")) return say("Noted.")
-  return kernel("call_kept", body.includes(" WAITS:") ? WAITS : AWAITS)
+  return kernel("call_kept", kind.code)
 }
 /** A handle's letter that tells a lost call, the host's notice of a shell the server's end cancelled, and the alarm's. */
 const LOST = /- cont_\w+ call \w+ `[^`]*`[^\n]*: lost at /g
@@ -76,9 +84,8 @@ describe.skipIf(!forkRuns)("sessions whose cells a server's end lost, on a model
         const kids = [{ mark: "KID AWAITS:" }, { mark: "KID WAITS:" }]
         for (const { mark } of kids) yield* until(since(mark), (all) => all.length > 0, "a subagent had no turn", 60_000)
         yield* Effect.forEach(parents, ({ id }) => ended(id).pipe(Effect.andThen(wait({ id }))))
-        // What would give a second turn has given it by then: it comes as the first ends.
+        // No letter is owed by then, and what one left unread would give comes as the turn ends: the wait is for that turn too.
         yield* Effect.forEach([...roots, ...cut, later, idle], wait)
-        yield* Effect.sleep(ANSWER_MS)
 
         const turns = Object.fromEntries(yield* Effect.forEach([...roots, ...cut, later, ...kids], ({ mark }) => Effect.map(told(mark), (requests) => [mark, requests] as const)))
         // The host tells a cut session no shell of a call before its newest answer: there the letter alone tells both.
