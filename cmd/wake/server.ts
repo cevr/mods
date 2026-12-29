@@ -394,7 +394,6 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
             live: server.live,
             self: Context.get(builtExternals, ServerProcess).self,
             queued: inboxes.queued,
-            held: (session) => held.holding.has(session),
             busy: held.busy(OpenCodeCourier.busyOf(ctx)),
             turn: held.turn(OpenCodeCourier.turnOf(ctx)),
             cancelled: (ids) => Effect.flatMap(Ref.get(cancelledTo), (tell) => tell(ids)),
@@ -504,7 +503,7 @@ export const make = <R = never>(externals: (ctx: Plugin.Context, options: Option
       yield* ctx.session.hook("experimental.step", (event) =>
         Effect.suspend(() => {
           if (!met.has(event.sessionID)) return turnStarts(event.sessionID)
-          return Effect.ignoreCause(wakes.rides(event.sessionID, false))
+          return Effect.andThen(Effect.ignoreCause(registry.rides(event.sessionID)), Effect.ignoreCause(wakes.rides(event.sessionID, false)))
         }),
       )
 

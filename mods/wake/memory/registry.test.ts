@@ -71,7 +71,7 @@ describe("the handle registry", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.effect("H13: a routine success is a notice at once, idle or busy; its failure and an awaited one wake", () =>
+  it.effect("H13: a routine success is kept, idle or busy, until a request is about to read it; its failure and an awaited one wake", () =>
     Effect.gen(function* () {
       const w = world()
       const { registry } = yield* instance(w)
@@ -80,12 +80,16 @@ describe("the handle registry", () => {
       w.busy.add("ses_a")
       yield* registry.settle(ended("h2"))
       w.busy.delete("ses_a")
-      expect(inbox(w, "ses_a").map((message) => message.resume)).toEqual([false, false])
+      expect(inbox(w, "ses_a")).toEqual([])
+      yield* registry.rides("ses_a")
+      yield* registry.rides("ses_a")
+      expect(inbox(w, "ses_a").map((message) => message.resume)).toEqual([false])
+      expect(inbox(w, "ses_a")[0]?.letter.text).toContain("2 handles settled: 2 succeeded")
       yield* registry.settle(ended("h3", "failed"))
       yield* registry.settle({ ...ended("h4"), awaited: true })
       yield* TestClock.adjust(Handles.WINDOW_MS)
-      expect(inbox(w, "ses_a").map((message) => message.resume)).toEqual([false, false, true])
-      expect(inbox(w, "ses_a")[2]?.letter.text).toContain("2 handles settled: 1 succeeded, 1 failed")
+      expect(inbox(w, "ses_a").map((message) => message.resume)).toEqual([false, true])
+      expect(inbox(w, "ses_a")[1]?.letter.text).toContain("2 handles settled: 1 succeeded, 1 failed")
     }).pipe(Effect.scoped),
   )
 

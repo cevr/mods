@@ -221,7 +221,7 @@ describe("a running cell's row", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.effect("H13: a cell whose end is routine is a notice that starts no turn; one that said something, failed or was awaited wakes once", () =>
+  it.effect("H13: a cell whose end is routine starts no turn and goes with the next letter; one that said something, failed or was awaited wakes once", () =>
     Effect.gen(function* () {
       const { w, registry } = yield* started
       const resumed = () => (w.sessions.inboxes.get(SES) ?? []).map((each) => each.resume)
@@ -236,7 +236,8 @@ describe("a running cell's row", () => {
         yield* registry.settle(end)
         yield* told
       }
-      expect(resumed()).toEqual([false, true, true, true])
+      expect(resumed()).toEqual([true, true, true])
+      expect(texts(w)[0]).toContain("quiet")
       expect(w.handles.size).toBe(0)
     }).pipe(Effect.scoped),
   )
@@ -253,6 +254,8 @@ describe("a running cell's row", () => {
       expect(texts(w)[0]).toContain("- c1 call continuation `Start the run` (a cell; it holds this session's kernel worker until it ends or is cancelled): still running after 10 min")
       yield* registry.settle({ ...ended("c1", "succeeded"), routine: true })
       yield* told
+      expect(texts(w)).toHaveLength(1)
+      yield* registry.began(SES)
       expect((w.sessions.inboxes.get(SES) ?? []).map((each) => each.resume)).toEqual([true, false])
       expect(w.handles.size).toBe(0)
     }).pipe(Effect.scoped),

@@ -43,8 +43,6 @@ import { Courier, replaced, type ServerRecord, WakeStore } from "./service.ts"
 export interface Config {
   /** Whether all the input the session has not read waits in its queue. */
   readonly queued?: (session: string) => boolean
-  /** Whether the end of the session's turn is held for its cells now (opencode/held.ts). */
-  readonly held?: (session: string) => boolean
   /** The server's id (`Config.server`) and this plugin's location; the instance's epoch there is the store's next one, taken as it starts. */
   readonly server: string
   readonly location: string
@@ -195,9 +193,11 @@ export class Registry extends Context.Service<
     readonly ended: (sessionID: string, at: number) => Effect.Effect<void>
     /** A turn of the session starts: what settled and is not told yet joins it, so its first request has it (H9, H13). */
     readonly began: (sessionID: string) => Effect.Effect<void>
+    /** A step of the session's turn is about to ask the model: the quiet ends kept for a request go to it (H13). */
+    readonly rides: (sessionID: string) => Effect.Effect<void>
     /** How the session's handle stands, at once. */
     readonly get: (sessionID: string, id: string) => Effect.Effect<Handles.Reading>
-    /** The session's handles. */
+    /** The session's handles, but for the quiet ends kept for its next request. */
     readonly list: (sessionID: string) => Effect.Effect<ReadonlyArray<Handles.Handle>>
     /** The session's cells owed a letter that starts a turn. */
     readonly owing: (sessionID: string) => Effect.Effect<ReadonlyArray<Handles.Handle>>
@@ -369,16 +369,14 @@ export const layer = (config: Config) =>
           return Option.match(standing, { onNone: () => [], onSome: (says) => losses.filter((loss) => !isAwaited(says, loss)).map((loss) => loss.id) })
         })
 
-      /** Claim the session's settled handles now; whether a letter was claimed. */
-      const claimNow = (session: string, quiet = false, running = config.busy(session)) =>
+      /** Claim the session's settled handles now (`reading`: a request is about to read the inbox); whether a letter was claimed. */
+      const claimNow = (session: string, quiet = false, running = config.busy(session), reading = false) =>
         Effect.gen(function* () {
-          // A notice in the inbox of a session whose turn's end is held would start the turn a quiet end does not.
-          if (config.held?.(session) === true && Handles.onlyRides(yield* current, session)) return false
           const delivery = yield* courier.newDelivery
           const busy = yield* running
           const ids = yield* unawaited(session)
           const now = yield* Clock.currentTimeMillis
-          const { events } = yield* transact(Handles.Claim.make({ session, delivery, now, busy, quiet, unawaited: ids }))
+          const { events } = yield* transact(Handles.Claim.make({ session, delivery, now, busy, quiet, reading, unawaited: ids }))
           if (events.length === 0) return false
           yield* sendOwed(Option.some(session))
           return true
@@ -708,7 +706,7 @@ export const layer = (config: Config) =>
             const found = Option.filter(Handles.handleIn(yield* current, id), (handle) => handle.session === sessionID)
             return Option.match(found, { onNone: () => toldCell(sessionID, id), onSome: readingOf })
           }),
-        list: (sessionID) => retireDead(Option.some(sessionID)).pipe(Effect.andThen(ofSession(sessionID))),
+        list: (sessionID) => retireDead(Option.some(sessionID)).pipe(Effect.andThen(ofSession(sessionID)), Effect.map((handles) => handles.filter((handle) => !Handles.kept(handle)))),
         owing: (sessionID) => Effect.map(current, (state) => Handles.owingCells(state, sessionID)),
         cellsOver: (sessionID) =>
           Effect.gen(function* () {
@@ -775,7 +773,13 @@ export const layer = (config: Config) =>
             yield* releaseShells(Option.some(sessionID))
             // A queue's head starts its turn alone: a letter behind it goes with it, as every queued result does.
             starting.set(sessionID, config.queued?.(sessionID) !== true)
-            yield* claimNow(sessionID, false, Effect.succeed(true)).pipe(Effect.ensuring(Effect.sync(() => starting.delete(sessionID))))
+            yield* claimNow(sessionID, false, Effect.succeed(true), true).pipe(Effect.ensuring(Effect.sync(() => starting.delete(sessionID))))
+          }),
+        rides: (sessionID) =>
+          Effect.suspend(() => {
+            // Steered: a background result would wait for the turn's end, and start one more.
+            starting.set(sessionID, true)
+            return claimNow(sessionID, false, Effect.succeed(true), true).pipe(Effect.ensuring(Effect.sync(() => starting.delete(sessionID))), Effect.asVoid)
           }),
         ended: (sessionID, at) =>
           Effect.gen(function* () {

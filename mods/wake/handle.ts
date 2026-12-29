@@ -8,8 +8,9 @@
 // more, when the last of them is done: at most two wakes a batch. A turn that runs meanwhile takes what settled so far
 // (H9), and the batch's later letter names those by id only. A handle opened outside a turn keeps the window (H6).
 // H13 (owner's context audit, 2026-12-21): the success of a routine call (a queue update, a message sent) that no cell
-// waited on starts no turn. It is told at once as a notice, which the session's next request reads, whether its batch
-// is whole or not (a running cell is known routine only by its end, `Settle.routine`: until then a cap names it as any
+// waited on starts no turn. It is kept here, across a restart too, until the session's next request (a turn's start or a
+// step), which reads it whether its batch is whole or not: a notice sent before then would start a turn if one ended
+// just then, as the host goes on with whatever its inbox holds (a running cell is known routine only by its end, `Settle.routine`: until then a cap names it as any
 // other); it joins a letter that wakes for another handle when one is due then. Its failure, its loss and its
 // end once a cell waited on it are told as any other handle's.
 // H14 (owner, 2026-12-28: an install starts no turn in an idle session): what a restart lost wakes an idle session only
@@ -209,7 +210,7 @@ export const Settle = Schema.TaggedStruct("Settle", { id: Schema.String, disposi
 /** The session's turn ended at `at` (its execution's end): the caps of the batches its turns left start (H12). */
 export const End = Schema.TaggedStruct("End", { session: Schema.String, at: Schema.Number })
 /** Take every settled, unclaimed handle of the session into one letter under `delivery`; `busy`: a turn of the session runs now (H9). */
-export const Claim = Schema.TaggedStruct("Claim", { session: Schema.String, delivery: Schema.String, now: Schema.Number, busy: Schema.Boolean, quiet: Schema.optionalKey(Schema.Boolean), /** What a restart lost that nobody waits on (awaited.ts): told, it starts no turn. */ unawaited: Schema.optionalKey(Schema.Array(Schema.String)) })
+export const Claim = Schema.TaggedStruct("Claim", { session: Schema.String, delivery: Schema.String, now: Schema.Number, busy: Schema.Boolean, quiet: Schema.optionalKey(Schema.Boolean), /** A request of the session is about to read its inbox: only then is a letter of quiet ends alone taken (H13). */ reading: Schema.optionalKey(Schema.Boolean), /** What a restart lost that nobody waits on (awaited.ts): told, it starts no turn. */ unawaited: Schema.optionalKey(Schema.Array(Schema.String)) })
 /** The host admitted the letter `delivery`. */
 export const Deliver = Schema.TaggedStruct("Delivered", { delivery: Schema.String })
 /** The host refused the letter `delivery`: its session is archived. */
@@ -491,8 +492,8 @@ const unawaitedRoutine = (handle: Handle) => handle.routine === true && handle.a
 /** Whether the handle settled as a routine success nobody waited on: told at once, starting no turn. */
 const rides = (handle: Handle) => unawaitedRoutine(handle) && Option.exists(settledPhase(handle), (phase) => phase.disposition === "succeeded")
 
-/** Whether all the session is owed is quiet ends (H13), which wait for its next turn. */
-export const onlyRides = (state: State, session: string): boolean => settledOf(state, session).every(({ id }) => Option.exists(find(state, id), rides))
+/** Whether the handle is a quiet end kept for the session's next request (H13): over, and nothing of it is owed a turn. */
+export const kept = (handle: Handle) => rides(handle) && handle.phase._tag !== "Claimed"
 
 /** The session's cells owed a letter that starts a turn: running, or ended and not told, but for a quiet end (H13). */
 export const owingCells = (state: State, session: string): ReadonlyArray<Handle> =>
@@ -542,7 +543,7 @@ const takenAt = (state: State, session: string, now: number, busy: boolean) => {
     const whole = members.every(done)
     if (capPassed && !whole) for (const member of members) if (isOpen(member)) capped.push(member.id)
     // A running turn takes what settled so far (H9); an idle session is told only a whole batch, or at its cap.
-    // A routine success is told before its batch is whole, so the session's next request has it (H13).
+    // A routine success is told before its batch is whole: the request about to read, or a letter that goes now, has it (H13).
     for (const member of members) if (settledIds.has(member.id) && (busy || whole || capPassed || rides(member))) told.add(member.id)
   }
   const { loose, riding } = looseOf(state, settled)
@@ -566,9 +567,10 @@ const claim = (state: State, command: typeof Claim.Type): ReadonlyArray<Event> =
   const quiet = new Set(settled.filter((each) => still(each.id, each.phase.disposition)).map((each) => each.id))
   // Nothing of it wakes an idle session: what the owner declined (H10), what nobody waits on (H14) and what is routine (H13).
   const wakesNobody = named(state, ids).every((handle) => quiet.has(handle.id) || rides(handle)) && named(state, capped).every(unawaitedRoutine)
-  // Routine successes and routine calls still running at a cap start no turn, a running turn's end included: a letter
-  // that joins would start one if the turn ended first (H13).
+  // Routine successes and routine calls still running at a cap start no turn. The host starts one for whatever a turn
+  // leaves in its inbox, a notice too: they stay here until a request is about to read them (H13).
   const routineOnly = named(state, ids).every(rides) && named(state, capped).every(unawaitedRoutine)
+  if (routineOnly && command.reading !== true) return []
   // The owner's stop is `quiet`: what it releases is a notice, which starts no turn (H10).
   const mode: Mode = Match.value({ busy: command.busy, quiet: wakesNobody || command.quiet === true, routineOnly }).pipe(
     Match.when({ routineOnly: true }, (): Mode => "notice"),
@@ -861,23 +863,26 @@ export const openOwners = (state: State, session: Option.Option<string> = Option
 export const openOf = (state: State, owner: string): ReadonlyArray<string> => idsWhere(state, openBy(owner), () => true)
 
 /**
- * When an idle session's next letter is due: a routine success at once (H13); outside a batch, the first settle plus
- * the window (H6); a whole batch at once; a batch still running at its cap (H12). None: nothing to tell. One timer per session; never a poll.
+ * When an idle session's next letter is due: outside a batch, the first settle plus the window (H6); a whole batch at
+ * once; a batch still running at its cap (H12). A letter of routine calls alone is never due: the session's next
+ * request takes it (H13). None: nothing to tell. One timer per session; never a poll.
  */
 export const dueAt = (state: State, session: string): Option.Option<number> => {
   const settled = settledOf(state, session)
   const settledAt = new Map(settled.map((each) => [each.id, each.phase.at]))
-  const { loose, riding } = looseOf(state, settled)
+  const { loose } = looseOf(state, settled)
   const looseDue = Arr.match(loose, {
     onEmpty: () => [],
     onNonEmpty: (items) => [Math.min(...items.map((each) => each.phase.at)) + Arr.filter([WINDOW_MS], () => !items.every((each) => each.phase.disposition === "declined")).reduce((a, b) => a + b, 0)],
   })
   const batchDue = batchesOf(state, session).flatMap((batch) => {
     const { members } = batch
-    if (!members.every(done)) return [...Option.toArray(capOf(state, batch)), ...members.filter(rides).flatMap((member) => Option.toArray(Option.fromUndefinedOr(settledAt.get(member.id))))]
+    const routine = members.every((member) => rides(member) || (isOpen(member) && unawaitedRoutine(member)))
+    if (routine) return []
+    if (!members.every(done)) return Option.toArray(capOf(state, batch))
     return members.flatMap((member) => Option.toArray(Option.fromUndefinedOr(settledAt.get(member.id))))
   })
-  return Arr.match([...looseDue, ...riding.map((each) => each.phase.at), ...batchDue], { onEmpty: () => Option.none(), onNonEmpty: (times) => Option.some(Math.min(...times)) })
+  return Arr.match([...looseDue, ...batchDue], { onEmpty: () => Option.none(), onNonEmpty: (times) => Option.some(Math.min(...times)) })
 }
 
 /** The sessions a letter will be due for: an instance's start, and a turn's end, set each one's timer. */
