@@ -10,6 +10,7 @@ import { Base64 } from "effect/encoding"
 import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { chatResponse } from "../../sim/verify-model.ts"
+import { launcherFlags } from "../../mods/update/filestore/launcher.ts"
 import { make as fakeGo, SYNTHETIC_KEY, USAGE_PATH, type FakeGoAccount, type FakeGoMode } from "../../tests/fake-go.ts"
 import type { Built } from "./pair.ts"
 import { ScenarioFailed } from "./scenario.ts"
@@ -387,8 +388,8 @@ const serverEnv = (places: Places, password: string, knobs: Knobs, proxy: number
   OPENCODE_PRINT_LOGS: "1",
   // Session search on unless a knob turns it off, as the owner's hosts run it with SESSION_SEARCH
   // (mods/update/filestore/launcher.ts): the index builds in the scratch store and memory offers sessions_search and
-  // sessions_read (scenarios/kept/recall.ts, recall-switch.ts).
-  OPENCODE_FLAGS: Bool.match(knobs.sessionSearch, { onTrue: () => "sqlite_fts", onFalse: () => "" }),
+  // sessions_read (scenarios/kept/recall.ts, recall-switch.ts). The list is the launcher's own, side threads in it.
+  OPENCODE_FLAGS: launcherFlags(knobs.sessionSearch).join(","),
   HTTPS_PROXY: `http://127.0.0.1:${proxy}`,
   HTTP_PROXY: `http://127.0.0.1:${proxy}`,
   NO_PROXY: "127.0.0.1,localhost",

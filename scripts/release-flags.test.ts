@@ -1,10 +1,16 @@
 import { describe, expect, test } from "bun:test"
-import { releaseFlags } from "./release-flags.ts"
+import { launcherFlags } from "../mods/update/filestore/launcher.ts"
+import { RELEASE_OFF, releaseFlags } from "./release-flags.ts"
 
 describe("releaseFlags", () => {
   test("a run that names no flag gets full_codemode, subagent_join and tool_updates off, as the owner's build has them", () => {
     expect(releaseFlags("")).toBe("-full_codemode,-subagent_join,-tool_updates")
     expect(releaseFlags("  ")).toBe("-full_codemode,-subagent_join,-tool_updates")
+  })
+
+  test("a flag the installed launcher turns on is never one a run turns off", () => {
+    expect(launcherFlags(true)).toContain("side_threads")
+    expect(launcherFlags(true).filter((flag) => RELEASE_OFF.includes(flag))).toEqual([])
   })
 
   test("the caller's other flags stay, and all still loses each", () => {

@@ -23,10 +23,17 @@
  */
 export const SESSION_SEARCH: boolean = true
 
-/** The launcher's lines that turn on session search. */
-const SESSION_SEARCH_LINES: ReadonlyArray<string> = [
-  "# Transcript recall: the fork's session search index and tools (SESSION_SEARCH in launcher.ts); the caller's own flags win.",
-  'OPENCODE_FLAGS="sqlite_fts${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS',
+/**
+ * The fork flags an installed build runs with, for every process the launcher starts: `sqlite_fts` while session search
+ * is on, and always `side_threads`, which makes OpenCode's own /btw and /side side threads (a build of the `latest`
+ * channel has the flag off, and there /btw answers once in a dialog).
+ */
+export const launcherFlags = (sessionSearch: boolean): ReadonlyArray<string> => [...["sqlite_fts"].filter(() => sessionSearch), "side_threads"]
+
+/** The launcher's lines that turn on `launcherFlags`. */
+const flagLines = (sessionSearch: boolean): ReadonlyArray<string> => [
+  "# The fork's flags an installed build runs with (launcherFlags in launcher.ts); the caller's own flags win.",
+  `OPENCODE_FLAGS="${launcherFlags(sessionSearch).join(",")}\${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS`,
 ]
 
 export const launcher = (binary: string, resident: string, sessionSearch: boolean = SESSION_SEARCH): string => {
@@ -45,7 +52,7 @@ export const launcher = (binary: string, resident: string, sessionSearch: boolea
     "  esac",
     "fi",
     "unset claude_release_file claude_release",
-    ...SESSION_SEARCH_LINES.filter(() => sessionSearch),
+    ...flagLines(sessionSearch),
     "# A started service loads the server plugins in its resident location (`residentConfig`).",
     'case "$1 $2" in',
     '"service start" | "service restart")',
