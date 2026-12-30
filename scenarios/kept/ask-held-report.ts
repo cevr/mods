@@ -46,15 +46,18 @@ const reportOf = (text: string, child: string) => {
   }
 }
 
-/** A session's ask_orchestrator handles in the wakes registry, each by its phase (mods/wake/handle.ts `HANDLES` list). */
+/** What every lost cell's words say, once each (mods/wake/handle.ts `cellOf`). */
+const LOST = "nothing was rerun"
+
+/** A session's cells in the wakes registry, each by its phase (mods/wake/handle.ts `HANDLES` list): a cell is the one handle, never a call it awaits. */
 const Listed = Schema.fromJsonString(Schema.Struct({ output: Schema.Struct({ handles: Schema.Array(Schema.Struct({ state: Schema.String, tool: Schema.optional(Schema.String) })) }) }))
 const decodeListed = Schema.decodeUnknownOption(Listed)
-const askHandles = (server: Server, child: string) =>
+const cellHandles = (server: Server, child: string) =>
   server.postAt(server.project, "/api/rpc/dotfiles-opencode.wake.handles/list", { input: { sessionID: child } }).pipe(
     Effect.map((text) =>
       Option.match(decodeListed(text), {
         onNone: (): ReadonlyArray<string> => [],
-        onSome: (listed) => listed.output.handles.filter((handle) => handle.tool === "ask_orchestrator").map((handle) => handle.state),
+        onSome: (listed) => listed.output.handles.filter((handle) => handle.tool === "cell").map((handle) => handle.state),
       }),
     ),
   )
@@ -71,8 +74,8 @@ const asking = (server: Server, parent: string, question: string, mark: string, 
     )
     const child = Option.getOrElse(started, () => "")
     const asked = yield* until(context(server, parent), (text) => plain(text).includes(question), 60_000)
-    // The cut: the cell's wait ran out and kept the ask as an Open handle in the registry.
-    const cut = yield* until(askHandles(server, child), (states) => states.includes("Open"), 60_000)
+    // The asker's cell, still waiting on the answer, is an Open handle in the registry.
+    const cut = yield* until(cellHandles(server, child), (states) => states.includes("Open"), 60_000)
     return { child, asked: asked.held && cut.held }
   })
 
@@ -112,19 +115,21 @@ export const askHeldReport: Scenario = {
     // once that call returned, so a question asked proves it ran.
     const restarted = yield* asking(server, parent, "ASKRESTART which region?", "START3", `await tools.read({ path: "." }); `)
     yield* server.restart(yield* server.knobs)
-    // The restart's loss: the kept ask is gone with its server, and its letter ("its server went") is in the asker.
-    const lost = yield* until(askHandles(server, restarted.child), (states) => states.length > 0 && !states.includes("Open") && !states.includes("Settled") && !states.includes("Claimed"), 60_000)
     yield* answering(server, parent, restarted.child, "ANSWER3")
     const restartHeard = yield* until(context(server, parent), (text) => reportsOf(text, restarted.child) > 0, 90_000)
     const restartAfter = (yield* onceSettled(server, context(server, parent), () => true)).value
-    const restartReplies = said(yield* context(server, restarted.child))
+    const restartContext = yield* context(server, restarted.child)
+    const restartReplies = said(restartContext)
+    // The restart's loss: the cell went with its server. Nobody waits on the cell itself, so its words start no turn
+    // (mods/wake/handle.ts H14): they are kept for the asker's next request, the one its answer starts.
+    const lossesTold = plain(restartContext).split(LOST).length - 1
     // The whole record, after every step above: the archived asker's reports so far (a second one would be here by
     // now: its execution ended before the restart, and every step since was awaited).
     const archiveCount = reportsOf(restartAfter, archived.child)
 
     return outcomeOf(
       [
-        [cut.child.startsWith("ses_") && cut.asked, `the parent's cell starts a worker (${cut.child || "none"}), holds its question, and the cut keeps the ask as an Open handle`],
+        [cut.child.startsWith("ses_") && cut.asked, `the parent's cell starts a worker (${cut.child || "none"}), holds its question, and its cell is an Open handle`],
         [Option.isSome(answered) && heard.held, `the answer goes (${Option.getOrElse(answered, () => "no answer").slice(0, 120)}) and a report comes`],
         // The whole record once the report is in: any reply made while the question was open, or any report before the
         // answer, would show here as a second reply or a second report, or in the body.
@@ -135,7 +140,7 @@ export const askHeldReport: Scenario = {
         [stopped.held, "archived, it stops running within seconds"],
         [toldArchive.held && archiveReport.state === "cancelled", `its parent is told, cancelled (${archiveReport.state})`],
         [archiveCount === 1, `and told once: after every later step (the restart case, its answer and report) still one report (${archiveCount})`],
-        [restarted.asked && lost.held, "a third asker's kept ask is lost with the restart, and its letter is in"],
+        [restarted.asked && lossesTold === 1, `a third asker's cell is lost with the restart, and it is told so once (${lossesTold})`],
         [restartHeard.held && reportsOf(restartAfter, restarted.child) === 1, `a restart in the middle of the wait still gives one report (${reportsOf(restartAfter, restarted.child)})`],
         [restartReplies.length === 1, `past the restart the asker replied once in all, so nothing before its answer (${restartReplies.length})`],
         [reportOf(restartAfter, restarted.child).body === (restartReplies.at(-1) ?? "").trim(), "past the restart, the report's body is exactly the asker's reply after the answer"],
