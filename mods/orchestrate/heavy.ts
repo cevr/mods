@@ -76,8 +76,7 @@ export const footerFor = (agent: string, cores: number, working: number): Option
 
 /** `prompt` ending with `footer`, and with no other: an older footer, and all that follows it, goes. */
 export const withFooter = (prompt: string, footer: string): string => {
-  const ends = MARKS.map((mark) => prompt.indexOf(mark)).filter((at) => at >= 0)
-  const kept = prompt.slice(0, Math.min(prompt.length, ...ends)).trimEnd()
+  const kept = MARKS.reduce((body, mark) => body.split(mark, 1).join(""), prompt).trimEnd()
   if (kept === "") return footer
   return `${kept}\n\n${footer}`
 }
