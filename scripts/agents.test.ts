@@ -51,7 +51,7 @@ describe("the owner's kept rules", () => {
     ["done is the law red then green and the affected checks", /the law red before and green after, the checks the change affects green/],
     ["the one run covers the built pair, so what it pushed is installable as it stands", /A landing is the verification: one run[^\n]*the built pair[^\n]*pushes that same head, installable as it stands/],
     ["no agent is a step of a run, and nothing verifies after it", /Nothing verifies after a run[\s\S]*never a step of a run/],
-    ["a unit without a law is refused", /`Law: <command>`; the land refuses a unit without one/],
+    ["a unit without a law is refused", /`hand_back` call names the law in `law`; the land refuses a unit without one/],
     ["a red line sends its unit back by name; no letter means green", /\*\*Fallout\*\* is a letter naming the unit, the line and its log[^\n]*No letter means green/],
     ["subagents ask the orchestrator", /Subagents ask you \(`ask_orchestrator`\)/],
     ["a subagent's ask blocks; the orchestrator answers in its own words or accepts the assumption", /waits blocked until you answer[^\n]*own words[^\n]*text `accept`/],
