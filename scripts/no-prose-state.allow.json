@@ -114,18 +114,6 @@
     "until": "stays"
   },
   {
-    "file": "mods/orchestrate/git/main-line.ts",
-    "source": "/Unable to create '([^']+\\.lock)': File exists/",
-    "why": "reads the lock file's path in git's own error, which git gives in no other form: not run state",
-    "until": "stays"
-  },
-  {
-    "file": "mods/orchestrate/git/main-line.ts",
-    "source": "/\\/+$/",
-    "why": "trims a path's trailing slash: a path field, not run state",
-    "until": "stays"
-  },
-  {
     "file": "mods/orchestrate/git/work-git.ts",
     "source": "/\\/+$/",
     "why": "trims a path's trailing slash: a path field, not run state",
@@ -331,7 +319,7 @@
   },
   {
     "file": "mods/orchestrate/tools.ts",
-    "source": "/^(?:verify-.+|integrate|post-land|land-accept)(?:-[2-9])?$/",
+    "source": "/^(?:verify-.+|integrate(?:-batch-\\d+)?|post-land|land-accept)(?:-[2-9])?$/",
     "why": "validates or shapes a field of tool input (a unit slug, a lane name, the `orchestrate:` prefix of the tool's own words): validating a field",
     "until": "stays"
   },
@@ -373,12 +361,6 @@
   },
   {
     "file": "mods/orchestrate/tools.ts",
-    "source": "/^Landed \\d+ (?:workspace|Rift)\\(s\\) as one push: ([0-9a-f]{7,40})\\b/m",
-    "why": "reads the pushed commit from a land's printed text: replaced by the land answer's `pushed` field",
-    "until": "typed-answers"
-  },
-  {
-    "file": "mods/orchestrate/tools.ts",
     "source": "/\\bhead\\b[^\\n]*?\\b([0-9a-f]{7,40})\\b/i",
     "why": "reads the head commit from a request document's body: replaced by the `hand_back` tool's `head`",
     "until": "hand-back"
@@ -387,6 +369,12 @@
     "file": "mods/orchestrate/tools.ts",
     "source": "/\\b[0-9a-f]{7,40}\\.\\.([0-9a-f]{7,40})\\b/",
     "why": "reads the head commit from a request document's body: replaced by the `hand_back` tool's `head`",
+    "until": "hand-back"
+  },
+  {
+    "file": "mods/orchestrate/tools.ts",
+    "source": "/^[ \\t>*-]*law:[ \\t*]*(?:`([^`\\n]+)`|(.+)$)/im",
+    "why": "reads the unit's law from its request document's `Law:` line: no field of the ledger holds the command, so it is replaced by the `hand_back` tool's `law`",
     "until": "hand-back"
   },
   {
@@ -427,7 +415,7 @@
   },
   {
     "file": "mods/orchestrate/tools.ts",
-    "source": "/^-\\s+([a-z0-9][a-z0-9._-]*)\\s+r(\\d+):\\s+head\\s+([0-9a-f]{7,40})\\b/i",
+    "source": "/^-\\s+([a-z0-9][a-z0-9._-]*)\\s+r(\\d+):\\s+head\\s+([0-9a-f]{7,40})\\b(?:,\\s+run\\s+([^\\s,]+))?/i",
     "why": "reads unit, round and head from a batch brief's unit lines: replaced by the brief's JSON field `units`",
     "until": "batch-rows"
   },
@@ -451,7 +439,7 @@
   },
   {
     "file": "mods/orchestrate/unit-moves.ts",
-    "source": "/^[`*\\s]*(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+):\\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\\b[`*]*\\s*([^\\s`*]*)/i",
+    "source": "/^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\\d+):\\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\\b(?:(?<=^implementor .*)\\s*([^\\s(]*)|(?:\\s+([^\\s()]*[/.-][^\\s()]*))?(?:\\s+\\([^()]*\\))?$)/i",
     "why": "reads role, unit, round, verdict and file from the first line of a role's final message: replaced by the `hand_back` tool's fields",
     "until": "hand-back"
   },

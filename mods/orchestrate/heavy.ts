@@ -44,8 +44,8 @@ export const shareOf = (cores: number, working: number): number => {
 /** The footer's first words: how a prompt's footer is found again, so a prompt never holds two. */
 export const FOOTER_MARK = "Thread share (orchestrate):"
 
-/** A footer's first words, today's or an older build's: a prompt written before the rename still ends with the old ones. */
-const ANY_MARK = /(?:Thread|Heavy) share \(orchestrate\):/
+/** Each footer's first words, today's and an older build's: a prompt written before the rename still ends with the old ones. */
+const MARKS: ReadonlyArray<string> = [FOOTER_MARK, "Heavy share (orchestrate):"]
 
 /** The line every brief the plugin or skill writes ends with. */
 export const CLOSING = "Finish the whole list; be economical."
@@ -76,8 +76,8 @@ export const footerFor = (agent: string, cores: number, working: number): Option
 
 /** `prompt` ending with `footer`, and with no other: an older footer, and all that follows it, goes. */
 export const withFooter = (prompt: string, footer: string): string => {
-  const [body = ""] = prompt.split(ANY_MARK, 1)
-  const kept = body.trimEnd()
+  const ends = MARKS.map((mark) => prompt.indexOf(mark)).filter((at) => at >= 0)
+  const kept = prompt.slice(0, Math.min(prompt.length, ...ends)).trimEnd()
   if (kept === "") return footer
   return `${kept}\n\n${footer}`
 }

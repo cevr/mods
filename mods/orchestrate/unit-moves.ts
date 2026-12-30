@@ -1,14 +1,13 @@
 // A unit's moves: read from a role's start and hand-back, and written as the host's ledger keeps them (ledger-store.ts):
 // what the plugin writes for each move and each batch's verdict. A move opens its unit once (in its run, as the ledger
 // holds it) and plans it at the move's phase and round, the law its spec states with it; a batch's
-// verdict is a verify receipt per unit at the head the batch's brief lists, and an accepted one accepts the unit there. A
+// verdict is a verify receipt per unit at the head the batch took it at, and an accepted one accepts the unit there. A
 // land is the lane seen landed (`landedWrites`).
 import type { DockStep } from "@dotfiles/decider/dock-record"
 import { Array as Arr, Option, Order } from "effect"
 import { type LedgerWrite, type Phase, type PlanStep, type SessionRow, type UnitRow, unitAccept, unitLanded, unitOpen, unitPlan, verifyReceipt } from "./ledger-store.ts"
 import { REPOSITORY_RUN } from "./record.ts"
 import type { Where } from "./session-reports.ts"
-import { batchUnitsOf } from "./tools.ts"
 import { AGY, isStep, type Step } from "./described.ts"
 import type { UnitStep } from "./step.ts"
 import { findingsName, SPEC } from "./run-docs.ts"
@@ -43,13 +42,13 @@ export const startOf = ({ role, unit, round }: UnitStep): Option.Option<Transiti
   Option.map(Option.fromUndefinedOr(STARTS[role]), (to) => ({ unit, to, round, note: startCause(round) }))
 
 /** A stat block's line without its markdown emphasis: `**Head: <sha>**` and `Head: ` with the sha in backticks are one field. */
-const plainLine = (line: string): string => line.replace(/[`*]/g, "").trim()
+const plainLine = (line: string): string => line.replaceAll("`", "").replaceAll("*", "").trim()
 
-/** The hand-back line, plain: `<role> <unit> r<N>: <verdict> <document>`, and what stands after. */
-const HAND_BACK = /^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\b(.*)$/i
-
-/** What may stand after a verifier's verdict: its findings' path, and a remark in brackets. Anything else is a sentence, not the field. */
-const AFTER_VERDICT = /^(?:\s+[^\s()]*[/.-][^\s()]*)?(?:\s+\([^()]*\))?$/
+/**
+ * The hand-back line, plain: `<role> <unit> r<N>: <verdict> <document>`. An implementor's may go on after it. After a
+ * verifier's verdict only its findings' path and a remark in brackets stand: anything else is a sentence, not the field.
+ */
+const HAND_BACK = /^(implementor|verifier) ([a-z0-9][a-z0-9._-]*) r(\d+):\s*(ready|done|verify|blocked|pass|issues|accepted|changes|stuck)\b(?:(?<=^implementor .*)\s*([^\s(]*)|(?:\s+([^\s()]*[/.-][^\s()]*))?(?:\s+\([^()]*\))?$)/i
 
 /** The skill's verifier words as the record's verdicts: `pass` is `accepted`, `issues` is `changes`. */
 const VERDICT_OF: Readonly<Record<string, string>> = Object.freeze({ pass: "accepted", issues: "changes" })
@@ -69,10 +68,6 @@ export interface HandBack {
   readonly file: string | undefined
 }
 
-/** The hand-back line `line` is, when it is one; a verifier's only when nothing but its findings follow the verdict. */
-const lineOf = (line: string): Option.Option<RegExpExecArray> =>
-  Option.filter(Option.fromNullishOr(HAND_BACK.exec(plainLine(line))), ([, role = "", , , , after = ""]) => role.toLowerCase() !== "verifier" || AFTER_VERDICT.test(after))
-
 /**
  * The hand-back a role's last answer holds: the last of its lines that is a
  * hand-back line (progress lines, a code fence or a digest may stand around
@@ -80,11 +75,11 @@ const lineOf = (line: string): Option.Option<RegExpExecArray> =>
  * other answer. A verifier's hand-back moves nothing.
  */
 export const handBackOf = (agent: string, text: string | undefined): HandBack | undefined => {
-  const match = Arr.last(Arr.getSomes((text ?? "").split("\n").map(lineOf)))
+  const match = Arr.last(Arr.getSomes((text ?? "").split("\n").map((line) => Option.fromNullishOr(HAND_BACK.exec(plainLine(line))))))
   if (Option.isNone(match)) return undefined
-  const [, role, unit, n, said, after = ""] = match.value
+  const [, role, unit, n, said, document, findings] = match.value
   if (role === undefined || unit === undefined || n === undefined || said === undefined) return undefined
-  const path = /^[^\s(]*/.exec(after.trim())?.[0]
+  const path = document ?? findings
   // An agy worker runs as the step its line names; any other agent only as its own.
   const named = Option.filter(Option.liftPredicate(role.toLowerCase(), isStep), (step) => agent === AGY || agent === step)
   return Option.getOrUndefined(
@@ -144,14 +139,21 @@ export const moveWrites = (where: Where, run: string, transition: Transition, la
   return [unitOpen(key, Option.none(), Option.none()), ...Option.toArray(plan)]
 }
 
+/** A unit as its batch took it: the round and head it was handed back at, in its own run. */
+export interface TakenUnit {
+  readonly run: string
+  readonly unit: string
+  readonly round: number
+  readonly head: string
+}
+
 /**
- * The writes of a verdict on batch `batch` of `run`, its run's own: for each unit its brief lists at a head, that
- * verdict as a verify receipt at that head, in the unit's own run, and an accepted one accepted there. No
- * word of the findings changes it. A verdict that is neither accepted nor changes (stuck) is a failing receipt too.
+ * The writes of a verdict on batch `batch`: for each of `units` at its head, that verdict as a verify receipt at
+ * that head, in the unit's own run, and an accepted one accepted there. No word of the findings changes it. A verdict that is neither accepted nor changes (stuck) is a failing receipt too.
  */
-export const verdictWrites = (where: Where, run: string, batch: string, batchText: string, verdict: string): ReadonlyArray<LedgerWrite> =>
-  batchUnitsOf(batchText).flatMap((entry) => {
-    const key = { repo: where.repo, run: Option.getOrElse(entry.run, () => run), unit: entry.unit }
+export const verdictWrites = (where: Where, batch: string, units: ReadonlyArray<TakenUnit>, verdict: string): ReadonlyArray<LedgerWrite> =>
+  units.flatMap((entry) => {
+    const key = { repo: where.repo, run: entry.run, unit: entry.unit }
     const receipt = verifyReceipt(key, { batch, round: entry.round, head: entry.head, verdict })
     if (verdict !== "accepted") return [unitOpen(key, Option.none(), Option.none()), receipt]
     return [unitOpen(key, Option.none(), Option.none()), receipt, unitAccept(key, entry.head)]

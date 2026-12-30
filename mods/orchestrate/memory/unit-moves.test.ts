@@ -11,7 +11,7 @@ const WHERE = { repo: "dotfiles", host: "mac" }
 const RUN = "run-a"
 const LANE = "/w/.work/dotfiles/u"
 const BATCH = "batch-u-1111111"
-const batchText = (head: string) => `Base: ${"a".repeat(40)}\nHead: ${"b".repeat(40)}\n\n- u r2: head ${head}\n`
+const taken = (head: string) => [{ run: RUN, unit: "u", round: 2, head }]
 
 describe("a unit's moves on the ledger", () => {
   effectTest(
@@ -31,11 +31,11 @@ describe("a unit's moves on the ledger", () => {
       yield* store.write(laneWrites(WHERE, "run-a", "u", { path: LANE, branch: "run-a/u" }))
       yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "implement", round: 1, note: "spec" }, Option.some("the law"), yield* store.plans({ repo: WHERE.repo, run: RUN, unit: "u" })))
       yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "verify", round: 1, note: "ready" }, Option.none(), yield* store.plans({ repo: WHERE.repo, run: RUN, unit: "u" })))
-      yield* store.write(verdictWrites(WHERE, RUN, BATCH, batchText("1111111"), "changes"))
+      yield* store.write(verdictWrites(WHERE, BATCH, taken("1111111"), "changes"))
       const after = yield* store.units("dotfiles")
       expect(after.map((unit) => [unit.run, unit.id, unit.status, unit.phase, unit.round, unit.lane])).toEqual([["run-a", "u", "open", "verify", 1, Option.some(LANE)]])
       yield* store.write(moveWrites(WHERE, RUN, { unit: "u", to: "implement", round: 2, note: "changes" }, Option.none(), yield* store.plans({ repo: WHERE.repo, run: RUN, unit: "u" })))
-      yield* store.write(verdictWrites(WHERE, RUN, BATCH, batchText("2222222"), "accepted"))
+      yield* store.write(verdictWrites(WHERE, BATCH, taken("2222222"), "accepted"))
       yield* store.write(landedWrites(yield* store.units("dotfiles"), [{ path: LANE, head: "2222222" }], Option.some("ccccccc")))
       const landed = yield* store.units("dotfiles")
       expect(landed.map((unit) => [unit.status, unit.head, unit.landed])).toEqual([["landed", Option.some("2222222"), Option.some("ccccccc")]])

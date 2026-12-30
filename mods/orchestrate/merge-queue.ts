@@ -358,7 +358,7 @@ export const make = (option: QueueOption, ports: QueuePorts) =>
           { discard: true },
         )
         // Each fallen unit's failing receipt at the head it was run at, as a landed one gets its passing one.
-        yield* ledger.write(verdictWrites(place, batch.run, batch.name, briefOf(batch, out, Option.none()), "changes"))
+        yield* ledger.write(verdictWrites(place, batch.name, out, "changes"))
         yield* Effect.forEach(out, (unit) => ports.sendBack(batch.name, unit, linesOf(unit).join("; ")), { discard: true })
         yield* settled(batch.name, out.map((unit): Outcome => ({ unit: unit.unit, as: "fallen", lines: linesOf(unit) })), Option.some({ lines, candidate: Option.none() }))
         yield* ports.noted(batch.name, out)
@@ -375,7 +375,7 @@ export const make = (option: QueueOption, ports: QueuePorts) =>
         }
         yield* docs.decide({ run: batch.run, id: batch.name, verdict, findings: findingsOf(batch, verdict) })
         if (held.length > 0) {
-          yield* ledger.write(verdictWrites(place, batch.run, batch.name, briefOf(batch, held, Option.none()), verdict))
+          yield* ledger.write(verdictWrites(place, batch.name, held, verdict))
           yield* Effect.forEach(batch.candidates, (candidate) => ports.landed(batch, candidate, held.filter((unit) => unit.source === candidate.source)), { discard: true })
         }
         yield* changed((queue) => Effect.succeed(withRunning(queue, batch.name, () => Option.none())))

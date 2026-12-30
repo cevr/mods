@@ -485,8 +485,8 @@ export const resolveLand = (input: OrchestrateInput, runs: ReadonlyArray<Run>, l
  * after a command in backticks are not its).
  */
 export const lawCommandOf = (request: string): Option.Option<string> =>
-  Option.flatMap(Option.fromNullishOr(/^[ \t>*-]*law:[ \t*]*(.+)$/im.exec(request)?.[1]), (said) =>
-    Option.liftPredicate(Option.getOrElse(Option.fromNullishOr(/^`([^`]+)`/.exec(said.trim())?.[1]), () => said).trim(), (command) => command !== ""),
+  Option.flatMap(Option.fromNullishOr(/^[ \t>*-]*law:[ \t*]*(?:`([^`\n]+)`|(.+)$)/im.exec(request)), ([, quoted, said = ""]) =>
+    Option.liftPredicate((quoted ?? said).trim(), (command) => command !== ""),
   )
 
 /** Units whose newest request names no law: a run could prove nothing of them, so none is queued. */
