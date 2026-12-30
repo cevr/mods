@@ -49,7 +49,7 @@ const OWED: ReadonlyMap<string, Owed> = new Map([
   ["the skill's log and status scripts", { unit: UNIT, fails: foundIn(["mods/orchestrate/agents.json"]) }],
   [
     "a unit's files by name",
-    { unit: UNIT, fails: foundIn(["cmd/orchestrate/pass-recorded.sim.test.ts", "mods/digest/backfill.test.ts", "mods/orchestrate/agents.json", "mods/orchestrate/digest.test.ts", "mods/orchestrate/git/fleet.test.ts"]) },
+    { unit: UNIT, fails: foundIn(["mods/digest/backfill.test.ts", "mods/orchestrate/agents.json", "mods/orchestrate/digest.test.ts", "mods/orchestrate/git/fleet.test.ts"]) },
   ],
 ])
 const law = lawsOf(OWED)
