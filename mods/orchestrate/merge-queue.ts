@@ -166,7 +166,7 @@ export const findingsOf = (batch: Batch, verdict: string): string =>
     `## Lines (${batch.lines.length})`,
     "",
     ...Arr.match(batch.lines, { onEmpty: () => ["None: main already held the batch when its run was taken up again, or no unit merged."], onNonEmpty: (lines) => lines.map(lineText) }),
-    ...batch.units.filter((unit) => unit.law === undefined).map((unit) => `- ${lawlessRun(unit.unit)}`),
+    ...batch.units.filter((unit) => Option.isNone(Option.fromUndefinedOr(unit.law))).map((unit) => `- ${lawlessRun(unit.unit)}`),
     "",
   ].join("\n")
 

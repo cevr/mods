@@ -10,6 +10,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { expect, it } from "effect-bun-test"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import type * as MemoryMainLine from "@dotfiles/opencode-orchestrate/memory/main-line"
+import { encodeHandBack } from "@dotfiles/opencode-orchestrate/hand-back"
 import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import { REPOSITORY_RUN } from "@dotfiles/opencode-orchestrate/record"
@@ -198,7 +199,7 @@ const bootRealGitSource = Effect.fn("Lv2OrchStaged.bootRealGitSource")(function*
   const atMs = Date.parse(PIN)
   for (const u of specs) {
     RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.some(u.unit), name: requestName(1) }, `Head: ${u.head}\n`, atMs)
-    RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.some(u.unit), name: "hand-back-1" }, JSON.stringify({ round: 1, head: u.head, law: lawFor(u.unit) }), atMs)
+    RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.some(u.unit), name: "hand-back-1" }, encodeHandBack({ round: 1, head: u.head, law: lawFor(u.unit) }), atMs)
   }
 
   return { world, collector }

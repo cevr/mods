@@ -9,6 +9,7 @@ import { Array as Arr, Effect, Layer, Match, Option, Order, Schema } from "effec
 import type { Asked } from "@dotfiles/opencode-orchestrate/memory/fleet"
 import type * as MemoryMainLine from "@dotfiles/opencode-orchestrate/memory/main-line"
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
+import { encodeHandBack } from "@dotfiles/opencode-orchestrate/hand-back"
 import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import { batchFindingsName, requestName, roundOf } from "@dotfiles/opencode-orchestrate/run-docs"
 import { type UnitRow, unitOpen } from "@dotfiles/opencode-orchestrate/ledger-store"
@@ -440,7 +441,7 @@ export const putDoc = (run: Run, unit: string, name: string, body: string, at: n
 
 /** A unit's `hand_back` record of `round`, as the tool writes it, with the command `law`. */
 export const recordLaw = (run: Run, unit: string, round: number, law: string, at?: number): void =>
-  putDoc(run, unit, `hand-back-${round}`, JSON.stringify({ round, head: requestHeadFor(unit, round), law }), at)
+  putDoc(run, unit, `hand-back-${round}`, encodeHandBack({ round, head: requestHeadFor(unit, round), law }), at)
 
 /** A document put as the run's `findings-<batch>`, as a verifier that reproduced a bug puts its findings. */
 export const putFindings = (run: Run, batch: { readonly run: string; readonly id: string }, body: string): void =>
