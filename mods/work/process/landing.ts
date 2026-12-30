@@ -964,7 +964,7 @@ export const layer = (options: Options): Layer.Layer<Landing> =>
     mkdirSync(options.logs, { recursive: true })
     const fileOf = (name: string) => join(options.logs, `${basename(path)}.${name}.json`)
     const [laws, answer] = [fileOf("laws"), fileOf("result")]
-    writeFileSync(laws, encodeRunLines({ laws: asked.laws.flatMap((law) => law.units.map((unit) => ({ unit, command: law.command }))) }))
+    yield* publishReviewInput("land laws", laws, siblingReviewInputLock(laws), "owner-only", encodeRunLines({ laws: asked.laws.flatMap((law) => law.units.map((unit) => ({ unit, command: law.command }))) }))
     // An earlier run's answer never stands for this one's.
     rmSync(answer, { force: true })
     const env = { RIFT_LAND_BASE: asked.base, [LINES_ENV]: laws, [RESULT_ENV]: answer }
