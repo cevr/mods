@@ -259,7 +259,7 @@ seeded("Q6: wake_list shows a monitor's last output in one line, and a restart k
 seeded("Q7: a deleted session's rows are deleted with it", ({ seed, expect }) =>
   Effect.gen(function* () {
     const { world, hand, session, alarm } = yield* boot(seed)
-    const set = yield* alarm(600 + seed * 10, "GONE: with its session")
+    const set = yield* alarm(600 + (seed % 60) * 10, "GONE: with its session")
     const watched = yield* world.tool(session, "monitor", { command: PROBE, until: "^READY$", intervalSeconds: 30, note: "GONE TOO" })
     const ids = [set.id, idOf(watched.output)]
     expect(ids.filter((id) => id === "")).toEqual([])
