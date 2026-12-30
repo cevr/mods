@@ -157,9 +157,11 @@ describe("a boxed subagent's tools run in its box", () => {
           expect(handle.state).toBe("exited")
           expect(handle.exitCode).toBe(3)
           expect(handle.output).toBe(boxDir + "/workspace/sub\n" + SESSION + "\n")
-          // A foreground command past its timeout moves to the background; wait reads it to its end.
-          const moved = handleOf(yield* runs.shell(SESSION, run, place, { command: "sleep 1; echo done", timeout: 200 }))
+          // A foreground command past its timeout moves to the background; wait reads it to its end. The command ends only
+          // once the test lets it, so a slow host cannot end it before its limit.
+          const moved = handleOf(yield* runs.shell(SESSION, run, place, { command: "until [ -e go ]; do sleep 0.05; done; echo done", timeout: 200 }))
           expect([moved.state, moved.backgrounded]).toEqual(["running", "limit"])
+          yield* Files.write(run, place, { path: "go", content: "" })
           const waited = handleOf(yield* runs.shell(SESSION, run, place, { action: "wait", id: moved.id, ms: 5_000 }))
           expect([waited.state, waited.exitCode, waited.output]).toEqual(["exited", 0, "done\n"])
           // A background command, killed: its whole process group stops, in the box.
