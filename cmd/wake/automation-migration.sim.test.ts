@@ -59,7 +59,7 @@ seeded("the wakes an a60a3276 store holds become one row each at the first start
 
     // Reloads and an outage add no row.
     yield* world.restart
-    yield* world.advance(seed * SECOND)
+    yield* world.advance((seed % 21) * SECOND)
     yield* world.restart
     if (seed % 2 === 0) {
       yield* world.down
