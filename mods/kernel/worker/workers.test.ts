@@ -714,12 +714,12 @@ describe(`on ${engine.name}`, () => {
     // Wide enough that a loaded host's own start of a cell (psychoscript's compile) stays inside the compute limit.
     const LIMIT = 1_000
     const WAIT = 3_000
-    /** `body` on the session's started worker, with the kernel's log lines it wrote. */
-    const logged = <A, E>(body: (workers: Workers["Service"]) => Effect.Effect<A, E, Work | Scope.Scope>, session = first) => {
+    /** `body` on the session's worker (`ready`: started now), with the kernel's log lines it wrote. */
+    const logged = <A, E>(body: (workers: Workers["Service"]) => Effect.Effect<A, E, Work | Scope.Scope>, ready: Effect.Effect<Workers["Service"], unknown, Work | Workers> = started(first)) => {
       const lines: Array<string> = []
       const logger = Logger.make(({ message }) => void lines.push([message].flat().map(String).join(" ")))
       return Effect.gen(function* () {
-        const workers = yield* started(session)
+        const workers = yield* ready
         return { value: yield* body(workers), lines }
       }).pipe(Effect.provide(Logger.layer([logger])))
     }
@@ -823,13 +823,16 @@ describe(`on ${engine.name}`, () => {
     test("each order of call end, hold, handle end and ring: a rest is cut for the timer at the wait after the last of them, else answers at the timer", () =>
       scenario(
         Effect.gen(function* () {
+          const sessionOf = (index: number) => KernelSessionId.make(`ses_rest${index}`)
+          // Every worker has answered a cell before any row is timed: none counts its own start, or computes beside another's.
+          yield* Effect.forEach(rows, (_, index) => Effect.flatMap(started(sessionOf(index)), (workers) => workers.evaluate(sessionOf(index), cell("await new Promise((r) => setTimeout(r, 1))"))), { concurrency: rows.length })
           const seen = yield* Effect.forEach(
             rows,
             (row, index) =>
               Effect.gen(function* () {
                 const ends: Array<number> = [yield* Clock.currentTimeMillis]
-                const session = KernelSessionId.make(`ses_rest${index}`)
-                const { value, lines } = yield* logged((workers) => workers.evaluate(session, cell(row.source, slow, timed(ends, row.steps))), session)
+                const session = sessionOf(index)
+                const { value, lines } = yield* logged((workers) => workers.evaluate(session, cell(row.source, slow, timed(ends, row.steps))), Workers)
                 const at = yield* Clock.currentTimeMillis
                 const fromEnd = at - Math.max(...ends)
                 const onTime = Option.match(Option.fromUndefinedOr(row.fromEndMs), { onNone: () => true, onSome: (due) => fromEnd >= due - EARLY_MS && fromEnd <= due + LATE_MS })
