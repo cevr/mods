@@ -122,9 +122,9 @@ const worldMessages = (text: string): ReadonlyArray<Rendered> =>
     }),
   )
 
-/** A reading of messages in order, by what marks the prompt, an answer and a call, and each one's text. */
-const readingOf = <M>(messages: ReadonlyArray<M>, is: { readonly prompt: (m: M) => boolean; readonly answer: (m: M) => boolean; readonly calls: (m: M) => number; readonly text: (m: M) => string }): Reading => {
-  const from = Arr.findLastIndex(messages, is.prompt)
+/** A reading of messages in order, by where the prompt is, what marks an answer and a call, and each one's text. */
+const readingOf = <M>(messages: ReadonlyArray<M>, is: { readonly prompt: (messages: ReadonlyArray<M>) => Option.Option<number>; readonly answer: (m: M) => boolean; readonly calls: (m: M) => number; readonly text: (m: M) => string }): Reading => {
+  const from = is.prompt(messages)
   const since = Option.match(from, { onNone: () => messages, onSome: (at) => messages.slice(at + 1) })
   const answers = Arr.filter(since, is.answer)
   return {
@@ -138,7 +138,7 @@ const readingOf = <M>(messages: ReadonlyArray<M>, is: { readonly prompt: (m: M) 
 /** A world request read as the model reads it: the last prompt (`user:`), the answers since, every call so far. */
 export const worldReading = (text: string): Reading =>
   readingOf(worldMessages(text), {
-    prompt: (message) => message.kind === "user:",
+    prompt: Arr.findLastIndex((message) => message.kind === "user:"),
     answer: (message) => message.kind === "tool",
     calls: (message) => Number(message.kind === "assistant call"),
     // A tool's line is `tool <callID> <name>: <output>`; a prompt's is its text.
@@ -175,10 +175,24 @@ const textOf = (message: ChatMessage): string =>
 
 const messagesOf = (request: ChatRequest): ReadonlyArray<ChatMessage> => Option.getOrElse(Option.fromNullishOr(request.messages), () => [])
 
+const isUser = (message: ChatMessage): boolean => message.role === "user"
+
+/**
+ * Where a chat request's prompt is: the last user message, or, when it asks for nothing, the last one right before it, with no
+ * answer between, that holds a directive. OpenCode sends a notice as a user message too, and one delivered with
+ * a prompt comes after it: the model has both to read, and the prompt is still what it was asked.
+ */
+const promptAt = (messages: ReadonlyArray<ChatMessage>): Option.Option<number> =>
+  Option.map(Arr.findLastIndex(messages, isUser), (last) => {
+    const first = Option.match(Arr.findLastIndex(messages.slice(0, last), (message) => !isUser(message)), { onNone: () => 0, onSome: (at) => at + 1 })
+    const asked = Arr.findLastIndex(messages.slice(first, last + 1), (message) => directives(textOf(message)).length > 0)
+    return Option.match(asked, { onNone: () => last, onSome: (at) => first + at })
+  })
+
 /** A chat request read as the model reads it. */
 export const chatReading = (request: ChatRequest): Reading =>
   readingOf(messagesOf(request), {
-    prompt: (message) => message.role === "user",
+    prompt: promptAt,
     answer: (message) => message.role === "tool",
     calls: (message) => Option.getOrElse(Option.map(Option.fromNullishOr(message.tool_calls), (calls) => calls.length), () => 0),
     text: textOf,

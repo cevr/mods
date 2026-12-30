@@ -59,6 +59,16 @@ describe("on real OpenCode", () => {
     expect(chatAnswer(Schema.decodeUnknownSync(ChatRequest)({ messages: [{ role: "system", content: "You name conversations" }] }))).toEqual(Answer.Text({ text: TITLE }))
   })
 
+  test("a notice delivered with the prompt, after it and before any answer, leaves the prompt's directives to do; one on its own is a prompt", () => {
+    const notice = { role: "user", content: "⏰ Wake w1 fired.\nThis is a notice" }
+    const asked = (messages: ReadonlyArray<unknown>) => chatAnswer(Schema.decodeUnknownSync(ChatRequest)({ messages }))
+    const prompt = { role: "user", content: "verify: call sessions\nverify: say done" }
+    const call = { role: "assistant", tool_calls: [{}] }
+    expect(asked([prompt, notice])).toEqual(Answer.Call({ id: "verify_1", tool: "sessions", input: {} }))
+    expect(asked([prompt, notice, call, { role: "tool", content: "ok" }])).toEqual(Answer.Text({ text: "done" }))
+    expect(asked([prompt, { role: "assistant", content: "done" }, notice])).toEqual(Answer.Text({ text: "verify: no directive; you said This is a notice" }))
+  })
+
   test("a compaction request, first or an update, is answered with the summary, whatever the prompt before it says", () => {
     const compaction = (ask: string) =>
       Schema.decodeUnknownSync(ChatRequest)({
