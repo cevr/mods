@@ -20,7 +20,7 @@ import { Boxes, type BoxesService } from "@dotfiles/opencode-box/service"
 import { layer } from "@dotfiles/opencode-box/supervisor"
 import { PERMISSIONS } from "../../scripts/agents.ts"
 import { gitInit } from "../../tests/git-repo.ts"
-import { BOX_RULES, onePerRecord, type Sessions, wire } from "./server.ts"
+import { BOX_RULES, onePerRecord, type Sessions, wire, routeIn, type ToolEditor } from "./server.ts"
 
 const PARENT = "ses_parent"
 const CHILD = "ses_child"
@@ -92,6 +92,17 @@ const homeTool = (calls: Array<string>, tool: string): Tool.Info["execute"] => (
     calls.push(tool + " " + context.sessionID)
     return { output: "ran at home", content: "ran at home" }
   })
+
+/** The host's registry while it is edited: it keeps its own wrapper of each execute, as the host's commit does. */
+const wrappingEditor = (registry: Map<string, Tool.Info["execute"]>): ToolEditor => ({
+  get: (tool) => Option.map(Option.fromUndefinedOr(registry.get(tool)), (execute) => ({ execute })),
+  update: (tool, change) =>
+    void Option.map(Option.fromUndefinedOr(registry.get(tool)), (execute) => {
+      const info = { execute }
+      change(info)
+      registry.set(tool, (input, context) => info.execute(input, context))
+    }),
+})
 
 /** The subagent tool as the host runs it: names the child in its progress, then answers with its status. */
 const subagentTool = (status: "running" | "held", seen: Array<unknown>): Tool.Info["execute"] => (input, context) =>
@@ -176,7 +187,9 @@ describe("the box plugin", () => {
       yield* wired.guard({ tool: "kernel", sessionID: CHILD })
       // The host gives execute.before a tool's info only for a tool the request offers directly; a call it reaches
       // otherwise (a kernel-runtime agent's direct call, a renamed one) comes with none. The guard reads the registry.
-      for (const tool of ROUTED) memory.registry.set(tool, wired.routed(tool, homeTool(calls, tool)))
+      for (const tool of ROUTED) memory.registry.set(tool, homeTool(calls, tool))
+      expect((yield* Effect.flip(wired.guard({ tool: "shell", sessionID: CHILD }))).message).toContain("not routed into the box")
+      routeIn(wrappingEditor(memory.registry), wired.routed)
       for (const tool of ROUTED) yield* wired.guard({ tool, sessionID: CHILD })
       // Its turn ends before it worked: no hand-back. After a step, an idle turn hands back.
       yield* wired.idle(CHILD, 0)

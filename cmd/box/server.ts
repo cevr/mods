@@ -266,9 +266,12 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
         }),
     })
 
-  /** A routed tool: a boxed session's call runs in its box; any other session's runs the tool's own execute. */
-  const routed = (tool: RoutedTool, execute: Tool.Info["execute"]): Tool.Info["execute"] =>
-    Object.assign(
+  /**
+   * A routed tool: a boxed session's call runs in its box; any other session's runs the tool's own execute. Nothing the
+   * host hung on that execute is copied: the host would call a copied phase of it straight, past the box.
+   */
+  const routed =
+    (tool: RoutedTool, execute: Tool.Info["execute"]): Tool.Info["execute"] =>
       (input: ToolInput, context: Tool.Context) =>
         Effect.flatMap(placeOf(context.sessionID), (place) =>
           Option.match(place, {
@@ -285,10 +288,7 @@ export const wire = Effect.fnUntraced(function* (sessions: Sessions, externals: 
                 Effect.mapError((refused) => new Tool.Error({ message: refused.message })),
               ),
           }),
-        ),
-      execute,
-      { [ROUTED_MARK]: true },
-    )
+        )
 
   /**
    * NoBoxlessRun at the registry (execute.before): a boxed child's call to a tool that is neither routed nor
@@ -453,6 +453,25 @@ const hostSessions = (ctx: Plugin.Context): Sessions => ({
     ),
 })
 
+/** What the routing needs of the host's tool registry while it is edited. */
+export interface ToolEditor {
+  readonly get: (tool: string) => Option.Option<Pick<Tool.Info, "execute">>
+  readonly update: (tool: string, change: (info: { execute: Tool.Info["execute"] }) => void) => void
+}
+
+/**
+ * Routes every ROUTED tool of the registry. The mark goes on the execute the registry holds afterwards, not on ours:
+ * the host may wrap what it is given, and the guard reads what the host will run.
+ */
+export const routeIn = (editor: ToolEditor, routed: (tool: RoutedTool, execute: Tool.Info["execute"]) => Tool.Info["execute"]) => {
+  for (const tool of ROUTED) {
+    editor.update(tool, (info) => {
+      info.execute = routed(tool, info.execute)
+    })
+    Option.map(editor.get(tool), (held) => Object.assign(held.execute, { [ROUTED_MARK]: true }))
+  }
+}
+
 /** The plugin on "externals": instabox, the record file and git at home in OpenCode. */
 export const make = <R>(externals: (ctx: Plugin.Context) => Effect.Effect<Externals, never, R>) =>
   Plugin.define({
@@ -466,10 +485,7 @@ export const make = <R>(externals: (ctx: Plugin.Context) => Effect.Effect<Extern
           tool.input = withBox(tool.input)
           tool.execute = wired.start(tool.execute)
         })
-        for (const tool of ROUTED)
-          editor.update(tool, (info) => {
-            info.execute = wired.routed(tool, info.execute)
-          })
+        routeIn({ get: (tool) => Option.fromUndefinedOr(editor.get(tool)), update: (tool, change) => editor.update(tool, change) }, wired.routed)
       })
       // Where a session's kernel worker runs: a boxed child's in its box (mods/kernel/worker/place.ts).
       const decodePlaceAsk = Schema.decodeUnknownEffect(PlaceAsk)
