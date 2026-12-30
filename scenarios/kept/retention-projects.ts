@@ -71,6 +71,9 @@ export const retentionProjects: Scenario = {
     const quietA = yield* Effect.forEach(Arr.range(1, A_TREES), () => rootIn(server, server.project), { concurrency: 8 })
     const quietB = yield* Effect.forEach(Arr.range(1, B_TREES), () => rootIn(server, projectB), { concurrency: 4 })
     const laterB = yield* rootIn(server, projectB)
+    // The owner's newest root is in A, never aged: a notice to the owner goes to the newest root (cmd/pool/server.ts
+    // `signInOwner`: this server has no login), and a notice opens the project it goes to. B is opened by step 2 alone.
+    yield* rootIn(server, server.project)
     const file = yield* local(storeOf(server.home))
     yield* server.restart(
       { ...DEFAULT_KNOBS, retention: false },
