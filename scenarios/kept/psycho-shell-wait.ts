@@ -2,9 +2,10 @@
 // wait 4 s (KERNEL_WAIT_MS): a run and a wait under and past that bound, the handle from `.handle` and from
 // `tools.start`, `wait(ms)` and `wait()`, refresh then wait, a wait in a later cell, four waits at once, a wait started
 // in one cell and awaited in the next, a wait after a server restart, and a shell behind a subagent's turn. The law: a
-// wait answers only when the command exited (its exit code present), or it says in words that it did not: a running
-// answer the hold gave back carries "still running" in its `note`, a lost handle or a second look is an error with
-// its words. Never a silent early return, which is how a wait could read as done while four heavy runs went on at once.
+// wait answers only when the command exited (its exit code present), or it says in words that it did not: a lost handle
+// or a second look is an error with its words. A cell outlives its turn, so a run and a wait past the bound end with the
+// command, never before it, the cell running on meanwhile. Never a silent early return, which is how a wait could read as
+// done while four heavy runs went on at once.
 import { Effect, Option, Schema } from "effect"
 import { cell, context, kernelCall, marked, printed, quote, session, SIM, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
@@ -39,12 +40,14 @@ const CASES: ReadonlyArray<readonly [string, string]> = [
 ]
 
 /** The answer `text` parsed as summaries (`SUM`, several joined by " | "), or none. */
-const Summary = Schema.fromJsonString(Schema.Struct({ s: Schema.optionalKey(Schema.String), x: Schema.optionalKey(Schema.Number), note: Schema.optionalKey(Schema.String) }))
+const Summary = Schema.fromJsonString(Schema.Struct({ s: Schema.optionalKey(Schema.String), x: Schema.optionalKey(Schema.Number), ms: Schema.optionalKey(Schema.Number), note: Schema.optionalKey(Schema.String) }))
 const decodeSummary = Schema.decodeUnknownOption(Summary)
 const parsed = (text: string): ReadonlyArray<Schema.Schema.Type<typeof Summary>> => Option.getOrElse(Option.all(text.split(" | ").map((each) => decodeSummary(each))), () => [])
 
 /** Ended with its exit code. */
 const ended = (text: string) => parsed(text).length > 0 && parsed(text).every((each) => each.s === "exited" && each.x === 0)
+/** Ended with its exit code, no sooner than its command of at least `ms` could end. */
+const endedAfter = (text: string, ms: number) => ended(text) && parsed(text).every((each) => (each.ms ?? 0) >= ms)
 /** Still running, and says so. */
 const saysRunning = (text: string) => parsed(text).length > 0 && parsed(text).every((each) => each.s === "running" && String(each.note).startsWith("still running"))
 /** Ended, or says in words that it did not. */
@@ -53,11 +56,11 @@ const lawful = (text: string) => ended(text) || saysRunning(text) || /^(ERR|thre
 const laws = (out: Record<string, Record<string, string>>, after: Record<string, string>, sub: Record<string, string>): ReadonlyArray<readonly [boolean, string]> =>
   Object.entries(out).flatMap(([engine, got]) => [
     [["FGUNDER", "LATERWAIT", "DOTHANDLEWAIT", "REFRESHWAIT", "ALLUNDER", "ALLLATER"].every((mark) => ended(got[mark] ?? "")), `${engine}: each wait within the bound, or in a later cell, answers the command's end with its exit code (${["FGUNDER", "LATERWAIT", "DOTHANDLEWAIT", "REFRESHWAIT", "ALLUNDER", "ALLLATER"].map((mark) => `${mark} ${got[mark]}`).join("; ")})`] as const,
-    [["FGPAST", "SAMECELLPAST", "ALLPAST"].every((mark) => saysRunning(got[mark] ?? "")), `${engine}: a run and a wait the bound gave back, alone or four at once, say "still running" (${["FGPAST", "SAMECELLPAST", "ALLPAST"].map((mark) => `${mark} ${got[mark]}`).join("; ")})`] as const,
+    [["FGPAST", "SAMECELLPAST", "ALLPAST"].every((mark) => endedAfter(got[mark] ?? "", 6_000)), `${engine}: a run and a wait past the bound, alone or four at once, answer the command's end and no sooner (${["FGPAST", "SAMECELLPAST", "ALLPAST"].map((mark) => `${mark} ${got[mark]}`).join("; ")})`] as const,
     [parsed(got.BGMS ?? "")[0]?.s === "running" && lawful(got.BGNOARG ?? ""), `${engine}: wait(500) answers running at its own limit, and the next wait() ends or says it did not (BGMS ${got.BGMS}; BGNOARG ${got.BGNOARG})`] as const,
     [lawful(got.PENDAWAIT ?? ""), `${engine}: a wait started in one cell and awaited in the next ends, or says it did not (${got.PENDAWAIT})`] as const,
     [(after[engine] ?? "").startsWith("threw ") && (after[engine] ?? "").includes("sh_"), `${engine}: after a restart, the shell's wait fails naming it (${after[engine]})`] as const,
-    [/^running\/still running.* then (exited\/0\/undefined|threw|running\/undefined\/still running)/.test(sub[engine] ?? ""), `${engine}: a subagent's shell past its bound says it is still running, and its wait ends or says so (${sub[engine]})`] as const,
+    [/^exited\/undefined then exited\/0\/undefined/.test(sub[engine] ?? ""), `${engine}: a subagent's shell past its bound answers the command's end, and a wait after it its exit code (${sub[engine]})`] as const,
   ])
 
 /** The cases on one engine's session, in order. */
