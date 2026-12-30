@@ -24,7 +24,7 @@ import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/p
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { dockSteps } from "../../mods/prime/tui/dock-steps.ts"
 import { startLoaded, stepped, subagents } from "../../mods/subagents/subagent-row.ts"
-import { cell, context, printed, prompt, quote, session, SIM, until } from "../runner/drive.ts"
+import { cell, context, kernelCall, printed, prompt, quote, session, SIM, until } from "../runner/drive.ts"
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
 import { gitEnv, projectOrigin, queueAtOnce, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
@@ -208,7 +208,7 @@ const implementHeld = (m: Machine, unit: string, path: string, round: number) =>
     const head = yield* commitRound(m, unit, path, round)
     const tag = `${unit}-i${round}`
     const child = yield* startHeld(m, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit, round }, `round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${requestName(round)}`, [
-      `verify: call hand_back ${quote({ unit, round, head, law: `test -f ${unit}-r${round}.txt` })}`,
+      kernelCall(`console.log(await tools.hand_back(${quote({ unit, round, head, law: `test -f ${unit}-r${round}.txt` })}))`),
     ])
     return { head, tag, child }
   })
