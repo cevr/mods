@@ -974,10 +974,10 @@ export const steerLaws = (
       await check(
         probe.layer,
         Effect.gen(function* () {
-          yield* (yield* Steer).nudge("root", "idle with units in implement or verify: alpha; start them or name what you wait on.")
+          yield* (yield* Steer).nudge("root", "idle with units in implement: alpha; start them or name what you wait on.")
         }),
       )
-      expect(probe.sent()).toEqual([{ sessionID: "root", line: "idle with units in implement or verify: alpha; start them or name what you wait on." }])
+      expect(probe.sent()).toEqual([{ sessionID: "root", line: "idle with units in implement: alpha; start them or name what you wait on." }])
     })
 
     test("a nudge the host refuses fails, saying why", () =>

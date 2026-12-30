@@ -36,7 +36,7 @@ const ledgerCall = (args: ReadonlyArray<string>) =>
     return Effect.void
   })
 
-export const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
+export const LINE = "idle with units in implement: alpha, beta; start them or name what you wait on."
 const IMPLEMENTOR = { agent: "implementor", step: { run: "p1", unit: "alpha", round: 1 }, description: "alpha", prompt: "Plan alpha now.", background: true }
 const DRAFT = "half a thought"
 const WAIT = { set: [{ id: "owner-review", text: "Owner review of alpha", state: "waiting", at: "2099-01-01T09:00:00Z", detail: "owner" }] }
