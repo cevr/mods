@@ -30,6 +30,12 @@ const pidOf = (fifo: string) => Effect.sync(() => table().find((proc) => proc.ar
 /** A session's inbox as the server answers it: the inputs its next turn takes. */
 const inbox = (server: Server, id: string) => server.get(`/api/session/${id}/inbox`)
 
+/** Whether `id` is the one session that runs, of the server's active ones: every other turn, and what it would bring, is over. */
+const aloneIn = (active: string, id: string) => {
+  const ids = [...active.matchAll(/"(ses_[^"]+)":/g)].map((found) => found[1])
+  return ids.length === 1 && ids[0] === id
+}
+
 /** The notices in a session's inbox that a child ended its turn waiting on its own work: one per turn end told. */
 const waitingTold = (text: string) => plain(text).split("ended its turn").length - 1
 
@@ -112,10 +118,12 @@ export const nativeRowStuck: Scenario = {
     const release = (fifoPath: string) =>
       fs.writeFileString(fifoPath, "go\n").pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "release", reason: String(cause) })))
 
-    // 1. The child waits on its shell, its cell's bound answers "still running", its turn ends, and the command ends after it.
+    // 1. The child waits on its shell, its cell's bound answers "still running", it says its answer, and the command ends
+    // after it. The cell runs on, so the child itself is held running at its turn's end (mods/wake/opencode/held.ts).
     const one = yield* startChild(server, `${kernelCall(waiting(fifo("wait-turn")))}\nverify: say ${WORD}`, "Native row wait turn")
     const up1 = yield* until(running(fifo("wait-turn")), (up) => up, 20_000)
-    const quiet1 = yield* onceSettled(server, Effect.zip(context(server, one.parent), running(fifo("wait-turn"))), ([text, up]) => up && reportsOf(text, one.child) === 0, 30_000)
+    const waits1 = yield* until(Effect.zip(context(server, one.child), server.get("/api/session/active")), ([text, active]) => plain(text).includes(`"text":"${WORD}"`) && aloneIn(active, one.child), 30_000)
+    const quiet1 = yield* Effect.map(Effect.zip(context(server, one.parent), running(fifo("wait-turn"))), ([text, up]) => waits1.held && up && reportsOf(text, one.child) === 0)
     yield* release(fifo("wait-turn"))
     const heard1 = yield* hears(server, one.parent, one.child)
 
@@ -164,7 +172,7 @@ export const nativeRowStuck: Scenario = {
     return outcomeOf(
       [
         [one.child.startsWith("ses_") && up1.held, `the child starts its shell (${Option.getOrElse(Option.fromNullishOr(one.child), () => "none")})`],
-        [quiet1.held, "its turn ends with the shell running and no report yet"],
+        [quiet1, "it says its answer with its cell and the shell running: it alone still runs, and its parent has no report yet"],
         [heard1.heard && heard1.reports === 1, `the command ending after its turn reaches it once (${said("wait-turn", one.child, heard1)})`],
         [up2.held && heard2.heard && heard2.reports === 1, `a command that ends while the cell waits reaches it once (${said("wait-live", two.child, heard2)})`],
         [heard3.heard && heard3.reports === 1, `a handle the child stops still leaves one report (${said("stop-handle", three.child, heard3)})`],
