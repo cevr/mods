@@ -485,6 +485,9 @@ export const verifyOrigin: Scenario = {
     const bx = yield* recordedBatch(m, yield* batchOf(yield* orch(m, { action: "land", units: ["x"] })))
     yield* check(bx.base === moved, `the run builds on origin's main as origin holds it (Base: ${bx.base.slice(0, 10)}, origin main ${moved.slice(0, 10)})`)
     const afterX = yield* originMain(m)
+    // The open TUI reads the store on its own beat, so its row is waited for, as verify-dock's are, before the two are compared.
+    const shown = yield* frameAt(m, ["x"], "landed", true)
+    yield* check(shown.held, `the open TUI's row reads landed once x is on main: ${rowOf(shown.value.all, "x")}`)
     const opened = yield* reopenedCheck(m, "after a land")
     yield* check(opened[0], opened[1])
     yield* check(bx.head !== "" && afterX === bx.head, `the land fast-forwards origin's main to exactly Head: (origin main ${afterX.slice(0, 10)}, Head: ${bx.head.slice(0, 10)})`)
