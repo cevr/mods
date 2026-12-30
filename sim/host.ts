@@ -212,8 +212,12 @@ export type Message =
 
 export type Reason = "auto" | "manual"
 
+/** How an inbox item is delivered: `steer` at the session's next step, `queue` at a turn's start with no steer waiting. */
+export type Delivery = "steer" | "queue"
+
+/** `delivery` is absent until a client changes it: every admission here is steered. */
 export type InboxItem =
-  | { readonly id: string; readonly type: "prompt"; readonly text: string; readonly resume: true }
+  | { readonly id: string; readonly type: "prompt"; readonly text: string; readonly resume: true; readonly delivery?: Delivery }
   | {
       readonly id: string
       readonly type: "synthetic"
@@ -221,6 +225,7 @@ export type InboxItem =
       readonly description: string
       readonly metadata: JsonObject
       readonly resume: boolean
+      readonly delivery?: Delivery
     }
   | { readonly id: string; readonly type: "compaction"; readonly reason: Option.Option<Reason>; readonly resume: true }
 
@@ -857,13 +862,16 @@ const waits = (session: { readonly inbox: ReadonlyArray<InboxItem> }) => session
  * What a boundary takes of `inbox`, and the held items it drops (the fork's inbox.ts `plan` and `held`). A root's
  * background results wait in the queue: only a turn's start takes them, all at once, as the escape mod's digest has
  * them. Simplified here: that start takes the steers that wait too, where the fork takes the steers alone and leaves
- * the queue to the next turn. The held items ride with a turn's start, before what starts it: the
+ * the queue to the next turn. An item a client queued (`changeDelivery`) is as in the fork: a turn's start takes it only
+ * when nothing else waits, the first one alone. The held items ride with a turn's start, before what starts it: the
  * newest of each child, none of a child that input is news of.
  */
 const boundaryOf = (inbox: ReadonlyArray<InboxItem>, root: boolean, starts: boolean) => {
   const input = inbox.filter((item) => Option.isNone(heldOf(item)))
   const queued = (item: InboxItem) => root && item.type === "synthetic" && item.metadata["background"] === true
-  const taken = input.filter((item) => starts || !queued(item))
+  const ready = input.filter((item) => (item.type === "compaction" || item.delivery !== "queue") && (starts || !queued(item)))
+  // With nothing ready, a start takes the queue's head alone.
+  const taken = [...ready, ...input.slice(0, Number(starts && ready.length === 0))]
   if (taken.length === 0) return { taken, dropped: [] }
   const news = new Set(taken.flatMap((item) => Option.toArray(childOf(item))))
   const held = inbox.filter((item) => Option.isSome(heldOf(item)))
@@ -944,9 +952,9 @@ const addedText = (message: typeof AddedMessage.Type): ReadonlyArray<string> => 
 
 /** An inbox item as `session.inbox.enqueued` carries it (packages/schema/src/session-inbox.ts `Item`). */
 const itemOf = (item: InboxItem): JsonObject => {
-  if (item.type === "prompt") return { type: "user", payload: { text: item.text }, delivery: "steer" }
+  if (item.type === "prompt") return { type: "user", payload: { text: item.text }, delivery: item.delivery ?? "steer" }
   if (item.type === "synthetic")
-    return { type: "synthetic", payload: { text: item.text, description: item.description, metadata: item.metadata }, delivery: "steer" }
+    return { type: "synthetic", payload: { text: item.text, description: item.description, metadata: item.metadata }, delivery: item.delivery ?? "steer" }
   return { type: "compaction", payload: Option.match(item.reason, { onNone: () => ({}), onSome: (reason) => ({ reason }) }), delivery: "steer" }
 }
 
@@ -2552,6 +2560,24 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
       return publish({ type: "session.inbox.cancelled", data: { sessionID: session.id, inboxID } })
     })
 
+  /**
+   * Waiting item `inboxID`'s delivery changed by a client (the fork's inbox.ts `steer` and `queue`): published once as
+   * `session.inbox.delivery.changed`, its place in the inbox kept; steered, it wakes the session, `resume` or not. The
+   * fork refuses an item not waiting, or one already delivered so: here nothing changes.
+   */
+  const changeDelivery = (session: Session, inboxID: string, delivery: Delivery) =>
+    Effect.gen(function* () {
+      const at = session.inbox.findIndex((item) => item.id === inboxID)
+      const item = session.inbox[at]
+      if (item?.type === "compaction") return yield* Effect.die(new Error("the world does not model a compaction's delivery changed"))
+      if (item === void 0 || (item.delivery ?? "steer") === delivery) return record("delivery-unchanged", { sessionID: session.id, id: inboxID })
+      session.inbox[at] = { ...item, delivery }
+      touch(session)
+      record("delivery-changed", { sessionID: session.id, id: inboxID, delivery })
+      yield* publish({ type: "session.inbox.delivery.changed", data: { sessionID: session.id, inboxID, delivery } })
+      if (delivery === "steer") begin(session)
+    })
+
   /** Over once no execution of the session runs, one that starts as another ends included (`session.wait`). */
   const settled = (session: Session): Effect.Effect<void> =>
     Effect.suspend(() =>
@@ -2967,6 +2993,7 @@ export const makeHost = (options: Options, runtime: Runtime, start: number) => {
     revert,
     takeBack,
     cancel,
+    changeDelivery,
     stopSession,
     settled,
     interrupt,

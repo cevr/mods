@@ -115,7 +115,6 @@ const JobInput = Schema.Struct({
   command: Schema.optionalKey(Schema.String),
   cwd: Schema.optionalKey(Schema.String),
   note: Schema.optionalKey(Schema.String),
-  heavy: Schema.optionalKey(Schema.Boolean),
   timeoutSeconds: Schema.optionalKey(Schema.Number),
   id: Schema.optionalKey(Schema.String),
   ms: Schema.optionalKey(Schema.Number),

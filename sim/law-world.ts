@@ -121,6 +121,7 @@ const act = (world: World.World, ask: ClientAsk) => {
   if (ask.action === "archive") return world.archive(ask.sessionID)
   if (ask.action === "unarchive") return world.unarchive(ask.sessionID)
   if (ask.action === "cancel") return world.cancel(ask.sessionID, ask.inboxID)
+  if (ask.action === "deliver") return world.deliver(ask.sessionID, ask.inboxID, ask.delivery)
   if (ask.action === "revert") return world.revert(ask.sessionID, ask.messageID)
   if (ask.action === "forget") return world.forgetShell(ask.shellID)
   if (ask.action === "credential") return world.connect(LAW_KEY.integrationID, { id: LAW_KEY.id, label: LAW_KEY.label, method: "key", access: LAW_KEY.key, refresh: "", expires: 0 })

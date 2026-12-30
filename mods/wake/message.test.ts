@@ -202,7 +202,7 @@ describe("a job's words", () => {
     setAt: SET,
     command: "bun run gate",
     cwd: "/work/app",
-    heavy: true,
+    heavy: false,
     timeoutSeconds: 3600,
     dripped: 0,
     drippedAt: SET,
@@ -213,7 +213,7 @@ describe("a job's words", () => {
   test("the receipt names the id, log, unit and $JOB_DRIP, and says to end the turn", () => {
     const receipt = jobReceipt(job, { log: "/s/j000001/log", drip: "/s/j000001/drip", how: "systemd", unit: "opencode-job-j000001" })
     expect(receipt.split("\n")[0]).toBe("Job j000001 started. Log: /s/j000001/log")
-    expect(receipt).toContain("as the systemd user unit opencode-job-j000001, niced")
+    expect(receipt).toContain("as the systemd user unit opencode-job-j000001, outside")
     expect(receipt).toContain("$JOB_DRIP (/s/j000001/drip)")
     expect(receipt).toContain("End your turn now")
     const fallback = jobReceipt(job, { log: "l", drip: "d", how: "detached", warning: "systemd-run --user refused (x)" })

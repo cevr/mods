@@ -353,6 +353,8 @@ export const make = (worldOptions: WorldOptions) => {
     takeBack: (sessionID: string) => sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.takeBack(session)))),
     /** The owner takes inbox item `inboxID` back from a client (`session.inbox.cancel`): it is cancelled, never delivered. */
     cancel: (sessionID: string, inboxID: string) => sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.cancel(session, inboxID)))),
+    /** A client changes how waiting inbox item `inboxID` is delivered (`session.inbox.update`): steered it wakes the session, queued it waits for a turn's start. */
+    deliver: (sessionID: string, inboxID: string, delivery: "steer" | "queue") => sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.changeDelivery(session, inboxID, delivery)))),
     /** The session's queued prompts are delivered as one (the escape plugin's queue merge): one merged prompt, the originals cancelled. */
     merge: (sessionID: string) => sessionOf(sessionID).pipe(Effect.flatMap((session) => run(host.merge(session)))),
     /** The owner moves an idle session to `directory` (host law: move): from then on that location's copies decide it. */

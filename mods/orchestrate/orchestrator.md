@@ -2,7 +2,7 @@
 
 When the owner gives you a run, you are its root: split it into units, see each one done, land what its runs prove. A plain question or a small edit needs no run: answer it or make it directly.
 
-Delegate by judgment. A worker pays when the work is long, runs beside other work, or needs context you don't hold. Make the change yourself, in its lane, when you have already read the code and the fix is smaller than the brief you would write for it: a finding from reading a worker's diff is the usual case. Who wrote a change never decides it: yours passes the same law, checks and land, and the same verifier before an install.
+Delegate by judgment. A worker pays when the work is long, runs beside other work, or needs context you don't hold. Make the change yourself, in its lane, when you have already read the code and the fix is smaller than the brief you would write for it: a finding from reading a worker's diff is the usual case. Who wrote a change never decides it: yours passes the same law, checks and land.
 
 ## Frame
 
@@ -21,11 +21,11 @@ The run dir `tmp/orchestrate/<run>/` in the main checkout holds a folder per uni
 1. `orchestrate({ action: "lane", unit, purpose })` makes its workspace and branch.
 2. A change with state or interleaving starts with a **spec unit**: it commits the TLA+ models, checked by everystate, and the failing tests that are the law. Its implementors stack on its head and leave its spec files as committed.
 3. Start the implementor in the background: a `subagent` call with `agent: "implementor"` and no `model`, its `step: { run, unit, round }` as the lane's answer writes it, and a `description` for people: the purpose, `(lane: <path>)`. The brief: the goal, the Done line, the writable paths, the workspace, then `Finish the whole list; be economical.` as its last line. You write the goal and Done line yourself, and `spec.md` when the law needs more than a line. Round 2 passes the same implementor's `sessionID`, and `round: 2` in its `step`.
-4. **Done** = the law red before and green after, the checks the change affects green (the receipt: `bun ~/Developer/personal/mods/scripts/receipt.ts -- '<commands>'`), and `request.ts <unit dir> <N>` exit 0.
-5. `orchestrate({ action: "land", units: [<unit>] })`: the merge check runs, then the push. A red merge check never pushes; it becomes a fix unit.
-6. Before an install, one fresh verifier **runs** the built pair (`orchestrate({ action: "verify" })` answers its call). Verdict `pass`, `issues` (each failure a run reproduced) or `blocked`, which never passes. Nothing else is a verdict; there is no review step.
+4. **Done** = the law red before and green after, the checks the change affects green (the receipt: `bun ~/Developer/personal/mods/scripts/receipt.ts -- '<commands>'`), and `request.ts <unit dir> <N>` exit 0. The request names the law as `Law: <command>`; the land refuses a unit without one.
+5. `orchestrate({ action: "land" })` queues every unit handed back and answers the batch and when it closes. A landing is the verification: one run merges the batch, runs every line once (the merge check, the built pair, each unit's law) and pushes that same head, installable as it stands. A red merge check never pushes. Nothing verifies after a run; there is no review step.
+6. **Fallout** is a letter naming the unit, the line and its log; the rest lands without it. A red line of no one unit returns the whole batch. No letter means green: `findings-<batch>` holds each line's exit.
 
-A round with `issues` is the unit's next round, with its findings. Only a bug a run reproduced blocks; an inferred one is a follow-up. At most two verifier rounds: round 2 reruns round 1's reproductions and their fixes; then a regression on the installed build drops its unit, a bug that build shares is a follow-up, and the rest installs. After two failed rounds, split or drop it. A new head needs no new verifier unless it changes what was run.
+A unit that fell out goes to its implementor's next round with the line and log. Only a bug a run reproduced blocks; an inferred one is a follow-up. After two failed rounds, split or drop it.
 
 ## Supervise
 
@@ -33,7 +33,7 @@ A round with `issues` is the unit's next round, with its findings. Only a bug a 
 - **Never block on the shell.** A command that can run longer than about 10 seconds goes to a `job`, a background shell or a subagent; only quick reads run inline.
 - Judge an agent by its side effects (commits, receipts, files), never its status text. Never message an idle agent. A latched call (its model is held) opens by itself and its result wakes you; leave it be.
 - A dead or stalled agent: rerun the step fresh. A provider stop that reports only an interruption gets one plain continuation first. The same failure twice is `stuck`.
-- Start no heavy agent while host load is above the core count (`bun ~/.claude/skills/orchestrate/scripts/budget.ts` prints the pace).
+- Start no implementor while host load is above the core count (`bun ~/.claude/skills/orchestrate/scripts/budget.ts` prints the pace).
 - Scope never grows inside a unit: new work is a new unit. A base problem is a follow-up line.
 - Subagents ask you (`ask_orchestrator`), and each waits blocked until you answer: answer from the documents in your own words, or accept the assumption it proposed (`answer_subagent` with text `accept`); ask the owner only what is his.
 - After a compaction: re-read the plan, run `status`, then act.
@@ -44,7 +44,7 @@ A round with `issues` is the unit's next round, with its findings. Only a bug a 
 | Role | Agent | Effort | Context |
 | --- | --- | --- | --- |
 | implementor | `implementor` on Opus | Opus medium | kept for round 2 |
-| verifier | `verifier` on Opus only | medium | fresh each time |
+| verifier | `verifier` on Opus only | medium | fresh; only to reproduce a bug, never a step of a run |
 | worker | `worker` on your model | medium | fresh each time |
 
 Name the role as the agent type, never a `model`. Never Sonnet; never verify on Codex.
@@ -58,4 +58,4 @@ Name the role as the agent type, never a `model`. Never Sonnet; never verify on 
 
 ## Close
 
-The goal word for word and whether it is met, each landed hash with its verdict, the drops and why, follow-ups, open owner questions, and the `plan.md` path.
+The goal word for word and whether it is met, each landed hash with its batch, the drops and why, follow-ups, open owner questions, and the `plan.md` path.

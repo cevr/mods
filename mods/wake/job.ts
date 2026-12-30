@@ -22,7 +22,7 @@ export const JobSpec = Schema.Struct({
   command: Schema.String,
   cwd: Schema.String,
   note: Schema.String,
-  /** Run at a lower CPU priority (`nice -n 10`). */
+  /** A stored field that changes nothing: false in every new spec, since an older build reads no spec without it. */
   heavy: Schema.Boolean,
   /** Past this the runner stops the command. */
   timeoutSeconds: Schema.Number,

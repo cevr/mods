@@ -321,9 +321,7 @@ export const dripLetter = (job: Job, lines: string, firedAt: number): Letter => 
 export const jobReceipt = (job: Job, launched: Launched): string =>
   [
     `Job ${job.id} started. Log: ${launched.log}`,
-    `It runs ${commandOf(job)} in ${job.cwd} ${launched.how === "systemd" ? `as the systemd user unit ${launched.unit ?? ""}` : "in its own process group"}${
-      job.heavy ? ", niced" : ""
-    }, outside the OpenCode server, so it outlives a restart; it is stopped if still running after ${durationOf(job.timeoutSeconds * 1000)}.`,
+    `It runs ${commandOf(job)} in ${job.cwd} ${launched.how === "systemd" ? `as the systemd user unit ${launched.unit ?? ""}` : "in its own process group"}, outside the OpenCode server, so it outlives a restart; it is stopped if still running after ${durationOf(job.timeoutSeconds * 1000)}.`,
     ...(launched.warning === undefined ? [] : [launched.warning]),
     `Lines it appends to $JOB_DRIP (${launched.drip}) reach you as progress at most once a minute, without starting a turn.`,
     `When it ends, a letter with its exit code, duration, log tail and your note starts a turn here, once. End your turn now unless there is other work; do not poll it. job({ action: "park", id: "${job.id}" }) answers at once: its end if it is over (then no letter follows), else that it runs. A subagent waits with job({ action: "wait", id: "${job.id}" }), since its turn's end hands back to its parent.`,

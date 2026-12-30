@@ -2,7 +2,7 @@
 // @reads-reason computed read at mods/wake/process/runner.test.ts: expect(existsSync(root)).toBe(false)
 // The process runner over real processes in a scratch directory: a job runs
 // detached under its own runner, records its exit, drips whole lines, keeps
-// its log, runs niced when heavy, stops at its timeout and on a kill; a
+// its log, runs at one niceness, stops at its timeout and on a kill; a
 // runner gone without an exit reads lost. On Linux, `systemd-run --user`
 // is asked first, and a refusal falls back to a detached runner with a warning.
 import { describe, expect, test } from "bun:test"
@@ -385,24 +385,24 @@ describe("the process runner", () => {
     }),
   )
 
-  fixtureTest("leaves BASH_ENV out of the command's environment and runs a heavy one as written, at the light one's niceness", ({ runner, runnerOf, specOf }) =>
+  fixtureTest("leaves BASH_ENV out of the command's environment and runs an older build's `heavy` spec as written, at any other's niceness", ({ runner, runnerOf, specOf }) =>
     Effect.gen(function* () {
       const env = { ...process.env, BASH_ENV: "/nonexistent/loop-probe-x" }
       const niced = runnerOf({ env })
       const command = 'echo "env=${BASH_ENV:-none}"; ps -o nice= -p $$'
-      const light = specOf(command)
-      const heavy = specOf(command, { heavy: true })
-      yield* niced.launch(light)
-      yield* niced.launch(heavy)
-      yield* until(runner, light.id, ended)
-      yield* until(runner, heavy.id, ended)
+      const plain = specOf(command)
+      const older = specOf(command, { heavy: true })
+      yield* niced.launch(plain)
+      yield* niced.launch(older)
+      yield* until(runner, plain.id, ended)
+      yield* until(runner, older.id, ended)
       const niceness = Effect.fn("RunnerTest.niceness")(function* (id: string) {
         const [env, nice] = (yield* runner.tail(id, 100)).trim().split("\n")
         expect(env).toBe("env=none")
         return Number(nice)
       })
-      // `heavy` is recorded on the job and changes nothing: both run at one niceness.
-      expect(yield* niceness(heavy.id)).toBe(yield* niceness(light.id))
+      // An older build recorded `heavy` on the job; it changes nothing: both run at one niceness.
+      expect(yield* niceness(older.id)).toBe(yield* niceness(plain.id))
     }),
   )
 
@@ -728,7 +728,7 @@ describe("a record write killed at each barrier, then reopened", () => {
 })
 
 describe("a job's command runs as written", () => {
-  test("a heavy job runs as a light one does: under /bin/sh, no nice, no scope", () => {
+  test("every job runs under /bin/sh, no nice, no scope", () => {
     expect(argvOf({ command: "bun test" })).toEqual(["/bin/sh", "-c", "bun test"])
   })
 })

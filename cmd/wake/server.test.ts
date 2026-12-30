@@ -533,12 +533,13 @@ describe("the job tool", () => {
     scenario(
       Effect.gen(function* () {
         const plugin = yield* start()
+        // A call that still names the retired `heavy` starts as any other, and the spec keeps false.
         const receipt = yield* plugin.call("job", { command: "bun test", note: "Read the failures.", heavy: true })
         const id = /^Job (j[0-9a-z]{6}) started\. Log: (\S+)/.exec(receipt)?.[1] ?? ""
         expect(id).not.toBe("")
-        expect(receipt).toContain("niced")
+        expect(receipt).not.toContain("niced")
         expect(receipt).toContain("$JOB_DRIP")
-        expect(plugin.doubles.runner.jobs.get(id)?.spec).toMatchObject({ command: "bun test", cwd: DIR, heavy: true, sessionID: "ses_root" })
+        expect(plugin.doubles.runner.jobs.get(id)?.spec).toMatchObject({ command: "bun test", cwd: DIR, heavy: false, sessionID: "ses_root" })
         expect(yield* plugin.call("job", { action: "list" })).toContain(`- ${id}: `)
         expect(plugin.emitted).toContainEqual(["changed", { sessionID: "ses_root" }])
 

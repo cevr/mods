@@ -133,6 +133,7 @@ export const Job = Schema.Struct({
   mode: Schema.Literal("wake"),
   command: Schema.String,
   cwd: Schema.String,
+  /** A stored field no caller sets: false in every new job, since an older build reads no job without it. */
   heavy: Schema.Boolean,
   timeoutSeconds: Schema.Number,
   /** Bytes of `$JOB_DRIP` already delivered as progress. */
@@ -374,7 +375,6 @@ export interface JobAsk {
   readonly command: string
   readonly cwd?: string | undefined
   readonly note: string
-  readonly heavy?: boolean | undefined
   readonly timeoutSeconds?: number | undefined
 }
 
@@ -397,7 +397,7 @@ export const jobOf = (ask: JobAsk, place: Place): Job | WakeRejected => {
     setAt: place.now,
     command: ask.command,
     cwd: ask.cwd ?? place.directory,
-    heavy: ask.heavy ?? false,
+    heavy: false,
     timeoutSeconds: timeout,
     dripped: 0,
     drippedAt: place.now,
@@ -712,7 +712,6 @@ export const SetAsk = Schema.Union([
       command: Schema.String,
       cwd: Schema.optional(Schema.String),
       note: Schema.String,
-      heavy: Schema.optional(Schema.Boolean),
       timeoutSeconds: Schema.optional(Schema.Number),
     }),
   }),
