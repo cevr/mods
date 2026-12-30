@@ -5,12 +5,16 @@
 // tests/ (`bun test` over the test roots; the acceptance tests in tests/ are `bun run accept`), then the repo laws.
 // No leg sees ANTHROPIC_BASE_URL, so no test asks a model.
 //
-// `--merge <base>` is a land's merge check (`rift.mergeCheck`): the link, then the legs scripts/merge-check.ts names
+// `--merge <base>` is the check of a merge queue's one run (`rift.mergeCheck`, mods/orchestrate/MergeQueue.tla): what it
+// passes is installable as it stands, and nothing verifies after it. The link, then the legs scripts/merge-check.ts names
 // over the paths changed since <base>: lint, debt and typecheck of what changed, the TLA+ specs it affects (5 s in all), the timed-wait ratchet,
-// and only the tests the change affects (`--tests`). No repo law runs there. After the land, scripts/post-land.ts runs `--deep`: every test outside
-// tests/ and every law, where a red is reported, not a block, and its failed files are kept by commit (GATE_HEALTH_DIR).
+// the tests the change affects (`--tests`), then every other test outside tests/ and every law (`--deep`, its failed files
+// kept by commit in GATE_HEALTH_DIR), the acceptance the change reaches and every acceptance file still owed, and, when
+// an installed file changed, the install rehearsal and the kept scenarios on the built pair. Last, the units' own laws,
+// which the runner names in RIFT_LAND_LINES. Each is one line of the result in RIFT_LAND_RESULT (scripts/merge-run-lines.ts),
+// a red one with the changed paths it reads (`blame`), by which the runner finds the unit it is laid to.
 //
-// The merge check's selection rule: a test runs when the change touches a file it reads. It reads what it imports
+// The selection rule of the affected tests, which run first: a test runs when the change touches a file it reads. It reads what it imports
 // (`bun test --changed=<base>` follows those, and scripts/reach.ts `loadReach` too, through @dotfiles/* exports), what
 // it loads by path (a file its code names, and the entries of each plugin folder it names, as the simulated TUI loads
 // `cmd/prime`), what its `@reads` globs name, and, by the package rule (`packageAffected`), every file of a package its
@@ -27,19 +31,22 @@
 //
 // Usage: bun scripts/gate.ts
 //        bun scripts/gate.ts --merge <base> [--dry-run]   (--dry-run prints each step it would start, runs nothing)
-//        bun scripts/gate.ts --tests <base> [test file …]  (`bun test --changed=<base>` over the roots, then the files)
+//        bun scripts/gate.ts [--reports <dir>] --tests <base> [test file …]  (`bun test --changed=<base>` over the roots, then the files)
 //        bun scripts/gate.ts --laws   (the repo laws)
-//        bun scripts/gate.ts --deep   (every test outside tests/, then the laws)
+//        bun scripts/gate.ts --deep [--reports <dir>]   (every test outside tests/, less those `--tests` reported in <dir>, then the laws)
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import path from "node:path"
 import { $ } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Effect, Layer, Option } from "effect"
+import { Array as Arr, Effect, FileSystem, Layer, Option, Schema } from "effect"
+import { decodeDeepReport } from "./accept-ledger.ts"
 import { hostLocks, ledgerLayer, scriptReceipt } from "../mods/work/process/landing.ts"
 import bunfig from "../bunfig.toml"
-import { affected, baseNote, decodeHealth, encodeHealth, failedFiles, landRuns, mergeLegs, ROOTS, type LegSpec, type Repo } from "./merge-check.ts"
+import { affected, baseNote, decodeHealth, drivenBy, encodeHealth, failedFiles, INSTALL, installed, landRuns, MANIFEST, mergeLegs, readBy, reportedFiles, REPORTS, ROOTS, SERIAL, type LegSpec, type Repo } from "./merge-check.ts"
+import { clearResult, lawLegs, LINES_ENV, printedLines, type Ran, RESULT_ENV, unitLaws, writeResult } from "./merge-run-lines.ts"
 import * as Reach from "./reach.ts"
+import { acceptReach, testReadInputs } from "./read-inputs.ts"
 import { readsOf } from "./read-declarations.ts"
 import { ENV as CALIBRATION } from "../sim/calibration.ts"
 import { checkCommand, projects, root as ROOT } from "./typecheck.ts"
@@ -63,43 +70,43 @@ export const FIXTURE = "testbeds/gamut/fixture/**"
 /** The law files, from the repository's root. */
 export const LAWS: ReadonlyArray<string> = bunfig.test.pathIgnorePatterns.filter((pattern: string) => pattern !== FIXTURE)
 
-/** The environment every leg runs in: without ANTHROPIC_BASE_URL. */
+/** The environment every leg runs in: without ANTHROPIC_BASE_URL, and without the run's own files, which a test that runs a merge check would write over. */
 const legEnv = () => {
   const env = { ...ENV }
-  delete env.ANTHROPIC_BASE_URL
+  for (const name of ["ANTHROPIC_BASE_URL", LINES_ENV, RESULT_ENV]) delete env[name]
   return env
 }
 
 /** Runs `argv` in ROOT with this process's output; answers its exit code. */
 const inherit = (argv: ReadonlyArray<string>) => Bun.spawnSync([...argv], { cwd: ROOT, env: legEnv(), stdout: "inherit", stderr: "inherit" }).exitCode
 
-interface Leg {
-  readonly name: string
+/** A leg as it ended. */
+export interface Leg extends LegSpec {
   readonly ok: boolean
+  readonly exit: number
   readonly output: string
-  readonly time: string
-  readonly note: string
+  readonly seconds: number
 }
 
-type Runner = (leg: LegSpec) => Leg | Promise<Leg>
+export type Runner = (leg: LegSpec) => Leg | Promise<Leg>
 
 /** Runs a leg in ROOT, capturing its output. */
 const run: Runner = (leg) => {
   const from = now()
   const child = Bun.spawn([...leg.argv], { cwd: ROOT, env: legEnv(), stdout: "pipe", stderr: "pipe" })
   return Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]).then(([out, err, code]) => ({
-    name: leg.name,
+    ...leg,
     ok: code === 0,
+    exit: code,
     output: `${out}${err}`,
-    time: elapsed(from),
-    note: leg.note,
+    seconds: (now() - from) / 1000,
   }))
 }
 
 /** `--dry-run`'s runner: it prints the leg (`step <name>: <command>`) and answers it passed. */
 const printed: Runner = (leg) => {
   say(`step ${leg.name}: ${leg.argv.join(" ")}`)
-  return { name: leg.name, ok: true, output: "", time: "0.00s", note: leg.note }
+  return { ...leg, ok: true, exit: 0, output: "", seconds: 0 }
 }
 
 const mark = (leg: Leg) => ["✗", "✓"][Number(leg.ok)]
@@ -109,7 +116,7 @@ const noted = (leg: Leg) => [` (${leg.note})`, ""][Number(leg.note === "")]
 const summary = (name: string, started: number, legs: ReadonlyArray<Leg>): number => {
   for (const leg of legs.filter((each) => !each.ok)) warn(`\n── ${leg.name} failed ──\n${leg.output.trimEnd()}\n`)
   const ok = legs.every((leg) => leg.ok)
-  say(`${legs.map((leg) => `${mark(leg)} ${leg.name} ${leg.time}${noted(leg)}`).join("  ·  ")}\n${name} ${ok ? "green" : "red"} in ${elapsed(started)}`)
+  say(`${legs.map((leg) => `${mark(leg)} ${leg.name} ${leg.seconds.toFixed(2)}s${noted(leg)}`).join("  ·  ")}\n${name} ${ok ? "green" : "red"} in ${elapsed(started)}`)
   return ok ? 0 : 1
 }
 
@@ -128,21 +135,22 @@ const handOff = (leg: Leg): Leg => {
   return leg
 }
 
-/** The link, the calibration alone, then the checks at once, then the test legs one after another; answers the exit code. */
-const linked = async (name: string, runner: Runner, checks: ReadonlyArray<LegSpec>, tests: ReadonlyArray<LegSpec>): Promise<number> => {
-  const started = now()
+/** The link, the calibration alone, then the checks at once, then the other legs one after another, less those whose `needs` is red; answers each leg run. */
+export const linked = async (runner: Runner, checks: ReadonlyArray<LegSpec>, tests: ReadonlyArray<LegSpec>): Promise<ReadonlyArray<Leg>> => {
   const link = await runner({ name: "link", argv: [bun, "scripts/link-fork.ts"], note: "" })
-  if (!link.ok) return summary(name, started, [link])
+  if (!link.ok) return [link]
   const legs: Array<Leg> = []
   for (const batch of [[CALIBRATION_LEG], checks]) legs.push(...(await Promise.all(batch.map(runner))).map(handOff))
-  for (const leg of tests) legs.push(await runner(leg))
-  return summary(name, started, legs)
+  for (const leg of tests) {
+    if (legs.some((ran) => ran.name === leg.needs && !ran.ok)) say(`not run: ${leg.name} (${leg.needs} is red)`)
+    else legs.push(await runner(leg))
+  }
+  return [link, ...legs]
 }
 
 /** The full gate's legs. */
-const gate = () =>
+const gate = (started = now()) =>
   linked(
-    "gate",
     run,
     [
       { name: "lint", argv: [oxlint, "--quiet"], note: "" },
@@ -155,7 +163,7 @@ const gate = () =>
       { name: "tests", argv: [bun, "test", "--parallel=4", "--timeout", "300000", ...ROOTS], note: "every test outside tests/" },
       { name: "laws", argv: [bun, "scripts/gate.ts", "--laws"], note: `${LAWS.length} laws` },
     ],
-  )
+  ).then((legs) => summary("gate", started, legs))
 
 /** The laws' run: the ignore list narrowed to the fixture, so the laws themselves load. */
 const laws = (report: ReadonlyArray<string> = []) =>
@@ -165,17 +173,27 @@ const laws = (report: ReadonlyArray<string> = []) =>
 const healthDir = () => ENV.GATE_HEALTH_DIR || path.join(ENV.XDG_STATE_HOME || path.join(homedir(), ".local/state"), "opencode-gate/health")
 const healthFile = (commit: string) => path.join(healthDir(), `${commit}.json`)
 
+/** The flags that make `bun test` write a junit report at `file`. */
+const junit = (file: string) => ["--reporter=junit", `--reporter-outfile=${file}`]
+/** The files' text, one after another; a missing one is empty. */
+const textOf = (dir: string, names: ReadonlyArray<string>) => names.flatMap((name) => Arr.filter([path.join(dir, name)], (file) => existsSync(file)).map((file) => readFileSync(file, "utf8"))).join("\n")
+
 /**
- * Every test outside tests/, then the laws: what a land leaves to the run after it; non-zero when either fails. Its
- * outcome at HEAD (the failed files, from Bun's junit reports) is kept for the next merge check, whose base it is.
+ * Every test outside tests/, then the laws; non-zero when either fails. With `given` (a merge check's reports folder)
+ * the test files its `--tests` leg reported are not run again, and the reports are left there. The outcome at HEAD (the
+ * failed files, from Bun's junit reports) is kept for the next merge check, whose base it is.
  */
-const deep = () => {
-  const reports = mkdtempSync(path.join(tmpdir(), "gate-deep-"))
-  const junit = (name: string) => ["--reporter=junit", `--reporter-outfile=${path.join(reports, name)}`]
-  const code = Math.max(inherit([bun, "test", "--parallel=4", "--timeout", "300000", ...junit("tests.xml"), ...ROOTS]), laws(junit("laws.xml")))
-  const read = (name: string) => Option.match(Option.liftPredicate(path.join(reports, name), existsSync), { onNone: () => "", onSome: (file) => readFileSync(file, "utf8") })
-  const named = failedFiles(`${read("tests.xml")}\n${read("laws.xml")}`)
-  rmSync(reports, { recursive: true, force: true })
+const deep = (given: Option.Option<string>) => testFiles().then((listed) => {
+  const reports = Option.getOrElse(given, () => mkdtempSync(path.join(tmpdir(), "gate-deep-")))
+  const before = textOf(reports, REPORTS.tests)
+  const ran = new Set(reportedFiles(before))
+  const left = listed.flatMap((file) => Arr.filter([`./${file}`], (named) => !ran.has(file) && ROOTS.some((root) => named.startsWith(`${root}/`))))
+  const rest = Arr.match([...ran], { onEmpty: () => ROOTS, onNonEmpty: () => left })
+  const [forTests, forLaws] = REPORTS.deep.map((name) => junit(path.join(reports, name)))
+  const tested = Arr.match(rest, { onEmpty: () => 0, onNonEmpty: (some) => inherit([bun, "test", "--parallel=4", "--timeout", "300000", ...forTests!, ...some]) })
+  const code = Math.max(tested, laws(forLaws))
+  const named = failedFiles(`${before}\n${textOf(reports, REPORTS.deep)}`)
+  if (Option.isNone(given)) rmSync(reports, { recursive: true, force: true })
   // A red run whose report names no file (a worker that died) is still red.
   const failed = [named, [`(deep run exited ${code}, no failing file named)`]][Number(code !== 0 && named.length === 0)]!
   return $`git rev-parse HEAD`.cwd(ROOT).quiet().text().then((out) => {
@@ -184,7 +202,7 @@ const deep = () => {
     writeFileSync(healthFile(commit), `${encodeHealth({ commit, failed })}\n`)
     return code
   })
-}
+})
 
 /** The latest deep run's outcome at `base` or one of its last 200 ancestors, with how many commits back it is. */
 const baseHealth = (base: string) =>
@@ -196,22 +214,29 @@ const baseHealth = (base: string) =>
     )
   })
 
-/** The merge check's tests: both runs, one after the other; non-zero when either fails. */
-const tests = (base: string, files: ReadonlyArray<string>) => Math.max(0, ...landRuns(bun, base, files).map(inherit))
+/** The merge check's tests: both runs, one after the other, each reported in `reports` when given; non-zero when either fails. */
+const tests = (base: string, files: ReadonlyArray<string>, reports: Option.Option<string>) =>
+  Math.max(0, ...landRuns(bun, base, files).map(([program = bun, word = "test", ...flags], at) => inherit([program, word, ...Option.match(reports, { onNone: () => [], onSome: (dir) => junit(path.join(dir, REPORTS.tests[at]!)) }), ...flags])))
 
 const isTest = (file: string) => /\.test\.tsx?$/.test(file) && !file.startsWith("tests/") && !file.startsWith("testbeds/gamut/fixture/")
+
+/** The test files past tests/, the laws and the fixture. */
+const testFiles = () => {
+  const lawSet = new Set(LAWS)
+  return $`git ls-files -co --exclude-standard`.cwd(ROOT).quiet().text().then((out) => out.split("\n").filter((file) => isTest(file) && !lawSet.has(file) && existsSync(path.join(ROOT, file))))
+}
 
 /** The repository as the merge check reads it: its packages, its test files past tests/ and the laws, their `@reads`. */
 export const repoOf = () =>
   Effect.runPromise(packagesOf(ROOT).pipe(Effect.provide(BunServices.layer))).then((packages) =>
-    $`git ls-files -co --exclude-standard`.cwd(ROOT).quiet().text().then((out) => Reach.load().then((workspace): Repo => {
+    testFiles().then((listed) => Reach.load().then((workspace): Repo => {
     const lawSet = new Set(LAWS)
-    const listed = out.split("\n").filter((file) => isTest(file) && !lawSet.has(file) && existsSync(path.join(ROOT, file)))
     const reads = new Map(listed.map((file) => [file, readsOf(readFileSync(path.join(ROOT, file), "utf8"))]))
     // What each acceptance test's imports reach, as `--changed` reads the other tests' (scripts/reach.ts).
     const known = new Set(workspace.files)
     // What each test loads, file by file (scripts/reach.ts `loadReach`), shared across the tests and read once each.
     const memo = new Map<string, ReadonlyArray<string>>()
+    const driven = new Map<string, ReadonlyArray<string>>()
     const loaded = new Map<string, ReadonlySet<string>>()
     const loads = (file: string) => Option.getOrElse(Option.fromUndefinedOr(loaded.get(file)), () => {
       const reached = Reach.loadReach(workspace, file, memo, known)
@@ -221,10 +246,13 @@ export const repoOf = () =>
     return {
       packages,
       tests: listed,
-      reads: (file) => Option.getOrElse(Option.fromUndefinedOr(reads.get(file)), () => []),
+      // A law is in no selection, but a red one is laid to what it reads.
+      reads: (file) => Option.getOrElse(Option.fromUndefinedOr(reads.get(file)), () => Arr.filter([file], () => lawSet.has(file)).flatMap((law) => readsOf(readFileSync(path.join(ROOT, law), "utf8")))),
       loads,
       accepts: Reach.acceptanceTests(workspace),
       reaches: (accept) => Reach.importReach(workspace, accept, known),
+      drives: (accept, file) => testReadInputs(workspace, accept).has(file) || acceptReach(workspace, accept, driven).has(file),
+      stages: Reach.importReach(workspace, "scripts/daily.ts", known),
     }
   })))
 
@@ -232,44 +260,159 @@ export const repoOf = () =>
 const changesSince = (base: string) =>
   $`git diff --name-only --no-renames ${base} HEAD --`.cwd(ROOT).quiet().text().then((out) => out.split("\n").filter(Boolean))
 
-/** A land's merge check: the link, then lint, debt and types at once, then the affected tests. */
-const mergeCheck = (base: string, runner: Runner) =>
-  changesSince(base).then((changed) =>
-    baseHealth(base).then((health) => repoOf().then((repo) => {
-      const legs = mergeLegs(base, changed, repo, {
-        bun,
-        oxlint,
-        typecheck: checkCommand,
-        projects: [".", ...projects()],
-        exists: (file) => existsSync(path.join(ROOT, file)),
-      })
-      // The TLA+ specs the change affects (scripts/spec.ts): exhaustive, in the same budget as a law.
-      const specs = { name: "specs", argv: [bun, "scripts/spec.ts", "--changed", `${base}..HEAD`, "--budget", String(SPEC_BUDGET_MS)], note: "the specs the change affects" }
-      // The timed-wait ratchet (scripts/no-wait.ts): whole-repo, a count per file against its budget, under a second.
-      const waits = { name: "waits", argv: [bun, "scripts/no-wait.ts", "--check"], note: "timed waits in scenarios/ and tests/" }
-      // The base's own reds on the selection, from the deep run after its land: a red the change did not make is the base's.
-      const said = baseNote(base, health, affected(repo, changed))
-      say(said)
-      const tests = legs.filter((leg) => leg.name === "tests").map((leg) => ({ ...leg, note: `${leg.note}; ${said}` }))
-      return linked("merge check", runner, [...legs.filter((leg) => leg.name !== "tests"), specs, waits], tests)
+/** oxlint's own report, as far as the blame reads it. */
+const Linted = Schema.fromJsonString(Schema.Struct({ diagnostics: Schema.Array(Schema.Struct({ filename: Schema.String })) }))
+const Verdicts = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Boolean))
+/** A compiler error's line, its file first: the compiler has no other report. */
+const COMPILED = /^(\S[^\n(]*\.tsx?)\(\d+,\d+\): error /gm
+
+/** The paths of `changed` a kept scenario of `names` reads: what it covers or imports, and the whole install for one every run picks. */
+const scenarioReads = Effect.fn("Gate.scenarioReads")(function* (repo: Repo, changed: ReadonlyArray<string>, names: ReadonlyArray<string>) {
+  const { KEPT } = yield* Effect.promise(() => import("../scenarios/kept/index.ts"))
+  const { scenarioFiles } = yield* Effect.promise(() => import("../scenarios/runner/impact.ts"))
+  const { pick } = yield* Effect.promise(() => import("../scenarios/runner/scenario.ts"))
+  const failed = KEPT.filter((each) => names.includes(each.name))
+  const reaches = yield* scenarioFiles(names)
+  const covered = failed.map((each) => ({ ...each, always: false }))
+  const whole = failed.some((each) => each.always)
+  return changed.filter((file) => (whole && installed(repo, file)) || pick(covered, [], Option.some([file]), reaches).length > 0)
+})
+
+/** The paths of `changed` that a TLA+ spec reads: its own files, its package's, or what its `@reads` name. */
+const specReads = Effect.fn("Gate.specReads")(function* (repo: Repo, changed: ReadonlyArray<string>) {
+  const { affectedSpecs, specsOf } = yield* Effect.promise(() => import("./spec.ts"))
+  const { files } = yield* Effect.promise(() => Reach.load())
+  const fs = yield* FileSystem.FileSystem
+  const specs = specsOf(files)
+  const texts = new Map(yield* Effect.forEach(specs, (spec) => Effect.map(fs.readFileString(path.join(ROOT, spec.tla)), (text) => [spec.tla, text] as const)))
+  return changed.filter((file) => affectedSpecs(specs, [file], repo.packages, (spec) => texts.get(spec.tla) ?? "").length > 0)
+})
+
+/**
+ * The changed paths a red leg reads, from what it reported in `reports`: a test leg's are those its failed files read,
+ * lint's the files with a finding, the types' what the files with an error load, the scenarios' what the failed ones
+ * cover. A test leg that names no failed file, or one that reads no changed path, names none: it is nobody's.
+ * Any other leg that names nothing finer is laid to all it reads, and a unit's law to no path: it is its unit's.
+ */
+export const blame = Effect.fn("Gate.blame")(function* (leg: Leg, changed: ReadonlyArray<string>, repo: Repo, reports: string) {
+  const fs = yield* FileSystem.FileSystem
+  const text = (name: string) => fs.readFileString(path.join(reports, name)).pipe(Effect.orElseSucceed(() => ""))
+  const among = (paths: ReadonlyArray<string>) => changed.filter((file) => paths.includes(file))
+  const all = leg.reads ?? []
+  const orAll = (paths: ReadonlyArray<string>) => Arr.match(among(paths), { onEmpty: () => all, onNonEmpty: (some) => some })
+  const reads = (test: string) => Option.match(Arr.findFirst(repo.accepts, (accept) => accept === test), { onNone: () => readBy(repo, changed, test), onSome: (accept) => drivenBy(repo, changed, accept) })
+  const tested = (names: ReadonlyArray<string>) => Effect.map(Effect.forEach(names, text), (xmls) => among(failedFiles(xmls.join("\n")).flatMap(reads)))
+  const accepted = (name: string) =>
+    Effect.map(text(name), (json) => among(Option.toArray(decodeDeepReport(json)).flatMap((report) => report.files.filter((file) => file.status === "failed").flatMap((file) => reads(file.file)))))
+  const named = {
+    lint: () =>
+      Effect.map(Effect.promise(() => $`${[...leg.argv]} --format json`.cwd(ROOT).quiet().nothrow().text()), (json) =>
+        orAll(Option.toArray(Schema.decodeUnknownOption(Linted)(json)).flatMap((read) => read.diagnostics.map((each) => path.relative(ROOT, path.resolve(ROOT, each.filename))))),
+      ),
+    types: () =>
+      Effect.sync(() => {
+        const errors = [...new Set([...Bun.stripANSI(leg.output).matchAll(COMPILED)].map((match) => path.relative(ROOT, path.resolve(ROOT, String(match[1])))))]
+        const loaded = changed.filter((file) => errors.some((error) => error === file || repo.loads(error).has(file)))
+        return Arr.match(loaded, { onEmpty: () => all, onNonEmpty: (some) => among([...some, ...all.filter((file) => MANIFEST.test(file))]) })
+      }),
+    specs: () => specReads(repo, changed),
+    tests: () => tested(REPORTS.tests),
+    deep: () => tested(REPORTS.deep),
+    accept: () => accepted(REPORTS.accept),
+    owed: () => accepted(REPORTS.owed),
+    scenarios: () =>
+      Effect.flatMap(text(`${REPORTS.scenarios}/verdicts.json`), (json) => {
+        const failed = Option.toArray(Schema.decodeUnknownOption(Verdicts)(json)).flatMap((verdicts) => Object.keys(verdicts).filter((name) => !verdicts[name]))
+        return Effect.map(scenarioReads(repo, changed, failed), orAll)
+      }),
+  }
+  return yield* Option.match(Arr.findFirst(Object.entries(named), ([name]) => name === leg.name), { onNone: () => Effect.succeed(all), onSome: ([, read]) => read() })
+})
+
+/** The lines of the legs a run ran: each red one with the changed paths it is laid to. */
+export const ranLines = (legs: ReadonlyArray<Leg>, changed: ReadonlyArray<string>, repo: Repo, reports: string) =>
+  Effect.forEach(legs, (leg) =>
+    Effect.map(Effect.when(blame(leg, changed, repo, reports), Effect.succeed(!leg.ok)), (paths): Ran => ({
+      name: leg.name,
+      exit: leg.exit,
+      seconds: leg.seconds,
+      units: leg.units ?? [],
+      paths: Option.getOrElse(paths, () => []),
+      output: leg.output,
     })),
   )
+
+/** The merge check's legs, in the order they run: the checks that run at once, then the others one after another. */
+export const mergePlan = (base: string, legs: ReadonlyArray<LegSpec>, changed: ReadonlyArray<string>, unitLegs: ReadonlyArray<LegSpec>, reports: Option.Option<string>) => {
+  const reported = (flag: string, name: string) => Option.match(reports, { onNone: () => [], onSome: (dir) => [flag, path.join(dir, name)] })
+  // The TLA+ specs the change affects (scripts/spec.ts): exhaustive, in the same budget as a law.
+  const specs = { name: "specs", argv: [bun, "scripts/spec.ts", "--changed", `${base}..HEAD`, "--budget", String(SPEC_BUDGET_MS)], note: "the specs the change affects" }
+  // The timed-wait ratchet (scripts/no-wait.ts): whole-repo, a count per file against its budget, under a second.
+  const waits = { name: "waits", argv: [bun, "scripts/no-wait.ts", "--check"], note: "timed waits in scenarios/ and tests/", reads: changed.filter((file) => /^(?:scenarios|tests)\/|^scripts\/no-wait\./.test(file)) }
+  const deepLeg = { name: "deep", argv: [bun, "scripts/gate.ts", "--deep", ...reported("--reports", "")], note: "every other test outside tests/, and the laws" }
+  // Every due acceptance file, those that bound a time too: no later run takes what this one leaves.
+  const owed = { name: "owed", argv: [bun, "scripts/accept.ts", "--owed", "--settled", "--strict", ...reported("--json", REPORTS.owed)], note: "every acceptance file still due" }
+  const serial = SERIAL.map((name) => legs.filter((leg) => leg.name === name))
+  const [selected = [], accept = [], ...pair] = serial
+  return { checks: [...legs.filter((leg) => !SERIAL.includes(leg.name)), specs, waits], serial: [...selected, deepLeg, ...accept, owed, ...pair.flat(), ...unitLegs] }
+}
+
+/** A merge queue's check of HEAD over `base`; `dry` prints each step, runs nothing and writes no result. */
+const mergeCheck = Effect.fn("Gate.mergeCheck")(function* (base: string, dry: boolean) {
+  const fs = yield* FileSystem.FileSystem
+  const started = now()
+  const result = Option.filter(Option.fromUndefinedOr(ENV[RESULT_ENV]), () => !dry)
+  yield* Effect.forEach(Option.toArray(result), clearResult, { discard: true })
+  const ofUnits = yield* unitLaws(Option.fromUndefinedOr(ENV[LINES_ENV]))
+  const head = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(ROOT).quiet().text())).trim()
+  const changed = yield* Effect.promise(() => changesSince(base))
+  const health = yield* Effect.promise(() => baseHealth(base))
+  const repo = yield* Effect.promise(repoOf)
+  // Short, under the temp dir: a scenario's servers put sockets under it.
+  const reports = yield* fs.makeTempDirectoryScoped({ prefix: "merge-" })
+  const shown = Option.liftPredicate(reports, () => !dry)
+  const legs = mergeLegs(base, changed, repo, {
+    bun,
+    oxlint,
+    typecheck: checkCommand,
+    projects: [".", ...projects()],
+    exists: (file) => existsSync(path.join(ROOT, file)),
+    ...Option.match(Option.fromUndefinedOr(ENV.OPENCODE_DEV), { onNone: () => ({}), onSome: (fork) => ({ fork }) }),
+    ...Option.match(shown, { onNone: () => ({}), onSome: (dir) => ({ reports: dir }) }),
+  })
+  // The base's own reds on the selection, from the deep run at it: a red the change did not make is the base's.
+  const said = baseNote(base, health, affected(repo, changed))
+  say(said)
+  const noted = legs.map((leg) => ({ ...leg, note: [leg.note, ...Arr.filter([said], () => leg.name === "tests")].join("; ") }))
+  const rehearsed = Option.liftPredicate(INSTALL, (name) => legs.some((leg) => leg.name === name))
+  const plan = mergePlan(base, noted, changed, lawLegs(ofUnits, rehearsed), shown)
+  const ran = yield* Effect.promise(() => linked([run, printed][Number(dry)]!, plan.checks, plan.serial))
+  const lines = yield* ranLines(ran, changed, repo, reports)
+  const code = summary("merge check", started, ran)
+  if (dry) return code
+  for (const line of printedLines(lines)) say(line)
+  yield* Effect.forEach(Option.toArray(result), (file) => writeResult(file, head, lines), { discard: true })
+  return code
+}, Effect.scoped)
 
 /** The full gate: by hand, its `round` receipt written; under a land (RIFT_LAND_CHECK set), the land writes its own. */
 const fullGate = () =>
   Option.match(Option.fromUndefinedOr(ENV.RIFT_LAND_CHECK), {
-    onSome: gate,
-    onNone: () => scriptReceipt(ROOT, "round", "bun run gate", gate, (code) => code, { callsLayer: ledgerLayer(ENV).pipe(Layer.provide(BunServices.layer)) }),
+    onSome: () => gate(),
+    onNone: () => scriptReceipt(ROOT, "round", "bun run gate", () => gate(), (code) => code, { callsLayer: ledgerLayer(ENV).pipe(Layer.provide(BunServices.layer)) }),
   })
 
 /** The word after `flag`, else the default. */
 const after = (flag: string, fallback: string) => [ARGV[ARGV.indexOf(flag) + 1], fallback].find(Boolean)!
 
+/** The merge check's reports folder, when the caller is one. */
+const reportsGiven = () => Option.filter(Option.fromUndefinedOr(ARGV[ARGV.indexOf("--reports") + 1]), () => ARGV.includes("--reports"))
+
 const main = () => {
   if (ARGV.includes("--laws")) return laws()
-  if (ARGV.includes("--deep")) return deep()
-  if (ARGV.includes("--tests")) return tests(after("--tests", "HEAD"), ARGV.slice(ARGV.indexOf("--tests") + 2))
-  if (ARGV.includes("--merge")) return mergeCheck(after("--merge", "HEAD"), [run, printed][Number(ARGV.includes("--dry-run"))]!)
+  if (ARGV.includes("--deep")) return deep(reportsGiven())
+  if (ARGV.includes("--tests")) return tests(after("--tests", "HEAD"), ARGV.slice(ARGV.indexOf("--tests") + 2), reportsGiven())
+  if (ARGV.includes("--merge")) return Effect.runPromise(mergeCheck(after("--merge", "HEAD"), ARGV.includes("--dry-run")).pipe(Effect.provide(BunServices.layer)))
   return hostLocks(ENV).gate(ROOT)(fullGate)
 }
 
