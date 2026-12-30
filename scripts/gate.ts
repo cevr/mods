@@ -61,7 +61,10 @@ const say = console.log
 const warn = (text: string) => process.stderr.write(text)
 const elapsed = (from: number) => `${((now() - from) / 1000).toFixed(2)}s`
 
-/** The spec stage's budget, ms, for every spec it checks together (scripts/spec.ts `--budget`). */
+/**
+ * The spec leg's budget, ms, for every spec it checks together (scripts/spec.ts `--budget`). It is wall time, so the leg
+ * runs alone, first of those that run one after another: beside the typecheck it would time the typecheck too.
+ */
 const SPEC_BUDGET_MS = 5_000
 
 /** The gamut fixture: the one ignored path that is not a law. */
@@ -157,9 +160,9 @@ const gate = (started = now()) =>
       { name: "debt", argv: [bun, "scripts/effect-debt.ts", "--check"], note: "" },
       { name: "waits", argv: [bun, "scripts/no-wait.ts", "--check"], note: "timed waits in scenarios/ and tests/" },
       { name: "types", argv: [...checkCommand(), "--no-pretty"], note: `${projects().length + 1} projects` },
-      { name: "specs", argv: [bun, "scripts/spec.ts", "--all", "--budget", String(SPEC_BUDGET_MS)], note: "every TLA+ spec" },
     ],
     [
+      { name: "specs", argv: [bun, "scripts/spec.ts", "--all", "--budget", String(SPEC_BUDGET_MS)], note: "every TLA+ spec" },
       { name: "tests", argv: [bun, "test", "--parallel=4", "--timeout", "300000", ...ROOTS], note: "every test outside tests/" },
       { name: "laws", argv: [bun, "scripts/gate.ts", "--laws"], note: `${LAWS.length} laws` },
     ],
@@ -354,7 +357,7 @@ export const mergePlan = (base: string, legs: ReadonlyArray<LegSpec>, changed: R
   const owed = { name: "owed", argv: [bun, "scripts/accept.ts", "--owed", "--settled", "--strict", ...reported("--json", REPORTS.owed)], note: "every acceptance file still due" }
   const serial = SERIAL.map((name) => legs.filter((leg) => leg.name === name))
   const [selected = [], accept = [], ...pair] = serial
-  return { checks: [...legs.filter((leg) => !SERIAL.includes(leg.name)), specs, waits], serial: [...selected, deepLeg, ...accept, owed, ...pair.flat(), ...unitLegs] }
+  return { checks: [...legs.filter((leg) => !SERIAL.includes(leg.name)), waits], serial: [specs, ...selected, deepLeg, ...accept, owed, ...pair.flat(), ...unitLegs] }
 }
 
 /** A merge queue's check of HEAD over `base`; `dry` prints each step, runs nothing and writes no result. */

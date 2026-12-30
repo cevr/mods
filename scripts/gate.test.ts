@@ -36,10 +36,10 @@ const scratch = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirecto
 const plan = (laws: ReadonlyArray<LegSpec> = []) =>
   mergePlan("base", mergeLegs("base", CHANGED, repo, { bun: "bun", oxlint: "oxlint", typecheck: () => ["check"], projects: ["."], exists: () => true, fork: "/fork" }), CHANGED, laws, Option.some("/reports"))
 
-test("one run holds every line: what the change selects, what no change selects, the built pair, then the units' laws", () => {
+test("one run holds every line, the specs alone on their budget: what the change selects, what no change selects, the built pair, then the units' laws", () => {
   const { checks, serial } = plan(lawLegs([{ unit: "a", command: "bun test ./a.test.ts" }], Option.some("install")))
-  expect(checks.map((leg) => leg.name)).toEqual(["lint", "debt", "types", "specs", "waits"])
-  expect(serial.map((leg) => leg.name)).toEqual(["tests", "deep", "accept", "owed", "install", "scenarios", "bun test ./a.test.ts"])
+  expect(checks.map((leg) => leg.name)).toEqual(["lint", "debt", "types", "waits"])
+  expect(serial.map((leg) => leg.name)).toEqual(["specs", "tests", "deep", "accept", "owed", "install", "scenarios", "bun test ./a.test.ts"])
   expect(serial.find((leg) => leg.name === "deep")?.argv.slice(1)).toEqual(["scripts/gate.ts", "--deep", "--reports", "/reports"])
   expect(serial.find((leg) => leg.name === "owed")?.argv.slice(1)).toEqual(["scripts/accept.ts", "--owed", "--settled", "--strict", "--json", "/reports/owed.json"])
 })
