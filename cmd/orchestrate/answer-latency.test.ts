@@ -17,7 +17,7 @@ import { makeLogCollector } from "../../mods/log-view/lv2-laws.ts"
 import { entryOf, jsonOf, liveRecordsIn, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import { held, type Held } from "./held-ledger.ts"
-import { answerAfter, type Input, boot, encodeProbe, HAND_BACK, lawFor, ORCHESTRATE, PROBE, putDoc, requestHeadFor, stampOf, suffixOf, WORK } from "./orch-tools-world.ts"
+import { answerAfter, type Input, boot, encodeProbe, HAND_BACK, lawFor, ORCHESTRATE, PROBE, putDoc, recordLaw, requestHeadFor, stampOf, suffixOf, WORK } from "./orch-tools-world.ts"
 
 const REPO = "world"
 
@@ -95,7 +95,8 @@ describe("lane-latency: the orchestrate tool answers without waiting on the ledg
         })
       const implement = (unit: string, path: string) =>
         Effect.gen(function* () {
-          putDoc(run, unit, requestName(1), `Head: ${requestHeadFor(unit, 1)}\nLaw: ${lawFor(unit)}\n`, stampOf(run))
+          putDoc(run, unit, requestName(1), `Head: ${requestHeadFor(unit, 1)}\n`, stampOf(run))
+          recordLaw(run, unit, 1, lawFor(unit), stampOf(run))
           const started = yield* ask({ agent: "implementor", step: { run: "repository", unit: unit, round: 1 }, description: laneNote(path), prompt: `${HAND_BACK} implementor ${unit} r1: ready ${requestName(1)}`, background: true }, "subagent")
           expect(started.error).toBe(false)
           yield* run.world.until(quiet, 60_000)

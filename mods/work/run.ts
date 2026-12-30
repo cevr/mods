@@ -97,7 +97,7 @@ export const falloutOf = (units: ReadonlyArray<Changed>, lines: ReadonlyArray<Ru
 
 /** Each distinct law of `units` with the units whose law it is: the same command is one line. */
 export const lawsOf = (units: ReadonlyArray<RunUnit>): ReadonlyArray<Law> =>
-  Arr.dedupe(units.map((each) => each.law)).map((command) => ({ command, units: units.flatMap((each) => Arr.filter([each.unit], () => each.law === command)) }))
+  Arr.dedupe(units.flatMap((each) => Option.toArray(Option.fromUndefinedOr(each.law)))).map((command) => ({ command, units: units.flatMap((each) => Arr.filter([each.unit], () => each.law === command)) }))
 
 const OWN_LINE = { merge: "merge-check", gate: "gate" } as const
 

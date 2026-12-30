@@ -197,7 +197,8 @@ const bootRealGitSource = Effect.fn("Lv2OrchStaged.bootRealGitSource")(function*
 
   const atMs = Date.parse(PIN)
   for (const u of specs) {
-    RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.some(u.unit), name: requestName(1) }, `Head: ${u.head}\nLaw: ${lawFor(u.unit)}\n`, atMs)
+    RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.some(u.unit), name: requestName(1) }, `Head: ${u.head}\n`, atMs)
+    RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.some(u.unit), name: "hand-back-1" }, JSON.stringify({ round: 1, head: u.head, law: lawFor(u.unit) }), atMs)
   }
 
   return { world, collector }

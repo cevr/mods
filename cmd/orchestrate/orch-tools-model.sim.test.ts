@@ -137,7 +137,7 @@ seeded("A1: lane, implement and land, model-based: a land refuses what nobody ha
       moved(model, unit, "implement", round)
       if (verdict !== "none") moved(model, unit, stateOf(verdict), round)
       const expected = Option.getOrElse(Option.fromUndefinedOr(model.logs.get(unit)), () => ({ state: stateOf(verdict), round }))
-      const answer = yield* implement(run, root(), unit, round, [unit, ...suffixes].join(" "), verdict, expected, `Law: ${lawFor(unit)}\n`)
+      const answer = yield* implement(run, root(), unit, round, [unit, ...suffixes].join(" "), verdict, expected, lawFor(unit))
       checked(answer, false, `implementor ${unit} r${round}`)
     })
 

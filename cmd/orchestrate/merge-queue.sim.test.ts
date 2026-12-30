@@ -15,7 +15,8 @@ import { LedgerStore } from "@dotfiles/opencode-orchestrate/service"
 import * as Tools from "@dotfiles/opencode-orchestrate/tools"
 import type { Merged } from "@dotfiles/opencode-work/land"
 import { lawsOf, must, type Owed } from "../../sim/owed-law.ts"
-import { boot, implement, mergedSince, ORCHESTRATE, putDoc, requestHeadFor, type Run, said, suffixOf, WORK } from "./orch-tools-world.ts"
+import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
+import { batchIn, boot, implement, mergedSince, ORCHESTRATE, putDoc, recorded, recordLaw, recordOf, requestHeadFor, type Run, runHoldingIn, said, suffixOf, WORK } from "./orch-tools-world.ts"
 
 const Merges = Data.taggedEnum<Merged>()
 
@@ -47,7 +48,7 @@ const handedBack = Effect.fn("MergeQueue.handedBack")(function* (run: Run, root:
     lanes.set(unit, suffixOf(laned.text))
     yield* implement(run, root, unit, 1, unit, "ready")
     const command = commandOf(unit)
-    if (Option.isSome(command)) putDoc(run, unit, requestName(1), `Head: ${requestHeadFor(unit, 1)}\nLaw: ${command.value}\n`)
+    if (Option.isSome(command)) recordLaw(run, unit, 1, command.value)
   }
   return lanes
 })
@@ -274,13 +275,62 @@ law("ARestartKeepsTheBatch", "a restart mid-run lands nothing by itself and drop
   }),
 )
 
-law("NoLawNoBatch", "a unit whose request names no law's command joins no batch: the refusal names it and the line it lacks", () =>
+law("NoLawNoBatch", "a hand-back names its unit's law in the call's `law` field: one without it is refused by that name, whatever its request document says, and one with it lands on that line", () =>
   Effect.gen(function* () {
     const { run, root } = yield* host(1)
     yield* handedBack(run, root, ["u1"], () => Option.none())
-    const answer = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["u1"] })
-    yield* must(answer.error && answer.text.includes("u1") && answer.text.includes("Law:"), `the refusal does not ask for the unit's law: ${firstLine(answer.text)}`)
+    const child = run.children(root).at(-1)?.id ?? ""
+    const command = "bun test ./typed.test.ts"
+    putDoc(run, "u1", requestName(1), `Head: ${requestHeadFor("u1", 1)}\nLaw: bun test ./prose.test.ts\n`)
+    const refused = yield* run.probe(root, ORCHESTRATE, { action: "land", units: ["u1"] })
+    yield* must(refused.error && refused.text.includes("u1") && refused.text.includes("`law`"), `the refusal does not ask for the hand-back's law: ${firstLine(refused.text)}`)
     yield* must(run.memory.landing.steps.length === 0, "a unit with no law was run")
+    const call = { unit: "u1", round: 1, head: requestHeadFor("u1", 1) }
+    for (const fields of [call, { ...call, law: " " }, { ...call, law: "true\nfalse" }]) {
+      const bare = yield* run.probe(child, "hand_back", fields)
+      yield* must(bare.error && bare.text.includes("law"), `a hand-back with no command in its law is not refused by the field's name: ${firstLine(bare.text)}`)
+    }
+    const told = yield* run.probe(child, "hand_back", { ...call, law: command })
+    yield* must(!told.error, `the hand-back was refused: ${firstLine(told.text)}`)
+    const batch = batchIn(yield* queued(run, root, ["u1"]))
+    yield* until(run, { u1: "merged r1" }, 5 * MINUTE)
+    yield* recorded(run, batch)
+    const said = recordOf(run, batch)
+    yield* must(said.includes(command) && !said.includes("prose.test.ts"), `the run's lines are not the hand-back's law: ${said}`)
+  }),
+)
+
+law("OlderHandBack", "a unit handed back before the call carried a law lands with no law line of its own, and the run's record says so", () =>
+  Effect.gen(function* () {
+    const { run, root } = yield* host(2)
+    yield* handedBack(run, root, ["u1", "u2"])
+    run.docs.docs.delete(RunDocsTest.keyOf({ run: runHoldingIn(run, "u1"), unit: Option.some("u1"), name: "hand-back-1" }))
+    putDoc(run, "u1", requestName(1), `Head: ${requestHeadFor("u1", 1)}\nLaw: bun test ./prose.test.ts\n`)
+    const batch = batchIn(yield* queued(run, root))
+    yield* until(run, { u1: "merged r1", u2: "merged r1" }, 5 * MINUTE)
+    yield* recorded(run, batch)
+    const said = recordOf(run, batch)
+    yield* must(said.includes("u1: no law line of its own") && !said.includes("u2: no law line") && !said.includes("prose.test.ts"), `the record does not say which unit ran without a law: ${said}`)
+  }),
+)
+
+law("HandBackMoves", "the call moves its unit to verify at its round, and only for a unit's implementor or a root", () =>
+  Effect.gen(function* () {
+    const { run, root } = yield* host(1)
+    yield* run.probe(root, ORCHESTRATE, { action: "lane", unit: "u1" })
+    yield* implement(run, root, "u1", 1, "u1", "none")
+    const child = run.children(root).at(-1)?.id ?? ""
+    const input = { unit: "u1", round: 1, head: requestHeadFor("u1", 1), law: "true" }
+    const unknown = yield* run.probe(child, "hand_back", { ...input, unit: "nobody" })
+    yield* must(unknown.error && unknown.text.includes("nobody"), `a unit no run holds was handed back: ${firstLine(unknown.text)}`)
+    yield* run.probe(root, "subagent", { agent: "worker", description: "looks on", prompt: "Look.", background: true })
+    yield* run.world.until(run.settled, MINUTE)
+    const onlooker = Option.getOrElse(Option.map(Arr.findFirst(run.children(root), (each) => each.id !== child), (each) => each.id), () => "")
+    const foreign = yield* run.probe(onlooker, "hand_back", input)
+    yield* must(foreign.error && foreign.text.includes("only a unit's implementor"), `another agent handed the unit back: ${firstLine(foreign.text)}`)
+    yield* must(!(yield* run.probe(child, "hand_back", input)).error, "its implementor's hand-back was refused")
+    yield* run.world.until(() => stands(run, "u1") === "verify r1", MINUTE)
+    yield* must(stands(run, "u1") === "verify r1", `the hand-back did not move its unit: ${stands(run, "u1")}`)
   }),
 )
 

@@ -26,7 +26,7 @@ import { QUESTIONS } from "@dotfiles/opencode-questions/question"
 import { makeLogCollector } from "../../mods/log-view/lv2-laws.ts"
 import { entryOf, jsonOf, liveRecordsIn, storesObserved } from "../../mods/log-view/lv2b-laws.ts"
 import * as Plugins from "../../sim/plugins.ts"
-import { batchIn, boot, HAND_BACK, lawFor, ORCHESTRATE, putDoc, recorded, requestHeadFor, type Run, stampOf, suffixOf, WORK } from "./orch-tools-world.ts"
+import { batchIn, boot, HAND_BACK, lawFor, ORCHESTRATE, putDoc, recorded, recordLaw, requestHeadFor, type Run, stampOf, suffixOf, WORK } from "./orch-tools-world.ts"
 import { namedRecord, type RecordLayer } from "./server.ts"
 
 const REPO = "world"
@@ -123,7 +123,7 @@ const play = Effect.fn("Lv2bOrchestrate.play")(function* (kind: Kind) {
   yield* checkpoint("hand-back")
   expect((yield* run.probe(root, ORCHESTRATE, { action: "land", units: [UNIT] })).error).toBe(true)
   yield* checkpoint("refused land")
-  putDoc(run, UNIT, requestName(1), `Head: ${requestHeadFor(UNIT, 1)}\nLaw: ${lawFor(UNIT)}\n`, stampOf(run))
+  recordLaw(run, UNIT, 1, lawFor(UNIT), stampOf(run))
   const queued = yield* run.probe(root, ORCHESTRATE, { action: "land", units: [UNIT] })
   expect(queued.error).toBe(false)
   yield* checkpoint("queued")

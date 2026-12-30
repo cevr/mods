@@ -26,7 +26,7 @@ export const QUEUE_DEFAULT: Exclude<QueueOption, false> = { count: 8, windowMs: 
 
 // ── The queue as its document holds it ──
 
-/** A unit in a batch: the round and head it was handed back at, its lane and that lane's base, its law, and the root that queued it. */
+/** A unit in a batch: the round and head it was handed back at, its lane and that lane's base, its law (none for one handed back before `hand_back` carried it), and the root that queued it. */
 export const QueuedUnit = Schema.Struct({
   unit: Schema.String,
   run: Schema.String,
@@ -34,7 +34,7 @@ export const QueuedUnit = Schema.Struct({
   head: Schema.String,
   path: Schema.String,
   source: Schema.String,
-  law: Schema.String,
+  law: Schema.optionalKey(Schema.String),
   root: Schema.String,
   request: Schema.optionalKey(Schema.String),
 })
@@ -149,6 +149,9 @@ const lineText = (line: RanLine): string => `- \`${line.name}\`: ${line.said}`
 
 const VERDICT_OF: Readonly<Record<Outcome["as"], string>> = { landed: "accepted", green: "accepted", fallen: "changes", gone: "gone" }
 
+/** What a run says of a unit handed back before `hand_back` carried its law. */
+export const lawlessRun = (unit: string): string => `${unit}: no law line of its own: it was handed back before \`hand_back\` carried a \`law\`.`
+
 /** The batch's record, `findings-<batch>`: what became of each unit, and every line once with its exit. */
 export const findingsOf = (batch: Batch, verdict: string): string =>
   [
@@ -163,6 +166,7 @@ export const findingsOf = (batch: Batch, verdict: string): string =>
     `## Lines (${batch.lines.length})`,
     "",
     ...Arr.match(batch.lines, { onEmpty: () => ["None: main already held the batch when its run was taken up again, or no unit merged."], onNonEmpty: (lines) => lines.map(lineText) }),
+    ...batch.units.filter((unit) => unit.law === undefined).map((unit) => `- ${lawlessRun(unit.unit)}`),
     "",
   ].join("\n")
 

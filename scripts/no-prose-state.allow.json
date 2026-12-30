@@ -373,12 +373,6 @@
   },
   {
     "file": "mods/orchestrate/tools.ts",
-    "source": "/^[ \\t>*-]*law:[ \\t*]*(?:`([^`\\n]+)`|(.+)$)/im",
-    "why": "reads the unit's law from its request document's `Law:` line: no field of the ledger holds the command, so it is replaced by the `hand_back` tool's `law`",
-    "until": "hand-back"
-  },
-  {
-    "file": "mods/orchestrate/tools.ts",
     "source": "/\\b(pass|issues|accepted|changes|stuck)\\b/i",
     "why": "reads a verdict from a findings document's body: replaced by the verdict of each unit in `hand_back`",
     "until": "batch-rows"

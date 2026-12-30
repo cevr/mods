@@ -438,6 +438,10 @@ export const runHoldingIn = (run: Run, unit: string): string =>
 export const putDoc = (run: Run, unit: string, name: string, body: string, at: number = run.world.now()): void =>
   RunDocsTest.seed(run.docs, { run: runHoldingIn(run, unit), unit: Option.some(unit), name }, body, at)
 
+/** A unit's `hand_back` record of `round`, as the tool writes it, with the command `law`. */
+export const recordLaw = (run: Run, unit: string, round: number, law: string, at?: number): void =>
+  putDoc(run, unit, `hand-back-${round}`, JSON.stringify({ round, head: requestHeadFor(unit, round), law }), at)
+
 /** A document put as the run's `findings-<batch>`, as a verifier that reproduced a bug puts its findings. */
 export const putFindings = (run: Run, batch: { readonly run: string; readonly id: string }, body: string): void =>
   RunDocsTest.seed(run.docs, { run: batch.run, unit: Option.none(), name: batchFindingsName(batch.id) }, body, stampOf(run))
@@ -484,7 +488,7 @@ export const stateOf = (verdict: "ready" | "blocked" | "none"): string =>
 export const promptOf = (verdict: string, plain: string, line: string): string => Match.value(verdict).pipe(Match.when("none", () => plain), Match.orElse(() => `${HAND_BACK} ${line}`))
 
 
-/** The law a unit's request names. */
+/** The law a unit is handed back with. */
 export const lawFor = (unit: string): string => `bun test ./${unit}.test.ts`
 
 /**
@@ -502,9 +506,10 @@ export const implement = Effect.fn("OrchTools.implement")(function* (
   law = "",
 ) {
   // The unit is on the ledger (its lane opened it), and a ready implementor has put its round's request, naming its
-  // Rift's head (and `law`, the line naming its law), before it hands back.
+  // Rift's head, before it hands back; one with a `law` has its `hand_back` record too.
   yield* opened(run, unit)
-  if (verdict === "ready") putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n${law}`)
+  if (verdict === "ready") putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n`)
+  if (verdict === "ready" && law !== "") recordLaw(run, unit, round, law)
   const prompt = promptOf(verdict, "Work on it.", `implementor ${unit} r${round}: ${verdict} ${requestName(round)}`)
   const answer = yield* run.probe(root, "subagent", { agent: "implementor", step: { run: RUN, unit, round }, description, prompt, background: true })
   yield* run.world.until(run.settled, 60_000)
@@ -517,7 +522,7 @@ export const stampOf = (run: Run): number => Math.max(run.world.now(), ...[...ru
 
 /** `unit` implemented and handed back in `round`: what a land queues. */
 export const handBack = (run: Run, root: string, unit: string, round = 1, description = unit) =>
-  implement(run, root, unit, round, description, "ready", { state: "verify", round }, `Law: ${lawFor(unit)}\n`)
+  implement(run, root, unit, round, description, "ready", { state: "verify", round }, lawFor(unit))
 
 /** A batch's record on the ledger once its run ended; empty before. */
 export const recordOf = (run: Run, batch: { readonly id: string }): string =>

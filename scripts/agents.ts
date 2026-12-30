@@ -78,6 +78,7 @@ export const PERMISSIONS = immutable([
   { action: "webfetch", resource: "*", effect: "allow" },
   { action: "websearch", resource: "*", effect: "allow" },
   { action: "principles", resource: "*", effect: "allow" },
+  { action: "hand_back", resource: "*", effect: "allow" },
   { action: "external_directory", resource: "*", effect: "allow" },
   { action: "ask_user_async", resource: "*", effect: "allow" },
   { action: "ask_orchestrator", resource: "*", effect: "allow" },

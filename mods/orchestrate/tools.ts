@@ -480,18 +480,9 @@ export const resolveLand = (input: OrchestrateInput, runs: ReadonlyArray<Run>, l
   return { units, warnings: strays(units) }
 }
 
-/**
- * The command a request names as its unit's law: the line `Law: <command>` (a list mark, bold and backticks aside; words
- * after a command in backticks are not its).
- */
-export const lawCommandOf = (request: string): Option.Option<string> =>
-  Option.flatMap(Option.fromNullishOr(/^[ \t>*-]*law:[ \t*]*(?:`([^`\n]+)`|(.+)$)/im.exec(request)), ([, quoted, said = ""]) =>
-    Option.liftPredicate((quoted ?? said).trim(), (command) => command !== ""),
-  )
-
-/** Units whose newest request names no law: a run could prove nothing of them, so none is queued. */
+/** Units whose hand-back carries no law: a run could prove nothing of them, so none is queued. */
 export const lawlessLine = (units: ReadonlyArray<string>): string =>
-  `orchestrate: not queued, no law: ${units.join(", ")}. Each unit's newest request needs the line \`Law: <command>\`, one command that proves the unit; its implementor adds it (\`orchestrate doc-put\`), then ${landCallOf(units)}.`
+  `orchestrate: not queued, no law: ${units.join(", ")}. A hand-back needs its \`law\` field, the one command that proves the unit: its implementor calls hand_back({ unit, round, head, law }), then ${landCallOf(units)}.`
 
 // ── The answers ──
 

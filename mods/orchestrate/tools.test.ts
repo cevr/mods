@@ -33,7 +33,6 @@ import {
   lanesOf,
   lanesRefusal,
   laneWarnings,
-  lawCommandOf,
   lawlessLine,
   nameRefusal,
   namingWarnings,
@@ -684,10 +683,8 @@ describe("a land", () => {
     expect(resolveLand({ action: "land", units: ["alpha"] }, closed, [alpha], false)).toEqual({ refused: expect.stringContaining("It is closed: nothing of it is left to land.") })
   })
 
-  test("a unit's law is its request's one `Law:` line; a request without one is refused by the unit's name", () => {
-    const command = "bun test ./a.test.ts"
-    for (const line of [`Law: ${command}`, `- Law: \`${command}\` (exit 0)`, `**Law:** ${command}`]) expect(lawCommandOf(`# Unit\n${line}\nHead: abc`)).toEqual(Option.some(command))
-    for (const text of ["Head: abc", "Law:", "The law: is said in words above\n"]) expect(lawCommandOf(text)).toEqual(Option.none())
+  test("a hand-back without its `law` field is refused by the unit's name and the field's", () => {
+    expect(lawlessLine(["alpha"])).toContain("needs its `law` field")
     expect(lawlessLine(["alpha", "beta"])).toContain("not queued, no law: alpha, beta.")
   })
 

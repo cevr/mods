@@ -181,6 +181,7 @@ import * as GitLedgerPlace from "@dotfiles/opencode-orchestrate/git/ledger-place
 import * as MemoryLedgerStore from "@dotfiles/opencode-orchestrate/memory/ledger-store"
 import * as ProcessLedgerStore from "@dotfiles/opencode-orchestrate/process/ledger-store"
 import { footerFor, isHeavy, withFooter } from "@dotfiles/opencode-orchestrate/heavy"
+import * as HandBack from "@dotfiles/opencode-orchestrate/hand-back"
 import * as HeavyHostLive from "@dotfiles/opencode-orchestrate/node/heavy-host"
 import * as GitFleet from "@dotfiles/opencode-orchestrate/git/fleet"
 import * as GitLanes from "@dotfiles/opencode-orchestrate/git/lanes"
@@ -2671,7 +2672,7 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
               sessionID: Option.getOrElse(Option.map(Arr.head(units), (unit) => unit.root), () => ""),
               source,
               batch: batch.name,
-              units: units.map(({ unit, path, head, law }) => ({ unit, path, head, law })),
+              units: units.map(({ unit, path, head, law }) => ({ unit, path, head, ...Option.match(Option.fromUndefinedOr(law), { onNone: () => ({}), onSome: (command) => ({ law: command }) }) })),
               ...Bool.match(apart, { onTrue: () => ({ apart }), onFalse: () => ({}) }),
             }),
           ).pipe(
@@ -2707,26 +2708,31 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
           )
         })
 
-      /** A unit to queue, as its lane, the run tables and its newest request say it: its law none when that request names none. */
+      /** A unit to queue, as its lane, the run tables and its hand-back's record say it: none when that record has no law. One with no record was handed back before there was one, and is queued with no law. */
       const queuedUnitOf = (sessionID: string, { unit, lane }: Tools.LandLane, repos: Repos.Repositories, tables: ReadonlyArray<RunTable>) =>
         Effect.gen(function* () {
           const run = Option.getOrElse(yield* runOf(unit, tables), () => REPOSITORY_RUN)
           const request = (yield* runDocs.unit(run, unit)).request
-          const body = yield* Option.match(request, { onNone: () => Effect.succeedNone, onSome: ({ name }) => runDocs.get({ run, unit: Option.some(unit), name }) })
-          const round = Option.getOrElse(Option.orElse(Tools.roundIn(unit, tables), () => Option.map(request, (each) => each.round)), () => 1)
+          const held = Tools.roundIn(unit, tables)
+          const round = Option.getOrElse(Option.orElse(held, () => Option.map(request, (each) => each.round)), () => 1)
+          const key = HandBack.handBackKey(run, unit, round)
+          const record = yield* runDocs.get(key).pipe(Effect.flatMap((body) => HandBack.handBackIn(key, body)))
+          const law = Option.flatMap(record, (each) => Option.fromUndefinedOr(each.law))
+          // A unit a run table holds came here at `verify`; one no table holds was never handed back.
+          const before = Option.isNone(record) && Option.isSome(held)
           const source = Option.match(Repos.repositoryOf(repos, lane.path), { onNone: () => repos.home.source, onSome: (listing) => listing.source })
-          const moved = Option.filter(Option.flatMap(request, (each) => each.head), (head) => !Tools.headMatches(head, lane.head))
+          const moved = Option.filter(Option.orElse(Option.flatMap(record, (each) => Option.fromUndefinedOr(each.head)), () => Option.flatMap(request, (each) => each.head)), (head) => !Tools.headMatches(head, lane.head))
           return {
             unit,
-            warnings: Option.toArray(Option.map(moved, (head) => `orchestrate: warning: ${unit}'s request names head ${head.slice(0, 7)}, and its lane is at ${lane.head.slice(0, 7)}: the lane's head is queued.`)),
-            queued: Option.map(Option.flatMap(body, Tools.lawCommandOf), (law): MergeQueue.QueuedUnit => ({
+            warnings: [...Arr.filter([`orchestrate: ${MergeQueue.lawlessRun(unit)}`], () => before), ...Option.toArray(Option.map(moved, (head) => `orchestrate: warning: ${unit}'s hand-back names head ${head.slice(0, 7)}, and its lane is at ${lane.head.slice(0, 7)}: the lane's head is queued.`))],
+            queued: Option.map(Option.liftPredicate(unit, () => before || Option.isSome(law)), (): MergeQueue.QueuedUnit => ({
               unit,
               run,
               round,
               head: lane.head,
               path: lane.path,
               source,
-              law,
+              ...Option.match(law, { onNone: () => ({}), onSome: (command) => ({ law: command }) }),
               root: sessionID,
               ...Option.match(request, { onNone: () => ({}), onSome: ({ name }) => ({ request: name }) }),
             })),
@@ -3007,6 +3013,21 @@ export const withTaskFork = (forkTask: ForkTask) => <R = never, L = never, D = n
                 metadata: withRecords({ action: input.action, ...answered.pushed }, emitted),
               }
             }),
+        }),
+      )
+
+      // The `hand_back` tool (mods/orchestrate/hand-back.ts): an implementor's ready unit, as fields.
+      yield* ctx.tool.transform((editor) =>
+        editor.add({
+          name: HandBack.HAND_BACK,
+          description: HandBack.HAND_BACK_DESCRIPTION,
+          input: HandBack.HandBackInput,
+          options: { codemode: false },
+          execute: (input, context) =>
+            orchestrate.handBackCall({ ...input, sessionID: context.sessionID }).pipe(
+              Effect.catchTag("HandBackRefused", (refused) => failWith(refused.message)),
+              Effect.as({ content: [{ type: "text" as const, text: HandBack.handedBackAnswer(input) }], metadata: { unit: input.unit, round: input.round } }),
+            ),
         }),
       )
 

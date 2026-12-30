@@ -11,7 +11,8 @@ import { Array as Arr, Clock, Config, Effect, FileSystem, Option, Order, Predica
 import { laneNote } from "../../mods/orchestrate/tools.ts"
 import { REPOSITORY_RUN } from "../../mods/orchestrate/record.ts"
 import { ORCHESTRATOR } from "../../mods/orchestrate/role.ts"
-import { requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
+import { encodeHandBack } from "../../mods/orchestrate/hand-back.ts"
+import { handBackName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
 import { foldStores } from "../../mods/log-view/stores-fold.ts"
 import { LEDGER_BINARY, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
 import { cell, context, lettered, printed, quote, session, settled, until } from "../runner/drive.ts"
@@ -143,7 +144,9 @@ const implement = (m: Machine, lanes: ReadonlyArray<readonly [string, string]>) 
       yield* fs.writeFileString(`${path}/${unit}-r1.txt`, `${unit} r1\n`).pipe(Effect.orDie)
       yield* m.git(path, ["add", "-A"])
       yield* m.git(path, ["commit", "-qm", `feat: ${unit} r1`])
-      yield* unitDocPut(m, unit, requestName(1), `Head: ${yield* m.git(path, ["rev-parse", "HEAD"])}\nLaw: test -f ${unit}-r1.txt\n`)
+      const head = yield* m.git(path, ["rev-parse", "HEAD"])
+      yield* unitDocPut(m, unit, requestName(1), `Head: ${head}\n`)
+      yield* unitDocPut(m, unit, handBackName(1), encodeHandBack({ round: 1, head, law: `test -f ${unit}-r1.txt` }))
       children.push(yield* startHeld(m, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit, round: 1 }, `round 1 ${laneNote(path)}`, `${unit}-i1`, `implementor ${unit} r1: ready ${requestName(1)}`))
     }
     for (const [unit] of lanes) yield* m.gate.open(`${unit}-i1`)

@@ -36,6 +36,7 @@ import {
   HAND_BACK,
   ORCHESTRATE,
   putDoc,
+  recordLaw,
   recorded,
   requestHeadFor,
   stampOf,
@@ -298,7 +299,7 @@ seeded(
       )
       expect(refusedLand.error).toBe(true)
 
-      putDoc(run, unitName, requestName(1), `Head: ${h1}\nLaw: ${lawFor(unitName)}\n`, stampOf(run))
+      recordLaw(run, unitName, 1, lawFor(unitName), stampOf(run))
       const queued = yield* run.probe(root, ORCHESTRATE, { action: "land", units: [unitName] })
       expect(queued.error).toBe(false)
       expect(run.logs.get(unitName)?.state).toBe("verify")

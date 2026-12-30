@@ -174,11 +174,11 @@ const lane = (m: Machine, unit: string) =>
   })
 
 /** An agent held working until the scenario writes `release`, then saying `line`: its session. */
-const startHeld = (m: Machine, agent: string, model: string, step: { readonly run: string; readonly unit: string; readonly round: number }, description: string, release: string, line: string) =>
+const startHeld = (m: Machine, agent: string, model: string, step: { readonly run: string; readonly unit: string; readonly round: number }, description: string, release: string, line: string, calls: ReadonlyArray<string> = []) =>
   Effect.gen(function* () {
     // A kernel cell that waits, no tool called, until the scenario opens its gate: the agent works till then.
     const hold = `verify: call kernel ${quote({ code: `await fetch(${quote(release)}); console.log("released")` })}`
-    const spec = { agent, model, step, description, prompt: `${hold}\nverify: say ${line}`, background: true }
+    const spec = { agent, model, step, description, prompt: [hold, ...calls, `verify: say ${line}`].join("\n"), background: true }
     m.marks.n += 1
     const mark = `START${m.marks.n}`
     const said = yield* cell(m.server, m.root, printed(mark, `tools.subagent(${quote(spec)}).then((h) => h.sessionID)`), mark, 120_000)
@@ -198,16 +198,18 @@ const commitRound = (m: Machine, unit: string, path: string, round: number) =>
     yield* m.git(path, ["add", "-A"])
     yield* m.git(path, ["commit", "-qm", `feat: ${unit} r${round}`])
     const head = yield* m.git(path, ["rev-parse", "HEAD"])
-    yield* unitDocPut(m, unit, requestName(round), `Head: ${head}\nLaw: test -f ${unit}-r${round}.txt\n`)
+    yield* unitDocPut(m, unit, requestName(round), `Head: ${head}\n`)
     return head
   })
 
-/** The implementor of round `round`, started held; the scenario takes its frame, then releases it. */
+/** The implementor of round `round`, started held; the scenario takes its frame, then releases it, and it hands its head and law back by the call. */
 const implementHeld = (m: Machine, unit: string, path: string, round: number) =>
   Effect.gen(function* () {
     const head = yield* commitRound(m, unit, path, round)
     const tag = `${unit}-i${round}`
-    const child = yield* startHeld(m, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit, round }, `round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${requestName(round)}`)
+    const child = yield* startHeld(m, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit, round }, `round ${round} ${laneNote(path)}`, releaseFile(m, tag), `implementor ${unit} r${round}: ready ${requestName(round)}`, [
+      `verify: call hand_back ${quote({ unit, round, head, law: `test -f ${unit}-r${round}.txt` })}`,
+    ])
     return { head, tag, child }
   })
 

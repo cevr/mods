@@ -65,7 +65,8 @@ import {
 import { departuresOf, descriptionOf, type Drift, noteOf, stepOf } from "./skill-drift.ts"
 import { FLEET_DESCRIPTION, type FleetOutcome, fleetLineOf } from "./fleet.ts"
 import { queuedIn, readQueue } from "./merge-queue.ts"
-import { findingsName, SKILL_SEEN, SPEC, PLAN } from "./run-docs.ts"
+import { findingsName, requestName, SKILL_SEEN, SPEC, PLAN } from "./run-docs.ts"
+import { encodeHandBack, handBackKey, type HandBackInput, HandBackRefused } from "./hand-back.ts"
 import { handBackOf, lawOf, moveWrites, holds, openElsewhere, runHolding, startOf, type Transition } from "./unit-moves.ts"
 import { handedBack } from "./session-reports.ts"
 import { sessionsWhere } from "./ledger-store.ts"
@@ -206,6 +207,8 @@ export class Orchestrate extends Context.Service<
      * with its hand-back line, its unit moves as the machine says (unit-moves.ts).
      */
     readonly handBack: (input: { readonly sessionID: string }) => Effect.Effect<void>
+    /** A `hand_back` call: its fields recorded on the ledger, then its unit moved to `verify`. */
+    readonly handBackCall: (input: HandBackInput & { readonly sessionID: string }) => Effect.Effect<void, HandBackRefused>
     /** A unit of `run` its batch's run sends back (merge-queue.ts): the same move a role's start or hand-back makes. */
     readonly sendBack: (transition: Transition, run: string) => Effect.Effect<void>
   }
@@ -358,6 +361,39 @@ export const layer = (config: Config) =>
           Effect.orElseSucceed(() => Option.none<{ readonly role: string; readonly unit: string }>()),
         )
 
+      const handBackCall = Effect.fn("Orchestrate.handBackCall")(function* ({ sessionID, unit, round, head, law }: HandBackInput & { readonly sessionID: string }) {
+        const parent = Option.fromUndefinedOr(yield* sessions.parentOf(sessionID))
+        const agent = Option.fromUndefinedOr(yield* sessions.agentOf(sessionID))
+        if (Option.isSome(parent) && !Option.exists(agent, (each) => each === "implementor" || each === AGY))
+          return yield* new HandBackRefused({ message: `hand_back: only a unit's implementor or a root hands it back; ${unit} is not handed back.` })
+        const found = yield* runOfUnit(unit)
+        if (Option.isNone(found)) return yield* new HandBackRefused({ message: `hand_back: no run on the ledger holds a unit ${unit}, or the ledger does not answer; nothing was recorded.` })
+        yield* docs.put(handBackKey(found.value, unit, round), encodeHandBack({ round, head, law })).pipe(
+          Effect.mapError((down) => new HandBackRefused({ message: `hand_back: the ledger does not answer, so ${unit} is not handed back: ${down.reason}` })),
+        )
+        yield* move({ unit, to: "verify", round, note: requestName(round) }, found)
+      })
+
+      /**
+       * The record of a hand-back line that no `hand_back` call came before: its round, with no law. A unit already in
+       * `verify` at that round keeps what it has, which is nothing when it came there before the call existed. False
+       * when the ledger cannot keep it: the unit is then not moved, or it would read as one of those.
+       */
+      const lineRecorded = Effect.fnUntraced(function* ({ unit, round }: Transition) {
+        const rows = yield* unitRowsFor(unit)
+        const found = Option.flatMap(rows, (each) => runHolding(each, unit))
+        if (Option.isNone(found)) return true
+        if (Option.exists(rows, (each) => each.some((row) => row.id === unit && row.run === found.value && row.phase === "verify" && row.round === round))) return true
+        const key = handBackKey(found.value, unit, round)
+        return yield* docs.get(key).pipe(
+          Effect.flatMap(Option.match({ onNone: () => docs.put(key, encodeHandBack({ round })), onSome: () => Effect.void })),
+          Effect.as(true),
+          Effect.catchTag("LedgerUnavailable", (down) =>
+            Effect.as(Effect.logWarning("orchestrate: a hand-back is not recorded: the ledger does not answer").pipe(Effect.annotateLogs({ unit, reason: down.reason })), false),
+          ),
+        )
+      })
+
       const handBack = Effect.fn("Orchestrate.handBack")(function* ({ sessionID }: { readonly sessionID: string }) {
         const agent = Option.fromUndefinedOr(yield* sessions.agentOf(sessionID))
         // A step's child, or an agy worker's (which runs as the step its hand-back line names).
@@ -383,6 +419,7 @@ export const layer = (config: Config) =>
           return yield* verifierHandBack(sessionID, subject.value, Option.getOrElse(Option.fromUndefinedOr(words), () => ""))
         const transition = Option.flatMap(said, (each) => Option.fromUndefinedOr(each.transition))
         if (Option.isNone(transition)) return
+        if (transition.value.to === "verify" && !(yield* lineRecorded(transition.value))) return
         yield* move(transition.value)
       })
 
@@ -1143,7 +1180,7 @@ export const layer = (config: Config) =>
         yield* pool.forceRun(providerID.value, input.child)
       })
 
-      return { startSubagent, openLatch, useTool, finishSubagent: finish, handBack, forceChild, sendBack }
+      return { startSubagent, openLatch, useTool, finishSubagent: finish, handBack, handBackCall, forceChild, sendBack }
     }),
   )
 

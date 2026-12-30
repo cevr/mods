@@ -11,7 +11,7 @@ import * as MemoryRifts from "@dotfiles/opencode-work/memory/rifts"
 import { workspaceName } from "@dotfiles/opencode-work/rift"
 import { Array as Arr, Effect, Option } from "effect"
 import { simulationRunner } from "../../sim/seed.ts"
-import { boot, HAND_BACK, landed, lawFor, putDoc, type Run, requestHeadFor, WORK } from "./orch-tools-world.ts"
+import { boot, HAND_BACK, landed, lawFor, putDoc, recordLaw, type Run, requestHeadFor, WORK } from "./orch-tools-world.ts"
 import { requestName } from "@dotfiles/opencode-orchestrate/run-docs"
 
 const { seeded } = simulationRunner("cmd/orchestrate/lanes.sim.test.ts")
@@ -29,7 +29,8 @@ const detachedAt = (path: string, head: string) => ({ ...MemoryRifts.clean(path,
 
 /** An implementor's start in `root` that hands back ready, waited out until its log reads ready in its round. */
 const implement = Effect.fn("Lanes.implement")(function* (run: Run, root: string, unit: string, round: number, description: string) {
-  putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\nLaw: ${lawFor(unit)}\n`)
+  putDoc(run, unit, requestName(round), `Head: ${requestHeadFor(unit, round)}\n`)
+  recordLaw(run, unit, round, lawFor(unit))
   const answer = yield* run.probe(root, "subagent", { agent: "implementor", step: { run: "repository", unit, round }, description, prompt: `${HAND_BACK} implementor ${unit} r${round}: ready ${requestName(round)}`, background: true })
   yield* run.world.until(run.settled, 60_000)
   yield* run.world.until(() => Option.exists(Option.fromUndefinedOr(run.logs.get(unit)), (log) => log.state === "verify" && log.round === round), 30_000)

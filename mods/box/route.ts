@@ -128,6 +128,7 @@ export const HOME_SERVER: ReadonlyArray<string> = [
   "principles",
   "commitments",
   "follow_up",
+  "hand_back",
   "pool_available",
   "model_next",
   "queue",

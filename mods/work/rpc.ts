@@ -86,8 +86,8 @@ export type Listed = typeof Listed.Type
 export const Inspected = Schema.Union([Schema.Struct({ outcome: Schema.Literal("answered"), text: Schema.String, rift: Lane }), Failed])
 export type Inspected = typeof Inspected.Type
 
-/** A unit of a run: its lane, the head it was handed back at, and its own law's command (its request's `Law:` line). */
-export const RunUnit = Schema.Struct({ unit: Schema.String, path: Schema.String, head: Schema.String, law: Schema.String })
+/** A unit of a run: its lane, the head it was handed back at, and its own law's command as its hand-back's `law` field gave it (none: it has no line of its own). */
+export const RunUnit = Schema.Struct({ unit: Schema.String, path: Schema.String, head: Schema.String, law: Schema.optionalKey(Schema.String) })
 export type RunUnit = typeof RunUnit.Type
 
 /** Why a unit left the batch: the line's name, what it said (the conflict's files, the paths the line reads), and its log. */

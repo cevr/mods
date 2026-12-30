@@ -15,6 +15,9 @@ export const requestName = (round: number): string => `request-${round}`
 /** A unit's findings of round `round`: the verifier's document on that unit. */
 export const findingsName = (round: number): string => `findings-${round}`
 
+/** A unit's hand-back of round `round`, as its fields (hand-back.ts). */
+export const handBackName = (round: number): string => `hand-back-${round}`
+
 /** What became of a batch: a run document named for it (its verification row's id). */
 export const batchFindingsName = (batch: string): string => `findings-${batch}`
 
