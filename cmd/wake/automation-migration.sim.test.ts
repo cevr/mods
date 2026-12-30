@@ -59,7 +59,9 @@ seeded("the wakes an a60a3276 store holds become one row each at the first start
 
     // Reloads and an outage add no row.
     yield* world.restart
-    yield* world.advance((seed % 21) * SECOND)
+    // Between the two restarts, a wait of 0 to 20 seconds drawn from the seed: the reload lands anywhere in a check's interval.
+    const between = (seed % 21) * SECOND
+    yield* world.advance(between)
     yield* world.restart
     if (seed % 2 === 0) {
       yield* world.down
